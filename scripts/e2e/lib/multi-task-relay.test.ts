@@ -4,13 +4,13 @@ import { join } from "node:path";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { scriptFunctions } from "./script-functions";
 
-// multi-task-release.sh's stand-in for GitHub's webhook delivery (github_relay), run alone against
+// lib/tmux-proof.sh's stand-in for GitHub's webhook delivery (github_relay), run alone against
 // a stand-in gh, which answers the run's pull request list with an ETag and the pull request whole
 // from files a row writes, and a stand-in listener, which answers each delivery with the next
 // status of a row's list and records what it got. The stand-in gh also tells the listener of each
 // read of the list, whether it answered 304, and each single read of the pull request, so a row
 // waits on the relay's own reads, never on a guessed duration.
-const script = join(import.meta.dir, "..", "multi-task-release.sh");
+const script = join(import.meta.dir, "tmux-proof.sh");
 const relay = ["relay_sign", "relay_post", "github_relay"].map(scriptFunctions(script)).join("\n");
 const dir = temporaryDirectory("multi-task-relay-test");
 
