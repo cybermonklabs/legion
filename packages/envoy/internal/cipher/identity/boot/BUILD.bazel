@@ -79,6 +79,7 @@ go_test(
         "//packages/envoy/internal/oidc/oidctest",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/testcheckout",
+        "//packages/envoy/testgo",
         "@com_github_nats_io_nkeys//:nkeys",
     ],
 )

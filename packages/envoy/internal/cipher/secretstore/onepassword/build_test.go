@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/sjawhar/envoy/testgo"
 )
 
 // clientTargets is every GOOS/GOARCH an agent-secrets or cipherd build is made for with
@@ -28,8 +29,8 @@ func TestTheOnePasswordPackageBuildsForEachClientTarget(t *testing.T) {
 			build := exec.Command("go", "build", ".")
 			build.Dir = testcheckout.In(t, ".")
 			build.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS="+goos, "GOARCH="+goarch)
-			if out, err := build.CombinedOutput(); err != nil {
-				t.Errorf("CGO_ENABLED=0 GOOS=%s GOARCH=%s go build .: %v\n%s", goos, goarch, err, out)
+			if _, err := testgo.Output(build); err != nil {
+				t.Errorf("CGO_ENABLED=0 GOOS=%s GOARCH=%s go build .: %v", goos, goarch, err)
 			}
 		})
 	}

@@ -27,14 +27,12 @@ go_test(
     ],
     # Its tests run the declared go with its module proxy (go list, and go list -deps -export,
     # which compiles the clients' export data) in the tree of the files declared here (source_tree,
-    # testcheckout): this package, the six client packages' sources (commands_go_srcs), the load
-    # test's package, whose Go files go list reads with the files they embed, and the workspace and
-    # module files (the go tool's //:go_work). A file it does not declare is not in the tree, so it
-    # runs in the sandbox and Bazel can reuse its result.
+    # testcheckout): this package, the client packages' sources (commands_go_srcs), and the
+    # workspace and module files (the go tool's //:go_work). A file it does not declare is not in
+    # the tree, so it runs in the sandbox and Bazel can reuse its result.
     data = [
         ":commands_go_srcs",  # keep
         "//packages/envoy/internal/dispatch/envoy:reads_listenerwire",  # keep
-        "//packages/envoy/loadtest:all_files",  # keep
     ],
     deadline = 600,  # keep
     embed = [":listenerwire"],
@@ -46,6 +44,7 @@ go_test(
     deps = [
         "//packages/envoy/internal/wirecheck",
         "//packages/envoy/testcheckout",
+        "//packages/envoy/testgo",
     ],
 )
 

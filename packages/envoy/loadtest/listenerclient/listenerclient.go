@@ -3,7 +3,7 @@
 // unsubscribe, and the stack check's read of the session list. Every call the harness makes to the
 // listener goes through it, each body a listenerwire type, so listenerwire's clients test reads
 // this package whole; it cannot read the harness's main package, which also calls Dispatch, NATS
-// and Cloud SQL with bodies of their own, and holds that package to naming no listener route.
+// and Cloud SQL with bodies of their own.
 package listenerclient
 
 import (
