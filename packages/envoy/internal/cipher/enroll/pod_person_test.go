@@ -582,3 +582,49 @@ func TestAnAccountASettingNamesIsNoPersonsPod(t *testing.T) {
 		})
 	}
 }
+
+// TestAPersonsPodWhoseKeyWasLostEnrolsANewOneAndKeepsItsGrants: a person's pod whose sandbox
+// restarted logs in again as the same person and enrols a new key at once. Its enrollment carries its
+// session, so the grant moves to the new key's enrollment, as it would once the lost key's lease ended.
+func TestAPersonsPodWhoseKeyWasLostEnrolsANewOneAndKeepsItsGrants(t *testing.T) {
+	r := newPodPersonRig(t)
+	ctx := context.Background()
+	ada := r.start(t, adaPerson, "agent-0", "pod-uid-one")
+	grant := insertLiveGrant(t, r.svc, ada.enr.ID)
+	again := r.login(t, adaPerson, "agent-0", "pod-uid-one")
+	made, err := r.svc.Create(ctx, again, Enrollment{Kind: "pod", RuntimeID: "pod-uid-one", Thumbprint: "tp-made-after-the-restart", PodToken: ada.token})
+	if err != nil || made.ID == ada.enr.ID {
+		t.Fatalf("Create(a new key of ada's pod while the lost key's enrollment %s is live) = %+v, %v; want a new enrollment at once", ada.enr.ID, made, err)
+	}
+	if r.live(t, ada.enr.ID) {
+		t.Errorf("the lost key's enrollment %s is still live, want it ended", ada.enr.ID)
+	}
+	if holder := grantHolder(t, r.svc, grant); holder != made.ID {
+		t.Errorf("ada's grant hangs off %s, want the new key's enrollment %s", holder, made.ID)
+	}
+}
+
+// TestAMovedPersonsPodFindsTheFirstPersonsSlotHeld: once a pod's owner label names a second
+// person, a new key of the pod under the second person's login is refused while the first person's
+// enrollment is live.
+func TestAMovedPersonsPodFindsTheFirstPersonsSlotHeld(t *testing.T) {
+	r := newPodPersonRig(t)
+	ctx := context.Background()
+	ada := r.start(t, adaPerson, "agent-0", "pod-uid-one")
+	grant := insertLiveGrant(t, r.svc, ada.enr.ID)
+	r.cluster.Label("engineering", "agent-0", podperson.OwnerLabel, ownerLocal(gracePerson))
+	grace := r.login(t, gracePerson, "agent-0", "pod-uid-one")
+	if grace.ID != ada.cred.ID {
+		t.Fatalf("the moved pod's login = credential %s, want the pod's one credential %s", grace.ID, ada.cred.ID)
+	}
+	made, err := r.svc.Create(ctx, grace, Enrollment{Kind: "pod", RuntimeID: "pod-uid-one", Thumbprint: "tp-grace-key", PodToken: ada.token})
+	if !errors.Is(err, ErrAlreadyEnrolled) {
+		t.Fatalf("Create(a new key of the moved pod as grace) = %+v, %v; want ErrAlreadyEnrolled", made, err)
+	}
+	if !r.live(t, ada.enr.ID) {
+		t.Errorf("ada's enrollment %s ended, want it live", ada.enr.ID)
+	}
+	if holder := grantHolder(t, r.svc, grant); holder != ada.enr.ID {
+		t.Errorf("ada's grant hangs off %s, want %s", holder, ada.enr.ID)
+	}
+}

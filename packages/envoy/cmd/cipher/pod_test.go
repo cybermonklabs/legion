@@ -117,7 +117,7 @@ func TestEnrollPodAgainstTheBrokerWaitsOutAnUnreadableKeySetsRetryAfter(t *testi
 	}
 }
 
-func TestEnrollPodWhoseKeyDirectoryWasEmptiedWaitsOutTheLostKeysLease(t *testing.T) {
+func TestEnrollPodWhoseKeyDirectoryWasEmptiedReplacesTheLostKeysEnrollment(t *testing.T) {
 	// Not parallel: t.Setenv of AGENT_SECRETS_URL, which enrolPod reads through brokerBaseURL
 	rig := ciphertest.NewRig(t)
 	t.Setenv("AGENT_SECRETS_URL", rig.URL)
@@ -133,31 +133,11 @@ func TestEnrollPodWhoseKeyDirectoryWasEmptiedWaitsOutTheLostKeysLease(t *testing
 	out := filepath.Join(t.TempDir(), "keys")
 	fake := clocktest.New(time.Now())
 	run := startEnrolPod(t, fake, "legion-daemon", tokenFile, out)
-	until, exited := run.next(t)
-	if exited {
-		t.Fatalf("enroll --pod over the emptied key directory of a pod whose enrollment %s is live = exit %d, stderr %q; want it to wait until that enrollment's lease ends, then enrol", lost, run.code, run.stderr.String())
-	}
-	if wait := until.Sub(fake.Now()); wait != time.Minute {
-		t.Fatalf("enroll --pod armed a wait of %s, want a minute before it asks again", wait)
-	}
-	waiting := strings.TrimSpace(run.stderr.String())
-	for _, words := range []string{"pod uid " + podUID, "that enroll --pod made at", "HTTP 409 ALREADY_ENROLLED", "asks again every 1m0s until that enrollment's lease ends", "1h0m0s after it made the key"} {
-		if !strings.Contains(waiting, words) {
-			t.Errorf("stderr while the run waits, %q, does not say %q", waiting, words)
-		}
-	}
-	if recorded, err := readTrimmed(filepath.Join(out, enrollmentErrorFile)); err != nil || recorded != waiting {
-		t.Fatalf("%s while the run waits = %q (%v), want the line stderr printed, %q", enrollmentErrorFile, recorded, err, waiting)
-	}
-	if _, err := rig.Store.Pool.Exec(context.Background(), `update enrollments set lease_expires_at = now() - interval '1 second' where id=$1`, lost); err != nil {
-		t.Fatalf("end the lease of the lost key's enrollment %s: %v", lost, err)
-	}
-	fake.Set(until)
 	if until, exited := run.next(t); !exited {
-		t.Fatalf("enroll --pod armed another wait, until %s, once the lost key's lease had ended; want it enrolled at once", until)
+		t.Fatalf("enroll --pod over the emptied key directory of a pod whose enrollment %s is live armed a wait until %s, stderr %q; want it enrolled at once", lost, until, run.stderr.String())
 	}
 	if run.code != 0 {
-		t.Fatalf("enroll --pod once the lost key's lease ended = exit %d, stderr %q; want it enrolled", run.code, run.stderr.String())
+		t.Fatalf("enroll --pod over the emptied key directory = exit %d, stderr %q; want it enrolled", run.code, run.stderr.String())
 	}
 	id := strings.TrimSpace(run.stdout.String())
 	if id == "" || id == lost {
@@ -183,8 +163,8 @@ func TestEnrollPodWhoseKeyDirectoryWasEmptiedWaitsOutTheLostKeysLease(t *testing
 	if err := rig.Store.Pool.QueryRow(context.Background(), `select revoked_at is not null from enrollments where id=$1`, lost).Scan(&revoked); err != nil || !revoked {
 		t.Fatalf("the lost key's enrollment %s ended = %v (%v), want it ended", lost, revoked, err)
 	}
-	if said := run.stderr.String(); !strings.HasPrefix(said, waiting+"\n") || !strings.Contains(said, "enroll --pod: enrolled") {
-		t.Errorf("stderr %q, want the wait line once, then the line that says it enrolled", said)
+	if said := run.stderr.String(); strings.Contains(said, "ALREADY_ENROLLED") || !strings.Contains(said, "enroll --pod: enrolled") {
+		t.Errorf("stderr %q, want the line that says it enrolled and no refusal", said)
 	}
 	if got, err := readTrimmed(filepath.Join(out, enrollmentFile)); err != nil || got != id {
 		t.Fatalf("the enrollment file = %q (%v), want %s", got, err, id)

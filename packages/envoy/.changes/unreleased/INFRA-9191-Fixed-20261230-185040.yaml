@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  Broker: a pod whose sandbox restarted, and so lost the key in its in-memory key directory, enrols
+  its new key at once. The pod's own login replaces the live enrollment it made for the same pod and
+  slot, for the same person or for none, and the broker ends that enrollment as a revoke by the login
+  ends it (`enrollment.replaced`): a service pod's grants are revoked and its pending requests
+  cancelled, and a person's pod's session grants carry to the new enrollment. Before, the broker
+  refused the new key `409 ALREADY_ENROLLED` until the lost key's lease ended. Another key for a live
+  slot from any other login, or for a person's pod whose owner moved, is still refused.
+time: 2026-12-30T18:50:40Z
+custom:
+  Issue: INFRA-9191
