@@ -1,12 +1,16 @@
 package mergebot_test
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"reflect"
 	"regexp"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
@@ -97,6 +101,88 @@ func TestMergeBotLandsDirectRecordsEachMergedMemberAfterAStop(t *testing.T) {
 			t.Fatalf("journal after the stop =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 		}
 	})
+}
+
+// landingStore is the rig's store as the bot holds it: its staging store, which the landing also
+// takes as its land store (Bot.landSurfaces).
+type landingStore interface {
+	mergebot.StagingStore
+	mergebot.LandStore
+}
+
+// stagingRead stands in for the store's read of one staging, the read the settling of a journal
+// makes for the run a found merge's trailers should name: it answers err, or, with no err, a
+// staging the store does not hold. Every other call goes to the rig's store.
+type stagingRead struct {
+	landingStore
+	err error
+}
+
+func (s stagingRead) Staging(context.Context, string, uuid.UUID) (mergebot.Staging, bool, error) {
+	return mergebot.Staging{}, false, s.err
+}
+
+// GitHub's auto-merge merged #2 on the bot's success post, whose answer was lost, so the landing
+// made no merge call for it. The sweep after the landing stops finds the merge done, counts it as
+// the bot's own (found_done), and then reads the staging for the run #2's trailers should name. Its
+// squash commit holds no trailer, so the bot says so at Info. The read comes after the
+// confirmation: a read that fails, or a staging the store no longer holds, confirms the merge all
+// the same, and the bot logs once that it could not judge the trailers, with no line per layer.
+func TestMergeBotLandsDirectSettlingAnAutoMergeAfterAStop(t *testing.T) {
+	for _, read := range []string{"read", "read fails", "staging gone"} {
+		t.Run(read, func(t *testing.T) {
+			r, g := newLandingRig(t)
+			g.onPost = func(post githubapp.CheckRunPost) {
+				if post.HeadSHA == "head-2" && post.Conclusion == "success" && !g.pulls[2].merged {
+					g.record("auto-merge #2")
+					g.apply(2)
+				}
+			}
+			g.failPostAt["head-2"] = true
+			r.step(t)
+			if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1"}) || !g.pulls[2].merged {
+				t.Fatalf("setup merges = %v, #2 merged %t", got, g.pulls[2].merged)
+			}
+			if lines := logLines(r.logs.String(), noTrailers); len(lines) != 0 {
+				t.Fatalf("setup: the landing already counted the auto-merge: %v", lines)
+			}
+			holdNewStagings(r)
+			r.b.Modes[stagingRepo] = mergebot.ModeStage
+			r.step(t)
+			if !discarded(t, r) {
+				t.Fatalf("the landing did not stop: staging=%+v", r.first(t))
+			}
+			switch read {
+			case "read fails":
+				r.b.Stagings = stagingRead{landingStore: r.b.Stagings.(landingStore), err: errors.New("staging read failed")}
+			case "staging gone":
+				r.b.Stagings = stagingRead{landingStore: r.b.Stagings.(landingStore)}
+			}
+			r.b.Modes[stagingRepo] = mergebot.ModeLand
+			r.step(t)
+			want := []string{"success_posted confirmed=true #1@head-1=squash-1-of-1", "found_done confirmed=true #2@head-2=squash-2-of-2"}
+			if got := journal(t, r); !slices.Equal(got, want) {
+				t.Fatalf("journal after the sweep =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+			}
+			logs := r.logs.String()
+			// slog quotes a value only where it holds a space: one layer is written layers=[2].
+			unjudged := logLines(logs, `msg="dispatch: merge bot: a settled merge is confirmed with its trailers unjudged, since its staging's run is unknown"`, ` layers=[2]`)
+			switch read {
+			case "read":
+				if lines := logLines(logs, noTrailers); len(lines) != 1 || len(logLines(lines[0], "level=INFO", "number=2", "head=head-2", "commit=squash-2-of-2")) != 1 || len(unjudged) != 0 {
+					t.Fatalf("want one Info line saying #2 landed with no trailer; logs:\n%s", logs)
+				}
+			case "read fails":
+				if len(logLines(logs, noTrailers)) != 0 || len(unjudged) != 1 || len(logLines(unjudged[0], "level=WARN", `error="staging read failed"`)) != 1 {
+					t.Fatalf("want one Warn line naming the read's error, and no line per layer; logs:\n%s", logs)
+				}
+			case "staging gone":
+				if len(logLines(logs, noTrailers)) != 0 || len(unjudged) != 1 || len(logLines(unjudged[0], "level=INFO")) != 1 {
+					t.Fatalf("want one Info line saying the run is unknown, and no line per layer; logs:\n%s", logs)
+				}
+			}
+		})
+	}
 }
 
 // A stack's unit counts as the bot's own merge only where its layers merged in stack order, each

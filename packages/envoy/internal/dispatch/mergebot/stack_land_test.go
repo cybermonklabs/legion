@@ -34,8 +34,8 @@ func (w stackWrites) PostCheck(ctx context.Context, repo string, post githubapp.
 	return w.g.PostCheck(ctx, repo, post)
 }
 
-func (w stackWrites) SquashMerge(ctx context.Context, repo string, number int, head string, workflows bool) (string, error) {
-	return w.g.SquashMerge(ctx, repo, number, head, workflows)
+func (w stackWrites) SquashMerge(ctx context.Context, repo string, number int, head, message string, workflows bool) (string, error) {
+	return w.g.SquashMerge(ctx, repo, number, head, message, workflows)
 }
 
 // stackGrants is the broker's session as the stack's merge sees it: each profile's grant carries a

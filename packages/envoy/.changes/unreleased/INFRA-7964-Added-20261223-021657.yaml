@@ -1,0 +1,17 @@
+kind: Added
+body: |-
+  The merge bot's squash merge of a pull request now sends `commit_message` with two lines,
+  `Train-Run: <run>` and `Train-Member: #<number> <tested head>`: the run of ci.yaml on the
+  staging's last push, whose result the staging ended on, and the member at the head that run
+  tested. These are the trailers `.github/scripts/main-bypass-check.sh` reads (part 14, exactly
+  one of each); the title stays the repository's squash setting's. Where that push has no run,
+  the request sends no message. A GitHub stack's `merge-async` call sends none, since it takes one
+  message for every layer, so a stack's layers carry no trailers. The bot logs at Info each
+  squash and each stack it sends with no trailers, and each pull request it counts as landed
+  whose squash commit does not end with its own trailers, such as a merge GitHub's auto-merge
+  made on the bot's post, whether the landing or a later settling of its journal counts it. Each
+  staging commit's subject now names the member's whole head, `merge bot staging: <head>
+  (#<number>)`, where it named the head's first 12 hex digits.
+time: 2026-12-23T02:16:57Z
+custom:
+  Issue: INFRA-7964

@@ -22,11 +22,11 @@ func (w leaseBoundWrites) PostCheck(ctx context.Context, repo string, post githu
 	return w.landingGitHub.PostCheck(ctx, repo, post)
 }
 
-func (w leaseBoundWrites) SquashMerge(ctx context.Context, repo string, number int, head string, workflows bool) (string, error) {
+func (w leaseBoundWrites) SquashMerge(ctx context.Context, repo string, number int, head, message string, workflows bool) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	return w.landingGitHub.SquashMerge(ctx, repo, number, head, workflows)
+	return w.landingGitHub.SquashMerge(ctx, repo, number, head, message, workflows)
 }
 
 // The window lease's context ends wherever a landing step stands, and no success may stand on a

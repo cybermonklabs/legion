@@ -26,8 +26,10 @@ type LandWrites interface {
 	// its success post, so no credential request stands between the post and the merge.
 	PrepareMerge(ctx context.Context, repo string, workflows bool) (context.Context, error)
 	// SquashMerge squash-merges pull request number at head (PUT /pulls/{n}/merge, merge_method
-	// squash, sha head) and answers the commit GitHub made on the base branch.
-	SquashMerge(ctx context.Context, repo string, number int, head string, workflows bool) (string, error)
+	// squash, sha head), with message as the squash commit's message below its title
+	// (commit_message, none where it is empty), and answers the commit GitHub made on the base
+	// branch.
+	SquashMerge(ctx context.Context, repo string, number int, head, message string, workflows bool) (string, error)
 	// MergeStack asks GitHub to squash-merge the GitHub stack whose top layer is top at head
 	// (PUT /pulls/{top}/merge-async, merge_method squash, sha head, no merge_action), each layer
 	// one squash commit in stack order, and answers the request's id. Its 202 merges nothing yet.
@@ -87,12 +89,13 @@ type HeadCheck struct {
 	Read   bool
 }
 
-// Commit is a commit's root tree, its parents and its committer date (CommittedAt), zero where
-// GitHub answered none.
+// Commit is a commit's root tree, its parents, its committer date (CommittedAt) and its message,
+// zero where GitHub answered none.
 type Commit struct {
 	Tree        string
 	Parents     []string
 	CommittedAt time.Time
+	Message     string
 }
 
 // The actions of the merge journal: each is the last step a unit's row records. A unit's row is
