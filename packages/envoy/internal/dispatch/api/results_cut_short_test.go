@@ -250,7 +250,7 @@ func TestAFetchTheCutInterruptedIsNotKept(t *testing.T) {
 	handler, database, served, fake := readThroughGitHub(t, parityRepo)
 	clock := standingResultsClock(served)
 	issue, commits, _ := cutShortIssue(t, handler, served, "MID")
-	fake.answers(openPullAt(97, issue))
+	fake.answers(func(_, sha string) string { return "[" + parityOpenPullTitled(97, sha, "Tidy the build") + "]" })
 	holds := newCutShortHolds(t)
 	fake.listsCommits(func(_, number string) string {
 		holds.hold(t.Context(), number)
