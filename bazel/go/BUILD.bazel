@@ -56,7 +56,8 @@ exports_files(
 
 # module-proxy.sh's check of the module files around the download, with a stand-in go: in
 # workspace mode a changed go.mod, go.work or sums file refused, in released mode reported, and an
-# unchanged tree's pinned zip kept; released mode downloads only the modules go.work uses.
+# unchanged tree's pinned zip kept; released mode downloads only the modules go.work uses; in sums
+# mode each version the sums name fetched.
 harness_test(
     name = "module_proxy_test",
     size = "small",
