@@ -549,8 +549,8 @@ its own result, and the group splits rather than runs again. Setup
 evidence matches the check-run ID, not the display name; it does not search failure-message
 words. A real failed work step prevents setup recovery from hiding the test failure.
 Beside a setup failure, any other job conclusion except empty, `success`, `neutral`, `skipped`
-or `cancelled` is a test failure, but for four kinds of job: a setup-only one, `ci-ok` unless it timed out, the run's
-`private-names` job, and one that failed with no steps or no failed step (a lost runner). In particular, setup plus
+or `cancelled` is a test failure except for a setup-only job, `ci-ok` unless it timed out,
+and a job that failed with no steps or no failed step (a lost runner). In particular, setup plus
 `timed_out` work does not rerun as a setup-only failure.
 A `cancelled` job becomes `timed_out` only when an annotation matches GitHub's full
 `The job running on runner ... has exceeded the maximum execution time of N minutes.`
@@ -1180,7 +1180,6 @@ retains the collected evidence, including an unsuccessful check.
   bypass list as `required-set` does. It reads `main` with git at `--main-ref`, fetched after the
   day, which GitHub's `main` must hold.
 - `goal` checks group timing, cancellations and new failures on exact landed trees.
-- `private-names` checks recorded groups for incorrect omissions caused by the private-name scan.
 - `verdict-time` checks that Dispatch decides each event that can change a verdict within 30
   seconds at the 95th percentile, reading each event from GitHub or Dispatch, not the journal.
   A live run needs `--source-manifest <file>`, a separate capture of all source events for the

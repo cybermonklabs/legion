@@ -7,6 +7,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 
 - Write the pull request's title as a conventional commit subject:
   `main` takes squash merges, and the title becomes the commit's subject.
+  Keep GitHub Actions skip directives such as `[skip ci]` out of the title so the squash commit triggers CI on `main`.
   Merge through a pull request.
   `ci` is the required check for `main`.
 
@@ -174,14 +175,14 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 - When changing Bun or a pinned release tool, update its version and digest together.
 
 - To rebuild the pinned Dispatch test inputs, run **Publish Dispatch CI input archives** on `main`.
-  Leave `publish` off to build and scan the archives without creating a release.
+  Leave `publish` off to build and validate the archives without creating a release.
   With `publish` on, the workflow creates a single non-latest prerelease named `dispatch-ci-inputs-<commit>`.
   Set the download prefix in `bazel/dispatch_release_archives.bzl` to `https://github.com/cybermonklabs/legion/releases/download/dispatch-ci-inputs-<commit>/`, including the trailing slash.
   Use the published asset checksums, not the build artifact names.
   Bazel downloads a matching Linux input and fails the fetch if its SHA-256 checksum does not match.
   An input outside the bundle still builds from source.
-  The scan checks named terms in binary and text files, including the public dependencies.
-  It applies the hostname and proper-noun heuristics only to this repository's source.
+  The workflow checks that the archive set matches the pinned Dispatch commits and install variants for Linux AMD64 and ARM64.
+  It validates each archive's structure, including its source and install tarballs and Go module ZIPs.
 
 - After a merge of `main` that touched `bun.lock`, take one side whole, and commit what `bun install` writes only when it holds just the lines the change explains, `lockfileVersion` has not moved and no entry names a registry other than npm's (`README.md`, "Development").
 
