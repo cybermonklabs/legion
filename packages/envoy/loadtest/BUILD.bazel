@@ -350,6 +350,16 @@ harness_test(
     ],
 )
 
+# Exercise validation and serialization of a run's copy metadata.
+# gazelle:exclude copymeta_test.go
+# keep
+go_test(
+    name = "loadtest_copy_metadata_test",
+    size = "medium",
+    srcs = ["copymeta_test.go"],
+    embed = [":loadtest_lib"],
+)
+
 # Exercise marker encoding and isolation between runs without a database.
 # gazelle:exclude marker_test.go
 # keep
