@@ -69,6 +69,10 @@ const tables = [
   // foreign key reaches it, since a mark takes no lock on its issue's row, so the closure below
   // does not find it: a mark a row left would settle the next row's issue that takes the same key.
   "check_states_owed",
+  // The issues owed their task count (migration 20261222114404_task_progress_owed), appended rows
+  // that no foreign key ties to an issue, so the closure below does not find it: a row a scenario
+  // left would owe the next scenario's issue that takes the same key.
+  "task_progress_owed",
   "user_issue_state",
   "user_agent_state",
   // The agents a person pinned (migration 20261106215223), a table of its own that no foreign

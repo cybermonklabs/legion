@@ -111,8 +111,8 @@ boot_head() {
 # fleet_reads SECTION COMMIT: the server serving now answers /healthz with COMMIT as the commit it
 # serves and as its fleet_commit, the commit of the newest announcement its startup.Announcer wrote
 # once processes.Live read every live server process as serving that one build. The announcer reads
-# Live as the process registers and every 5 s after (startup.Interval), so the read is tried for up
-# to 30 s.
+# Live when a process joins or leaves the registry, and when a live process's heartbeat lapses (up to
+# 15 s after a process stops without leaving), so the read is tried for up to 30 s.
 fleet_reads() {
   local tries=0
   while true; do
