@@ -227,7 +227,7 @@ type DesignGateDocument struct {
 }
 
 // RoleHolder is one entry of an issue's role-holder publication, as Dispatch's route takes it: Role
-// is one of the six Legion roles or a role the deployment defines, and Session the session that
+// is one of the six Legion roles or a role the issue's plan defines, and Session the session that
 // holds it on the issue, Claim the claim it holds the role by and WorksStep whether that claim
 // works the role's step. The role is a string here rather than claim.Role, because this package
 // names Dispatch's wire shapes.

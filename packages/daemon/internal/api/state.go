@@ -849,8 +849,8 @@ type Issue struct {
 	Generation uint64      `json:"generation"`
 	Phase      phase.Phase `json:"phase"`
 	// StepRole is the role that works the issue's running step where the issue stands at step or
-	// its hold took it out of step (record.Issue.ObservedStepRole): a role of the deployment or of
-	// the issue's plan, which no phase names, so the phase alone does not say who works the issue.
+	// its hold took it out of step (record.Issue.ObservedStepRole): a role of the issue's plan,
+	// which no phase names, so the phase alone does not say who works the issue.
 	// Absent at every other phase, whose role is Legion's own step's there: each running task's
 	// TaskView.PhaseEntryRole names it.
 	StepRole string `json:"stepRole,omitempty"`
@@ -1193,7 +1193,7 @@ type Issue struct {
 	// entry (withoutSubmittedReviews).
 	SubmittedReviews []SubmittedReviewView `json:"submittedReviews,omitempty"`
 	// StartWaitsForPod are the starts that wait for the issue's live pod: the pod was built without
-	// the slot of the start's claim or before the deployment defined the role of its step; the start
+	// the slot of the start's claim or before the issue's plan named the role of its step; the start
 	// gives its claim another role in a slot whose launcher was built before the credential wait; or the
 	// pod refused the launch of the start's claim. Each is named by its role and the token of the
 	// claim it acts on (StartWaitView, record.SuperviseRequest.ClaimOf), one for each role and claim in the order

@@ -46,7 +46,7 @@ func TestTheStateRouteServesAPodItsPluginContractsRoundReport(t *testing.T) {
 			t.Fatalf("no claim view of the fixture's state %s carries %q; this test proves nothing", full, key)
 		}
 	}
-	// A caller below deploymentRolesContract is served no worker of a role of the deployment
+	// A caller below deploymentRolesContract is served no worker of a role of the issue's plan
 	// (servedWithoutDeploymentRoles), so fewer claim views than the fixture holds. Every row served
 	// the round report is served this daemon's own body, and every other row is below that contract.
 	_, olderViews := roundReportServed(t, withoutDeploymentRoleKeys(t, full))

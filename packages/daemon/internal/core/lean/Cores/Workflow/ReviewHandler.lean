@@ -102,9 +102,8 @@ occupant is written and no core effect minted, since the start is handed off (`k
 gate is the engine's (`engineMergeAttested`); only passed inputs return (`engineReturnAttested`); a task with no step to
 return to runs its step again (the 15:01Z rule); the finish is the engine's (`engineFinishAttested`). A return with no
 failed input or no implementation step errs, and the fact rolls back (`none`). The engine's tells are returned as
-effects with no id. Not modelled here, and left to the fact's closing `Settle`: the start of tasks the move readies
-(`startReady`, `engine_transition.go:350-352`) and the issue's leave at done (`:347-349`); and a step of a role the
-deployment no longer defines (`stopLostRole`, `:127-129`), which the copy's state cannot hold.
+effects with no id. The fact's closing `Settle`, not this transition, starts the tasks the move makes ready
+(`startReady`) and lets the issue leave the workflow when it is done.
 
 `handler_leaves_unstood` is the route `WorkNotStanding` names: the reviewer's own request for changes, before it
 completes, leaves the task that implements nothing waiting for its attestation at a row that is not completed and holds

@@ -830,7 +830,7 @@ type Claim struct {
 	// for a launch given none), and ReviewLaunchGeneration that launch's generation: the one
 	// commit the review role's process reads (LEGION_REVIEW_HEAD), which nothing changes while the
 	// process runs. spawnSpec sets both for the reviewer and every role of type review the
-	// deployment or the claim's issue's plan defines (Machine.reviewsRecordedHead), and they reach
+	// claim's issue's plan defines (Machine.reviewsRecordedHead), and they reach
 	// the store with the write that records the process the launch started (launchNow), so a daemon
 	// that restarts and re-adopts a live review role knows which head its process reads
 	// (reviewHeadHolds). A generation other than the
@@ -1658,15 +1658,15 @@ type Deps struct {
 	// nil tells no one.
 	Registered func(ctx context.Context, c Claim)
 	// RoleCommits says whether a claim's role commits to its issue's shared working copy in its
-	// phase, by the definition the issue's plan in force gives the role, else the deployment's or
-	// Legion's (plan.RoleCommits, internal/daemon's roleCommits): a role that does not is a review
-	// role (reviewsRecordedHead). The machine asks it at most once for each launch and each phase entry
+	// phase, by the definition the issue's plan in force gives the role, else Legion's
+	// (plan.RoleCommits, internal/daemon's roleCommits): a role that does not is a review role
+	// (reviewsRecordedHead). The machine asks it at most once for each launch and each phase entry
 	// of its tasks, and not for a launch whose spec carries the answer (roleCommits). Nil reads
 	// Legion's built-in roles alone.
 	RoleCommits plan.RoleCommits
 	// DeliveryWaits is the wait the delivery source of c waits on, unsent, for a reason of the
 	// daemon's that nothing of the claim records, and nil where it waits on none: a review role the
-	// deployment or the issue's plan defines works only in an issue pod whose role-init prepares
+	// issue's plan defines works only in an issue pod whose role-init prepares
 	// its recorded review commits, so a task for one whose process runs in a pod that lacks it
 	// waits for the pod that replaces it (internal/daemon's reviewRolePods, whose wait names the pod
 	// and the capability). reviews is the caller's answer to whether c's role is a review role on
@@ -1693,7 +1693,7 @@ type Deps struct {
 	// the head this answers, and a process launched at another is replaced first, on its session
 	// (reviewHeadHolds, ReviewHeadMoved), as is one that ran a turn while this answered another head
 	// (reviewTurnEnded). It is asked only of a review role (reviewsRecordedHead): the reviewer,
-	// or a role of type review the deployment or the issue's plan defines. nil asks nothing and
+	// or a role of type review the issue's plan defines. nil asks nothing and
 	// holds nothing back.
 	ReviewHead func(ctx context.Context, issue string, role claim.Role, token claim.Token) (string, error)
 	// FirstMessageKeepEnds is when the keep of the first message that gave c its claim ends, the
@@ -1849,9 +1849,7 @@ type Deps struct {
 	// launches into — this package cannot read the configuration a role is launched from — so it
 	// states the fact here, as it states its plugin contract and whether it can relaunch at all.
 	// nil is a daemon whose every launch installs a plugin, which is what every caller that
-	// states nothing means. Under Kubernetes the daemon's answer reads the plan of the claim's
-	// issue from its store for a role that is none of Legion's, bounded by ctx, the context of the
-	// call that asks, so StaleRefusesCalls asks it only of a claim its cheap terms find stale.
+	// states nothing means.
 	//
 	// A claim it answers true for, at any contract, is never relaunched by the stale-plugin lane
 	// and never charged for its stale registration (staleRegistration): the relaunch would keep
@@ -1860,12 +1858,7 @@ type Deps struct {
 	// what carries it: its role is asked the steps of UpdateTask like any other, on its own Envoy
 	// topic (internal/daemon's openPodUpdate), and the replacement brings it up on a new image
 	// (internal/daemon's refreshStalePlugins).
-	//
-	// An error is a read that failed, and the answer beside it says nothing of the claim: a reader
-	// logs the error once and decides nothing on it — it refuses nothing, relaunches nothing,
-	// charges nothing and reports no fact of the claim's launch — and asks again at its next call
-	// (staleRegistration, staleRefusesClaim, internal/api's staleClaim).
-	NoPluginInstall func(ctx context.Context, c Claim) (bool, error)
+	NoPluginInstall func(c Claim) bool
 	// ProjectReleaseHolds is whether the daemon's project release holds every start of the
 	// project now (internal/daemon's projectRelease). While it answers
 	// true no claim is handed a task (sendPending): a role whose turn ends while the release waits

@@ -442,17 +442,17 @@ func TestAnotherRolesTurnEndReadsNoReviewHead(t *testing.T) {
 	}
 }
 
-func TestDeploymentReviewRolesRelaunchAtTheNewReviewHead(t *testing.T) {
+// Each role of type review the claim's issue's plan defines is a review role of its machine, as
+// the built-in reviewer is: its launch records the head it was given, and a task sent once the
+// record holds another head relaunches it at that head first.
+func TestPlanReviewRolesRelaunchAtTheNewReviewHead(t *testing.T) {
 	t.Parallel()
-	deployment := plan.Deployment{Roles: plan.BuiltinRoles()}
-	for _, role := range []string{"security-reviewer", "critic"} {
-		deployment.Roles[role] = plan.RoleDef{Name: role, Type: plan.TypeReview}
-	}
+	commits := planRolesCommits(queuedClaim().Issue, map[claim.Role]plan.Type{"security-reviewer": plan.TypeReview, "critic": plan.TypeReview})
 	for _, role := range []claim.Role{"security-reviewer", "critic"} {
 		t.Run(string(role), func(t *testing.T) {
 			h := newBareHarness(t)
 			head := &recordedHead{head: "head-1"}
-			h.deps.ReviewHead, h.deps.RoleCommits = head.answer, deployment.CommitsOf(nil)
+			h.deps.ReviewHead, h.deps.RoleCommits = head.answer, commits
 			h.specs.setReviewHead("head-1")
 			c := queuedClaim()
 			token, err := claim.NewToken("legion", c.Issue, role)
@@ -485,29 +485,23 @@ func TestDeploymentReviewRolesRelaunchAtTheNewReviewHead(t *testing.T) {
 	}
 }
 
-// A role of type review the claim's issue's plan defines is a review role of its machine, as a
-// deployment's is (Deps.RoleCommits, read for the claim's issue): its launch records the head it
-// was given (Claim.ReviewLaunchHead), and a task sent once the record holds another head relaunches
-// it at that head first, on its session. Where the plan and the deployment define one name, the
-// plan's type decides, both ways: the plan's testing role over the deployment's review role of its
-// name records no head, and its task goes to the process it runs. The role's definition is read
-// once for each launch.
+// A role of type review the claim's issue's plan defines is a review role of its machine
+// (Deps.RoleCommits, read for the claim's issue): its launch records the head it was given
+// (Claim.ReviewLaunchHead), and a task sent once the record holds another head relaunches it at
+// that head first, on its session. The plan's role of type testing records no head, and its task
+// goes to the process it runs. The role's definition is read once for each launch.
 func TestAPlanReviewRoleRelaunchesAtTheNewReviewHead(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name              string
-		deployed, planned plan.Type
-		reviews           bool
+		name    string
+		planned plan.Type
+		reviews bool
 	}{
-		{name: "a review role of the plan alone", planned: plan.TypeReview, reviews: true},
-		{name: "the plan's review role over the deployment's testing role", deployed: plan.TypeTesting, planned: plan.TypeReview, reviews: true},
-		{name: "the plan's testing role over the deployment's review role", deployed: plan.TypeReview, planned: plan.TypeTesting},
+		{name: "a review role of the plan", planned: plan.TypeReview, reviews: true},
+		{name: "a testing role of the plan", planned: plan.TypeTesting},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			deployment := plan.Deployment{Roles: plan.BuiltinRoles()}
-			if tc.deployed != "" {
-				deployment.Roles["critic"] = plan.RoleDef{Name: "critic", Type: tc.deployed}
-			}
 			var reads atomic.Int32
 			read := func(_ context.Context, issue string, role claim.Role) (plan.PlanRole, bool, error) {
 				reads.Add(1)
@@ -576,6 +570,19 @@ func planCriticHarness(t *testing.T, deployment plan.Deployment, read func(conte
 	}
 	h.start(c)
 	return h, head
+}
+
+// planRolesCommits is a machine's reader of whether a role commits in its phase (Deps.RoleCommits)
+// over Legion's roles and the plan of issue, which defines each role of planned, of its type; no
+// other issue's plan defines any.
+func planRolesCommits(issue string, planned map[claim.Role]plan.Type) plan.RoleCommits {
+	return plan.Deployment{Roles: plan.BuiltinRoles()}.CommitsOf(func(_ context.Context, asked string, role claim.Role) (plan.PlanRole, bool, error) {
+		typ, defined := planned[role]
+		if asked != issue || !defined {
+			return plan.PlanRole{}, false, nil
+		}
+		return plan.PlanRole{Name: string(role), Type: typ}, true, nil
+	})
 }
 
 // A later version of the issue's plan changes the type of a role only once the task whose steps

@@ -455,7 +455,7 @@ func TestAnIssueWriteQueuesOneStateEventNamingEachFieldItMoved(t *testing.T) {
 // the route's `stepRole`.
 const stepRoleField = record.StateFieldStepRole
 
-// A move of a task from one step of a role the deployment defines to another, with the issue at
+// A move of a task from one step of a role the issue's plan defines to another, with the issue at
 // step before and after, moves no phase: the role of the running step is what Dispatch reads of
 // it, through the route's `stepRole` (metric 2 puts a step's hours on that role). So the write
 // queues one state change naming the step role alone, from the role the route served before the

@@ -21,7 +21,7 @@ var allWorkflowTriggers = []TriggerKind{
 // and a reviewer, one of a planner, an implementer and the owner's acceptance, one of an
 // implementer alone, three in another order than today's: a review before the test, the owner's
 // acceptance before the review, and a planner after the implementer, one of an implementer and a
-// role of the deployment, which runs as step, and one of an implementer and a reviewer that
+// role of the issue's plan, which runs as step, and one of an implementer and a reviewer that
 // another task needs, which does not merge: it ends at its review, with no retro, no merge and no
 // verifying.
 var testLines = [][]phase.Phase{
@@ -295,7 +295,7 @@ func TestTheTableOfALineInAnyOrderGoesBackByTheLine(t *testing.T) {
 	}
 }
 
-// Two steps of roles of the deployment both run as step, so the rows of a stored walk are keyed by
+// Two steps of roles of the issue's plan both run as step, so the rows of a stored walk are keyed by
 // the place: the line of `implementer checker linter` moves on from step 2 to step 3 and from
 // step 3 to its retro, a failed step goes back to each step before it (step 3 to step 2 and to
 // step 1, step 2 to step 1 alone), and a move back goes from step 3 to step 2. TableOf builds its
@@ -492,8 +492,8 @@ var awaitingChildrenIgnores = map[TriggerKind]string{
 	TriggerTesterFailed:        "the tester's completion of a phase the wait stopped is refused, HANDOFF_NOT_CURRENT_PHASE",
 	TriggerReviewApproved:      "a review GitHub records during the wait is recorded and starts no phase",
 	TriggerReviewRejected:      "a review GitHub records during the wait is recorded and starts no phase",
-	TriggerStepPassed:          "the completion of a step of a role the deployment defines, of a phase the wait stopped, is refused, HANDOFF_NOT_CURRENT_PHASE",
-	TriggerStepFailed:          "the completion of a step of a role the deployment defines, of a phase the wait stopped, is refused, HANDOFF_NOT_CURRENT_PHASE",
+	TriggerStepPassed:          "the completion of a step of a role the issue's plan defines, of a phase the wait stopped, is refused, HANDOFF_NOT_CURRENT_PHASE",
+	TriggerStepFailed:          "the completion of a step of a role the issue's plan defines, of a phase the wait stopped, is refused, HANDOFF_NOT_CURRENT_PHASE",
 	TriggerRetroCompleted:      "no retro runs before the parent is accepted, after its children",
 	TriggerPullRequestMerged:   "a merge during the wait is recorded on the pull request and read at the return",
 	TriggerChecksPassed:        "the checks' pass closes only an issue in verifying (judgeClose), and a parent in awaiting_children never stands there",

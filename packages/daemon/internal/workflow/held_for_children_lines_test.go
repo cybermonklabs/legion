@@ -700,7 +700,7 @@ func heldParentReaders() []heldParentReader {
 					for _, role := range roles {
 						for _, step := range steps {
 							answers = append(answers, fmt.Sprintf("%s ask of %s, %s %s: %q", ask.Role, ask.Phase, role, step,
-								leftMergeForwardAt(issue, s.standsAt(), false, &asked, h.r.engine.Deployment(), role, step, ask.Head, withdrawnAt{})))
+								leftMergeForwardAt(issue, s.standsAt(), false, &asked, role, step, ask.Head, withdrawnAt{})))
 						}
 					}
 				}
@@ -843,8 +843,9 @@ func heldParentReaders() []heldParentReader {
 						return nil, err
 					}
 					merged := h.pr(t)
-					_, _, fence, err := MergeForwardAt(ctx, h.r.engine.store, tx, h.r.engine.Deployment(), key, record.MergeForwardMessage{Repo: merged.Repo,
+					_, _, fence, err := MergeForwardAt(ctx, h.r.engine.store, tx, key, record.MergeForwardMessage{Repo: merged.Repo,
 						PullRequest: merged.Number, Role: role, Step: record.MergeForwardAsk, Head: ask.Head})
+
 					if err != nil {
 						return nil, err
 					}

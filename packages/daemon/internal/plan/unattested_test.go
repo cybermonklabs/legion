@@ -34,9 +34,11 @@ func unattestedReason(task, role string, at int) string {
 // attests.
 func TestUnattestedNamesAnImplementationTaskThatNoStepAttests(t *testing.T) {
 	t.Parallel()
-	d := withRole("checker", TypeTesting)
-	d.Roles["critic"] = RoleDef{Name: "critic", Type: TypeReview}
-	d.Roles["coder"] = RoleDef{Name: "coder", Type: TypeImplementation}
+	// checker, critic and coder are roles the plan defines, of the types testing, review and
+	// implementation: each case's plan holds their blocks.
+	withCheckers := func(p Plan) Plan {
+		return definingRole(definingRole(definingRole(p, "checker", TypeTesting), "critic", TypeReview), "coder", TypeImplementation)
+	}
 	refused := func(task, role string, at int) Refusal {
 		return Refusal{Task: task, Reason: unattestedReason(task, role, at)}
 	}
@@ -76,7 +78,7 @@ func TestUnattestedNamesAnImplementationTaskThatNoStepAttests(t *testing.T) {
 			want: []Refusal{refused("a", "implementer", 1)}},
 		{name: "a planner after the implementer", plan: oneTask("a", "implementer planner"), want: []Refusal{refused("a", "implementer", 1)}},
 		{name: "a tester before the implementer", plan: oneTask("a", "tester implementer"), want: []Refusal{refused("a", "implementer", 2)}},
-		{name: "a role of the deployment of the type review before the implementer", plan: oneTask("a", "critic implementer"),
+		{name: "a role the plan defines of the type review before the implementer", plan: oneTask("a", "critic implementer"),
 			want: []Refusal{refused("a", "implementer", 2)}},
 		{name: "a role of the type testing of the key owner", plan: oneTask("a", "implementer checker:owner"),
 			want: []Refusal{refused("a", "implementer", 1)}},
@@ -109,8 +111,8 @@ func TestUnattestedNamesAnImplementationTaskThatNoStepAttests(t *testing.T) {
 		{name: "a tester after the implementer", plan: oneTask("a", "implementer tester")},
 		{name: "a reviewer after the implementer", plan: oneTask("a", "implementer reviewer")},
 		{name: "a reviewer after a planner and the implementer", plan: oneTask("a", "planner implementer reviewer acceptance:owner")},
-		{name: "a role of the deployment of the type testing after the implementer", plan: oneTask("a", "implementer checker")},
-		{name: "a role of the deployment of the type review after the implementer", plan: oneTask("a", "implementer critic")},
+		{name: "a role the plan defines of the type testing after the implementer", plan: oneTask("a", "implementer checker")},
+		{name: "a role the plan defines of the type review after the implementer", plan: oneTask("a", "implementer critic")},
 		{name: "a role of the plan of the type review after the implementer",
 			plan: withRoleBlock(oneTask("a", "implementer auditor"), PlanRole{Name: "auditor", Type: TypeReview})},
 		{name: "a tester that shares the implementer's key", plan: oneTask("a", "implementer:k tester:k")},
@@ -133,7 +135,7 @@ func TestUnattestedNamesAnImplementationTaskThatNoStepAttests(t *testing.T) {
 		{name: "a task of a sub-owner", plan: Plan{Tasks: []Task{{ID: "f", Owner: "architect"}}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := Unattested(tc.plan, d); !reflect.DeepEqual(got, tc.want) {
+			if got := Unattested(withCheckers(tc.plan), builtin); !reflect.DeepEqual(got, tc.want) {
 				t.Fatalf("Unattested =\n%+v\nwant\n%+v", got, tc.want)
 			}
 		})
@@ -273,17 +275,17 @@ func TestUnattestedSinceRefusesANewTaskNoStepAttestsAndWarnsOfOneInForce(t *test
 }
 
 // The engine judges a step's attestation at the type stored with the step (record.AttestingStep),
-// and a deployment can give a role another type after a step of it is stored. UnattestedSince
-// judges each step at the type the workflow runs it at: the plan in force at its stored types
-// (held), the steps the version keeps at theirs (kept), and only the steps it writes at the type
-// the roles give now. So a task the version leaves as it was is never refused: it is warned of
-// where its stored checker attests nothing, whatever checker's type is now; and a task whose steps
-// the version changes is written anew, and refused where checker's type now attests nothing. A
-// task b the version keeps, whose stored checker step of the type planning reads a, attests nothing
-// even where checker is of the type review now, so a version that takes a's reviewer off refuses
-// a. The faults are a split that judges every step at the roles' types, and one that reads the
-// stored types of the plan in force alone; the controls are each case at the other type, and b
-// stored at the type review, which attests a.
+// and a later version of the plan can give a role another type after a step of it is stored.
+// UnattestedSince judges each step at the type the workflow runs it at: the plan in force at its
+// stored types (held), the steps the version keeps at theirs (kept), and only the steps it writes
+// at the type the roles give now. So a task the version leaves as it was is never refused: it is
+// warned of where its stored checker attests nothing, whatever checker's type is now; and a task
+// whose steps the version changes is written anew, and refused where checker's type now attests
+// nothing. A task b the version keeps, whose stored checker step of the type planning reads a,
+// attests nothing even where checker is of the type review now, so a version that takes a's
+// reviewer off refuses a. The faults are a split that judges every step at the roles' types, and
+// one that reads the stored types of the plan in force alone; the controls are each case at the
+// other type, and b stored at the type review, which attests a.
 func TestUnattestedSinceJudgesEachStepAtTheTypeTheWorkflowRunsItAt(t *testing.T) {
 	t.Parallel()
 	attests := func(typ Type) bool { return typ == TypeTesting || typ == TypeReview }
@@ -291,29 +293,28 @@ func TestUnattestedSinceJudgesEachStepAtTheTypeTheWorkflowRunsItAt(t *testing.T)
 	for _, stored := range types {
 		for _, now := range types {
 			t.Run(fmt.Sprintf("checker stored at %s, of the type %s now", cmpOr(string(stored), "none"), cmpOr(string(now), "none")), func(t *testing.T) {
-				d := withRole("checker", now)
+				checker := func(steps string) Plan { return definingRole(oneTask("a", steps), "checker", now) }
 				held := StepTypes{"a": {TypeImplementation, stored}}
-				inForce := oneTask("a", "implementer checker")
-				refused, warned := UnattestedSince(oneTask("a", "implementer checker"), inForce, d, held, held)
+				inForce := checker("implementer checker")
+				refused, warned := UnattestedSince(checker("implementer checker"), inForce, builtin, held, held)
 				if len(refused) != 0 || (len(warned) == 0) != attests(stored) {
 					t.Fatalf("UnattestedSince of a task left as it was refused %+v and warned %+v, want none refused and a warning only where its stored checker attests nothing", refused, warned)
 				}
-				if refused, _ := UnattestedSince(oneTask("a", "implementer checker planner"), inForce, d, held, nil); attests(now) == (len(refused) != 0) {
+				if refused, _ := UnattestedSince(checker("implementer checker planner"), inForce, builtin, held, nil); attests(now) == (len(refused) != 0) {
 					t.Fatalf("UnattestedSince of a task whose steps changed refused %+v, want a refusal only where checker attests nothing now", refused)
 				}
 			})
 		}
 	}
-	d := withRole("checker", TypeReview)
 	both := func(aSteps string) Plan {
 		p := Plan{Tasks: []Task{oneTask("a", aSteps).Tasks[0], oneTask("b", "checker").Tasks[0]}}
 		p.Tasks[1].Needs = []string{"a"}
-		return p
+		return definingRole(p, "checker", TypeReview)
 	}
 	inForce, given := both("implementer reviewer"), both("implementer")
 	for _, bType := range []Type{TypePlanning, TypeReview} {
 		held := StepTypes{"a": {TypeImplementation, TypeReview}, "b": {bType}}
-		refused, warned := UnattestedSince(given, inForce, d, held, StepTypes{"b": held["b"]})
+		refused, warned := UnattestedSince(given, inForce, builtin, held, StepTypes{"b": held["b"]})
 		var want []Refusal
 		if !attests(bType) {
 			want = []Refusal{{Task: "a", Reason: unattestedReason("a", "implementer", 1)}}

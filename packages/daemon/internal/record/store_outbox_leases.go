@@ -259,7 +259,7 @@ func (s *Postgres) ClearStartFailure(ctx context.Context, tx pgx.Tx, project, is
 }
 
 // RecordRefusedStart records why the engine queued no start of an owed step (the workflow's
-// refuseLostStart: the deployment no longer defines its role or model), against that step's owed
+// refuseLostStart: the deployment no longer lists its model), against that step's owed
 // effect at the obligation's generation, as the start error StartFailure reads and the obligation's
 // end clears. It answers whether it wrote the row: a refusal already recorded for that owed start
 // writes nothing, so its caller tells the controller once.

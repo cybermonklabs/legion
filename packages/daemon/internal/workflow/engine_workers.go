@@ -121,7 +121,7 @@ type claimTarget struct {
 //
 // A claim can also come up after this read: a start already past its fences when the request's
 // fact commits brings its claim up later, with no row of its own. So each role the issue can hold
-// (record.IssueRoles over its phases rows: Legion's own and each role of the deployment or plan
+// (record.IssueRoles over its phases rows: Legion's own and each role of the plan
 // that ran on it) reaches each of its worker claims (roleWorkers: the claim of each open run the
 // role works, else the role's own) that is none of the stored claims and none of except, by that
 // worker claim, named only where it is not the role's own token (record.SuperviseClaimNamed). An

@@ -2,7 +2,6 @@ package api
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -361,7 +360,7 @@ func valueStripCases() map[string]valueStripCase {
 		// enum of `suspended` and `failed` and refuses the whole body for the `retired` of
 		// version.go's 56. Every entry of Legion's roles whose state that process knows stays, in
 		// the order the report named it. A pod this far back is below deploymentRolesContract too,
-		// so an entry of a role of the deployment goes. The field is older than the floor, so the
+		// so an entry of a role of the issue's plan goes. The field is older than the floor, so the
 		// case names no value that arrived with it.
 		droppedStrandedState: {
 			state: populatedState, low: treeContract, high: fixAttemptsContract,
@@ -1580,7 +1579,7 @@ func TestTheExemptionsFromTheStaleRefusalStandWithAHeader(t *testing.T) {
 		{
 			name: "a claim whose launch installs no plugin",
 			harness: func(t *testing.T) *harness {
-				return newNoInstallHarness(t, func(_ context.Context, c supervise.Claim) (bool, error) { return c.Role == claim.RoleImplementer, nil })
+				return newNoInstallHarness(t, func(c supervise.Claim) bool { return c.Role == claim.RoleImplementer })
 			},
 		},
 		{

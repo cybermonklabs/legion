@@ -404,7 +404,7 @@ type roleOverlays struct {
 // that declares two arms naming overlays passes that role one value per arm, and each is read on
 // its own — the union of two arms is a configuration no launch produces. The probe loads no
 // settings, so the flag knows a role by its name alone: a name of the role grammar (claim.IsRole:
-// one of Legion's or a role the deployment defines) or the controller. Any other name, and a file
+// one of Legion's or a role an issue's plan defines) or the controller. Any other name, and a file
 // that is not an absolute path, are refused as the flag is read.
 type roleConfigFilesFlag []roleOverlays
 

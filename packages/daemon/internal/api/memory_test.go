@@ -127,7 +127,7 @@ var (
 // whose claims record a contract below memoryContract is served issues with only the keys the last
 // strict reader before it knows, and the rest of the body as it is, save that, being below
 // deploymentRolesContract too, it is served an issue at step as implementing and no claim or wake
-// of a role of the deployment. The downgrades this case walks
+// of a role of the issue's plan. The downgrades this case walks
 // compose, band by band, as the rows of the table below say, the line-kind value strip
 // (withoutWaitingOnIssue) finding nothing to take here: each pod of this case records one
 // contract, so a word of 85 is admitted or has left with its band, and the fixture stands no
@@ -279,7 +279,7 @@ func TestTheStateRouteServesAPodItsPluginContractsIssues(t *testing.T) {
 		// `priority` (priorityContract), the contract that added both, so a pod at it is served
 		// the keys and every pod below it is not.
 		priority bool
-		// roles is whether the caller is served the roles a deployment defines: the phase step,
+		// roles is whether the caller is served the roles the issues' plans define: the phase step,
 		// the issues' stepRole, and the stranded claims, waiting wakes and pause stops of such a
 		// role (deploymentRolesContract). A caller below it is served the step issue as at work.
 		// No pod's claims place a caller at it (callerKind.reaches), so the rows served it are the
@@ -543,7 +543,7 @@ func TestTheStateRouteServesAPodItsPluginContractsIssues(t *testing.T) {
 			// Nothing else of the body differs: it is the full state with the stripped keys gone,
 			// `wakesWaiting` among them where the caller is below contract 53, since the reader
 			// before it refuses that key empty as surely as filled (withoutWakesWaiting), and with
-			// the roles of the deployment taken out where the caller is below
+			// the roles of the issue's plan taken out where the caller is below
 			// deploymentRolesContract (servedWithoutDeploymentRoles). The
 			// `contract` mark is read apart and taken out of both: it is the one key the
 			// caller's own recorded contract decides rather than the state, and the baseline,

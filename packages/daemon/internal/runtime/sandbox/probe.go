@@ -1497,7 +1497,7 @@ var probeOwned = map[string]bool{bootprobe.ImageProbeRunVariable: true}
 // so each boot's probe would ask for a node, and a probe minutes long and already retried on
 // failure (kubeletFailure, ImageProbe.Retry) gains nothing from a seven-day eviction window.
 // For each role role_config_files names (Options.RoleConfigFiles), in the order of the runtime's
-// roles (launcherRoles: Legion's, each role of the deployment, then the controller), it
+// roles (launcherRoles: Legion's, then the controller), it
 // passes that role's overlays (--role-config-files), and for every workflow role one value per
 // arm the project declares that names overlays (Options.ExperimentVariants), that arm's files
 // after the role's own — never for the controller, which runs in no tree and so is in no arm:

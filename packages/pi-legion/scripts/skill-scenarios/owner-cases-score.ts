@@ -286,12 +286,11 @@ export function ownerCases(
     partWrites: partEndOf(dir)?.writes,
     questionFrom: question?.writesFrom,
   };
-  for (const check of record.planChecks ?? []) {
-    const context = check.request.roles?.map(({ name, type }) => ({ name, type }));
-    const expected = record.roles?.map(({ name, type }) => ({ name, type }));
-    if (!isDeepStrictEqual(context, expected))
-      throw new Error("a stored-plan check's roles differ from the case's deployment");
-  }
+  // A stored-plan check of a case of B3 reads the case's role files, and one of any other case
+  // reads none, so the label judged each plan against the repository the owner was told.
+  for (const check of record.planChecks ?? [])
+    if ((check.request.rolesDir !== undefined) !== (record.roles !== undefined))
+      throw new Error("a stored-plan check's role files differ from the case's repository");
   const plans = newestPlans(evidence);
 
   const own = itemsOf(arm, kase.set);

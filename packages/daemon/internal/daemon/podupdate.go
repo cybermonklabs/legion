@@ -34,8 +34,8 @@ const callerPodUpdate = "pod_update"
 // pod's disk with everything unpushed on it. A pod whose drift is only of kinds its roles keep
 // working under (runtime.DriftKind's Drains: the image, the reservation, the operator's volumes and
 // mounts, the disk, the sandbox, a role's overlays, the leak check digest, an owner newly served,
-// the roles of the deployment it was built without) keeps working, however old, until a release of
-// it (dispatch://INFRA-4754). For a kind that breaks it — the account, the enrollment, the
+// the slots of the issue's plan it was built without) keeps working, however old, until a release
+// of it. For a kind that breaks it — the account, the enrollment, the
 // exchange identity, the session store, a gh layout from before contract 152, an unreadable shape
 // record, a contract below the floor, a pod made below the workspace-merged-heads entry whose
 // issue's record names a merged head (mergedHeadsDrift) — and for a start or a claim of a role
@@ -5344,7 +5344,7 @@ type podDrift struct {
 // process there is, read for the claim's own role: the runtime refused that claim's launch because
 // the pod lacks the exchange identity a pod built now carries, drift PodDrift reports of the pod
 // of a kind that breaks it (runtime.DriftExchangeIdentity), or because the pod was built before
-// the deployment defined the claim's role (runtime.AwaitsPodUpdate), which PodDrift reads for that
+// the issue's plan named the claim's role (runtime.AwaitsPodUpdate), which PodDrift reads for that
 // role as a reason of runtime.DriftRoles, a kind that drains and that a start waits on. Either way
 // the round opens over it, the second only where no decline of the pod holds that round back
 // (podKeepStands), as for a start that waits on its row.
@@ -5463,7 +5463,7 @@ func (s *supervision) planSlotsDrift(ctx context.Context, issue, podUID string) 
 }
 
 // startsWaitingForPod is, for each issue of the project, the starts that wait for the issue's pod:
-// a start of a role the pod was built before the deployment defined, or whose claim runs in a slot
+// a start of a role the pod was built before the issue's plan named, or whose claim runs in a slot
 // the pod was built without, each role once for each claim its starts name, in the order their
 // rows were queued,
 // each with when its wait began (record.Store.StartsWaitingForPodSince: a supervise start row
@@ -5513,7 +5513,7 @@ func (s *supervision) waitingStartDrift(issue, pod string, waiting []record.Wait
 // numbered own-role slot or a legacy or injected alias. A start in a slot of another name whose
 // role's read failed adds no reason of the first kind (podPlanRoles.judged); a start in its role's
 // own slot needs no read. After it comes one where the start's role is a review role on the issue
-// (podPlanRoles.reviews: a role of type review the deployment or the issue's plan defines) and
+// (podPlanRoles.reviews: a role of type review the issue's plan defines) and
 // the runtime still says the issue's live pod is pod and lacks the role-init that prepares its
 // recorded review commits, with the runtime's one reason for it (reviewCommitsLack). A
 // start of which the pod lacks nothing, its review commits among them, answers none. It is the one
@@ -5585,7 +5585,7 @@ type podPlanRoles struct {
 	unread map[claim.Role]bool
 	// reviews is each role of a waiting start or of a claim the reading is asked for that reviews a
 	// recorded head on the issue, by the definition the issue's plan in force gives it, else the
-	// deployment's or Legion's (stepplan.Deployment.ReviewsRecordedHead), asked only where the
+	// built-in definition (stepplan.Deployment.ReviewsRecordedHead), asked only where the
 	// issue's live pod lacks the role-init that prepares that role's recorded review commits: such
 	// a start or claim waits on that pod (reviewCommitsLack). A role whose read failed is not in it.
 	reviews map[claim.Role]bool
@@ -5626,8 +5626,8 @@ func (p podPlanRoles) err() error {
 func (s *supervision) readPodPlanRoles(ctx context.Context, issue string, waiting []record.WaitingStart, claims []claim.Role) podPlanRoles {
 	plans := podPlanRoles{planned: map[claim.Role]bool{}, unread: map[claim.Role]bool{}, reviews: map[claim.Role]bool{}}
 	podReviews, _ := s.runtime.(runtime.IssuePodReviewCommits)
-	// deployment is the deployment's roles (config.Config.Deployment), built at the first role this
-	// reading judges, and once for the reading.
+	// deployment is Legion's roles as the settings give them (config.Config.Deployment), built at
+	// the first role this reading judges, and once for the reading.
 	var deployment *stepplan.Deployment
 	read := func(role claim.Role, otherSlot bool) {
 		if _, asked := plans.planned[role]; asked || plans.unread[role] {

@@ -527,7 +527,7 @@ func implementerRow(at core.Time) Row {
 		Record: "rec-impl", Version: 1, Report: implBody, Session: "s-impl", Completed: at}
 }
 
-// auditing is task b of LEG-7, whose first step runs as step by a role the deployment defines, with
+// auditing is task b of LEG-7, whose first step runs as step by a plan-defined role, with
 // no step of the type implementation before it.
 func auditing() State {
 	return with(atTesting(), func(s *State) {

@@ -63,9 +63,7 @@ describe("role token grammar", () => {
     );
   });
 
-  // A token's last part, the agent's name, is read by its fields since the roles of a deployment
-  // (the deployment roles' contract entry), so a token that ends in no Legion role but in a name of
-  // the step grammar, `operator`, parses with that name as its `role`.
+  // The last field of an issue's token can be a plan role, such as `operator`.
   test("rejects a token for another project, the controller as an issue's role, or a role outside the grammar", () => {
     expect(parseRoleToken("other", controllerToken("omp"))).toBeUndefined();
     expect(parseRoleToken("omp", "legion-omp-legion-42-operator")).toEqual({
@@ -78,7 +76,7 @@ describe("role token grammar", () => {
     expect(parseRoleToken("omp", "legion-omp-legion-42-")).toBeUndefined();
   });
 
-  test("a role token of a deployment role parses by its fields", () => {
+  test("a role token of a role of the issue's plan parses by its fields", () => {
     expect(parseRoleToken("acme", "legion-acme-acme-1-code-checker")).toEqual({
       project: "acme",
       issue: "ACME-1",
@@ -102,8 +100,7 @@ describe("isStepRole", () => {
     }
   });
 
-  // A role of a deployment may take no name an issue pod uses for itself: the Go daemon's loader
-  // refuses each (claim.PodNames), so no claim of such a role exists.
+  // A plan role cannot use a name the issue pod reserves for itself.
   test.each([
     "launcher",
     "legion-testpg",

@@ -1791,7 +1791,7 @@ func TestAnIssueWithNoPlanRowsServesTheWaitOfThePhaseItStandsIn(t *testing.T) {
 }
 
 // The served issue names each start whose row waits because the issue's pod was built before the
-// deployment defined its role, by the role of its step and the token of the claim it starts: such a
+// issue's plan named its role, by the role of its step and the token of the claim it starts: such a
 // start has no claim to show among `workers`, and its row waits on its backoff, which no other part
 // of the state lists. An issue with no such start names none, and its JSON holds no such key.
 func TestTheServedIssueNamesTheStartThatWaitsForItsPod(t *testing.T) {

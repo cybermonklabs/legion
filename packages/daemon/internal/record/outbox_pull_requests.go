@@ -173,12 +173,12 @@ const (
 // one list MergeForwardWorker reads for the hold and the landed and a row is validated against
 // (validateOutboxPayload), a merge-forward message by its step and the dropped merge forward a
 // phase-ended message names by the ask. The ask, the hold, the landed and the withdrawal also go
-// to a role the deployment or the plan defines: the ask and the withdrawal to the agent of a step
+// to a role the issue's plan defines: the ask and the withdrawal to the agent of a step
 // of the type implementation whose role has another name than implementer (workflow's
 // implementationAgent), which a role's name alone does not tell, and the hold and the landed to the
 // worker of a step that runs as step, which reads the head as the tester and the reviewer do.
 func MergeForwardReaches(step MergeForwardStep, role claim.Role) bool {
-	if (step == MergeForwardAsk || step == MergeForwardHold || step == MergeForwardLanded || step == MergeForwardWithdrawn) && claim.IsDeploymentRole(role) {
+	if (step == MergeForwardAsk || step == MergeForwardHold || step == MergeForwardLanded || step == MergeForwardWithdrawn) && claim.IsPlanRoleName(role) {
 		return true
 	}
 	return slices.Contains(mergeForwardRoles[step], role)
@@ -194,7 +194,7 @@ func MergeForwardReaches(step MergeForwardStep, role claim.Role) bool {
 // mergeForwardLanded): each goes to the worker of the phase it names, and to no other role. A row
 // of either is validated against the phase it names alone (validateOutboxPayload), which holds no
 // issue and no run: outside step its role must be one whose step runs as that phase (roleRunsAs),
-// and at step a role the deployment defines.
+// and at step a role the issue's plan defines.
 func MergeForwardWorker(step MergeForwardStep, issue Issue, runs []Run, task string, at phase.Phase) (claim.Role, bool) {
 	worker := issue.RunWorkerAt(runs, task, at)
 	return worker, MergeForwardReaches(step, worker)
@@ -452,7 +452,7 @@ func mergeForwardReason(why ConflictWhy, base string, checks []string) string {
 // daemon asks the role whose merge it is where the next step needs it.
 //
 // reviews says whether p.Role is a review role on issue: the reviewer, or a role of type review
-// the deployment or the issue's plan defines (plan.RoleCommits.ReviewsRecordedHead, which the
+// the issue's plan defines (plan.RoleCommits.ReviewsRecordedHead, which the
 // daemon's delivery reads for the issue, since this package holds no deployment). A review role's
 // hold says that the daemon starts its process again at the new head, and its landed and review
 // read the recorded head (readMerge), as the reviewer's do.

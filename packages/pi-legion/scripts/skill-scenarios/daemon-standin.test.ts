@@ -3,7 +3,7 @@
 // daemon-standin-harness.ts.
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { randomUUID } from "node:crypto";
-import { existsSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import {
   LegionErrorResponse,
@@ -13,12 +13,15 @@ import {
 } from "@legion/contracts/legion-api";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { skipWithout } from "@legion/test-fixtures/host-tools";
+import { loopbackHost } from "@legion/test-fixtures/loopback-host";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import {
   grant,
   lineOf,
   logLines,
+  OWN_CONTRACT,
   PROJECT,
+  plantLabel,
   post,
   REPO,
   refused,
@@ -29,6 +32,7 @@ import {
   withStandin,
 } from "./daemon-standin-harness";
 import { worldIssueKey } from "./rig-world";
+import { PlanRequest } from "./scored-runs-contracts";
 
 // Each row starts a Bun process; the phase worker also uses Go to read its role's phase.
 setDefaultTimeout(60_000);
@@ -254,10 +258,10 @@ const UNREADABLE: readonly {
   readonly args: (file: string) => string[];
 }[] = [
   {
-    what: "a --roles file of malformed JSON",
-    option: "--roles",
+    what: "an --issues file of malformed JSON",
+    option: "--issues",
     text: "[{",
-    args: (file) => ["--roles", file],
+    args: (file) => ["--issues", file],
   },
   {
     what: "a missing --dispatch token file",
@@ -283,6 +287,148 @@ for (const row of UNREADABLE)
     expect(result.stderr).toContain(file);
     expect(existsSync(path.join(dir, "daemon.log"))).toBe(false);
   });
+
+// Catches: a directory of role files the label's plan-check could not read from the run's own
+// directory, named by a relative path, taken by the stand-in.
+test("a --roles directory named by a relative path is refused with exit 2 before the stand-in listens", () => {
+  const dir = freshDir();
+  const result = refused(dir, [
+    PROJECT,
+    worldIssueKey(7),
+    "architect",
+    ...REPO,
+    "implementing",
+    "--roles",
+    ".legion/roles",
+  ]);
+  expect(result.code).toBe(2);
+  expect(result.stderr).toContain("--roles .legion/roles");
+});
+
+test("register_plan passes an optional rolesDir to the label and reports an unsupported field as a check failure", async () => {
+  const rolesDir = path.join(freshDir(), ".legion", "roles");
+  mkdirSync(rolesDir, { recursive: true });
+  writeFileSync(
+    path.join(rolesDir, "security-reviewer.md"),
+    "---\ntype: review\n---\nCheck refusals.\n"
+  );
+  const issue = worldIssueKey(7);
+  const artifactId = randomUUID();
+  const route = `/api/v1/artifacts/${artifactId}`;
+  const markdown = ':::plan_task{#a steps="implementer security-reviewer"}\nCheck refusals.\n:::';
+  const dispatch = Bun.serve({
+    hostname: loopbackHost(),
+    port: 0,
+    fetch(request) {
+      const { pathname, search } = new URL(request.url);
+      if (request.method === "GET" && pathname === route && search === "")
+        return Response.json({ issue_key: issue, approval: { latest_version: 1 } });
+      if (
+        request.method === "GET" &&
+        pathname === `${route}/versions/1` &&
+        search === "?blocks=true"
+      )
+        return Response.json({
+          markdown,
+          number: 1,
+          blocks: [
+            {
+              id: "a",
+              type: "plan_task",
+              from: 0,
+              to: markdown.length,
+              attributes: [
+                { name: "steps", value: "implementer security-reviewer", kind: "string" },
+              ],
+            },
+          ],
+        });
+      return new Response(null, { status: 404 });
+    },
+  });
+  try {
+    for (const directory of [undefined, rolesDir]) {
+      const dir = freshDir();
+      const { label, entryDir } = plantLabel(dir, OWN_CONTRACT);
+      const request: PlanRequest = {
+        artifactId,
+        version: 1,
+        latestVersion: 1,
+        blocks: [
+          {
+            id: "a",
+            type: "plan_task",
+            attributes: { steps: "implementer security-reviewer" },
+            text: "Check refusals.",
+          },
+        ],
+        ...(directory === undefined ? {} : { rolesDir: directory }),
+      };
+      const answer = { status: 200, body: '{"taken":true}' };
+      writeFileSync(
+        path.join(entryDir, "planted-feature-answers.json"),
+        JSON.stringify({ plans: [{ request, answer }] })
+      );
+      await withStandin(
+        dir,
+        [
+          PROJECT,
+          issue,
+          "architect",
+          ...REPO,
+          "planning",
+          "--label",
+          label,
+          "--dispatch",
+          dispatch.url.origin,
+          ...(directory === undefined ? [] : ["--roles", directory]),
+        ],
+        async (standin) => {
+          const claim = await register(standin);
+          const accepted = await post(standin, "/legion/v1/plans/register", {
+            grantId: await grant(standin, claim),
+            issue,
+            artifactId,
+            version: 1,
+          });
+          expect({ status: accepted.status, body: await accepted.text() }).toEqual(answer);
+          expect(
+            PlanRequest.parse(
+              JSON.parse(readFileSync(path.join(entryDir, "feature-requests.jsonl"), "utf8"))
+            )
+          ).toEqual(request);
+
+          if (directory !== undefined) {
+            writeFileSync(
+              path.join(entryDir, "label-texts.sh"),
+              [
+                "#!/usr/bin/env bash",
+                'jq -e \'has("rolesDir")\' "$2" >/dev/null || exit 2',
+                "echo 'json: unknown field \"rolesDir\"' >&2",
+                "echo FAIL >&2",
+                "exit 1",
+                "",
+              ].join("\n")
+            );
+            const refused = await post(standin, "/legion/v1/plans/register", {
+              grantId: await grant(standin, claim),
+              issue,
+              artifactId,
+              version: 1,
+            });
+            expect(refused.status).toBe(500);
+            expect(LegionErrorResponse.parse(await refused.json())).toMatchObject({
+              code: "PLAN_CHECK_FAILED",
+              error: expect.stringContaining('unknown field "rolesDir"'),
+            });
+          }
+        }
+      );
+    }
+  } finally {
+    await dispatch.stop(true);
+  }
+});
 
 // Catches: tasks/stop, release_children (its route is POST /legion/v1/waves/release) or
 // gates/register answered 404, answered with something other than {}, or logged without its body,
