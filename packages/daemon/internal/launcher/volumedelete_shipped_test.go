@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 )
@@ -22,11 +23,16 @@ func TestTheShippedDeletersRemovalFollowsNoLinkIntoTheVolume(t *testing.T) {
 	f.useVolume(steady(90))
 	f.setSettings(trimSettings())
 
-	raceSwaps(t, racedVictim(f), workspace, 3, 8, at, func(_ int, swapped <-chan bool) bool {
+	raceSwaps(t, racedVictim(f), workspace, 3, 8, at, func(_ int, gate *swapGate, swapped <-chan bool) bool {
+		made := false
+		endSwap := sync.OnceFunc(func() {
+			gate.close()
+			made = <-swapped
+		})
 		tr := f.trimmer()
-		tr.removals = startRemover(&pidGuard{}, false, deleter)
+		tr.removals = gatedRemovals(startRemover(&pidGuard{}, false, deleter), gate, endSwap)
 		_ = tr.sweep(context.Background(), *trimSettings(), steady(90)(0))
-		made := <-swapped
+		endSwap()
 		assertBaitHeld(t, bait, fmt.Sprintf("the shipped deleter's removal followed a link a role left where a subdirectory of the entry stood, into %s", workspace))
 		return made
 	})

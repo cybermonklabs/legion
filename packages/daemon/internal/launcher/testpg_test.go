@@ -392,12 +392,16 @@ func newScriptPGFixture(t *testing.T) scriptPGFixture {
 		t.Fatal(err)
 	}
 	r.fake(t, "psql", `
-for sql do :; done
+previous= sql=
+for arg do previous=$sql; sql=$arg; done
 case $sql in
   "$SERVING_SQL")
     if [ "$TARGET" != serving ] && [ ! -f "$FIXTURE_DIR/granted" ]; then exit 1; fi
     operation=serving ;;
   "$GRANT_SQL") operation=grant ;;
+  -)
+    [ "$previous" = -f ] || exit 0
+    operation=grant ;;
   "$ROLE_EXISTS_SQL" | "$DATABASE_EXISTS_SQL") printf '1\n'; exit 0 ;;
   *) exit 0 ;;
 esac
@@ -407,7 +411,25 @@ if [ "$TARGET" = "$operation" ]; then
 fi
 case $operation in
   serving) printf 't\n' ;;
-  grant) : > "$FIXTURE_DIR/granted" ;;
+  grant)
+    if [ "$sql" = - ] && ! awk -v grant="$GRANT_SQL;" '
+      !depth && /^[[:space:]]*--/ { next }
+      {
+        rest = $0
+        while (match(rest, /\/\*|\*\//)) {
+          depth += substr(rest, RSTART, RLENGTH) == "/*" ? 1 : -1
+          invalid = invalid || depth < 0
+          rest = substr(rest, RSTART + RLENGTH)
+        }
+      }
+      !depth && previous == "\\connect template1" && $0 == grant { granted = 1 }
+      { previous = depth ? "" : $0 }
+      END { exit (invalid || depth || !granted) }
+    '; then
+      printf '%s\n' "startup SQL did not grant usage on schema pg_toast in template1" >&2
+      exit 1
+    fi
+    : > "$FIXTURE_DIR/granted" ;;
 esac
 `)
 	r.fake(t, "pg_isready", `
@@ -420,6 +442,9 @@ if [ "$attempt" -le "$PROBE_FAILURES" ]; then
 fi
 `)
 	r.fake(t, "stat", `
+if [ "$#" -ne 4 ] || [ "$1" != -c ] || [ "$2" != %s ] || [ "$3" != -- ] || [ "$4" != "$FIXTURE_LOG" ]; then
+  PATH="${REAL_STAT%/*}" exec stat "$@"
+fi
 size=$("$REAL_STAT" "$@") || exit
 count stat
 if [ "$attempt" -eq 1 ] && [ -n "$STAT_FIRST_LESS" ]; then size=$((size - STAT_FIRST_LESS)); fi
@@ -465,7 +490,18 @@ func (r scriptPGFixture) run(t *testing.T, directGrant bool, command string, env
 	cmd := exec.CommandContext(ctx, r.script, command)
 	user, database := scriptPGDSNNames(t)
 	if directGrant {
-		cmd = exec.CommandContext(ctx, "sh", "-c", `script=$1; set -- stop; . "$script"; need_dsn; super -d template1 -c "grant usage on schema pg_toast to $user"`, "sh", r.script)
+		source, err := os.ReadFile(r.script)
+		if err != nil {
+			t.Fatal(err)
+		}
+		definitions, _, found := strings.Cut(string(source), "\ncase ${1:-} in\n")
+		if !found {
+			t.Fatalf("%s has no command dispatcher", r.script)
+		}
+		cmd = exec.CommandContext(ctx, "sh", "-c", definitions+`
+need_dsn
+super -d template1 -c "grant usage on schema pg_toast to $user"
+`)
 	}
 	cmd.WaitDelay = procgroup.WaitDelayNow()
 	realStat, err := exec.LookPath("stat")

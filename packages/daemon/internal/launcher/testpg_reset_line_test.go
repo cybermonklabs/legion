@@ -2,23 +2,25 @@ package launcher
 
 import (
 	"cmp"
+	"context"
 	"fmt"
 	"math/rand/v2"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 const pgDiskFillRows = 10000
 
 func (r *pgDiskRig) fill(t *testing.T, name string, steps int) {
 	t.Helper()
-	sql := fmt.Sprintf("create table tpg_fill (n integer) with (autovacuum_enabled = false); insert into tpg_fill select generate_series(1, %d)", steps*pgDiskFillRows)
-	if _, err := r.psql(sql, r.databaseDSN(name)); err != nil {
-		t.Fatal(err)
-	}
+	r.setup(t, r.databaseDSN(name), "create table tpg_fill (n integer) with (autovacuum_enabled = false)",
+		fmt.Sprintf("insert into tpg_fill select generate_series(1, %d)", steps*pgDiskFillRows))
 }
 
 type pgDiskDatabase struct {
@@ -28,21 +30,19 @@ type pgDiskDatabase struct {
 
 func (r *pgDiskRig) heldBySize(t *testing.T) []pgDiskDatabase {
 	t.Helper()
-	out, err := r.psql("select datname, pg_get_userbyid(datdba), size, pg_size_pretty(size) from (select datname, datdba, pg_database_size(oid) as size from pg_database where datname not in ('template0', 'template1')) as sized", r.superuserSocket()...)
+	conn := r.connect(t, r.superuserSocketDSN())
+	defer func() { _ = conn.Close(context.Background()) }()
+	rows, err := conn.Query(testwait.Context(t), "select datname, pg_get_userbyid(datdba), size, pg_size_pretty(size) from (select datname, datdba, pg_database_size(oid) as size from pg_database where datname not in ('template0', 'template1')) as sized")
 	if err != nil {
 		t.Fatal(err)
 	}
-	var held []pgDiskDatabase
-	for _, row := range strings.Split(out, "\n") {
-		fields := strings.Split(row, "|")
-		if len(fields) != 4 {
-			t.Fatalf("a database the cluster holds reads as %q, want its name, owner, size and pg_size_pretty size", row)
-		}
-		size, err := strconv.ParseInt(fields[2], 10, 64)
-		if err != nil {
-			t.Fatalf("the size of the database %s: %v", fields[0], err)
-		}
-		held = append(held, pgDiskDatabase{name: fields[0], owner: fields[1], size: size, pretty: fields[3]})
+	held, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (pgDiskDatabase, error) {
+		var database pgDiskDatabase
+		err := row.Scan(&database.name, &database.owner, &database.size, &database.pretty)
+		return database, err
+	})
+	if err != nil {
+		t.Fatalf("the databases the cluster holds, each with its name, owner, size and pg_size_pretty size: %v", err)
 	}
 	slices.SortFunc(held, func(a, b pgDiskDatabase) int {
 		return cmp.Or(cmp.Compare(b.size, a.size), strings.Compare(a.name, b.name))
@@ -81,8 +81,10 @@ func (r *pgDiskRig) restSize(t *testing.T, held []pgDiskDatabase) string {
 	for _, database := range held[pgDiskNamed:] {
 		total += database.size
 	}
-	pretty, err := r.psql(fmt.Sprintf("select pg_size_pretty(%d::numeric)", total), r.dsn)
-	if err != nil {
+	conn := r.connect(t, r.dsn)
+	defer func() { _ = conn.Close(context.Background()) }()
+	var pretty string
+	if err := conn.QueryRow(testwait.Context(t), "select pg_size_pretty($1::numeric)", total).Scan(&pretty); err != nil {
 		t.Fatal(err)
 	}
 	return pretty
@@ -147,11 +149,7 @@ func TestPGDiskTheResetLineReplacesANewlineInADatabaseName(t *testing.T) {
 	name := "tpg_one\n" + testPGProgram + ": reset forged"
 	owner := "tpg_owner\n" + testPGProgram + ": reset forged by its owner"
 	r.makeDatabases(t, `"`+name+`"`, "tpg_two")
-	for _, sql := range []string{`create role "` + owner + `"`, `alter database tpg_two owner to "` + owner + `"`} {
-		if _, err := r.psql(sql, r.superuserSocket()...); err != nil {
-			t.Fatal(err)
-		}
-	}
+	r.setup(t, r.superuserSocketDSN(), `create role "`+owner+`"`, `alter database tpg_two owner to "`+owner+`"`)
 	r.check(pgDiskUnder)
 	line := r.assertReset(t)
 	if want := "tpg_one?" + testPGProgram + ": reset forged (owner legion_test, "; !strings.Contains(line, want) {

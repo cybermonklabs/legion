@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  The worker image's test database can restart, reset and stop when the disk that holds
+  TMPDIR is full. A reset of a linked data directory leaves the link's target in place
+  and starts a new cluster in the test database's own directory.
+time: 2027-01-01T05:57:41Z
+custom:
+  Issue: INFRA-9347
