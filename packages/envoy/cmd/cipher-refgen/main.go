@@ -7,9 +7,10 @@
 //	broker-refgen --refusals <repository root>
 //
 // With --refusals it prints the API's coded refusals and their body fields as JSON.
-// testdata/refusals.json holds that output for readers outside the broker, such as Dispatch's
-// test of its broker calls, so they read one file instead of parsing the broker's source;
-// TestTheCommittedRefusalsAreWhatTheSourcePrints fails while it is stale.
+// Dispatch's tests read the committed fixture instead of parsing the broker's source.
+// Refresh testdata/refusals.json with the output of this command from the repository root:
+//
+//	go -C packages/envoy run ./cmd/cipher-refgen --refusals ../..
 //
 // docs/site/generators/broker-reference.sh runs it at site build. It refuses to write a page from
 // source it cannot read, a route without a comment saying what it does, or a variable or code
