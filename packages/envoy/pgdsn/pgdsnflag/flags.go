@@ -1,4 +1,5 @@
-package pgdsn
+// Package pgdsnflag checks PostgreSQL connection strings passed as command-line flags.
+package pgdsnflag
 
 import (
 	"fmt"
@@ -6,6 +7,8 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sjawhar/envoy/pgdsn"
 )
 
 // CheckFlag checks a required DSN without connecting. Errors name the flag, including
@@ -14,11 +17,11 @@ func CheckFlag(name, dsn string) error {
 	if strings.TrimSpace(dsn) == "" {
 		return fmt.Errorf("%s is required", name)
 	}
-	if err := Refusal(name, dsn); err != nil {
+	if err := pgdsn.Refusal(name, dsn); err != nil {
 		return err
 	}
 	if _, err := pgxpool.ParseConfig(dsn); err != nil {
-		return ConnectError(name, dsn, err)
+		return pgdsn.ConnectError(name, dsn, err)
 	}
 	return nil
 }
