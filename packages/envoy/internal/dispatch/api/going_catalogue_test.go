@@ -45,6 +45,10 @@ var goingMutatingRoutesWithNoTool = []string{
 	// never propose that. Keep it here; never give it a row.
 	"DELETE /api/v1/me/github-account",
 	"DELETE /api/v1/priorities/{id}",
+	// Who may see a project, and the members: an owner's or an administrator's own decision, which
+	// the loop that proposes operations on Dispatch's graph must never propose. Keep these and
+	// their PUTs below here; never give any a row.
+	"DELETE /api/v1/projects/{key}/access/persons/{email}",
 	// The architecture sources setting's two writes, which dispatch_architecture_source performs.
 	// goingToolRoutes gives neither a row on purpose: each names which repositories' architecture
 	// model a project holds, and the loop that proposes operations on Dispatch's graph must never
@@ -171,6 +175,9 @@ var goingMutatingRoutesWithNoTool = []string{
 	"PUT /api/v1/me/documents/{id}/read",
 	"PUT /api/v1/me/issues/{key}/state",
 	"PUT /api/v1/me/threads/{id}/read",
+	"PUT /api/v1/members/{email}",
+	"PUT /api/v1/projects/{key}/access",
+	"PUT /api/v1/projects/{key}/access/persons/{email}",
 	// The architecture sources setting's other write, kept here for the reason its DELETE above is.
 	"PUT /api/v1/projects/{key}/architecture-sources/{owner}/{repo}",
 	// Publishing requires the project's proven daemon. The bar must not propose a clear either.

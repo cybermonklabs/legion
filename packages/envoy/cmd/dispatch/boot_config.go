@@ -31,6 +31,16 @@ type bootConfig struct {
 	// the boot makes the owner of every project with no owner (projectowners.EnsureProjectOwners); empty
 	// gives none, and the boot then refuses to serve while a project has no owner.
 	ProjectOwnerFallback string
+	// Admins is DISPATCH_ADMINS: the lowercase emails of the people who list the deployment's
+	// members and set a member's kind (api.Deps.Admins), and who read and change every project's
+	// access record, though not its content. Empty names nobody, and the member routes then admit
+	// no caller.
+	Admins []string
+	// AccessAccounts is DISPATCH_ACCESS_ACCOUNTS, its comma-separated entries, each a subject bound
+	// to one of OIDCIssuers (serviceSubjects): the verified service-account tokens that read the
+	// project and person access answers (api.Deps.AccessAccounts). Empty names none, and those
+	// routes then admit no caller.
+	AccessAccounts []api.ServiceSubject
 	// ParentStatusRuleProjects is DISPATCH_PARENT_STATUS_RULE_PROJECTS: the keys of the projects
 	// the parent-status rule holds in (parentStatusRuleProjects). main makes the rule from them
 	// (api.NewParentStatusRule), which refuses a key that no project has, and builds the server with
