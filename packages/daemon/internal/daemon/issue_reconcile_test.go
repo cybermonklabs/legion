@@ -1232,3 +1232,66 @@ func TestAPassStartsAfterTheKeyTheLastPassStoppedOn(t *testing.T) {
 		t.Fatalf("the reconcile owes nothing after two passes, want %s still owed: its read never answers", reconcileRunning)
 	}
 }
+
+type projectListing struct {
+	*backlogStopDispatch
+}
+
+func (d projectListing) ListIssues(ctx context.Context, project string, statuses []string) ([]dispatch.IssueSummary, error) {
+	listed, err := d.backlogStopDispatch.ListIssues(ctx, project, statuses)
+	return slices.DeleteFunc(listed, func(summary dispatch.IssueSummary) bool { return !claim.KeyOfProject(project, summary.Key) }), err
+}
+
+func TestAnOwedReadOfAnotherProjectsIssueStaysOutOfThisProjectsAdmission(t *testing.T) {
+	t.Parallel()
+	const outside, followed = "OTHER-5", "OTHER-6"
+	rig := newBacklogStopRig(t, true)
+	rig.client.mu.Lock()
+	for _, key := range []string{outside, followed} {
+		rig.client.listed = append(rig.client.listed, dispatch.IssueSummary{Key: key, ResolvedRepo: "acme/widgets", Title: key, Status: "todo", Rank: "C", HandedOver: true, LastSeq: 1})
+	}
+	rig.client.mu.Unlock()
+	rig.w.dispatch = projectListing{rig.client}
+	rig.w.taskIssues.trackOutsideIssue(followed, "a-team")
+	rig.client.move(t, backlogStopWaiting, "labels", backlogStopPerson, func(summary *dispatch.IssueSummary) { summary.HandedOver = false })
+	leavesOutside := func(pass string) {
+		t.Helper()
+		rig.w.reconcileOwed(t.Context())
+		if _, rows, _, _ := rig.client.reads(); rows[outside] != 0 || rows[followed] != 0 {
+			t.Errorf("%s read the rows %v, want none of %s or %s: they are of another project", pass, rows, outside, followed)
+		}
+		for _, key := range []string{outside, followed} {
+			if got := readIssue(t, rig.w.pool, key); got != nil {
+				t.Errorf("%s recorded %s as %+v, want no record: admission takes only issues of CAPTURE", pass, key, got)
+			}
+		}
+		q := rig.w.taskIssues
+		q.mu.Lock()
+		reads := maps.Clone(q.retryReads)
+		delete(q.retryReads, followed)
+		q.mu.Unlock()
+		if _, owed := reads[followed]; !owed {
+			t.Errorf("%s left the task reconcile the reads %v, want %s's: a task of CAPTURE waits on it", pass, reads, followed)
+		}
+		if _, owed := reads[outside]; owed {
+			t.Errorf("%s left the task reconcile the reads %v, want none of %s: no task of CAPTURE waits on it", pass, reads, outside)
+		}
+	}
+
+	rig.w.wakeIssueReconcile(outside)
+	rig.w.wakeIssueReconcile(followed)
+	rig.w.wakeIssueReconcile(backlogStopWaiting)
+	leavesOutside("the give-ups' pass")
+	rig.w.wakeIssueReconcile(outside)
+	rig.w.wakeIssueReconcile(followed)
+	rig.w.wakeIssueRelist()
+	leavesOutside("the relist's pass")
+
+	rig.settle(t)
+	if got := backlogStopViewOf(t, rig.w.pool, backlogStopWaiting); got.HandedOver || got.LastDispatchSeq != 2 {
+		t.Errorf("%s after the passes = %+v, want its label removal recorded at revision 2", backlogStopWaiting, got)
+	}
+	if lines := loggedMessages(t, rig.logs.String(), outsideOwedLine); len(lines) != 4 {
+		t.Errorf("the passes logged %v, want four lines, one for each owed read of %s and %s", lines, outside, followed)
+	}
+}
