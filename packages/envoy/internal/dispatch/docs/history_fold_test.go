@@ -29,11 +29,22 @@ import (
 // written against the first state, which the replacement already deleted around.
 func TestAFoldedHistoryReadsAsTheMergedHistory(t *testing.T) {
 	t.Parallel()
+	checkFoldedHistory(t, 0)
+}
+
+func TestAFoldedHistoryReadsAsTheMergedHistoryPart2(t *testing.T) {
+	t.Parallel()
+	checkFoldedHistory(t, 1)
+}
+
+func checkFoldedHistory(t *testing.T, part int) {
+	t.Helper()
 	fixtures := readHistoryFixtures(t)
 	database := storetest.Open(t)
 	versioned := NewPgVersioned(database)
 	ctx := context.Background()
-	for index, fixture := range fixtures {
+	for index := part; index < len(fixtures); index += 2 {
+		fixture := fixtures[index]
 		t.Run(fixture.Name, func(t *testing.T) {
 			history := documentHistory(t, fixture.update, fixtures[(index+1)%len(fixtures)].update)
 			artifactID := createDocument(t, database, "history")
@@ -42,15 +53,22 @@ func TestAFoldedHistoryReadsAsTheMergedHistory(t *testing.T) {
 					t.Fatalf("append update: %v", err)
 				}
 			}
-			want := readMerged(t, history)
+			var beforeHead, head documentReading
 			for version := 1; version <= len(history); version++ {
 				state, err := versioned.MaterializeAt(ctx, artifactID, persistence.Version(version))
 				if err != nil {
 					t.Fatalf("materialize version %d: %v", version, err)
 				}
-				requireReadsAs(t, fmt.Sprintf("version %d", version), state, readMerged(t, history[:version]))
+				want := readMerged(t, history[:version])
+				requireReadsAs(t, fmt.Sprintf("version %d", version), state, want)
+				switch version {
+				case len(history) - 1:
+					beforeHead = want
+				case len(history):
+					head = want
+				}
 			}
-			requireLoadReadsAs(t, versioned, artifactID, "the head", want)
+			requireLoadReadsAs(t, versioned, artifactID, "the head", head)
 
 			if _, err := versioned.Compact(ctx, artifactID, 2); err != nil {
 				t.Fatalf("compact to two updates: %v", err)
@@ -60,13 +78,17 @@ func TestAFoldedHistoryReadsAsTheMergedHistory(t *testing.T) {
 				if err != nil {
 					t.Fatalf("materialize version %d after compaction: %v", version, err)
 				}
-				requireReadsAs(t, fmt.Sprintf("version %d after compaction to two", version), state, readMerged(t, history[:version]))
+				want := head
+				if version == len(history)-1 {
+					want = beforeHead
+				}
+				requireReadsAs(t, fmt.Sprintf("version %d after compaction to two", version), state, want)
 			}
 			compactAged(t, versioned, database, artifactID)
 			if rows := storedUpdateCount(t, database, artifactID); rows != 1 {
 				t.Fatalf("compaction left %d stored updates, want 1", rows)
 			}
-			requireLoadReadsAs(t, versioned, artifactID, "the compacted head", want)
+			requireLoadReadsAs(t, versioned, artifactID, "the compacted head", head)
 		})
 	}
 }

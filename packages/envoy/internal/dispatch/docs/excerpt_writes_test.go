@@ -1018,6 +1018,11 @@ func TestTheExcerptReconciliationRecordsUnderTheOwnersLock(t *testing.T) {
 // not use the initialized insert as its own oracle.
 func TestComputedMentionInsertionPreservesRecordingSemantics(t *testing.T) {
 	t.Parallel()
+	checkComputedMentionInsertion(t, 0)
+}
+
+func checkComputedMentionInsertion(t *testing.T, part int) {
+	t.Helper()
 	ctx := context.Background()
 	first := refs.Target{Kind: "issue", ID: "CORE-1"}
 	second := refs.Target{Kind: "issue", ID: "CORE-2"}
@@ -1085,7 +1090,9 @@ func TestComputedMentionInsertionPreservesRecordingSemantics(t *testing.T) {
 		{name: "M11 newer debt survives", found: []text.Ref{citation}, excerpts: known, freshness: 3, debt: 4, wantFresh: 3, wantDebt: 4, wantOwed: true},
 		{name: "M14 present empty strings", found: []text.Ref{citation}, excerpts: map[refs.Target]model.GraphExcerpt{first: {}}, wantFresh: 2},
 	}
-	for _, test := range cases {
+	// Each part starts with its own database and has no state to share with the other part.
+	for index := part; index < len(cases); index += 2 {
+		test := cases[index]
 		t.Run(test.name, func(t *testing.T) {
 			database, service := blockIndexService(t)
 			if test.byRow {
@@ -1306,6 +1313,16 @@ func TestComputedMentionInsertionPreservesRecordingSemantics(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestComputedMentionInsertionPreservesSurvivorRows(t *testing.T) {
+	t.Parallel()
+	checkComputedMentionInsertion(t, 1)
+}
+
+func TestComputedMentionRecordingKeepsQueuedVersionsAndRebuilds(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
 	t.Run("M12 ready-ready queued versions", func(t *testing.T) { testQueuedComputedMentions(t, false) })
 	t.Run("M12 deferred-ready queued versions", func(t *testing.T) { testQueuedComputedMentions(t, true) })
 	t.Run("M13 generic rebuild remains owed and wakes", func(t *testing.T) {
@@ -1328,7 +1345,7 @@ func TestComputedMentionInsertionPreservesRecordingSemantics(t *testing.T) {
 		if _, err := refs.RebuildAll(ctx, database.Pool, service.origins); err != nil {
 			t.Fatal(err)
 		}
-		rebuilt, ok := readStoredRefs(t, database, document)[second]
+		rebuilt, ok := readStoredRefs(t, database, document)[refs.Target{Kind: "issue", ID: "CORE-2"}]
 		if !ok || rebuilt.ExcerptVersion != nil || rebuilt.SourceSeq != nil {
 			t.Fatalf("generic rebuild row=%+v (present=%t), want owed and no provenance", rebuilt, ok)
 		}
