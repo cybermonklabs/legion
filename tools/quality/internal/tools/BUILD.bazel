@@ -38,7 +38,7 @@ _DOCKER_IMAGE = "//bazel/images:ci_busybox"
 
 go_test(
     name = "tools_test",
-    size = "large",  # keep
+    size = "medium",  # keep
     srcs = [
         "depcruise_test.go",
         "docker_linux_test.go",
@@ -64,11 +64,10 @@ go_test(
         "//:.markdownlint.jsonc",  # keep
         "//:.ryl.toml",  # keep
         "//:.sqruff",  # keep
-        "//:bun.lock",  # keep
         "//tools:quality/npm/bun.lock",  # keep
         "//tools:quality/npm/package.json",  # keep
     ],
-    deadline = 900,  # keep
+    deadline = 300,  # keep
     embed = [":tools"],
     env = {
         "QUALITY_NPM_CACHE": "$(rlocationpath :npm_cache)",
