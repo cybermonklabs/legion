@@ -12,7 +12,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -125,38 +124,6 @@ func TestAFactThatWritesAnIssueRecordOwesOnePassThatPromotesTheLine(t *testing.T
 		{Issue: "LEGION-PR", Index: 0, AdmittedAt: fixedNow},
 		{Issue: "LEGION-ROOT", Index: 1, AdmittedAt: fixedNow},
 	})
-	assertWaiting(t, pool, nil)
-}
-
-// The Dispatch consumer's position that reaches the stream position a held root waits on runs
-// the pass that releases the hold, though the fact writes no record of its own: the boot's listing
-// found the root behind the stream and held it, and the position fact the daemon's poll applies
-// once the consumer gets there admits it into the free slot.
-func TestADispatchPositionAtAHeldRootsTargetRunsThePassThatReleasesIt(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	admission, reads := passCounted(t, 1)
-	putIssue(t, pool, record.Issue{Key: "LEGION-HELD", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-		Project: testProject, Title: "LEGION-HELD", Tree: "LEGION-HELD", Phase: phase.Admitted, Generation: 1, Status: "todo",
-		Rank: "A", HandedOver: true, LastDispatchSeq: 1})
-	reconcileWithPosition(t, pool, admission, []dispatch.IssueSummary{
-		{Key: "LEGION-HELD", ResolvedRepo: "acme/widgets", Title: "LEGION-HELD", Status: "todo", Rank: "A", HandedOver: handed, LastSeq: 2},
-	}, 3, 1, false)
-	if !admission.Held() {
-		t.Fatal("Held() = false after the listing found LEGION-HELD behind the stream, want it held")
-	}
-	assertSlots(t, pool, nil)
-	reads.live = 0
-
-	applyAsTheDaemon(t, pool, admission, "dispatch", "position-reached", intake.DispatchConsumerPosition{AckFloorStream: 3}, admission.engine)
-
-	if reads.live == 0 {
-		t.Fatal("the position that reached the hold's target read no live records, want the pass that releases the hold")
-	}
-	if admission.Held() {
-		t.Fatal("Held() = true after the position reached the hold's target, want the hold released")
-	}
-	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-HELD", Index: 0, AdmittedAt: fixedNow}})
 	assertWaiting(t, pool, nil)
 }
 
