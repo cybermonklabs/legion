@@ -23,8 +23,7 @@ drop_role_environment() {
 
 require_postgres() {
   local LC_ALL=C
-  # Each reader of the DSN decodes its query differently, and legion-testpg decodes %2F alone, so no
-  # encoding of another character reaches all of them.
+  # The PostgreSQL clients differ in how they decode the socket directory in the DSN.
   [[ $work =~ ^/[A-Za-z0-9/._-]+$ ]] ||
     fail "the run's directory $work cannot be part of a PostgreSQL URL: set TMPDIR to an absolute path of letters, digits, / . _ and - alone"
   command -v psql >/dev/null || fail "psql is required: it creates the dispatch database on the run's cluster and reads the daemon's database there"

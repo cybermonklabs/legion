@@ -650,22 +650,28 @@ func TestAReviewerRoleInitWhosePreparationFailsEndsItsProcessesBeforeItReturns(t
 	}
 	requireRoleNamespaces(t)
 	base := newReviewStagePlan(t)
+	// Each row runs in a stage process of its own, which mounts its own tmpfs at base.Mount in a
+	// mount namespace of its own (layOutReviewStage), so the rows share nothing and run beside each
+	// other. One after another they took 18 to 33 s on GitHub's runners, each row 2 to 10 s.
 	for _, shape := range []struct {
 		name    string
 		microVM bool
 	}{{"pid namespace", false}, {"microVM", true}} {
 		t.Run(shape.name, func(t *testing.T) {
+			t.Parallel()
 			for _, child := range []struct {
 				name  string
 				fetch setupFetch
 			}{{"child leaves on SIGTERM", fetchFails}, {"child ignores SIGTERM", fetchFailsChildIgnoresTerm}} {
 				t.Run(child.name, func(t *testing.T) {
+					t.Parallel()
 					requireRoleInitLeavesNothing(t, reviewLeftoverPlan{reviewStagePlan: base, MicroVM: shape.microVM, Fetch: child.fetch}, setupProbeFailure)
 				})
 			}
 		})
 	}
 	t.Run("shim cannot start", func(t *testing.T) {
+		t.Parallel()
 		requireRoleInitLeavesNothing(t, reviewLeftoverPlan{reviewStagePlan: base, Fetch: fetchPasses}, "role-init: start the role's shim: ")
 	})
 }
