@@ -218,7 +218,6 @@ filegroup(
         "fixtures/github-named-only-follow.json",
         "fixtures/relay-too-large-notice.json",
         "fixtures/session-grant.json",
-        "testdata/approval-readers.json",
         # The entries gen-api.ts assembles both schemas/dispatch-openapi*.json documents from,
         # which test/route-answers.ts reads.
         ":api_documents",
@@ -311,15 +310,10 @@ filegroup(
 # This package's go_files and its aggregates (bazel/go/defs.bzl, all_files).
 all_files()
 
-# The inventory the consumer packages' own scans read through envoy-client:test_support, and the
-# envoy api tests read beside their scan of //packages/envoy.
 # keep
 exports_files(
     ["testdata/approval-readers.json"],
-    visibility = [
-        "//packages/envoy-client:__pkg__",
-        "//packages/envoy/internal/dispatch/api:__pkg__",
-    ],
+    visibility = ["//packages/envoy/internal/lint/approvalreaders:__pkg__"],
 )
 
 # The default artifact and review answers replayed by the daemon and compared with real routes.
