@@ -39,10 +39,14 @@ go_test(
         "mixbuild_test.go",
         "slack_test.go",
     ],
-    data = glob(["testdata/**"]) + [
+    data = glob([
+        "schemas/api.github.com/**/*.schema.json",
+        "testdata/**",
+    ]) + [
+        "mix/provisional-2026-12-07.json",  # keep
         "//packages/envoy/scripts:files_fixtures_github_recorded_any",  # keep
         "//packages/envoy/scripts:files_fixtures_slack_any",  # keep
-    ],
+    ],  # keep
     embed = [":webhook-corpus_lib"],
     deps = [
         "//packages/envoy/internal/testwait",
