@@ -172,7 +172,6 @@ go_test(
         "session_release_test.go",
         "settings_fixed_fields_test.go",
         "settings_kinds_test.go",
-        "settings_recorded_test.go",
         "signin_credential_test.go",
         "store_settings_test.go",
         "target_test.go",

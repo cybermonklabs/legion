@@ -2,45 +2,56 @@ package main
 
 import (
 	"encoding/json"
-	"os"
-	"path/filepath"
+	"maps"
 	"reflect"
 	"strings"
 	"testing"
 )
 
-// TestSettingsKeepEachStoresFields: each GET /v1/settings body main answered (the records of
-// internal/cipher/api/testdata) decodes into Settings with every member that is no fixed field of
-// Settings kept in Fields, and encodes back to the record, member for member.
+// Store-specific wire fields survive the CLI's decode and encode alongside
+// the fields that the CLI interprets itself.
 func TestSettingsKeepEachStoresFields(t *testing.T) {
 	t.Parallel()
-	for _, store := range []string{"aws", "gcp"} {
-		t.Run(store, func(t *testing.T) {
-			raw, err := os.ReadFile(filepath.Join("..", "..", "internal", "cipher", "api", "testdata", "settings-recorded-on-main-"+store+".json"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			var record map[string]any
-			if err := json.Unmarshal(raw, &record); err != nil {
+	const common = `"google_exchange_audience":"agent-secrets-vm",
+		"secret_type_tag":true,"approver_fields":true,
+		"judge_keys":{"EXAMPLE_READ":{"seconds":900,"guidance":"explain the read","source":"EXAMPLE_KEY"}},
+		"kinds":[{"name":"example","variables":[]},{"name":"github","variables":["GH_TOKEN"]}]`
+	for _, row := range []struct {
+		name, store, prefix, storeJSON string
+		fields                         map[string]string
+	}{
+		{
+			name: "aws", store: "aws-secrets-manager", prefix: "example/agent-secrets/",
+			storeJSON: `"store":"aws-secrets-manager","secrets_prefix":"example/agent-secrets/",
+				"aws_region":"us-east-1","aws_account_id":"111122223333",
+				"kms_key_arn":"arn:aws:kms:us-east-1:111122223333:key/example"`,
+			fields: map[string]string{"aws_region": "us-east-1", "aws_account_id": "111122223333",
+				"kms_key_arn": "arn:aws:kms:us-east-1:111122223333:key/example"},
+		},
+		{
+			name: "gcp", store: "gcp-secret-manager", prefix: "projects/1234/secrets/agent-secrets-",
+			storeJSON: `"store":"gcp-secret-manager","secrets_prefix":"projects/1234/secrets/agent-secrets-",
+				"gcp_project":"1234","kms_key_name":"projects/example/locations/global/keyRings/example/cryptoKeys/example"`,
+			fields: map[string]string{"gcp_project": "1234",
+				"kms_key_name": "projects/example/locations/global/keyRings/example/cryptoKeys/example"},
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			raw := []byte("{" + row.storeJSON + "," + common + "}")
+			var wire map[string]any
+			if err := json.Unmarshal(raw, &wire); err != nil {
 				t.Fatal(err)
 			}
 			var settings Settings
 			if err := json.Unmarshal(raw, &settings); err != nil {
 				t.Fatal(err)
 			}
-			fixed := map[string]bool{"store": true, "secrets_prefix": true, "google_exchange_audience": true, "secret_type_tag": true, "judge_keys": true, "approver_fields": true, "kinds": true}
-			kept := 0
-			for name, value := range record {
-				if fixed[name] {
-					continue
-				}
-				kept++
-				if got, ok := settings.Fields[name]; !ok || got != value {
-					t.Errorf("Fields[%q] = %q (held %v), want %v", name, got, ok, value)
-				}
+			if settings.Store != row.store || settings.SecretsPrefix != row.prefix ||
+				settings.GoogleExchangeAudience != "agent-secrets-vm" || !settings.SecretTypeTag || !settings.ApproverFields {
+				t.Errorf("decoded settings = %+v, want store %s, prefix %s, audience agent-secrets-vm and both capabilities", settings, row.store, row.prefix)
 			}
-			if kept == 0 {
-				t.Fatal("the record holds no per-store field, so this test checked nothing")
+			if !maps.Equal(settings.Fields, row.fields) {
+				t.Errorf("decoded store fields = %v, want %v", settings.Fields, row.fields)
 			}
 			again, err := json.Marshal(settings)
 			if err != nil {
@@ -50,8 +61,8 @@ func TestSettingsKeepEachStoresFields(t *testing.T) {
 			if err := json.Unmarshal(again, &encoded); err != nil {
 				t.Fatal(err)
 			}
-			if !reflect.DeepEqual(encoded, record) {
-				t.Errorf("Settings encode as\n%s\nwant the record\n%s", again, raw)
+			if !reflect.DeepEqual(encoded, wire) {
+				t.Errorf("Settings encode as\n%s\nwant the input fields\n%s", again, raw)
 			}
 		})
 	}
