@@ -686,9 +686,15 @@ and `plan.md` with its plan checks and its departures from the spec.
 A completion that ends a phase with a handoff carries its report, one JSON object of at most
 262,144 bytes. The daemon refuses one with no report (`HANDOFF_REPORT_REQUIRED`), one whose
 report is not one JSON object or is larger (`HANDOFF_REPORT_INVALID`), and a report on any other
-completion (`HANDOFF_REPORT_UNEXPECTED`). The same completion sent again after a lost reply writes
-no second record and moves nothing a second time; sent again with another report, it is refused
-(`HANDOFF_RETRY_CHANGED`). When Dispatch does not take the record, the completion is refused
+completion (`HANDOFF_REPORT_UNEXPECTED`). The daemon writes the record only once the workflow has
+judged that it takes the completion, so a completion it refuses when it is sent leaves no record
+on the issue. Where another change of the issue lands while Dispatch takes the record and the
+workflow then refuses the completion, the refusal names that record and says that the workflow
+did not take it. The same completion sent again after a lost reply writes no second record and
+moves nothing a second time; sent again with another report, it is refused
+(`HANDOFF_RETRY_CHANGED`) where the workflow took it, and answered `HANDOFF_ALREADY_RECORDED`
+where the workflow refused it and recorded that refusal; after a refusal it does not record, the
+completion is judged again. When Dispatch does not take the record, the completion is refused
 (`DISPATCH_WRITE_FAILED`), and the worker sends it again as it was. No handoff is a commit, so the
 issue branch carries only work, every push gets its own CI, and the merge brings no handoff onto
 the default branch. Retro commits nothing, so nothing of retro's sits above the head the issue's
