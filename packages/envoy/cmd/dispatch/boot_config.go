@@ -484,6 +484,8 @@ type bootConfig struct {
 	// Embedder is where meaning search embeds text (DISPATCH_EMBEDDER and DISPATCH_AZURE_*),
 	// checked whole; newEmbedder builds its client.
 	Embedder embedderConfig
+	// Decision is the separate provider for typed command-bar decisions.
+	Decision decisionConfig
 	// Writing is Rewrite and Define (DISPATCH_REVIEWER_RULES, the DISPATCH_REWRITE_DEFINE_MODEL_*
 	// settings and DISPATCH_MODEL_DEPLOYMENT_QUOTAS), the command bar's model group
 	// (DISPATCH_COMMAND_BAR_MODEL_*), and a test process's stand-in model and test models

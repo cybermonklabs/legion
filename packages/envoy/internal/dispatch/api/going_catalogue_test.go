@@ -20,6 +20,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/toolspec"
@@ -197,7 +198,7 @@ var goingMutatingRoutesWithNoTool = []string{
 // shown failing on a row that is no write of the table. It writes those rows into goingToolRoutes,
 // the package's own map that every server reads at Register, and takes them out at the test's
 // end, so a test that calls it does not run in parallel.
-func withThrowawayToolRoutes(t *testing.T, tool string, rows ...goingToolRoute) {
+func withThrowawayToolRoutes(t *testing.T, tool string, rows ...goingtools.Route) {
 	t.Helper()
 	if _, held := goingToolRoutes[tool]; held {
 		t.Fatalf("%q already names rows; name a tool the catalogue does not hold", tool)
@@ -259,7 +260,7 @@ func TestTheCatalogueIsTheDispatchToolsThatWrite(t *testing.T) {
 	}
 
 	t.Run("a tool naming a row the table does not hold fails the build", func(t *testing.T) {
-		withThrowawayToolRoutes(t, "dispatch_whoami", goingToolRoute{
+		withThrowawayToolRoutes(t, "dispatch_whoami", goingtools.Route{
 			Method: http.MethodPost, Pattern: "/api/v1/widgets/{id}/paint",
 			Path: map[string]string{"id": "widget"},
 		})
@@ -270,7 +271,7 @@ func TestTheCatalogueIsTheDispatchToolsThatWrite(t *testing.T) {
 	})
 
 	t.Run("a tool naming a read row fails the build", func(t *testing.T) {
-		withThrowawayToolRoutes(t, "dispatch_whoami", goingToolRoute{
+		withThrowawayToolRoutes(t, "dispatch_whoami", goingtools.Route{
 			Method: http.MethodGet, Pattern: "/api/v1/projects", Path: map[string]string{},
 		})
 		_, err := buildGoingCatalogue(routes, apiV1)
@@ -280,7 +281,7 @@ func TestTheCatalogueIsTheDispatchToolsThatWrite(t *testing.T) {
 	})
 
 	t.Run("rows named for a tool that does not exist fail the build", func(t *testing.T) {
-		withThrowawayToolRoutes(t, "dispatch_paint_widget", goingToolRoute{
+		withThrowawayToolRoutes(t, "dispatch_paint_widget", goingtools.Route{
 			Method: http.MethodPost, Pattern: "/api/v1/projects", Path: map[string]string{},
 		})
 		_, err := buildGoingCatalogue(routes, apiV1)
@@ -290,7 +291,7 @@ func TestTheCatalogueIsTheDispatchToolsThatWrite(t *testing.T) {
 	})
 
 	t.Run("a placeholder no argument of the tool fills fails the build", func(t *testing.T) {
-		withThrowawayToolRoutes(t, "dispatch_whoami", goingToolRoute{
+		withThrowawayToolRoutes(t, "dispatch_whoami", goingtools.Route{
 			Method: http.MethodPost, Pattern: "/api/v1/issues/{key}/claim",
 			Path: map[string]string{"key": "issue"},
 		})
@@ -657,7 +658,7 @@ func TestAGoingRelationOutsideBothEdgeFamiliesFails(t *testing.T) {
 		t.Fatal("reminds_of is a relation one of the edge families declares; pick a name neither has")
 	}
 
-	withThrowawayToolRoutes(t, "dispatch_whoami", goingToolRoute{
+	withThrowawayToolRoutes(t, "dispatch_whoami", goingtools.Route{
 		Method: http.MethodPost, Pattern: "/api/v1/projects", Path: map[string]string{},
 		Relations: []string{"mentions", "reminds_of"},
 	})
@@ -719,7 +720,7 @@ func TestTheGoingCatalogueIsMountedOnTheServedTable(t *testing.T) {
 			actions[action.Action] = action
 		}
 		performed := 0
-		for tool, rows := range goingToolRoutesV2 {
+		for tool, rows := range goingtools.WritesV2() {
 			_, served := actions[tool]
 			switch {
 			case len(rows) > 0:
@@ -754,9 +755,9 @@ func TestTheGoingCatalogueIsMountedOnTheServedTable(t *testing.T) {
 // row whose successor is its own /api/v2 mount;
 // the /api/v2 catalogue builds on the served table, and a /api/v2 row naming a route of /api/v1, or
 // fixing a body member the tool takes as an argument, fails the build.
-//
-//nolint:paralleltest // its subtests add a tool's rows to goingToolRoutesV2, the table every server of the package reads at Register.
 func TestTheV2GoingTableIsTheSuccessorsOfTheV1Table(t *testing.T) {
+	t.Parallel()
+	v2 := goingtools.WritesV2()
 	served := &server{}
 	routes := served.routes()
 	declared := map[string]bool{}
@@ -776,8 +777,8 @@ func TestTheV2GoingTableIsTheSuccessorsOfTheV1Table(t *testing.T) {
 		}
 	}
 	awaiting := readAwaitingV2Routes(t)
-	if len(goingToolRoutesV2) != len(goingToolRoutes) {
-		t.Fatalf("the /api/v2 table names %d tools, the /api/v1 table %d", len(goingToolRoutesV2), len(goingToolRoutes))
+	if len(v2) != len(goingToolRoutes) {
+		t.Fatalf("the /api/v2 table names %d tools, the /api/v1 table %d", len(v2), len(goingToolRoutes))
 	}
 	for tool, rows := range goingToolRoutes {
 		var want, got []string
@@ -797,7 +798,7 @@ func TestTheV2GoingTableIsTheSuccessorsOfTheV1Table(t *testing.T) {
 				want = append(want, next)
 			}
 		}
-		for _, row := range goingToolRoutesV2[tool] {
+		for _, row := range v2[tool] {
 			if name := row.Method + " " + row.Pattern; !slices.Contains(got, name) {
 				got = append(got, name)
 			}
@@ -813,19 +814,19 @@ func TestTheV2GoingTableIsTheSuccessorsOfTheV1Table(t *testing.T) {
 	}
 
 	t.Run("a v2 row naming a route of /api/v1 fails the build", func(t *testing.T) {
-		goingToolRoutesV2["dispatch_whoami"] = []goingToolRoute{{Method: http.MethodPost, Pattern: "/api/v1/projects", Path: map[string]string{}}}
-		testcleanup.Add(t, func() { delete(goingToolRoutesV2, "dispatch_whoami") })
-		_, err := buildGoingCatalogue(routes, apiV2)
+		table := maps.Clone(v2)
+		table["dispatch_whoami"] = []goingtools.Route{{Method: http.MethodPost, Pattern: "/api/v1/projects", Path: map[string]string{}}}
+		_, err := buildGoingCatalogueFrom(routes, apiV2, table)
 		if err == nil || !strings.Contains(err.Error(), "dispatch_whoami: POST /api/v1/projects is no row of the route table") {
 			t.Fatalf("the build answered %v, want the v1 row named as no row of the /api/v2 table", err)
 		}
 	})
 	t.Run("a fixed body member the tool takes as an argument fails the build", func(t *testing.T) {
-		goingToolRoutesV2["dispatch_search"] = []goingToolRoute{{
+		table := maps.Clone(v2)
+		table["dispatch_search"] = []goingtools.Route{{
 			Method: http.MethodPost, Pattern: "/api/v2/projects", Path: map[string]string{}, Body: map[string]any{"query": "fixed"},
 		}}
-		testcleanup.Add(t, func() { delete(goingToolRoutesV2, "dispatch_search") })
-		_, err := buildGoingCatalogue(routes, apiV2)
+		_, err := buildGoingCatalogueFrom(routes, apiV2, table)
 		if err == nil || !strings.Contains(err.Error(), `fixes the body member "query", which is an argument of the tool`) {
 			t.Fatalf("the build answered %v, want the fixed member refused", err)
 		}
