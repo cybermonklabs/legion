@@ -13,11 +13,9 @@
 // lame-duck shutdown or a forced kill of the server it is on, holding it off the hub for the
 // window a plugin's reconnect wait leaves.
 //
-// Its own build tag, and its own Bazel target, listener_serverchange_test (BUILD.bazel), a plain
-// build with a 900 s deadline, because one run sends for a minute and then waits out each server's
-// restart and the JetStream catch-up after it, time the package's other targets should not carry:
-// listener_test and its parts run cmd/listener's untagged tests under -race and a
-// deadline of 1800 s, and listener_natslive_test runs only the package's natslive tests.
+// listener_serverchange_test runs these soaks separately from the untagged
+// race tests. Each soak sends for a minute and then checks delivery after
+// the last server restart.
 
 package main
 
@@ -195,15 +193,19 @@ type serverChangeRun struct {
 // It runs twice, once through each listener: through the sender's listener S, so every message
 // crosses the hub, and through the holder's listener H, so the publish route runs on the machine
 // the stand-in registered through.
-//
-//nolint:paralleltest // it orders each disruption by a time.Sleep, opening the stand-in's gates 1.5 s after its drop (serverChangeGateWindow), inside its 2 s reconnect wait, and requires each 3 s quiet window (serverChangeQuiet) to pass with the stand-in unmoved and every message received.
 func TestServerChange(t *testing.T) {
+	t.Parallel()
 	runs := []serverChangeRun{
 		{name: "senders through S"},
 		{name: "senders through H", sendThroughHolder: true},
 	}
 	for _, run := range runs {
-		t.Run(run.name, func(t *testing.T) { runServerChange(t, run) })
+		t.Run(run.name, func(t *testing.T) {
+			// Each run starts its own cluster, listeners, gates and stand-in. Overlap
+			// the two one-minute soaks without moving their quiet or recovery windows.
+			t.Parallel()
+			runServerChange(t, run)
+		})
 	}
 }
 
@@ -211,14 +213,19 @@ func TestServerChange(t *testing.T) {
 // environment, the stand-in, at least a minute of sending through the listener run names with at
 // least two disruptions of each kind, and the assertions.
 func runServerChange(t *testing.T, run serverChangeRun) {
-	cluster := testnats.StartCluster(t, 3)
+	// A restart recovers the same JetStream files. A memory filesystem keeps
+	// unrelated runner disk stalls out of Raft elections and shutdown.
+	cluster := testnats.StartClusterOnMemoryFilesystem(t, 3)
 	binary := cmdtest.Build(t, "envoy-listener")
 	urls := cluster.URLs()
 	env := []string{"ENVOY_NATS_REPLICAS=" + strconv.Itoa(serverChangeReplicas)}
-	// Each listener lists the members in another order, so the two do not start on one member.
-	holder := startListenerProcess(t, binary, strings.Join([]string{urls[0], urls[1], urls[2]}, ","), "holder-host", env...)
+	// Both listeners use the same replicated buckets. Provision them once
+	// and let the processes start together, on different cluster members.
+	holderURLs := strings.Join(urls, ",")
+	provisionListenerServer(t, holderURLs, env)
+	holder := startListenerProcessAsIs(t, binary, holderURLs, "holder-host", env...)
+	sender := startListenerProcessAsIs(t, binary, strings.Join([]string{urls[2], urls[0], urls[1]}, ","), "sender-host", env...)
 	holder.waitHealthy(t)
-	sender := startListenerProcess(t, binary, strings.Join([]string{urls[2], urls[0], urls[1]}, ","), "sender-host", env...)
 	sender.waitHealthy(t)
 	via := sender
 	if run.sendThroughHolder {
