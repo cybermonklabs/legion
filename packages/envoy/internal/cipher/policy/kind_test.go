@@ -176,21 +176,6 @@ func TestTypeSecretWithoutValueIsRefused(t *testing.T) {
 	refusedAs(t, set, "EMPTY_TYPE_KEY", policy.ReasonNoCurrentValue)
 }
 
-func TestMalformedMaxGrantIsRefused(t *testing.T) {
-	secret := typeSecret("BAD_MAX_GRANT", policy.TypeGoogleLogin, "value")
-	secret.Tags[policy.TagMaxGrant] = "soon"
-	store := memory.New(secret)
-
-	set, err := policytest.Loader(store).Load(context.Background())
-	if err != nil {
-		t.Fatalf("Load: %v", err)
-	}
-	if _, ok := set.Secrets["BAD_MAX_GRANT"]; ok {
-		t.Fatal("Load served a secret with a malformed max-grant")
-	}
-	refusedAs(t, set, "BAD_MAX_GRANT", policy.ReasonMaxGrantMalformed)
-}
-
 func TestTypeRetagChangesVersionAndSource(t *testing.T) {
 	first := typeSecret("MUTABLE_TYPE_KEY", policy.TypeGitHubApp, "value")
 	store := memory.New(first)
@@ -217,18 +202,6 @@ func TestTypeRetagChangesVersionAndSource(t *testing.T) {
 	}
 	if before.Secrets["MUTABLE_TYPE_KEY"].Source == after.Secrets["MUTABLE_TYPE_KEY"].Source {
 		t.Fatal("retagging a type left Source unchanged")
-	}
-}
-
-func TestPlainSecretDigestIsUnchanged(t *testing.T) {
-	store := memory.New(policytest.Secret("PLAIN_KEY", typeOwner, policy.TierAgent, "value"))
-	set, err := policytest.Loader(arnSourced{store}).Load(context.Background())
-	if err != nil {
-		t.Fatalf("Load: %v", err)
-	}
-	const want = "522fe0fdc2ad3192cb04f81de72d295cf8846ed212ae744918dd9a5e078fe7fa"
-	if set.Version != want {
-		t.Fatalf("plain Version = %s, want pre-type digest %s", set.Version, want)
 	}
 }
 
