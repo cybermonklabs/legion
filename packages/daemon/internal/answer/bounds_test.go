@@ -74,6 +74,7 @@ func TestAnswerCountsTheTokensOfTheCallItsBoundCut(t *testing.T) {
 // engine, which leaves it pending, and calls the model again only once every call of the turn has
 // its result, so the stand-in gets no second request.
 func TestAnswerLastCallThatCallsAToolAndStopsIsModelCalls(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, anthropicMessages, withBounds(func(b *config.AnswerBounds) { b.ModelCalls = 1 }))
 	before := len(r.stand.requests())
 	r.stand.then(step{body: anthropicStream("end_turn", standInUsage, anthropicToolUse(ghView))})
@@ -98,6 +99,7 @@ func TestAnswerLastCallThatCallsAToolAndStopsIsModelCalls(t *testing.T) {
 // for did not. The engine leaves that last gh call pending, so Oh My Pi calls the model no further
 // time, and the stand-in gets the bound's calls and no more.
 func TestAnswerModelCallsBound(t *testing.T) {
+	t.Parallel()
 	const calls = 3
 	r := newRig(t, anthropicMessages, withBounds(func(b *config.AnswerBounds) { b.ModelCalls = calls }))
 	before := len(r.stand.requests())
@@ -136,6 +138,7 @@ func TestAnswerModelCallsBound(t *testing.T) {
 // stand-in's count of requests. The later replies report no tokens, so the answer's tokens are the
 // cut call's alone, whichever comes first.
 func TestAnswerCutToolCallIsLength(t *testing.T) {
+	t.Parallel()
 	const calls = 3
 	r := newRig(t, anthropicMessages, withBounds(func(b *config.AnswerBounds) { b.ModelCalls = calls }))
 	r.stand.then(step{body: anthropicStream("max_tokens", standInUsage, anthropicToolUseCut(ghView))})
@@ -168,6 +171,7 @@ func TestAnswerOutputBound(t *testing.T) {
 	const limit = 1234
 	for _, api := range []apiCase{anthropicMessages, openaiResponses, openaiCompletions} {
 		t.Run(api.api, func(t *testing.T) {
+			t.Parallel()
 			r := newRig(t, api, withBounds(func(b *config.AnswerBounds) { b.OutputTokens = limit }))
 			before := len(r.stand.requests())
 			r.stand.then(step{body: api.calls(standInUsage, ghView)}, step{body: api.calls(standInUsage, firstReply)})
@@ -205,6 +209,7 @@ func builtInRoutes(api apiCase, baseURL string) string {
 // reply, each model request carries the bound, and Oh My Pi resumes the session with the bound as
 // its model's output limit.
 func TestAnswerOutputBoundOnABuiltInModel(t *testing.T) {
+	t.Parallel()
 	const limit = 1234
 	api := anthropicMessages
 	r := newRig(t, api, withBounds(func(b *config.AnswerBounds) { b.OutputTokens = limit }), withRoutes(builtInRoutes))
@@ -234,6 +239,7 @@ func TestAnswerOutputBoundOnABuiltInModel(t *testing.T) {
 // the output limit, so the answer ends NoPrice, naming the model, with nothing to post and no
 // model call.
 func TestAnswerOnAnUnpricedBuiltInModelIsNoPrice(t *testing.T) {
+	t.Parallel()
 	api := anthropicMessages
 	r := newRig(t, api, withRoutes(builtInRoutes), withProviders([]string{api.provider}, api.provider+"/claude-haiku-4-5"))
 	before := len(r.stand.requests())
@@ -261,6 +267,7 @@ func TestAnswerOnAnUnpricedBuiltInModelIsNoPrice(t *testing.T) {
 // (Engine.routes) keep the elsewhere provider alone, at the stand-in's base URL, so a call on the
 // session's model goes to anthropic's own endpoint, and the stand-in's requests do not show it.
 func TestAnswerOnAProviderAnswersDoesNotNameIsNoProvider(t *testing.T) {
+	t.Parallel()
 	api := anthropicMessages
 	r := newRig(t, api, withProviders([]string{"elsewhere"}, "elsewhere/other-model"))
 	r.storeKey(api.provider, "stored-key-7c1e")
@@ -298,6 +305,7 @@ func (r *rig) storeKey(provider, key string) {
 // TestAnswerTokensAndCost reads an answer's tokens from the process's events, each model call's as
 // the stand-in reported it, and its dollar cost at the configured price.
 func TestAnswerTokensAndCost(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, anthropicMessages)
 	first := usage{input: 1200, output: 340, cacheRead: 5000, cacheWrite: 700}
 	second := usage{input: 90, output: 60, cacheRead: 5600, cacheWrite: 0}
@@ -345,6 +353,7 @@ func judgeAsked(request *captured) bool {
 // alone, and the answer adds that call's tokens to Usage and its cost at that model's price to
 // CostUSD, while Calls counts the answer's own model call alone.
 func TestAnAutoSessionCountsItsClassifiersCall(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, anthropicMessages, withReasoning())
 	autoSession(r)
 	before := len(r.stand.requests())
@@ -401,6 +410,7 @@ func TestAnAutoSessionWhoseJudgeIsUnreachableAnswersAtAConcreteLevel(t *testing.
 // answer's Oh My Pi resumes, a .omp/config.yml that names another judge: the engine's settings,
 // loaded as the overlay, outrank it, so the judge stays the model answers.prices prices.
 func TestAProjectsJudgeDoesNotMoveTheAnswersJudge(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, anthropicMessages, withReasoning())
 	autoSession(r)
 	writeFile(t, filepath.Join(r.dir, "agent-work", ".omp", "config.yml"), "modelRoles:\n  judge: anthropic/claude-opus-5-5\n")
@@ -527,6 +537,7 @@ func TestEachModelCallIsPricedAtItsOwnModel(t *testing.T) {
 // id of the newest of the session's entries, and the entries written since that leaf are none, so
 // a judge read since it reads only what the answer writes.
 func TestTheLeafIsTheSessionsNewestEntry(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, anthropicMessages)
 	r.resume(func(ctx context.Context, client *omprpc.Client) error {
 		leaf, err := client.Leaf(ctx)
@@ -554,6 +565,7 @@ func TestTheLeafIsTheSessionsNewestEntry(t *testing.T) {
 // TestAnswerUnmeteredReplyIsDropped answers on a stand-in that reports no tokens for any call: the
 // reply cannot be priced, so it is dropped as unmetered and nothing is posted.
 func TestAnswerUnmeteredReplyIsDropped(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, anthropicMessages)
 	r.stand.then(step{body: anthropicMessages.calls(usage{}, firstReply)})
 	reply := r.answer(r.request())
@@ -570,6 +582,7 @@ func TestAnswerUnmeteredReplyIsDropped(t *testing.T) {
 // to, Oh My Pi tries the request once, and the answer ends at once with the provider's fault naming
 // the refusal, which the loop passes to the controller with nothing of the model's posted.
 func TestAnswerOnAConversationPastTheContextWindowIsAProviderError(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, anthropicMessages, withAgentNote("Noted: the code word is plum. "+strings.Repeat("Plum is the word. ", 12000)))
 	before := len(r.stand.requests())
 	const tooLong = `{"type":"error","error":{"type":"invalid_request_error","message":"prompt is too long: 250000 tokens > 200000 maximum"}}`
