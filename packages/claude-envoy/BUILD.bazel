@@ -157,7 +157,7 @@ _BUILD_INPUTS_TEST = "tests/build-inputs.test.ts"
 # removes it, fails where it is, rather than passing while the runner deletes what it left.
 bun_test(
     name = "bun_test",
-    timeout = "long",
+    size = "medium",
     srcs = glob(
         ["**/*.test.ts"],
         # codex-shared-real.test.ts runs by hand alone (scripts/check-codex-shared.sh sets its
@@ -184,10 +184,12 @@ bun_test(
     store_in_copy = True,
     tags = [
         "cpu:4",
-        "no-sandbox",
-        "requires-network",
     ],
     tmpdir_left_empty = True,
+    tools = [
+        "nats_servers",
+        "zsh",
+    ],
 )
 
 # The real-host and open-asks files run in separate Bun workers under the same four-CPU
@@ -250,34 +252,21 @@ bun_script_test(
     env = _BUILT_ENV,
 )
 
-# Job test-arm64: `bun run test:stall` (whose --timeout is the suite's one guard) on
-# tests/envoy-channel-stall.test.ts, which runs bin/envoy-channel.ts against the Envoy stack. The
-# stack starts the natsd, fixturebuckets and listener of //packages/envoy:envoy_stack_binaries,
-# which the target holds in its data: the test-arm64 leg builds the bundle once before any test and
-# names its copy in LEGION_ENVOY_STACK_BIN, which the target inherits (.github/scripts/ci-leg.sh
-# prepare), so it runs no host go; it reads the bundle nowhere in its own copy of the tree, so the
-# runner copies none of its binaries there: the BUN_RUNNER_RUNFILE_ONLY_ entry names the bundle's
-# runfile, which bazel/bun/runner.sh then leaves out of $TEST_TMPDIR/ws, and the bundle stays in
-# the data for the test's key. It runs outside the sandbox, as the session-stall suites of
-# //packages/envoy-client do, so the natsd of every stack on the runner claims its loopback address
-# in the one claim directory under /tmp.
+# The stall suite starts its own loopback stack from the Bazel-built binaries.
 bun_test(
     name = "bun_test_stall",
+    size = "medium",
     srcs = ["tests/envoy-channel-stall.test.ts"],
     data = _TEST_DATA + ["//packages/envoy:envoy_stack_binaries"],
-    deadline = 900,
+    deadline = 300,
     env = {
         "BUN_RUNNER_RUNFILE_ONLY_ENVOY_STACK_BINARIES": "$(rlocationpath //packages/envoy:envoy_stack_binaries)",
         "LEGION_E2E_DISPATCH_STACK": "1",
         "LEGION_E2E_ENVOY_STACK": "1",
     },
-    env_inherit = ["LEGION_ENVOY_STACK_BIN"],
     script = "test:stall",
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],
     tmpdir_left_empty = True,
+    tools = ["envoy_stack"],
 )
 
 # The sources pi-shared's daemon-client.test.ts walks, holding the daemon answer reads to the
