@@ -537,7 +537,7 @@ func TestAMovedAskBlockStandsAtACutWhereItStoodThen(t *testing.T) {
 // which reads the issue's other document too.
 func TestADocumentsTextAtACutBuildsNoAskOfAnotherIssue(t *testing.T) {
 	t.Parallel()
-	recorder := &testserver.EventReads{}
+	recorder := &testserver.EventReads{ForbiddenRelations: unindexedWriteRelations}
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Tracer: recorder, Clock: clock.Real(), Settle: 20 * time.Millisecond})
 	issue := apitest.CreateInteractionIssue(t, handler, "TEXT", "A text with an ask", "Context\n\n"+apitest.WaveAsk)
 	wave := apitest.IndexedDecisionBlocks(t, handler, issue.Key, issue.PrimaryArtifactID, map[string]string{"wave": "How many regions take the first wave?"})["wave"]
@@ -583,8 +583,8 @@ func TestADocumentsTextAtACutBuildsNoAskOfAnotherIssue(t *testing.T) {
 				[]apitest.CutBulkStatement{
 					{Text: `alter table artifacts enable always trigger artifacts_scope_marks`, Arguments: nil},
 					{Text: `select issue_resolved_recompute(` + keys + `, false)`, Arguments: nil},
-					{Text: askedOnEachIssueOf, Arguments: []any{"OTHER", from, first, last}},
-				}))
+				},
+				unindexedWrites([]string{"asks"}, apitest.CutBulkStatement{Text: askedOnEachIssueOf, Arguments: []any{"OTHER", from, first, last}})))
 		}
 		if err := testdb.ExecSetupMaintenance(t.Context(), database.Pool, `vacuum (analyze)`); err != nil {
 			t.Fatal(err)
