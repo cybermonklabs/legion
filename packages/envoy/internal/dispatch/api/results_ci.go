@@ -798,7 +798,7 @@ func ciAnswerOf(check displaymodel.CheckBlock, name string, head delivery.Newest
 		Run: run.name, State: verdict, Case: run.conclusion,
 		Detail: fmt.Sprintf("CI run %s concluded %s at %s.", run.name, run.conclusion, at),
 		Line:   ciVerdictLine(check, name, verdict, head.HeadSHA, words),
-		Commit: head.HeadSHA, Repo: head.Repo, Result: result.ID,
+		Commit: head.HeadSHA, Repo: head.Repo, Result: result.ID, URL: run.htmlURL,
 	}
 	// Keep the repository that actually produced this result, including on a named read
 	// whose comparison has no head subjects. Reuse the CI answer's retained name.
