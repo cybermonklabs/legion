@@ -356,8 +356,8 @@ func wantAttributedEachWay(t *testing.T, ctx context.Context, pool *store.Pool, 
 // TestAttributionStopsAtTheFirstSourceThatNamesAnIssue: each case the rule makes, through each of
 // the three places the pick is made.
 //
-// Trailer rows hold that a Dispatch trailer is the pull request's own statement of its issue.
-// Body trailers outrank commit trailers, and both outrank prose mentions, including quoted
+// Without a single key in the title or a stronger source, body trailers outrank commit trailers,
+// and both outrank prose mentions, including quoted
 // evidence in the body. A trailer stops the walk at any key it names, so a trailer of another
 // repository's issue and a trailer of a key that names no issue both credit nobody, while a branch
 // or a mention of either key names nothing and the walk goes on past it.
@@ -396,7 +396,7 @@ func TestAttributionStopsAtTheFirstSourceThatNamesAnIssue(t *testing.T) {
 			name:   "the branch names an issue of another repository, so the walk goes on to the title's issue of this repository",
 			number: 304,
 			pull:   firstSourcePull{title: own + ": the work", branch: "legion/head-47"},
-			want:   own, from: sourceTitleBody, readsCommits: true,
+			want:   own, from: sourceTitleBody,
 		},
 		{
 			name:   "the first sources' keys name no issue, so the walk goes on to the commit messages",
@@ -414,7 +414,7 @@ func TestAttributionStopsAtTheFirstSourceThatNamesAnIssue(t *testing.T) {
 				title: own + ": the work", branch: "legion/head-9999",
 				commits: []string{"Keep the " + bystander + " rows"},
 			},
-			want: own, from: sourceTitleBody, readsCommits: true,
+			want: own, from: sourceTitleBody,
 		},
 		{
 			name:   "one source names an issue of another repository and then one of this repository, which wins",
@@ -423,7 +423,7 @@ func TestAttributionStopsAtTheFirstSourceThatNamesAnIssue(t *testing.T) {
 				title: other + ": the other repository's issue, and " + own + " (this one)", branch: "topic",
 				commits: []string{"Keep the " + bystander + " rows"},
 			},
-			want: own, from: sourceTitleBody, readsCommits: true,
+			want: own, from: sourceTitleBody,
 		},
 		{
 			name:   "no source names an issue",
@@ -487,10 +487,37 @@ func TestAttributionStopsAtTheFirstSourceThatNamesAnIssue(t *testing.T) {
 			want: own, from: sourceCommitMessage, readsCommits: true,
 		},
 		{
-			name:   "the title mentions an unrelated issue of this repository, the body's trailer names the pull request's own",
+			name:   "the title names one issue of this repository, above the body's trailer",
 			number: 402,
 			pull:   firstSourcePull{title: "Follow " + bystander, body: "Dispatch: " + own, branch: "topic"},
+			want:   bystander, from: sourceTitleBody,
+		},
+		{
+			name:   "a title naming two issues does not displace the body's trailer",
+			number: 413,
+			pull:   firstSourcePull{title: "Follow " + bystander + " and " + own, body: "Dispatch: " + own, branch: "topic"},
 			want:   own, from: sourceTitleBody,
+		},
+		{
+			name:   "the title's single key names an issue of another repository, so the commit trailer decides",
+			number: 414,
+			pull: firstSourcePull{title: "Follow " + other, branch: "topic",
+				commits: []string{"Do the work\n\nDispatch: " + own}},
+			want: own, from: sourceCommitMessage, readsCommits: true,
+		},
+		{
+			name:   "the title's single key names no issue, so the commit trailer decides",
+			number: 415,
+			pull: firstSourcePull{title: "Follow GDGT-9999", branch: "topic",
+				commits: []string{"Do the work\n\nDispatch: " + own}},
+			want: own, from: sourceCommitMessage, readsCommits: true,
+		},
+		{
+			name:   "a key-shaped word does not make a title that names one issue ambiguous",
+			number: 416,
+			pull: firstSourcePull{title: "Handle UTF-16 (" + own + ")", branch: "topic",
+				commits: []string{"Do the work\n\nDispatch: " + bystander}},
+			want: own, from: sourceTitleBody,
 		},
 		{
 			name:   "body mentions and quoted evidence cannot outrank another repository's commit trailers",
@@ -727,13 +754,13 @@ func TestAReadThroughTakesCommitTrailersAboveBodyMentions(t *testing.T) {
 }
 
 // TestACommitReadFailureDoesNotCreditAProvisionalMention keeps an unread commit trailer from
-// being replaced by a weaker title mention, even on the first insert of a head.
+// being replaced by a weaker body mention, even on the first insert of a head.
 func TestACommitReadFailureDoesNotCreditAProvisionalMention(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	issues := seedFirstSourceIssues(t, ctx, pool)
 	const number = 1911
-	pull := firstSourcePull{title: issues.own + ": the work", branch: "topic"}
+	pull := firstSourcePull{title: "Do the work", body: "Follows " + issues.own, branch: "topic"}
 	fake := newFakeGitHub(t)
 	reads := serveFirstSourcePullWith(t, fake, number, &pull, func(w http.ResponseWriter) bool {
 		w.WriteHeader(http.StatusInternalServerError)
@@ -770,7 +797,7 @@ func TestARefreshWhoseCommitReadIsRefusedIsNotReadAgainAtEveryPass(t *testing.T)
 			t.Parallel()
 			pool, ctx := deliveryTestPool(t)
 			issues := seedFirstSourceIssues(t, ctx, pool)
-			pull := firstSourcePull{title: issues.own + ": the work", branch: "topic"}
+			pull := firstSourcePull{title: "Do the work", body: "Follows " + issues.own, branch: "topic"}
 			fake := newFakeGitHub(t)
 			reads := serveFirstSourcePullWith(t, fake, tc.number, &pull, func(w http.ResponseWriter) bool {
 				if tc.linkDuringRead {
@@ -814,13 +841,13 @@ func TestARefreshWhoseCommitReadIsRefusedIsNotReadAgainAtEveryPass(t *testing.T)
 }
 
 // TestARefreshWhoseCommitReadGitHubFailsToAnswerIsReadAgainOnALaterPass: a row the rule before
-// AttributionRuleVersion credited to the issue its title mentions, whose commit carries a
+// AttributionRuleVersion credited to the issue its body mentions, whose commit carries a
 // Dispatch trailer of another issue of the same repository, is one the rule arm of
 // ListStalePullRequestHeads offers. A refresh whose read of the commits GitHub fails to answer,
 // with a 503 or with a connection closed before any answer (a transport failure that is no
 // timeout, which readGitHubPage does not ask again for), leaves the row incomplete and unread: it
 // keeps its issue and its older rule, and the next pass offers it again. Stamped under the
-// current rule instead, the row would keep the title's issue for good. The refresh after GitHub
+// current rule instead, the row would keep the body's issue for good. The refresh after GitHub
 // answers credits the trailer's issue, stamps the current rule and records the move on both
 // issues.
 func TestARefreshWhoseCommitReadGitHubFailsToAnswerIsReadAgainOnALaterPass(t *testing.T) {
@@ -842,7 +869,7 @@ func TestARefreshWhoseCommitReadGitHubFailsToAnswerIsReadAgainOnALaterPass(t *te
 			issues := seedFirstSourceIssues(t, ctx, pool)
 			number := tc.number
 			pull := firstSourcePull{
-				title: issues.bystander + ": the work", branch: "topic",
+				title: "Do the work", body: "Follows " + issues.bystander, branch: "topic",
 				commits: []string{"Do the work\n\nDispatch: " + issues.own},
 			}
 			fake := newFakeGitHub(t)
@@ -861,12 +888,12 @@ func TestARefreshWhoseCommitReadGitHubFailsToAnswerIsReadAgainOnALaterPass(t *te
 			client := fake.newTestClient()
 			broker := events.NewBroker()
 
-			// The row as the rule before this one left it: credited to the title's issue, read an hour ago.
+			// The row as the rule before this one left it: credited to the body's issue, read an hour ago.
 			read := time.Now().Add(-time.Hour)
 			if err := UpsertPullRequestHead(ctx, pool, broker, PullRequestHead{
 				Repo: "acme/gadgets", Number: number, HeadSHA: firstSourceHead(number), HeadRef: pull.branch, BaseRef: "main",
 				State: "open", IssueKey: &issues.bystander, AttributionSource: string(sourceTitleBody), AttributionComplete: true,
-				AttributionReason: issues.bystander + " mentioned in the title",
+				AttributionReason: issues.bystander + " mentioned in the body",
 				Title:             pull.title, URL: firstSourceURL(number), CheckedAt: &read,
 			}); err != nil {
 				t.Fatalf("store the row the rule before this one left: %v", err)
