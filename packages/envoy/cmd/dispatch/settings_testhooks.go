@@ -185,6 +185,8 @@ var testSettingRows = []setting{
 		Description: "The lock timeout of a test process's HNSW freeze VACUUM: how long it waits behind another session's lock on a heap before it logs `lock_not_taken`, in place of the 30 seconds a deployment waits. A positive Go duration in whole milliseconds, at most `30s`, never in a deployment."},
 	{Name: "DISPATCH_TEST_PROCESS_HEARTBEAT", Default: "`" + processes.HeartbeatInterval.String() + "`", Required: "no",
 		Description: "How often a test process stamps its row in the registry of live server processes, in place of the heartbeat a deployment runs it at. The live window stays three heartbeat intervals long. A process refused at boot waits that window and one heartbeat for the process that refused it to stop counting as live. A positive Go duration, for an end-to-end test only and never a real deployment."},
+	{Name: "DISPATCH_TEST_SCHEMA_ADMISSION_INTERVAL", Default: "the live window, `" + processes.LiveWindow.String() + "`", Required: "no",
+		Description: "How often a test process re-checks its writable document sockets against the live fleet, in place of the live window a deployment re-checks them every. A positive Go duration at most the deployment's live window, for an end-to-end test only and never a real deployment."},
 	{Name: "DISPATCH_TEST_COVERAGE_STATEMENT_TIMEOUT", Default: "`10s`", Required: "no",
 		Description: "The statement_timeout of a test process's `GET /api/v2/search-coverage` read, in place of the 10 seconds a deployment holds it to; a positive Go duration, for an end-to-end test only and never a real deployment."},
 	{Name: "DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT", Default: "`5s`", Required: "no",
@@ -320,6 +322,7 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 		{"DISPATCH_TEST_HNSW_FREEZE_INTERVAL", &boot.HNSWFreezeInterval},
 		{"DISPATCH_TEST_HNSW_FREEZE_LOCK_TIMEOUT", &boot.HNSWFreezeLockTimeout},
 		{"DISPATCH_TEST_PROCESS_HEARTBEAT", &boot.ProcessHeartbeat},
+		{"DISPATCH_TEST_SCHEMA_ADMISSION_INTERVAL", &boot.SchemaAdmissionInterval},
 		{"DISPATCH_TEST_COVERAGE_STATEMENT_TIMEOUT", &boot.CoverageStatementTimeout},
 		{"DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT", &boot.SearchFillLockTimeout},
 		{"DISPATCH_TEST_SEARCH_FILL_READ_TIMEOUT", &boot.SearchFillReadTimeout},
@@ -399,6 +402,7 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 		{"DISPATCH_TEST_INDEX_BUILD_RETRY", boot.IndexBuildRetry, platform.OwedIndexBuildRetry, "a deployment's pause between two rounds of the owed index build"},
 		{"DISPATCH_TEST_INDEX_BUILD_OVERDUE", boot.IndexBuildOverdue, platform.IndexBuildOverdueAfter, "the age past which a deployment's overdue check reports an owed index"},
 		{"DISPATCH_TEST_INDEX_BUILD_OVERDUE_EVERY", boot.IndexBuildOverdueEvery, platform.IndexBuildOverdueEvery, "a deployment's interval between two reads of the overdue check"},
+		{"DISPATCH_TEST_SCHEMA_ADMISSION_INTERVAL", boot.SchemaAdmissionInterval, processes.LiveWindow, "a deployment's re-check every live window"},
 	} {
 		if bound.value > bound.most {
 			problems.invalid(bound.name, fmt.Errorf("%s=%q (expected at most %s, %s: a test shortens it, never lengthens it)",

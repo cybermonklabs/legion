@@ -1,11 +1,13 @@
 package docs
 
 import (
+	"cmp"
 	"context"
 	"net/url"
 	"strconv"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -228,19 +230,19 @@ func (a *schemaAdmissions) revokeUnless(fleet schemaFleet) []*schemaAdmission {
 	return closed
 }
 
-// RunSchemaAdmission checks, every live window of the registry (processes.LiveWindow), each
-// document socket this process serves against the live fleet again, until ctx ends
-// (recheckSchemaAdmissions). It closes each writable one the fleet no longer admits, and each one
+// RunSchemaAdmission checks every document socket this process serves against the live fleet
+// at each tick until ctx ends (recheckSchemaAdmissions). A zero period uses the live window
+// (processes.LiveWindow). It closes each writable one the fleet no longer admits, and each one
 // the fleet alone held read-only and now admits, so its page connects again and can write. A roll
 // that follows the manifest's rule never changes a decision, so editors do not flip; a process that
 // creates what an open page cannot represent, or that cannot read what it creates, ends that page's
-// edits within a window, and its end gives them back within one (schemaFleet.admits names the one
+// edits within a period, and its end gives them back within one (schemaFleet.admits names the one
 // thing that a page may not know and write on). A socket that is read-only for another reason stays
 // open, since every reconnect would be answered the same. Each pass is counted
 // (schemaRecheckCounts), which a test reads through the test hooks (SchemaRechecks) where it would
 // otherwise wait out a window it cannot see end.
-func (s *Service) RunSchemaAdmission(ctx context.Context) {
-	ticker := clock.NewTicker(s.clock, processes.LiveWindow, false)
+func (s *Service) RunSchemaAdmission(ctx context.Context, period time.Duration) {
+	ticker := clock.NewTicker(s.clock, cmp.Or(period, processes.LiveWindow), false)
 	defer ticker.Stop()
 	for {
 		select {
