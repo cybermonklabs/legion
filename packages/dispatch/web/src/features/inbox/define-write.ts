@@ -73,7 +73,6 @@ async function waitForDefinition(
   controller: AbortController
 ): Promise<Definition> {
   controller.signal.throwIfAborted();
-  // The previous build has no state and already returned the complete meaning.
   if (!("state" in pending) || pending.state !== "defining") return pending;
   const deadline = pressedAt + DEFINE_BOUND_MS;
   const timeout = new WriteBoundError(DEFINE_BOUND_MS);
@@ -110,10 +109,7 @@ async function waitForDefinition(
     });
   };
   try {
-    // The two readers are independent: a proxy can leave a dead worker's
-    // stream open, and a failed completion read must not close a live stream.
     void followStream(signal, readDrafts, () => {
-      // The next connection does not send an initial null for a fresh attempt.
       drafts.set(undefined);
     });
     await quiet.promise;
@@ -126,8 +122,6 @@ async function waitForDefinition(
       try {
         const read = await api.getDefinition(pending.id, controller.signal);
         if ("state" in read && (read.state === "defined" || read.state === "failed")) return read;
-        // A rolling server may not know `state`. A missing state cannot
-        // finish a request whose POST already said it was pending.
         if (Date.now() - lastDraft >= 3 * DEFINE_STREAM_QUIET_MS) connection?.abort();
         backoff = 1_000;
       } catch (error) {
