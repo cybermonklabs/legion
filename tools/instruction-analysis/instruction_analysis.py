@@ -10,6 +10,7 @@ COMMANDS = {
     'rerun': ('rerun', 'Compare actions after changing an instruction'),
     'claims': ('claims', 'Check agent claims against tool output'),
     'export': ('export', 'Write a weekly packet for the review page'),
+    'review-unseen': ('review_unseen', 'Review a frozen session sample for contradicted claims'),
 }
 
 
