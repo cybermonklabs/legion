@@ -530,7 +530,8 @@ Two commands run inside ci.yaml's own runs, on a merge group and on the bot's st
 merge group lands on their pass: the bot still splits a staging group whose run concluded failure
 (`internal/dispatch/mergebot/staging.go`).
 
-`failed-targets` runs in a test leg whose verdict failed (`.github/scripts/leg-failed-targets.sh`).
+`failed-targets` runs in a test leg whose verdict failed (`.github/scripts/leg-failed-targets.sh`),
+built from the change base, so a group whose tree does not compile still gets its file.
 It writes the leg's failed-target file, the format `internal/dispatch/mergebot/cause.go` defines,
 from `bazel-cache verdict`'s report (each target's status and the packages the command deleted),
 one `bazel query` file per failed target and ci.yaml's executed files, following every symlink

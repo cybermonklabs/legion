@@ -112,6 +112,8 @@ filegroup(
 # once it is listed.
 exports_files(
     [
+        # merge-bot-check's test runs leg-failed-targets.sh, which runs it.
+        "base-tool.sh",
         "bun_test_record.py",
         "bun_test_reports.py",
         "check-intake-receiver-image.sh",
@@ -144,6 +146,8 @@ exports_files(
         "go-vet-tool.sh",
         "go_build_tags.py",
         "go_name_lists.py",
+        # merge-bot-check's test runs it on a group whose tree does not compile.
+        "leg-failed-targets.sh",
         "leg_selection.py",
         "postgres-service-settings.sh",
         "proof-sdk-offline.sh",

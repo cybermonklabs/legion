@@ -10,6 +10,7 @@ load("//bazel/sh:defs.bzl", "harness_test")
 load("//bazel/tools:defs.bzl", "tool_harness_test")
 
 CI_LEG_TEST_DATA = [
+    "base-tool.sh",
     "ci-leg.sh",
     "dispatch-browser-runtime-inputs.sh",
     "leg-evidence.sh",
