@@ -91,14 +91,6 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 		err = mergeBotStacksWithoutRepos(env)
 	}
 	problems.invalid("DISPATCH_MERGE_BOT_STACKS", err)
-	switch value := env.get("DISPATCH_MERGE_BOT_RETRY_RECORD"); value {
-	case "", "off":
-		boot.MergeBotRetryRecord = "off"
-	case "on":
-		boot.MergeBotRetryRecord = "on"
-	default:
-		problems.invalid("DISPATCH_MERGE_BOT_RETRY_RECORD", errors.New("DISPATCH_MERGE_BOT_RETRY_RECORD must be off, on or unset"))
-	}
 	boot.MergeBotBroker = mergeBotBroker(env, boot.TestHooksEnabled, problems)
 	boot.MergeGroupCancels, err = mergeGroupCancels(env, boot.NATSDisabled)
 	problems.invalid("DISPATCH_MERGE_GROUP_CANCELS", err)

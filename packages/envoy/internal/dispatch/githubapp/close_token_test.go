@@ -275,9 +275,6 @@ func TestDispatchMintsOnlyItsTokenSet(t *testing.T) {
 		{"ListWorkflowRunArtifacts", "", "", func(ctx context.Context, c *Client) error {
 			return c.ListWorkflowRunArtifacts(ctx, "acme", "web", 5, "", 100, nil, noActionsItems)
 		}},
-		{"ListRepositoryArtifacts", "", "", func(ctx context.Context, c *Client) error {
-			return c.ListRepositoryArtifacts(ctx, "acme", "web", "main-record", 100, nil, noActionsItems)
-		}},
 		{"ListPullRequestFiles", "", "", func(ctx context.Context, c *Client) error {
 			return c.ListPullRequestFiles(ctx, "acme", "web", 1, 100, 1, nil, func([]byte) error { return nil })
 		}},
