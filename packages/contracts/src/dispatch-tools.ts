@@ -472,23 +472,26 @@ const COMMENT_TURN_RULE =
 
 const COMMENT_MENTION_LIMIT_RULE = `mentions allow at most ${MAX_COMMENT_MENTIONS} targets`;
 
-/** The two forms of a mention's target and the refusal of any other, as Dispatch reads them
- *  (`model.ParseRoute`'s roleRoutePattern and sessionRoutePattern in
- *  packages/envoy/internal/dispatch/model/model.go, and `validateCommentMentions`). */
-const MENTION_TARGET_PATTERNS = [/^role:[a-z0-9-]+$/, /^session:[A-Za-z0-9_-]+$/] as const;
-const COMMENT_MENTION_TARGET_RULE = "mention target must be role:<name> or session:<id>";
+/** Match the role and session routes in model.ParseRoute and the canonical person login in
+ *  packages/envoy/internal/dispatch/text/refs.go (personLoginPattern). */
+const MENTION_TARGET_PATTERNS = [
+  /^role:[a-z0-9-]+$/,
+  /^session:[A-Za-z0-9_-]+$/,
+  /^person:[a-z0-9._%+'-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+$/,
+] as const;
+const COMMENT_MENTION_TARGET_RULE =
+  "mention target must be role:<name>, session:<id>, or person:<login>";
 
 /** The refusal of a target named twice in one comment's mentions, as Dispatch states it
  *  (`validateCommentMentions`). */
 const COMMENT_MENTION_REPEAT_RULE = "mentions must not repeat a target";
 
-/** The mention rule a comment's mentions break, in Dispatch's words and in its order: the count
- *  first, then each target in turn, its form before whether an earlier one named it. Undefined
- *  when they keep all three, or name none. */
+/** As in commentPartiesOf and validateCommentMentions, check each target's form before checking
+ *  for duplicates. The whole array must be unique, but only roles and sessions count as deliveries. */
 function mentionProblem(mentions: unknown): string | undefined {
   if (!Array.isArray(mentions)) return undefined;
-  if (mentions.length > MAX_COMMENT_MENTIONS) return COMMENT_MENTION_LIMIT_RULE;
   const seen = new Set<string>();
+  let deliveryCount = 0;
   for (const target of mentions) {
     if (
       typeof target !== "string" ||
@@ -498,8 +501,9 @@ function mentionProblem(mentions: unknown): string | undefined {
     }
     if (seen.has(target)) return COMMENT_MENTION_REPEAT_RULE;
     seen.add(target);
+    if (!target.startsWith("person:")) deliveryCount++;
   }
-  return undefined;
+  return deliveryCount > MAX_COMMENT_MENTIONS ? COMMENT_MENTION_LIMIT_RULE : undefined;
 }
 
 function commentProblem(value: unknown): string | undefined {
@@ -516,7 +520,7 @@ function commentProblem(value: unknown): string | undefined {
   ]);
 }
 
-const COMMENT_RULE = `${commentOwner.message} ${COMMENT_TURN_RULE} ${COMMENT_MENTION_LIMIT_RULE}, each ${COMMENT_MENTION_TARGET_RULE}, and ${COMMENT_MENTION_REPEAT_RULE}.`;
+const COMMENT_RULE = `${commentOwner.message} ${COMMENT_TURN_RULE} ${COMMENT_MENTION_LIMIT_RULE} for agent delivery. Each ${COMMENT_MENTION_TARGET_RULE}, and ${COMMENT_MENTION_REPEAT_RULE}.`;
 
 const commentValidation: NonNullable<DispatchToolSpec["validation"]> = {
   check: (value) => commentProblem(value) === undefined,
@@ -2259,7 +2263,14 @@ export const dispatchToolSpecs = [
     description:
       "Add review feedback to an issue or project document quote, or reply to a question asked with dispatch ask. " +
       "Do not use it for an exact replacement; use " +
-      `dispatch suggest instead. A quote anchor is pinned to its block. A reply under an open ask asks for clarification, not an answer: answer it with reply_to_ask, or reword the ask with dispatch edit-ask, rather than opening a second ask. A party reference in the body delivers this comment to that party: dispatch://agent/<session id> for an agent session, dispatch://role/<token> for a role. This tool sends no delivery mode, so Dispatch steers that party. A session ID that cannot be used as a delivery target, such as one with a dot or a colon, is refused with 400 MENTION_INPUT. Write that reference in backticks or in a code block to name nobody. dispatch://person/<login> names a person, and Dispatch delivers nothing to a person. ${BODY_BLOCK_RULE} The lines images appends count toward it. ${WRITE_REFUSAL_RETRY} ${OWNER_REFERENCE}`,
+      "dispatch suggest instead. A quote anchor is pinned to its block. " +
+      "A reply under an open ask asks for clarification, not an answer: answer it with reply_to_ask, or reword the ask with dispatch edit-ask, rather than opening a second ask. " +
+      "A party reference in the body delivers this comment to an agent session (dispatch://agent/<session id>) or a role (dispatch://role/<token>). " +
+      "This tool sends no delivery mode, so Dispatch steers that party. " +
+      "A session ID that cannot be used as a delivery target, such as one with a dot or a colon, is refused with 400 MENTION_INPUT. " +
+      "A person-picker link such as [@Bob](dispatch://person/bob@example.com) puts the thread in that person's Inbox if they can read the project and did not write the comment. " +
+      "A plain reference to a person does not mention them. References in backticks or in a code block reach nobody. " +
+      `${BODY_BLOCK_RULE} The lines images appends count toward it. ${WRITE_REFUSAL_RETRY} ${OWNER_REFERENCE}`,
     arguments: (z) => ({
       issue: z.string().describe(ISSUE_REFERENCE).optional(),
       project: z.string().describe("Project key owning the document.").optional(),
@@ -2314,14 +2325,14 @@ export const dispatchToolSpecs = [
       mentions: z
         .array(z.string())
         .describe(
-          "Optional targets the comment mentions beside the ones its body names: role:<name> " +
-            "(lowercase letters, digits and -), which reaches the session holding that role, or " +
-            "session:<id> (letters, digits, _ and -); none named twice here. The agents and roles " +
-            "the body names as references (dispatch://agent/<id>, dispatch://role/<token>) are " +
-            "delivered to as well and count toward the same limit of 10, each party once however " +
-            "often it is named; a person the body names is told nothing and counts for nothing. " +
-            "Dispatch delivers the comment to each target, retries a send that does not go " +
-            `through, and records every attempt on the comment. The result reports each attempt's recorded state, holder and kept copy. ${WRITE_RECIPIENTS_RULE}`
+          "Targets the comment mentions in addition to the ones in its body: role:<name> " +
+            "(lowercase letters, digits and -), session:<id> (letters, digits, _ and -), or " +
+            "person:<login> (a lowercase email with a dotted domain, such as bob@example.com). " +
+            "Do not repeat a target in this list. A person must have signed in before. " +
+            "A person mention puts the thread in their Inbox. It does not count toward the limit of 10 agent deliveries. " +
+            "Role and session targets from this list and the body count toward that limit, each target once. " +
+            "Dispatch retries failed agent deliveries and records every attempt on the comment. " +
+            `The result reports each attempt's recorded state, holder and kept copy. ${WRITE_RECIPIENTS_RULE}`
         )
         .optional(),
       images: imagesArgument(z, "the issue (or the project document's project)"),

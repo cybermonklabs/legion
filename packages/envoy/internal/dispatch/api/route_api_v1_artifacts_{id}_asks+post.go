@@ -19,6 +19,6 @@ var _ = declareRoute(routeDecl{
 	WriteClass: scopeProject,
 	ID:         &idRoute{Kind: "artifact", NotFound: apicode.ArtifactNotFound},
 	Shape: routeShape{
-		Status: http.StatusCreated, Response: shapedAsk{}, Request: createAskInput{}, Advice: writeAdvice{},
+		Status: http.StatusCreated, Response: askMentionResponse{}, Request: createAskInput{}, Advice: writeAdvice{},
 	},
 })

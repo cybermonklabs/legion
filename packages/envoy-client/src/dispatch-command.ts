@@ -136,6 +136,7 @@ const PREFIXED_FLAGS = [
     field: "mentions",
     flag: "--mention-role",
     prefix: "role:",
+    value: "<name>",
     names: "a role's name",
     text:
       "A role the comment mentions, by its name alone, with no role: before it: sends " +
@@ -146,6 +147,18 @@ const PREFIXED_FLAGS = [
       "reports each attempt's recorded state, holder and kept copy. Its audience is a write-time " +
       "snapshot, not a delivery receipt. Claims and routes can change before publication. " +
       "Unknown never means nobody. An older server sends no recipient field and prints no recipient line.",
+  },
+  {
+    tool: "dispatch_comment",
+    field: "mentions",
+    flag: "--mention-person",
+    prefix: "person:",
+    value: "<login>",
+    names: "a person's login",
+    text:
+      "Puts the thread in the person's Inbox if they can read the project and did not write the comment. " +
+      "Use their lowercase email login, such as bob@example.com, without person:. " +
+      "Repeat the flag to mention more people. People do not count toward the agent delivery limit.",
   },
 ] as const;
 
@@ -558,7 +571,7 @@ function flagTable(
         add(prefixed.flag, {
           field,
           action: "append",
-          value: "<name>",
+          value: prefixed.value,
           text: prefixed.text,
           prefix: { text: prefixed.prefix, names: prefixed.names },
         });
@@ -688,8 +701,7 @@ export function parseCommand(
       return undefined;
     }
   };
-  // An append flag adds to whatever list another append flag of its field began, so `--mention`
-  // and `--mention-role` build one list in argv order; every other second setter is refused.
+  // Append flags of one field build one list in argv order. Every other second setter is refused.
   const claim = (field: string, flag: string, repeatable: boolean): boolean => {
     const earlier = setBy.get(field);
     const earlierAppends = earlier !== undefined && surface.flags.get(earlier)?.action === "append";
