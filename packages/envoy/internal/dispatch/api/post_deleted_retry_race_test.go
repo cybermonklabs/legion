@@ -67,7 +67,8 @@ func readyRetryOfADeletedMention(t *testing.T, base routeFixture) lockedItemWrit
 func readyRetryOfADeletedMessage(t *testing.T, base routeFixture) lockedItemWrite {
 	t.Helper()
 	listener := itemRowSessionListener(t, "btw")
-	base.options.envoyURL = listener.URL
+	// The relay runs beside the server: the row reads the message sent and the Retry's answer.
+	base.options.envoyURL, base.options.relay = listener.URL, true
 	fixture := base.issue(t, "Message retry behind a delete")
 	message := createIssueMessage(t, fixture.handler, fixture.issueKey, map[string]any{
 		"body": "The withdrawn message the Retry must not send again.", "target": "session:s1", "delivery": "btw",

@@ -25,7 +25,9 @@ func TestAgentMessageListRespectsIssueVisibility(t *testing.T) {
 	var sent []map[string]any
 	listener := sessionListener(t, &live, &sent)
 	testcleanup.Add(t, listener.Close)
-	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL})
+	// The relay runs beside the server: it sends each message and writes the session its delivery
+	// names, which the delivery-only root below is found by (dispatch://INFRA-7343).
+	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL, relay: true})
 	issue := createInteractionIssue(t, handler, "VAULT", "Server review", "Review the server.")
 	seedMember(t, database, deps, "bob", "full", "")
 
@@ -35,6 +37,7 @@ func TestAgentMessageListRespectsIssueVisibility(t *testing.T) {
 	delivered := createIssueMessage(t, handler, issue.Key, map[string]any{
 		"body": "The second draft", "target": "session:s1", "delivery": "btw",
 	}, "alice")
+	awaitIntentsSettled(t, database, targeted.ID, delivered.ID)
 	// Force the two roots to exercise different sides of the target/delivery union.
 	seedExec(t, database, "a target-only root", `delete from message_deliveries where message_id = $1`, targeted.ID)
 	seedExec(t, database, "a delivery-only root", `update messages set target = null where id = $1`, delivered.ID)

@@ -121,6 +121,11 @@ const tables = [
   // foreign key, so the closure below does not reach it from comments or messages: a row a
   // scenario left would outlive the post it names.
   "kept_delivery_expiries",
+  // The delivery intents the posts commit (migration 20261222210717_delivery_intents). Each names
+  // its post, its attempt and its event by id without a foreign key, so the closure below does
+  // not reach it from comments, messages or broadcasts: an intent a scenario left pending would
+  // be relayed into the next one.
+  "delivery_intents",
   "asks",
   "doc_checkpoints",
   "doc_snapshots",

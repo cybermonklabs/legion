@@ -701,13 +701,76 @@ func (s *server) hydrateCommentSideTables(ctx context.Context, q queryer, who mo
 	return comments, nil
 }
 
+// hydrateCommentDeliveriesAndReplies is hydrateCommentSideTables for a writer that holds the
+// comments' mentions already: the edit, whose own write decides them (editCommentAs,
+// allMentions), so the mentions the side tables' read answers - what that write is about to
+// change - are read in the same statement and dropped, and each comment keeps its own.
+func (s *server) hydrateCommentDeliveriesAndReplies(
+	ctx context.Context, q queryer, who model.Actor, comments []model.Comment,
+) ([]model.Comment, error) {
+	held := make([][]model.Mention, len(comments))
+	for index := range comments {
+		held[index] = comments[index].Mentions
+	}
+	hydrated, err := s.hydrateCommentSideTables(ctx, q, who, comments)
+	if err != nil {
+		return nil, err
+	}
+	for index := range hydrated {
+		hydrated[index].Mentions = held[index]
+	}
+	return hydrated, nil
+}
+
+// loadCommentMentions reads the mentions of each of commentIDs, by comment, each comment's in
+// target order and an empty list for a comment with none. At a cut (asof.WithCut) a mention an
+// edit added after the cut is left out (inboxsql.CommentMentionAtCut).
+func (s *server) loadCommentMentions(ctx context.Context, q queryer, commentIDs []string) (map[string][]model.Mention, error) {
+	mentions := make(map[string][]model.Mention, len(commentIDs))
+	for _, id := range commentIDs {
+		mentions[id] = []model.Mention{}
+	}
+	if len(commentIDs) == 0 {
+		return mentions, nil
+	}
+	rows, err := q.Query(ctx, `
+		select comment_id::text, target, delivery, resolved_session_id
+		from comment_mentions
+		where comment_id = any($1::uuid[]) and `+inboxsql.CommentMentionAtCut+`
+		order by comment_id, target
+	`, commentIDs, mentionCut(ctx))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var commentID string
+		var mention model.Mention
+		if err := rows.Scan(&commentID, &mention.Target, &mention.Delivery, &mention.SessionID); err != nil {
+			return nil, err
+		}
+		mentions[commentID] = append(mentions[commentID], mention)
+	}
+	return mentions, rows.Err()
+}
+
+// mentionCut returns the time a mention read is cut at, and nil off a cut.
+func mentionCut(ctx context.Context) *time.Time {
+	cut, atCut := asof.CutFrom(ctx)
+	if !atCut {
+		return nil
+	}
+	at := cut.Time()
+	return &at
+}
+
 // hydrateCommentSides sets each comment's mentions and delivery attempts, read in one statement.
 func hydrateCommentSides(ctx context.Context, q queryer, comments []model.Comment) error {
 	ids := make([]string, len(comments))
 	for index := range comments {
 		ids[index] = comments[index].ID
 	}
-	rows, err := q.Query(ctx, inboxsql.CommentSideTables, ids)
+	rows, err := q.Query(ctx, inboxsql.CommentSideTablesAtCut, ids, mentionCut(ctx))
 	if err != nil {
 		return err
 	}
@@ -815,12 +878,12 @@ type commentSideRows struct {
 	deliveries []model.CommentDelivery
 }
 
-// scanCommentSideTables reads commentSideTablesQuery's rows into each comment's mentions and
+// scanCommentSideTables reads the side-table rows into each comment's mentions and
 // delivery attempts. It reads each row's kind first, from the column it finds by the name mention,
 // and then the row as that kind: a mention's comment id, target, delivery and resolved session id
-// from commentMentionColumns, or an attempt by scanCommentDelivery, whose nil extra destination
-// skips the kind after commentDeliveryColumns. pgx's Scan decodes the row Next read each time it
-// is called and skips a nil destination, so one row is scanned twice.
+// from inboxsql.CommentMentionColumns, or an attempt by scanCommentDelivery. A nil extra
+// destination skips the kind after inboxsql.CommentDeliveryColumns. pgx's Scan decodes the
+// row Next read each time it is called, so one row is scanned twice.
 func scanCommentSideTables(rows pgx.Rows) (map[string]commentSideRows, error) {
 	fields := rows.FieldDescriptions()
 	kindColumn := slices.IndexFunc(fields, func(field pgconn.FieldDescription) bool { return field.Name == "mention" })
