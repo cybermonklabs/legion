@@ -1,11 +1,12 @@
 package docs
 
+import "github.com/sjawhar/envoy/internal/dispatch/processes"
+
 // SchemaRecheckCounts is what this process's schema-admission re-check (RunSchemaAdmission) did
 // since it started: Passes, the passes that read the live fleet and closed each writable document
 // socket it no longer admits; Closed, the sockets those passes closed, each still closing when its
 // pass is counted; and LiveWindowMs, the live window of the registry in milliseconds
-// (processes.LiveWindow), the ticker's period (schemaRecheckPeriod), which
-// DISPATCH_TEST_PROCESS_HEARTBEAT shortens.
+// (processes.LiveWindow), the ticker's period, which DISPATCH_TEST_PROCESS_HEARTBEAT shortens.
 type SchemaRecheckCounts struct {
 	Passes       int64 `json:"passes"`
 	Closed       int64 `json:"closed"`
@@ -23,6 +24,6 @@ func (s *Service) SchemaRechecks() (SchemaRecheckCounts, error) {
 	return SchemaRecheckCounts{
 		Passes:       passes,
 		Closed:       s.schemaRechecks.closed.Load(),
-		LiveWindowMs: s.schemaRecheckPeriod().Milliseconds(),
+		LiveWindowMs: processes.LiveWindow.Milliseconds(),
 	}, nil
 }
