@@ -59,10 +59,6 @@ type nativeClockCommand struct {
 	Stderr string `json:"stderr"`
 }
 
-// nativeClockResult is what NativeClockCarry records in the carried tree's own module graph: Gazelle's
-// diff of the whole tree at each stage, bazel mod tidy's change to the module files, buildozer's print
-// of each package the checks read, by stage, and the Go targets the move reaches, or why its query
-// could not derive them.
 type nativeClockResult struct {
 	Gazelle    map[string]nativeClockCommand `json:"gazelle"`
 	ModTidy    nativeClockCommand            `json:"mod_tidy"`
@@ -264,9 +260,6 @@ func TestNativeClockCarry(t *testing.T) {
 	nativeClockRequireNoDownload(t, cache, cached)
 }
 
-// nativeClockDerive is the Go targets of the moved packages with model, and of every importer: the
-// packages of the moved packages' one-deep reverse dependencies and of the changed Go files, less the
-// moved packages, from the carried tree's own query.
 func nativeClockDerive(t *testing.T, c *nativeCheckout, base, head string) ([]string, error) {
 	t.Helper()
 	rdeps, err := nativeClockQuery(c, "rdeps(//..., set("+strings.Join(nativeClockPatterns(nativeClockMoved), " ")+"), 1)")
@@ -393,8 +386,6 @@ func TestNativeClockCarriedIsPinned(t *testing.T) {
 	}
 }
 
-// nativeClockFirstDifference is the first path, in byte order, whose mode or blob differs between a
-// tree's `git ls-tree -r` and a work tree's `git ls-files -s`, or that only one of them holds.
 func nativeClockFirstDifference(lsTree, lsFiles string) string {
 	entries := func(listing string, fields func([]string) string) map[string]string {
 		out := map[string]string{}
@@ -515,8 +506,6 @@ var (
 	nativeClockIdentity     = regexp.MustCompile(`\b(name|visibility|default_visibility)\s*=`)
 )
 
-// nativeClockPatchProblems names each changed line of a unified diff that the compatibility patch may
-// not hold, and each file it may not touch.
 func nativeClockPatchProblems(diff string) []string {
 	var problems []string
 	file, kind, block := "", "", ""
@@ -570,8 +559,6 @@ func nativeClockPatchProblems(diff string) []string {
 	return problems
 }
 
-// nativeClockKindNames is the kind and name of each rule buildozer printed whose kind starts with
-// prefix.
 func nativeClockKindNames(printed, prefix string) []string {
 	var names []string
 	for _, line := range lines(printed, prefix) {
@@ -582,7 +569,6 @@ func nativeClockKindNames(printed, prefix string) []string {
 	return names
 }
 
-// nativeClockFirstChange names the first changed line of a unified diff, with its file.
 func nativeClockFirstChange(diff string) string {
 	file := ""
 	for line := range strings.Lines(diff) {
@@ -650,7 +636,6 @@ func nativeClockWriteCarried(t *testing.T, c *nativeCheckout, base, head, out st
 	t.Logf("the carried fixture holds the clock move's map commit %s and its output %s", carriedBase, carriedHead)
 }
 
-// nativeClockUnpack unpacks a carried fixture and returns its bare repository.
 func nativeClockUnpack(t *testing.T, carried string) string {
 	t.Helper()
 	parent := t.TempDir()

@@ -1,11 +1,4 @@
 #!/usr/bin/env bash
-# Pins the native clock proof's carried tree (tools/moves/README.md, "Native clock proof"): builds
-# //tools/moves/cmd/legion-carry:native_clock_carried, pushes its two trees as commits on the
-# fixture's head under the tag it is given, writes their pins into native_clock.bzl, and writes the Go
-# targets the move reaches, as the action derived them, into native_clock_targets.bzl.
-#
-# Usage, from the repository root: tools/moves/cmd/legion-carry/native-clock-pin.sh <tag>
-# where <tag> is the next fixtures/native-clock-carried-<n>.
 set -euo pipefail
 tag=${1:?usage: native-clock-pin.sh fixtures/native-clock-carried-<n>}
 here=tools/moves/cmd/legion-carry

@@ -69,9 +69,6 @@ func run(args []string) (err error) {
 	return relink(vendor)
 }
 
-// relink points each symlink under dir that runs through dir's bazel-external link, which named the
-// expunged output base, at the same path inside dir, and deletes one whose target dir does not hold:
-// Bazel refuses a directory output that holds a dangling symlink.
 func relink(dir string) error {
 	return filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
 		if err != nil || d.Type()&fs.ModeSymlink == 0 {
