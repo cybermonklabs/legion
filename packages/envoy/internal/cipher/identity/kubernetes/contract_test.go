@@ -7,13 +7,15 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/identity/identitytest"
 	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const contractAccount = "system:serviceaccount:example-ns:example-worker"
 
 // TestKubernetesRunsTheIdentityContract runs the contract on the provider a deployment of one
 // cluster configures, BROKER_K8S_OIDC_ISSUER set to the issuer's bare URL, which the provider
-// reads itself rather than through the key set the contract read.
+// reads itself rather than through the key set the contract read, at the test's give-up
+// (testwait.BoundArm) rather than at the set's own bounds: the contract measures none of them.
 func TestKubernetesRunsTheIdentityContract(t *testing.T) {
 	identitytest.Contract(t, identitytest.Fixture{
 		New: func(t *testing.T, issuer string, _ *oidc.Keys, audience string) identity.Provider {
@@ -26,6 +28,7 @@ func TestKubernetesRunsTheIdentityContract(t *testing.T) {
 			if err != nil {
 				t.Fatalf("kubernetes.LoadConfig: %v", err)
 			}
+			c.WaitArm = testwait.BoundArm(t)
 			p, err := kubernetes.New(c)
 			if err != nil {
 				t.Fatalf("kubernetes.New: %v", err)

@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // TestAServiceTokenThroughAnUnreadableKeySetIsUnavailableNotInvalid: VerifyServiceToken passes a
@@ -23,7 +24,7 @@ import (
 func TestAServiceTokenThroughAnUnreadableKeySetIsUnavailableNotInvalid(t *testing.T) {
 	issuer := oidctest.New(t)
 	issuer.FailKeys(http.StatusServiceUnavailable)
-	keys, err := oidc.NewKeys(context.Background(), issuer.URL())
+	keys, err := oidc.NewKeys(context.Background(), issuer.URL(), oidc.WithWaitArm(testwait.BoundArm(t)))
 	if err != nil {
 		t.Fatalf("oidc.NewKeys: %v", err)
 	}

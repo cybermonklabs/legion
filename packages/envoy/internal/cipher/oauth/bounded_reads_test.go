@@ -99,12 +99,13 @@ func expectMintedInBound(t *testing.T, what string, status int, body map[string]
 func TestAMachineTradeMintsFromAKeptAnswerWhileDispatchHangs(t *testing.T) {
 	capture := &logtest.Recorder{}
 	logtest.SetDefault(t, capture)
-	f := newExchangeFixture(t, func(*oauth.Config) {})
+	f := newExchangeFixture(t, func(c *oauth.Config) { c.Exchange.KeysWaitArm = nil })
 	key := newKey(t)
 	machine := f.devBoxToken(t, key, person)
 	d := newSilentDispatch(t)
 	silent := newFixtureOn(t, f.dsn, func(c *oauth.Config) {
 		c.Exchange = f.config
+		c.Exchange.KeysWaitArm = nil
 		d.configure(c)
 	})
 	traded := boundedTokenEndpoint(t, silent.provider)
@@ -127,7 +128,10 @@ func TestAnEntryNamingNoProjectMintsFromAKeptAnswerWhileDispatchHangs(t *testing
 	capture := &logtest.Recorder{}
 	logtest.SetDefault(t, capture)
 	d := newSilentDispatch(t)
-	f := newExchangeFixture(t, d.configure, listing([]kubernetes.AccountEntry{{Account: account, Person: person}}, nil))
+	f := newExchangeFixture(t, func(c *oauth.Config) {
+		c.Exchange.KeysWaitArm = nil
+		d.configure(c)
+	}, listing([]kubernetes.AccountEntry{{Account: account, Person: person}}, nil))
 	f.registers(t, account, "pod-uid-1", "public-session-1")
 	before := f.count(t, "oauth_access_tokens")
 	traded := boundedTokenEndpoint(t, f.provider)
@@ -193,7 +197,7 @@ func TestAStaleKeySetAnswersAnExchangeWhileItsIssuerHangs(t *testing.T) {
 	logtest.SetDefault(t, capture)
 	var set *hangingKeySet
 	var keys *oidc.Keys
-	f := newExchangeFixture(t, func(*oauth.Config) {}, func(id *identities) {
+	f := newExchangeFixture(t, func(c *oauth.Config) { c.Exchange.KeysWaitArm = nil }, func(id *identities) {
 		set = newHangingKeySet(t, id.githubIssuer.URL)
 		keys = oidc.NewKeysAt(set.url)
 		keys.Lifetime, keys.MinRefresh = 100*time.Millisecond, 100*time.Millisecond

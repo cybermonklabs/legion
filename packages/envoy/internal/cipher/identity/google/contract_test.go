@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/identity/identitytest"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const contractAccount = "fleet@example-project.iam.gserviceaccount.com"
@@ -94,7 +95,7 @@ func TestACallerTokenNamingNoVerifiedAccountNamesNoCaller(t *testing.T) {
 	ctx := context.Background()
 	issuer := oidctest.New(t)
 	key := issuer.PublishKey(t, "google-key")
-	keys, err := oidc.NewKeys(ctx, issuer.URL())
+	keys, err := oidc.NewKeys(ctx, issuer.URL(), oidc.WithWaitArm(testwait.BoundArm(t)))
 	if err != nil {
 		t.Fatal(err)
 	}

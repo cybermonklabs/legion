@@ -25,6 +25,7 @@ var (
 	_ identity.MentioningConfig   = Config{}
 	_ identity.NATSAudienceConfig = Config{}
 	_ identity.IssuerNamingConfig = Config{}
+	_ identity.ArmedConfig        = Config{}
 )
 
 // AccountForm is how a Kubernetes account is written wherever the broker's settings name one.
@@ -705,6 +706,13 @@ func (c Config) Open(ctx context.Context, _ identity.Keys) (identity.Opened, err
 		built.Callers[identity.UseNATS] = p.CallerVerifier([]string{c.NATSAudience})
 	}
 	return built, nil
+}
+
+// WithWaitArm is this configuration with arm as its WaitArm (identity.ArmedConfig), as
+// identity/boot's Settings.WithWaitArm hands it over.
+func (c Config) WithWaitArm(arm oidc.WaitArm) identity.ProviderConfig {
+	c.WaitArm = arm
+	return c
 }
 
 // Exchanges reports whether a pod exchanges its token: BROKER_EXCHANGE_K8S_AUDIENCE is the

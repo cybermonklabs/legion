@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // audienceRig is a cluster issuer, its signing key and a provider listing workerAccount, for the
@@ -26,6 +27,7 @@ func audiences(t *testing.T) audienceRig {
 	p, err := kubernetes.New(kubernetes.Config{
 		Issuers:  []oidc.NamedIssuer{{URL: issuer.URL()}},
 		Accounts: []kubernetes.AccountEntry{{Account: workerAccount, Project: project, Person: person}},
+		WaitArm:  testwait.BoundArm(t),
 	})
 	if err != nil {
 		t.Fatalf("kubernetes.New: %v", err)
