@@ -5,9 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"html"
+	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -22,9 +24,10 @@ import (
 )
 
 // The near-copy gate's tests. Every fixture scores at an extreme - an exact copy of an open
-// issue's title and spec holds every picked term, a text sharing nothing holds none - so each
-// case holds for any pair of bars with 0 < duplicateNudgeScore < duplicateRefuseScore < 1, and
-// the replay that sets those two numbers cannot break them.
+// issue's title and spec holds every picked term, a text sharing nothing holds none - or, in
+// TestCreateIssueDuplicateRefusesAShareOnTheBarAtEveryItemCount, exactly on the refusal bar, built
+// from the bar itself. So each case holds for any pair of bars with 0 < duplicateNudgeScore <
+// duplicateRefuseScore < 1, and the replay that sets those two numbers cannot break them.
 //
 // A case reads the gate's verdict, so its server runs the gate under a bound the case owns
 // (newDuplicateTestHandler), never production's duplicateGateTimeout: a read that outruns that
@@ -643,6 +646,77 @@ func TestCreateIssueDuplicateOrdersCandidatesByScore(t *testing.T) {
 		if rank[keys[index-1]] > rank[keys[index]] {
 			t.Fatalf("candidates = %v, want them ordered %q, %q, %q", keys, whole.Key, half.Key, sliver.Key)
 		}
+	}
+}
+
+// barWords are twenty-five words, each one lexeme and no two alike, that
+// TestCreateIssueDuplicateRefusesAShareOnTheBarAtEveryItemCount builds its titles from.
+var barWords = strings.Fields("astrolabe gimbal reseat ledger quokka marimba obsidian zephyr sextant theodolite " +
+	"gyroscope pendulum armillary orrery quadrant alidade chronometer vernier plumb bezel sprocket ratchet " +
+	"flywheel gudgeon trunnion")
+
+// A share exactly on the refusal bar is at it, so the gate refuses it at every item count of the
+// project. The share is of the picked terms' weight, and where the term statistics hold none of a
+// text's words every word weighs the same, its idf at the project's item count N. Summed and
+// divided in float8, four such weights of five come out a bit above 0.80 or a bit below it as the
+// bits of that idf fall: above with no statistics yet and at 7 items, below at 2 and at 100,000.
+// The case reads the bar's own decimal, the one duplicateScoreQuery compares with, as a fraction
+// in lowest terms, and builds a copy holding its numerator of its denominator's words, so it
+// holds for any refusal bar the case can score.
+func TestCreateIssueDuplicateRefusesAShareOnTheBarAtEveryItemCount(t *testing.T) {
+	t.Parallel()
+	handler, database, _, served := newRegisteredTestServer(t, nearCopyVerdictOptions(t))
+	bar, ok := new(big.Rat).SetString(strconv.FormatFloat(duplicateRefuseScore, 'f', -1, 64))
+	if !ok || !bar.Num().IsInt64() || !bar.Denom().IsInt64() {
+		t.Fatalf("read the refusal bar %v as a fraction", duplicateRefuseScore)
+	}
+	shared, words := int(bar.Num().Int64()), int(bar.Denom().Int64())
+	if words <= duplicateMinTerms || words > len(barWords) || words > relatedTermLimit {
+		t.Fatalf("the refusal bar %v is %d of %d words, which this case cannot score", duplicateRefuseScore, shared, words)
+	}
+	for _, c := range []struct {
+		name, project string
+		// items is the project's item count in its term statistics; 0 is a project whose first
+		// refresh has not committed, which has no totals row and which the picker reads as N 0.
+		items int
+	}{
+		{"no statistics yet", "BARZERO", 0},
+		{"2 items", "BARTWO", 2},
+		{"7 items", "BARSEVEN", 7},
+		{"100000 items", "BARLARGE", 100000},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			createDuplicateTestProject(t, handler, c.project)
+			original := requireAnsweredCreate(t, createIssueRequest(t, handler, map[string]any{
+				"project": c.project, "title": strings.Join(barWords[:shared], " "),
+			}))
+			// The original's related-item check started the project's statistics refresh, which
+			// the case waits out and then replaces with statistics that hold none of the words.
+			awaitBackgroundWrites(t, served)
+			ctx := context.Background()
+			if _, err := database.Pool.Exec(ctx, `delete from search_term_stats where project_key = $1`, c.project); err != nil {
+				t.Fatalf("clear %s's term statistics: %v", c.project, err)
+			}
+			var err error
+			if c.items == 0 {
+				_, err = database.Pool.Exec(ctx, `delete from search_term_totals where project_key = $1`, c.project)
+			} else {
+				_, err = database.Pool.Exec(ctx, `insert into search_term_totals (project_key, items, refreshed_at) values ($1, $2, now())
+on conflict (project_key) do update set items = excluded.items, refreshed_at = excluded.refreshed_at`, c.project, c.items)
+			}
+			if err != nil {
+				t.Fatalf("set %s's item count to %d: %v", c.project, c.items, err)
+			}
+
+			copied := createIssueRequest(t, handler, map[string]any{
+				"project": c.project, "title": strings.Join(barWords[:words], " "),
+			})
+
+			body := requireDuplicateRefusal(t, copied)
+			if len(body.Candidates) != 1 || body.Candidates[0].Key != original.Key {
+				t.Fatalf("candidates = %+v, want %s alone", body.Candidates, original.Key)
+			}
+		})
 	}
 }
 

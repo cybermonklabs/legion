@@ -138,7 +138,13 @@ func TestEveryKindOfADeletedPostsOwnEventReadsWithTheMarkAndNoBody(t *testing.T)
 	}
 	for index, row := range rows {
 		t.Run(row.kind, func(t *testing.T) {
-			issue := createProjectIssue(t, handler, "TEST", "The events of "+row.kind, "The quick brown fox")
+			// The title is the row's kind alone, so no two rows' titles share a word. Every row's
+			// spec holds the same three words, and the near-copy gate refuses a create when another
+			// open issue holds 0.80 or more of its terms' weight: a word in every title would make
+			// four of five terms shared, exactly 0.80. Three of four stays under the bar whatever
+			// the project's term statistics hold, since the kind is a word no other item holds,
+			// which the gate never weighs below a shared one.
+			issue := createProjectIssue(t, handler, "TEST", row.kind, "The quick brown fox")
 			phrase := "zarquonkind" + string(rune('a'+index))
 			id, by, withdraw := row.write(t, issue, phrase)
 			written := 0
