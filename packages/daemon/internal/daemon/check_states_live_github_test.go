@@ -161,6 +161,8 @@ type statesGitHub struct {
 	pulls     map[statesPullKey]statesPull
 	window    *rankWindowGitHub
 	land      *statesLandGitHub
+	// Set by a stack part before Dispatch starts. Only the API client's GET of this path gets 502.
+	settlementCheckRuns502Path string
 }
 
 // startStatesGitHub starts the stand-in.
@@ -373,6 +375,9 @@ func (g *statesGitHub) summary(from time.Time) string {
 func (g *statesGitHub) answer(maker, method, path string, body []byte) (int, any) {
 	switch maker {
 	case statesMakerSettlement:
+		if method == http.MethodGet && path == g.settlementCheckRuns502Path {
+			return http.StatusBadGateway, map[string]any{"message": "check runs temporarily unavailable"}
+		}
 		return http.StatusInternalServerError, map[string]any{"message": "the check states proof's stand-in answers every read attributable to state settlement 500"}
 	case statesMakerApp:
 		return g.appAnswer(method, path, body)
