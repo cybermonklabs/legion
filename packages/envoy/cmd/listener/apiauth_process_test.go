@@ -8,10 +8,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cmdtest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/oidc/oidctest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testnats"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 // A listener whose ENVOY_OIDC_ACCOUNTS names no account — a list emptied by mistake — refuses to

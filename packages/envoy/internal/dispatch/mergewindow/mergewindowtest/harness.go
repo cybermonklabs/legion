@@ -17,8 +17,8 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/cybermonklabs/legion/internal/clock/clocktest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cistore"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/clock/clocktest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/auth"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/delivery"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/githubapp"

@@ -14,12 +14,12 @@ import (
 	"github.com/google/uuid"
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/docs/docstest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/events"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testcleanup"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 // A closed issue's document settles as an open one's does (settleRoomWithin), whatever armed its

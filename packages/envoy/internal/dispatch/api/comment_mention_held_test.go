@@ -10,12 +10,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cybermonklabs/legion/internal/testkit/logtest"
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/logtest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/metrics"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 // scrape answers registry's /metrics body.

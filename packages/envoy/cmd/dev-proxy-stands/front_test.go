@@ -14,7 +14,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
 )
 
 // answering is a TCP server that writes name to every connection and closes it, so a client

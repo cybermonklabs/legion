@@ -6,12 +6,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/graphcensus"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/pmdoc"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/refs"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 // A version the release before this one writes during a roll and leaves owed an index reaches the

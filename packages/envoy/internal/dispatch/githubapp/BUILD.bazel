@@ -20,9 +20,9 @@ go_library(
     importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/githubapp",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//internal/clock",
         "//packages/envoy/githubrate",
         "//packages/envoy/httpoutage",
-        "//packages/envoy/internal/clock",
         "//packages/envoy/internal/dispatch/architecture/notes",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/githubapp/ratelimit",
@@ -68,9 +68,10 @@ go_test(
     data = glob(["testdata/**"]),
     embed = [":githubapp"],
     deps = [
+        "//internal/clock",
+        "//internal/clock/clocktest",
+        "//internal/testkit/testwait",
         "//packages/envoy/githubrate",
-        "//packages/envoy/internal/clock",
-        "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/dispatch/architecture/notes",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/githubapp/githubapptest",
@@ -80,7 +81,6 @@ go_test(
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/githubtest",
         "//packages/envoy/internal/testport",
-        "//packages/envoy/internal/testwait",
         "@in_gopkg_yaml_v3//:yaml_v3",
     ],
 )

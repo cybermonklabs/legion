@@ -12,12 +12,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cybermonklabs/legion/internal/clock/clocktest"
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/clock/clocktest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 // sessionView is, in the one order they reached it, every copy of one issue's events that reaches

@@ -15,11 +15,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cybermonklabs/legion/internal/testkit/logtest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/githubname"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/proxyrules/proxyrulestest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/secrets"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/githubtest"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/logtest"
 )
 
 // tokenRequest is one POST .../access_tokens the stub GitHub received: the installation it named,

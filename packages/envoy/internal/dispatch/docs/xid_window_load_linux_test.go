@@ -15,9 +15,9 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testcleanup"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 // The rig reads the machine's load as the machine's, not as the code's gap (storetest.XidGap):

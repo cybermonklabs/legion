@@ -17,14 +17,14 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/cybermonklabs/legion/packages/envoy/internal/clock/clocktest"
+	"github.com/cybermonklabs/legion/internal/clock/clocktest"
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/docs"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/events"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/horizontest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 // awaitRelayStart returns once a subscription has started relay's first generation and that start

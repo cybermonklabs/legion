@@ -10,13 +10,13 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/cybermonklabs/legion/internal/testkit/logtest"
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/accesslog"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apicode"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/horizontest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/logtest"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 // closedByClientLine is the one line accesslog.ClosedByClient writes for a request its client

@@ -12,12 +12,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cybermonklabs/legion/internal/testkit/logtest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/docs"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/pmdoc/heavybodies"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/pmdoc/pmdoctest/crafted"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/text"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/logtest"
 )
 
 // The architect's ruling of 2026-11-20 22:18Z on dispatch://INFRA-1523, census class V (a): the

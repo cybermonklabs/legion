@@ -13,8 +13,8 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/cybermonklabs/legion/internal/clock"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/helper"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/clock"
 )
 
 // helperVersionSuffix is what identity --source adds after a `helper: <socket>` line: the release

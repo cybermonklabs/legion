@@ -10,11 +10,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/cybermonklabs/legion/packages/envoy/internal/clock/clocktest"
+	"github.com/cybermonklabs/legion/internal/clock/clocktest"
+	"github.com/cybermonklabs/legion/internal/testkit/logtest"
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/logtest"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 // INFRA-258. A transaction that only locked rows - a claim's SELECT ... FOR UPDATE - is given a

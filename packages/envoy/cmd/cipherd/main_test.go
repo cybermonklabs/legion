@@ -34,6 +34,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/answer"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/ciphertest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/config"
@@ -48,7 +49,6 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/store/storetest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cmdtest"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 // testSecretsPrefix and testSecretsKMSKeyARN are the name prefix every agent secret sits under

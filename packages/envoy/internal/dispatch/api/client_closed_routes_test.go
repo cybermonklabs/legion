@@ -9,9 +9,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/accesslog/accesslogtest"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 // closedClientSender is one caller the walk below sends every row of the table as: how its

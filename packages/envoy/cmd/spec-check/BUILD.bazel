@@ -106,10 +106,10 @@ go_test(
     ],
     embed = [":spec-check_lib"],
     deps = [
+        "//internal/testkit/testwait",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/dispatch/architecture/notes",
         "//packages/envoy/internal/dispatch/specgraph",
-        "//packages/envoy/internal/testwait",
         "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
         "@in_gopkg_yaml_v3//:yaml_v3",

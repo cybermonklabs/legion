@@ -7,8 +7,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/cybermonklabs/legion/packages/envoy/internal/logtest"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
+	"github.com/cybermonklabs/legion/internal/testkit/logtest"
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
 )
 
 // setCursorFillPace sets fill's batch size and progress period for the length of t, so a test

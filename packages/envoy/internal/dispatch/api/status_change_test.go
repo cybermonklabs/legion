@@ -20,8 +20,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cybermonklabs/legion/internal/clock/clocktest"
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/ciphertoken"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/clock/clocktest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/auth"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/docs"
@@ -32,7 +33,6 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/pmdoc"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 	"github.com/jackc/pgx/v5"
 )
 

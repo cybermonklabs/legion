@@ -9,10 +9,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/roles"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 	"github.com/cybermonklabs/legion/packages/envoy/listenerwire"
 	"github.com/google/uuid"
 )

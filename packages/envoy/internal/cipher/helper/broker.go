@@ -27,12 +27,12 @@ import (
 
 	"golang.org/x/oauth2"
 
+	"github.com/cybermonklabs/legion/internal/clock"
 	"github.com/cybermonklabs/legion/packages/envoy/cipheraddr"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/oauthwire"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/proof"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/record"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipherclient"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/clock"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/ctxlock"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/oauthrefusal"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/redact"

@@ -18,8 +18,8 @@ go_test(
     srcs = ["docspeer_test.go"],
     embed = [":docspeer"],
     deps = [
+        "//internal/testkit/testwait",
         "//packages/envoy/internal/testcleanup",
-        "//packages/envoy/internal/testwait",
         "@com_github_gorilla_websocket//:websocket",
         "@com_github_reearth_ygo//crdt",
         "@com_github_reearth_ygo//encoding",

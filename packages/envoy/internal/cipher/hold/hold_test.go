@@ -13,17 +13,17 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cybermonklabs/legion/internal/clock/clocktest"
+	"github.com/cybermonklabs/legion/internal/testkit/logtest"
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/hold"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/projectaccess"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/store"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/store/storetest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/ciphertoken"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/clock/clocktest"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/logtest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/metrics"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testport"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 // The people the tests check.

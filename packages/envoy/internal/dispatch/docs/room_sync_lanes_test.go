@@ -4,9 +4,9 @@ import (
 	"context"
 	"testing"
 
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testcleanup"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 // Room sync runs each handler on a lane of its own, at the same time as the others (roomSyncLane).

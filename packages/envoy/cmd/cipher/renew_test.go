@@ -17,12 +17,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cybermonklabs/legion/internal/clock"
+	"github.com/cybermonklabs/legion/internal/clock/clocktest"
+	"github.com/cybermonklabs/legion/internal/testkit/logtest"
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/api/unreadablekeysettest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/leasetime"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/clock"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/clock/clocktest"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/logtest"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 // syncWriter is a stderr a renew loop running on its own goroutine writes and a test reads.

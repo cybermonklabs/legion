@@ -20,16 +20,16 @@ import (
 	"github.com/google/uuid"
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/cybermonklabs/legion/internal/clock/clocktest"
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/bus/bustest"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/clock/clocktest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/id"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/logging"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/session"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/store"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testnats"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 // senderLimitEnv is an environment holding values and nothing else, as os.Getenv reads one.

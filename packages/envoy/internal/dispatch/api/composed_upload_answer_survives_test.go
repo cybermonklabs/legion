@@ -10,11 +10,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/docs"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/pmdoc"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 // answerSurvivesQuestion is the question a person answers, and answerSurvivesRemovedQuestion the

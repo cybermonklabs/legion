@@ -33,10 +33,10 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nkeys"
 
+	"github.com/cybermonklabs/legion/internal/testkit/logtest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/config"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/identity"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/natscallout"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/logtest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/metrics"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testnats"
 )

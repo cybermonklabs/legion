@@ -13,6 +13,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cistore"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/delivery"
@@ -22,7 +23,6 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/githubtest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/logging"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testnats"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 // What the reconcile stand-in below serves: the repository under the name and id GitHub itself

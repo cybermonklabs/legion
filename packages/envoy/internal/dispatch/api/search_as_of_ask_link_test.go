@@ -5,9 +5,9 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/text"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 // TestAnAskHitAtACutLinksItsBlockAsTheGraphStoodThen: the href of an ask hit names the ask's

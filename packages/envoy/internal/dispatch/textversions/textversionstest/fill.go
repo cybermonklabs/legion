@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/cybermonklabs/legion/packages/envoy/internal/logtest"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
+	"github.com/cybermonklabs/legion/internal/testkit/logtest"
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
 )
 
 // Fill is a keyword fill a test runs as a serving process runs it (textversions.Run, through the

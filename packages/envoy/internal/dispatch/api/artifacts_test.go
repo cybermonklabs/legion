@@ -13,6 +13,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/auth"
@@ -22,7 +23,6 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/fixtureenv"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 	"github.com/jackc/pgx/v5"
 )
 

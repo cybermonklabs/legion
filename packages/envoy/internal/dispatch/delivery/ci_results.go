@@ -23,8 +23,8 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/cybermonklabs/legion/internal/clock"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/oauthwire"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/clock"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apicode"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/architecture/notes"

@@ -8,13 +8,13 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/cybermonklabs/legion/internal/testkit/logtest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/ciphertoken"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cmdtest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/accesslog"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/routes"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/logtest"
 )
 
 // brokerOrigin is the server URL the trusted proxy tests build the router and the broker token

@@ -19,10 +19,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apicode"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/asof"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 // thePlansAnswersRows is every row of kind asOfAnswers, written out from the plan's table

@@ -11,13 +11,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
 	"github.com/cybermonklabs/legion/packages/envoy/githubrate"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/auth"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/githubreads"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/githubtest"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 // rateGitHub is a GitHub App API for the rate reading's own methods: the App (GET /app, answered

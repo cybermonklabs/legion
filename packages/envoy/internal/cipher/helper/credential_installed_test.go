@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/proof"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 // TestAnInstallsWakeReachesOnlyTheSubscribersBeforeIt holds installCredential's one publication:

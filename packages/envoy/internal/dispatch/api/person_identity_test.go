@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/ciphertoken"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/auth"
@@ -20,7 +21,6 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/session"
 	envoystore "github.com/cybermonklabs/legion/packages/envoy/internal/store"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 // The identities of TestAPersonAndTheirProvedSessionAreOneNodeAndSeeOnlyTheirOwn: the role the

@@ -7,9 +7,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/store"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 	natsgo "github.com/nats-io/nats.go"
 )
 

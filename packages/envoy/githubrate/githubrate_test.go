@@ -17,8 +17,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/cybermonklabs/legion/internal/testkit/logtest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/githubtest"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/logtest"
 )
 
 // limitServer is a GitHub stand-in that answers every request 200 with the X-RateLimit-Resource

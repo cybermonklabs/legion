@@ -16,9 +16,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cybermonklabs/legion/internal/testkit/logtest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/record"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/store"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/logtest"
 )
 
 // brokerMovedLines are the RequestEndedBrokerMovedMessage lines capture holds, each checked to be

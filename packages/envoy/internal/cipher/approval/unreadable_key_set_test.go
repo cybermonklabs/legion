@@ -5,9 +5,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/cybermonklabs/legion/internal/testkit/logtest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/answer"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/ciphertest"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/logtest"
 )
 
 // TestASignInThroughAnUnreadableKeySetAnswersSignInUnavailableWithRetryAfter: a sign-in that could

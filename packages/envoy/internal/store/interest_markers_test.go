@@ -13,10 +13,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cybermonklabs/legion/internal/testkit/logtest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/kvchunk"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/kvwatch"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/logtest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testnats"
 	natsgo "github.com/nats-io/nats.go"
 )

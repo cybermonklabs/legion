@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/cybermonklabs/legion/internal/testkit/logtest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/config"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/logtest"
 )
 
 // The edge's start line names BROKER_EDGE_URL and BROKER_EDGE_MACHINE_LOGIN_URL through redact.URL:

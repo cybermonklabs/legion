@@ -6,8 +6,8 @@ import (
 	"os"
 	"time"
 
+	"github.com/cybermonklabs/legion/internal/clock"
 	"github.com/cybermonklabs/legion/packages/envoy/githubrate"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/clock"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/dashboard"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/docs"

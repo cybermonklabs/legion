@@ -27,6 +27,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/santhosh-tekuri/jsonschema/v6"
 
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
 	"github.com/cybermonklabs/legion/packages/envoy/going"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/accesslog"
@@ -37,7 +38,6 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/searchorigin"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/metrics"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 // The search record (search_record.go): each search runSearch handles stores one row of

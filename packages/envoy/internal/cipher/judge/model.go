@@ -6,10 +6,10 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/cybermonklabs/legion/internal/clock"
 	"github.com/cybermonklabs/legion/packages/envoy/agentloop"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/record"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/ciphertoken"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/clock"
 )
 
 // The two words the model may answer with, and the only two verdicts this package records.

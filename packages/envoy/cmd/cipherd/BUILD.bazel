@@ -169,6 +169,8 @@ go_test(
     # //packages/envoy/scripts:database_skips_go_srcs).
     visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
     deps = [
+        "//internal/testkit/logtest",
+        "//internal/testkit/testwait",
         "//packages/envoy/internal/cipher/answer",
         "//packages/envoy/internal/cipher/api",
         "//packages/envoy/internal/cipher/api/unreadablekeysettest",
@@ -218,13 +220,11 @@ go_test(
         "//packages/envoy/internal/dispatch/githubapp/githubapptest",
         "//packages/envoy/internal/dpopproof",
         "//packages/envoy/internal/logging",
-        "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/oidc/oidctest",
         "//packages/envoy/internal/redact",
         "//packages/envoy/internal/testport",
-        "//packages/envoy/internal/testwait",
         "//packages/envoy/testparallel",
         "@com_github_aws_aws_sdk_go_v2//aws",
         "@com_github_aws_smithy_go//logging",

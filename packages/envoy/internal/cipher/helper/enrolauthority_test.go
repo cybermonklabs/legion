@@ -24,10 +24,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cybermonklabs/legion/internal/clock"
 	"github.com/cybermonklabs/legion/packages/envoy/cipheraddr"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/proof"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipherclient"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/clock"
 )
 
 // enrolCall is one launcher call the broker received: the body it carried, and the launcher

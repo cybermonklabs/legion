@@ -55,6 +55,8 @@ go_test(
     ],
     embed = [":metrics"],
     deps = [
+        "//internal/testkit/logtest",
+        "//internal/testkit/testwait",
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/dispatch/benchtime",
         "//packages/envoy/internal/dispatch/delivery/measures",
@@ -65,8 +67,6 @@ go_test(
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/explaintest",
-        "//packages/envoy/internal/logtest",
-        "//packages/envoy/internal/testwait",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
     ],

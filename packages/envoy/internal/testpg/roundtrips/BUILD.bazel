@@ -6,7 +6,7 @@ go_library(
     importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/testpg/roundtrips",
     visibility = ["//visibility:private"],
     deps = [
-        "//packages/envoy/internal/clock",
+        "//internal/clock",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
     ],
@@ -29,9 +29,9 @@ go_test(
     srcs = ["main_test.go"],
     embed = [":roundtrips_lib"],
     deps = [
-        "//packages/envoy/internal/clock/clocktest",
+        "//internal/clock/clocktest",
+        "//internal/testkit/testwait",
         "//packages/envoy/internal/testpg",
-        "//packages/envoy/internal/testwait",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
 )

@@ -21,6 +21,7 @@ import (
 
 	"golang.org/x/oauth2"
 
+	"github.com/cybermonklabs/legion/internal/testkit/logtest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/answer"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/api"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/ciphertest"
@@ -30,7 +31,6 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/projectaccess"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipherclient"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/logtest"
 )
 
 // heldAda is the person the Dispatch stand-in answers held once a test holds her; servedBob is the

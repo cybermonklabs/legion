@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/legion"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 // resetStatements are the statements of e2e/seed.ts's reset that matter to the facts consumer: it

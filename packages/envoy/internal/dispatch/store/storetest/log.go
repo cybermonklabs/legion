@@ -1,7 +1,7 @@
 package storetest
 
 import (
-	"github.com/cybermonklabs/legion/packages/envoy/internal/logtest"
+	"github.com/cybermonklabs/legion/internal/testkit/logtest"
 )
 
 // LockedLog is a log sink that the goroutines of the code under test write while the test reads

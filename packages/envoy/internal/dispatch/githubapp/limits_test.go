@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/auth"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/githubapp/ratelimit"
@@ -20,7 +21,6 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/githubtest"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 func TestMain(m *testing.M) { os.Exit(storetest.MainEager(m)) }

@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/asof"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/events"
@@ -26,7 +27,6 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/textversions"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/explaintest"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 // searchAtCutQuery is a query no text of these tests holds a word of; the stand-in embedder maps

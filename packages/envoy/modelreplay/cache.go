@@ -16,7 +16,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
 )
 
 // TraceCacheEnv names a per-run trace directory shared by replay packages and fault trees.

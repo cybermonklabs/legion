@@ -25,9 +25,9 @@ import (
 	"github.com/jackc/pgx/v5"
 	"golang.org/x/sync/semaphore"
 
+	"github.com/cybermonklabs/legion/internal/clock"
 	"github.com/cybermonklabs/legion/packages/envoy/githubrate"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/ciphertoken"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/clock"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/accesslog"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/agentstream"

@@ -10,9 +10,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/refs"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 type askBacklinkCount struct {

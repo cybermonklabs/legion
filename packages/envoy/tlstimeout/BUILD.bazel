@@ -59,9 +59,9 @@ go_test(
     ],
     embed = [":tlstimeout"],
     deps = [
-        "//packages/envoy/internal/logtest",
+        "//internal/testkit/logtest",
+        "//internal/testkit/testwait",
         "//packages/envoy/internal/testport",
-        "//packages/envoy/internal/testwait",
         "//packages/envoy/testexec",
         "//packages/envoy/tlstimeout/tlstimeouttest",
     ] + select({

@@ -19,6 +19,7 @@ import (
 	"authelia.com/provider/oauth2/token/jose"
 	"authelia.com/provider/oauth2/token/jwt"
 
+	"github.com/cybermonklabs/legion/internal/clock"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/answer"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/dispatchread"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/exchange"
@@ -27,7 +28,6 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/oauthstore"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/oauthwire"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/projectaccess"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/clock"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/oidc"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/ratelimit"
 )

@@ -18,9 +18,9 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/cybermonklabs/legion/internal/clock"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cistore"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/clock"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/config"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dedupe"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/envconf"

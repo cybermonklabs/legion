@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/cybermonklabs/legion/packages/envoy/internal/clock"
+	"github.com/cybermonklabs/legion/internal/clock"
 )
 
 // deadlinePassedContext is a context whose deadline has passed while its Err is still nil: the

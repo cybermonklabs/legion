@@ -14,11 +14,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cybermonklabs/legion/internal/testkit/logtest"
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
 	"github.com/cybermonklabs/legion/packages/envoy/going"
 	"github.com/cybermonklabs/legion/packages/envoy/going/goingtest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/logtest"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 // testTokensPerMinute is a quota far past anything one test's prompts cost, so every test but the

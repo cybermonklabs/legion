@@ -13,6 +13,7 @@ go_test(
         "webhook_redelivery_test.go",
     ],
     deps = [
+        "//internal/testkit/testwait",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cistore",
         "//packages/envoy/internal/contracts",
@@ -25,7 +26,6 @@ go_test(
         "//packages/envoy/internal/session",
         "//packages/envoy/internal/store",
         "//packages/envoy/internal/testnats",
-        "//packages/envoy/internal/testwait",
         "//packages/envoy/internal/webhook",
         "//packages/envoy/testparallel",
         "@com_github_nats_io_nats_go//:nats_go",

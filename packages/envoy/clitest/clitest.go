@@ -153,8 +153,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/cybermonklabs/legion/packages/envoy/internal/clock"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
+	"github.com/cybermonklabs/legion/internal/clock"
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
 )
 
 // Case is a command line's commands and how its binary reaches a server, as Conformance checks

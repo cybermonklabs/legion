@@ -27,11 +27,11 @@ go_test(
     ],
     embed = [":kvchunk"],
     deps = [
+        "//internal/testkit/testwait",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/kvchunk/kvchunktest",
         "//packages/envoy/internal/kvwatch",
         "//packages/envoy/internal/testnats",
-        "//packages/envoy/internal/testwait",
         "@com_github_nats_io_nats_go//:nats_go",
     ],
 )

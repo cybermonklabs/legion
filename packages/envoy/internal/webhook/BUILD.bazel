@@ -13,8 +13,8 @@ go_library(
     importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/webhook",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//internal/clock",
         "//packages/envoy/internal/bus",
-        "//packages/envoy/internal/clock",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/envconf",
         "//packages/envoy/internal/ghrename",
@@ -46,6 +46,7 @@ go_test(
     ],
     embed = [":webhook"],
     deps = [
+        "//internal/testkit/testwait",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/contracts",
@@ -54,7 +55,6 @@ go_test(
         "//packages/envoy/internal/logging",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/testnats",
-        "//packages/envoy/internal/testwait",
         "@com_github_nats_io_nats_go//:nats_go",
     ],
 )

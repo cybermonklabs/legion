@@ -15,9 +15,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/cybermonklabs/legion/packages/envoy/internal/clock/clocktest"
+	"github.com/cybermonklabs/legion/internal/clock/clocktest"
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testport"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 // stubMetadata stands up a metadata server at a host GCE_METADATA_HOST names, answering handler.

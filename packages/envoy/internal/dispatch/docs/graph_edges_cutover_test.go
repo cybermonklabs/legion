@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/graphcensus"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/graphstore"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
@@ -23,7 +24,6 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/refs/refstest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/startup"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 // graphEdgesArm is one arm of graph_edges as this test reads it back: the relation the arm reads

@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
 )
 
 // fakeEntra answers Entra's token endpoint with "token-<n>" for its n-th exchange and records

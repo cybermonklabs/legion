@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
 )

@@ -12,12 +12,12 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/id"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/metrics"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/session"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 // edgeWithheldSeries is envoy_edge_exceptions_withheld_total's series for one topic prefix and

@@ -6,7 +6,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/cybermonklabs/legion/packages/envoy/internal/logtest"
+	"github.com/cybermonklabs/legion/internal/testkit/logtest"
 )
 
 // The rows' requests come from a proxy DISPATCH_TRUSTED_PROXY_RANGES names (127.0.0.1/32), which

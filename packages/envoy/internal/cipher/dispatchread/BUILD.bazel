@@ -6,7 +6,7 @@ go_library(
     importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/cipher/dispatchread",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//internal/clock",
         "//packages/envoy/internal/ciphertoken",
-        "//packages/envoy/internal/clock",
     ],
 )

@@ -19,7 +19,7 @@ go_library(
     importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/duty",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
-        "//packages/envoy/internal/clock",
+        "//internal/clock",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
@@ -51,14 +51,14 @@ go_test(
     ],  # keep
     embed = [":duty"],
     deps = [
-        "//packages/envoy/internal/clock",
-        "//packages/envoy/internal/clock/clocktest",
+        "//internal/clock",
+        "//internal/clock/clocktest",
+        "//internal/testkit/logtest",
+        "//internal/testkit/testwait",
         "//packages/envoy/internal/dispatch/architecture",
         "//packages/envoy/internal/dispatch/delivery",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
-        "//packages/envoy/internal/logtest",
-        "//packages/envoy/internal/testwait",
         "//packages/envoy/testparallel",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",

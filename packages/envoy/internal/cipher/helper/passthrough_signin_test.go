@@ -24,12 +24,12 @@ import (
 
 	"golang.org/x/oauth2"
 
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
 	"github.com/cybermonklabs/legion/packages/envoy/cipheraddr"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/oauthwire"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipherclient"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/oidc/oidctest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/redact"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 // signedInPerson is the person signedInBox signs in on the box.

@@ -5,10 +5,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cybermonklabs/legion/internal/testkit/logtest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/hold"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/projectaccess"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/projectaccess/projectaccesstest"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/logtest"
 )
 
 // TestCarryHoldLogsEveryKindThatDecidesNothing: carryHold leaves a carried call alone whenever the

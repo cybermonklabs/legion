@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/cybermonklabs/legion/internal/clock"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/clock"
 )
 
 // inProcessPause is how long a publish waits before it is made again under a message id a

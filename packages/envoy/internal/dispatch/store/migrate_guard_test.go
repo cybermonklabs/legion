@@ -13,9 +13,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/cybermonklabs/legion/packages/envoy/internal/clock/clocktest"
+	"github.com/cybermonklabs/legion/internal/clock/clocktest"
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/pgmigrate"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 // Processes that boot at once against an empty database all migrate it. The version table is

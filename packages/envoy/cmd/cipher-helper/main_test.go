@@ -25,6 +25,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
 	"github.com/cybermonklabs/legion/packages/envoy/cipheraddr"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/helper"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/proof"
@@ -32,7 +33,6 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/fixtureenv"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/redact"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testtmp"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 // registerEnv names the helper socket a child of this test binary registers with as a session

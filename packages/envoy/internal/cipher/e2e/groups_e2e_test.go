@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/ciphertest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/groups"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/policy"
@@ -24,7 +25,6 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/requests"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/secretstore/memory"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/ciphertoken/ciphertokentest"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 // The group, its member, a person outside it, the reader account the broker reads the group as,

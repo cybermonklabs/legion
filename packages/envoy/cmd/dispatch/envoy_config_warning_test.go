@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/cybermonklabs/legion/internal/testkit/logtest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/config"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/logtest"
 )
 
 func writeConfigFile(t *testing.T, path, contents string) {

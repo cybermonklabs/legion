@@ -25,11 +25,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/ciphertest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/helper"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testport"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testtmp"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 	"github.com/cybermonklabs/legion/packages/envoy/testexec"
 )
 

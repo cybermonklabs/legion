@@ -8,12 +8,12 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 	dispatchenvoy "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/envoy"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/legionagents"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/legionclaim"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/logging"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 // The copy Dispatch queues itself for a session no store of the listener's holds

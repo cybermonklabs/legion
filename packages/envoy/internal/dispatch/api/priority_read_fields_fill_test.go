@@ -8,8 +8,8 @@ import (
 	"net/http"
 	"testing"
 
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 // TestThePrioritiesReadKeepsItsAnswerWhileTheFieldsFillRuns holds the priorities read to one answer

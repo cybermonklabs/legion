@@ -28,8 +28,8 @@ go_test(
     ],
     embed = [":auth"],
     deps = [
+        "//internal/testkit/logtest",
         "//packages/envoy/internal/cipher/netaddr",
         "//packages/envoy/internal/dispatch/accesslog",
-        "//packages/envoy/internal/logtest",
     ],
 )

@@ -19,10 +19,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/secretstore"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/secretstore/gcp/gcptest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/shellword"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 // gcloudSignalAt is the variable that makes TestGcloudSignInSignalHelper interrupt itself at one

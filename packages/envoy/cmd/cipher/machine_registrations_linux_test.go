@@ -18,7 +18,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
 )
 
 // TestMachineRegistrationsAtOnceKeepOneSession: processes that each find the machine cache empty

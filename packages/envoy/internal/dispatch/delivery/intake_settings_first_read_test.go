@@ -8,10 +8,10 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/events"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/goroutinetest"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 // In a deployment with delivery settings, the intake binds its durable only once the settings

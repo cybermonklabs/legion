@@ -8,11 +8,11 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/cybermonklabs/legion/internal/testkit/logtest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/githubname"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/policy"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/policy/policytest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/secrets"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/logtest"
 )
 
 // mintLines are the attributes of each MintMessage line capture holds, each checked to be at INFO.

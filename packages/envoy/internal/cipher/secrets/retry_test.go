@@ -17,9 +17,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/secrets"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/metrics"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 // retryClock is the clock a test sets for a Retry: Sleep records each wait and moves the clock on

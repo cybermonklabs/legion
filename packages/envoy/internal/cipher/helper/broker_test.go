@@ -24,13 +24,13 @@ import (
 
 	"github.com/go-jose/go-jose/v4"
 
+	"github.com/cybermonklabs/legion/internal/clock/clocktest"
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
 	"github.com/cybermonklabs/legion/packages/envoy/cipheraddr"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/oauthwire"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/proof"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/record"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/clock/clocktest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/goroutinetest"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 // failAlways, set as a failure count (failFirst, revokeFailFirst), fails every such call a test

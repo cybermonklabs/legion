@@ -7,8 +7,8 @@ import (
 	"golang.org/x/oauth2"
 	"google.golang.org/grpc"
 
+	"github.com/cybermonklabs/legion/internal/clock"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/secretstore"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/clock"
 )
 
 // HeldForForTest is gcpHeldFor, how long Read trusts a metadata verdict, for the tests outside the

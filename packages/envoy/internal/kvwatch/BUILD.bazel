@@ -17,8 +17,8 @@ go_library(
     importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/kvwatch",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//internal/clock",
         "//packages/envoy/internal/bus",
-        "//packages/envoy/internal/clock",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
     ],
@@ -51,11 +51,11 @@ go_test(
     ],
     embed = [":kvwatch"],
     deps = [
+        "//internal/testkit/logtest",
+        "//internal/testkit/testwait",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/goroutinetest",
-        "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/testnats",
-        "//packages/envoy/internal/testwait",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
     ],

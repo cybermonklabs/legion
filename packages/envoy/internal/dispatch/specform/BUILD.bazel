@@ -50,9 +50,9 @@ go_test(
     data = glob(["testdata/**"]),
     embed = [":specform"],
     deps = [
+        "//internal/testkit/testwait",
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/text",
-        "//packages/envoy/internal/testwait",
         "//packages/envoy/testcheckout",
         "@com_github_reearth_ygo//crdt",
     ],

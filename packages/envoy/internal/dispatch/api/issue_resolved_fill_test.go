@@ -5,8 +5,8 @@ import (
 	"context"
 	"testing"
 
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 // TestRunIssueResolvedFillStopsWhenItsProgressRowIsGone verifies that RunIssueResolvedFill logs

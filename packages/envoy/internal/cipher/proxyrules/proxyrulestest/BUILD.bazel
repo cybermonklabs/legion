@@ -26,6 +26,7 @@ go_test(
     ],
     embed = [":proxyrulestest"],
     deps = [
+        "//internal/testkit/logtest",
         "//packages/envoy/agentloop",
         "//packages/envoy/internal/cipher/githubname",
         "//packages/envoy/internal/cipher/judge",
@@ -34,7 +35,6 @@ go_test(
         "//packages/envoy/internal/dispatch/githubapp/githubapptest",
         "//packages/envoy/internal/githubappjwt",
         "//packages/envoy/internal/googleidentity",
-        "//packages/envoy/internal/logtest",
         "@com_github_aws_aws_sdk_go_v2//aws",
         "@com_github_aws_aws_sdk_go_v2//aws/signer/v4:signer",
     ],

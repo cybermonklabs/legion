@@ -20,9 +20,9 @@ go_test(
     ],
     embed = [":logmask"],
     deps = [
+        "//internal/testkit/logtest",
         "//packages/envoy/internal/cipher/answer",
         "//packages/envoy/internal/cipher/placeholder",
         "//packages/envoy/internal/logging",
-        "//packages/envoy/internal/logtest",
     ],
 )

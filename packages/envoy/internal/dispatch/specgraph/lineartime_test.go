@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cputest"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 // growthStep is how many times larger the full input of a row of this file is than its small

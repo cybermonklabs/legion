@@ -4,9 +4,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cybermonklabs/legion/internal/testkit/logtest"
 	"github.com/cybermonklabs/legion/packages/envoy/githubrate"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/githubapp"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/logtest"
 )
 
 // A conflicting answer remains rate evidence even when the normal reading holds a lower window.

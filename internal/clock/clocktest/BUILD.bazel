@@ -3,11 +3,11 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "clocktest",
     srcs = ["clocktest.go"],
-    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/clock/clocktest",
-    visibility = ["//packages/envoy:__subpackages__"],
+    importpath = "github.com/cybermonklabs/legion/internal/clock/clocktest",
+    visibility = ["//:__subpackages__"],
     deps = [
-        "//packages/envoy/internal/clock",
-        "//packages/envoy/internal/testwait",
+        "//internal/clock",
+        "//internal/testkit/testwait",
     ],
 )
 
@@ -20,7 +20,7 @@ go_test(
     ],
     embed = [":clocktest"],
     deps = [
-        "//packages/envoy/internal/clock",
-        "//packages/envoy/internal/testwait",
+        "//internal/clock",
+        "//internal/testkit/testwait",
     ],
 )

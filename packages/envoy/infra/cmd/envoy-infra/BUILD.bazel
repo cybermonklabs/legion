@@ -23,10 +23,10 @@ go_test(
     srcs = ["main_test.go"],
     embed = [":envoy-infra_lib"],
     deps = [
+        "//internal/testkit/testwait",
         "//packages/envoy/infra/core",
         "//packages/envoy/infra/routes",
         "//packages/envoy/infra/seed",
         "//packages/envoy/internal/cmdtest",
-        "//packages/envoy/internal/testwait",
     ],
 )

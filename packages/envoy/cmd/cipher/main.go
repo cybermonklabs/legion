@@ -103,6 +103,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/cybermonklabs/legion/internal/clock"
 	"github.com/cybermonklabs/legion/packages/envoy/cipheraddr"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/buildversion"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/leasetime"
@@ -113,7 +114,6 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/secretstore"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/secretstore/backends"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipherclient"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/clock"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/redact"
 	"github.com/cybermonklabs/legion/packages/envoy/tlstimeout"
 )

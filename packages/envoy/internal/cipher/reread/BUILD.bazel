@@ -17,9 +17,9 @@ go_test(
     srcs = ["reread_test.go"],
     embed = [":reread"],
     deps = [
+        "//internal/testkit/logtest",
+        "//internal/testkit/testwait",
         "//packages/envoy/internal/cipher/store",
         "//packages/envoy/internal/cipher/store/storetest",
-        "//packages/envoy/internal/logtest",
-        "//packages/envoy/internal/testwait",
     ],
 )

@@ -9,9 +9,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/cybermonklabs/legion/packages/envoy/internal/clock/clocktest"
+	"github.com/cybermonklabs/legion/internal/clock/clocktest"
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testpg"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 // contextCutRig is a runner whose migration waits on a lock a holder takes first, and an observer

@@ -98,10 +98,10 @@ go_test(
     ],
     embed = [":specgraph"],
     deps = [
+        "//internal/testkit/testwait",
         "//packages/envoy/internal/cputest",
         "//packages/envoy/internal/dispatch/architecture/notes",
         "//packages/envoy/internal/dispatch/specgraph/specgraphtest",
-        "//packages/envoy/internal/testwait",
         "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
         "@com_github_santhosh_tekuri_jsonschema_v6//:jsonschema",

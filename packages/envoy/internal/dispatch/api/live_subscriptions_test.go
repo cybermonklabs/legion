@@ -16,11 +16,11 @@ import (
 
 	gws "github.com/gorilla/websocket"
 
-	"github.com/cybermonklabs/legion/packages/envoy/internal/clock/clocktest"
+	"github.com/cybermonklabs/legion/internal/clock/clocktest"
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/goroutinetest"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 // fakeLiveKind stands in for the events and agent views, which a live socket starts as it starts

@@ -20,6 +20,7 @@ go_library(
     importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/cipher/policy",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//internal/clock",
         "//packages/envoy/internal/cipher/githubname",
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/cipher/proxyrules",
@@ -27,7 +28,6 @@ go_library(
         "//packages/envoy/internal/cipher/rulehost",
         "//packages/envoy/internal/cipher/secrets",
         "//packages/envoy/internal/cipher/secretstore",
-        "//packages/envoy/internal/clock",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/metrics",
     ],
@@ -78,6 +78,7 @@ go_test(
     data = glob(["testdata/**"]),
     embed = [":policy"],
     deps = [
+        "//internal/testkit/testwait",
         "//packages/envoy/internal/cipher/githubname",
         "//packages/envoy/internal/cipher/groups/groupstest",
         "//packages/envoy/internal/cipher/oauthwire",
@@ -89,6 +90,5 @@ go_test(
         "//packages/envoy/internal/cipher/secretstore/memory",
         "//packages/envoy/internal/cipher/secretstore/secretstoretest",
         "//packages/envoy/internal/metrics",
-        "//packages/envoy/internal/testwait",
     ],
 )

@@ -10,9 +10,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/cybermonklabs/legion/internal/testkit/logtest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/auth"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/identity"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/logtest"
 )
 
 // devSignInOrigin is the loopback dashboard origin the e2e harness serves on.

@@ -36,7 +36,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/text"
 )
 
-import "github.com/cybermonklabs/legion/packages/envoy/internal/clock"
+import "github.com/cybermonklabs/legion/internal/clock"
 
 var (
 	// ErrIssueClosed rejects a document mutation after its issue is closed.
