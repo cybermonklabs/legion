@@ -100,7 +100,7 @@ export function CollaboratorsTab({ issueKey }: { issueKey: string }): ReactNode 
     return (
       <QueryError
         message="Couldn't load who worked this issue."
-        onRetry={() => void query.refetch()}
+        onRetry={() => query.refetch()}
         retrying={query.isFetching}
       />
     );
