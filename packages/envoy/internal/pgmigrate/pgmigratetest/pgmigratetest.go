@@ -155,11 +155,10 @@ var autovacuumBlockedModes = []string{"ShareUpdateExclusiveLock", "ShareLock", "
 // the relation locks its backend holds before it commits, an index's lock counted as its table's.
 // It reports an error naming the migration and the table where a table that existed before the
 // migration is held in a mode an autovacuum blocks (autovacuumBlockedModes) and is not in that
-// answer. A partition or inheritance child of a table in the answer, as the inheritance stands
-// before the migration's statements run, counts as in it: Locking.Exec's LOCK TABLE names no
-// ONLY, so it locks every descendant of each table it names too. A table that is not in the answer
-// has one of two causes, which the error names with the remedy of each. Either the statement that
-// locks it has a form touched.go's patterns do not read: add the form to them, and a row to
+// answer. A partition or inheritance child counts as covered if it descends from a table
+// that LOCK TABLE names without ONLY, before the migration's statements run.
+// The error names two possible causes. Either the statement that locks the table has a form
+// touched.go's patterns do not read: add the form to them, and a row to
 // TestTouchedTablesFindsEveryStatementFormTheMigrationsUse. Or the patterns read the statement and
 // firstLockNames, whose doc lists the tables it leaves out, does not add the table it locks: add
 // that table in firstLockNames. Either way the runner takes no first lock on it, and the statement
@@ -211,9 +210,8 @@ func CheckFirstLocksAgainstLocks(ctx context.Context, conn *pgx.Conn, fsys fs.FS
 
 // auditFirstLocks applies the transactional migration on conn in a transaction of its own and
 // commits it once every table that existed before it and that it holds in a mode of
-// autovacuumBlockedModes is one pgmigrate.FirstLockTables answers for it or a partition or
-// inheritance child of one, both read in that transaction before its statements run
-// (CheckFirstLocksAgainstLocks says why).
+// autovacuumBlockedModes is one pgmigrate.FirstLockTables answers for it or a descendant of a
+// table it first-locks without ONLY (CheckFirstLocksAgainstLocks says why).
 func auditFirstLocks(ctx context.Context, conn *pgx.Conn, migration pgmigrate.Migration) error {
 	before, err := schemaTables(ctx, conn)
 	if err != nil {
@@ -229,10 +227,12 @@ func auditFirstLocks(ctx context.Context, conn *pgx.Conn, migration pgmigrate.Mi
 		return fmt.Errorf("migration %s: %w", migration.Name, err)
 	}
 	firstLocked := make(map[uint32]bool, len(firstLocks))
-	oids := make([]uint32, len(firstLocks))
-	for i, table := range firstLocks {
+	oids := make([]uint32, 0, len(firstLocks))
+	for _, table := range firstLocks {
 		firstLocked[table.OID] = true
-		oids[i] = table.OID
+		if !table.Only {
+			oids = append(oids, table.OID)
+		}
 	}
 	// LOCK TABLE without ONLY locks every table below each one it names in pg_inherits, each
 	// partition and inheritance child at any depth, so the first lock takes those too. They are
