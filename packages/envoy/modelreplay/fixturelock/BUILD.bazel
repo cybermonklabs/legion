@@ -28,8 +28,9 @@ go_test(
     ],
 )
 
-# The rows of .github/ci-tools.yaml that the two models targets below and stall-notice-envoy's two
-# (packages/envoy/internal/mergestate) read, with the manifest's registry: line. Each runs
+# The rows of .github/ci-tools.yaml that the two models targets below, stall-notice-envoy's two
+# (packages/envoy/internal/mergestate) and role-epoch's (packages/envoy/modelreplay/roleepoch)
+# read, with the manifest's registry: line. Each runs
 # .github/actions/install-model-tools/install.sh, which reads Quint, its evaluator and, with Java,
 # the Temurin JRE, each from the row of the machine it runs on (the -aarch64 row on arm64), checks
 # the release pairing of both machines' Quint and evaluator rows with Apalache's, reads Apalache
@@ -52,7 +53,10 @@ ci_tools_excerpt(
         "temurin-jre",
         "temurin-jre-aarch64",
     ],
-    visibility = ["//packages/envoy/internal/mergestate:__pkg__"],
+    visibility = [
+        "//packages/envoy/internal/mergestate:__pkg__",
+        "//packages/envoy/modelreplay/roleepoch:__pkg__",
+    ],
 )
 
 # Job test-arm64: the fixture model's run as tests/models/matrix-leg.sh runs it: `models run fixture

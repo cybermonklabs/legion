@@ -76,7 +76,7 @@ func TestAnEdgeRelaySendsEveryRoleFrameToItsSession(t *testing.T) {
 					t.Fatalf("reap the role claims = %+v, %v; want %s's claim of %s ended", sweep, err, holder, role)
 				}
 			case byRegistry:
-				if _, err := rig.deps.registry.SetRole(other, "test-machine", role, false); err != nil {
+				if _, _, err := rig.deps.registry.SetRole(other, "test-machine", role, false); err != nil {
 					t.Fatalf("move %s to %s: %v", role, other, err)
 				}
 			}

@@ -36,7 +36,7 @@ func newReceiptRelayRig(t *testing.T, seam func(next func(context.Context, strin
 func storeOwed(t *testing.T, rig *relayRig, sessionID string, item contracts.Envelope, header natsgo.Header) uint64 {
 	t.Helper()
 	if role, ok := strings.CutPrefix(item.Topic, contracts.RoleTopicPrefix); ok {
-		if _, err := rig.harness.registry.SetRole(sessionID, rig.harness.config.machineID, role, false); err != nil {
+		if _, _, err := rig.harness.registry.SetRole(sessionID, rig.harness.config.machineID, role, false); err != nil {
 			t.Fatalf("claim %s for %s: %v", role, sessionID, err)
 		}
 	}
@@ -463,7 +463,7 @@ func TestADoneDuringTheProbesClaimReadKeepsTheReceiptRetry(t *testing.T) {
 	testwait.Receive(t, "the probe to reach the role claim read", reading)
 	claim := func(sessionID string) {
 		t.Helper()
-		if _, err := rig.harness.registry.SetRole(sessionID, rig.harness.config.machineID, role, false); err != nil {
+		if _, _, err := rig.harness.registry.SetRole(sessionID, rig.harness.config.machineID, role, false); err != nil {
 			t.Fatal(err)
 		}
 		if got, err := rig.harness.registry.RoleHolder(role); err != nil || got != sessionID {

@@ -29,7 +29,7 @@ func TestRepoRootStaysInsideTheRunfiles(t *testing.T) {
 	}
 	found := func() string {
 		t.Helper()
-		root, pins, err := repoRoot()
+		root, pins, err := RepoRoot()
 		if err != nil {
 			return "error: " + err.Error()
 		}
@@ -42,17 +42,17 @@ func TestRepoRootStaysInsideTheRunfiles(t *testing.T) {
 
 	t.Setenv("TEST_SRCDIR", "")
 	if got, want := found(), top+" "+live; got != want {
-		t.Fatalf("control, TEST_SRCDIR unset: repoRoot = %q, want the manifest above the runfiles, %q", got, want)
+		t.Fatalf("control, TEST_SRCDIR unset: RepoRoot = %q, want the manifest above the runfiles, %q", got, want)
 	}
 	t.Setenv("TEST_SRCDIR", runfiles)
 	if got := found(); !strings.HasPrefix(got, "error: ") || !strings.Contains(got, "TEST_SRCDIR "+runfiles) {
-		t.Fatalf("runfiles without the excerpt: repoRoot = %q, want a refusal naming TEST_SRCDIR %s rather than the manifest above them", got, runfiles)
+		t.Fatalf("runfiles without the excerpt: RepoRoot = %q, want a refusal naming TEST_SRCDIR %s rather than the manifest above them", got, runfiles)
 	}
 	mainTree := filepath.Join(runfiles, "_main")
 	excerpt := filepath.Join(mainTree, pinFiles[0])
 	write(t, excerpt, "tools:\n")
 	if got, want := found(), mainTree+" "+excerpt; got != want {
-		t.Fatalf("runfiles with the excerpt: repoRoot = %q, want %q", got, want)
+		t.Fatalf("runfiles with the excerpt: RepoRoot = %q, want %q", got, want)
 	}
 
 	tree := filepath.Join(top, "tmp", "legion-models-1", "tree-1")
@@ -60,7 +60,7 @@ func TestRepoRootStaysInsideTheRunfiles(t *testing.T) {
 	write(t, treeManifest, "tools:\n")
 	t.Chdir(mkdir(filepath.Join(tree, "packages", "envoy", "modelreplay", "fixturelock")))
 	if got, want := found(), tree+" "+treeManifest; got != want {
-		t.Fatalf("a scratch tree outside the runfiles, TEST_SRCDIR %s: repoRoot = %q, want the tree's manifest, %q", runfiles, got, want)
+		t.Fatalf("a scratch tree outside the runfiles, TEST_SRCDIR %s: RepoRoot = %q, want the tree's manifest, %q", runfiles, got, want)
 	}
 }
 
