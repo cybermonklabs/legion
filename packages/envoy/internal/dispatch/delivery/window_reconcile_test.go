@@ -139,9 +139,9 @@ type windowTestGitHub struct {
 	// the fake's lock, after the read took its start on the database's clock: an event it records
 	// fences that page's writes off.
 	beforeList func()
-	// beforeQueueOf, when set, is called with the repository's name as each read of its merge queue
-	// arrives, after beforeQueue and outside the fake's lock.
-	beforeQueueOf       func(repo string)
+	// beforeQueueOf, when set, is called with the request's context and the repository's name as
+	// each read of its merge queue arrives, after beforeQueue and outside the fake's lock.
+	beforeQueueOf       func(ctx context.Context, repo string)
 	beforeDirect        func() // called before the fake answers a direct read, outside its lock
 	beforeDirectContext func(context.Context)
 	// beforeDirectOf, when set, is called with the repository's name as each direct read of it
@@ -312,7 +312,7 @@ func newWindowTestReconcile(t *testing.T, ci CIRecords, repos ...string) (*Windo
 			beforeList()
 		}
 		if beforeQueueOf != nil && strings.Contains(body.Query, "mergeQueue") {
-			beforeQueueOf(queueOf)
+			beforeQueueOf(req.Context(), queueOf)
 		}
 		if beforeDirect != nil && strings.Contains(body.Query, "pullRequest(number:$n0)") {
 			beforeDirect()
