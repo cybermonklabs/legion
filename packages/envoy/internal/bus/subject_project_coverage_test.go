@@ -57,6 +57,8 @@ var subjectProjectCensus = map[string][]string{
 	},
 	SessionResumeSubjectPrefix + ">": {SessionResumeSubjectPrefix + ">"},
 	TakeoverSubjectPrefix + ">":      {TakeoverSubjectPrefix + ">"},
+	// Each program's GitHub API use (contracts.GithubRateSubject), which names no project.
+	contracts.GithubRateTopicPrefix + ">": {contracts.GithubRateTopicPrefix + ">"},
 	// The role lanes and their exception twin, which travel over core NATS (roleLaneSubjects).
 	contracts.RoleTopicPrefix + ">":                        {contracts.RoleTopicPrefix + ">"},
 	ExceptionTopicPrefix + contracts.RoleTopicPrefix + ">": {ExceptionTopicPrefix + contracts.RoleTopicPrefix + ">"},

@@ -46,6 +46,12 @@ export const SET_P0: DispatchScopeChoice<"p0"> = {
   label: "Set P0",
 };
 
+export const CHANGE_SETTINGS: DispatchScopeChoice<"settings"> = {
+  allows: "Changes Dispatch settings.",
+  id: "settings",
+  label: "Change settings",
+};
+
 export const ISSUE_CREATE: DispatchScopeChoice<"issue-create"> = {
   allows:
     "Creates Dispatch issues within your existing project access, without acting as you on other routes.",

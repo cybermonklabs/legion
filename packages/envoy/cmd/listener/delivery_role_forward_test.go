@@ -57,7 +57,7 @@ func TestARoleForwardIsStoredOncePerMessageAndTwoUnderOneChosenKeyTwice(t *testi
 
 			for index, item := range tc.sends {
 				cfg := harness.config
-				cfg.dedupeCache, cfg.attemptCache = dedupe.New(10*time.Minute), dedupe.New(5*time.Minute)
+				cfg.dedupeCache, cfg.attemptCache = dedupe.New[bus.MsgKey](10*time.Minute), dedupe.New[bus.MsgKey](5*time.Minute)
 				t.Cleanup(cfg.dedupeCache.Stop)
 				t.Cleanup(cfg.attemptCache.Stop)
 				var forwardErr error

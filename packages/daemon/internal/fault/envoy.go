@@ -19,6 +19,7 @@ const (
 	EnvoyPublish            Op = "envoy_publish"
 	EnvoyPublishKept        Op = "envoy_publish_kept"
 	EnvoyStatePublish       Op = "envoy_state_publish"
+	EnvoyWorkerPublish      Op = "envoy_worker_publish"
 	EnvoyRegistrationGet    Op = "envoy_registration_get"
 	EnvoyRegistrationDelete Op = "envoy_registration_delete"
 	EnvoyRoleLookup         Op = "envoy_role_lookup"
@@ -189,6 +190,14 @@ func EnvoyStatePublishFailure(err error) Error {
 	return classifyErrorValue(EnvoyBoundary, EnvoyStatePublish, err, envoyStateRows[:], err)
 }
 
+// EnvoyWorkerPublishFailure reads the typed refusals of a worker event's publish as
+// EnvoyStatePublishFailure reads a state event's: the worker lane publishes a project's rows in
+// their order (internal/record's outboxInOrder), so a row that can never be stored cannot hold
+// the project's later worker events either.
+func EnvoyWorkerPublishFailure(err error) Error {
+	return classifyErrorValue(EnvoyBoundary, EnvoyWorkerPublish, err, envoyStateRows[:], err)
+}
+
 var envoyPublishRefusals = []rule[envoyPublishInput]{
 	{input: "404 holder unresponsive", class: Transient, code: EnvoyHolderUnresponsive, matches: func(in envoyPublishInput) bool {
 		return in.roleRefusal != nil && in.roleRefusal.Reason == roleholder.HolderLapsed && in.roleRefusal.HolderState == EnvoyUnresponsive
@@ -213,17 +222,23 @@ var envoyPublishRows = [...]ruleRow[envoyPublishInput]{
 	{EnvoyPublishKept, Architect, envoyPublishRefusals},
 }
 
-var envoyStateRows = [...]ruleRow[error]{
-	{EnvoyStatePublish, Controller, []rule[error]{
-		{input: EnvoyPublishDeniedCode, class: Permanent, matches: func(err error) bool {
-			var denied EnvoyPublishDenied
-			return errors.As(err, &denied)
-		}},
-		{input: EnvoyMessageRefusedCode, class: Permanent, matches: func(err error) bool {
-			var refused EnvoyMessageRefused
-			return errors.As(err, &refused)
-		}},
+// envoyLaneRefusals are the refusals that end a row of a lane that publishes a project's rows in
+// order (EnvoyStatePublishFailure, EnvoyWorkerPublishFailure): the listener answers the same
+// message the same way however often it is sent.
+var envoyLaneRefusals = []rule[error]{
+	{input: EnvoyPublishDeniedCode, class: Permanent, matches: func(err error) bool {
+		var denied EnvoyPublishDenied
+		return errors.As(err, &denied)
 	}},
+	{input: EnvoyMessageRefusedCode, class: Permanent, matches: func(err error) bool {
+		var refused EnvoyMessageRefused
+		return errors.As(err, &refused)
+	}},
+}
+
+var envoyStateRows = [...]ruleRow[error]{
+	{EnvoyStatePublish, Controller, envoyLaneRefusals},
+	{EnvoyWorkerPublish, Controller, envoyLaneRefusals},
 }
 
 const (

@@ -2,6 +2,7 @@ package supervise
 
 import (
 	"errors"
+	"log/slog"
 	"reflect"
 	"slices"
 	"testing"
@@ -136,6 +137,37 @@ func TestAReadThatFindsTheProcessRunningWritesTheClearSoTheNextDeathAfterARestar
 
 	if got := h.claim().Budgets.Deaths; got != deaths+1 {
 		t.Errorf("the claim counts %d deaths after the process died again, want %d: the death after the restart goes uncounted", got, deaths+1)
+	}
+}
+
+// A read that finds the process running whose write of what it cleared did not land leaves that
+// write owed where the store broke the connection, and where the daemon's own stop cut it short:
+// each is a failure the rule owes (claimWriteFailed). Its line names the store's failure at Error,
+// or the stop's cut at Info (clearUnwritten, storeFailureLine); the stop comes while the write runs.
+func TestAReadsClearThatWasNotWrittenSaysWhy(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		stopped bool
+	}{
+		{name: "the store broke the connection"},
+		{name: "the daemon's stop cut the write short", stopped: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, _ := workingOverTheProcessItsRefusedRelaunchKept(t)
+			if tc.stopped {
+				h.stopIn("PutClaim")
+			} else {
+				h.store.fail("PutClaim", brokenConnection())
+			}
+			h.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Alive})
+			if got := h.m.ReadProcess(h.ctx); got != ProcessRuns {
+				t.Fatalf("the read answered %q, want %q", got, ProcessRuns)
+			}
+			if h.m.owedWrite == nil {
+				t.Fatal("the write that did not land left no mark")
+			}
+			wantStoreFailureLine(t, h, clearUnwritten, slog.LevelError, tc.stopped)
+		})
 	}
 }
 

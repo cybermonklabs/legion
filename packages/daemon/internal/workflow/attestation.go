@@ -328,6 +328,9 @@ func (e *Engine) returnAttested(ctx context.Context, tx pgx.Tx, s TaskScope, tri
 		if err := e.recordPass(ctx, tx, back, s.at(), to, pr, len(open) > 0); err != nil {
 			return err
 		}
+		if err := record.RememberSendBack(ctx, tx, back.issue, back.pullRequestTask(), report.row.Role, s.at(), to, string(trigger)); err != nil {
+			return err
+		}
 		why := fmt.Sprintf("task %s step %d failed input %s at %s: %s", task.Task, report.position, id, input.PassedHead, reportText(report.row))
 		if len(open) > 0 {
 			if err := e.holdForChildren(ctx, tx, back, TriggerBackward, to, record.TaskPlace{Kind: record.PlaceStep, Position: step.Position},

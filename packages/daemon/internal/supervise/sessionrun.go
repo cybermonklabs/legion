@@ -72,7 +72,10 @@ type SessionRun struct {
 	// before a daemon restart can have an unknown profile. Registration writes this alongside
 	// Session/SessionFile; writeTry pins an older session's profile before a resumed process can
 	// emit a launch row. Only forgetting the session clears it; a finished turn keeps it.
-	Profile string `json:"profile,omitempty"`
+	Profile       string `json:"profile,omitempty"`
+	WorkerModel   string `json:"workerModel,omitempty"`
+	WorkerRelease string `json:"workerRelease,omitempty"`
+	WorkerImage   string `json:"workerImage,omitempty"`
 	// Backend and Role belong to the session, not the current configuration. An older record
 	// can name neither. In particular, an ID without a file does not identify a backend.
 	Backend runtime.Backend `json:"backend,omitempty"`

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"time"
 
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -16,14 +17,20 @@ import (
 	"github.com/sjawhar/envoy/internal/mergestate"
 )
 
+// mergeStateCaller is the caller kind of the merge-state reader's calls to GitHub
+// (githubrate.WithCaller): its installation and repository reads, its token mints and its
+// merge-state queries, which the rate reading and the github_rate messages count under it.
+const mergeStateCaller = "merge_state"
+
 // mergeStateLoop builds the loop of Dispatch's half of the merge-state path (internal/mergestate):
 // the read of GitHub's `mergeable` for each pull request whose record in the merge-state bucket
 // owes one, as the App whose key Dispatch holds, under the GitHub rate limits every process shares
-// and on counted, the process's one count of its calls to GitHub. It returns nil when it cannot
-// run: no NATS to read the records from, or no App private key. A pass while NATS is not connected
-// reads nothing and says so; mergestate.Bound opens the bucket again on each new connection, so a
-// bus that is down at boot does not stop the boot. The reads need no lease: each record is claimed
-// for its read (mergestate.Record.Take), so two processes never read one pull request at once.
+// and on counted, the process's one count of its calls to GitHub, under mergeStateCaller. It
+// returns nil when it cannot run: no NATS to read the records from, or no App private key. A pass
+// while NATS is not connected reads nothing and says so; mergestate.Bound opens the bucket again on
+// each new connection, so a bus that is down at boot does not stop the boot. The reads need no
+// lease: each record is claimed for its read (mergestate.Record.Take), so two processes never read
+// one pull request at once.
 func mergeStateLoop(natsClient *bus.Client, database *store.Store, app *auth.AppConfig, apiBase string, counted *githubrate.Counter) (*duty.WokenLoop, error) {
 	if natsClient == nil {
 		return nil, nil
@@ -47,7 +54,9 @@ func mergeStateLoop(natsClient *bus.Client, database *store.Store, app *auth.App
 			return mergestate.NewRepositoryResolver(appRepositoryCatalog{github})
 		},
 	}
-	return &duty.WokenLoop{MinGap: mergestate.PassInterval, Pass: reader.Pass}, nil
+	return &duty.WokenLoop{MinGap: mergestate.PassInterval, Pass: func(ctx context.Context) time.Time {
+		return reader.Pass(githubrate.WithCaller(ctx, mergeStateCaller))
+	}}, nil
 }
 
 // appMergeStates reads the merge state of up to mergestate.QueryChunk pull requests of one

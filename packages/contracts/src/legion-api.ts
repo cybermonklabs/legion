@@ -2620,6 +2620,94 @@ export const legionStateMessage = z
 
 export type LegionStateMessage = z.output<typeof legionStateMessage>;
 
+const workerIdentity = {
+  issue: issueKey,
+  role: stepRole,
+  session: nonEmptyString,
+};
+
+export const WORKER_TEXT_SHA256_PATTERN = /^[0-9a-f]{64}$/;
+const workerTextSHA256 = z.string().regex(WORKER_TEXT_SHA256_PATTERN);
+
+export const legionWorkerMessage = z.object({
+  project: z.string().regex(PROJECT_KEY_PATTERN),
+  run: z.uuid(),
+  at: timestamp,
+  events: z
+    .array(
+      z.discriminatedUnion("kind", [
+        z
+          .object({
+            kind: z.literal("launch"),
+            ...workerIdentity,
+            // The daemon's requested selector, not the model that answered.
+            model: z.string(),
+            release: nonEmptyString,
+            image: z.string().optional(),
+            start: z.enum(["fresh", "resume"]),
+            resumes: nonEmptyString.optional(),
+          })
+          .refine((event) => (event.start === "resume") === (event.resumes !== undefined), {
+            path: ["resumes"],
+            message: "a resumed launch names its session; a fresh launch resumes none",
+          }),
+        z.object({
+          kind: z.literal("prompt"),
+          ...workerIdentity,
+          delivery: nonEmptyString,
+          send: nonEmptyString,
+          reason: nonEmptyString,
+        }),
+        z.object({
+          kind: z.literal("prompt_result"),
+          ...workerIdentity,
+          delivery: nonEmptyString,
+          send: nonEmptyString,
+          outcome: nonEmptyString,
+        }),
+        z.object({
+          kind: z.literal("prompt_confirmed"),
+          ...workerIdentity,
+          delivery: nonEmptyString,
+          send: nonEmptyString,
+        }),
+        z.object({
+          kind: z.literal("prompt_refused"),
+          ...workerIdentity,
+          delivery: nonEmptyString,
+          send: nonEmptyString,
+          reason: nonEmptyString,
+        }),
+        z.object({ kind: z.literal("release"), ...workerIdentity, pod: z.string() }),
+        z.object({ kind: z.literal("end"), ...workerIdentity }),
+        z.object({
+          kind: z.literal("notice"),
+          issue: issueKey,
+          role: z.union([stepRole, z.literal("controller")]),
+          session: nonEmptyString.optional(),
+          notice: nonEmptyString,
+          reason: nonEmptyString,
+          text_sha256: workerTextSHA256,
+        }),
+        z.object({
+          kind: z.literal("send_back"),
+          issue: issueKey,
+          role: stepRole,
+          from: z.enum(LEGION_WORKFLOW_PHASES),
+          to: z.enum(LEGION_WORKFLOW_PHASES),
+          reason: nonEmptyString,
+          text_sha256: workerTextSHA256,
+        }),
+        // The daemon's beat, every five minutes, which names no issue: the highest state-lane
+        // sequence its outbox has published for the project.
+        z.object({ kind: z.literal("tick"), state_seq: z.number().int().nonnegative() }),
+      ])
+    )
+    .min(1),
+});
+
+export type LegionWorkerMessage = z.output<typeof legionWorkerMessage>;
+
 /** `api.Issue`, the body of `GET /legion/v1/issues/{key}/record` (contract 193).
  * An unclaimed record equals the whole-project body's `issues.<key>` value field for field.
  * A query naming a stored claim of this issue (`?claim=<token>`) can also carry completionPhase

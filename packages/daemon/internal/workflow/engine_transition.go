@@ -226,6 +226,13 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 	// the returned work takes them, and this generation's merge ends them (D7).
 	var carried []record.Defect
 	if movedBack {
+		sender := handoff.Role
+		if sender == "" {
+			sender = ended
+		}
+		if err := record.RememberSendBack(ctx, tx, issue, s.pullRequestTask(), sender, at, row.To, string(trigger)); err != nil {
+			return err
+		}
 		if err := e.recordPass(ctx, tx, s, at, row.To, pr, len(open) > 0); err != nil {
 			return err
 		}

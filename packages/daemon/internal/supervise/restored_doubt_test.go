@@ -277,19 +277,19 @@ type firstPromptGate struct {
 	calls   atomic.Int32
 }
 
-func (g *firstPromptGate) Prompt(ctx context.Context, deliveryID, message string) (string, error) {
+func (g *firstPromptGate) Prompt(ctx context.Context, send runtime.Send, message string) error {
 	if g.calls.Add(1) == 1 {
-		g.entered <- deliveryID
+		g.entered <- send.Delivery
 		select {
 		case err := <-g.answer:
 			if err != nil {
-				return "", err
+				return err
 			}
 		case <-g.done:
-			return "", context.Canceled
+			return context.Canceled
 		}
 	}
-	return g.Conn.Prompt(ctx, deliveryID, message)
+	return g.Conn.Prompt(ctx, send, message)
 }
 
 // heldInDoubt is a task whose send waits at its prompt (firstPromptGate, before h's own connection

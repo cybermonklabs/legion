@@ -321,7 +321,13 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		}
 		return err
 	})
+	stopRates := func() {}
 	if workflow != nil {
+		// The daemon's github_rate pass starts beside the workflow's loops and outlives serving:
+		// it stops below, once the group has waited for the API's drain and those loops, so its
+		// final messages count the calls they make while they end, and its stop ends by the stop
+		// budget's end (stopBy).
+		stopRates = workflow.startRateEvents(pg.Worker(serving, pg.ClassSupervise), func() time.Time { return s.stopBy })
 		// The workflow's loops, the boot fact, the orphan keeper and the controller watch each run
 		// for the life of the process beside the others, so each takes a hold mark of its own
 		// (pg.Worker): a mark they shared would have one loop's open transaction
@@ -345,7 +351,9 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		watchController(pg.Worker(serving, pg.ClassSupervise), st, cfg, p, s.log)
 		return nil
 	})
-	return group.Wait()
+	err := group.Wait()
+	stopRates()
+	return err
 }
 
 // callerPodOf is rt's pod at an address when rt is the Sandbox runtime, the one runtime that runs

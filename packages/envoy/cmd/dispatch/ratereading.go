@@ -49,20 +49,24 @@ const rateReadingCaller = "rate_reading"
 // reads from GitHub's answer.
 //
 // Each pass logs its readings with githubrate.Write. Every process with the App private key
-// reads without a lease. githubrate.Counter describes what the process counts.
-func runRateReading(ctx context.Context, client *githubapp.Client, log *slog.Logger, beforeReset time.Duration) {
-	readRates(ctx, client, log, nil, beforeReset)
+// reads without a lease. githubrate.Counter describes what the process counts. The installations
+// each answered list holds are also handed to scopes, the process's github_rate set
+// (githubRateScopes.listed), so its messages need no list of their own; a nil scopes takes none.
+func runRateReading(ctx context.Context, client *githubapp.Client, log *slog.Logger, beforeReset time.Duration, scopes *githubRateScopes) {
+	readRates(ctx, client, log, nil, beforeReset, scopes)
 }
 
 // readRates is runRateReading on clk, which says what time it is and waits for the next pass
 // (clock.Real() where it is nil). The reading's own resets and GitHub's answers are compared on
 // it, so a test that moves it runs a pass due at a reset's last minute at once.
-func readRates(ctx context.Context, client *githubapp.Client, log *slog.Logger, clk clock.Clock, beforeReset time.Duration) {
+func readRates(ctx context.Context, client *githubapp.Client, log *slog.Logger, clk clock.Clock, beforeReset time.Duration, scopes *githubRateScopes) {
 	process, err := os.Hostname()
 	if err != nil {
 		slog.Warn("dispatch: the GitHub rate reading names no process: the host name could not be read", "error", err)
 	}
-	newRateReading(client, log, process, clk, beforeReset).run(ctx)
+	reading := newRateReading(client, log, process, clk, beforeReset)
+	reading.scopes = scopes
+	reading.run(ctx)
 }
 
 // rateReading is what one process's reading keeps from pass to pass: the App's numeric id and
@@ -82,6 +86,8 @@ type rateReading struct {
 	installations map[int64]readingHeld
 	listed        int
 	suspended     map[int64]struct{}
+	// scopes takes the installations of each answered list (githubRateScopes.listed); nil takes none.
+	scopes *githubRateScopes
 }
 
 // readingHeld is what the reading holds of one installation the App's last answered list held:
@@ -178,6 +184,8 @@ func (r *rateReading) pass(ctx context.Context) []time.Time {
 		return r.untriedResets()
 	}
 	line.Installations = len(installations)
+	appID, _ := strconv.ParseInt(r.appID, 10, 64)
+	r.scopes.listed(installations, appID)
 	start := r.clock.Now()
 	slices.SortStableFunc(installations, func(a, b githubapp.Installation) int {
 		return lastMinuteFirst(r.inLastMinute(start, a.ID), r.inLastMinute(start, b.ID))

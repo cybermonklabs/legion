@@ -1,6 +1,6 @@
 {
   "put": {
-    "description": "Turn on the project's proven-sessions setting. A new project has the setting off. With it on, a role-holder publication needs a credential that proves legion-daemon:\u003cproject\u003e, or legion-daemon:\u003cP\u003e of another project's daemon on a broker token that names P (403 ROLE_HOLDER_NOT_PROVEN otherwise). Where the child-status rule applies, setting a child to todo as architect requires both the architect's own credential and a holder published with the daemon's proof. The same proof is needed for the architect exception when a child inherits priority zero, and to record a result with a role. Turn it on during the project's rollout after the daemon and pods use their own tokens. While it is on, Dispatch refuses shared-token role-holder publications without changing the holders. Results recorded with the shared token have no role until a person turns the setting off. After every Dispatch replica runs this release, restart the project's Legion daemon with its own broker token. Wait for its boot publications to record proof for each issue with a live role claim before enabling the setting. Existing holders without proof stay listed but grant no authority. Any credential that may write the project's issues can turn the setting on; PUT needs no OAuth scope. A bearer names its session in actor. A credential scoped to one project gets 403 PROJECT_SCOPE for an unknown project or a private project it does not name. Other callers get 404 PROJECT_NOT_FOUND for an unknown project. A change appends project.updated naming the writer; repeating the PUT does not. The answer is the project as GET /api/v1/projects lists it.",
+    "description": "Turn on the project's proven-sessions setting. A new project has the setting off. With it on, a role-holder publication needs a credential that proves legion-daemon:\u003cproject\u003e, or legion-daemon:\u003cP\u003e of another project's daemon on a broker token that names P (403 ROLE_HOLDER_NOT_PROVEN otherwise). Where the child-status rule applies, setting a child to todo as architect requires both the architect's own credential and a holder published with the daemon's proof. The same proof is needed for the architect exception when a child inherits priority zero, and to record a result with a role. Turn it on during the project's rollout after the daemon and pods use their own tokens. While it is on, Dispatch refuses shared-token role-holder publications without changing the holders. Results recorded with the shared token have no role until a settings-scoped caller or the project's registered controller turns the setting off. After every Dispatch replica runs this release, restart the project's Legion daemon with its own broker token. Wait for its boot publications to record proof for each issue with a live role claim before enabling the setting. Existing holders without proof stay listed but grant no authority. The route needs the settings scope, as every write of a setting does (403 OAUTH_SCOPE_REQUIRED otherwise). A token scoped to another project that holds the scope turns it on too. A bearer names its session in actor. A credential scoped to one project gets 403 PROJECT_SCOPE for an unknown project or a private project it does not name. Other callers get 404 PROJECT_NOT_FOUND for an unknown project. A change appends project.updated naming the writer; repeating the PUT does not. Use dispatch config set proven-sessions true --project \u003cKEY\u003e for PUT or dispatch config unset proven-sessions --project \u003cKEY\u003e for DELETE. The answer is the project as GET /api/v1/projects lists it. Where the project's daemon runs under dispatch_token_broker with controller_p0 on, which binds the controller for P0 and settings writes, the project's registered Legion controller writes it without the settings scope, on a broker credential that proves the controller's session, for its own project alone; a controller replaced or cleared before the write commits is refused 403 OAUTH_SCOPE_REQUIRED and nothing is written.",
     "operationId": "putApiV1ProjectsByKeyProvenSessions",
     "parameters": [
       {
@@ -52,10 +52,14 @@
       }
     },
     "x-auth": "any",
+    "x-oauth-alternative": "controller",
+    "x-oauth-scopes": [
+      "settings"
+    ],
     "x-write-scope": "project"
   },
   "delete": {
-    "description": "Turn off the project's proven-sessions setting. This weakens a check, so the route needs the person scope. A credential the deployment configured, the shared token or a pod's, holds none and is 403 OAUTH_SCOPE_REQUIRED. A token scoped to another project needs the person scope too. A token scoped to one project gets 403 PROJECT_SCOPE for a project that does not exist and for a private project that it does not name. Any other caller gets 404 PROJECT_NOT_FOUND for a project that does not exist. A DELETE on a project that has the setting off changes nothing and appends no event. A change appends project.updated, which names the person as its writer. The answer is the project as GET /api/v1/projects lists it. A project-scoped credential receives the same 403 PROJECT_SCOPE for an unknown project and for a private project it does not name. The project.updated payload is the project row after the change.",
+    "description": "Turn off the project's proven-sessions setting. The route needs the settings scope, as every write of a setting does. A credential the deployment configured, the shared token or a pod's, holds none and is 403 OAUTH_SCOPE_REQUIRED. A token scoped to another project needs the settings scope too. A token scoped to one project gets 403 PROJECT_SCOPE for a project that does not exist and for a private project that it does not name. Any other caller gets 404 PROJECT_NOT_FOUND for a project that does not exist. A DELETE on a project that has the setting off changes nothing and appends no event. A change appends project.updated, which names its writer. The answer is the project as GET /api/v1/projects lists it. A project-scoped credential receives the same 403 PROJECT_SCOPE for an unknown project and for a private project it does not name. The project.updated payload is the project row after the change. Where the project's daemon runs under dispatch_token_broker with controller_p0 on, which binds the controller for P0 and settings writes, the project's registered Legion controller writes it without the settings scope, on a broker credential that proves the controller's session, for its own project alone; a controller replaced or cleared before the write commits is refused 403 OAUTH_SCOPE_REQUIRED and nothing is written.",
     "operationId": "deleteApiV1ProjectsByKeyProvenSessions",
     "parameters": [
       {
@@ -98,8 +102,9 @@
       }
     },
     "x-auth": "any",
+    "x-oauth-alternative": "controller",
     "x-oauth-scopes": [
-      "person"
+      "settings"
     ],
     "x-write-scope": "project"
   }

@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // A project's default repository on /api/v2 is the default_repository member of PATCH
@@ -147,10 +148,11 @@ func TestV2PatchRefusesADefaultRepositoryThatIsNoRepository(t *testing.T) {
 	}
 }
 
-// The default belongs to the deployment on /api/v2 as on /api/v1
-// (TestTheDefaultRepositoryIsADeploymentWrite): a credential that may write one project is refused
-// a patch naming default_repository, 403 PROJECT_SCOPE_DEPLOYMENT, though the path names that very
-// project, and nothing is written. The credential the deployment configured writes it.
+// The default belongs to the deployment and is a setting on /api/v2 as on /api/v1
+// (TestTheDefaultRepositoryIsADeploymentWrite): a credential that may write one project holds no
+// settings scope, so a patch naming default_repository is refused 403 OAUTH_SCOPE_REQUIRED naming
+// settings and the member, though the path names that very project, and nothing is written. A token
+// holding the settings scope that names no project writes it.
 func TestV2PatchRefusesAProjectScopedCredentialTheDefaultRepository(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRig(t)
@@ -161,18 +163,18 @@ func TestV2PatchRefusesAProjectScopedCredentialTheDefaultRepository(t *testing.T
 	path := "/api/v2/projects/" + brokerTestProject
 
 	refused := rig.serve(caller.presenting(t, http.MethodPatch, path, token, map[string]any{"default_repository": "acme/widgets"}))
-	if code, text := refusalOf(t, refused); refused.Code != http.StatusForbidden || code != apicode.ProjectScopeDeployment.Name() ||
-		!strings.Contains(text, brokerTestProject) || !strings.Contains(text, "default_repository") {
-		t.Fatalf("a project-scoped token: status=%d body=%s, want 403 %s naming %s and default_repository",
-			refused.Code, refused.Body.String(), apicode.ProjectScopeDeployment.Name(), brokerTestProject)
+	if code, text := refusalOf(t, refused); refused.Code != http.StatusForbidden || code != apicode.OAuthScopeRequired.Name() ||
+		refused.Header().Get("WWW-Authenticate") != insufficientScopeChallenge(model.ScopeSettings) || !strings.Contains(text, "default_repository") {
+		t.Fatalf("a project-scoped token: status=%d body=%s, want 403 %s naming settings and default_repository",
+			refused.Code, refused.Body.String(), apicode.OAuthScopeRequired.Name())
 	}
 	if got, present := v2ProjectMembers(t, rig.handler, brokerTestProject)["default_repository"]; present {
 		t.Fatalf("the refused patch left default_repository %s, want none", got)
 	}
 
 	deployment := agentRequest(t, rig.handler, http.MethodPatch, path,
-		map[string]any{"default_repository": "acme/gadgets", "actor": sessionActor()}, "agent-token")
-	if got, _ := patchedDefaultRepository(t, "the deployment's token", deployment); got != `"acme/gadgets"` {
-		t.Fatalf("the deployment's token answered default_repository %s, want \"acme/gadgets\"", got)
+		map[string]any{"default_repository": "acme/gadgets", "actor": sessionActor()}, personalTokenHolding(t, rig.database, model.ScopeSettings))
+	if got, _ := patchedDefaultRepository(t, "a settings-scoped token", deployment); got != `"acme/gadgets"` {
+		t.Fatalf("a settings-scoped token answered default_repository %s, want \"acme/gadgets\"", got)
 	}
 }

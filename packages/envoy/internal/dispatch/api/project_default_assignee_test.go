@@ -139,10 +139,11 @@ func TestListProjectDefaultAssigneesOrdersByProjectKey(t *testing.T) {
 	}
 }
 
-// Both routes need the person scope: a project's default names a person, so a credential the
-// deployment configured rather than a person is turned away, and a person's own token sets and
-// reads the default as their browser does.
-func TestProjectDefaultAssigneeRoutesNeedThePersonScope(t *testing.T) {
+// Reading the defaults needs the person scope and moving one needs the settings scope: a
+// credential the deployment configured holds neither and is turned away from both, a person's own
+// token holding person alone reads the defaults and is refused the move, and one holding settings
+// beside it moves the default as the person's browser does.
+func TestProjectDefaultAssigneeReadNeedsPersonAndWriteNeedsSettings(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	createDefaultAssigneeProject(t, handler, "CORE", "Core")
@@ -158,9 +159,15 @@ func TestProjectDefaultAssigneeRoutesNeedThePersonScope(t *testing.T) {
 	}
 
 	token := personalTokenHolding(t, database, model.ScopePerson)
+	if refused := agentRequest(t, handler, http.MethodPut, "/api/v1/projects/CORE/default-assignee",
+		map[string]any{"assignee": "bob"}, token); refused.Code != http.StatusForbidden ||
+		refused.Header().Get("WWW-Authenticate") != insufficientScopeChallenge(model.ScopeSettings) {
+		t.Fatalf("a person-scoped token sets a default: status=%d body=%s, want 403 naming settings", refused.Code, refused.Body.String())
+	}
+	writer := personalTokenHolding(t, database, model.ScopePerson, model.ScopeSettings)
 	if own := agentRequest(t, handler, http.MethodPut, "/api/v1/projects/CORE/default-assignee",
-		map[string]any{"assignee": "bob"}, token); own.Code != http.StatusOK {
-		t.Fatalf("a person's own token sets a default: status=%d body=%s", own.Code, own.Body.String())
+		map[string]any{"assignee": "bob"}, writer); own.Code != http.StatusOK {
+		t.Fatalf("a person's own token holding settings sets a default: status=%d body=%s", own.Code, own.Body.String())
 	}
 	read := agentRequest(t, handler, http.MethodGet, "/api/v1/settings/project-default-assignees", nil, token)
 	if read.Code != http.StatusOK {

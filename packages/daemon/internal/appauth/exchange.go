@@ -14,6 +14,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/githubrate"
+
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 )
 
@@ -71,6 +73,10 @@ func askedFor(permissions map[string]string) string {
 	return "permissions " + strings.Join(named, ", ")
 }
 
+// TokenMintCaller is the caller kind of a mint's token request under the App's JWT (exchange),
+// which the daemon's github_rate messages count among the App's calls.
+const TokenMintCaller = "token_mint"
+
 // exchange asks GitHub for an installation token at the supplied permissions.
 // The response's permissions are held against that request before the lease is served.
 //
@@ -80,17 +86,18 @@ func askedFor(permissions map[string]string) string {
 // headers and the body, or a refusal like any other. An account that suspends the installation
 // between that read and this request fails this one mint, and the next mint's read finds the
 // suspension.
-func (m *Manager) exchange(ctx context.Context, jwt, installation string, permissions map[string]string) (Lease, error) {
+//
+// The request goes under the JWT of App appID (appRequest), as the caller kind TokenMintCaller.
+func (m *Manager) exchange(ctx context.Context, appID, jwt, installation string, permissions map[string]string) (Lease, error) {
 	encoded, err := json.Marshal(accessTokensBody{Permissions: permissions})
 	if err != nil {
 		return Lease{}, err
 	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost,
+	request, err := m.appRequest(githubrate.WithCaller(ctx, TokenMintCaller), appID, jwt, http.MethodPost,
 		m.baseURL+"/app/installations/"+url.PathEscape(installation)+"/access_tokens", bytes.NewReader(encoded))
 	if err != nil {
 		return Lease{}, err
 	}
-	m.appHeaders(request, jwt)
 	request.Header.Set("Accept", "application/vnd.github+v3+json")
 	request.Header.Set("Content-Type", "application/json")
 	response, err := m.client.Do(request)
