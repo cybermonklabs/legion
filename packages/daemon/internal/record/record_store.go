@@ -22,6 +22,9 @@ type Store interface {
 	Processed(ctx context.Context, tx pgx.Tx, source, eventID string) (bool, error)
 	Issue(ctx context.Context, tx pgx.Tx, key string) (*Issue, error)
 	Issues(ctx context.Context, tx pgx.Tx) ([]Issue, error)
+	// ProjectIssues is every record of project, by key, done ones too: Issues with project's filter in
+	// the query, so a read of one project's records decodes none of another project's.
+	ProjectIssues(ctx context.Context, tx pgx.Tx, project string) ([]Issue, error)
 	// LiveIssues is every record of project that is not finished, by key: each not in phase done,
 	// each set back to todo, and each done one that still holds a slot. It is what admission and
 	// every per-fact read take, so a fact's cost does not grow with the done records a project
