@@ -34,15 +34,15 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/cybermonklabs/legion/internal/clock/clocktest"
+	"github.com/cybermonklabs/legion/internal/testkit/logtest"
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/api"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/proof"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/record"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/requests"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/store"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/store/storetest"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/clock/clocktest"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/logtest"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 // newHoldServer is a test server, every dependency wired as newTestServer wires it, on the

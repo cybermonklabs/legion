@@ -15,8 +15,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 // read_rule_model_test.go is a seeded random test of the read rule of the Legion state intake

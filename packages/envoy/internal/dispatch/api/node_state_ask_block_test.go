@@ -6,11 +6,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/graphstore"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/refs"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 // TestTheStateRouteRefusesAnAskBlockAndWritesTheAsk holds one question to one state

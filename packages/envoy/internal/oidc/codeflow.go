@@ -15,7 +15,7 @@ import (
 	gooidc "github.com/coreos/go-oidc/v3/oidc"
 	"golang.org/x/oauth2"
 
-	"github.com/cybermonklabs/legion/packages/envoy/internal/clock"
+	"github.com/cybermonklabs/legion/internal/clock"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/oauthrefusal"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/redact"
 )

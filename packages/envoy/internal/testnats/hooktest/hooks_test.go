@@ -14,8 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testnats"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 	natsserver "github.com/nats-io/nats-server/v2/server"
 	natsgo "github.com/nats-io/nats.go"
 )

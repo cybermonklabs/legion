@@ -19,11 +19,11 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/cybermonklabs/legion/internal/testkit/logtest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/answer"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/proof"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/record"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/store/storetest"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/logtest"
 )
 
 // capturingHandler records every slog record it is asked to handle, so a test can assert what the

@@ -17,10 +17,10 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/cybermonklabs/legion/internal/testkit/logtest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/answer"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/placeholder"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/logging"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/logtest"
 )
 
 // held and other are placeholders as the broker mints them, digitsFirst and digitsInside two

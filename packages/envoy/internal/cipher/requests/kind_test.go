@@ -14,13 +14,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/policy"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/policy/policytest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/record"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/secrets"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/secretstore/memory"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/metrics"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 // requestTypeSecret is a type secret of the fixture's operator holding a value its type's decoder

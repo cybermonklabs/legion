@@ -12,7 +12,7 @@ import (
 
 	"github.com/reearth/ygo/crdt"
 
-	"github.com/cybermonklabs/legion/packages/envoy/internal/clock"
+	"github.com/cybermonklabs/legion/internal/clock"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/pmdoc"
 )

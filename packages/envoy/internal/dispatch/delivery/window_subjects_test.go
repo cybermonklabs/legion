@@ -8,11 +8,11 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/cybermonklabs/legion/internal/testkit/logtest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/delivery"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/mergewindow"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/logtest"
 )
 
 // TestWindowReconcileFindsEveryOpenPullRequest proves that one reconcile pass finds the window's

@@ -13,11 +13,11 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
 	"github.com/cybermonklabs/legion/packages/envoy/infra/core"
 	"github.com/cybermonklabs/legion/packages/envoy/infra/routes"
 	"github.com/cybermonklabs/legion/packages/envoy/infra/seed"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cmdtest"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 func TestMain(m *testing.M) { os.Exit(cmdtest.Main(m)) }

@@ -14,7 +14,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/cybermonklabs/legion/packages/envoy/internal/logtest"
+	"github.com/cybermonklabs/legion/internal/testkit/logtest"
 )
 
 func TestBearerToken(t *testing.T) {

@@ -65,11 +65,11 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/cybermonklabs/legion/internal/clock"
 	"github.com/cybermonklabs/legion/packages/envoy/cipheraddr"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/leasetime"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/oauthwire"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipherclient"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/clock"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/googleidentity"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/redact"
 )

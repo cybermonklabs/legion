@@ -31,6 +31,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/cybermonklabs/legion/internal/clock/clocktest"
 	brokerapi "github.com/cybermonklabs/legion/packages/envoy/internal/cipher/api"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/ciphertest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/enroll"
@@ -50,7 +51,6 @@ import (
 	brokerstoretest "github.com/cybermonklabs/legion/packages/envoy/internal/cipher/store/storetest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/wire"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/ciphertoken/ciphertokentest"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/clock/clocktest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apicode"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/docs"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/docs/docstest"

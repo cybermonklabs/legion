@@ -7,8 +7,8 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testnats"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 // A client that asked for stream message reads (WithStreamMessageReads) reads and creates keys of

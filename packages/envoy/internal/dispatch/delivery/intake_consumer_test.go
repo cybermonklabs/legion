@@ -19,12 +19,12 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/duty"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/events"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testnats"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 // TestIntakeStampsItsFlowControlOnADurableAnEarlierReleaseLeft holds what bind does to the

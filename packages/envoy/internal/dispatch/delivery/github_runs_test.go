@@ -19,8 +19,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/cybermonklabs/legion/packages/envoy/internal/clock"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/clock/clocktest"
+	"github.com/cybermonklabs/legion/internal/clock"
+	"github.com/cybermonklabs/legion/internal/clock/clocktest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/githubapp"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/githubtest"
 )

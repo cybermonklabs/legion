@@ -48,6 +48,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/cybermonklabs/legion/internal/clock"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/answer"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/enroll"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/exchange"
@@ -58,7 +59,6 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/secrets"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/secretstore"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/store"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/clock"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/ratelimit"
 )
 

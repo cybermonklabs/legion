@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/asof"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 // dueDateField reads the JSON `due_date` member from a raw JSON object, distinguishing absence,

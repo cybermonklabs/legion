@@ -11,7 +11,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
 )
 
 // heldAttemptConn connects to hold's URL with a client whose handshake attempts last timeout and

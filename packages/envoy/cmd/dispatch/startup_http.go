@@ -9,7 +9,7 @@ import (
 	"os"
 	"time"
 
-	"github.com/cybermonklabs/legion/packages/envoy/internal/clock"
+	"github.com/cybermonklabs/legion/internal/clock"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/embedqueue"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/githubreads"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/pmdoc"

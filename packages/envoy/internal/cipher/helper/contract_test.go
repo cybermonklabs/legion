@@ -20,12 +20,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cybermonklabs/legion/internal/clock/clocktest"
+	"github.com/cybermonklabs/legion/internal/testkit/logtest"
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
 	"github.com/cybermonklabs/legion/packages/envoy/cipheraddr"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/ciphertest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/proof"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/clock/clocktest"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/logtest"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 // syncBuffer is a buffer plus a mutex: slog's own handler serializes its Write calls, but a

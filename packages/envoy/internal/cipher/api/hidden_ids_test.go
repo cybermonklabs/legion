@@ -17,11 +17,11 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/cybermonklabs/legion/internal/clock"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/api"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/record"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/requests"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/clock"
 )
 
 const (

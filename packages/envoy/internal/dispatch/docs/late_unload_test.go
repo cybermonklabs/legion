@@ -16,14 +16,14 @@ import (
 
 	"github.com/reearth/ygo/crdt"
 
-	"github.com/cybermonklabs/legion/packages/envoy/internal/clock"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/clock/clocktest"
+	"github.com/cybermonklabs/legion/internal/clock"
+	"github.com/cybermonklabs/legion/internal/clock/clocktest"
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/docs/docstest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/events"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testcleanup"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 // A room of a document can report its unload after a later room of the same document has loaded,

@@ -18,11 +18,11 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/kvwatch"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/store"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 // bucketInterestRow is sessionID's interest row as the interest bucket holds it, read through a

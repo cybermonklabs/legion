@@ -11,9 +11,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/explaintest"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 // The run jobs read names the jobs it reads in SQL, and the name is a key of the read and not a

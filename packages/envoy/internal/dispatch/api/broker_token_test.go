@@ -19,10 +19,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cybermonklabs/legion/internal/clock/clocktest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/api/unreadablekeysettest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/ciphertoken"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/ciphertoken/ciphertokentest"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/clock/clocktest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apicode"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apitest"

@@ -10,11 +10,11 @@ go_library(
     importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/cipher/projectaccess",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//internal/clock",
         "//packages/envoy/internal/cipher/dispatchread",
         "//packages/envoy/internal/cipher/record",
         "//packages/envoy/internal/cipher/store",
         "//packages/envoy/internal/ciphertoken",
-        "//packages/envoy/internal/clock",
         "//packages/envoy/internal/metrics",
     ],
 )
@@ -31,13 +31,13 @@ go_test(
     ],
     embed = [":projectaccess"],
     deps = [
+        "//internal/clock/clocktest",
+        "//internal/testkit/logtest",
+        "//internal/testkit/testwait",
         "//packages/envoy/internal/cipher/dispatchread",
         "//packages/envoy/internal/cipher/projectaccess/projectaccesstest",
         "//packages/envoy/internal/cipher/store",
         "//packages/envoy/internal/cipher/store/storetest",
-        "//packages/envoy/internal/clock/clocktest",
-        "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/metrics",
-        "//packages/envoy/internal/testwait",
     ],
 )

@@ -7,9 +7,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/cybermonklabs/legion/internal/testkit/logtest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/docs"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/logtest"
 )
 
 // A document holding an element this build does not know was written by a newer build while two

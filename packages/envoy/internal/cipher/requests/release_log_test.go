@@ -11,11 +11,11 @@ import (
 	"testing"
 	"unicode/utf8"
 
+	"github.com/cybermonklabs/legion/internal/testkit/logtest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/placeholder"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/policy"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/policy/policytest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/secrets"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/logtest"
 )
 
 // captureRecords points m's own logger (Machine.Log) at a fresh recorder and answers it, so a

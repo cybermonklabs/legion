@@ -17,8 +17,9 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/cybermonklabs/legion/packages/envoy/internal/clock"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/clock/clocktest"
+	"github.com/cybermonklabs/legion/internal/clock"
+	"github.com/cybermonklabs/legion/internal/clock/clocktest"
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/events"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/sessionanswers"
@@ -26,7 +27,6 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/textversions"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/textversions/textversionstest"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 // TestTheKeywordTableHoldsEachVersionOfEachItem writes, through the API, every kind of item the

@@ -36,12 +36,12 @@ import (
 	"github.com/reearth/ygo/encoding"
 	ygsync "github.com/reearth/ygo/sync"
 
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/pmdoc/heavybodies"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/processes"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/refs"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/text"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 // ───── stored documents ─────────────────────────────────────────────────────

@@ -15,11 +15,11 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/config"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/natshold"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipherclient"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 	"github.com/cybermonklabs/legion/packages/envoy/natsgrant"
 )
 

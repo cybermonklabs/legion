@@ -14,6 +14,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/hold"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/oauth"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/oauthwire"
@@ -22,7 +23,6 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/store"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/store/storetest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testnats"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 // When Dispatch hangs, the hold gate must leave enough of the replica's one-second decision

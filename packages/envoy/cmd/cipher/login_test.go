@@ -31,13 +31,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
 	"github.com/cybermonklabs/legion/packages/envoy/cipheraddr"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/oauthwire"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/proof"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/secretstore/gcp/gcptest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipherclient"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/oidc/oidctest"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 // loginBroker is the token, enrollment and session endpoints `agent-secrets login` and the

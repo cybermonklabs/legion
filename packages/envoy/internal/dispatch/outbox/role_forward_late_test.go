@@ -8,12 +8,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/roles"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/session"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 // heldForward is a publisher whose window holds the first forward to subject after the forward

@@ -14,14 +14,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/cybermonklabs/legion/packages/envoy/internal/clock/clocktest"
+	"github.com/cybermonklabs/legion/internal/clock/clocktest"
+	"github.com/cybermonklabs/legion/internal/testkit/logtest"
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/embed"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/embed/embedtest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/retry"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/logtest"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 // azureFake stands in for an Azure AI Foundry deployment's embeddings route: it answers 429 while

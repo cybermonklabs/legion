@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
 )
 
 // budgetsUntilTheDeadlineMargin is what budgetsUntilTheDeadline leaves of the test binary's

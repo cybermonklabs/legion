@@ -16,9 +16,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cybermonklabs/legion/internal/testkit/logtest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/projectaccess"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/requests"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/logtest"
 )
 
 // boundTransport records, for each HTTP request the judge's Dispatch client sends, whether its

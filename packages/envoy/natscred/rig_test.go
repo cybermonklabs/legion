@@ -23,6 +23,7 @@ import (
 	"github.com/go-jose/go-jose/v4"
 	"github.com/stretchr/testify/require"
 
+	"github.com/cybermonklabs/legion/internal/testkit/logtest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/bus/signedrecord"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/config"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/identity"
@@ -30,7 +31,6 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/natshold"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/oauthwire"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/ciphertoken"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/logtest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/metrics"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testnats"
 	"github.com/cybermonklabs/legion/packages/envoy/natsgrant"

@@ -27,6 +27,8 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/cybermonklabs/legion/internal/clock"
+	"github.com/cybermonklabs/legion/internal/clock/clocktest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/answer"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/api"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/ciphertest"
@@ -47,8 +49,6 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/secretstore/memory"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/store"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/store/storetest"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/clock"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/clock/clocktest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/metrics"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/oidc"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/oidc/oidctest"

@@ -11,11 +11,11 @@ import (
 
 	"golang.org/x/net/html"
 
+	"github.com/cybermonklabs/legion/internal/clock"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/approval"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/hold"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/requests"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/store"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/clock"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/oidc/oidctest"
 )
 

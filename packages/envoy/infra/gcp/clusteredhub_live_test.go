@@ -33,6 +33,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"gopkg.in/yaml.v3"
 
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
 	"github.com/cybermonklabs/legion/packages/envoy/infra/core"
 	"github.com/cybermonklabs/legion/packages/envoy/infra/gcp"
 	"github.com/cybermonklabs/legion/packages/envoy/infra/nats"
@@ -40,7 +41,6 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cmdtest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testnats"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testport"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 // The tests in this file run what gcp:ClusteredNatsHub deploys on this machine, so they carry the

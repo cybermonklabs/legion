@@ -25,11 +25,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/proxy"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/proxyrules"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/proxyrules/proxyrulestest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/store/storetest"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 const testProxyPool = "projects/example-project/locations/us-west1/caPools/proxy"

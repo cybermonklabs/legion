@@ -15,9 +15,9 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testcleanup"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testpg/testdb"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 // poolHoldEnv runs TestATestsAdminStatementEndsByTheConnectEndWhileDropsHoldThePool when set.

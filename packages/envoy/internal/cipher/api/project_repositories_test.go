@@ -18,15 +18,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cybermonklabs/legion/internal/clock"
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/api"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/ciphertest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/config"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/projectrepos"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/clock"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/oidc"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/oidc/oidctest"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 const (

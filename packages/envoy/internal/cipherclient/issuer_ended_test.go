@@ -27,8 +27,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cybermonklabs/legion/internal/testkit/logtest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/oauthwire"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/logtest"
 )
 
 // endedPerson is the person signed in on the box in these tests.

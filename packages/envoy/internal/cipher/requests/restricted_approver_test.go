@@ -31,15 +31,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cybermonklabs/legion/internal/clock/clocktest"
+	"github.com/cybermonklabs/legion/internal/testkit/logtest"
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/dispatchread"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/policy"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/policy/policytest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/projectaccess"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/record"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/clock/clocktest"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/logtest"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 // guestMember is a person an access list admitted from outside the sign-in domain, whom Dispatch

@@ -10,8 +10,8 @@ go_library(
     importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/cipher/secretstore/secretstoretest",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//internal/testkit/testwait",
         "//packages/envoy/internal/cipher/secretstore",
-        "//packages/envoy/internal/testwait",
     ],
 )
 

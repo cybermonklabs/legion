@@ -27,6 +27,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/answer"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/hold"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/projectaccess"
@@ -35,7 +36,6 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/store"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/wire"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/metrics"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 // shortBound is the bound a row that reads past it gives the proxy in place of

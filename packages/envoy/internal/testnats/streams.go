@@ -17,7 +17,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
 )
 
 // jetStreamWait bounds each JetStream request of a context Cluster.JetStream opens, main's bound:

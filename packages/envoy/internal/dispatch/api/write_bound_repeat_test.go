@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/cybermonklabs/legion/packages/envoy/internal/logtest"
+	"github.com/cybermonklabs/legion/internal/testkit/logtest"
 )
 
 // TestTheWriteBoundBenchmarksOpenTheirIssues opens the four issues

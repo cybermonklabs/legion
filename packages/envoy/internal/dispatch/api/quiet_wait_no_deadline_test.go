@@ -4,7 +4,7 @@ import (
 	"context"
 	"testing"
 
-	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
 )
 
 // Under go test -timeout 0 the test binary has no deadline, so neither has the quiet wait

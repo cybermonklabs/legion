@@ -12,10 +12,10 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
 	"github.com/cybermonklabs/legion/packages/envoy/going"
 	"github.com/cybermonklabs/legion/packages/envoy/going/goingtest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 // goingModelBearer is the bearer the chat client presents to the fake model. The client under

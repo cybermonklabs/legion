@@ -14,8 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/secretstore"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 // Fixture is one secret a rig holds, as a writer other than the broker made it.

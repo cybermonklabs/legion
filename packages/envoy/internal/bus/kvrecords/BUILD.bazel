@@ -6,8 +6,8 @@ go_library(
     importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/bus/kvrecords",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//internal/clock",
         "//packages/envoy/internal/bus/signedrecord",
-        "//packages/envoy/internal/clock",
         "@com_github_nats_io_nats_go//:nats_go",
     ],
 )
@@ -25,10 +25,10 @@ go_test(
     ],
     embed = [":kvrecords"],
     deps = [
+        "//internal/clock/clocktest",
+        "//internal/testkit/testwait",
         "//packages/envoy/internal/bus/signedrecord",
-        "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/testnats",
-        "//packages/envoy/internal/testwait",
         "//packages/envoy/natsgrant",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_stretchr_testify//require",

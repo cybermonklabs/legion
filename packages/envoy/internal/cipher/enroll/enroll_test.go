@@ -12,6 +12,7 @@ import (
 	"github.com/go-jose/go-jose/v4"
 	"github.com/google/uuid"
 
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/identity/kubernetes"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/oauthstore"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/proof"
@@ -20,7 +21,6 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/store/storetest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/oidc"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/oidc/oidctest"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 const testAudience = "broker"

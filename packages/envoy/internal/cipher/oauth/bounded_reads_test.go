@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cybermonklabs/legion/internal/testkit/logtest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/hold"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/identity/kubernetes"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/oauth"
@@ -18,7 +19,6 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/store"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/store/storetest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/wire"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/logtest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/oidc"
 )
 

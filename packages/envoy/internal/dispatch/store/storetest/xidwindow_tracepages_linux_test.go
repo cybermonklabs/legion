@@ -20,10 +20,10 @@ import (
 	exptrace "golang.org/x/exp/trace"
 	"golang.org/x/sys/unix"
 
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testcleanup"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testpg/testdb"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 // xidBurstLogs is how many trace events the burst of TestTheTracersEventsInAWindowTouchNoFreshPage

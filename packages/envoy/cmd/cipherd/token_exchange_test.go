@@ -29,6 +29,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/ciphertest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/identity/kubernetes"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/oauthwire"
@@ -40,7 +41,6 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/ciphertoken"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/oidc/oidctest"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 const (

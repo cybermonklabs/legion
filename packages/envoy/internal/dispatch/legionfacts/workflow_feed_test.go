@@ -12,11 +12,11 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/legion/legiontest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/workflowstore"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/pglisten"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 // workflowFeedMark is the key the workflow feed's checks notify on workflowstore.PlansChannel

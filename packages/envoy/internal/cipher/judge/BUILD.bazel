@@ -11,13 +11,13 @@ go_library(
     importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/cipher/judge",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//internal/clock",
         "//packages/envoy/agentloop",
         "//packages/envoy/internal/cipher/policy",
         "//packages/envoy/internal/cipher/projectaccess",
         "//packages/envoy/internal/cipher/record",
         "//packages/envoy/internal/cipher/requests",
         "//packages/envoy/internal/ciphertoken",
-        "//packages/envoy/internal/clock",
     ],
 )
 
@@ -37,6 +37,10 @@ go_test(
     ],
     embed = [":judge"],
     deps = [
+        "//internal/clock",
+        "//internal/clock/clocktest",
+        "//internal/testkit/logtest",
+        "//internal/testkit/testwait",
         "//packages/envoy/agentloop",
         "//packages/envoy/internal/cipher/policy",
         "//packages/envoy/internal/cipher/policy/policytest",
@@ -47,9 +51,5 @@ go_test(
         "//packages/envoy/internal/cipher/secretstore/memory",
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/ciphertoken/ciphertokentest",
-        "//packages/envoy/internal/clock",
-        "//packages/envoy/internal/clock/clocktest",
-        "//packages/envoy/internal/logtest",
-        "//packages/envoy/internal/testwait",
     ],
 )

@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cmdtest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
@@ -28,7 +29,6 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/logging"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/session"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/store"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 // grantGuardRig is one listener's registration and role routes over one account: a registry on a

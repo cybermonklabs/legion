@@ -10,9 +10,9 @@ import (
 
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/pmdoc"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testcleanup"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 // BenchmarkLiveDocumentRead measures what a read of a resident room costs by each way it can be

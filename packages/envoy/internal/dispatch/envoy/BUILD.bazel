@@ -9,8 +9,8 @@ go_library(
     importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/envoy",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//internal/clock",
         "//packages/envoy/fileerr",
-        "//packages/envoy/internal/clock",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/googleidentity",
         "//packages/envoy/internal/nettimeout",
@@ -32,11 +32,11 @@ go_test(
     ],
     embed = [":envoy"],
     deps = [
-        "//packages/envoy/internal/clock",
-        "//packages/envoy/internal/clock/clocktest",
+        "//internal/clock",
+        "//internal/clock/clocktest",
+        "//internal/testkit/testwait",
         "//packages/envoy/internal/googleidentity",
         "//packages/envoy/internal/testport",
-        "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire",
     ],
 )

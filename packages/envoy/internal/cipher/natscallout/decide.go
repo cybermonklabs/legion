@@ -26,13 +26,13 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/cybermonklabs/legion/internal/clock"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/config"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/identity"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/machine"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/oauth"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/oauthwire"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/ciphertoken"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/clock"
 	"github.com/cybermonklabs/legion/packages/envoy/natscred"
 	"github.com/cybermonklabs/legion/packages/envoy/natsgrant"
 )

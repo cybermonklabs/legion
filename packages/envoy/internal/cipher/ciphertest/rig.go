@@ -27,6 +27,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/api"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/enroll"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/hold"
@@ -50,7 +51,6 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/oidc"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/oidc/oidctest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/ratelimit"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 // podAudience is the fixed audience every Rig's pod verifier is constructed for, and the value

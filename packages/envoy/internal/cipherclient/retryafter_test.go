@@ -21,9 +21,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
 	"github.com/cybermonklabs/legion/packages/envoy/cipheraddr"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/api/unreadablekeysettest"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 // outageStart is when the clock of each of these rows starts.

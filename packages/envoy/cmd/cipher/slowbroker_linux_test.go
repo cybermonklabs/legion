@@ -25,13 +25,13 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/cybermonklabs/legion/internal/clock/clocktest"
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
 	"github.com/cybermonklabs/legion/packages/envoy/cipheraddr"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/ciphertest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/helper"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/proof"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/clock/clocktest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cmdtest"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 // serveRealHelperWith serves a real helper.Server against the broker at brokerURL, sending its

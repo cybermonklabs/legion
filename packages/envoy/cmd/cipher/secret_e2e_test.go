@@ -15,6 +15,7 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/ciphertest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/policy"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/policy/policytest"
@@ -22,7 +23,6 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/secretstore/aws/awstest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/secretstore/memory"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/settingsfields"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 // rigOperator is the person ciphertest's rig enrolls sessions for and whose secrets it holds.

@@ -4,8 +4,8 @@ import (
 	"context"
 	"testing"
 
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/searchtest"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 // 0088-0089 on a database that already holds issues: every stored title gets the lexemes the

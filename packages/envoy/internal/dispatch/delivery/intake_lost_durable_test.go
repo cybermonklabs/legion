@@ -7,10 +7,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/duty"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/events"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 // A durable lost outside a take-over -- deleted while this intake delivers from it -- is created

@@ -40,7 +40,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
 )
 
 // liveTimeCap is a live request's time bound where the test binary has no deadline (-timeout 0):

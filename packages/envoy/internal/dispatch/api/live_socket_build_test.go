@@ -11,10 +11,10 @@ import (
 
 	gws "github.com/gorilla/websocket"
 
+	"github.com/cybermonklabs/legion/internal/testkit/logtest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/accesslog"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/logtest"
 )
 
 // firstStartedAgo moves build's dashboard_builds row to a first start ago before the database's

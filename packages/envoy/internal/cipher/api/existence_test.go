@@ -20,6 +20,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/api"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/policy"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/policy/policytest"
@@ -28,7 +29,6 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/secretstore/aws"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/secretstore/memory"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/secretstore/secretstoretest"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 // answerRead is one answer as requireSameAnswers compares it: its status and its body, the body

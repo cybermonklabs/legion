@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
 )
 
 // A CPU quota's throttling is a wait for a CPU to the rig, not a sleep of the code's: the kernel

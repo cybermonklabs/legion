@@ -26,6 +26,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
 
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/placeholder"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/policy"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/proxy"
@@ -33,7 +34,6 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/proxyrules/proxyrulestest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/requests"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/secretstore/gcp/gcptest"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 // The one grant of this file: a Google login whose access token the proxy holds and whose

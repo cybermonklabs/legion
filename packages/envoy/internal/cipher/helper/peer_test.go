@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
 )
 
 // childOutlives is how long a child process of a test is to live, as `sleep`'s operand: until the

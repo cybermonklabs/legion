@@ -18,9 +18,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
 	"github.com/cybermonklabs/legion/packages/envoy/cipheraddr"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/proof"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 type contractCreatedRequest struct {

@@ -13,11 +13,11 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/exchange"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/identity/google"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/identity/kubernetes"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/store/storetest"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 // plannerClaim and implementerClaim are two role claims of one issue, as the Legion daemon's

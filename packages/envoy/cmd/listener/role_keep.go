@@ -25,8 +25,8 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/cybermonklabs/legion/internal/clock"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/clock"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/id"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/logging"

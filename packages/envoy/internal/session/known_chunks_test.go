@@ -13,12 +13,12 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/kvchunk"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/kvchunk/kvchunktest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/kvwatch"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testnats"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 // chunkSubjects is how many subjects under the chunk keys the known-session bucket's stream holds a

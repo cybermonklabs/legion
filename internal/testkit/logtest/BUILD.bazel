@@ -6,9 +6,9 @@ go_library(
         "buffer.go",
         "logtest.go",
     ],
-    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/logtest",
-    visibility = ["//packages/envoy:__subpackages__"],
-    deps = ["//packages/envoy/internal/testwait"],
+    importpath = "github.com/cybermonklabs/legion/internal/testkit/logtest",
+    visibility = ["//:__subpackages__"],
+    deps = ["//internal/testkit/testwait"],
 )
 
 go_test(
@@ -16,6 +16,6 @@ go_test(
     srcs = ["recorder_test.go"],
     deps = [
         ":logtest",
-        "//packages/envoy/internal/testwait",
+        "//internal/testkit/testwait",
     ],
 )

@@ -17,9 +17,9 @@ import (
 
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/docs"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/pmdoc"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 const (

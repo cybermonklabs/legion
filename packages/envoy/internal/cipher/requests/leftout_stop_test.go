@@ -7,12 +7,12 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/cybermonklabs/legion/internal/testkit/logtest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/githubname"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/policy"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/policy/policytest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/secrets"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/secretstore/memory"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/logtest"
 )
 
 // noLongerLeftOutLine is ProfilePermissionNoLongerLeftOutMessage's text, written out rather than

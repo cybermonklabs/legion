@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cybermonklabs/legion/internal/testkit/logtest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/docs"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/logtest"
 )
 
 // uploadVersionHistory is how many versions the benchmark spec has before its timed uploads.

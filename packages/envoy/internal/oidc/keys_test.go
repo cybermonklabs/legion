@@ -13,9 +13,9 @@ import (
 
 	jose "github.com/go-jose/go-jose/v4"
 
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/oidc/oidctest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testport"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 // testAlgorithm is the algorithm oidctest signs and publishes with, the one a caller asks Key for.

@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/cybermonklabs/legion/packages/envoy/internal/logtest"
+	"github.com/cybermonklabs/legion/internal/testkit/logtest"
 )
 
 // The sign-in-unavailable page, which any browser that starts a sign-in reads, and its log line

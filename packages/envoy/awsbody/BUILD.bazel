@@ -16,7 +16,7 @@ go_test(
     ],
     embed = [":awsbody"],
     deps = [
-        "//packages/envoy/internal/testwait",
+        "//internal/testkit/testwait",
         "@com_github_aws_aws_sdk_go_v2//aws",
         "@com_github_aws_aws_sdk_go_v2//aws/transport/http",
         "@com_github_aws_aws_sdk_go_v2_credentials//:credentials",

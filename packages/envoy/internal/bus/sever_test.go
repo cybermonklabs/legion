@@ -7,9 +7,9 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testnats"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testsocks5"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 // A connection through the SOCKS5 proxy keeps the TCP socket under the net.Conn the proxy's dialer

@@ -37,11 +37,11 @@ go_library(
     importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//internal/testkit/logtest",
+        "//internal/testkit/testwait",
         "//packages/envoy/internal/dispatch/store",
-        "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/testcleanup",
         "//packages/envoy/internal/testpg/testdb",
-        "//packages/envoy/internal/testwait",
         "//packages/envoy/lockwaittest",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//multitracer",
@@ -93,11 +93,11 @@ go_test(
     data = ["//packages/envoy/internal/dispatch/store:files_migrations_any"],  # keep
     embed = [":storetest"],
     deps = [
+        "//internal/testkit/testwait",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/testcleanup",
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testport",
-        "//packages/envoy/internal/testwait",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgproto3",

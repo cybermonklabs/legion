@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/cybermonklabs/legion/internal/testkit/logtest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/accesslog"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/logtest"
 )
 
 // logBuffer is a log sink the router's goroutines may write while the test reads it.

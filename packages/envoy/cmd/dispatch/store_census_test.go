@@ -53,6 +53,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cmdtest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/graphstore"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
@@ -61,7 +62,6 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testbaseline"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testnats"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testtmp"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 // censusSigningKey is the one DISPATCH_SIGNING_KEY every process of this run carries: the older

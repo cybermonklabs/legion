@@ -8,11 +8,11 @@ import (
 	"strconv"
 	"testing"
 
+	"github.com/cybermonklabs/legion/internal/testkit/logtest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/pmdoc"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/texttrees"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/logtest"
 )
 
 // coldFeedComments is how many comment.created events the cold benchmarks read: the page the 2x

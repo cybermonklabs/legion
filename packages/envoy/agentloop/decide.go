@@ -13,7 +13,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/cybermonklabs/legion/packages/envoy/internal/clock"
+	"github.com/cybermonklabs/legion/internal/clock"
 )
 
 // decidePath is the path a decision is posted to, under the endpoint's base URL.

@@ -4,7 +4,7 @@ import (
 	"context"
 	"time"
 
-	"github.com/cybermonklabs/legion/packages/envoy/internal/clock"
+	"github.com/cybermonklabs/legion/internal/clock"
 )
 
 // duty's tests live in package duty_test, because internal/dispatch/store imports duty - it gives

@@ -14,8 +14,8 @@ go_library(
     importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/legionagents",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//internal/clock",
         "//packages/envoy/internal/bus",
-        "//packages/envoy/internal/clock",
         "//packages/envoy/internal/kvwatch",
         "//packages/envoy/internal/legionclaim",
         "//packages/envoy/listenerwire",
@@ -38,12 +38,12 @@ go_test(
     ],  # keep
     embed = [":legionagents"],
     deps = [
+        "//internal/clock/clocktest",
+        "//internal/testkit/testwait",
         "//packages/envoy/internal/bus",
-        "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/kvwatch",
         "//packages/envoy/internal/legionclaim",
         "//packages/envoy/internal/testnats",
-        "//packages/envoy/internal/testwait",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
     ],

@@ -15,6 +15,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/events"
@@ -24,7 +25,6 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/roles"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/session"
 	envoystore "github.com/cybermonklabs/legion/packages/envoy/internal/store"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 // keptCopies is every copy the stream holds on role's kept lane, in the order the drain walks

@@ -18,6 +18,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/cybermonklabs/legion/internal/testkit/logtest"
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/api"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/ciphertest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/leasetime"
@@ -31,9 +33,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/wire"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipherclient"
 	dispatchcipher "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/cipher"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/logtest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/oidc"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 // callerMargin is how far below the timeout of each of its callers a bounded route must end,

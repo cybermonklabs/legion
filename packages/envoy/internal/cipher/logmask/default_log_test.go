@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cybermonklabs/legion/internal/testkit/logtest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/answer"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/logtest"
 )
 
 // slogsOwnHandler is the handler slog's default logger has until something sets one, which writes

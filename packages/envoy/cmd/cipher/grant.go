@@ -16,9 +16,9 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"github.com/cybermonklabs/legion/internal/clock"
 	"github.com/cybermonklabs/legion/packages/envoy/cipheraddr"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/helper"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/clock"
 )
 
 // cmdGrantList implements "grant list": every live grant of a session the operator runs, given

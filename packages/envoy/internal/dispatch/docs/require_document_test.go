@@ -6,8 +6,8 @@ import (
 	"reflect"
 	"testing"
 
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/pmdoc"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 // requireDocument fails unless the write before it left artifactID's document reading want, as a

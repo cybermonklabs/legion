@@ -12,8 +12,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cputest"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 const (

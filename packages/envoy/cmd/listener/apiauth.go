@@ -16,9 +16,9 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/cybermonklabs/legion/internal/clock"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/oauthwire"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/ciphertoken"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/clock"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/config"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/fold"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/logging"

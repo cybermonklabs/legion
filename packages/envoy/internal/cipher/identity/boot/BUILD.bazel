@@ -39,6 +39,7 @@ go_test(
     ],
     embed = [":boot"],
     deps = [
+        "//internal/testkit/logtest",
         "//packages/envoy/internal/cipher/config",
         "//packages/envoy/internal/cipher/enroll",
         "//packages/envoy/internal/cipher/enroll/enrolltest",
@@ -49,7 +50,6 @@ go_test(
         "//packages/envoy/internal/cipher/identity/kubernetes",
         "//packages/envoy/internal/cipher/oauthstore",
         "//packages/envoy/internal/cipher/oauthwire",
-        "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/oidc/oidctest",
         "//packages/envoy/testcheckout",

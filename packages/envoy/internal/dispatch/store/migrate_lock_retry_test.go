@@ -12,8 +12,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/cybermonklabs/legion/internal/testkit/testwait"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/pgmigrate"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 // withOwedTrigger is censusBase plus a pending 0002 that adds a row trigger to things: a function and

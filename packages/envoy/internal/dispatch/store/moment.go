@@ -3,7 +3,7 @@ package store
 import (
 	"time"
 
-	"github.com/cybermonklabs/legion/packages/envoy/internal/clock"
+	"github.com/cybermonklabs/legion/internal/clock"
 )
 
 // MomentOn is the moment a statement that takes one in place of the database's now() is handed,

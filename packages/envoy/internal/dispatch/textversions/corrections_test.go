@@ -6,12 +6,12 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/cybermonklabs/legion/internal/testkit/logtest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/events"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/textversions/textversionstest"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/logtest"
 )
 
 // TestAnEditedMessageStartsAVersionOfItsNewBody writes an issue message and two edits of it, as

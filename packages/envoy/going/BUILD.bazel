@@ -31,11 +31,11 @@ go_test(
     data = glob(["testdata/**"]),
     embed = [":going"],
     deps = [
+        "//internal/testkit/logtest",
+        "//internal/testkit/testwait",
         "//packages/envoy/going/goingtest",
         "//packages/envoy/internal/contracts",
-        "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/testport",
-        "//packages/envoy/internal/testwait",
     ],
 )
 

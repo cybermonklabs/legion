@@ -37,10 +37,10 @@ go_test(
     ],
     embed = [":heldportwrapper_lib"],
     deps = [
+        "//internal/testkit/testwait",
         "//packages/envoy/infra/internal/pulumitest",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/testnats",
-        "//packages/envoy/internal/testwait",
     ],
 )
 
