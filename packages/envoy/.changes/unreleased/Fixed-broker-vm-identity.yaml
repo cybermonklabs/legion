@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The broker checks a Google machine token's subject against the numeric service account ID in
+  `BROKER_VM_UNIQUE_IDS`. Configure an ID for each listed account before upgrading. If you use
+  `BROKER_VM_INSTANCES`, set it to the Compute Engine instance ID, not the instance name.
+time: 2026-12-24T16:42:59Z

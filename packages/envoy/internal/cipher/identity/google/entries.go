@@ -4,9 +4,10 @@ import "github.com/sjawhar/envoy/internal/cipher/exchange"
 
 type GoogleEntry struct {
 	Account      string
+	UniqueID     string
 	Service      string
 	CloudProject string
-	Instance     string
+	InstanceID   string
 	Project      string
 	Person       string
 	Job          exchange.JobProjects

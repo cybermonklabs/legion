@@ -3,7 +3,6 @@ package google
 import (
 	"errors"
 	"fmt"
-	"path"
 	"regexp"
 	"strings"
 	"time"
@@ -45,9 +44,9 @@ type Config struct {
 	// caller without it refuses the start. API callers and edge listeners need no VM service. The
 	// exchange accepts only accounts listed in BROKER_VM_SERVICES, and
 	// BROKER_SIGNIN_DEVICE_AUDIENCE needs a VM service for its machine actor token. Unset, the
-	// broker accepts no Google identity token, and BROKER_VM_SERVICES, BROKER_VM_PROJECTS,
-	// BROKER_VM_INSTANCES, BROKER_VM_EXCHANGE_ACCOUNTS, BROKER_VM_EXCHANGE_JOB_ACCOUNTS and
-	// BROKER_SIGNIN_DEVICE_AUDIENCE are refused.
+	// broker accepts no Google identity token, and BROKER_VM_SERVICES, BROKER_VM_UNIQUE_IDS,
+	// BROKER_VM_PROJECTS, BROKER_VM_INSTANCES, BROKER_VM_EXCHANGE_ACCOUNTS,
+	// BROKER_VM_EXCHANGE_JOB_ACCOUNTS and BROKER_SIGNIN_DEVICE_AUDIENCE are refused.
 	Audience string
 	// BROKER_SIGNIN_DEVICE_AUDIENCE: the audience a person's own Google identity token must
 	// carry to be traded at the RFC 8693 token exchange, where such a token is a subject token
@@ -102,10 +101,9 @@ type Config struct {
 	// do. Both need BROKER_GOOGLE_OIDC_AUDIENCE. With both unset, every listed account's machines
 	// get such a token.
 	//
-	// The entries this answers are the whole of what the exchange decides a machine's token on:
-	// each one carries its account's service (BROKER_VM_SERVICES), the pins (BROKER_VM_PROJECTS
-	// and BROKER_VM_INSTANCES) and, where the two settings name them, the person and the project
-	// or the job's projects, and the session.
+	// Each machine entry carries its service (BROKER_VM_SERVICES), its account ID
+	// (BROKER_VM_UNIQUE_IDS), any location pins (BROKER_VM_PROJECTS and BROKER_VM_INSTANCES),
+	// and any exchange grant and fixed session.
 	Machines []GoogleEntry
 	// BROKER_VM_SERVICES: the VM services, whitespace-separated name=<service account email>
 	// entries, such as example-service=example-fleet@example-project.iam.gserviceaccount.com. A name
@@ -117,11 +115,10 @@ type Config struct {
 	// proves exactly one service. A project's default service accounts (Compute Engine's and App
 	// Engine's) and Google-managed service agents are refused: a project's workloads run as the first
 	// by default and Google's own services as the second, so neither proves which VMs are the
-	// service's. An account may be pinned to one Compute Engine project and one instance-name
-	// pattern (BROKER_VM_PROJECTS and BROKER_VM_INSTANCES), or to neither, in which case its
-	// machines are taken wherever they run. Keyed
-	// by account, each answering its service. Needs BROKER_GOOGLE_OIDC_AUDIENCE. Unset, no VM service
-	// is listed.
+	// service's. The account must also have a BROKER_VM_UNIQUE_IDS entry to exchange a token.
+	// An account can be pinned to one Compute Engine project and numeric instance ID
+	// (BROKER_VM_PROJECTS and BROKER_VM_INSTANCES), or neither. Needs BROKER_GOOGLE_OIDC_AUDIENCE.
+	// Unset, no VM service is listed.
 	ServicesByAccount map[string]string
 	NATSAudience      string
 }
@@ -149,11 +146,11 @@ func New(c Config) (*Provider, error) {
 		if strings.TrimSpace(entry.Service) == "" {
 			return nil, fmt.Errorf("exchange: %s: the service is required, since a machine whose entry names no person is its service and nothing else", where)
 		}
-		if (entry.CloudProject == "") != (entry.Instance == "") {
-			return nil, fmt.Errorf("exchange: %s: an entry pins the Compute Engine project and the instance names together or neither (project %q, instance names %q)", where, entry.CloudProject, entry.Instance)
+		if (entry.CloudProject == "") != (entry.InstanceID == "") {
+			return nil, fmt.Errorf("exchange: %s: an entry pins the Compute Engine project and instance ID together or neither (project %q, instance ID %q)", where, entry.CloudProject, entry.InstanceID)
 		}
-		if _, err := path.Match(entry.Instance, ""); err != nil {
-			return nil, fmt.Errorf("exchange: %s: the instance-name pattern %q is not a pattern: %w", where, entry.Instance, err)
+		if entry.InstanceID != "" && !numericIDPattern.MatchString(entry.InstanceID) {
+			return nil, fmt.Errorf("exchange: %s: the instance ID %q must be numeric", where, entry.InstanceID)
 		}
 		if !entry.Job.Listed() && (entry.Project == "") != (entry.Person == "") {
 			return nil, fmt.Errorf("exchange: %s: an entry names the person and the project together or neither (project %q, person %q)", where, entry.Project, entry.Person)
