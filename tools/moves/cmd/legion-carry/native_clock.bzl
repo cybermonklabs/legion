@@ -191,10 +191,10 @@ native_clock_carried = rule(
     doc = "NativeClockCarry: TestNativeClockCarry run as one build action. In the fixture's own module graph, it applies the scenario's maps with the built legion-carry, writes the trees it makes (.tar) and the results of the checks it runs there (.results.json), which the small tests of nativeclock_test.go read.",
 )
 
-_CARRIED_COMMIT = "0000000000000000000000000000000000000000"
-_CARRIED_TREE = "0000000000000000000000000000000000000000"
-_CARRIED_BASE_TREE = "0000000000000000000000000000000000000000"
-_CARRIED_SHA256 = "0000000000000000000000000000000000000000000000000000000000000000"
+_CARRIED_COMMIT = "06f89965696d51632c898aab68b27afde1503cd6"
+_CARRIED_TREE = "5a89685e78dc3b0c2e44ab9eeca4b18075ef4d27"
+_CARRIED_BASE_TREE = "08584a351dd2aedb6dcf90b0a0d10b9a31056664"
+_CARRIED_SHA256 = "ce13f2b069e61200aeeffc5ae1dec698666beb7fff8fc481b1408eb12c29343e"
 
 def _git_env():
     return {"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1", "GIT_TERMINAL_PROMPT": "0"}
