@@ -3,6 +3,7 @@ package run
 import (
 	"context"
 	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -427,9 +428,20 @@ func TestBaseBlobReadCancellationNamesTheReportCause(t *testing.T) {
 	}
 	bin := t.TempDir()
 	reading := filepath.Join(t.TempDir(), "reading")
+	if output, err := exec.Command("mkfifo", reading).CombinedOutput(); err != nil {
+		t.Fatalf("create Git readiness pipe: %v: %s", err, output)
+	}
+	ready, err := os.OpenFile(reading, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ready.Close()
+	if err := ready.SetReadDeadline(time.Now().Add(30 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
 	script := `#!/bin/sh
 if [ "$3" = cat-file ] && [ "$4" = --batch ]; then
-	: > "$QUALITY_TEST_BLOB_READING"
+	printf x > "$QUALITY_TEST_BLOB_READING"
 	exec sleep 60
 fi
 exec "$QUALITY_TEST_REAL_GIT" "$@"
@@ -456,23 +468,10 @@ exec "$QUALITY_TEST_REAL_GIT" "$@"
 			t.Error("the base blob read did not finish cancellation")
 		}
 	})
-	// The wrapper marks the read before it blocks, so the report ends while git holds the read.
-	deadline := time.Now().Add(10 * time.Second)
-	for {
-		if _, err := os.Stat(reading); err == nil {
-			break
-		} else if !errors.Is(err, os.ErrNotExist) {
-			t.Fatal(err)
-		}
-		select {
-		case row := <-done:
-			t.Fatalf("the row ended before the base blob read started: %+v", row)
-		default:
-		}
-		if !time.Now().Before(deadline) {
-			t.Fatal("the base side's blob read did not start")
-		}
-		time.Sleep(10 * time.Millisecond)
+	// The wrapper acknowledges the actual cat-file request before waiting for cancellation.
+	var signal [1]byte
+	if _, err := io.ReadFull(ready, signal[:]); err != nil || signal[0] != 'x' {
+		t.Fatalf("the base blob read did not acknowledge readiness: %v", err)
 	}
 	cause := errors.New("the job's deadline left no time for the quality report")
 	cancel(cause)
