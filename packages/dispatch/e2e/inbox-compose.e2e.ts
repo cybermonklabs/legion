@@ -345,7 +345,7 @@ test("releasing a recipient while the secondary button is held ends the broadcas
       await page.mouse.up({ button: "right" });
     }
     await expect(checkbox).not.toBeChecked();
-    await expect(page.locator("[data-agent-select]:checked")).toHaveCount(1);
+    await expect(page.locator('[data-agent-select][aria-checked="true"]')).toHaveCount(1);
     await checkbox.click();
     await expect(checkbox).toBeChecked();
   } finally {
@@ -410,10 +410,10 @@ test("a live fold drops the press on a connected broadcast recipient row", async
     );
     expect(afterFold, "scroll while the pressed row is folded").toBe(before);
     expect(await page.evaluate(() => window.scrollY), "scroll after the row returns").toBe(before);
-    await expect(page.locator("[data-agent-select]:checked")).toHaveCount(0);
+    await expect(page.locator('[data-agent-select][aria-checked="true"]')).toHaveCount(0);
     await checkbox.click();
     await expect(checkbox).toBeChecked();
-    await expect(page.locator("[data-agent-select]:checked")).toHaveCount(1);
+    await expect(page.locator('[data-agent-select][aria-checked="true"]')).toHaveCount(1);
   } finally {
     await alice.close();
   }
@@ -450,10 +450,10 @@ test("a fresh broadcast press works when a send moves Checker beyond the pressed
       await page.mouse.up();
     }
     await expect(checkbox).not.toBeChecked();
-    await expect(page.locator("[data-agent-select]:checked")).toHaveCount(1);
+    await expect(page.locator('[data-agent-select][aria-checked="true"]')).toHaveCount(1);
     await checkbox.click();
     await expect(checkbox).toBeChecked();
-    await expect(page.locator("[data-agent-select]:checked")).toHaveCount(2);
+    await expect(page.locator('[data-agent-select][aria-checked="true"]')).toHaveCount(2);
   } finally {
     await alice.close();
   }

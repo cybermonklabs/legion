@@ -44,7 +44,9 @@ export function IssueRow<TItem extends IssueRowItem>({
       tabIndex={-1}
     >
       <DataTableCells
-        cellClass={(cell) => (row.depth > 0 && cell.column.id === "select" ? "pl-6" : "")}
+        cellClass={(cell) =>
+          row.depth > 0 && cell.column.id === "select" ? "pl-6 any-pointer-coarse:pl-2" : ""
+        }
         highlight={changed ? selectedCardBg : undefined}
         row={row}
         trailing={
