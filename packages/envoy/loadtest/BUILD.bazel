@@ -293,6 +293,20 @@ go_test(
 # test leg that runs it and what it tests; each runs through harness.sh, from a copy of its
 # runfiles under $TEST_TMPDIR, and each takes its paths from its own (BASH_SOURCE[0]).
 
+# Exercise the dashboard's live and SSE streams on a loopback server.
+# gazelle:exclude dashboard_test.go
+# keep
+go_test(
+    name = "loadtest_dashboard_stream_test",
+    size = "medium",
+    srcs = ["dashboard_test.go"],
+    embed = [":loadtest_lib"],
+    deps = [
+        "//packages/envoy/internal/testwait",
+        "@com_github_gorilla_websocket//:websocket",
+    ],
+)
+
 # Exercise the document edit and anchor parsers without a live service.
 # gazelle:exclude replay_anchor_test.go
 # gazelle:exclude replay_edit_test.go
