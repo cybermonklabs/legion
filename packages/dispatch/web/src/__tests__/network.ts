@@ -137,6 +137,17 @@ const shellHandlers: RequestHandler[] = [
   http.get("/api/v1/projects/:key/asks/waiting-count", () => Response.json({ count: 0 })),
   http.get("/api/v1/me/asks/by-session", () => Response.json({ sessions: [] })),
   http.get("/api/v1/me/agents/state", () => Response.json({})),
+  // A card whose own press started a rewrite reads that run's draft stream (`useAskRewrite`), so
+  // every test that presses Rewrite into a run makes this read without being about the draft. The
+  // answer is the server's own for an ask whose run is not there: one end frame and nothing else,
+  // after which the card reads the ask's thread again, so such a test answers that read too. A
+  // test about the draft holds `api.readStream` itself (`__tests__/held-streams.ts`) and never
+  // reaches this handler.
+  http.get(
+    "/api/v1/asks/:id/rewrites/stream",
+    () =>
+      new Response("event: end\ndata: {}\n\n", { headers: { "Content-Type": "text/event-stream" } })
+  ),
   // The base an upload names: before it posts a markdown file, the Upload control reads the
   // token of the document the owner already holds under that name
   // (`features/artifacts/ArtifactUpload.tsx`'s `captureUploadBase`), so every page that can
