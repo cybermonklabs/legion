@@ -7,10 +7,12 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/testexec"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // The stand-ins and helpers the visibility tests share: visibility_graphql_test.go's reads of
@@ -233,6 +235,146 @@ func whenWritten(ctx context.Context, path string, then func()) {
 			}
 		}
 	}()
+}
+
+// heldGhBound is the guard's one bound on a gh REST read, held as a stand-in deadline
+// (holdGhReadBound): made closes once the guard has made it, and only then do bound, madeAt and
+// pass hold it. pass ends it as its deadline passing would.
+type heldGhBound struct {
+	made   chan struct{}
+	bound  time.Duration
+	madeAt time.Time
+	pass   func(cause error)
+}
+
+// holdGhReadBound makes rig's guard bound its gh REST read with a testwait.StandInDeadline
+// (Guard.ghReadDeadline) in place of its timer, and holds that bound. The test passes it at a fact
+// of the run, such as the stand-in gh having printed GitHub's status line, so a loaded machine
+// that starts the stand-in late cannot reach the bound before that fact. A visibility read makes
+// one such bound; any later one keeps the guard's timer.
+func holdGhReadBound(rig *transportRig) *heldGhBound {
+	held := &heldGhBound{made: make(chan struct{})}
+	var taken atomic.Bool
+	rig.guard.ghReadDeadline = func(parent context.Context, bound time.Duration) (context.Context, context.CancelFunc) {
+		if !taken.CompareAndSwap(false, true) {
+			return context.WithTimeout(parent, bound)
+		}
+		ctx, pass, cancel := testwait.StandInDeadline(parent)
+		held.bound, held.madeAt, held.pass = bound, time.Now(), pass
+		close(held.made)
+		return ctx, cancel
+	}
+	return held
+}
+
+// isMade is whether the guard has made the held bound.
+func (h *heldGhBound) isMade() bool {
+	select {
+	case <-h.made:
+		return true
+	default:
+		return false
+	}
+}
+
+// heldRead is a read readHeld ran: the guard's bound on its gh REST read, made at madeAt and
+// passed at passedAt (zero where the test never passed it), and the read's answer.
+type heldRead struct {
+	bound            time.Duration
+	madeAt, passedAt time.Time
+	visibility       Visibility
+	err              error
+}
+
+// readHeld runs read in a goroutine of its own with rig's guard's bound on gh's REST read held
+// (holdGhReadBound), and waits for the guard to make that bound. Where passAt names a file, it
+// passes the bound once the stand-in has written it, which the stand-in does once fact is so; where
+// passAt is "", it never passes the bound. It then waits for the read's answer. It fails the test
+// where the read answers without making its bound, or without the file at passAt there.
+func readHeld(t *testing.T, rig *transportRig, passAt, fact string, read func() (Visibility, error)) heldRead {
+	t.Helper()
+	held := holdGhReadBound(rig)
+	var r heldRead
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		r.visibility, r.err = read()
+	}()
+	// waitBeforeAnswer waits until so reports true, and fails the test where the read answered
+	// without it. Each look reads done before it asks so: a read brings about what so reads before
+	// it answers, so once done is closed, so holds for a read that brought it about. Asked the other
+	// way round, a read could bring it about and answer between the two looks, and the wait would
+	// fail a read that did.
+	waitBeforeAnswer := func(what string, so func() bool) {
+		testwait.Eventually(t, what, func() bool {
+			select {
+			case <-done:
+				if !so() {
+					t.Fatalf("the read answered %q, %v before %s", r.visibility, r.err, what)
+				}
+				return true
+			default:
+				return so()
+			}
+		})
+	}
+	waitBeforeAnswer("the guard's bound on gh's REST read", held.isMade)
+	r.bound, r.madeAt = held.bound, held.madeAt
+	if passAt != "" {
+		waitBeforeAnswer(fact, func() bool {
+			_, err := os.Stat(passAt)
+			return err == nil
+		})
+		r.passedAt = time.Now()
+		held.pass(nil)
+	}
+	testwait.Receive(t, "the visibility read's answer", done)
+	return r
+}
+
+// readWhole is readHeld for a read whose bound must be the guard's whole ghReadBound, which a
+// caller's deadline a minute away leaves it (ghReadContext), and fails the test where the guard
+// chose another.
+func readWhole(t *testing.T, rig *transportRig, passAt, fact string, read func() (Visibility, error)) heldRead {
+	t.Helper()
+	r := readHeld(t, rig, passAt, fact, read)
+	if r.bound != ghReadBound {
+		t.Errorf("the guard bounded gh's read at %s, want its whole ghReadBound, %s", r.bound, ghReadBound)
+	}
+	return r
+}
+
+// ghReadHold is what a test makes of the guard's bound on gh's REST read (readHolding). The zero
+// value leaves the guard its timer.
+type ghReadHold int
+
+const (
+	// heldWhole holds the bound, which must be the guard's whole ghReadBound (readWhole).
+	heldWhole ghReadHold = iota + 1
+	// noneMade holds any bound the guard makes, and fails the test where it makes one.
+	noneMade
+)
+
+// readHolding runs read with the guard's bound on gh's REST read as hold says, and returns its
+// answer. A held bound is passed once the stand-in has written the file at passAt, which it does
+// once fact is so, and never where passAt is "" (readHeld).
+func readHolding(t *testing.T, rig *transportRig, hold ghReadHold, passAt, fact string, read func() (Visibility, error)) (Visibility, error) {
+	t.Helper()
+	if hold == heldWhole {
+		r := readWhole(t, rig, passAt, fact, read)
+		return r.visibility, r.err
+	}
+	var held *heldGhBound
+	if hold == noneMade {
+		held = holdGhReadBound(rig)
+	}
+	var visibility Visibility
+	var err error
+	answered(t, "the visibility read's answer", func() { visibility, err = read() })
+	if held != nil && held.isMade() {
+		t.Errorf("the guard bounded gh's read at %s, want no bound of its own", held.bound)
+	}
+	return visibility, err
 }
 
 // deadlineOnceStarted is a caller's context with a deadline, which ends at that deadline but not
