@@ -181,7 +181,8 @@ go_test(
     # Its plain build renders the components under Pulumi's mocks and runs their scripts under the
     # runner's tools (LEGION_RUNNER_TOOLS) against stand-ins in its temporary directories, and
     # reads only the files declared here, so it runs in the sandbox and Bazel can reuse its result.
-    # The natslive files, which build the listener, are gcp_natslive_test's.
+    # The natslive files, which run the listener and the clustered hub's programs, are
+    # gcp_natslive_test's.
     data = glob(["testdata/**"]) + [
         "//packages/envoy/cmd/dispatch:files_settings_any_go_but_all_any_test_go",  # keep
         "//packages/envoy/cmd/dispatch:testdata/signin-domain-vectors.json",  # keep
@@ -249,33 +250,31 @@ go_test(
     ],
 )
 
-# The tests of gcp_test's //go:build natslive files, in its build with that tag. They build the
-# listener with the host go from its sources (listener_go_srcs), and the config reloader from its
-# pinned module (pinned_nats_server_config_reloader); they fetch the exporter with
-# .github/scripts/fetch-ci-tool.sh (fetch_ci_tool), which reads .github/ci-tools.yaml with the
-# declared PyYAML. helm, also a declared tool (bazel/tools/defs.bzl), is first on PATH, and the
-# tests run it where it answers their pinned version.
+# The tests of gcp_test's //go:build natslive files, in its build with that tag.
+# They run the listener Bazel built (cmdtest's ENVOY_TEST_BINARIES) and the clustered_hub tool's
+# helm, nats-server, config reloader and exporter (bazel/tools/defs.bzl) from their runfiles,
+# against servers they start on loopback addresses, and read only the files declared here, so they
+# run in the sandbox and Bazel can reuse their result.
 # keep
 go_tagged_test(
     name = "gcp_natslive_test",
+    size = "medium",
+    timeout = "moderate",
     of = "gcp_test",
     data = glob(["testdata/**"]) + [
-        "//.github/scripts:fetch_ci_tool",
-        "//packages/envoy:listener_go_srcs",
         "//packages/envoy/cmd/dispatch:testdata/signin-domain-vectors.json",
-        "//tools:pinned_nats_server_config_reloader",
+        "//packages/envoy/cmd/listener",
     ],
-    deadline = 1500,
-    env_inherit = ["TESTCONTAINERS_RYUK_DISABLED"],
+    deadline = 300,
+    env = {"ENVOY_TEST_BINARIES": json.encode({
+        "binaries": [{
+            "flags": [],
+            "path": "$(rlocationpath //packages/envoy/cmd/listener)",
+        }],
+        "command": "envoy-listener",
+    })},
     tag = "natslive",
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],
-    tools = [
-        "helm",
-        "pyyaml",
-    ],
+    tools = ["clustered_hub"],
 )
 
 # Files the tests of other packages read, each named in the data of that test.

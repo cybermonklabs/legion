@@ -57,7 +57,7 @@ var replayedActions = []string{"grant", "renewal", "adoption", "hand-back mark",
 // Not parallel: modelreplay.Quint and repositoryRoot read the working directory, which
 // TestTheOneHolderModelHoldsAndEachPlantedFaultBreaksIt moves while its fault subtests run.
 func TestTheRoleEpochCodeFollowsTheOneHolderModel(t *testing.T) {
-	root, _ := repositoryRoot(t)
+	root := repositoryRoot(t)
 	entry := readModelEntry(t, root)
 	_, url := testnats.Start(t)
 	quint := modelreplay.Quint(t)
