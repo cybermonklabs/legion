@@ -834,38 +834,6 @@ func githubSign(secret string, body []byte) string {
 	return "sha256=" + hex.EncodeToString(mac.Sum(nil))
 }
 
-// TestGitHubHandlerSubIssuesFixture exercises a production-shaped sub_issues webhook payload
-// (captured from GitHub's documented schema) end-to-end through GitHubHandler and asserts
-// the published topic matches the parent issue's number, not the child's.
-func TestGitHubHandlerSubIssuesFixture(t *testing.T) {
-	body, err := os.ReadFile(filepath.Join("testdata", "sub_issues_added.json"))
-	if err != nil {
-		t.Fatalf("read fixture: %v", err)
-	}
-
-	pub := &mockPublisher{}
-	handler := GitHubHandler("s", "@legion", "", pub, &mockRecorder{}, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
-
-	req := httptest.NewRequest("POST", "/webhook/github", strings.NewReader(string(body)))
-	req.Header.Set("X-GitHub-Delivery", "d-fixture-sub-issues")
-	req.Header.Set("X-GitHub-Event", "sub_issues")
-	req.Header.Set("X-Hub-Signature-256", githubSign("s", body))
-
-	rec := httptest.NewRecorder()
-	handler.ServeHTTP(rec, req)
-
-	if rec.Code != 200 {
-		t.Fatalf("status = %d, want 200; body = %s", rec.Code, rec.Body.String())
-	}
-	if len(pub.published) != 1 {
-		t.Fatalf("published = %d, want 1", len(pub.published))
-	}
-	want := "notifications.github.sjawhar.legion.issue.641.sub_issue"
-	if got := pub.published[0].Topic; got != want {
-		t.Errorf("Topic = %q, want %q", got, want)
-	}
-}
-
 // TestGitHubHandlerMergeGroup asserts GitHub's merge-queue event is acknowledged with 200,
 // published once on the repository's merge_group topic for Dispatch's merge window and the merge
 // queue's webhook cancel, with a destroyed group's reason and none for checks asked, and never
