@@ -4233,7 +4233,11 @@ func (r *outbox) updateAsk(ctx context.Context, row record.OutboxRow, payload re
 // failure keeps the ordinary retry.
 func (r *outbox) publishReleaseAsk(ctx context.Context, row record.OutboxRow, payload record.UpdateAsk, asks releaseAskHook, token claim.Token, topic string, fields []any) error {
 	r.log.Info("outbox update ask of the running project release; it is published without the claim's round", fields...)
-	waits := r.now().Before(asks.bound)
+	now := r.now
+	if asks.clockNow != nil {
+		now = asks.clockNow
+	}
+	waits := now().Before(asks.bound)
 	noHolder := "outbox update ask of the running project release finished undelivered: no live session held the role by the release's bound"
 	if waits {
 		noHolder = "outbox update ask of the running project release waits: no live session holds the role yet"
