@@ -82,6 +82,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/natsgrant"
 )
@@ -249,9 +250,10 @@ type relaySockets struct {
 	// buffered is the bytes every socket of the replica holds for its client, which budget
 	// bounds (relaySocket.enqueue).
 	buffered atomic.Int64
-	// now is the clock a socket judges its token's expiry by; a test moves it with the
-	// verifier's.
-	now func() time.Time
+	// now and newExpiryTimer read the same clock. Tests can move token expiry without changing
+	// the verifier's clock, the periodic check, or the socket's network deadlines.
+	now            func() time.Time
+	newExpiryTimer func(time.Duration) clock.Timer
 
 	mu   sync.Mutex
 	open map[string]map[*relaySocket]struct{}
@@ -287,6 +289,7 @@ func newRelaySockets(client *bus.Client, brokers *brokerTokens, logger *logging.
 		budget:                relaySocketReplicaPendingBytes,
 		callerBudget:          relaySocketCallerPendingBytes,
 		now:                   time.Now,
+		newExpiryTimer:        clock.Real().NewTimer,
 		open:                  map[string]map[*relaySocket]struct{}{},
 		callers:               map[string]*relayCaller{},
 	}
@@ -981,9 +984,9 @@ func (socket *relaySocket) watch() {
 	// fresh one at once.
 	var expiry <-chan time.Time
 	if !socket.expires.IsZero() {
-		timer := time.NewTimer(socket.expires.Sub(socket.sockets.now()))
+		timer := socket.sockets.newExpiryTimer(socket.expires.Sub(socket.sockets.now()))
 		defer timer.Stop()
-		expiry = timer.C
+		expiry = timer.C()
 	}
 	for {
 		select {
