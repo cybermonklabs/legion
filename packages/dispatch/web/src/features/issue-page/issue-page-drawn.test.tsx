@@ -1,10 +1,10 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { withoutComments } from "@legion/design/checks";
 import { render } from "@testing-library/react";
 import { type ReactNode, useLayoutEffect } from "react";
 
-import { withoutComments } from "../../theme/css-source";
 import { ISSUE_PAGE_DRAWN_ATTRIBUTE, useIssuePageDrawn } from "./issue-page-drawn";
 
 const styles = withoutComments(
