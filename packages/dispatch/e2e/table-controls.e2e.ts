@@ -128,6 +128,7 @@ import { openIssueDetails } from "./issue-details";
 import { modKey } from "./keyboard-palette";
 import { seedLegionDaemon } from "./legion-seed";
 import { isLiveSocketUrl } from "./live-socket-watch";
+import { inboxRead } from "./pick-writes";
 import { sql } from "./psql";
 import { searchable } from "./search";
 import { navigateInApp } from "./sends";
@@ -2825,18 +2826,24 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count, view, b
   await expect(listed).toHaveCount(alices.length);
   if (phone) await assertPageFits(page);
 
-  // The assignee control, with the count beside each person, cleared to everyone.
+  // The assignee control, cleared to everyone. The reader's own list holds her asks alone, so she
+  // is counted and bob, whose asks it does not hold, is offered with no count; everyone's list
+  // holds every open ask, and counts him.
   await openFilterPanel(page, peek);
   const assignee = assigneeFilter(page);
   await assignee.click();
   const people = assigneeOptions(page);
   await expect(
-    people.getByRole("option", { exact: true, name: "bob, 1 rows" }),
-    "the count beside a person"
+    people.getByRole("option", { exact: true, name: "bob" }),
+    "no count beside a person the reader's own list does not hold"
   ).toHaveCount(1);
   await people
     .getByRole("option", { exact: true, name: `alice, you, ${alices.length} rows` })
     .click();
+  await expect(
+    people.getByRole("option", { exact: true, name: "bob, 1 rows" }),
+    "the count beside a person"
+  ).toHaveCount(1);
   await assignee.click();
   await closeControlPanel(peek);
   await expect(listed, "the assignee control").toHaveCount(rows.length);
@@ -5592,13 +5599,16 @@ test("the Delivery page's Filter panel draws no count beside a verdict before th
 // beside a value is drawn only once the data it counts has answered, never as a 0 that stands for
 // "not read yet" (B2 of dispatch://INFRA-3135/artifact/t23-class-search-md, moved into this pull
 // request). Measured in builds Job infra-3135-b2-h-lrxq6 (head 683f1fdf), in Chromium, Firefox and
-// WebKit at 1440x900: with the reader's thread read (/api/v1/me/replies?state=inbox) held or
-// answered 500, the Filter panel's Type list read "Reply, 0 rows" and "Agent message, 0 rows"
-// while two reply threads waited, because the counts were taken over the rows read so far. A
-// thread row takes the type of the item its thread starts from, so every Type value counts
-// threads - an answered question's thread is a Question - and while the thread read is out or
-// refused no value carries a count, the questions' included. With the read answered the list
-// reads "Comment, 2 rows", which this row reads too, so it can tell a count from a placeholder.
+// WebKit at 1440x900: with the reader's thread read held or answered 500, the Filter panel's Type
+// list read "Reply, 0 rows" and "Agent message, 0 rows" while two reply threads waited, because
+// the counts were taken over the rows read so far. A thread row takes the type of the item its
+// thread starts from, so every Type value counts threads - an answered question's thread is a
+// Question - and while the thread read is out or refused no value carries a count, the questions'
+// included. With the read answered the list reads "Comment, 2 rows", which this row reads too, so
+// it can tell a count from a placeholder. A cold load reads the asks with the threads in one
+// request (`GET /api/v2/me/inbox`), so the asks stand answered beside a thread read that is out
+// only where an earlier read left them: the Dismissed view reads the asks and not the threads, and
+// the list opened from it reads the threads alone.
 test("the Inbox's Type list draws no count for any type while the thread read is out or refused", async ({
   page,
 }) => {
@@ -5634,12 +5644,16 @@ test("the Inbox's Type list draws no count for any type while the thread read is
     await closeControlPanel(main);
     return names;
   };
-  const threadRead = (url: URL) =>
-    url.pathname === "/api/v1/me/replies" && url.searchParams.get("state") === "inbox";
   const wrong: string[] = [];
   try {
     for (const how of ["held", "refused"] as const) {
-      await page.route(threadRead, async (route) => {
+      // The Dismissed view: its read of the Inbox answers the asks, and it reads no threads.
+      const asksRead = page.waitForResponse(
+        (response) => inboxRead(new URL(response.url())) && response.ok()
+      );
+      await page.goto("/?show=dismissed");
+      await asksRead;
+      await page.route(inboxRead, async (route) => {
         // Held: the read is never answered. Refused: the server answers it 500 every time.
         if (how === "refused") {
           await route.fulfill({
@@ -5649,8 +5663,9 @@ test("the Inbox's Type list draws no count for any type while the thread read is
           });
         }
       });
-      await page.goto("/");
-      // The two asks are the Inbox's own read, which answered; the threads are not listed yet.
+      // The list, opened in the page: it reads the threads, and draws the asks the Dismissed
+      // view read; the threads are not listed yet.
+      await navigateInApp(page, "/");
       await expect(rows).toHaveCount(2);
       const names = await typeOptions();
       wrong.push(
