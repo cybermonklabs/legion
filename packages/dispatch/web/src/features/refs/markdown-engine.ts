@@ -83,6 +83,8 @@ export interface MarkdownEngine {
    * once here and drawn by every surface that shows that text.
    */
   draw(tree: DisplayTree): ProseMirrorNode | undefined;
+  /** Writes the Markdown of a drawn fragment, keeping the link and mark boundaries it retained. */
+  serialize(document: ProseMirrorNode): string;
   /**
    * The parsed document, or `undefined` for a source the parser refuses, which the caller shows
    * as one plain-text node. The engine parses read-only: a container directive the block schema
