@@ -261,6 +261,9 @@ func TestTheHeldOperatorGetsTheFullList(t *testing.T) {
 	restored, err := restoreStream(t.Context(), operator.Conn, backup, nil)
 	require.NoError(t, err, "the held operator's restore of %s; the server sent:\n%s", sessions, operator.errs)
 	require.EqualValues(t, 20, restored)
+	// The stream's server can finish the restore before the metadata leader applies
+	// its assignment. STREAM.NAMES lists the leader's applied assignments.
+	r.cluster.AwaitMetaApplied(t)
 	info, err := js.StreamInfo(sessions)
 	require.NoError(t, err)
 	require.EqualValues(t, 20, info.State.Msgs, "the restored %s lost messages", sessions)
