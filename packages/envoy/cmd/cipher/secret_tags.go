@@ -46,9 +46,10 @@ func checkOwnerTier(owner, tier string) (string, error) {
 	return owner, nil
 }
 
-// valueNotPrinted is how a refusal of a tag flag's value, or of a NAME, stands in for that value:
-// a flag's value is where a person who pasted a credential in the wrong place puts it, so every
-// such refusal names the flag and the rule the value broke, never the value.
+// valueNotPrinted is how a refusal of a value a person typed or set (a flag's value, a NAME, a
+// variable) stands in for that value: a flag's value is where a person who pasted a credential in
+// the wrong place puts it, so every such refusal names the flag and the rule the value broke, never
+// the value.
 const valueNotPrinted = "(the value is not printed)"
 
 // ruleOf is err, a refusal of one of internal/cipher/policy's tag parsers, as a form prints it: the
