@@ -1332,9 +1332,10 @@ is. Dispatch judges every recorded migration again before each one it applies, s
 finds such a row only then, because another server recorded it meanwhile, stops before that
 migration and keeps the ones it applied. A database that ran another branch's or an earlier
 commit's migration, or an edit of one, such as a test or preview database, is reset: drop it,
-create it empty, and start Dispatch, which migrates it from the first file. This includes a fresh
-preview or development database that a newer build created and an older build then starts on:
-the older build refuses it, and you reset it. It includes too a development or preview database
+create it empty, and migrate it from the release's newest baseline, with `envoy-dispatch migrate`
+or a start with the step off. This includes a
+fresh preview or development database that a newer build created and an older build then starts
+on: the older build refuses it, and you reset it. It includes too a development or preview database
 whose rows recorded no name when a branch's build first started on it under this check, where that
 branch edits a migration in place and its file does not yet declare the main branch's identity of
 it in a replaces line: that start recorded the branch's own identity, not the main branch's, and

@@ -60,7 +60,8 @@ func RequireSameIssueSessionsForTest(t *testing.T, what string, got, want map[Is
 
 // FakeClockForTest gives s a clocktest.Fake as the clock of the store's own timers (Store.clk,
 // s.locking.Clock), the fill's retry pause among them, and returns it: it moves only where the
-// test moves it. s must have migrated already, since the runner's pauses would run on it too.
+// test moves it. Where s has not migrated yet, the runner's pauses for the migration key run on the
+// fake too, as TestASecondBootReadsTheTableAgainUnderTheKeyTheFirstHeld means them to.
 func FakeClockForTest(s *Store) *clocktest.Fake {
 	fake := clocktest.New(time.Unix(0, 0).UTC())
 	s.locking.Clock = fake
