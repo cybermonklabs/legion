@@ -51,6 +51,20 @@ These work on every page.
 | `Shift+S` | Toggle the sidebar (wide screens) |
 | `Shift+M` | Toggle the margin (wide screens, on a page with a document) |
 
+## Panels
+
+On the Inbox page, in the Inbox drawer and on the Agents page, `Shift+F` opens the **Filter**
+panel. On the Inbox page and in the drawer, `Shift+V` opens the **View** menu. The focus goes to
+the first control inside. If the panel is already open, the key moves the focus into it. In the
+panel, `Tab` moves between the controls. `Enter` on a field opens its list: typing narrows the
+list, the arrow keys move in it, and `Enter` turns a value on or off. The arrow keys move between
+the choices of a group and select one. The first `Escape` closes the open list, and the next one
+closes the panel. The focus then goes back to where it was before you pressed the key.
+
+Each key works only while the page shows its control, in the bar or in **More**, and not from
+inside an open panel. In the Inbox's single-item layout, both controls are in **Inbox options**,
+so neither key works there.
+
 ## Inbox
 
 From 1024 px the Inbox page is two columns, and these keys act on the **selected** row: the one
@@ -76,6 +90,8 @@ opened while it stands in place of the list. In the Inbox drawer they act on the
 | `a` | In **Done**, press **Agree** on the selected answered ask, or take the mark off |
 | `r` | Move the caret into the current thread's reply box. In **Done**, press **Change answer** on the selected answered ask |
 | `f` | Move the focus to the **Search asks** box above the list |
+| `Shift+F` | Open the filter panel |
+| `Shift+V` | Open the display menu |
 | `n` | Write a message to one or more agents (the **New message** dialog); in a text field it types the letter |
 | `Escape` | Leave the search box for the selected row or the first row. Leave the reading pane for the row `l` was pressed on or the row it shows. In the single-item layout, return to the list after leaving the question or closing its menu. An active text field handles Escape first. Escape leaves the bulk snooze menu for the list. When no row is focused, it clears the selection |
 
@@ -230,6 +246,7 @@ document you cannot edit, it does nothing.
 | `i` | Pick an issue for the message |
 | `Shift+P` | Pin or unpin the focused agent |
 | `x` | Select or deselect the focused agent |
+| `Shift+F` | Open the filter panel |
 | `Escape` | Close the issue picker, or go back to the agent row |
 
 ## Dialogs
