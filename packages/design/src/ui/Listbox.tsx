@@ -62,6 +62,27 @@ const OPTION =
 const ROW =
   "relative isolate min-h-7! pointer-coarse:min-h-9! any-pointer-coarse:after:absolute any-pointer-coarse:after:inset-x-0 any-pointer-coarse:after:inset-y-[min(0px,calc(50%_-_22px))] any-pointer-coarse:after:-z-1";
 
+export type ListboxRowProps = Omit<
+  ComponentPropsWithRef<"div">,
+  "aria-selected" | "role" | "tabIndex"
+> & {
+  readonly active: boolean;
+};
+
+export function ListboxRow({ active, className, ...props }: ListboxRowProps) {
+  return (
+    <div
+      {...props}
+      aria-selected={active}
+      className={`${ROW} ${className ?? OPTION}`}
+      data-active={active ? "" : undefined}
+      data-design-focus=""
+      role="option"
+      tabIndex={-1}
+    />
+  );
+}
+
 export type ListboxActionProps = Omit<ComponentPropsWithRef<"button">, "children" | "type"> & {
   readonly children: ReactNode;
 };
