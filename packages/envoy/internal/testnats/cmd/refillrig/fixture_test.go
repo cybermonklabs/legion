@@ -64,6 +64,32 @@ func TestRefillrigCreatesOrRecreatesOnlyOnAFixturesServer(t *testing.T) {
 	}
 }
 
+func TestRefillrigSetsMaxAgeOfBothSelectedBuckets(t *testing.T) {
+	uri := testnats.URL(t)
+	conn := testnats.Connect(t, uri)
+	t.Cleanup(conn.Close)
+	if err := bustest.Provision(conn, 1); err != nil {
+		t.Fatal(err)
+	}
+	const ttl = 82 * time.Second
+	if err := runSeed([]string{"-nats", uri, "-buckets", "sessions,interests", "-create", "-ttl", ttl.String()}); err != nil {
+		t.Fatal(err)
+	}
+	js, err := conn.JetStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, bucket := range []string{bus.SessionBucket, bus.InterestBucket} {
+		info, err := js.StreamInfo("KV_" + bucket)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Config.MaxAge != ttl {
+			t.Errorf("%s MaxAge = %s, want %s", bucket, info.Config.MaxAge, ttl)
+		}
+	}
+}
+
 func TestAwaitSignalsReadyOnlyAfterOpeningLog(t *testing.T) {
 	dir := t.TempDir()
 	log := filepath.Join(dir, "listener.log")
