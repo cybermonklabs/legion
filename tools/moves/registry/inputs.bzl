@@ -180,13 +180,31 @@ def _glob_placeholders(build):
                 placeholders.append(directory + "/placeholder" + last[1:])
     return placeholders
 
+def _bazelrc_files(workspace, text):
+    """The workspace files that an option value or an import of a .bazelrc names by its path."""
+    paths = []
+    for line in text.splitlines():
+        words = [word for word in line.split("#")[0].replace("\t", " ").split(" ") if word]
+        if not words:
+            continue
+        if words[0] in ["import", "try-import"]:
+            values = words[1:]
+        else:
+            values = [word.partition("=")[2] for word in words[1:] if word.startswith("--")]
+        for path in values:
+            path = path.removeprefix("%workspace%/")
+            if path and not path.startswith(("/", "@", "-")) and workspace.get_child(path).exists and not workspace.get_child(path).is_dir:
+                paths.append(path)
+    return paths
+
 def _registry_head_tree(rctx, workspace, head):
     """Reads into head, and returns, the paths of the fixture's tree and the packages its labels name.
 
     They are _TREE_ROOTS, the go.mod and go.sum of each module go.work uses, each file that
     MODULE.bazel or a file it includes names by a label, such as an include, a patch or the .bzl
-    of a use_repo_rule, and each file that a load of a BUILD.bazel or .bzl file among them names,
-    so a label the head adds reaches the tree with no edit here.
+    of a use_repo_rule, each file that a load of a BUILD.bazel or .bzl file among them names, and
+    each file that an option or an import of .bazelrc names by its path, such as a downloader
+    config, so a label or a path the head adds reaches the tree with no edit here.
     """
     tree, queue, packages = [], list(_TREE_ROOTS), {}
     for _ in range(10000):
@@ -208,6 +226,8 @@ def _registry_head_tree(rctx, workspace, head):
                 part = part.lstrip()
                 if part.startswith('"'):
                     found.append(_label(name, part[1:].split('"', 1)[0]))
+        elif name.endswith("bazelrc"):
+            queue.extend([path for path in _bazelrc_files(workspace, text) if path not in tree and path not in queue])
         for label in found:
             if not label:
                 continue
