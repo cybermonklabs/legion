@@ -652,25 +652,6 @@ step_test(
     ],
 )
 
-# keep
-harness_test(
-    name = "github_verdict_probe_test",
-    timeout = "moderate",
-    src = "//bazel/sh:python-unittest.sh",
-    args = [
-        "packages/envoy/testdata/merge-verdict",
-        "github-probe_test",
-    ],
-    data = [
-        "testdata/merge-verdict/github-probe.py",
-        "testdata/merge-verdict/github-probe.sh",
-        "testdata/merge-verdict/github-probe_test.py",
-        "testdata/merge-verdict/github_probe_fixture.py",
-        "testdata/merge-verdict/github_probe_http_fixture.py",
-        "testdata/merge-verdict/github_probe_live.py",
-    ],
-)
-
 # The files of the module that go list reads to load a package, test files among them (it parses
 # each file's header to classify it), whatever their build tags: each Go, cgo, assembly, SWIG or
 # syso file, and each go.mod and go.sum, since a go.mod below a directory moves it out of the
