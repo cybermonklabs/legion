@@ -149,6 +149,33 @@ daemon_go_nats_build() {
   printf '%s, built from packages/envoy/go.mod: %s\n' "$version" "$built"
 }
 
+daemon_go_jj_matches() {
+  local file=$1 sha=$2 version=$3 reported
+  [ -f "$file" ] && [ -x "$file" ] || return 1
+  printf '%s  %s\n' "$sha" "$file" | sha256sum --check --status || return 1
+  reported=$(timeout 10s "$file" --version) || return 1
+  [ "$reported" != "jj $version" ] || return 0
+  [[ $reported = "jj $version-"* && ${reported#"jj $version-"} =~ ^[a-f0-9]{7,40}$ ]]
+}
+
+daemon_go_jj() {
+  local pin=$1 dest=$2 dir sha version
+  local -a path_dirs
+  sha=$(jq -er '.sha256' <<<"$pin") || return 1
+  version=$(jq -er '.version' <<<"$pin") || return 1
+  IFS=: read -r -a path_dirs <<< "$PATH"
+  for dir in "${path_dirs[@]}"; do
+    if [ -n "$dir" ] && daemon_go_jj_matches "$dir/jj" "$sha" "$version"; then
+      cp -- "$dir/jj" "$dest" || return 1
+      break
+    fi
+  done
+  if [ ! -f "$dest" ]; then
+    daemon_go_shared_executable "$pin" "$dest" || return 1
+  fi
+  daemon_go_jj_matches "$dest" "$sha" "$version"
+}
+
 # daemon_go_postgres <config> <key> <dsn>: holds the database at <dsn> to the settings the config's
 # <key> lists: postgres_settings, the command line every CI Postgres service runs
 # (.github/scripts/postgres-service-settings.sh --command), or postgres_pg_stat_settings, those of
@@ -220,20 +247,12 @@ daemon_go_main() {
     chmod 0555 "$scratch/bin/prepush-strace"
     export LEGION_PREPUSH_STRACE="$scratch/bin/prepush-strace"
   fi
-  # The jj the tested tree's .github/ci-tools.yaml pins, which the client copied into the bucket,
-  # goes first on PATH, as .github/actions/install-jj puts it first on CI's: fixturegit.PinnedJJ
-  # tests the jj on PATH whose bytes have that row's digest, and the worker image's own jj can be
-  # another release. It is on PATH only once the copy has the digest the client read.
   local jj
   jj=$(jq -c '.jj // empty' "$config")
   if [ -n "$jj" ]; then
-    mkdir -p "$scratch/jj"
-    if ! daemon_go_shared_executable "$jj" "$scratch/jj/jj"; then
-      echo "the jj copy is not the binary of sha256 $(jq -r '.sha256' <<<"$jj") that the client read" >&2
-      return 3
-    fi
-    export PATH="$scratch/jj:$PATH"
-    echo "jj: $("$scratch/jj/jj" --version), the copy at $(jq -r '.object' <<<"$jj")"
+    daemon_go_jj "$jj" "$scratch/bin/jj" ||
+      { echo "could not install the tested tree's CI-pinned Jujutsu executable" >&2; return 3; }
+    export PATH="$scratch/bin:$PATH"
   fi
   daemon_go_postgres "$config" postgres_settings "$dsn" || return 3
   postgresql=$(jq -c '{postgres: .}' <<<"$server")
@@ -244,10 +263,17 @@ daemon_go_main() {
     return 3
   fi
   export CGO_ENABLED=1
-  local -a package_parallel=()
+  local -a package_parallel=() runfiles=()
+  local daemon_helper='' go_helper=''
   if [ "$(jq -r '.nats' "$config")" = true ]; then
     package_parallel=(-p 1)
     daemon_go_nats_server "$scratch/bin" "$config" || return 3
+    if jq -e 'any(.steps[]; .dir == "packages/daemon")' "$config" >/dev/null; then
+      # Daemon grants use the bundled helper even when the tested tree has its own.
+      install -m 0755 "$(dirname "$0")/daemon-go-nats-image.py" "$scratch/bin/natsimage" || return 3
+      export JOB_NATS_SERVER="$scratch/bin/nats-server"
+      daemon_helper=natsimage
+    fi
     # The log exists before the start: the server's own redirect opens it in the background child,
     # which can run after the first grep below, and grep then says on stderr that it has no file.
     : >"$out/nats.log"
@@ -265,19 +291,17 @@ daemon_go_main() {
     reported_port "$out/nats.log" 'Starting http monitor on [^ ]*:' port || { cat "$out/nats.log" >&2; return 3; }
     export LEGION_TEST_NATS_URL="nats://127.0.0.1:$client_port"
     export LEGION_TEST_NATS_MONITOR_URL="http://127.0.0.1:$port"
-    # The tests of a nats-server release itself (testnats.StartContainer) start it through the
-    # image helper. This pod has no Docker, so the runner builds the tested tree's helper and names
-    # it the nats-server above, which the helper then runs as a process: the build of the module
-    # packages/envoy/go.mod links, as the Bazel tests' TESTNATS_SERVER_2_15_4 is.
-    if [ -d packages/envoy/internal/testnats/cmd/natsimage ]; then
+    # The tested tree's helper runs the same module build for non-daemon steps if it supports process mode.
+    if [ -f packages/envoy/internal/testnats/cmd/natsimage/process.go ] &&
+      jq -e 'any(.steps[]; .dir != "packages/daemon")' "$config" >/dev/null; then
       local release
       release=$("$scratch/bin/nats-server" --version)
       release=${release##* v}
-      go -C packages/envoy build -o "$scratch/bin/natsimage" ./internal/testnats/cmd/natsimage || return 3
+      go_helper="$scratch/bin/natsimage-go"
+      go -C packages/envoy build -o "$go_helper" ./internal/testnats/cmd/natsimage || return 3
       [[ $release =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "invalid nats-server release: $release" >&2; return 3; }
-      export LEGION_TEST_NATS_IMAGE_HELPER="$scratch/bin/natsimage"
       export "TESTNATS_SERVER_${release//./_}=$scratch/bin/nats-server"
-      echo "NATS image helper: $scratch/bin/natsimage, running nats-server $release as a process"
+      echo "NATS image helper: $go_helper, running nats-server $release as a process"
     fi
   fi
   local whole actual_steps=$scratch/executed-steps.ndjson actual_skips=$scratch/subtest-skips.tsv subtest_count
@@ -289,6 +313,12 @@ daemon_go_main() {
   while IFS= read -r step; do
     n=$((n + 1))
     dir=$(jq -r '.dir' <<<"$step")
+    runfiles=()
+    if [ "$dir" = packages/daemon ] && [ -n "$daemon_helper" ]; then
+      runfiles=("RUNFILES_DIR=$scratch/bin" "LEGION_TEST_NATS_IMAGE_HELPER=$daemon_helper")
+    elif [ "$dir" != packages/daemon ] && [ -n "$go_helper" ]; then
+      runfiles=("LEGION_TEST_NATS_IMAGE_HELPER=$go_helper")
+    fi
     mapfile -t packages < <(jq -r '.packages[]' <<<"$step")
     local module names pattern logged errors pg_names pg_pattern listing inventory import_path='' step_status count_skips=true check_mode=named
     module=$(go -C "$dir" mod edit -json | jq -er '.Module.Path')
@@ -302,7 +332,7 @@ daemon_go_main() {
     if [ "$whole" = true ]; then
       # Ask Go on the Job: the checked-out sources, build flags and cgo must be those of the run.
       if ! listing=$(env -u OUTPUT -u INPUT -u DISPATCH_TEST_DATABASE_URL_FROM \
-        "${go_test[@]}" -json -list . "${go_flags[@]}" "${packages[@]}" 2>>"$errors"); then
+        "${runfiles[@]}" "${go_test[@]}" -json -list . "${go_flags[@]}" "${packages[@]}" 2>>"$errors"); then
         printf 'step %s: Go could not list %s tests\n%s\n' "$n" "${packages[0]}" "$listing" >&2
         cat "$errors" >&2
         return 3
@@ -332,13 +362,13 @@ daemon_go_main() {
         local -a skip=()
         [ -z "$pg_pattern" ] || skip=(-skip "^($pg_pattern)\$")
         daemon_go_run_tests "$logged" "$errors" env -u OUTPUT -u INPUT -u DISPATCH_TEST_DATABASE_URL_FROM \
-          "${go_test[@]}" -json "${go_flags[@]}" "${skip[@]}" "${packages[@]}" || return 3
+          "${runfiles[@]}" "${go_test[@]}" -json "${go_flags[@]}" "${skip[@]}" "${packages[@]}" || return 3
         step_status=$status
       fi
       if [ -n "$pg_pattern" ]; then
         daemon_go_run_tests "$logged" "$errors" env -u OUTPUT -u INPUT \
           DISPATCH_TEST_DATABASE_URL_FROM=DISPATCH_PG_STAT_DATABASE_URL \
-          "${go_test[@]}" -json "${go_flags[@]}" -run "^($pg_pattern)\$" "${packages[@]}" || return 3
+          "${runfiles[@]}" "${go_test[@]}" -json "${go_flags[@]}" -run "^($pg_pattern)\$" "${packages[@]}" || return 3
         [ "$status" -eq 0 ] || step_status=$status
       fi
     else
@@ -351,7 +381,7 @@ daemon_go_main() {
         *) echo "step $n names a database the Job does not run: $(jq -c '.database' <<<"$step")" >&2; return 3 ;;
       esac
       daemon_go_run_tests "$logged" "$errors" env -u OUTPUT -u INPUT -u DISPATCH_TEST_DATABASE_URL_FROM \
-        "${database[@]}" "${go_test[@]}" -json "${go_flags[@]}" -run "^($pattern)\$" "${packages[@]}" || return 3
+        "${database[@]}" "${runfiles[@]}" "${go_test[@]}" -json "${go_flags[@]}" -run "^($pattern)\$" "${packages[@]}" || return 3
       step_status=$status
     fi
     if [[ $dir == packages/envoy &&
