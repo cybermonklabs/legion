@@ -241,6 +241,49 @@ func TestBackfillRunsAdvancesOneFinishedHourAtATime(t *testing.T) {
 	}
 }
 
+// TestBackfillRunsResumesWhereTheOtherReleaseLeftIt: a backfill's progress is measured against
+// the workflow alone, as main's release records it, so at a deploy of this release, and at each
+// turn the two releases take during the roll, the walk resumes where the other release left it
+// rather than starting again over the backfill window. main's release names the scope by the
+// repository and the workflow path, space-separated. It recorded hour A walked; this release lists
+// from hour B, and a rate limit stops it in hour C. main's release then finishes the walk, and
+// this release's next pass lists nothing.
+func TestBackfillRunsResumesWhereTheOtherReleaseLeftIt(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	seedDeliverySettings(t, ctx, pool)
+	hourA := time.Date(2026, 9, 1, 10, 0, 0, 0, time.UTC)
+	hourB, hourC := hourA.Add(time.Hour), hourA.Add(2*time.Hour)
+	runs := []map[string]any{backfillRun(100, hourA.Add(5*time.Minute)), backfillRun(200, hourB.Add(5*time.Minute)), backfillRun(300, hourC.Add(5*time.Minute))}
+	fake, github := newBackfillFake(t, runs, 10)
+	fake.limit = func(created string, page int) bool { return created == hourWindow(hourC) }
+	reconcile := NewReconcile(pool, github.newTestClient(), events.NewBroker(), NewAttributor())
+	now := hourA.Add(3 * time.Hour)
+	step, mainScope := backfillStep(DeliveryRunKindDeploy), "acme/widgets "+backfillWorkflow
+	if err := StartBackfillProgress(ctx, pool, step, mainScope, hourB, now); err != nil {
+		t.Fatalf("record main's release's progress through hour A: %v", err)
+	}
+
+	reconcile.backfillDeploys(t, now)
+	want := []string{hourWindow(hourB) + " page 1", hourWindow(hourC) + " page 1"}
+	if got := fake.listingCalls(); !slices.Equal(got, want) {
+		t.Fatalf("after main's release walked hour A this release listed %v, want hour B then the rate-limited hour C: %v", got, want)
+	}
+	if through, _, found := deployBackfill(t, reconcile); !found || !through.Equal(hourC) {
+		t.Fatalf("this release's pass left the walk through %v (found %t), want hour C's start %v", through, found, hourC)
+	}
+
+	if err := AdvanceBackfillProgress(ctx, pool, step, mainScope, now); err != nil {
+		t.Fatalf("record main's release finishing the walk: %v", err)
+	}
+	fake.limit = nil
+	before := len(fake.listingCalls())
+	reconcile.backfillDeploys(t, now)
+	if got := fake.listingCalls()[before:]; len(got) != 0 {
+		t.Fatalf("after main's release finished the walk this release listed %v, want nothing", got)
+	}
+}
+
 // TestBackfillRunsKeepsItsFailuresOutOfTheHealthState: a pass whose backfill hits a rate limit
 // while every regular step succeeds records the reconcile as healthy. The pass runs both deploy
 // backfills, the branch-and-event one and the created_at one, each recording its progress row.
@@ -509,7 +552,7 @@ func TestBackfillRunsListsJobsOnlyForRunsWithoutStoredJobs(t *testing.T) {
 		}
 		if err := UpsertRunJobs(ctx, pool, "acme/widgets", id, nil, []DeliveryRunJob{{
 			Repo: "acme/widgets", RunID: id, Name: "build", CompletedAt: &completed, Conclusion: new(DeliveryJobConclusionSuccess),
-		}}, true); err != nil {
+		}}, ListedAfterEnd(nil)); err != nil {
 			t.Fatalf("seed run %d's jobs: %v", id, err)
 		}
 	}
@@ -530,7 +573,8 @@ func TestBackfillRunsListsJobsOnlyForRunsWithoutStoredJobs(t *testing.T) {
 }
 
 // TestBackfillRunsLeavesTheRegularStepAlone: with the backfill finished, the regular runs/deploy
-// step lists from its own progress minus the overlap and lists every concluded run's jobs.
+// step lists from its own progress minus the overlap and lists the jobs of every concluded run
+// whose stored jobs may be missing some: those of runs 400 and 401 were read while each ran.
 func TestBackfillRunsLeavesTheRegularStepAlone(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -541,7 +585,7 @@ func TestBackfillRunsLeavesTheRegularStepAlone(t *testing.T) {
 		t.Fatalf("finish the backfill: %v", err)
 	}
 	regularThrough := now.Add(-2 * time.Hour)
-	if err := RecordReconcileProgress(ctx, pool, runsStep(DeliveryRunKindDeploy), scope, regularThrough); err != nil {
+	if err := RecordReconcileProgress(ctx, pool, runsStep(DeliveryRunKindDeploy), runsStepScope("acme/widgets", backfillWorkflow, seededProduction), regularThrough); err != nil {
 		t.Fatalf("record the regular step's progress: %v", err)
 	}
 	runs := []map[string]any{backfillRun(400, now.Add(-90*time.Minute)), backfillRun(401, now.Add(-30*time.Minute))}
@@ -553,7 +597,8 @@ func TestBackfillRunsLeavesTheRegularStepAlone(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("seed run %d: %v", id, err)
 		}
-		if err := UpsertRunJobs(ctx, pool, "acme/widgets", id, nil, []DeliveryRunJob{{Repo: "acme/widgets", RunID: id, Name: "build", CompletedAt: &completed}}, true); err != nil {
+		// The jobs read while the run ran: one job, not yet finished.
+		if err := UpsertRunJobs(ctx, pool, "acme/widgets", id, nil, []DeliveryRunJob{{Repo: "acme/widgets", RunID: id, Name: "build", StartedAt: &now}}, ListedWhileRunning()); err != nil {
 			t.Fatalf("seed run %d's jobs: %v", id, err)
 		}
 	}
@@ -564,7 +609,7 @@ func TestBackfillRunsLeavesTheRegularStepAlone(t *testing.T) {
 	if calls := fake.listingCalls(); len(calls) != 0 {
 		t.Fatalf("the finished backfill listed %v, want nothing", calls)
 	}
-	if err := reconcile.reconcileWorkflow(ctx, "acme", "widgets", "acme/widgets", backfillWorkflow, DeliveryRunKindDeploy, Production{}, now); err != nil {
+	if err := reconcile.reconcileWorkflow(ctx, "acme", "widgets", "acme/widgets", backfillWorkflow, DeliveryRunKindDeploy, seededProduction, now, nil); err != nil {
 		t.Fatalf("reconcileWorkflow: %v", err)
 	}
 	calls := fake.listingCalls()
@@ -579,7 +624,7 @@ func TestBackfillRunsLeavesTheRegularStepAlone(t *testing.T) {
 		t.Fatalf("the regular step listed from %v, want its own progress minus the overlap, %v", since, regularThrough.Add(-reconcileOverlap))
 	}
 	if got := fake.jobCalls(); !slices.Equal(slices.Sorted(slices.Values(got)), []int64{400, 401}) {
-		t.Fatalf("the regular step listed jobs for %v, want every concluded run, 400 and 401", got)
+		t.Fatalf("the regular step listed jobs for %v, want both concluded runs whose jobs were read while they ran, 400 and 401", got)
 	}
 }
 
