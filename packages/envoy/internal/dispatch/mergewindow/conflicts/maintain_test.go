@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
@@ -51,10 +52,26 @@ func TestRollCountFollowsGitsGeometricSplit(t *testing.T) {
 	}
 }
 
+// TestTheStoreCheckHoldsTheStoreAtThePeakRate: at the peak of 2026-12-22, about 110 units of work
+// (questions git judged, fetches, forward-merge answers) and 270 MiB of volume growth a minute, the
+// comparison store and maintenanceTrash grow by at most storeCheckEvery units' worth between two
+// store checks. So they reach at most storeBudget and that much before a check starts the pass
+// that drops them, which must stay within a quarter above the budget.
+func TestTheStoreCheckHoldsTheStoreAtThePeakRate(t *testing.T) {
+	t.Parallel()
+	const unitsPerMinute, bytesPerMinute = 110, 270 << 20
+	perUnit := int64(bytesPerMinute / unitsPerMinute)
+	budget, every := conflicts.StoreBudget(), conflicts.StoreCheckEvery()
+	if peak, limit := budget+every*perUnit, budget+budget/4; peak > limit {
+		t.Fatalf("at %d units and %d bytes a minute, a check every %d units lets the store and trash reach %d bytes, over %d, a quarter above the budget %d", unitsPerMinute, bytesPerMinute, every, peak, limit, budget)
+	}
+}
+
 // TestMaintenanceRollsTheSmallPacksAndKeepsTheLargeOne: on a clone holding one large pack, its
-// first fetch, of a commit deep in history, and several small ones, those of later fetches and of
-// the blobs the merges read, a pass keeps the large pack's file, writes the small packs' objects
-// into one new promisor pack and removes the small packs. git with the worker's promisor
+// first fetch, of a commit deep in history, and several small ones, those of later fetches (the
+// blobs the merges read go into the comparison store), a pass keeps the large pack's file, writes
+// the small packs' objects into one new promisor pack and removes the small packs. git with the
+// worker's promisor
 // configuration then finds the maintained clone connected, reads a blob it lacks from the origin,
 // fetches a commit it lacks and merges two commits, and a fresh handler on the maintained clone
 // alone, with the origin moved away, answers as NewUnchangedHandler did before the move.
@@ -272,6 +289,179 @@ func TestMaintenancePassMovesPackRemnantsAside(t *testing.T) {
 	if !maps.EqualFunc(after, before, func(a, b clonePack) bool { return os.SameFile(a.info, b.info) && maps.Equal(a.objects, b.objects) }) {
 		t.Fatalf("the clone's packs after the pass: %v, want the same files as before: %v", slices.Sorted(maps.Keys(after)), slices.Sorted(maps.Keys(before)))
 	}
+}
+
+// TestDiskAndPacksStayBounded asks passes of questions as the merge bot asks them: each pass
+// brings new pull request heads and a new protected head, and no pass asks an earlier pass's heads
+// again, so their kept results finish. Each pass's comparisons write the trees, conflict blobs and
+// squash commits of their merges, and fetch the blobs those merges lack, and each pass's fetch adds
+// a pack. While the base stays still no base move takes what they write; where the base moves each
+// pass, each move puts what they wrote in maintenanceTrash; and where only the packs pile up, no
+// byte budget is reached. In each case, once two passes have run, what the comparisons derive on
+// disk (the loose objects in the clone's objects, the comparison store and maintenanceTrash) and
+// the clone's pack count stay within what they were then and a few passes' worth, however many
+// passes run; and every answer is the one a worker that keeps no result gives
+// (NewUnchangedHandler). The fetched history itself grows with each new commit, so the test does
+// not bound the clone's own packs' bytes.
+//
+//nolint:paralleltest // it sets the package variables maintainEvery, storeBudget, storeCheckEvery and the pack limits.
+func TestDiskAndPacksStayBounded(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		// moves makes each pass ask at a new base, a commit on the last.
+		moves bool
+		// packs bounds the packs where the byte budget is out of reach, else the bytes.
+		packs bool
+	}{
+		{name: "the base stays still"},
+		{name: "the base moves each pass", moves: true},
+		{name: "only the packs pile up", packs: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			conflicts.SetMaintainEvery(t, 1<<62)
+			conflicts.SetStoreCheckEvery(t, 1)
+			conflicts.SetStoreBudget(t, 1<<40)
+			conflicts.SetPackLimits(t, 1<<30, 1<<30)
+			o := mergewindowtest.NewOrigin(t)
+			work := o.Clone(t)
+			base := o.SHA("main")
+			gitDir := t.TempDir()
+			clone := filepath.Join(gitDir, "o", "r")
+			h := conflicts.NewHandler(gitDir, o.URL(), 2)
+			t.Cleanup(func() { conflicts.WaitMaintenance(h) })
+			server := httptest.NewServer(h)
+			t.Cleanup(server.Close)
+			client := conflicts.NewClient(server.URL, server.Client())
+			unchanged := conflicts.NewUnchangedHandler(t.TempDir(), o.URL(), 2)
+			t.Cleanup(func() { conflicts.WaitMaintenance(unchanged) })
+			oracle := httptest.NewServer(unchanged)
+			t.Cleanup(oracle.Close)
+			oracleClient := conflicts.NewClient(oracle.URL, oracle.Client())
+
+			// measure answers the bytes of the volume the loose objects of the clone's objects, its
+			// comparison store and its trash take, and the packs in all of them, once every
+			// maintenance pass has ended.
+			measure := func() (derived int64, packs int) {
+				t.Helper()
+				conflicts.WaitMaintenance(h)
+				loose, err := filepath.Glob(filepath.Join(clone, "objects", "[0-9a-f][0-9a-f]"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, dir := range append(loose, filepath.Join(clone, "comparison-objects"), filepath.Join(clone, "maintenance-trash")) {
+					derived += diskUse(t, dir)
+				}
+				return derived, packFiles(t, clone)
+			}
+			// pass asks the questions of pass number n: four new heads on the base, two of which
+			// conflict with the pass's new protected head, each in directories of its own, so that
+			// each landing and merge writes trees.
+			pass := func(n int) {
+				t.Helper()
+				if tc.moves && n > 0 {
+					base = o.Commit(t, work, base, fmt.Sprintf("main %d", n), map[string]string{fmt.Sprintf("main/%d.txt", n): "main\n"})
+				}
+				shared := fmt.Sprintf("shared/%d.txt", n)
+				protected := o.Commit(t, work, base, fmt.Sprintf("protected %d", n), map[string]string{
+					shared: "protected\n", fmt.Sprintf("pkg/p%d/protected/f.txt", n): "protected\n"})
+				questions := make([]conflicts.Question, 4)
+				for k := range questions {
+					files := map[string]string{fmt.Sprintf("pkg/p%d/h%d/f.txt", n, k): fmt.Sprintf("head %d %d\n", n, k)}
+					if k%2 == 0 {
+						files[shared] = fmt.Sprintf("head %d\n", k)
+					}
+					questions[k] = conflicts.Question{Head: o.Commit(t, work, base, fmt.Sprintf("head %d %d", n, k), files), Protected: protected}
+				}
+				got := askAll(t, client, base, questions...)
+				if want := askAll(t, oracleClient, base, questions...); !answersEqual(got, want) {
+					t.Fatalf("answers of pass %d: %+v, want the unchanged worker's %+v", n, got, want)
+				}
+			}
+
+			// The first two passes, with bounds no pass reaches, measure what one pass adds.
+			pass(0)
+			firstDerived, firstPacks := measure()
+			pass(1)
+			secondDerived, secondPacks := measure()
+			perPass, packsPerPass := secondDerived-firstDerived, secondPacks-firstPacks
+			if perPass <= 0 || packsPerPass <= 0 {
+				t.Fatalf("the comparisons derived %d bytes and the clone held %d packs after one pass, and %d bytes and %d packs after two, so this test cannot see them grow", firstDerived, firstPacks, secondDerived, secondPacks)
+			}
+			if tc.packs {
+				conflicts.SetPackLimits(t, 2*packsPerPass, secondPacks)
+			} else {
+				conflicts.SetStoreBudget(t, 2*perPass)
+			}
+			derivedBound, packsBound := secondDerived+3*perPass, secondPacks+3*packsPerPass
+			const passes = 12
+			mostDerived, mostPacks := secondDerived, secondPacks
+			for n := 2; n < passes; n++ {
+				pass(n)
+				derived, packs := measure()
+				mostDerived, mostPacks = max(mostDerived, derived), max(mostPacks, packs)
+			}
+			// Where only the packs pile up, the byte budget is out of reach by design, so only the
+			// pack count is bounded there.
+			if (!tc.packs && mostDerived > derivedBound) || mostPacks > packsBound {
+				t.Fatalf("over %d passes the comparisons derived %d bytes and the clone held %d packs at most, one pass adding %d bytes and %d packs: want at most %d bytes and %d packs, those after two passes and three passes' worth", passes, mostDerived, mostPacks, perPass, packsPerPass, derivedBound, packsBound)
+			}
+			st, _ := conflicts.Stats(h, "o/r")
+			if tc.packs {
+				if !slices.ContainsFunc(st.Maintenance, func(p conflicts.MaintenancePass) bool { return p.Error == "" }) {
+					t.Fatalf("maintenance passes %+v, want one with no error", st.Maintenance)
+				}
+				return
+			}
+			if !slices.ContainsFunc(st.Maintenance, func(p conflicts.MaintenancePass) bool { return p.DroppedStore && p.Error == "" }) {
+				t.Fatalf("maintenance passes %+v, want one that dropped the comparison store with no error", st.Maintenance)
+			}
+		})
+	}
+}
+
+// diskUse is the bytes of the volume the files and directories under dir take, by their blocks,
+// as du counts them.
+func diskUse(t *testing.T, dir string) int64 {
+	t.Helper()
+	var used int64
+	err := filepath.WalkDir(dir, func(_ string, entry fs.DirEntry, err error) error {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return err
+		}
+		stat, ok := info.Sys().(*syscall.Stat_t)
+		if !ok {
+			return fmt.Errorf("%s has no stat", info.Name())
+		}
+		used += stat.Blocks * 512
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return used
+}
+
+// packFiles is how many .pack files are under dir, at any depth.
+func packFiles(t *testing.T, dir string) int {
+	t.Helper()
+	n := 0
+	err := filepath.WalkDir(dir, func(path string, _ fs.DirEntry, err error) error {
+		if err == nil && strings.HasSuffix(path, ".pack") {
+			n++
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return n
 }
 
 // askAll asks qs at base of client in one request, and fails the test on a question it does not

@@ -20,11 +20,13 @@ type GitCommandStats struct {
 }
 
 // MaintenancePass is one maintenance pass: when it started, how long it held the asks, how long
-// it ran.
+// it ran, and whether it dropped the comparison store, which it does where it finds the store and
+// trash over storeBudget or the store over storePackLimit packs (maintain, storeOver).
 type MaintenancePass struct {
 	Started      time.Time `json:"started"`
 	HeldSeconds  float64   `json:"held_seconds"`
 	TotalSeconds float64   `json:"total_seconds"`
+	DroppedStore bool      `json:"dropped_store,omitempty"`
 	Error        string    `json:"error,omitempty"`
 }
 
