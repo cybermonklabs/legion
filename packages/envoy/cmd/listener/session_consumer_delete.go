@@ -194,7 +194,9 @@ func (m *sessionDelivery) deleteReaped(d *listenerDeps, term termFence) func(con
 // a relay restart, which the lock keeps whole (locks). A restart already past its wanted check
 // on another goroutine finds the consumer missing with no pending start, the delete having
 // dropped it, and ends in bus.ErrSessionConsumerNotFound, which pauses its relay rather than
-// creating anything.
+// creating anything, unless the session's resume record carries a restart's mark, from which it
+// makes the consumer again (bus.SessionConsumers.RestartAtFloor); that restart then reads the
+// session's row again under the lock, and the holder's sweep removes a consumer no row wants.
 //
 // The floor the repair uses is the floor the delete recorded, and it is one value because one
 // call records it and answers it (bus.SessionConsumers.Delete): the consumer it was read from
@@ -202,10 +204,11 @@ func (m *sessionDelivery) deleteReaped(d *listenerDeps, term termFence) func(con
 // the session's own resume record says it stopped. The floor counts only for a record that names
 // the consumer it was read from (registeredTarget): this delete goes by name, so it can take a
 // consumer that a registration on another listener created after that read, at a start at or below
-// the floor, and that session is owed what it asked for again. A delete that recorded nothing - a session
-// id that names no consumer, a consumer the stream no longer held with no pending start behind
-// it - answers 0, and the repair then starts at the start the session's record names alone,
-// which is that session's own answer and never above its floor (registeredTarget).
+// the floor, and that session is owed what it asked for again. A delete that recorded nothing - a
+// session id that names no consumer, a consumer the stream no longer held with neither a pending
+// start nor a restart's mark behind it - answers 0, and the repair then starts at the start the
+// session's record names alone, which is that session's own answer and never above its floor
+// (registeredTarget).
 //
 // A delete that went through reads the session's record again from the bucket and gives the
 // consumer back to a session whose record is there (repairRegistered), at that floor. Every

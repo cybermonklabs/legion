@@ -662,9 +662,53 @@ func (s *SessionConsumers) updateFilter(ctx context.Context, sessionID string, s
 //
 // With fixed names, a restart that finds the consumer gone saves the start after its floor before
 // it does anything that can fail: the next restart finds no consumer to read a floor from, and
-// without a saved start it creates none. Where the stream it reads for its record has another
-// identity than the one at its first read, that start is a sequence of the old stream, so the
-// consumer starts at the new stream's first message instead.
+// without a saved start it creates one only from a restart's mark (below). Where the stream it
+// reads for its record, or the one its create reads after that, has another identity than the one
+// at its first read, that start is a sequence of the old stream, so the consumer starts at the new
+// stream's first message instead.
+//
+// In the fixed naming mode, a consumer it finds gone it creates at the start that a failed restart
+// of this listener left pending, or, with none pending, at the floor plus 1 of a resume record that
+// any restart marked for this stream and the session's present stay (SessionResumeRecord.Restart).
+// The case it serves is a restart cut between its record and its create, on this listener or on
+// another that held the session before, as a pod that stopped or lost its lease leaves it: the pod
+// that holds the lease next then delivers from that floor at once rather than waiting for the
+// session to register again. A mark that another listener's live restart wrote, or that a finished
+// restart left because its put-back failed, names a floor of the same session, so a create from it
+// can repeat messages the session already holds and loses none. A start from a mark is saved
+// nowhere: where its create fails or is lost, the next restart reads the record again.
+//
+// The mark's floor is a sequence of the stream that the marking restart read beside it. A create
+// from the mark names the mark and that stream in the consumer's metadata (restartMarkMetadataKey,
+// restartMarkStreamMetadataKey), and a registration's create that read the mark names the mark.
+// Where the stream that the create reads has another identity, the consumer starts at that stream's
+// first message. Where the stream read after the create landed has another identity than the one
+// the create was planned on, the stream was made again before the create reached the server: the
+// restart reads the consumer again and makes it at the new stream's first message. So does every
+// later restart that finds such a consumer, as where the restart that made it stopped before that
+// read, and KeepListed keeps none.
+//
+// The listener that makes the consumer from another listener's mark leaves the mark in the record.
+// The server deletes a consumer by its name alone, so until the marking restart is done, its delete
+// can still remove the consumer made from the mark, and the mark is then the floor that the next
+// restart or registration starts from. A restart whose last read before its delete finds the
+// consumer gone since its first read and another one that names its own mark deletes nothing: it
+// reads the consumer again and goes on with that one. The listener that wrote the mark puts the
+// record back as it found it on its next keep or create of the session's consumer; another
+// listener's next restart that makes the consumer again writes its own mark over it and then takes
+// the record back empty; a deregistration's delete writes its own record over it, or over a later
+// mark it reads once more, and over no later record without a mark. A record that a delete wrote, or
+// none, leaves the consumer to the session's next registration, and the restart answers
+// ErrSessionConsumerNotFound. A read of the record that fails fails the restart, which creates
+// nothing, and its steps then say that it found the consumer gone, as they do where it creates the
+// consumer from a mark.
+//
+// Two listeners can each send a create of the consumer while the other's has no answer: the guard
+// against a second create (ErrSessionConsumerCreating) is each listener's own, and a listener that
+// takes a session over can find no consumer while the server still makes the create of the one
+// before it. Each such create starts no later than the floor plus 1 of the mark that both go back
+// to, so whichever consumer the server keeps skips no message; one that replaces another after it
+// delivered hands those messages again, and the session drops them by identity.
 func (s *SessionConsumers) RestartAtFloor(ctx context.Context, sessionID string, subjects []string) (SessionConsumerStart, error) {
 	return s.steppedRestart(ctx, sessionID, subjects, dropNothing)
 }
@@ -897,11 +941,25 @@ func (s *SessionConsumers) restartFixedAtFloor(ctx context.Context, sessionID st
 	pastEnd, landed := s.isPendingPastEnd(name), false
 	if errors.Is(err, ErrSessionConsumerNotFound) {
 		pending, ok := s.pendingStart(name)
+		from := consumerStart{seq: pending, pastEnd: pastEnd, lost: lost}
 		if !ok {
-			return SessionConsumerStart{}, err
+			record, mark, marked, readErr := s.restartMarkedRecord(ctx, sessionID, stream.wait, back)
+			if readErr != nil {
+				takeStep(ctx, SessionConsumerStep{Kind: ConsumerMissing})
+				return SessionConsumerStart{}, readErr
+			}
+			if !marked {
+				return SessionConsumerStart{}, err
+			}
+			s.setPendingRead(name, ConsumerRead{Created: record.Created, At: mark.stored})
+			if handed := s.handedOutOf(name); record.HandedOut > handed.last {
+				handed.last = record.HandedOut
+				s.setHandedOut(name, handed)
+			}
+			from.seq, from.streamID, from.mark = record.Floor+1, record.StreamID, mark.mark
 		}
-		takeStep(ctx, SessionConsumerStep{Kind: ConsumerMissing, Open: true})
-		return s.createOwed(ctx, sessionID, name, filters, consumerStart{seq: pending, pastEnd: pastEnd, lost: lost})
+		takeStep(ctx, SessionConsumerStep{Kind: ConsumerMissing, Open: ok})
+		return s.createOwed(ctx, sessionID, name, filters, from)
 	}
 	if err != nil {
 		return SessionConsumerStart{}, err
@@ -909,6 +967,11 @@ func (s *SessionConsumers) restartFixedAtFloor(ctx context.Context, sessionID st
 	if s.forgetFormerEnd(sessionID, info.Created) {
 		pastEnd, landed = false, pastEnd
 	}
+	onAnother, err := s.madeOnAnotherStream(ctx, info, stream)
+	if err != nil {
+		return SessionConsumerStart{}, err
+	}
+	pastEnd = pastEnd || onAnother
 	var creating error
 	if sent, underWay := s.createUnderWay(name); underWay {
 		creating = fmt.Errorf("%w: %s", ErrSessionConsumerCreating, name)
@@ -945,7 +1008,7 @@ func (s *SessionConsumers) restartFixedAtFloor(ctx context.Context, sessionID st
 		return SessionConsumerStart{}, err
 	}
 	if promised > 0 {
-		return recreate(recreateStartsLater, consumerStart{seq: promised})
+		return recreate(recreateStartsLater, consumerStart{seq: promised, pastEnd: onAnother})
 	}
 	var judged *judgedEnd
 	cause := s.recreateBeforeKeep(info, filters, drops)
@@ -976,10 +1039,24 @@ func (s *SessionConsumers) restartFixedAtFloor(ctx context.Context, sessionID st
 	return recreate(cause, again)
 }
 
-var errConsumerReplaced = errors.New("bus: another call made the session's consumer again since this call read it")
+var (
+	errConsumerReplaced    = errors.New("bus: another call made the session's consumer again since this call read it")
+	errMadeOnAnotherStream = errors.New("bus: the session's consumer was made from a restart's mark on a stream made again since its create was planned")
+)
 
 func movedSinceRead(err error) bool {
-	return errors.Is(err, errResumeRecordMoved) || errors.Is(err, errConsumerReplaced)
+	return errors.Is(err, errResumeRecordMoved) || errors.Is(err, errConsumerReplaced) || errors.Is(err, errMadeOnAnotherStream)
+}
+
+func (s *SessionConsumers) madeOnAnotherStream(ctx context.Context, info *jetstream.ConsumerInfo, stream *streamRead) (bool, error) {
+	if info.Config.Metadata[restartMarkStreamMetadataKey] == "" {
+		return false, nil
+	}
+	state, err := stream.wait(ctx)
+	if err != nil {
+		return false, err
+	}
+	return standsOnAnotherStream(info, state.id), nil
 }
 
 func (s *SessionConsumers) makeAgain(ctx context.Context, sessionID, name string, filters []string, info *jetstream.ConsumerInfo, read ConsumerRead, cause recreateCause, start consumerStart) (SessionConsumerStart, error) {
@@ -1008,7 +1085,7 @@ func (s *SessionConsumers) makeAgain(ctx context.Context, sessionID, name string
 	case gone:
 	case err != nil:
 		return SessionConsumerStart{}, err
-	case cause != recreateConsumerGone && !standing.Created.Equal(info.Created):
+	case cause != recreateConsumerGone && !standing.Created.Equal(info.Created), cause == recreateConsumerGone && madeFromMark(standing, s.heldRestartMark(name)):
 		return SessionConsumerStart{}, fmt.Errorf("%w: %s", errConsumerReplaced, name)
 	default:
 		before := handed
@@ -1105,8 +1182,10 @@ func (s *SessionConsumers) createOwed(ctx context.Context, sessionID, name strin
 		}
 		if owed > 0 && owed < start.seq {
 			start.seq = owed
-			s.setPendingStart(name, owed)
-			s.setPendingRead(name, read)
+			if start.mark == "" {
+				s.setPendingStart(name, owed)
+				s.setPendingRead(name, read)
+			}
 		}
 	}
 	created, err := s.create(ctx, sessionID, name, filters, start)
@@ -1244,30 +1323,35 @@ type SessionConsumerDelete struct {
 // floor anyone holds for the session from here on: the consumer it was read from is gone, so
 // nothing moves it again, and the caller that gives the consumer back to a session that registered
 // meanwhile creates it at the sequence after this floor where that session's record names CreatedAt,
-// the consumer the floor was read from (cmd/listener registeredTarget). It is the
-// consumer's ack floor (ackFloor) for a consumer this call deleted, and the sequence before the
-// pending start for a missing consumer whose start this call dropped (recordDroppedStart); and
-// where that floor is past the stream's end, which a consumer an earlier build created there holds
-// and one a one-copy stream's whole loss left unreconciled holds too, it is recorded and answered
-// as the sequence before the stream's first instead (recordDeregisteredFloor), which is the stream's
-// first sequence minus one: 0 for a stream that has stored nothing or whose first sequence is still
-// 1, and the stream's last sequence for a stream that age or a purge has emptied, whose first
-// sequence is then its last plus one. The messages the stream holds at the sequences
-// up to its last were stored after that consumer's start was fixed and were never handed to it, so
-// the next create of the session starts at the stream's first sequence, as create's reset of a
-// start past the end and the relay's restart do, and skips none of them. The session is then handed
-// again what it was handed before at those sequences, which its plugin drops by identity.
+// the consumer the floor was read from (cmd/listener registeredTarget). It is the consumer's ack
+// floor (ackFloor) for a consumer this call deleted, the sequence before the pending start for a
+// missing consumer whose start this call dropped (recordDroppedStart), and the floor of a record
+// that a restart marked for this stream for a missing consumer with no pending start, which this
+// call writes again as its own over that mark alone, reading the record again once where a later
+// one came first, so a restart that reads the record after that write makes no consumer from the
+// mark (RestartAtFloor); and where that floor is past the stream's end, which a consumer an earlier
+// build created there holds and one a one-copy stream's whole loss left unreconciled holds too, it
+// is recorded and answered as the sequence before the stream's first instead
+// (recordDeregisteredFloor), which is the stream's first sequence minus one: 0 for a stream that
+// has stored nothing or whose first sequence is still 1, and the stream's last sequence for a
+// stream that age or a purge has emptied, whose first sequence is then its last plus one. The
+// messages the stream holds at the sequences up to its last were stored after that consumer's
+// start was fixed and were never handed to it, so the next create of the session starts at the
+// stream's first sequence, as create's reset of a start past the end and the relay's restart do,
+// and skips none of them. The session is then handed again what it was handed before at those
+// sequences, which its plugin drops by identity.
 //
 // The floor is 0 where this call recorded nothing, which is each of: a session id that names no
-// consumer; a consumer the stream no longer holds with no pending start behind it; a floor of 0
-// recorded for a consumer that had acked nothing; and the 0 a floor past the end records for a
-// stream that has stored nothing, or for one whose first sequence is 1, as a stream that has aged
-// nothing out has. Each of those is the same 0 to the caller and means the same thing to it, since
-// a create at the sequence after 0 is a create at the first sequence the stream holds. A caller
-// reads 0 as "no floor to raise the record's own start to", which is what registeredTarget does
-// with it. A delete whose resume record could not be published answers a floor of 0 with its error
-// and deletes nothing: the listener tries the delete again by the consumer's name at its next sweep
-// interval (cmd/listener/session_consumer_delete.go), so no consumer is deleted with its position
+// consumer; a consumer the stream no longer holds with neither a pending start nor a record that a
+// restart marked for this stream behind it; a floor of 0 recorded for a consumer that had acked
+// nothing; and the 0 a floor past the end records for a stream that has stored nothing, or for one
+// whose first sequence is 1, as a stream that has aged nothing out has. Each of those is the same 0
+// to the caller and means the same thing to it, since a create at the sequence after 0 is a create
+// at the first sequence the stream holds. A caller reads 0 as "no floor to raise the record's own
+// start to", which is what registeredTarget does with it. A delete whose resume record could not
+// be read or published answers a floor of 0 with its error and deletes nothing: the listener tries
+// the delete again by the consumer's name at its next sweep interval
+// (cmd/listener/session_consumer_delete.go), so no consumer is deleted with its position
 // unrecorded. A delete whose record landed and whose own call then failed answers that recorded
 // floor with its error.
 //
@@ -1356,8 +1440,11 @@ func owedBy(deleted *jetstream.ConsumerInfo) uint64 {
 
 func (s *SessionConsumers) recordDroppedStart(ctx context.Context, sessionID, name string) (uint64, error) {
 	pending, ok, err := s.latestPendingStart(ctx, sessionID, name)
-	if err != nil || !ok {
+	if err != nil {
 		return 0, err
+	}
+	if !ok {
+		return s.recordOverRestartMark(ctx, sessionID, name)
 	}
 	floor, err := s.recordDeregisteredFloor(ctx, sessionID, pending-1, s.handedOutFor(sessionID, name), time.Time{}, s.isPendingPastEnd(name))
 	if err != nil {
@@ -1366,6 +1453,23 @@ func (s *SessionConsumers) recordDroppedStart(ctx context.Context, sessionID, na
 	s.setPendingStart(name, 0)
 	s.forgetRestartRecord(name)
 	return floor, nil
+}
+
+func (s *SessionConsumers) recordOverRestartMark(ctx context.Context, sessionID, name string) (uint64, error) {
+	for attempt := 0; ; attempt++ {
+		record, mark, marked, err := s.restartMarkedRecord(ctx, sessionID, s.streamState, s.returnOf(sessionID))
+		if err != nil || !marked {
+			return 0, err
+		}
+		recorded, err := s.recordFloorOver(ctx, sessionID, record.Floor, handedOut{last: record.HandedOut, stay: record.Stay}, record.Created, false, mark.at)
+		if err == nil {
+			s.forgetRestartRecord(name)
+			return recorded, nil
+		}
+		if attempt > 0 || !preconditionLost(err) {
+			return 0, err
+		}
+	}
 }
 
 func (s *SessionConsumers) pendingStart(name string) (uint64, bool) {
@@ -1607,8 +1711,9 @@ func (s *SessionConsumers) eachListedConsumer(ctx context.Context, each func(*je
 // KeepListed is RestartAtFloor of sessionID's consumer, as info (ListSessionConsumers) listed it,
 // when that restart would send nothing: nothing it delivered awaits an ack, its filters and
 // settings are already what subjects reduce to, no restart left it a pending start, no create that
-// brought no answer is still to be compared with it (RestartAtFloor), and its next sequence (ackFloor
-// plus one) is not past the sequence after the stream's last. It then returns
+// brought no answer is still to be compared with it (RestartAtFloor), no restart made it from a mark
+// on another stream than the one there now, and its next sequence (ackFloor plus one) is not past
+// the sequence after the stream's last. It then returns
 // the start RestartAtFloor's keep returns (the sequence after the floor, that floor as the
 // start's AckFloor, the stream's identity, gap and last sequence, from a stream read shared as
 // streamState shares it, and info as the prior consumer) and true, with no consumer API call of its
@@ -1657,7 +1762,7 @@ func (s *SessionConsumers) KeepListed(ctx context.Context, sessionID string, sub
 		return SessionConsumerStart{}, false, err
 	}
 	startSeq := ackFloor(info) + 1
-	if startSeq > state.lastSeq+1 || s.unsettledEnd(sessionID) {
+	if startSeq > state.lastSeq+1 || s.unsettledEnd(sessionID) || standsOnAnotherStream(info, state.id) {
 		return SessionConsumerStart{}, false, nil
 	}
 	return SessionConsumerStart{Name: name, CreatedAt: info.Created, StartSeq: startSeq, Gap: startSeq < state.firstSeq, StreamID: state.id, AckFloor: startSeq - 1, FirstSeq: state.firstSeq, LastSeq: state.lastSeq, HandedOut: handedOutBefore(info)}.withPrior(info), true, nil
@@ -2016,6 +2121,7 @@ type consumerStart struct {
 	judged    *judgedEnd
 	pastEnd   bool
 	streamID  string
+	mark      string
 	unplaced  Unplaced
 	lost      deliveredPositions
 	handed    uint64
@@ -2117,6 +2223,7 @@ type SessionConsumerCreate struct {
 	lowered      bool
 	asked, floor uint64
 	recordStream string
+	markStream   string
 	clamped      bool
 	unclamped    uint64
 	bound        sessionStreamState
@@ -2130,6 +2237,9 @@ func (s *SessionConsumers) planCreate(ctx context.Context, sessionID, name strin
 		state = start.judged.read
 	} else if state, err = s.streamState(ctx); err != nil {
 		return nil, err
+	}
+	if start.streamID != "" && state.id != "" && state.id != start.streamID {
+		start.pastEnd = true
 	}
 	back := s.returnOf(sessionID)
 	var record SessionResumeRecord
@@ -2196,9 +2306,20 @@ func (s *SessionConsumers) planCreate(ctx context.Context, sessionID, name strin
 		config.Metadata = map[string]string{handedOutMetadataKey: strconv.FormatUint(through, 10)}
 	}
 	config.Metadata = withStay(config.Metadata, back.Stay)
+	var markStream string
+	if start.mark != "" {
+		markStream = state.id
+		if clamped {
+			markStream = bound.id
+		}
+	}
+	if recorded && record.Restart != "" {
+		start.mark = record.Restart
+	}
+	config.Metadata = withRestartMark(config.Metadata, start.mark, markStream)
 	made := answer
 	made.Created = true
-	planned := &SessionConsumerCreate{Start: answer, sent: &SentCreate{Plan: made}, s: s, sessionID: sessionID, config: config}
+	planned := &SessionConsumerCreate{Start: answer, sent: &SentCreate{Plan: made}, s: s, sessionID: sessionID, config: config, markStream: markStream}
 	planned.lowered, planned.asked, planned.floor, planned.recordStream = lowered, asked, record.Floor, state.id
 	planned.clamped, planned.unclamped, planned.bound = clamped, unclamped, bound
 	return planned, nil
@@ -2220,7 +2341,7 @@ func (s *SessionConsumers) sendCreate(ctx context.Context, name string, start Se
 		if s.fresh != nil {
 			return s.upsert(ctx, name, config, "create")
 		}
-		began, ok := s.beginCreate(name, start, told)
+		began, ok := s.beginCreate(name, start, told, config.Metadata[restartMarkStreamMetadataKey] != "")
 		if !ok {
 			return nil, fmt.Errorf("%w: %s", ErrSessionConsumerCreating, name)
 		}
@@ -2241,14 +2362,15 @@ func createUnanswered(err error) bool {
 }
 
 type sentCreate struct {
-	at    time.Time
-	start SessionConsumerStart
-	told  *atomic.Bool
-	found bool
+	at       time.Time
+	start    SessionConsumerStart
+	told     *atomic.Bool
+	found    bool
+	fromMark bool
 }
 
-func (s *SessionConsumers) beginCreate(name string, start SessionConsumerStart, told *atomic.Bool) (sent sentCreate, ok bool) {
-	sent = sentCreate{at: s.client.ownClock().Now(), start: start, told: told}
+func (s *SessionConsumers) beginCreate(name string, start SessionConsumerStart, told *atomic.Bool, fromMark bool) (sent sentCreate, ok bool) {
+	sent = sentCreate{at: s.client.ownClock().Now(), start: start, told: told, fromMark: fromMark}
 	s.pendingMu.Lock()
 	defer s.pendingMu.Unlock()
 	if earlier, ok := s.creating[name]; ok && !earlier.found {
@@ -2301,7 +2423,7 @@ func (s *SessionConsumers) loseCreate(name string, sent sentCreate) {
 	}
 	delete(s.creating, name)
 	pending, ok := s.pending[name]
-	if ok && pending <= sent.start.StartSeq {
+	if sent.fromMark || ok && pending <= sent.start.StartSeq {
 		return
 	}
 	read, known := s.pendingRead[name]
@@ -2378,6 +2500,15 @@ func (c *SessionConsumerCreate) send(ctx context.Context) (SessionConsumerStart,
 	c.sent.Answers(info, err)
 	if err != nil {
 		return SessionConsumerStart{}, err
+	}
+	if c.markStream != "" {
+		state, err := s.streamState(ctx)
+		if err != nil {
+			return SessionConsumerStart{}, fmt.Errorf("bus: read the stream that session consumer %s was made on from a restart's mark: %w", name, err)
+		}
+		if state.id != c.markStream {
+			return SessionConsumerStart{}, fmt.Errorf("%w: %s planned on %q, the stream is %q", errMadeOnAnotherStream, name, c.markStream, state.id)
+		}
 	}
 	s.forgetEnd(endOf{sessionID: c.sessionID})
 	s.takeBackRestartRecord(ctx, c.sessionID, name)
