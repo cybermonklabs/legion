@@ -217,9 +217,8 @@ export interface LegionClaim {
  * capability report, again each time the heartbeat regains the role, and claims the claim
  * token's Envoy role soft last of all — at this session's first turn (`onFirstTurn`) or at the
  * bound this pane's environment names, whichever comes first — recording it with the channel
- * session, whose heartbeat re-asserts it. A failure the core stops on ends the pane through
- * `stop`; a failure before a registration is logged and leaves the pane to the daemon's
- * registration deadline.
+ * session, whose heartbeat re-asserts it. A failure while waiting for the transcript leaves
+ * the pane to the daemon's registration deadline.
  *
  * A claim the listener refuses naming this very session is waited out rather than stopped on:
  * the pane the daemon relaunched with `--resume` meets the standing claim of the process it
