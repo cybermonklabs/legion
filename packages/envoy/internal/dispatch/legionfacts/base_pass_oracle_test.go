@@ -124,6 +124,7 @@ func appendBasePlanTuple(t *testing.T, run *consumer, plan, kind, value string, 
 // move, retitled and unchanged sessions with old filings, then a plan write and a checker run.
 // Its fixture deliberately makes the changed observations, plans and session reads nonempty.
 func TestAPassWritesTheBasesFactsAndFilings(t *testing.T) {
+	t.Parallel()
 	run, cases := basePassFixture(t)
 	if changed := run.pass(t); len(changed) == 0 {
 		t.Fatal("the whole read changed no row, so it computed nothing to compare")
