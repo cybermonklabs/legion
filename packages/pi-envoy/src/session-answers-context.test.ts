@@ -16,6 +16,7 @@ import {
 } from "@legion/envoy-client/session-answers";
 import { messageKey } from "@legion/pi-shared/context-request";
 import { HANDLED_ATTEMPT_ENTRY } from "@legion/pi-shared/dispatch-user-turn";
+import { newestMessage } from "@legion/pi-shared/test/omp-harness";
 import { realTimeDeadline } from "@legion/test-fixtures/deadline";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import {
@@ -45,6 +46,7 @@ import {
   MESSAGE_TAKEN_ENTRY,
   messageTaken,
   NO_TAKES,
+  readTakesAhead,
   type SessionTakes,
   sessionTakes,
 } from "./untaken-messages";
@@ -2022,6 +2024,43 @@ test("the shared Stop reader tolerates incomplete entries and a later tagged use
   expect([...withdrawnMessages(entries)]).toEqual(["second", "first"]);
 });
 
+/** A user message as Oh My Pi keeps an older one: its role stays in memory and its tag is read
+ *  back from the session store on each access (a cold entry), and `reads` counts those reads. */
+function coldUserTurn(tag: string, reads: { count: number }): object {
+  const message = { role: "user" };
+  Object.defineProperty(message, "tag", {
+    enumerable: true,
+    get: () => {
+      reads.count += 1;
+      return tag;
+    },
+  });
+  return { type: "message", message };
+}
+
+test("the Stop reader reads each user turn's tag once per process, and each decision still reads the branch it is given", async () => {
+  const reads = { count: 0 };
+  const stop = {
+    type: "custom",
+    customType: STOP_WITHDRAWN_ENTRY,
+    data: { messageIds: ["first", "second"] },
+  };
+  const turns = [coldUserTurn("first", reads), coldUserTurn("other", reads)];
+  // Two requests over the same entries: the second reads no stored record.
+  expect([...withdrawnMessages([stop, ...turns])]).toEqual(["second"]);
+  expect([...withdrawnMessages([stop, ...turns])]).toEqual(["second"]);
+  expect(reads.count).toBe(2);
+  // A branch that leaves the later user turn out, as `/tree` can: its withdrawal counts again.
+  expect([...withdrawnMessages([stop, turns[1]])]).toEqual(["first", "second"]);
+  expect(reads.count).toBe(2);
+  // A turn the request's prepared read reached is read there, and not again by the decision.
+  const later = coldUserTurn("second", reads);
+  await readTakesAhead([stop, ...turns, later]);
+  expect(reads.count).toBe(3);
+  expect([...withdrawnMessages([stop, ...turns, later])]).toEqual([]);
+  expect(reads.count).toBe(3);
+});
+
 // A person's targeted Dispatch message (`targeted: true`, which Dispatch sets on every message the
 // session's own delivery reached, whatever its target names: `model.SessionAnswer.Targeted`) is
 // in a request's lists only once the session's durable record proves it took it
@@ -2257,6 +2296,9 @@ test("a targeted message below the full-list cap becomes a delta only after its 
     takes: () => takesOf(held.id),
   });
   expect(taken?.at(-1)).toEqual(deltaOf(listText(held)));
+  // The live cases route their stand-in model by a request's newest message, which skips people's
+  // answers by the harness's own copy of this notice.
+  expect(newestMessage({ messages: taken ?? [] })).toBe(JSON.stringify(grepResult));
 });
 
 test.each([false, true])(
@@ -2868,6 +2910,91 @@ test("a list main placed last, with its record in the branch, gives way to this 
     deltaOf(listText(waitingSend)),
   ]);
   expect(paths).toEqual(["cache", "cache"]);
+});
+
+test("a list an older copy placed, decided from the local cache, reads its takes' record ahead of the takes", async () => {
+  const order: string[] = [];
+  const paths: string[] = [];
+  const text = listText(waitingSend, threadComment);
+  const result = await withSessionAnswers([skill, ask, listOf(text)], {
+    ...requestOf(
+      async () => answeredWith(waitingSend, threadComment),
+      branchOf(ask, mainRecord(ask, "a-main-1")),
+      {}
+    ),
+    readTakes: async () => {
+      order.push("read ahead");
+    },
+    takes: () => {
+      order.push("takes");
+      return NO_TAKES;
+    },
+    legacySnapshot: async () => answeredWith(waitingSend, threadComment).snapshot,
+    legacyFallback: (source: "cache" | "read") => paths.push(source),
+  });
+  expect(result).toEqual([skill, ask, listOf(listText(threadComment))]);
+  expect(paths).toEqual(["cache"]);
+  expect(order[0]).toBe("read ahead");
+  expect(order).toContain("takes");
+});
+
+test("a failure line an older copy placed, on a request that carries a person's message as new input, reads its takes' record ahead once", async () => {
+  const order: string[] = [];
+  const reason = "Dispatch did not answer within 800 ms";
+  const typed = {
+    role: "user",
+    content: [{ type: "text", text: waitingSend.text }],
+    tag: waitingSend.id,
+    timestamp: 5,
+  };
+  await withSessionAnswers([skill, ask, typed, listOf(sessionAnswersFailureLine(reason))], {
+    ...requestOf(async () => failedRead(reason), branchOf(ask, typed), {}),
+    readTakes: async () => {
+      order.push("read ahead");
+    },
+    takes: () => {
+      order.push("takes");
+      return NO_TAKES;
+    },
+  });
+  expect(order.filter((step) => step === "read ahead")).toEqual(["read ahead"]);
+  expect(order.indexOf("read ahead")).toBeLessThan(order.indexOf("takes"));
+});
+
+// Every request reads every answers message sent the branch records: its anchor, whether the take
+// rule recorded it, and its targeted items. A long session holds a thousand, whose data Oh My Pi
+// parses again on each access of an older entry.
+test("requests over a long branch read each answers message sent at most once per process, those they rebuild included", async () => {
+  const reads = new Map<string, number>();
+  const cold = (entry: unknown, id: string): unknown => {
+    const holder = entry as Record<string, unknown>;
+    const data = JSON.stringify(holder.data);
+    Object.defineProperty(holder, "data", {
+      enumerable: true,
+      get: () => {
+        reads.set(id, (reads.get(id) ?? 0) + 1);
+        return JSON.parse(data);
+      },
+    });
+    return holder;
+  };
+  const before = Array.from({ length: 30 }, (_, index) =>
+    cold(
+      mainRecord({ role: "assistant", timestamp: 1_000 + index }, `old-${index}`),
+      `old-${index}`
+    )
+  );
+  const branch = branchOf(...before, ask, cold(mainRecord(ask, "a-main-1"), "a-main-1"));
+  const session = {};
+  const messages = [skill, ask, listOf(listText(waitingSend, threadComment)), readCall, readResult];
+  for (let request = 0; request < 2; request++) {
+    await withSessionAnswers(
+      [...messages],
+      requestOf(async () => answeredWith(waitingSend, threadComment), branch, session)
+    );
+  }
+  expect(reads.size).toBe(31);
+  expect([...reads].filter(([, count]) => count > 1)).toEqual([]);
 });
 
 test("a list main placed last that no cache rebuilds, with this copy's read failing and nothing cached, gives way to the failure line on every request, and the session is told once", async () => {

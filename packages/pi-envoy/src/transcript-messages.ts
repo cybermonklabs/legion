@@ -1,8 +1,12 @@
 import { AGENT_STREAM_LIMITS, capAgentStreamText } from "@legion/contracts";
 import type { AgentStreamEvent } from "@legion/pi-shared/agent-stream";
-import type { SessionContext } from "@legion/pi-shared/pi-types";
+import { readOnce, STORED_SOURCE, storedFacts, storedTag } from "@legion/pi-shared/read-once";
 import { CONTROLLER_START_TAG } from "@legion/pi-shared/startup-turn";
-import { ANSWERS_SENT_ENTRY, isAnswersSent } from "./session-answers-context";
+import {
+  ANSWERS_SENT_ENTRY,
+  answersSentRecord,
+  isAnswersSentRecord,
+} from "./session-answers-context";
 
 /** The branch record of the Dispatch instructions inserted in the main conversation. */
 export const DISPATCH_FIRST_ENTRY = "envoy-dispatch-first";
@@ -30,7 +34,7 @@ export interface UserTurnOriginRecord {
   readonly origin: UserTurnOrigin;
 }
 
-function fields(value: unknown): Record<string, unknown> | undefined {
+export function fields(value: unknown): Record<string, unknown> | undefined {
   return typeof value === "object" && value !== null
     ? (value as Record<string, unknown>)
     : undefined;
@@ -124,6 +128,13 @@ export function nativeRuntimeContext(raw: unknown): RuntimeContextRecord | undef
   };
 }
 
+/** A runtime note's record, read once per process: each projection of the branch reads it, and
+ *  its data sits behind an accessor that reads the stored record again. */
+const runtimeContextRecordOnce = readOnce((value: object) => {
+  const entry = fields(value);
+  return entry === undefined ? undefined : runtimeContextRecord(entry);
+});
+
 function runtimeContextRecord(entry: Record<string, unknown>): RuntimeContextRecord | undefined {
   if (entry.type !== "custom" || entry.customType !== RUNTIME_CONTEXT_ENTRY) return undefined;
   const data = fields(entry.data);
@@ -209,7 +220,7 @@ export function runtimeTranscriptOrder(
   for (let index = start; index < branch.length; index += 1) {
     const raw = branch[index];
     const entry = fields(raw);
-    const after = entry === undefined ? undefined : runtimeContextRecord(entry)?.after;
+    const after = entry === undefined ? undefined : runtimeContextRecordOnce(entry)?.after;
     if (after !== undefined) {
       if (first === -1) first = index;
       waiting ??= new Map();
@@ -288,26 +299,38 @@ export function nativeUserTurn(message: unknown): message is NativeUserTurn {
 }
 
 export function isControllerStartTurn(turn: NativeUserTurn): boolean {
-  return turn.role === "user" && turn.tag === CONTROLLER_START_TAG;
+  return turn.role === "user" && storedTag(turn) === CONTROLLER_START_TAG;
 }
+
+/** A typed `/skill:` invocation's turn, one object per entry, which names the entry
+ *  (`STORED_SOURCE`) and reads its content only when asked. */
+const typedSkillTurn = readOnce((value: object): NativeUserTurn | undefined => {
+  const entry = fields(value);
+  if (entry === undefined) return undefined;
+  const timestamp = entryTime(entry);
+  if (!Number.isFinite(timestamp)) return undefined;
+  const { tag } = storedFacts(entry);
+  const turn = {
+    role: "custom" as const,
+    timestamp,
+    get content(): unknown {
+      return entry.content;
+    },
+    ...(tag !== undefined && { tag }),
+  };
+  Object.defineProperty(turn, STORED_SOURCE, { value: entry });
+  return turn;
+});
 
 export function journalUserTurn(raw: unknown): NativeUserTurn | undefined {
   const entry = fields(raw);
   if (entry?.type === "message" && nativeUserTurn(entry.message)) return entry.message;
   if (entry?.type !== "custom_message" || !isTypedSkill(entry)) return undefined;
-  const timestamp = entryTime(entry);
-  if (!Number.isFinite(timestamp)) return undefined;
-  return {
-    role: "custom",
-    timestamp,
-    content: entry.content,
-    ...(typeof entry.tag === "string" && { tag: entry.tag }),
-  };
+  return typedSkillTurn(entry);
 }
 
 function userTurnKey(message: NativeUserTurn): string {
-  const tag = typeof message.tag === "string" ? message.tag : "";
-  return `${message.role}:${String(message.timestamp)}:${tag}`;
+  return `${message.role}:${String(message.timestamp)}:${storedTag(message) ?? ""}`;
 }
 
 /** Join notifications to committed records by the host's message timestamp and optional tag.
@@ -573,7 +596,7 @@ function typedSkillMessage(entry: Record<string, unknown>, message: Record<strin
   const timestamp = entryTime(entry);
   if (id === undefined || !Number.isFinite(timestamp)) return undefined;
 
-  const details = fields(message.details);
+  const { details, tag } = storedFacts(message);
   let words = text(details?.prompt);
   if (words === undefined) {
     const name = text(details?.name);
@@ -586,7 +609,7 @@ function typedSkillMessage(entry: Record<string, unknown>, message: Record<strin
     role: "user" as const,
     streamId: `u:omp:${id}`,
     timestamp,
-    ...(typeof message.tag === "string" && { tag: message.tag }),
+    ...(tag !== undefined && { tag }),
     get content(): ConversationContent {
       const content = message.content;
       if (!Array.isArray(content)) return command;
@@ -668,14 +691,13 @@ function transcriptEvent(entry: Record<string, unknown>): AgentStreamEvent | und
           readContent = () => text(fields(entry.data)?.content);
           break;
         case ANSWERS_SENT_ENTRY: {
-          const data = entry.data;
-          if (!isAnswersSent(data)) return undefined;
+          if (!isAnswersSentRecord(entry)) return undefined;
           origin = "Envoy Dispatch answers context";
-          readContent = () => data.blocks.join("\n\n");
+          readContent = () => answersSentRecord(entry)?.blocks.join("\n\n") ?? "";
           break;
         }
         case RUNTIME_CONTEXT_ENTRY: {
-          const data = runtimeContextRecord(entry);
+          const data = runtimeContextRecordOnce(entry);
           if (data === undefined) return undefined;
           origin = "Oh My Pi runtime";
           readContent = () => capAgentStreamText(data.text, AGENT_STREAM_LIMITS.partChars);
@@ -726,15 +748,36 @@ function transcriptEvent(entry: Record<string, unknown>): AgentStreamEvent | und
   };
 }
 
+/** Each entry's projection that is not the host's own message object, by entry, with the origin it
+ *  was made for: making one reads some of its entry's fields, and every walk of a long session's
+ *  branch projects every entry again. */
+const projections = new WeakMap<
+  object,
+  { readonly origin: LegionTurnOrigin | undefined; readonly message: unknown }
+>();
+
 /** Project one journal record, sharing the ordinary message keys with live notifications. */
 export function transcriptMessage(raw: unknown, legionOrigin?: LegionTurnOrigin): unknown {
   const entry = fields(raw);
   if (entry === undefined) return undefined;
   const message = entry.type === "message" ? entry.message : undefined;
-  if (ordinaryStreamMessage(message)) {
-    return legionOrigin !== undefined && nativeUserTurn(message)
-      ? legionTurn(entry, message, legionOrigin)
-      : message;
+  if (ordinaryStreamMessage(message) && (legionOrigin === undefined || !nativeUserTurn(message))) {
+    return message;
+  }
+  const kept = projections.get(entry);
+  if (kept !== undefined && kept.origin === legionOrigin) return kept.message;
+  const projected = projectEntry(entry, message, legionOrigin);
+  if (projected !== undefined) projections.set(entry, { origin: legionOrigin, message: projected });
+  return projected;
+}
+
+function projectEntry(
+  entry: Record<string, unknown>,
+  message: unknown,
+  legionOrigin: LegionTurnOrigin | undefined
+): unknown {
+  if (legionOrigin !== undefined && ordinaryStreamMessage(message) && nativeUserTurn(message)) {
+    return legionTurn(entry, message, legionOrigin);
   }
   const custom = entry.type === "custom_message" ? entry : fields(message);
   if (custom !== undefined && (entry.type === "custom_message" || custom.role === "custom")) {
@@ -746,7 +789,7 @@ export function transcriptMessage(raw: unknown, legionOrigin?: LegionTurnOrigin)
   if (entry.type === "custom_message" && isDisplayedEnvoyCard(entry)) {
     const timestamp = entryTime(entry);
     if (!Number.isFinite(timestamp)) return undefined;
-    return {
+    const card = {
       customType: entry.customType,
       display: true,
       role: "custom",
@@ -759,18 +802,37 @@ export function transcriptMessage(raw: unknown, legionOrigin?: LegionTurnOrigin)
         return entry.details;
       },
     };
+    Object.defineProperty(card, STORED_SOURCE, { value: entry });
+    return card;
   }
   return transcriptEvent(entry);
 }
 
-/** Project the retained branch oldest first. Compaction may cut off the instructions marker,
- *  but it does not start a new conversation. Read only marker metadata before the cut. */
-export function transcriptMessages(
+/** Whether `entry` is one `transcriptMessages` places by the whole branch, not where it stands: a
+ *  runtime note that names the message it goes after (`after`). A projection of a branch's entries
+ *  from its last reset on that holds none grows with the branch as the entries it gained, projected
+ *  alone (`transcriptMessages` of those entries), appended. */
+export function placedByWholeBranch(entry: unknown): boolean {
+  const value = fields(entry);
+  return value !== undefined && runtimeContextRecordOnce(value)?.after !== undefined;
+}
+
+/** What a projection of a branch says beside its messages: whether the branch holds the Dispatch
+ *  instructions marker, and whether an entry it projected is one the whole branch places
+ *  (`placedByWholeBranch`). */
+export interface TranscriptProjection {
+  readonly hasDispatchFirst: boolean;
+  readonly placedByWholeBranch: boolean;
+}
+
+/** Project the retained branch oldest first, a message at a time, so that its reader can spread
+ *  the work over turns of the event loop. Compaction may cut off the instructions marker, but it
+ *  does not start a new conversation. Read only marker metadata before the cut. */
+export function* transcriptMessageStream(
   branch: readonly unknown[],
   live: readonly unknown[],
   legionOriginOf?: (entry: unknown) => LegionTurnOrigin | undefined
-): { readonly messages: unknown[]; readonly hasDispatchFirst: boolean } {
-  const messages: unknown[] = [];
+): Generator<unknown, TranscriptProjection, undefined> {
   let hasDispatchFirst = false;
   for (let index = branch.length - 1; index >= 0; index -= 1) {
     const entry = fields(branch[index]);
@@ -778,164 +840,31 @@ export function transcriptMessages(
     if (entry?.type !== "custom" || entry.customType !== DISPATCH_FIRST_ENTRY) continue;
     const marker = transcriptEvent(entry);
     if (marker === undefined) continue;
-    if (index < branch.length - live.length) messages.push(marker);
+    if (index < branch.length - live.length) yield marker;
     hasDispatchFirst = true;
     break;
   }
   const ordered = runtimeTranscriptOrder(live, 0, true);
+  let wholeBranch = false;
   for (const entry of ordered?.entries ?? live) {
+    if (!wholeBranch && placedByWholeBranch(entry)) wholeBranch = true;
     const message = transcriptMessage(entry, legionOriginOf?.(entry));
-    if (message !== undefined) messages.push(message);
+    if (message !== undefined) yield message;
   }
-  return { hasDispatchFirst, messages };
+  return { hasDispatchFirst, placedByWholeBranch: wholeBranch };
 }
 
-type SessionManager = SessionContext["sessionManager"];
-
-export interface TranscriptBranchPosition {
-  leaf: string | null | undefined;
-  readonly historyStart: number;
-  readonly resetId: string | undefined;
-}
-
-export interface TranscriptBranchRebuild {
-  readonly kind: "initial" | "reset" | "navigation";
-  readonly branch: readonly unknown[];
-  readonly position: TranscriptBranchPosition;
-}
-
-type TranscriptBranchDecision =
-  | TranscriptBranchRebuild
-  | { readonly kind: "continued"; readonly leaf: TranscriptBranchPosition["leaf"] }
-  | undefined;
-
-export const AGENT_STREAM_BRANCH_ENTRY = "envoy-stream-branch";
-
-/** A `/clear` cuts the current branch even when a later compaction points farther back. */
-export function transcriptHistoryStart(branch: readonly unknown[]): number {
-  return branch.findLastIndex((entry) => fields(entry)?.type === "reset_boundary") + 1;
-}
-
-function transcriptResetId(branch: readonly unknown[], start: number): string | undefined {
-  const id = transcriptEntryId(branch[start - 1]);
-  return id === undefined ? undefined : `reset:${id}`;
-}
-
-/** Read only extension metadata after the latest reset; a marker before it is abandoned. */
-export function transcriptBranchId(branch: readonly unknown[], start: number): string | undefined {
-  for (let index = branch.length - 1; index >= start; index -= 1) {
-    const entry = fields(branch[index]);
-    if (entry?.type !== "custom" || entry.customType !== AGENT_STREAM_BRANCH_ENTRY) continue;
-    const id = fields(entry.data)?.id;
-    if (typeof id === "string") return `branch:${id}`;
-  }
-  return undefined;
-}
-
-/** Identify a compaction's hidden records without reading cold message bodies. */
-export function transcriptMayHaveHistory(
+/** `transcriptMessageStream`'s messages, read in one call. */
+export function transcriptMessages(
   branch: readonly unknown[],
-  start: number,
-  end: number
-): boolean {
-  for (let index = start; index < end; index += 1) {
-    const entry = fields(branch[index]);
-    if (
-      entry?.type === "message" ||
-      entry?.type === "custom_message" ||
-      entry?.type === "compaction" ||
-      entry?.type === "branch_summary"
-    )
-      return true;
-    if (
-      entry?.type === "custom" &&
-      (entry.customType === RUNTIME_CONTEXT_ENTRY ||
-        entry.customType === DISPATCH_FIRST_ENTRY ||
-        entry.customType === ANSWERS_SENT_ENTRY ||
-        entry.customType === "date-cwd-reminder" ||
-        entry.customType === "experimental_context_notes")
-    ) {
-      return true;
-    }
+  live: readonly unknown[],
+  legionOriginOf?: (entry: unknown) => LegionTurnOrigin | undefined
+): TranscriptProjection & { readonly messages: unknown[] } {
+  const messages: unknown[] = [];
+  const stream = transcriptMessageStream(branch, live, legionOriginOf);
+  for (;;) {
+    const step = stream.next();
+    if (step.done === true) return { ...step.value, messages };
+    messages.push(step.value);
   }
-  return false;
-}
-
-export function transcriptBranchLeaf(branch: readonly unknown[]): string | null | undefined {
-  if (branch.length === 0) return null;
-  return transcriptEntryId(branch.at(-1));
-}
-
-/** Inspect only entries appended since the last observation. */
-function transcriptContinues(
-  manager: SessionManager,
-  previous: string | null,
-  leaf: string | null
-): boolean {
-  for (let id = leaf; id !== previous; ) {
-    if (id === null) return false;
-    const entry = fields(manager.getEntry?.(id));
-    if (entry?.type === "reset_boundary") return false;
-    const parent = entry?.parentId;
-    if (typeof parent !== "string" && parent !== null) return false;
-    id = parent;
-  }
-  return true;
-}
-
-/** Older hosts expose only the branch. Walk its metadata backward to the old leaf or a reset. */
-function branchContinues(branch: readonly unknown[], previous: string | null): boolean {
-  for (let index = branch.length - 1; index >= 0; index -= 1) {
-    const entry = fields(branch[index]);
-    if (entry?.id === previous) return true;
-    if (entry?.type === "reset_boundary") return false;
-  }
-  return previous === null;
-}
-
-/** Classify the branch without touching message bodies or changing the observed position. */
-export function transcriptBranchDecision(
-  manager: SessionManager,
-  previous: TranscriptBranchPosition | undefined,
-  knownBranch?: readonly unknown[],
-  navigated = false
-): TranscriptBranchDecision {
-  const nativeLeaf = manager.getLeafId?.();
-  const previousLeaf = previous?.leaf;
-  const hasAncestry =
-    nativeLeaf !== undefined && previousLeaf !== undefined && manager.getEntry !== undefined;
-  if (nativeLeaf !== undefined && nativeLeaf === previousLeaf) return undefined;
-  if (!navigated && hasAncestry && transcriptContinues(manager, previousLeaf, nativeLeaf)) {
-    return { kind: "continued", leaf: nativeLeaf };
-  }
-  const branch = knownBranch ?? manager.getBranch?.() ?? [];
-  const leaf = nativeLeaf === undefined ? transcriptBranchLeaf(branch) : nativeLeaf;
-  if (previous !== undefined) {
-    if (leaf !== undefined && leaf === previousLeaf) return undefined;
-    if (
-      !navigated &&
-      !hasAncestry &&
-      previousLeaf !== undefined &&
-      branchContinues(branch, previousLeaf)
-    )
-      return { kind: "continued", leaf };
-  }
-  const historyStart = transcriptHistoryStart(branch);
-  const resetId = transcriptResetId(branch, historyStart);
-  if (
-    previous !== undefined &&
-    !navigated &&
-    historyStart === previous.historyStart &&
-    resetId === previous.resetId &&
-    (leaf === undefined || previousLeaf === undefined)
-  ) {
-    return { kind: "continued", leaf };
-  }
-  const kind =
-    previous === undefined
-      ? "initial"
-      : !navigated && resetId !== undefined && resetId !== previous.resetId
-        ? "reset"
-        : "navigation";
-  return { branch, kind, position: { historyStart, leaf, resetId } };
 }

@@ -1,6 +1,11 @@
 import { expect, test } from "bun:test";
 import { AgentStreamPublisher } from "@legion/pi-shared/agent-stream";
-import { nativeUserTurn, transcriptMessage, transcriptMessages } from "./transcript-messages";
+import {
+  nativeUserTurn,
+  transcriptMessage,
+  transcriptMessageStream,
+  transcriptMessages,
+} from "./transcript-messages";
 
 type Projected = { readonly origin?: unknown; readonly content?: unknown } | undefined;
 
@@ -119,4 +124,39 @@ test("a user turn the transcript holds with no time reaches the live view a mill
     ["u102", 102],
   ]);
   expect(JSON.stringify(shown[1]?.parts)).toContain("Legion daemon");
+});
+
+// The first watch's walk of a long session's whole transcript reads this projection in slices of
+// the event loop, so the projection of an entry must wait until the walk reaches it.
+test("a branch projected a message at a time reads an entry's message only once its reader reaches it, and gives what the one-call projection gives", () => {
+  let reads = 0;
+  const branch = Array.from({ length: 50 }, (_, index) => {
+    const message = {
+      content: [{ text: `Reply ${index}.`, type: "text" }],
+      role: "assistant",
+      timestamp: 100 + index,
+    };
+    return Object.defineProperty(
+      { id: `e${index}`, parentId: index === 0 ? null : `e${index - 1}`, type: "message" },
+      "message",
+      {
+        enumerable: true,
+        get() {
+          reads += 1;
+          return message;
+        },
+      }
+    );
+  });
+  const stream = transcriptMessageStream(branch, branch);
+  const shown: unknown[] = [];
+  let step = stream.next();
+  const readsForTheFirst = reads;
+  while (step.done !== true) {
+    shown.push(step.value);
+    step = stream.next();
+  }
+  expect(readsForTheFirst * branch.length).toBe(reads);
+  expect(step.value).toEqual({ hasDispatchFirst: false, placedByWholeBranch: false });
+  expect(shown).toEqual(transcriptMessages(branch, branch).messages);
 });
