@@ -39,6 +39,125 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+func TestAParentSubscriptionRespectsTheChildsProject(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateRig(t)
+	database := migratedDispatchDatabase(t)
+	dispatch := queueingDispatchMux(t, database, "", nil, nil, nil)
+	call := func(t *testing.T, method, path, body string, status int) *httptest.ResponseRecorder {
+		t.Helper()
+		request := httptest.NewRequest(method, path, strings.NewReader(body))
+		request.Header.Set(rigUserHeader, rigHuman)
+		request.Header.Set("Content-Type", "application/json")
+		response := httptest.NewRecorder()
+		dispatch.ServeHTTP(response, request)
+		requireStatus(t, response, status, method+" "+path)
+		return response
+	}
+	for _, project := range []string{"ALPHA", "PRIV"} {
+		call(t, http.MethodPost, "/api/v1/projects", fmt.Sprintf(`{"key":%q,"name":%q}`, project, project), http.StatusCreated)
+	}
+	create := func(project, title, parent string) string {
+		body := fmt.Sprintf(`{"project":%q,"title":%q,"parent":%q,"force":true}`, project, title, parent)
+		response := call(t, http.MethodPost, "/api/v1/issues", body, http.StatusCreated)
+		var issue struct {
+			Key string `json:"key"`
+		}
+		if err := json.NewDecoder(response.Body).Decode(&issue); err != nil || issue.Key == "" {
+			t.Fatalf("read key of %q: %q, %v", title, issue.Key, err)
+		}
+		return issue.Key
+	}
+	parent := create("ALPHA", "Parent issue", "")
+	nextParent := create("ALPHA", "Another parent issue", "")
+	child := create("PRIV", "Child issue", parent)
+	if result, err := database.Pool.Exec(t.Context(), `update projects set owner = $1, visibility = 'private' where key = 'PRIV'`, rigHuman); err != nil || result.RowsAffected() != 1 {
+		t.Fatalf("make the child's project private in Dispatch: %v (%v)", result, err)
+	}
+	rig.makePrivate(t, "PRIV")
+
+	limited := startSessionStandIn(t, rig.url, privIntruder, answerDone)
+	allowed := startSessionStandIn(t, rig.url, privOwner, answerDone)
+	markerSubject := contracts.DispatchIssueSubject("ALPHA", parent, "issue.marker")
+	topics := []string{
+		contracts.DispatchIssueSubject("ALPHA", parent, "child.>"),
+		contracts.DispatchIssueSubject("ALPHA", nextParent, "child.>"),
+		markerSubject,
+	}
+	requireStatus(t, rig.subscribe(t, rig.namedToken(privIntruder, "ALPHA"), privIntruder, topics...), http.StatusOK, "parent-only subscription")
+	requireStatus(t, rig.subscribe(t, rig.personToken(privOwner, "ALPHA", "PRIV"), privOwner, topics...), http.StatusOK, "subscription with both projects")
+	runOutbox(t, rig.harness, database, events.NewBroker())
+
+	for _, row := range []struct {
+		name, write, status string
+		want                map[string]string
+	}{
+		{"status", `{"status":"in_progress"}`, "in_progress", map[string]string{parent: "child.status"}},
+		{"unlink", `{"parent":null}`, "", map[string]string{parent: "child.removed"}},
+		{"link", fmt.Sprintf(`{"parent":%q}`, parent), "", map[string]string{parent: "child.added"}},
+		{"move", fmt.Sprintf(`{"parent":%q}`, nextParent), "", map[string]string{parent: "child.removed", nextParent: "child.added"}},
+		{"close", `{"status":"done"}`, "done", map[string]string{nextParent: "child.status"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			call(t, http.MethodPatch, "/api/v1/issues/"+child, row.write, http.StatusOK)
+			seen := make(map[string]string, len(row.want))
+			published := make(map[string]int64, len(row.want))
+			for len(seen) < len(row.want) {
+				frame := testwait.Receive(t, "an authorized child event", allowed.frames)
+				var event struct {
+					ID       int64  `json:"id"`
+					IssueKey string `json:"issue_key"`
+					Type     string `json:"type"`
+					Payload  struct {
+						ChildKey string `json:"child_key"`
+						To       string `json:"to"`
+					} `json:"payload"`
+				}
+				if err := json.Unmarshal([]byte(frame.item.Payload), &event); err != nil {
+					t.Fatalf("decode parent event: %v", err)
+				}
+				if want := row.want[event.IssueKey]; want == "" || want != event.Type || event.ID == 0 ||
+					event.Payload.ChildKey != child || event.Payload.To != row.status ||
+					(seen[event.IssueKey] != "" && seen[event.IssueKey] != frame.item.EventID) {
+					t.Fatalf("subscriber naming both projects received %s; want one %v naming %s with status %q",
+						frame.item.Payload, row.want, child, row.status)
+				}
+				seen[event.IssueKey] = frame.item.EventID
+				published[frame.item.EventID] = event.ID
+			}
+			// Both forms of the owner's topic must be published before the marker is stored.
+			for _, id := range published {
+				testwait.Until(t, fmt.Sprintf("outbox publication of event %d on all subjects", id), func() (bool, bool) {
+					done := publishedEventAt(t, database, id) != nil
+					return done, done
+				})
+			}
+			marker, _ := rig.storeEvent(t, markerSubject)
+			for {
+				frame := testwait.Receive(t, "a parent-only frame up to the marker", limited.frames)
+				if frame.item.EventID == marker.EventID {
+					break
+				}
+				if _, wasPublished := published[frame.item.EventID]; wasPublished {
+					t.Errorf("parent-only subscriber received child event %s: %s", frame.item.EventID, frame.item.Payload)
+				}
+				if strings.Contains(frame.item.Payload, child) || (row.status != "" && strings.Contains(frame.item.Payload, fmt.Sprintf("%q", row.status))) {
+					t.Errorf("parent-only subscriber received private child data: %s", frame.item.Payload)
+				}
+			}
+			for {
+				frame := testwait.Receive(t, "an authorized frame up to the marker", allowed.frames)
+				if frame.item.EventID == marker.EventID {
+					break
+				}
+				if _, known := published[frame.item.EventID]; !known {
+					t.Fatalf("unexpected frame before the marker: %+v", frame.item)
+				}
+			}
+		})
+	}
+}
+
 // This file is the one proof that spans both services. Every other test of INFRA-249 exercises
 // one of them: the listener's route against its own stores, or Dispatch against a stand-in
 // listener. Here the real listener mux and the real Dispatch mux run together over one real NATS

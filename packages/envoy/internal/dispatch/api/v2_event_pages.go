@@ -112,11 +112,10 @@ func (s *server) listEventPagesV2(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, eventPagesV2{Pages: pages, EventsLimit: query.EventsLimit})
 }
 
-// The requesting reader affects only payload hydration (attachAskEventFields) in
-// readOwnerEventsV2, not event membership or these four fields. This projection therefore
-// performs no reader-dependent payload or graph reads.
-// The lateral range reads at most EventsLimit events per existing issue, on one snapshot.
+// The lateral query uses the same child visibility rule as the full page so the limit and
+// cursor count the same events. It does not hydrate any event payload.
 func (s *server) readIssueEventPagesV2(ctx context.Context, query eventPagesV2Query, before []int64) ([]issueEventPageV2, error) {
+	visible, arguments := childEventVisibility(ctx, []any{query.Issue, before, query.EventsLimit})
 	rows, err := s.deps.Store.Pool.Query(ctx, `
 		select requested.ordinality::int, i.key is not null, page.seq, page.type, page.created_at, page.actor
 		from unnest($1::text[], $2::bigint[]) with ordinality as requested(issue_key, before_seq, ordinality)
@@ -124,11 +123,11 @@ func (s *server) readIssueEventPagesV2(ctx context.Context, query eventPagesV2Qu
 		left join lateral (
 			select e.seq, e.type, e.created_at, e.actor
 			from events e
-			where e.issue_key = i.key and e.seq < requested.before_seq
+			where e.issue_key = i.key and e.seq < requested.before_seq`+visible+`
 			order by e.seq desc limit $3
 		) page on true
 		order by requested.ordinality, page.seq desc
-	`, query.Issue, before, query.EventsLimit)
+	`, arguments...)
 	if err != nil {
 		return nil, fmt.Errorf("read issue event pages: %w", err)
 	}
