@@ -6,6 +6,10 @@ When a patch no longer applies, or its mutant no longer compiles, the driver sto
 `composed-workflows.sh` runs a control only when a person gives it `--control`.
 So without the tests below, a broken control shows only when its driver next runs.
 
+A patch that edits a migration gives the file a `-- replaces:` line that names its text on `main`.
+A baseline names the text of each migration that it covers, and the store refuses a covered file whose text the baseline does not name.
+With the line, the store accepts the edited file under every baseline, so a new baseline needs no change of the patch.
+
 Some control patches have a test in the build graph that applies the patch to a copy of what it mutates and builds the copy, with no run.
 A pull request that changes the patch, its driver, or the code the patch applies to runs that test, so the break fails the pull request and names the control.
 The test runs in the `ci` job of `ci.yaml`, which selects it from the graph like any other test.
