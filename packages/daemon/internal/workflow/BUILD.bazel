@@ -76,6 +76,7 @@ go_library(
         "owner_acceptance.go",
         "parked_decision.go",
         "plan.go",
+        "plan_compare.go",
         "plan_given.go",
         "plan_sinks.go",
         "plan_stop.go",

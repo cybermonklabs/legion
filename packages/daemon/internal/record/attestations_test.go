@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 )
 
 func TestAttestationsSurvivePhaseClearsAndCarriedRuns(t *testing.T) {
@@ -94,10 +95,130 @@ func TestAttestationsSurvivePhaseClearsAndCarriedRuns(t *testing.T) {
 	})
 }
 
+func TestAttestationReplayKeepsTheStepThatActuallyReported(t *testing.T) {
+	t.Parallel()
+	st, records, ctx := migratedStore(t), NewStore(), t.Context()
+	issue := issueFixture(planIssue)
+	gen := issue.Generation
+	place := TaskPlace{Kind: PlaceStep, Position: 1}
+	keepPlan := func(tx pgx.Tx, version int, role, typ string) {
+		t.Helper()
+		v, tasks, steps := ownersPlan(planIssue, gen, version, planOwner, planGivenAt)
+		c := PlanTask{Issue: planIssue, Generation: gen, Task: "c", PlanVersion: version,
+			Needs: []string{"a"}, State: TaskRunning, Place: place}
+		if version > 1 {
+			tasks[0].BlockID, c.BlockID = planIssue+"/plan-md#a@1", planIssue+"/plan-md#c@1"
+		}
+		tasks = append(tasks, c)
+		steps = append(steps, PlanStep{Issue: planIssue, Generation: gen, Task: "c", Position: 1, Role: role, Type: plan.Type(typ)})
+		putPlan(t, tx, v, tasks, steps)
+	}
+	startRole := func(tx pgx.Tx, task TaskID, role, id string) Run {
+		t.Helper()
+		run, err := records.StartRun(ctx, tx, task, place, RunStart{
+			Claim: claim.Token("legion-legion-legion-208-" + role), StartedAt: planGivenAt,
+			Entry: RunEntry{Entry: 8}, Record: func(StepRef) StepRecord { return StepRecord{ID: id, Role: role} },
+		})
+		must(t, err)
+		return run
+	}
+	const oldStep, newStep = "16aee37d-b058-49b3-98a4-164ed7e6467a", "b2f976d1-52fa-4b01-ac1f-159d42029802"
+	inTx(t, st, func(tx pgx.Tx) {
+		must(t, writeIssue(ctx, tx, records, issue))
+		keepPlan(tx, 1, "tester", "testing")
+		task := taskOf(t, tx, planIssue, gen, "c").ID
+		before := startRole(tx, task, "tester", oldStep)
+		evidence := Attestation{Issue: planIssue, Generation: gen, Task: "a",
+			Attester: "c", Position: 1, Entry: 8, Attempt: 1, SourceHead: "source", ReadHead: "joined", Verdict: "pass"}
+		must(t, records.PutAttestation(ctx, tx, evidence))
+		var first string
+		must(t, tx.QueryRow(ctx, `select payload->>'step' from outbox where kind = $1`, string(OutboxKindAttestationRecord)).Scan(&first))
+		if first != oldStep {
+			t.Fatalf("the tester published step %q, want %q before the plan edit", first, oldStep)
+		}
+		_, err := tx.Exec(ctx, `delete from outbox where kind = $1`, string(OutboxKindAttestationRecord))
+		must(t, err)
+		end(t, tx, before.Ref)
+		must(t, records.StopTask(ctx, tx, task, "replace the tester"))
+		keepPlan(tx, 2, "reviewer", "review")
+		var upgraded string
+		must(t, tx.QueryRow(ctx, `delete from outbox where kind = $1 and payload->>'attester_block_id' = $2
+			returning payload->>'step'`, string(OutboxKindAttestationRecord), planIssue+"/plan-md#c@1").Scan(&upgraded))
+		if upgraded != oldStep {
+			t.Fatalf("identifying the legacy task changed the tester's step from %q to %q", oldStep, upgraded)
+		}
+		after := startRole(tx, taskOf(t, tx, planIssue, gen, "c").ID, "reviewer", newStep)
+		if before.Entry != after.Entry || before.Ref.Position() != after.Ref.Position() || before.Kept.ID == after.Kept.ID || before.Role == after.Role {
+			t.Fatalf("did not create a role-local entry collision: before %+v, after %+v", before, after)
+		}
+		for _, replay := range []struct {
+			name  string
+			queue func()
+		}{
+			{"boot", func() { _, err := records.QueueOpenAttestations(ctx, tx, issue.Project); must(t, err) }},
+			{"carry", func() { must(t, records.CarryPlan(ctx, tx, planIssue, gen, gen+1, true)) }},
+		} {
+			replay.queue()
+			var step, targetBlock, attesterBlock string
+			must(t, tx.QueryRow(ctx, `select payload->>'step', payload->>'task_block_id', payload->>'attester_block_id'
+				from outbox where kind = $1`, string(OutboxKindAttestationRecord)).Scan(&step, &targetBlock, &attesterBlock))
+			if step != oldStep || targetBlock != planIssue+"/plan-md#a@1" || attesterBlock != planIssue+"/plan-md#c@1" {
+				t.Errorf("%s sent %q for (%q, %q), want the tester's step for the unchanged task identities", replay.name, step, targetBlock, attesterBlock)
+			}
+			_, err := tx.Exec(ctx, `delete from outbox where kind = $1`, string(OutboxKindAttestationRecord))
+			must(t, err)
+		}
+		evidence.Verdict, evidence.Attempt = "read", 2
+		must(t, records.PutAttestation(ctx, tx, evidence))
+		current, err := records.Attestations(ctx, tx, planIssue, gen)
+		must(t, err)
+		if len(current) != 1 || current[0].Verdict != "read" || current[0].Step != newStep {
+			t.Fatalf("the reviewer reported its verdict and got %+v, want read with the reviewer's own step %q", current, newStep)
+		}
+	})
+}
+
+// A run carried into a later generation gives its verdict there, a generation it did not start in.
+// The verdict names that run's step record, read from the generation the run started in, and so
+// does the row queued onto Dispatch. Its control: the lookup read in the verdict's generation alone,
+// under which the verdict names no step record and Dispatch never holds it.
+func TestACarriedRunsVerdictNamesItsStepRecord(t *testing.T) {
+	t.Parallel()
+	st, records, ctx := migratedStore(t), NewStore(), t.Context()
+	issue := issueFixture(planIssue)
+	gen := issue.Generation
+	place := TaskPlace{Kind: PlaceStep, Position: 1}
+	v, tasks, steps := ownersPlan(planIssue, gen, 1, planOwner, planGivenAt)
+	tasks = append(tasks, PlanTask{Issue: planIssue, Generation: gen, Task: "c", PlanVersion: 1, Needs: []string{"a"}, State: TaskRunning, Place: place})
+	steps = append(steps, PlanStep{Issue: planIssue, Generation: gen, Task: "c", Position: 1, Role: "tester", Type: "testing"})
+	const step = "7d0c6a52-3a8e-4f5b-9c61-2e4b8f0d1a93"
+	inTx(t, st, func(tx pgx.Tx) {
+		must(t, writeIssue(ctx, tx, records, issue))
+		putPlan(t, tx, v, tasks, steps)
+		run, err := records.StartRun(ctx, tx, taskOf(t, tx, planIssue, gen, "c").ID, place, RunStart{
+			Claim: claim.Token("legion-legion-legion-208-tester"), StartedAt: planGivenAt,
+			Entry: RunEntry{Entry: 8}, Record: func(StepRef) StepRecord { return StepRecord{ID: step, Role: "tester"} },
+		})
+		must(t, err)
+		must(t, records.CarryPlan(ctx, tx, planIssue, gen, gen+1, true))
+		must(t, records.PutAttestation(ctx, tx, Attestation{Issue: planIssue, Generation: gen + 1, Task: "a", Attester: "c", Position: 1,
+			Entry: run.Entry.Entry, Attempt: 1, SourceHead: "source", ReadHead: "joined", Verdict: "pass", Step: run.Kept.ID}))
+		current, err := records.Attestations(ctx, tx, planIssue, gen+1)
+		must(t, err)
+		var queued string
+		must(t, tx.QueryRow(ctx, `select payload->>'step' from outbox where kind = $1 and (payload->>'generation')::bigint = $2`,
+			string(OutboxKindAttestationRecord), int64(gen+1)).Scan(&queued))
+		if len(current) != 1 || current[0].Step != step || queued != step {
+			t.Fatalf("the carried run's verdict = %+v, queued step %q; want both to name the run's step record %s", current, queued, step)
+		}
+	})
+}
+
 // The boot queues the write onto Dispatch of each attestation an open issue of the project holds at
-// its current generation that no queued row already writes: an attestation an earlier release
-// wrote, which queued no row, reaches Dispatch without its step running again. An attestation of an
-// earlier generation, of a done issue or of another project's issue is not queued, and a second
+// its current generation that names its step record and that no queued row already writes: an
+// attestation whose row left the queue reaches Dispatch again without its step running again. A row
+// that names no step record, as an earlier release wrote it, stays local, and so does an
+// attestation of an earlier generation, of a done issue or of another project's issue. A second
 // boot while the first boot's row is still queued queues nothing more. Once that row has gone, a
 // later boot queues it again, which Dispatch takes as the fact it holds.
 func TestTheBootQueuesTheAttestationsOfOpenRuns(t *testing.T) {
@@ -106,10 +227,13 @@ func TestTheBootQueuesTheAttestationsOfOpenRuns(t *testing.T) {
 	ctx, records := context.Background(), NewStore()
 	open, done, other := issueFixture(planIssue), issueFixture("LEGION-301"), issueFixture("OTHER-9")
 	other.Project = "OTHER"
-	earlier := func(issue Issue, generation uint64) Attestation {
+	const step = "0b5e5a3e-8a43-4d2c-9a4e-3f1d1d2a7b10"
+	unqueued := func(issue Issue, generation uint64) Attestation {
 		return Attestation{Issue: issue.Key, Generation: generation, Task: "a", Attester: "c", Position: 1, Entry: 2, Attempt: 1,
-			SourceHead: "implementation-a", ReadHead: "joined-a", Verdict: "pass"}
+			SourceHead: "implementation-a", ReadHead: "joined-a", Verdict: "pass", Step: step}
 	}
+	stepless := unqueued(open, open.Generation)
+	stepless.Position, stepless.Step = 2, ""
 	// Each attestation's issue and generation holds a plan of tasks a and c, c's tester at place 1,
 	// as an attestation's row requires (task_attestations' foreign key to its plan's tasks).
 	seedPlan := func(tx pgx.Tx, key string, generation uint64) {
@@ -132,10 +256,12 @@ func TestTheBootQueuesTheAttestationsOfOpenRuns(t *testing.T) {
 		}{{open.Key, open.Generation}, {open.Key, open.Generation - 1}, {done.Key, done.Generation}, {other.Key, other.Generation}} {
 			seedPlan(tx, plan.key, plan.generation)
 		}
-		// What an earlier release wrote: the rows, and no outbox row for any of them.
-		for _, a := range []Attestation{earlier(open, open.Generation), earlier(open, open.Generation-1), earlier(done, done.Generation), earlier(other, other.Generation)} {
-			_, err := tx.Exec(ctx, `insert into task_attestations (issue, generation, task, attester, position, entry, attempt, source_head, read_head, verdict, report)
-				values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'')`, a.Issue, int64(a.Generation), a.Task, a.Attester, a.Position, a.Entry, a.Attempt, a.SourceHead, a.ReadHead, a.Verdict)
+		// Rows with no outbox row: four that name their run, and one of the open issue's current
+		// generation that names none.
+		for _, a := range []Attestation{unqueued(open, open.Generation), unqueued(open, open.Generation-1), unqueued(done, done.Generation),
+			unqueued(other, other.Generation), stepless} {
+			_, err := tx.Exec(ctx, `insert into task_attestations (issue, generation, task, attester, position, entry, attempt, source_head, read_head, verdict, report, step_id)
+				values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'',$11)`, a.Issue, int64(a.Generation), a.Task, a.Attester, a.Position, a.Entry, a.Attempt, a.SourceHead, a.ReadHead, a.Verdict, a.Step)
 			must(t, err)
 		}
 	})

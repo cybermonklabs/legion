@@ -1097,9 +1097,9 @@ type Store interface {
 	// UnprovedSignOffs counts unfinished issues of project with an unproved sign-off.
 	UnprovedSignOffs(ctx context.Context, tx pgx.Tx, project string) (int64, error)
 	// QueueOpenAttestations queues the write onto Dispatch of each attestation an open issue of
-	// project holds at its current generation that no queued row already writes, and answers how
-	// many it queued (Postgres.QueueOpenAttestations): the boot's send of what an earlier release
-	// wrote and queued no row of.
+	// project holds at its current generation that names its step record and that no queued row
+	// already writes, and answers how many it queued (Postgres.QueueOpenAttestations): the boot's
+	// send again of what left the queue.
 	QueueOpenAttestations(ctx context.Context, tx pgx.Tx, project string) (int, error)
 	// OpenStep is the open run of a step of issue at generation, of task where task is not "",
 	// whose start wrote the latest moment, of the several an issue can have open (Postgres.OpenStep),
