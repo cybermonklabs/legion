@@ -15,6 +15,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -416,10 +417,12 @@ func TestAnUnknownAnswerReadsTheBaseBatchAgainOnTheLadder(t *testing.T) {
 		follows[0]["wait"] != float64(2*readRigWait) || follows[0]["answered"] != string(record.MergeStateBlocked) || follows[0]["head"] != "head-86" {
 		t.Fatalf("the reads after the climb logged %v, want one for CAPTURE-1, after twice the ladder's wait, answering blocked", follows)
 	}
+	// The batch's one ladder has returned, so it queries no more: the batch has ended, and a ladder
+	// that kept reading on climbBase's or baseFollowWait's timers would not return.
 	mark := rig.queries.Load()
-	time.Sleep(2 * mergeStateFollowWaits * readRigWait)
-	if got := rig.queries.Load(); got != mark {
-		t.Fatalf("GitHub was queried %d times after the batch ended, want none", got-mark)
+	laddersReturned(t, "the ladder of main's batch to return")
+	if got := rig.queries.Load(); got != mark || !rig.ended() {
+		t.Fatalf("GitHub was queried %d times after the batch ended (ended %t), want none", got-mark, rig.ended())
 	}
 }
 
@@ -779,9 +782,10 @@ func TestAOneReadWhoseQueryReadNothingIsMadeByTheNextQuery(t *testing.T) {
 
 			pushOntoMain(t, pool, rig.w, "main-2")
 			testwait.Eventually(t, "the batch to end", rig.ended)
-			time.Sleep(2 * mergeStateFollowWaits * rig.w.mergeStateWait())
-			if got := rig.queries.Load(); got != 2 {
-				t.Fatalf("GitHub was queried %d times, want twice: the first read nothing of the pull request, the second was its one read", got)
+			// The batch's one ladder has returned, so no query of it can come after this count.
+			laddersReturned(t, "the ladder of main's batch to return")
+			if got := rig.queries.Load(); got != 2 || !rig.ended() {
+				t.Fatalf("GitHub was queried %d times (the batch ended %t), want twice: the first read nothing of the pull request, the second was its one read", got, rig.ended())
 			}
 			if got := recordedPull(t, pool, "CAPTURE-1").MergeState; got != record.MergeStateUnknown {
 				t.Fatalf("the record holds merge state %s, want unknown from the second query", got)
@@ -965,63 +969,68 @@ func TestAHeadHandedOverIsReadOnItsOwnLadder(t *testing.T) {
 // A batch's wake only has its follow's wait look again whether a climb was asked, nothing is owed,
 // or a read falls due sooner: a wake whose request a ladder already took up leaves the wait
 // waiting for the read it waited for, a climb asked ends it at once, and the ladder goes on while
-// anything is owed, with no request standing, ending only once nothing is.
+// anything is owed, with no request standing, ending only once nothing is. The runtime has no
+// pool and no server, and no ladders' clock is set, so baseFollowWait waits on the real one
+// (ladderClock, legionclock.Real): the test runs in a synctest bubble, so the goroutine's wait / 4
+// and the follow's wait are on the bubble's clock.
 func TestAWakeAloneEndsNoFollowWhileAPullRequestIsOwed(t *testing.T) {
 	t.Parallel()
-	w := readRuntime(nil, "", quietLogger())
-	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
-	repo := ghrepo.MustParse("acme/widgets")
-	key := baseReadKey(repo, "main")
-	const wait = 100 * time.Millisecond
-	due := func() {
-		w.mergeStateMu.Lock()
-		defer w.mergeStateMu.Unlock()
-		if w.baseReads == nil {
-			w.baseReads = map[string]*baseRead{key: {repo: repo, base: "main", wake: make(chan struct{}, 1), owed: map[pullRead]baseOwed{}}}
-			w.baseReadOf = map[pullRead]string{}
+	synctest.Test(t, func(t *testing.T) {
+		w := readRuntime(nil, "", quietLogger())
+		ctx, cancel := context.WithCancel(context.Background())
+		t.Cleanup(cancel)
+		repo := ghrepo.MustParse("acme/widgets")
+		key := baseReadKey(repo, "main")
+		const wait = 100 * time.Millisecond
+		due := func() {
+			w.mergeStateMu.Lock()
+			defer w.mergeStateMu.Unlock()
+			if w.baseReads == nil {
+				w.baseReads = map[string]*baseRead{key: {repo: repo, base: "main", wake: make(chan struct{}, 1), owed: map[pullRead]baseOwed{}}}
+				w.baseReadOf = map[pullRead]string{}
+			}
+			w.baseAsks++
+			w.baseReads[key].owed[ownWork("CAPTURE-1")] = baseOwed{head: "head-86", asked: w.baseAsks, wait: wait, due: time.Now().UTC().Add(wait)}
+			w.baseReadOf[ownWork("CAPTURE-1")] = key
 		}
-		w.baseAsks++
-		w.baseReads[key].owed[ownWork("CAPTURE-1")] = baseOwed{head: "head-86", asked: w.baseAsks, wait: wait, due: time.Now().UTC().Add(wait)}
-		w.baseReadOf[ownWork("CAPTURE-1")] = key
-	}
-	waited := func() (bool, time.Duration) {
-		t.Helper()
-		start := time.Now()
-		read := w.baseFollowWait(ctx, key)
-		return read, time.Since(start)
-	}
+		waited := func() (bool, time.Duration) {
+			t.Helper()
+			start := time.Now()
+			read := w.baseFollowWait(ctx, key)
+			return read, time.Since(start)
+		}
 
-	due()
-	nudge(w.baseReads[key].wake)
-	if read, took := waited(); !read || took < wait*9/10 {
-		t.Fatalf("with a wake whose request was taken up, the follow's wait answered read %t after %s, want a read when the pull request falls due, %s on", read, took, wait)
-	}
-	if climb, goes := w.baseLadderNext(ctx, key); !goes || climb {
-		t.Fatalf("with a pull request owed and no request standing the ladder goes on %t, climbing %t; want it to follow on", goes, climb)
-	}
-	due()
-	go func() {
-		time.Sleep(wait / 4)
-		w.queueBaseReads(repo, "main", []baseRequest{{pull: ownWork("CAPTURE-3")}}, true)
-	}()
-	if read, took := waited(); read || took >= wait {
-		t.Fatalf("with a climb asked during it, the follow's wait answered read %t after %s, want it ended before its %s", read, took, wait)
-	}
-	if climb, goes := w.baseLadderNext(ctx, key); !goes || !climb {
-		t.Fatalf("with a climb asked the ladder goes on %t, climbing %t; want it to climb", goes, climb)
-	}
-	w.mergeStateMu.Lock()
-	for _, issue := range []string{"CAPTURE-1", "CAPTURE-3"} {
-		w.leaveBaseLocked(ownWork(issue))
-	}
-	w.mergeStateMu.Unlock()
-	if _, goes := w.baseLadderNext(ctx, key); goes {
-		t.Fatalf("with nothing owed the ladder goes on, want it ended")
-	}
-	if running, _ := ladders(w); running != 0 {
-		t.Fatalf("%d ladders are marked running after the batch ended, want none", running)
-	}
+		due()
+		nudge(w.baseReads[key].wake)
+		if read, took := waited(); !read || took < wait*9/10 {
+			t.Fatalf("with a wake whose request was taken up, the follow's wait answered read %t after %s, want a read when the pull request falls due, %s on", read, took, wait)
+		}
+		if climb, goes := w.baseLadderNext(ctx, key); !goes || climb {
+			t.Fatalf("with a pull request owed and no request standing the ladder goes on %t, climbing %t; want it to follow on", goes, climb)
+		}
+		due()
+		go func() {
+			time.Sleep(wait / 4)
+			w.queueBaseReads(repo, "main", []baseRequest{{pull: ownWork("CAPTURE-3")}}, true)
+		}()
+		if read, took := waited(); read || took >= wait {
+			t.Fatalf("with a climb asked during it, the follow's wait answered read %t after %s, want it ended before its %s", read, took, wait)
+		}
+		if climb, goes := w.baseLadderNext(ctx, key); !goes || !climb {
+			t.Fatalf("with a climb asked the ladder goes on %t, climbing %t; want it to climb", goes, climb)
+		}
+		w.mergeStateMu.Lock()
+		for _, issue := range []string{"CAPTURE-1", "CAPTURE-3"} {
+			w.leaveBaseLocked(ownWork(issue))
+		}
+		w.mergeStateMu.Unlock()
+		if _, goes := w.baseLadderNext(ctx, key); goes {
+			t.Fatalf("with nothing owed the ladder goes on, want it ended")
+		}
+		if running, _ := ladders(w); running != 0 {
+			t.Fatalf("%d ladders are marked running after the batch ended, want none", running)
+		}
+	})
 }
 
 // A move of a pull request to the batch of the base it is on now (moveBase) is decided on a read
@@ -1300,7 +1309,12 @@ func TestA200SecondaryLimitHoldsTheInstallationBeforeAnySplit(t *testing.T) {
 			defer gate.mu.Unlock()
 			return time.Until(gate.hold) > 55*time.Second
 		})
-		time.Sleep(300 * time.Millisecond)
+		// The ladder's next query waits in the installation's gate: every query of the read that met
+		// the limit, a split query or a later chunk among them, was made on the same goroutine before
+		// that wait, so each is counted by now.
+		testwait.Eventually(t, "the ladder's next query to wait in the installation's gate", func() bool {
+			return slices.ContainsFunc(ownLadders(), waitsInGate.MatchString)
+		})
 		if got := rig.queries.Load(); got != 1 {
 			t.Fatalf("GitHub was queried %d times, want once: the message alone holds the installation a minute", got)
 		}
