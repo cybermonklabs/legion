@@ -255,6 +255,7 @@ go_test(
         "design_news_outside_text_test.go",
         "design_news_queue_test.go",
         "design_news_test.go",
+        "direct_review_test.go",
         "dropped_settlement_test.go",
         "earlier_owner_plan_test.go",
         "earlier_owner_scope_test.go",
