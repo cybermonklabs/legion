@@ -97,13 +97,12 @@ const githubPublishAction = "github publish"
 // shorten it.
 var githubRoomWait = 5 * time.Second
 
-// githubBodyDeadline bounds how long, from the handler's start, the route reads a delivery's body,
-// and githubHandleDeadline how long after that the handler has to verify, record, publish and
-// answer. The listener's server gives every route 10 s from the request's start to read it, and
-// 10 s from the end of its header to answer it, which a body of several megabytes sent through a
-// proxy can need more than: the read fails, its refusal cannot be written, and the delivery is
-// lost. At these bounds a body read in 60 s is kept: 10 MB at about 170 KB/s, the whole 25 MB cap
-// at about 440 KB/s.
+// githubBodyDeadline bounds how long the route reads a delivery's body. githubHandleDeadline
+// bounds the work after the body has been read and, together with githubBodyDeadline, caps the
+// lifetime of the connection. The listener's server gives every route 10 s from the request's
+// start to read it and 10 s from the end of its headers to answer it. A large body sent through
+// a proxy can take longer: at 60 s the route can read 10 MB at about 170 KB/s, or its whole 25 MB
+// cap at about 440 KB/s.
 //
 // The bounds are absolute, so they also cap what a sender that stalls can hold: its one connection
 // for up to about 70 s (the server's 10 s for the header, then githubBodyDeadline), at most twice
@@ -113,14 +112,17 @@ var githubRoomWait = 5 * time.Second
 // githubRoomWait with a 503, or at this deadline with a 400 when that comes first.
 // They are variables so a test can shorten them.
 //
-// The records and publishes run under the request's own context, with the write deadline as its
-// deadline, so they end when GitHub drops the delivery (it waits 10 s for an answer) and never run
-// past the moment their answer could still be written. Each record is also held to the CI store's
-// own wait (cistore.RecordWait, 4 s: two 2 s write budgets), and each publish to the bus's 5 s.
+// Records and publishes also end with the request, and keep their own bus and store limits.
+// The route ends its work before the socket write deadline so it can answer 503 if those calls
+// have not returned.
 var (
 	githubBodyDeadline   = 60 * time.Second
 	githubHandleDeadline = 15 * time.Second
 )
+
+// githubResponseWriteReserve leaves the same half second as the Slack route to handle a bus
+// timeout, log it and flush the short HTTP failure response.
+const githubResponseWriteReserve = 500 * time.Millisecond
 
 // GitHubHandler returns the HTTP handler for GitHub webhook events, which reads its bodies against
 // bodies, the listener's one body budget. verdictAppID is the verdict App's id: a `tester` or
@@ -142,11 +144,13 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 			return
 		}
 		start := time.Now()
-		extendDeadlines(w, start)
+		readBy := start.Add(githubBodyDeadline)
+		writeBy := readBy.Add(githubHandleDeadline)
+		extendDeadlines(w, readBy, writeBy)
 		counted := &countingReader{r: r.Body}
 		// The connection's read deadline ends a read that is waiting on the sender, and this one a
 		// wait for room in the budget, which reads nothing from the connection.
-		ctx, cancel := context.WithDeadline(r.Context(), start.Add(githubBodyDeadline))
+		ctx, cancel := context.WithDeadline(r.Context(), readBy)
 		defer cancel()
 		body, release, err := bodies.ReadBody(ctx, w, r, counted, githubMaxBody, githubRoomWait)
 		defer release()
@@ -155,6 +159,10 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 				r.Header.Get("X-GitHub-Delivery"), r.Header.Get("X-GitHub-Event"), r.ContentLength,
 				counted.n, time.Since(start).Round(time.Millisecond), err)
 			return
+		}
+		workBy := time.Now().Add(githubHandleDeadline)
+		if latest := writeBy.Add(-githubResponseWriteReserve); latest.Before(workBy) {
+			workBy = latest
 		}
 		delivery := r.Header.Get("X-GitHub-Delivery")
 		event := r.Header.Get("X-GitHub-Event")
@@ -197,8 +205,7 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 				targetType, targetID,
 				delivery, event)
 		}
-		// Records and publishes end with the request and at its write deadline (extendDeadlines).
-		answer, cancelAnswer := context.WithDeadline(r.Context(), start.Add(githubBodyDeadline+githubHandleDeadline))
+		answer, cancelAnswer := context.WithDeadline(r.Context(), workBy)
 		defer cancelAnswer()
 		// One line for each topic the publisher put an envelope on, its copy under a renamed
 		// repository's former name included: which App's webhook delivered which event under which
@@ -434,17 +441,17 @@ func mergeGroupFields(payload string) string {
 		group.HeadSHA, group.HeadRef, group.BaseSHA, group.BaseRef, group.Reason)
 }
 
-// extendDeadlines moves this request's connection deadlines from the server's to the route's own,
-// counted from start. A ResponseWriter that has no connection (a test's recorder) has none to move.
-func extendDeadlines(w http.ResponseWriter, start time.Time) {
+// extendDeadlines moves this request's connection deadlines from the server's to the route's own.
+// A ResponseWriter that has no connection (a test's recorder) has none to move.
+func extendDeadlines(w http.ResponseWriter, readBy, writeBy time.Time) {
 	rc := http.NewResponseController(w)
 	for _, set := range []struct {
 		name string
 		fn   func(time.Time) error
 		at   time.Time
 	}{
-		{"read", rc.SetReadDeadline, start.Add(githubBodyDeadline)},
-		{"write", rc.SetWriteDeadline, start.Add(githubBodyDeadline + githubHandleDeadline)},
+		{"read", rc.SetReadDeadline, readBy},
+		{"write", rc.SetWriteDeadline, writeBy},
 	} {
 		if err := set.fn(set.at); err != nil && !errors.Is(err, http.ErrNotSupported) {
 			log.Printf("WARN github %s deadline not extended: %v", set.name, err)
