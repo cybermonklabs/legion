@@ -53,12 +53,11 @@ export type IssueRoute =
 
 /** `project` is the bare `/projects/:key`, which opens on `architecture` when the project has
  *  an architecture source and on `issues` otherwise (`ProjectPage`'s open-on rule); the Issues
- *  tab and its `?label=`/`?status=`/`?q=` filter URLs live at `/issues`. */
+ *  tab and its `?label=`/`?status=`/`?q=` filter URLs live at `/issues`. Each other kind but
+ *  `document` is a tab of the project page at the path segment it names. */
 export type ProjectRoute =
   | { kind: "project"; project: string }
-  | { kind: "architecture"; project: string }
-  | { kind: "issues"; project: string }
-  | { kind: "documents"; project: string }
+  | { kind: ProjectTab; project: string }
   | ({
       kind: "document";
       project: string;
@@ -68,6 +67,17 @@ export type ProjectRoute =
     } & BlockTarget);
 
 export type DispatchRoute = IssueRoute | ProjectRoute;
+
+/** Every tab of the project page, each the path segment that opens it (`/projects/<KEY>/<tab>`),
+ *  in the order the page lists them. */
+export const PROJECT_TABS = [
+  "architecture",
+  "issues",
+  "documents",
+  "delivery",
+  "pipeline",
+] as const;
+export type ProjectTab = (typeof PROJECT_TABS)[number];
 export type ProjectDocumentRoute = Extract<ProjectRoute, { kind: "document" }>;
 
 /** The four dimensions whose chosen values are comma lists in the address. */
@@ -325,14 +335,9 @@ export function parseProjectPath(pathname: string, search = ""): ProjectRoute | 
   if (target === undefined) {
     return { kind: "project", project };
   }
-  if (target === "architecture") {
-    return { kind: "architecture", project };
-  }
-  if (target === "issues") {
-    return { kind: "issues", project };
-  }
-  if (target === "documents") {
-    return { kind: "documents", project };
+  const tab = PROJECT_TABS.find((candidate) => candidate === target);
+  if (tab !== undefined) {
+    return { kind: tab, project };
   }
   const document = target.match(/^documents\/([^/?#\s]+)$/);
   if (document === null) {
@@ -417,7 +422,7 @@ export function buildProjectPath(route: ProjectRoute): string {
   if (route.kind === "project") {
     return project;
   }
-  if (route.kind === "architecture" || route.kind === "issues" || route.kind === "documents") {
+  if (route.kind !== "document") {
     return `${project}/${route.kind}`;
   }
   const document = `${project}/documents/${encodeURIComponent(route.slug)}`;

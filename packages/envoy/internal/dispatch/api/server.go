@@ -57,6 +57,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -442,6 +443,12 @@ type Deps struct {
 	// PARENT_STATUS_CONFLICT, and a reopen moves the closed issues above it to in_progress
 	// (parent_status_rule.go). The zero value holds in no project.
 	ParentStatusRule ParentStatusRule
+	// Telemetry reads the event store's views: the Legion board's numbers and each project's
+	// Delivery and Pipeline numbers (cmd/dispatch: DISPATCH_CLICKHOUSE_READ_USER beside
+	// DISPATCH_CLICKHOUSE_URL; telemetry.NewReader). Nil, a deployment with no ClickHouse or no read
+	// user, shows current state alone and says "telemetry not configured" where the numbers would be
+	// (telemetryStatusOf).
+	Telemetry *telemetry.Reader
 	// Logger is where the server writes the lines it writes through log: each request's access-log
 	// line and the one debug line of a request its client closed (accesslog.HandlerOn), the mention
 	// sender's lines (startMentionSender), and every line of each route, loop and helper that calls
@@ -670,6 +677,8 @@ type DepsInput struct {
 	Clock clock.Clock
 	// ParentStatusRule is DISPATCH_PARENT_STATUS_RULE_PROJECTS; see Deps.ParentStatusRule.
 	ParentStatusRule ParentStatusRule
+	// Telemetry reads the event store's views; nil reads none. See Deps.Telemetry.
+	Telemetry *telemetry.Reader
 	// Logger is where the server writes its lines; see Deps.Logger. Nil is the default logger as
 	// it is at each line.
 	Logger *slog.Logger
@@ -814,6 +823,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		DashboardAssets:          input.DashboardAssets,
 		Clock:                    input.Clock,
 		ParentStatusRule:         input.ParentStatusRule,
+		Telemetry:                input.Telemetry,
 		Logger:                   input.Logger,
 
 		CheckStatesCurrentHeadExpiry: input.CheckStatesCurrentHeadExpiry,
@@ -831,6 +841,9 @@ type server struct {
 	deps           Deps
 	goingRunEvents *GoingRunEventSignal
 	goingReaders   goingRunReaders
+	// telemetry is Deps.Telemetry, the reads of the event store's views, nil where the deployment
+	// configures none; each read takes a Scope of one project for one caller (telemetryScope).
+	telemetry *telemetry.Reader
 	// searchItemsFilled holds that the search items fill has finished, once a search has read it
 	// so (searchItemsReady): a finished fill stays finished, so no later search reads it again.
 	searchItemsFilled atomic.Bool
@@ -1262,7 +1275,7 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	}
 	memory := memorybudget.Limit()
 	s := &server{
-		deps: deps, lifetime: lifetime,
+		deps: deps, lifetime: lifetime, telemetry: deps.Telemetry,
 		listAnswers:  newListAnswerCache(memorybudget.Share(memory, listAnswerCacheBytes, memorybudget.Ceiling)),
 		commentLists: newCommentListCache(memorybudget.Share(memory, commentListCacheBytes, memorybudget.Ceiling)),
 		rosters: rosterCache{

@@ -418,13 +418,14 @@ Sign in, then open **Settings**:
   together. Saving checks that the GitHub App can read the repository.
 - **Delivery timeline**: name the repository that deploys, its deploy and pull-request-check
   workflows, the job whose success is a production deploy, and whose merged pull requests count.
-  Three job names are optional and feed the [Pipeline](/legion/dispatch/delivery/#pipeline) page:
+  Three job names are optional and feed `GET /api/v2/delivery/pipeline`
+  ([Delivery](/legion/dispatch/delivery/#a-projects-delivery-and-pipeline-tabs)):
   the deploy workflow's staging end-to-end job and staging deploy job (each left empty when the
-  pipeline has no such step, and the page then omits its card), and the PR-checks workflow's
-  roll-up job, which only reports the other jobs' result and which the failing-jobs table leaves
-  out. Saving checks that the GitHub App can read the repository. Until it is set, the
+  pipeline has no such step, and the route then answers no timing for it), and the PR-checks
+  workflow's roll-up job, which only reports the other jobs' result and which the failing-jobs
+  list leaves out. Saving checks that the GitHub App can read the repository. Until it is set, the
   [Delivery](/legion/dispatch/delivery/) page shows the same form. Every save, of any field,
-  starts the delivery import over: what is already stored stays on both pages, the freshness line
+  starts the delivery import over: what is already stored stays on the page, the freshness line
   reads "never checked" until the next five-minute pass, that pass lists the last 28 days from
   GitHub again, and two re-listings walk those 28 days a day per pass, about 28 passes in all:
   one of each run's branch and event, and one of each deploy run's creation time, which decides

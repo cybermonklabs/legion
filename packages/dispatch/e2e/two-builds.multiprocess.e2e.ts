@@ -669,6 +669,18 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       url: "/projects/CORE/documents",
     },
     {
+      // The tab draws its region whatever its read answers: telemetry not configured on a stack
+      // with no telemetry store, or the read's failure.
+      route: "/projects/:key/delivery",
+      shows: (page) => [page.getByRole("region", { name: "Project delivery" })],
+      url: "/projects/CORE/delivery",
+    },
+    {
+      route: "/projects/:key/pipeline",
+      shows: (page) => [page.getByRole("region", { name: "Project pipeline" })],
+      url: "/projects/CORE/pipeline",
+    },
+    {
       loads: ["editor"],
       route: "/projects/:key/documents/:slug",
       shows: (page) => openDocument(page, shown.document),
@@ -695,7 +707,6 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       ],
       url: `/delivery?${deliveryWindow}`,
     },
-    { route: "/pipeline", shows: (page) => [heading(page, "Pipeline")], url: "/pipeline" },
     {
       // The walk is signed in as alice (`signIn` below), and alice is who `seedEveryRoute`
       // writes the issue's comment as (e2e/api.ts's default author), so her page lists that

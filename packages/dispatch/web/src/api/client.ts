@@ -2061,6 +2061,26 @@ export class DispatchApiClient {
     return this.read("/api/v1/projects/{key}/asks/waiting-count", { key });
   }
 
+  /** `GET /api/v2/projects/{key}/delivery`: the project's lead times and CI runs over the window
+   *  `from` to `to` (RFC 3339, `to` exclusive), each number as Dispatch's telemetry views compute
+   *  it. With no window Dispatch reads the last 7 days. A project the caller cannot see is 404
+   *  `PROJECT_NOT_FOUND`. */
+  getProjectDelivery(key: string, window?: { readonly from: string; readonly to: string }) {
+    return this.read(
+      "/api/v2/projects/{key}/delivery",
+      { key },
+      window === undefined ? {} : { from: window.from, to: window.to }
+    );
+  }
+
+  /** `GET /api/v2/projects/{key}/pipeline`: the project's CI runs, slowest and failing jobs and
+   *  lead times over the seven UTC days ending on `at`'s day (RFC 3339; now when absent), each
+   *  number as Dispatch's telemetry views compute it. A project the caller cannot see is 404
+   *  `PROJECT_NOT_FOUND`. */
+  getProjectPipeline(key: string, at?: string) {
+    return this.read("/api/v2/projects/{key}/pipeline", { key }, at === undefined ? {} : { at });
+  }
+
   /** `GET /api/v1/me/asks/by-session`: for each session that wrote an ask the Inbox lists, its
    *  asks waiting on the caller, its asks whose turn is the agent's and the keys of the issues
    *  its asks are on, ordered by session id, and no ask row: what the Agents page and a machine

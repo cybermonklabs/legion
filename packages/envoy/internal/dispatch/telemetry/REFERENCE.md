@@ -48,7 +48,7 @@ A select of `events.bus_in` can answer no row, so `legion_bus_writer` may select
 Every view of the store runs as its definer, the login the migrations ran as (`DEFINER = CURRENT_USER SQL SECURITY DEFINER`): each materialized view inserts, and each view reads, with that login's rights.
 
 - `legion_bus_writer`, the reader's role, may insert into `events.bus_in` and select from it, and nothing else.
-- `legion_reader`, which every tailnet member reads as, reads `events.legion_schema_versions`, and every lane only through its view: `events.dispatch_events_public`, `events.dispatch_records_public`, `events.legion_state_events_public`, `events.legion_worker_events_public`, `events.envoy_delivery_ends_public`, `events.github_deliveries_public`, `events.ci_jobs_public`, `events.ci_runs_public`, `events.ci_markers_public`, and `events.bus_freshness`; the views of GitHub API use, `events.github_use_hourly`, `events.github_refused_hourly`, `events.github_quota` and `events.github_holds`, which leave out the messages of a project not marked public; `events.github_rate_malformed`, which counts the malformed `github_rate` messages of no project and of a project marked public, and names no project; each issue's timeline only through the `_public` view of each timeline view (see "Each issue's timeline"); and the document versions, prompts, sessions' releases and blockers' waits only through the `_public` view of each (see "Document versions, prompts, releases and blockers"). It reads neither `events.bus`, `events.bus_in`, the tables behind those views, `events.dispatch_events_history`, `events.github_rate`, the timeline's tables (`events.issue_facts`, `events.pull_request_credit_events`, `events.pull_request_credits`, `events.project_default_assignees`, `events.pull_request_facts`, `events.pull_request_deliveries`, `events.timeline_changes`, `events.issue_timeline_rows`), the timeline views themselves, the views those `_public` views read, `events.project_visibility`, `events.project_visibility_ranked`, `events.public_projects` nor `events.private_repositories`.
+- `legion_reader`, which every tailnet member reads as, reads `events.legion_schema_versions`, and every lane only through its view: `events.dispatch_events_public`, `events.dispatch_records_public`, `events.legion_state_events_public`, `events.legion_worker_events_public`, `events.envoy_delivery_ends_public`, `events.github_deliveries_public`, `events.ci_jobs_public`, `events.ci_runs_public`, `events.ci_markers_public`, and `events.bus_freshness`; the views of GitHub API use, `events.github_use_hourly`, `events.github_refused_hourly`, `events.github_quota` and `events.github_holds`, which leave out the messages of a project not marked public; `events.github_rate_malformed`, which counts the malformed `github_rate` messages of no project and of a project marked public, and names no project; each issue's timeline only through the `_public` view of each timeline view (see "Each issue's timeline"); the document versions, prompts, sessions' releases and blockers' waits only through the `_public` view of each (see "Document versions, prompts, releases and blockers"); and the numbers Dispatch shows only through `events.issue_segment_figures_public`, `events.issue_stage_figures_public`, `events.project_ci_runs_public`, `events.project_ci_jobs_public` and `events.project_lead_times_public` (see "Dispatch's reads"). It reads neither `events.bus`, `events.bus_in`, the tables behind those views, `events.dispatch_events_history`, `events.github_rate`, the timeline's tables (`events.issue_facts`, `events.pull_request_credit_events`, `events.pull_request_credits`, `events.project_default_assignees`, `events.pull_request_facts`, `events.pull_request_deliveries`, `events.timeline_changes`, `events.issue_timeline_rows`), the timeline views themselves, the views those `_public` views read, Dispatch's views themselves, `events.project_visibility`, `events.project_visibility_ranked`, `events.public_projects` nor `events.private_repositories`.
 - `legion_reader` also reads the step and repository CI views of "Repository CI" below, only through their `_public` views, which keep a repository out as `events.ci_jobs_public` does. Its role sets no read limit; `legion_dispatch_reader`'s 200 MB and 5 s are less than a week of a large repository's jobs reads.
 - `legion_dispatch_reader` reads every table and view below with Dispatch's read limits: 5 s, 2 threads, 2 GB of memory, 200 MB read and 100,000 result rows a query, and a query past one of them fails. A query of that role may lower a limit; it can neither raise one nor take it away by setting it to 0, which ClickHouse reads as no limit. Dispatch filters each of its reads by the viewer's projects.
 
@@ -3024,6 +3024,197 @@ One row for each project and deploy, the row as its newest `deploy.written` left
 | `event_id` | `UInt64` | As `events.project_deploys`. |
 | `current` | `UInt8` | As `events.project_deploys`. |
 
+## Dispatch's reads
+
+Migration `20261222150030_dispatch_reads` makes the views whose numbers Dispatch shows.
+Dispatch computes no flow number of its own: each number its board and each project's Delivery and Pipeline pages show is a column of one of these views or of the timeline's window views (`events.stage_stats`, `events.issue_type_summaries`), read as a user of `legion_dispatch_reader` (the login `DISPATCH_CLICKHOUSE_READ_USER` names; `telemetry.Reader`).
+Each of Dispatch's reads names one project, keeps the rows of the projects the viewer sees (`project = '<project>' AND has(<the viewer's projects>, project)`), and reads its view by the sort key of the table under it.
+
+- The board reads, for its issues, each issue's segments (`events.issue_segment_figures`) and stage visits (`events.issue_stage_figures`), and the project's `events.stage_stats` and `events.issue_type_summaries` over the last 7 days. The two per-issue views are plain views over the stored timelines (`events.issue_timeline_rows`): name the project and its issues in the `WHERE` (`WHERE project = 'ACME' AND issue_key IN ('ACME-1', 'ACME-2')`), and ClickHouse reads their stored rows by key. They are as far behind each issue's newest change as "Each issue's timeline" says.
+- The Delivery and Pipeline pages read the project views, `events.project_ci_runs`, `events.project_ci_jobs` and `events.project_lead_times`: parameterized views of one project (`project`, a project key, not a pattern) and a window (`since` and `until`, `since` included).
+- The CI views read `events.ci_runs` and `events.ci_jobs` by repository, the first column of their sort keys, for the repositories the project's newest snapshot row of `events.project_visibility` lists (its default repository and each repository one of its issues names, as Dispatch's last boot read them; a project with no snapshot row has none). They keep each run attempt's and each job's newest row, of the greatest `action_rank`, as the CI queries under "Queries" read them, and count only those whose newest action is `completed`. A conclusion counts as success (`success`), failure (`failure`, `timed_out`, `startup_failure`) or cancelled (`cancelled`); any other, such as `skipped` or `neutral`, counts in `runs` or `results` alone. Each attempt of a run counts as a run.
+- The lead times read the pull requests credited to the project's issues from `events.issue_pull_requests`, which reads the credits by project, dated as that view dates them.
+- The percentiles are linear between the two nearest values (`quantileExactInclusive`, a spreadsheet's `PERCENTILE.INC`), and NULL where no value is.
+
+Each view's `_public` twin keeps the rows of projects marked public, and `legion_reader` reads the twins alone.
+The CI twins also keep a repository only when no project not marked public names it (`events.private_repositories`), and none before Dispatch's first snapshot, as `events.ci_runs_public` does; the lead times' twin reads `events.issue_pull_requests_public`, which keeps out a pull request of such a repository.
+
+### events.issue_segment_figures
+
+Each issue's segments of one kind and name, from its stored timeline (`events.issue_timeline`), one row for each project, issue, kind and segment: the board's time of each issue. Filter by `project` and `issue_key`; an issue no refresh has stored yet has no row.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `project` | `LowCardinality(String)` | The issue's project. |
+| `issue_key` | `String` | The issue. |
+| `issue_type` | `String` | As `events.issue_lives`. |
+| `kind` | `String` | `stage` or `wait`, as `events.issue_intervals`. |
+| `segment` | `String` | As `events.issue_intervals`. |
+| `segments` | `UInt64` | The issue's segments of that kind and name. |
+| `minutes` | `Float64` | Their minutes; an open one runs to now at the read. |
+| `open` | `UInt8` | 1 when one of them runs to now. |
+| `computed_at` | `DateTime64(3, 'UTC')` | When the refresh computed the issue's segments. |
+
+### events.issue_stage_figures
+
+Each issue's visits of each stage, from its stored row (`events.issue_timeline_rows`' `visits`, as `events.stage_visits` gave them), one row for each project, issue and stage: the board's visits, send-backs and repeats of each issue. Filter by `project` and `issue_key`; an issue no refresh has stored yet has no row.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `project` | `LowCardinality(String)` | The issue's project. |
+| `issue_key` | `String` | The issue. |
+| `issue_type` | `String` | As `events.issue_lives`. |
+| `stage` | `String` | The stage, as `events.stage_visits`. |
+| `visits` | `UInt64` | The issue's visits of the stage. |
+| `open_visits` | `UInt64` | Those no record has ended. |
+| `minutes` | `Float64` | The minutes of the ended ones; an open visit, or one whose start is missing, adds none. |
+| `send_backs` | `UInt64` | The visits a return sent back (`return_row` not empty). |
+| `repeat_visits` | `UInt64` | The stage's second visit and later (`visit` above 1). |
+| `repeat_minutes` | `Float64` | The minutes of the ended repeat visits. |
+| `open_since` | `Nullable(DateTime64(3, 'UTC'))` | The start of the earliest open visit; NULL where none is open or its start is missing. |
+| `computed_at` | `DateTime64(3, 'UTC')` | When the refresh computed the issue's visits. |
+
+### events.project_ci_runs
+
+A parameterized view (`project`, `since`, `until`): the workflow runs of one project's repositories (see "Dispatch's reads") that started in the window and completed, each run attempt once, by its newest row. One row for each repository, workflow and event, for each UTC day of the runs' starts and for the whole window.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `project` | `LowCardinality(String)` | The project. |
+| `repository` | `String` | The repository, `owner/name` in lower case. |
+| `workflow` | `String` | The workflow's name (`events.ci_runs`' `name`). |
+| `event` | `String` | What started the runs, as `events.ci_runs`. |
+| `period` | `String` | `day` or `window`. |
+| `period_start` | `Date` | The day of the runs' start, or the window's first day (`since`'s). |
+| `runs` | `UInt64` | The completed run attempts. |
+| `success` | `UInt64` | Those that succeeded. |
+| `failure` | `UInt64` | Those that failed, timed out or failed to start. |
+| `cancelled` | `UInt64` | Those cancelled. |
+| `success_rate` | `Nullable(Float64)` | `success` over `success` and `failure`; NULL where neither is. |
+| `p50_minutes` | `Nullable(Float64)` | The median minutes from an attempt's start (`run_started_at`) to its end (`updated_at`), of those that succeeded or failed; NULL where none did. |
+| `p90_minutes` | `Nullable(Float64)` | Their 90th percentile; NULL where none did. |
+
+### events.project_ci_jobs
+
+A parameterized view (`project`, `since`, `until`): the jobs of one project's repositories (see "Dispatch's reads") that completed in the window, each job once, by its newest row. One row for each repository, workflow and job name.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `project` | `LowCardinality(String)` | The project. |
+| `repository` | `String` | The repository, `owner/name` in lower case. |
+| `workflow` | `String` | The workflow's name (`events.ci_jobs`' `workflow_name`). |
+| `job` | `String` | The job's name. |
+| `results` | `UInt64` | Its completed jobs. |
+| `success` | `UInt64` | Those that succeeded. |
+| `failure` | `UInt64` | Those that failed, timed out or failed to start. |
+| `cancelled` | `UInt64` | Those cancelled. |
+| `p50_minutes` | `Nullable(Float64)` | The median minutes from a runner's start (`started_at`) to the completion, of those that succeeded or failed; NULL where none did. |
+| `p90_minutes` | `Nullable(Float64)` | Their 90th percentile; NULL where none did. |
+| `last_failed_at` | `Nullable(DateTime64(3, 'UTC'))` | The completion of its newest failure; NULL where none failed. |
+| `last_failed_run_id` | `Nullable(UInt64)` | That failure's workflow run; NULL where none failed. |
+
+### events.project_lead_times
+
+A parameterized view (`project`, `since`, `until`): the pull requests credited to one project's issues (`events.issue_pull_requests`) that merged in the window, from their opening to their merge as that view dates them. One row for each UTC day of the merges and one for the whole window.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `project` | `LowCardinality(String)` | The project. |
+| `period` | `String` | `day` or `window`. |
+| `period_start` | `Date` | The day of the merges, or the window's first day (`since`'s). |
+| `merged` | `UInt64` | The pull requests that merged in it. |
+| `p50_minutes` | `Nullable(Float64)` | The median minutes from opening to merge, of those whose opening the store holds; NULL where none is. |
+| `p90_minutes` | `Nullable(Float64)` | Their 90th percentile; NULL where none is. |
+| `max_minutes` | `Nullable(Float64)` | The longest; NULL where none is. |
+
+### events.issue_segment_figures_public
+
+`events.issue_segment_figures`' rows of projects marked public.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `project` | `LowCardinality(String)` | As `events.issue_segment_figures`. |
+| `issue_key` | `String` | As `events.issue_segment_figures`. |
+| `issue_type` | `String` | As `events.issue_segment_figures`. |
+| `kind` | `String` | As `events.issue_segment_figures`. |
+| `segment` | `String` | As `events.issue_segment_figures`. |
+| `segments` | `UInt64` | As `events.issue_segment_figures`. |
+| `minutes` | `Float64` | As `events.issue_segment_figures`. |
+| `open` | `UInt8` | As `events.issue_segment_figures`. |
+| `computed_at` | `DateTime64(3, 'UTC')` | As `events.issue_segment_figures`. |
+
+### events.issue_stage_figures_public
+
+`events.issue_stage_figures`' rows of projects marked public.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `project` | `LowCardinality(String)` | As `events.issue_stage_figures`. |
+| `issue_key` | `String` | As `events.issue_stage_figures`. |
+| `issue_type` | `String` | As `events.issue_stage_figures`. |
+| `stage` | `String` | As `events.issue_stage_figures`. |
+| `visits` | `UInt64` | As `events.issue_stage_figures`. |
+| `open_visits` | `UInt64` | As `events.issue_stage_figures`. |
+| `minutes` | `Float64` | As `events.issue_stage_figures`. |
+| `send_backs` | `UInt64` | As `events.issue_stage_figures`. |
+| `repeat_visits` | `UInt64` | As `events.issue_stage_figures`. |
+| `repeat_minutes` | `Float64` | As `events.issue_stage_figures`. |
+| `open_since` | `Nullable(DateTime64(3, 'UTC'))` | As `events.issue_stage_figures`. |
+| `computed_at` | `DateTime64(3, 'UTC')` | As `events.issue_stage_figures`. |
+
+### events.project_ci_runs_public
+
+`events.project_ci_runs` (`project`, `since`, `until`) for a project marked public, keeping only a repository no project not marked public names (`events.private_repositories`); no row before Dispatch's first snapshot, and none for any other project.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `project` | `LowCardinality(String)` | As `events.project_ci_runs`. |
+| `repository` | `String` | As `events.project_ci_runs`. |
+| `workflow` | `String` | As `events.project_ci_runs`. |
+| `event` | `String` | As `events.project_ci_runs`. |
+| `period` | `String` | As `events.project_ci_runs`. |
+| `period_start` | `Date` | As `events.project_ci_runs`. |
+| `runs` | `UInt64` | As `events.project_ci_runs`. |
+| `success` | `UInt64` | As `events.project_ci_runs`. |
+| `failure` | `UInt64` | As `events.project_ci_runs`. |
+| `cancelled` | `UInt64` | As `events.project_ci_runs`. |
+| `success_rate` | `Nullable(Float64)` | As `events.project_ci_runs`. |
+| `p50_minutes` | `Nullable(Float64)` | As `events.project_ci_runs`. |
+| `p90_minutes` | `Nullable(Float64)` | As `events.project_ci_runs`. |
+
+### events.project_ci_jobs_public
+
+`events.project_ci_jobs` (`project`, `since`, `until`) for a project marked public, keeping only a repository no project not marked public names (`events.private_repositories`); no row before Dispatch's first snapshot, and none for any other project.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `project` | `LowCardinality(String)` | As `events.project_ci_jobs`. |
+| `repository` | `String` | As `events.project_ci_jobs`. |
+| `workflow` | `String` | As `events.project_ci_jobs`. |
+| `job` | `String` | As `events.project_ci_jobs`. |
+| `results` | `UInt64` | As `events.project_ci_jobs`. |
+| `success` | `UInt64` | As `events.project_ci_jobs`. |
+| `failure` | `UInt64` | As `events.project_ci_jobs`. |
+| `cancelled` | `UInt64` | As `events.project_ci_jobs`. |
+| `p50_minutes` | `Nullable(Float64)` | As `events.project_ci_jobs`. |
+| `p90_minutes` | `Nullable(Float64)` | As `events.project_ci_jobs`. |
+| `last_failed_at` | `Nullable(DateTime64(3, 'UTC'))` | As `events.project_ci_jobs`. |
+| `last_failed_run_id` | `Nullable(UInt64)` | As `events.project_ci_jobs`. |
+
+### events.project_lead_times_public
+
+`events.project_lead_times` (`project`, `since`, `until`) for a project marked public, over the pull requests `events.issue_pull_requests_public` keeps: none of a repository a project not marked public names, and none before Dispatch's first snapshot. No row for any other project.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `project` | `LowCardinality(String)` | As `events.project_lead_times`. |
+| `period` | `String` | As `events.project_lead_times`. |
+| `period_start` | `Date` | As `events.project_lead_times`. |
+| `merged` | `UInt64` | As `events.project_lead_times`. |
+| `p50_minutes` | `Nullable(Float64)` | As `events.project_lead_times`. |
+| `p90_minutes` | `Nullable(Float64)` | As `events.project_lead_times`. |
+| `max_minutes` | `Nullable(Float64)` | As `events.project_lead_times`. |
+
 ## Queries
 
 Each Dispatch event of an issue, in the order Dispatch wrote them, as `legion_reader` reads them:
@@ -3229,4 +3420,48 @@ SELECT issue_key, blocker_key, source, pull_request, blocker_pull_request, from_
 FROM events.issue_blocked_by_edges
 WHERE project = 'ACME' AND source != 'blocked_by'
 ORDER BY from_at
+```
+
+The board's numbers of two issues, as Dispatch reads them: each issue's time by stage and wait, and its visits, send-backs and repeats of each stage:
+
+```sql
+SELECT issue_key, kind, segment, segments, round(minutes, 1) AS minutes, open
+FROM events.issue_segment_figures
+WHERE project = 'ACME' AND issue_key IN ('ACME-12', 'ACME-13')
+ORDER BY issue_key, minutes DESC;
+
+SELECT issue_key, stage, visits, open_visits, send_backs, repeat_visits, round(repeat_minutes, 1) AS repeat_minutes, open_since
+FROM events.issue_stage_figures
+WHERE project = 'ACME' AND issue_key IN ('ACME-12', 'ACME-13')
+ORDER BY issue_key, stage
+```
+
+A project's workflow runs of the last 7 days, for each day and for the week, as `legion_reader` reads them:
+
+```sql
+SELECT period, period_start, repository, workflow, event, runs, success, failure, cancelled, round(success_rate, 3) AS success_rate, p50_minutes
+FROM events.project_ci_runs_public(project = 'ACME', since = now64(3) - INTERVAL 7 DAY, until = now64(3))
+ORDER BY period, period_start, repository, workflow, event
+```
+
+A project's five slowest jobs of the last 7 days, and the jobs that failed in the last day, most failures first:
+
+```sql
+SELECT repository, workflow, job, results, round(p50_minutes, 1) AS p50_minutes, round(p90_minutes, 1) AS p90_minutes
+FROM events.project_ci_jobs(project = 'ACME', since = now64(3) - INTERVAL 7 DAY, until = now64(3))
+ORDER BY p50_minutes DESC NULLS LAST
+LIMIT 5;
+
+SELECT repository, workflow, job, failure, results, last_failed_at, last_failed_run_id
+FROM events.project_ci_jobs(project = 'ACME', since = now64(3) - INTERVAL 1 DAY, until = now64(3))
+WHERE failure > 0
+ORDER BY failure DESC, last_failed_at DESC
+```
+
+The lead times of the pull requests credited to a project's issues over the last 7 days, from opening to merge:
+
+```sql
+SELECT period, period_start, merged, round(p50_minutes / 60, 1) AS p50_hours, round(p90_minutes / 60, 1) AS p90_hours, round(max_minutes / 60, 1) AS max_hours
+FROM events.project_lead_times(project = 'ACME', since = now64(3) - INTERVAL 7 DAY, until = now64(3))
+ORDER BY period, period_start
 ```

@@ -63,11 +63,7 @@ import {
 import { openAskRecipients } from "./ask-card";
 import { recordClipboard } from "./clipboard";
 import {
-  FIXTURE_WINDOW,
-  PIPELINE_AT,
   seedDeliveryFixture,
-  seedMeasuresFixture,
-  seedPipelineFixture,
   seedSessionGroupsFixture,
   TIMELINE_FIXTURE_QUERY,
 } from "./delivery-seed";
@@ -3499,21 +3495,6 @@ test("every table with no controls draws its rows in the shared markup and offer
     await readPlainTable(name);
   }
 
-  await seedPipelineFixture();
-  await page.goto(`/pipeline?at=${PIPELINE_AT}`);
-  await expect(page.getByRole("heading", { level: 1, name: "Pipeline" })).toBeVisible();
-  for (const name of ["PR CI: slowest jobs", "PR CI: jobs that failed in the last 24 hours"]) {
-    await readPlainTable(name);
-  }
-
-  // No second delivery fixture: `seedPipelineFixture` already wrote the one delivery settings
-  // row, and a second insert is refused by its primary key. The measures table is behind the
-  // panel's own fold, which the page opens shut.
-  await page.goto(`/delivery?${TIMELINE_FIXTURE_QUERY}`);
-  await expect(page.getByRole("heading", { level: 1, name: "Delivery timeline" })).toBeVisible();
-  await page.getByRole("button", { name: /Definitions & alternatives/ }).click();
-  await readPlainTable("Per day (UTC), newest first");
-
   await page.goto(`/issues/${stepped.key}/steps`);
   await readPlainTable("Steps of task default");
 
@@ -4531,7 +4512,9 @@ test("clear brush window pressed with the Window control scrolled out of sight s
   const brushed = `/delivery?${TIMELINE_FIXTURE_QUERY}&ws=2024-06-01T06%3A00%3A00Z&we=2024-06-01T18%3A00%3A00Z`;
   const wrong: string[] = [];
   for (const size of [
-    { height: 900, width: 1440 },
+    // 560 px tall, so the Delivery page runs past the window and the Window control can scroll
+    // out of sight.
+    { height: 560, width: 1440 },
     { height: 664, width: 390 },
   ]) {
     await page.setViewportSize(size);
@@ -4916,52 +4899,6 @@ test("the Inbox's agent narrowing draws the shared chip, as the row's other narr
       );
     }
   }
-  expect(wrong, wrong.join("; ")).toEqual([]);
-});
-
-/** The height of a row of the Delivery page's measures table at 1440x900 as main drew it before
- *  this change, at 143b57a7, where `MeasuresPanel.tsx` wrote its own table with `py-0.5` cells
- *  of a 16 px line: `getBoundingClientRect().height` of each `tbody tr` in Chromium, read in
- *  builds Job infra-3135-s-b-h4hh4 over the measures fixture. Rows 1 to 28 of its 29 read 21 px
- *  and the last 20.5 px, which the table's collapsed borders give it: both within the 0.5 px the
- *  row allows. */
-const MEASURES_ROW_HEIGHT = 21;
-
-// INFRA-3135, round 24 (the tester's, from the architect's goal red team of 2026-11-22T11:06Z;
-// measured in builds Jobs infra-3135-s-h-z2mdn at 3fce6150 and infra-3135-s-b-h4hh4 at
-// 143b57a7): the measures table of `features/delivery/MeasuresPanel.tsx`, in the Delivery page's
-// Definitions & alternatives fold, was drawn at 3fce6150 through `components/TableShell.tsx`'s
-// compact recipe, whose cells are `py-1` where main's own were `py-0.5`; it now draws the
-// shell's `tight` density, whose cells are `py-0.5`. Over the measures fixture at 1440x900 in
-// Chromium, rows 1 to 28 of 29 were 25 px tall and the last 24.5 px at 3fce6150, against 21 and
-// 20.5 px at 143b57a7, with 4 px above and below each cell's 16 px line against 2 px, and the
-// table was 749 px tall against 633 px inside its box held at 192 px. Spec v8, R8: "The rows,
-// the cards, the reading pane and the panes' widths do not change", and of the measures table,
-// "each draws the shared table markup with its behaviour unchanged".
-test("the Delivery page's measures table keeps the height of its rows from before the shared table markup, at 1440", async ({
-  page,
-}) => {
-  await seedMeasuresFixture();
-  await page.setViewportSize({ height: 900, width: 1440 });
-  await page.goto(
-    `/delivery?mode=list&from=${encodeURIComponent(FIXTURE_WINDOW.from)}&to=${encodeURIComponent(FIXTURE_WINDOW.to)}`
-  );
-  await expect(page.getByLabel("KPI targets")).toBeVisible();
-  await page.getByRole("button", { name: "Definitions & alternatives" }).click();
-  const table = page.getByRole("table").filter({ hasText: "Reached production" });
-  await expect(table.locator("tbody tr").first()).toHaveText(/^2026-09-27 \(partial\)/);
-  // One read is the answer: the fold has drawn every row, and nothing redraws it.
-  const heights = await table
-    .locator("tbody tr")
-    .evaluateAll((rows) => rows.map((row) => row.getBoundingClientRect().height));
-  expect(heights.length, "the measures table drew no rows").toBeGreaterThan(0);
-  const wrong = heights.flatMap((height, index) =>
-    Math.abs(height - MEASURES_ROW_HEIGHT) > 0.5
-      ? [
-          `row ${index + 1} of ${heights.length} is ${height} px tall, not ${MEASURES_ROW_HEIGHT} px`,
-        ]
-      : []
-  );
   expect(wrong, wrong.join("; ")).toEqual([]);
 });
 

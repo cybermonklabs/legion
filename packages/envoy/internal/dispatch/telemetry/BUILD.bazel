@@ -7,6 +7,7 @@ go_library(
         "client.go",
         "migrate.go",
         "reader.go",
+        "reads.go",
         "run.go",
     ],
     # The schema by the package's own //go:embed pattern (schema/*.up.sql), so a new migration
@@ -16,6 +17,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/clock",
+        "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/pgmigrate",
     ],
 )
@@ -32,6 +34,8 @@ go_library(
 # each of its steps, and the volume case (timeline_volume_test.go) fills a store of 7 million rows,
 # on servers of its own sized 2 GiB, and stores every issue's timeline before it reads; each has a
 # named part, the volume case's under the eternal timeout (CONTAINER_PART_TIMEOUTS).
+# Dispatch's reads (dispatch_reads_test.go), each case of which stores the reads' fixture and reads
+# it as Dispatch's login, have a named part too.
 # keep
 CONTAINER_PARTS = {
     "telemetry_containers_acceptance_edges_test": [
@@ -56,6 +60,14 @@ CONTAINER_PARTS = {
     ],
     "telemetry_containers_timeline_volume_test": [
         "TestTheTimelineReadsOneIssueInUnderASecond",
+    ],
+    "telemetry_containers_dispatch_reads_test": [
+        "TestALimitedMembersBoardReadsNoNumberOfAHiddenProject",
+        "TestDispatchsIssueFiguresAreEachIssuesStoredSegmentsAndVisits",
+        "TestLegionReaderReadsNoDispatchNumberOfAPrivateProject",
+        "TestTheBoardReadWithoutTheViewersFilterFindsTheHiddenProjectsNumbers",
+        "TestTheLeadTimesRunFromEachCreditedPullRequestsOpeningToItsMerge",
+        "TestTheProjectCIViewsCountEachRunAndJobByItsNewestAction",
     ],
     "telemetry_containers_issue_prs_test": [
         "TestAnIssuesPullRequestsKeepEveryCreditedPullRequest",
@@ -177,6 +189,7 @@ go_test(
     srcs = [
         "acceptance_edges_test.go",
         "design_gate_golden_test.go",
+        "dispatch_reads_test.go",
         "dispatch_record_golden_test.go",
         "export_test.go",
         "github_deliveries_public_test.go",
