@@ -286,6 +286,16 @@ go_test(
     deps = ["@com_github_google_pprof//profile"],
 )
 
+# Exercise reference seed planning and idempotent writes against a local HTTP server.
+# gazelle:exclude ref_seed_cases_test.go
+# keep
+go_test(
+    name = "loadtest_ref_seed_test",
+    size = "medium",
+    srcs = ["ref_seed_cases_test.go"],
+    embed = [":loadtest_lib"],
+)
+
 # The shell harnesses of loadtest, loadtest/cluster and loadtest/vm. The cluster and vm harnesses
 # are here, not in BUILD files of their own directories:
 # loadtest_lib embeds vm/sample.sh and oidcmint_test.go reads cluster/manifests, which a package
