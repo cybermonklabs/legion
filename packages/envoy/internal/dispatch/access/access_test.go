@@ -251,6 +251,7 @@ func TestEverySQLFragmentStartsWithTheMarker(t *testing.T) {
 		"IssueProjectClause":         IssueProjectClause("i.key", "$1"),
 		"ItemOwnerClause":            ItemOwnerClause("c.issue_key", "c.artifact_id", "$1"),
 		"OwnedRowClause":             OwnedRowClause("p.key", "a.session_id", "$1"),
+		"ConversationFilePostClause": ConversationFilePostClause("p.key", "a.session_id", "$1"),
 		"MessageClause":              MessageClause("m", "$1"),
 		"BroadcastClause":            BroadcastClause("b.id", "$1"),
 		"PersonClause":               PersonClause("u.email", "$1"),
@@ -264,6 +265,35 @@ func TestEverySQLFragmentStartsWithTheMarker(t *testing.T) {
 		if !strings.HasPrefix(fragment, Marker+name+" */") {
 			t.Errorf("%s = %q, want it to start with %q", name, fragment[:min(len(fragment), 60)], Marker+name+" */")
 		}
+	}
+}
+
+func TestConversationFilePostClause(t *testing.T) {
+	database := seedAccess(t)
+	for _, tc := range []struct {
+		name    string
+		project any
+		session any
+		want    bool
+	}{
+		{"visible project without a file", "PUB", nil, true},
+		{"hidden project even with a session", "PRIV", "unregistered", false},
+		{"conversation file without session ownership", nil, "unregistered", true},
+		{"neither a project nor a file", nil, nil, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const viewer = `{"sees":["PUB"],"private":true}`
+			var got bool
+			query := `select ` + ConversationFilePostClause("project", "session", "$1") +
+				` from (values ($2::text, $3::text)) as owner(project, session)`
+			err := database.Pool.QueryRow(t.Context(), query, viewer, tc.project, tc.session).Scan(&got)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got != tc.want {
+				t.Errorf("visible = %t, want %t", got, tc.want)
+			}
+		})
 	}
 }
 
