@@ -323,10 +323,11 @@ theorem retry_entry_writes (s : State) (e : Event) (he : e.kind = EventRetry) (h
   case awaitChildren ti reason =>
     have hA := S6Judge.retryJudge_awaitChildren hd
     rw [← hA.scope, S6Judge.restartOut_awaitChildren_eq]
-    obtain ⟨hT, -⟩ := StartAgentRelease.awaitChildren_fields { s, effects := [], «at» := e.«at» } ti
-      (s.tasks.getD ti default) false default (S6Judge.childrenNotice s ti reason) reason
+    obtain ⟨hT, -⟩ := StartAgentRelease.awaitChildren_fields
+      (forgetRunningAgent { s, effects := [], «at» := e.«at» } (s.tasks.getD ti default).id)
+      ti (s.tasks.getD ti default) false default (S6Judge.childrenNotice s ti reason) reason
     dsimp only
-    rw [hT]
+    rw [hT, SettleFrame.forgetRunningAgent_tasks]
     try dsimp only
     refine ⟨fun j hne => Workflow.getD_set_ne hne, ?_⟩
     rw [Workflow.getD_set_self hA.index]
@@ -529,10 +530,11 @@ theorem fresh_retry_reaches_start : FreshRetryReachesStart step := by
     have hA := S6Judge.retryJudge_awaitChildren hj
     refine Or.inr (Or.inr ⟨rfl, fun _ => Or.inr (Or.inl ?_)⟩)
     rw [← hA.scope, S6Judge.restartOut_awaitChildren_eq]
-    obtain ⟨hT, -⟩ := StartAgentRelease.awaitChildren_fields { s, effects := [], «at» := t } ti
-      (s.tasks.getD ti default) false default (S6Judge.childrenNotice s ti reason) reason
+    obtain ⟨hT, -⟩ := StartAgentRelease.awaitChildren_fields
+      (forgetRunningAgent { s, effects := [], «at» := t } (s.tasks.getD ti default).id)
+      ti (s.tasks.getD ti default) false default (S6Judge.childrenNotice s ti reason) reason
     dsimp only
-    rw [hT]
+    rw [hT, SettleFrame.forgetRunningAgent_tasks]
     exact (congrArg Task.state (Workflow.getD_set_self hA.index)).trans rfl
 
 /-- G3, kept: a held start the step keeps as it was keeps its Fresh, so with `held_starts_kept` a start held fresh

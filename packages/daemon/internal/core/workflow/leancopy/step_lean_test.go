@@ -3675,6 +3675,9 @@ func takeOwnCheck(t *testing.T, s workflow.State, effects []workflow.Effect, wan
 }
 
 func stepCases() []stepCase {
+	retryWithChild := childOpenAt3()
+	retryWithChild.RunningAgentsKnown = true
+	retryWithChild.RunningAgents = []workflow.AgentOccupant{{Task: "a", Place: 3, Agent: "x", ClaimAgent: "t"}}
 	back := caseRun("a", 2, workflow.Implementer, 2)
 	back.MovedBack = true
 	// The tester of entry 1 was still at work when the issue moved back to implementing; the
@@ -5161,7 +5164,7 @@ func stepCases() []stepCase {
 			// holds the start for the children: the await_children effect carries the retry's reason as its owe's
 			// and as the cause, and the task awaits its children.
 			name:   "retry_awaits_children",
-			start:  childOpenAt3(),
+			start:  retryWithChild,
 			events: []workflow.Event{workflow.NewRetry(200, workflow.Retry{Role: workflow.Tester, Claim: "t", Reason: "again"})},
 			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
 				wantKinds(t, "the retry while a child is open", effects[0], workflow.EffectAwaitChildren, workflow.EffectNotice)
@@ -5170,6 +5173,9 @@ func stepCases() []stepCase {
 				}
 				if a := states[0].Tasks[0]; a.State != workflow.TaskAwaitingChildren || a.At != 3 {
 					t.Errorf("the retry left task a %s at %d, want awaiting its children at 3", a.State, a.At)
+				}
+				if got := states[0].RunningAgents; len(got) != 0 {
+					t.Errorf("retry held by a child still occupies its tester's agent: %+v", got)
 				}
 			},
 		},
