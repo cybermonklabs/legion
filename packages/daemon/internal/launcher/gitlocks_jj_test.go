@@ -20,8 +20,7 @@ import (
 // workspace whose lock a live process holds stays refused. Every other row of this package plants
 // a lock beside a clone's bookkeeping and reads what the pass decided about that file; these two
 // read what a role's own tool does before and after the pass, which is the whole of what a wedged
-// clone costs an issue — a jj that answers nothing but "Could not acquire lock for index file"
-// until someone removes the file, which in a running pod is this sweep and nothing else.
+// clone costs an issue: jj cannot use the workspace until the index lock goes away.
 //
 // The clone is built in the same jj shape as an issue pod's workspace-init provision makes: a
 // checkout-less clone, jj's import of every commit, sparse patterns cleared, the snapshot
@@ -39,12 +38,6 @@ import (
 // It is the issue of every clone of this package, since the launcher's sweep derives the clone
 // from the workspace's place in the layout (workspace.WorkspaceOf, lockCloneIssue).
 const jjWorkspaceName = lockCloneIssue
-
-// gitIndexLockRefusal is what jj prints when the index lock of the workspace's worktree entry is
-// already there: git's own words for a lock it could not take, which jj answers exit 1 on after
-// retrying for a second. It is the message LEGION-731 wedged every provisioning of an issue's pods
-// with, and the one a role's jj has answered ever since whenever a lock outlives its writer.
-const gitIndexLockRefusal = "Could not acquire lock for index file"
 
 // jjClone is a lockClone whose files the real git and jj wrote, with the runner that wrote them.
 // The clone, its worktree entry and the workspace sit where a pod has them, so every helper of
@@ -140,15 +133,18 @@ func newJJCloneUnder(t *testing.T, root string) *jjClone {
 }
 
 // blocked fails the row unless jj refuses the workspace on the index lock, and answers what it
-// printed: exit 1 carrying git's own words. The whole output is answered rather than matched,
-// because it is what an operator reads in a pod and what this change exists to end, and each row
+// printed: exit 1 identifying the worktree's index lock. The whole output is returned rather than
+// only the match, because it is what an operator reads in a pod and each row
 // logs it (`go test -v`).
 func (c *jjClone) blocked(when string) string {
 	c.t.Helper()
 	out, err := c.run.Try(c.dir, "jj", "status", "--color=never")
 	var exit *exec.ExitError
-	if !errors.As(err, &exit) || exit.ExitCode() != 1 || !strings.Contains(out, gitIndexLockRefusal) {
-		c.t.Fatalf("jj status %s: %v\n%s\nwant exit 1 holding %q", when, err, out, gitIndexLockRefusal)
+	lock := filepath.Join(c.worktree, "index.lock")
+	singleQuoted := "The lockfile at '" + lock + "' might need manual deletion"
+	doubleQuoted := `The lockfile at "` + lock + `" might need manual deletion`
+	if !errors.As(err, &exit) || exit.ExitCode() != 1 || !(strings.Contains(out, singleQuoted) || strings.Contains(out, doubleQuoted)) {
+		c.t.Fatalf("jj status %s: %v\n%s\nwant exit 1 naming the held index lock %q", when, err, out, lock)
 	}
 	return out
 }
