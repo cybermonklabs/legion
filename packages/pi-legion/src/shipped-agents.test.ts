@@ -80,13 +80,12 @@ test.each(agents)("%s declares no blocking field", (file) => {
   expect(definition(file).fields, `${file}'s frontmatter`).not.toHaveProperty("blocking");
 });
 
-// The planner's and the architect's two checks and the architect's red team: each runs on the
-// deployment's model role for its job. They change no file: no edit or write tool. They carry
-// bash to check live state themselves.
+// The planning checks, red team and goal council need bash to verify live records, not file edits.
 test.each([
   ["agents/spec-reviewer.md", "@oracle"],
   ["agents/plan-reviewer.md", "@review"],
   ["agents/goal-red-team.md", "@review"],
+  ["agents/goal-council.md", "@review"],
 ])("%s checks on %s and edits no file, with bash among its tools", (file, model) => {
   const { fields } = definition(file);
   expect(fields.model).toEqual([model]);
