@@ -356,10 +356,42 @@ type r3Query struct {
 }
 
 // r3AtCut is what one database answered at one cut: TextVersionsAt's refusal of the cut, or each
-// query's answer, nil for a query the route sends no statement for.
+// query's answer, empty for a query the route sends no statement for.
 type r3AtCut struct {
 	refused error
-	answers []*statementAnswer
+	answers []r3Answer
+}
+
+// r3Answer holds the complete row comparison and the identities used by the version controls.
+type r3Answer struct {
+	rows  []string
+	items []string
+}
+
+func (a *r3Answer) read(row pgx.CollectableRow) error {
+	values, err := row.Values()
+	if err != nil {
+		return err
+	}
+	// Matching counts still cannot be null or otherwise fail the integer decode.
+	var total, reachable int64
+	columns := make([]any, len(values))
+	columns[0], columns[1] = &total, &reachable
+	if err := row.Scan(columns...); err != nil {
+		return fmt.Errorf("read the row's total and reachable counts: %w", err)
+	}
+	a.rows = append(a.rows, fmt.Sprint(values...))
+	// The kind and id columns are null on the totals-only row.
+	if values[2] == nil && values[14] == nil {
+		return nil
+	}
+	kind, kindOK := values[2].(string)
+	id, idOK := values[14].(string)
+	if !kindOK || !idOK {
+		return fmt.Errorf("read the row's kind and id: %T and %T", values[2], values[14])
+	}
+	a.items = append(a.items, kind+"/"+id)
+	return nil
 }
 
 // TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce holds R3 under the rule: a search
@@ -733,9 +765,9 @@ var r3Statements = map[bool]string{true: "r3_ranking_first", false: "r3_reading_
 // prepared once on the transaction's connection and runs under its generic plan
 // (searchGenericPlanSetting), planned once for all the cut's queries, and both are deallocated
 // before the next cut, so a connection keeps no plan of a cut it has passed. An answer does not
-// depend on the plan, and the four databases run under the same one. A cut costs its settings'
-// round trips and its two prepares once, and each statement one.
-func r3AnswersAt(ctx context.Context, database *store.Store, bound map[bool]string, queries []r3Query) ([]*statementAnswer, error) {
+// depend on the plan, and the four databases run under the same one. A cut's already prepared
+// queries run in one batch. Each result still belongs to the same cut and query.
+func r3AnswersAt(ctx context.Context, database *store.Store, bound map[bool]string, queries []r3Query) ([]r3Answer, error) {
 	tx, err := database.Pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return nil, fmt.Errorf("begin the statements' transaction: %w", err)
@@ -752,18 +784,25 @@ func r3AnswersAt(ctx context.Context, database *store.Store, bound map[bool]stri
 		}
 		defer func() { _ = tx.Conn().Deallocate(context.WithoutCancel(ctx), r3Statements[ranksFirst]) }()
 	}
-	answers := make([]*statementAnswer, len(queries))
+	var batch pgx.Batch
+	for _, query := range queries {
+		if query.sent {
+			batch.Queue(r3Statements[query.ranksFirst], query.arguments...)
+		}
+	}
+	results := tx.SendBatch(ctx, &batch)
+	defer func() { _ = results.Close() }()
+	answers := make([]r3Answer, len(queries))
 	for index, query := range queries {
 		if !query.sent {
 			continue
 		}
-		rows, err := tx.Query(ctx, r3Statements[query.ranksFirst], query.arguments...)
+		rows, err := results.Query()
 		if err != nil {
 			return nil, fmt.Errorf("the query %q: %w", query.text, err)
 		}
-		answer := &statementAnswer{rows: []string{}}
 		for rows.Next() {
-			if err := answer.read(rows); err != nil {
+			if err := answers[index].read(rows); err != nil {
 				rows.Close()
 				return nil, fmt.Errorf("the query %q: read a row: %w", query.text, err)
 			}
@@ -772,7 +811,9 @@ func r3AnswersAt(ctx context.Context, database *store.Store, bound map[bool]stri
 		if err := rows.Err(); err != nil {
 			return nil, fmt.Errorf("the query %q: %w", query.text, err)
 		}
-		answers[index] = answer
+	}
+	if err := results.Close(); err != nil {
+		return nil, fmt.Errorf("close the batch: %w", err)
 	}
 	return answers, nil
 }

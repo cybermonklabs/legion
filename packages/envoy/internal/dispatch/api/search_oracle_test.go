@@ -3053,6 +3053,9 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 		t.Run(kind.word, func(t *testing.T) {
 			t.Parallel()
 			fixture := newSearchResultsFixture(t)
+			// The reference's temporary changes are rolled back. The live reads
+			// can all use the same settled search items instead of draining again.
+			drainSearchItems(t, ctx, fixture.database)
 			vectors, err := fixture.embedder.Embed(ctx, []string{kind.word}, embed.InputQuery)
 			if err != nil {
 				t.Fatalf("embed %q: %v", kind.word, err)
@@ -3199,7 +3202,7 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 					t.Run(fmt.Sprintf("%s, %s, %s, offset %d", statement.name, scope, filter.name, offset), func(t *testing.T) {
 						page := parameters
 						page.offset = offset
-						arguments := presentSearchArguments(t, ctx, fixture.database, page, bind(page))
+						arguments := bm25ReadAnswered(t, ctx, fixture.database, page, bind(page))
 						want := reference(t, key).page(offset, page.limit)
 						got := readStatementAnswer(t, ctx, fixture.database, live, arguments, settings)
 						requirePresentAnswer(t, ctx, fixture.database, page, got, want)
@@ -3359,6 +3362,40 @@ func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 	}
 	pages := []struct{ limit, offset int }{{searchDefaultLimit, 0}, {2, 1}}
 
+	// Both phases only read the fixture. Keep one transaction for adjacent reads
+	// with the same settings, but finish it before the sweep changes the fixture.
+	var reading pgx.Tx
+	var applied []string
+	endReads := func() {
+		if reading != nil {
+			if err := reading.Rollback(ctx); err != nil {
+				t.Errorf("finish the oracle reads: %v", err)
+			}
+			reading = nil
+		}
+	}
+	defer endReads()
+	read := func(t *testing.T, statement string, arguments []any, settings []string) statementAnswer {
+		t.Helper()
+		if reading == nil || !slices.Equal(applied, settings) {
+			endReads()
+			var err error
+			reading, err = w.database.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatalf("begin the oracle reads: %v", err)
+			}
+			for _, setting := range settings {
+				if _, err := reading.Exec(ctx, setting); err != nil {
+					t.Fatalf("set up the oracle reads: %v", err)
+				}
+			}
+			applied = settings
+		}
+		answer := statementAnswer{rows: []string{}}
+		runSearchStatementIn(t, ctx, reading, statement, arguments, nil, answer.read)
+		return answer
+	}
+
 	// The first phase: main's answer to each statement, filter and page, on the table as the fill
 	// wrote it, every row whole.
 	type cutCase struct {
@@ -3402,7 +3439,7 @@ func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 				}
 				// main's statements at 88530c67 number their parameters as this build's do, so both
 				// sides bind the same arguments.
-				mainAnswer := readStatementAnswer(t, ctx, w.database, mainAt8853AsOfStatement(base, statement.meaning, cut.Time(), set), arguments, settings)
+				mainAnswer := read(t, mainAt8853AsOfStatement(base, statement.meaning, cut.Time(), set), arguments, settings)
 				unfiltered := filter.narrow == nil && page.offset == 0
 				// The other project's message must be a meaning hit of every project, or a scoped
 				// statement that read every project's windows would answer as main's does.
@@ -3411,7 +3448,7 @@ func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 						statement.name, otherMessage, otherProject, strings.Join(mainAnswer.rows, "\n"))
 				}
 				if statement.meaning && unfiltered {
-					both := readStatementAnswer(t, ctx, w.database, mainAt8853AsOfStatement(text, true, cut.Time(), set), arguments, settings)
+					both := read(t, mainAt8853AsOfStatement(text, true, cut.Time(), set), arguments, settings)
 					if slices.Equal(both.rows, mainAnswer.rows) {
 						t.Fatalf("%s, unfiltered first page: main's statement with its document and comment arms answers as the oracle without them, so the comparison could not find a head that still ranked a comment by meaning at a cut:\n%s",
 							statement.name, strings.Join(mainAnswer.rows, "\n"))
@@ -3428,6 +3465,7 @@ func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 			}
 		}
 	}
+	endReads()
 
 	// The second phase: the sweep narrows the replaced issue versions, the one at the cut among
 	// them, and this build's statements read the table under the rule.
@@ -3451,8 +3489,8 @@ func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 		t.Fatalf("%s's version at the cut is marked %q after the sweep, want 'version': the second phase would read no narrowed row at the cut", w.issue, atTheCut)
 	}
 	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			got := readStatementAnswer(t, ctx, w.database, c.live, c.arguments, c.settings)
+		if passed := t.Run(c.name, func(t *testing.T) {
+			got := read(t, c.live, c.arguments, c.settings)
 			if !slices.Equal(got.rows, c.main.rows) {
 				t.Fatalf("this build's statement at the cut, on the table under the rule, answered\n%s\nwant main's on the table the fill wrote\n%s",
 					strings.Join(got.rows, "\n"), strings.Join(c.main.rows, "\n"))
@@ -3465,6 +3503,8 @@ func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 				t.Fatalf("the unfiltered first page at the cut holds %v, want the document %s deleted after the cut and not "+
 					"the document %s deleted before it", got.items, goneAfter.ID, goneBefore.ID)
 			}
-		})
+		}); !passed {
+			endReads()
+		}
 	}
 }

@@ -110,7 +110,12 @@ func boundAtCut(t testing.TB, statement string, cut asof.Cut) string {
 // that carries no cut, so the pool sends it as given, and answers every column of every row.
 func cutRows(t testing.TB, database *store.Store, statement, key string) [][]any {
 	t.Helper()
-	rows, err := database.Pool.Query(context.Background(), statement, key)
+	return cutRowsOn(t, database.Pool, statement, key)
+}
+
+func cutRowsOn(t testing.TB, q queryer, statement, key string) [][]any {
+	t.Helper()
+	rows, err := q.Query(context.Background(), statement, key)
 	if err != nil {
 		t.Fatalf("read %s: %v", key, err)
 	}
@@ -934,25 +939,43 @@ func sharedBlocks(t testing.TB, database *store.Store, statement string, argumen
 func (r *boundedRig) measure(step boundedStep) {
 	t := r.t
 	t.Helper()
-	used := []string{}
-	for _, form := range r.forms() {
-		for _, read := range form.reads {
-			blocks, plan := sharedBlocks(t, r.database, read.text, r.subject)
-			read.blocks[step], read.plans[step] = blocks, plan
-			t.Logf("%s: %s %s read %.0f shared blocks", boundedStepNames[step], form.name, read.name, blocks)
-			for _, node := range explaintest.Nodes(t, plan) {
-				if node.Index != "" && !slices.Contains(used, node.Index) {
-					used = append(used, node.Index)
-				}
-			}
-		}
+	ctx := t.Context()
+	tx, err := r.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the read measurements: %v", err)
 	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	if _, err := tx.Exec(ctx, "set local plan_cache_mode = force_custom_plan"); err != nil {
+		t.Fatalf("use plans made for the supplied values: %v", err)
+	}
+	used := []string{}
 	answered := map[*boundedForm]map[string][][]any{}
 	for _, form := range r.forms() {
 		answered[form] = map[string][][]any{}
 		for _, read := range form.reads {
-			answered[form][read.name] = cutRows(t, r.database, read.text, r.subject)
+			// The result read is also the warm-up on this connection. Measure the same
+			// statement once afterward, without sampling per-node clocks.
+			answered[form][read.name] = cutRowsOn(t, tx, read.text, r.subject)
+			var raw []byte
+			if err := tx.QueryRow(ctx, "explain (analyze, buffers, timing off, format json) "+read.text, r.subject).Scan(&raw); err != nil {
+				t.Fatalf("explain %s %s: %v", form.name, read.name, err)
+			}
+			plan := explaintest.OnePlan(t, raw)
+			nodes := explaintest.Nodes(t, plan)
+			blocks := nodes[0].SharedHitBlocks + nodes[0].SharedReadBlocks
+			read.blocks[step], read.plans[step] = blocks, plan
+			t.Logf("%s: %s %s read %.0f shared blocks", boundedStepNames[step], form.name, read.name, blocks)
+			if step == beforeTheNoise {
+				for _, node := range nodes {
+					if node.Index != "" && !slices.Contains(used, node.Index) {
+						used = append(used, node.Index)
+					}
+				}
+			}
 		}
+	}
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatalf("end the read measurements: %v", err)
 	}
 	for _, form := range []*boundedForm{r.candidates, r.wrong} {
 		for _, read := range form.reads {
