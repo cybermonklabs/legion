@@ -15,12 +15,10 @@ go_test(
     name = "clock_test",
     srcs = [
         "clock_test.go",
-        "deadline_test.go",
         "ticker_test.go",
     ],
     deps = [
         ":clock",
         "//packages/envoy/internal/clock/clocktest",
-        "//packages/envoy/internal/testwait",
     ],
 )
