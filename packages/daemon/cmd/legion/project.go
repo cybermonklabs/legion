@@ -12,6 +12,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/clicmd"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 )
 
@@ -23,7 +24,7 @@ import (
 // pacing; set-p0-bound and clear-p0-bound change how many P0 issues may hold a slot outside the
 // admission cap while the daemon runs. The daemon acts on its own project, so none names one.
 func newProjectCommand(stdout, stderr io.Writer) *cobra.Command {
-	return group(&cobra.Command{Use: "project", Short: "pause or resume the daemon's project, release every pod of it for a move to another cluster, or change its P0 bound"},
+	return clicmd.Group(&cobra.Command{Use: "project", Short: "pause or resume the daemon's project, release every pod of it for a move to another cluster, or change its P0 bound"},
 		projectCommand("pause", "pause the project: stop every role but the controller and hold their work", projectPause, stdout, stderr),
 		projectCommand("resume", "end the project's pause and let the held work out through the wake pacing", projectResume, stdout, stderr),
 		newProjectReleaseCommand(stdout, stderr),
@@ -35,9 +36,9 @@ func newProjectCommand(stdout, stderr io.Writer) *cobra.Command {
 
 // projectCommand is `legion project <sub>`: declare gives it the flags of its own beside the ones
 // every project command takes (newProjectCall), and answers its body.
-func projectCommand(sub, short string, declare func(c *projectCall) action, stdout, stderr io.Writer) *cobra.Command {
-	cmd := &cobra.Command{Use: sub, Short: short, Args: noArguments}
-	cmd.RunE = runs(declare(newProjectCall(cmd, stdout, stderr)))
+func projectCommand(sub, short string, declare func(c *projectCall) clicmd.Action, stdout, stderr io.Writer) *cobra.Command {
+	cmd := &cobra.Command{Use: sub, Short: short, Args: clicmd.NoArguments}
+	cmd.RunE = clicmd.Runs(declare(newProjectCall(cmd, stdout, stderr)))
 	return cmd
 }
 
@@ -76,7 +77,7 @@ func (c *projectCall) send(ctx context.Context, path string, body any, print fun
 // and tells the controller. The daemon refuses a second pause, naming the one that stands, and a
 // configuration that cannot hold a pause, naming the setting (`legion config check` names it
 // too).
-func projectPause(c *projectCall) action {
+func projectPause(c *projectCall) clicmd.Action {
 	reason := c.flags.String("reason", "", "why the project is paused: the pause records it and the controller is told it (required)")
 	return func(ctx context.Context, _ []string) int {
 		if code, ok := c.check("operator-token-file", "reason"); !ok {
@@ -89,7 +90,7 @@ func projectPause(c *projectCall) action {
 // projectResume is `legion project resume`: the daemon ends its project's pause, whoever made it,
 // records the operator as who ended it, tells the controller, and lets the held work out through
 // the wake pacing.
-func projectResume(c *projectCall) action {
+func projectResume(c *projectCall) clicmd.Action {
 	return func(ctx context.Context, _ []string) int {
 		if code, ok := c.check("operator-token-file"); !ok {
 			return code
@@ -122,7 +123,7 @@ func printResumeAnswer(w io.Writer, answer []byte) error {
 // daemon records the operator's P0 bound and why, and admits under it from that request's own pass
 // on, with no restart. --none sets no bound, whatever legion.yaml's admission_p0_bound says. A lower
 // bound stops nothing that runs.
-func projectSetP0Bound(c *projectCall) action {
+func projectSetP0Bound(c *projectCall) clicmd.Action {
 	bound := c.flags.Int("bound", 0, "how many P0 issues may hold a slot at once, a whole number from 1 to 2147483647 (this or --none is required)")
 	none := c.flags.Bool("none", false, "set no bound, whatever legion.yaml's admission_p0_bound says (this or --bound is required)")
 	reason := c.flags.String("reason", "", "why the bound changes: the daemon records it with the change and logs it (required)")
@@ -133,9 +134,9 @@ func projectSetP0Bound(c *projectCall) action {
 		req := api.OperatorP0BoundRequest{Unbounded: *none, Reason: *reason}
 		switch named := c.flags.Changed("bound"); {
 		case named && *none:
-			return refuse(c.cmd, "--bound and --none name two bounds; give one")
+			return clicmd.Refuse(c.cmd, "--bound and --none name two bounds; give one")
 		case !named && !*none:
-			return refuse(c.cmd, "--bound <n> or --none is required")
+			return clicmd.Refuse(c.cmd, "--bound <n> or --none is required")
 		case named:
 			req.Bound = bound
 		}
@@ -146,7 +147,7 @@ func projectSetP0Bound(c *projectCall) action {
 // projectClearP0Bound is `legion project clear-p0-bound --reason <text>`: the daemon records the
 // clear and why, and admits under legion.yaml's admission_p0_bound again from that request's own
 // pass on.
-func projectClearP0Bound(c *projectCall) action {
+func projectClearP0Bound(c *projectCall) clicmd.Action {
 	reason := c.flags.String("reason", "", "why the bound returns to legion.yaml's: the daemon records it with the change and logs it (required)")
 	return func(ctx context.Context, _ []string) int {
 		if code, ok := c.check("operator-token-file", "reason"); !ok {
@@ -268,13 +269,13 @@ func newProjectReleaseCommand(stdout, stderr io.Writer) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "release",
 		Short: "release every pod of the project, asking each role with unpushed work to push first, for a move to another cluster",
-		Args:  noArguments,
+		Args:  clicmd.NoArguments,
 	}
 	c := newProjectCall(cmd, stdout, stderr)
 	bound := c.flags.Duration("bound", 0, "how long the release waits for the roles it asks before it deletes every pod still waiting (default the daemon's pod_update_grace_minutes)")
 	wait := c.flags.Duration("wait", 0, "how long the whole command may take before it ends: once the daemon answered, saying the release goes on, and before that, saying it may not have started or, for a dry run, that it records and starts nothing (default the release's bound plus 30m once the daemon answers, and --bound plus 30m — 30m with no --bound — before the daemon answers and for a dry run)")
 	dryRun := c.flags.Bool("dry-run", false, "print what a release would do from the reads now, without the settle of replacement records: read each pod's workspace, and ask, stop and delete nothing")
-	cmd.RunE = runs(func(ctx context.Context, _ []string) int {
+	cmd.RunE = clicmd.Runs(func(ctx context.Context, _ []string) int {
 		return runProjectRelease(ctx, c.operatorCall, *bound, *wait, *dryRun, *c.asJSON)
 	})
 	return cmd
@@ -320,7 +321,7 @@ func runProjectRelease(ctx context.Context, c *operatorCall, bound, wait time.Du
 		return code
 	}
 	if bound < 0 || wait < 0 {
-		return refuse(c.cmd, "--bound and --wait must not be negative")
+		return clicmd.Refuse(c.cmd, "--bound and --wait must not be negative")
 	}
 	op, ok := c.connect()
 	if !ok {
@@ -340,7 +341,7 @@ func runProjectRelease(ctx context.Context, c *operatorCall, bound, wait time.Du
 			ended = releaseDryRunStartsNothing
 		}
 		fmt.Fprintf(c.stderr, "%s: %s %s was not answered before the command's wait of %s ended; %s\n",
-			c.name(), http.MethodPost, redact.URL(op.base+api.ProjectReleaseRoute), c.until.Sub(began).Round(time.Millisecond), ended)
+			c.name(), http.MethodPost, redact.URL(op.Base+api.ProjectReleaseRoute), c.until.Sub(began).Round(time.Millisecond), ended)
 		return 1
 	}
 	if !ok {
@@ -398,13 +399,13 @@ func runProjectRelease(ctx context.Context, c *operatorCall, bound, wait time.Du
 // served. A refusal and an answer that cannot be read are each printed and answer false. A request
 // the bound ended answers false with cut true and is not printed: the command says what that end
 // means, which depends on what the daemon has already answered.
-func releaseRequest(ctx context.Context, c *operatorCall, op operator, method string, body any) (release api.ProjectReleaseResponse, answer []byte, cut, ok bool) {
+func releaseRequest(ctx context.Context, c *operatorCall, op clicmd.Operator, method string, body any) (release api.ProjectReleaseResponse, answer []byte, cut, ok bool) {
 	_, answer, cut, ok = c.requestCut(ctx, op, method, api.ProjectReleaseRoute, body)
 	if !ok {
 		return api.ProjectReleaseResponse{}, nil, cut, false
 	}
 	if err := decodeAnswer(answer, &release); err != nil {
-		fmt.Fprintf(c.stderr, "%s: read the answer %s served: %v\n", c.name(), redact.URL(op.base+api.ProjectReleaseRoute), err)
+		fmt.Fprintf(c.stderr, "%s: read the answer %s served: %v\n", c.name(), redact.URL(op.Base+api.ProjectReleaseRoute), err)
 		return api.ProjectReleaseResponse{}, nil, false, false
 	}
 	return release, answer, false, true

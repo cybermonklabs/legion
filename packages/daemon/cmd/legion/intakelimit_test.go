@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/app/legiontest"
 )
 
 // derivedIntakeHandlerLimitLine is the sentence `legion config check` prints for a file
@@ -27,7 +29,7 @@ const derivedIntakeHandlerLimitLine = "intake: one fact's handling is cut after 
 // nothing they could not read in the daemon's own default. The derived half is asserted verbatim
 // for the same reason: the sentence is the deliverable.
 //
-//nolint:paralleltest // it sets environment variables of the whole process (legionState).
+//nolint:paralleltest // legiontest.LegionState changes the process environment.
 func TestConfigCheckNamesTheIntakeHandlerLimitOnlyWhenTheWindowDerivesOne(t *testing.T) {
 	for _, row := range []struct {
 		name     string
@@ -46,11 +48,11 @@ func TestConfigCheckNamesTheIntakeHandlerLimitOnlyWhenTheWindowDerivesOne(t *tes
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			legionState(t)
+			legiontest.LegionState(t)
 			config := projectsConfig(t, row.projects)
 
 			var out, errb bytes.Buffer
-			code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
+			code := runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 
 			if code != 0 || out.String() != row.want || errb.Len() != 0 {
 				t.Fatalf("exit code = %d, stdout %q, stderr %q; want 0 and %q", code, out.String(), errb.String(), row.want)

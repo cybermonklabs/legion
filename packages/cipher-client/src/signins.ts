@@ -36,7 +36,7 @@ export const PERSON_VAR = "AGENT_SECRETS_PERSON";
  * its one value, under which {@link chooseSignIn} answers no sign-in and the client trades this
  * machine as where nobody signed in; unset or blank, the person trade is on. A process sets it
  * where its own credentials are a service's and never a person's: `legion controller start` sets
- * it (`packages/daemon/cmd/legion/controller.go`, `controllerPersonTradeVar`), so the
+ * it (`packages/daemon/internal/app/admincmd/controller.go`, `runtime.PersonTradeVariable`), so the
  * controller's own Dispatch and Envoy credentials trade the machine and never the sign-in its
  * operator made with {@link SIGNIN_COMMAND}, which the controller finds under the operator's
  * HOME.

@@ -186,10 +186,12 @@ if [ -n "$prebuilt" ]; then
     fail "could not take the prebuilt checkout listener from $prebuilt"
   cp "$prebuilt/fixturebuckets" "$prep/bin/fixturebuckets" && chmod 0755 "$prep/bin/fixturebuckets" ||
     fail "could not take the prebuilt fixturebuckets from $prebuilt"
-  cp "$prebuilt/legion" "$prep/bin/legion" && chmod 0755 "$prep/bin/legion" ||
-    fail "could not take the prebuilt legion from $prebuilt"
+  for binary in legion legiond; do
+    cp "$prebuilt/$binary" "$prep/bin/$binary" && chmod 0755 "$prep/bin/$binary" ||
+      fail "could not take the prebuilt $binary from $prebuilt"
+  done
   export LEGION_E2E_LEGION_BINARY=$prep/bin/legion LEGION_E2E_CHECKOUT_ROOT=$root
-  note "took this checkout's listener, fixturebuckets and legion from $prebuilt"
+  note "took this checkout's listener, fixturebuckets, legion and legiond from $prebuilt"
 else
   go -C "$root/packages/envoy" build -o "$prep/bin/envoy-listener" ./cmd/listener || fail "./cmd/listener did not build"
   go -C "$root/packages/envoy" build -o "$prep/bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets ||

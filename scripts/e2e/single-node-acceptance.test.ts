@@ -57,6 +57,87 @@ echo "status $status"`;
   return { out: run.stdout.toString(), err: run.stderr.toString(), calls };
 }
 
+function releaseKit(split: boolean, prebuilt: boolean) {
+  const work = mkdtempSync(join(dir, "kit-fixture-"));
+  const source = join(work, "source");
+  const kit = join(work, "kit");
+  mkdirSync(join(source, "packages/daemon"), { recursive: true });
+  mkdirSync(join(source, "packages/envoy"), { recursive: true });
+  if (split) mkdirSync(join(source, "packages/daemon/cmd/legiond"), { recursive: true });
+  if (prebuilt) {
+    mkdirSync(kit);
+    for (const binary of ["legion", "envoy-dispatch"]) {
+      writeFileSync(join(kit, binary), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    }
+  }
+  const root = join(work, "root");
+  mkdirSync(join(root, "scripts/e2e/lib"), { recursive: true });
+  writeFileSync(join(root, "scripts/e2e/lib/built-from.sh"), 'printf "%s\\n" "${@:2}"\n');
+  const bin = join(work, "bin");
+  mkdirSync(bin);
+  writeFileSync(
+    join(bin, "go"),
+    `#!/bin/sh
+while [ "$#" -gt 0 ]; do
+  if [ "$1" = -o ]; then
+    printf '#!/bin/sh\\nexit 0\\n' >"$2"
+    chmod +x "$2"
+    exit 0
+  fi
+  shift
+done
+exit 1
+`,
+    { mode: 0o755 }
+  );
+  const script = readFileSync(join(import.meta.dir, "single-node-acceptance.sh"), "utf8");
+  const start = script.indexOf('\nif [ -z "$kit" ]; then\n');
+  const end = script.indexOf("\nwhile IFS= read -r line; do note", start);
+  expect(start).toBeGreaterThan(0);
+  expect(end).toBeGreaterThan(start);
+  mkdirSync(join(work, "logs"));
+  const run = Bun.spawnSync(
+    [
+      "bash",
+      "-c",
+      `set -euo pipefail
+fail() { echo "$*" >&2; exit 1; }
+${script.slice(start, end)}
+printf '%s\\n' "$built"
+`,
+    ],
+    {
+      env: {
+        PATH: `${bin}:${process.env.PATH}`,
+        work,
+        evidence: work,
+        root,
+        source_root: source,
+        kit: prebuilt ? kit : "",
+      },
+    }
+  );
+  return { exit: run.exitCode, stdout: run.stdout.toString(), stderr: run.stderr.toString(), kit };
+}
+
+test("the acceptance kit builds and checks the source tree's daemon sibling when it exists", () => {
+  const r = releaseKit(true, false);
+  expect(r.exit).toBe(0);
+  expect(r.stdout).toBe(`${r.kit}/legion\n${r.kit}/legiond\n${r.kit}/envoy-dispatch\n`);
+});
+
+test("the acceptance kit still accepts an older source tree with a single Legion binary", () => {
+  const r = releaseKit(false, true);
+  expect(r.exit).toBe(0);
+  expect(r.stdout).toBe(`${r.kit}/legion\n${r.kit}/envoy-dispatch\n`);
+});
+
+test("a prebuilt kit missing the daemon sibling refuses a split source tree", () => {
+  const r = releaseKit(true, true);
+  expect(r.exit).toBe(1);
+  expect(r.stderr).toContain("has no legiond");
+});
+
 describe("remove_postgres", () => {
   test("a container whose id docker answered is removed by that id and gone at docker's word", () => {
     const r = teardownPart("remove_postgres", { rig_postgres_id: "abc123" });

@@ -814,7 +814,8 @@ var TodaysSteps = func() []PlanStep {
 // reads the pull request each selected run names, so no query keeps a state list of its own.
 var implementationMoveStates = []PullRequestState{PullRequestOpen, PullRequestMerged}
 
-// DesignSteps is every step, in the order a deployment that gates both takes them: the criteria
-// first, then the spec they judge. The `decisions` step is gone, since a person's decisions are
-// nodes of the spec (`gates.design` refuses it by name, config's readDesignSteps).
-var DesignSteps = []DesignStep{DesignStepCriteria, DesignStepSpec}
+// DesignSteps is every design-gate step, in one fixed order: the criteria first, then the spec
+// they judge. A tree is gated in its deployment's order instead (TreeSteps). There is no
+// `decisions` step: a person's decisions are nodes of the spec, and the spec step's approval
+// covers them (`gates.design` refuses the name, config's readDesignSteps).
+func DesignSteps() []DesignStep { return []DesignStep{DesignStepCriteria, DesignStepSpec} }

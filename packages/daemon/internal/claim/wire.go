@@ -480,5 +480,5 @@ func StalePluginContract(got, want int) Refusal {
 // relaunch, so the sentence tells the operator to restart it themselves rather than promising a
 // relaunch.
 func StaleControllerContract(got, want int) Refusal {
-	return staleContract(got, want, "run legion controller start from the release built with this daemon")
+	return staleContract(got, want, "run legion controller start with legion and legiond from this daemon's release")
 }

@@ -42,7 +42,7 @@ func (step DesignStep) OrSpec() DesignStep {
 // step this refuses: the store keeps the rows an earlier release wrote of it and hands none of them
 // to a reader (Postgres.GatesOf).
 func (step DesignStep) Valid() bool {
-	return slices.Contains(DesignSteps, step)
+	return slices.Contains(DesignSteps(), step)
 }
 
 // Document is the document of its issue the step records, as a refusal or a task names it. The
@@ -70,7 +70,7 @@ func StepNames(steps []DesignStep) []string {
 // the step list a daemon answers the controller with - says this, so no refusal spells the names
 // of its own.
 func StepWords() string {
-	quoted := StepNames(DesignSteps)
+	quoted := StepNames(DesignSteps())
 	for i, name := range quoted {
 		quoted[i] = "'" + name + "'"
 	}

@@ -236,12 +236,14 @@ EOF
   note "the cluster asks every loopback connection for a password, the daemon's role is $daemon_user, and its password is in that user's ~/.pgpass alone"
 
   # The `legion` the sudo rule names: one path, known before the rule is written, which both users
-  # can run. The daemon runs each pane through its own binary (os.Executable), so this is the
-  # binary that rule must admit.
+  # can run. legiond runs each pane through the legion beside it, so this is the binary that rule
+  # must admit, and legiond goes beside it.
   go -C "$root/packages/daemon" build -o "$legion_binary" ./cmd/legion >>"$evidence/logs/build.log" 2>&1 ||
     fail "packages/daemon/cmd/legion did not build; see $evidence/logs/build.log"
-  chmod 0755 "$legion_binary"
-  note "legion is $legion_binary, built from the disposable checkout $root"
+  go -C "$root/packages/daemon" build -o "$(dirname "$legion_binary")/legiond" ./cmd/legiond >>"$evidence/logs/build.log" 2>&1 ||
+    fail "packages/daemon/cmd/legiond did not build; see $evidence/logs/build.log"
+  chmod 0755 "$legion_binary" "$(dirname "$legion_binary")/legiond"
+  note "legion is $legion_binary, with legiond beside it, built from the disposable checkout $root"
 
   # The rule as docs/deployment.md tells an operator to write it: this daemon user alone, as the
   # pane user alone, for this binary's worker-shim alone, with no password asked and with the

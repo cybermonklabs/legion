@@ -14,6 +14,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 
+	"github.com/sjawhar/legion/daemon/internal/clicmd"
 	"github.com/sjawhar/legion/daemon/internal/podsafety"
 	"github.com/sjawhar/legion/daemon/internal/programbound"
 	"github.com/sjawhar/legion/daemon/internal/redact"
@@ -37,7 +38,7 @@ func init() {
 // newWorkerShimCommand is `legion worker-shim`, the command a runtime puts in front of every phase
 // worker's OMP: it dials the daemon's worker stream, and bridges OMP to it once acked. Its lines
 // go to stdout, which is what the pane shows, through the URL rule (redact.Writer), and so do its
-// refusals of a configuration on stderr (printRefusal); its exit status is OMP's. With
+// refusals of a configuration on stderr (redact.PrintRefusal); its exit status is OMP's. With
 // --pod-safety, which the Sandbox runtime passes and a tmux pane never does, OMP starts on the
 // pod's baseline
 // (podsafety.Apply: the two variables that place a pod's sessions, each set where the pod leaves
@@ -97,7 +98,7 @@ func newWorkerShimCommand(stdout, stderr io.Writer) *cobra.Command {
 	flags.StringVar(&given.keyDir, "agent-secrets-key-dir", "", "the pod's tmpfs directory for its agent-secrets key and enrollment id")
 	flags.StringVar(&given.tokenFile, "pod-token-file", "", "the projected service-account token for the secrets broker's audience")
 	flags.StringVar(&given.agentSecretsBin, shimwire.AgentSecretsBinFlag, "", "the agent-secrets binary that generates the key and renews the lease")
-	cmd.RunE = runs(func(ctx context.Context, args []string) int {
+	cmd.RunE = clicmd.Runs(func(ctx context.Context, args []string) int {
 		return runWorkerShim(ctx, cmd, given, *podSafety, args, stdout, stderr)
 	})
 	// `legion worker-shim host <op>`, the pane user's helper, which shares this command's name
@@ -130,25 +131,25 @@ func runWorkerShim(ctx context.Context, cmd *cobra.Command, given workerShimFlag
 	cmd.Flags().Visit(func(f *pflag.Flag) { set[f.Name] = true })
 
 	if err := applyPathAndDir(set, given); err != nil {
-		printRefusal(stderr, "legion worker-shim", err)
+		redact.PrintRefusal(stderr, "legion worker-shim", err)
 		return 1
 	}
 	argv, err := afterDash(cmd, args)
 	if err != nil {
-		return refuse(cmd, "%v", err)
+		return clicmd.Refuse(cmd, "%v", err)
 	}
 	cfg, err := workerShimConfig(set, given, argv)
 	if err == nil && podSafety {
 		cfg.Env, err = podSafeEnvironment(cfg.Env)
 	}
 	if err != nil {
-		printRefusal(stderr, "legion worker-shim", err)
+		redact.PrintRefusal(stderr, "legion worker-shim", err)
 		return 1
 	}
 	cfg.Log = redact.Writer(stdout)
 	code, err := shim.Run(ctx, cfg)
 	if err != nil {
-		printRefusal(stderr, "legion worker-shim", err)
+		redact.PrintRefusal(stderr, "legion worker-shim", err)
 		return 1
 	}
 	return code

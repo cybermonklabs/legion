@@ -5,8 +5,8 @@
 #                     its arguments, LEGION_E2E_STEP_MODELS_EVIDENCE naming a new, empty directory
 #                     step-models-evidence of the undeclared outputs, and LEGION_E2E_DAEMON_LOG
 #                     daemon.log in it, where the pass file stays;
-#                     and it gets the declared checkout and legion runfile and a private HOME;
-#   missing legion    a missing declared binary fails before the inner can build or run anything;
+#                     and it gets the declared checkout, paired executable links, and a private HOME;
+#   missing binary    either missing runfile fails before the inner can run;
 #   missing           the inner passes and writes no passed.txt: the target fails, naming the file;
 #   empty             the inner passes and writes an empty passed.txt: the target fails, naming the
 #                     file;
@@ -45,10 +45,11 @@ summary() {
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-mkdir -p "$work/runfiles/_main" "$work/tmp/checkout"
+mkdir -p "$work/runfiles/_main/operator" "$work/runfiles/_main/daemon" "$work/tmp/checkout"
 export TEST_SRCDIR=$work/runfiles TEST_TMPDIR=$work/tmp LEGION_TEST_CHECKOUT=$work/tmp/checkout
-export LEGION_TEST_BUILD_LEGION=_main/legion
+export LEGION_TEST_BUILD_LEGION=_main/operator/legion LEGION_TEST_BUILD_LEGIOND=_main/daemon/legiond
 ln -s /bin/true "$TEST_SRCDIR/$LEGION_TEST_BUILD_LEGION"
+ln -s /bin/false "$TEST_SRCDIR/$LEGION_TEST_BUILD_LEGIOND"
 
 # The stand-in inner test prints its arguments and records its inputs and evidence directory in
 # $work/inner.env. PASS_FILE chooses what it writes to passed.txt; INNER_STATUS sets its exit code.
@@ -99,7 +100,17 @@ check "LEGION_E2E_DAEMON_LOG names daemon.log in it" "$(is "$(env_of daemon_log)
 check "the directory is there and empty when the inner starts" "$(is "$(env_of entries | tr -d ' ')" 0)"
 check "the pass file stays in the undeclared outputs" "$( [ -s "$evidence/passed.txt" ] && echo true || echo false)"
 check "the checkout is the declared source tree" "$(is "$(env_of checkout)" "$LEGION_TEST_CHECKOUT")"
-check "legion is the absolute path of the declared runfile" "$(is "$(env_of legion)" "$TEST_SRCDIR/$LEGION_TEST_BUILD_LEGION")"
+legion=$(env_of legion)
+legiond=$(dirname "$legion")/legiond
+check "the inner gets the staged legion, not the runfile" "$(is "$legion" "$TEST_TMPDIR/bin/legion")"
+runfile_link() {
+  [ -L "$1" ] && [ -r "$1" ] && [ -x "$1" ] && [ "$(readlink "$1")" = "$2" ] &&
+    echo true || echo false
+}
+check "legion links to the declared executable operator runfile" \
+  "$(runfile_link "$legion" "$TEST_SRCDIR/$LEGION_TEST_BUILD_LEGION")"
+check "legiond links to the declared executable daemon runfile beside legion" \
+  "$(runfile_link "$legiond" "$TEST_SRCDIR/$LEGION_TEST_BUILD_LEGIOND")"
 check "HOME is under TEST_TMPDIR" "$(is "$(env_of home)" "$TEST_TMPDIR/home")"
 check "the cache is under that HOME, not the caller's cache" "$(is "$(env_of cache)" "$TEST_TMPDIR/home/.cache")"
 check "it says the chain passed" "$(contains "$(cat "$work/passed.out")" 'the step-models chain passed: TestStepModelsLive passed every check')"
@@ -110,6 +121,12 @@ LEGION_TEST_BUILD_LEGION=_main/missing-legion LEGION_E2E_LEGION_BINARY=/bin/true
 check "it fails" "$(is "$(cat "$work/missing_legion.status")" 2)"
 check "it names the missing runfile" "$(contains "$(cat "$work/missing_legion.err")" "$TEST_SRCDIR/_main/missing-legion")"
 check "it does not run the inner with the caller's legion" "$(is "$(ran)" false)"
+
+echo "missing legiond"
+LEGION_TEST_BUILD_LEGIOND=_main/daemon/missing-legiond PASS_FILE=nonempty run missing_legiond "$runner" "$work/inner"
+check "it fails" "$(is "$(cat "$work/missing_legiond.status")" 2)"
+check "it names the missing runfile" "$(contains "$(cat "$work/missing_legiond.err")" "$TEST_SRCDIR/_main/daemon/missing-legiond")"
+check "it does not run the inner without its sibling daemon" "$(is "$(ran)" false)"
 
 echo "missing"
 run missing "$runner" "$work/inner"

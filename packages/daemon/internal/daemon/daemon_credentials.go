@@ -392,8 +392,8 @@ func daemonBrokerClient(cfg config.Config, why string, getenv func(string) strin
 // cipherclient.MachineIdentity hands its pool and github-actions identities for their exchanges,
 // so a caller calls it before it reads its identity. Two of the three processes of legion that
 // trade at the broker call it: the daemon, for its broker credential (daemonBrokerClient, with
-// tlsTimeouts), and `legion controller start`, for its check of the controller's (cmd/legion's
-// controllerDispatchBroker). The third, `legion reopened-report` on its `dispatch_token_broker`
+// tlsTimeouts), and `legion controller start`, for its check of the controller's (admincmd's
+// controllerDispatchBroker, run by legiond). The third, `legion reopened-report` on its `dispatch_token_broker`
 // route (cmd/legion's reopenedReportBroker), keeps cipherclient's default and records none: the
 // report writes nothing anywhere. Every other process of legion keeps that default too.
 func RecordBrokerTLSTimeouts(r *tlstimeout.Recorder) {

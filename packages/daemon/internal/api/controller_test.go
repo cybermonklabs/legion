@@ -224,11 +224,11 @@ func TestAControllerSecretForAnotherContractLeavesTheIncumbentControllerAsItWas(
 	}
 
 	wantRefusal(t, h.controllerSecretFor(testOperatorToken, DaemonAPIVersion()+1), http.StatusConflict, fmt.Sprintf(
-		"legion controller start holds the controller's pi-legion to daemon API contract %d; this daemon requires %d: run the legion built with this daemon",
+		"legion controller start holds the controller's pi-legion to daemon API contract %d; this daemon requires %d: run legion controller start with legion and legiond from this daemon's release",
 		DaemonAPIVersion()+1, DaemonAPIVersion()))
 	wantRefusal(t, h.request(http.MethodPost, "/legion/v1/controller/secret", "{}", http.Header{"Authorization": {"Bearer " + testOperatorToken}}),
 		http.StatusConflict, fmt.Sprintf(
-			"legion controller start names no daemon API contract; this daemon requires %d: run the legion built with this daemon", DaemonAPIVersion()))
+			"legion controller start names no daemon API contract; this daemon requires %d: run legion controller start with legion and legiond from this daemon's release", DaemonAPIVersion()))
 
 	after, _, err := h.store.Controller(context.Background(), testProject)
 	if err != nil {
@@ -673,7 +673,7 @@ func (h *harness) serveSteps(steps []record.DesignStep) {
 // it gates them, so `legion controller start` can tell its controller which approvals its trees
 // wait on. A deployment that gates no step answers the empty list on the wire, never a missing
 // field: the CLI reads a missing field as a daemon that does not know the list and refuses to
-// start, so the two must be told apart (cmd/legion's fetchControllerSecret). The one word the
+// start, so the two must be told apart (admincmd's fetchControllerSecret). The one word the
 // route answered before is gone from the body with the field that carried it.
 func TestControllerSecretAnswersTheConfiguredSteps(t *testing.T) {
 	for _, tc := range []struct {

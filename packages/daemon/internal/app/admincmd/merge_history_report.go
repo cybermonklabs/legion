@@ -1,4 +1,4 @@
-package main
+package admincmd
 
 import (
 	"context"
@@ -19,18 +19,16 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
+	"github.com/sjawhar/legion/daemon/internal/clicmd"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/daemon"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
-
-// unknownCount is what the report prints for a count it could not read. A read that failed and a
-// selection of no issue both print it, so neither reads as a population of zeros.
-const unknownCount = "UNKNOWN"
 
 // newMergeHistoryReportCommand is `legion merge-history-report`, the operator's census of what the
 // record shows of each issue's merge. It reads the database --config's postgres_dsn names, in one
@@ -42,10 +40,10 @@ const unknownCount = "UNKNOWN"
 func newMergeHistoryReportCommand(stdout, stderr io.Writer) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "merge-history-report",
-		Short: "count a project's recorded issues by what the record shows of each merge (ANSWERED, PARTIAL or NONE), reading the database only",
-		Args:  configOnly,
+		Short: clicmd.MergeHistoryReportShort,
+		Args:  clicmd.ConfigOnly,
 	}
-	configPath := cmd.Flags().String("config", defaultConfigPath, "path to legion.yaml, whose postgres_dsn names the database to read")
+	configPath := cmd.Flags().String("config", clicmd.DefaultConfigPath, "path to legion.yaml, whose postgres_dsn names the database to read")
 	project := cmd.Flags().String("project", "", "the project whose recorded issues to count (default: the file's project)")
 	repos := cmd.Flags().StringArray("repo", nil, "count only the issues on this repository, compared without case (repeat it for each, or give none for every repository)")
 	candidates := mergeCandidateFlags{}
@@ -53,7 +51,7 @@ func newMergeHistoryReportCommand(stdout, stderr io.Writer) *cobra.Command {
 	cmd.Flags().StringVar(&candidates.progress, "progress", "", "the private file the candidate reads save their progress in, and resume from (required with --read-candidates)")
 	cmd.Flags().StringVar(&candidates.githubAPI, "github-api", "", "GitHub's REST root the candidate reads ask (default: https://api.github.com)")
 	cmd.Flags().IntVar(&candidates.maxGets, "max-gets", 0, "the most GET attempts this run's candidate reads make, at most one pass's eight (default: eight); a count is one attempt, and a links read against a Dispatch that does not serve the issue row read sends up to three GETs for that one attempt")
-	cmd.RunE = runs(func(ctx context.Context, _ []string) int {
+	cmd.RunE = clicmd.Runs(func(ctx context.Context, _ []string) int {
 		return runMergeHistoryReport(ctx, *configPath, *project, *repos, candidates, stdout, stderr)
 	})
 	return cmd
@@ -73,7 +71,7 @@ type mergeCandidateFlags struct {
 // report with every count UNKNOWN and the reason's code on its unknown line, and exits 1: config
 // (the file was refused), connect (the database was not reached), read (the read failed) and empty
 // (the selection holds no issue). The refusal of the first three goes to stderr, through the URL
-// rule (printRefusal), since a DSN can carry a credential. With --read-candidates it then reads
+// rule (redact.PrintRefusal), since a DSN can carry a credential. With --read-candidates it then reads
 // the candidates of each PARTIAL and NONE issue (readMergeCandidates), and a candidate read it
 // could not make prints its lines UNKNOWN and exits 1.
 func runMergeHistoryReport(ctx context.Context, configPath, project string, repos []string, candidates mergeCandidateFlags, stdout, stderr io.Writer) int {
@@ -81,7 +79,7 @@ func runMergeHistoryReport(ctx context.Context, configPath, project string, repo
 	report := mergeHistoryReport{Project: project, Repos: repos}
 	fail := func(reason string, err error) int {
 		if err != nil {
-			printRefusal(stderr, name, err)
+			redact.PrintRefusal(stderr, name, err)
 		}
 		report.Unknown = reason
 		report.write(stdout)
@@ -135,7 +133,7 @@ func runMergeHistoryReport(ctx context.Context, configPath, project string, repo
 	}
 	read, err := readMergeCandidates(ctx, cfg, report.Project, repos, st.Pool(), rows, candidates)
 	if err != nil {
-		printRefusal(stderr, name, err)
+		redact.PrintRefusal(stderr, name, err)
 		read.Unknown = true
 	}
 	read.write(stdout)
@@ -371,7 +369,7 @@ func (r mergeCandidateReport) write(w io.Writer) {
 	}
 	count := func(n int) string {
 		if r.Unknown {
-			return unknownCount
+			return clicmd.UnknownCount
 		}
 		return strconv.Itoa(n)
 	}
@@ -431,7 +429,7 @@ func (r mergeHistoryReport) write(w io.Writer) {
 		repos = strings.Join(r.Repos, " ")
 	}
 	fmt.Fprintf(w, "project %s\nrepos %s\n", r.Project, repos)
-	snapshot := unknownCount
+	snapshot := clicmd.UnknownCount
 	if !r.SnapshotAt.IsZero() {
 		snapshot = r.SnapshotAt.UTC().Format(time.RFC3339Nano)
 	}
@@ -442,7 +440,7 @@ func (r mergeHistoryReport) write(w io.Writer) {
 	}
 	selected := strconv.Itoa(len(keys))
 	if r.Unknown != "" && r.SnapshotAt.IsZero() {
-		selected = unknownCount
+		selected = clicmd.UnknownCount
 	}
 	fmt.Fprintln(w, strings.TrimSpace("selected "+selected+" "+strings.Join(keys, " ")))
 	classes := map[record.MergeHistoryClass]*mergeHistoryTally{}
@@ -457,7 +455,7 @@ func (r mergeHistoryReport) write(w io.Writer) {
 	line := func(label string, t mergeHistoryTally) {
 		count := func(n int) string {
 			if r.Unknown != "" {
-				return unknownCount
+				return clicmd.UnknownCount
 			}
 			return strconv.Itoa(n)
 		}
