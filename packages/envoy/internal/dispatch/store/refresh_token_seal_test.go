@@ -3,7 +3,7 @@ package store
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/auth"
 )
 
 // testSigningKey is the one-key set the package's people stores seal under.

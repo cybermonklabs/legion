@@ -5,7 +5,7 @@ import (
 	"errors"
 	"slices"
 
-	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/runtime"
 )
 
 // repoint is the claim's process found alive holding an address a process launched now is not

@@ -15,21 +15,22 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"strconv"
 	"strings"
 	"testing"
 
-	"github.com/docker/docker/api/types/container"
-	"github.com/docker/go-connections/nat"
+	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/api/types/network"
 	"github.com/testcontainers/testcontainers-go"
 	tcnats "github.com/testcontainers/testcontainers-go/modules/nats"
 	"github.com/testcontainers/testcontainers-go/wait"
 
-	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testport"
 )
 
 // imageClientPort is the container port a NATS image serves its clients on.
-const imageClientPort nat.Port = "4222/tcp"
+var imageClientPort = network.MustParsePort("4222/tcp")
 
 // imageConfigPath is where StartImageConfig puts a server's configuration: the path the alpine
 // images' default command reads its configuration from.
@@ -174,9 +175,9 @@ func startImageAt(image, config string, serverArgs []string, host string, port i
 				return
 			}
 			if hostConfig.PortBindings == nil {
-				hostConfig.PortBindings = nat.PortMap{}
+				hostConfig.PortBindings = network.PortMap{}
 			}
-			hostConfig.PortBindings[imageClientPort] = []nat.PortBinding{{HostIP: host, HostPort: strconv.Itoa(port)}}
+			hostConfig.PortBindings[imageClientPort] = []network.PortBinding{{HostIP: netip.MustParseAddr(host), HostPort: strconv.Itoa(port)}}
 		}),
 		// The line nats-server logs once its listeners are up, in place of the NATS module's own
 		// wait, a dial of the client port at localhost, where the port is not published; each
@@ -230,8 +231,8 @@ func ImageURL(t testing.TB, ctr ImageServer) string {
 		t.Fatalf("the NATS container publishes no %s", imageClientPort)
 	}
 	binding := info.NetworkSettings.Ports[imageClientPort][0]
-	host := binding.HostIP
-	if ip := net.ParseIP(host); host == "" || (ip != nil && ip.IsUnspecified()) {
+	host := binding.HostIP.String()
+	if !binding.HostIP.IsValid() || binding.HostIP.Unmap().IsUnspecified() {
 		if host, err = ctr.Host(ctx); err != nil {
 			t.Fatalf("read the Docker daemon's host: %v", err)
 		}

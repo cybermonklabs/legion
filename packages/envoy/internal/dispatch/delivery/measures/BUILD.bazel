@@ -8,7 +8,7 @@ go_library(
         "pipeline.go",
         "samples.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/delivery/measures",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/delivery/measures",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/dispatch/delivery",

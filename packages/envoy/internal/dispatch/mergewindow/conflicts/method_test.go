@@ -14,9 +14,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
-	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/mergewindow/conflicts"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/mergewindow/mergewindowtest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 func bodyLines(prefix string, edits map[int]string) string {

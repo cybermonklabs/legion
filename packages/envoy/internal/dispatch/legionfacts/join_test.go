@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/legion/metrics"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/legion/metrics"
 )
 
 // TestTheBoardsTwoReadsJoinedKeepEachIssuesRowWrittenLast: Join answers every row of the board's

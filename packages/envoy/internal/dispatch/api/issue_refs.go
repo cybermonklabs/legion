@@ -9,8 +9,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apicode"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/refs"
 )
 
 // issueRefResolved is the body GET /api/v1/issues/resolve answers.

@@ -20,18 +20,18 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/testcheckout"
-	"github.com/sjawhar/envoy/testparallel"
+	"github.com/cybermonklabs/legion/packages/envoy/testcheckout"
+	"github.com/cybermonklabs/legion/packages/envoy/testparallel"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
-	"github.com/sjawhar/legion/daemon/internal/execfile"
-	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
-	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
-	"github.com/sjawhar/legion/daemon/internal/redact"
-	"github.com/sjawhar/legion/daemon/internal/registry"
-	"github.com/sjawhar/legion/daemon/internal/testnkeys"
-	"github.com/sjawhar/legion/daemon/internal/testpg"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/api"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/execfile"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/fixtureenv"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/leakguard/leakguardtest"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/redact"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/registry"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testnkeys"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testpg"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testwait"
 )
 
 // testMainEnv makes this package's test binary the real `legion`: with it set, TestMain is main()

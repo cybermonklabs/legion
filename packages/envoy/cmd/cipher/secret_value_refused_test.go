@@ -11,14 +11,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
-	"github.com/sjawhar/envoy/internal/cipher/policy"
-	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
-	"github.com/sjawhar/envoy/internal/cipher/requests"
-	"github.com/sjawhar/envoy/internal/cipher/secrets"
-	"github.com/sjawhar/envoy/internal/cipher/secretstore/aws"
-	"github.com/sjawhar/envoy/internal/cipher/secretstore/aws/awstest"
-	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/ciphertest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/policy"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/policy/policytest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/requests"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/secrets"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/secretstore/aws"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/secretstore/aws/awstest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/logtest"
 )
 
 // TestSecretRetagOfAValueItCannotReadIsRefusedByTheBrokerUntilOneDecodes is the case the broker's

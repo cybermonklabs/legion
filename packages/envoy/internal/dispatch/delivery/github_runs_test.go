@@ -19,10 +19,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/clock"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/clock/clocktest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/githubapp"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/githubtest"
 )
 
 // expiringTokens makes fake mint installation tokens that live 250 ms on a fake clock, under

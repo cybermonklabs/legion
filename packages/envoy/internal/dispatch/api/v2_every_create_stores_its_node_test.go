@@ -14,7 +14,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/graphcensus"
 )
 
 // TestEveryV2CreateStoresItsNode holds every /api/v2 POST row, and each /api/v2 route that answers

@@ -9,9 +9,9 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cistore"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 	"github.com/nats-io/nats.go"
-	"github.com/sjawhar/envoy/internal/cistore"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 var errUnexpectedSettlement = errors.New("unexpected settlement")

@@ -13,13 +13,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
-	"github.com/sjawhar/legion/daemon/internal/cipher"
-	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/api"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/cipher"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/claim"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/config"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/runtime"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/runtime/fake"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/supervise"
 )
 
 // podSessionRetention is how long the broker honours a registration past its last write

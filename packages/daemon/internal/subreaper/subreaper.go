@@ -19,7 +19,7 @@ import (
 	"os/exec"
 	"sync"
 
-	"github.com/sjawhar/legion/daemon/internal/procgroup"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/procgroup"
 )
 
 // Guard holds the pids of the children a process starts and waits for itself. Each one starts

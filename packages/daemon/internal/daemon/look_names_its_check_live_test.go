@@ -15,11 +15,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
-	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
-	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/api"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/claim"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/config"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/fixtureenv"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/phase"
 )
 
 func TestLookNamesItsCheckLive(t *testing.T) {

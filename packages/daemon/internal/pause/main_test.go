@@ -4,7 +4,7 @@ import (
 	"os"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testpg"
 )
 
 // TestMain drops the migrated template the package's tests clone their databases from

@@ -3,7 +3,7 @@ package graphstore
 import (
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 )
 
 // KindComment is what this store calls a comment, and the supertag every one of them carries

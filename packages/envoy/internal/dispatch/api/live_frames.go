@@ -9,9 +9,9 @@ import (
 	"reflect"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apicode"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/delivery"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/legion"
 )
 
 // The Go mirror of packages/contracts/src/dispatch-api.ts's Live* and DeliveryLive* frames: what an

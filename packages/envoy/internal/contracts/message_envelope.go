@@ -1,6 +1,6 @@
 package contracts
 
-import "github.com/sjawhar/envoy/internal/id"
+import "github.com/cybermonklabs/legion/packages/envoy/internal/id"
 
 // Message is what the sender of a message writes into its envelope: everything but the topic and
 // dedupe key it goes under, which the route sending it decides (MessageEnvelope,

@@ -5,7 +5,7 @@ import (
 	"io"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/graphcensus"
 )
 
 // A version the release before this one writes while it serves beside this build reaches the

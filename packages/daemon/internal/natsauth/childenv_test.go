@@ -3,8 +3,8 @@ package natsauth_test
 import (
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/natsauth"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/natsauth"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/runtime"
 )
 
 // The variables every daemon child loses are exactly the two a seed's value is read from.

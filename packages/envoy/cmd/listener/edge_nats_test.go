@@ -8,13 +8,13 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
-	"github.com/sjawhar/envoy/internal/cmdtest"
-	"github.com/sjawhar/envoy/internal/config"
-	"github.com/sjawhar/envoy/internal/metrics"
-	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cmdtest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/config"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/metrics"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testnats"
+	"github.com/cybermonklabs/legion/packages/envoy/natsgrant"
 )
 
 // edgeProject is the one project this package's edge listeners serve.

@@ -7,7 +7,7 @@ go_library(
         "service.go",
         "session.go",
     ],
-    importpath = "github.com/sjawhar/envoy/natscred",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/natscred",
     visibility = ["//visibility:public"],
     deps = [
         "//packages/envoy/internal/cipherclient",

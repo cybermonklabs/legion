@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cipher/api/unreadablekeysettest"
-	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/api/unreadablekeysettest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/ciphertest"
 )
 
 // unreadableKeySetAnswersComment is the fixture's _comment: what it holds, how it is made and

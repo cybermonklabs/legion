@@ -8,7 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/controller"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/controller"
 )
 
 const controllerSelect = `select generation, capability_hash, session, secret_hash, registered_at, plugin_contract

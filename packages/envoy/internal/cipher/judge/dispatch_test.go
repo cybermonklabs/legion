@@ -13,7 +13,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/ciphertoken"
 )
 
 // newDispatchClient is the judge's Dispatch pointed at the stand-in, with a token file holding

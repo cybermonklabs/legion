@@ -9,13 +9,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cipher/hold"
-	"github.com/sjawhar/envoy/internal/cipher/oauth"
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
-	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
-	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
-	"github.com/sjawhar/envoy/internal/cipher/store"
-	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/hold"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/oauth"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/oauthwire"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/projectaccess"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/projectaccess/projectaccesstest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/store"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/store/storetest"
 )
 
 // servedBob is a person the Dispatch stand-in never holds, the control a trade serves beside

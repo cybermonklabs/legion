@@ -13,7 +13,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/procgroup"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/procgroup"
 )
 
 // A gVisor pod's role-init is PID 1 in its role's private PID namespace. kill(-1) there includes

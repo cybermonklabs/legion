@@ -10,8 +10,8 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/sjawhar/envoy/cipheraddr"
-	"github.com/sjawhar/envoy/internal/cipher/answer"
+	"github.com/cybermonklabs/legion/packages/envoy/cipheraddr"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/answer"
 )
 
 // TestARefusalNamesTheBrokersAnswerID: a broker behind the answer recorder its binary installs

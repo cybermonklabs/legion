@@ -58,10 +58,10 @@ import (
 
 	"github.com/nats-io/nats.go/jetstream"
 
-	"github.com/sjawhar/envoy/internal/bus/signedrecord"
-	"github.com/sjawhar/envoy/internal/redact"
-	"github.com/sjawhar/envoy/internal/serverwait"
-	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/bus/signedrecord"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/redact"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/serverwait"
+	"github.com/cybermonklabs/legion/packages/envoy/natsgrant"
 )
 
 // Config is the client's configuration. BrokerURL is the secrets broker's base URL, which every

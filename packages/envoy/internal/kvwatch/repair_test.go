@@ -6,9 +6,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cybermonklabs/legion/packages/envoy/internal/kvwatch"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testnats"
 	natsgo "github.com/nats-io/nats.go"
-	"github.com/sjawhar/envoy/internal/kvwatch"
-	"github.com/sjawhar/envoy/internal/testnats"
 )
 
 // armed stands in for time.AfterFunc and records what the watcher asked of it: how long it wanted

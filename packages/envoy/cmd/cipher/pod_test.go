@@ -19,7 +19,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/ciphertest"
 )
 
 // TestEnrollPodProvesTheKeyItKeeps: a role's key directory already holds the key.pem `agent-secrets

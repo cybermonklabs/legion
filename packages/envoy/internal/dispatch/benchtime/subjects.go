@@ -10,7 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/answerswindow"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/answerswindow"
 )
 
 // Subjects are the rows the measured statements read: the largest project and its most heavily

@@ -3,7 +3,7 @@ package record
 import (
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/phase"
 )
 
 // A parent's held start comes back, once no open child is left and its pull request has not

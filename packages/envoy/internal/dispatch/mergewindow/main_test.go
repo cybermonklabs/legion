@@ -4,8 +4,8 @@ import (
 	"os"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/testpg/testdb"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testpg/testdb"
 )
 
 // TestMain runs the harness's tests, each on a database of its own (storetest.Open), four at once

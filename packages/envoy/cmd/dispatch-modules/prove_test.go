@@ -13,7 +13,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/tables"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/tables"
 )
 
 // namedProofRow is one named row of the proof: the row's name, its run, its import and the rules

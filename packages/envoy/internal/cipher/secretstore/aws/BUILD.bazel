@@ -11,7 +11,7 @@ go_library(
         "store.go",
         "writer.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/cipher/secretstore/aws",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/cipher/secretstore/aws",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/awsbody",

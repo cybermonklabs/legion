@@ -9,7 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/store/storetest"
 )
 
 // TestTheAuditTableRefusesEveryChangeToItsRows: migration 0054's trigger holds audit to appends.

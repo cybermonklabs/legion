@@ -16,10 +16,10 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
-	legionclaim "github.com/sjawhar/legion/daemon/internal/claim" // main_test.go's `claim` helper holds the bare name
-	"github.com/sjawhar/legion/daemon/internal/redact"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/api"
+	legionclaim "github.com/cybermonklabs/legion/packages/daemon/internal/claim" // main_test.go's `claim` helper holds the bare name
+	"github.com/cybermonklabs/legion/packages/daemon/internal/redact"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/supervise"
 )
 
 // newClaimsCommand is the operator's hand on the daemon's claims, one command per operator route

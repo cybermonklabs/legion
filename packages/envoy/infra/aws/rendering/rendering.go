@@ -10,7 +10,7 @@
 // refusals.
 package rendering
 
-import "github.com/sjawhar/envoy/infra/core"
+import "github.com/cybermonklabs/legion/packages/envoy/infra/core"
 
 // Owner is what an OwnedInput belongs to: a webhook, or a NatsService's authorization.
 type Owner struct {

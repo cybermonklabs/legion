@@ -31,7 +31,7 @@ go_library(
         "volumewalk.go",
         "workspaceread.go",
     ],
-    importpath = "github.com/sjawhar/legion/daemon/internal/launcher",
+    importpath = "github.com/cybermonklabs/legion/packages/daemon/internal/launcher",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/claim",

@@ -13,11 +13,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/tlstimeout"
-	"github.com/sjawhar/envoy/tlstimeout/tlstimeouttest"
+	"github.com/cybermonklabs/legion/packages/envoy/tlstimeout"
+	"github.com/cybermonklabs/legion/packages/envoy/tlstimeout/tlstimeouttest"
 
-	"github.com/sjawhar/legion/daemon/internal/procgroup"
-	"github.com/sjawhar/legion/daemon/internal/testlog"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/procgroup"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testlog"
 )
 
 // The launcher's metadata exchange: a token request whose exchange goes to a security token service

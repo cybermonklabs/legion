@@ -6,7 +6,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 )
 
 // An unanswered one-off is not an Agent Inbox row. A dismissal mark on it would take

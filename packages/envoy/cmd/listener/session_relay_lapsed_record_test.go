@@ -4,7 +4,7 @@ import (
 	"context"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 // A relay whose session's record lapsed hands the messages it held to the consumer that stands,

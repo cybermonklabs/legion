@@ -17,10 +17,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cmdtest"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/pgmigrate"
-	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cmdtest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/pgmigrate"
+	"github.com/cybermonklabs/legion/packages/envoy/testcheckout"
 )
 
 // editedMigration is the shipped migration the next release edits in place. attributionRule is

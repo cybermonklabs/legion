@@ -16,7 +16,7 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apicode"
 )
 
 // DevSignInOrigin returns the host:port of serverURL, the dashboard origin, when it names this

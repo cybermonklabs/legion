@@ -11,11 +11,11 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/sjawhar/legion/tools/moves/internal/gitx"
-	"github.com/sjawhar/legion/tools/moves/internal/manifest"
-	"github.com/sjawhar/legion/tools/moves/internal/refuse"
-	"github.com/sjawhar/legion/tools/moves/internal/transform"
-	"github.com/sjawhar/legion/tools/moves/internal/tsbridge"
+	"github.com/cybermonklabs/legion/tools/moves/internal/gitx"
+	"github.com/cybermonklabs/legion/tools/moves/internal/manifest"
+	"github.com/cybermonklabs/legion/tools/moves/internal/refuse"
+	"github.com/cybermonklabs/legion/tools/moves/internal/transform"
+	"github.com/cybermonklabs/legion/tools/moves/internal/tsbridge"
 )
 
 // specifierLine is one relative specifier as the specifiers command prints it: where it is, what

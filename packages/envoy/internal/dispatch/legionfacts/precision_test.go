@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/legion/metrics"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/legion/metrics"
 )
 
 // precisionTolerance is how far apart a stored row read at a moment and the computation at that

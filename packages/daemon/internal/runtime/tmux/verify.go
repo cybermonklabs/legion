@@ -10,7 +10,7 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/runtime"
 )
 
 // noServerStderr is what tmux says when no server is behind the daemon's own socket: a socket

@@ -11,7 +11,7 @@ import (
 	"net/url"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/record"
 )
 
 // failureTTL is Client.FailureTTL where the broker sets none: how long a read of the person route

@@ -6,11 +6,11 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/sjawhar/envoy/githubrate"
+	"github.com/cybermonklabs/legion/packages/envoy/githubrate"
 
-	"github.com/sjawhar/legion/daemon/internal/ghrepo"
-	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/ghrepo"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/record"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/store"
 )
 
 // mergeStateLadderReads is how many times one climb of the ladder reads GitHub's merge state for a

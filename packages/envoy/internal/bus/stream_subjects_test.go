@@ -4,7 +4,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testnats"
 )
 
 // subjectsCapture matches a literal topic against stream subjects by NATS's wildcard rules: `*` is

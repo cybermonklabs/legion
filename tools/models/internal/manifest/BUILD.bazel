@@ -14,7 +14,7 @@ go_library(
         "validate.go",
         "workspace.go",
     ],
-    importpath = "github.com/sjawhar/legion/tools/models/internal/manifest",
+    importpath = "github.com/cybermonklabs/legion/tools/models/internal/manifest",
     visibility = ["//tools/models:__subpackages__"],
 )
 

@@ -12,7 +12,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/api"
 )
 
 // `legion issue status <issue> <status>` is the operator's: without --operator-token-file it is a

@@ -17,7 +17,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/githubapp"
 )
 
 // ErrRunNotFound is a 404 from GitHub reading a specific run (FetchWorkflowRun) or listing its

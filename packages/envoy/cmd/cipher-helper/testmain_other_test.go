@@ -7,7 +7,7 @@ import (
 	"os"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cmdtest"
 )
 
 // TestMain is main_test.go's off linux, where no test starts this binary as a session to register

@@ -4,9 +4,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/classify"
-	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/classify"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/record"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/workflow"
 )
 
 // A kept approval (the start's and the catch-up's, workflow.KeptDecisionsTask) and a news item

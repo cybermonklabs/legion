@@ -9,7 +9,7 @@ go_library(
         "filter.go",
         "loop.go",
     ],
-    importpath = "github.com/sjawhar/envoy/going",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/going",
     visibility = ["//visibility:public"],
     deps = [
         "//packages/envoy/internal/contracts",

@@ -14,11 +14,11 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/cipher/api"
-	"github.com/sjawhar/envoy/internal/cipher/record"
-	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
-	"github.com/sjawhar/envoy/internal/oidc/oidctest"
-	"github.com/sjawhar/envoy/internal/ratelimit"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/api"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/record"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/store/storetest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/oidc/oidctest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/ratelimit"
 )
 
 // wireTokenLogin is POST /v1/launcher-credentials/token's answer.

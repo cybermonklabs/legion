@@ -10,9 +10,9 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/embed"
-	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/clock/clocktest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/embed"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 // A call that starts with its claim 59 s old and runs to the queue's bound (callBound, 60 s) has

@@ -24,8 +24,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/config"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/fixtureenv"
 )
 
 // TestAnIssuePodGetsOneRepositoryLive writes the proof's legion.yaml and launches two issues'

@@ -11,8 +11,8 @@ import (
 
 	"github.com/nats-io/nats.go/jetstream"
 
-	"github.com/sjawhar/envoy/internal/kvwatch"
-	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/kvwatch"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testnats"
 )
 
 // backoff is the re-read backoff these tests give a watcher, which no other wait they arm shares.

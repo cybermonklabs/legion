@@ -8,9 +8,9 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/sjawhar/legion/tools/models/internal/checker"
-	"github.com/sjawhar/legion/tools/models/internal/manifest"
-	"github.com/sjawhar/legion/tools/models/internal/report"
+	"github.com/cybermonklabs/legion/tools/models/internal/checker"
+	"github.com/cybermonklabs/legion/tools/models/internal/manifest"
+	"github.com/cybermonklabs/legion/tools/models/internal/report"
 )
 
 // A Quint fault needs only its property's search baselines, so it runs beside a Go test that is

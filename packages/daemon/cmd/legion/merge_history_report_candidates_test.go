@@ -15,11 +15,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/testexec"
-	"github.com/sjawhar/legion/daemon/internal/daemon"
-	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/daemon"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/store"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testpg/testdb"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/testexec"
 )
 
 // censusStandIns is Dispatch and GitHub as the census's candidate reads read them, each GET

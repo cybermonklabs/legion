@@ -5,8 +5,8 @@ import (
 	"regexp"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/embed"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/embed"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/refs"
 )
 
 // searchPipelineBase is the fixed inputs the version tests change one field of at a time.

@@ -10,7 +10,7 @@ import (
 	"github.com/go-jose/go-jose/v4"
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/cipher/proof"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/proof"
 )
 
 // TestANewRequestObjectRefusesAnUnstorableRuneInEveryStoredField: VerifyRequestObject, which

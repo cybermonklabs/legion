@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 )
 
 // loweredStartLine is the INFO line of a caller's start that create lowered to the session's resume

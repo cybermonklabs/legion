@@ -8,7 +8,7 @@ go_library(
     ],
     # NewOrigin runs the script beside this package, for every test that imports it.
     data = ["//packages/envoy/internal/dispatch/mergewindow:all_files"],  # keep
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/mergewindow/mergewindowtest",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/cistore",

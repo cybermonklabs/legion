@@ -18,10 +18,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sjawhar/legion/tools/quality/internal/census"
-	"github.com/sjawhar/legion/tools/quality/internal/diag"
-	"github.com/sjawhar/legion/tools/quality/internal/gitx"
-	"github.com/sjawhar/legion/tools/quality/internal/textout"
+	"github.com/cybermonklabs/legion/tools/quality/internal/census"
+	"github.com/cybermonklabs/legion/tools/quality/internal/diag"
+	"github.com/cybermonklabs/legion/tools/quality/internal/gitx"
+	"github.com/cybermonklabs/legion/tools/quality/internal/textout"
 )
 
 // ShellCheck runs the gate's ShellCheck, --norc --severity=error, over files (paths relative to

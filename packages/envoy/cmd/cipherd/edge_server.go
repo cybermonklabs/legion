@@ -8,8 +8,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cipher/answer"
-	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/answer"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/metrics"
 )
 
 // edgeRequestMessage is the line the broker writes at INFO for each request its edge answers

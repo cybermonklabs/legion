@@ -3,7 +3,7 @@ package projection
 import (
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/record"
 )
 
 // The band comes from Dispatch's decision. The reason distinguishes priority inherited

@@ -18,12 +18,12 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
-	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
-	"github.com/sjawhar/envoy/internal/cipherclient"
-	"github.com/sjawhar/envoy/internal/fold"
-	"github.com/sjawhar/envoy/internal/redact"
-	"github.com/sjawhar/envoy/tlstimeout"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/oauthwire"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/proxyrules"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipherclient"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/fold"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/redact"
+	"github.com/cybermonklabs/legion/packages/envoy/tlstimeout"
 )
 
 // cmdResultGrant proves a GitHub workflow run at the broker's token endpoint and runs COMMAND

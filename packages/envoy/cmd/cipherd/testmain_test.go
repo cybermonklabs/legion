@@ -6,7 +6,7 @@ import (
 	"strconv"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cmdtest"
 )
 
 // cipherdTestParallelism is how many of this package's tests run at once when the command line

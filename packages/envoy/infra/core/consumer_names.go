@@ -1,6 +1,6 @@
 package core
 
-import "github.com/sjawhar/envoy/internal/bus"
+import "github.com/cybermonklabs/legion/packages/envoy/internal/bus"
 
 // EnvConsumerNames is the setting that tells a consumer creator, envoy-listener or
 // envoy-dispatch, how it names the JetStream consumers it creates: "fixed", one name for each

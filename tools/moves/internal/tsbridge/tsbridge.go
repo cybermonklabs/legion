@@ -23,7 +23,7 @@ import (
 	"sync/atomic"
 	"unicode/utf8"
 
-	"github.com/sjawhar/legion/tools/moves/internal/refuse"
+	"github.com/cybermonklabs/legion/tools/moves/internal/refuse"
 )
 
 // embedded holds the bridge script, and the Bun project that pins the TypeScript it loads.

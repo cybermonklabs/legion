@@ -6,8 +6,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/sjawhar/legion/tools/models/internal/checker"
-	"github.com/sjawhar/legion/tools/models/internal/manifest"
+	"github.com/cybermonklabs/legion/tools/models/internal/checker"
+	"github.com/cybermonklabs/legion/tools/models/internal/manifest"
 )
 
 // Exploration distinguishes an unreported count from a reported zero.

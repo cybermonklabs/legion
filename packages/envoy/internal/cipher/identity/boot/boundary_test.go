@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
-	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/identity/boot"
+	"github.com/cybermonklabs/legion/packages/envoy/testcheckout"
 )
 
 const module = "github.com/sjawhar/envoy"

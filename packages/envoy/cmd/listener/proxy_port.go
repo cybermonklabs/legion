@@ -10,8 +10,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/cybermonklabs/legion/packages/envoy/internal/logging"
 	"github.com/pires/go-proxyproto"
-	"github.com/sjawhar/envoy/internal/logging"
 )
 
 // listenProxyHTTP binds the optional PROXY port to the primary socket's address and IP scope.

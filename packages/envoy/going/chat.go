@@ -15,9 +15,9 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/redact"
-	"github.com/sjawhar/envoy/internal/redirects"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/redact"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/redirects"
 )
 
 // The route HTTPClient posts to, held here alone: it is appended to the configured endpoint,

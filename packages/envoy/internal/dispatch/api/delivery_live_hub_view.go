@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apicode"
 )
 
 // parseDeliveryLiveView resolves a subscribed view as the matching GET route reads its query, or

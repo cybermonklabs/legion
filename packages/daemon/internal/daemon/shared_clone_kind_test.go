@@ -6,7 +6,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 
-	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/ghrepo"
 )
 
 // The issue-clone live proof (scripts/e2e/shared-clone-kind.sh, whose driver is

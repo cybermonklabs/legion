@@ -3,7 +3,7 @@ package identity
 import (
 	"fmt"
 
-	"github.com/sjawhar/envoy/internal/cipher/exchange"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/exchange"
 )
 
 // Registry is the identity providers of one broker, in the order given, with the caller verifiers it

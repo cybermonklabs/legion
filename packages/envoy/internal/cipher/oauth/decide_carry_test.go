@@ -3,7 +3,7 @@ package oauth
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/oauthstore"
 )
 
 // TestDecideDropsTheAccountAndTimeASessionCarries: an exchange of a machine access token runs on

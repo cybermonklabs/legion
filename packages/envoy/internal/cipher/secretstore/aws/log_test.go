@@ -17,8 +17,8 @@ import (
 	sdkconfig "github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/sts"
 
-	awsstore "github.com/sjawhar/envoy/internal/cipher/secretstore/aws"
-	"github.com/sjawhar/envoy/internal/cipher/secretstore/aws/awstest"
+	awsstore "github.com/cybermonklabs/legion/packages/envoy/internal/cipher/secretstore/aws"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/secretstore/aws/awstest"
 )
 
 // captureStderr is what fn writes to the process's stderr, os.Stderr itself, while it runs.

@@ -7,7 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/phase"
 )
 
 func putRoot(t *testing.T, ctx context.Context, records Store, tx pgx.Tx, key string) {

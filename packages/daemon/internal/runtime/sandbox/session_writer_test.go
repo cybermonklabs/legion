@@ -12,10 +12,10 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/launcher"
-	"github.com/sjawhar/legion/daemon/internal/ompsessions"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/claim"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/launcher"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/ompsessions"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/runtime"
 )
 
 // storeRuntime is the runtime of goldenOptions under the session store store, with edits applied.

@@ -5,8 +5,8 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/sjawhar/envoy/testexec"
-	"github.com/sjawhar/legion/daemon/internal/envlisting"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/envlisting"
+	"github.com/cybermonklabs/legion/packages/envoy/testexec"
 )
 
 // A key command, and the secrets command a provider key runs, start without either raw NATS seed

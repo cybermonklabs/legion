@@ -8,8 +8,8 @@ import (
 	"slices"
 	"sync"
 
-	"github.com/sjawhar/envoy/steprecord"
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/shimwire"
+	"github.com/cybermonklabs/legion/packages/envoy/steprecord"
 )
 
 // The model totals. The shim counts the calls of its launch by the model that answered each one.

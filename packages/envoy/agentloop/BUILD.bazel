@@ -12,7 +12,7 @@ go_library(
         "tools.go",
         "transport.go",
     ],
-    importpath = "github.com/sjawhar/envoy/agentloop",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/agentloop",
     visibility = ["//visibility:public"],
     deps = [
         "//packages/envoy/httpoutage",

@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/bootprobe"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/bootprobe"
 )
 
 // Under runtime tmux, `legion config check` refuses, with exit 1 and no Config OK, a file

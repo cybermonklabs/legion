@@ -10,8 +10,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/rolefile"
-	"github.com/sjawhar/legion/daemon/internal/workspace"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/rolefile"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/workspace"
 )
 
 // removeCloneAfterNarrowingOutOfSpace removes a clone whose narrowing repack could not fit, so the

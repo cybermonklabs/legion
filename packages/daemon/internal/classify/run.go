@@ -3,7 +3,7 @@ package classify
 import (
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/record"
 )
 
 // maxRunSteps bounds a head run: a run longer than this is cut to its newest maxRunSteps steps,

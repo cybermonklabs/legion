@@ -16,10 +16,10 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/cybermonklabs/legion/packages/envoy/internal/buildversion"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/clock"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 	"github.com/nats-io/nats.go"
-	"github.com/sjawhar/envoy/internal/buildversion"
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 // ConnectOption configures a client: Connect and ConnectOwningStream take every one. Dial takes

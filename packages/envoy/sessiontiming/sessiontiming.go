@@ -14,7 +14,7 @@
 // numbers reads internal/contracts directly.
 package sessiontiming
 
-import "github.com/sjawhar/envoy/internal/contracts"
+import "github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 
 // Heartbeat is how often a pane refreshes its registration, LiveWindow how long a session's last
 // registration keeps it live to the listener, and ClaimStale how long a role claim may go

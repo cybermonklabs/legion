@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/testtypes"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testtypes"
 )
 
 // The policy that decides whether a claim's failure charges a budget (Charges) has a chokepoint:

@@ -15,7 +15,7 @@ go_library(
         "shadows_posts.go",
         "shadows_settings.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/asof",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/asof",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = ["//packages/envoy/internal/contracts"],
 )

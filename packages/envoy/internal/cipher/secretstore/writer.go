@@ -6,7 +6,7 @@ import (
 	"os/exec"
 	"time"
 
-	"github.com/sjawhar/envoy/cipheraddr"
+	"github.com/cybermonklabs/legion/packages/envoy/cipheraddr"
 )
 
 type SignIn interface {

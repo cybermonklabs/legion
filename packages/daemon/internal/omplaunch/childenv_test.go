@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/envlisting"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/envlisting"
 )
 
 // `mise where` starts without either raw NATS seed the daemon holds.

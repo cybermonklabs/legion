@@ -12,7 +12,7 @@ import (
 
 	"golang.org/x/oauth2"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/clock"
 )
 
 // handleToken answers the three grants a confidential client makes, as

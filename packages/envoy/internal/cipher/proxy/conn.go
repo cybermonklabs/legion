@@ -14,7 +14,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/clock"
 )
 
 // chanListener is how a connection the outer server hijacked reaches the inner one: a listener

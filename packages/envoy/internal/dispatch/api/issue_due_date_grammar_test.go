@@ -5,7 +5,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apicode"
 )
 
 // TestAnIssueDueDateIsADayOrNothing holds parseIssueDueDate's grammar: absent leaves the field alone;

@@ -4,8 +4,8 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/refs"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
 )
 
 // linkedPullRequestTerms are the `with recursive` terms of the pull requests the external links

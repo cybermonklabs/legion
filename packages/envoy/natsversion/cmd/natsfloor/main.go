@@ -17,7 +17,7 @@ import (
 	"io"
 	"os"
 
-	"github.com/sjawhar/envoy/natsversion"
+	"github.com/cybermonklabs/legion/packages/envoy/natsversion"
 )
 
 func main() {

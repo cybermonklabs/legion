@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/embed"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/embed"
 )
 
 // embeddingsPendingSinceVersion adds embeddings.pending_since and dead_model, and teaches

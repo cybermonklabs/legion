@@ -17,12 +17,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/programfile"
+	"github.com/cybermonklabs/legion/packages/envoy/programfile"
 	"golang.org/x/sys/unix"
 
-	"github.com/sjawhar/legion/daemon/internal/procgroup"
-	"github.com/sjawhar/legion/daemon/internal/rolefile"
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/procgroup"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/rolefile"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/shimwire"
 )
 
 // InstallDir is the one directory a pod's copy of the shared public leak check lives in. The

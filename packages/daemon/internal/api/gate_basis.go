@@ -10,12 +10,12 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/sjawhar/envoy/dispatchblocks"
-	"github.com/sjawhar/envoy/dispatchbody"
+	"github.com/cybermonklabs/legion/packages/envoy/dispatchblocks"
+	"github.com/cybermonklabs/legion/packages/envoy/dispatchbody"
 
-	"github.com/sjawhar/legion/daemon/internal/credential"
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
-	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/credential"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/dispatch"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/record"
 )
 
 // A register_gate call may name, beside the root's own document, a basis: the same step's document

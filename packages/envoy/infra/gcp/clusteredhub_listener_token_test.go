@@ -9,7 +9,7 @@ import (
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/infra/gcp"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/gcp"
 )
 
 // clusteredNatsAudience is the audience of the projected ServiceAccount token a clustered hub's

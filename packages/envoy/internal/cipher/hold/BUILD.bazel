@@ -6,7 +6,7 @@ go_library(
         "hold.go",
         "verdict.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/cipher/hold",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/cipher/hold",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/cipher/dispatchread",

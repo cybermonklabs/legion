@@ -14,7 +14,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/ghconfig"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/ghconfig"
 )
 
 var errGhBudgetState = errors.New("the session REST budget state could not be read or safely written. No free allowance can be assumed (" + ghconfig.SessionRESTBudgetVariable + ")")

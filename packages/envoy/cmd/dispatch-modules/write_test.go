@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/tables"
-	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/tables"
+	"github.com/cybermonklabs/legion/packages/envoy/testcheckout"
 )
 
 // realEnvoy is packages/envoy of this checkout, the checkout's own directory (testcheckout): under

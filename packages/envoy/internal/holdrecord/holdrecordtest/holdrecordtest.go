@@ -20,16 +20,16 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/internal/bus/signedrecord"
-	"github.com/sjawhar/envoy/internal/cipher/api"
-	"github.com/sjawhar/envoy/internal/cipher/config"
-	"github.com/sjawhar/envoy/internal/cipher/identity"
-	"github.com/sjawhar/envoy/internal/cipher/natscallout"
-	"github.com/sjawhar/envoy/internal/cipher/natshold"
-	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
-	"github.com/sjawhar/envoy/internal/holdrecord"
-	"github.com/sjawhar/envoy/internal/ratelimit"
-	"github.com/sjawhar/envoy/testpool"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/bus/signedrecord"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/api"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/config"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/identity"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/natscallout"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/natshold"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/store/storetest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/holdrecord"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/ratelimit"
+	"github.com/cybermonklabs/legion/packages/envoy/testpool"
 )
 
 // The operator entry the routes admit, and the one token the verifier takes for it: the token a

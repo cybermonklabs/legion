@@ -7,7 +7,7 @@ import (
 	"os"
 	"slices"
 
-	"github.com/sjawhar/envoy/internal/dispatch/specgraph"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/specgraph"
 )
 
 // ciVariable is the variable whose value true says that a process runs in a CI job. Each CI job of

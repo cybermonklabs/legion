@@ -19,7 +19,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/githubrest"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/githubrest"
 )
 
 // accessTokensBody is GitHub's POST /app/installations/{id}/access_tokens body: the permissions

@@ -6,7 +6,7 @@ go_library(
     # The migrations by the package's own //go:embed pattern (*.up.sql), so a new migration needs
     # no line here. `# keep`: Gazelle leaves the glob as it is.
     embedsrcs = glob(["*.up.sql"]),  # keep
-    importpath = "github.com/sjawhar/legion/daemon/internal/store/migrations",
+    importpath = "github.com/cybermonklabs/legion/packages/daemon/internal/store/migrations",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = ["//packages/envoy/migrationid"],
 )

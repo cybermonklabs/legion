@@ -20,8 +20,8 @@ package api
 import (
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/cipher/enroll"
-	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/enroll"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/record"
 )
 
 // operatorOf answers the person a launcher credential acts for, canonicalized. Two kinds of

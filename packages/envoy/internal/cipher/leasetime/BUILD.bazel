@@ -3,7 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "leasetime",
     srcs = ["leasetime.go"],
-    importpath = "github.com/sjawhar/envoy/internal/cipher/leasetime",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/cipher/leasetime",
     visibility = ["//packages/envoy:__subpackages__"],
 )
 

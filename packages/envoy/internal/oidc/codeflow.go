@@ -15,9 +15,9 @@ import (
 	gooidc "github.com/coreos/go-oidc/v3/oidc"
 	"golang.org/x/oauth2"
 
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/oauthrefusal"
-	"github.com/sjawhar/envoy/internal/redact"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/clock"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/oauthrefusal"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/redact"
 )
 
 // TokenTimeout bounds each token request and revocation. It is exported so a caller that bounds

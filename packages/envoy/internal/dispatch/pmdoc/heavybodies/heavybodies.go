@@ -28,7 +28,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 )
 
 // BlockCap is the longest one block of a body may be, in characters: the bound the comment,

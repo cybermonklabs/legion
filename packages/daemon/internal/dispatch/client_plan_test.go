@@ -12,7 +12,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/plan"
 )
 
 // versionBlocksFixture is one answer under packages/contracts/fixtures/dispatch-version-blocks,

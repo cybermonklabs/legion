@@ -1,8 +1,8 @@
 package record
 
 import (
-	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/claim"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/phase"
 )
 
 // RoleRowAt is role's row among rows where the task of an issue stands, the place in the task of

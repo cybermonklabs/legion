@@ -7,7 +7,7 @@ go_library(
         "parse.go",
         "readset.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/architecture/notes",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/architecture/notes",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/dispatch/text",

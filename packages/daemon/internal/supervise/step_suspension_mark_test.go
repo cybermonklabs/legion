@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/phase"
 )
 
 // The step preparation's suspension marks the claim (Claim.StepSuspended), and the decision that

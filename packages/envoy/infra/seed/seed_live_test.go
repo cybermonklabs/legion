@@ -9,9 +9,9 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/infra/core"
-	"github.com/sjawhar/envoy/infra/seed"
-	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/core"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/seed"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testnats"
 )
 
 // The handoff a consumer relies on: the server's authorization takes the public key Generate

@@ -6,7 +6,7 @@ go_library(
         "integers.go",
         "provider.go",
     ],
-    importpath = "github.com/sjawhar/envoy/infra/provider",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/infra/provider",
     visibility = ["//visibility:public"],
     deps = [
         "//packages/envoy/infra/aws",

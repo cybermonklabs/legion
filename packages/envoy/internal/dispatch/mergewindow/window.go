@@ -6,7 +6,7 @@ import (
 	"slices"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/mergewindow/conflicts"
 )
 
 // Snapshot is one repository's window as Dispatch read it: its default branch and that branch's

@@ -11,7 +11,7 @@ go_library(
         "bun.lock",
         "package.json",
     ],
-    importpath = "github.com/sjawhar/legion/tools/moves/internal/tsbridge",
+    importpath = "github.com/cybermonklabs/legion/tools/moves/internal/tsbridge",
     visibility = ["//tools/moves:__subpackages__"],
     deps = [
         "//tools/moves/internal/manifest",

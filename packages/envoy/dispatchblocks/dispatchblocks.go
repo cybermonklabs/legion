@@ -15,8 +15,8 @@ package dispatchblocks
 import (
 	"strconv"
 
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/pmdoc"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/text"
 )
 
 // Block is one typed block of a document version: its id as the markdown writes it ("" for a

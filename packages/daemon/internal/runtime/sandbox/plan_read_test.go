@@ -5,7 +5,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/claim"
 )
 
 // errPlanUnread is a store that cannot read an issue's plan, as during a short database outage.

@@ -8,7 +8,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/cybermonklabs/legion/packages/envoy/natsgrant"
 )
 
 // StartJournal inserts the `done` record at `expected_gen: 0`, for `hold prepare` and `hold set`,

@@ -3,7 +3,7 @@ load("//bazel/go:defs.bzl", "go_library")
 go_library(
     name = "startwalk",
     srcs = ["startwalk.go"],
-    importpath = "github.com/sjawhar/legion/daemon/internal/startwalk",
+    importpath = "github.com/cybermonklabs/legion/packages/daemon/internal/startwalk",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/envoy/testcheckout",

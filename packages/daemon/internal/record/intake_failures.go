@@ -12,7 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/store/storetext"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/store/storetext"
 )
 
 // giveUpNoticeDelay is how long the intake-gave-up notice a give-up opens waits for its publish,

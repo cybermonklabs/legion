@@ -21,11 +21,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cipher/githubname"
-	"github.com/sjawhar/envoy/internal/cipher/secrets"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
-	"github.com/sjawhar/envoy/internal/githubappjwt"
-	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/githubname"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/secrets"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/githubapp/githubapptest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/githubappjwt"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/logtest"
 )
 
 // TestTheGitHubStandAnswersTheInstallationsItWasGiven drives the broker's own GitHub App minter

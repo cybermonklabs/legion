@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
-	legionclaim "github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/api"
+	legionclaim "github.com/cybermonklabs/legion/packages/daemon/internal/claim"
 )
 
 // A worker whose agent registered a session and was then stopped still records that session, and

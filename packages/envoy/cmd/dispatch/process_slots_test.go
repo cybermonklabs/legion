@@ -6,7 +6,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/testlimits"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/testlimits"
 )
 
 // dispatchSlots are the slots of the lane's Postgres that this test binary's Dispatch processes

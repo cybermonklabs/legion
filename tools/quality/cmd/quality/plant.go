@@ -6,8 +6,8 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/sjawhar/legion/tools/quality/internal/plant"
-	"github.com/sjawhar/legion/tools/quality/internal/textout"
+	"github.com/cybermonklabs/legion/tools/quality/internal/plant"
+	"github.com/cybermonklabs/legion/tools/quality/internal/textout"
 )
 
 func newPlant(stdout io.Writer) *cobra.Command {

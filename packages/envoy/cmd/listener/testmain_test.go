@@ -6,9 +6,9 @@ import (
 	"strconv"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cmdtest"
-	dispatchstoretest "github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cmdtest"
+	dispatchstoretest "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testnats"
 )
 
 // TestMain sets the package's default -parallel (listenerTestParallelism), and removes the NATS

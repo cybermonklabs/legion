@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/ciphertoken"
 )
 
 // TestVerifierCarriesHeld (K3): an introspection answer that is active and held reaches both

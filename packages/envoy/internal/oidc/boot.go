@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/natsurl"
+	"github.com/cybermonklabs/legion/packages/envoy/natsurl"
 )
 
 // DiscoveryTimeout bounds an issuer's discovery read at boot, for a binary that reads its issuer

@@ -8,9 +8,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cybermonklabs/legion/packages/envoy/internal/kvwatch"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 	natsgo "github.com/nats-io/nats.go"
-	"github.com/sjawhar/envoy/internal/kvwatch"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // --- Unit tests (no NATS — operate on a pre-populated cache) ---

@@ -3,8 +3,8 @@ package supervise
 import (
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/reviewround"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/claim"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/reviewround"
 )
 
 // The one place each prompt of a delivery is composed (Delivery.message) ends each task of the

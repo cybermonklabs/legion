@@ -8,9 +8,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/steprecord"
+	"github.com/cybermonklabs/legion/packages/envoy/steprecord"
 
-	"github.com/sjawhar/legion/daemon/internal/redact"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/redact"
 )
 
 // yet ends each refusal of something a later release carries out.

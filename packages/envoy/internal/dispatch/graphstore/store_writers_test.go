@@ -18,8 +18,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/graphstore/graphstoretest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest/lockstep"
 )
 
 // moduleRoot is the packages/envoy module, read from this package's own directory.

@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/tables"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/tables"
 )
 
 // The paths of a fixture repository, from its root.

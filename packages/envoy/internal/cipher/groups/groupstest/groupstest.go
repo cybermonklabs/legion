@@ -9,7 +9,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/sjawhar/envoy/internal/fold"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/fold"
 )
 
 // Directory answers the methods of record.Directory from what a test set. A group it was never

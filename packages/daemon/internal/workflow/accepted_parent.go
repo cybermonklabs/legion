@@ -3,8 +3,8 @@ package workflow
 import (
 	"fmt"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/claim"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/record"
 )
 
 // ChildUnderAcceptedParentNotice is what the architect above the child is told when a person

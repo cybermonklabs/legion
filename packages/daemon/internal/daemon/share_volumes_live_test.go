@@ -26,8 +26,8 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 
-	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/config"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/fixtureenv"
 )
 
 // TestShareVolumesMountInAnIssuePodLive writes every case's legion.yaml, holds each to the pod

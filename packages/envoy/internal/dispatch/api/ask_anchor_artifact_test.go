@@ -4,7 +4,7 @@ import (
 	"net/url"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 )
 
 // Every ask route that serves an anchor answers over an ask whose stored artifact_id names no

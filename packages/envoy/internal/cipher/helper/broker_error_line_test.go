@@ -15,7 +15,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/cipheraddr"
+	"github.com/cybermonklabs/legion/packages/envoy/cipheraddr"
 )
 
 // TestABrokerRefusalPrintsOnOneLine: a refusal's code and words, from a broker at a clean address,

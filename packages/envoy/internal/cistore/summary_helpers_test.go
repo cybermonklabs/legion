@@ -7,8 +7,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/kvwatch"
-	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/kvwatch"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/logging"
 )
 
 // List returns the records the copy holds a row of, each as the bucket stored it at the revision

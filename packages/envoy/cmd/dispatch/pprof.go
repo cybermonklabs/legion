@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/docs"
 )
 
 // pprofAddress is where DISPATCH_PPROF_PORT asks the profiling listener to bind: 127.0.0.1 and

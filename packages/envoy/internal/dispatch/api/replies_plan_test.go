@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/explaintest"
 )
 
 // The Inbox's thread read and its count run on every page view and every badge refresh, so each

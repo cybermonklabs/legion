@@ -1,6 +1,6 @@
 package kubernetes
 
-import "github.com/sjawhar/envoy/internal/cipher/exchange"
+import "github.com/cybermonklabs/legion/packages/envoy/internal/cipher/exchange"
 
 // AccountEntry lists one Kubernetes service account and what a pod running as it may write.
 // Account is required. Person is required of an entry that names a project, and Job and Person

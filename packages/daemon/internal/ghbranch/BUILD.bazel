@@ -8,7 +8,7 @@ go_library(
         "refusal.go",
         "reset.go",
     ],
-    importpath = "github.com/sjawhar/legion/daemon/internal/ghbranch",
+    importpath = "github.com/cybermonklabs/legion/packages/daemon/internal/ghbranch",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/ghrepo",

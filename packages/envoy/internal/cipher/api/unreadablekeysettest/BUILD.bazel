@@ -6,7 +6,7 @@ go_library(
     # Read reads the broker's answers from internal/cipher/api's testdata (../testdata), for every
     # test that imports it.
     data = ["//packages/envoy/internal/cipher/api:testdata/unreadable-key-set-answers.json"],  # keep
-    importpath = "github.com/sjawhar/envoy/internal/cipher/api/unreadablekeysettest",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/cipher/api/unreadablekeysettest",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = ["//packages/envoy/testcheckout"],
 )

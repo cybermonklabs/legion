@@ -42,12 +42,12 @@ go_library(
         "testdata/host-permissions.json",
         "testdata/listener-permissions.json",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/testnats",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/testnats",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/testport",
-        "@com_github_docker_docker//api/types/container",
-        "@com_github_docker_go_connections//nat",
+        "@com_github_moby_moby_api//types/container",
+        "@com_github_moby_moby_api//types/network",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_testcontainers_testcontainers_go//:testcontainers-go",
         "@com_github_testcontainers_testcontainers_go//wait",
@@ -177,15 +177,10 @@ go_test(
     ],
     data = glob(["testdata/**"]),
     embed = [":testnats"],
-    # Under --config=natslive its tests start NATS containers through testcontainers (image.go).
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],  # keep
     deps = [
         "//packages/envoy/internal/testwait",
-        "@com_github_docker_docker//api/types/container",
-        "@com_github_docker_go_connections//nat",
+        "@com_github_moby_moby_api//types/container",
+        "@com_github_moby_moby_api//types/network",
         "@com_github_nats_io_nats_go//:nats_go",
     ] + select({
         "@rules_go//go/platform:aix": [

@@ -1,6 +1,6 @@
 package pmdoc
 
-import "github.com/sjawhar/envoy/internal/dispatch/bytelru"
+import "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/bytelru"
 
 // DisplayExact reports whether Parse takes markdown, the text whose SHA-256 is sum (TextSum),
 // whole, with no fallback of a block or of the whole text, so a writer's editor may take that

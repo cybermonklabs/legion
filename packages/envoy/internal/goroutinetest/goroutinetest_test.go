@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/goroutinetest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/goroutinetest"
 )
 
 // A test that waits for a goroutine to return passes at once, checking nothing, if Live never finds

@@ -6,7 +6,7 @@ go_library(
         "files.go",
         "main.go",
     ],
-    importpath = "github.com/sjawhar/envoy/cmd/ci-report",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/cmd/ci-report",
     visibility = ["//visibility:private"],
     deps = [
         "//packages/envoy/internal/contracts",

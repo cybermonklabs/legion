@@ -7,7 +7,7 @@ import (
 	"net/netip"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cipher/netaddr"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/netaddr"
 )
 
 // forwardedRequest is a request whose connection comes from peer, carrying each of forwarded as

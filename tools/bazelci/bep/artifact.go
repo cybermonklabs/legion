@@ -18,7 +18,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/sjawhar/legion/tools/bazelci/execlog"
+	"github.com/cybermonklabs/legion/tools/bazelci/execlog"
 )
 
 // The invocation's two directories. One invocation, one bazel build, test or run command, makes

@@ -11,7 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/testpg"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testpg"
 )
 
 // Every statement form the repository's migrations take a lock with names its table, once, with

@@ -38,7 +38,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 )
 
 // The kinds and the supertags of the two nodes this store writes, a step's run and a plan, and the

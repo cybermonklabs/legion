@@ -5,7 +5,7 @@ import (
 	"slices"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/legion"
 )
 
 // Span is the half-open interval [From, To). Every rule here is written over spans rather than

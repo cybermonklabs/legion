@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/tools/bazelci/s3record"
+	"github.com/cybermonklabs/legion/tools/bazelci/s3record"
 )
 
 func TestEgressIsBilledPastTheWindowsShareOfTheFreeGB(t *testing.T) {

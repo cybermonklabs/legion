@@ -8,7 +8,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/asof"
 )
 
 var updateAbsentFields = flag.Bool("update", false, "rewrite testdata/absent-fields.json from asof.AbsentFields")

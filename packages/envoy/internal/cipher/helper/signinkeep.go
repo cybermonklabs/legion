@@ -31,9 +31,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cipherclient"
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/redact"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipherclient"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/clock"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/redact"
 )
 
 // SignInBoxesNamed is how every message names the file SignInBoxesPath answers: by what it is,

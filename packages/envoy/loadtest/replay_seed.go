@@ -29,7 +29,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"golang.org/x/sync/errgroup"
 
-	"github.com/sjawhar/envoy/internal/oauthrefusal"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/oauthrefusal"
 )
 
 // replayIDsDDL is the logged-to-local id map a seed writes as it goes and a resumed seed reads,

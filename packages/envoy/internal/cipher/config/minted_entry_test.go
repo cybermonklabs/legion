@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/proxyrules"
 )
 
 // TestTheResolveSettingMayNameThePortItsDialReaches: an entry of BROKER_AIRLOCK_TEST_RESOLVE may

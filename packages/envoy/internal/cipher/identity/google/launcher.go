@@ -1,8 +1,8 @@
 package google
 
 import (
-	"github.com/sjawhar/envoy/internal/cipher/exchange"
-	"github.com/sjawhar/envoy/internal/cipher/identity"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/exchange"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/identity"
 )
 
 // LauncherSubject is the subject and host of the launcher credential a trade mints: a machine's

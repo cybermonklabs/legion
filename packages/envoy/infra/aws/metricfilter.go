@@ -4,7 +4,7 @@ import (
 	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws/cloudwatch"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 
-	"github.com/sjawhar/envoy/infra/aws/rendering"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/aws/rendering"
 )
 
 // newMetricFilter registers f on the log group logGroup names. Each matching line counts 1, and a

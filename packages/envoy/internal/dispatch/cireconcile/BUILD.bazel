@@ -14,7 +14,7 @@ go_library(
         "verify.go",
         "waits.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/cireconcile",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/cireconcile",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/githubrate",

@@ -3,7 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "projectrepos",
     srcs = ["projectrepos.go"],
-    importpath = "github.com/sjawhar/envoy/internal/cipher/projectrepos",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/cipher/projectrepos",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/cipher/dispatchread",

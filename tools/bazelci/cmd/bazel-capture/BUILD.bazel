@@ -12,7 +12,7 @@ go_library(
         "uploads.go",
         "variants.go",
     ],
-    importpath = "github.com/sjawhar/legion/tools/bazelci/cmd/bazel-capture",
+    importpath = "github.com/cybermonklabs/legion/tools/bazelci/cmd/bazel-capture",
     visibility = ["//visibility:private"],
     deps = [
         "//tools/bazelci/bep",

@@ -13,7 +13,7 @@ go_library(
         "signal_gate.go",
         "stalled.go",
     ],
-    importpath = "github.com/sjawhar/legion/daemon/internal/admit",
+    importpath = "github.com/cybermonklabs/legion/packages/daemon/internal/admit",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/blockers",

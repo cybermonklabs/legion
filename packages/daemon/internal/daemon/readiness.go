@@ -4,7 +4,7 @@ import (
 	"context"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/bootprobe"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/bootprobe"
 )
 
 // readinessRetry is the boot's wait for an unreachable NATS or Dispatch: one second, doubling,

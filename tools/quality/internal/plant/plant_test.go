@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/legion/tools/quality/internal/testgit"
+	"github.com/cybermonklabs/legion/tools/quality/internal/testgit"
 )
 
 // The files a planted pull request holds: one finding for each tool of the report, and the three

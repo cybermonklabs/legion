@@ -17,7 +17,7 @@ import (
 	"github.com/klauspost/compress/zstd"
 	"google.golang.org/protobuf/encoding/protowire"
 
-	"github.com/sjawhar/legion/tools/bazelci/execlog"
+	"github.com/cybermonklabs/legion/tools/bazelci/execlog"
 )
 
 // The captured shapes, tools/bazelci/testdata/bazel/<shape>; tools/bazelci/testdata/README.md

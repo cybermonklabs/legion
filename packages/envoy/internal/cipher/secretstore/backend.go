@@ -3,7 +3,7 @@ package secretstore
 import (
 	"context"
 
-	"github.com/sjawhar/envoy/internal/ratelimit"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/ratelimit"
 )
 
 // Config is one store's configuration, as its Backend parsed it from the broker's environment.

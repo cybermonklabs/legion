@@ -7,7 +7,7 @@ go_library(
         "bundle.go",
         "ghconfig.go",
     ],
-    importpath = "github.com/sjawhar/legion/daemon/internal/ghconfig",
+    importpath = "github.com/cybermonklabs/legion/packages/daemon/internal/ghconfig",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/ghrepo",

@@ -3,7 +3,7 @@ package config
 import (
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/claim"
 )
 
 // The defaults a worker's own stall watch runs on, as its plugin holds them

@@ -15,7 +15,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/backoff"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/backoff"
 )
 
 // Retry is the wait between attempts whose failure is transient: after the i-th such failure the

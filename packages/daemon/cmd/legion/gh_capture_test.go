@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 	"slices"
 
-	"github.com/sjawhar/legion/daemon/internal/daemon"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/daemon"
 )
 
 // realGHCandidates are the gh programs a test that drives the real gh may run, in the order it

@@ -9,9 +9,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/legion/tools/moves/internal/refuse"
-	"github.com/sjawhar/legion/tools/moves/internal/testrepo"
-	"github.com/sjawhar/legion/tools/moves/internal/vcs"
+	"github.com/cybermonklabs/legion/tools/moves/internal/refuse"
+	"github.com/cybermonklabs/legion/tools/moves/internal/testrepo"
+	"github.com/cybermonklabs/legion/tools/moves/internal/vcs"
 )
 
 // history is a repository whose main (U) and branch (H) both changed line 2 of f.txt from their

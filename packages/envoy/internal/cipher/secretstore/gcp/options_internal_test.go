@@ -10,8 +10,8 @@ import (
 	"golang.org/x/oauth2/google"
 	"google.golang.org/grpc"
 
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/clock"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/clock/clocktest"
 )
 
 // TestTheZeroOptionsReachGoogle: main passes no options, and its writer must reach Google through

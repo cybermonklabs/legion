@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"unicode/utf8"
 
-	"github.com/sjawhar/legion/daemon/internal/redact"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/redact"
 )
 
 // MaxAnswerErrorBytes is the most of a refusal's reason that a one-line answer to the daemon

@@ -47,8 +47,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/tables"
-	"github.com/sjawhar/envoy/testexec"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/tables"
+	"github.com/cybermonklabs/legion/packages/envoy/testexec"
 )
 
 // golangciCapture reads a captured output of testdata/golangci.

@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/architecture/notes"
 )
 
 // The reader reads at most 16 MiB of each JSON file of a scenario, the bound that fileBound's doc

@@ -6,8 +6,8 @@ import (
 	"os"
 	"regexp"
 
-	"github.com/sjawhar/envoy/internal/cmdtest"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cmdtest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest"
 )
 
 // startDispatchEarlyBuilds starts the builds likely to be needed (selectedTopLevel): the overlay

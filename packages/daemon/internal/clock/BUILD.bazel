@@ -3,6 +3,6 @@ load("//bazel/go:defs.bzl", "go_library")
 go_library(
     name = "clock",
     srcs = ["clock.go"],
-    importpath = "github.com/sjawhar/legion/daemon/internal/clock",
+    importpath = "github.com/cybermonklabs/legion/packages/daemon/internal/clock",
     visibility = ["//packages/daemon:__subpackages__"],
 )

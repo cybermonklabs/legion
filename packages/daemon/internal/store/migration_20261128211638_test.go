@@ -3,7 +3,7 @@ package store
 import (
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/store/migrations"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/store/migrations"
 )
 
 // The told migration adds the three told columns of step_starts at their defaults on every run it

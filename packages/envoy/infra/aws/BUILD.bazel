@@ -9,7 +9,7 @@ go_library(
         "seeds.go",
         "webhooklistener.go",
     ],
-    importpath = "github.com/sjawhar/envoy/infra/aws",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/infra/aws",
     visibility = ["//visibility:public"],
     deps = [
         "//packages/envoy/infra/aws/rendering",

@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/mergewindow"
 )
 
 // The cap is a setting: a change of DISPATCH_MERGE_WINDOW_QUEUE_CAPS's value changes the verdicts

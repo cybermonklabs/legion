@@ -16,9 +16,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliveryseed"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverytest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/delivery"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/delivery/deliveryseed"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/delivery/deliverytest"
 )
 
 // deliveryOracleTolerance is how far apart, relative to the larger, two floats may be and still

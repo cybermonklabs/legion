@@ -20,12 +20,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/tools/bazelci/bep"
-	"github.com/sjawhar/legion/tools/bazelci/bucket"
-	"github.com/sjawhar/legion/tools/bazelci/bucket/bucketfake"
-	"github.com/sjawhar/legion/tools/bazelci/execlog"
-	"github.com/sjawhar/legion/tools/bazelci/github"
-	"github.com/sjawhar/legion/tools/bazelci/s3record"
+	"github.com/cybermonklabs/legion/tools/bazelci/bep"
+	"github.com/cybermonklabs/legion/tools/bazelci/bucket"
+	"github.com/cybermonklabs/legion/tools/bazelci/bucket/bucketfake"
+	"github.com/cybermonklabs/legion/tools/bazelci/execlog"
+	"github.com/cybermonklabs/legion/tools/bazelci/github"
+	"github.com/cybermonklabs/legion/tools/bazelci/s3record"
 )
 
 // The upload harness: the program, run as its command line runs it, against bucketfake (at

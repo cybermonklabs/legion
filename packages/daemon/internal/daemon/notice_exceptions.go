@@ -13,16 +13,16 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/roleholder"
-	"github.com/sjawhar/envoy/sessiontiming"
-	"github.com/sjawhar/envoy/subjectforms"
+	"github.com/cybermonklabs/legion/packages/envoy/roleholder"
+	"github.com/cybermonklabs/legion/packages/envoy/sessiontiming"
+	"github.com/cybermonklabs/legion/packages/envoy/subjectforms"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/notify"
-	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/wait"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/claim"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/notify"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/record"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/store"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/supervise"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/wait"
 )
 
 // noticeExceptionSubjects is where the Envoy listener reports a role-lane forward it could not

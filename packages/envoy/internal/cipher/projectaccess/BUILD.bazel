@@ -7,7 +7,7 @@ go_library(
         "person.go",
         "projectaccess.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/cipher/projectaccess",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/cipher/projectaccess",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/cipher/dispatchread",

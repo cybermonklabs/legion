@@ -16,7 +16,7 @@ import (
 	"crypto/ecdsa"
 	"net/http"
 
-	internal "github.com/sjawhar/envoy/internal/cipherclient"
+	internal "github.com/cybermonklabs/legion/packages/envoy/internal/cipherclient"
 )
 
 // The client, its configuration, what a trade answers, and an identity a machine can prove.

@@ -91,7 +91,7 @@ go_library(
         "schema/block-node-types.json",
         "schema/blocks.json",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/pmdoc",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/pmdoc",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/contracts",
@@ -243,11 +243,6 @@ go_test(
     data = glob(["testdata/**"]),
     embed = [":pmdoc"],
     embedsrcs = ["schema/editor-node-names.json"],
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],  # keep
     deps = [
         "//packages/envoy/internal/alonetest",
         "//packages/envoy/internal/cputest",

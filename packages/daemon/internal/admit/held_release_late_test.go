@@ -3,8 +3,8 @@ package admit
 import (
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/intake"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/record"
 )
 
 // A release clears the holds it applied in a hook its transaction runs once it has committed, and

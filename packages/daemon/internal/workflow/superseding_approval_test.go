@@ -3,8 +3,8 @@ package workflow
 import (
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/classify"
-	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/classify"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/record"
 )
 
 // A person's approval stands while the gate's row holds the approval's document and its approved

@@ -3,7 +3,7 @@ package api
 import (
 	"fmt"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 )
 
 // relatedExcludedOwners is the exclusion filter the check's statements carry in their kinds CTE

@@ -13,7 +13,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	legionclaim "github.com/sjawhar/legion/daemon/internal/claim"
+	legionclaim "github.com/cybermonklabs/legion/packages/daemon/internal/claim"
 )
 
 // This file is the commit half of `legion git`: the two trailer lines, the argument list that adds

@@ -4,7 +4,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/phase"
 )
 
 // A forced operator drain ends a long task turn without StreamTurnEnd. Its confirmed phase task is

@@ -17,7 +17,7 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/sjawhar/legion/tools/bazelci/github"
+	"github.com/cybermonklabs/legion/tools/bazelci/github"
 )
 
 // The sweep: every ten minutes it brings to the bucket each upload of a ci.yaml run's attempt that

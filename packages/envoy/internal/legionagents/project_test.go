@@ -5,7 +5,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/legionagents"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/legionagents"
 )
 
 // A project's answering record is stored under project.<legion_project> and read back whole, a

@@ -6,8 +6,8 @@ import (
 	"math"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/dispatch/embed"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/clock"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/embed"
 )
 
 // callBound is the most one Embed call this queue makes may take, whatever the place:

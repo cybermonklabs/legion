@@ -9,7 +9,7 @@ go_library(
         "run.go",
         "settlement.go",
     ],
-    importpath = "github.com/sjawhar/legion/daemon/internal/classify",
+    importpath = "github.com/cybermonklabs/legion/packages/daemon/internal/classify",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/phase",

@@ -25,9 +25,9 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/store"
-	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/store"
+	"github.com/cybermonklabs/legion/packages/envoy/natsgrant"
 )
 
 // withheldProjectNotHeld is the reason envoy_edge_github_withheld_total counts a frame under that

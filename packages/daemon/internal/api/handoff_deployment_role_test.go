@@ -1,6 +1,6 @@
 package api
 
-import "github.com/sjawhar/legion/daemon/internal/plan"
+import "github.com/cybermonklabs/legion/packages/daemon/internal/plan"
 
 // checkerDeployment is Legion's own roles of a step and checker, a role of the deployment of the
 // type testing.

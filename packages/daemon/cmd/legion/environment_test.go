@@ -4,7 +4,7 @@ import (
 	"os"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/fixtureenv"
 )
 
 // startupRestored are the variables TestControllerStartOmitsTheOptionalPointersTheFileDoesNotSet

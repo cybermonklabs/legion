@@ -7,7 +7,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/session"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/session"
 )
 
 // metricsIn finds the metrics scrapes of obs inside [from, to).

@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/logging"
 )
 
 // A soft claim leaves a live holder its role even where the copy of the session bucket a direct

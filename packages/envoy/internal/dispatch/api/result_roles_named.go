@@ -3,7 +3,7 @@ package api
 import (
 	"log/slog"
 
-	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/metrics"
 )
 
 // A result's stored role is the role its session holds on the recording issue, taken only from a

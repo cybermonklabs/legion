@@ -3,7 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "render",
     srcs = ["render.go"],
-    importpath = "github.com/sjawhar/envoy/infra/render",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/infra/render",
     visibility = ["//visibility:public"],
     deps = [
         "//packages/envoy/infra/aws/rendering",

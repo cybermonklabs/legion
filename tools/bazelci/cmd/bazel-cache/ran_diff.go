@@ -9,8 +9,8 @@ import (
 	"path/filepath"
 	"slices"
 
-	"github.com/sjawhar/legion/tools/bazelci/bep"
-	"github.com/sjawhar/legion/tools/bazelci/execlog"
+	"github.com/cybermonklabs/legion/tools/bazelci/bep"
+	"github.com/cybermonklabs/legion/tools/bazelci/execlog"
 )
 
 // Output paths distinguish actions and configurations of the same target. Entry ordinals,

@@ -4,7 +4,7 @@ import (
 	"crypto/rand"
 	"sync"
 
-	"github.com/sjawhar/envoy/internal/buildversion"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/buildversion"
 )
 
 // buildCommit is the legion commit this binary was built from. Only the image build stamps it

@@ -7,7 +7,7 @@ go_library(
         "subreaper_linux.go",
         "subreaper_other.go",
     ],
-    importpath = "github.com/sjawhar/legion/daemon/internal/subreaper",
+    importpath = "github.com/cybermonklabs/legion/packages/daemon/internal/subreaper",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/procgroup",

@@ -19,8 +19,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
-	"github.com/sjawhar/legion/daemon/internal/testport"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/clock/clocktest"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testport"
 )
 
 // loginRoute is the token login's path, which every cause below names, since do wraps a failed

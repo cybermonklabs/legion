@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/pods"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/pods"
 )
 
 // The words a woken role reads: WakeTask for each wake and each stop, and the retells a cancel and

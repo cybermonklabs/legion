@@ -53,8 +53,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sjawhar/legion/tools/bazelci/bucket"
-	"github.com/sjawhar/legion/tools/bazelci/bytehours"
+	"github.com/cybermonklabs/legion/tools/bazelci/bucket"
+	"github.com/cybermonklabs/legion/tools/bazelci/bytehours"
 )
 
 // Object is one object the stand-in holds.

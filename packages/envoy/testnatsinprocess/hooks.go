@@ -5,7 +5,7 @@ package testnatsinprocess
 import (
 	"testing"
 
-	internal "github.com/sjawhar/envoy/internal/testnats"
+	internal "github.com/cybermonklabs/legion/packages/envoy/internal/testnats"
 )
 
 // Point, Event, Match, Hooks and Hold are internal/testnats's, as hooks.go there documents them.

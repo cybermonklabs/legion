@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/events"
 )
 
 // TestAttributionMatchesGitHubURLsWhateverTheirCase: GitHub spells an owner and a repository as

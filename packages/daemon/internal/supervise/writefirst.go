@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 
-	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/runtime"
 )
 
 // A decision of the daemon that ends its claim's process acts outside the machine only once its

@@ -1,6 +1,6 @@
 package api
 
-import "github.com/sjawhar/envoy/internal/dispatch/refs"
+import "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/refs"
 
 // serverQuestionsState holds question-map ETag sealing, parsed blocks and test hooks.
 type serverQuestionsState struct {

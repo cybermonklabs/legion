@@ -12,7 +12,7 @@ go_library(
         "push.go",
         "ticker.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/architecture",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/architecture",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/clock",

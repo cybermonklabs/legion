@@ -1,6 +1,6 @@
 package policy
 
-import "github.com/sjawhar/envoy/internal/metrics"
+import "github.com/cybermonklabs/legion/packages/envoy/internal/metrics"
 
 // The read label of broker_policy_store_reads_total: what one call the policy made to the store
 // was.

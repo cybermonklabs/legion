@@ -11,7 +11,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/cipher/policy"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/policy"
 )
 
 // secretIDPrefix opens the id of each agent secret in the list --secrets-json reads: the list

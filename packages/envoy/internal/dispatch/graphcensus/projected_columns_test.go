@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/graphcensus/censustest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/graphcensus/censustest"
 )
 
 // projectedTables are the tables migration 20261109022248 made projections of the node and

@@ -22,8 +22,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/clock"
-	"github.com/sjawhar/legion/daemon/internal/repocache/fakegcs"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/clock"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/repocache/fakegcs"
 )
 
 // testPacksBucket is the bucket the stand-in cache keeps its packs in: the placeholder bucket the

@@ -11,7 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/legionfacts/independent"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/legionfacts/independent"
 )
 
 // otherBuild is the build k8 writes into the project's record before the third pass. No build

@@ -9,7 +9,7 @@ go_library(
         "types.go",
         "wire.go",
     ],
-    importpath = "github.com/sjawhar/legion/daemon/internal/dispatch",
+    importpath = "github.com/cybermonklabs/legion/packages/daemon/internal/dispatch",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/claim",

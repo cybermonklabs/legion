@@ -11,7 +11,7 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/sjawhar/envoy/cipheraddr"
+	"github.com/cybermonklabs/legion/packages/envoy/cipheraddr"
 )
 
 // TestATypedIDIsLeftOutOfAFailedCallEvenWhereALayerWrapsIt: withoutTypedID leaves the id a person

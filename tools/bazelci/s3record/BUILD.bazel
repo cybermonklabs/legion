@@ -7,7 +7,7 @@ go_library(
         "s3record.go",
         "transport.go",
     ],
-    importpath = "github.com/sjawhar/legion/tools/bazelci/s3record",
+    importpath = "github.com/cybermonklabs/legion/tools/bazelci/s3record",
     visibility = ["//visibility:public"],
 )
 

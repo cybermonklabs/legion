@@ -6,9 +6,9 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest"
 	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // Migration 0071 stores an artifact an agent's conversation owns with issue_key and project_key both

@@ -31,7 +31,7 @@ go_library(
         "sizing_replay.go",
         "table_walk.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/graphcensus",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/graphcensus",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/contracts",
@@ -108,11 +108,6 @@ go_test(
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
     ],
     embed = [":graphcensus"],
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],  # keep
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/clock/clocktest",

@@ -7,7 +7,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sjawhar/envoy/fileerr"
+	"github.com/cybermonklabs/legion/packages/envoy/fileerr"
 )
 
 // AccountTokenCacheTTL is how long an AccountToken reuses the bytes it last read. Opening the file

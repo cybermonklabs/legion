@@ -8,7 +8,7 @@ go_library(
         "legionbench.go",
         "standin.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/legion/legionbench",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/legion/legionbench",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/dispatch/delivery",

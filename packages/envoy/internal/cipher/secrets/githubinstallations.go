@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cipher/githubname"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/githubname"
 )
 
 // MintedTokenMargin: the 20-minute margin is the stored token's own remaining life, so a caller never gets a token about to expire; it does not bound the grant; GitHub fixes a token's life at one hour, so a token can outlive its grant by up to an hour; no revocation is added.

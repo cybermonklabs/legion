@@ -3,7 +3,7 @@ package supervise
 import (
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/plan"
 )
 
 // A claim queued again after a launch (ReleasedLaunch) still records the session it ran, and the

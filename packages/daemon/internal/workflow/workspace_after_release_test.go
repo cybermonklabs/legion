@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/pods"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/pods"
 )
 
 // The wake task of a release says what the daemon knows of the workspace and nothing it does not:

@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/bootprobe"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/bootprobe"
 )
 
 // Deployment is what the daemon knows of its deployment's capabilities: what its configuration

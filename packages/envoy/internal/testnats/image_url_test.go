@@ -4,19 +4,24 @@ package testnats
 
 import (
 	"context"
+	"net/netip"
 	"testing"
 
-	"github.com/docker/docker/api/types/container"
-	"github.com/docker/go-connections/nat"
+	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/api/types/network"
 )
 
 // publishedAt is a container whose client port Docker published at hostIP, on a daemon at host.
 type publishedAt struct{ hostIP, host string }
 
 func (p publishedAt) Inspect(context.Context) (*container.InspectResponse, error) {
-	return &container.InspectResponse{NetworkSettings: &container.NetworkSettings{NetworkSettingsBase: container.NetworkSettingsBase{
-		Ports: nat.PortMap{imageClientPort: {{HostIP: p.hostIP, HostPort: "32801"}}},
-	}}}, nil
+	var hostIP netip.Addr
+	if p.hostIP != "" {
+		hostIP = netip.MustParseAddr(p.hostIP)
+	}
+	return &container.InspectResponse{NetworkSettings: &container.NetworkSettings{
+		Ports: network.PortMap{imageClientPort: {{HostIP: hostIP, HostPort: "32801"}}},
+	}}, nil
 }
 
 func (p publishedAt) Host(context.Context) (string, error) { return p.host, nil }

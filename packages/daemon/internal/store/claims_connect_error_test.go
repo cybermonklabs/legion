@@ -8,7 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/sjawhar/envoy/testpool"
+	"github.com/cybermonklabs/legion/packages/envoy/testpool"
 )
 
 // What a claim write refused by a database the daemon cannot reach really carries, measured

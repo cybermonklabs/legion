@@ -14,8 +14,8 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/store"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/store"
 )
 
 // claimRoleForPod is the claim a session pod's role claimer makes: POST /v1/roles/set with the

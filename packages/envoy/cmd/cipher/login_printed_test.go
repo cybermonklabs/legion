@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/redact"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/redact"
 )
 
 // TestTheSignInPromptPrintsTheIssuersPageOnlyWhereItIsAPlainURL: a verification page that carries

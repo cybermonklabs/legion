@@ -18,7 +18,7 @@ go_library(
         "source.go",
         "tokentransport.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/cipherclient",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/cipherclient",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/cipheraddr",
@@ -79,11 +79,6 @@ go_test(
     ],
     data = glob(["testdata/**"]),
     embed = [":cipherclient"],
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],  # keep
     deps = [
         "//packages/envoy/cipheraddr",
         "//packages/envoy/internal/cipher/api/unreadablekeysettest",

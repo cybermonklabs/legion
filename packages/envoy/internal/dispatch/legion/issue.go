@@ -19,7 +19,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/legionclaim"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/legionclaim"
 )
 
 // claimWorking is the claim state of a role in a turn (the daemon's supervise.ClaimState), the one

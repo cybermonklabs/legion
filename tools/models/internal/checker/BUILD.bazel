@@ -6,7 +6,7 @@ go_library(
         "capture.go",
         "server.go",
     ],
-    importpath = "github.com/sjawhar/legion/tools/models/internal/checker",
+    importpath = "github.com/cybermonklabs/legion/tools/models/internal/checker",
     visibility = ["//tools/models:__subpackages__"],
 )
 

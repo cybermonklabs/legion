@@ -10,7 +10,7 @@ go_library(
         "server.go",
         "use.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/cipher/secretstore/gcp/gcptest",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/cipher/secretstore/gcp/gcptest",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/cipher/policy",

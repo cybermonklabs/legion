@@ -4,7 +4,7 @@ import (
 	"context"
 	"sync"
 
-	"github.com/sjawhar/legion/daemon/internal/workspace"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/workspace"
 )
 
 // provisionConcurrency is how many workspace checkouts the outbox's provisions run at once

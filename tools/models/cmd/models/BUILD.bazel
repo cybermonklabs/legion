@@ -9,7 +9,7 @@ go_library(
         "run.go",
         "select.go",
     ],
-    importpath = "github.com/sjawhar/legion/tools/models/cmd/models",
+    importpath = "github.com/cybermonklabs/legion/tools/models/cmd/models",
     visibility = ["//visibility:private"],
     deps = [
         "//tools/models/internal/buildjob",

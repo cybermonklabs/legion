@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/tools/quality/internal/run"
+	"github.com/cybermonklabs/legion/tools/quality/internal/run"
 )
 
 func TestDockerMountKeepsAColonAndQuotesAComma(t *testing.T) {

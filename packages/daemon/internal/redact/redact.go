@@ -43,7 +43,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/sjawhar/envoy/natsurl"
+	"github.com/cybermonklabs/legion/packages/envoy/natsurl"
 )
 
 // URLNotPrinted stands for a URL value URL will not print.

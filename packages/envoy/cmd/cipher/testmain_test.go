@@ -5,7 +5,7 @@ import (
 	"os"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cmdtest"
 )
 
 // TestMain removes the binaries the package's tests built (cmdtest.Main), and then the directory

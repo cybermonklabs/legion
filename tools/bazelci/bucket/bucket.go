@@ -50,7 +50,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/legion/tools/bazelci/execlog"
+	"github.com/cybermonklabs/legion/tools/bazelci/execlog"
 )
 
 // ErrNotExist is the answer for an object the bucket does not hold.

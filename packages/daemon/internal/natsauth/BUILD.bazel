@@ -6,7 +6,7 @@ go_library(
         "natsauth.go",
         "service.go",
     ],
-    importpath = "github.com/sjawhar/legion/daemon/internal/natsauth",
+    importpath = "github.com/cybermonklabs/legion/packages/daemon/internal/natsauth",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/config",

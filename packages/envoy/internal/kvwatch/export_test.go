@@ -3,7 +3,7 @@ package kvwatch
 import (
 	"context"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
 )
 
 // WatchOn installs a new read on kv as Rewatch does once it has opened its handle. Rewatch opens

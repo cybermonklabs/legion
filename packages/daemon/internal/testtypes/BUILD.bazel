@@ -3,7 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "testtypes",
     srcs = ["testtypes.go"],
-    importpath = "github.com/sjawhar/legion/daemon/internal/testtypes",
+    importpath = "github.com/cybermonklabs/legion/packages/daemon/internal/testtypes",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = ["//packages/envoy/testcheckout"],
 )

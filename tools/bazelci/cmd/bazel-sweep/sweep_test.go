@@ -19,7 +19,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/tools/bazelci/github"
+	"github.com/cybermonklabs/legion/tools/bazelci/github"
 )
 
 // The sweep's harness: the program, run as its command line runs it, against a fake of GitHub's

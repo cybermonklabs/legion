@@ -3,7 +3,7 @@ package daemon
 import (
 	"context"
 
-	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/supervise"
 )
 
 // mind is the keeper's look at a controller that runs: ready, working or idle. A working claim's

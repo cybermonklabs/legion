@@ -5,8 +5,8 @@ import (
 	"net/http"
 	"testing"
 
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // TestControllerP0RecheckedInTheWritePhase holds the PATCH's second controller check, the one at

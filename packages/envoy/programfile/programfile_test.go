@@ -11,8 +11,8 @@ import (
 	"syscall"
 	"testing"
 
-	"github.com/sjawhar/envoy/programfile"
-	"github.com/sjawhar/envoy/testexec"
+	"github.com/cybermonklabs/legion/packages/envoy/programfile"
+	"github.com/cybermonklabs/legion/packages/envoy/testexec"
 )
 
 // A program Write writes runs at once however many goroutines of the process fork beside it: this

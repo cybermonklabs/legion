@@ -3,7 +3,7 @@ package store
 import (
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 )
 
 // The registry's side of the rename that put a project into an issue's, an agent's and a role's

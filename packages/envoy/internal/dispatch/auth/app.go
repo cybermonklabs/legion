@@ -17,7 +17,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/githubappjwt"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/githubappjwt"
 )
 
 // AppConfig is the persisted Envoy App credentials. The client ID names the App in its JWT and

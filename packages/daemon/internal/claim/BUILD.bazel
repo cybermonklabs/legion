@@ -11,7 +11,7 @@ go_library(
         "tree.go",
         "wire.go",
     ],
-    importpath = "github.com/sjawhar/legion/daemon/internal/claim",
+    importpath = "github.com/cybermonklabs/legion/packages/daemon/internal/claim",
     visibility = ["//packages/daemon:__subpackages__"],
 )
 

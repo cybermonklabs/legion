@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/sessiontiming"
+	"github.com/cybermonklabs/legion/packages/envoy/sessiontiming"
 )
 
 // refreshesBeforeExpiry is how many refreshes the renewal window leaves room for: a registration

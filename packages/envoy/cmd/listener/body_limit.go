@@ -6,7 +6,7 @@ import (
 	"io"
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/webhook"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/webhook"
 )
 
 // apiBodyLimit bounds the body of every /v1 route that reads one: 4 MiB, twice the largest request

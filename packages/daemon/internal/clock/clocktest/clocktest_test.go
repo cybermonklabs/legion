@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/clock/clocktest"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testwait"
 )
 
 var epoch = time.Date(2026, 9, 22, 12, 0, 0, 0, time.UTC)

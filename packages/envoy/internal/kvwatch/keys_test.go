@@ -3,8 +3,8 @@ package kvwatch_test
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/kvwatch"
-	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/kvwatch"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testnats"
 )
 
 // A watcher given WithKeys reads and follows only the keys its pattern matches: its first read

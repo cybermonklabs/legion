@@ -3,7 +3,7 @@ package intake
 import (
 	"encoding/json"
 
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/dispatch"
 )
 
 // LabelSetter is the kind of the Dispatch actor (`user`, `session` or `system`) that added

@@ -7,7 +7,7 @@ import (
 	"context"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cipher/policy"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/policy"
 )
 
 // handLaunchedAccount is the ServiceAccount of a pod an operator launches by hand: it holds a

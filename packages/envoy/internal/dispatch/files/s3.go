@@ -19,7 +19,7 @@ import (
 	"github.com/aws/smithy-go"
 	"github.com/aws/smithy-go/logging"
 
-	"github.com/sjawhar/envoy/awsbody"
+	"github.com/cybermonklabs/legion/packages/envoy/awsbody"
 )
 
 type S3 struct {

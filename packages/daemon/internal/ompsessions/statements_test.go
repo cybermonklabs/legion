@@ -19,7 +19,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/testtypes"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testtypes"
 )
 
 // helperName is the one function of this package that opens a transaction: inTransaction, whose

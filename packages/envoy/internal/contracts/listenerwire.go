@@ -1,6 +1,6 @@
 package contracts
 
-import "github.com/sjawhar/envoy/listenerwire"
+import "github.com/cybermonklabs/legion/packages/envoy/listenerwire"
 
 // ExpectsReply is the envelope's expects_reply field, whose vocabulary listenerwire decides
 // (listenerwire/expects_reply.go), named here with its values as the envelope is (generated.go).

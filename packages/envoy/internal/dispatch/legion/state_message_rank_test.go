@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 )
 
 const readAdmissionRank = `{"setting":"priority_first","order":["INFRA-2","INFRA-1"],"readAt":"2026-12-01T14:00:00Z","unread":null}`

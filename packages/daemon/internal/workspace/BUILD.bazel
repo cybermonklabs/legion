@@ -28,7 +28,7 @@ go_library(
         "work.go",
     ],
     embedsrcs = ["stale-git-lock-note.txt"],
-    importpath = "github.com/sjawhar/legion/daemon/internal/workspace",
+    importpath = "github.com/cybermonklabs/legion/packages/daemon/internal/workspace",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/claim",

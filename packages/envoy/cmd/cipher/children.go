@@ -9,7 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/procgroup"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/procgroup"
 )
 
 const childWaitDelay = time.Second

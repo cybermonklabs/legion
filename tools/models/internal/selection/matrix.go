@@ -5,7 +5,7 @@ import (
 	"io"
 	"slices"
 
-	"github.com/sjawhar/legion/tools/models/internal/manifest"
+	"github.com/cybermonklabs/legion/tools/models/internal/manifest"
 )
 
 // Leg is one matrix leg: a model, or one leg of a model's depth, and the tools and services its

@@ -4,7 +4,7 @@ import (
 	"maps"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cipher/settingsfields"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/settingsfields"
 )
 
 // TestOfReadsJSONNames: a struct's string fields become their JSON names, and an empty one is

@@ -79,8 +79,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/clock"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 // Fake is a clock.Clock that moves only by Advance and Set. Its zero value is not ready; New and

@@ -1,6 +1,6 @@
 package api
 
-import "github.com/sjawhar/legion/daemon/internal/supervise"
+import "github.com/cybermonklabs/legion/packages/daemon/internal/supervise"
 
 // UpdateState is where an update round stands on one claim, as that claim's view names it
 // (ClaimView.UpdateState). UpdateStateOf reads it from the claim's own update columns, and it is

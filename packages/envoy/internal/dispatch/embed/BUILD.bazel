@@ -10,7 +10,7 @@ go_library(
         "embed.go",
         "ratelimit.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/embed",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/embed",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/awsbody",

@@ -31,7 +31,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/sjawhar/legion/daemon/internal/ghconfig"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/ghconfig"
 )
 
 // SavedHelp answers gh's help of a command path from dir, which holds the real gh's help saved

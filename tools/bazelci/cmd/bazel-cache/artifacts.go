@@ -14,8 +14,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/sjawhar/legion/tools/bazelci/execlog"
-	"github.com/sjawhar/legion/tools/bazelci/github"
+	"github.com/cybermonklabs/legion/tools/bazelci/execlog"
+	"github.com/cybermonklabs/legion/tools/bazelci/github"
 )
 
 // An artifact is refused at each bound, before extraction creates anything. Each artifact is one

@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/ghroute/ghroutetest"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/ghroute/ghroutetest"
 )
 
 // ghHelpWalkDir holds, for each gh release `legion gh` has run against, the help of every command

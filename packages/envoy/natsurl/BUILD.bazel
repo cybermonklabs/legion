@@ -3,7 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "natsurl",
     srcs = ["natsurl.go"],
-    importpath = "github.com/sjawhar/envoy/natsurl",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/natsurl",
     visibility = ["//visibility:public"],
 )
 

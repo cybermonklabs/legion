@@ -12,7 +12,7 @@ go_library(
         "segments.go",
         "timeline.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/legion/metrics",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/legion/metrics",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/dispatch/delivery",

@@ -26,7 +26,7 @@ go_library(
         "url_extras.go",
         "writer_hold.go",
     ],
-    importpath = "github.com/sjawhar/envoy/infra/gcp",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/infra/gcp",
     visibility = ["//visibility:public"],
     deps = [
         "//packages/envoy/infra/core",
@@ -151,11 +151,6 @@ go_test(
         "//packages/envoy/cmd/dispatch:testdata/signin-domain-vectors.json",  # keep
     ],
     embed = [":gcp"],
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],  # keep
     deps = [
         "//packages/envoy/infra/core",
         "//packages/envoy/infra/internal/natschart",

@@ -7,7 +7,7 @@ go_library(
         "registry.go",
         "settings.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/cipher/identity",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/cipher/identity",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/cipher/exchange",

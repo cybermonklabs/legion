@@ -2,6 +2,6 @@
 
 package backends
 
-import "github.com/sjawhar/envoy/internal/cipher/secretstore/aws"
+import "github.com/cybermonklabs/legion/packages/envoy/internal/cipher/secretstore/aws"
 
 var _ = register(aws.Backend{})

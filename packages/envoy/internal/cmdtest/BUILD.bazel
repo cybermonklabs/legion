@@ -8,7 +8,7 @@ go_library(
         "sweep_other.go",
         "sweep_unix.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/cmdtest",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/cmdtest",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/logtest",
@@ -61,11 +61,6 @@ go_test(
     ],
     data = glob(["testdata/**"]),
     embed = [":cmdtest"],
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],  # keep
     deps = [
         "//packages/envoy/internal/fixtureenv",
         "//packages/envoy/internal/testwait",

@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 	"github.com/gorilla/websocket"
-	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 // R14 of dispatch://INFRA-3589 at the relay socket (#4819): the socket's replica publishes a

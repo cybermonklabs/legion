@@ -28,7 +28,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/sjawhar/envoy/listenfd"
+	"github.com/cybermonklabs/legion/packages/envoy/listenfd"
 )
 
 const (

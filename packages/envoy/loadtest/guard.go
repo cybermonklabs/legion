@@ -22,8 +22,8 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/cybermonklabs/legion/packages/envoy/loadtest/listenerclient"
 	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/sjawhar/envoy/loadtest/listenerclient"
 )
 
 // stackFile is $LOADTEST_ROOT/stack.json. stack.sh setup writes it; stack.sh rewrites the pids as it

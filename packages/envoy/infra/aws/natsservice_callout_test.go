@@ -6,9 +6,9 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	envoyaws "github.com/sjawhar/envoy/infra/aws"
-	"github.com/sjawhar/envoy/infra/core"
-	envoynats "github.com/sjawhar/envoy/infra/nats"
+	envoyaws "github.com/cybermonklabs/legion/packages/envoy/infra/aws"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/core"
+	envoynats "github.com/cybermonklabs/legion/packages/envoy/infra/nats"
 )
 
 // The callout keys of these tests: the auth service's user, the account whose seed signs its

@@ -3,7 +3,7 @@ package ciphertoken
 import (
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/oauthwire"
 )
 
 // A principal is who a credential acts for, written as one string that names the kind of

@@ -1,6 +1,6 @@
 package session
 
-import "github.com/sjawhar/envoy/internal/contracts"
+import "github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 
 // ClaimStaleAfter is how long a session's claim may go unrefreshed before a reader treats the
 // process that wrote it as gone: contracts.SessionClaimStale, which allows three missed

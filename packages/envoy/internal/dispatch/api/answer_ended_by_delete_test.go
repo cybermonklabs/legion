@@ -20,7 +20,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 )
 
 // acceptSuggestion posts, to target, a suggestion on the document slug whose body is body,

@@ -18,9 +18,9 @@ import (
 
 	"golang.org/x/oauth2"
 
-	"github.com/sjawhar/envoy/cipheraddr"
-	"github.com/sjawhar/envoy/internal/redirects"
-	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/cipheraddr"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/redirects"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 // TestALoginPollSettlesOnTheBrokersRefusal: a poll the broker answers access_denied settles the

@@ -11,9 +11,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/tools/bazelci/bucket"
-	"github.com/sjawhar/legion/tools/bazelci/bucket/bucketfake"
-	"github.com/sjawhar/legion/tools/bazelci/bytehours"
+	"github.com/cybermonklabs/legion/tools/bazelci/bucket"
+	"github.com/cybermonklabs/legion/tools/bazelci/bucket/bucketfake"
+	"github.com/cybermonklabs/legion/tools/bazelci/bytehours"
 )
 
 // The state of D's entry, a test for each sequence of writes that reaches it, on //:flaky_test's

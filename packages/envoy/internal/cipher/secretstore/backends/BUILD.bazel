@@ -8,7 +8,7 @@ go_library(
         "gcp.go",
         "memory.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/cipher/secretstore/backends",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/cipher/secretstore/backends",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/cipher/secretstore",

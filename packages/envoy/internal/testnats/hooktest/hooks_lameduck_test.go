@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testnats"
 	natsgo "github.com/nats-io/nats.go"
-	"github.com/sjawhar/envoy/internal/testnats"
 )
 
 // A lame duck is a shutdown too: nats-server v2.15.1's lameDuckMode shuts JetStream down, which

@@ -1,8 +1,8 @@
 package workflow
 
 import (
-	"github.com/sjawhar/legion/daemon/internal/classify"
-	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/classify"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/record"
 )
 
 // Decision is a person's review of a design document as a sender holds it when it asks whether

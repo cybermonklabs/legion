@@ -9,7 +9,7 @@ package testnatsinprocess
 import (
 	"testing"
 
-	internal "github.com/sjawhar/envoy/internal/testnats"
+	internal "github.com/cybermonklabs/legion/packages/envoy/internal/testnats"
 )
 
 // Server is internal/testnats.Server: a nats-server running in the test process, reached through

@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/legionclaim"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/legionclaim"
 )
 
 // A role of an issue is one of Legion's six or a name of the role grammar a deployment defines, up

@@ -7,7 +7,7 @@ go_library(
         "listener.go",
         "watchdog.go",
     ],
-    importpath = "github.com/sjawhar/envoy/infra/host",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/infra/host",
     visibility = ["//visibility:public"],
     deps = [
         "//packages/envoy/infra/core",

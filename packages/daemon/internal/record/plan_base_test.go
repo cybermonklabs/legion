@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/plan"
 )
 
 // baseTask is a task of the plans the tests of a task's base read: its id, the ids it needs, the

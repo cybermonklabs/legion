@@ -3,7 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "providers",
     srcs = ["require.go"],
-    importpath = "github.com/sjawhar/envoy/infra/internal/providers",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/infra/internal/providers",
     visibility = ["//packages/envoy/infra:__subpackages__"],
     deps = [
         "@com_github_pulumi_pulumi_sdk_v3//go/common/resource",

@@ -11,7 +11,7 @@ import (
 	"github.com/pulumi/pulumi-tailscale/sdk/go/tailscale"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 
-	"github.com/sjawhar/envoy/infra/core"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/core"
 )
 
 // Dispatch's front door is a Tailscale Service host (tailnet_service.go): frontDoorReplicas pods

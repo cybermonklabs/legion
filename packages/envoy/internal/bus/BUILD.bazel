@@ -46,7 +46,7 @@ go_library(
         "takeover.go",
         "testhooks.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/bus",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/bus",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/buildversion",
@@ -227,11 +227,6 @@ go_test(
     ],
     data = glob(["testdata/**"]),
     embed = [":bus"],
-    # Under --config=natslive its live tests start NATS containers through testcontainers.
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],  # keep
     deps = [
         "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/cipher/config",

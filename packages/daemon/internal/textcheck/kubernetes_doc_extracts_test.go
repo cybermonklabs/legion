@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/testdoc"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testdoc"
 )
 
 // Two doc tests hold regions of docs/kubernetes.md to the code those regions document:

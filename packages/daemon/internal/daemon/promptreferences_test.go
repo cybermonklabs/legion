@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/promptrefs"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/promptrefs"
 )
 
 // testPlugin lays out a pi-legion under dir as the image unpacks one: a manifest declaring

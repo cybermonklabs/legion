@@ -11,7 +11,7 @@ go_library(
         "transform.go",
         "typescript.go",
     ],
-    importpath = "github.com/sjawhar/legion/tools/moves/internal/transform",
+    importpath = "github.com/cybermonklabs/legion/tools/moves/internal/transform",
     visibility = ["//tools/moves:__subpackages__"],
     deps = [
         "//tools/moves/internal/gitx",

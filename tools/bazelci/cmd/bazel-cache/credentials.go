@@ -13,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/legion/tools/bazelci/github"
+	"github.com/cybermonklabs/legion/tools/bazelci/github"
 )
 
 // printCredentials prints the issuer, audience and expiry of a GitHub ID token the upload requests

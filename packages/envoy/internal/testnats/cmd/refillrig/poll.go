@@ -18,7 +18,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire"
 )
 
 // observation is one answer a poll got, as one line of its output. Start and End are wall-clock

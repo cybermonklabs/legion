@@ -26,7 +26,7 @@ go_library(
         "slack.go",
         "upstream.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/cipher/proxy",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/cipher/proxy",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/cipher/answer",

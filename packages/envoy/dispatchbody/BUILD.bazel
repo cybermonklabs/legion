@@ -3,7 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "dispatchbody",
     srcs = ["dispatchbody.go"],
-    importpath = "github.com/sjawhar/envoy/dispatchbody",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/dispatchbody",
     visibility = ["//visibility:public"],
     deps = [
         "//packages/envoy/internal/contracts",

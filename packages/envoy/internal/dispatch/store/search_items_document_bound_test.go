@@ -7,7 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store/searchtest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/searchtest"
 )
 
 // A document's row holds every lexeme of its document_search vector (INFRA-7142's RT1, check

@@ -3,7 +3,7 @@ package requests
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/testparallel"
+	"github.com/cybermonklabs/legion/packages/envoy/testparallel"
 )
 
 func TestEveryTestCallsParallelOrSaysWhyNot(t *testing.T) {

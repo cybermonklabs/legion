@@ -8,7 +8,7 @@ go_library(
         "record_unix.go",
         "tlstimeout.go",
     ],
-    importpath = "github.com/sjawhar/envoy/tlstimeout",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/tlstimeout",
     visibility = ["//visibility:public"],
     deps = [
         "//packages/envoy/internal/redact",

@@ -7,7 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/signals"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/signals"
 )
 
 // UseSignals registers read, which answers the signals this pass admits below P0 by at the moment

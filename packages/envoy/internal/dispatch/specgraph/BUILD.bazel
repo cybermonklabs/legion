@@ -35,7 +35,7 @@ go_library(
         "workflowjobs.go",
     ],
     embedsrcs = ["schema/spec-node.schema.json"],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/specgraph",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/specgraph",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/dispatch/architecture/notes",
@@ -97,11 +97,6 @@ go_test(
         "//packages/envoy/cmd/spec-check:files_testdata_all",  # keep
     ],
     embed = [":specgraph"],
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],  # keep
     deps = [
         "//packages/envoy/internal/cputest",
         "//packages/envoy/internal/dispatch/architecture/notes",

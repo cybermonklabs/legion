@@ -1,7 +1,7 @@
 package main
 
 import (
-	"github.com/sjawhar/envoy/internal/dispatch/routefile"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/routefile"
 )
 
 // routeFileName is the name of the file that declares one route in package api. The rule, and the

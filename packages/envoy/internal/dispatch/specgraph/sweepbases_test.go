@@ -16,7 +16,7 @@ import (
 	"testing"
 	"testing/fstest"
 
-	"github.com/sjawhar/envoy/internal/dispatch/specgraph/specgraphtest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/specgraph/specgraphtest"
 )
 
 // sweepBases is each base that the sweeps read, by its name (sweepBaseNames), each built alone by

@@ -4,8 +4,8 @@ import (
 	"context"
 	"log/slog"
 
-	"github.com/sjawhar/legion/daemon/internal/fleetalert"
-	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/fleetalert"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/store"
 )
 
 // loadFleetAlerts builds the project's writer and loads the lines the last daemon left open.

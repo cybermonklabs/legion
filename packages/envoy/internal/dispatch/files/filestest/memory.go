@@ -12,7 +12,7 @@ import (
 	"io"
 	"sync"
 
-	"github.com/sjawhar/envoy/internal/dispatch/files"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/files"
 )
 
 // Memory is a files.Store in process memory.

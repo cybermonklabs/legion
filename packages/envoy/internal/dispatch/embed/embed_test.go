@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/embed/embedtest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/embed/embedtest"
 )
 
 // longText is exactly MaxInputRunes (32,000) runes, mixing one-, two-, three- and four-byte

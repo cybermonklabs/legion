@@ -12,7 +12,7 @@ import (
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 	smithylogging "github.com/aws/smithy-go/logging"
 
-	"github.com/sjawhar/envoy/internal/cipher/answer"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/answer"
 )
 
 // Message is the message of a line the AWS SDK writes (Log).

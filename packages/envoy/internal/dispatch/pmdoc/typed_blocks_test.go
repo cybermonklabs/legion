@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 	"github.com/reearth/ygo/crdt"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 func TestTypedBlockDirectiveRoundTrips(t *testing.T) {

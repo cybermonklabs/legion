@@ -7,7 +7,7 @@ go_library(
         "load.go",
         "rank.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/deliveryrank",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/deliveryrank",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/dispatch/refs",

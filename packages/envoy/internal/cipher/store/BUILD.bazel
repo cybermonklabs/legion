@@ -19,7 +19,7 @@ go_library(
     # The migrations by the package's own //go:embed pattern (all:migrations: every file of the
     # directory), so a new migration needs no line here. `# keep`: Gazelle leaves the glob as it is.
     embedsrcs = glob(["migrations/**"]),  # keep
-    importpath = "github.com/sjawhar/envoy/internal/cipher/store",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/cipher/store",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/cipher/oauthstore",

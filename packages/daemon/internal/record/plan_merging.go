@@ -1,6 +1,6 @@
 package record
 
-import "github.com/sjawhar/legion/daemon/internal/plan"
+import "github.com/cybermonklabs/legion/packages/daemon/internal/plan"
 
 // Merging returns the sorted IDs of tasks whose work merges by itself under the current plan.
 // A left task neither merges nor keeps a task it needs from merging.

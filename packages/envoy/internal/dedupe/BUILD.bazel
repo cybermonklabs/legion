@@ -3,7 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "dedupe",
     srcs = ["dedupe.go"],
-    importpath = "github.com/sjawhar/envoy/internal/dedupe",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dedupe",
     visibility = ["//packages/envoy:__subpackages__"],
 )
 

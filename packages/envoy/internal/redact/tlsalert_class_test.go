@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/testport"
-	"github.com/sjawhar/envoy/internal/tlsalert/tlsalerttest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testport"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/tlsalert/tlsalerttest"
 )
 
 // TestATLSAlertIsTheTLSClass: a request that met a real TLS alert over TCP - the server's own, or

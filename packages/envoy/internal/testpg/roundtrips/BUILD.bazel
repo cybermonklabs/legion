@@ -3,7 +3,7 @@ load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
 go_library(
     name = "roundtrips_lib",
     srcs = ["main.go"],
-    importpath = "github.com/sjawhar/envoy/internal/testpg/roundtrips",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/testpg/roundtrips",
     visibility = ["//visibility:private"],
     deps = [
         "//packages/envoy/internal/clock",

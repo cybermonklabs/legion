@@ -11,9 +11,9 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/sjawhar/envoy/fileerr"
+	"github.com/cybermonklabs/legion/packages/envoy/fileerr"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/claim"
 )
 
 // DeploymentInstructionsFile is the copy of the operator's instructions every pane's prompt reads,

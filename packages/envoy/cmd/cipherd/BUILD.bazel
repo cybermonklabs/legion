@@ -16,7 +16,7 @@ go_library(
         "result_entry.go",
         "revoke_dispatch_signins.go",
     ],
-    importpath = "github.com/sjawhar/envoy/cmd/cipherd",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/cmd/cipherd",
     visibility = ["//visibility:private"],
     deps = [
         "//packages/envoy/internal/bus/signedrecord",
@@ -165,11 +165,6 @@ go_test(
         "//packages/envoy/scripts:lib/ca-policy.jq",  # keep
     ],
     embed = [":cipherd_lib"],
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],  # keep
     # The database skip counter's harness compiles this package's tests (go_srcs of
     # //packages/envoy/scripts:database_skips_go_srcs).
     visibility = ["//packages/envoy/scripts:__pkg__"],  # keep

@@ -36,7 +36,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/execfile"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/execfile"
 )
 
 // CheckName is the shared check's file name, which is how the guard finds it on PATH. The guard

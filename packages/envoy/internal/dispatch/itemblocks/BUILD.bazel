@@ -9,7 +9,7 @@ go_library(
         "split.go",
         "windows.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/itemblocks",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/itemblocks",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/contracts",

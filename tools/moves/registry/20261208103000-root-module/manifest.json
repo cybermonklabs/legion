@@ -1,0 +1,43 @@
+{
+  "id": "20261208103000-root-module",
+  "kind": "module_merge",
+  "sources": [
+    "packages/envoy",
+    "packages/daemon",
+    "packages/envoy/infra",
+    "tools",
+    "scripts/nats-census"
+  ],
+  "module": "github.com/cybermonklabs/legion",
+  "replace": [
+    "github.com/gorilla/websocket=github.com/gorilla/websocket@v1.5.4-0.20240701034025-d67f41855da4"
+  ],
+  "ignore": [
+    "./packages/envoy-client/test/fixtures",
+    "./packages/pi-legion/scripts/skill-scenarios",
+    "./docs/research/internet-of-cognition",
+    "node_modules"
+  ],
+  "non_go_targets": [
+    "**/BUILD.bazel",
+    "**/*.bzl"
+  ],
+  "writes": [
+    "**/*.go",
+    "**/BUILD.bazel",
+    "**/*.bzl",
+    "**/go.mod",
+    "**/go.sum",
+    "**/go.work",
+    "**/go.work.sum",
+    "go.mod",
+    "go.sum",
+    "go.work",
+    "go.work.sum",
+    "MODULE.bazel"
+  ],
+  "patches": [
+    "diffs/configuration.diff"
+  ],
+  "patches_base": "e1d913cca477f8dc94e99aa99fec09691b0d4e78"
+}

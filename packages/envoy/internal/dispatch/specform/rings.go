@@ -3,7 +3,7 @@ package specform
 import (
 	"slices"
 
-	"github.com/sjawhar/envoy/internal/dispatch/specform/ste"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/specform/ste"
 )
 
 // footnoteRing is one loop of the footnotes that the texts of a judgment hold: footnotes each of

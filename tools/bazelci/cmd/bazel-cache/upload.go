@@ -20,11 +20,11 @@ import (
 	"github.com/spf13/cobra"
 	"golang.org/x/sync/errgroup"
 
-	"github.com/sjawhar/legion/tools/bazelci/bep"
-	"github.com/sjawhar/legion/tools/bazelci/bucket"
-	"github.com/sjawhar/legion/tools/bazelci/execlog"
-	"github.com/sjawhar/legion/tools/bazelci/github"
-	"github.com/sjawhar/legion/tools/bazelci/s3record"
+	"github.com/cybermonklabs/legion/tools/bazelci/bep"
+	"github.com/cybermonklabs/legion/tools/bazelci/bucket"
+	"github.com/cybermonklabs/legion/tools/bazelci/execlog"
+	"github.com/cybermonklabs/legion/tools/bazelci/github"
+	"github.com/cybermonklabs/legion/tools/bazelci/s3record"
 )
 
 // The upload of one attempt of a run of ci.yaml. It reads the run, the attempt and the artifacts

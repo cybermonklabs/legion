@@ -15,7 +15,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/sjawhar/legion/tools/models/internal/manifest"
+	"github.com/cybermonklabs/legion/tools/models/internal/manifest"
 )
 
 const installer = ".github/actions/install-model-tools/install.sh"

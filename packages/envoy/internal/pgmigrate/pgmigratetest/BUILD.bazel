@@ -6,7 +6,7 @@ go_library(
         "identity.go",
         "pgmigratetest.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/pgmigrate/pgmigratetest",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/pgmigrate/pgmigratetest",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/logtest",

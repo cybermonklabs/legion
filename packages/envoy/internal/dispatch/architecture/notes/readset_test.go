@@ -19,8 +19,8 @@ import (
 	"testing"
 	"testing/fstest"
 
-	"github.com/sjawhar/envoy/internal/runnerlog"
-	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/runnerlog"
+	"github.com/cybermonklabs/legion/packages/envoy/testcheckout"
 )
 
 // ReadSet over what a checkout holds: a valid set, a set holding a broken note, and a set beside

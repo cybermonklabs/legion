@@ -6,7 +6,7 @@ go_library(
         "check.go",
         "head.go",
     ],
-    importpath = "github.com/sjawhar/legion/tools/moves/internal/check",
+    importpath = "github.com/cybermonklabs/legion/tools/moves/internal/check",
     visibility = ["//tools/moves:__subpackages__"],
     deps = [
         "//tools/moves/internal/gitx",

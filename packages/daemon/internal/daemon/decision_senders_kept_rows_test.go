@@ -9,7 +9,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/testtypes"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testtypes"
 )
 
 // This file plants each shape the rule for a list of kept decisions

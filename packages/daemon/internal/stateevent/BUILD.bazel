@@ -3,7 +3,7 @@ load("//bazel/go:defs.bzl", "go_library")
 go_library(
     name = "stateevent",
     srcs = ["stateevent.go"],
-    importpath = "github.com/sjawhar/legion/daemon/internal/stateevent",
+    importpath = "github.com/cybermonklabs/legion/packages/daemon/internal/stateevent",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/claim",

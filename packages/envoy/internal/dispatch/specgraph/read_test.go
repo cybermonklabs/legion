@@ -18,8 +18,8 @@ import (
 	"testing"
 	"unicode/utf16"
 
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/architecture/notes"
 	"github.com/santhosh-tekuri/jsonschema/v6"
-	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
 	"gopkg.in/yaml.v3"
 )
 

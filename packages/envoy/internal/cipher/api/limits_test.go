@@ -6,8 +6,8 @@ package api
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp"
-	"github.com/sjawhar/envoy/internal/ratelimit"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/secretstore/gcp"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/ratelimit"
 )
 
 // mountedRereadBuckets are the two stores' shared reread sizings at MinReplicas: cmd/cipherd

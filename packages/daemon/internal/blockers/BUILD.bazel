@@ -9,7 +9,7 @@ go_library(
         "slots.go",
         "waited_on.go",
     ],
-    importpath = "github.com/sjawhar/legion/daemon/internal/blockers",
+    importpath = "github.com/cybermonklabs/legion/packages/daemon/internal/blockers",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/claim",

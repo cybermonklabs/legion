@@ -13,8 +13,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
-	"github.com/sjawhar/legion/daemon/internal/volumestat"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/shimwire"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/volumestat"
 )
 
 // The pod's own PostgreSQL for tests, which an issue pod's launcher serves when the deployment
