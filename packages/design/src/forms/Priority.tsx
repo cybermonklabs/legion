@@ -27,7 +27,7 @@ export function Urgency({ value, className, dataAttributes }: UrgencyProps) {
   );
 }
 
-function PriorityBars({ level }: { readonly level: PriorityLevel }) {
+export function PriorityBars({ level }: { readonly level: PriorityLevel }) {
   const filled = level === null ? 0 : 3 - level;
   return (
     <svg aria-hidden="true" className="size-4 shrink-0" viewBox="0 0 14 14">
