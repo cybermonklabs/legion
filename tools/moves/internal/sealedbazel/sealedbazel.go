@@ -25,6 +25,7 @@ type Inputs struct {
 	Modules                      string
 	CPUs                         string
 	DiskCache                    string
+	Vendor                       string
 }
 
 // Sealed is a prepared sealed nested Bazel: the copy of its repository cache, which Bazel may
@@ -36,7 +37,8 @@ type Sealed struct {
 // Prepare writes under work the sealed nested Bazel of in: its programs under their own names in a
 // directory that Path puts first, and a Home whose .bazelrc names a copy of its repository cache
 // and its module tree, turns downloads off, and holds a build to in.CPUs and to a disk cache under
-// work, which links in.DiskCache's files where in names one.
+// work, which links in.DiskCache's files where in names one. Where in names a Vendor directory,
+// every command takes the repositories it holds from a linked copy of it.
 func Prepare(work string, in Inputs) (Sealed, error) {
 	cache := filepath.Join(work, "repository-cache")
 	if err := copyRepositoryCache(in.RepositoryCache, cache); err != nil {
@@ -75,8 +77,7 @@ func Prepare(work string, in Inputs) (Sealed, error) {
 			return Sealed{}, err
 		}
 	}
-	home := filepath.Join(work, "home")
-	if err := write(home, map[string]string{".bazelrc": strings.Join([]string{
+	rc := []string{
 		"startup --host_jvm_args=-Xmx3g",
 		"common --repository_cache=" + cache,
 		"common --repo_env=GOPROXY=file://" + in.Modules,
@@ -87,8 +88,16 @@ func Prepare(work string, in Inputs) (Sealed, error) {
 		"common --repo_env=BAZEL_HTTP_RULES_URLS_AS_DEFAULT_CANONICAL_ID=0",
 		"build --local_resources=cpu=" + in.CPUs,
 		"build --disk_cache=" + filepath.Join(work, "disk-cache"),
-		"",
-	}, "\n")}); err != nil {
+	}
+	if in.Vendor != "" {
+		vendor := filepath.Join(work, "vendor")
+		if err := linkTree(in.Vendor, vendor); err != nil {
+			return Sealed{}, err
+		}
+		rc = append(rc, "common --vendor_dir="+vendor)
+	}
+	home := filepath.Join(work, "home")
+	if err := write(home, map[string]string{".bazelrc": strings.Join(append(rc, ""), "\n")}); err != nil {
 		return Sealed{}, err
 	}
 	return Sealed{RepositoryCache: cache, Path: tools + string(os.PathListSeparator) + os.Getenv("PATH"), Home: home}, nil

@@ -294,22 +294,25 @@ def _gazelle_cache_resources(_os, _inputs):
     return {"cpu": 4, "memory": 1478}
 
 def _registry_gazelle_cache_impl(ctx):
-    out = ctx.actions.declare_directory(ctx.label.name)
+    disk_cache = ctx.actions.declare_directory(ctx.label.name + ".disk-cache")
+    vendor = ctx.actions.declare_directory(ctx.label.name + ".vendor")
     args = ctx.actions.args()
     args.add_all([ctx.file.tree, ctx.file.bazel, ctx.file.repository_cache_listing])
-    args.add_all([ctx.file.modules], expand_directories = False)
-    args.add_all([out], expand_directories = False)
+    args.add_all([ctx.file.modules, disk_cache, vendor], expand_directories = False)
     ctx.actions.run(
         executable = ctx.executable._fill,
         arguments = [args],
         inputs = depset([ctx.file.tree, ctx.file.bazel, ctx.file.repository_cache_listing, ctx.file.modules], transitive = [ctx.attr.repository_cache.files]),
-        outputs = [out],
+        outputs = [disk_cache, vendor],
         env = {"PATH": "/usr/bin:/bin"},
         mnemonic = "RegistryGazelleCache",
-        progress_message = "Filling the disk cache of the head's //:gazelle build for %{label}",
+        progress_message = "Filling the disk cache and vendor directory of the head's //:gazelle build for %{label}",
         resource_set = _gazelle_cache_resources,
     )
-    return [DefaultInfo(files = depset([out]))]
+    return [
+        DefaultInfo(files = depset([disk_cache, vendor])),
+        OutputGroupInfo(disk_cache = depset([disk_cache]), vendor = depset([vendor])),
+    ]
 
 registry_gazelle_cache = rule(
     implementation = _registry_gazelle_cache_impl,
@@ -321,7 +324,8 @@ registry_gazelle_cache = rule(
         "tree": attr.label(mandatory = True, allow_single_file = True, doc = "@registry_head_bazel//:tree.tar."),
         "_fill": attr.label(default = "//tools/moves/internal/gazellefill", executable = True, cfg = "exec"),
     },
-    doc = "The disk cache of one build of //:gazelle by the sealed nested Bazel of @registry_head_bazel, on the tree of the head's files, so that registry_format_test's nested Bazel builds no Gazelle. Its inputs are that Bazel, the tree, the repository cache and the module tree alone.",
+    doc = "The disk cache of one build of //:gazelle by the sealed nested Bazel of @registry_head_bazel, on the tree of the head's files, and a vendor directory of the zig_config repository, whose fetch compiles its Zig launcher (tools/moves/internal/gazellefill), " +
+          "so that registry_format_test's nested Bazel builds no Gazelle binary and compiles no Zig launcher. Output groups disk_cache and vendor hold one each. Its inputs are that Bazel, the tree, the repository cache and the module tree alone.",
 )
 
 def _registry_test_files_impl(ctx):
