@@ -554,6 +554,74 @@ func TestATestersReportOfAnEarlierStepOfItsTaskIsRefusedUnspent(t *testing.T) {
 		HandoffCompleteRequest{Verdict: "pass", Commit: headSHA, Report: tester.report("test", 2)})
 }
 
+// Task a of LEGION-305 walks tester, alpha, tester as LEGION-304's does and stands at step 3, but the
+// tester's run of step 1 was started again at entry 2 and ended undelivered, and its run of step 3,
+// open and undelivered, is of entry 3: the tester's claim still serves entry 1, step 1's first run.
+// The core holds each place's run of its highest entry alone (record.Postgres.EntryRuns), so step 1's
+// entry 2 hides entry 1 there and the core holds no run of the claim at entry 1; the route still finds
+// it (record.Store.RunOfEntry) and names step 1 as the report's step. The report is refused 409
+// HANDOFF_NOT_CURRENT_STEP, unspent. The fault it catches is the core reading the report at the role's
+// place on the line, step 3, with the claim's newest run as its own: step 1's report closes step 3.
+func TestATestersReportOfAnEarlierStepWhoseRunTheCoreDoesNotHoldIsRefusedUnspent(t *testing.T) {
+	const key = "LEGION-305"
+	f := routeBuild(t, key, phase.Testing, []string{"alpha"}, []routeTask{
+		{id: "a", line: []routeStep{{"tester", "tester"}, {"alpha", "alpha"}, {"tester", "tester"}}, at: 3},
+		{id: "m", line: []routeStep{{"alpha", "alpha-m"}}, needs: []string{"a"}},
+	}, []routeRun{
+		{task: "a", place: 1, agent: "tester", entry: 1, ended: true},
+		{task: "a", place: 2, agent: "alpha", entry: 1, ended: true},
+		{task: "a", place: 1, agent: "tester", entry: 2, ended: true, quiet: true},
+		{task: "a", place: 3, agent: "tester", entry: 3, quiet: true},
+	})
+	f.owes("tester")
+	tester := f.claims["tester"]
+	f.refusedUnspent("the tester's pass of its run of a's step 1 at entry 1, which step 1's entry 2 hides from the core, while a stands at step 3",
+		"tester", HandoffCompleteRequest{Verdict: "pass", Commit: headSHA, Report: tester.report("test", 1)},
+		"HANDOFF_NOT_CURRENT_STEP", routeNotCurrentStep("tester", 3, key))
+	f.loggedRefusals(key, "step/3", `run="a step/1#1"`, "entry=1")
+	// The control: the tester takes the task of its run of step 3, owes that step, and its pass of
+	// that run is taken. A rule that refused every step-3 completion of this claim would pass the
+	// refusal above.
+	f.deliver("tester", "a", 3, 3)
+	if owed := f.owes("tester"); !owed.Owes {
+		t.Fatalf("the tester's claim owes nothing (%q) while it runs a's step 3, want its step", owed.Work)
+	}
+	f.taken("the tester's pass of its run of a's step 3", "tester",
+		HandoffCompleteRequest{Verdict: "pass", Commit: headSHA, Report: tester.report("test", 3)})
+}
+
+// Task a of LEGION-306 walks tester, alpha, tester as LEGION-304's does and stands at step 3, but a
+// second agent of the tester's role, tester-2, works step 3 on its own claim, its run of entry 2
+// open and delivered. The tester's claim ran step 1 at entry 1, which ended, and holds step 1's
+// task with no entry, so the entry it serves is 0. The route then reads no run of a served entry and
+// names the step of the claim's open or latest run, step 1, as the report's step. The report is
+// judged at step 1, a step a left in the phase it stands in, and refused 409
+// HANDOFF_NOT_CURRENT_STEP, unspent. The fault it catches is a route that names no step for a claim
+// serving entry 0: the core then reads the report at the role's place on the line, step 3, whose
+// worker is tester-2, and refuses it as another worker's (HANDOFF_NOT_THE_STEPS_WORKER).
+func TestATestersReportOfAnEarlierStepWhoseClaimServesEntryZeroIsJudgedAtThatStep(t *testing.T) {
+	const key = "LEGION-306"
+	f := routeBuild(t, key, phase.Testing, []string{"alpha"}, []routeTask{
+		{id: "a", line: []routeStep{{"tester", "tester"}, {"alpha", "alpha"}, {"tester", "tester-2"}}, at: 3},
+		{id: "m", line: []routeStep{{"alpha", "alpha-m"}}, needs: []string{"a"}},
+	}, []routeRun{
+		{task: "a", place: 1, agent: "tester", entry: 1, ended: true, quiet: true},
+		{task: "a", place: 2, agent: "alpha", entry: 1, ended: true},
+		{task: "a", place: 3, agent: "tester-2", entry: 2},
+	})
+	f.deliver("tester", "a", 1, 0)
+	f.owes("tester")
+	tester := f.claims["tester"]
+	f.refusedUnspent("the tester's pass of its run of a's step 1, its claim serving entry 0, while a stands at step 3, tester-2's",
+		"tester", HandoffCompleteRequest{Verdict: "pass", Commit: headSHA, Report: tester.report("test", 1)},
+		"HANDOFF_NOT_CURRENT_STEP", routeNotCurrentStep("tester", 3, key))
+	f.loggedRefusals(key, "step/3", `run="a step/1#1"`, "entry=0")
+	// The control: tester-2's pass of its run of step 3 is taken. A rule that refused every report of
+	// step 3 would pass the refusal above.
+	f.taken("tester-2's pass of its run of a's step 3", "tester-2",
+		HandoffCompleteRequest{Verdict: "pass", Commit: headSHA, Report: f.claims["tester-2"].report("test", 2)})
+}
+
 // routeReturnFlow is LEGION-302: task a walks alpha, beta, gamma and stands at step 3, with
 // alpha's run of step 1 and beta's of step 2 ended and gamma's of step 3 open; task z runs beta at
 // its own step 1 on agent zAgent and has no run; m needs both. gamma's fail naming step 2, through

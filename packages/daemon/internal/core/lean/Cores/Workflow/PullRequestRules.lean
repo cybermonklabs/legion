@@ -45,8 +45,8 @@ functions that meet it agree at every pull request event. `PullRequestOwn` state
 state (`OwnOnly`) with the table of cases the Go note lists.
 
 The rule uses terms that doc.go defines in other lines, read from doc.go in `CaseRules`: phase(T) is
-`CaseRules.phaseOf` (doc.go:448-451), entry, the run of a role at a place with the highest Entry, is
-`CaseRules.runThere` (doc.go:459-463); `CaseRules` proves each equal to the copy's `standing` and `entryRun`. The
+`CaseRules.phaseOf` (doc.go:451-453), entry, the run of a role at a place with the highest Entry, is
+`CaseRules.runThere` (doc.go:470-471); `CaseRules` proves each equal to the copy's `standing` and `entryRun`. The
 phase-finished notice and the end of a run are as doc.go:627-628 and doc.go:689-694 name them, and "moves on as a
 report's move does" is the copy's `moveOn` (To move on, doc.go:622-659). This module states from doc.go the task a pull
 request event names, when T is judged, when a pull request lets an implementation move, and each effect the rule names.
@@ -71,7 +71,7 @@ theorem own_iff (s : State) (p : PullRequestEvent) : Own s p ↔ s.ownsPullReque
 /-- doc.go:793, "T, the task p.Task names": the index in `s.tasks` of the first task with the id `p.task`. -/
 def namedTask (s : State) (p : PullRequestEvent) : Option Nat := s.tasks.findIdx? (·.id == p.task)
 
-/-- doc.go:793-796: T "is judged where it stands in implementing" (phase(T), doc.go:448-451), "its steps not passed (a
+/-- doc.go:793-796: T "is judged where it stands in implementing" (phase(T), doc.go:451-453), "its steps not passed (a
 passed task holds no completion, on main or not, and its event moves nothing)", and row "holds a completion (a Commit or
 a Record)". A task's steps passed where it is passed, verifying or done (`stepsPassed`), whatever role its last step
 has. -/
@@ -113,7 +113,7 @@ def phaseFinished (s : State) (T : Task) (row : Row) : Notice :=
 
 /-- doc.go:807, "ending row's run": end_step names the run, "(Task, Place, Role, row's Claim, entry's Entry, row's
 Record) with Result passed for a move on", and "Commit row's Commit" (doc.go:691-694); entry is the run of T's step's
-role at T's place with the highest Entry (doc.go:459-463), the run of row. -/
+role at T's place with the highest Entry (doc.go:470-471), the run of row. -/
 def rowRun (s : State) (T : Task) (row : Row) : StepRecord :=
   { (default : StepRecord) with
     task := T.id, place := T.«at», role := (stepAt T T.«at»).1.role, claim := row.claim,
