@@ -18,7 +18,13 @@
 # pg_textsearch 1.5.1, the archive's, cannot read a compressed posting block near a segment's end,
 # and an index holding one refuses every read until REINDEX (timescale/pg_textsearch#584, fixed in
 # 1.6.0). The server listens on no Unix socket: a socket's path must fit in 108 bytes, and Bazel's
-# $TEST_TMPDIR is longer than that inside a sandbox.
+# $TEST_TMPDIR is longer than that inside a sandbox. It also starts with
+# backtrace_functions=ResourceOwnerEnlarge and log_error_verbosity=verbose, which CI's job services
+# do not. A server can crash with `PANIC:  ERRORDATA_STACK_SIZE exceeded` after the error
+# `ResourceOwnerEnlarge called after release started`, raised while a backend aborts a cancelled
+# statement. With these two, the log holds the call chain of each error ResourceOwnerEnlarge raises,
+# and each message's SQLSTATE and source file, line and function. Neither changes what a statement
+# does.
 #
 # The cluster keeps its dynamic shared memory, the segments of parallel workers among them, in files
 # of its own directory (dynamic_shared_memory_type=mmap) rather than in /dev/shm (the default,
@@ -144,4 +150,5 @@ exec "$bin/postgres" -D "$data" -p "$PORT" \
   -c fsync=off -c full_page_writes=off -c synchronous_commit=off \
   -c max_connections=1255 -c max_prepared_transactions=10 -c shared_preload_libraries=pg_textsearch \
   -c pg_textsearch.compress_segments=off \
+  -c backtrace_functions=ResourceOwnerEnlarge -c log_error_verbosity=verbose \
   "$@" >>"$log" 2>&1
