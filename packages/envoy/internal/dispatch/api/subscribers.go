@@ -206,10 +206,8 @@ func (s *server) requireProjectDocument(w http.ResponseWriter, r *http.Request, 
 // access.Resolve's (viewerAt), tested as every reader of a viewer tests it (viewerReads): a browser
 // sees what its person sees, and an agent credential what its person sees and its list covers, so
 // the shared token, which names nobody and lists nothing, sees the public projects. An issue's
-// subscriber list belongs to the issue's project, and reads the listener's answer without reading
-// the row, so it holds the caller here before the listener is asked; so does a removal by a caller
-// that removes without the person scope. A person's removal of an issue's subscriber is held to no
-// project (removesAsPerson).
+// subscriber list checks visibility before asking the listener. For a person's removal, the
+// handler leaves visibility to the sight gate (removesAsPerson).
 func (s *server) requireSeenProject(w http.ResponseWriter, r *http.Request, caller model.Actor, project string, missing error) bool {
 	if project != "" {
 		viewer, err := s.viewerAt(r.Context(), caller)
@@ -312,11 +310,10 @@ func (s *server) subscribersOf(w http.ResponseWriter, r *http.Request, bases ...
 
 // removesAsPerson answers whether a subscriber DELETE's caller removes as a person: a person at a
 // browser, or a credential holding the person scope, which subscriptionRemover admits to the
-// removal of any session's subscription. Such a caller's removal of an issue's subscriber is held
-// to no project, whatever projects its credential lists; every other caller's issue is held first to
-// the projects it sees (requireSeenIssue). A document's subscriber removal holds every caller to the
-// document's project before the handler runs (the sight gate, holdToSight). ok is false once it has
-// written the caller's authentication refusal.
+// removal of any session's subscription. The issue handlers skip requireSeenIssue for a person:
+// the sight gate (holdToSight) checks visibility before the handler runs, leaving project-scoped
+// writes to the project check. requireSeenIssue also checks that the issue exists.
+// ok is false once it has written the caller's authentication refusal.
 func (s *server) removesAsPerson(w http.ResponseWriter, r *http.Request) (person, ok bool) {
 	caller, human, err := s.optionalActor(r)
 	if err != nil {
