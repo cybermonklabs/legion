@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -367,6 +368,91 @@ func ValidGroupOwner(owner string) bool {
 	return ok && emailPattern.MatchString(address)
 }
 
+type OwnerProblem struct {
+	Name, Reason, Value string
+}
+
+func (p OwnerProblem) DiagnosticName() string {
+	const limit = 160
+	if len(p.Name) > limit {
+		return fmt.Sprintf("<omitted %d bytes>", len(p.Name))
+	}
+	for _, r := range p.Name {
+		if !(r >= 'A' && r <= 'Z' || r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || strings.ContainsRune("_.:/-", r)) {
+			quoted := strconv.QuoteToASCII(p.Name)
+			if len(quoted) > limit {
+				return fmt.Sprintf("<omitted %d bytes>", len(p.Name))
+			}
+			return quoted
+		}
+	}
+	if p.Name == "" {
+		return `""`
+	}
+	return p.Name
+}
+
+func CanonicalConversionOwner(owner string) string {
+	return strings.ToLower(strings.TrimSpace(owner))
+}
+
+func ConversionOwnerProblem(owner string) string {
+	switch {
+	case owner == "":
+		return "owner tag is empty or missing"
+	case owner == OwnerShared:
+		return "shared is not an owner"
+	case ValidGroupOwner(owner), ValidPersonOwner(owner) && !strings.HasSuffix(owner, ".gserviceaccount.com"):
+		return ""
+	default:
+		return "owner must name a person or group"
+	}
+}
+
+// GitHubAppConversionSources must be called on the raw set, before applying profiles.
+// An App omitted by the legacy evaluator still needs an owner, but no use permit.
+func (s *Set) GitHubAppConversionSources(prefix string, applied *Set) (map[string]Secret, map[string]string) {
+	sources := make(map[string]Secret)
+	unserved := make(map[string]string)
+	var hasProfile map[string]bool
+	if applied != nil {
+		hasProfile = make(map[string]bool)
+		for _, entry := range applied.Secrets {
+			if entry.Profile != nil && ActsAsGitHubApp(entry.Type()) {
+				hasProfile[entry.Profile.Source] = true
+			}
+		}
+	}
+	for id, observed := range s.observed {
+		slug, withinPrefix := strings.CutPrefix(id, prefix)
+		kind := TypeFromTags(observed.Tags)
+		if !withinPrefix || !ActsAsGitHubApp(kind) {
+			continue
+		}
+		name, ok := NameOfSlug(slug)
+		if !ok {
+			name = id
+		}
+		if entry, served := s.Secrets[name]; served && entry.Type() == kind {
+			sources[name] = entry
+			if applied != nil && !hasProfile[name] {
+				unserved[name] = cmp.Or(applied.Refused[id].Reason, applied.profileRefused[name].Reason, ReasonGitHubAppByName)
+			}
+			continue
+		}
+		sources[name] = Secret{
+			Name: name, Source: TypeSource(kind, observed.Source),
+			Owner: observed.Tags[TagOwner], Tier: observed.Tags[TagTier],
+		}
+		if _, pending := s.Pending[id]; pending {
+			unserved[name] = ReasonPendingValue
+		} else {
+			unserved[name] = cmp.Or(s.Refused[id].Reason, "not served by legacy policy")
+		}
+	}
+	return sources, unserved
+}
+
 // Loader reads the policy from the secret store: every secret whose name starts with the
 // configuration's prefix, with its owner and tier tags, whether it is on the agent-secrets key, and
 // whether it has a current value.
@@ -489,7 +575,19 @@ func (l Loader) load(ctx context.Context) (*Set, listAnswer, error) {
 	if err != nil {
 		return nil, listAnswer{}, err
 	}
-	answered := listAnswer{held: held}
+	set, err := l.loadListed(ctx, listings, now)
+	if err != nil {
+		return nil, listAnswer{}, err
+	}
+	return set, listAnswer{held: held}, nil
+}
+
+// LoadListed applies legacy policy to metadata without asking the store for a listing.
+func (l Loader) LoadListed(ctx context.Context, listings []secretstore.Listing) (*Set, error) {
+	return l.loadListed(ctx, listings, l.clock())
+}
+
+func (l Loader) loadListed(ctx context.Context, listings []secretstore.Listing, now time.Time) (*Set, error) {
 	served, refused, pending, versions := map[string]Secret{}, map[string]Refusal{}, map[string]Pending{}, map[string]string{}
 	observed := make(map[string]*sourceMetadata, len(listings))
 	for _, ls := range listings {
@@ -504,7 +602,7 @@ func (l Loader) load(ctx context.Context) (*Set, listAnswer, error) {
 		observed[ls.ID] = observation
 		secret, reason, detail, err := l.secret(ctx, slug, ls, now)
 		if err != nil {
-			return nil, listAnswer{}, err
+			return nil, err
 		}
 		switch reason {
 		case "":
@@ -520,7 +618,7 @@ func (l Loader) load(ctx context.Context) (*Set, listAnswer, error) {
 			versions[secret.Name] = ls.Version
 		}
 	}
-	return setOf(l.Profiles, &Set{Secrets: served, Refused: refused, Pending: pending, versions: versions, observed: observed}), answered, nil
+	return setOf(l.Profiles, &Set{Secrets: served, Refused: refused, Pending: pending, versions: versions, observed: observed}), nil
 }
 
 // refusalOf is the Refusal of the secret ls lists for reason, with detail: its owner tag as the

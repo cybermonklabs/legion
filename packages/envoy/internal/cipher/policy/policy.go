@@ -906,6 +906,17 @@ func (secret Secret) approver() string {
 	return secret.Owner
 }
 
+// CredentialPolicies is the Cedar snapshot of one committed revision.
+type CredentialPolicies interface {
+	Revision() int64
+	Digest() string // SHA-256 in hexadecimal of the canonical rows
+	Rows() policyrev.Rows
+	Groups() []string // every group:<email> a policy in this revision names
+	Decide(action Action, name string, r Requester, l Lifetime, target Target, judgeAsked bool, groups record.Groups) (Decision, error)
+	JudgeSeconds(name string) (uint32, bool)
+	MaxGrant(name string) time.Duration
+}
+
 // Set is the policy as one load read it, or as a single name's reread left it (NewSet builds both).
 type Set struct {
 	// Head is the committed complete identity. Revision zero means this set has no committed

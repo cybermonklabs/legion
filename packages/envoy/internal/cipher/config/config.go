@@ -57,6 +57,17 @@ import (
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
+type AppOperationBinding struct {
+	Source, AppID string
+}
+
+type LegacyGitHubInputs struct {
+	AppOperations   map[string]AppOperationBinding
+	Repositories    map[string][]string
+	FieldRequesters []string
+	FieldSecrets    []string
+}
+
 type Config struct {
 	// PolicyConfiguration is the resolved static policy descriptor (policy.Configuration) of the
 	// one parse that set the fields it describes (LoadPolicyInputs), and the one copy of each
@@ -1894,6 +1905,33 @@ func parseAppOperations(setting, value string) (map[string]appops.Binding, error
 		bindings[caller] = appops.Binding{Source: source, AppID: appID}
 	}
 	return bindings, nil
+}
+
+func legacyGitHubInputs(bindings map[string]appops.Binding, accounts map[identity.Account]api.Account, policyConfig policy.Configuration) LegacyGitHubInputs {
+	inputs := LegacyGitHubInputs{
+		FieldRequesters: policyConfig.GitHubAppFieldRequesters,
+		FieldSecrets:    policyConfig.GitHubAppFieldSecrets,
+	}
+	if len(bindings) != 0 {
+		inputs.AppOperations = make(map[string]AppOperationBinding, len(bindings))
+		for caller, b := range bindings {
+			inputs.AppOperations[caller] = AppOperationBinding{Source: b.Source, AppID: b.AppID}
+		}
+	}
+	for account, a := range accounts {
+		if len(a.Repositories) == 0 {
+			continue
+		}
+		name := account.Address
+		if account.Kind == "google" {
+			name = "google:" + name
+		}
+		if inputs.Repositories == nil {
+			inputs.Repositories = make(map[string][]string)
+		}
+		inputs.Repositories[name] = a.Repositories
+	}
+	return inputs
 }
 
 // apiAccountEntry is one entry of BROKER_API_ACCOUNTS: the caller's name, the account, the names

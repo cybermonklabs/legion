@@ -23,6 +23,61 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+func TestGitHubAppConversionSourcesReadTheSameListing(t *testing.T) {
+	app := func(name, owner, kind string) memory.Secret {
+		return policytest.TypeSecret(name, owner, policy.TierAgent, kind, "fixture")
+	}
+	without := app("MISSING_APP", "", policy.TypeGitHubApp)
+	delete(without.Tags, policy.TagOwner)
+	store := memory.New(
+		without,
+		app("EMPTY_APP", "", policy.TypeGitHubAppKMS),
+		app("SHARED_APP", "shared", policy.TypeGitHubApp),
+		app("SERVICE_APP", "legion-daemon", policy.TypeGitHubApp),
+		app("UNREGISTERED_APP", "unregistered", policy.TypeGitHubApp),
+		app("SERVICE_ACCOUNT_APP", "worker@fixture-project.iam.gserviceaccount.com", policy.TypeGitHubApp),
+		app("GROUP_APP", "group:people@example.com", policy.TypeGitHubApp),
+		app("PERSON_APP", "ada@example.com", policy.TypeGitHubApp),
+		app("INSTALLATION_TOKENS", "shared", policy.TypeGitHubInstallations),
+	)
+	set, err := policytest.Loader(store, "legion-daemon").Load(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.Put(app("LATER_APP", "shared", policy.TypeGitHubApp))
+	sources, unserved := set.GitHubAppConversionSources(policytest.Prefix, nil)
+	if got := slices.Sorted(maps.Keys(sources)); !slices.Equal(got, []string{
+		"EMPTY_APP", "GROUP_APP", "MISSING_APP", "PERSON_APP", "SERVICE_ACCOUNT_APP",
+		"SERVICE_APP", "SHARED_APP", "UNREGISTERED_APP",
+	}) {
+		t.Fatalf("sources = %v; want the observed Apps, including refused Apps", got)
+	}
+	wantUnserved := map[string]string{
+		"EMPTY_APP": policy.ReasonOwnerTagMalformed, "MISSING_APP": policy.ReasonOwnerTagMissing,
+		"UNREGISTERED_APP": policy.ReasonOwnerTagMalformed,
+	}
+	if !maps.Equal(unserved, wantUnserved) {
+		t.Fatalf("unserved = %v, want %v", unserved, wantUnserved)
+	}
+	if sources["SHARED_APP"].Owner != "shared" || sources["MISSING_APP"].Type() != policy.TypeGitHubApp {
+		t.Fatalf("conversion lost the legacy tags: %v", sources)
+	}
+	delete(sources, "SHARED_APP")
+	delete(unserved, "MISSING_APP")
+	again, refusedAgain := set.GitHubAppConversionSources(policytest.Prefix, nil)
+	if _, ok := again["SHARED_APP"]; !ok || !maps.Equal(refusedAgain, wantUnserved) {
+		t.Fatal("changing the result changed the listing")
+	}
+	if _, served := set.Secrets["MISSING_APP"]; served {
+		t.Fatal("reading the conversion sources changed the legacy served set")
+	}
+	applied := (policy.Loader{Configuration: policy.Configuration{Prefix: policytest.Prefix}}).ApplyProfiles(set)
+	_, withoutProfiles := set.GitHubAppConversionSources(policytest.Prefix, applied)
+	if withoutProfiles["SHARED_APP"] != policy.ReasonGitHubAppByName || withoutProfiles["MISSING_APP"] != policy.ReasonOwnerTagMissing {
+		t.Fatalf("refusals after applying profiles = %v", withoutProfiles)
+	}
+}
+
 // TestLoadRefusesEachUnservableSecretByNameWithTheExactLine pins every reason a secret under the
 // prefix is refused, each handed to the set under its whole name in the store with its reason
 // and its owner tag, while every other secret is still served: one person's malformed tag never
