@@ -13,10 +13,10 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/claim"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/record"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/supervise"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/treelifecycle"
 )
 
 // holderIssue is the issue every claim of this file works, in its own tree.

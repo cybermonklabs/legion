@@ -8,9 +8,9 @@ import (
 	"strconv"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/apifixture"
-	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/apifixture"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/claim"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/supervise"
 )
 
 // The numbers of the numbered entries are written where every reader with no Go toolchain reads

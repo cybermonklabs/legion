@@ -7,7 +7,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/sjawhar/legion/tools/bazelci/execlog"
+	"github.com/cybermonklabs/legion/tools/bazelci/execlog"
 )
 
 // Logs is what the invocation artifacts' compact execution logs give the replay: each spawn a

@@ -16,14 +16,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/clock/clocktest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/session"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/store"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testnats"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testport"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 	natsgo "github.com/nats-io/nats.go"
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/session"
-	"github.com/sjawhar/envoy/internal/store"
-	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testport"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // healthzWithin is a probe's own timeout that /healthz must answer a JetStream that stopped

@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/wait"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/wait"
 )
 
 // RereadLine is the line of a claim read again after a refused claim write, at Info

@@ -6,10 +6,10 @@ import (
 	"slices"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/pglisten"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/delivery"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/delivery/measures"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/pglisten"
 )
 
 // intake moves g's change-log cursor and applies the relay's events, until g ends.

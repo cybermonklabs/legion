@@ -8,7 +8,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest"
 )
 
 // The rating of a retro: the agent that does the retro rates the plan the issue ran, 1 to 5 with

@@ -17,11 +17,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/logtest"
-	"github.com/sjawhar/envoy/internal/testport"
-	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/testexec"
-	"github.com/sjawhar/envoy/tlstimeout/tlstimeouttest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/logtest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testport"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/testexec"
+	"github.com/cybermonklabs/legion/packages/envoy/tlstimeout/tlstimeouttest"
 )
 
 // curlStandIn is a stand-in curl (the Recorder's Curl) in a directory of the test's own: each run

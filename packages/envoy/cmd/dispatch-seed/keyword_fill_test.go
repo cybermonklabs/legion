@@ -8,10 +8,10 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/events"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/textversions"
-	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/events"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/textversions"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/textversions/textversionstest"
 )
 
 // assertKeywordFillCaughtUp holds the keyword fill the seed ran (settleKeywordFill) to the rows and

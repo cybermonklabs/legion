@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/routes"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/routes"
 )
 
 // conversationFrameOriginsReachTheRouter hands DISPATCH_CONVERSATION_FRAME_ORIGINS, through the

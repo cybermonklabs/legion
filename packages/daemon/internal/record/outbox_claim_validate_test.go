@@ -3,7 +3,7 @@ package record
 import (
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/claim"
 )
 
 // validateOutboxPayload refuses a supervise row whose named claim is of an issue other than the one

@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/runtime"
 )
 
 // startedAtTemplate prints the working copy's commit and its parents' commits, "<commit>|<parent>,…".

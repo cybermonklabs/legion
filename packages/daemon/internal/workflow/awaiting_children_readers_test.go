@@ -4,10 +4,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/config"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/intake"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/phase"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/record"
 )
 
 // A CI settlement on the pull request of a parent waiting in awaiting_children wakes no role of

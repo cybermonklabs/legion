@@ -5,9 +5,9 @@ import (
 	"math/rand/v2"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/rank"
-	"github.com/sjawhar/envoy/internal/fold"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/rank"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/fold"
 )
 
 // seedPlan is every row the run will write, with its key, its uuid and its time, decided before

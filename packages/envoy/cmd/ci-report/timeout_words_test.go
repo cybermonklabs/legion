@@ -6,7 +6,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cmdtest"
 )
 
 // verdicts is each check the stub's calls name, with the --verdict of each call that names it, in

@@ -23,7 +23,7 @@ import (
 	"github.com/nats-io/nkeys"
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testnats"
 )
 
 func publicKeyOfSeed(t *testing.T, seed string) string {

@@ -3,7 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "textcheck",
     srcs = ["doc.go"],
-    importpath = "github.com/sjawhar/envoy/infra/internal/textcheck",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/infra/internal/textcheck",
     visibility = ["//packages/envoy/infra:__subpackages__"],
 )
 

@@ -6,7 +6,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
 )
 
 // The conditional-edit queue: how many conditional edits of one document may be admitted and not

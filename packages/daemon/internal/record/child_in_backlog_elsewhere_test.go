@@ -3,7 +3,7 @@ package record
 import (
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/phase"
 )
 
 // A5's rule that a parked child holds nothing, read over a child some other tree of the daemon

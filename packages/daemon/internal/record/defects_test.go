@@ -10,7 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/claim"
 )
 
 // A defect of the change is recorded, read back while it is open, withdrawn by the owner with a

@@ -31,10 +31,10 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/cipher/helper"
-	"github.com/sjawhar/envoy/internal/cipherclient"
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/redact"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/helper"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipherclient"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/clock"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/redact"
 )
 
 // errSourceAbsent is what a source of the chain answers, through sourceAbsent, when it has nothing

@@ -28,7 +28,7 @@ import (
 
 	"golang.org/x/oauth2"
 
-	"github.com/sjawhar/envoy/httpoutage"
+	"github.com/cybermonklabs/legion/packages/envoy/httpoutage"
 )
 
 // Outage reports whether status is a server that could not answer the request now: any 5xx, a 408

@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/tools/bazelci/bytehours"
+	"github.com/cybermonklabs/legion/tools/bazelci/bytehours"
 )
 
 // fixture is testdata/storage.json: c-replay's storage fixture, with its charge computed by hand.

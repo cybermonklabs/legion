@@ -33,7 +33,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apicode"
 )
 
 // routeVersions is which versions of the API serve a routeRow. Its zero value is both. A route

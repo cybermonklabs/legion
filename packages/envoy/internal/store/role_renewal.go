@@ -26,8 +26,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 )
 
 // RoleRenewal is what one registration's renewal of its role claims weighed and what it wrote

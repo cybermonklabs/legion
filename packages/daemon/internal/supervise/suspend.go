@@ -5,7 +5,7 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/sjawhar/legion/daemon/internal/wait"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/wait"
 )
 
 // ErrSuspendHeld answers a suspension that arrived while the claim's agent is in a turn: the

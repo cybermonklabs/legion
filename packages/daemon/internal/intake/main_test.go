@@ -7,9 +7,9 @@ import (
 	"strconv"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/testbuild"
-	"github.com/sjawhar/legion/daemon/internal/testnats"
-	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testbuild"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testnats"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testpg"
 )
 
 // intakeTestParallelism is how many of this package's tests run at once when the command line

@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/tables"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/tables"
 )
 
 // A move's pull request holds one move map and the tree that legion-carry makes from it, and runs

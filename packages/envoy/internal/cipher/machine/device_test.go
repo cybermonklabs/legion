@@ -13,13 +13,13 @@ import (
 
 	"authelia.com/provider/oauth2"
 
-	"github.com/sjawhar/envoy/internal/cipher/enroll"
-	"github.com/sjawhar/envoy/internal/cipher/oauth"
-	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
-	"github.com/sjawhar/envoy/internal/cipher/proof"
-	"github.com/sjawhar/envoy/internal/cipher/record"
-	"github.com/sjawhar/envoy/internal/cipher/store"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/enroll"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/oauth"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/oauthstore"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/oauthwire"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/proof"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/record"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/store"
 )
 
 // withProvider gives svc an OAuth provider on its own database whose device codes last

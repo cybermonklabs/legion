@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/supervise"
 )
 
 // slotsReadingServed is what a served state body carries of the slots reading: whether it carries

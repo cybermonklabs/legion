@@ -14,9 +14,9 @@ import (
 	"os/signal"
 	"syscall"
 
-	"github.com/sjawhar/envoy/infra/render"
-	"github.com/sjawhar/envoy/infra/routes"
-	"github.com/sjawhar/envoy/infra/seed"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/render"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/routes"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/seed"
 )
 
 var version = "0.0.0-dev" // -ldflags "-X main.version=<X.Y.Z>" in the release job

@@ -14,8 +14,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/ciphertoken"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apicode"
 )
 
 // resultsTokenProject is the project the walks' results token writes the results of: the

@@ -12,10 +12,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/alonetest"
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/store"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/alonetest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/store"
 )
 
 // readRoleFrame refuses a document that is not a JSON object, and each object the plugins'

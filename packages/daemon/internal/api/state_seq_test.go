@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/supervise"
 )
 
 // The state the fixture builds (populatedState) is the body of a daemon whose snapshot holds the

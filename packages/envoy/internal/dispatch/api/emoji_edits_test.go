@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 )
 
 // An edit rewrites a block's text as one span of the text the block held, counted in the UTF-16

@@ -7,10 +7,10 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/dispatch/auth"
-	"github.com/sjawhar/envoy/internal/fold"
-	"github.com/sjawhar/envoy/internal/oidc"
-	"github.com/sjawhar/envoy/internal/redact"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/auth"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/fold"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/oidc"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/redact"
 )
 
 // GroupRule signs in the members of Group, a Cognito sign-in pool's group (`cognito:groups`).

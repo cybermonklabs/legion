@@ -7,7 +7,7 @@ import (
 
 	"golang.org/x/sync/singleflight"
 
-	"github.com/sjawhar/envoy/internal/dispatch/bytelru"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/bytelru"
 )
 
 const (

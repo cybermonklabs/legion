@@ -9,8 +9,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/delivery"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/githubapp"
 )
 
 // The Pipeline page's numbers (LEGION-567 slice 3): how long PR checks, the deploy workflow's

@@ -11,12 +11,12 @@ import (
 
 	"golang.org/x/net/html"
 
-	"github.com/sjawhar/envoy/internal/cipher/approval"
-	"github.com/sjawhar/envoy/internal/cipher/hold"
-	"github.com/sjawhar/envoy/internal/cipher/requests"
-	"github.com/sjawhar/envoy/internal/cipher/store"
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/approval"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/hold"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/requests"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/store"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/clock"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/oidc/oidctest"
 )
 
 // The broker's own OpenID Connect client at a test's provider (BROKER_SIGNIN_CLIENT_ID and the

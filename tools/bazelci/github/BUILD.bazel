@@ -6,6 +6,6 @@ go_library(
         "github.go",
         "member.go",
     ],
-    importpath = "github.com/sjawhar/legion/tools/bazelci/github",
+    importpath = "github.com/cybermonklabs/legion/tools/bazelci/github",
     visibility = ["//visibility:public"],
 )

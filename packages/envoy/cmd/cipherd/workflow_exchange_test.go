@@ -8,9 +8,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
-	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
-	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/oauthwire"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/store/storetest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/oidc/oidctest"
 )
 
 // The workflow BROKER_EXCHANGE_WORKFLOWS lists here: a run of release.yaml on main of

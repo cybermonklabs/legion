@@ -11,7 +11,7 @@ import (
 	"syscall"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 // defaultMuxSentinel is a route on http.DefaultServeMux that the pprof listener must not serve.

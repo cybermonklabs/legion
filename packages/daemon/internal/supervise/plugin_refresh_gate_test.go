@@ -28,8 +28,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/runtime"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/treelifecycle"
 )
 
 // refreshAsks is everything one gate was asked for, as the fake counted it: how many admissions

@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/legion/metrics"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/legion/metrics"
 )
 
 // writeTitledEvent writes one event of a session on an issue, under a title that names the issue

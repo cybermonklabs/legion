@@ -5,7 +5,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/claim"
 )
 
 // Backend is the agent harness a launch runs. Every harness runs behind `legion worker-shim`, which

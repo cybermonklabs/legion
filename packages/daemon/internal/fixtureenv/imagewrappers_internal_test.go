@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/testexec"
+	"github.com/cybermonklabs/legion/packages/envoy/testexec"
 )
 
 // A pod's PATH leads with /opt/legion/bin, whose git's pre-push hook clears with no check a push

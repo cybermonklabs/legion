@@ -5,8 +5,8 @@ import (
 	"path"
 	"slices"
 
-	"github.com/sjawhar/legion/tools/quality/internal/census"
-	"github.com/sjawhar/legion/tools/quality/internal/gitx"
+	"github.com/cybermonklabs/legion/tools/quality/internal/census"
+	"github.com/cybermonklabs/legion/tools/quality/internal/gitx"
 )
 
 // Select is step (1) of Execute alone: the changed files of the tool's classes

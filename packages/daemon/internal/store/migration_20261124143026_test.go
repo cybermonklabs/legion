@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/pods"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/pods"
 )
 
 // releaseTeardownVersion is the version of the migration this file tests, so the test can migrate

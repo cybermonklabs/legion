@@ -21,12 +21,12 @@ import (
 	"go.opentelemetry.io/otel"
 	"google.golang.org/grpc/grpclog"
 
-	"github.com/sjawhar/envoy/internal/cipher/answer"
-	"github.com/sjawhar/envoy/internal/cipher/awssdk"
-	"github.com/sjawhar/envoy/internal/cipher/config"
-	"github.com/sjawhar/envoy/internal/cipher/logmask"
-	"github.com/sjawhar/envoy/internal/cipher/placeholder"
-	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/answer"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/awssdk"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/config"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/logmask"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/placeholder"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/logtest"
 )
 
 // captureLog takes the default logger for the rest of t and answers the buffer its lines are

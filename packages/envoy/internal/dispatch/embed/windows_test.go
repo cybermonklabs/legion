@@ -6,7 +6,7 @@ import (
 	"testing"
 	"unicode/utf8"
 
-	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/itemblocks"
 )
 
 // No window the indexers build (itemblocks.Windows) passes what this embedder reads whole,

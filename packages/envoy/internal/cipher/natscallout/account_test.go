@@ -12,11 +12,11 @@ import (
 	"github.com/nats-io/nkeys"
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/cipher/config"
-	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/natscred"
-	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/config"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testnats"
+	"github.com/cybermonklabs/legion/packages/envoy/natscred"
+	"github.com/cybermonklabs/legion/packages/envoy/natsgrant"
 )
 
 // envoyAccount is the account a private render keeps every client in, and jetStreamAccount the one

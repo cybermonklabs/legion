@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
 )
 
 // attributeLinearHistory records each production apply of repo's deploy runs on main as the deploy

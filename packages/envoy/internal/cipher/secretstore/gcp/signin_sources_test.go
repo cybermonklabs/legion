@@ -12,13 +12,13 @@ import (
 	"golang.org/x/oauth2/google"
 	"google.golang.org/grpc/codes"
 
-	"github.com/sjawhar/envoy/internal/cipher/policy"
-	"github.com/sjawhar/envoy/internal/cipher/secretstore"
-	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp"
-	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp/gcptest"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/testport"
-	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/policy"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/secretstore"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/secretstore/gcp"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/secretstore/gcp/gcptest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/clock/clocktest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testport"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 // TestAChosenConfigurationSignsInWithItsLogin: CLOUDSDK_ACTIVE_CONFIG_NAME names a gcloud

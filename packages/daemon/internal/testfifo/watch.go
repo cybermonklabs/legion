@@ -17,7 +17,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testwait"
 )
 
 // ErrUnsupported is the answer where the kernel keeps no record of what each thread of the

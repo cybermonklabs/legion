@@ -11,9 +11,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/bus/signedrecord"
-	"github.com/sjawhar/envoy/internal/holdrecord"
-	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/bus/signedrecord"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/holdrecord"
+	"github.com/cybermonklabs/legion/packages/envoy/natsgrant"
 )
 
 // keyRotationRows are TestTheHoldJournal's rows of the operator's hold signing key rotated (N-F):

@@ -11,7 +11,7 @@ go_library(
         "selectors.go",
         "shown.go",
     ],
-    importpath = "github.com/sjawhar/legion/daemon/internal/ghroute",
+    importpath = "github.com/cybermonklabs/legion/packages/daemon/internal/ghroute",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/ghconfig",

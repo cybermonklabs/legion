@@ -4,7 +4,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cipher/policy"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/policy"
 )
 
 // TestARestrictedMemberIsDeniedEveryProfileNameBeforeAnyProfileAnswer: a requester Dispatch calls

@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/tools/models/internal/checker"
+	"github.com/cybermonklabs/legion/tools/models/internal/checker"
 )
 
 // fakeServer stands in for an Apalache server: no process, no socket and no channel, so a test

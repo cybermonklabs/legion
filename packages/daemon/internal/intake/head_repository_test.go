@@ -6,7 +6,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/ghrepo"
 )
 
 // headRepositoryActions are the pull-request actions on an issue's branch the decoder reads, and

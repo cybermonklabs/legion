@@ -34,10 +34,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cipher/proof"
-	"github.com/sjawhar/envoy/internal/cipher/record"
-	"github.com/sjawhar/envoy/internal/cipherclient"
-	"github.com/sjawhar/envoy/internal/redirects"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/proof"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/record"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipherclient"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/redirects"
 )
 
 // enrollTimeout bounds each of the two calls: a local broker answers in milliseconds, and a

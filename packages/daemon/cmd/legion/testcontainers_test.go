@@ -3,7 +3,7 @@ package main
 import (
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/testbinary"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testbinary"
 )
 
 // This test binary links no module of testcontainers-go. Many tests here start it again as

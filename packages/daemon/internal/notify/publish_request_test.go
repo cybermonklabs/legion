@@ -13,7 +13,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/notify/publishfixture"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/notify/publishfixture"
 )
 
 // publishCaptured publishes, through Publish, the topic, message, payload and dedupe key of the

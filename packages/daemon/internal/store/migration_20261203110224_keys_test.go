@@ -8,8 +8,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/plan"
-	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/plan"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/record"
 )
 
 // 20261203110224 records on a claim from before it, where no start the release before kept

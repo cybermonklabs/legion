@@ -11,7 +11,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/going"
+	"github.com/cybermonklabs/legion/packages/envoy/going"
 )
 
 // successorLinkOf is a Link value naming target as the successor-version.

@@ -10,8 +10,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/files"
-	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/files"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/files/filestest"
 )
 
 // gcsStore serves a fake bucket and opens the store over it with files.NewGCS, the constructor a

@@ -4,8 +4,8 @@ import (
 	"encoding/json"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/session"
-	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/session"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire"
 )
 
 // envoy-client's machineID() (ENVOY_MACHINE_ID, falling back to the kernel hostname) names where

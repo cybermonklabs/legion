@@ -12,7 +12,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sjawhar/legion/tools/models/internal/checker"
+	"github.com/cybermonklabs/legion/tools/models/internal/checker"
 )
 
 // One Apalache server serves every transpile of a run. `quint compile --target=tlaplus` uses the

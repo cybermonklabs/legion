@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/testkernel"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testkernel"
 )
 
 // startsIgnoring is whether a shell run as wrap has it run - inside a probe attempt's script, or

@@ -27,12 +27,12 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/ciphertoken"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/logging"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/ratelimit"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/redact"
 	"github.com/nats-io/nats.go"
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/logging"
-	"github.com/sjawhar/envoy/internal/ratelimit"
-	"github.com/sjawhar/envoy/internal/redact"
 )
 
 // The variables a listener takes broker access tokens on, beside ENVOY_API_TOKEN and the

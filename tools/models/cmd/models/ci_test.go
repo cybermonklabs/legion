@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/legion/tools/models/internal/buildjob"
+	"github.com/cybermonklabs/legion/tools/models/internal/buildjob"
 )
 
 const matrixLean = `{"id":"lean","kind":"lean","dir":"model","code":[],"owner":"DEMO-1","protocol":"A proof.",

@@ -3,7 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "retry",
     srcs = ["retry.go"],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/retry",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/retry",
     visibility = ["//packages/envoy:__subpackages__"],
 )
 

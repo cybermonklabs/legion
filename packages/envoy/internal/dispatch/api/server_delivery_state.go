@@ -3,7 +3,7 @@ package api
 import (
 	"sync"
 
-	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/metrics"
 )
 
 // serverDeliveryState holds the delivery hub, the live feed it and every events subscription

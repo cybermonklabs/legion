@@ -3,9 +3,9 @@ package api_test
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cipher/api"
-	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
-	"github.com/sjawhar/envoy/internal/cipher/secretstore/backends"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/api"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/policy/policytest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/secretstore/backends"
 )
 
 // gcpKeyName is the Cloud KMS key the GCP store of these tests is on, and awsKeyARN the AWS KMS

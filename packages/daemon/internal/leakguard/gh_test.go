@@ -15,8 +15,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
-	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/fixtureenv"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/leakguard/leakguardtest"
 )
 
 // theProgram is the public_leak_check.py of a stand-in check these tests count as proven: its

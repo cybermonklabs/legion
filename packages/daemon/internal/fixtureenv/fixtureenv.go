@@ -25,8 +25,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/lookpath"
-	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/lookpath"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/runtime/workerbin"
 )
 
 // reaches is whether a variable can lead git or jj to a workspace, repository, remote or

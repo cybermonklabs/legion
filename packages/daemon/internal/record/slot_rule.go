@@ -3,8 +3,8 @@ package record
 import (
 	"slices"
 
-	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/signals"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/phase"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/signals"
 )
 
 // SlotRule is one rule of which issues hold one of the cap's admission slots and how the waiting

@@ -11,7 +11,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/metrics"
 )
 
 // hubStartupProbe is the exec command of the startup probe of the session listener's pod that

@@ -6,7 +6,7 @@ package nats
 import (
 	"github.com/pulumi/pulumi-go-provider/infer"
 
-	"github.com/sjawhar/envoy/infra/core"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/core"
 )
 
 // RulesArgs are one direction's permissions of a NATS user, the schema type nats:Rules. They mirror

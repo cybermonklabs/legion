@@ -5,8 +5,8 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
-	"github.com/sjawhar/envoy/internal/dispatch/processes"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/cireconcile"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/processes"
 )
 
 // listCIReconcilePasses answers the CI reconcile passes of the last day, newest first.

@@ -7,13 +7,13 @@ import (
 	"io"
 	"strings"
 
-	"github.com/sjawhar/legion/tools/moves/internal/check"
-	"github.com/sjawhar/legion/tools/moves/internal/gitx"
-	"github.com/sjawhar/legion/tools/moves/internal/manifest"
-	"github.com/sjawhar/legion/tools/moves/internal/refuse"
-	"github.com/sjawhar/legion/tools/moves/internal/transform"
-	"github.com/sjawhar/legion/tools/moves/internal/tsbridge"
-	"github.com/sjawhar/legion/tools/moves/internal/vcs"
+	"github.com/cybermonklabs/legion/tools/moves/internal/check"
+	"github.com/cybermonklabs/legion/tools/moves/internal/gitx"
+	"github.com/cybermonklabs/legion/tools/moves/internal/manifest"
+	"github.com/cybermonklabs/legion/tools/moves/internal/refuse"
+	"github.com/cybermonklabs/legion/tools/moves/internal/transform"
+	"github.com/cybermonklabs/legion/tools/moves/internal/tsbridge"
+	"github.com/cybermonklabs/legion/tools/moves/internal/vcs"
 )
 
 // apply applies the map id, read from the checkout's head H, to the tree of onto (H where onto is

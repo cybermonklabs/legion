@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/dispatch"
 )
 
 // CloseFacts is what an issue's close is judged on, read in one transaction (workflow's

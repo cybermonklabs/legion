@@ -17,9 +17,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/tools/moves/internal/refuse"
-	"github.com/sjawhar/legion/tools/moves/internal/testrepo"
-	. "github.com/sjawhar/legion/tools/moves/internal/tsbridge"
+	"github.com/cybermonklabs/legion/tools/moves/internal/refuse"
+	"github.com/cybermonklabs/legion/tools/moves/internal/testrepo"
+	. "github.com/cybermonklabs/legion/tools/moves/internal/tsbridge"
 )
 
 // acquire is the bridge of ctx, failing t when it cannot start.

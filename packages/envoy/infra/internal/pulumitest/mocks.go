@@ -14,7 +14,7 @@ import (
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 	pulumirpc "github.com/pulumi/pulumi/sdk/v3/proto/go"
 
-	"github.com/sjawhar/envoy/infra/provider"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/provider"
 )
 
 // Registration is one resource the mock engine was asked to register or read. A registration has

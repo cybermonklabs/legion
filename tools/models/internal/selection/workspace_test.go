@@ -7,8 +7,8 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/sjawhar/legion/tools/models/internal/checker"
-	"github.com/sjawhar/legion/tools/models/internal/manifest"
+	"github.com/cybermonklabs/legion/tools/models/internal/checker"
+	"github.com/cybermonklabs/legion/tools/models/internal/manifest"
 )
 
 func TestReplacementAndRootWorkspaceChangesSelectModel(t *testing.T) {

@@ -10,9 +10,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/legionfacts"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/explaintest"
 )
 
 // The R8 Job's measurement of the board's reads of the stored facts at root R14's size (spec

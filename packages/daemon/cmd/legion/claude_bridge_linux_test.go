@@ -15,7 +15,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/shimwire"
 )
 
 // These tests hold the bridge to what it does when a reader of one of its pipes takes none of a

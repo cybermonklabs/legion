@@ -4,7 +4,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/phase"
 )
 
 // The forced stop takes the confirmed task back before it stops the process, as a death does. When

@@ -8,7 +8,7 @@ import (
 
 	"github.com/reearth/ygo/crdt"
 
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/pmdoc"
 )
 
 // corpusRoom is one room at one commit position, as driveCorpusRooms hands it to a comparison:

@@ -5,10 +5,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cybermonklabs/legion/packages/daemon/internal/config"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/record"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/workflow"
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 // A re-admission keeps the approval its gate held, and the gate's clear comes after it, so the

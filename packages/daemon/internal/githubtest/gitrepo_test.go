@@ -14,7 +14,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/fixturegit"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/fixturegit"
 )
 
 // serveRepo is a fake GitHub that answers what g answers and fails the test on any other request.

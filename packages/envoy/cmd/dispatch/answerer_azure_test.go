@@ -9,10 +9,10 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/sjawhar/envoy/going"
-	"github.com/sjawhar/envoy/going/goingtest"
-	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/embed"
+	"github.com/cybermonklabs/legion/packages/envoy/going"
+	"github.com/cybermonklabs/legion/packages/envoy/going/goingtest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/embed"
 )
 
 // azureChatScope is the scope this deployment configures for its answerer, which is not the one

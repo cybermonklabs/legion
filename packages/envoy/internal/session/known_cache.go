@@ -3,8 +3,8 @@ package session
 import (
 	"log/slog"
 
-	"github.com/sjawhar/envoy/internal/kvchunk"
-	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/kvchunk"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/kvwatch"
 )
 
 // knownCache is the store as the cache its watcher feeds (kvwatch.Cache). The hooks are its own

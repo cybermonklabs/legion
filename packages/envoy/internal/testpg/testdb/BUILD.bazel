@@ -7,7 +7,7 @@ go_library(
         "teardown.go",
         "testdb.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/testpg/testdb",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/testpg/testdb",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/testwait",

@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/legion/tools/quality/internal/testgit"
+	"github.com/cybermonklabs/legion/tools/quality/internal/testgit"
 )
 
 // script is long enough that git's rename detection pairs it with its renamed copy.

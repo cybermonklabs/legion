@@ -3,8 +3,8 @@ package store
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/pgmigrate"
-	"github.com/sjawhar/envoy/internal/pgmigrate/pgmigratetest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/pgmigrate"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/pgmigrate/pgmigratetest"
 )
 
 // The broker's runner judges what broker_schema_migrations records of each version against the

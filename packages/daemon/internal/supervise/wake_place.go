@@ -10,7 +10,7 @@ import (
 	"context"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/wakepace"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/wakepace"
 )
 
 // NewPacer is the wake pacer a daemon builds over limiter on clock, the clock its machines keep

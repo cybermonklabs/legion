@@ -8,7 +8,7 @@ go_library(
         "waiting_line_reason.go",
         "why.go",
     ],
-    importpath = "github.com/sjawhar/legion/daemon/internal/projection",
+    importpath = "github.com/cybermonklabs/legion/packages/daemon/internal/projection",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/api",

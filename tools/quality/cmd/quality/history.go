@@ -12,11 +12,11 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/sjawhar/legion/tools/quality/internal/diag"
-	"github.com/sjawhar/legion/tools/quality/internal/replay"
-	"github.com/sjawhar/legion/tools/quality/internal/run"
-	"github.com/sjawhar/legion/tools/quality/internal/runs"
-	"github.com/sjawhar/legion/tools/quality/internal/tools"
+	"github.com/cybermonklabs/legion/tools/quality/internal/diag"
+	"github.com/cybermonklabs/legion/tools/quality/internal/replay"
+	"github.com/cybermonklabs/legion/tools/quality/internal/run"
+	"github.com/cybermonklabs/legion/tools/quality/internal/runs"
+	"github.com/cybermonklabs/legion/tools/quality/internal/tools"
 )
 
 // parseDay reads a YYYY-MM-DD flag as midnight UTC; a value of another shape is a usage error.

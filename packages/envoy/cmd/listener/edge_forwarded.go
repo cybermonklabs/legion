@@ -25,7 +25,7 @@ import (
 	"net/http"
 	"net/netip"
 
-	"github.com/sjawhar/envoy/internal/cipher/netaddr"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/netaddr"
 )
 
 // googleFrontEnds are the ranges Google's load balancer proxies connect to a zonal NEG's backends

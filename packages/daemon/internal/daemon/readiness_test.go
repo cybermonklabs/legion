@@ -5,7 +5,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/bootprobe"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/bootprobe"
 )
 
 // fastReadiness overrides readinessRetry for a test's lifetime, restored on cleanup, so a gate

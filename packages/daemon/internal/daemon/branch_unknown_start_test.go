@@ -3,7 +3,7 @@ package daemon
 import (
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/record"
 )
 
 // A next change of an issue whose merge snapshot names only its pull request knows neither the

@@ -12,7 +12,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/infra/routes"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/routes"
 )
 
 // opener opens h through the target's context, and records the target.

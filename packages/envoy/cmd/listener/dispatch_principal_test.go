@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/logging"
 )
 
 // apiAuth hands every handler the principal the request's identity token proved: a projected

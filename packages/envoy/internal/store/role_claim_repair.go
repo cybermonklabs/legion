@@ -12,8 +12,8 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/kvwatch"
 )
 
 // roleClaimRepairInterval is how long after each whole read of the role claims that completed the

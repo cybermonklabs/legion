@@ -18,7 +18,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cipher/api/unreadablekeysettest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/api/unreadablekeysettest"
 )
 
 // podCall is one request the fake broker took: its path, the Proof header it carried, its JSON

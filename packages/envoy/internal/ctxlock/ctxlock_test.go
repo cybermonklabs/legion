@@ -6,7 +6,7 @@ import (
 	"testing"
 	"testing/synctest"
 
-	"github.com/sjawhar/envoy/internal/ctxlock"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/ctxlock"
 )
 
 // TestLockContextTakesAFreeLockAndWaitsForAHeldOneOnlyWhileItsContextLives: LockContext takes a

@@ -5,9 +5,9 @@ import (
 	"encoding/json"
 	"time"
 
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/proof"
 	"github.com/go-jose/go-jose/v4"
 	"github.com/google/uuid"
-	"github.com/sjawhar/envoy/internal/cipher/proof"
 )
 
 // Sign builds and signs a credential-request object (used by the CLI, the host helper, the

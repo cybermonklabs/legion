@@ -12,9 +12,9 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/sjawhar/legion/tools/models/internal/checker"
-	"github.com/sjawhar/legion/tools/models/internal/manifest"
-	"github.com/sjawhar/legion/tools/models/internal/verdict"
+	"github.com/cybermonklabs/legion/tools/models/internal/checker"
+	"github.com/cybermonklabs/legion/tools/models/internal/manifest"
+	"github.com/cybermonklabs/legion/tools/models/internal/verdict"
 )
 
 // Each checker needs its peer to start. The tests run under synctest, so serial execution blocks

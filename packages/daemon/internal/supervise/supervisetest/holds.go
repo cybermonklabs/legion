@@ -8,8 +8,8 @@ import (
 	"slices"
 	"sync"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/claim"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/supervise"
 )
 
 // Holds is supervise.Store.HoldSessions and ClaimHolds, and the release half of ReleaseHolds

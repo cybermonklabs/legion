@@ -24,7 +24,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/sjawhar/envoy/migrationid"
+	"github.com/cybermonklabs/legion/packages/envoy/migrationid"
 )
 
 // Migration is one forward migration, identified by the version its file name carries.

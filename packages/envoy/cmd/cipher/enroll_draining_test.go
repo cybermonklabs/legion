@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cipher/helper"
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/helper"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/clock"
 )
 
 // TestEnrollHelperRetriesADrainingHelper: `enroll --helper` against a helper that answers

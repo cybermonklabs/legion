@@ -11,7 +11,7 @@ go_library(
         "stall.go",
         "testwait.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/testwait",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/testwait",
     visibility = ["//packages/envoy:__subpackages__"],
 )
 

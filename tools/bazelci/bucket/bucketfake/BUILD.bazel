@@ -3,7 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "bucketfake",
     srcs = ["bucketfake.go"],
-    importpath = "github.com/sjawhar/legion/tools/bazelci/bucket/bucketfake",
+    importpath = "github.com/cybermonklabs/legion/tools/bazelci/bucket/bucketfake",
     visibility = ["//visibility:public"],
     deps = [
         "//tools/bazelci/bucket",

@@ -3,7 +3,7 @@ package record
 import (
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/claim"
 )
 
 // A row of an issue whose key claim.IsIssueKey refuses names no claim (SuperviseClaimNamed): the

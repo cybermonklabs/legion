@@ -7,8 +7,8 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/events"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/events"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 )
 
 // The events view is the Dispatch event feed on a page's live socket: every committed event, in id

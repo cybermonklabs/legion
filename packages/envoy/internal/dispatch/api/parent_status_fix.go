@@ -17,9 +17,9 @@ import (
 	"slices"
 	"time"
 
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/duty"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/envoy/internal/dispatch/duty"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // parentStatusFixLease names the lease that one process runs R25's fix under, so that two

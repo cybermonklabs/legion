@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
 )
 
 // ENVOY_NATS_REPLICAS is the deployment's replica count, 1 when unset or blank and otherwise a

@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"io"
 
-	"github.com/sjawhar/legion/daemon/internal/redact"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/redact"
 )
 
 // Shown is place, the words that name value, a value a person gave the gh command a caller

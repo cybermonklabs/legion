@@ -1,6 +1,6 @@
 package record
 
-import "github.com/sjawhar/legion/daemon/internal/claim"
+import "github.com/cybermonklabs/legion/packages/daemon/internal/claim"
 
 // CapPrompt is the review round cap's prompt to one agent of a task (workflow's recordRound and
 // capPrompt): Role is the role of the agent's step, Claim the claim of the worker on that step,

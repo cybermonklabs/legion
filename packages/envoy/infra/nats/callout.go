@@ -3,7 +3,7 @@ package nats
 import (
 	"github.com/pulumi/pulumi-go-provider/infer"
 
-	"github.com/sjawhar/envoy/infra/core"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/core"
 )
 
 // AuthCalloutArgs are a NATS server's authorization callout, the schema type nats:AuthCallout: the

@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testnats"
 )
 
 // startTriesOf counts the connections server took from the client named name, open and closed, as

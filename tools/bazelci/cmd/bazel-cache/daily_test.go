@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/tools/bazelci/bucket"
+	"github.com/cybermonklabs/legion/tools/bazelci/bucket"
 )
 
 // The daily comparison's harness: the bucket holds what real uploads of the captured fixture pairs

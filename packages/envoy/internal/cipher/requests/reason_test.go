@@ -13,8 +13,8 @@ import (
 	"crypto/ecdsa"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cipher/policy"
-	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/policy"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/record"
 )
 
 // recordRows counts the credential-request records the fixture's broker has written. A request

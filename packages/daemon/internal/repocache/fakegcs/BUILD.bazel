@@ -8,7 +8,7 @@ go_library(
         "signing.go",
         "uploads.go",
     ],
-    importpath = "github.com/sjawhar/legion/daemon/internal/repocache/fakegcs",
+    importpath = "github.com/cybermonklabs/legion/packages/daemon/internal/repocache/fakegcs",
     visibility = ["//packages/daemon:__subpackages__"],
 )
 

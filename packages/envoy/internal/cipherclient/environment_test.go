@@ -22,7 +22,7 @@ import (
 
 	"github.com/go-jose/go-jose/v4"
 
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/oauthwire"
 )
 
 // TestMachineKeyIsTheRolesKey: a role in a pod, where AGENT_SECRETS_MACHINE_IDENTITY is kubernetes

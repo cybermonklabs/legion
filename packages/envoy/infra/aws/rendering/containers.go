@@ -1,6 +1,6 @@
 package rendering
 
-import "github.com/sjawhar/envoy/infra/core"
+import "github.com/cybermonklabs/legion/packages/envoy/infra/core"
 
 // The parts of an ECS container definition both components' containers write, each as an object
 // in the reference's dict order.

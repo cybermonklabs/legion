@@ -7,7 +7,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/internal/weborigin"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/weborigin"
 )
 
 // Every origin Parse takes is returned as the string a browser sends in Origin for it, which is

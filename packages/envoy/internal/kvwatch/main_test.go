@@ -4,7 +4,7 @@ import (
 	"os"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testnats"
 )
 
 // TestMain removes the NATS server the package's tests share (testnats.Main).

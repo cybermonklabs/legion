@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/legion/tools/bazelci/bep"
+	"github.com/cybermonklabs/legion/tools/bazelci/bep"
 )
 
 // testOrigin is the origin a test hands Bundle; Bundle fills BazelUUID from the build events.

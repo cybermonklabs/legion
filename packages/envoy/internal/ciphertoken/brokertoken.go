@@ -30,9 +30,9 @@ import (
 	"authelia.com/provider/oauth2/token/jose"
 	"golang.org/x/sync/singleflight"
 
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
-	"github.com/sjawhar/envoy/internal/ratelimit"
-	"github.com/sjawhar/envoy/internal/weborigin"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/oauthwire"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/ratelimit"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/weborigin"
 )
 
 // The outcomes a caller has to tell apart. None of them carries the token presented.

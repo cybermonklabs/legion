@@ -3,7 +3,7 @@ package store
 import (
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/store/migrations"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/store/migrations"
 )
 
 // The pod wait migration adds outbox.awaits_pod_since, null on every row it finds, since no release

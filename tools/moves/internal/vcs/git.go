@@ -8,8 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/sjawhar/legion/tools/moves/internal/gitx"
-	"github.com/sjawhar/legion/tools/moves/internal/refuse"
+	"github.com/cybermonklabs/legion/tools/moves/internal/gitx"
+	"github.com/cybermonklabs/legion/tools/moves/internal/refuse"
 )
 
 // gitCheckout is a git checkout: a clone or a linked worktree.

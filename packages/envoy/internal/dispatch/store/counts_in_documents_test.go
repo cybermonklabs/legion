@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/docnumbers"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/docnumbers"
 )
 
 // Every count the three documents of the connection-count check state of this package's pools,

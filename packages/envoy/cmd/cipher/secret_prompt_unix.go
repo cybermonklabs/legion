@@ -20,7 +20,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/clock"
 )
 
 // pasteGapDeciseconds is how long, in tenths of a second, the terminal must stay quiet after the

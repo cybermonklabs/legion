@@ -6,7 +6,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/retry"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/retry"
 	"golang.org/x/time/rate"
 )
 

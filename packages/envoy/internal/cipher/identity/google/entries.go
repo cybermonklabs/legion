@@ -1,6 +1,6 @@
 package google
 
-import "github.com/sjawhar/envoy/internal/cipher/exchange"
+import "github.com/cybermonklabs/legion/packages/envoy/internal/cipher/exchange"
 
 // GoogleEntry lists one Google service account and what a machine holding its identity token may
 // write. Account and Service are required; the rest is what the entry chooses to pin and to

@@ -8,7 +8,7 @@ import (
 	"os"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/oauthwire"
 )
 
 // WorkflowRunTokenFile is a workflow run's OIDC token held in a file, for a job that reads its

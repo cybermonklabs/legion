@@ -7,9 +7,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cybermonklabs/legion/packages/envoy/internal/clock/clocktest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/logging"
 	natsgo "github.com/nats-io/nats.go"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/logging"
 )
 
 // benchDebounce keeps every waiting record of the benchmarks waiting: their last event is benchNow,

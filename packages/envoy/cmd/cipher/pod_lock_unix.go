@@ -15,7 +15,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"github.com/sjawhar/envoy/internal/redact"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/redact"
 )
 
 // lockEnrollDir takes an exclusive flock on path, waiting for whoever holds it, and answers the

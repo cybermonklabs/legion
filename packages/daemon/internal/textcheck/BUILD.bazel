@@ -14,7 +14,7 @@ _REPOSITORY_WALK = [
 go_library(
     name = "textcheck",
     srcs = ["doc.go"],
-    importpath = "github.com/sjawhar/legion/daemon/internal/textcheck",
+    importpath = "github.com/cybermonklabs/legion/packages/daemon/internal/textcheck",
     visibility = ["//packages/daemon:__subpackages__"],
 )
 

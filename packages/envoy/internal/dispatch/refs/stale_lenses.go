@@ -7,7 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/graphstore"
 )
 
 // staleLensesOn reads the row of each stale lens that is not gone (StaleSQL) whose current part_of

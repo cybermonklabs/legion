@@ -15,7 +15,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 
-	"github.com/sjawhar/legion/daemon/internal/registry"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/registry"
 )
 
 var updateTree = flag.Bool("update", false, "rewrite testdata/tree.golden from newRoot")

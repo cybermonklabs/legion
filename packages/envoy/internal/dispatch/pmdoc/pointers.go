@@ -6,7 +6,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/text"
 )
 
 // ErrBlockPointer is a write refused because a `block[]` attribute it introduces points at a block

@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/legion/legiontest"
-	"github.com/sjawhar/envoy/internal/dispatch/legion/metrics"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/legion/legiontest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/legion/metrics"
 )
 
 // TestARetitledFilingSessionMovesItsFilingToTheProjectItsNewTitleNamesInOnePass: a filing is the

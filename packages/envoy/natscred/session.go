@@ -15,7 +15,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/cipherclient"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipherclient"
 )
 
 // Keeper holds an open connection to a live credential: it reconnects nc with a fresh one before

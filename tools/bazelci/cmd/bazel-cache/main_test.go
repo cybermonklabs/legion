@@ -3,7 +3,7 @@ package main
 import (
 	"testing"
 
-	"github.com/sjawhar/legion/tools/internal/testcheckout"
+	"github.com/cybermonklabs/legion/tools/internal/testcheckout"
 )
 
 // TestMain runs the tests in the checkout's directory of this package, where go test runs them.

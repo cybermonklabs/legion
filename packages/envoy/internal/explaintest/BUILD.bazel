@@ -6,7 +6,7 @@ go_library(
         "batch.go",
         "explaintest.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/explaintest",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/explaintest",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "@com_github_jackc_pgx_v5//:pgx",

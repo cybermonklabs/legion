@@ -1,0 +1,27 @@
+{
+  "id": "20261208160000-clock-closure",
+  "kind": "file_rename",
+  "sources": [
+    "packages/envoy/internal/clock",
+    "packages/envoy/internal/testwait",
+    "packages/envoy/internal/logtest"
+  ],
+  "destinations": [
+    "internal/clock",
+    "internal/testkit/testwait",
+    "internal/testkit/logtest"
+  ],
+  "non_go_targets": [
+    "**/BUILD.bazel",
+    "**/*.bzl"
+  ],
+  "reads": [
+    "**/*.go"
+  ],
+  "writes": [
+    "**/*.go",
+    "**/BUILD.bazel",
+    "**/*.bzl"
+  ],
+  "bazel_format": true
+}

@@ -5,7 +5,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/sjawhar/envoy/dispatchbody"
+	"github.com/cybermonklabs/legion/packages/envoy/dispatchbody"
 )
 
 // PostgreSQL's text and jsonb cannot hold U+0000, so the daemon's store keeps U+FFFD in its place

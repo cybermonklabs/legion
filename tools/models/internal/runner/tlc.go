@@ -11,9 +11,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sjawhar/legion/tools/models/internal/checker"
-	"github.com/sjawhar/legion/tools/models/internal/manifest"
-	"github.com/sjawhar/legion/tools/models/internal/verdict"
+	"github.com/cybermonklabs/legion/tools/models/internal/checker"
+	"github.com/cybermonklabs/legion/tools/models/internal/manifest"
+	"github.com/cybermonklabs/legion/tools/models/internal/verdict"
 )
 
 // The exhaustive stage transpiles each entry once and then runs TLC for each check on that one

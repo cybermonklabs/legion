@@ -17,7 +17,7 @@ import (
 	"github.com/spf13/cobra"
 	"google.golang.org/protobuf/encoding/protowire"
 
-	"github.com/sjawhar/legion/tools/bazelci/bep"
+	"github.com/cybermonklabs/legion/tools/bazelci/bep"
 )
 
 // The targets most shapes run: two tests of capture-ws that pass (one writes test.xml and an

@@ -16,7 +16,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/fixtureenv"
 )
 
 // childConfig is the Config a test hands a fresh process of this test binary (TestMain), whose

@@ -9,8 +9,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 )
 
 // destination is one subject an event is sent to, named by label and id in what a failure reports

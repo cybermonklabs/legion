@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"path/filepath"
 
-	"github.com/sjawhar/envoy/internal/dispatch/specgraph"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/specgraph"
 )
 
 // modelCode finds the caller's repository only when specgraph looks up a models selector.

@@ -8,8 +8,8 @@ import (
 	"net/http"
 	"sync/atomic"
 
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/clock"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/logging"
 )
 
 // startingGate answers 503 "service starting" until open hands it the mux to serve. It logs every

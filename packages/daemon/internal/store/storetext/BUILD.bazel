@@ -6,7 +6,7 @@ go_library(
         "storetext.go",
         "strings.go",
     ],
-    importpath = "github.com/sjawhar/legion/daemon/internal/store/storetext",
+    importpath = "github.com/cybermonklabs/legion/packages/daemon/internal/store/storetext",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = ["//packages/daemon/internal/redact"],
 )

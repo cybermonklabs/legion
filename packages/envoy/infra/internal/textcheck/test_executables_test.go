@@ -3,7 +3,7 @@ package textcheck
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/testexec"
+	"github.com/cybermonklabs/legion/packages/envoy/testexec"
 )
 
 // Every file this module writes and then runs, or hands to a program that runs it, is written

@@ -12,7 +12,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/legion/tools/internal/testcheckout"
+	"github.com/cybermonklabs/legion/tools/internal/testcheckout"
 )
 
 type fields = map[string]any

@@ -4,7 +4,7 @@ import (
 	"regexp"
 	"slices"
 
-	"github.com/sjawhar/legion/daemon/internal/ompdirs"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/ompdirs"
 )
 
 // sessionPlacing are the variables that decide where Oh My Pi keeps the session a resume reads:

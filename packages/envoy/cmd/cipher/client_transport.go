@@ -20,11 +20,11 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/sjawhar/envoy/cipheraddr"
-	"github.com/sjawhar/envoy/httpoutage"
-	"github.com/sjawhar/envoy/internal/nettimeout"
-	"github.com/sjawhar/envoy/internal/redact"
-	"github.com/sjawhar/envoy/internal/tlsalert"
+	"github.com/cybermonklabs/legion/packages/envoy/cipheraddr"
+	"github.com/cybermonklabs/legion/packages/envoy/httpoutage"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/nettimeout"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/redact"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/tlsalert"
 )
 
 // errNothingSent is the cause of a call this client could not even build a request for.

@@ -3,7 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "reviewround",
     srcs = ["reviewround.go"],
-    importpath = "github.com/sjawhar/legion/daemon/internal/reviewround",
+    importpath = "github.com/cybermonklabs/legion/packages/daemon/internal/reviewround",
     visibility = ["//packages/daemon:__subpackages__"],
 )
 

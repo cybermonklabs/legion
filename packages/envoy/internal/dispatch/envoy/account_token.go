@@ -16,8 +16,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sjawhar/envoy/fileerr"
-	"github.com/sjawhar/envoy/internal/googleidentity"
+	"github.com/cybermonklabs/legion/packages/envoy/fileerr"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/googleidentity"
 )
 
 // ErrAccountToken is a call this client did not make because the identity it presents cannot be

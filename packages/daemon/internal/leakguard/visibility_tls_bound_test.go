@@ -6,7 +6,7 @@ import (
 	"strconv"
 	"testing"
 
-	"github.com/sjawhar/envoy/tlstimeout"
+	"github.com/cybermonklabs/legion/packages/envoy/tlstimeout"
 )
 
 // At the real gh's own timing: gh prints `net/http: TLS handshake timeout` only once net/http's

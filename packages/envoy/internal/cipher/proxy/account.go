@@ -7,7 +7,7 @@ package proxy
 import (
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/cipher/requests"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/requests"
 )
 
 // gitHubGitHost is the host GitHub serves a repository's git transport on, at /{owner}/{repo}.

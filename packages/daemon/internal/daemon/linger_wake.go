@@ -6,7 +6,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/intake"
 )
 
 // lingerWake carries the next moment the admission block can change with no write — the earliest

@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/config"
 )
 
 // A mint whose installation differs from the one the Manager holds for the owner, with no list

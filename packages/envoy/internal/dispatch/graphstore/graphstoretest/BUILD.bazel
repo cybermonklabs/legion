@@ -6,6 +6,6 @@ go_library(
         "graphstoretest.go",
         "visibility.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/graphstore/graphstoretest",
     visibility = ["//packages/envoy:__subpackages__"],
 )

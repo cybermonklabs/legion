@@ -8,10 +8,10 @@ import (
 	"path/filepath"
 	"slices"
 
-	"github.com/sjawhar/legion/tools/models/internal/checker"
-	"github.com/sjawhar/legion/tools/models/internal/manifest"
-	"github.com/sjawhar/legion/tools/models/internal/report"
-	"github.com/sjawhar/legion/tools/models/internal/verdict"
+	"github.com/cybermonklabs/legion/tools/models/internal/checker"
+	"github.com/cybermonklabs/legion/tools/models/internal/manifest"
+	"github.com/cybermonklabs/legion/tools/models/internal/report"
+	"github.com/cybermonklabs/legion/tools/models/internal/verdict"
 )
 
 // A faultCheck is one row of a planted fault with what the check that gave it used. One fault can

@@ -5,7 +5,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sjawhar/legion/tools/models/internal/report"
+	"github.com/cybermonklabs/legion/tools/models/internal/report"
 )
 
 // Stages that run side by side each record into a lane of their own. The lanes replay into the

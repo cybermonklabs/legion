@@ -10,10 +10,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/legion/tools/quality/internal/census"
-	"github.com/sjawhar/legion/tools/quality/internal/diag"
-	"github.com/sjawhar/legion/tools/quality/internal/run"
-	"github.com/sjawhar/legion/tools/quality/internal/testgit"
+	"github.com/cybermonklabs/legion/tools/quality/internal/census"
+	"github.com/cybermonklabs/legion/tools/quality/internal/diag"
+	"github.com/cybermonklabs/legion/tools/quality/internal/run"
+	"github.com/cybermonklabs/legion/tools/quality/internal/testgit"
 )
 
 // depcruiseCaptured reads one captured output of testdata/depcruise. Each is the standard output

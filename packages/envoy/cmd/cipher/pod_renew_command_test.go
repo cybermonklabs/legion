@@ -22,8 +22,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/shellword"
-	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/shellword"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 // printedRenewCommand is the command the enrolment named, taken out of its stderr line.

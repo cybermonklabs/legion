@@ -10,8 +10,8 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/embed/embedtest"
-	"github.com/sjawhar/envoy/internal/dispatch/retry"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/embed/embedtest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/retry"
 )
 
 // countingEmbedder answers errs in order (one per call, the last repeats once exhausted) and

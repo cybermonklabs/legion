@@ -15,7 +15,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cipher/proof"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/proof"
 )
 
 // RecordsNamed is how every message names the records file: by the setting that names it, never

@@ -14,10 +14,10 @@ import (
 	"github.com/pulumi/pulumi-go-provider/infer"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 
-	"github.com/sjawhar/envoy/infra/aws/rendering"
-	"github.com/sjawhar/envoy/infra/core"
-	"github.com/sjawhar/envoy/infra/internal/providers"
-	"github.com/sjawhar/envoy/infra/nats"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/aws/rendering"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/core"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/internal/providers"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/nats"
 )
 
 // natsServiceType is the component's token. pulumi-go-provider derives the same one from the

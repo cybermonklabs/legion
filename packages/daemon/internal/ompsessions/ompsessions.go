@@ -41,8 +41,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/sjawhar/envoy/fileerr"
-	"github.com/sjawhar/envoy/pgdsn"
+	"github.com/cybermonklabs/legion/packages/envoy/fileerr"
+	"github.com/cybermonklabs/legion/packages/envoy/pgdsn"
 )
 
 // Oh My Pi's two session-storage variables (session-storage-config.ts): StorageVariable set to

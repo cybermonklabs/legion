@@ -8,7 +8,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/infra/gcp"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/gcp"
 )
 
 // routeAuthorization.secretKey refuses a key no Secret can hold: Kubernetes takes a Secret key of

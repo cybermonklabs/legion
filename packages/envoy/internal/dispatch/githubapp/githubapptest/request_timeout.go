@@ -3,8 +3,8 @@ package githubapptest
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/clock"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 // RequestDeadlineAtTheGiveUp is the end a test's App client gives each call it sends

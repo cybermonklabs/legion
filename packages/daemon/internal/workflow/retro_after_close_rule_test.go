@@ -3,7 +3,7 @@ package workflow
 import (
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/phase"
 )
 
 // The close of an issue whose run started and had no retro owes the run its retro and starts it

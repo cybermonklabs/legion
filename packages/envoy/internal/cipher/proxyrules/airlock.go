@@ -31,7 +31,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/sjawhar/envoy/internal/fold"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/fold"
 )
 
 // Allow is one method and path prefix a credential may travel on. A kind's row holds no host,

@@ -10,7 +10,7 @@ import (
 	"regexp"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apicode"
 )
 
 // DashboardAssets is the store of the files each dashboard build published

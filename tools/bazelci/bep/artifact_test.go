@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/legion/tools/bazelci/bep"
+	"github.com/cybermonklabs/legion/tools/bazelci/bep"
 )
 
 // artifactDir is a captured pair, tools/bazelci/testdata/artifacts/<name>/{results,cache}, made by

@@ -17,7 +17,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 )
 
 // Rename is one configured pair: the repository as it was named, and the one GitHub holds it under

@@ -12,7 +12,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cipher/exchange"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/exchange"
 )
 
 // samisOwner is the owner that enroll's ownerKey records for each enrollment of a credential whose

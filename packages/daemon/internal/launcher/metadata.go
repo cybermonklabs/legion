@@ -17,11 +17,11 @@ import (
 	"golang.org/x/oauth2"
 	"golang.org/x/oauth2/google/externalaccount"
 
-	"github.com/sjawhar/envoy/tlstimeout"
+	"github.com/cybermonklabs/legion/packages/envoy/tlstimeout"
 
-	"github.com/sjawhar/legion/daemon/internal/procgroup"
-	"github.com/sjawhar/legion/daemon/internal/redact"
-	"github.com/sjawhar/legion/daemon/internal/sessionproxy"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/procgroup"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/redact"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/sessionproxy"
 )
 
 // The pod-local metadata endpoint, which the launcher of a pod that runs in a GKE Sandbox microVM

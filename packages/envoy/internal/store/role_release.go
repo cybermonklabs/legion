@@ -17,8 +17,8 @@ import (
 	"slices"
 	"time"
 
+	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
 	"github.com/nats-io/nats.go"
-	"github.com/sjawhar/envoy/internal/bus"
 )
 
 // RoleReleaseAuthority is how a release of a session's role claims is authorised: the process

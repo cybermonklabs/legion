@@ -4,8 +4,8 @@ import (
 	"maps"
 	"slices"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/claim"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/plan"
 )
 
 // NameClaims is what NameAgents keeps of the stored claims of one issue (NameClaimsOf): every

@@ -13,7 +13,7 @@ import (
 	"github.com/klauspost/compress/zstd"
 	"google.golang.org/protobuf/encoding/protowire"
 
-	"github.com/sjawhar/legion/tools/bazelci/execlog"
+	"github.com/cybermonklabs/legion/tools/bazelci/execlog"
 )
 
 // The committed variants hold real compact logs but no build events. Give each the started

@@ -8,7 +8,7 @@ package specreport
 import (
 	"fmt"
 
-	"github.com/sjawhar/envoy/internal/dispatch/specgraph"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/specgraph"
 )
 
 // Planned is what the reporter does for one check whose test part names the job: the check's id,

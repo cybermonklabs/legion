@@ -23,7 +23,7 @@ go_library(
         "tree.go",
         "usage.go",
     ],
-    importpath = "github.com/sjawhar/legion/tools/models/internal/runner",
+    importpath = "github.com/cybermonklabs/legion/tools/models/internal/runner",
     visibility = ["//tools/models:__subpackages__"],
     deps = [
         "//tools/models/internal/buildjob",

@@ -13,7 +13,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/notify/publishfixture"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/notify/publishfixture"
 )
 
 // writeFiles writes each file of files, by name, into dir.

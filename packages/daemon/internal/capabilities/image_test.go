@@ -15,10 +15,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/bootprobe"
-	"github.com/sjawhar/legion/daemon/internal/capabilities/capabilitiestest"
-	"github.com/sjawhar/legion/daemon/internal/omplaunch"
-	"github.com/sjawhar/legion/daemon/internal/procgroup"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/bootprobe"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/capabilities/capabilitiestest"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/omplaunch"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/procgroup"
 )
 
 // fakeOmp answers the two Oh My Pi commands the checks run as this pod's omp answers them, by

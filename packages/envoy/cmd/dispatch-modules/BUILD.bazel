@@ -18,7 +18,7 @@ go_library(
         "prove_tree.go",
         "write.go",
     ],
-    importpath = "github.com/sjawhar/envoy/cmd/dispatch-modules",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/cmd/dispatch-modules",
     visibility = ["//visibility:private"],
     deps = [
         "//packages/envoy/internal/dispatch/tables",

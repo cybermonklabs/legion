@@ -6,7 +6,7 @@ go_library(
         "template.go",
         "testpg.go",
     ],
-    importpath = "github.com/sjawhar/legion/daemon/internal/testpg",
+    importpath = "github.com/cybermonklabs/legion/packages/daemon/internal/testpg",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/store",

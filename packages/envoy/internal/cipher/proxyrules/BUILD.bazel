@@ -4,7 +4,7 @@ load("//bazel/sh:defs.bzl", "step_test")  # keep
 go_library(
     name = "proxyrules",
     srcs = ["airlock.go"],
-    importpath = "github.com/sjawhar/envoy/internal/cipher/proxyrules",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/cipher/proxyrules",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = ["//packages/envoy/internal/fold"],
 )

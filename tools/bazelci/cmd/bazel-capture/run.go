@@ -11,7 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/sjawhar/legion/tools/bazelci/internal/shell"
+	"github.com/cybermonklabs/legion/tools/bazelci/internal/shell"
 )
 
 const (

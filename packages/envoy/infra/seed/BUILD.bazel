@@ -8,7 +8,7 @@ go_library(
         "gcpstore.go",
         "seed.go",
     ],
-    importpath = "github.com/sjawhar/envoy/infra/seed",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/infra/seed",
     visibility = ["//visibility:public"],
     deps = [
         "//packages/envoy/awsbody",

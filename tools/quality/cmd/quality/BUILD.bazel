@@ -8,7 +8,7 @@ go_library(
         "plant.go",
         "report.go",
     ],
-    importpath = "github.com/sjawhar/legion/tools/quality/cmd/quality",
+    importpath = "github.com/cybermonklabs/legion/tools/quality/cmd/quality",
     visibility = ["//visibility:private"],
     deps = [
         "//tools/quality/internal/busy",

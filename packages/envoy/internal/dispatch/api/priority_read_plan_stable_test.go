@@ -9,8 +9,8 @@ import (
 	"math"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
-	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/benchtime"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/explaintest"
 )
 
 // prioritiesReadPlanRatio is what R3 of dispatch://INFRA-5791 holds each statement of the read

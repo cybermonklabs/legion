@@ -8,7 +8,7 @@ import (
 	"io"
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/oauthwire"
 )
 
 // refusalReadLimit bounds what tokenTransport reads of a 401's body to find its code: a refusal is

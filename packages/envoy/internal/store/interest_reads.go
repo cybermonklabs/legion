@@ -7,10 +7,10 @@ import (
 	"fmt"
 	"slices"
 
+	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/kvchunk"
 	"github.com/nats-io/nats.go"
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/kvchunk"
 )
 
 // ErrMalformedInterest is an interest record the bucket holds and this build cannot decode. The bus

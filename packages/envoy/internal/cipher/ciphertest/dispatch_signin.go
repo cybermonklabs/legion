@@ -6,7 +6,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cipher/api"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/api"
 )
 
 // WithoutDispatchSignIn wires the broker as BROKER_DISPATCH_SIGNIN unset does: every step of a

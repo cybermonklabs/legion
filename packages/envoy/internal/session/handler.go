@@ -3,8 +3,8 @@ package session
 import (
 	"errors"
 
+	"github.com/cybermonklabs/legion/packages/envoy/internal/store"
 	"github.com/nats-io/nats.go"
-	"github.com/sjawhar/envoy/internal/store"
 )
 
 // AgentOutcome is what a listener does with a message on a session's agent subject

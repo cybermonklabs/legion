@@ -27,7 +27,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/cybermonklabs/legion/packages/envoy/testcheckout"
 )
 
 // lockEffect is a lock a function's own statements, or the functions it calls, take in the

@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/leakguard"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/leakguard"
 )
 
 // The deployment's private-name rule file is read as postgres_dsn is: LEGION_PRIVATE_NAME_RULES_FILE

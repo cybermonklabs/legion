@@ -15,7 +15,7 @@ import (
 	"net/http"
 	"slices"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 )
 
 // Code is one refusal code. Its zero value is no code at all: the API's writers answer it 500

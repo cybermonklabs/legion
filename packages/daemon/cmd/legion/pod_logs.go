@@ -4,7 +4,7 @@ import (
 	"io"
 	"log"
 
-	"github.com/sjawhar/legion/daemon/internal/redact"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/redact"
 )
 
 // podLogs points Go's standard logger at stderr through the URL rule (redact.Writer) for the run

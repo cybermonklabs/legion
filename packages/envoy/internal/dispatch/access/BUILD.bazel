@@ -12,7 +12,7 @@ go_library(
         "provisioned.go",
         "store.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/access",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/access",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/dispatch/events",

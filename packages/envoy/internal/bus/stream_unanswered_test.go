@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testnats"
 	"github.com/nats-io/nats.go"
-	"github.com/sjawhar/envoy/internal/testnats"
 )
 
 // unansweredJetStream is a JetStream context that leaves a start's first stream reads and first

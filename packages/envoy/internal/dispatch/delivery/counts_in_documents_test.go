@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/docnumbers"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/docnumbers"
 )
 
 // What the server README states of this package's own bounds, held to the constants that decide

@@ -6,7 +6,7 @@ go_library(
         "listener.go",
         "pinned.go",
     ],
-    importpath = "github.com/sjawhar/legion/daemon/internal/testenvoy",
+    importpath = "github.com/cybermonklabs/legion/packages/daemon/internal/testenvoy",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/testlog",

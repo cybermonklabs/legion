@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/docs"
 	gws "github.com/gorilla/websocket"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 )
 
 // Two hundred sockets on A, each within its own bound of four awareness clients

@@ -8,9 +8,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/execfile"
-	"github.com/sjawhar/legion/daemon/internal/shim"
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/execfile"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/shim"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/shimwire"
 )
 
 // fakeAgentSecrets is `agent-secrets` as the shim runs it: keygen writes key.pem and prints a

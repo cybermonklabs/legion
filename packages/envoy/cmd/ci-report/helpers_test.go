@@ -10,8 +10,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/specgraph"
-	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/specgraph"
+	"github.com/cybermonklabs/legion/packages/envoy/testcheckout"
 )
 
 // job is the job that the checks of the probe's spec files name, all but

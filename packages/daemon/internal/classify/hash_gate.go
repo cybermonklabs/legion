@@ -1,7 +1,7 @@
 package classify
 
 import (
-	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/record"
 )
 
 // GateFact is one fact of a gated document as ApplyGateFact applies it to the document's row: a

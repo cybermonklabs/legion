@@ -3,7 +3,7 @@ package store
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/testparallel"
+	"github.com/cybermonklabs/legion/packages/envoy/testparallel"
 )
 
 // TestEveryTestCallsParallelOrSaysWhyNot holds the package's tests to the rule of a package whose

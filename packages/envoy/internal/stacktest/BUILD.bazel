@@ -3,7 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "stacktest",
     srcs = ["stacktest.go"],
-    importpath = "github.com/sjawhar/envoy/internal/stacktest",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/stacktest",
     visibility = ["//packages/envoy:__subpackages__"],
 )
 

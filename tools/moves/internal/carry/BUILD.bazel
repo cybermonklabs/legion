@@ -6,7 +6,7 @@ go_library(
         "carry.go",
         "settle.go",
     ],
-    importpath = "github.com/sjawhar/legion/tools/moves/internal/carry",
+    importpath = "github.com/cybermonklabs/legion/tools/moves/internal/carry",
     visibility = ["//tools/moves:__subpackages__"],
     deps = [
         "//tools/moves/internal/gitx",

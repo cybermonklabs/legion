@@ -14,7 +14,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/shimwire"
 )
 
 // Guest is the memory watch of a pod that runs in a GKE Sandbox microVM (INFRA-3729), which a

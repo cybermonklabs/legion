@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"log/slog"
 
+	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 	"github.com/nats-io/nats.go"
-	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 // The role lane's pending limits: what nats.go queues for the lane's subscription before it drops

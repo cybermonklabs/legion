@@ -4,8 +4,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/delivery"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/delivery/measures"
 )
 
 // TestAMeasuresViewIsMarkedByAMergeBeforeItsWindow: a measures view's deploys_with_prs counts each

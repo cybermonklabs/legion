@@ -21,7 +21,7 @@ go_library(
         "queue.go",
         "testhooks.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/embedqueue",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/embedqueue",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/clock",

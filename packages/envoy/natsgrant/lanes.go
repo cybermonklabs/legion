@@ -3,8 +3,8 @@ package natsgrant
 import (
 	"slices"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 )
 
 // The two lanes of notifications.> that one user alone publishes. listenerGrant's publish deny

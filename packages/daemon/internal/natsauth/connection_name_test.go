@@ -10,7 +10,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/legion/daemon/internal/natsauth"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/natsauth"
 )
 
 // connectName runs a server that speaks NATS's handshake alone, and answers the name the CONNECT

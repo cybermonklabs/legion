@@ -8,7 +8,7 @@ go_library(
         "nats.go",
         "nats_services.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/cipher/config",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/cipher/config",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/fileerr",

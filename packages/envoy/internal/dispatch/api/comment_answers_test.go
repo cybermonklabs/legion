@@ -7,8 +7,8 @@ import (
 	"net/url"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/clock/clocktest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 )
 
 // requireAnswers fails unless the comment's answers is want (nil: it answers no comment).

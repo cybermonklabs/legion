@@ -8,8 +8,8 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
 	"github.com/nats-io/nats.go"
-	"github.com/sjawhar/envoy/internal/bus"
 )
 
 // losingUpdateKV is a session bucket whose every conditional update loses, as to writers that keep

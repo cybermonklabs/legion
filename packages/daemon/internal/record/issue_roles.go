@@ -3,7 +3,7 @@ package record
 import (
 	"slices"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/claim"
 )
 
 // IssueRoles is every role whose claim an issue may hold, read from rows, its phases rows:

@@ -5,7 +5,7 @@ import (
 	"os"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/fixtureenv"
 )
 
 // TestMain takes out of the test process every variable that could lead a git to a workspace,

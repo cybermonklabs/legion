@@ -14,7 +14,7 @@ go_library(
         "principal.go",
         "shape.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/ciphertoken",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/ciphertoken",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/fileerr",

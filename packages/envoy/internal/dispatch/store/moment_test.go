@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/clock/clocktest"
 )
 
 // MomentOn hands a statement no moment where it is given no clock, as production gives it none,

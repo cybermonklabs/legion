@@ -12,7 +12,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"github.com/sjawhar/legion/daemon/internal/rolefile"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/rolefile"
 )
 
 // GitLocksOf is every git lock file in workspace's clone that git or jj could take: the

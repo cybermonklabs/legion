@@ -10,9 +10,9 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/sjawhar/legion/tools/models/internal/checker"
-	"github.com/sjawhar/legion/tools/models/internal/report"
-	"github.com/sjawhar/legion/tools/models/internal/selection"
+	"github.com/cybermonklabs/legion/tools/models/internal/checker"
+	"github.com/cybermonklabs/legion/tools/models/internal/report"
+	"github.com/cybermonklabs/legion/tools/models/internal/selection"
 )
 
 // Each stage logs a stamped line to stderr as it starts and ends, and the run keeps when each stage

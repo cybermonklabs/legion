@@ -6,7 +6,7 @@ go_library(
         "codes.go",
         "conditions.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/api/apicode",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apicode",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = ["//packages/envoy/internal/contracts"],
 )

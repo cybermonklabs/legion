@@ -1,6 +1,6 @@
 package main
 
-import "github.com/sjawhar/envoy/internal/dispatch/embed"
+import "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/embed"
 
 var _ = declareSettingGroup(settingGroup{
 	Order: 110,

@@ -18,7 +18,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/sjawhar/legion/tools/moves/internal/refuse"
+	"github.com/cybermonklabs/legion/tools/moves/internal/refuse"
 )
 
 // Repo is one checkout: Dir is its root, and GitDir is git's store for it, which in a jj

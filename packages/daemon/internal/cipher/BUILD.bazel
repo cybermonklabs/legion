@@ -7,7 +7,7 @@ go_library(
         "jws.go",
         "registration.go",
     ],
-    importpath = "github.com/sjawhar/legion/daemon/internal/cipher",
+    importpath = "github.com/cybermonklabs/legion/packages/daemon/internal/cipher",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/clock",

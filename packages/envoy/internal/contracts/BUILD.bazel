@@ -16,7 +16,7 @@ go_library(
         "step_place.go",
         "subject_project.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/contracts",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/contracts",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/id",

@@ -13,8 +13,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/sjawhar/legion/tools/moves/internal/gitx"
-	"github.com/sjawhar/legion/tools/moves/internal/refuse"
+	"github.com/cybermonklabs/legion/tools/moves/internal/gitx"
+	"github.com/cybermonklabs/legion/tools/moves/internal/refuse"
 )
 
 // Outcome is what a run left in the checkout, for the Next line that tells the author what to do.

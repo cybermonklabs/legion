@@ -1,6 +1,6 @@
 package api
 
-import "github.com/sjawhar/envoy/internal/dispatch/model"
+import "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 
 // unreadDirectRepliesCTE is the one definition of "a reply this login has not read in this
 // session": a session's own reply, anywhere under a root this viewer targeted at this session

@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/legion/tools/models/internal/manifest"
+	"github.com/cybermonklabs/legion/tools/models/internal/manifest"
 )
 
 // legged is a Quint model whose ci depth runs in two legs: the Quint stages, and the Go tests,

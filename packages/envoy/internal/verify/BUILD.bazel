@@ -6,7 +6,7 @@ go_library(
         "github.go",
         "slack.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/verify",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/verify",
     visibility = ["//packages/envoy:__subpackages__"],
 )
 

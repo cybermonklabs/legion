@@ -11,7 +11,7 @@ go_library(
         "person_subject.go",
         "serving.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/cipher/enroll",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/cipher/enroll",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/cipher/exchange",

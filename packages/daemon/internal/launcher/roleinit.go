@@ -15,7 +15,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/shimwire"
 )
 
 // roleHome is the home directory a role's overlay covers, roleHomeMounts where the container

@@ -3,7 +3,7 @@ package session
 import (
 	"time"
 
-	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/kvwatch"
 )
 
 // SetupNATS is setupNATS for the package's external tests, so they connect to the package's shared

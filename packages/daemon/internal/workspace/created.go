@@ -12,7 +12,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"github.com/sjawhar/legion/daemon/internal/rolefile"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/rolefile"
 )
 
 // The workspace's creation record lives in its own .jj directory, on the issue's volume, which

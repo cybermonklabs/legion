@@ -11,7 +11,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/sjawhar/envoy/internal/dpopproof"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dpopproof"
 )
 
 // dpopTransport signs an RFC 9449 DPoP proof of its key for every request it carries.

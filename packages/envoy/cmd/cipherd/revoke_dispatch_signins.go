@@ -6,8 +6,8 @@ import (
 	"io"
 	"os"
 
-	"github.com/sjawhar/envoy/internal/cipher/config"
-	"github.com/sjawhar/envoy/internal/cipher/enroll"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/config"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/enroll"
 )
 
 // revokeDispatchSignInsCommand is the subcommand that ends every Dispatch sign-in the broker has

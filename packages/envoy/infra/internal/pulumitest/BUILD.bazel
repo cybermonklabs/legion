@@ -7,7 +7,7 @@ go_library(
         "mocks.go",
         "pulumitest.go",
     ],
-    importpath = "github.com/sjawhar/envoy/infra/internal/pulumitest",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/infra/internal/pulumitest",
     visibility = ["//packages/envoy/infra:__subpackages__"],
     deps = [
         "//packages/envoy/infra/provider",

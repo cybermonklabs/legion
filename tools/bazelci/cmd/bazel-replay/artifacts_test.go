@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/tools/bazelci/github"
+	"github.com/cybermonklabs/legion/tools/bazelci/github"
 )
 
 // githubArtifacts is GitHub's own answer to the list of run 47573041552's artifacts

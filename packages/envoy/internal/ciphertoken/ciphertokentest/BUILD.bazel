@@ -5,7 +5,7 @@ go_library(
     srcs = ["brokertokentest.go"],
     # NarrowedAnswers reads the golden file beside this package, for every test that imports it.
     data = ["//packages/envoy/internal/ciphertoken:all_files"],  # keep
-    importpath = "github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/ciphertoken/ciphertokentest",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/cipher/proof",

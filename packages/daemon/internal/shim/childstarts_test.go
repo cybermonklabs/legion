@@ -12,7 +12,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/startwalk"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/startwalk"
 )
 
 const (

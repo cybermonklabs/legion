@@ -24,7 +24,7 @@ go_library(
         "supertag_check.go",
         "write.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/graphstore",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/graphstore",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/going",

@@ -3,8 +3,8 @@ package leakguard
 import (
 	"strings"
 
-	"github.com/sjawhar/legion/daemon/internal/redact"
-	"github.com/sjawhar/legion/daemon/internal/termsafe"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/redact"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/termsafe"
 )
 
 // RefusedBy is the check a refusal names. Its two values are the two constants below: a named

@@ -8,7 +8,7 @@ go_library(
         "read.go",
         "write.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/prioritystore",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/prioritystore",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/dispatch/model",

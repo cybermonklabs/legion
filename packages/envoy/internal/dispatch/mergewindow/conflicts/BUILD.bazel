@@ -10,7 +10,7 @@ go_library(
         "stats.go",
         "worker.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/mergewindow/conflicts",
     visibility = ["//packages/envoy:__subpackages__"],
 )
 

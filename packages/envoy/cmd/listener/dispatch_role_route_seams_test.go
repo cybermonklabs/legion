@@ -1,6 +1,6 @@
 package main
 
-import dispatchapi "github.com/sjawhar/envoy/internal/dispatch/api"
+import dispatchapi "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api"
 
 // useDispatchPrincipal names principal as Dispatch's on d, as main.go sets it from
 // ENVOY_DISPATCH_PRINCIPAL: the one verified principal whose sends may carry a role mark.

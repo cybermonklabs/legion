@@ -16,7 +16,7 @@ import (
 	"github.com/reearth/ygo/cluster"
 	"github.com/reearth/ygo/encoding"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/clock"
 )
 
 // Awareness - each reader's cursor and presence - crosses processes through Postgres, as every

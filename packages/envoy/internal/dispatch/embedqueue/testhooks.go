@@ -3,7 +3,7 @@ package embedqueue
 import (
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
 )
 
 // ShortenCoverageBoundForTest points the bound Coverage holds its statement to

@@ -4,7 +4,7 @@ import (
 	"math/big"
 	"strings"
 
-	"github.com/sjawhar/envoy/infra/core"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/core"
 )
 
 // autopilotPod is a pod Autopilot sizes: its main container, whose request and limit the inputs

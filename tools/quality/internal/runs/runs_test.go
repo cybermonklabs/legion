@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/tools/quality/internal/textout"
+	"github.com/cybermonklabs/legion/tools/quality/internal/textout"
 )
 
 // The fake gh: this test binary, run with QUALITY_FAKE_GH naming a file of answers. It answers

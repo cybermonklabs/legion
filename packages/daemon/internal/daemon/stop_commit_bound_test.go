@@ -3,7 +3,7 @@ package daemon
 import (
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/store"
 )
 
 // A commit whose caller's context the stop or the drain's end cancels waits at most

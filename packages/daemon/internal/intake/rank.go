@@ -3,7 +3,7 @@ package intake
 import (
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/record"
 )
 
 // ProjectUpdated carries the project and sequence from a Dispatch project event. The project's own

@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/ciphertest"
 )
 
 // wireIntrospection is the route's answer as a caller reads it: RFC 7662's active flag and, for a

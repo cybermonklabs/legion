@@ -5,8 +5,8 @@ import (
 	"encoding/json"
 	"time"
 
+	"github.com/cybermonklabs/legion/packages/envoy/internal/kvwatch"
 	"github.com/nats-io/nats.go/jetstream"
-	"github.com/sjawhar/envoy/internal/kvwatch"
 )
 
 // recordKeys is the watch filter of every head's record: a record key has Key's four tokens, and

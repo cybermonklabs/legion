@@ -15,8 +15,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/wirecheck"
-	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/wirecheck"
+	"github.com/cybermonklabs/legion/packages/envoy/testcheckout"
 )
 
 // The listener's Go clients encode every request body and decode every answer with a type this

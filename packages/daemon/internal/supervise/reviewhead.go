@@ -3,7 +3,7 @@ package supervise
 import (
 	"context"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/claim"
 )
 
 // A reviewer works in a clone of its own, which the launch that starts its process makes or

@@ -7,7 +7,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 // Buffer is the sink the goroutines of the code under test write while the test reads it, such as

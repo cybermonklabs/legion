@@ -7,7 +7,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/claim"
 )
 
 // recordedHead is the head of the issue's pull request as a test's record holds it, which the

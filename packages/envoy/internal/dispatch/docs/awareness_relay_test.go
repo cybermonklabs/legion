@@ -15,7 +15,7 @@ import (
 
 	"github.com/reearth/ygo/encoding"
 
-	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/docs/docstest"
 )
 
 // Awareness - readers' cursors and presence - crosses processes through the awareness relay

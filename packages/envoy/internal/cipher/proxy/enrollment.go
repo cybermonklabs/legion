@@ -9,8 +9,8 @@ package proxy
 import (
 	"context"
 
-	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
-	"github.com/sjawhar/envoy/internal/cipher/requests"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/proxyrules"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/requests"
 )
 
 // handling is what one request on a decrypted connection is handled for: the grant, the (name,

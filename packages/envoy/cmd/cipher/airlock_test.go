@@ -18,7 +18,7 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/sjawhar/envoy/cipheraddr"
+	"github.com/cybermonklabs/legion/packages/envoy/cipheraddr"
 )
 
 // testAirlockPlaceholder is one placeholder in the broker's own shape: placeholder.Prefix and

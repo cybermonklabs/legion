@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/testtmp"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testtmp"
 )
 
 // The helpers every test of a role's namespaces shares: roleInitEnv carries role-init's flags to

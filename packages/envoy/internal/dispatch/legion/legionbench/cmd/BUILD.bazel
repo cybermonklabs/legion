@@ -10,7 +10,7 @@ go_library(
         "statements.go",
         "wait.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/legion/legionbench/cmd",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/legion/legionbench/cmd",
     visibility = ["//visibility:private"],
     deps = [
         "//packages/envoy/internal/dispatch/legion",

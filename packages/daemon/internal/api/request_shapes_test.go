@@ -11,8 +11,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/apifixture"
-	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/apifixture"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/claim"
 )
 
 // requestShapesFixture records the field paths of every request body a plugin sends, one record

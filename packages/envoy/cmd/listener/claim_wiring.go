@@ -3,8 +3,8 @@ package main
 import (
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/session"
-	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/session"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire"
 )
 
 // sessionEntryFromSubscribe is the session entry a registration writes: the body's fields, the

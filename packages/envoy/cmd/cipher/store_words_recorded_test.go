@@ -35,7 +35,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/cipheraddr"
+	"github.com/cybermonklabs/legion/packages/envoy/cipheraddr"
 )
 
 var recordStoreWords = flag.Bool("record", false, "write testdata/recorded-on-main/ instead of comparing; run only on main, as store_words_recorded_test.go's head comment says")

@@ -31,7 +31,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/cipherclient"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipherclient"
 )
 
 // clientConfigKeys are the settings the file takes. The machine identity's own settings are

@@ -22,7 +22,7 @@ import (
 
 	"github.com/klauspost/compress/zstd"
 
-	"github.com/sjawhar/legion/tools/bazelci/bucket"
+	"github.com/cybermonklabs/legion/tools/bazelci/bucket"
 )
 
 // The upload's refusals of what a run's own code controls: the run's ref, the action digests its

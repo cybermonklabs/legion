@@ -9,7 +9,7 @@ import (
 	"syscall"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/tlsalert/tlsalerttest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/tlsalert/tlsalerttest"
 )
 
 // TestInReadsATLSAlertAnywhereInTheTree: In finds the alert a TCP TLS client returns, the far

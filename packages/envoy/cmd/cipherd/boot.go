@@ -7,7 +7,7 @@ import (
 	"net"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cipher/policy"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/policy"
 )
 
 // brokerBoot is what the boot sequence does its work through: each collaborator a function field,

@@ -3,8 +3,8 @@ package natsgrant_test
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
+	"github.com/cybermonklabs/legion/packages/envoy/natsgrant"
 )
 
 // TestTheBusSpellsThePrivacySuffixAsThisPackageDoes: internal/bus keeps PrivacyRequiredSuffix last

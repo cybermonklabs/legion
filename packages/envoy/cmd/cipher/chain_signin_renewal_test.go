@@ -17,7 +17,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cipher/helper"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/helper"
 )
 
 // helperEnrollment is the enrollment the fake helper's proofs name, so a broker records which

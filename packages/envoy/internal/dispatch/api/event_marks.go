@@ -4,7 +4,7 @@ import (
 	"context"
 	"sync"
 
-	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/events"
 )
 
 // eventMarksKept bounds the recent marks a server keeps (eventMarks). A mark is 32 bytes.

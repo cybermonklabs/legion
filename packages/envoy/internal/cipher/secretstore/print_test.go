@@ -3,8 +3,8 @@ package secretstore_test
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/cipheraddr"
-	"github.com/sjawhar/envoy/internal/cipher/secretstore"
+	"github.com/cybermonklabs/legion/packages/envoy/cipheraddr"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/secretstore"
 )
 
 func TestSettingsPrintAFieldOnlyAsTheirWordsLetThem(t *testing.T) {

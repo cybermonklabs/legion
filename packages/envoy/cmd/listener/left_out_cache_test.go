@@ -3,8 +3,8 @@ package main
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/store"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/store"
 )
 
 // The publish count (carriedFor) and the durable path (skipLeftOutInterest) ask, for each message

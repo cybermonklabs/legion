@@ -3,8 +3,8 @@ package api
 import (
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/metrics"
 )
 
 // heldWait is what the sends of a held lane wait behind: the session the lane's head send last

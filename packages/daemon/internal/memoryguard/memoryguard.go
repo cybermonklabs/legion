@@ -362,7 +362,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/shimwire"
 )
 
 // Settings are what a guard runs by: the act share and the floor share of the limit, in percent,

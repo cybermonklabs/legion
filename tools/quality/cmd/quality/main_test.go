@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/legion/tools/quality/internal/testgit"
+	"github.com/cybermonklabs/legion/tools/quality/internal/testgit"
 )
 
 func runQuality(t *testing.T, args ...string) (code int, stdout, stderr string) {

@@ -7,7 +7,7 @@ go_library(
         "deadline.go",
         "ticker.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/clock",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/clock",
     visibility = ["//packages/envoy:__subpackages__"],
 )
 

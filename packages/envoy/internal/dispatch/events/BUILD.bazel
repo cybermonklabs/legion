@@ -12,7 +12,7 @@ go_library(
         "stream.go",
         "thread_logins.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/events",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/events",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/dispatch/asof",

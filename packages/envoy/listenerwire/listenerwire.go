@@ -37,7 +37,7 @@ import (
 	"encoding/json"
 	"net/http"
 
-	"github.com/sjawhar/envoy/httpoutage"
+	"github.com/cybermonklabs/legion/packages/envoy/httpoutage"
 )
 
 // FaultStatus is the one outage status the listener answers its API routes with for its own

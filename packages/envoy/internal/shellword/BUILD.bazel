@@ -3,7 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "shellword",
     srcs = ["shellword.go"],
-    importpath = "github.com/sjawhar/envoy/internal/shellword",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/shellword",
     visibility = ["//packages/envoy:__subpackages__"],
 )
 

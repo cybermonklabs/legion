@@ -4,7 +4,7 @@ go_library(
     name = "tests3",
     srcs = ["seaweedfs.go"],
     embedsrcs = ["one-collection.sh"],
-    importpath = "github.com/sjawhar/envoy/internal/tests3",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/tests3",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/dispatch/files/filestest",

@@ -29,8 +29,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/legion/tools/bazelci/bytehours"
-	"github.com/sjawhar/legion/tools/bazelci/github"
+	"github.com/cybermonklabs/legion/tools/bazelci/bytehours"
+	"github.com/cybermonklabs/legion/tools/bazelci/github"
 )
 
 const (

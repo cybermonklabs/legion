@@ -9,7 +9,7 @@ go_library(
         "controller.go",
         "liveness.go",
     ],
-    importpath = "github.com/sjawhar/legion/daemon/internal/controller",
+    importpath = "github.com/cybermonklabs/legion/packages/daemon/internal/controller",
     visibility = [
         "//packages/daemon:__subpackages__",
         "//packages/envoy/listenerwire:__pkg__",  # keep

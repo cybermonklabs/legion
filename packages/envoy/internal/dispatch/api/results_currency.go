@@ -1,6 +1,6 @@
 package api
 
-import "github.com/sjawhar/envoy/internal/dispatch/model"
+import "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 
 // results_currency.go answers `currency` on each result of a results read: a compatibility
 // field for `dispatch` clients older than pi-envoy 17.1.0. Those clients print a result's

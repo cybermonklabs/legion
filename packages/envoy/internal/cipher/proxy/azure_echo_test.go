@@ -20,7 +20,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cipher/logmask"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/logmask"
 )
 
 // echoingTokenEndpoint is a token endpoint of the row's own at the bound host, at address, speaking

@@ -9,7 +9,7 @@ go_library(
     ],
     # The Quint pins readQuintPins reads, for every test that replays a model.
     data = ["//:.github/ci-tools.yaml"],  # keep
-    importpath = "github.com/sjawhar/envoy/modelreplay",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/modelreplay",
     visibility = ["//visibility:public"],
     deps = [
         "//packages/envoy/internal/testwait",

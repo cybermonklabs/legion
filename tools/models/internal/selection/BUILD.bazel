@@ -7,7 +7,7 @@ go_library(
         "matrix.go",
         "select.go",
     ],
-    importpath = "github.com/sjawhar/legion/tools/models/internal/selection",
+    importpath = "github.com/cybermonklabs/legion/tools/models/internal/selection",
     visibility = ["//tools/models:__subpackages__"],
     deps = [
         "//tools/models/internal/checker",

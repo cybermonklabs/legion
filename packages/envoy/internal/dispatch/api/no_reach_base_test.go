@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/testbaseline"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testbaseline"
 )
 
 // TestNoRouteOrFieldTheForkPointServedIsGone is the half of c-no-regression that needs the fork

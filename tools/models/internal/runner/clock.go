@@ -6,7 +6,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sjawhar/legion/tools/models/internal/report"
+	"github.com/cybermonklabs/legion/tools/models/internal/report"
 )
 
 // A clock times one model's checks from the moment they begin. Each stage logs a stamped line to

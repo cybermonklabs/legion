@@ -1,6 +1,6 @@
 package core
 
-import "github.com/sjawhar/envoy/natsgrant"
+import "github.com/cybermonklabs/legion/packages/envoy/natsgrant"
 
 // Permissions are one NATS user's publish and subscribe rules, as a User takes them.
 type Permissions struct {

@@ -20,7 +20,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cipher/secretstore"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/secretstore"
 )
 
 // promptBusy is held by the value prompt for as long as it reads (readHiddenAtTerminal locks it

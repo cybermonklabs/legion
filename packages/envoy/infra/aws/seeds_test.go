@@ -12,9 +12,9 @@ import (
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 	"github.com/stretchr/testify/require"
 
-	envoyaws "github.com/sjawhar/envoy/infra/aws"
-	"github.com/sjawhar/envoy/infra/internal/pulumitest"
-	envoynats "github.com/sjawhar/envoy/infra/nats"
+	envoyaws "github.com/cybermonklabs/legion/packages/envoy/infra/aws"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/internal/pulumitest"
+	envoynats "github.com/cybermonklabs/legion/packages/envoy/infra/nats"
 )
 
 // testSeed is nats-io's vector user seed (nkeys v0.4.15 README.md line 45); testPublicKey is its

@@ -3,6 +3,6 @@ load("//bazel/go:defs.bzl", "go_library")
 go_library(
     name = "fixtureenv",
     srcs = ["fixtureenv.go"],
-    importpath = "github.com/sjawhar/envoy/internal/fixtureenv",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/fixtureenv",
     visibility = ["//packages/envoy:__subpackages__"],
 )

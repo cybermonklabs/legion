@@ -6,7 +6,7 @@ go_library(
         "failure.go",
         "url.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/redact",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/redact",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/nettimeout",

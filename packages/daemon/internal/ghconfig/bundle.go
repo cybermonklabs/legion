@@ -11,8 +11,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/sjawhar/legion/daemon/internal/ghrepo"
-	"github.com/sjawhar/legion/daemon/internal/rolefile"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/ghrepo"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/rolefile"
 )
 
 // Bundle is one role's gh directories: Default, the lowercased owner whose directory GH_CONFIG_DIR

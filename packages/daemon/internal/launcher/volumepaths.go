@@ -1,6 +1,6 @@
 package launcher
 
-import "github.com/sjawhar/legion/daemon/internal/leakguard"
+import "github.com/cybermonklabs/legion/packages/daemon/internal/leakguard"
 
 // VolumeRoot is the issue pod's volume, the one filesystem the cache trimmer reads and the root
 // of every path below it: the pod's own generic ephemeral volume, mounted whole at this path in

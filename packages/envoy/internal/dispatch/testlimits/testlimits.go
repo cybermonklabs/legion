@@ -14,7 +14,7 @@
 // or a socket.
 package testlimits
 
-import "github.com/sjawhar/envoy/internal/dispatch/store"
+import "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
 
 // MaxProcessesAtOnce is the most Dispatch server processes one test binary runs at once against
 // one Postgres. The count is the binary's, not one test's: one `go test` binary is what one lane's

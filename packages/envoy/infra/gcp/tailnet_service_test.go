@@ -12,12 +12,12 @@ import (
 	"syscall"
 	"testing"
 
+	"github.com/cybermonklabs/legion/packages/envoy/testexec"
 	corev1 "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/core/v1"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
-	"github.com/sjawhar/envoy/testexec"
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 // These tests sit inside the package because the pieces they run are unexported; they reach the

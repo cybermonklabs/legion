@@ -4,7 +4,7 @@ import (
 	"slices"
 	"testing"
 
-	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
+	stepplan "github.com/cybermonklabs/legion/packages/daemon/internal/plan"
 )
 
 // joinBranchPlan is a plan whose task d needs tasks a and c, in that order, and whose task e needs

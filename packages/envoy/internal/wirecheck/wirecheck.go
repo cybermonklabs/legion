@@ -26,7 +26,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/cybermonklabs/legion/packages/envoy/testcheckout"
 )
 
 // Finding is one value a call to the other party encodes or decodes with a type the wire package

@@ -9,7 +9,7 @@ import (
 	"slices"
 	"time"
 
-	"github.com/sjawhar/legion/tools/bazelci/bytehours"
+	"github.com/cybermonklabs/legion/tools/bazelci/bytehours"
 )
 
 // writePath is how a run's results reach the cache.

@@ -14,9 +14,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/cybermonklabs/legion/packages/envoy/testcheckout"
 
-	"github.com/sjawhar/legion/daemon/internal/startwalk"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/startwalk"
 )
 
 // launcherPackage is this package's import path, the one the launcher's process entry points are in.

@@ -8,7 +8,7 @@ package supervise
 import (
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/runtime"
 )
 
 // A worker whose process dies mid-turn is relaunched as the same session, and Oh My Pi does not

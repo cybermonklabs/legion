@@ -9,7 +9,7 @@ go_library(
         "questions.go",
         "sample.go",
     ],
-    importpath = "github.com/sjawhar/envoy/cmd/merge-window-replay",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/cmd/merge-window-replay",
     visibility = ["//visibility:private"],
     deps = [
         "//packages/envoy/internal/dispatch/mergewindow/conflicts",

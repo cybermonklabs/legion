@@ -3,7 +3,7 @@ package record
 import (
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/claim"
 )
 
 // DeliveryNews is what one delivery carries of news of the approved design: the items it tells,

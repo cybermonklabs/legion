@@ -21,7 +21,7 @@ go_library(
         "write_items.go",
         "write_priorities.go",
     ],
-    importpath = "github.com/sjawhar/envoy/cmd/dispatch-seed",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/cmd/dispatch-seed",
     visibility = ["//visibility:private"],
     deps = [
         "//packages/envoy/internal/contracts",

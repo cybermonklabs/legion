@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/legion"
 )
 
 // TestAMoveOfTheAdmissionBlockAloneRewritesTheWaitingReasonItMoves: a stored row's waiting reason

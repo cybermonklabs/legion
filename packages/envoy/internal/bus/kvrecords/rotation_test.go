@@ -11,8 +11,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/internal/bus/kvrecords"
-	"github.com/sjawhar/envoy/internal/bus/signedrecord"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/bus/kvrecords"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/bus/signedrecord"
 )
 
 // copiesRead is infra/README.md's read of the records-only copies a key signed ("Rotating the hold

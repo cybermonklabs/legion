@@ -21,8 +21,8 @@ import (
 	"net/url"
 	"slices"
 
-	"github.com/sjawhar/envoy/internal/cipher/answer"
-	"github.com/sjawhar/envoy/internal/cipher/netaddr"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/answer"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/netaddr"
 )
 
 // PrivateUpstream is one bound host and the URL its requests are sent to in place of the host's own

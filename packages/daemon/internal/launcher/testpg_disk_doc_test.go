@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/testdoc"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testdoc"
 )
 
 // testPGDiskDocExtract is the committed copy of the guide's region this test reads, which

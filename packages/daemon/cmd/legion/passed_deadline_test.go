@@ -1,6 +1,6 @@
 package main
 
-import "github.com/sjawhar/legion/daemon/internal/testwait"
+import "github.com/cybermonklabs/legion/packages/daemon/internal/testwait"
 
 // passedDeadline is testwait.PassedDeadline under the name and the method this package's tests
 // call it by (probe_image_test.go's probe of an Oh My Pi that never answers, and

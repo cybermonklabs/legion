@@ -9,7 +9,7 @@ go_library(
         "graphql.go",
         "pullrequest.go",
     ],
-    importpath = "github.com/sjawhar/legion/daemon/internal/githubrest",
+    importpath = "github.com/cybermonklabs/legion/packages/daemon/internal/githubrest",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = ["//packages/daemon/internal/ghrepo"],
 )

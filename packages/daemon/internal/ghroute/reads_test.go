@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/ghroute/ghroutetest"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/ghroute/ghroutetest"
 )
 
 // TargetOf says a call writes nothing only for a call in a read grammar (writesNothing): a leaf

@@ -19,7 +19,7 @@ go_library(
         "state.go",
         "testhooks.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/session",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/session",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/bus",

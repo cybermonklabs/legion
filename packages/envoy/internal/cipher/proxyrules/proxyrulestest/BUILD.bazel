@@ -9,7 +9,7 @@ go_library(
         "model.go",
         "stands.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/cipher/proxyrules/proxyrulestest",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/cipher/githubname",

@@ -3,6 +3,6 @@ load("//bazel/go:defs.bzl", "go_library")
 go_library(
     name = "docnumbers",
     srcs = ["docnumbers.go"],
-    importpath = "github.com/sjawhar/envoy/internal/docnumbers",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/docnumbers",
     visibility = ["//packages/envoy:__subpackages__"],
 )

@@ -6,7 +6,7 @@ go_library(
         "githubtest.go",
         "gitrepo.go",
     ],
-    importpath = "github.com/sjawhar/legion/daemon/internal/githubtest",
+    importpath = "github.com/cybermonklabs/legion/packages/daemon/internal/githubtest",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/fixtureenv",

@@ -3,7 +3,7 @@ package workflow
 import (
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/phase"
 )
 
 // Only the one move Dispatch holds no record of posts a reason on the issue: a worker's backward

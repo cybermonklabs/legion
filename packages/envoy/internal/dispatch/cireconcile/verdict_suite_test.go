@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cistore"
 )
 
 // verdictApp is the verdict App's id, as GitHub's own JSON carries it: the App that writes

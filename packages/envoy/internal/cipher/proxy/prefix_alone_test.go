@@ -11,7 +11,7 @@ import (
 	"net/url"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cipher/placeholder"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/placeholder"
 )
 
 // TestThePrefixWithNoPlaceholderAfterItIsNotRefused: the prefix alone, and the prefix followed by

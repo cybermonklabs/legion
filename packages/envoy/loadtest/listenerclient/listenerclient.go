@@ -14,7 +14,7 @@ import (
 	"io"
 	"net/http"
 
-	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire"
 )
 
 // Client is one listener: its base URL, the bearer a call sends when it is not empty, and the HTTP

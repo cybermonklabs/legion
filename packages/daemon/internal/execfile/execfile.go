@@ -21,7 +21,7 @@ import (
 	"bytes"
 	"os"
 
-	"github.com/sjawhar/envoy/programfile"
+	"github.com/cybermonklabs/legion/packages/envoy/programfile"
 )
 
 // Write writes body to path, over a file already there, with no fork of this process between the

@@ -5,8 +5,8 @@ import (
 	"slices"
 	"sync"
 
-	"github.com/sjawhar/legion/tools/models/internal/report"
-	"github.com/sjawhar/legion/tools/models/internal/verdict"
+	"github.com/cybermonklabs/legion/tools/models/internal/report"
+	"github.com/cybermonklabs/legion/tools/models/internal/verdict"
 )
 
 // unfinishedRows reports a task that an interrupt cut short: it returned no row, or a row

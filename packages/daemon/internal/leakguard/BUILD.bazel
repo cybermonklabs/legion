@@ -30,7 +30,7 @@ go_library(
         "visibility.go",
         "visibility_transport.go",
     ],
-    importpath = "github.com/sjawhar/legion/daemon/internal/leakguard",
+    importpath = "github.com/cybermonklabs/legion/packages/daemon/internal/leakguard",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/ghrepo",

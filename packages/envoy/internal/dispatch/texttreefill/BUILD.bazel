@@ -3,7 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "texttreefill",
     srcs = ["texttreefill.go"],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/texttreefill",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/texttreefill",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/dispatch/docs",

@@ -21,8 +21,8 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/sjawhar/legion/tools/moves/internal/carry"
-	"github.com/sjawhar/legion/tools/moves/internal/refuse"
+	"github.com/cybermonklabs/legion/tools/moves/internal/carry"
+	"github.com/cybermonklabs/legion/tools/moves/internal/refuse"
 )
 
 func main() {

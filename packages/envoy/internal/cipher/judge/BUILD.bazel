@@ -8,7 +8,7 @@ go_library(
         "model.go",
         "spec.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/cipher/judge",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/cipher/judge",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/agentloop",

@@ -10,7 +10,7 @@ import (
 	"encoding/hex"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/pmdoc"
 )
 
 // Block is one top-level block of an item's body: its Proof type and its text, the slice of the

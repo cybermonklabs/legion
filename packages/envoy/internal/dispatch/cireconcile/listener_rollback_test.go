@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cistore"
 )
 
 // A head whose record a listener that marks records marked, held on a check run GitHub has not

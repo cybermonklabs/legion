@@ -21,8 +21,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/legionclaim"
-	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/legionclaim"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire"
 )
 
 // Entry is one Legion session as the registry stores it, which the listener's wire package

@@ -7,7 +7,7 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/sjawhar/envoy/internal/dispatch/specform/ste"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/specform/ste"
 )
 
 // maxProcedureWords is R49's bound on an instruction, a sentence of the procedure of a check that

@@ -6,7 +6,7 @@ go_library(
         "issuer.go",
         "token.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/oidc/oidctest",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/oidc/oidctest",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/clock",

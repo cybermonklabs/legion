@@ -18,8 +18,8 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 	natsgo "github.com/nats-io/nats.go"
-	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 // bucketClaims is every claim the role bucket holds, as role=holder and sorted, read from one

@@ -7,9 +7,9 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/sjawhar/envoy/steprecord"
+	"github.com/cybermonklabs/legion/packages/envoy/steprecord"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/claim"
 )
 
 // The two types of block a plan holds. Every other block of the document is its prose.

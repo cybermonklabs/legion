@@ -7,7 +7,7 @@ go_library(
         "lifecycle.go",
     ],
     embedsrcs = ["lifecycle.json"],
-    importpath = "github.com/sjawhar/legion/tools/bazelci/bytehours",
+    importpath = "github.com/cybermonklabs/legion/tools/bazelci/bytehours",
     visibility = ["//visibility:public"],
 )
 

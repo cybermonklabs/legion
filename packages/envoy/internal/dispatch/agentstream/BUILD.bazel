@@ -7,7 +7,7 @@ go_library(
         "history.go",
         "memory.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/agentstream",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/agentstream",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/bus",

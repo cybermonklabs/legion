@@ -31,7 +31,7 @@ go_library(
         "routes_table.go",
         "server.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/cipher/api",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/cipher/api",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/bus/signedrecord",

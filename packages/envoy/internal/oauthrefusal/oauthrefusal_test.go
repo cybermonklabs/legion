@@ -8,7 +8,7 @@ import (
 
 	"golang.org/x/oauth2"
 
-	"github.com/sjawhar/envoy/internal/oauthrefusal"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/oauthrefusal"
 )
 
 // answered is the error x/oauth2 returns for a token endpoint's answer of status naming code.

@@ -20,7 +20,7 @@ go_library(
         "specvectors.go",
         "textversions.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/textversions",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/textversions",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/clock",

@@ -19,7 +19,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/timewords"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/timewords"
 )
 
 // Prefix is the fixed text every line starts with, and the whole of what the alert policy
