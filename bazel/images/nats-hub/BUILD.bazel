@@ -1,0 +1,108 @@
+load("@rules_oci//oci:defs.bzl", "oci_image", "oci_image_index")
+load("@tar.bzl", "tar")
+load("//bazel/go:defs.bzl", "all_files")  # keep
+load("//bazel/sh:defs.bzl", "harness_test")
+load("//bazel/tools:defs.bzl", "tool_harness_test")
+
+# The NATS image the clustered hub is to run: the stock nats:2.15.4-alpine, which MODULE.bazel pulls
+# by digest as ci_nats_2_15_4_alpine, with its /usr/local/bin/nats-server replaced by the nats-server
+# fork's release that the Go modules replace nats-server with (MODULE.bazel,
+# nats_hub_server_linux_*). The base's entrypoint, command, configuration file, user and ports stay,
+# so the hub's chart runs this image as it runs the stock one.
+
+# The release's server for the target CPU.
+alias(
+    name = "nats_server",
+    actual = select({
+        "@platforms//cpu:aarch64": "@nats_hub_server_linux_arm64//:nats-server",
+        "@platforms//cpu:x86_64": "@nats_hub_server_linux_amd64//:nats-server",
+    }),
+)
+
+# One file at the stock server's path, owned and moded as the stock server is.
+tar(
+    name = "server_layer",
+    srcs = [":nats_server"],
+    mtree = ["./usr/local/bin/nats-server uid=0 gid=0 mode=0755 time=0 type=file content=$(execpath :nats_server)"],
+)
+
+oci_image(
+    name = "nats-hub",
+    base = "@ci_nats_2_15_4_alpine",
+    labels = {
+        "org.opencontainers.image.revision": "9e6ca93e0c1fda645ad6b505e5068b42be14bd2c",
+        "org.opencontainers.image.source": "https://github.com/sjawhar/nats-server",
+        "org.opencontainers.image.version": "2.15.4",
+    },
+    tars = [":server_layer"],
+)
+
+platform(
+    name = "linux_amd64",
+    constraint_values = [
+        "@platforms//cpu:x86_64",
+        "@platforms//os:linux",
+    ],
+)
+
+platform(
+    name = "linux_arm64",
+    constraint_values = [
+        "@platforms//cpu:aarch64",
+        "@platforms//os:linux",
+    ],
+)
+
+# The image for both CPU types the hub's nodes may have, which
+# .github/workflows/release-envoy-infra.yaml's nats_hub_publish job publishes.
+oci_image_index(
+    name = "index",
+    images = [":nats-hub"],
+    platforms = [
+        ":linux_amd64",
+        ":linux_arm64",
+    ],
+)
+
+# nats_hub_image_test.py: the image's server announces the release the Go modules replace
+# nats-server with, and the image runs as the stock image runs. It reads the two OCI layouts and
+# runs the server on loopback, with no Docker.
+harness_test(
+    name = "nats_hub_image_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "bazel/images/nats-hub",
+        "nats_hub_image_test",
+    ],
+    data = [
+        "nats_hub_image_test.py",
+        ":nats-hub",
+        "//:go_work",
+        "@ci_nats_2_15_4_alpine",
+    ],
+    env = {
+        "NATS_HUB_BASE": "$(rlocationpath @ci_nats_2_15_4_alpine)",
+        "NATS_HUB_IMAGE": "$(rlocationpath :nats-hub)",
+    },
+    tags = ["block-network"],
+)
+
+# nats-hub-publish.test.sh: .github/workflows/release-envoy-infra.yaml's nats_hub_publish job,
+# run from the workflow's own text with stand-in skopeo and gh, leaves :index's digest alone only
+# where the attestation agent-infra's legion-pins accepts verifies, and otherwise pushes and attests
+# it, and only on the release commit release.yaml's gate admitted; release.yaml's call grants the
+# job its scopes. It reads both workflows with the declared PyYAML; no case reaches the network.
+tool_harness_test(
+    name = "nats_hub_publish_test",
+    src = "nats-hub-publish.test.sh",
+    data = [
+        "//:.github/workflows/release.yaml",
+        "//:.github/workflows/release-envoy-infra.yaml",
+    ],
+    tags = ["block-network"],
+    tools = ["pyyaml"],
+)
+
+# This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
+all_files()

@@ -678,9 +678,11 @@ exports_files(
 )
 
 # Each forced-order target links a copy of nats-server with test-only holds into
-# race-enabled Go tests. The hook sources and module proxy are declared inputs.
-# A run that names no -server hooks the nats-server the workspace links, 2.15.4, which the
-# clustered hub runs: when go.mod moves to a version testdata/hooked has no hooks for, the script
+# race-enabled Go tests. The hook sources and module proxy are declared inputs; the proxy also
+# holds the stock nats-server v2.15.4 that -server 2.15.4 hooks (bazel/tools/nats-server-modules).
+# A run that names no -server hooks the nats-server the module links: the module version its
+# go.mod replaces nats-server with, the nats-server fork's release (VERSION 2.15.4), with the
+# v2.15.4 hooks. When go.mod moves to a version testdata/hooked has no hooks for, the script
 # refuses it and the run fails until the hooks are ported.
 # The daemon refuses nats:2.10's server (envoy's natsversion.Refusal), so it has no v2.10.29 run.
 # The linked suite runs the session consumers, naming protocol, listener durables
