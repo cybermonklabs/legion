@@ -1,0 +1,377 @@
+"""Check exceptional Bazel test budgets against the graph and the change base."""
+
+import os
+import re
+import shlex
+import subprocess
+from dataclasses import dataclass
+from pathlib import Path
+
+from bazel_patterns import values
+
+EXCEPTIONS = Path("bazel/test-size-exceptions.tsv")
+SIZES = ("small", "medium", "large", "enormous")
+RC = Path(".bazelrc")
+TIMEOUTS = ("short", "moderate", "long", "eternal")
+SIZE_TIMEOUT = dict(zip(SIZES, TIMEOUTS))
+INTERNAL = {"ci-inner", "ci-service-inner"}
+SEED_COMMIT = "5b0653a348fec642696a58739b20626dc0af95de"
+SEED_BLOB = "a9ecb2816ebcad68aba862ccf850572b2aeb063d"
+
+
+@dataclass(frozen=True)
+class Budget:
+    size: str
+    timeout: str
+    deadline: int | None
+
+    def exceptional(self):
+        return (
+            self.size != "small" or self.timeout != "short" or (self.deadline or 0) > 60
+        )
+
+    def fields(self):
+        return (
+            self.size,
+            self.timeout,
+            str(self.deadline) if self.deadline is not None else "-",
+        )
+
+
+@dataclass(frozen=True)
+class ExceptionRow:
+    budget: Budget
+    moved_from: str | None
+
+
+def scalar(rule, attr, default, allowed):
+    observed = values(rule.attrs[attr]) if attr in rule.attrs else (default,)
+    if len(observed) != 1 or observed[0] not in allowed:
+        raise ValueError(f"expected one Bazel {attr}, got {observed!r}")
+    return observed[0]
+
+
+def seconds(value):
+    if not re.fullmatch(r"[1-9][0-9]*", value):
+        raise ValueError(f"expected positive whole seconds, got {value!r}")
+    return int(value)
+
+
+def public_tests(graph):
+    tags = {label: set(graph.values(label, "tags")) for label in graph.tests()}
+    stack = [label for label, held in tags.items() if not INTERNAL & held]
+    inners = set()
+    while stack:
+        label = stack.pop()
+        kind = graph.rules[label].kind
+        # The inventory checks ci-inner ownership via a public test's data. Service internals
+        # need the actual service/test edge, not just a tag or a data dependency.
+        links = []
+        if not INTERNAL & tags[label]:
+            links.append(("data", "ci-inner"))
+        if kind == "timed_service_test":
+            links.append(("service", "ci-service-inner"))
+        elif kind == "service_test":
+            links.append(("test", "ci-service-inner"))
+        for attr, marker in links:
+            for inner in graph.values(label, attr):
+                if inner not in inners and {"manual", marker} <= tags.get(inner, set()):
+                    inners.add(inner)
+                    if marker == "ci-service-inner":
+                        stack.append(inner)
+    return sorted(tags.keys() - inners)
+
+
+def graph_budgets(graph, problems):
+    budgets = {}
+    runnable = public_tests(graph)
+    if not runnable:
+        problems.append(
+            "the rule graph contains no runnable tests; test budgets are unknown"
+        )
+    for label in runnable:
+        rule = graph.rules[label]
+        try:
+            size = scalar(rule, "size", "medium", SIZES)
+            timeout = scalar(rule, "timeout", SIZE_TIMEOUT[size], TIMEOUTS)
+            deadlines = [
+                seconds(tag.removeprefix("deadline:"))
+                for tag in graph.values(label, "tags")
+                if tag.startswith("deadline:")
+            ]
+            if len(deadlines) > 1:
+                raise ValueError("expected at most one deadline tag")
+            budgets[label] = Budget(size, timeout, deadlines[0] if deadlines else None)
+        except ValueError as error:
+            problems.append(f"{label}: {error}")
+    return budgets
+
+
+def shard_count(rule):
+    value = rule.attrs.get("shard_count", {"intValue": 0}).get("intValue")
+    if type(value) is not int:
+        raise ValueError("expected one Bazel shard_count")
+    return value
+
+
+def main_label(label):
+    return re.fullmatch(r"//[^:\s]*:[^:\s]+", label)
+
+
+def read_exceptions(content, source):
+    rows = {}
+    for number, line in enumerate(content.decode().splitlines(), 1):
+        if not line or line.startswith("#"):
+            continue
+        try:
+            label, size, timeout, deadline, *extra = line.split("\t")
+            if not main_label(label) or size not in SIZES or timeout not in TIMEOUTS:
+                raise ValueError(
+                    "expected a main-repository label, Bazel size, timeout and deadline seconds"
+                )
+            if label in rows:
+                raise ValueError(f"duplicate exception for {label}")
+            if len(extra) > 1 or (extra and not main_label(extra[0])):
+                raise ValueError("from must name one main-repository target")
+            rows[label] = ExceptionRow(
+                Budget(size, timeout, None if deadline == "-" else seconds(deadline)),
+                extra[0] if extra else None,
+            )
+        except ValueError as error:
+            raise ValueError(f"{source}:{number}: {error}") from error
+    return rows
+
+
+def change_base():
+    base = os.environ.get("LEGION_BASE_SHA", "")
+    kind = os.environ.get("CI_COMPARISON_KIND")
+    actions = os.environ.get("GITHUB_ACTIONS") == "true"
+    if kind is not None and (kind != "none" or base or actions):
+        raise ValueError(
+            "comparison UNKNOWN: CI_COMPARISON_KIND=none is only for a local run without LEGION_BASE_SHA"
+        )
+    if actions and not base:
+        # The graph check is a separate step: only ci-leg.sh's child processes inherit its
+        # export. The targets job supplies the same base.txt to every graph-check route.
+        temp = os.environ.get("RUNNER_TEMP")
+        if not temp:
+            raise ValueError(
+                "comparison UNKNOWN: neither LEGION_BASE_SHA nor RUNNER_TEMP is set in GitHub Actions"
+            )
+        path = Path(temp, "ci-targets/base.txt")
+        try:
+            base = path.read_text().strip()
+        except OSError as error:
+            raise ValueError(
+                f"comparison UNKNOWN: cannot read {path}: {error.strerror}"
+            ) from error
+    if (base or actions) and not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", base):
+        raise ValueError(
+            "comparison UNKNOWN: the change base must be a full Git commit ID"
+        )
+    return base
+
+
+def limits(path):
+    flags = []
+    # Bazel joins continued lines before reading their tokens. A flag on another
+    # command can still take effect through --config, and an import can hide flags.
+    for line in path.read_text().replace("\\\n", "").splitlines():
+        tokens = shlex.split(line, comments=True)
+        if not tokens:
+            continue
+        command, *args = tokens
+        if command in ("import", "try-import"):
+            raise ValueError(f"{path}: rc imports can override the test timeouts")
+        flags.extend(
+            (command, arg)
+            for arg in args
+            if arg == "--test_timeout" or arg.startswith("--test_timeout=")
+        )
+    if (
+        len(flags) != 1
+        or flags[0][0] != "test:ci"
+        or not flags[0][1].startswith("--test_timeout=")
+    ):
+        raise ValueError(f"{path}: expected one test:ci --test_timeout= line")
+    numbers = flags[0][1].split("=", 1)[1].split(",")
+    if len(numbers) != len(TIMEOUTS):
+        raise ValueError(f"{path}: expected four CI timeout category values")
+    return dict(zip(TIMEOUTS, map(seconds, numbers)))
+
+
+def compare_budget(label, budget, old, caps, problems):
+    if SIZES.index(budget.size) > SIZES.index(old.size):
+        problems.append(f"{label}: size rose from {old.size} to {budget.size}")
+    if TIMEOUTS.index(budget.timeout) > TIMEOUTS.index(old.timeout):
+        problems.append(f"{label}: timeout rose from {old.timeout} to {budget.timeout}")
+    if old.deadline is not None:
+        if budget.deadline is None and caps[budget.timeout] > old.deadline:
+            problems.append(
+                f"{label}: removing deadline {old.deadline} raises the cap to {caps[budget.timeout]}"
+            )
+        elif budget.deadline is not None and budget.deadline > old.deadline:
+            problems.append(
+                f"{label}: deadline rose from {old.deadline} to {budget.deadline}"
+            )
+
+
+def compare(head, budgets, before, caps, problems):
+    for label in sorted(head.keys() | (before.keys() & budgets.keys())):
+        row = head.get(label)
+        old = before.get(label)
+        if old is None:
+            source = row.moved_from
+            if source is None:
+                problems.append(
+                    f"{label}: exception added after the change base; make the test small/short/60 s"
+                )
+                continue
+            if source in head:
+                problems.append(
+                    f"{label}: from {source}: source still has a head exception"
+                )
+                continue
+            old = before.get(source)
+            if old is None:
+                problems.append(
+                    f"{label}: from {source}: source has no exception at the change base"
+                )
+                continue
+        elif row and row.moved_from and row.moved_from != old.moved_from:
+            problems.append(
+                f"{label}: from is only for a newly moved or split exception"
+            )
+        if label in budgets:
+            compare_budget(label, budgets[label], old.budget, caps, problems)
+
+
+def files_at(base, scratch):
+    result = subprocess.run(
+        [
+            "bash",
+            "bazel/change-base.sh",
+            ".",
+            base,
+            str(scratch),
+            str(EXCEPTIONS),
+            str(RC),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if result.returncode:
+        raise ValueError(f"cannot read change base {base}: {result.stderr.strip()}")
+    return scratch / "files"
+
+
+def base_exceptions(base, files):
+    path = files / EXCEPTIONS
+    if path.is_file():
+        return read_exceptions(
+            path.read_bytes(), f"{base}:{EXCEPTIONS}"
+        ), f"change base {base}"
+    # While main has not adopted the list, use its audited seed by object ID. Never
+    # use a proposed exception file as its own baseline or fall back after adoption.
+    ancestor = subprocess.run(
+        ["git", "merge-base", "--is-ancestor", SEED_COMMIT, base],
+        capture_output=True,
+        check=False,
+    )
+    prior_checker = subprocess.check_output(
+        ["git", "ls-tree", base, "--", "bazel/size_ratchet.py"]
+    )
+    if ancestor.returncode or prior_checker:
+        raise ValueError(
+            f"change base {base} has no {EXCEPTIONS}; only the introducing change may use the audited seed"
+        )
+    try:
+        seed = subprocess.check_output(["git", "cat-file", "blob", SEED_BLOB])
+    except subprocess.CalledProcessError as error:
+        raise ValueError(f"cannot read the pinned seed blob {SEED_BLOB}") from error
+    return (
+        read_exceptions(seed, f"audited seed {SEED_BLOB}"),
+        f"audited seed blob {SEED_BLOB} (seed commit {SEED_COMMIT}; trusted base {base} predates the list)",
+    )
+
+
+def check(graph, scratch):
+    problems = []
+    budgets = graph_budgets(graph, problems)
+    head = caps = None
+    summary = None
+    try:
+        caps = limits(RC)
+    except (OSError, ValueError) as error:
+        problems.append(str(error))
+    try:
+        head = read_exceptions(EXCEPTIONS.read_bytes(), EXCEPTIONS)
+    except (OSError, ValueError) as error:
+        problems.append(str(error))
+    if head is not None:
+        expected = set()
+        for label, budget in budgets.items():
+            try:
+                shards = shard_count(graph.rules[label])
+            except ValueError as error:
+                problems.append(f"{label}: {error}")
+                continue
+            if not budget.exceptional() and shards <= 1:
+                continue
+            expected.add(label)
+            shown = ", ".join(budget.fields())
+            row = head.get(label)
+            if row is None:
+                if budget.exceptional():
+                    deadline_fix = (
+                        " Set the deadline to at most 60 s."
+                        if budget.deadline is not None and budget.deadline > 60
+                        else ""
+                    )
+                    problems.append(
+                        f'{label}: unlisted test budget ({shown}): set size = "small" '
+                        f'and use timeout "short" (60 s maximum).{deadline_fix} See CONTRIBUTING.md.'
+                    )
+                if shards > 1:
+                    problems.append(
+                        f"{label}: unlisted shard_count {shards}; use at most one shard"
+                    )
+            elif row.budget != budget:
+                listed = ", ".join(row.budget.fields())
+                problems.append(
+                    f"{label}: exception disagrees with target ({listed} in list, {shown} in graph)"
+                )
+        for label in sorted(head.keys() - expected):
+            problems.append(
+                f"{label}: stale exception; no runnable test with an exceptional budget"
+            )
+    try:
+        base = change_base()
+        if not base:
+            print(
+                "test size ratchet: comparison UNKNOWN (no change base). Checked head declarations and exceptions only."
+            )
+        elif head is not None and caps is not None:
+            files = files_at(base, scratch)
+            old_caps = limits(files / RC)
+            for category in TIMEOUTS:
+                if caps[category] > old_caps[category]:
+                    problems.append(
+                        f"{RC}: CI {category} timeout rose from {old_caps[category]} to {caps[category]}"
+                    )
+            before, source = base_exceptions(base, files)
+            compare(head, budgets, before, caps, problems)
+            summary = f"compared {len(head)} exception{'s' if len(head) != 1 else ''} with {source}"
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+        problems.extend(
+            line
+            if line.startswith("comparison UNKNOWN")
+            else f"comparison UNKNOWN: {line}"
+            for line in str(error).splitlines()
+        )
+    (scratch / "test-size-problems").write_text(
+        "".join(f"{problem}\n" for problem in problems)
+    )
+    if summary is not None:
+        print(f"test size ratchet: {summary}")
