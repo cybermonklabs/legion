@@ -97,12 +97,15 @@ if [ -n "$shards" ]; then
   export GO_TEST_SHARD_TESTS=$lists/shard-tests.txt GO_TEST_DECLARED_TESTS=$lists/declared-tests.txt
   # GO_TEST_WRAP=0: rules_go's test main lists the names itself, with no -test.v and no XML report
   # of its own over XML_OUTPUT_FILE, which is the test's.
-  if ! GO_TEST_WRAP=0 env -u TEST_TOTAL_SHARDS -u TEST_SHARD_INDEX "$inner" -test.list '^(Test|Fuzz|Example)' > "$GO_TEST_DECLARED_TESTS"; then
+  # A list-only invocation never runs a test. Skip its race detector exit sleep
+  # without changing the options used by the actual test below.
+  list_race=${GORACE:+$GORACE }atexit_sleep_ms=0
+  if ! GO_TEST_WRAP=0 GORACE="$list_race" env -u TEST_TOTAL_SHARDS -u TEST_SHARD_INDEX "$inner" -test.list '^(Test|Fuzz|Example)' > "$GO_TEST_DECLARED_TESTS"; then
     echo "wrapper.sh: $inner -test.list failed, so its tests could not be named and none ran" >&2
     exit 1
   fi
   export TEST_TOTAL_SHARDS=$shards TEST_SHARD_INDEX=$shard
-  if ! GO_TEST_WRAP=0 "$inner" -test.list '^(Test|Fuzz|Example)' > "$GO_TEST_SHARD_TESTS"; then
+  if ! GO_TEST_WRAP=0 GORACE="$list_race" "$inner" -test.list '^(Test|Fuzz|Example)' > "$GO_TEST_SHARD_TESTS"; then
     echo "wrapper.sh: $inner -test.list failed as shard $shard of $shards, so its tests could not be named and none ran" >&2
     exit 1
   fi
