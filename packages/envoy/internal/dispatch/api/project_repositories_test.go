@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // projectRepositoryReader is the subject of the service-account token the tests' servers list as
@@ -251,7 +252,7 @@ func TestAListedSubjectIsHeldToItsIssuerAndItsLineNamesTheIssuer(t *testing.T) {
 	}{
 		{
 			name:    "two named issuers",
-			oidc:    oidc.NewVerifierSet([]oidc.NamedIssuer{{Name: "cipher", URL: cipher.URL()}, {Name: "dispatch", URL: dispatch.URL()}}, serviceTokenAudience),
+			oidc:    oidc.NewVerifierSet([]oidc.NamedIssuer{{Name: "cipher", URL: cipher.URL()}, {Name: "dispatch", URL: dispatch.URL()}}, serviceTokenAudience, oidc.WithWaitArm(testwait.BoundArm(t))),
 			readers: []ServiceSubject{{Issuer: "cipher", Subject: projectRepositoryReader}},
 			tokens: []tokenOf{
 				{cipher, http.StatusOK, "cipher/" + projectRepositoryReader},
