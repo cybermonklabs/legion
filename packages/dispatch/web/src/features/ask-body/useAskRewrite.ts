@@ -12,10 +12,38 @@ import { ownerReadKeys } from "../inbox/owner-reads";
 import type { RewriteBadge } from "../inbox/RewriteBadge";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 
-/** One press of Rewrite: the ask it rewrites (`AskPress`), and its question as the write's label
- *  names it (`AskAnswerForm.questionLabel`). */
+/** One press of Rewrite: the ask it rewrites (`AskPress`), its question as the write's label
+ *  names it (`AskAnswerForm.questionLabel`), and the person's instructions, where they gave
+ *  some. */
 interface RewritePress extends AskPress {
   readonly questionWords: string;
+  readonly instructions?: string;
+}
+
+/** The box a Rewrite's instructions are typed in (`RewriteInstructionsBox`), while it is open:
+ *  what its field holds, whether that text opens selected, whether a run holds the ask, and its
+ *  acts. */
+export interface RewriteInstructions {
+  readonly close: () => void;
+  readonly running: boolean;
+  readonly selectAll: boolean;
+  readonly send: (instructions: string) => void;
+  readonly setText: (text: string) => void;
+  readonly text: string;
+}
+
+/** What the box holds for the ask `askId` while the card draws it: whether it is open, its text,
+ *  and whether that text opens selected. */
+interface HeldBox {
+  readonly askId: string;
+  readonly open: boolean;
+  readonly selectAll: boolean;
+  readonly text: string;
+}
+
+/** The box of the ask `askId` as the card first draws it: closed, and empty. */
+function closedBox(askId: string): HeldBox {
+  return { askId, open: false, selectAll: false, text: "" };
 }
 
 /** The ask body's Rewrite, as `useAskRewrite` answers it. */
@@ -27,14 +55,21 @@ export interface AskRewrite {
    *  once the draft's stream goes before its end, and none once the read its end frame makes has
    *  landed. */
   readonly draft: string | undefined;
+  /** The instructions box while it is open, else undefined. */
+  readonly instructions: RewriteInstructions | undefined;
   /** The wording the agent wrote, while the reader shows it in place of the rewrite
    *  (`originalWording`). */
   readonly original: TextWording | undefined;
   /** Whether a rewrite runs: the reader's press is out, or the ask's read says one runs. */
   readonly running: boolean;
-  /** The reader's Rewrite, which the card's menu and its `r` press. It sends nothing for an ask
-   *  that is not open, for an approval request, and while a rewrite runs. */
+  /** The reader's Rewrite, which the card's menu and its `r` press: it sends no instructions. It
+   *  sends nothing for an ask that is not open, for an approval request, and while a rewrite
+   *  runs. */
   readonly start: () => void;
+  /** Opens the instructions box (the card's menu and its `Shift+R`), holding what it held when it
+   *  last closed, or the failed run's instructions, selected. It opens nothing where `start`
+   *  sends nothing. */
+  readonly startWithInstructions: () => void;
   /** Shows the wording the agent wrote in place of the rewrite, or hides it (the card's `w`):
    *  present while the card shows a rewrite in place. */
   readonly toggleOriginal: (() => void) | undefined;
@@ -42,13 +77,19 @@ export interface AskRewrite {
 
 /**
  * The ask body's Rewrite of the ask it draws (`ask`, the form's `displayedAsk`): the write, the
- * rewrite the body shows, which wording it shows, and the badge that says how the rewrite stands.
+ * rewrite the body shows, which wording it shows, the badge that says how the rewrite stands, and
+ * the box a person's instructions are typed in.
  *
  * The route answers at once with the rewrite running, and the body then follows the ask's own
  * read, which the rewrite's quiet events (`ask.rewriting`, `ask.edited`, `ask.rewrite_failed`)
  * refresh on the live socket. The badge says how a refused press went, so the write is inline.
  * Each press carries the ask it rewrites (`AskPress`), as an answer's does (`useAskAnswerForm`):
  * what its landing reads again is that ask's, whichever ask a host draws the body for by then.
+ *
+ * The box closes on a send; Escape, or the focus leaving it, closes it and keeps its text for the
+ * next opening while the card draws the same ask. A run of instructions that failed offers them
+ * back: its badge, and `Shift+R`, open the box with them selected, and its tooltip ends with the
+ * words that say so in place of Try again.
  */
 export function useAskRewrite({
   ask,
@@ -64,7 +105,7 @@ export function useAskRewrite({
   isApproval: boolean;
   questionLabel: () => string;
   /** Rewrite's write (`AskBodyProps.rewrite`). */
-  rewrite: (id: string, bounds: WriteBounds) => Promise<AskRewriteAnswer>;
+  rewrite: (id: string, bounds: WriteBounds, instructions?: string) => Promise<AskRewriteAnswer>;
   /** The body's root, whose decision block's frame is marked while the agent's wording stands in
    *  place of the block's text. */
   root: Element | null;
@@ -87,11 +128,30 @@ export function useAskRewrite({
       notifyManager.schedule(resolve);
       return promise;
     });
+  const [box, setBox] = useState<HeldBox>(() => closedBox(ask.id));
+  // The box is the ask's: a host that draws one card for one ask after another draws the next
+  // ask's box closed and empty.
+  const heldBox = box.askId === ask.id ? box : closedBox(ask.id);
+  const changeBox = (change: (held: HeldBox) => HeldBox) =>
+    setBox((held) => change(held.askId === ask.id ? held : closedBox(ask.id)));
   const rewriting = useKeyedWrite({
     inline: true,
     label: (press: RewritePress) => `Rewrite of “${press.questionWords}”`,
     method: "POST",
-    write: (press: RewritePress, bounds) => rewrite(press.ask.id, bounds),
+    write: (press: RewritePress, bounds) => rewrite(press.ask.id, bounds, press.instructions),
+    // A press that found another run holding the ask started none, and that run follows other
+    // instructions or none: the box opens again with the person's own, which the box says it holds
+    // back while that run runs.
+    onSuccess: (answer, press) => {
+      if (
+        answer !== null &&
+        !answer.started &&
+        press.instructions !== undefined &&
+        answer.rewrite.instructions !== press.instructions
+      ) {
+        setBox({ askId: press.ask.id, open: true, selectAll: false, text: press.instructions });
+      }
+    },
     onSettled: (_answer, _error, press) => {
       void readAgain(press.ask);
     },
@@ -101,14 +161,16 @@ export function useAskRewrite({
   const rewriteOfShown = rewriting.variables?.ask.id === ask.id;
   const rewritePending = rewriteOfShown && rewriting.isPending;
   // The rewrite the body shows: the newer of what the press landed with - Dispatch's answer, or a
-  // failed press at the instant it was sent - and what the ask's read carries, since the read is
-  // refreshed behind the answer or by a live event.
+  // failed press at the instant it was sent, with the instructions it sent - and what the ask's
+  // read carries, since the read is refreshed behind the answer or by a live event.
+  const pressInstructions = rewriteOfShown ? rewriting.variables?.instructions : undefined;
   const pressRewrite: TextRewrite | undefined = !rewriteOfShown
     ? undefined
     : rewriting.isError
       ? {
           at: new Date(rewriting.submittedAt).toISOString(),
           by: "person",
+          ...(pressInstructions === undefined ? {} : { instructions: pressInstructions }),
           original: { body: ask.question },
           reason: rewriting.error.message,
           state: "failed",
@@ -150,11 +212,28 @@ export function useAskRewrite({
     return () => frameElement.removeAttribute("data-ask-original");
   }, [root, ownWordsInBlock]);
   const isOpen = ask.state === "open";
-  const startRewrite = () => {
-    if (!isOpen || isApproval || rewriteRunning) return;
+  const runs = isOpen && !isApproval && !rewriteRunning;
+  const send = (instructions?: string) => {
+    if (!runs) return;
     setShowingOriginal(false);
-    setPress({ askId: ask.id, at: performance.now() });
-    rewriting.mutate({ ask, questionWords: questionLabel() });
+    setBox(closedBox(ask.id));
+    setPress({ askId: ask.id, at: performance.now(), instructions: instructions !== undefined });
+    rewriting.mutate({
+      ask,
+      questionWords: questionLabel(),
+      ...(instructions === undefined ? {} : { instructions }),
+    });
+  };
+  // A failed run's instructions, which its badge and `Shift+R` offer back to change.
+  const failedInstructions =
+    shownRewrite?.state === "failed" ? shownRewrite.instructions : undefined;
+  const openBox = () => {
+    if (!runs) return;
+    changeBox((held) =>
+      failedInstructions === undefined
+        ? { ...held, open: true, selectAll: false }
+        : { ...held, open: true, selectAll: true, text: failedInstructions }
+    );
   };
   useModelAidMark(
     "rewrite",
@@ -172,7 +251,7 @@ export function useAskRewrite({
   const toggleOriginal = () => setShowingOriginal((shown) => !shown);
   return {
     badge: {
-      onRetry: isOpen ? startRewrite : undefined,
+      onRetry: isOpen ? (failedInstructions === undefined ? () => send() : openBox) : undefined,
       onToggle: toggleOriginal,
       rewrite: shownRewrite,
       running: rewritePending,
@@ -180,9 +259,23 @@ export function useAskRewrite({
       toggleKey: "w",
     },
     draft,
+    // The box stays while a run holds the ask, which it says, and sends nothing until that run ends:
+    // it opens only where a press runs, or again for the instructions a press found a run holding.
+    instructions:
+      heldBox.open && isOpen && !isApproval
+        ? {
+            close: () => changeBox((held) => ({ ...held, open: false })),
+            running: rewriteRunning,
+            selectAll: heldBox.selectAll,
+            send,
+            setText: (text) => changeBox((held) => ({ ...held, selectAll: false, text })),
+            text: heldBox.text,
+          }
+        : undefined,
     original,
     running: rewriteRunning,
-    start: startRewrite,
+    start: () => send(),
+    startWithInstructions: openBox,
     toggleOriginal: shownRewrite?.state === "rewritten" ? toggleOriginal : undefined,
   };
 }

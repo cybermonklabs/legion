@@ -69,15 +69,20 @@ export const TEXT_REWRITE_BY = ["person"] as const;
 
 /** The `rewrite` an ask's read carries where a rewrite of it runs, was written or failed: its
  *  `state`, whose rewrite it is (`by`), when it started, was written or failed (`at`), the
- *  wording before it (`original`), and why a failed one failed
- *  (`reason`, which the card shows only as the badge's tooltip). Absent where no rewrite touched
- *  the text, and on every event payload. */
+ *  wording before it (`original`), `reason`, which the card shows as the badge's tooltip and,
+ *  below 1280 px, on a line under the badge -
+ *  why a failed one failed, or, on a written one, the sentence of each rule of what a rewrite
+ *  keeps that the person's instructions asked it to change and it kept - and the instructions
+ *  the person gave the run (`instructions`, absent for none), which the card's box reopens with
+ *  after a failed run. Absent where no rewrite touched the text, and on every event payload but
+ *  `ask.rewriting`'s and `ask.rewrite_failed`'s. */
 export const textRewriteFields = {
   state: z.enum(TEXT_REWRITE_STATES),
   by: z.enum(TEXT_REWRITE_BY),
   at: z.string(),
   original: TextWordingSchema,
   reason: z.string().optional(),
+  instructions: z.string().optional(),
 };
 
 export const TextRewriteSchema = z.strictObject(textRewriteFields).readonly();
@@ -403,9 +408,11 @@ export const WrittenAskEditEventPayloadSchema = z
      *  waiting on its agent, unless that move keeps the request waiting on the human. */
     quiet: z.literal(true).optional(),
     /** On the `ask.edited` of a rewrite: whose rewrite it is (`by`: a
-     *  person's Rewrite), who asked for it and why, whether it read the asking session's answer to
-     *  Dispatch's side question (`agent_answer`), and the message that keeps that question and its
-     *  answer on the session's own conversation (`question_message`, absent where none was sent).
+     *  person's Rewrite), who asked for it and why (`reason`: the instructions the person gave the
+     *  run, which its first rewrite and its refine both followed, `""` for none), whether it read
+     *  the asking session's answer to Dispatch's side question (`agent_answer`), and the message
+     *  that keeps that question and its answer on the session's own conversation
+     *  (`question_message`, absent where none was sent).
      *  `previous` holds the wording the edit replaced; the edit is Dispatch's own. On a refine, the
      *  edit that writes a rewrite that read the agent's answer over the run's first rewrite,
      *  `original` holds the wording before that first rewrite, the agent's own. Absent on every
@@ -416,6 +423,9 @@ export const WrittenAskEditEventPayloadSchema = z
         by: z.enum(TEXT_REWRITE_BY),
         asked_by: ActorSchema,
         reason: z.string(),
+        /** The names of the rules of what a rewrite keeps that the instructions asked this
+         *  rewrite to change and it kept; absent for none. */
+        kept: z.array(z.string()).optional(),
         agent_answer: z.boolean().optional(),
         question_message: z.string().optional(),
         original: TextWordingSchema.optional(),

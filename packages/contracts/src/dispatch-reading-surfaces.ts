@@ -62,6 +62,7 @@ export type DispatchReadingSurface =
   | "resolved-ask"
   | "ask-option-text"
   | "ask-thread-reply"
+  | "ask-rewrite-reason"
   | "define-agent-answer"
   | "inbox-ask-row"
   | "inbox-control-name"
@@ -817,6 +818,18 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     record: true,
     rendered: true,
     surface: "ask-thread-reply",
+  },
+  // The line under an ask card's rewrite badge below 1280 px, where a touch screen draws no
+  // tooltip: the words of the badge's tooltip.
+  {
+    files: ["packages/dispatch/web/src/features/ask-body/AskBody.tsx"],
+    reach:
+      "/, the line under an ask card's Rewrite failed or Rewritten badge below 1280 px, after a Rewrite with instructions",
+    reason:
+      "Dispatch's server writes a rewrite's reason: the sentence of each rule of what a rewrite keeps that stopped the run, or that the run kept against the person's instructions, then the check's own words, which quote an option's label as the ask holds it; a press the server refused gives its refusal's message. The badge's tooltip draws it as characters, and the line repeats the tooltip: reading it as markdown or resolving references in it would change the quoted label.",
+    record: true,
+    rendered: false,
+    surface: "ask-rewrite-reason",
   },
   // Define's popover, beside the words a reader selected on an ask card: what the asking session
   // answered to Dispatch's side question about them.

@@ -1056,11 +1056,15 @@ var unknownIDRouteProbes = map[string]unknownIDRouteProbe{
 
 // unknownIDRouteRequest sends one probe of a resolving route: a cookie caller, or the agent
 // bearer the three routes a person may not call need (routes_table_test's "bearer" credential).
+// A fallback of "" is a route that takes no body (routeProbeBody), sent none.
 func unknownIDRouteRequest(t *testing.T, handler http.Handler, method, path string, probe unknownIDRouteProbe, fallback string) *httptest.ResponseRecorder {
 	t.Helper()
 	if !probe.bearer {
 		if probe.body != nil {
 			return dispatchRequest(t, handler, method, path, probe.body, "alice")
+		}
+		if fallback == "" {
+			return dispatchRequest(t, handler, method, path, nil, "alice")
 		}
 		return dispatchRequest(t, handler, method, path, json.RawMessage(fallback), "alice")
 	}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -21,7 +22,9 @@ import (
 //   - A rewritten ask's comes from its newest ask.edited, where that edit is a rewrite; an edit
 //     after the rewrite that is no rewrite of its own leaves the wording the agent's again, and
 //     the ask carries no rewrite. Its original is the wording the edit replaced, or, for a refine,
-//     the wording before the run's first rewrite, which the refine's record holds.
+//     the wording before the run's first rewrite, which the refine's record holds. Its
+//     instructions are the edit's reason, and its reason the sentences of the rules it kept
+//     against them (keptSentences).
 //   - A person's Rewrite that runs, or failed after the wording was last written, reads from
 //     ask_rewrites: rewriting until its run stopped (stoppedRun), failed after.
 
@@ -88,7 +91,7 @@ var askEditsAndRewriteStatement = `
 		where e.type = 'ask.edited' and e.payload->>'id' = $1::text
 	)
 	select e.payload->'previous', e.payload->'edited_by', e.created_at, e.payload->'rewrite',
-		r.state, r.started_at, r.finished_at, r.heartbeat_at, r.original, coalesce(r.reason, ''),
+		r.state, r.started_at, r.finished_at, r.heartbeat_at, r.original, coalesce(r.reason, ''), coalesce(r.instructions, ''),
 		coalesce(r.state = 'rewriting' and not ` + stoppedRun("r", askRewriteBound()) + `, false)
 	from (select $1::text::uuid as id) k
 	left join edits e on true
@@ -117,7 +120,7 @@ func (s *server) loadAskEditsAndRewrite(ctx context.Context, q queryer, ask *mod
 		row := askRewriteRow{id: ask.ID}
 		var editedBy []byte
 		if err := rows.Scan(&row.previous, &editedBy, &row.editedAt, &row.rewrite, &row.state, &row.startedAt,
-			&row.finishedAt, &row.heartbeatAt, &row.runOriginal, &row.reason, &row.running); err != nil {
+			&row.finishedAt, &row.heartbeatAt, &row.runOriginal, &row.reason, &row.instructions, &row.running); err != nil {
 			return nil, fmt.Errorf("scan ask edit: %w", err)
 		}
 		if row.editedAt != nil {
@@ -183,7 +186,7 @@ func scanAskRewrites(rows pgx.Rows, bound time.Duration, into map[string]model.T
 func scanAskRewrite(source pgx.Row, bound time.Duration, into map[string]model.TextRewrite) error {
 	var row askRewriteRow
 	if err := source.Scan(&row.id, &row.editedAt, &row.previous, &row.rewrite, &row.state, &row.startedAt,
-		&row.finishedAt, &row.heartbeatAt, &row.runOriginal, &row.reason, &row.running); err != nil {
+		&row.finishedAt, &row.heartbeatAt, &row.runOriginal, &row.reason, &row.instructions, &row.running); err != nil {
 		return err
 	}
 	rewrite, err := row.textRewrite(bound)
@@ -204,13 +207,14 @@ type askRewriteRow struct {
 	state                              *string
 	startedAt, finishedAt, heartbeatAt *time.Time
 	runOriginal                        []byte
-	reason                             string
+	reason, instructions               string
 	running                            bool
 }
 
 // textRewrite is the ask's rewrite as its two sources give it, nil for none: its newest
-// ask.edited, where that edit is a rewrite, and its ask_rewrites row, whose run is taken for one
-// that stopped once the row says it no longer runs (stoppedRun, which bound is the age bound of).
+// ask.edited, where that edit is a rewrite, whose reason is the instructions the person gave it,
+// and its ask_rewrites row, whose run is taken for one that stopped once the row says it no longer
+// runs (stoppedRun, which bound is the age bound of).
 func (row askRewriteRow) textRewrite(bound time.Duration) (*model.TextRewrite, error) {
 	var (
 		rewritten *model.TextRewrite
@@ -231,7 +235,8 @@ func (row askRewriteRow) textRewrite(bound time.Duration) (*model.TextRewrite, e
 				return nil, fmt.Errorf("read the original of ask %s: %w", row.id, err)
 			}
 			rewritten = &model.TextRewrite{
-				State: model.RewriteRewritten, By: record.By, At: row.editedAt.UTC(), Reason: record.Reason,
+				State: model.RewriteRewritten, By: record.By, At: row.editedAt.UTC(), Instructions: record.Reason,
+				Reason:   keptSentences(record.Kept),
 				Original: model.TextWording{Body: previous.Question, Options: previous.Options, Multiple: previous.Multiple},
 			}
 			if record.Original != nil {
@@ -242,7 +247,7 @@ func (row askRewriteRow) textRewrite(bound time.Duration) (*model.TextRewrite, e
 	if row.state == nil || row.startedAt == nil {
 		return rewritten, nil
 	}
-	run := model.TextRewrite{By: model.RewriteByPerson}
+	run := model.TextRewrite{By: model.RewriteByPerson, Instructions: row.instructions}
 	if err := json.Unmarshal(row.runOriginal, &run.Original); err != nil {
 		return nil, fmt.Errorf("read the original of ask %s's rewrite: %w", row.id, err)
 	}
@@ -258,4 +263,17 @@ func (row askRewriteRow) textRewrite(bound time.Duration) (*model.TextRewrite, e
 		return &run, nil
 	}
 	return rewritten, nil
+}
+
+// keptSentences is the sentence of each rule of what a rewrite keeps that kept names, in its
+// order and joined by a space (reviewer.Keep.Sentence), "" for none; a name of no rule tells
+// nothing.
+func keptSentences(kept []string) string {
+	sentences := make([]string, 0, len(kept))
+	for _, name := range kept {
+		if sentence := reviewer.Keep(name).Sentence(); sentence != "" {
+			sentences = append(sentences, sentence)
+		}
+	}
+	return strings.Join(sentences, " ")
 }

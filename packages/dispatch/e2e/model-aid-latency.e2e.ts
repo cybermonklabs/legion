@@ -11,6 +11,7 @@ import {
   definingBlockLink,
   framesTo,
   type Hand,
+  instructed,
   keptRewrite,
   openSurface,
   REWRITE_PROMPT,
@@ -21,6 +22,7 @@ import {
   selectWords,
   TESTER,
   tester,
+  withKept,
 } from "./ask-card";
 import { forgetModelRequests, modelRequests, setModelRules } from "./fake-model-helpers";
 import {
@@ -46,7 +48,8 @@ import { expect, type Page, type TestInfo, test } from "./test";
  * the press, and the page draw its words within 1,000 ms of the stand-in's reply; with a model
  * group of the caller's own each row must meet its aid's bars. A failed press fails its row, and so
  * does one that shows nothing within `PRESS_LIMIT_MS`, which the row records as timed out and
- * prints with the others.
+ * prints with the others. The row of Rewrite with instructions times each press from the Enter
+ * that sends instructions typed into the box Shift+R opens, as a person's press is timed.
  *
  * Three rows are controls. One holds every read that can carry the words back by the bar and 5 s
  * more, and passes only when the press shows its words and misses that bar, so the file passes
@@ -101,6 +104,9 @@ const STAND_IN_DELAY_MS = 500;
 const WORDS = "flip audit";
 const MEANING = "The check that compares each ledger row with its mirror before the ledger moves.";
 const SIDE_ANSWER = "The flip audit is the nightly check of the ledger's mirror.";
+
+/** The instructions the row with instructions types into the box before each press. */
+const INSTRUCTIONS = "shorter, keep the term flip audit";
 
 const REWRITE_WATCH: AnswerWatch = {
   failed: { selector: '[data-ask-rewrite="failed"]' },
@@ -160,20 +166,34 @@ async function standInGaps(press: Press, prompt: string): Promise<Measured["stan
   };
 }
 
-/** Presses `r` on the card in hand, and measures the press, which ends at `limitMs`. */
-async function pressRewrite(page: Page, hand: Hand, limitMs: number): Promise<Press> {
+/** Presses `r` on the card in hand, or with `instructions` Enter on them typed into the box that
+ *  Shift+R opens, and measures the press, which ends at `limitMs`. The box opens and takes the
+ *  words before the press is armed, so the press is the Enter that sends them, as a person's is. */
+async function pressRewrite(
+  page: Page,
+  hand: Hand,
+  limitMs: number,
+  instructions?: string
+): Promise<Press> {
   await hand.grab();
+  if (instructions !== undefined) {
+    await page.keyboard.press("Shift+R");
+    const field = hand.card.locator("[data-rewrite-instructions-field]");
+    await expect(field).toBeFocused();
+    await field.fill(instructions);
+  }
   await armPress(page, hand.card, REWRITE_WATCH);
-  await page.keyboard.press("r");
+  await page.keyboard.press(instructions === undefined ? "r" : "Enter");
   return pressEnded(page, limitMs);
 }
 
 /** How one Rewrite is pressed: `beforePress` runs once the card is drawn, right before the press;
- *  the stand-in answers after `delayMs` (`STAND_IN_DELAY_MS` unless given), and the press ends at
- *  `limitMs` (`PRESS_LIMIT_MS` unless given). */
+ *  the stand-in answers after `delayMs` (`STAND_IN_DELAY_MS` unless given), the press ends at
+ *  `limitMs` (`PRESS_LIMIT_MS` unless given), and it sends `instructions` where they are given. */
 interface RewritePress {
   readonly beforePress?: () => void;
   readonly delayMs?: number;
+  readonly instructions?: string;
   readonly limitMs?: number;
 }
 
@@ -185,18 +205,25 @@ async function measureRewrite(
   {
     beforePress = () => {},
     delayMs = STAND_IN_DELAY_MS,
+    instructions,
     limitMs = PRESS_LIMIT_MS,
   }: RewritePress = {}
 ): Promise<Measured> {
   if (!OWN_MODEL) {
+    // A run of instructions must answer with `kept`, and one without must not.
+    const answer = await keptRewrite(seeded.askId);
     await setModelRules([
-      rewriteRule(await keptRewrite(seeded.askId), { chunkMs: PIECE_MS, delayMs }),
+      rewriteRule(instructions === undefined ? answer : withKept(answer), {
+        chunkMs: PIECE_MS,
+        delayMs,
+        ...(instructions === undefined ? {} : { contains: instructed(instructions) }),
+      }),
     ]);
     await forgetModelRequests();
   }
   const hand = await openSurface(page, "reading pane", seeded);
   beforePress();
-  const press = await pressRewrite(page, hand, limitMs);
+  const press = await pressRewrite(page, hand, limitMs, instructions);
   return { press, standIn: OWN_MODEL ? undefined : await standInGaps(press, REWRITE_PROMPT) };
 }
 
@@ -401,6 +428,22 @@ test("Rewrite with an unresponsive asking session shows its rewrite at the model
   expectMet(
     await measureRow(testInfo, "rewrite, unresponsive session", "rewrite", PRESSES, async () =>
       measureRewrite(page, await seedRecord())
+    )
+  );
+});
+
+// SLOW(>=2s): MODEL_AID_PRESSES Rewrites with instructions, each of a fresh ask whose asking
+// session Envoy reads as unresponsive, so that the row with instructions and the one without read
+// the same record and wait for nobody.
+test("Rewrite with instructions shows its rewrite at the model's speed", async ({
+  page,
+}, testInfo) => {
+  await seedProject();
+  await setLiveSessions([TESTER]);
+  await setSessionState(TESTER.session_id, "unresponsive");
+  expectMet(
+    await measureRow(testInfo, "rewrite with instructions", "rewrite", PRESSES, async () =>
+      measureRewrite(page, await seedRecord(), { instructions: INSTRUCTIONS })
     )
   );
 });

@@ -88,6 +88,12 @@ type tourStep struct {
 	// attempts, which run behind its first answer and which the route describes as they stand).
 	// Empty for every other step, whose repeat answers its first answer whole.
 	ReplayMoves []string
+	// RefusesUndeclared is a step whose route refuses a body member it does not declare, 400
+	// INVALID_JSON naming it, rather than ignore it
+	// (docs/site/src/content/docs/dispatch/server/processes.md, "Two builds at once", "Request
+	// bodies"): the instructed Rewrite, whose misspelled instructions would otherwise run a Rewrite
+	// that read none. False for every other step.
+	RefusesUndeclared bool
 }
 
 // tourRequest is the request a step sends.
@@ -307,7 +313,8 @@ func TestV2RouteTour(t *testing.T) {
 
 	// A step whose route takes no body has no body to add a member to, and a public route answers a
 	// caller with no credential, so neither makes a subtest below: a skipped subtest reads as a pass
-	// and fails the skip counter (scripts/database-skips.sh).
+	// and fails the skip counter (scripts/database-skips.sh). A route that refuses such a member
+	// refuses it by name, and changes nothing.
 	t.Run("undeclared-members", func(t *testing.T) {
 		t.Parallel()
 		tour := newRouteTour(t)
@@ -329,6 +336,19 @@ func TestV2RouteTour(t *testing.T) {
 					body = map[string]any{}
 				}
 				request.Body = withUndeclaredMember(t, body)
+				if step.RefusesUndeclared {
+					awaitBackgroundWrites(t, tour.served)
+					before := databaseFingerprint(t, tour.database)
+					response := tour.send(t, route, request, "")
+					if code, text := refusalOf(t, response); response.Code != http.StatusBadRequest || code != "INVALID_JSON" ||
+						!strings.Contains(text, "zz_undeclared") {
+						t.Fatalf("with a member the route does not declare: answered %d %s, want 400 INVALID_JSON naming zz_undeclared",
+							response.Code, response.Body.String())
+					}
+					awaitBackgroundWrites(t, tour.served)
+					assertUnchanged(t, step.name()+" with an undeclared member", before, databaseFingerprint(t, tour.database))
+					return
+				}
 				if response := tour.send(t, route, request, ""); response.Code != step.Status {
 					t.Fatalf("with a member the route does not declare: answered %d %s, want %d as without it",
 						response.Code, response.Body.String(), step.Status)
