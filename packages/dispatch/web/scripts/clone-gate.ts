@@ -77,9 +77,12 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { extname, isAbsolute, join, relative, resolve } from "node:path";
 import { parseArgs } from "node:util";
+
+import type { runJscpd } from "jscpd";
 
 /** packages/dispatch, where jscpd and git run; its real path, as git and jscpd print paths. */
 const PACKAGE_DIR = realpathSync(resolve(import.meta.dir, "..", ".."));
@@ -256,10 +259,61 @@ function repoPath(top: string, path: string): string {
   return below.startsWith("..") || isAbsolute(below) ? path : below;
 }
 
-/** The jscpd that `bun install` linked: packages/dispatch's, else the repository root's. */
-function findJscpd(top: string): string | null {
+/** jscpd's `runJscpd` (its package's `index.js`), which starts this platform's jscpd binary as
+ *  `child_process.spawnSync` starts a command. */
+type Jscpd = typeof runJscpd;
+
+/** jscpd's `runJscpd`, from the package that the `jscpd` link `bun install` made belongs to
+ *  (packages/dispatch's link, else the repository root's), or why it is not there. The gate calls
+ *  it in its own process and never runs the link: the link's script starts Node to call it, and
+ *  first reads Node's diagnostic report to tell glibc from musl. That report lists the host's
+ *  network interfaces, and glibc's `getifaddrs` starts its netlink dump again each time the set
+ *  of interfaces changes during it, so on a host whose containers keep adding and removing
+ *  interfaces one report can take minutes. `runJscpd` reads the report too, in this process:
+ *  Bun 1.4.4's report leaves the list of interfaces empty on Linux (a stub there), so a Bun that
+ *  fills it brings the wait back; the row "this Bun's diagnostic report lists no network
+ *  interface" of clone-gate.test.ts fails on such a Bun. */
+function findJscpd(top: string): Jscpd | string {
   const bins = [join(PACKAGE_DIR, "node_modules", ".bin"), join(top, "node_modules", ".bin")];
-  return Bun.which("jscpd", { PATH: bins.join(":") });
+  const link = Bun.which("jscpd", { PATH: bins.join(":") });
+  if (link === null) {
+    return "jscpd is in neither packages/dispatch/node_modules/.bin nor the repository root's: run `bun install`";
+  }
+  try {
+    const loaded: unknown = createRequire(realpathSync(link))("jscpd");
+    if (isObject(loaded) && typeof loaded.runJscpd === "function") {
+      // The package's own index.d.ts types the export this checks.
+      return loaded.runJscpd as Jscpd;
+    }
+    return `the jscpd package of ${link} exports no runJscpd`;
+  } catch (error) {
+    return `the jscpd package of ${link} could not be loaded (${oneLine(String(error))})`;
+  }
+}
+
+/** jscpd with `args`, run in PACKAGE_DIR: its output kept, as `run` keeps a command's, or, given
+ *  `inherit`, printed as it comes and not kept. A jscpd a signal ended has the code -1 and the
+ *  signal's name as its stderr. */
+function runKept(jscpd: Jscpd, args: readonly string[], stdio: "pipe" | "inherit" = "pipe"): Ran {
+  try {
+    const done = jscpd(args, { cwd: PACKAGE_DIR, stdio, maxBuffer: Number.POSITIVE_INFINITY });
+    if (done.error) throw done.error;
+    const stdout = stdio === "pipe" ? done.stdout : Buffer.alloc(0);
+    const stderr = stdio === "pipe" ? done.stderr.toString() : "";
+    return {
+      code: done.status ?? -1,
+      stdoutBytes: stdout,
+      stdout: stdout.toString(),
+      stderr: done.signal === null ? stderr : `ended by ${done.signal}; ${stderr}`,
+    };
+  } catch (error) {
+    return {
+      code: -1,
+      stdoutBytes: new Uint8Array(),
+      stdout: "",
+      stderr: `jscpd could not be run: ${String(error)}`,
+    };
+  }
 }
 
 function parseBaseline(text: string): Baseline | string {
@@ -441,22 +495,21 @@ function inRunDirectory(body: (options: readonly string[], dir: string) => void)
 /** `--update-baseline`: jscpd rewrites the baseline from the tree on disk and prints how many
  *  fingerprints it added and removed. */
 function updateBaseline(
-  jscpd: string,
+  jscpd: Jscpd,
   paths: readonly string[],
   baselinePath: string,
   fault: Fault
 ): void {
   inRunDirectory((options) => {
-    const done = Bun.spawnSync({
-      cmd: [jscpd, ...paths, ...options, "--update-baseline", "--reporters", "silent"],
-      cwd: PACKAGE_DIR,
-      stdout: "inherit",
-      stderr: "inherit",
-    });
-    if (done.exitCode !== 0) {
+    const done = runKept(
+      jscpd,
+      [...paths, ...options, "--update-baseline", "--reporters", "silent"],
+      "inherit"
+    );
+    if (done.code !== 0) {
       fault(
         annotation(
-          `clone baseline: jscpd --update-baseline exited ${done.exitCode}, so ${baselinePath} may not hold this tree's clones`,
+          `clone baseline: ${said("jscpd --update-baseline", done)}, so ${baselinePath} may not hold this tree's clones`,
           baselinePath
         )
       );
@@ -465,11 +518,10 @@ function updateBaseline(
 }
 
 /** Part (1): jscpd over the listed files with the baseline on disk; each new clone is a fault. */
-function scan(jscpd: string, paths: readonly string[], top: string, fault: Fault): void {
+function scan(jscpd: Jscpd, paths: readonly string[], top: string, fault: Fault): void {
   inRunDirectory((options, out) => {
     // Paths after `--fail-on-new-clones` would be read as its optional number, so they come first.
-    const done = run([
-      jscpd,
+    const done = runKept(jscpd, [
       ...paths,
       ...options,
       "--reporters",
@@ -831,14 +883,10 @@ function main(given: string | undefined, update: boolean): number {
     );
   }
   const jscpd = findJscpd(top);
-  if (jscpd === null) {
-    fault(
-      annotation(
-        "clone gate: jscpd is in neither packages/dispatch/node_modules/.bin nor the repository root's: run `bun install`"
-      )
-    );
+  if (typeof jscpd === "string") {
+    fault(annotation(`clone gate: ${jscpd}`));
   } else {
-    const version = run([jscpd, "--version"]);
+    const version = runKept(jscpd, ["--version"]);
     if (version.code === 0) {
       console.log(`clone gate: ${version.stdout.trim()}`);
     } else {
