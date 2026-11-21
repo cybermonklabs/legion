@@ -565,13 +565,16 @@ func Node(ctx context.Context, q Queryer, who model.Actor, kind, id string, byRe
 // block of it carries as the post's graph node does (model.GraphNode): EditedAt, the time of its
 // author's last edit, and DeletedAt and DeletedBy, the mark of its author's delete. All three are
 // nil on a post that stands as first written and on a target of any other kind. Gone is true on
-// the one entry for a target nothing addresses now: a block of a deleted post.
+// the one entry for a target nothing addresses now: a block of a deleted post. Status is the
+// issue's status as its issues.status column stores it ("in_progress", "done"), for a target of
+// kind issue alone; every other target carries no status.
 type TargetName struct {
 	Name      string
 	Gone      bool
 	EditedAt  *time.Time
 	DeletedAt *time.Time
 	DeletedBy *model.Actor
+	Status    string
 }
 
 // TargetNames is the words each of targets is named by where who is shown a reference to it
@@ -581,7 +584,8 @@ type TargetName struct {
 // that node; origins are the server's, whose dashboard URLs are references, so no cut splits
 // one. The targets are addressed as the to side of an edge addresses them (TargetOf), so an
 // artifact's id is its ref_key. A comment or a message, and a block of one, carries its post's
-// marks beside its name (TargetName). A deleted post's node stands, with the empty body its
+// marks beside its name (TargetName), and an issue its status, read in the statement that reads
+// the issue's title (loadIssueNodes). A deleted post's node stands, with the empty body its
 // delete left, so its name is "" beside its delete mark.
 //
 // One entry per target that resolves for who: a target with no entry is one nothing addresses
@@ -608,9 +612,13 @@ func TargetNames(ctx context.Context, q Queryer, who model.Actor, targets []Targ
 	}
 	names := make(map[Target]TargetName, len(nodes))
 	for key, node := range nodes {
-		names[Target{Kind: key[0], ID: key[1]}] = TargetName{
+		name := TargetName{
 			Name: node.name(origins), EditedAt: node.EditedAt, DeletedAt: node.DeletedAt, DeletedBy: node.DeletedBy,
 		}
+		if key[0] == "issue" {
+			name.Status = node.status
+		}
+		names[Target{Kind: key[0], ID: key[1]}] = name
 	}
 	if err := deletedPostBlocks(ctx, q, who, targets, names); err != nil {
 		return nil, err
@@ -671,11 +679,13 @@ func deletedPostBlocks(ctx context.Context, q Queryer, who model.Actor, targets 
 }
 
 // resolvedNode is a graph node with the text an excerpt is cut from: a block's is its stored
-// excerpt, already cut.
+// excerpt, already cut. An issue's carries its status too, as its issues.status column stores
+// it.
 type resolvedNode struct {
 	model.GraphNode
 	text   string
 	refKey string
+	status string
 }
 
 // name is the words shown for the node in place of its text: its own text's first excerptRunes
@@ -765,10 +775,10 @@ func loadStoreNodes(ctx context.Context, q Queryer, who model.Actor, kind string
 // loadIssueNodes resolves issue nodes. An issue is made by its creator; its last change is the
 // latest event that wrote its own fields (issue.created, issue.updated, issue.closed: a claim, a
 // deploy notice or a comment is no change of it), by that event's actor. It belongs to its parent
-// issue, which has no versions.
+// issue, which has no versions. Its status is read in the same statement, for TargetNames.
 func loadIssueNodes(ctx context.Context, q Queryer, who model.Actor, _ string, _ bool, keys []string, nodes map[[2]string]resolvedNode) error {
 	rows, err := q.Query(ctx, `
-		select i.key, i.project_key, i.title, i.created_by, i.created_at, i.parent_key, change.actor, change.created_at
+		select i.key, i.project_key, i.title, i.status, i.created_by, i.created_at, i.parent_key, change.actor, change.created_at
 		from issues i
 		left join lateral (
 			select e.actor, e.created_at from events e
@@ -781,19 +791,19 @@ func loadIssueNodes(ctx context.Context, q Queryer, who model.Actor, _ string, _
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var key, project, title string
+		var key, project, title, status string
 		var createdBy, changedBy []byte
 		var createdAt time.Time
 		var changedAt *time.Time
 		var parentKey *string
-		if err := rows.Scan(&key, &project, &title, &createdBy, &createdAt, &parentKey, &changedBy, &changedAt); err != nil {
+		if err := rows.Scan(&key, &project, &title, &status, &createdBy, &createdAt, &parentKey, &changedBy, &changedAt); err != nil {
 			return fmt.Errorf("scan issue node: %w", err)
 		}
 		node := model.GraphNode{Kind: "issue", ID: key, IssueKey: new(key), Project: project, Ref: "dispatch://" + key, Parent: issueParent(parentKey)}
 		if err := setMadeAndChanged(&node, createdBy, createdAt, changedBy, changedAt, storedActor); err != nil {
 			return err
 		}
-		nodes[[2]string{"issue", key}] = resolvedNode{GraphNode: node, text: title}
+		nodes[[2]string{"issue", key}] = resolvedNode{GraphNode: node, text: title, status: status}
 	}
 	return rows.Err()
 }
