@@ -369,7 +369,7 @@ export function referenceStandIns({
         // The author's words before the reference are stood in for first, so the holder's tokens
         // are taken in the order the text holds them.
         held += ownStandIns(words.slice(at, one.start));
-        const { key, words: name } = rowReferenceWords(one, known, issue, edited);
+        const { key, words: name } = rowReferenceWords(one, known, new Map(), issue, edited);
         // Each word of the name a token as long as the word, with the name's own spaces between
         // them, so a cut falls between two of its words and inside none.
         held += (key === undefined ? name : `${key} ${name}`)

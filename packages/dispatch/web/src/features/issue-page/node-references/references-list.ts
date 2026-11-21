@@ -348,7 +348,7 @@ function namedWords(
     if ((known.names.get(one.reference) ?? "").trim() === "" && !isPartyRoute(one.route)) {
       written += unnamedWords(one.route);
     } else {
-      const named = rowReferenceWords(one, known.names, issue, known.edited);
+      const named = rowReferenceWords(one, known.names, new Map(), issue, known.edited);
       written += named.key === undefined ? named.words : `${named.key} ${named.words}`;
     }
     at = one.end;

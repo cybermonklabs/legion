@@ -1,11 +1,14 @@
 import { dispatchOrigins } from "../../api/origins";
+import { statusGlyphElement } from "../../components/status-glyph";
 import type { AgentText } from "../refs/AgentName";
+import { issueReferenceName } from "../refs/issue-reference-name";
 import { isPartyRoute } from "../refs/party-references";
 import { deletedLineText, editedName } from "../refs/post-marks";
 import type { KnownReferences } from "../refs/reference-names";
 import {
   buildDispatchReference,
   type DispatchReferenceRoute,
+  issueOfRoute,
   parseNodeReference,
   referenceHref,
 } from "../refs/routes";
@@ -19,10 +22,11 @@ import { documentWord } from "./node-row-chip";
  * A row names every reference in its words by the one rule every plain line names one by
  * (`refs/plain-text.tsx`'s `useReferenceNames`): from the page's one batched read of what the
  * tree's references point at (`GET /api/v1/reference-targets`, `useIssueTree.ts`), which the
- * page publishes (`refs/reference-names.tsx`) - an issue by its key and its title, anything else
- * by its target's own words, as every other surface of Dispatch draws a reference - and a party,
- * which that read is never asked for, by its own read. It asks the server nothing for a
- * reference the page reads. The link pass every other body runs reads one issue summary for
+ * page publishes (`refs/reference-names.tsx`) - an issue by its status mark and its key, with its
+ * title in its accessible name, as a rendered body draws one (`RefLink.tsx`), anything else by
+ * its target's own words - and a party, which that read is never asked for, by its own read. It
+ * asks the server nothing for a reference the page reads. The link pass every other body runs
+ * reads one issue summary for
  * each key and one item for each comment or ask a text cites (`RefLink.tsx`,
  * `useTextReferences.ts`), which on an issue of 73 comments was 19 requests of a first load R21
  * holds to 40.
@@ -258,6 +262,13 @@ export function rowReferences(
   return read.linked.filter((one) => !ambiguous.has(one.reference));
 }
 
+/** What a row draws one reference as (`rowReferenceWords`): its words, or, for an issue whose
+ *  name and status the page read, its key, drawn after the status mark, apart from its words,
+ *  the title, which the row draws in the reference's accessible name alone. */
+export type RowReferenceWords =
+  | { readonly key: undefined; readonly words: string }
+  | { readonly key: string; readonly status: string; readonly words: string };
+
 /**
  * The name each reference of `found` is drawn by (`rowReferenceWords`), by the one rule a row
  * and every plain line of the page name one by: a post the page read as deleted by its deleted
@@ -292,31 +303,42 @@ export function rowReferenceNames(
 
 /**
  * What a row draws a reference as, from `names`, the name each reference has as a link reads it
- * (`rowReferenceNames`): a whole document by the page's word for it,
- * which a chip draws in place of its name (decision 39) and which `names` holds for it instead -
- * the line the page's store projects beside its name (`KnownReferences.lines`, from
- * `target-naming.ts`'s `documentWord`) - or, until it has, the word the same rule gives it by its
+ * (`rowReferenceNames`), and `statuses`, each issue's status the same names answer
+ * (`ReferenceName.status`): a whole document by the page's word for it, which a chip draws in
+ * place of its name (decision 39) and which `names` holds for it instead - the line the page's
+ * store projects beside its name (`KnownReferences.lines`, from `target-naming.ts`'s
+ * `documentWord`) - or, until it has, the word the same rule gives it by its
  * address and `issue`, the issue the row belongs to (`node-row-chip.ts`'s `documentWord`); an
- * issue by its key, then its title; a party by the name its own read gives it; anything else as
- * a chip in place, by its target's own words cut as a tie's chip cuts them (`chipName`), then
- * ` · edited` where the read answered that the target's post was edited (`edited`,
- * `KnownReferences.edited`), after the cut as a link's title takes it (`editedName`), so no cut
- * takes the mark. A reference with no name - its target has not answered yet, or Dispatch
- * answered it has none - reads as the words its author wrote, as a link of any other body reads
- * until its title resolves (R8, issue page decision 350, which replaces decision 95's short
- * form).
+ * issue - its own address or a tab of its page (`issueOfRoute`) - by its status mark and its
+ * key, with its key, its status's words and its title its accessible name (`issueReferenceName`,
+ * INFRA-4009 R1 and R3), since a row opens no peek; the key, the status and the title each held
+ * apart; a party by the name its own read gives it; anything else as a chip in place, by its
+ * target's own words cut as a tie's chip cuts them (`chipName`), then ` · edited` where the read
+ * answered that the target's post was edited (`edited`, `KnownReferences.edited`), after the cut
+ * as a link's title takes it (`editedName`), so no cut takes the mark. A reference with no name -
+ * its target has not answered yet, or Dispatch answered it has none - reads as the words its
+ * author wrote, as a link of any other body reads until its title resolves (R8, issue page
+ * decision 350, which replaces decision 95's short form), and so does an issue whose status the
+ * read did not answer.
  */
 export function rowReferenceWords(
   one: Pick<RowReference, "reference" | "route" | "written">,
   names: ReadonlyMap<string, string>,
+  statuses: ReadonlyMap<string, string>,
   issue: string | undefined,
   edited: ReadonlySet<string> = NO_EDITED
-): { readonly key: string | undefined; readonly words: string } {
+): RowReferenceWords {
   const name = (names.get(one.reference) ?? "").replace(/\s+/gu, " ").trim();
   const word = documentWord(one.route, issue);
   if (word !== undefined) return { key: undefined, words: name === "" ? word : name };
   if (name === "") return { key: undefined, words: one.written };
-  if (one.route.kind === "issue") return { key: one.route.key, words: name };
+  const key = issueOfRoute(one.route);
+  if (key !== undefined) {
+    const status = statuses.get(one.reference);
+    return status === undefined
+      ? { key: undefined, words: one.written }
+      : { key, status, words: name };
+  }
   return {
     key: undefined,
     words: isPartyRoute(one.route)
@@ -337,46 +359,54 @@ const ROW_WRITTEN = "data-row-written";
  *  draws a link in a node's drawn words. */
 export const ROW_LINK = "underline decoration-page-bullet underline-offset-[3px]";
 
-/** Writes `element`'s words: an issue's key set apart from its title, as a link to an issue
- *  reads everywhere (`RefLink.tsx`). An element that already reads them is left as it is: only
- *  this writes a row's reference, so its words tell what it holds, and a pass whose names
- *  changed nothing writes nothing. `issue` is the issue the row belongs to. */
+/** Writes `element`'s words, and for an issue its status mark before its key, on one line, with
+ *  its key, its status's words and its title as its accessible name, as a link to an issue reads
+ *  everywhere (`RefLink.tsx`). The mark is the one every surface draws (`statusGlyphElement`). An
+ *  element that already reads them is left as it is: only this writes a row's reference, so a
+ *  mark and a name built from the same key, status and title tell it holds them, and a pass
+ *  whose names changed nothing writes nothing. `issue` is the issue the row belongs to. */
 function nameReference(
   element: HTMLElement,
   one: Pick<RowReference, "reference" | "route" | "written">,
   names: ReadonlyMap<string, string>,
+  statuses: ReadonlyMap<string, string>,
   issue: string | undefined,
   edited: ReadonlySet<string>
 ): void {
-  const { key, words } = rowReferenceWords(one, names, issue, edited);
-  if (key === undefined) {
-    if (element.textContent !== words) element.textContent = words;
+  const drawn = rowReferenceWords(one, names, statuses, issue, edited);
+  const marked = element.querySelector("svg[data-status-glyph]") !== null;
+  if (drawn.key === undefined) {
+    if (marked || element.textContent !== drawn.words) element.textContent = drawn.words;
+    element.removeAttribute("aria-label");
     return;
   }
-  const title = words === "" ? "" : ` ${words}`;
-  if (element.textContent === `${key}${title}`) return;
-  const strong = document.createElement("span");
-  strong.className = "font-semibold whitespace-nowrap";
-  strong.textContent = key;
-  element.replaceChildren(strong, title);
+  const label = issueReferenceName(drawn.key, drawn.status, drawn.words);
+  if (marked && element.getAttribute("aria-label") === label) return;
+  const line = document.createElement("span");
+  line.className = "whitespace-nowrap";
+  line.append(statusGlyphElement(document, drawn.status), " ", drawn.key);
+  element.replaceChildren(line);
+  element.setAttribute("aria-label", label);
 }
 
 /**
  * The row's own pass over words a reading painted into `root` (`RowText.tsx`): every reference
  * its text holds outside a link and outside code becomes a link to its target - a person, whom
- * no page shows, words with no link (R5) - named from `names` and marked from `edited`
- * (`rowReferenceWords`), and a reference an earlier pass made takes the name it has come to have
- * since. A bare key is read as one only where it is among `issues`, the keys the page's batched
- * read named an issue for. `issue` is the issue the row belongs to, whose spec a chip in place
- * names as the Spec. A reference in `ambiguous` links nothing (`rowReferences`), and one an
- * earlier pass made for a reference the read has answered ambiguous since is put back as the
- * words it was made over, so it is drawn as written. Out of the tab order, as everything inside
- * a row is (R9). Run again after every paint and whenever `names`, `issues`, `issue`,
- * `ambiguous` or `edited` changes; it finds nothing to do twice.
+ * no page shows, words with no link (R5) - named from `names` and `statuses` and marked from
+ * `edited` (`rowReferenceWords`), and a reference an earlier pass made takes the name and the
+ * status it has come to have since. A bare key is read as one only where it is among `issues`,
+ * the keys the page's batched read named an issue for. `issue` is the issue the row belongs to,
+ * whose spec a chip in place names as the Spec. A reference in `ambiguous` links nothing
+ * (`rowReferences`), and one an earlier pass made for a reference the read has answered
+ * ambiguous since is put back as the words it was made over, so it is drawn as written. Out of
+ * the tab order, as everything inside a row is (R9). Run again after every paint and whenever
+ * `names`, `statuses`, `issues`, `issue`, `ambiguous` or `edited` changes; it finds nothing to
+ * do twice.
  */
 export function linkRowReferences(
   root: HTMLElement,
   names: ReadonlyMap<string, string>,
+  statuses: ReadonlyMap<string, string>,
   issues: readonly string[],
   issue: string | undefined,
   ambiguous: ReadonlySet<string> = NO_AMBIGUOUS,
@@ -391,7 +421,7 @@ export function linkRowReferences(
     }
     const route = parseNodeReference(reference);
     if (route !== undefined) {
-      nameReference(element, { reference, route, written }, names, issue, edited);
+      nameReference(element, { reference, route, written }, names, statuses, issue, edited);
     }
   }
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
@@ -419,7 +449,7 @@ export function linkRowReferences(
       }
       element.setAttribute(ROW_REFERENCE, one.reference);
       element.setAttribute(ROW_WRITTEN, one.written);
-      nameReference(element, one, names, issue, edited);
+      nameReference(element, one, names, statuses, issue, edited);
       pieces.push(element);
       at = one.end;
     }

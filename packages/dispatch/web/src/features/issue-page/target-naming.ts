@@ -252,12 +252,19 @@ export function treeContext(reads: IssueTreeReads): TreeContext {
  * every surface beside the tree to name them by (`refs/reference-names.tsx`), each read by the
  * rule a chip naming the target is named by (`treeContext`), so a link and a chip naming one
  * target never disagree, save that a chip draws the page's word for a whole document in place
- * of its name (`ReferenceNameReading.chipWord`): the chip of each answered target, named by
- * `chipNaming`.
+ * of its name (`ReferenceNameReading.chipWord`): the chip of each answered target, and the
+ * status the read answered for it, named by `chipNaming`.
  */
 export function targetNaming(reads: IssueTreeReads): Omit<PublishedReferences, "asked"> {
   const context = treeContext(reads);
-  return chipNaming((reads.targets ?? []).map((target) => context.chipOf(target.ref)));
+  const statuses = new Map<string, string>();
+  for (const target of reads.targets ?? []) {
+    if (target.status !== undefined) statuses.set(target.ref, target.status);
+  }
+  return chipNaming(
+    (reads.targets ?? []).map((target) => context.chipOf(target.ref)),
+    statuses
+  );
 }
 
 /** What the page publishes of the batched name read until it answers: no target read, and the
@@ -273,11 +280,16 @@ export const NO_TARGET_NAMING: Omit<PublishedReferences, "asked"> = {
   unnamed: new Set(),
 };
 
+/** No status answered: what a caller that names chips with no batched read beside them passes. */
+const NO_STATUSES: ReadonlyMap<string, string> = new Map();
+
 /**
  * How the page names each target the batched reference read answered, by the chip naming it
- * (`targetNaming`), under the chip's own reference (`NodeChip.ref`). Each reference is in one of
- * the four - `readings`, `ambiguous`, `gone`, `unnamed` - read from its chip in one walk, so the
- * four cannot disagree, and the marks of a named post are read in the same walk.
+ * (`targetNaming`), under the chip's own reference (`NodeChip.ref`), and the status the read
+ * answered for each issue among them (`statuses`, by the same reference). Each reference is in
+ * one of the four - `readings`, `ambiguous`, `gone`, `unnamed` - read from its chip in one walk,
+ * so the four cannot disagree, and the marks of a named post and the status of a named issue are
+ * read in the same walk.
  *
  * - **`readings`**: how each target that something answers to now is named, by its address: the
  *   reading of a chip naming it (`NodeChip.reading`), which the store projects.
@@ -300,18 +312,24 @@ export const NO_TARGET_NAMING: Omit<PublishedReferences, "asked"> = {
  *   line. A row's words draw that line in the deleted line's italic and name its actor as the
  *   page names an author, where the published name holds the actor as no registry knows it
  *   (`RowText.tsx`, INFRA-1196's decision 342); every other link draws the published name.
+ * - **`statuses`**: each named issue's status as the read answered it, by its address, which the
+ *   mark beside a reference to it draws (INFRA-4009 R2).
  *
  * Every reference in `edited` and in `deleted` is in `readings`: a target with no name takes no
  * mark, and a block of a deleted post is gone. None is in both `edited` and `deleted`: a deleted
  * post's chip carries no edit.
  */
-export function chipNaming(chips: Iterable<NodeChip>): Omit<PublishedReferences, "asked"> {
+export function chipNaming(
+  chips: Iterable<NodeChip>,
+  statuses: ReadonlyMap<string, string> = NO_STATUSES
+): Omit<PublishedReferences, "asked"> {
   const ambiguous = new Set<string>();
   const deleted = new Map<string, PostDeletion>();
   const edited = new Set<string>();
   const gone = new Set<string>();
   const unnamed = new Set<string>();
   const readings = new Map<string, ReferenceNameReading>();
+  const named = new Map<string, string>();
   for (const chip of chips) {
     if (chip.ambiguous === true) ambiguous.add(chip.ref);
     else if (chip.gone) gone.add(chip.ref);
@@ -321,9 +339,11 @@ export function chipNaming(chips: Iterable<NodeChip>): Omit<PublishedReferences,
       if (chip.editedAt !== undefined) edited.add(chip.ref);
       const deletion = postDeletion({ deleted_at: chip.deletedAt, deleted_by: chip.deletedBy });
       if (deletion !== null) deleted.set(chip.ref, deletion);
+      const status = statuses.get(chip.ref);
+      if (status !== undefined) named.set(chip.ref, status);
     }
   }
-  return { ambiguous, deleted, edited, gone, readings, unnamed };
+  return { ambiguous, deleted, edited, gone, readings, statuses: named, unnamed };
 }
 
 /**

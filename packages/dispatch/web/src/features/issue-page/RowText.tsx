@@ -18,7 +18,7 @@ import { useLoadedEngine } from "../refs/parsed-references";
 import { isPlainClick } from "../refs/picture-lightbox";
 import { useReferenceNames } from "../refs/plain-text";
 import { useKnownReferences } from "../refs/reference-names";
-import { parseNodeReference } from "../refs/routes";
+import { issueOfRoute, parseNodeReference } from "../refs/routes";
 import type { TextSource } from "../refs/text-references";
 import { wordsOf } from "../refs/tree-fragment";
 import { joinSplitLinks } from "./joined-links";
@@ -52,8 +52,9 @@ import { titleReading } from "./statement-rules";
  * of an issue that exists - is a link to its target, and a person words with no link (R5), named
  * by the one rule every plain line of a record names a reference by (`useRowNames`): from the
  * page's one batched read of what its references point at, which the page publishes
- * (`refs/reference-names.tsx`), and a party by its own read. An issue reads as its key and
- * title, and a block or a document as a chip in place, named as a tie's chip is, in the plain
+ * (`refs/reference-names.tsx`), and a party by its own read. An issue reads as its status mark
+ * and its key, its title in its accessible name, since a row opens no peek, and a block or a
+ * document as a chip in place, named as a tie's chip is, in the plain
  * words the shared projection reads a name to (`target-naming.ts`'s `treeContext`, part G's R4),
  * so a numbered step keeps its number (decisions 66 and 88). A short reference that two or more
  * targets answer to names no one of them: the page publishes it as ambiguous, apart from the
@@ -182,6 +183,9 @@ interface RowNames {
   /** The name each reference is drawn by, an issue's title apart from its key, and a block's
    *  first block of words, which a chip in place names it by (`rowReferenceWords`). */
   readonly names: ReadonlyMap<string, string>;
+  /** Each issue's status, whose mark a row draws before its key: the page's batched read's, or
+   *  the issue's own read's where the page read none (`ReferenceName.status`). */
+  readonly statuses: ReadonlyMap<string, string>;
   /** The reads of the references the page reads no name for, which draw nothing. */
   readonly reads: ReactNode;
 }
@@ -192,7 +196,9 @@ interface RowNames {
  * reference in the same words: the name the page published from its batched read, and a party's
  * own read, by the issue the record is on (`issue`), where a role is read. The page's names are
  * read once for each of its answers and shared by every row. An issue's name is its title, which
- * a row draws apart from its key. A block and a whole document are drawn as chips in place,
+ * a row draws in its accessible name beside its status's words, and its status, which the page's
+ * batched read answers beside the name, or the issue's own read where the page read none, is
+ * drawn as its mark before its key. A block and a whole document are drawn as chips in place,
  * named as a tie's chip names them, by the line the page's store projects beside the name
  * (`KnownReferences.lines`): a block by the first block of its words that holds any, and a
  * document by the page's word for it alone, since a chip never draws a document's name, which a
@@ -231,6 +237,16 @@ function useRowNames(words: string, issue: string | undefined): RowNames {
       ),
     [author, deletions, found, issue, lines, named]
   );
+  // Each issue's status, as the same names answer it beside the name (`ReferenceName.status`).
+  const statuses = useMemo(() => {
+    const byStatus = new Map<string, string>();
+    for (const one of found) {
+      const status =
+        documentWord(one.route, issue) === undefined ? named.get(one.reference)?.status : undefined;
+      if (status !== undefined) byStatus.set(one.reference, status);
+    }
+    return byStatus;
+  }, [found, issue, named]);
   const deleted = useMemo(
     () => new Set(found.map((one) => one.reference).filter((one) => deletions.has(one))),
     [deletions, found]
@@ -239,13 +255,15 @@ function useRowNames(words: string, issue: string | undefined): RowNames {
     () =>
       found
         .map((one) => {
-          const { key, words: name } = rowReferenceWords(one, names, issue, edited);
-          return `${key ?? ""} ${name}`;
+          const drawn = rowReferenceWords(one, names, statuses, issue, edited);
+          return drawn.key === undefined
+            ? ` ${drawn.words}`
+            : `${drawn.key} ${drawn.status} ${drawn.words}`;
         })
         .join("\n"),
-    [edited, found, issue, names]
+    [edited, found, issue, names, statuses]
   );
-  return { ambiguous, deleted, drawn, edited, issues, names, reads };
+  return { ambiguous, deleted, drawn, edited, issues, names, reads, statuses };
 }
 
 /** Calls `onRedrawn` after each commit, past the first, in which `drawn`, the words a row's
@@ -533,7 +551,10 @@ function DrawnText({
   // excerpt, or plain words with its link targets left out (`TreeNode.text`).
   const words = useMemo(() => wordsOf(tree), [tree]);
   const issue = source?.issue;
-  const { ambiguous, deleted, drawn, edited, issues, names, reads } = useRowNames(words, issue);
+  const { ambiguous, deleted, drawn, edited, issues, names, reads, statuses } = useRowNames(
+    words,
+    issue
+  );
   // After every paint of the reading, and again when the references take their names. The
   // row's pass takes its links out of the tab order as it makes them; a view with tab stops
   // puts them back.
@@ -543,11 +564,13 @@ function DrawnText({
     dropDirectiveLines(element);
     // A link whose words carry a mark is drawn as one anchor (decision 407).
     joinSplitLinks(element);
-    linkRowReferences(element, names, issues, issue, ambiguous, edited);
+    linkRowReferences(element, names, statuses, issues, issue, ambiguous, edited);
     for (const anchor of element.querySelectorAll<HTMLAnchorElement>("a[data-row-reference]")) {
       const reference = anchor.getAttribute("data-row-reference") ?? "";
       const route = parseNodeReference(reference);
-      if (route !== undefined && route.kind !== "issue") anchor.setAttribute(ROW_CHIP, "");
+      if (route !== undefined && issueOfRoute(route) === undefined) {
+        anchor.setAttribute(ROW_CHIP, "");
+      }
       // A deleted post's line is in the deleted line's italic, as a link to it is (`RefLink`).
       if (deleted.has(reference)) {
         anchor.classList.add("italic");
@@ -558,7 +581,7 @@ function DrawnText({
       }
       if (tabStops) anchor.removeAttribute("tabindex");
     }
-  }, [ambiguous, deleted, edited, issue, issues, names, tabStops]);
+  }, [ambiguous, deleted, edited, issue, issues, names, statuses, tabStops]);
   useLayoutEffect(link, [link]);
   useRedrawn(drawn, onRedrawn);
   useOutOfTabOrder(box, !tabStops, { keepScrollers: focused });
