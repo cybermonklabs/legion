@@ -138,6 +138,11 @@ export function standsFailed(state: {
 
 export interface ReferenceTarget {
   readonly title: string | undefined;
+  /** An issue's status, for a reference to the issue itself (an `issue` route), from the same
+   *  summary read its title comes from (`issueSummaryQuery`), which an event moving the title or
+   *  the status reads again: what its status mark draws. Undefined while loading and for every
+   *  other target, a document of the issue among them. */
+  readonly status: string | undefined;
   /** What the target says, as its author wrote it (Markdown): a message's body, a document's
    *  text. `undefined` while loading or for a target with nothing to say. */
   readonly description: string | undefined;
@@ -164,8 +169,10 @@ export interface ReferenceTarget {
   readonly known: boolean;
 }
 
-/** What each kind shows of itself, without the marks and status assigned once at the return. */
-type ShownTarget = Omit<ReferenceTarget, "deleted" | "edited" | "missing" | "known">;
+/** What a target shows of itself, which each kind reads its own way, without the post's marks,
+ *  `missing`, `known` and `status`, which are answered once for every kind at the return
+ *  (`useReferenceTarget`). */
+type ShownTarget = Omit<ReferenceTarget, "deleted" | "edited" | "missing" | "known" | "status">;
 
 /** How much of a target's own text becomes a reference link's title: an ask's question, a
  *  comment's body. Long enough to recognise, short enough for a link inside a sentence. */
@@ -1091,12 +1098,14 @@ export function useReferenceTarget(
     };
   }
   // Only a session can exist with no title of its own: every other target's title says it does.
+  // Only an issue has a status of its own.
   return {
     ...shown,
     deleted,
     edited,
     missing,
     known: kind === "session" && sessionKnown && sessionTitle === undefined,
+    status: route?.kind === "issue" ? issue?.status : undefined,
   };
 }
 

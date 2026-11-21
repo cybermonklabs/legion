@@ -10,7 +10,9 @@ import {
 import { type ReactNode, useContext, useLayoutEffect, useState } from "react";
 
 import { dispatchOrigins, hereHref } from "../../api/origins";
+import { StatusGlyph } from "../../components/StatusGlyph";
 import { borderDefault } from "../../theme/classes";
+import { issueReferenceName } from "./issue-reference-name";
 import { isPartyRoute } from "./party-references";
 import { useReferenceHref, useReferenceLabel, useReferenceTarget } from "./reference-target";
 import {
@@ -95,13 +97,22 @@ export interface ReferenceLinking {
  * answered does not exist is its words with no link at all (R8), as the document editor draws
  * it: the element that is its link (`anchor`) stops being one (`unlinkMissingReference`).
  *
+ * An issue is named by its status mark and its key, on one line, and never by its title
+ * (INFRA-4009 R1): the title is in the peek that opens on the link (`RefPreview`) and in the
+ * accessible name its link (`anchor`) carries, the key, the status's words and the title
+ * (`issueReferenceName`, R3). A link to an issue whose words its author wrote draws the
+ * mark before those words (R4), and its name is the mark's and the words'. The mark comes with
+ * the issue's summary, so until that is read, and for an issue that does not exist, the words
+ * the writer wrote stand with no mark; it follows the status as an event reads the summary
+ * again (R2).
+ *
  * A search hit's marks follow the same rule (`marked`). Wherever the words are drawn, the server's
- * marks stay on them exactly as it sent them; only a title drawn in their place is marked, whole,
+ * marks stay on them exactly as it sent them; only a name drawn in their place is marked, whole,
  * since none of its characters is one the server matched. A late answer moves them either way:
- * the words keep their marks while the title loads, the title is marked whole once it comes, and
+ * the words keep their marks while the name loads, the name is marked whole once it comes, and
  * the words have their marks back when the target turns out not to exist. Words formatted in part
  * are their author's and stay in the anchor as the paint drew them, with their formatting and the
- * server's marks (`wordsKept`), so it draws none of them.
+ * server's marks (`wordsKept`), so it draws none of them, only an issue's mark before them.
  *
  * Before the words goes the picture's thumbnail when the reference names an image artifact. It
  * shows no document text, so it reads none. A thumbnail the browser cannot draw (a pinned
@@ -132,7 +143,7 @@ export function RefLink({
   wordsKept?: boolean;
 }): ReactNode {
   const target = useReferenceTarget(route, { text: false });
-  const { known, missing, picture } = target;
+  const { known, missing, picture, status, title } = target;
   // A link whose words its author wrote keeps them; every other reads by the naming rule
   // (`useReferenceLabel`).
   const label = useReferenceLabel(route, target);
@@ -155,14 +166,39 @@ export function RefLink({
   const [failedPicture, setFailedPicture] = useState<string>();
   // Until the target answers, for an issue the reader cannot read, for a target that does not
   // exist and for a link whose words its author wrote, the words the author wrote stand.
+  const issueStatus =
+    route.kind === "issue" && !missing && title !== undefined ? status : undefined;
   const named =
     reads === "words" || missing
       ? undefined
       : reads === "mention"
         ? mentionDrawn({ known, title: label.text }, shortForm(route))
-        : label.text === undefined
-          ? undefined
-          : drawnName(route, label.text, label.deleted);
+        : route.kind === "issue"
+          ? issueStatus === undefined
+            ? undefined
+            : route.key
+          : label.text === undefined
+            ? undefined
+            : drawnName(label.text, label.deleted);
+  // A bare issue reference draws its title nowhere, so its element carries it in its name.
+  const issueName =
+    route.kind !== "issue" || issueStatus === undefined || named === undefined || title === undefined
+      ? undefined
+      : issueReferenceName(route.key, issueStatus, title);
+  useLayoutEffect(() => {
+    if (anchor === undefined || issueName === undefined) {
+      return;
+    }
+    anchor.setAttribute("aria-label", issueName);
+    return () => anchor.removeAttribute("aria-label");
+  }, [anchor, issueName]);
+  const words = wordsKept ? null : named === undefined ? (
+    markedWords(text, marked)
+  ) : marked.length > 0 ? (
+    <SearchMark>{named}</SearchMark>
+  ) : (
+    named
+  );
   return (
     <>
       {picture === undefined || picture === failedPicture ? null : (
@@ -176,31 +212,30 @@ export function RefLink({
           />{" "}
         </>
       )}
-      {wordsKept ? null : named === undefined ? (
-        markedWords(text, marked)
-      ) : marked.length > 0 ? (
-        <SearchMark>{named}</SearchMark>
+      {issueStatus === undefined ? (
+        words
+      ) : named === undefined ? (
+        <>
+          <StatusGlyph status={issueStatus} /> {words}
+        </>
       ) : (
-        named
+        <span className="whitespace-nowrap">
+          <StatusGlyph status={issueStatus} /> {words}
+        </span>
       )}
     </>
   );
 }
 
-/** The name a reference standing as its own words draws in place of them once its label
- *  resolved: an issue as its key then its title, as the project's issues table writes a key
- *  beside one (`project/IssuesTable.tsx`), so the link's accessible name is `CORE-12 Fix the
- *  thing`; a deleted post's line in the deleted line's italic (`DeletedBody`), inside the
- *  anchor, so the link stays visible, hoverable and clickable; anything else as its label. */
-function drawnName(route: DispatchReferenceRoute, label: string, deleted: boolean): ReactNode {
+/** The name a reference standing as its own words, other than an issue, draws in place of them
+ *  once its label resolved: a deleted post's line in the deleted line's italic (`DeletedBody`),
+ *  inside the anchor, so the link stays visible, hoverable and clickable; anything else as its
+ *  label. */
+function drawnName(label: string, deleted: boolean): ReactNode {
   return deleted ? (
     <span className="italic" data-post-deleted="">
       {label}
     </span>
-  ) : route.kind === "issue" ? (
-    <>
-      <span className="font-semibold whitespace-nowrap">{route.key}</span> {label}
-    </>
   ) : (
     label
   );
