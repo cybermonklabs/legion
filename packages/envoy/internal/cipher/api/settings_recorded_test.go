@@ -42,6 +42,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/backends"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
+	"github.com/sjawhar/envoy/internal/cipher/settingsfields"
 )
 
 // TestSettingsRecordedOnMain: GET /v1/settings for a broker on AWS Secrets Manager and for one on
@@ -72,8 +73,11 @@ func TestSettingsRecordedOnMain(t *testing.T) {
 				t.Fatal(err)
 			}
 			mux := http.NewServeMux()
-			api.Register(mux, api.Deps{SecretsStore: b.Name(), SecretsPrefix: cfg.Prefix(), SettingsFields: cfg.Settings(),
-				GoogleExchangeAudience: "agent-secrets-vm", Machine: judged})
+			fields := cfg.Settings()
+			if err := settingsfields.Merge(fields, map[string]string{"google_exchange_audience": "agent-secrets-vm"}); err != nil {
+				t.Fatal(err)
+			}
+			api.Register(mux, api.Deps{SecretsStore: b.Name(), SecretsPrefix: cfg.Prefix(), SettingsFields: fields, Machine: judged})
 			srv := httptest.NewServer(mux)
 			t.Cleanup(srv.Close)
 			resp, err := http.Get(srv.URL + "/v1/settings")
