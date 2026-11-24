@@ -34,6 +34,7 @@ import (
 	"github.com/nats-io/nkeys"
 
 	"github.com/sjawhar/envoy/internal/cipher/config"
+	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/natscallout"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -51,6 +52,15 @@ import (
 // that presents a service's user and password, the keeper's probe dials among them, and may be
 // called by several at once.
 type Verifier func(ctx context.Context, raw string) (account string, google bool, issued, expiry time.Time, err error)
+
+// The kinds of account a service's platform identity token names, as the broker's settings spell
+// them: a Kubernetes service account's subject, or a Google account's address. They are spelled
+// here rather than taken from a provider package, which only the identity registries name
+// (identity/boot's TestEachProviderStaysInItsPackage).
+const (
+	kubernetesAccountKind identity.Kind = "kubernetes"
+	googleAccountKind     identity.Kind = "google"
+)
 
 // Hub is a NATS server running in the test process with the real auth service in front of it
 // (Start): every client that is not one of the server's two static users is admitted, or refused,
@@ -133,11 +143,19 @@ func Start(t testing.TB, services string, verify Verifier) *Hub {
 		},
 	}
 	h.deps = natscallout.Deps{
-		ServiceToken: func(ctx context.Context, raw string) (string, bool, time.Time, time.Time, error) {
+		ServiceToken: func(ctx context.Context, raw string) (identity.Caller, error) {
 			h.mu.Lock()
 			h.tokens = append(h.tokens, raw)
 			h.mu.Unlock()
-			return verify(ctx, raw)
+			account, google, issued, expiry, err := verify(ctx, raw)
+			if err != nil {
+				return identity.Caller{}, err
+			}
+			kind := kubernetesAccountKind
+			if google {
+				kind = googleAccountKind
+			}
+			return identity.Caller{Account: identity.Account{Kind: kind, Address: account}, IssuedAt: issued, Expiry: expiry}, nil
 		},
 		Log:     slog.New(slog.NewTextHandler(log, nil)),
 		Metrics: natscallout.NewMetrics(registry),

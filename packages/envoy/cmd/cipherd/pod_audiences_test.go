@@ -21,6 +21,9 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest/podclient"
 	"github.com/sjawhar/envoy/internal/cipher/config"
+	"github.com/sjawhar/envoy/internal/cipher/identity"
+	identityboot "github.com/sjawhar/envoy/internal/cipher/identity/boot"
+	"github.com/sjawhar/envoy/internal/cipher/natscallout"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
@@ -521,12 +524,13 @@ func TestTheBrokerBinaryRefusesAPodAudienceListAtStart(t *testing.T) {
 // TestTheBrokerBuildsOnePodVerifierForTheListAndKeepsTheNATSAudienceApart: with
 // BROKER_K8S_OIDC_AUDIENCE listing two audiences and the NATS auth service on, the boot reads the
 // cluster issuer's key set once, through the broker's own issuerKeys, and builds every verifier of
-// the cluster's tokens on that one set (found.K8sKeys), which the issuer then serves once for all
-// of them: the pod verifier takes a token of each listed audience and refuses one of the NATS
-// audience, and the NATS auth service's verifier (natsCalloutBoot's PlatformTokens), which
-// holdRoutes hands the NATS writer hold as its operator's token check, refuses a token of each
-// listed audience and takes one of its own. With neither BROKER_K8S_OIDC_ISSUER nor
-// BROKER_K8S_OIDC_AUDIENCE the boot reads no key set and builds no pod verifier.
+// the cluster's tokens on that one set, which the issuer then serves once for all of them: the pod
+// verifier (the identity registry's, identityboot.Open) takes a token of each listed audience and
+// refuses one of the NATS audience, and the NATS auth service's verifier (the registry's NATS
+// callers, natscallout.PlatformTokens), which holdRoutes hands the NATS writer hold as its
+// operator's token check, refuses a token of each listed audience and takes one of its own. With
+// neither BROKER_K8S_OIDC_ISSUER nor BROKER_K8S_OIDC_AUDIENCE the boot reads no key set and builds
+// no pod verifier.
 func TestTheBrokerBuildsOnePodVerifierForTheListAndKeepsTheNATSAudienceApart(t *testing.T) {
 	const operatorAccount = "system:serviceaccount:envoy-operator:envoy-operator"
 	cluster := oidctest.New(t)
@@ -562,46 +566,43 @@ func TestTheBrokerBuildsOnePodVerifierForTheListAndKeepsTheNATSAudienceApart(t *
 	t.Run("two listed audiences beside the NATS auth service", func(t *testing.T) {
 		asked, read = nil, nil
 		cfg := load(t, []string{"BROKER_K8S_OIDC_ISSUER=" + cluster.URL(), "BROKER_K8S_OIDC_AUDIENCE=" + podAudienceList}, nats)
-		found, err := discoverVerifiers(t.Context(), cfg, readKeys)
+		identities, err := identityboot.Open(t.Context(), cfg, identityboot.KeysFunc(readKeys))
 		if err != nil {
 			t.Fatal(err)
 		}
-		tokens, err := natsCalloutBoot(t.Context(), cfg, found, readKeys)
-		if err != nil {
-			t.Fatal(err)
+		tokens := natscallout.PlatformTokens{Verifiers: identities.Registry.Callers(identity.UseNATS)}
+		if !slices.Equal(asked, []string{cluster.URL()}) || read == nil {
+			t.Fatalf("the boot read the key sets of %v and the set it answered is %p, want the cluster's issuer read once", asked, read)
 		}
-		if !slices.Equal(asked, []string{cluster.URL()}) || found.K8sKeys == nil || found.K8sKeys != read {
-			t.Fatalf("the boot read the key sets of %v and holds %p as the cluster's, want the cluster's issuer read once and the set it answered, %p", asked, found.K8sKeys, read)
-		}
-		if found.Pod == nil || tokens.K8s == nil {
-			t.Fatalf("the boot built pod verifier %#v and NATS verifier %#v, want both", found.Pod, tokens.K8s)
+		if identities.Pods == nil || len(tokens.Verifiers) == 0 {
+			t.Fatalf("the boot built pod verifier %#v and %d NATS verifiers, want both", identities.Pods, len(tokens.Verifiers))
 		}
 		hold := holdRoutes(cfg, &store.Store{}, "public", cfg.NATS.Services, tokens, nil)
-		if hold.OperatorToken == nil || hold.OperatorAccount != operatorAccount {
-			t.Fatalf("the NATS writer hold was handed the operator %q and a token check %v, want %s with the NATS auth service's", hold.OperatorAccount, hold.OperatorToken != nil, operatorAccount)
+		if hold.OperatorToken == nil || hold.OperatorAccount.Address != operatorAccount {
+			t.Fatalf("the NATS writer hold was handed the operator %q and a token check %v, want %s with the NATS auth service's", hold.OperatorAccount.Address, hold.OperatorToken != nil, operatorAccount)
 		}
 		mint := func(audience string) string {
 			return clusterToken(t, cluster, key, operatorAccount, audience, "", false)
 		}
 		for _, audience := range listedPodAudiences {
-			if claims, err := found.Pod.VerifyAccount(t.Context(), mint(audience)); err != nil || claims.Subject != operatorAccount {
+			if claims, err := identities.Pods.VerifyAccount(t.Context(), mint(audience)); err != nil || claims.Subject != operatorAccount {
 				t.Errorf("the pod verifier answered a token of the listed audience %s %+v, %v; want %s's claims", audience, claims, err, operatorAccount)
 			}
-			if _, _, _, _, err := tokens.Verify(t.Context(), mint(audience)); !errors.Is(err, oidc.ErrAudience) {
+			if _, err := tokens.Verify(t.Context(), mint(audience)); !errors.Is(err, oidc.ErrAudience) {
 				t.Errorf("the NATS auth service's verifier answered a token of the listed audience %s %v, want oidc.ErrAudience", audience, err)
 			}
-			if _, _, _, _, err := hold.OperatorToken(t.Context(), mint(audience)); !errors.Is(err, oidc.ErrAudience) {
+			if _, err := hold.OperatorToken(t.Context(), mint(audience)); !errors.Is(err, oidc.ErrAudience) {
 				t.Errorf("the NATS writer hold's token check answered a token of the listed audience %s %v, want oidc.ErrAudience", audience, err)
 			}
 		}
-		if _, err := found.Pod.VerifyAccount(t.Context(), mint(natsAudience)); !errors.Is(err, oidc.ErrAudience) {
+		if _, err := identities.Pods.VerifyAccount(t.Context(), mint(natsAudience)); !errors.Is(err, oidc.ErrAudience) {
 			t.Errorf("the pod verifier answered a token of the NATS audience %s %v, want oidc.ErrAudience", natsAudience, err)
 		}
-		if account, _, _, _, err := tokens.Verify(t.Context(), mint(natsAudience)); err != nil || account != operatorAccount {
-			t.Errorf("the NATS auth service's verifier answered a token of its own audience %q, %v; want %s", account, err, operatorAccount)
+		if caller, err := tokens.Verify(t.Context(), mint(natsAudience)); err != nil || caller.Account.Address != operatorAccount {
+			t.Errorf("the NATS auth service's verifier answered a token of its own audience %q, %v; want %s", caller.Account.Address, err, operatorAccount)
 		}
-		if account, _, _, _, err := hold.OperatorToken(t.Context(), mint(natsAudience)); err != nil || account != operatorAccount {
-			t.Errorf("the NATS writer hold's token check answered a token of the NATS audience %q, %v; want %s", account, err, operatorAccount)
+		if caller, err := hold.OperatorToken(t.Context(), mint(natsAudience)); err != nil || caller.Account.Address != operatorAccount {
+			t.Errorf("the NATS writer hold's token check answered a token of the NATS audience %q, %v; want %s", caller.Account.Address, err, operatorAccount)
 		}
 		if discovery, sets := cluster.DiscoveryRequests(), cluster.JWKSFetches(); discovery != 1 || sets != 1 {
 			t.Errorf("the issuer served %d discovery documents and %d key sets, want one of each: every verifier reads the one key set the boot read", discovery, sets)
@@ -610,12 +611,12 @@ func TestTheBrokerBuildsOnePodVerifierForTheListAndKeepsTheNATSAudienceApart(t *
 
 	t.Run("neither setting", func(t *testing.T) {
 		asked, read = nil, nil
-		found, err := discoverVerifiers(t.Context(), load(t), readKeys)
+		identities, err := identityboot.Open(t.Context(), load(t), identityboot.KeysFunc(readKeys))
 		if err != nil {
 			t.Fatal(err)
 		}
-		if found.Pod != nil || found.K8sKeys != nil || len(asked) != 0 {
-			t.Fatalf("with neither setting the boot read the key sets of %v and built pod verifier %#v on %p, want none", asked, found.Pod, found.K8sKeys)
+		if identities.Pods != nil || len(asked) != 0 {
+			t.Fatalf("with neither setting the boot read the key sets of %v and built pod verifier %#v, want none", asked, identities.Pods)
 		}
 	})
 }

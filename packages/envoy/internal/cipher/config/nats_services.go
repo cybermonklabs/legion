@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/api"
+	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/natsgrant"
 )
@@ -57,11 +58,9 @@ type NATSService struct {
 	// and its inbox prefix (natsgrant.EdgeInboxPrefix); required for those four kinds and refused
 	// for the others.
 	MachineID string
-	// Account is the platform account whose token the service presents: a ServiceAccount
-	// subject, or a Google account address.
-	Account string
-	// Google is whether Account is a Google service account.
-	Google bool
+	// Account is the platform account whose token the service presents, with its kind: a
+	// ServiceAccount subject, or a Google account address.
+	Account identity.Account
 	// AllProjects is the grant whole; otherwise the projects come from the broker's exchange
 	// list for Account, but for an edge listener, whose projects are Projects.
 	AllProjects bool
@@ -78,7 +77,7 @@ func (s NATSService) Name() string {
 	if s.MachineID != "" {
 		return string(s.Kind) + "/" + s.MachineID
 	}
-	return string(s.Kind) + "/" + s.Account
+	return string(s.Kind) + "/" + s.Account.Address
 }
 
 // noMachineID is how an entry writes a kind that takes no machine id, and allProjectsScope and
@@ -119,13 +118,13 @@ func ParseNATSServices(raw string) ([]NATSService, error) {
 		if err != nil {
 			return nil, err
 		}
-		if other, twice := seen[entry.Account]; twice {
-			return nil, fmt.Errorf("%s names the account %s in both %q and %q; one account connects as one service, so name it once", NATSServicesVariable, entry.Account, other, text)
+		if other, twice := seen[entry.Account.Address]; twice {
+			return nil, fmt.Errorf("%s names the account %s in both %q and %q; one account connects as one service, so name it once", NATSServicesVariable, entry.Account.Address, other, text)
 		}
 		if other, twice := kinds[entry.Kind]; twice && onlyOne(entry.Kind) {
 			return nil, fmt.Errorf("%s lists a second %s entry, %q, beside %q; a deployment has one %s identity, so list one", NATSServicesVariable, entry.Kind, text, other, entry.Kind)
 		}
-		seen[entry.Account] = text
+		seen[entry.Account.Address] = text
 		kinds[entry.Kind] = text
 		services = append(services, entry)
 	}
@@ -193,7 +192,7 @@ func parseNATSService(text string) (NATSService, error) {
 	if err != nil {
 		return NATSService{}, err
 	}
-	entry.Account, entry.Google = parsed.Address, parsed.Google
+	entry.Account = parsed
 	return entry, nil
 }
 
@@ -220,7 +219,7 @@ func (n NATSCallout) EdgeListeners() []api.EdgeListener {
 	var edges []api.EdgeListener
 	for _, entry := range n.Services {
 		if entry.Kind == NATSEdgeListener {
-			edges = append(edges, api.EdgeListener{Account: entry.Account, Google: entry.Google, Projects: slices.Clone(entry.Projects)})
+			edges = append(edges, api.EdgeListener{Account: entry.Account, Projects: slices.Clone(entry.Projects)})
 		}
 	}
 	return edges
