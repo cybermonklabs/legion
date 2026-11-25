@@ -1,4 +1,4 @@
-// packages/envoy/internal/cipherclient/externalaccount_sources_test.go
+// packages/envoy/internal/cipher/identity/google/externalaccount_sources_test.go
 //
 // Each credential_source an external_account credential file takes its subject token from mints
 // the broker's identity token the same way: the file's own exchange at the security token
@@ -7,7 +7,7 @@
 // local stand-ins: the file GOOGLE_APPLICATION_CREDENTIALS names, the security token service its
 // token_url names, the impersonation URL, and the source of its subject token.
 
-package cipherclient
+package google
 
 import (
 	"context"
@@ -22,7 +22,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/testexec"
 )
 
@@ -36,7 +35,7 @@ import (
 // one whose impersonation key is spelt in another case, which Go's JSON decoder, and so Google's
 // library, reads as the same key.
 func TestEachCredentialSourceMintsWithTheAccountsAccessToken(t *testing.T) {
-	// Not parallel: t.Setenv of credentialsFileVar, GOOGLE_EXTERNAL_ACCOUNT_ALLOW_EXECUTABLES and the `AWS_*` variables
+	// Not parallel: t.Setenv changes the credentials file, executable allowance and AWS settings.
 	impersonationKey := "service_account_impersonation_url"
 	for _, row := range []struct {
 		name        string
@@ -135,7 +134,7 @@ func TestEachCredentialSourceMintsWithTheAccountsAccessToken(t *testing.T) {
 			}
 			t.Setenv(credentialsFileVar, path)
 
-			source, reason, err := externalAccountFor(testAudience)
+			source, reason, err := externalAccountFor(testAudience, nil)
 			external, ok := source.(*ExternalAccountIdentity)
 			if err != nil || !ok || external.ServiceAccount != "robot@example.iam.gserviceaccount.com" {
 				t.Fatalf("externalAccountFor = %#v, %q, %v; want the credential acting as robot@example.iam.gserviceaccount.com", source, reason, err)
@@ -143,7 +142,7 @@ func TestEachCredentialSourceMintsWithTheAccountsAccessToken(t *testing.T) {
 			external.IAMCredentialsURL = iam
 			external.HTTP = iamCredentialsAt(t, impersonation)
 			token, tokenType, err := external.Token(context.Background())
-			if err != nil || token != "robot-identity-token" || tokenType != oauthwire.SubjectTokenTypeGoogle {
+			if err != nil || token != "robot-identity-token" || tokenType != SubjectTokenType {
 				t.Fatalf("Token = %q, %q, %v; want the identity token generateIdToken minted", token, tokenType, err)
 			}
 			sent := exchange()
@@ -169,6 +168,11 @@ func equals(want string) func(t *testing.T, got string) {
 		}
 	}
 }
+
+// roundTripFunc is a transport that answers every request with f.
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 // iamCredentialsAt is a client that sends a request for Google's IAM Credentials
 // (iamcredentials.googleapis.com) to the stand-in at base, and any other as it stands. The

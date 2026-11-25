@@ -1,11 +1,11 @@
-// packages/envoy/internal/cipherclient/externalaccount_printed_test.go
+// packages/envoy/internal/cipher/identity/google/externalaccount_printed_test.go
 //
 // What an external_account identity prints of its audience and its account, in every trade's log
 // line and error that names it: the audience (the broker's Google exchange audience, text a
 // broker's settings answer wrote) only where it is a plain http(s) URL internal/redact prints, and
 // the account only where it is a service account's email or unique id, the account the
 // credentials file GOOGLE_APPLICATION_CREDENTIALS names otherwise.
-package cipherclient
+package google
 
 import (
 	"context"
@@ -23,6 +23,7 @@ import (
 
 	"cloud.google.com/go/auth/credentials"
 
+	"github.com/sjawhar/envoy/internal/googleidentity"
 	"github.com/sjawhar/envoy/internal/oauthrefusal"
 	"github.com/sjawhar/envoy/testexec"
 )
@@ -282,7 +283,7 @@ func TestAnExternalAccountMintsFailureSaysWhatFailed(t *testing.T) {
 // generateAccessToken, and a refusal there names IAM Credentials, its status and its registered
 // code, and never the rest of its body, as it did before Google's library read the file.
 func TestARefusalAtIAMCredentialsImpersonationNamesIt(t *testing.T) {
-	// Not parallel: t.Setenv through externalAccountFile
+	// Not parallel: externalAccountFile calls t.Setenv.
 	const secret = "hunter2pw-impersonation-4be7"
 	sts, _ := federatedExchange(t)
 	impersonation := newRawServer(t, func(w http.ResponseWriter, _ *http.Request) {
@@ -292,7 +293,7 @@ func TestARefusalAtIAMCredentialsImpersonationNamesIt(t *testing.T) {
 	})
 	iam, _ := accountIAM(t)
 	externalAccountFile(t, sts, "https://iamcredentials.googleapis.com")
-	source, _, err := externalAccountFor(testAudience)
+	source, _, err := externalAccountFor(testAudience, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -331,9 +332,9 @@ func TestOnlyTheLibrarysOwnQuoteIsReadAsAnAnswer(t *testing.T) {
 			"the request failed"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			var fields credentialFields
+			var fields googleidentity.CredentialFields
 			fields.TokenURL = row.tokenURL
-			fields.Source = &credentialSource{Certificate: &certificateSource{}}
+			fields.Source = &googleidentity.CredentialSource{Certificate: &googleidentity.CertificateSource{}}
 			if got := externalAccountFailure(fields, &oauthrefusal.Recorder{}, errors.New(row.text)); got != row.want {
 				t.Fatalf("externalAccountFailure(%q) = %q; want %q", row.text, got, row.want)
 			}
@@ -411,7 +412,7 @@ func TestAnEnterpriseCertificateProxyConfigurationRunsNothing(t *testing.T) {
 			}
 
 			identity := &ExternalAccountIdentity{CredentialsJSON: data, ServiceAccount: "robot@example.iam.gserviceaccount.com",
-				Audience: testAudience, HTTP: HTTPClient()}
+				Audience: testAudience, HTTP: &http.Client{}}
 			_, _, err = identity.Token(context.Background())
 			if err == nil || !strings.Contains(err.Error(), row.want) {
 				t.Fatalf("Token: %v; want %q", err, row.want)
@@ -453,7 +454,7 @@ func captureStderr(t *testing.T, fn func()) string {
 // the library's own mint of the same credential, with its default logger, prints each, so the
 // probe sees the library's log at this variable.
 func TestAnExternalAccountMintPrintsNothingWhenGoogleLibrariesLog(t *testing.T) {
-	// Not parallel: t.Setenv of GOOGLE_SDK_GO_LOGGING_LEVEL, and captureStderr swaps os.Stderr
+	// Not parallel: t.Setenv changes SDK logging and captureStderr swaps os.Stderr.
 	const subjectToken = "subject-token-externallog-5d1e"
 	const federated = "federated-token-externallog-a07c"
 	const account = "account-token-externallog-91b2"
@@ -482,7 +483,7 @@ func TestAnExternalAccountMintPrintsNothingWhenGoogleLibrariesLog(t *testing.T) 
 
 	control := captureStderr(t, func() {
 		creds, err := credentials.NewCredentialsFromJSON(credentials.ExternalAccount, data,
-			&credentials.DetectOptions{Scopes: []string{poolScope}, Client: HTTPClient()})
+			&credentials.DetectOptions{Scopes: []string{poolScope}, Client: &http.Client{}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -497,7 +498,7 @@ func TestAnExternalAccountMintPrintsNothingWhenGoogleLibrariesLog(t *testing.T) 
 	}
 
 	identity := &ExternalAccountIdentity{CredentialsJSON: data, ServiceAccount: "robot@example.iam.gserviceaccount.com",
-		Audience: "https://aud.example", HTTP: HTTPClient(), IAMCredentialsURL: iam}
+		Audience: "https://aud.example", HTTP: &http.Client{}, IAMCredentialsURL: iam}
 	var token string
 	var mintErr error
 	out := captureStderr(t, func() { token, _, mintErr = identity.Token(context.Background()) })

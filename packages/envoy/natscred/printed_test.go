@@ -23,6 +23,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/cipheraddr"
+	"github.com/sjawhar/envoy/internal/cipher/identity/google"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/googleidentity"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -234,14 +235,14 @@ func TestNatscredPrintsNoCredential(t *testing.T) {
 			_, err := natscred.Identity(noAccount)
 			return err
 		}, []string{"the token names no account"}},
-		{"a token pasted where the Google audience goes, with a metadata server that cuts the call (service.go, ServiceGoogle)", func(t *testing.T) error {
+		{"a token pasted where the Google audience goes, with a metadata server that cuts the call", func(t *testing.T) error {
 			cutting(t)
-			_, err := natscred.ServiceGoogle(token, "NATS_SERVICE_GOOGLE_AUDIENCE").Read()
+			_, err := google.ServiceToken(token, "NATS_SERVICE_GOOGLE_AUDIENCE").Read()
 			return err
 		}, []string{"Google identity token for the audience NATS_SERVICE_GOOGLE_AUDIENCE names", googleidentity.MetadataHostVar, "could not be reached"}},
-		{"a plain URL audience, named whole beside the flag it came from (service.go, ServiceGoogle)", func(t *testing.T) error {
+		{"a plain URL audience, named whole beside the flag it came from", func(t *testing.T) error {
 			cutting(t)
-			_, err := natscred.ServiceGoogle("https://envoy-nats.example", "--service-google-audience").Read()
+			_, err := google.ServiceToken("https://envoy-nats.example", "--service-google-audience").Read()
 			return err
 		}, []string{"Google identity token for https://envoy-nats.example (--service-google-audience)", "could not be reached"}},
 		{"the broker's refusal of a session's trade (session.go, sign)", func(t *testing.T) error {

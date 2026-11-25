@@ -16,6 +16,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 )
 
 // TestProjectedServiceAccountTokenIsTradedAndRenewed drives one client from its first trade
@@ -49,7 +51,7 @@ func TestProjectedServiceAccountTokenIsTradedAndRenewed(t *testing.T) {
 	client, err := New(Config{
 		BrokerURL:   broker.Address(),
 		Key:         testKey(t),
-		Subject:     NewProjectedToken(path),
+		Subject:     kubernetes.NewProjectedToken(path),
 		Session:     "example-worker-session",
 		RenewBefore: 5 * time.Minute,
 		HTTP:        &http.Client{Transport: ownTransport(t)},
@@ -154,8 +156,8 @@ func TestProjectedTokenThatCannotBeReadReachesTheBrokerNever(t *testing.T) {
 	client, err := New(Config{
 		BrokerURL: broker.Address(),
 		Key:       testKey(t),
-		Subject:   NewProjectedToken(filepath.Join(t.TempDir(), "absent")),
-		HTTP:      &http.Client{Transport: ownTransport(t)},
+		Subject: kubernetes.NewProjectedToken(filepath.Join(t.TempDir(), "absent")),
+		HTTP:    &http.Client{Transport: ownTransport(t)},
 	})
 	if err != nil {
 		t.Fatalf("New: %v", err)

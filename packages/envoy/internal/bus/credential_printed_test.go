@@ -19,6 +19,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/internal/cipher/identity/google"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -207,14 +208,14 @@ func TestTheBusCredentialPrintsNoSeedOrToken(t *testing.T) {
 		}{
 			{name: "a service token file beside a seed", env: map[string]string{ServiceTokenFileEnvVar: tokenFile, NkeySeedEnvVar: seed},
 				names: []string{ServiceTokenFileEnvVar, NkeySeedEnvVar, "one identity"}},
-			{name: "a service token file beside a Google audience", env: map[string]string{ServiceTokenFileEnvVar: tokenFile, ServiceGoogleAudienceEnvVar: token},
-				names: []string{ServiceTokenFileEnvVar, ServiceGoogleAudienceEnvVar, "one identity"}},
-			{name: "a Google audience beside a seed file", env: map[string]string{ServiceGoogleAudienceEnvVar: token, nkeySeedFileVariable: seedFile},
-				names: []string{ServiceGoogleAudienceEnvVar, nkeySeedFileVariable, "one identity"}},
+			{name: "a service token file beside a Google audience", env: map[string]string{ServiceTokenFileEnvVar: tokenFile, google.ServiceAudienceVar: token},
+				names: []string{ServiceTokenFileEnvVar, google.ServiceAudienceVar, "one identity"}},
+			{name: "a Google audience beside a seed file", env: map[string]string{google.ServiceAudienceVar: token, nkeySeedFileVariable: seedFile},
+				names: []string{google.ServiceAudienceVar, nkeySeedFileVariable, "one identity"}},
 			{name: "NATS_SERVICE_TOKEN_FILE set but empty", env: map[string]string{ServiceTokenFileEnvVar: ""},
 				names: []string{ServiceTokenFileEnvVar, "set but empty"}},
-			{name: "NATS_SERVICE_GOOGLE_AUDIENCE set but blank", env: map[string]string{ServiceGoogleAudienceEnvVar: " "},
-				names: []string{ServiceGoogleAudienceEnvVar, "set but empty"}},
+			{name: "NATS_SERVICE_GOOGLE_AUDIENCE set but blank", env: map[string]string{google.ServiceAudienceVar: " "},
+				names: []string{google.ServiceAudienceVar, "set but empty"}},
 			{name: "NATS_NKEY_SEED_FILE set but empty", env: map[string]string{nkeySeedFileVariable: "", NkeySeedEnvVar: seed},
 				names: []string{nkeySeedFileVariable, "set but empty"}},
 			{name: "NATS_NKEY_SEED set but blank", env: map[string]string{NkeySeedEnvVar: "  "},
