@@ -100,6 +100,10 @@ Read its log, and the same check on the base branch, and decide its cause. A che
 
 For a check that fails on the base too, wait only while the issue that tracks it is claimed and `in_progress`, and its holder said on Envoy that they are working on it now: tell the holder what you need and by when, and merge the base forward if their fix lands on the base in time. Otherwise send the issue back the same way, with a reason that names the check and says it also fails on the base.
 
+### A defect you see in the change
+
+A defect you see in the change goes to the issue's next change, where no check shows it and no conflict explains it. Call the `legion` tool's `report_defect` with `issue`, `defect` and `head`, then merge as the steps above say. `defect` says what is wrong and gives its evidence: a file and line, or a command and what it printed. `head` is the head you read in step 1. Do not call `request_backward_move` for such a defect. Each other decision of the merge stays as this prompt says: a check that failed, a merge that GitHub refuses or takes out of its merge queue, a news task whose approved new version makes the head stale, and the take-back of an accepted ancestor that your architect asks for so that a child can start. Where one of them sends the issue back, its `reason` names that cause and each defect you saw beside it, and none of those defects goes to `report_defect`.
+
 ## A closed design gate
 
 The root's design gate holds the merge, and you are one of the phase holders told when it moves. A message reading `The design gate of <tree> closed: version <n> of its <step> document (<id>)` says a new version of one gated document is with its reviewer, so the design this head implements may change: merge nothing, enqueue nothing, and do not complete while the gate is closed. A pull request already in a merge queue comes back out at once, since the queue would merge it under you:
