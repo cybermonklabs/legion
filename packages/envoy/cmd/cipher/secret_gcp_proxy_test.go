@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp/gcptest"
+	"github.com/sjawhar/envoy/internal/cipher/slot"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -58,7 +59,7 @@ func (gcpAirlockGrant) AirlockConnection(_ context.Context, placeholder string) 
 	return requests.AirlockConnection{
 		GrantID: gcpAirlockGrantID,
 		Names: map[string]requests.AirlockGrantName{
-			gcpAirlockName: {Type: "google-login", Slots: map[string]string{requests.SlotValue: gcpAirlockPlaceholder}},
+			gcpAirlockName: {Type: "google-login", Slots: map[string]string{slot.Value: gcpAirlockPlaceholder}},
 		},
 	}, nil
 }
@@ -68,7 +69,7 @@ func (gcpAirlockGrant) AirlockValues(_ context.Context, grantID string) (map[str
 		return nil, "", requests.ErrGrantNotLive
 	}
 	return map[string]requests.AirlockSecret{
-		gcpAirlockName: {Type: "google-login", Slots: map[string]string{requests.SlotValue: gcpAirlockToken}, Expires: time.Now().Add(time.Hour)},
+		gcpAirlockName: {Type: "google-login", Slots: map[string]string{slot.Value: gcpAirlockToken}, Expires: time.Now().Add(time.Hour)},
 	}, gcpAirlockPolicy, nil
 }
 

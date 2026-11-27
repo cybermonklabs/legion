@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
+	airlockslot "github.com/sjawhar/envoy/internal/cipher/slot"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -77,7 +78,7 @@ func newAzureRuledRig(t *testing.T, rules proxyrules.Rules, o Options) (*rig, *p
 	r.grants.connections[azureFederatedPlaceholder] = requests.AirlockConnection{
 		GrantID: testGrantID, EnrollmentID: testEnrollID, RequestID: testRequest, Issue: testIssue,
 		Names: map[string]requests.AirlockGrantName{
-			azureName: {Type: "azure-login", Slots: map[string]string{requests.SlotAzureFederated: azureFederatedPlaceholder}},
+			azureName: {Type: "azure-login", Slots: map[string]string{airlockslot.AzureFederated: azureFederatedPlaceholder}},
 		},
 	}
 	// No expiry on the federated token itself: what these rows are about is the life of the
@@ -86,7 +87,7 @@ func newAzureRuledRig(t *testing.T, rules proxyrules.Rules, o Options) (*rig, *p
 	r.grants.setValues(testGrantID, map[string]requests.AirlockSecret{
 		azureName: {
 			Type:  "azure-login",
-			Slots: map[string]string{requests.SlotAzureFederated: azureRealFederated},
+			Slots: map[string]string{airlockslot.AzureFederated: azureRealFederated},
 			Azure: secrets.AzureLoginValue{TenantID: azureTenantID, ClientID: azureClientID},
 		},
 	})
@@ -351,8 +352,8 @@ func TestAnAccessTokenNearItsExpiryIsExchangedAgain(t *testing.T) {
 func TestAnAccessSlotCarriesTheExchangeItWasMadeFor(t *testing.T) {
 	made := azureExchange{Endpoint: "https://" + boundHost + azureTokenPath, Scope: azureScope, ClientID: azureClientID}
 	slot := azureAccessSlot(made)
-	if !strings.HasPrefix(slot, requests.SlotAzureAccessPrefix) {
-		t.Fatalf("the slot %q does not open with %q", slot, requests.SlotAzureAccessPrefix)
+	if !strings.HasPrefix(slot, airlockslot.AzureAccessPrefix) {
+		t.Fatalf("the slot %q does not open with %q", slot, airlockslot.AzureAccessPrefix)
 	}
 	if !isAzureAccessSlot(slot) {
 		t.Fatalf("%q does not read as an access slot", slot)
@@ -364,7 +365,7 @@ func TestAnAccessSlotCarriesTheExchangeItWasMadeFor(t *testing.T) {
 	if !ok || read != made {
 		t.Fatalf("the slot read back as %+v, %v; want %+v", read, ok, made)
 	}
-	for _, no := range []string{"value", requests.SlotAzureFederated, requests.SlotAzureAccessPrefix + "not base64url!", requests.SlotAzureAccessPrefix + "e30"} {
+	for _, no := range []string{"value", airlockslot.AzureFederated, airlockslot.AzureAccessPrefix + "not base64url!", airlockslot.AzureAccessPrefix + "e30"} {
 		if read, ok := azureExchangeOf(no); ok {
 			t.Errorf("%q read as the exchange %+v; want no exchange", no, read)
 		}
@@ -375,7 +376,7 @@ func TestAnAccessSlotCarriesTheExchangeItWasMadeFor(t *testing.T) {
 // slot names no exchange reaches no service, because there is nothing to exchange for it.
 func TestAnAccessPlaceholderTheBrokerDoesNotKnowIsRefused(t *testing.T) {
 	r, stand := newAzureRig(t, Options{})
-	brokenSlot := requests.SlotAzureAccessPrefix + "not-the-encoding"
+	brokenSlot := airlockslot.AzureAccessPrefix + "not-the-encoding"
 	strange := placeholder.Prefix + "strangeAccessStrangeAccess000001"
 	r.grants.connections[azureFederatedPlaceholder].Names[azureName].Slots[brokenSlot] = strange
 	answer, body := r.get(r.client(azureFederatedPlaceholder), "https://"+boundHost+"/v1/subscriptions", "Authorization", "Bearer "+strange)

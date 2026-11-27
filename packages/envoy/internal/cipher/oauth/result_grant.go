@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/placeholder"
+	"github.com/sjawhar/envoy/internal/cipher/slot"
 )
 
 // resultGrantMaxLifetime is the longest a result grant lasts: a report writes its checks one after
@@ -20,9 +21,9 @@ import (
 // and a longer one leaves a placeholder that opens the proxy longer than any report needs.
 const resultGrantMaxLifetime = 15 * time.Minute
 
-// resultValueSlot is the one slot of DISPATCH_RESULTS_TOKEN, the wire word a stored secret's own
-// value is released under (requests.SlotValue): the placeholder stands for the whole token.
-const resultValueSlot = "value"
+// resultValueSlot is the one slot of DISPATCH_RESULTS_TOKEN, the slot a stored secret's own value
+// is released under (slot.Value): the placeholder stands for the whole token.
+const resultValueSlot = slot.Value
 
 // AirlockSettings is what a result entry's run is handed beside its placeholder: where the
 // broker's airlock proxy is, the roots to trust it by, and the hosts the proxy block of the

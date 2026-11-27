@@ -239,6 +239,7 @@ packages/envoy:
       - internal/cipher/secretstore/gcp/gcptest
       - internal/cipher/awssdk
       - internal/cipher/settingsfields
+      - internal/cipher/slot
       - internal/procgroup
       - internal/shellword
       - cmd/cipher-devrelay

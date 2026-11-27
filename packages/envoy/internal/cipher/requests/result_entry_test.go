@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
+	"github.com/sjawhar/envoy/internal/cipher/slot"
 )
 
 // resultEntryDigest stands for the results entry a broker grants under and serves (cmd/cipherd's
@@ -77,7 +78,7 @@ func TestAResultPlaceholderIsAnsweredFromItsGrant(t *testing.T) {
 	id := oauthwire.AirlockResultsWord + ":" + grant.ID
 	slots := conn.Names[oauthwire.AirlockResultsName].Slots
 	if conn.GrantID != id || conn.SessionID != grant.Session || conn.CheckRunID != "97" || !conn.Minted || conn.EnrollmentID != "" ||
-		conn.Expires == nil || !conn.Expires.Equal(grant.ExpiresAt) || len(conn.Names) != 1 || len(slots) != 1 || slots[SlotValue] != held {
+		conn.Expires == nil || !conn.Expires.Equal(grant.ExpiresAt) || len(conn.Names) != 1 || len(slots) != 1 || slots[slot.Value] != held {
 		t.Fatalf("the result connection = %+v; want grant %s, session %s, check run 97, minted, no enrollment, its end and %s's value slot alone", conn, id, grant.Session, oauthwire.AirlockResultsName)
 	}
 	values, version, err := m.AirlockValues(t.Context(), id)
@@ -86,7 +87,7 @@ func TestAResultPlaceholderIsAnsweredFromItsGrant(t *testing.T) {
 	}
 	want := "minted:" + grant.ID + ":" + podThumbprint
 	got := values[oauthwire.AirlockResultsName]
-	if len(values) != 1 || got.Slots[SlotValue] != want || !got.Expires.IsZero() || tokens.count() != 1 {
+	if len(values) != 1 || got.Slots[slot.Value] != want || !got.Expires.IsZero() || tokens.count() != 1 {
 		t.Fatalf("the result values = %+v after %d mints; want the token minted for the grant and the pod key, %q, with no end, minted once", values, tokens.count(), want)
 	}
 }

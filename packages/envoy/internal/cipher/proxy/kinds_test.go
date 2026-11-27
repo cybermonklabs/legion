@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
+	airlockslot "github.com/sjawhar/envoy/internal/cipher/slot"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -182,7 +183,7 @@ func TestAnExchangeLogsTheSHA256OfItsTokenAndNeverTheToken(t *testing.T) {
 			t.Errorf("the mint line's %s is %v; want %v", field, fields[field], value)
 		}
 	}
-	if slot, _ := fields["slot"].(string); !strings.HasPrefix(slot, requests.SlotAzureAccessPrefix) {
+	if slot, _ := fields["slot"].(string); !strings.HasPrefix(slot, airlockslot.AzureAccessPrefix) {
 		t.Errorf("the mint line's slot is %v; want the access slot the token fills", fields["slot"])
 	}
 
