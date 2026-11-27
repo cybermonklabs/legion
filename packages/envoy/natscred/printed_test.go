@@ -24,6 +24,7 @@ import (
 
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/cipher/identity/google"
+	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/googleidentity"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -163,7 +164,7 @@ func TestNatscredPrintsNoCredential(t *testing.T) {
 	_, plainServer := testnats.Start(t)
 	session := func(t *testing.T, status int, answer map[string]any) error {
 		client, err := cipherclient.New(cipherclient.Config{BrokerURL: cipheraddr.New(answeringBroker(t, status, answer)), Key: key,
-			Subject: cipherclient.NewProjectedToken(tokenFile), Session: "ses_a"})
+			Subject: kubernetes.NewProjectedToken(tokenFile), Session: "ses_a"})
 		require.NoError(t, err)
 		option, _ := natscred.Session(client)
 		_, err = connect(t, plainServer, option)

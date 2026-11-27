@@ -206,7 +206,7 @@ func claimsDecider(t *testing.T) (*Provider, []claimsSubject) {
 			"kubernetes.io": map[string]any{"pod": map[string]any{"uid": claimsPodUID}},
 		},
 	}, {
-		tokenType: oauthwire.SubjectTokenTypeGitHub,
+		tokenType: github.SubjectTokenType,
 		session:   github.ResultSession(claimsRepository, claimsResultsWorkflow),
 		requested: oauthwire.TokenTypeProxyPlaceholder,
 		token: map[string]any{

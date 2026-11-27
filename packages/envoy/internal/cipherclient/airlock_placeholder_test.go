@@ -98,7 +98,7 @@ func TestAirlockPlaceholderAsksTheTokenEndpointForTheRunsPlaceholder(t *testing.
 	}
 	form := (*forms)[0]
 	if len(*forms) != 1 || form.Get("grant_type") != GrantTypeTokenExchange || form.Get("client_id") != oauthwire.ExchangeClientID ||
-		form.Get("subject_token") != "the-runs-oidc-token" || form.Get("subject_token_type") != oauthwire.SubjectTokenTypeGitHub ||
+		form.Get("subject_token") != "the-runs-oidc-token" || form.Get("subject_token_type") != github.SubjectTokenType ||
 		form.Get("requested_token_type") != oauthwire.TokenTypeProxyPlaceholder ||
 		form.Get(oauthwire.FormLauncherCredential) != oauthwire.FormLauncherCredentialDeclined {
 		t.Fatalf("the trade sent %v; want the run's token exchanged for the placeholder type and the credential declined", *forms)

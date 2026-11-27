@@ -156,8 +156,8 @@ func TestProjectedTokenThatCannotBeReadReachesTheBrokerNever(t *testing.T) {
 	client, err := New(Config{
 		BrokerURL: broker.Address(),
 		Key:       testKey(t),
-		Subject: kubernetes.NewProjectedToken(filepath.Join(t.TempDir(), "absent")),
-		HTTP:    &http.Client{Transport: ownTransport(t)},
+		Subject:   kubernetes.NewProjectedToken(filepath.Join(t.TempDir(), "absent")),
+		HTTP:      &http.Client{Transport: ownTransport(t)},
 	})
 	if err != nil {
 		t.Fatalf("New: %v", err)

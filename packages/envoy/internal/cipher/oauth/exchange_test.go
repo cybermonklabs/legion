@@ -316,7 +316,7 @@ func (f *exchangeFixture) resultRunToken(t *testing.T, run string) string {
 // the result entry fixes it.
 func (f *exchangeFixture) resultRunForm(t *testing.T, run string) url.Values {
 	t.Helper()
-	return exchangeForm(f.resultRunToken(t, run), oauthwire.SubjectTokenTypeGitHub, "")
+	return exchangeForm(f.resultRunToken(t, run), github.SubjectTokenType, "")
 }
 
 // exchangeForm is a complete token-exchange request a test spoils one field at a time: the
@@ -2283,7 +2283,7 @@ func TestARequestNamingTheResultsScopeIsRefusedUnderEveryEntry(t *testing.T) {
 		form func(*testing.T) url.Values
 	}{
 		{name: "a named entry", form: func(t *testing.T) url.Values {
-			return exchangeForm(f.podToken(t, "pod-uid-1", nil), oauthwire.SubjectTokenTypeKubernetes, "implementer-g1")
+			return exchangeForm(f.podToken(t, "pod-uid-1", nil), kubernetes.SubjectTokenType, "implementer-g1")
 		}},
 		{name: "the read entry", form: f.readPodForm},
 		{name: "the result entry", form: func(t *testing.T) url.Values {

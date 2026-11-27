@@ -217,3 +217,33 @@ func TestAnExchangeThatAnswersNoAccessTokenMintsNothing(t *testing.T) {
 		t.Fatalf("generateIdToken saw %d requests; want none", n)
 	}
 }
+
+func TestPoolIdentityWithNoClientMintsThroughTheDefaultClient(t *testing.T) {
+	// Not parallel: it replaces http.DefaultClient for the duration of the mint.
+	securityTokenService, _ := federatedExchange(t)
+	iamCredentials, _ := federationIAM(t)
+	pool := &PoolIdentity{
+		Subject:                 &tokenFile{Path: subjectTokenFile(t, "the.credential.this.machine.holds")},
+		Audience:                "//iam.googleapis.com/projects/000000000000/locations/global/workloadIdentityPools/example-pool/providers/example-provider",
+		ServiceAccount:          "example-fleet@example-project.iam.gserviceaccount.com",
+		TokenAudience:           "example-machine-client-id",
+		SecurityTokenServiceURL: securityTokenService + "/v1/token",
+		IAMCredentialsURL:       iamCredentials,
+	}
+	transport := ownHTTPClient(t).Transport
+	var carried atomic.Int64
+	saved := http.DefaultClient
+	http.DefaultClient = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		carried.Add(1)
+		return transport.RoundTrip(r)
+	})}
+	t.Cleanup(func() { http.DefaultClient = saved })
+
+	token, _, err := pool.Token(context.Background())
+	if err != nil {
+		t.Fatalf("Token: %v", err)
+	}
+	if token != "robot-identity-token" || carried.Load() != 2 {
+		t.Errorf("Token = %q after %d requests through the default client; want the minted token after the two exchanges", token, carried.Load())
+	}
+}

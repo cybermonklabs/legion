@@ -17,6 +17,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/identity/github"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipherclient"
@@ -71,7 +72,7 @@ func cmdResultGrant(args []string, stdout, stderr io.Writer) int {
 		return exitUsageError
 	}
 	switch source.(type) {
-	case *cipherclient.GitHubActionsIdentity, *cipherclient.WorkflowRunTokenFile:
+	case *github.GitHubActionsIdentity, *github.WorkflowRunTokenFile:
 	default:
 		fmt.Fprintln(stderr, "agent-secrets result-grant: only a GitHub workflow identity can request results")
 		return exitUsageError
@@ -154,7 +155,7 @@ func cmdResultGrant(args []string, stdout, stderr io.Writer) int {
 // placeholder alone, and with them it could ask GitHub for the run's token and trade it at the
 // broker for a grant of its own. The exec form's child keeps them, since a command run there, such
 // as a signer of the job's own, may ask GitHub for a token.
-var oidcRequestVars = []string{cipherclient.ActionsIDTokenRequestURLVar, cipherclient.ActionsIDTokenRequestTokenVar}
+var oidcRequestVars = []string{github.ActionsIDTokenRequestURLVar, github.ActionsIDTokenRequestTokenVar}
 
 // errNotAWorkflowRun is runIdentity's refusal of a token the identity answered under another type
 // than a GitHub workflow run's.
@@ -172,7 +173,7 @@ func (r *runIdentity) Token(ctx context.Context) (string, string, error) {
 	if token != "" {
 		r.given = append(r.given, token)
 	}
-	if err == nil && kind != oauthwire.SubjectTokenTypeGitHub {
+	if err == nil && kind != github.SubjectTokenType {
 		return "", "", errNotAWorkflowRun
 	}
 	return token, kind, err

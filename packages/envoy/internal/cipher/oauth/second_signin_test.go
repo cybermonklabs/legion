@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
+	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/store"
@@ -106,7 +107,7 @@ func TestASecondSignInProviderIsHeldToTheHolderRule(t *testing.T) {
 			t.Errorf("grantApprove of the second provider's sign-in was refused as a type that mints no sign-in: %q", describe(err))
 		}
 		// A pod's trade mints no sign-in, and is refused by the same question.
-		_, err = p.grantApprove(t.Context(), oauthstore.NewExchangeSession(), oauthwire.SubjectTokenTypeKubernetes, "credential-1")
+		_, err = p.grantApprove(t.Context(), oauthstore.NewExchangeSession(), kubernetes.SubjectTokenType, "credential-1")
 		if err == nil || !strings.Contains(describe(err), approveTypeRefusal) {
 			t.Errorf("grantApprove of a pod's trade = %v, want the refusal of a type that mints no sign-in", err)
 		}

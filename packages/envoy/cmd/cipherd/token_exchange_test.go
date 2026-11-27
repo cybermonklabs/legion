@@ -30,6 +30,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
+	"github.com/sjawhar/envoy/internal/cipher/identity/github"
 	"github.com/sjawhar/envoy/internal/cipher/identity/google"
 	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
@@ -1033,7 +1034,7 @@ func mintCalledRunToken(t *testing.T, github *oidctest.Issuer, key *oidctest.Key
 
 // runForm is the exchange request of a workflow run presenting subjectToken and naming session.
 func runForm(subjectToken, session string) url.Values {
-	return with(exchangeForm(subjectToken, session), "subject_token_type", oauthwire.SubjectTokenTypeGitHub)
+	return with(exchangeForm(subjectToken, session), "subject_token_type", github.SubjectTokenType)
 }
 
 // introspected is the answer the listed API account reads token back as, failing the test on

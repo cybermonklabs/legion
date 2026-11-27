@@ -19,7 +19,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync/atomic"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cipher/identity"
@@ -94,9 +93,9 @@ func TestPoolIdentityMintsThroughTheSecurityTokenServiceAndIAMCredentials(t *tes
 	client, err := New(Config{
 		BrokerURL: broker.Address(),
 		Key:       testKey(t),
-		Subject: pool,
-		Session: "example-fleet-session",
-		HTTP:    &http.Client{Transport: ownTransport(t)},
+		Subject:   pool,
+		Session:   "example-fleet-session",
+		HTTP:      &http.Client{Transport: ownTransport(t)},
 	})
 	if err != nil {
 		t.Fatalf("New: %v", err)
@@ -181,48 +180,6 @@ func TestPoolIdentityRefusedByTheSecurityTokenServiceNamesIt(t *testing.T) {
 	}
 	if len(broker.Requests()) != 0 {
 		t.Error("the client traded at the broker with no identity token minted")
-	}
-}
-
-// TestPoolIdentityWithNoClientMintsThroughTheDefaultClient: a PoolIdentity with no HTTP makes
-// both of its calls, the security token service's and IAM Credentials' generateIdToken, through
-// http.DefaultClient, the default its nil client stands for, which carries those two requests,
-// and answers the identity token the mint produced for the federated access token the security
-// token service answered.
-func TestPoolIdentityWithNoClientMintsThroughTheDefaultClient(t *testing.T) {
-	// Not parallel: it writes http.DefaultClient, the default its PoolIdentity's nil HTTP stands for
-	securityTokenService, _ := federatedExchange(t)
-	iamCredentials, _ := federationIAM(t)
-	external := filepath.Join(t.TempDir(), "token")
-	if err := os.WriteFile(external, []byte("the.credential.this.machine.holds\n"), 0o600); err != nil {
-		t.Fatalf("write the external credential: %v", err)
-	}
-	pool := &PoolIdentity{
-		Subject:                 NewProjectedToken(external),
-		Audience:                "//iam.googleapis.com/projects/000000000000/locations/global/workloadIdentityPools/example-pool/providers/example-provider",
-		ServiceAccount:          "example-fleet@example-project.iam.gserviceaccount.com",
-		TokenAudience:           "example-machine-client-id",
-		SecurityTokenServiceURL: securityTokenService + "/v1/token",
-		IAMCredentialsURL:       iamCredentials,
-	}
-	transport := ownTransport(t)
-	var carried atomic.Int64
-	saved := http.DefaultClient
-	http.DefaultClient = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
-		carried.Add(1)
-		return transport.RoundTrip(r)
-	})}
-	t.Cleanup(func() { http.DefaultClient = saved })
-
-	token, _, err := pool.Token(context.Background())
-	if err != nil {
-		t.Fatalf("Token: %v", err)
-	}
-	if token != "robot-identity-token" {
-		t.Errorf("Token answered %q, want robot-identity-token, which generateIdToken mints only for the federated access token the security token service answered", token)
-	}
-	if n := carried.Load(); n != 2 {
-		t.Errorf("http.DefaultClient carried %d requests, want 2: the security token service's and generateIdToken's", n)
 	}
 }
 

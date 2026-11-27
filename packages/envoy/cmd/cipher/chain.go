@@ -430,13 +430,6 @@ func machineChainSource() signerSource {
 	}
 }
 
-// noLauncherCredential names each identity kind machineSource refuses, as its refusal names it:
-// the kinds whose trade the broker mints no launcher credential for.
-var noLauncherCredential = map[string]string{
-	cipherclient.IdentityKubernetes:    "a Kubernetes identity",
-	cipherclient.IdentityGitHubActions: "a GitHub Actions run",
-}
-
 // machineSource is the identity this machine proves at the broker's token exchange: the one
 // AGENT_SECRETS_MACHINE_IDENTITY names, from the environment or the settings file, whose error
 // stops the caller; else the one cipherclient.DetectMachineIdentity finds for the Google exchange

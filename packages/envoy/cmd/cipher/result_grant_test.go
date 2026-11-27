@@ -19,6 +19,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/cipher/identity/github"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
 	"github.com/sjawhar/envoy/internal/cipherclient"
@@ -122,7 +123,7 @@ func runResultGrantCommand(t *testing.T, broker *resultBroker, argv []string, ex
 		"PATH=/usr/bin:/bin", "HOME=" + t.TempDir(), "XDG_RUNTIME_DIR=" + t.TempDir(),
 		"AGENT_SECRETS_URL=" + broker.URL, "AGENT_SECRETS_MACHINE_IDENTITY=github-actions",
 		"AGENT_SECRETS_MACHINE_AUDIENCE=example-broker", "ACTIONS_ID_TOKEN_REQUEST_URL=" + runner.URL,
-		cipherclient.ActionsIDTokenRequestTokenVar + "=" + runnerRequestToken, "DISPATCH_URL=https://" + resultHost,
+		github.ActionsIDTokenRequestTokenVar + "=" + runnerRequestToken, "DISPATCH_URL=https://" + resultHost,
 	}, extra...)
 	var stdout, stderr bytes.Buffer
 	command.Stdout, command.Stderr = &stdout, &stderr
@@ -165,7 +166,7 @@ func TestResultGrantRunsTheCommandWithThePlaceholderAndTheProxy(t *testing.T) {
 	forms, proofs := broker.forms, broker.proofs
 	broker.mu.Unlock()
 	if len(forms) != 1 || forms[0].Get("requested_token_type") != oauthwire.TokenTypeProxyPlaceholder ||
-		forms[0].Get("subject_token") != "the-runs-oidc-token" || forms[0].Get("subject_token_type") != oauthwire.SubjectTokenTypeGitHub {
+		forms[0].Get("subject_token") != "the-runs-oidc-token" || forms[0].Get("subject_token_type") != github.SubjectTokenType {
 		t.Fatalf("the broker's token endpoint got %v; want one trade of the run's token for the placeholder type", forms)
 	}
 	// The key is made in the command's memory and never leaves it, so the test cannot name it.
@@ -207,7 +208,7 @@ func TestResultGrantsCommandGetsNoOIDCRequest(t *testing.T) {
 	if len(forms) != 1 || forms[0].Get("subject_token") != "the-runs-oidc-token" {
 		t.Fatalf("the broker's token endpoint got %v; want one trade of the token the runner answered the request bearer with", forms)
 	}
-	for _, name := range []string{cipherclient.ActionsIDTokenRequestURLVar, cipherclient.ActionsIDTokenRequestTokenVar} {
+	for _, name := range []string{github.ActionsIDTokenRequestURLVar, github.ActionsIDTokenRequestTokenVar} {
 		if _, ok := childVar(stdout, name); ok {
 			t.Errorf("the child holds %s, so it could ask GitHub for the run's token itself", name)
 		}
@@ -234,7 +235,7 @@ func TestAGitTheCommandRunsGetsNoOIDCRequest(t *testing.T) {
 	if got, _ := childVar(stdout, oauthwire.AirlockResultsName); got != resultPlaceholder {
 		t.Fatalf("the git's %s = %q, want the placeholder, so the output is not the git's environment", oauthwire.AirlockResultsName, got)
 	}
-	for _, name := range []string{cipherclient.ActionsIDTokenRequestURLVar, cipherclient.ActionsIDTokenRequestTokenVar} {
+	for _, name := range []string{github.ActionsIDTokenRequestURLVar, github.ActionsIDTokenRequestTokenVar} {
 		if _, ok := childVar(stdout, name); ok {
 			t.Errorf("the git the command ran holds %s, so it could ask GitHub for the run's token", name)
 		}
@@ -246,8 +247,8 @@ func TestAGitTheCommandRunsGetsNoOIDCRequest(t *testing.T) {
 // variables as the job set them.
 func TestTheExecFormsChildKeepsTheOIDCRequest(t *testing.T) {
 	request := []string{
-		cipherclient.ActionsIDTokenRequestURLVar + "=https://runner.example.test/idtoken?api-version=2.0",
-		cipherclient.ActionsIDTokenRequestTokenVar + "=" + runnerRequestToken,
+		github.ActionsIDTokenRequestURLVar + "=https://runner.example.test/idtoken?api-version=2.0",
+		github.ActionsIDTokenRequestTokenVar + "=" + runnerRequestToken,
 	}
 	got, err := buildChildEnv(request, map[string]string{"GRANT_ME": "released"}, nil, airlockFiles{})
 	if err != nil {

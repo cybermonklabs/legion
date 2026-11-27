@@ -15,6 +15,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/identity/github"
+	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
@@ -208,8 +210,8 @@ func TestOnlyAResultEntryIsGrantedAPlaceholder(t *testing.T) {
 	key := newKey(t)
 	f.registers(t, account, "pod-uid-1", "implementer-g1")
 	for name, form := range map[string]url.Values{
-		"an exact workflow entry's run": exchangeForm(f.workflowToken(t, "4242", nil), oauthwire.SubjectTokenTypeGitHub, "ci-release"),
-		"a named entry's pod":           exchangeForm(f.podToken(t, "pod-uid-1", nil), oauthwire.SubjectTokenTypeKubernetes, "implementer-g1"),
+		"an exact workflow entry's run": exchangeForm(f.workflowToken(t, "4242", nil), github.SubjectTokenType, "ci-release"),
+		"a named entry's pod":           exchangeForm(f.podToken(t, "pod-uid-1", nil), kubernetes.SubjectTokenType, "implementer-g1"),
 	} {
 		status, body := f.exchange(t, askingForThePlaceholder(form), key)
 		if description, _ := body["error_description"].(string); status != http.StatusBadRequest || body["error"] != "invalid_request" ||
@@ -229,7 +231,7 @@ func TestARunTokenIsSpentOnceAcrossBothAnswers(t *testing.T) {
 	f := newResultsFixture(t, func(*oauth.Config) {})
 	key := newKey(t)
 	subject := f.resultRunToken(t, "7")
-	form := func() url.Values { return exchangeForm(subject, oauthwire.SubjectTokenTypeGitHub, "") }
+	form := func() url.Values { return exchangeForm(subject, github.SubjectTokenType, "") }
 	if status, body := f.exchange(t, askingForThePlaceholder(form()), key); status != http.StatusOK {
 		t.Fatalf("the first exchange = %d %v, want 200", status, body)
 	}
