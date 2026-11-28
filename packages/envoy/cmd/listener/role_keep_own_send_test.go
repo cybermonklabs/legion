@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http/httptest"
+	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -25,7 +27,8 @@ import (
 // (inProcessPause, 50 ms) both run on a clock the row moves (cfg.clock), one pause at a time and
 // each once the keep has armed it: the window ends at the keep's sixth pause, as it does on the
 // machine's clock, and the full stream's refusal meets a window that is still open, however slow
-// the machine is.
+// the machine is. The stand-in counts the keep's sends, and a keep that sends again with no pause
+// armed after a refusal as in process fails its row at that send.
 func TestAKeepWhoseOwnSendWentUnansweredSaysMaybeStoredHoweverItEnds(t *testing.T) {
 	t.Parallel()
 	unanswered := fmt.Errorf("%w: %w", bus.ErrUnacknowledged, fmt.Errorf("%w: nats: duplicate message id is in process", bus.ErrDuplicateInProcess))
@@ -41,10 +44,9 @@ func TestAKeepWhoseOwnSendWentUnansweredSaysMaybeStoredHoweverItEnds(t *testing.
 			t.Parallel()
 			clk := clocktest.New(time.Now())
 			cfg := listenerDeliveryHandlerConfig{now: time.Now, clock: clk}
-			calls := 0
+			var calls atomic.Int64
 			publish := func(ctx context.Context, subject string, item contracts.Envelope, msgID string) (bus.StoredAck, error) {
-				calls++
-				if calls == 1 {
+				if calls.Add(1) == 1 {
 					return bus.StoredAck{}, unanswered
 				}
 				return bus.StoredAck{}, row.later
@@ -57,12 +59,38 @@ func TestAKeepWhoseOwnSendWentUnansweredSaysMaybeStoredHoweverItEnds(t *testing.
 				_, err := storeKeptRoleCopy(ctx, cfg, "own-send", item, publish)
 				ended <- err
 			}()
-			end := endedOrPaused(t, clk, inProcessPause, ended)
-			for end.paused {
-				clk.Advance(inProcessPause)
-				end = endedOrPaused(t, clk, inProcessPause, ended)
+			// The keep answers each send before it pauses, and no pause ends until the row moves the
+			// clock past it, so a keep that pauses or ends has made one send more than the pauses the
+			// row passed. A send past that count came with no pause before it: the row fails there at
+			// once, naming it, rather than waiting for a pause that does not come.
+			type keepStep struct {
+				paused, ended bool
+				err           error
+				sends         int64
 			}
-			err := end.err
+			var err error
+			for sends := int64(1); ; sends++ {
+				at := clk.Now().Add(inProcessPause)
+				step := testwait.Until(t, fmt.Sprintf("the keep to end, or to arm its pause of %s after send %d", inProcessPause, sends), func() (keepStep, bool) {
+					if made := calls.Load(); made > sends {
+						return keepStep{sends: made}, true
+					}
+					select {
+					case err := <-ended:
+						return keepStep{ended: true, err: err}, true
+					default:
+					}
+					return keepStep{paused: true}, calls.Load() == sends && slices.Contains(clk.Armed(), at)
+				})
+				if step.ended {
+					err = step.err
+					break
+				}
+				if !step.paused {
+					t.Fatalf("the keep made send %d with no pause of %s armed on its clock after send %d (armed: %v): after a refusal as in process it sent again at once", step.sends, inProcessPause, sends, clk.Armed())
+				}
+				clk.Advance(inProcessPause)
+			}
 			if err == nil {
 				t.Fatal("the keep stored the copy; want it to fail")
 			}
@@ -73,7 +101,7 @@ func TestAKeepWhoseOwnSendWentUnansweredSaysMaybeStoredHoweverItEnds(t *testing.
 				t.Fatalf("decode the answer %q: %v", recorder.Body.String(), err)
 			}
 			if body.Code != listenerwire.CodeMaybeStored {
-				t.Fatalf("after %d sends the keep is answered %d with code %q (%s); want %q", calls, status, body.Code, body.Error, listenerwire.CodeMaybeStored)
+				t.Fatalf("after %d sends the keep is answered %d with code %q (%s); want %q", calls.Load(), status, body.Code, body.Error, listenerwire.CodeMaybeStored)
 			}
 		})
 	}
