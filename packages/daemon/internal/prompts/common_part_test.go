@@ -70,12 +70,12 @@ func TestEveryRoleComposesItsKindsCommonPart(t *testing.T) {
 			rows = append(rows, row{name, kind.owner, func() (Parts, error) { return composer.Compose(role, isRoot) }})
 		}
 		if !kind.subOwner {
-			if _, err := composer.ComposeSubOwner(string(role)); err == nil {
+			if _, err := composer.ComposeSubOwner(role); err == nil {
 				t.Errorf("ComposeSubOwner composes the role %q, to which kinds gives no sub-owner: classify its sub-owner", role)
 			}
 			continue
 		}
-		rows = append(rows, row{"sub-owner of " + string(role), true, func() (Parts, error) { return composer.ComposeSubOwner(string(role)) }})
+		rows = append(rows, row{"sub-owner of " + string(role), true, func() (Parts, error) { return composer.ComposeSubOwner(role) }})
 	}
 	text := func(t *testing.T, c row) string {
 		t.Helper()

@@ -223,10 +223,8 @@ func StepsOf(t Task, defaults []Step) []Step {
 // which the owner of the issue writes, else its PartOf, the task whose sub-owner writes it. A
 // task p does not hold answers "".
 func (p Plan) WriterOf(task string) string {
-	for _, t := range p.Tasks {
-		if t.ID == task {
-			return t.PartOf
-		}
+	if at := slices.IndexFunc(p.Tasks, func(t Task) bool { return t.ID == task }); at >= 0 {
+		return p.Tasks[at].PartOf
 	}
 	return ""
 }

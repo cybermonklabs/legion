@@ -1,7 +1,7 @@
 
 # The sub-owner of a task
 
-You are the sub-owner of one task of an issue. The work of your task is the parts that you write. The text above is for an owner of an issue. This part tells you which of its rules and operations are not yours.
+You are the sub-owner of one task of an issue. The work of your task is the parts that you write. The text above is for the role that your task names and for an owner of an issue. This part tells you which of its rules and operations are not yours.
 
 Only the parts of your task are yours to change. Do not change a task of the top level. Do not change a part of a different task.
 

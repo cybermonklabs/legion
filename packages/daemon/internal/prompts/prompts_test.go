@@ -76,7 +76,7 @@ func TestComposeOrdersSharedRolePartsBeforeTheGoDaemonParts(t *testing.T) {
 					t.Fatalf("read part: %v", err)
 				}
 				if joined := text.String(); i > len(tc.shared) {
-					gap := len(joined) - len(strings.TrimRight(joined, "\n")) + len(body) - len(strings.TrimLeft(string(body), "\n"))
+					gap := newlinesWhereTheyMeet(joined, string(body))
 					if gap != 2 {
 						t.Errorf("Go daemon parts %q join %s with %d newlines, want one blank line", tc.goParts, path, gap)
 					}
@@ -101,6 +101,12 @@ func readJoined(t *testing.T, paths ...string) string {
 		text.Write(body)
 	}
 	return text.String()
+}
+
+// newlinesWhereTheyMeet is the number of newlines between the text of before and the text of
+// after when after is appended to before: the newlines that end before and those that start after.
+func newlinesWhereTheyMeet(before, after string) int {
+	return len(before) - len(strings.TrimRight(before, "\n")) + len(after) - len(strings.TrimLeft(after, "\n"))
 }
 
 // The prompt of the sub-owner of a task is the shared parts of the role its task names, then the
@@ -131,7 +137,7 @@ func TestASubOwnersPromptIsAnOwnersPart(t *testing.T) {
 		{claim.RoleReviewer, []string{"core/common.md", "core/reviewer.md", "mechanics/headless.md", "reviewer.md"}},
 	} {
 		t.Run(string(tc.role), func(t *testing.T) {
-			parts, err := composer.ComposeSubOwner(string(tc.role))
+			parts, err := composer.ComposeSubOwner(tc.role)
 			if err != nil {
 				t.Fatalf("ComposeSubOwner(%q): %v", tc.role, err)
 			}
@@ -144,11 +150,6 @@ func TestASubOwnersPromptIsAnOwnersPart(t *testing.T) {
 			if !slices.Equal(got, want) {
 				t.Errorf("ComposeSubOwner(%q) = %q, want the role's shared parts, then go/architect-common.md, then go/sub-owner.md: %q", tc.role, got, want)
 			}
-			for _, absent := range []string{daemon(string(tc.role) + ".md"), daemon("architect.md"), daemon("architect-root.md"), daemon("worker-common.md"), shared("architect-root.md")} {
-				if slices.Contains(got, absent) {
-					t.Errorf("ComposeSubOwner(%q) holds %s, which no sub-owner's prompt joins", tc.role, absent)
-				}
-			}
 			own, err := composer.Compose(tc.role, false)
 			if err != nil {
 				t.Fatalf("Compose(%q, child): %v", tc.role, err)
@@ -156,19 +157,14 @@ func TestASubOwnersPromptIsAnOwnersPart(t *testing.T) {
 			if composed := own.RolePromptPaths[:min(len(tc.shared), len(own.RolePromptPaths))]; !slices.Equal(composed, want[:len(tc.shared)]) {
 				t.Errorf("Compose(%q, child) gives the shared parts %q, and the sub-owner's table %q", tc.role, composed, want[:len(tc.shared)])
 			}
-			if len(got) < 2 {
-				return
-			}
-			joined := readJoined(t, got[len(got)-2])
-			next := readJoined(t, got[len(got)-1])
-			if gap := len(joined) - len(strings.TrimRight(joined, "\n")) + len(next) - len(strings.TrimLeft(next, "\n")); gap != 2 {
-				t.Errorf("%s meets %s with %d newlines, want one blank line", got[len(got)-2], got[len(got)-1], gap)
-			}
 		})
+	}
+	if gap := newlinesWhereTheyMeet(readJoined(t, daemon("architect-common.md")), readJoined(t, daemon("sub-owner.md"))); gap != 2 {
+		t.Errorf("go/architect-common.md meets go/sub-owner.md with %d newlines, want one blank line", gap)
 	}
 	for _, role := range []string{"no-such-role", "acceptance", "merger", "controller"} {
 		t.Run("refuses "+role, func(t *testing.T) {
-			if parts, err := composer.ComposeSubOwner(role); err == nil || !strings.Contains(err.Error(), fmt.Sprintf("%q", role)) {
+			if parts, err := composer.ComposeSubOwner(claim.Role(role)); err == nil || !strings.Contains(err.Error(), fmt.Sprintf("%q", role)) {
 				t.Errorf("ComposeSubOwner(%q) = %q, %v; want an error that names the role", role, parts.RolePromptPaths, err)
 			}
 		})

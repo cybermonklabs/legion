@@ -10,9 +10,10 @@ body: |-
     refused. The owner's version that removes a task with all of its parts is taken. Each refusal
     names the task and who writes it. The claim role `sub-owner` (`claim.RoleSubOwner`) is none of
     `claim.Roles`, so no pod's role list changes. `prompts.Composer.ComposeSubOwner` composes the
-    prompt of a sub-owner of `architect` or of a step role: the shared parts of that role, then
-    `go/architect-common.md`, then the new `go/sub-owner.md`. `prompts.ComposedRoles` lists the
-    roles that `Compose` takes. No launch and no `register_plan` calls these pieces yet.
+    prompt of a sub-owner whose role is `architect`, `planner`, `implementer`, `tester` or
+    `reviewer`: the shared parts of that role, then `go/architect-common.md`, then the new
+    `go/sub-owner.md`. `prompts.ComposedRoles` lists the roles that `Compose` takes. No launch and
+    no `register_plan` calls these pieces yet.
 time: 2026-11-28T20:24:55Z
 custom:
     Issue: INFRA-4117

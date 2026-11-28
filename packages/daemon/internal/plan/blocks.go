@@ -323,24 +323,24 @@ func ChangedTasks(held, next Plan) []string {
 // of, directly or through its tasks, is no change of that task's parts but goes with it, since a
 // part cannot outlive its task, so it is refused nothing.
 func OwnershipRefusals(held, next Plan, changed []string, giver Giver) []Refusal {
-	before := make(map[string]Task, len(held.Tasks))
+	// before and after are the writer of each task (WriterOf) of held and of next, by its id.
+	before := make(map[string]string, len(held.Tasks))
 	for _, task := range held.Tasks {
-		before[task.ID] = task
+		before[task.ID] = task.PartOf
 	}
-	// after is the writer of each task of next (WriterOf), by its id.
 	after := make(map[string]string, len(next.Tasks))
 	for _, task := range next.Tasks {
 		after[task.ID] = task.PartOf
 	}
 	var refusals []Refusal
 	for _, id := range changed {
-		was, inHeld := before[id]
+		heldWriter, inHeld := before[id]
 		writer, inNext := after[id]
 		switch {
-		case !inNext && removedWithItsTask(was, before, after):
+		case !inNext && removedWithItsTask(heldWriter, before, after):
 			// It goes with its task, which no part outlives.
-		case inHeld && was.PartOf != string(giver):
-			refusals = append(refusals, ownershipRefusal(id, was.PartOf, giver))
+		case inHeld && heldWriter != string(giver):
+			refusals = append(refusals, ownershipRefusal(id, heldWriter, giver))
 		case inNext && writer != string(giver):
 			refusals = append(refusals, ownershipRefusal(id, writer, giver))
 		}
@@ -363,12 +363,13 @@ func ownershipRefusal(task, writer string, giver Giver) Refusal {
 	return Refusal{Task: task, Reason: reason}
 }
 
-// removedWithItsTask says whether a held task that the next version lacks is a part of a task the
-// next version lacks too, directly or through its tasks: before is the held plan's tasks by id,
-// and after the next version's writers by id.
-func removedWithItsTask(task Task, before map[string]Task, after map[string]string) bool {
+// removedWithItsTask says whether a held task that the next version lacks, a part of the task
+// partOf where partOf is not "", is a part of a task the next version lacks too, directly or
+// through its tasks: before and after are the writers of the held plan's and of the next
+// version's tasks, by id.
+func removedWithItsTask(partOf string, before, after map[string]string) bool {
 	seen := map[string]bool{}
-	for above := task.PartOf; above != "" && !seen[above]; above = before[above].PartOf {
+	for above := partOf; above != "" && !seen[above]; above = before[above] {
 		seen[above] = true
 		if _, held := before[above]; !held {
 			return false
