@@ -1047,6 +1047,86 @@ describe("the rounds census", () => {
     SLOW
   );
 
+  /**
+   * The second round of `withSecondRound`, where `c3` holds no pass of the round's session at
+   * `H2` and `carried`, where given, is the result Dispatch derives at `H2` for it: the first
+   * round's pass at `H1` as Dispatch carries it to `H2`, with that pass's role, session, time and
+   * reading, and `carried_from` naming `H1`. The changes each control makes are in `carried`.
+   */
+  const withCarriedC3 = (carried?: Record<string, unknown>): RoundScene => {
+    const scene = withSecondRound(roundScene());
+    const checks = scene.checks.map((check) => {
+      if (check.block_id !== "c3") return check;
+      const kept = (check.results as Record<string, unknown>[]).filter(
+        (result) => result.commit_sha !== "H2"
+      );
+      return { ...check, results: carried === undefined ? kept : [...kept, carried] };
+    });
+    return { ...scene, checks };
+  };
+  const carriedC3 = (changes: Record<string, unknown> = {}): Record<string, unknown> => ({
+    ...c3Result({}),
+    id: "c3-round@H2",
+    commit_sha: "H2",
+    carried_from: "H1",
+    ...changes,
+  });
+
+  test(
+    "a pass of the tester's role that Dispatch carries to the round's head is that run: the check is left out and named, and nothing is listed",
+    async () => {
+      const { report, exitCode } = await rounds(withCarriedC3(carriedC3()));
+      expect(report.unknown).toEqual([]);
+      expect(report.rows).toEqual([]);
+      expect(
+        (report.excluded ?? []).map(
+          (row) => `${row.round} ${row.check} ${row.reason} ${row.detail}`
+        )
+      ).toContain(
+        "2 c3 a pass of the tester's role that Dispatch carries to the head from H1 is its run there c3-round@H2"
+      );
+      expect(exitCode).toBe(0);
+    },
+    SLOW
+  );
+
+  // Dispatch carries no pass across a merge that resolved a conflict, a fix of the pull request or
+  // a fail, so the census sees no carried result there. The census decides no carry of its own:
+  // the round's own pass at the former head is no run at the head.
+  test(
+    "a pass at a former head that Dispatch does not carry, as after a merge that resolved a conflict, is no run at the head: the check is listed",
+    async () => {
+      const { report, exitCode } = await rounds(withCarriedC3());
+      expect(report.unknown).toEqual([]);
+      expect(
+        report.rows.map((row) => `${row.round} ${row.check} ${row.head} ${row.reason}`)
+      ).toEqual(["2 c3 H2 no result of the round's session at the head"]);
+      expect(exitCode).toBe(1);
+    },
+    SLOW
+  );
+
+  for (const [name, changes] of [
+    ["an empty carried_from", { carried_from: "" }],
+    ["the implementer's role", { role: "implementer", session: "ses-implementer" }],
+    ["a retraction", { retracted: RETRACTION }],
+    ["the check's older words", { check_words_moved: true }],
+    ["another head", { commit_sha: "H3" }],
+  ] as const) {
+    test(
+      `a carried pass with ${name} is no run of the round at the head: the check is listed`,
+      async () => {
+        const { report, exitCode } = await rounds(withCarriedC3(carriedC3(changes)));
+        expect(report.unknown).toEqual([]);
+        expect(report.rows.map((row) => `${row.round} ${row.check} ${row.head}`)).toEqual([
+          "2 c3 H2",
+        ]);
+        expect(exitCode).toBe(1);
+      },
+      SLOW
+    );
+  }
+
   // A round's start is the last move into testing before its handoff, whenever that move was, and
   // a round that started before --since is left out whole. The first round starts at 10:00 and
   // ends at 10:50; the second starts at 12:00.

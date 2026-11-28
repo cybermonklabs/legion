@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  A check result can carry `carried_from`, the former head of a pull request whose pass Dispatch
+  carries to the result's commit, a later head of that pull request that holds the same change. Such
+  a pass is derived on each read, stored nowhere, and keeps the role, the session and the reading
+  of the pass recorded at that former head. Dispatch does not derive it yet, so no result carries
+  `carried_from` today, and a reader takes a result without it, or with it empty, as one that
+  carries nothing.
+time: 2026-11-28T19:45:40Z
+custom:
+    Issue: carried-from

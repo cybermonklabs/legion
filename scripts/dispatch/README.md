@@ -196,7 +196,15 @@ round's head, between the move into testing and the handoff. A retracted result,
 against older words of the check (`check_words_moved`), is no run there. It lists a check with no
 such result; one whose reading carries an earlier run; and one whose linked output shows a run at
 another head. A check whose only such results are of its older words is left out of the round,
-not judged, with those results named. A result that
+not judged, with those results named. Where the round's session recorded nothing at the head, a
+pass of the tester's role that Dispatch carries to the head is that run: Dispatch names the former
+head where the role ran the check in the result's `carried_from`, and carries a pass only where git
+finds that the head holds the same change as that former head. Such a check is left out of the
+round and named with that pass. The census decides no carry of its own: a pass at a former head
+that Dispatch does not carry is no run at the head, and a carried pass of another role, at another
+head or that a retraction or moved words take back is none either. Dispatch derives no carried pass
+yet, so today no result names `carried_from`, and every check with no result of the round's session
+at the head is listed. A result that
 links no output, whose output does not load, or whose output at the head does not show the
 check's own command, reports UNKNOWN, never a pass. A linked output is read with no credential,
 only from GitHub over HTTPS (`github.com`, `api.github.com` and the hosts under

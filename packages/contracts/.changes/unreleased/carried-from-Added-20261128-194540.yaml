@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  `schemas/dispatch-openapi.json` and `src/dispatch-api.generated.ts` carry `carried_from` on
+  `CheckResult`, an optional member: the former head of a pull request whose pass Dispatch carries
+  to the result's commit. Dispatch sets it on no result yet, so a reader takes a result without it,
+  or with it empty, as one that carries nothing.
+time: 2026-11-28T19:45:40Z
+custom:
+    Issue: carried-from

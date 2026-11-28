@@ -1507,6 +1507,31 @@ function isRun(result: Pick<CheckResult, "retracted" | "check_words_moved">): bo
   return result.retracted === undefined && result.check_words_moved !== true;
 }
 
+/** The role whose own run a pass that Dispatch carries can stand for: the testing step's, as the
+ *  tester's results name it. */
+const TESTING_ROLE = "tester";
+
+/**
+ * The pass of the testing step's role that Dispatch carries to `head` from a former head of its
+ * pull request, which names that former head in `carried_from`: that role's run at the head, since
+ * the head holds the same change as the head where the role ran the check. Only Dispatch derives
+ * such a pass, where git finds the same change; the census decides no carry of its own. So a
+ * result with no `carried_from`, or an empty one, carries nothing, and neither does a carried pass
+ * of another role, one at another commit, or one that counts for nothing. Until Dispatch builds
+ * that derivation, no result names `carried_from`, and this finds none.
+ */
+function carriedRun(results: readonly CheckResult[], head: string): CheckResult | undefined {
+  return results.find(
+    (result) =>
+      result.verdict === "pass" &&
+      result.role === TESTING_ROLE &&
+      result.commit_sha === head &&
+      (result.carried_from ?? "") !== "" &&
+      result.not_counted === undefined &&
+      isRun(result)
+  );
+}
+
 /** Whether a role recorded the result. Dispatch derives a result of a check CI proves from the
  *  check's CI run, with the actor `github_app`, and stores it nowhere. */
 function recordedByRole(result: Pick<CheckResult, "actor">): boolean {
@@ -1815,7 +1840,9 @@ interface CheckVerdict {
  * a role recorded in the round on a check that carries `ci_check`. A check a step proves — of its
  * named job, where it carries `ci_check` — is CI's, and the `run` step reads no run of it. The
  * `run` step then looks for the round session's own run at the head, unless the check's words or
- * the issue's plan give its run to another runner or one run at a head. The `jobs` step reads
+ * the issue's plan give its run to another runner or one run at a head. Where the round's session
+ * recorded nothing at the head, a pass of the testing step's role that Dispatch carries there
+ * (`carriedRun`) is that run, and the check is left out and named with it. The `jobs` step reads
  * every result a role recorded in the round, a retracted one and one of older words included:
  * each shows that the check carried no `ci_check` when it was written, since Dispatch refuses a
  * result on a check that carries one. The `run` step counts a result as a run only where `isRun`
@@ -1949,7 +1976,16 @@ async function judgeCheck(input: {
         detail: ofRound.map((result) => result.id).join(", "),
       };
     } else {
-      verdict.rows.push({ ...audit, reason: "no result of the round's session at the head" });
+      const carried = carriedRun(check.results ?? [], round.head);
+      if (carried === undefined) {
+        verdict.rows.push({ ...audit, reason: "no result of the round's session at the head" });
+      } else {
+        verdict.excluded = {
+          ...place,
+          reason: `a pass of the tester's role that Dispatch carries to the head from ${carried.carried_from} is its run there`,
+          detail: carried.id,
+        };
+      }
     }
     return verdict;
   }

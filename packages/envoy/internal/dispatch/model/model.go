@@ -2053,6 +2053,13 @@ type CheckResult struct {
 	// result as evidence, a reader prints it after "It counts for nothing: ", and it is left out of
 	// the JSON on every result that counts.
 	NotCounted string `json:"not_counted,omitempty"`
+	// CarriedFrom is the former head of a pull request whose pass Dispatch carries to CommitSHA, a
+	// later head of that pull request that holds the same change (INFRA-4930 R37). Such a pass is
+	// derived on each read and stored nowhere, and keeps the role, the session and the reading of
+	// the pass recorded at that former head. Every recorded result and every result derived from CI
+	// leaves it out. The derivation is not built yet, so no result carries it today, and a reader
+	// takes a result without it, or with it empty, as one that carries nothing.
+	CarriedFrom string `json:"carried_from,omitempty"`
 	// CommitRepo is the linked repository the record route took CommitSHA to be of
 	// (check_results.commit_repo), one the check's issue links a pull request in and does not
 	// resolve to: one with an open or merged linked pull request that GitHub said holds the

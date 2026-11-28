@@ -17934,6 +17934,9 @@
           "actor": {
             "$ref": "#/components/schemas/Actor"
           },
+          "carried_from": {
+            "type": "string"
+          },
           "check_artifact_id": {
             "type": "string"
           },
