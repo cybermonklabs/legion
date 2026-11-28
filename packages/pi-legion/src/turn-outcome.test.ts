@@ -133,10 +133,13 @@ test("a turn the provider refused is reported refused, with the provider's own m
 // The sequence is this producer's own: it is what keys the outcome the daemon stores, so two
 // turns must never share one, and the order it gives them out is the order the turns ended in.
 test("the sequence counts this plugin's own turns, from one and in order, within the generation", async () => {
-  const { report, posted } = rig();
+  const { report, runStarted, posted } = rig();
 
+  runStarted(SESSION);
   await report(SESSION, clean);
+  runStarted(SESSION);
   await report(SESSION, { messages: [{ role: "assistant", stopReason: "error" }] });
+  runStarted(SESSION);
   await report(SESSION, clean);
 
   expect(posted.map((body) => body.sequence)).toEqual([1, 2, 3]);
@@ -149,9 +152,11 @@ test("the sequence counts this plugin's own turns, from one and in order, within
 // refused turn waits on the host's classifier before it is sent, so it can arrive after a later
 // clean one; what this holds is the number each turn took, whatever order the bodies came in.
 test("overlapping reports take their numbers in the order the turns ended", async () => {
-  const { report, posted } = rig();
+  const { report, runStarted, posted } = rig();
 
+  runStarted(SESSION);
   const refused = report(SESSION, { messages: [{ role: "assistant", stopReason: "error" }] });
+  runStarted(SESSION);
   const answered = report(SESSION, clean);
   await Promise.all([refused, answered]);
 
@@ -177,7 +182,7 @@ test("a session holding no claim reports nothing and spends no sequence", async 
 // A refusal the daemon itself gives will not pass on a retry, so the turn goes uncounted and the
 // pane says so once: a report dropped in silence is a run of refusals that comes up short.
 test("a report the daemon refuses is warned about, and the next turn still reports", async () => {
-  const { report, posted, warned } = rig({
+  const { report, runStarted, posted, warned } = rig({
     answer: (attempt) =>
       attempt === 1
         ? Response.json({ error: "sequence is required" }, { status: 400 })
@@ -185,6 +190,7 @@ test("a report the daemon refuses is warned about, and the next turn still repor
   });
 
   await report(SESSION, { messages: [{ role: "assistant", stopReason: "error" }] });
+  runStarted(SESSION);
   await report(SESSION, { messages: [{ role: "assistant", stopReason: "error" }] });
 
   expect(warned).toEqual(["legion: a turn's outcome did not reach the daemon"]);
@@ -245,6 +251,72 @@ test("a refusal that waits only on a background job's result is reported", async
   expect(posted.map((body) => [body.sequence, body.outcome])).toEqual([[1, "refused"]]);
 });
 
+// The pinned host publishes a second, terminal `agent_end` for a run whose background wait ended
+// with no wake, or whose scheduled continuation was dropped (docs/rpc.md, "agent_end", at
+// v18.18.6-sami.20261128-225428). No run starts between the two, and the daemon counts one turn.
+test("a republished async-wait end does not post another outcome", async () => {
+  const { report, runStarted, posted, debugged } = rig();
+  const refused = refusedWith(503);
+  runStarted(SESSION);
+
+  await report(SESSION, { ...refused, willContinue: true, awaitingAsyncWork: true });
+  expect(posted.map((body) => [body.sequence, body.outcome])).toEqual([[1, "refused"]]);
+
+  await report(SESSION, refused);
+  expect(posted.map((body) => [body.sequence, body.outcome])).toEqual([[1, "refused"]]);
+  expect(debugged).toContain("legion: skipped a republished turn end");
+});
+
+test("a republished clean continuation end retires the prompt without spending a sequence", async () => {
+  const { report, inputArrived, runStarted, posted } = rig();
+  inputArrived(SESSION, { text: "Continue the task.", source: "rpc" });
+  runStarted(SESSION);
+
+  await report(SESSION, { ...clean, willContinue: true });
+  expect(posted.map((body) => [body.sequence, body.unprompted])).toEqual([[1, undefined]]);
+  await report(SESSION, clean);
+  expect(posted).toHaveLength(1);
+
+  runStarted(SESSION);
+  await report(SESSION, clean);
+  expect(posted.map((body) => [body.sequence, body.unprompted])).toEqual([
+    [1, undefined],
+    [2, true],
+  ]);
+});
+
+test("a republished refusal posts only once the host stops continuing it", async () => {
+  const { report, inputArrived, runStarted, posted } = rig();
+  inputArrived(SESSION, { text: "Continue the task.", source: "rpc" });
+  runStarted(SESSION);
+  await report(SESSION, step);
+  expect(posted).toEqual([]);
+
+  const terminal = refusedWith(503);
+  await report(SESSION, terminal);
+  await report(SESSION, terminal);
+  expect(
+    posted.map((body) => [body.sequence, body.outcome, body.httpStatus, body.unprompted])
+  ).toEqual([[1, "refused", 503, undefined]]);
+});
+
+// A job's result that wakes the session starts a run of its own, which reports as any run does.
+test("a new run reports after an async wait, but its republished end does not", async () => {
+  const { report, runStarted, posted } = rig();
+  runStarted(SESSION);
+  await report(SESSION, { ...clean, willContinue: true, awaitingAsyncWork: true });
+
+  runStarted(SESSION);
+  await report(SESSION, clean);
+  expect(posted.map((body) => [body.sequence, body.outcome])).toEqual([
+    [1, "clean"],
+    [2, "clean"],
+  ]);
+
+  await report(SESSION, clean);
+  expect(posted).toHaveLength(2);
+});
+
 /** A refusal as Oh My Pi records it, with the status the provider answered where it gave one. */
 function refusedWith(errorStatus?: number): AgentEndEvent {
   return {
@@ -265,15 +337,21 @@ function refusedWith(errorStatus?: number): AgentEndEvent {
 // a number that is no HTTP status, which the contract does not admit and the daemon would take as
 // no status with a warning.
 test("a refused turn's report carries the status the host recorded, and only that", async () => {
-  const { report, posted } = rig();
+  const { report, runStarted, posted } = rig();
 
+  runStarted(SESSION);
   await report(SESSION, refusedWith(529));
+  runStarted(SESSION);
   await report(SESSION, refusedWith(400));
+  runStarted(SESSION);
   await report(SESSION, {
     messages: [{ role: "assistant", stopReason: "error", errorMessage: "429 rate limit" }],
   });
+  runStarted(SESSION);
   await report(SESSION, refusedWith(0));
+  runStarted(SESSION);
   await report(SESSION, refusedWith(1000));
+  runStarted(SESSION);
   await report(SESSION, {
     messages: [{ role: "assistant", stopReason: "stop", errorStatus: 500 }],
   });
@@ -392,9 +470,10 @@ const marksCyberRefusals = async (message: unknown) =>
 // gives the refused message (`isCyberPolicyRefusal`, the reading that sets a prompt result's
 // `code`), and the daemon fails the claim on it rather than sending the session another prompt.
 test("a refused turn the host classes as OpenAI's cyber-policy refusal is reported with its code", async () => {
-  const { report, posted, classified } = rig({ cyberPolicyRefusal: marksCyberRefusals });
+  const { report, runStarted, posted, classified } = rig({ cyberPolicyRefusal: marksCyberRefusals });
 
   await report(SESSION, cyberRefused(503));
+  runStarted(SESSION);
   await report(SESSION, cyberRefused());
 
   expect(posted[0]).toMatchObject({
@@ -413,9 +492,10 @@ test("a refused turn the host classes as OpenAI's cyber-policy refusal is report
 // Every other refusal goes with no class, and an answered turn is asked nothing: the daemon reads
 // one class alone, and a turn the provider took is no refusal of any kind.
 test("a refusal the host does not class, and an answered turn, are reported with no code", async () => {
-  const { report, posted, classified } = rig({ cyberPolicyRefusal: marksCyberRefusals });
+  const { report, runStarted, posted, classified } = rig({ cyberPolicyRefusal: marksCyberRefusals });
 
   await report(SESSION, refusedWith(400));
+  runStarted(SESSION);
   await report(SESSION, clean);
 
   expect(posted.map((body) => [body.outcome, body.code])).toEqual([

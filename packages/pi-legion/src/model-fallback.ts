@@ -104,11 +104,16 @@ export interface ModelFallback {
   /** The host's `retry_fallback_applied`: the host walked the chain itself, and its own reason
    * says whether a content filter is what it walked for. */
   readonly armFromEvent: (event: RetryFallbackAppliedEvent, ctx: ModelFallbackContext) => void;
+  /** The host's `agent_start` of one of this pane's own runs: the next `agent_end` is that run's
+   * first, the one `turnSettled` reads. */
+  readonly runStarted: () => void;
   /** The host's `agent_end`: a turn that has settled, which the provider ended cleanly, with a
    * content filter, or with some other failure. That is every end but one the host goes on from
-   * itself; an end that waits only on a background job's result has settled. It makes no return:
-   * a return the timer found the pane too busy for is made at the timer's first firing on an idle
-   * pane (`maybeRestore`). */
+   * itself; an end that waits only on a background job's result has settled. Only a run's first
+   * end is read: the pinned host can publish a second, terminal end for the same run after one
+   * that went on or waited on a job, and reading it would step the session down a second time for
+   * the same refusal. It makes no return: a return the timer found the pane too busy for is made
+   * at the timer's first firing on an idle pane (`maybeRestore`). */
   readonly turnSettled: (event: AgentEndEvent, ctx: ModelFallbackContext) => Promise<void>;
   /**
    * The return to the model the session fell back from, at the thinking level the session ran at
@@ -329,6 +334,8 @@ export function createModelFallback(deps: ModelFallbackDeps): ModelFallback {
    * wrote, and whether the event said what it walked for. An event that named a reason has
    * already answered the refusal it walked, so a filter that settles after it is another one. */
   let appliedThisTurn: { readonly entryId: string; readonly reasoned: boolean } | undefined;
+  /** An `agent_end` of the run going now has been read (`ModelFallback.turnSettled`). */
+  let runEndSeen = false;
 
   /** Keeps the state and persists it, and only when the step changed it: every unchanged step of
    * the machine answers the state it was given. */
@@ -590,7 +597,7 @@ export function createModelFallback(deps: ModelFallbackDeps): ModelFallback {
 
   const settled = async (event: AgentEndEvent, ctx: ModelFallbackContext): Promise<void> => {
     // The host is about to go on with this turn itself (`turnGoesOn`), so it has not settled;
-    // acting on it would step the session down twice (`session/agent-session.ts:6359-6367` at the
+    // acting on it would step the session down twice (`session/agent-session.ts:6470-6478` at the
     // pinned tag). An end that waits only on a background job's result has settled, and the job's
     // result starts the next turn on the model this end leaves the session on.
     //
@@ -840,7 +847,12 @@ export function createModelFallback(deps: ModelFallbackDeps): ModelFallback {
         contained("arm the cooldown of a fallback the host applied", error);
       }
     },
+    runStarted: () => {
+      runEndSeen = false;
+    },
     turnSettled: async (event, ctx) => {
+      if (runEndSeen) return;
+      runEndSeen = true;
       try {
         await settled(event, ctx);
       } catch (error) {

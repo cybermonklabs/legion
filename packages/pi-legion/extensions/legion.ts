@@ -874,6 +874,7 @@ export default function legionExtension(pi: PiApi): void {
     // Whether this run is a prompt of the daemon's is the turn-outcome report's to read
     // (`src/turn-outcome.ts`, and its `input` handler below).
     turnOutcomes.runStarted(context.sessionManager.getSessionId());
+    if (!subagentEvent(context)) modelFallback.runStarted();
     // The operator moved on: a session change's re-claim outcome left in its widget comes down.
     controllerSession.handleAgentStart(context);
     // INFRA-1573: a turn of this session has started, whatever started it, so the claim boot

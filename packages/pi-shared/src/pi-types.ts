@@ -386,9 +386,12 @@ export interface AgentEndEvent {
    * does not set it, and reads instead as `ctx.hasPendingMessages()` true (measured 2026-11-08). */
   readonly willContinue?: boolean;
   /** Set with `willContinue` when the turn ends while a background job runs or its result waits to
-   * be delivered (`agent-session.ts:6477-6480` at the pinned tag), which OMP reaches only after
-   * each of its retries and continuations has declined the turn: the pane is idle until the job's
-   * result starts the next run. */
+   * be delivered: the pane is idle until the job's result starts the next run. The pinned host
+   * publishes this end before the turn's `session_stop` pass, which it defers until the wait ends
+   * (`session/agent-session.ts:7241-7268` at v18.18.6-sami.20261128-225428); a wait that ends with
+   * no wake gets the pass then, and the same run a second, terminal end (`:7296-7324`), and a
+   * job's result that wakes the session starts a run of its own, whose `agent_start` drops the
+   * deferred end (`:5756-5761`). */
   readonly awaitingAsyncWork?: boolean;
   /** The run's messages; the last assistant entry says how the run ended. */
   readonly messages?: readonly AgentEndMessage[];
@@ -427,9 +430,13 @@ export interface MessageStartEvent {
   readonly message: unknown;
 }
 
-/** Fired when a top-level run — never a `task` subagent's — is about to settle at a final stop that
- * is not a tool call, after the host's own continuations (todo, plan, rewind) and never while an
- * async job's wake is pending. Only the members this package reads are typed. */
+/** Fired once before the final `agent_end` of a top-level run — never a `task` subagent's — that
+ * the host does not continue, and not for a turn `AgentSession.abort()`, disposal or a session
+ * transition ends; a turn that waits on a background job gets it when the wait ends with no wake.
+ * On a route where the host must stop (a successful yield, a reply ending on a tool call, blocked
+ * compaction, failed maintenance) every handler runs and no answer continues the turn
+ * (`docs/extensions.md:567` and `session/agent-session.ts:886-897, 6555-6559, 7363-7378` at
+ * v18.18.6-sami.20261128-225428). Only the members this package reads are typed. */
 export interface SessionStopEvent {
   readonly last_assistant_message?: unknown;
   /** Aborted when the settle pass is (a user interrupt, a shutdown). */

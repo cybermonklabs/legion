@@ -30,15 +30,15 @@ import { integerSetting, type StallLimitsLog } from "@legion/pi-shared/stall-lim
  * 4. `weaker-model`: the request sent again on the first model below the session's own in its
  *    `retry.fallbackChains` whose family is the session model's own. No rung changes family.
  *
- * Only when the last rung is refused too does the turn settle, so the refusal reaches the daemon
- * with its `cyber_policy` code, as the prompt's result and as the turn's outcome, and the daemon
- * holds the agent as before.
+ * Only when the last rung is refused too, or the host takes no continuation for the turn, does
+ * the turn settle, so the refusal reaches the daemon with its `cyber_policy` code, as the prompt's
+ * result and as the turn's outcome, and the daemon holds the agent as before.
  *
  * Why this runs inside the turn. The daemon reads a prompt's outcome from Oh My Pi's
  * `prompt_result`, which the host writes at the first `agent_end` it marks `yielded`
- * (`modes/rpc/rpc-prompt-results.ts:159-170` at v18.18.6-sami.20261127-055727). A `session_stop`
+ * (`modes/rpc/rpc-prompt-results.ts:159-170` at v18.18.6-sami.20261128-225428). A `session_stop`
  * handler that answers a continuation makes the host end the run with `willContinue`, which it
- * marks as not yielded (`session/agent-session.ts:6481-6482, 7211-7217`), so the prompt stays open
+ * marks as not yielded (`session/agent-session.ts:7260-7268, 7211-7217`), so the prompt stays open
  * across every rung and its result is the last rung's. The host stops waiting for a
  * `session_stop` handler at 30 s without aborting it (`extensibility/extensions/runner.ts:152,
  * 1992-1997, 2039`), so each wait is at most `LONGEST_RUNG_WAIT_MS`, and once `SETTLE_BUDGET_MS`
@@ -51,7 +51,7 @@ import { integerSetting, type StallLimitsLog } from "@legion/pi-shared/stall-lim
  * both keep the refused text (`session/compact-modes.ts:40-57`). The summary covers the newest
  * turn group too, through a `session_before_compact` handler registered at the ladder's first
  * compaction. Oh My Pi has no way to remove a handler, and with one registered it runs no
- * background compaction (`session/session-maintenance.ts:2386-2390, 2533, 2766`), so a pane that
+ * background compaction (`session/session-maintenance.ts:2435, 2533, 2766`), so a pane that
  * has climbed to this rung once compacts its sessions in the foreground from then on. A
  * compaction with nothing to compact rejects, and the host resumes the turn it aborted
  * (`session-maintenance.ts:1551-1558, 1871-1880`); that resumed turn is the rung's request. Any
@@ -68,9 +68,12 @@ import { integerSetting, type StallLimitsLog } from "@legion/pi-shared/stall-lim
  * (`CyberPolicyLadder.request`), and so is each refused reply, so the plain retry sends what the
  * refused request sent.
  *
- * Two turns end with no `session_stop` and so get no ladder: a refused reply that carries tool
- * calls, and a turn that ends while a background job's result is due (`agent-session.ts:6440-6444,
- * 6477-6480`). Their refusal reaches the daemon as before.
+ * A refused reply that carries a tool call gets no rung: it ends on the host's
+ * `trailing-tool-call` route, where the host runs every `session_stop` handler and takes no
+ * continuation (`session/agent-session.ts:886-897, 6555-6559, 7363-7378`), so its refusal
+ * reaches the daemon as before. A turn that ends while a background job's result is due gets its
+ * `session_stop` pass, and so its rung, only once the wait ends with no wake (`:7241-7268,
+ * 7296-7324`); a job's result that wakes the session starts a run of its own instead.
  */
 
 /** The four rungs, in the order the ladder climbs them. */
@@ -204,7 +207,8 @@ export interface CyberPolicyLadderDeps<Context extends CyberPolicyLadderContext>
 
 export interface CyberPolicyLadder<Context extends CyberPolicyLadderContext> {
   /** `session_stop`: the turn is about to settle. A `cyber_policy` refusal climbs one rung and
-   * answers the host's continuation; anything else answers undefined and lets the turn settle. */
+   * answers the host's continuation, unless its reply carries a tool call, which the host ends with
+   * no continuation; anything else answers undefined and lets the turn settle. */
   readonly settle: (
     event: SessionStopEvent,
     ctx: Context
@@ -377,6 +381,12 @@ export function createCyberPolicyLadder<Context extends CyberPolicyLadderContext
       const last = event.last_assistant_message;
       if (assistantRefusal(last) === undefined) {
         endPass("the turn ended with no refusal");
+        return undefined;
+      }
+      // The host's `trailing-tool-call` route takes no continuation (the header), so a rung climbed
+      // here would wait, step down and end the hold for a request that is never sent.
+      if (assistantRanTool(last)) {
+        endPass("the refused reply carried a tool call");
         return undefined;
       }
       const refused = await classify(deps.cyberPolicyRefusal, last);

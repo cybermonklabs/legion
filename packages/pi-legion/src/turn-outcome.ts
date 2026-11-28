@@ -14,6 +14,15 @@ import { turnGoesOn } from "./turn-end";
  * whatever the run, unless the retry asks for a new one (`freshSession`,
  * `packages/daemon/internal/supervise/turnoutcome.go`).
  *
+ * A run sends one report at most. The pinned host can publish a second, terminal `agent_end` for
+ * a run whose end it published already, when the background wait that end paused on ends without
+ * a wake or a continuation it scheduled is dropped (`docs/rpc.md` "agent_end", and
+ * `#maybeFinishDeferredAgentEnd`, `session/agent-session.ts:7296-7324`, at
+ * v18.18.6-sami.20261128-225428). No `agent_start` comes between the two, so once a run has sent
+ * its report, a later end of it sends none and takes no number. A refusal the host goes on from
+ * sends none (below), so the terminal end the host publishes for that run when the retry is
+ * dropped is the one that sends the run's report.
+ *
  * A refused turn's report carries the HTTP status the provider answered, where the host recorded
  * one (`errorStatus` on the assistant message that ended the turn, the field the host's own
  * `prompt_result` takes its `httpStatus` from), and the report of a turn that ran no prompt of the
@@ -106,6 +115,8 @@ export function createTurnOutcomeReporter(deps: TurnOutcomeReporterDeps): TurnOu
   let promptOwed = false;
   /** The run going now is a prompt's, up to the end that prompt's result reports. */
   let prompted = false;
+  /** Whether an end of this run already took the run's one report. */
+  let reported = false;
   /** Whether the host classes `message`, the last of a refused turn, as OpenAI's cyber-policy
    * refusal. A host that cannot answer — its module unread, a pin without the classifier — classes
    * it as none: the turn is still reported, with no code, and the pane says why. */
@@ -130,6 +141,7 @@ export function createTurnOutcomeReporter(deps: TurnOutcomeReporterDeps): TurnOu
     },
     runStarted: (sessionID) => {
       if (deps.claim(sessionID) === undefined) return;
+      reported = false;
       if (promptOwed) {
         prompted = true;
         promptOwed = false;
@@ -138,6 +150,15 @@ export function createTurnOutcomeReporter(deps: TurnOutcomeReporterDeps): TurnOu
     report: async (sessionID, event) => {
       const claim = deps.claim(sessionID);
       if (claim === undefined) return;
+      const goesOn = turnGoesOn(event);
+      const unprompted = !prompted;
+      // Even a skipped terminal end closes the prompt. The next run belongs to no prompt
+      // unless another one arrived.
+      if (!goesOn) prompted = false;
+      if (reported) {
+        deps.log.debug("legion: skipped a republished turn end", { issue: claim.issue });
+        return;
+      }
       const last = event.messages?.findLast((message) => message.role === "assistant");
       const refusal = assistantRefusal(last);
       // A refusal Oh My Pi goes on from ends no turn (`turnGoesOn`): the host has already scheduled
@@ -146,12 +167,8 @@ export function createTurnOutcomeReporter(deps: TurnOutcomeReporterDeps): TurnOu
       // (dispatch://INFRA-4508). An end that waits only on a background job's result has settled,
       // so it is reported; so is an answered end the host goes on from, which ends the run of
       // refusals before it.
-      if (refusal !== undefined && turnGoesOn(event)) return;
-      const unprompted = !prompted;
-      // The end a prompt's result reports is the first the host does not go on from, whatever
-      // waits to run next (rpc-prompt-results.ts:164-169 at the pinned tag); a run after it is no
-      // prompt's until another prompt arrives.
-      if (!turnGoesOn(event)) prompted = false;
+      if (refusal !== undefined && goesOn) return;
+      reported = true;
       // Taken before the first await, so two turns can never take the same number nor take them
       // out of the order they ended in. A generation this producer has not counted within starts
       // the count again, as a fresh launch's does.

@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+    Under Oh My Pi `18.18.6-sami.20261128-225428`, which can publish a second, terminal `agent_end`
+    for a run whose background wait ended with no wake or whose scheduled continuation was dropped,
+    a role reports one turn outcome for that run, and the model fallback steps the session down
+    once for its refusal, not twice. The cyber_policy ladder climbs no rung for a refused reply that
+    carries a tool call, a turn that build ends without taking a hook's continuation, so the turn's
+    activity report is sent.
+time: 2026-11-29T00:02:30Z
+custom:
+    Issue: INFRA-6514

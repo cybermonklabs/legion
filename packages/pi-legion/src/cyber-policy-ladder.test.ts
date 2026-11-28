@@ -239,6 +239,32 @@ describe("one pass of the ladder", () => {
     ]);
   });
 
+  test("a refusal with a trailing tool call ends the pass without climbing", async () => {
+    const pane = rig({ weaker: WEAKER, compact: "absent" });
+    const plain = refused();
+
+    // Only the weaker-model rung is left. The host cannot continue a trailing-tool-call stop.
+    await pane.stop(plain);
+    await pane.stop(plain);
+    pane.waits.length = 0;
+    pane.calls.length = 0;
+
+    const result = await pane.stop({ ...plain, content: [{ type: "toolCall" }] });
+    expect({ result, waits: pane.waits, calls: pane.calls }).toEqual({
+      result: undefined,
+      waits: [],
+      calls: [],
+    });
+
+    // A refusal with no tool call can start a fresh pass at the first rung.
+    expect(await pane.stop(plain)).toEqual({
+      continue: true,
+      additionalContext: CYBER_POLICY_CONTINUE,
+    });
+    expect(pane.waits).toEqual([15_000]);
+    expect(pane.calls).toEqual(["outside false"]);
+  });
+
   test("a call the hold held keeps the pass climbing, but never starts one", async () => {
     const pane = rig();
     expect(await pane.stop(held())).toBeUndefined();

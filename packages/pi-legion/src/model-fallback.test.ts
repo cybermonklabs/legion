@@ -464,6 +464,7 @@ describe("a refusal the host did not walk", () => {
     await pane.runner.turnSettled(REFUSED, pane.ctx);
 
     // The next turn, on the model the first walk moved the session to, is refused as well.
+    pane.runner.runStarted();
     await pane.runner.turnSettled(REFUSED, pane.ctx);
 
     expect(pane.setModelCalls).toEqual([SONNET, GPT]);
@@ -486,7 +487,7 @@ describe("a refusal the host did not walk", () => {
     // The operator's own `/model` onto a third model, which is then refused: the walk that
     // follows continues no walk of this plugin's, so it arms on the model it leaves.
     pane.modelChange(GPT);
-
+    pane.runner.runStarted();
     await pane.runner.turnSettled(REFUSED, pane.ctx);
 
     expect(pane.setModelCalls).toEqual([SONNET, SONNET]);
@@ -560,6 +561,40 @@ describe("a refusal the host did not walk", () => {
     });
     expect(pane.last()?.levels).toEqual({ [OPUS]: 2 });
   });
+
+  // When the wait ends with no wake, the pinned host publishes the same run's end again, terminal
+  // (docs/rpc.md, "agent_end", at v18.18.6-sami.20261128-225428): it is no second refusal.
+  test("a republished async-wait refusal steps the model down only once", async () => {
+    const pane = fixture();
+    pane.chain.set(OPUS, SONNET);
+    pane.chain.set(SONNET, GPT);
+
+    await pane.runner.turnSettled(
+      { ...REFUSED, willContinue: true, awaitingAsyncWork: true },
+      pane.ctx
+    );
+    expect(pane.setModelCalls).toEqual([SONNET]);
+
+    await pane.runner.turnSettled(REFUSED, pane.ctx);
+    expect(pane.setModelCalls).toEqual([SONNET]);
+  });
+
+  // A job's result that wakes the session starts a run of its own, whose refusal is a new one.
+  test("a refusal in a new run after an async wait can step down again", async () => {
+    const pane = fixture();
+    pane.chain.set(OPUS, SONNET);
+    pane.chain.set(SONNET, GPT);
+
+    await pane.runner.turnSettled(
+      { ...REFUSED, willContinue: true, awaitingAsyncWork: true },
+      pane.ctx
+    );
+    expect(pane.setModelCalls).toEqual([SONNET]);
+
+    pane.runner.runStarted();
+    await pane.runner.turnSettled(REFUSED, pane.ctx);
+    expect(pane.setModelCalls).toEqual([SONNET, GPT]);
+  });
 });
 
 describe("a turn that no content filter ended", () => {
@@ -568,7 +603,7 @@ describe("a turn that no content filter ended", () => {
     pane.chain.set(OPUS, SONNET);
     await pane.runner.turnSettled(REFUSED, pane.ctx);
     pane.modelChange(OPUS);
-
+    pane.runner.runStarted();
     await pane.runner.turnSettled(CLEAN, pane.ctx);
 
     expect(pane.last()?.levels).toEqual({ [OPUS]: 1 });
@@ -581,6 +616,7 @@ describe("a turn that no content filter ended", () => {
     pane.modelChange(OPUS);
     const saves = pane.saved.length;
 
+    pane.runner.runStarted();
     await pane.runner.turnSettled(OVERLOADED, pane.ctx);
 
     expect(pane.saved.length).toBe(saves);
@@ -655,6 +691,7 @@ describe("the return to the session's own model", () => {
     await pane.runner.turnSettled(REFUSED, pane.ctx);
     // The fallback model is refused too: the walk goes one step further and the wait doubles.
     pane.live.now += 1_000;
+    pane.runner.runStarted();
     await pane.runner.turnSettled(REFUSED, pane.ctx);
     const dueAt = pane.last()?.arming?.dueAt ?? 0;
     expect(pane.timers).toHaveLength(2);
@@ -797,6 +834,7 @@ describe("the return to the session's own model", () => {
 
     // The turn ends waiting on a background job, as the host settles it, and sends no request
     // after the timer, so no hook makes the return.
+    pane.runner.runStarted();
     await pane.runner.turnSettled(
       { ...CLEAN, willContinue: true, awaitingAsyncWork: true },
       pane.ctx
@@ -1117,6 +1155,7 @@ describe("the thinking level the return sets", () => {
     // that level and not the one the walk started at.
     pane.defaultLevels.set(SONNET, "low");
     await pane.runner.turnSettled(REFUSED, pane.ctx);
+    pane.runner.runStarted();
     await pane.runner.turnSettled(REFUSED, pane.ctx);
     expect(pane.setModelCalls).toEqual([SONNET, GPT]);
     expect(pane.last()?.arming?.thinkingLevel).toBe("high");
