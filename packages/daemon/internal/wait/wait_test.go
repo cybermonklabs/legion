@@ -42,9 +42,10 @@ func TestUntilIsAWaitThatNamesItsMoment(t *testing.T) {
 }
 
 // A wait marked routine is the wait it marks: errors.Is matches ErrWaiting and the wait's own
-// sentinel, UntilAt reads the moment of a routine Until, and the message is the wait's. IsRoutine
-// finds the mark through %w and errors.Join, beside a failure too; a plain wait, a plain Until, a
-// failure and nil are not routine. A refusal that is no wait stays no wait once marked.
+// sentinel, UntilAt reads the moment of a routine Until, and the message is the wait's. OnlyRoutine
+// finds the mark through %w and errors.Join; a routine wait joined to a fault is still a wait, and
+// not routine; a plain wait, a plain Until, a failure and nil are not routine. A refusal that is
+// no wait stays no wait once marked.
 func TestARoutineWaitIsTheWaitItMarks(t *testing.T) {
 	held := New("the project release holds every start until the daemon's next boot")
 	routine := Routine(held)
@@ -60,17 +61,20 @@ func TestARoutineWaitIsTheWaitItMarks(t *testing.T) {
 		t.Fatalf("UntilAt of a routine Until = %s, %v; want %s, true", got, ok, at)
 	}
 	for name, err := range map[string]error{
-		"a routine wait":                   routine,
-		"a routine Until":                  parked,
-		"a routine wait wrapped with %w":   fmt.Errorf("launch LEGION-209: %w", routine),
-		"a routine wait joined":            errors.Join(routine),
-		"a routine wait joined to a fault": errors.Join(errors.New("the store did not answer"), routine),
-		"a joined routine wait wrapped":    fmt.Errorf("retire LEGION-209: %w", errors.Join(parked)),
-		"a wrapped routine wait wrapped":   fmt.Errorf("outbox row 7: %w", fmt.Errorf("start: %w", routine)),
+		"a routine wait":                 routine,
+		"a routine Until":                parked,
+		"a routine wait wrapped with %w": fmt.Errorf("launch LEGION-209: %w", routine),
+		"a routine wait joined":          errors.Join(routine),
+		"a joined routine wait wrapped":  fmt.Errorf("retire LEGION-209: %w", errors.Join(parked)),
+		"a wrapped routine wait wrapped": fmt.Errorf("outbox row 7: %w", fmt.Errorf("start: %w", routine)),
 	} {
-		if !IsRoutine(err) || !errors.Is(err, ErrWaiting) {
-			t.Errorf("%s: IsRoutine = %t, a wait = %t; want both", name, IsRoutine(err), errors.Is(err, ErrWaiting))
+		if !OnlyRoutine(err) || !errors.Is(err, ErrWaiting) {
+			t.Errorf("%s: OnlyRoutine = %t, a wait = %t; want both", name, OnlyRoutine(err), errors.Is(err, ErrWaiting))
 		}
+	}
+	if joined := errors.Join(errors.New("the store did not answer"), routine); OnlyRoutine(joined) || !errors.Is(joined, ErrWaiting) {
+		t.Errorf("a routine wait joined to a fault: OnlyRoutine = %t, a wait = %t; want a wait that is not routine: the fault beside it is no wait nobody has to act on",
+			OnlyRoutine(joined), errors.Is(joined, ErrWaiting))
 	}
 	if got, ok := UntilAt(fmt.Errorf("retire LEGION-209: %w", errors.Join(parked))); !ok || !got.Equal(at) {
 		t.Fatalf("UntilAt of a routine Until joined and wrapped = %s, %v; want %s, true", got, ok, at)
@@ -82,21 +86,21 @@ func TestARoutineWaitIsTheWaitItMarks(t *testing.T) {
 		"a failure":            errors.New("GitHub refused"),
 		"nil":                  nil,
 	} {
-		if IsRoutine(err) {
-			t.Errorf("IsRoutine(%s) = true, want false: nothing marked it", name)
+		if OnlyRoutine(err) {
+			t.Errorf("OnlyRoutine(%s) = true, want false: nothing marked it", name)
 		}
 	}
 	refusal := errors.New("the project release holds every pod of the project until the daemon's next boot")
-	if marked := Routine(refusal); !IsRoutine(marked) || errors.Is(marked, ErrWaiting) || !errors.Is(marked, refusal) {
+	if marked := Routine(refusal); !OnlyRoutine(marked) || errors.Is(marked, ErrWaiting) || !errors.Is(marked, refusal) {
 		t.Fatalf("a marked refusal is routine %t, a wait %t, the refusal %t; want routine, no wait, the refusal",
-			IsRoutine(marked), errors.Is(marked, ErrWaiting), errors.Is(marked, refusal))
+			OnlyRoutine(marked), errors.Is(marked, ErrWaiting), errors.Is(marked, refusal))
 	}
 }
 
 // An error is only routine where every error in its chain is marked: a routine wait alone,
 // wrapped with %w, or joined to another routine wait. A routine wait joined to a failure or to a
-// wait nobody marked is not, though IsRoutine still finds its mark there; nor are an unmarked
-// wait, a failure and nil.
+// wait nobody marked is not, though its mark is in the chain; nor are an unmarked wait, a failure
+// and nil.
 func TestOnlyRoutineIsEveryErrorInTheChainMarked(t *testing.T) {
 	held := Routine(New("the project release holds every start until the daemon's next boot"))
 	parked := Routine(Until(time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC), "a delivery waits for its launch's turn"))
@@ -118,9 +122,8 @@ func TestOnlyRoutineIsEveryErrorInTheChainMarked(t *testing.T) {
 		"a wrapped routine wait joined to a failure": fmt.Errorf("retire LEGION-209: %w", errors.Join(errors.New("the store did not answer"), held)),
 		"a routine wait and a failure with two %w":   fmt.Errorf("%w; %w", held, errors.New("the store did not answer")),
 	} {
-		if OnlyRoutine(err) || !IsRoutine(err) {
-			t.Errorf("%s: OnlyRoutine = %t, IsRoutine = %t; want false and true: a mark is in the chain, beside an error without one",
-				name, OnlyRoutine(err), IsRoutine(err))
+		if OnlyRoutine(err) {
+			t.Errorf("OnlyRoutine(%s) = true, want false: a mark is in the chain, beside an error without one", name)
 		}
 	}
 	for name, err := range map[string]error{

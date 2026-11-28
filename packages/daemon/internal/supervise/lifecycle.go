@@ -139,12 +139,12 @@ func (m *Machine) checkLaunch(ctx context.Context) error {
 // retire. Any other refusal is not the tree's — a store that did not answer, or the project
 // release's hold of every start until the daemon's next boot (internal/daemon's
 // errProjectReleased) — and ends nothing: the relaunch waits (relaunchLater), as a stop that
-// fails does. The release's refusal is a routine wait (wait.IsRoutine, the test of an error that
-// is this one refusal alone), which lasts as long as the release holds, up to its bound, and which
-// nobody has to act on: the operator who released the project asked for it. So a refusal that is
-// a routine wait is logged at Info where the wait begins and at Debug at each retry it refuses
-// after that (relaunchWaitLine, launchCheckWaiting), and every other refusal, a wait that is not
-// routine included, at Warn at each retry (relaunchRefusedLine).
+// fails does. The release's refusal is a routine wait (wait.Routine), which lasts as long as the
+// release holds, up to its bound, and which nobody has to act on: the operator who released the
+// project asked for it. So a refusal made of nothing but routine waits (wait.OnlyRoutine) is
+// logged at Info where the wait begins and at Debug at each retry it refuses after that
+// (relaunchWaitLine, launchCheckWaiting), and every other refusal, a wait that is not routine and
+// a fault joined to the release's wait included, at Warn at each retry (relaunchRefusedLine).
 //
 // A routine wait is answered to no caller: once its retry is armed, the decision answers only the
 // claim's write. A routine wait that does reach a decision's caller, with no fault joined to it,
@@ -159,7 +159,8 @@ func (m *Machine) checkLaunch(ctx context.Context) error {
 // the release marked after the route's own check had let it through (api's releaseRefused,
 // runDroppedLaunchForRetry): it is answered as a start that wrote no launch, the claim waiting
 // launching with its retry armed, which the release's stop then lets go as it lets go every start
-// it holds. A refusal that is no routine wait is still answered with its error.
+// it holds. Every other refusal is still answered with its error, so a fault joined to the
+// release's wait reaches the decision's caller.
 func (m *Machine) relaunchRefused(ctx context.Context, kind WakeKind, relaunch func(context.Context) error, err error) error {
 	if m.claim.Locator != nil || !slices.Contains(live, m.claim.State) {
 		return err
@@ -169,7 +170,7 @@ func (m *Machine) relaunchRefused(ctx context.Context, kind WakeKind, relaunch f
 		return errors.Join(err, m.suspended(ctx, SuspendedByDaemon, nil))
 	}
 	m.relaunchLater(m.deps.Timeouts.Probe, kind, m.retryHolding(m.pluginRelaunch, relaunch))
-	if wait.IsRoutine(err) {
+	if wait.OnlyRoutine(err) {
 		level := slog.LevelDebug
 		if !m.launchCheckWaiting {
 			level = slog.LevelInfo
@@ -183,14 +184,14 @@ func (m *Machine) relaunchRefused(ctx context.Context, kind WakeKind, relaunch f
 	return errors.Join(err, m.persist(ctx))
 }
 
-// relaunchWaitLine is the line of a relaunch the launch check refused with a routine wait
-// (wait.IsRoutine, relaunchRefused): at Info at the refusal that begins the wait, and at Debug at
-// each retry it refuses after that (launchCheckWaiting).
+// relaunchWaitLine is the line of a relaunch the launch check refused with nothing but routine
+// waits (relaunchRefused): at Info at the refusal that begins the wait, and at Debug at each retry
+// it refuses after that (launchCheckWaiting).
 const relaunchWaitLine = "supervise: the relaunch waits: the launch check holds it; trying it again at the probe interval"
 
-// relaunchRefusedLine is the line of a relaunch the launch check refused with anything but a
-// routine wait (relaunchRefused), a wait of another kind included, at Warn at each retry it
-// refuses.
+// relaunchRefusedLine is the line of a relaunch the launch check refused with anything but routine
+// waits alone (relaunchRefused), a wait of another kind and a fault joined to a routine wait
+// included, at Warn at each retry it refuses.
 const relaunchRefusedLine = "supervise: the lifecycle check of the retired process's relaunch failed; trying it again at the probe interval"
 
 // watchAgain arms again what watches the process the claim records, where that is not armed: the

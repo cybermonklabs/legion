@@ -2031,14 +2031,15 @@ type Machine struct {
 	// claim again as an unfinished launch.
 	relaunch *waitingRelaunch
 	// launchCheckWaiting is whether the relaunch relaunchRefused last left waiting was refused
-	// with a routine wait (wait.IsRoutine), as the launch check refuses every relaunch while a
-	// project release holds every start: the wait is logged at Info at the refusal that begins it,
-	// and at Debug at each retry it refuses after that (relaunchWaitLine). A refusal that is no
-	// routine wait clears it, and so does a launch check that passes (launchAfter): the launch may
-	// then wait its turn in the pacing or at the pause's gate, and a release that marks before
-	// that turn begins a wait of its own. letGo clears it too, which a relaunch that runs
-	// (launchNow), a suspension, a retirement and a failure all pass. So the next wait logs at Info
-	// again. Memory only, as relaunch is: a restarted daemon's first refusal logs at Info.
+	// with nothing but routine waits (wait.OnlyRoutine), as the launch check refuses every
+	// relaunch while a project release holds every start: the wait is logged at Info at the
+	// refusal that begins it, and at Debug at each retry it refuses after that
+	// (relaunchWaitLine). Any other refusal clears it, and so does a launch check that passes
+	// (launchAfter): the launch may then wait its turn in the pacing or at the pause's gate, and a
+	// release that marks before that turn begins a wait of its own. letGo clears it too, which a
+	// relaunch that runs (launchNow), a suspension, a retirement and a failure all pass. So the
+	// next wait logs at Info again. Memory only, as relaunch is: a restarted daemon's first refusal
+	// logs at Info.
 	launchCheckWaiting bool
 	// cancelStart cancels the start in flight, and is nil between starts; startStopped is whether
 	// a suspension cancelled one, read once by that suspension's own row (stoppedAStart). startMu
@@ -4010,12 +4011,13 @@ func (m *Machine) startWaitsForStore(ctx context.Context, cause error, charged, 
 //
 // The refusal is the release's hold the launch check answers as a routine wait (internal/daemon's
 // errProjectReleased), met one step later, and nobody has to act on it either: this line is at
-// Info, and the decision answers the refusal marked routine (wait.Routine), which the machine's
-// own goroutines and the daemon's feeder of a worker's events log at Debug (DecisionErrorLevel,
-// internal/daemon's supervisor.decisionFailed). The mark changes nothing else: it unwraps to the
-// refusal, which stays no wait (wait.ErrWaiting) for every other reader, the outbox and the API
-// among them. A stop of the process or a write of the claim that failed as well is answered
-// beside the refusal unmarked, and so logged at Error.
+// Info, and the decision answers the refusal marked routine (wait.Routine), which each log of a
+// decision's error that goes back to no caller writes at Debug (DecisionErrorLevel): the
+// machine's own goroutines, the daemon's feeder of a worker's events, the API's end of a start it
+// answered under way and the outbox's failed row. The mark changes nothing else: it unwraps to the
+// refusal, which stays no wait (wait.ErrWaiting) for every other reader, the outbox's backoff of
+// the row and the API's answers among them. A stop of the process or a write of the claim that
+// failed as well is answered beside the refusal unmarked, and so logged at Error.
 func (m *Machine) startWaitsForRelease(ctx context.Context, cause error, charged, exempt bool) error {
 	stopped := m.stopPrevious(ctx)
 	m.log.Info("supervise: the project release holds every pod of the project; this start charges nothing and waits",
@@ -5380,22 +5382,24 @@ func (m *Machine) fire(ev Timer) {
 // timerLine is the line fire writes for the error a timer's decision answered.
 const timerLine = "supervise: timer"
 
-// DecisionErrorLevel is the level a decision's error is logged at where it goes back to no caller:
-// by a goroutine the machine starts (fire, startSend) and by the daemon's feeder of a worker's
-// events (internal/daemon's supervisor.decisionFailed), held in one place because two packages
-// log by it. It is Debug for an error made of nothing but routine waits (wait.OnlyRoutine), which
-// nobody has to act on, and Error for every other. A decision's error joins the row's answer with
-// what settle and the row-move check met (handle), so a routine wait joined to a fault — a store
-// that did not answer, a row that moved outside its states — is logged at Error, as the fault
-// alone would be, where wait.IsRoutine, true wherever the mark is in the chain, would keep it at
-// Debug. The routine wait such a decision answers is the project release's hold of every start
-// until the daemon's next boot, met in the launch check (internal/daemon's errProjectReleased) by
-// a decision that holds the claim's process rather than let it go — the registration deadline
-// (registrationDeadline), which meets it again at each probe interval for as long as the release
-// holds, a prompt retirement (chargePrompt), the stale-plugin lane's relaunch (refreshPlugin,
-// relaunchStale), a parked launch's turn over a claim that records its process (runWake,
-// relaunchRefused) — or met at the runtime by a start that passed the check
-// (startWaitsForRelease).
+// DecisionErrorLevel is the level a decision's error is logged at where it goes back to no caller,
+// held in one place because three packages log by it. Its callers are the goroutines the machine
+// starts (fire, startSend), the daemon's feeder of a worker's events (internal/daemon's
+// supervisor.decisionFailed), the end of a start whose route answered while it ran (api's
+// logStartEnded), and the line of an outbox row whose run failed with an error that is no wait
+// (internal/daemon's outbox.settle), the start, resume, retry and delivery wake rows carrying
+// their decision's error. It is Debug for an error made of nothing but routine waits
+// (wait.OnlyRoutine), which nobody has to act on, and Error for every other. A decision's error
+// joins the table row's answer with what the machine's settle and the row-move check met
+// (handle), so a routine wait joined to a fault — a store that did not answer, a row that moved
+// outside its states — is logged at Error, as the fault alone would be. The routine wait such a
+// decision answers is the project release's hold of every start until the daemon's next boot, met
+// in the launch check (internal/daemon's errProjectReleased) by a decision that holds the claim's
+// process rather than let it go — the registration deadline (registrationDeadline), which meets
+// it again at each probe interval for as long as the release holds, a prompt retirement
+// (chargePrompt), the stale-plugin lane's relaunch (refreshPlugin, relaunchStale), a parked
+// launch's turn over a claim that records its process (runWake, relaunchRefused) — or met at the
+// runtime by a start that passed the check (startWaitsForRelease).
 func DecisionErrorLevel(err error) slog.Level {
 	if wait.OnlyRoutine(err) {
 		return slog.LevelDebug

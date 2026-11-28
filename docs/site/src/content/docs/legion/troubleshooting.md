@@ -1184,6 +1184,9 @@ The lines name a claim, and each says less than the whole:
   refusal under `error=`, is what each refused attempt leaves behind.
   It is the nearest thing to a per-claim signal: it is written once per attempt rather than once
   per claim, and only while something is refusing the relaunch.
+  While a project release holds every start, the sweep's `StalePlugin` meets the release's
+  routine refusal, and that line is at Debug rather than Error: see `supervise: the relaunch
+  waits: the launch check holds it` below.
 
 So read the two together: a `claimsToRefresh` that does not fall while every claim it names is
 idle, and, in the log, either the boot's one line per claim for the degraded daemon above or
@@ -1626,12 +1629,19 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   above instead and ends the wait, so a wait that follows logs at Info again. The release holds
   other steps of a claim the same way: a registration deadline whose process the release keeps
   running, tried again every `probe_interval_seconds`; a prompt retirement it holds, tried again
-  at the next prompt failure; and a start the runtime refused because the release's mark came
-  after the start's own check, which writes **`supervise: the project release holds every pod of
-  the project; this start charges nothing and waits`** at Info. The supervision's lines for those
-  steps, `supervise: timer`, `supervise: prompt outcome` and `supervise: an event failed`, are at
-  Debug rather than Error, with the release's refusal in `error=`. A line that also carries a
-  fault in `error=`, such as a database that did not answer, stays at Error.
+  at the next prompt failure; the stale-plugin pass's relaunch of a claim on another plugin
+  contract, raised again at each sweep; a registration on another plugin contract, refused as
+  every stale one is, which writes **`supervise: a registration on another plugin contract reached
+  a claim whose relaunch the project release holds; nothing is relaunched or charged here`** at
+  Info; and a start the runtime refused because the release's mark came after the start's own
+  check, which writes **`supervise: the project release holds every pod of the project; this
+  start charges nothing and waits`** at Info. The supervision's lines for those steps,
+  `supervise: timer`, `supervise: prompt outcome` and `supervise: an event failed`
+  (`event=supervise.StalePlugin` for the stale-plugin pass), are at Debug rather than Error, with
+  the release's refusal in `error=`. So are the lines of a start the runtime refused that way
+  after the route or the outbox row that asked for it had begun:
+  `api: a start answered while it ran ended in an error` and `outbox row failed`. A line that
+  also carries a fault in `error=`, such as a database that did not answer, stays at Error.
 - **`supervise: the launch could not be written; trying it again at the probe interval`** means
   the daemon's Postgres did not take a launch's write, after the launch had let the claim's process
   go. The process is stopped and nothing is started; the claim waits `launching` with no process,

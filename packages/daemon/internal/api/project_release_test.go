@@ -2,6 +2,8 @@ package api
 
 import (
 	"errors"
+	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -16,12 +18,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // projectReleaseHarness is the daemon both doors of every start are driven against, with the
 // project release's mark the test sets (Options.ProjectReleaseHolds): the operator's bearer and a
 // controller grant on one server, with the workflow's phase restarts recorded, as the fresh
-// session's and the compaction's own harnesses build it.
+// session's and the compaction's own harnesses build it. The server logs at Debug into
+// h.serverLog.
 func projectReleaseHarness(t *testing.T) (*harness, *atomic.Bool) {
 	t.Helper()
 	h := newHarness(t)
@@ -31,6 +35,7 @@ func projectReleaseHarness(t *testing.T) (*harness, *atomic.Bool) {
 		Pool: h.store.Pool(), Record: record.NewStore(), Releaser: h.runtime, Trees: h.store,
 		Handlers: []intake.Handler{&phaseRestarter{}}, RoleFor: phase.RoleFor,
 		ProjectReleaseHolds: released.Load,
+		Log:                 slog.New(slog.NewTextHandler(h.serverLog, &slog.HandlerOptions{Level: slog.LevelDebug})),
 	}).Handler
 	return h, released
 }
@@ -291,4 +296,50 @@ func TestProjectReleaseRefusesTheControllersResumeRetryAndPodUpdate(t *testing.T
 		t.Fatalf("after the resume with the mark clear the implementer is %s, want launching", got.State)
 	}
 	refused(t, askPodUpdate(h, grant, "LEGION-209"), http.StatusNotFound, "NO_POD")
+}
+
+// A start the project release refuses at the runtime after the route's own check let it through:
+// the operator's retry of a failed architect is answered under way, 202, and its start then meets
+// runtime.ErrProjectReleased, which the machine answers marked routine (supervise's
+// startWaitsForRelease). Nobody has to act on that refusal, since the operator who released the
+// project asked for it, so the line of the start's end is at Debug (logStartEnded,
+// supervise.DecisionErrorLevel), where any other failure of the start is at Error.
+//
+// The negative control is logStartEnded logging every error through logFailure, as it did before:
+// the end of the start the release refused is logged at Error.
+func TestAStartTheReleaseRefusesAtTheRuntimeAfterTheRouteAnsweredLogsNoError(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		refusal error
+		level   string
+	}{
+		{"the release's refusal", fmt.Errorf("sandbox runtime: create sandbox: %w", runtime.ErrProjectReleased), "level=DEBUG "},
+		{"any other refusal", errors.New("the runtime refused the start"), "level=ERROR "},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, _ := projectReleaseHarness(t)
+			token := failedRoot(t, h)
+			before := h.stored(token).Generation
+			hung := hangStarts(t, h, tc.refusal)
+
+			recorder := answerWithin(t, "the retry of the failed architect", func() *httptest.ResponseRecorder {
+				return h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/retry", nil)
+			})
+
+			operatorLaunching(t, recorder, before)
+			hung.release()
+			ended := testwait.Until(t, "the line of the end of the start the route answered under way", func() ([]string, bool) {
+				lines := h.serverLog.lines("api: a start answered while it ran ended in an error")
+				return lines, len(lines) > 0
+			})
+			if len(ended) != 1 || !strings.Contains(ended[0], tc.level) || !strings.Contains(ended[0], "claim="+string(token)) {
+				t.Fatalf("the start's end was logged as %q, want one line at %q naming %s", ended, tc.level, token)
+			}
+			if tc.level == "level=DEBUG " {
+				if errorLines := h.serverLog.lines("level=ERROR"); len(errorLines) != 0 {
+					t.Fatalf("the start the release refused at the runtime logged %q at Error, want nothing", errorLines)
+				}
+			}
+		})
+	}
 }

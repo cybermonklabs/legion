@@ -72,9 +72,10 @@ const (
 	// its cap, a wait of about two minutes, what it waits on is not ending on its own, and an
 	// operator should look. A routine wait (wait.Routine), one nobody has to act on for Legion, is
 	// logged at Info at its first attempt, as settle logs the first attempt of every wait, and stays
-	// at debug after it, however long it lasts. The rule finds the mark with wait.IsRoutine,
-	// anywhere in the error, since settle reads it only of a row that waits already
-	// (wait.ErrWaiting). These waits are routine. A Dispatch claim
+	// at debug after it, however long it lasts, where the row's error is made of nothing but
+	// routine waits (wait.OnlyRoutine): a fault joined to one — a store that did not answer a
+	// start's decision beside the release's wait, which supervise's Machine.handle joins — turns
+	// into a warning as any other wait does. These waits are routine. A Dispatch claim
 	// release waiting on the claim's holder or on a contended answer (claimHeldWait,
 	// claimContendedWait), which the hour claimReleaseWait caps rather than an operator. A
 	// child's architect's first start waiting for its tree to run again
@@ -510,12 +511,15 @@ func (r *outbox) settle(ctx context.Context, row record.OutboxRow, err error) {
 			switch {
 			case row.Attempts == 0:
 				level = slog.LevelInfo
-			case row.Attempts >= waitWarnAttempts && !wait.IsRoutine(err):
+			case row.Attempts >= waitWarnAttempts && !wait.OnlyRoutine(err):
 				level = slog.LevelWarn
 			}
 			r.logWait(ctx, level, row, kept)
 		} else if !permanent {
-			r.log.Error("outbox row failed", "row", row.ID, "kind", row.Kind, "error", kept)
+			// A routine refusal that is no wait, the runtime's refusal of a start the project
+			// release holds (supervise's startWaitsForRelease), is nothing to act on and is logged
+			// at Debug; every other failure at Error (supervise.DecisionErrorLevel).
+			r.log.Log(ctx, supervise.DecisionErrorLevel(err), "outbox row failed", "row", row.ID, "kind", row.Kind, "error", kept)
 		}
 		storetext.LogWhole(r.log, outboxErrorInFull, err.Error(), "row", row.ID, "kind", row.Kind, "issue", row.Issue)
 		if permanent {

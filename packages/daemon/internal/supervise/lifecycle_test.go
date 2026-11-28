@@ -635,8 +635,8 @@ func TestARegistrationDeadlineTheReleaseHoldsLogsNothingAtWarnAtAnyRetry(t *test
 // release would otherwise write no line at Error at all, the deadline meeting the release's wait
 // at every probe interval.
 //
-// The negative control is DecisionErrorLevel reading wait.IsRoutine, as it did before: the timer
-// then writes its lines at Debug.
+// The negative control is DecisionErrorLevel keeping at Debug any error whose chain holds the mark
+// anywhere, as it did before: the timer then writes its lines at Debug.
 func TestARegistrationDeadlineWhoseCheckJoinsTheReleasesWaitToAFaultLogsTheTimerAtError(t *testing.T) {
 	h := newHarness(t)
 	h.reach(StateRegistered)
@@ -652,10 +652,10 @@ func TestARegistrationDeadlineWhoseCheckJoinsTheReleasesWaitToAFaultLogsTheTimer
 	}
 }
 
-// A relaunch the launch check refuses with a wait that is not routine (wait.IsRoutine), one the
-// daemon never marked as nothing to act on, is logged as every refusal that is no routine wait
-// is: at Warn at each retry (relaunchRefusedLine), never on the release's quiet line, and
-// answered with its error, which the timer that retries it logs at Error.
+// A relaunch the launch check refuses with a wait that is not routine, one the daemon never marked
+// as nothing to act on (wait.Routine), is logged as every refusal that is no routine wait is: at
+// Warn at each retry (relaunchRefusedLine), never on the release's quiet line, and answered with
+// its error, which the timer that retries it logs at Error.
 //
 // The negative control is relaunchRefused telling the quiet wait from the rest by
 // errors.Is(err, wait.ErrWaiting), as it did before: this refusal then writes the wait's line at
@@ -681,6 +681,50 @@ func TestARelaunchTheLaunchCheckRefusesWithAWaitThatIsNotRoutineIsLoggedAtWarn(t
 	for line, want := range map[string]slog.Level{relaunchRefusedLine: slog.LevelWarn, timerLine: slog.LevelError} {
 		if got := h.records.levels(line); !slices.Equal(got, []slog.Level{want, want}) {
 			t.Fatalf("the log holds %q at %v, want it twice at %s: at the refusal and at its retry", line, got, want)
+		}
+	}
+}
+
+// A relaunch the launch check refuses with the release's routine wait joined to a fault, a store
+// that did not answer beside it, is logged as the fault: at Warn at each retry
+// (relaunchRefusedLine), never on the release's quiet line, and answered with its error, the fault
+// in it, which the timer that retries it logs at Error. Only a refusal made of nothing but routine
+// waits is the quiet wait (wait.OnlyRoutine), so a store that does not answer while a release
+// holds is not dropped from the decision's answer.
+//
+// The negative control is relaunchRefused taking the quiet branch wherever the mark is in the
+// chain, as it did before: the refusal then writes the wait's line at Info and Debug and nothing
+// at Warn, and the decision answers only the claim's write, so the timer writes no line and the
+// store's fault is answered to nobody.
+func TestARelaunchTheLaunchCheckRefusesWithTheReleasesWaitJoinedToAFaultIsLoggedAtWarnAndAnswered(t *testing.T) {
+	h := newHarness(t)
+	h.reach(StateRegistered)
+	h.m.deps.Store = &heldCheckStore{memStore: h.store, passes: 1, refusal: errors.Join(errReleaseHolds, errUnanswered)}
+
+	// The registration deadline's own check passes, and its relaunch's check is refused, as is
+	// the retry at the probe interval.
+	h.advance(deadline)
+	h.advance(testProbe)
+
+	if c := h.claim(); c.State != StateLaunching || c.Locator != nil {
+		t.Fatalf("the refused relaunch left the claim %s with locator %+v, want launching with no process", c.State, c.Locator)
+	}
+	h.wantCalls("Resume", 0)
+	if waits := h.records.of(relaunchWaitLine); len(waits) != 0 {
+		t.Fatalf("the refusal wrote the routine wait's line %d times, want none: a fault is joined to the wait", len(waits))
+	}
+	if got := h.records.levels(relaunchRefusedLine); !slices.Equal(got, []slog.Level{slog.LevelWarn, slog.LevelWarn}) {
+		t.Fatalf("the log holds %q at %v, want it twice at %s: at the refusal and at its retry", relaunchRefusedLine, got, slog.LevelWarn)
+	}
+	timers := h.records.of(timerLine)
+	if len(timers) != 2 {
+		t.Fatalf("the timer wrote %d lines, want 2, one at the refusal and one at its retry: the decision answers the refusal's error", len(timers))
+	}
+	for _, r := range timers {
+		answered, _ := r.attr("error")
+		if r.level != slog.LevelError || !strings.Contains(answered.String(), errUnanswered.Error()) {
+			t.Fatalf("the timer wrote its line at %s with error %q, want Error with the store's fault %q in the decision's answer",
+				r.level, answered, errUnanswered)
 		}
 	}
 }
