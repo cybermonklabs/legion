@@ -1,10 +1,10 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { cpSync, existsSync, mkdirSync, readFileSync, watch, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
-import { until } from "@legion/test-fixtures/wait";
 import {
+  type Checkout,
   commitSpec,
   DISPATCH_CLI,
   DISPATCH_ENTRY,
@@ -24,7 +24,9 @@ import {
 } from "../../test/ci-results-stack";
 import { dispatchStackEnabled } from "../../test/dispatch-stack";
 import { buildGoBinaries } from "../../test/envoy-stack";
+import { gatedStepOf } from "../../test/gated-step";
 import { routeAnswer } from "../../test/route-answers";
+import { probeStatesOf } from "../../test/spec-check-scenario";
 
 // The fixture CI job of v-recorder: the last step of a job, packages/envoy's ci-report, run as
 // the job's own process in a checkout of the job's commit, over the job's go test report, as the
@@ -72,12 +74,6 @@ const GATED_CLI = join(import.meta.dir, "..", "..", "test", "gated-cli.ts");
 /** The guard of each row that gates its calls: Bun's kill of the row (`test`'s third argument)
  *  and the deadline of its waits (`useRowGuard`), which ends the wait for the stack's log lines. */
 const GATED_ROW_GUARD_MS = 180_000;
-/** The line every refusal of either port of a broker is logged as (answer.RefusalMessage). */
-const REFUSAL_LINE = "broker: answer refused";
-/** What the CLI prints when the airlock's proxy refuses its CONNECT with 407: Bun gives it the
- *  tunnel's status line alone, and not the airlock's code. */
-const TUNNEL_REFUSED_407 =
-  "AIRLOCK_TUNNEL_REFUSED: the airlock proxy refused the connection (407 Proxy Authentication Required); nothing was sent to Dispatch";
 
 /** The branch every run below is a push of: two segments, which the result entry's pattern
  *  `refs/heads/*` `/*` takes. */
@@ -107,12 +103,6 @@ jobs:
 // `describe` below has stopped every process writing into it.
 const stackDirectory = useCIResultsStackDirectory();
 const work = temporaryDirectory("ci-report-live");
-
-/** A checkout of one commit of the repository: its directory and its commit. */
-interface Checkout {
-  readonly dir: string;
-  readonly sha: string;
-}
 
 describe.skipIf(!dispatchStackEnabled)(
   "the last step of a CI job writes one result for each check whose test ran",
@@ -518,136 +508,7 @@ describe.skipIf(!dispatchStackEnabled)(
       ]);
     }, 180_000);
 
-    /** One commit of the scenario of `probeStates`: its checkout, and the legs of each run of JOB
-     *  that ended there, [""] for a job of no matrix and [] for a commit where no run of JOB ran. */
-    interface Subject {
-      readonly checkout: Checkout;
-      readonly ended: readonly string[];
-    }
-
-    /** The state of PROBE at each commit of `subjects`, by commit, as the graph logic derives it:
-     *  `spec-check state --json` (specgraph.Derive) over a scenario of The Spec whose runs are the
-     *  rows that Dispatch stored at those commits, each as Dispatch stored it. Dispatch holds
-     *  nothing else that the derivation reads yet, so the rest is written here, each part so that
-     *  it allows true: the approved text of the check, the text that the files at each commit
-     *  hold, approved before any row; a failing example of the check that caught its fault,
-     *  planted on each commit by an agent that did not write the test; a history where each commit
-     *  after the first is a child of the first that changes a file of the check's tie, so that no
-     *  rule of carry counts a pass of one commit at another; and the runs of JOB that ended. A row
-     *  whose words the approved text does not hold throws, since no approved version holds them. */
-    async function probeStates(
-      name: string,
-      subjects: readonly [Subject, ...Subject[]]
-    ): Promise<Record<string, unknown>> {
-      const dir = join(work, "scenarios", name);
-      const approvedAt = "2026-01-01T00:00:00Z";
-      const code = "probe/probe.go";
-      const spec = readFileSync(join(SPEC_WITHOUT_SECOND, "probe.yaml"), "utf8");
-      const listed = Bun.spawnSync([
-        specCheck,
-        "checks",
-        "--dir",
-        SPEC_WITHOUT_SECOND,
-        "--job",
-        JOB,
-      ]);
-      if (listed.exitCode !== 0) throw new Error(`spec-check checks: ${listed.stderr.toString()}`);
-      const digest = (
-        JSON.parse(listed.stdout.toString()) as { id: string; procedure_sha256: string }[]
-      ).find((check) => check.id === PROBE)?.procedure_sha256;
-
-      const rows = (await Promise.all(subjects.map(({ checkout }) => rowsAt(checkout.sha)))).flat();
-      const runs = rows.map(({ seq, attestation: { subject, predicate } }) => {
-        if (predicate.procedure_digest !== digest) {
-          throw new Error(`row ${seq} holds words the approved text does not hold`);
-        }
-        return {
-          check: predicate.check,
-          check_version: 1,
-          kind: "run",
-          outcome: predicate.verdict,
-          commit: subject[0]?.digest.gitCommit,
-          job: predicate.job,
-          leg: predicate.leg,
-          attempt: predicate.run.attempt,
-          at: predicate.recorded_at,
-          seq,
-        };
-      });
-      const faults = subjects.map(({ checkout }, index) => ({
-        check: PROBE,
-        check_version: 1,
-        kind: "failing_example",
-        outcome: "fail",
-        commit: `fault-on-${checkout.sha}`,
-        planted_on: checkout.sha,
-        fault_paths: [code],
-        job: JOB,
-        leg: "",
-        attempt: 1,
-        at: "2026-01-02T00:00:00Z",
-        seq: index + 1,
-        fault_author: "an-agent-of-faults",
-        test_authors: ["the-agent-of-the-test"],
-      }));
-      const first = subjects[0].checkout.sha;
-      const json = (file: string, value: unknown) =>
-        writeFileSync(join(dir, file), `${JSON.stringify(value, null, 2)}\n`);
-      mkdirSync(dir, { recursive: true });
-      json("approved.json", {
-        nodes: spec.split(/^(?=---\n)/m).map((document) => ({
-          id: /^id: (.*)$/m.exec(document)?.[1],
-          removed: false,
-          partly_checked: false,
-          versions: [{ version: 1, at: approvedAt, document }],
-        })),
-      });
-      json("history.json", {
-        commits: subjects.map(({ checkout }, index) => ({
-          id: checkout.sha,
-          ...(index === 0 ? {} : { parent: first }),
-          files: { [code]: `${index + 1}`, "probe/probe_test.go": "1" },
-        })),
-      });
-      json(
-        "ties.json",
-        Object.fromEntries(subjects.map(({ checkout }) => [checkout.sha, { [PROBE]: ["probe/*"] }]))
-      );
-      json("results.json", [...runs, ...faults]);
-      json(
-        "jobs.json",
-        subjects.flatMap(({ checkout, ended }) =>
-          ended.map((leg) => ({ job: JOB, leg, commit: checkout.sha, ended: true }))
-        )
-      );
-      json("uncited.json", {});
-      const now = new Date().toISOString();
-      json(
-        "subjects.json",
-        subjects.map(({ checkout }) => ({ commit: checkout.sha, branch: "topic/fixture-job", now }))
-      );
-      for (const { checkout } of subjects) {
-        mkdirSync(join(dir, "files", checkout.sha), { recursive: true });
-        cpSync(
-          join(SPEC_WITHOUT_SECOND, "probe.yaml"),
-          join(dir, "files", checkout.sha, "probe.yaml")
-        );
-      }
-
-      const derived = Bun.spawnSync([specCheck, "state", "--scenario", dir, "--json"]);
-      if (derived.exitCode !== 0) {
-        throw new Error(
-          `spec-check state exited ${derived.exitCode}: ${derived.stderr.toString()}`
-        );
-      }
-      const states = JSON.parse(derived.stdout.toString()) as {
-        subject: { commit: string };
-        checks: { id: string }[];
-      }[];
-      return Object.fromEntries(
-        states.map(({ subject, checks }) => [subject.commit, checks.find(({ id }) => id === PROBE)])
-      );
-    }
+    const probeStates = probeStatesOf({ work, specCheck, SPEC_WITHOUT_SECOND, JOB, PROBE, rowsAt });
 
     // v-recorder: "A check with no result that counts does not read true" (The Spec's R7 and R9).
     // Dispatch stores the rows and derives no state of a check of the spec files; the graph logic
@@ -945,131 +806,19 @@ describe.skipIf(!dispatchStackEnabled)(
       expect(await rowsAt(checkout.sha)).toEqual([]);
     }, 120_000);
 
-    /** What one gated step did and left, as rows (b) and its control compare it. */
-    interface Gated {
-      /** The commit the step reported at. */
-      readonly sha: string;
-      /** The first call's exit status, read before any later call ran, and the rows stored then. */
-      readonly firstExit: string;
-      readonly storedFirst: string[];
-      /** How many result grants the row ended between the first call and the second. */
-      readonly grantsEnded: number;
-      readonly code: number;
-      readonly lines: string[];
-      /** For each line, whether its why starts with the code of a grant that is not live. */
-      readonly grantEnd: boolean[];
-      /** For each line, whether its why holds the CLI's own words for the airlock's 407 at the
-       *  CONNECT (dispatch-job-result.test.ts). */
-      readonly airlockWords: boolean[];
-      readonly counted: string | undefined;
-      /** Each call's exit status as its gate wrote it, in call order, "none" for a call that
-       *  wrote none. */
-      readonly exits: string[];
-      /** Each refusal the brokers logged after the first call. */
-      readonly refusals: Record<string, unknown>[];
-      /** The result writes Dispatch served after the first call. */
-      readonly posts: number;
-      readonly stored: string[];
-    }
-
-    /**
-     * The job's last step over the four passing checks of SPEC_FOUR, with test/gated-cli.ts in
-     * front of each call of the real CLI, all under the run's one result grant: the first write
-     * runs at once. Once it has ended and the second call waits, the row reads what is stored,
-     * takes a mark of the stack's logs, ends the run's result grant in the brokers' database when
-     * `endGrant` holds, and writes `release`, which lets the second call and every later one run.
-     */
-    async function gatedStep(name: string, checkRunId: number, endGrant: boolean): Promise<Gated> {
-      const checkout = checkoutOf(name, SPEC_FOUR);
-      const gates = join(work, "gates", name);
-      mkdirSync(gates, { recursive: true });
-      const step = lastStep(checkout, jobOf(checkout, checkRunId), "go-test-four-pass.jsonl", {
-        dispatchCli: `${process.execPath} ${GATED_CLI} ${DISPATCH_CLI}`,
-        env: { GATED_CLI_DIR: gates },
-      });
-      // The step's end, in words, which ends a wait for a file its gate will never write.
-      const stepEnded = step.then(
-        (reported) => `the step ended: ${JSON.stringify(reported)}`,
-        (error: unknown) => `the step failed: ${String(error)}`
-      );
-      // The gate's file `file` once the gate has written it, whole: the directory is watched
-      // before the one check, so a file written between the two is not missed, and the wait ends
-      // with the step.
-      const gateFile = async (file: string): Promise<string> => {
-        const path = join(gates, file);
-        const { promise, resolve, reject } = Promise.withResolvers<void>();
-        const watcher = watch(gates, () => {
-          if (existsSync(path)) resolve();
-        });
-        watcher.on("error", reject);
-        if (existsSync(path)) resolve();
-        void stepEnded.then((why) =>
-          existsSync(path) ? resolve() : reject(new Error(`the gate wrote no ${file}: ${why}`))
-        );
-        try {
-          await promise;
-        } finally {
-          watcher.close();
-        }
-        return readFileSync(path, "utf8").trim();
-      };
-      // The reads between the first call and the release run in one promise whose finally writes
-      // `release` and waits for the step's end: a read that throws still lets each later call run
-      // and end, so ci-report, the CLI and agent-secrets end with the row, and the throw is the
-      // row's failure.
-      const { firstExit, storedFirst, mark, grantsEnded } = await (async () => {
-        const firstExit = await gateFile("1.exit");
-        await gateFile("2.waiting");
-        const storedFirst = described(await rowsAt(checkout.sha));
-        const mark = running().logMark();
-        const grantsEnded = endGrant ? await running().endResultGrants(checkRunId) : 0;
-        return { firstExit, storedFirst, mark, grantsEnded };
-      })().finally(async () => {
-        writeFileSync(join(gates, "release"), "");
-        await stepEnded;
-      });
-      const reported = await step;
-
-      // Each later call was refused at the CONNECT, which a broker logs, or written, which
-      // Dispatch logs; a log line is written as its call ends, which can be after the command that
-      // made the call exits, so the row waits until the logs hold a line for each of the three
-      // calls, whichever each was. Both rows reach that; the row's guard ends a wait that does not.
-      const resultsPath = `/api/v1/projects/${running().project}/results`;
-      const since = () => {
-        const lines = running().linesSince(mark);
-        return {
-          refusals: lines.brokers.flat().filter((record) => record.message === REFUSAL_LINE),
-          posts: lines.access.filter(
-            (line) => line.includes(" method=POST ") && line.includes(` path=${resultsPath} `)
-          ).length,
-        };
-      };
-      const seen = await until(
-        "a broker's refusal or Dispatch's write logged for each call after the first",
-        () => {
-          const logged = since();
-          return logged.refusals.length + logged.posts >= FOUR.length - 1 && logged;
-        }
-      );
-      return {
-        sha: checkout.sha,
-        firstExit,
-        storedFirst,
-        grantsEnded,
-        code: reported.code,
-        lines: outcomes(reported),
-        grantEnd: reported.lines.map((line) => line.why.startsWith("GRANT_NOT_LIVE: ")),
-        airlockWords: reported.lines.map((line) => line.why.includes(TUNNEL_REFUSED_407)),
-        counted: stepAnswer(reported).counted,
-        exits: FOUR.map((_, i) => {
-          const exit = join(gates, `${i + 1}.exit`);
-          return existsSync(exit) ? readFileSync(exit, "utf8").trim() : "none";
-        }),
-        refusals: seen.refusals,
-        posts: seen.posts,
-        stored: described(await rowsAt(checkout.sha)),
-      };
-    }
+    const gatedStep = gatedStepOf({
+      work,
+      SPEC_FOUR,
+      FOUR,
+      GATED_CLI,
+      running,
+      checkoutOf,
+      jobOf,
+      lastStep,
+      rowsAt,
+      described,
+      stepAnswer,
+    });
 
     // Task 2.3, row (b): a write after the run's result grant ended. The step's first write is
     // stored; the row then ends the grant in the brokers' database, as its 15 minutes ending

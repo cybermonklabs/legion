@@ -34,6 +34,12 @@ export interface Reported {
   readonly stderr: string;
 }
 
+/** A checkout of one commit of the repository: its directory and its commit. */
+export interface Checkout {
+  readonly dir: string;
+  readonly sha: string;
+}
+
 /** Runs git with `args` in `cwd`, with no configuration of this machine's and `home` as its HOME,
  *  and answers what it printed on standard output; a git that fails throws its error. */
 export function git(home: string, cwd: string, ...args: string[]): string {
