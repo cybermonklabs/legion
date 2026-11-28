@@ -3519,7 +3519,10 @@ writeFileSync(path.join(runs, name, "row.json"), JSON.stringify({ outcome: "scor
   // two Jobs on one key pair one's pack with the other's row; a later pod's get that vouches for
   // an object an earlier pod stored with another sha256; a pack whose links write into another
   // run or outside the download; a file name of the download read as two runs; and a check that
-  // read nothing and reports nothing wrong.
+  // read nothing and reports nothing wrong. Its many runs of rig.sh take longer than the file's
+  // one-minute bound: alone, 39.83 s on main at e64ffb78e5e7 and 44.58 s with separate-pod's
+  // scenarios loop, and more than 60 s in a run of this file with scored-runs-contracts.test.ts
+  // under `bun run test` (2026-11-28, INFRA-4117 part C). So it has a guard of two minutes.
   test("rig.sh check-stored keeps each run whose row, logged sha256 and pack agree, and makes any other a rig error naming the object at fault", () => {
     const store = plantStore();
     const pod = freshDir("check-pod");
@@ -4203,7 +4206,7 @@ writeFileSync(path.join(runs, name, "row.json"), JSON.stringify({ outcome: "scor
       ],
       stderr: "",
     });
-  });
+  }, 120_000);
 });
 
 describe("score.ts cells", () => {
