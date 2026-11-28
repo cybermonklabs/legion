@@ -55,6 +55,35 @@ func newWriteRouteRig(t *testing.T, clk clock.Clock) *writeRouteRig {
 	return &writeRouteRig{relay: relay, registry: stores.registry, sessions: stores.sessions, mux: mux}
 }
 
+// observedSessionLeaderRead delegates to the real bucket through the frozen relay.
+// That read can make its own deadline when it receives no deadline from the route.
+// The 503 alone cannot distinguish those two DeadlineExceeded errors.
+type observedSessionLeaderRead struct {
+	nats.KeyValue
+	leader  bus.KeyValue
+	key     string
+	started chan<- context.Context
+}
+
+func (kv observedSessionLeaderRead) NewestFromLeader(ctx context.Context, key string) (nats.KeyValueEntry, error) {
+	if key == kv.key {
+		select {
+		case kv.started <- ctx:
+		default:
+		}
+	}
+	return kv.leader.NewestFromLeader(ctx, key)
+}
+
+func observeSessionLeaderRead(t *testing.T, sessions *session.SessionRegistry, key string) <-chan context.Context {
+	t.Helper()
+	started := make(chan context.Context, 1)
+	swapSessionHandle(t, sessions, func(old bus.KeyValue) bus.KeyValue {
+		return bus.NewKeyValue(observedSessionLeaderRead{old.Legacy(), old, key, started}, old.WatchHandle(), old.Streams())
+	})
+	return started
+}
+
 func (rig *writeRouteRig) register(t *testing.T, ids ...string) {
 	t.Helper()
 	for _, id := range ids {
@@ -72,6 +101,32 @@ func (rig *writeRouteRig) answer(t *testing.T, method, path, body string) <-chan
 	return routeAnswer(t, rig.mux.ServeHTTP, httptest.NewRequest(method, path, strings.NewReader(body)))
 }
 
+// startBudgetAnswer records when the handler writes its response, not when the test reads it.
+func startBudgetAnswer(fake *clocktest.Fake, handler http.HandlerFunc, req *http.Request) <-chan *roleBudgetResponse {
+	answered := make(chan *roleBudgetResponse, 1)
+	go func() {
+		recorder := &roleBudgetResponse{ResponseRecorder: httptest.NewRecorder(), now: fake.Now}
+		handler.ServeHTTP(recorder, req)
+		answered <- recorder
+	}()
+	return answered
+}
+
+func markBeforeBudget(t *testing.T, fake *clocktest.Fake, what string, deadline time.Time) {
+	t.Helper()
+	before := deadline.Add(-time.Nanosecond)
+	marker := fake.After(before.Sub(fake.Now()))
+	fake.Set(before)
+	testwait.Receive(t, "the marker just before "+what+" expires", marker)
+}
+
+func wantAnswerAtBudget(t *testing.T, what string, deadline time.Time, answer *roleBudgetResponse) {
+	t.Helper()
+	if !answer.writtenAt.Equal(deadline) {
+		t.Fatalf("%s wrote status %d at %s, want %s: %s", what, answer.Code, answer.writtenAt, deadline, answer.Body)
+	}
+}
+
 // Expire only after the relay has swallowed this request's bus call.
 func expireFrozenRoute(t *testing.T, fake *clocktest.Fake, relay *listenerRelay, route string, deadline time.Time) {
 	t.Helper()
@@ -80,8 +135,37 @@ func expireFrozenRoute(t *testing.T, fake *clocktest.Fake, relay *listenerRelay,
 	fake.Set(deadline)
 }
 
+// The caller has no deadline. Cancel it only after the fake has ended the route's
+// budget. Expiry reaches a correctly bounded store call first, so its error is
+// DeadlineExceeded. A call on the caller's context gets Canceled instead. Where
+// JetStream can return DeadlineExceeded itself, the row also checks the source.
+func answerFrozenRouteAtBudget(t *testing.T, fake *clocktest.Fake, relay *listenerRelay, handler http.HandlerFunc, req *http.Request, budget time.Duration, alsoArmed ...time.Time) string {
+	t.Helper()
+	route := req.Method + " " + req.URL.Path
+	// Keep the original 4 s ceiling without measuring any wall-clock time.
+	if limit := min(4*time.Second, contracts.ListenerCallTimeout); budget <= 0 || budget >= limit {
+		t.Fatalf("%s budget = %s, want a positive budget below %s", route, budget, limit)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	deadline := fake.Now().Add(budget)
+	answered := startBudgetAnswer(fake, handler, req.WithContext(ctx))
+	for _, at := range alsoArmed {
+		fake.AwaitArmedAt(t, route+" request budget", at)
+	}
+	expireFrozenRoute(t, fake, relay, route, deadline)
+	cancel()
+	answer := testwait.Receive(t, route+" to refuse the silent bus at its budget", answered)
+	wantAnswerAtBudget(t, route, deadline, answer)
+	refusal := wantWriteBusUnanswered(t, route, answer.ResponseRecorder)
+	if !strings.HasSuffix(refusal, ": "+context.DeadlineExceeded.Error()) {
+		t.Fatalf("%s refusal = %q, want the route's deadline (%s) to end the frozen store call", route, refusal, context.DeadlineExceeded)
+	}
+	return refusal
+}
+
 // wantWriteBusUnanswered asserts the named 503 with Retry-After: 1.
-func wantWriteBusUnanswered(t *testing.T, route string, recorder *httptest.ResponseRecorder) {
+func wantWriteBusUnanswered(t *testing.T, route string, recorder *httptest.ResponseRecorder) string {
 	t.Helper()
 	if recorder.Code != http.StatusServiceUnavailable {
 		t.Fatalf("%s with the bus silent: status %d, body %s; want 503", route, recorder.Code, recorder.Body.String())
@@ -97,6 +181,7 @@ func wantWriteBusUnanswered(t *testing.T, route string, recorder *httptest.Respo
 		t.Fatalf("Retry-After = %q, want 1", got)
 	}
 	t.Logf("%s with the bus silent: 503: %s", route, refusal.Error)
+	return refusal.Error
 }
 
 // Every /v1 route that writes - subscribe, unsubscribe, DELETE /v1/interests/<session_id>, POST
@@ -167,6 +252,12 @@ func TestTheWriteRoutesAnswerABusThatStoppedAnsweringInsideTheBudget(t *testing.
 				if row.cached {
 					seed(target)
 				}
+				// Install the observer before the control, whose consumer delete reads the
+				// bucket in the background after the handler answers.
+				var leaderRead <-chan context.Context
+				if row.method == http.MethodDelete && row.path(target) == sessionPath(target) {
+					leaderRead = observeSessionLeaderRead(t, rig.sessions, target)
+				}
 				if recorder := testwait.Receive(t, "the control "+row.name+" to answer", rig.answer(t, row.method, row.path(control), row.body(control))); recorder.Code != row.want {
 					t.Fatalf("%s %s with the bus answering: status %d, body %s; want %d", row.method, row.path(control), recorder.Code, recorder.Body.String(), row.want)
 				}
@@ -175,11 +266,14 @@ func TestTheWriteRoutesAnswerABusThatStoppedAnsweringInsideTheBudget(t *testing.
 				}
 
 				rig.relay.arm(target, 1)
-				route := row.method + " " + row.path(target)
-				deadline := fake.Now().Add(sendRequestBudget)
-				answered := rig.answer(t, row.method, row.path(target), row.body(target))
-				expireFrozenRoute(t, fake, rig.relay, route, deadline)
-				wantWriteBusUnanswered(t, route, testwait.Receive(t, route+" to refuse the silent bus at its budget", answered))
+				req := httptest.NewRequest(row.method, row.path(target), strings.NewReader(row.body(target)))
+				answerFrozenRouteAtBudget(t, fake, rig.relay, rig.mux.ServeHTTP, req, sendRequestBudget)
+				if leaderRead != nil {
+					readCtx := testwait.Receive(t, "the frozen session leader read's context", leaderRead)
+					if err := readCtx.Err(); err != context.DeadlineExceeded {
+						t.Fatalf("the frozen session leader read's context ended with %v, want the route's deadline (%v), not the leader read's own wait", err, context.DeadlineExceeded)
+					}
+				}
 			})
 		}
 	})
@@ -216,18 +310,17 @@ func TestAClaimWhoseRoleStoreStopsAnsweringIsAnsweredInsideTheBudget(t *testing.
 	}
 	for _, freeze := range []struct {
 		name, trigger, body string
-		soft                bool
-		waitForRollback     bool
+		callerEndsWrite     bool
 	}{
-		{"the claim's read", "role-store-read", `{"session_id":"` + claimant + `","role":"role-store-read"}`, false, false},
-		{"a soft claim's read", "role-store-soft", `{"session_id":"` + claimant + `","role":"role-store-soft","soft":true}`, true, false},
-		{"the claim's write", writeTrigger, writeBody, false, true},
+		{"the claim's read", "role-store-read", `{"session_id":"` + claimant + `","role":"role-store-read"}`, false},
+		{"a soft claim's read", "role-store-soft", `{"session_id":"` + claimant + `","role":"role-store-soft","soft":true}`, false},
+		{"the claim's write", writeTrigger, writeBody, true},
 	} {
 		t.Run(freeze.name, func(t *testing.T) {
 			t.Parallel()
 			fake := clocktest.New(time.Unix(0, 0))
 			var clk clock.Clock = fake
-			if freeze.waitForRollback {
+			if freeze.callerEndsWrite {
 				// The store's claimCleanupContext detaches cancellation and uses a wall-clock
 				// timer at the caller's deadline (or claimCleanupWindow without a deadline).
 				// INFRA-3149 allows the 500 ms deadline if every placement gives the same
@@ -238,33 +331,28 @@ func TestAClaimWhoseRoleStoreStopsAnsweringIsAnsweredInsideTheBudget(t *testing.
 			}
 			rig := newRig(t, clk)
 			rig.relay.arm(freeze.trigger, 1)
-			if freeze.soft {
-				deadline := fake.Now().Add(sendRequestBudget)
-				answered := rig.answer(t, http.MethodPost, path, freeze.body)
-				expireFrozenRoute(t, fake, rig.relay, route, deadline)
-				wantWriteBusUnanswered(t, route, testwait.Receive(t, "the soft claim to refuse the unanswered role read at its budget", answered))
+			request := httptest.NewRequest(http.MethodPost, path, strings.NewReader(freeze.body))
+			if !freeze.callerEndsWrite {
+				refusal := answerFrozenRouteAtBudget(t, fake, rig.relay, rig.mux.ServeHTTP, request, sendRequestBudget)
+				// A JetStream timeout lacks the store's diagnostic for abandoning the claim read.
+				want := "read role " + freeze.trigger + "'s claim: " + context.DeadlineExceeded.Error()
+				if !strings.HasSuffix(refusal, want) {
+					t.Fatalf("%s refusal = %q, want the claim read abandoned at the route's deadline (%s)", route, refusal, want)
+				}
 				return
 			}
-			request := httptest.NewRequest(http.MethodPost, path, strings.NewReader(freeze.body))
 			answered := routeAnswer(t, func(w http.ResponseWriter, r *http.Request) {
 				ctx, cancel := clock.WithShownTimeout(clk, r.Context(), callerBudget)
 				defer cancel()
 				rig.mux.ServeHTTP(w, r.WithContext(ctx))
 			}, request)
-			if !freeze.waitForRollback {
-				testwait.Receive(t, "the relay to swallow "+freeze.name, rig.relay.swallowed)
-				// The swallowed read is in flight. Expiring the caller also ends the store's tries.
-				fake.Advance(callerBudget)
-			}
 			recorder := testwait.Receive(t, "the hard claim to refuse the unanswered role store", answered)
 			wantWriteBusUnanswered(t, route, recorder)
-			if freeze.waitForRollback {
-				select {
-				case <-rig.relay.swallowed:
-					t.Logf("%s: the relay swallowed the write", freeze.name)
-				default:
-					t.Logf("%s: the caller deadline expired before the relay reported swallowing the write", freeze.name)
-				}
+			select {
+			case <-rig.relay.swallowed:
+				t.Logf("%s: the relay swallowed the write", freeze.name)
+			default:
+				t.Logf("%s: the caller deadline expired before the relay reported swallowing the write", freeze.name)
 			}
 		})
 	}

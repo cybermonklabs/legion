@@ -125,6 +125,25 @@ func wantDeliveryFailed(t *testing.T, route string, recorder *httptest.ResponseR
 	t.Logf("%s with the bus silent: 503 service unavailable", route)
 }
 
+// observedCIRecord keeps the real store and reports the error before the webhook
+// turns every record failure into the same 503.
+type observedCIRecord struct {
+	webhook.CIRecorder
+	run, suite chan error
+}
+
+func (r observedCIRecord) Record(ctx context.Context, observation contracts.CIObservation) error {
+	err := r.CIRecorder.Record(ctx, observation)
+	r.run <- err
+	return err
+}
+
+func (r observedCIRecord) RecordSuite(ctx context.Context, observation contracts.CIObservation) error {
+	err := r.CIRecorder.RecordSuite(ctx, observation)
+	r.suite <- err
+	return err
+}
+
 // A check_suite or check_run delivery writes its commit's CI record, and nats.go's KV reads and
 // writes take no context and wait out the JetStream MaxWait (10 s), as long as GitHub's own wait for
 // an answer. On a bus that went silent without closing the connection the delivery must still get
@@ -160,16 +179,21 @@ func TestAGitHubCIDeliveryAnswersAFrozenBusInsideTheRecordWait(t *testing.T) {
 	wantDeliveryServed(t, "a check_suite delivery", recorder)
 
 	frozen.freeze(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	records := observedCIRecord{CIRecorder: store, run: make(chan error, 1), suite: make(chan error, 1)}
+	handler = webhook.GitHubHandler(webhookSecret, "@legion", "", "", frozen.client, records, webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil))
 	// The deliveries write different records (PRs 42 and 43). Hold the clock at their
 	// common start until both have armed their own wait and sent their KV request.
 	sentBefore := frozen.client.Conn.Stats().OutMsgs
 	due := clk.Now().Add(cistore.RecordWait)
 	deliveries := []struct {
 		event    string
-		answered <-chan *httptest.ResponseRecorder
+		answered <-chan *roleBudgetResponse
+		result   <-chan error
 	}{
-		{"check_suite", startWebhookDelivery(handler, githubDelivery("check_suite", "delivery-frozen-check_suite", checkSuite("42")).WithContext(t.Context()))},
-		{"check_run", startWebhookDelivery(handler, githubDelivery("check_run", "delivery-frozen-check_run", checkRun).WithContext(t.Context()))},
+		{"check_suite", startBudgetAnswer(clk, handler, githubDelivery("check_suite", "delivery-frozen-check_suite", checkSuite("42")).WithContext(ctx)), records.suite},
+		{"check_run", startBudgetAnswer(clk, handler, githubDelivery("check_run", "delivery-frozen-check_run", checkRun).WithContext(ctx)), records.run},
 	}
 	testwait.Until(t, "check_suite and check_run to arm RecordWait at "+due.String()+" and send their KV requests", func() (string, bool) {
 		for _, delivery := range deliveries {
@@ -189,10 +213,22 @@ func TestAGitHubCIDeliveryAnswersAFrozenBusInsideTheRecordWait(t *testing.T) {
 		sent := frozen.client.Conn.Stats().OutMsgs - sentBefore
 		return fmt.Sprintf("deadlines %v, NATS requests sent %d", armed, sent), recordWaits == len(deliveries) && sent >= uint64(len(deliveries))
 	})
-	clk.Set(due.Add(time.Nanosecond))
+	markBeforeBudget(t, clk, "RecordWait", due)
+	clk.Set(due)
+	// RecordWait expires first. A store call that ignores it but follows the
+	// caller will instead end with context.Canceled.
+	cancel()
 	for _, delivery := range deliveries {
 		answer := testwait.Receive(t, delivery.event+" to answer after RecordWait", delivery.answered)
-		wantDeliveryFailed(t, "a "+delivery.event+" delivery", answer)
+		wantAnswerAtBudget(t, delivery.event, due, answer)
+		wantDeliveryFailed(t, "a "+delivery.event+" delivery", answer.ResponseRecorder)
+		err := testwait.Receive(t, delivery.event+" record error", delivery.result)
+		// nats.go's MaxWait can also return DeadlineExceeded. Only cistore
+		// adds this prefix when it gives up on the still-pending KV call.
+		const gaveUp = "cistore: the KV call did not answer: "
+		if !errors.Is(err, context.DeadlineExceeded) || !strings.HasPrefix(err.Error(), gaveUp) {
+			t.Fatalf("%s record error = %v, want RecordWait to end the frozen CI store call with %s%v", delivery.event, err, gaveUp, context.DeadlineExceeded)
+		}
 	}
 }
 

@@ -38,6 +38,9 @@ const lockNotFreeLine = "session consumer filter left unchanged: the session's l
 // again with the lock free is such a write, and it takes the topic out of the filter.
 func TestAnUnsubscribeWhoseSessionLockIsHeldPastTheBudgetAnswers200AndLeavesTheFilter(t *testing.T) {
 	t.Parallel()
+	if sendRequestBudget >= contracts.ListenerCallTimeout {
+		t.Fatalf("unsubscribe budget %s must end before the caller's %s attempt", sendRequestBudget, contracts.ListenerCallTimeout)
+	}
 	url := testnats.URL(t)
 	rig := newPromptSessionConsumerRig(t, url, url)
 	fake := clocktest.New(time.Unix(0, 0))
@@ -55,8 +58,8 @@ func TestAnUnsubscribeWhoseSessionLockIsHeldPastTheBudgetAnswers200AndLeavesTheF
 	unsubscribe := `{"session_id":"` + sessionID + `","topics":["` + dropped + `"]}`
 
 	const path = "/v1/interests/unsubscribe"
-	post := func() <-chan *httptest.ResponseRecorder {
-		return routeAnswer(t, rig.mux.ServeHTTP, httptest.NewRequest(http.MethodPost, path, strings.NewReader(unsubscribe)))
+	request := func() *http.Request {
+		return httptest.NewRequest(http.MethodPost, path, strings.NewReader(unsubscribe))
 	}
 	locks := &rig.deps.consumers.locks
 	awaitUsers := func(want int, what string) {
@@ -69,15 +72,23 @@ func TestAnUnsubscribeWhoseSessionLockIsHeldPastTheBudgetAnswers200AndLeavesTheF
 	unlock := sync.OnceFunc(locks.lock(sessionID))
 	t.Cleanup(unlock)
 	deadline := fake.Now().Add(sendRequestBudget)
-	answered := post()
+	answered := startBudgetAnswer(fake, rig.mux.ServeHTTP, request().WithContext(t.Context()))
 	fake.AwaitArmedAt(t, "the held-lock unsubscribe's request budget", deadline)
 	awaitUsers(2, "the unsubscribe to wait for the held session lock")
 	// The consumer has a budget of its own, but the earlier route deadline must end the wait.
 	if armed := fake.Armed(); len(armed) == 0 || !armed[0].Equal(deadline) {
 		t.Fatalf("the held-lock unsubscribe armed %v, want the request budget %s to end the wait first", armed, deadline)
 	}
+	markBeforeBudget(t, fake, "the held-lock unsubscribe budget", deadline)
+	select {
+	case early := <-answered:
+		t.Fatalf("the held-lock unsubscribe answered %d at %s before its budget %s", early.Code, early.writtenAt, deadline)
+	default:
+	}
 	fake.Set(deadline)
-	status := testwait.Receive(t, "the unsubscribe to answer at its budget while the session lock is still held", answered).Code
+	answer := testwait.Receive(t, "the unsubscribe to answer at its budget while the session lock is still held", answered)
+	wantAnswerAtBudget(t, "the held-lock unsubscribe", deadline, answer)
+	status := answer.Code
 	if status != http.StatusOK {
 		t.Fatalf("with the session's lock held, the unsubscribe answered %d, want 200: the topic is out of the row, and only the filter write gave up", status)
 	}
@@ -105,7 +116,7 @@ func TestAnUnsubscribeWhoseSessionLockIsHeldPastTheBudgetAnswers200AndLeavesTheF
 	}
 	requireFilter(kept, dropped)
 
-	if control := testwait.Receive(t, "the control unsubscribe with the session lock free to answer", post()); control.Code != http.StatusOK {
+	if control := testwait.Receive(t, "the control unsubscribe with the session lock free to answer", routeAnswer(t, rig.mux.ServeHTTP, request())); control.Code != http.StatusOK {
 		t.Fatalf("with the session's lock free, the unsubscribe answered %d (%s), want 200", control.Code, control.Body.String())
 	}
 	requireFilter(kept)
