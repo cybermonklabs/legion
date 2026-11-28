@@ -799,6 +799,10 @@ func TestAnIntakeSubscribesAtTheDeliverSubjectItIsGiven(t *testing.T) {
 // again, as a process that lost and regained the durable does, binds it and handles its messages.
 // The server's own subscription list is read for the rebind, after a round trip on the client's
 // connection, which the server answers only once it has processed every SUB the reconnect sent.
+// A rebind that came and went before that read is caught too: a message for the stopped durable
+// waits on it, published before the reconnect while nothing was bound to it, and the server hands
+// it to the first subscription on the durable's deliver subject and counts that delivery, so the
+// durable must still read it pending and delivered to nobody once the list reads none.
 func TestAStoppedIntakeStaysStoppedAcrossAReconnectAndSubscribesAgain(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -833,6 +837,18 @@ func TestAStoppedIntakeStaysStoppedAcrossAReconnectAndSubscribesAgain(t *testing
 	waitFor(t, func() bool { return !deliveryConsumerInfo(t, natsClient).PushBound }, func() string {
 		return "the durable kept its subscriber after StopDelivering returned"
 	})
+	// The message the stopped durable holds through the reconnect: pending, and delivered to nobody.
+	publishPullRequestEnvelope(t, natsClient, "acme", "widgets", 7, map[string]string{
+		"kind": "pr", "action": "opened", "repo": "acme/widgets", "number": "7", "author": "octocat",
+	})
+	waitFor(t, func() bool {
+		info := deliveryConsumerInfo(t, natsClient)
+		return info.NumPending == 1 && info.Delivered.Consumer == 0
+	}, func() string {
+		info := deliveryConsumerInfo(t, natsClient)
+		return fmt.Sprintf("the stopped durable does not hold the message published for it undelivered: pending %d, delivered %d, push-bound %t",
+			info.NumPending, info.Delivered.Consumer, info.PushBound)
+	})
 
 	if err := natsClient.Conn.ForceReconnect(); err != nil {
 		t.Fatalf("reconnect in place: %v", err)
@@ -846,8 +862,11 @@ func TestAStoppedIntakeStaysStoppedAcrossAReconnectAndSubscribesAgain(t *testing
 		t.Fatalf("a round trip on the reconnected connection: %v", err)
 	}
 	testnats.AwaitNoSubscription(t, natsClient.Conn, stoppedDurable.DeliverSubject)
-	if deliveryConsumerInfo(t, natsClient).PushBound {
-		t.Fatal("the reconnect bound the stopped intake's subscription to the durable again")
+	// None is listed now; the durable's count says none was there in between: a subscription the
+	// reconnect bound and that went again was handed the message waiting on the durable.
+	if info := deliveryConsumerInfo(t, natsClient); info.PushBound || info.Delivered.Consumer != 0 || info.NumPending != 1 {
+		t.Fatalf("the reconnect bound the stopped intake's subscription to the durable again: push-bound %t, delivered %d, pending %d; want false, 0 and 1, the message published for the stopped durable handed to nobody",
+			info.PushBound, info.Delivered.Consumer, info.NumPending)
 	}
 
 	if _, err := intake.subscribe(recreate().DeliverSubject); err != nil {
@@ -874,8 +893,9 @@ func TestAStoppedIntakeStaysStoppedAcrossAReconnectAndSubscribesAgain(t *testing
 func TestAStopAfterTheConnectionWasReplacedDrainsTheRestoredSubscription(t *testing.T) {
 	t.Parallel()
 	// The row requires that no component logged a line about a drain: the intakes, the duty leases
-	// and holds they take, and their NATS clients take the test's logger, and nothing else on the
-	// path (the store, GitHub's client) writes one.
+	// and holds they take, and their NATS clients take the test's logger. The store and GitHub's
+	// client write to the default logger, which this parallel row does not read, and no line of
+	// theirs names a drain (a read of their slog calls finds none).
 	logs, logger := captureTestLogs(t)
 	pool, ctx := deliveryTestPool(t)
 	seedDeliverySettings(t, ctx, pool)

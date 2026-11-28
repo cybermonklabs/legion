@@ -184,6 +184,37 @@ func deliveryTestIntakeLeases(t *testing.T, pool *store.Pool) IntakeLeases {
 	return leases
 }
 
+// oneConnectionPool is a pool of one connection on pool's database (storetest.SingleConnection),
+// and the backend that connection holds, for a row that runs the call under test on it: the row
+// then watches that one backend (storetest.WaitForQueuedBehind, holdsTransactionID), so a session
+// of any other pool queued behind the same lock is never taken for the call.
+func oneConnectionPool(t *testing.T, pool *store.Pool) (*store.Pool, uint32) {
+	t.Helper()
+	one := storetest.SingleConnection(t, &store.Store{Pool: pool}).Pool
+	var pid uint32
+	if err := one.QueryRow(t.Context(), `select pg_backend_pid()`).Scan(&pid); err != nil {
+		t.Fatalf("read the backend of the pool of one connection: %v", err)
+	}
+	return one, pid
+}
+
+// holdsTransactionID reports whether the backend pid holds a transaction id: the exclusive lock a
+// transaction takes on its own id once it writes. It names the one backend, so a session of any
+// other pool never answers for the call that runs on pid, and reads pg_locks through pool, outside
+// any transaction.
+func holdsTransactionID(t *testing.T, pool *store.Pool, pid uint32) bool {
+	t.Helper()
+	var holds bool
+	if err := pool.QueryRow(t.Context(), `
+		select exists (
+			select 1 from pg_locks
+			where pid = $1 and locktype = 'transactionid' and mode = 'ExclusiveLock' and granted
+		)`, pid).Scan(&holds); err != nil {
+		t.Fatalf("read whether backend %d holds a transaction id: %v", pid, err)
+	}
+	return holds
+}
+
 // seedDeliverySettings writes a delivery_settings row with acme/widgets-shaped placeholders.
 func seedDeliverySettings(t *testing.T, ctx context.Context, pool *store.Pool) DeliverySettings {
 	t.Helper()

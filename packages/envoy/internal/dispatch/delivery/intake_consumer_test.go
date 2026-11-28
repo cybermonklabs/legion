@@ -615,9 +615,14 @@ func TestIntakeDrainsABacklogPublishedBeforeItBinds(t *testing.T) {
 // row brings once the holder has stopped, rather than at a poll of the machine's clock.
 func TestASecondProcessStandsByForADurableAnotherHolds(t *testing.T) {
 	t.Parallel()
-	// No component may log at ERROR: both intakes, the duty leases and holds they take, and every
-	// NATS client write to the test's logger, and nothing else on the path (the store, GitHub's
-	// client) writes one.
+	// No component that takes a logger may log at ERROR: both intakes (recordDeployed's lines among
+	// theirs), the duty leases and holds they take, and every NATS client write to the test's logger,
+	// which the loop below reads. It does not see the lines written to the default logger by what has
+	// no seam to take the test's: the store's refusal of a second pooled connection (store.Pool's
+	// logRefusal, whose error its caller gets as store.ErrNestedAcquire too) and the GitHub client's
+	// rate-limit lines (githubapp). #4445 and #5208 swapped the default logger for the row's
+	// (captureLogs) and so read those as well; this row runs in parallel, where the default logger is
+	// every test's at once, so it reads its own components' lines alone (deliveryTestParallelism).
 	logs, logger := captureTestLogs(t)
 	pool, ctx := deliveryTestPool(t)
 	seedDeliverySettings(t, ctx, pool)
@@ -670,9 +675,14 @@ func TestASecondProcessStandsByForADurableAnotherHolds(t *testing.T) {
 // is, filter set and all, however much this release would otherwise replace it.
 func TestAConsumerAnotherProcessIsBoundToIsLeftAlone(t *testing.T) {
 	t.Parallel()
-	// No component may log at ERROR: the intake, the duty lease and hold it takes, and both NATS
-	// clients write to the test's logger, and nothing else on the path (the store, GitHub's client)
-	// writes one.
+	// No component that takes a logger may log at ERROR: the intake (recordDeployed's lines among
+	// its own), the duty lease and hold it takes, and both NATS clients write to the test's logger,
+	// which the loop below reads. It does not see the lines written to the default logger by what has
+	// no seam to take the test's: the store's refusal of a second pooled connection (store.Pool's
+	// logRefusal, whose error its caller gets as store.ErrNestedAcquire too) and the GitHub client's
+	// rate-limit lines (githubapp). #4445 and #5208 swapped the default logger for the row's
+	// (captureLogs) and so read those as well; this row runs in parallel, where the default logger is
+	// every test's at once, so it reads its own components' lines alone (deliveryTestParallelism).
 	logs, logger := captureTestLogs(t)
 	pool, ctx := deliveryTestPool(t)
 	settings := seedDeliverySettings(t, ctx, pool)
@@ -910,14 +920,20 @@ var consumerGenerations = map[int]map[string]consumerGenerationRow{
 }
 
 // Each durable this build creates has exactly the config pinned for its generation, and carries
-// that generation: a change to the config without a new generation and a new row fails here.
+// that generation: a change to the config without a new generation and a new row fails here. Each
+// config is the one the intake newIntake builds, and the job intake newJobIntake builds, asks for
+// (heldDurable.config), timed by production's tuning (newIntakeTuning), as StartIntakes builds
+// them: an intake wired to another config function fails here too.
 func TestTheConsumerConfigEqualsItsGenerationsPinnedRow(t *testing.T) {
 	t.Parallel()
 	rows, ok := consumerGenerations[consumerConfigGeneration]
 	if !ok {
 		t.Fatalf("generation %d has no pinned rows; add them with the configs it ships", consumerConfigGeneration)
 	}
-	for _, config := range []natsgo.ConsumerConfig{deliveryConsumerConfig(tuningFor(t)), jobConsumerConfig(tuningFor(t))} {
+	tuning := newIntakeTuning()
+	delivery := newIntake(tuning, nil, nil, nil, nil, nil, nil, nil)
+	jobs := newJobIntake(tuning, nil, nil, nil, nil, nil, nil)
+	for _, config := range []natsgo.ConsumerConfig{delivery.config(delivery.tuning), jobs.config(jobs.tuning)} {
 		row, ok := rows[config.Durable]
 		if !ok {
 			t.Errorf("generation %d has no pinned row for %s", consumerConfigGeneration, config.Durable)

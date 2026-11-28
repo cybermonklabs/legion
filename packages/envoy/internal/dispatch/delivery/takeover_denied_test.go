@@ -37,8 +37,9 @@ func deniedIntakeServer(t *testing.T, deny ...string) (uri string, owner *bus.Cl
 // clock (heldDurable.holdClock, retryHeld), a fake the row never moves. So no try's bound
 // (takeOverCallTimeout) can end the step, and a step tried again waits for ever on its first retry
 // (takeOverFirstRetry): the row waits for the step's ERROR or for its first retry line, whichever
-// comes, and requires the ERROR, with the server's refusal, no retry, and the hold taken before it.
-// The give-up therefore came at the first try.
+// comes, and requires the ERROR, with the server's refusal, the hold taken before it (among the
+// records logged before the ERROR, as #4445 read them), and no retry before or after it. The
+// give-up therefore came at the first try of a take-over under the hold.
 func TestATakeOverStepTheGrantRefusesGivesUpAtOnce(t *testing.T) {
 	t.Parallel()
 	create := "$JS.API.CONSUMER.CREATE." + bus.Stream + "." + bus.DispatchDeliveryDurable
@@ -67,39 +68,59 @@ func TestATakeOverStepTheGrantRefusesGivesUpAtOnce(t *testing.T) {
 			startIntakeProcessWith(t, pool, uri, nil, func(intake *Intake) { intake.holdClock = takeOverClock },
 				bus.WithEnvironment(testnats.SeedOnly(seed)))
 
-			given := testwait.Until(t, fmt.Sprintf("the refused step %q to be given up at ERROR or tried again", row.step), func() (map[string]any, bool) {
-				for _, record := range logs() {
+			given := testwait.Until(t, fmt.Sprintf("the refused step %q to be given up at ERROR or tried again", row.step), func() (loggedStep, bool) {
+				records := logs()
+				for index, record := range records {
 					if record["name"] != bus.DispatchDeliveryDurable {
 						continue
 					}
-					switch {
-					case record["level"] == "ERROR" && record["msg"] == "dispatch delivery: "+row.step:
-						return record, true
-					case record["msg"] == takeOverStepRetried && record["step"] == row.step:
-						return record, true
+					gaveUp := record["level"] == "ERROR" && record["msg"] == "dispatch delivery: "+row.step
+					retried := record["msg"] == takeOverStepRetried && record["step"] == row.step
+					if gaveUp || retried {
+						return loggedStep{records: records, index: index}, true
 					}
 				}
-				return nil, false
+				return loggedStep{records: records, index: -1}, false
 			})
-			if given["msg"] == takeOverStepRetried {
-				t.Fatalf("the refused step was tried again rather than given up at its first try: %v", given)
+			step := given.records[given.index]
+			if step["msg"] == takeOverStepRetried {
+				t.Fatalf("the refused step was tried again rather than given up at its first try: %v", step)
 			}
-			if errText := fmt.Sprint(given["error"]); !strings.Contains(errText, `Permissions Violation for Publish to "`) {
+			if errText := fmt.Sprint(step["error"]); !strings.Contains(errText, `Permissions Violation for Publish to "`) {
 				t.Fatalf("the step's ERROR carries %q, want the server's refusal", errText)
 			}
-			tookHold, retries := false, 0
-			for _, record := range logs() {
-				switch {
-				case record["msg"] == "dispatch delivery: took the intake's hold":
+			tookHold := false
+			for _, record := range given.records[:given.index] {
+				if record["msg"] == "dispatch delivery: took the intake's hold" {
 					tookHold = true
-				case record["msg"] == takeOverStepRetried && record["step"] == row.step:
+				}
+			}
+			retries := 0
+			for _, record := range logs() {
+				if record["msg"] == takeOverStepRetried && record["step"] == row.step {
 					retries++
 				}
 			}
 			if retries != 0 || !tookHold {
-				t.Fatalf("the refused step was tried again %d times (hold taken: %t), want no retry after the hold was taken",
+				t.Fatalf("the refused step was tried again %d times (hold taken before its ERROR: %t), want the hold taken before the ERROR and no retry",
 					retries, tookHold)
 			}
 		})
 	}
+}
+
+// loggedStep is one read of the logs of TestATakeOverStepTheGrantRefusesGivesUpAtOnce: every record
+// logged so far, and the index among them of the step's ERROR or first retry line, -1 until either
+// is logged.
+type loggedStep struct {
+	records []map[string]any
+	index   int
+}
+
+func (l loggedStep) String() string {
+	messages := make([]string, 0, len(l.records))
+	for _, record := range l.records {
+		messages = append(messages, fmt.Sprint(record["msg"]))
+	}
+	return fmt.Sprintf("the step's ERROR or retry at %d of %d records logged: %q", l.index, len(l.records), messages)
 }

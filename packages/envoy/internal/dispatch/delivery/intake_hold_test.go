@@ -1059,6 +1059,7 @@ func TestAMessagePushedToADrainingHolderPastItsHoldsLapseIsLeftToTheStandby(t *t
 // does.
 func TestAnAbandonedHoldersMessagesReachTheStandbyWithinTheHoldsLapse(t *testing.T) {
 	t.Parallel()
+	logs := captureIntakeLogs(t)
 	ackWaitPastTheRun(t)
 	pool, ctx := deliveryTestPool(t)
 	seedDeliverySettings(t, ctx, pool)
@@ -1097,8 +1098,15 @@ func TestAnAbandonedHoldersMessagesReachTheStandbyWithinTheHoldsLapse(t *testing
 	}
 	keepHoldRowLive(t, pool, holder.intake.holder)
 	tries := newHoldTries()
+	loggedBeforeStandby := len(logs())
 	standby := startIntakeProcessWith(t, pool, natsURL, nil, tries.on)
 	tries.standBy(t, "the standby, while the holder held the durable", 0)
+	// The standby stood by because it read the hold live elsewhere, which takeHold logs, and not for
+	// another reason (a failed read of the hold): the line is the standby's, logged after it started.
+	if !loggedMessage(logs()[loggedBeforeStandby:], heldElsewhere) {
+		t.Fatalf("the standby never stood by for the durable the holder holds (%q); the messages it logged were %q",
+			heldElsewhere, loggedMessages(logs()[loggedBeforeStandby:]))
+	}
 
 	stranded := []int{1, 2, 3, 4}
 	for _, number := range stranded {
@@ -1192,6 +1200,14 @@ func TestAHolderCutOffAndRestoredHandlesNothingTheStandbyTookOver(t *testing.T) 
 	// hold is lost, so the checks of the durable its clock's move brings fail at once.
 	holderConn := holder.client.Connection()
 	reconnectsBeforeCut := holderConn.Stats().Reconnects
+	// A reconnect hook on the holder's client, so the row can wait for the bus to have restored the
+	// subscriptions it still holds registrations for once the link is back: the bus runs its
+	// reconnect hooks only after that restore (internal/bus/recovery.go, afterReconnect).
+	reconnected := make(chan struct{}, 8)
+	holder.client.AddReconnectHook(func(context.Context, *natsgo.Conn) error {
+		reconnected <- struct{}{}
+		return nil
+	})
 	relay.Cut()
 	holder.leases.cut.Store(true)
 	waitFor(t, func() bool { return !holder.client.Connected() }, func() string {
@@ -1223,9 +1239,11 @@ func TestAHolderCutOffAndRestoredHandlesNothingTheStandbyTookOver(t *testing.T) 
 			holderConn.Stats().Reconnects-reconnectsBeforeCut, holder.client.Connection() == holderConn, holderConn.Status())
 	})
 	// The holder's client sends again, as it reconnects, every subscription it still holds, before
-	// anything else it writes; a round trip on that connection (a flush) returns only once the
-	// server has read them, so whatever the holder could still be handed is in place before the
-	// later messages are published.
+	// anything else it writes, and the bus then restores the registrations it still holds and runs
+	// its reconnect hooks, which the row waits for; a round trip on that connection (a flush) returns
+	// only once the server has read whatever either sent, so whatever the holder could still be
+	// handed is in place before the later messages are published.
+	testwait.Receive(t, "the holder's client to restore its subscriptions on its connection back", reconnected)
 	if err := holder.client.Connection().FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the holder's restored connection: %v", err)
 	}
@@ -1269,14 +1287,10 @@ func TestAHolderCutOffAndRestoredHandlesNothingTheStandbyTookOver(t *testing.T) 
 		return fmt.Sprintf("not every later message was handled: standby %v, holder %v; %s",
 			fetchesOf(standby, later), fetchesOf(holder, later), consumerState(publisher))
 	})
-	// Every message is acknowledged and none is pending, so the server has nothing left to deliver
-	// of them, and the standby's count is final.
-	waitFor(t, func() bool {
-		info, err := publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
-		return err == nil && info.NumAckPending == 0 && info.NumPending == 0
-	}, func() string {
-		return "the later messages were not all acknowledged: " + consumerState(publisher)
-	})
+	// Every message is acknowledged, none is pending, and the ack floor is level with what the
+	// durable delivered, so the server has nothing left to deliver of them and no redelivery is on
+	// its way (awaitEverythingAcknowledged): the standby's count is final.
+	awaitEverythingAcknowledged(t, publisher)
 	// The holder's count is final too, if its intake still has the delivery whose subscription
 	// closed before any of these messages existed, and that subscription is still closed.
 	if delivering := subscribedDelivery(holder.intake); delivering != fenced || intakeHoldsSubscription(holder.intake) {
@@ -1488,11 +1502,11 @@ func TestANewBuildStandbyWaitsForABindingNoHoldRecorded(t *testing.T) {
 	awaitPushBound(t, publisher, "", "the previous build's process is not bound")
 
 	// The standby tries on a fake hold clock the row moves one durableBindInterval at a time
-	// (holdTries): its try at its start, which takes the hold, and two after it have each ended
-	// standing by before the message is published.
+	// (holdTries): its try at its start, which takes the hold, and three after it have each ended
+	// standing by before the message is published, as #4445 brought them.
 	tries := newHoldTries()
 	standby := startIntakeProcessWith(t, pool, natsURL, nil, tries.on)
-	tries.standBy(t, "the standby while the previous build is bound", 2)
+	tries.standBy(t, "the standby while the previous build is bound", 3)
 	publishMergedPullRequest(t, publisher, 1)
 	waitFor(t, func() bool { return received.Load() == 1 }, func() string {
 		return "the previous build's process stopped receiving while the standby stood by: " + consumerState(publisher)

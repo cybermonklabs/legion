@@ -133,6 +133,7 @@ func requireOneBinder(t *testing.T, publisher *bus.Client, first, second *takeOv
 // (TestAnAbandonedHoldersMessagesReachTheStandbyWithinTheHoldsLapse).
 func TestAHolderThatStopsIsReplacedWithinTheBoundTheCodeStates(t *testing.T) {
 	t.Parallel()
+	logs := captureIntakeLogs(t)
 	pool, ctx := deliveryTestPool(t)
 	seedDeliverySettings(t, ctx, pool)
 	natsURL := testnats.URL(t)
@@ -143,8 +144,15 @@ func TestAHolderThatStopsIsReplacedWithinTheBoundTheCodeStates(t *testing.T) {
 	held := awaitPushBound(t, publisher, "", "the holder never bound the durable")
 	testwait.Receive(t, "the holder's first try for the hold to end", holderTried)
 	tries := newHoldTries()
+	loggedBeforeStandby := len(logs())
 	standby := startIntakeProcessWith(t, pool, natsURL, nil, tries.on)
 	tries.standBy(t, "the standby, while the holder held the durable", 1)
+	// The standby stood by because it read the hold live elsewhere, which takeHold logs, and not for
+	// another reason (a failed read of the hold): the line is the standby's, logged after it started.
+	if !loggedMessage(logs()[loggedBeforeStandby:], heldElsewhere) {
+		t.Fatalf("the standby never stood by for the durable the holder holds (%q); the messages it logged were %q",
+			heldElsewhere, loggedMessages(logs()[loggedBeforeStandby:]))
+	}
 
 	holder.stop()
 	stopped := testwait.Now()

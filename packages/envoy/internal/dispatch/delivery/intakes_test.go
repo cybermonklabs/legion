@@ -153,6 +153,14 @@ func TestBothIntakesKeepTheirSubscriptions(t *testing.T) {
 			return fmt.Sprintf("%s holds messages its intake never acknowledged: %s", durable, consumers())
 		})
 	}
+	// Both durables were handled through, so both kept their subscriptions while their messages
+	// were delivered and acknowledged: a durable that lost its subscriber while or after its
+	// message was handled fails here, as #4445's row read it.
+	for _, durable := range durables {
+		if !pushBound(durable) {
+			t.Fatalf("%s lost its subscription while or after its message was handled: %s", durable, consumers())
+		}
+	}
 
 	// stop waits for both intakes, which stop once ctx is cancelled, and closes both clients.
 	cancel()
@@ -229,8 +237,9 @@ func TestStartIntakesCreatesTheDeliveryDurableByProductionsTuning(t *testing.T) 
 func TestAMessageInItsHandlerAtShutdownIsAcknowledged(t *testing.T) {
 	t.Parallel()
 	// The row requires that no component logged a line about an acknowledgement: both intakes, the
-	// duty leases and holds they take, and every NATS client take the test's logger, and nothing
-	// else on the path (the store, GitHub's client) writes one.
+	// duty leases and holds they take, and every NATS client take the test's logger. The store and
+	// GitHub's client write to the default logger, which this parallel row does not read, and no line
+	// of theirs names an acknowledgement (a read of their slog calls finds none).
 	logs, logger := captureTestLogs(t)
 	pool, ctx := deliveryTestPool(t)
 	seedDeliverySettings(t, ctx, pool)
@@ -366,10 +375,14 @@ func TestAHandlerTheStopGivesUpIsRedeliveredAtOnce(t *testing.T) {
 		defer close(stopped)
 		stop()
 	}()
-	// One stop deadline per intake, each armed as ctx ended, the tuning's budget from then. The same
-	// clock also holds the held handler's own deadline (Intake.deliver), six hours out
-	// (ackWaitPastTheRun).
-	stopClock.AwaitArmedCountAt(t, "the two intakes' stop deadlines, armed as ctx ended", signalled.Add(tuning.stopBudget), 2)
+	// One stop deadline per intake, each armed as ctx ended, the tuning's budget from then, and no
+	// third: the reading the wait ends on holds exactly two there. The same clock also holds the
+	// held handler's own deadline (Intake.deliver), six hours out (ackWaitPastTheRun).
+	stopDeadline := signalled.Add(tuning.stopBudget)
+	armed := stopClock.AwaitArmedCountAt(t, "the two intakes' stop deadlines, armed as ctx ended", stopDeadline, 2)
+	if at := len(slices.DeleteFunc(slices.Clone(armed), func(deadline time.Time) bool { return !deadline.Equal(stopDeadline) })); at != 2 {
+		t.Fatalf("%d timers armed at the stop deadline %v, want 2, one for each intake: %v", at, stopDeadline, armed)
+	}
 	stopClock.Advance(tuning.stopBudget)
 	testwait.Receive(t, "the intakes' stop to return once the fake clock reached their stop deadlines", stopped)
 	if !loggedMessage(logs(), "dispatch delivery: the intake stopped before the event's handling finished; handing it back") {

@@ -441,9 +441,10 @@ func TestEveryLoggedChangeNotifiesAtCommit(t *testing.T) {
 
 // TestChangeSeqsFollowCommitOrder: a second writer's change waits on the trigger's advisory lock
 // until the first writer commits, so it cannot take a seq a reader could pass before the first
-// writer's lands. The wait for B reads the backends queued behind A's own transaction
-// (storetest.WaitForLockWaiters), which no session of another database can join; A holds no other
-// lock B's insert of another pull request could queue on, so the one waiter is B on that lock.
+// writer's lands. B runs on a connection of its own, and the row commits A only once that backend
+// has queued behind A (storetest.WaitForQueuedBehind) and is then the one waiter on the change log's
+// advisory lock (classid 6900, objid 0, objsubid 2) in the test's database, read from pg_locks: no
+// other backend queued behind A ends the wait, and B queued on any other lock of A's fails it.
 func TestChangeSeqsFollowCommitOrder(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -461,12 +462,13 @@ func TestChangeSeqsFollowCommitOrder(t *testing.T) {
 		t.Fatalf("A's insert: %v", err)
 	}
 
+	bPool, bPID := oneConnectionPool(t, pool)
 	var wg sync.WaitGroup
 	bErr := make(chan error, 1)
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		b, err := pool.Begin(ctx)
+		b, err := bPool.Begin(ctx)
 		if err != nil {
 			bErr <- err
 			return
@@ -479,7 +481,22 @@ func TestChangeSeqsFollowCommitOrder(t *testing.T) {
 		bErr <- b.Commit(ctx)
 	}()
 
-	storetest.WaitForLockWaiters(t, a, 1)
+	if err, early := storetest.WaitForQueuedBehind(t, a, bPID, bErr); early {
+		t.Fatalf("B answered (%v) before it waited on the change log's advisory lock A holds", err)
+	}
+	// An advisory lock's pg_locks row is the whole server's, so the count is of the test's own
+	// database; it reads through A's own connection, as the wait did.
+	var waiting, waitingB int
+	if err := a.QueryRow(ctx, `
+		select count(*), count(*) filter (where pid = $1) from pg_locks
+		where locktype = 'advisory' and not granted and classid = 6900 and objid = 0 and objsubid = 2
+		  and database = (select oid from pg_database where datname = current_database())
+	`, bPID).Scan(&waiting, &waitingB); err != nil {
+		t.Fatalf("read the waiters on the change log's advisory lock: %v", err)
+	}
+	if waiting != 1 || waitingB != 1 {
+		t.Fatalf("%d backends wait on the change log's advisory lock, B (backend %d) among them %d times; want B alone", waiting, bPID, waitingB)
+	}
 
 	if err := a.Commit(ctx); err != nil {
 		t.Fatalf("commit A: %v", err)

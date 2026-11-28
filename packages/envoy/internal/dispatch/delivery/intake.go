@@ -233,7 +233,7 @@ func (in *Intake) recordDeployed(ctx context.Context, settings DeliverySettings)
 		in.tuning.log.Info("dispatch delivery: recorded issue.deployed", "events", written, "by", "intake")
 	}
 	if _, err := RecordProductionDeploys(ctx, in.pool, settings, in.events); err != nil {
-		slog.Error("dispatch delivery: record production deploys after an envelope", "error", err)
+		in.tuning.log.Error("dispatch delivery: record production deploys after an envelope", "error", err)
 	}
 }
 
