@@ -181,6 +181,12 @@ func newRigDaemonLive(t *testing.T, req rigDaemonRequest, world rigWorldFile) *r
 	r.built = &built{}
 	o := fakeRuntime(l.routes, r.built)
 	o.clock = nil // The real pane runs against the daemon's live clock.
+	// The scripts of the pane's launcher directory exec the legion this run built, as
+	// localRuntime.daemonOverrides has them do. Without it the boot writes its own executable
+	// there, this test binary, and each git or jj of the pane runs the package's TestMain, whose
+	// guard reads git through that same script again until its bound: the `jj log` with which the
+	// plugin's handoff_complete reads the head fails, and the completion never leaves the pane.
+	o.paneLegion = local.legion
 	buildRuntime := o.runtime
 	o.runtime = func(ctx context.Context, listener *stream.Listener, address string, apps appauth.Source,
 		repository func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, cached func() []ghrepo.Repository) (runtime.Runtime, error) {
