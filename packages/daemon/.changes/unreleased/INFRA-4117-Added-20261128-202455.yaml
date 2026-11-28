@@ -9,7 +9,8 @@ body: |-
     version that holds a part. A sub-owner's version that changes a task outside its own task is
     refused. The owner's version that removes a task with all of its parts is taken. Each refusal
     names the task and who writes it. The claim role `sub-owner` (`claim.RoleSubOwner`) is none of
-    `claim.Roles`, so no pod's role list changes. `prompts.Composer.ComposeSubOwner` composes the
+    `claim.Roles`, so no pod's role list changes, and `appauth.AppRoleFor` gives it the review App,
+    since a sub-owner writes no issue branch. `prompts.Composer.ComposeSubOwner` composes the
     prompt of a sub-owner whose role is `architect`, `planner`, `implementer`, `tester` or
     `reviewer`: the shared parts of that role, then `go/architect-common.md`, then the new
     `go/sub-owner.md`. `prompts.ComposedRoles` lists the roles that `Compose` takes. No launch and
