@@ -4,7 +4,9 @@ body: |-
   default assignee, read in the statement that reads P's open asks and given even where P has
   none, JSON `null` where no project has the key, and left out of an `?author_session=` read, so
   a credential without the `person` scope, such as a Legion daemon's, reads that person while the
-  routes that list every project's default and move one stay a person's.
+  routes that list every project's default and move one stay a person's. A read at a cut answers
+  the project as it stood then, and leaves `default_assignee` out, naming it in
+  `Dispatch-As-Of-Absent`, where the records at the cut do not give the project's default.
 time: 2026-11-26T00:32:53Z
 custom:
     Issue: pr5603

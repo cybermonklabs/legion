@@ -61,7 +61,8 @@
   ],
   "GET /api/v1/artifacts/{id}/versions/{number}": [],
   "GET /api/v1/asks/open": [
-    "/asks/*/waiting_on_person"
+    "/asks/*/waiting_on_person",
+    "/default_assignee"
   ],
   "GET /api/v1/asks/{id}": [
     "/ask/anchor/block_id",

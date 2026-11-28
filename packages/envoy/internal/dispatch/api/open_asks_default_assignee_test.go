@@ -11,6 +11,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 )
 
 // openAsksMembersBefore are the members GET /api/v1/asks/open answered before default_assignee,
@@ -276,4 +279,73 @@ func TestOpenAsksProjectDefault(t *testing.T) {
 			t.Fatalf("an older reader reads the row %#v, want the open ask on %s", row, held.Key)
 		}
 	})
+}
+
+// TestOpenAsksAtACutLeaveOutADefaultAssigneeNoRecordGives: a ?project= read at a cut answers the
+// project's default assignee as the records at the cut give it (asof's projectsShadow): the
+// newest settings.project_default_assignee.updated at the cut, else the present default where no
+// such event came after the cut. A project's create stores its default with no such event, so at
+// a cut after the create and before the project's first such event, which a later move wrote, no
+// record gives the default. There the read leaves default_assignee out and names it in
+// Dispatch-As-Of-Absent (reason D), and answers no null, which says that no project has the key.
+// At a cut after that event the read answers the event's login, and at a cut before the create
+// it answers null: no project had the key then.
+func TestOpenAsksAtACutLeaveOutADefaultAssigneeNoRecordGives(t *testing.T) {
+	t.Parallel()
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
+	const project = "ASDA"
+	target := "/api/v1/asks/open?project=" + project
+	// cut settles what the writes so far left running and takes the database's clock as the cut;
+	// the pause after it puts the next write's transaction after the cut.
+	cut := func() asof.Cut {
+		t.Helper()
+		awaitBackgroundWrites(t, served)
+		safeHorizon(t, served)
+		taken := databaseCut(t, database)
+		time.Sleep(5 * time.Millisecond)
+		return taken
+	}
+	beforeTheProject := cut()
+	asOfWrite(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": project, "name": "A default moved later"}, "alice")
+	beforeTheDefault := cut()
+	putDefaultAssignee(t, handler, project, "bob")
+	afterTheDefault := cut()
+
+	bob := "bob"
+	requireDefaultAssignee(t, openAsksMembers(t, dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")), &bob)
+	for _, row := range []struct {
+		name string
+		cut  asof.Cut
+		// left is whether the answer leaves default_assignee out and names it absent; want is
+		// the login it answers otherwise, or nil for null.
+		left bool
+		want *string
+	}{
+		{"a cut before the project answers null", beforeTheProject, false, nil},
+		{"a cut before the project's first default event leaves the default out", beforeTheDefault, true, nil},
+		{"a cut after that event answers its login", afterTheDefault, false, &bob},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			response := dispatchRequest(t, handler, http.MethodGet, withAsOf(t, target, row.cut), nil, "alice")
+			members := openAsksMembers(t, response)
+			if named := response.Header().Get(contracts.DispatchAsOfHeader); named != row.cut.String() {
+				t.Fatalf("%s is %q, want the cut %s: the route answers the present", contracts.DispatchAsOfHeader, named, row.cut)
+			}
+			absent := absentPointers(response.Header().Get(contracts.DispatchAsOfAbsentHeader))
+			named := slices.Contains(absent, "/default_assignee")
+			if !row.left {
+				if named {
+					t.Errorf("the answer names /default_assignee absent (%v), and the records at the cut give it", absent)
+				}
+				requireDefaultAssignee(t, members, row.want)
+				return
+			}
+			if raw, carried := members["default_assignee"]; carried {
+				t.Errorf("default_assignee is %s at a cut whose records do not give the project's default, want it left out", raw)
+			}
+			if !named {
+				t.Errorf("the answer names %v absent, want /default_assignee among them: it leaves the project's default out", absent)
+			}
+		})
+	}
 }

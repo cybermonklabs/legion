@@ -79,12 +79,14 @@ func (s *server) issueAsksAtTheCut(ctx context.Context, asks []model.Ask, rows [
 	return s.threadsAtTheCut(ctx, threads, places, trees)
 }
 
-// openAsksAtTheCut names what open asks at a cut leave out of each of asks: the person an ask
+// openAsksAtTheCut names what open asks at a cut leave out: of each of asks, the person an ask
 // waits on, where it rests on a project default that the records at the cut do not give (reason
-// D). The answer's as_of and each ask's age count from the cut in the read itself (listOpenAsks).
-// Each ask is open at the cut, where the record gives its question and its urgency (the comment of
-// the route's entry in asof.AbsentFields says why), so neither is left out.
-func openAsksAtTheCut(ctx context.Context, asks []openAsk) {
+// D), and the project's own default_assignee where defaultUnknown, a ?project= read of a project
+// that stood at the cut with a default those records do not give (reason D). The answer's as_of
+// and each ask's age count from the cut in the read itself (listOpenAsks). Each ask is open at
+// the cut, where the record gives its question and its urgency (the comment of the route's entry
+// in asof.AbsentFields says why), so neither is left out.
+func openAsksAtTheCut(ctx context.Context, asks []openAsk, defaultUnknown bool) {
 	if _, atCut := asof.CutFrom(ctx); !atCut {
 		return
 	}
@@ -93,6 +95,9 @@ func openAsksAtTheCut(ctx context.Context, asks []openAsk) {
 		if asks[index].WaitingOnPerson == "" {
 			leaveOut(ctx, at(index)+"/waiting_on_person")
 		}
+	}
+	if defaultUnknown {
+		leaveOut(ctx, "/default_assignee")
 	}
 }
 

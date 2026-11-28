@@ -92,12 +92,13 @@ const (
 // latest review and its source where the fill at boot pinned the review with no event
 // (documentFields), the place of an anchored block, and of the blocks that the text route gives,
 // the anchored counts and the ids of a table's rows and cells, which the block routes leave out
-// too (blockFields), and whether a result of a check that reads the program's current deploy
-// counts (not_counted, reasonCurrentDeploy). The list's snippet tree of a search result is here
-// for an ask hit alone, whose wording at the cut no record may give (searchFields): a past-time
-// search draws every other snippet tree from the headline of the text at the cut. A route that
-// the plan lists with no field has an empty list. A past-time answer names a member in the
-// Dispatch-As-Of-Absent header only when it leaves that member out, and it names only members
+// too (blockFields), whether a result of a check that reads the program's current deploy counts
+// (not_counted, reasonCurrentDeploy), and the default assignee of the project that an open-asks
+// read names (default_assignee, reasonProjectDefault). The list's snippet tree of a search result
+// is here for an ask hit alone, whose wording at the cut no record may give (searchFields): a
+// past-time search draws every other snippet tree from the headline of the text at the cut. A
+// route that the plan lists with no field has an empty list. A past-time answer names a member in
+// the Dispatch-As-Of-Absent header only when it leaves that member out, and it names only members
 // this table holds for its route (WriteHeaders, which tests check with ValidAbsent).
 //
 // The comment beside a route whose entry names no member of an ask's wording says why the route
@@ -155,8 +156,10 @@ var AbsentFields = map[string][]AbsentField{
 	// Each ask the route lists is open at the cut, and the record gives an open ask's wording: the
 	// restore writes only an ask whose decision came before the edit it undoes, so it writes an ask
 	// open at the cut after the ask's first state event after the cut, which holds the wording then.
+	// default_assignee is a ?project= read's project default, which the plan's list predates.
 	"GET /api/v1/asks/open": {
 		{"/asks/*/waiting_on_person", reasonProjectDefault},
+		{"/default_assignee", reasonProjectDefault},
 	},
 	"GET /api/v1/inbox": slices.Concat([]AbsentField{
 		{"/*/snoozed_until", reasonNoEvent},

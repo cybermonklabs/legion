@@ -713,20 +713,28 @@ type openAsksResponse struct {
 	// created with no assignee. This read is all such a credential gains
 	// (dispatch://INFRA-5899/comment/4021ac5d-d8ae-4a07-8cc3-6f91fe7a6af1): the routes that list
 	// every project's default and move one stay a person's (project_default_assignee.go). It holds
-	// the JSON the statement answers, the login or null where no project has the key, so that
-	// absent, null and a login stay three states (rawFieldSchemas). A ?author_session= read spans
-	// projects and leaves it out, which keeps that answer the one a reader before the field got.
+	// the login, or null where no project has the key, so that absent, null and a login stay three
+	// states (rawFieldSchemas). A ?author_session= read spans projects and leaves it out, which keeps
+	// that answer the one a reader before the field got. A read at a cut answers the project as it
+	// stood at the cut: null where no project had the key then, and the member left out and named
+	// absent where the records at the cut do not give the project's default (openAsksAtTheCut).
+	// Every project stores a default (the column is not null, migration 20261111210103), so a read
+	// with no cut answers a login for each project that has the key.
 	DefaultAssignee json.RawMessage `json:"default_assignee,omitempty"`
 }
+
+// noProjectHasTheKey is the default_assignee of a ?project= read whose key no project has.
+var noProjectHasTheKey = json.RawMessage("null")
 
 // listOpenAsks returns every active open ask in one scope, by the priority its issue resolves to
 // (refs.IssuePriorityTerms: its own, else the nearest issue's above it) and then oldest first:
 // authored by one host session (?author_session=) across issues and unlinked project documents,
 // or every open ask on one project's issues and documents (?project=) regardless of author --
 // issue-owned via issues.project_key, document-owned via artifacts.project_key -- beside that
-// project's default assignee, which it answers even where the project has no open ask. Exactly
-// one of the two query parameters selects the scope. A human clarification leaves an ask open but
-// makes the author responsible for the next reply.
+// project's default assignee, which it answers even where the project has no open ask, and
+// leaves out at a cut whose records do not give it. Exactly one of the two query parameters
+// selects the scope. A human clarification leaves an ask open but makes the author responsible
+// for the next reply.
 func (s *server) listOpenAsks(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -765,6 +773,7 @@ func (s *server) listOpenAsks(w http.ResponseWriter, r *http.Request) {
 	var asOf time.Time
 	var openedSince bool
 	var rawAsks []byte
+	var projectFound bool
 	var defaultAssignee []byte
 	// mine names the ask columns active and the count read: a.* would compute every column for
 	// every ask of the scope, which at a cut includes the asks shadow's search vector, about
@@ -823,11 +832,15 @@ func (s *server) listOpenAsks(w http.ResponseWriter, r *http.Request) {
 			exists (select 1 from mine where $2::timestamptz is not null and created_at >= $2),
 			coalesce((select jsonb_agg(to_jsonb(active) order by resolved_priority asc nulls last, created_at asc, id) from active), '[]'::jsonb),
 			-- The project's own default beside its asks, in this one statement so that both are
-			-- read from one snapshot and a move of the default cannot fall between them: the
-			-- login as JSON, JSON null where no project has the key, and SQL null - the field
-			-- left out - on an author's read, which names no project.
-			case when $3 <> '' then coalesce((select to_jsonb(default_assignee) from projects where key = $3), 'null'::jsonb) end
-	`, args...).Scan(&asOf, &openedSince, &rawAsks, &defaultAssignee)
+			-- read from one snapshot and a move of the default cannot fall between them, and
+			-- whether a project has the key (at the cut, at one), so that the handler tells three
+			-- cases apart: the login as JSON, no project with the key, and a project whose default
+			-- is SQL null. The column is not null, so only the projects shadow answers that last,
+			-- at a cut whose records do not give the default (asof's projectsShadow). An author's
+			-- read names no project, and the handler reads neither.
+			exists (select 1 from projects where key = $3),
+			(select to_jsonb(default_assignee) from projects where key = $3)
+	`, args...).Scan(&asOf, &openedSince, &rawAsks, &projectFound, &defaultAssignee)
 	if err != nil {
 		s.writeHandlerError(w, err)
 		return
@@ -839,11 +852,25 @@ func (s *server) listOpenAsks(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	response := openAsksResponse{
-		SessionID:       sessionID,
-		AsOf:            timestampValue(asOf),
-		OpenedSince:     openedSince,
-		Asks:            asks,
-		DefaultAssignee: defaultAssignee,
+		SessionID:   sessionID,
+		AsOf:        timestampValue(asOf),
+		OpenedSince: openedSince,
+		Asks:        asks,
+	}
+	// A ?project= read answers the project's default, or null where no project has the key. A
+	// project whose default is SQL null is one a cut's records do not give, which the answer
+	// leaves out (openAsksAtTheCut). With no cut no project holds one, and the answer would be
+	// null, as it was before reads at a cut.
+	defaultUnknown := false
+	if project != "" {
+		switch {
+		case defaultAssignee != nil:
+			response.DefaultAssignee = defaultAssignee
+		case projectFound && atCut:
+			defaultUnknown = true
+		default:
+			response.DefaultAssignee = noProjectHasTheKey
+		}
 	}
 	for _, ask := range asks {
 		switch ask.WaitingOn {
@@ -857,7 +884,7 @@ func (s *server) listOpenAsks(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	response.Count = len(response.Asks)
-	openAsksAtTheCut(r.Context(), asks)
+	openAsksAtTheCut(r.Context(), asks, defaultUnknown)
 	WriteJSON(w, http.StatusOK, response)
 }
 
