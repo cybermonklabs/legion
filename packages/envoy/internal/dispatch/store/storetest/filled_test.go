@@ -112,6 +112,73 @@ func TestAFillThatLeavesASessionOpenFailsItsTemplateNamingTheKeyAndTheSession(t 
 	}
 }
 
+// A Fill that returns with a connection of its store's pools still acquired fails its template at
+// once, with an error that names the Filled's key and how many connections are acquired: here a
+// pgx.Rows of the shared pool it did not close, or a connection of the rooms pool
+// (store.Pool.Rooms) it did not release. Without the check (store.Pool.AcquiredConns, which
+// fillThroughStore reads) the store's Close waited forever for that connection, which only what
+// the Fill left could give back: OpenFilled never returned and the row ran to go test's alarm,
+// naming no key, and under MainEager the binary hung in TestMain until cmd/go killed it. A second
+// test that asks for the template gets the same error, with no Fill run again. The row releases
+// what the Fill kept once it ends, so the store's pools, closing on a goroutine of their own,
+// close, and Run can drop the template.
+func TestAFillThatKeepsAConnectionOfItsStoreAcquiredFailsItsTemplateNamingTheKey(t *testing.T) {
+	t.Parallel()
+	for _, keep := range []struct {
+		name string
+		// acquire keeps a connection of database's pools acquired, and answers what releases it.
+		acquire func(ctx context.Context, database *store.Store) (func(), error)
+	}{
+		{"a pgx.Rows of the shared pool left open", func(ctx context.Context, database *store.Store) (func(), error) {
+			rows, err := database.Pool.Query(ctx, "select 'kept by its Fill'")
+			if err != nil {
+				return nil, err
+			}
+			return rows.Close, nil
+		}},
+		{"a connection of the rooms pool not released", func(ctx context.Context, database *store.Store) (func(), error) {
+			rooms, err := database.Pool.Rooms()
+			if err != nil {
+				return nil, err
+			}
+			connection, err := rooms.Acquire(ctx)
+			if err != nil {
+				return nil, err
+			}
+			return connection.Release, nil
+		}},
+	} {
+		t.Run(keep.name, func(t *testing.T) {
+			t.Parallel()
+			// Where no database is named this skips t on its own goroutine: fatalOf runs
+			// OpenFilled on another, where a skip would not end the row.
+			ready(t)
+			var releaseWhatWasKept func()
+			testcleanup.Add(t, func() {
+				if releaseWhatWasKept != nil {
+					releaseWhatWasKept()
+				}
+			})
+			filled := Filled{Key: filledKey(t), Fill: func(ctx context.Context, database *store.Store) error {
+				var err error
+				releaseWhatWasKept, err = keep.acquire(ctx, database)
+				return err
+			}}
+			failure := fatalOf(t, func(t testing.TB) { OpenFilled(t, filled) })
+			if failure == "" {
+				t.Fatal("OpenFilled cloned a template whose Fill kept a connection of its store acquired; want it to fail naming the key")
+			}
+			if want := fmt.Sprintf("the Fill of Filled %q returned with 1 connection(s) of its store still acquired", filled.Key); !strings.Contains(failure, want) {
+				t.Errorf("OpenFilled failed with %q; want it to say %q", failure, want)
+			}
+			if again := fatalOf(t, func(t testing.TB) { OpenFilled(t, filled) }); again != failure {
+				t.Errorf("a second OpenFilled of the template failed with %q; want the first one's error, %q", again, failure)
+			}
+			t.Logf("OpenFilled failed: %s", failure)
+		})
+	}
+}
+
 // A Fill that writes through database and returns with nothing of its own left open makes its
 // template, though Postgres ends the backends of the connections database's pools close as it
 // returns only a moment after: a check that read the template's sessions at once found them, and
