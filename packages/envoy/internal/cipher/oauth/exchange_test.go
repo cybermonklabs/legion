@@ -1583,7 +1583,13 @@ type fakeAccess struct {
 	sees  map[string][]string // person → the projects they see
 	held  []string            // the projects Dispatch holds
 	kinds map[string]string   // person → member kind; absent is none
-	down  bool
+	// private and closed record visibility and closure independently.
+	private map[string]bool
+	closed  map[string]bool
+	// askedAt, when set, supplies AskedAt, and lastAsked records the time last returned.
+	askedAt   func() time.Time
+	lastAsked time.Time
+	down      bool
 	// refused is Dispatch answering 403 to the broker's own account token.
 	refused bool
 	asked   []string
@@ -1591,9 +1597,11 @@ type fakeAccess struct {
 
 func newFakeAccess() *fakeAccess {
 	return &fakeAccess{
-		sees:  map[string][]string{person: {"PRIV", project}, otherPerson: {otherProject}},
-		held:  []string{"PRIV", "SECRET", project, otherProject},
-		kinds: map[string]string{},
+		sees:    map[string][]string{person: {"PRIV", project}, otherPerson: {otherProject}},
+		held:    []string{"PRIV", "SECRET", project, otherProject},
+		kinds:   map[string]string{},
+		private: map[string]bool{},
+		closed:  map[string]bool{},
 	}
 }
 
@@ -1610,7 +1618,19 @@ func (a *fakeAccess) Access(_ context.Context, key, who string) (projectaccess.A
 	if !slices.Contains(a.held, key) {
 		return projectaccess.Answer{}, projectaccess.ErrProjectNotFound
 	}
-	return projectaccess.Answer{Project: key, Visibility: "private", Person: who, Visible: slices.Contains(a.sees[who], key)}, nil
+	visibility := projectaccess.VisibilityPublic
+	if a.private[key] {
+		visibility = projectaccess.VisibilityPrivate
+	}
+	answer := projectaccess.Answer{
+		Project: key, Visibility: visibility, Person: who, Visible: slices.Contains(a.sees[who], key),
+		ClosedToDeveloperBoxes: a.closed[key],
+	}
+	if a.askedAt != nil {
+		answer.AskedAt = a.askedAt()
+		a.lastAsked = answer.AskedAt
+	}
+	return answer, nil
 }
 
 func (a *fakeAccess) MemberKind(_ context.Context, who string) (string, error) {
