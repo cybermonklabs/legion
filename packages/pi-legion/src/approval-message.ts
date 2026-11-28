@@ -14,7 +14,6 @@ import {
 } from "@legion/pi-shared/context-request";
 import { customEntries } from "@legion/pi-shared/custom-entry";
 import type { LegionDaemonClient } from "@legion/pi-shared/daemon-client";
-import { modelSelector } from "@legion/pi-shared/fallback-chain";
 import type { ClaimCapability } from "@legion/pi-shared/legion-phase-ops";
 import type {
   AnthropicRequestBody,
@@ -714,11 +713,9 @@ export function createApprovalMessage(deps: ApprovalMessageDeps): ApprovalMessag
     if (waiting !== undefined) texts.add(waiting.text);
     const rewritten = rewrite(payload, texts, now?.text);
     if (rewritten === undefined) return undefined;
-    if (now !== null) {
-      const name = modelSelector(model);
-      if (!markedOn(branch, now.version, name)) {
-        carrying = { session, version: now.version, model: name };
-      }
+    const name = modelReference(model.provider, model.id);
+    if (now !== null && name !== undefined && !markedOn(branch, now.version, name)) {
+      carrying = { session, version: now.version, model: name };
     }
     return rewritten === payload ? undefined : rewritten;
   };

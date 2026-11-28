@@ -3379,8 +3379,8 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// So does one the work hold took over (supervise.SuspendedByHold): the hold's end starts
 		// that role with its one task, and a wake's row left waiting would give it a second.
 		if payload.WakeKind != "" && found {
-			if held := machine.Claim(); held.State == supervise.StateSuspended &&
-				(held.SuspendedBy == supervise.SuspendedByDaemon || held.SuspendedBy == supervise.SuspendedByHold) {
+			if held := machine.Claim(); held.StoppedByHold() ||
+				(held.State == supervise.StateSuspended && held.SuspendedBy == supervise.SuspendedByDaemon) {
 				r.log.Info("outbox wake start of a role the daemon took over; finished without acting", "row", row.ID,
 					"issue", issue.Key, "role", payload.Role, "wake", payload.WakeKind, "pause", payload.Pause, "suspendedBy", held.SuspendedBy)
 				return nil

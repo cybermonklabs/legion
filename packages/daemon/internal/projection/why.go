@@ -37,17 +37,17 @@ import (
 // held, then waiting, then blocked, then unlisted. claim_stopped is first because its fact is
 // about the issue's worker rather than its place in a queue, and an issue at work whose worker
 // stopped is the commonest question a reader brings. held comes next: the work hold stops the
-// phase worker of every member of the tree it holds (`gates.hold: work`), so that is why such an
-// issue does not work, whatever list places it (workHeld). An issue that matches none of the five
-// carries no answer at all: an issue of `admission.active` whose worker is running, an issue at
-// phase.Held whose hold came from a phase that keeps a slot and which holds that slot, which
-// stands in that same list, and an issue whose work is running in accepting, retro or merging, which holds
-// no slot since dispatch://INFRA-2560 and so stands in none of the three lists that place an
-// issue, only in `admission.held` (atWorkInSlotlessPhase). An issue at phase.Held that gave its slot
-// back to wait on another issue stands in the line and reads `waiting` (blockers.waitsOf). A
-// hold from accepting, retro or merging keeps no slot (record.KeepsSlot, which reads
-// record.StandsAt), and no worker of such an issue runs, so it is in neither of those two and is
-// answered by the last arm.
+// phase worker, but the merger, of every member of the tree it holds (`gates.hold: work`), so that
+// is why such an issue does not work, whatever list places it (workHeld). An issue that matches
+// none of the five carries no answer at all: an issue of `admission.active` whose worker is
+// running, an issue at phase.Held whose hold came from a phase that keeps a slot and which holds
+// that slot, which stands in that same list, and an issue whose work is running in accepting,
+// retro or merging, which holds no slot since dispatch://INFRA-2560 and so stands in none of the
+// three lists that place an issue, only in `admission.held` (atWorkInSlotlessPhase). An issue at
+// phase.Held that gave its slot back to wait on another issue stands in the line and reads
+// `waiting` (blockers.waitsOf). A hold from accepting, retro or merging keeps no slot
+// (record.KeepsSlot, which reads record.StandsAt), and no worker of such an issue runs, so it is
+// in neither of those two and is answered by the last arm.
 //
 // A blocked issue and an unlisted one may read the sentence of the held word the record carries
 // for it; heldSentences states the rule, which covers the order of the blocked arm's three

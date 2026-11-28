@@ -87,6 +87,7 @@ import type { ConnectionOptions, NatsConnection } from "nats";
 import type envoyEntryDefault from "../../pi-envoy/extensions/envoy";
 import type { resetNatsConnectForTests as ResetNatsConnectForTests } from "../../pi-envoy/extensions/envoy";
 import pkg from "../package.json";
+import { APPROVAL_SENT_ENTRY, APPROVAL_TOP_LEVEL_ENTRY } from "../src/approval-message";
 import {
   type CapabilityHost,
   ENVOY_TOOL_NAMES,
@@ -8358,6 +8359,82 @@ describe("the model fallback", () => {
 
     expect(pane.models.set).toEqual([{ provider: "anthropic", id: "claude-opus-5-5" }]);
     expect(armings(pane)).toEqual([{ levels: { [OPUS]: 3 } }]);
+  });
+
+  // A root architect's approval message (src/approval-message.ts) is decided on the model that the
+  // request goes to. Oh My Pi reads that model before it runs the `context` hook, and a return in
+  // the hook moves `context.model` to the model of the next request. So the hook reads the model
+  // before the return and gives it to the approval message. Here the request goes to
+  // claude-sonnet-5, which takes no system message inside the conversation, and the return moves
+  // the session to claude-opus-5-5, which takes one.
+  test("a return in a root architect's context hook leaves the approval message of that request in its top-level system prompt", async () => {
+    const approval = {
+      document: "dispatch://REPO-42/spec",
+      version: 7,
+      message:
+        "A person has approved version 7 of the spec of REPO-42 (dispatch://REPO-42/spec@v7).",
+    };
+    const pane = await bootPane({
+      role: "architect",
+      issue: "REPO-42",
+      branch: [walked, recorded],
+      extraRoutes: (url) =>
+        url.pathname === "/legion/v1/claims/approval" ? Response.json({ approval }) : undefined,
+    });
+    pane.models.current = SONNET;
+    // claude-sonnet-5 takes no system message inside the conversation; claude-opus-5-5 takes one.
+    const sonnet = { ...hostModel(SONNET), api: "anthropic-messages" };
+    const opus = {
+      ...hostModel(OPUS),
+      api: "anthropic-messages",
+      compat: { supportsMidConversationSystem: true },
+    };
+    // In the `context` hook, `context.model` is the live model of the session.
+    const live: SessionContext = {
+      ...pane.context,
+      get model() {
+        return pane.models.current === OPUS ? opus : sonnet;
+      },
+    };
+
+    const messages = [{ role: "user", content: [{ type: "text", text: "Go on." }], timestamp: 1 }];
+    expect(await hook(pane.handlers, "context")({ messages }, live)).toBeUndefined();
+    expect(pane.models.set).toEqual([{ provider: "anthropic", id: "claude-opus-5-5" }]);
+
+    // In `before_provider_request`, `context.model` is the model of that request.
+    const system = [{ type: "text", text: "You are the architect." }];
+    expect(
+      await hook(pane.handlers, "before_provider_request")(
+        {
+          payload: {
+            model: "claude-sonnet-5",
+            system,
+            messages: [{ role: "user", content: "Go on." }],
+          },
+        },
+        { ...pane.context, model: sonnet }
+      )
+    ).toMatchObject({ system: [...system, { type: "text", text: approval.message }] });
+    await hook(pane.handlers, "message_end")(
+      {
+        message: {
+          role: "assistant",
+          provider: "anthropic",
+          model: "claude-sonnet-5",
+          content: [{ type: "text", text: "On it." }],
+          stopReason: "stop",
+          timestamp: 2,
+        },
+      },
+      live
+    );
+
+    expect(
+      pane.entries
+        .filter((saved) => saved.customType === APPROVAL_TOP_LEVEL_ENTRY)
+        .map((saved) => saved.data)
+    ).toEqual([{ version: 7, model: SONNET, answer: "assistant@2" }]);
+    expect(pane.entries.filter((saved) => saved.customType === APPROVAL_SENT_ENTRY)).toEqual([]);
   });
 
   /** The model the session ran on before that walk: what its return goes back to, as the branch

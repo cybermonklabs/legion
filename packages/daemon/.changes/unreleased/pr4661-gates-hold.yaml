@@ -58,9 +58,13 @@ body: |-
   phase work and keeps the opening's sentences in front of its own work, so the worker gets one
   task after the operator's, and is told the opening once. Where no start of the opening is queued
   for that claim, because its stop was made after the opening read it or a newer stop or run undid
-  that start, a phase start ends the hold instead: the worker is not told that the hold stopped
-  its turn, and is told the gate's open message only where its issue's holder was still owed the
-  opening then. Under `start`, where a restart ended the hold, a phase start that runs after the
+  that start, a phase start ends the hold instead. That start carries the opening's sentences in
+  front of its own work, as the opening's start does, so the worker is told that the hold stopped
+  its turn. Where the issue moves to a phase of another role before the opening's start runs, the
+  claim the hold stopped gets a start of the opening of its own, which tells it that the issue's
+  other roles may ask it questions. Where an operator resumed or retried the claim before a phase
+  start that took the opening's sentences on ran, that start gives the claim its own work without
+  them. Under `start`, where a restart ended the hold, a phase start that runs after the
   opening's start ended the hold, and before that start's task went, can take its place, so the
   worker is not told the restart's sentence. An operator's own resume or retry of such a claim
   starts it too. The hold survives a daemon restart. While the hold stands, the controller starts

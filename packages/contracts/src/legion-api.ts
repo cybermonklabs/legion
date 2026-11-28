@@ -1275,9 +1275,9 @@ const legionP0Bound = z.object({
  * hold none (in the default steps, the phases after the review), and a step after `accepting`
  * whose phase keeps a slot waits for one again. So `active` carries an issue at work, one `held`
  * and one waiting on a person, while an issue in `accepting`, `retro` or `merging` — a merger at
- * work in `merging`, one in `merging`
- * whose start a closed design gate holds, a merged root standing in `merging` while the rest
- * of its tree runs — and one whose phase has left the workflow, `done` or a status Dispatch
+ * work in `merging`, one in `merging` whose start waits for its news of the approved design
+ * (the outbox's `startWaitsForTheHold`), a merged root standing in `merging` while the rest of
+ * its tree runs — and one whose phase has left the workflow, `done` or a status Dispatch
  * took it out of the workflow with, are in neither list. A started issue that waits on another
  * issue in a phase that keeps a slot is missing from `active` too, other than the three roots that keep
  * their slot through such a wait: it holds no slot while it waits and stands in `waiting` and in
