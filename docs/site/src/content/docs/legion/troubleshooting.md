@@ -1367,6 +1367,25 @@ The report counts for the process the claim runs now and for no other.
 A worker whose pod was replaced while a background task of its own ran left that report behind, and the work it names died with the pod, so the daemon reads such a worker as one that has reported nothing: it is prompted at the silence bound like any other, and it earns no `worker-background-stalled` notice.
 That is why the daemon clears a worker's report when it launches the worker again, and why a worker on the Claude Code backend is repaired at all: that session reports at the end of a turn alone, and a worker nothing prompts has no turn to end.
 
+## An acceptance waits and its architect says nothing
+
+The issue stands in `accepting`, and its architect writes nothing on it.
+The acceptance is the step of the issue's own architect, never of an architect above it: the record of the step names that architect, and the notice `owner-step` goes to it alone.
+The move into `accepting` tells it the step once, beside the reviewer's `phase-finished`, and so does a parent's return from `awaiting_children` to its acceptance.
+
+One notice can reach no turn: it can be dropped, or reach an agent that died, or reach a pod the idle release then took.
+So the daemon tells the step again, with one more `owner-step`, while the run of the acceptance is open and no `owner-step` of that run waits to go:
+
+- at the architect's catch-up after a launch, where the last `owner-step` of the run did not reach the session that launch runs in, the launch after the operator's retry and the daemon's own restart of a failed architect among them;
+- at the periodic pass, where the architect is up and its last step and the start of the run are both older than `worker_silence_minutes`;
+- when the backstop of the architect's released pod fires: the release of the pod while the acceptance waits arms that backstop, as it arms a phase worker's, and the fire tells the step and wakes the architect where it is silent by the same rule.
+
+An architect whose last report says it waits until a later moment — a `WAITING` answer that armed its reminder — is told nothing before that moment; a backstop that fires earlier is armed again for it.
+Each telling again writes one line to the daemon's log, `workflow: the owner of an acceptance that no turn heard is told it again`, with the issue, the run and the path that told it.
+
+An architect of a child that fails at the child's acceptance is started again at once, each time, and the architect above is told with a `worker-died`.
+To stop it, the architect above stops the child's task with `stop_task`; where the child's experiment's group runs the project's default steps, `stop_task` answers `PLAN_NOT_TAKEN`, and the architect above moves the child to `backlog` instead.
+
 ## Which role made a commit
 
 Two trailers in a commit's message name the session and the role that made the commit: `Omp-Session: <session id>` and `Legion-Role: <role>`.

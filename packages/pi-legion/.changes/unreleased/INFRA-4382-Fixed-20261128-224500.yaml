@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  An architect whose own issue stands in `accepting` arms the phase reminder after a `WAITING`
+  answer, as a phase worker does, so its activity report holds the time of its next reminder
+  (`nextReminderAt`). The daemon reads that time before it tells the architect its acceptance
+  again. An architect at any other place reports no such time, as before.
+time: 2026-11-28T22:45:00Z
+custom:
+  Issue: INFRA-4382

@@ -1,0 +1,21 @@
+kind: Fixed
+body: |-
+    An issue in `accepting` no longer waits with no end when the one notice of its acceptance
+    reached no turn of its architect. The record of the acceptance names the issue's own architect,
+    never an architect above it, and the move into `accepting`, and a parent's return from
+    `awaiting_children` to its acceptance, tell that architect the step as a notice `owner-step`
+    with the whole task of the acceptance. The daemon tells the step again, once each time, where
+    no turn of the architect heard it: at the architect's catch-up after a launch that the last
+    `owner-step` did not reach, at the periodic pass over an architect silent past
+    `worker_silence_minutes`, and at the fire of the backstop that the release of the architect's
+    pod now arms at its acceptance; the first wake tick after the boot arms that backstop for an
+    architect an earlier release released with none. An architect whose last report explains its
+    wait is told only after that report's next reminder. A child's own architect that fails at its
+    acceptance is started again at once, each time, until the architect above stops the task.
+    Each telling again logs `workflow: the owner of an acceptance that no turn heard is told it
+    again`. Migration `20261128211638_step_owner_told` adds `step_starts.owner_told_launch` and
+    `step_starts.owner_told_session`; a rollback runs the steps of "Rolling back below the release
+    whose owner does a step" in docs/kubernetes.md.
+time: 2026-11-28T22:45:00Z
+custom:
+    Issue: INFRA-4382

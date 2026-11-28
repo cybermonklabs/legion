@@ -34,7 +34,11 @@ import {
   LEGION_PLUGIN_LOADED_KEY,
   readEnvoyPluginInterface,
 } from "@legion/pi-shared/interface";
-import { createPhaseReminder, type EnvoyPublish } from "@legion/pi-shared/phase-reminder";
+import {
+  createPhaseReminder,
+  type EnvoyPublish,
+  OWED_READ_BOUND_MS,
+} from "@legion/pi-shared/phase-reminder";
 import {
   assistantRanTool,
   isInbound,
@@ -228,6 +232,28 @@ export default function legionExtension(pi: PiApi): void {
   const phaseWorkerSession = (context: SessionContext): boolean => {
     const role = claimSession.capability(context.sessionManager.getSessionId())?.role;
     return role !== undefined && role !== "architect";
+  };
+  // An architect whose own issue stands in accepting is the owner of that acceptance
+  // (dispatch://INFRA-4382): its session arms the phase reminder after a `WAITING` answer, as a
+  // phase worker's does, so its activity report holds the time of its next reminder
+  // (`nextReminderAt`), which the daemon reads before it tells the owner its acceptance again. The
+  // daemon's record of the claim's own issue says whether it stands there, read at each turn end
+  // of an architect (`readOwnerAccepting`) within the owed read's bound; a read that fails counts
+  // as no acceptance. At every other place an architect's report holds no such time. The owed
+  // check answers that an architect owes nothing, so no reminder is sent to it: the reminder's one
+  // use here is the time it reports.
+  let ownerAccepting = false;
+  const readOwnerAccepting = async (context: SessionContext): Promise<boolean> => {
+    const claim = claimSession.capability(context.sessionManager.getSessionId());
+    if (claim === undefined || claim.role !== "architect") return false;
+    try {
+      const record = await roleDaemon().record(claim.issue, {
+        signal: AbortSignal.timeout(OWED_READ_BOUND_MS),
+      });
+      return record?.phase === "accepting";
+    } catch {
+      return false;
+    }
   };
   // Every Legion role falls back down Oh My Pi's model chain when a provider's content filter
   // refuses its turn (INFRA-956 R1), the architect and the controller included, so the model
@@ -433,11 +459,13 @@ export default function legionExtension(pi: PiApi): void {
     if (!options.turnEnd && betweenTurnsOpen) return;
     const claim = claimSession.capability(context.sessionManager.getSessionId());
     if (claim === undefined) return;
-    // An architect arms no phase reminder, so it waits on no reminder of its own; what it
-    // reports is its background work.
+    // An architect arms no phase reminder but at its own acceptance (`ownerAccepting`), so
+    // elsewhere it waits on no reminder of its own; what it reports is its background work.
     const report = sessionActivity(
       asyncJobKinds(context.getAsyncJobSnapshot?.() ?? null),
-      phaseWorkerSession(context) ? phaseReminder.phaseWake() : { nextReminderAt: null }
+      phaseWorkerSession(context) || (ownerAccepting && claim.role === "architect")
+        ? phaseReminder.phaseWake()
+        : { nextReminderAt: null }
     );
     if (
       !options.turnEnd &&
@@ -1038,10 +1066,13 @@ export default function legionExtension(pi: PiApi): void {
       if (rung !== undefined) return rung;
     }
     if (!phaseWorkerSession(context)) {
-      // An architect has no phase of its own to settle, and its pod is released on the same rule
-      // as a worker's, so its turn ends with a report of its own.
-      await reportActivity(context, { turnEnd: true });
-      return undefined;
+      // An architect has no phase of its own to settle but its own acceptance, and its pod is
+      // released on the same rule as a worker's, so its turn ends with a report of its own.
+      ownerAccepting = await readOwnerAccepting(context);
+      if (!ownerAccepting) {
+        await reportActivity(context, { turnEnd: true });
+        return undefined;
+      }
     }
     const reminder = await phaseReminder.settle(turnEndOf(event.last_assistant_message));
     // After the settle, so the report carries the wake that settle armed: the daemon releases no
