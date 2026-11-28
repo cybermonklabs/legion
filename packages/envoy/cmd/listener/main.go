@@ -2122,18 +2122,19 @@ func runListener(credentialWait time.Duration) {
 // and waits for a pass in flight (listenerLoops.kvLoopsDone); a shutdown between passes runs no
 // other. A pass that is still running when ctx ends is not cut short by this loop: each pass
 // watches ctx itself and the shutdown waits for it, so a sweep ends between two of its own calls
-// rather than inside one.
-func startSweep(ctx context.Context, interval, phase time.Duration, pass func(context.Context)) <-chan struct{} {
+// rather than inside one. It reads the time and waits for each instant on clk, the real clock in
+// production and a fake a test moves past each instant (startKeptRoleSweep passes its listener's).
+func startSweep(ctx context.Context, clk clock.Clock, interval, phase time.Duration, pass func(context.Context)) <-chan struct{} {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		for {
-			wait := time.NewTimer(untilPhase(time.Now(), interval, phase))
+			wait := clk.NewTimer(untilPhase(clk.Now(), interval, phase))
 			select {
 			case <-ctx.Done():
 				wait.Stop()
 				return
-			case <-wait.C:
+			case <-wait.C():
 			}
 			pass(ctx)
 		}

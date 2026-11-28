@@ -3179,7 +3179,8 @@ func TestListenerDeliveryHandler_RoleReleasedByReplacementIsKeptForItsNextHolder
 		t.Fatalf("subscribe exception probe: %v", err)
 	}
 	t.Cleanup(func() { _ = probe.Unsubscribe() })
-	sub, err := harness.client.Conn.Subscribe(contracts.RoleTopicPrefix+">", harness.coreHandler)
+	handler, returned := returnedFor(harness.coreHandler, item.EventID)
+	sub, err := harness.client.Conn.Subscribe(contracts.RoleTopicPrefix+">", handler)
 	if err != nil {
 		t.Fatalf("subscribe core role handler: %v", err)
 	}
@@ -3195,6 +3196,8 @@ func TestListenerDeliveryHandler_RoleReleasedByReplacementIsKeptForItsNextHolder
 	if kept.Topic != controllerTopic {
 		t.Fatalf("the kept copy's topic is %q, want the role topic %s it was published on", kept.Topic, controllerTopic)
 	}
+	// The role lane's handler runs on the subscription's goroutine, and may publish after the keep.
+	testwait.Receive(t, "the role lane's handler to return for the released role's message", returned)
 	noException(t, probe)
 }
 
@@ -3218,7 +3221,8 @@ func TestListenerDeliveryHandler_ExpiredRoleKeepsTheClaimAndItsMessageIsKept(t *
 		t.Fatalf("subscribe exception probe: %v", err)
 	}
 	t.Cleanup(func() { _ = probe.Unsubscribe() })
-	sub, err := harness.client.Conn.Subscribe(contracts.RoleTopicPrefix+">", harness.coreHandler)
+	handler, returned := returnedFor(harness.coreHandler, item.EventID)
+	sub, err := harness.client.Conn.Subscribe(contracts.RoleTopicPrefix+">", handler)
 	if err != nil {
 		t.Fatalf("subscribe role handler: %v", err)
 	}
@@ -3231,6 +3235,8 @@ func TestListenerDeliveryHandler_ExpiredRoleKeepsTheClaimAndItsMessageIsKept(t *
 		t.Fatalf("publish role delivery: %v", err)
 	}
 	waitForKeptRoleMessage(t, harness.client, role, item.EventID)
+	// The role lane's handler runs on the subscription's goroutine, and may publish after the keep.
+	testwait.Receive(t, "the role lane's handler to return for the expired holder's message", returned)
 	noException(t, probe)
 	if holder, err := harness.registry.RoleHolder(role); err != nil || holder != "ses_expired" {
 		t.Fatalf("the claim after the kept delivery = %q, %v; want ses_expired's, left for the reaper", holder, err)
@@ -3582,12 +3588,20 @@ func TestListenerDeliveryHandler_NoHolderKeepsARoleAndWakesAnAgent(t *testing.T)
 				t.Fatalf("subscribe exception probe: %v", err)
 			}
 			t.Cleanup(func() { _ = probe.Unsubscribe() })
+			// Each handler runs on its subscription's goroutine, and may publish after the keep or
+			// the wake the row waits for: the row waits for it to return for item as well.
+			role := strings.HasPrefix(item.Topic, contracts.RoleTopicPrefix)
+			handler := harness.handler
+			if role {
+				handler = harness.coreHandler
+			}
+			handler, returned := returnedFor(handler, item.EventID)
 			var sub *natsgo.Subscription
-			if strings.HasPrefix(item.Topic, contracts.RoleTopicPrefix) {
-				sub, err = harness.client.Conn.Subscribe(contracts.RoleTopicPrefix+">", harness.coreHandler)
+			if role {
+				sub, err = harness.client.Conn.Subscribe(contracts.RoleTopicPrefix+">", handler)
 			} else {
 				consumer := "listener-no-holder-" + id.New()
-				sub, err = startListenerSubscription(harness.client, consumer, harness.handler)
+				sub, err = startListenerSubscription(harness.client, consumer, handler)
 			}
 			if err != nil {
 				t.Fatalf("start listener subscription: %v", err)
@@ -3605,6 +3619,7 @@ func TestListenerDeliveryHandler_NoHolderKeepsARoleAndWakesAnAgent(t *testing.T)
 			// Then
 			if tc.role == "" {
 				awaitWake(t, wakes, wakeKindAgent, strings.TrimPrefix(tc.topic, contracts.AgentTopicPrefix))
+				testwait.Receive(t, "the durable's handler to return for the agent subject's message", returned)
 				noException(t, probe)
 				return
 			}
@@ -3612,6 +3627,7 @@ func TestListenerDeliveryHandler_NoHolderKeepsARoleAndWakesAnAgent(t *testing.T)
 			if kept.Topic != tc.topic {
 				t.Fatalf("the kept copy's topic is %q, want the role topic %s it was published on", kept.Topic, tc.topic)
 			}
+			testwait.Receive(t, "the role lane's handler to return for the unheld role's message", returned)
 			noException(t, probe)
 		})
 	}

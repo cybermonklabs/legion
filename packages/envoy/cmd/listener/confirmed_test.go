@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -257,10 +258,30 @@ func markerSubject(subscribed string) string {
 // answers its sender and publishes none. probe is subscribed on the connection the code under test
 // publishes its exceptions on (exceptionProbe's is on that client's own), and the code has
 // returned, so a marker published on that connection (nothingHeardBefore) reaches probe after any
-// exception it published.
+// exception it published. A handler a test subscribes on NATS runs on the subscription's goroutine,
+// so such a test waits for it to return for the message under test first (returnedFor).
 func noException(t *testing.T, probe *natsgo.Subscription) {
 	t.Helper()
 	nothingHeardBefore(t, probe, "a delivery exception")
+}
+
+// returnedFor wraps handler, which a test subscribes on a NATS subscription, and returns the
+// channel that is closed once handler has returned for the message whose envelope's event id is
+// eventID. NATS runs a subscription's handler on a goroutine of its own, which nothing else the
+// test reads waits for: the handler keeps a message or reports a wake, which the test sees, and
+// may then publish an exception before it returns, after a marker the test published once it saw
+// the keep (noException). A test that receives from the channel first (testwait.Receive) calls
+// noException once everything the handler published for that message was published.
+func returnedFor(handler natsgo.MsgHandler, eventID string) (natsgo.MsgHandler, <-chan struct{}) {
+	returned := make(chan struct{})
+	var once sync.Once
+	return func(msg *natsgo.Msg) {
+		handler(msg)
+		var item contracts.Envelope
+		if json.Unmarshal(msg.Data, &item) == nil && item.EventID == eventID {
+			once.Do(func() { close(returned) })
+		}
+	}, returned
 }
 
 // exceptionProbe subscribes to every exception lane on client's own connection, the one the code
