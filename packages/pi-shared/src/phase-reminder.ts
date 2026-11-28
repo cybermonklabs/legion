@@ -126,7 +126,7 @@ export interface PhaseReminder {
   /** `message_start`: a turn is running, and every armed timer is now stale. */
   readonly turnStarted: () => void;
   /** An input the session's hooks classified; `settle`, `refused` and `reminded` are this
-   * module's own — the first two arrive through `settle`. */
+   * module's own — the first two arrive through `settle` and `settleClosed`. */
   readonly apply: (
     input: Exclude<PhaseStallInput, { kind: "settle" | "refused" | "reminded" }>
   ) => void;
@@ -143,9 +143,9 @@ export interface PhaseReminder {
    * that one, the run's first reminder, was due. No pass can hand that reminder to the host as
    * the run's continuation, so it is not given: it is not counted, since the count moves only on
    * a reminder put in front of the worker (`stepPhaseStall`); the run is not marked as continued,
-   * so the next run's first settle still continues that run; and nothing is armed for it, no
-   * timer either, so the activity report that follows says no reminder is due, and the daemon's
-   * silence repair is what wakes the worker. */
+   * so the next run's first settle still continues that run; and nothing is armed for it, so the
+   * activity report that follows says no reminder is due, and the daemon's silence repair is what
+   * wakes the worker. */
   readonly settleClosed: (turn: TurnEnd) => Promise<boolean>;
   /** `session_switch`, `session_branch`, `session_tree`. */
   readonly sessionChanged: () => void;

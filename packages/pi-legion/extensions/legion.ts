@@ -679,7 +679,7 @@ export default function legionExtension(pi: PiApi): void {
   // Whether the host holds a message to go on with at a run's end, read for the activity report's
   // `agent_end` handler below and kept by the event: the runner hands every handler of one emit
   // the same event object but a context of its own (`createHandlerContext`,
-  // `extensibility/extensions/runner.ts:2000-2004` at the pinned tag). The host takes that message
+  // `extensibility/extensions/runner.ts:2000-2006` at the pinned tag). The host takes that message
   // for its next turn without waiting on this emit (`agent-session.ts:7091`), and the runner
   // awaits each of this entry's handlers before it calls the next (`runner.ts:2109-2110`), so a
   // read made once one of them has been awaited can find the message gone and take the end for a
@@ -687,9 +687,9 @@ export default function legionExtension(pi: PiApi): void {
   // first `agent_end` handler this entry registers: one registered above it is awaited before
   // the read. The case "an end whose held message the host takes once the entry's first
   // agent_end handler yields sends no activity report" holds this line.
-  const pendingAtEnd = new WeakMap<AgentEndEvent, boolean>();
+  const pendingAtEnd = new WeakSet<AgentEndEvent>();
   pi.on("agent_end", async (event, context) => {
-    pendingAtEnd.set(event, context.hasPendingMessages?.() === true);
+    if (context.hasPendingMessages?.() === true) pendingAtEnd.add(event);
   });
   // The run settled, or ended with the host going on: `turn_end` fires 3 ms before this for an
   // aborted run (measured), so this closes nothing that run left open; it is what closes a run
@@ -1075,12 +1075,10 @@ export default function legionExtension(pi: PiApi): void {
    *   this entry starts no turn of its own in its place, since each road by which the host closes
    *   a turn with no pass is one where it declined to go on with the run, and a reminder steered
    *   in now would start the very turn it declined, or land in a newer prompt's run. The settle
-   *   answers only whether that reminder was due, for the warning below: it does not count it,
-   *   since the worker never saw it, and does not mark the run as continued, so the next run's
-   *   first settle still continues that run; and it arms nothing for it, no timer either, so the
-   *   report says no reminder is due, which is so: the daemon then does not read the worker's
-   *   quiet as explained (`ReportExplainsQuiet`), and its silence repair is what wakes a worker
-   *   nothing else does.
+   *   (`settleClosed`, whose doc says what it leaves undone) answers only whether that reminder
+   *   was due, for the warning below, so the report says no reminder is due, which is so: the
+   *   daemon then does not read the worker's quiet as explained (`ReportExplainsQuiet`), and its
+   *   silence repair is what wakes a worker nothing else does.
    */
   const endClosedTurn = async (event: AgentEndEvent, context: SessionContext): Promise<void> => {
     const reminderDue = await endTurn(context, () =>
@@ -1108,16 +1106,14 @@ export default function legionExtension(pi: PiApi): void {
   pi.on("agent_end", async (event, context) => {
     // Whether the host held a message to go on with at this end: a steered run's non-terminal end
     // sets no `willContinue` and reads as this instead (`AgentEndEvent` in
-    // `@legion/pi-shared/pi-types`). It is not read here, after the stall watch's and the model
-    // fallback's `agent_end` handlers have been awaited, since the host takes the message for its
-    // next turn without waiting on this emit, and a read here could find it gone and take this
-    // end for a closed turn. This entry's first `agent_end` handler reads it (`pendingAtEnd`,
-    // above), before any handler of this entry has been awaited; absent, it reads as no message.
-    // That read still comes after what the runner does before it reaches this entry: a handler
-    // of another extension the runner reaches first runs before it and can await, and so can the
-    // runner's own wait for this entry's delivery turn while an earlier event of this entry is
-    // still being handled (`extensibility/extensions/runner.ts:2099-2106` at the pinned tag).
-    const pendingMessages = pendingAtEnd.get(event) === true;
+    // `@legion/pi-shared/pi-types`). This entry's first `agent_end` handler reads it, not this
+    // one, which runs once the stall watch's and the model fallback's have been awaited:
+    // `pendingAtEnd`, above, says why a read here could miss the message. That read still comes
+    // after what the runner does before it reaches this entry: a handler of another extension the
+    // runner reaches first runs before it and can await, and so can the runner's own wait for this
+    // entry's delivery turn while an earlier event of this entry is still being handled
+    // (`extensibility/extensions/runner.ts:2099-2106` at the pinned tag).
+    const pendingMessages = pendingAtEnd.has(event);
     const sessionID = context.sessionManager.getSessionId();
     // A subagent's run is no turn of this session's: it takes no mark off and sends no activity
     // report.

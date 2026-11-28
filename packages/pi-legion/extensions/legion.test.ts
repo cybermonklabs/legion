@@ -1098,7 +1098,7 @@ async function claimPane(options: {
     fixture.title.source = options.title.source;
   }
   legionExtension(fixture.pi);
-  if (options.order === "legion.ts")
+  if (options.order === "legion.ts" && options.bindEnvoy !== false)
     await (options.envoyEntry ?? envoyExtension)(fixture.pi as never);
   const sessionStart = fixture.handlers.get("session_start");
   if (sessionStart === undefined) throw new Error("the pane's session_start was not registered");
