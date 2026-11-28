@@ -196,11 +196,9 @@ func TestAttributionTakesTheHeadBranch(t *testing.T) {
 	}
 }
 
-// TestAttributionFallsBackToCommitMessages: source 5, the one key the commit messages name, which
-// is read only where the four sources above name nobody. A key counts where it names an issue
-// Dispatch holds, so ATTR-999, which names none, leaves ATTR-131 the messages' one key. Messages
-// that name two keys credit no issue
-// (TestCommitMessagesNamingTwoIssuesCreditNoIssue).
+// TestAttributionFallsBackToCommitMessages: source 5, a key in the commit messages, which is read
+// only where the four sources above name nobody. A key counts where it names an issue Dispatch
+// holds, so ATTR-999, which names none, is passed over for ATTR-131.
 func TestAttributionFallsBackToCommitMessages(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -211,6 +209,46 @@ func TestAttributionFallsBackToCommitMessages(t *testing.T) {
 	})
 	if key != "ATTR-131" || source != sourceCommitMessage {
 		t.Fatalf("resolved %q from %q, want ATTR-131, the messages' one key, from %q", key, source, sourceCommitMessage)
+	}
+}
+
+// TestCommitMessagesCreditAKeyOnceAndYieldToTheHigherSources holds three properties of the commit
+// messages' source, row by row, each through the statement (resolvedKey): one key in two commits
+// credits its issue; a token of a key's shape that names no issue (`SHA-256`) is no key; and a key
+// in the branch, or a Dispatch line in the body, decides over the keys the commit messages name.
+func TestCommitMessagesCreditAKeyOnceAndYieldToTheHigherSources(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	seedAttributionIssues(t, ctx, pool, []string{"ATTR-143", "ATTR-144", "ATTR-147", "ATTR-148", "ATTR-150", "ATTR-151", "ATTR-152"}, nil)
+	for _, row := range []struct {
+		name         string
+		branch, body string
+		messages     []string
+		wantKey      string
+		wantSource   attributionSource
+	}{
+		{name: "one key in two commits",
+			messages: []string{"Start the work\n\nDispatch: ATTR-147", "Finish the work\n\nDispatch: ATTR-147"},
+			wantKey:  "ATTR-147", wantSource: sourceCommitMessage},
+		{name: "SHA-256 beside one key",
+			messages: []string{"Hash each body with SHA-256\n\nDispatch: ATTR-148"},
+			wantKey:  "ATTR-148", wantSource: sourceCommitMessage},
+		{name: "two keys in the messages and a key in the branch",
+			branch:   "legion/ATTR-150",
+			messages: []string{"Fix the lease\n\nDispatch: ATTR-143", "Fix the pool\n\nDispatch: ATTR-144"},
+			wantKey:  "ATTR-150", wantSource: sourceBranch},
+		{name: "two keys in the messages and a Dispatch line in the body",
+			body:     "Dispatch: ATTR-151",
+			messages: []string{"Fix the lease\n\nDispatch: ATTR-143", "Fix the pool\n\nDispatch: ATTR-152"},
+			wantKey:  "ATTR-151", wantSource: sourceTitleBody},
+	} {
+		key, source := resolvedKey(t, ctx, pool, ruleFacts{
+			Repo: "acme/widgets", URL: "https://github.com/acme/widgets/pull/140",
+			HeadRef: row.branch, Body: row.body, Title: "Tidy the build", CommitMessages: row.messages,
+		})
+		if key != row.wantKey || source != row.wantSource {
+			t.Errorf("%s: resolved %q from %q, want %q from %q", row.name, key, source, row.wantKey, row.wantSource)
+		}
 	}
 }
 
