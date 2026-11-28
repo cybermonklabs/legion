@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // withIssueMessages is deps posting through a Dispatch API server of its own on the rig's database
@@ -23,7 +24,7 @@ import (
 // events a role did not take is written by the issue message route's own writer.
 func (r *roleRig) withIssueMessages(t *testing.T, deps Deps) Deps {
 	t.Helper()
-	documents := docs.New(docs.Deps{Store: r.database, Events: r.broker, ServerURL: "https://dispatch.example", Settle: 20 * time.Millisecond})
+	documents := docs.New(docs.Deps{Store: r.database, Events: r.broker, Origins: text.NewOrigins("https://dispatch.example"), Settle: 20 * time.Millisecond})
 	t.Cleanup(func() {
 		if err := documents.Shutdown(context.Background()); err != nil {
 			t.Errorf("shut down the document service: %v", err)
@@ -38,7 +39,7 @@ func (r *roleRig) withIssueMessages(t *testing.T, deps Deps) Deps {
 	// outbox calls PostSystemMessage on its own context, which the message's post marks as the
 	// server's own work.
 	apiDeps, err := api.NewDeps(api.DepsInput{
-		Store: storetest.Request(t, r.database), System: r.database, Identity: identity.HeaderIdentity{Header: "X-Dispatch-User", People: people},
+		Store: storetest.Request(t, r.database), System: r.database, Identity: identity.HeaderIdentity{People: people},
 		AgentTokens: tokens, ServerURL: "https://dispatch.example", Docs: documents, Events: r.broker,
 	})
 	if err != nil {

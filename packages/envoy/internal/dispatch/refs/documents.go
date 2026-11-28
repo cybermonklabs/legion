@@ -44,7 +44,9 @@ func ForgetDocument(ctx context.Context, q Execer, artifactID string) error {
 // DocumentIsCited answers whether any other node cites the document whose id is artifactID and
 // whose reference key is refKey, or a block of it. A removal reads it to refuse a document
 // somebody's text names (api.artifactIsUntouched), since the row it would delete is the row that
-// reference resolves to.
+// reference resolves to. The removal reads it as the owner (store.AsOwner, in its own
+// transaction): a citation the caller does not see still refuses the removal, and the `like` on
+// to_id keeps its index, which it would not under the request role's row security.
 //
 // Three tables hold a link by its target, and a citation of a document can be in any of them:
 // refs, where a document's, a comment's, a message's and an ask's question's own mentions are;

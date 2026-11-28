@@ -29,6 +29,7 @@ type ownerReadRule struct {
 var ownerReadRules = []ownerReadRule{
 	{"the cycle and depth rules: the issue's ancestors", []string{"internal/dispatch/refs IssueAncestors"}},
 	{"the cycle and depth rules: the issue's descendants", []string{"internal/dispatch/refs IssueDescendantRows"}},
+	{"the depth rule: the chain a parent link would make", []string{"internal/dispatch/api refuseParentTooDeep"}},
 	{"the wait-path walk and writeBlockedBy's cycle walk", []string{"internal/dispatch/api assertNoWaitPath", "internal/dispatch/api writeBlockedBy"}},
 	{"refuseOpenForeignChildren: the refusal reads every open foreign child", []string{"internal/dispatch/api refuseOpenForeignChildren"}},
 	{"parentStatusConflictOf", []string{"internal/dispatch/api parentStatusConflictOf"}},
@@ -38,13 +39,14 @@ var ownerReadRules = []ownerReadRule{
 		"internal/dispatch/api server.projectOfIssue", "internal/dispatch/api issueProject", "internal/dispatch/api server.projectOfProject",
 		"internal/dispatch/api server.projectOfArtifact", "internal/dispatch/api server.projectOfAsk", "internal/dispatch/api server.projectOfComment",
 		"internal/dispatch/api server.projectOfMessage", "internal/dispatch/api server.projectOfCheckResult", "internal/dispatch/api checkIssueProject",
-		"internal/dispatch/api projectVisibility",
+		"internal/dispatch/api projectVisibility", "internal/dispatch/api ownerProject",
 	}},
 	{"the session ties written inside a request", []string{"internal/dispatch/access TieSession"}},
 	{"the reached projects written inside a request", []string{"internal/dispatch/store RecordReachedProjects"}},
 	{"a group write's sweep of every access list that names the group, hidden lists included", []string{"internal/dispatch/api server.writeAccessGroup"}},
 	{"a member kind change's read of every project the target member can lose", []string{"internal/dispatch/api server.putMember"}},
 	{"the document removal's refusal over citations and what points at the document", []string{"internal/dispatch/api artifactIsUntouched", "internal/dispatch/refs DocumentIsCited"}},
+	{"a child's event on a parent the caller does not see (child.status on its parent, child.removed on its old parent; a hidden new parent is refused as a missing key, so child.added never reaches one): the hidden parent's bookkeeping of the caller's own write, appended as the owner, answered and published nowhere", []string{"internal/dispatch/api server.queueParentEvent"}},
 }
 
 // TestOwnerReadsAreTheListedRules (plan D5, R3): every call of store.AsOwner in the module's

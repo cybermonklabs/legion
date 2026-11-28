@@ -803,30 +803,35 @@ end
 `
 }
 
-// TieSession records, in a statement of its own, that session acts for the person login, the
-// canonical login (model.CanonicalLogin) of a broker-issued token that proved the session
-// (session_owners): the tie the live agent view reads (SessionContentClause). A pair a row holds
-// already is not written again; a statement that writes one announces it on
-// events.SessionAccessChannel. It takes login's store.SessionOwnerLock shared for the statement,
-// so it is ordered with a change that takes a project from that person
-// (store.RecordReachedProjects).
+// TieSession records, in a transaction (q's, or one of its own on a pool), that session acts for
+// the person login, the canonical login (model.CanonicalLogin) of a broker-issued token that proved
+// the session (session_owners): the tie the live agent view reads (SessionContentClause). It reads
+// and writes as the owner (store.AsOwner): a request writes it for its own session, and the
+// session's ties to other people are rows its viewer need not see. A pair a row holds already is
+// not written again; a statement that writes one announces it on events.SessionAccessChannel. It
+// takes login's store.SessionOwnerLock shared for the transaction, so it is ordered with a change
+// that takes a project from that person (store.RecordReachedProjects).
 func TieSession(ctx context.Context, q Querier, session, login string) error {
-	var written int
-	if err := q.QueryRow(ctx, `
-		with locked as (
-			select pg_advisory_xact_lock_shared(hashtext($3), hashtext($2::text))
-		), written as (
-			insert into session_owners (session_id, login)
-			select $1, $2 from locked
-			where not exists (
-				select 1 from session_owners recorded where recorded.session_id = $1 and recorded.login = $2)
-			returning 1
-		)
-		select count(*), (select `+events.AnnounceSessionAccess+` from written limit 1) from written
-	`, session, login, store.SessionOwnerLock).Scan(&written, nil); err != nil {
-		return fmt.Errorf("tie a session to its person: %w", err)
-	}
-	return nil
+	return store.InTransaction(ctx, q, func(tx pgx.Tx) error {
+		return store.AsOwner(ctx, tx, func(tx pgx.Tx) error {
+			var written int
+			if err := tx.QueryRow(ctx, `
+				with locked as (
+					select pg_advisory_xact_lock_shared(hashtext($3), hashtext($2::text))
+				), written as (
+					insert into session_owners (session_id, login)
+					select $1, $2 from locked
+					where not exists (
+						select 1 from session_owners recorded where recorded.session_id = $1 and recorded.login = $2)
+					returning 1
+				)
+				select count(*), (select `+events.AnnounceSessionAccess+` from written limit 1) from written
+			`, session, login, store.SessionOwnerLock).Scan(&written, nil); err != nil {
+				return fmt.Errorf("tie a session to its person: %w", err)
+			}
+			return nil
+		})
+	})
 }
 
 // NamesPerson reports whether project key's access list names the person email, read in tx: a

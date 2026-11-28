@@ -3,16 +3,18 @@
 -- Row security (the migrations after this one) decides each row a request reads or writes by the
 -- viewer the request pool's settings statement sends at the start of every viewer transaction:
 -- dispatch.viewer_sees (the projects the viewer sees, comma-joined), dispatch.viewer_person,
--- dispatch.viewer_open, dispatch.viewer_session and dispatch.viewer_private, and role dispatch_app.
--- Each setting has one reader here, stable, reading it with nullif(current_setting(name, true), '')
--- and failing closed where it is unset or '' (a connection reused after a viewer's transaction
--- reads ''): no project seen, not open, no person, no session, and a deployment read as one that
--- holds a private project, which takes no fast path. dispatch_request_role says whether the
--- statement runs as dispatch_app, the one role every policy holds to its predicate, and
--- dispatch_viewer is the viewer in the shape the access clauses read ({"person", "session",
--- "open", "sees", "private"}, with "all" false). Policies and the owner-run functions read the
--- viewer through these alone. A later rename of a setting adds the new name first: two builds read
--- these while a release rolls.
+-- dispatch.viewer_open, dispatch.viewer_session, dispatch.viewer_private and
+-- dispatch.viewer_credential (the request's caller as {"kind", "id", "owner", "service"}, the four
+-- fields model.Actor.SameCredential compares), and role dispatch_app. Each setting has one reader
+-- here, stable, reading it with nullif(current_setting(name, true), '') and failing closed where it
+-- is unset or '' (a connection reused after a viewer's transaction reads ''): no project seen, not
+-- open, no person, no session, a deployment read as one that holds a private project, which takes
+-- no fast path, and no caller, which the going rule matches to no author. dispatch_request_role
+-- says whether the statement runs as dispatch_app, the one role every policy holds to its
+-- predicate, and dispatch_viewer is the viewer in the shape the access clauses read ({"person",
+-- "session", "open", "sees", "private"}, with "all" false). Policies and the owner-run functions
+-- read the viewer through these alone. A later rename of a setting adds the new name first: two
+-- builds read these while a release rolls.
 --
 -- dispatch_sees_project(project) is the project rule every policy but projects' asks: the viewer
 -- sees the project, or the viewer is open and the project is public, so an open viewer sees every
@@ -111,6 +113,12 @@ as $$
 	select coalesce(nullif(current_setting('dispatch.viewer_private', true), '')::boolean, true)
 $$;
 
+create function public.dispatch_viewer_credential() returns jsonb
+language sql stable parallel safe
+as $$
+	select nullif(current_setting('dispatch.viewer_credential', true), '')::jsonb
+$$;
+
 create function public.dispatch_request_role() returns boolean
 language sql stable parallel safe
 as $$
@@ -136,6 +144,39 @@ as $$
 		or (public.dispatch_viewer_open() and exists (
 			select 1 from public.projects seen
 			where seen.key = $1 and seen.visibility = 'public')), false)
+$$;
+
+-- A going request (going_requests) whose project names a project passes the project rule
+-- (dispatch_sees_project); one whose project is '' (a question about every project) or names no
+-- project passes only its own author, by the test api's goingRunIsTheCallers applies to a run's
+-- reader: the author names a credential (an id, an owner or a workload, as
+-- graphstore.NamesCredential asks) and is the same credential as the viewer's caller
+-- (dispatch_viewer_credential), as model.Actor.SameCredential compares them: the same kind; the
+-- same id, in its canonical login form for kind user and byte for byte otherwise; owners both unset
+-- or the same canonical login; workloads both unset or the same bytes. A login is canonical by
+-- model.CanonicalLogin's rule as graphcensus.CanonicalLoginSQL spells it, its white-space set
+-- written here as the escape string that is the same text. A viewer with no caller set matches no
+-- author. It reads projects as the owner, so whether a key names a hidden project is decided here
+-- and never shown.
+create function public.dispatch_going_request_visible(project text, author jsonb) returns boolean
+language sql stable parallel safe security definer set search_path = pg_catalog, public
+as $$
+	select coalesce(case
+		when $1 <> '' and exists (select 1 from public.projects named where named.key = $1)
+			then public.dispatch_sees_project($1)
+		else caller.credential is not null
+			and (coalesce($2->>'id', '') <> '' or coalesce($2->>'owner', '') <> '' or coalesce($2->>'service', '') <> '')
+			and coalesce($2->>'kind', '') = coalesce(caller.credential->>'kind', '')
+			and case when coalesce($2->>'kind', '') = 'user'
+				then translate(btrim(coalesce($2->>'id', ''), E'\u0009\u000A\u000B\u000C\u000D\u0020\u0085\u00A0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200A\u2028\u2029\u202F\u205F\u3000'), 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz')
+					= translate(btrim(coalesce(caller.credential->>'id', ''), E'\u0009\u000A\u000B\u000C\u000D\u0020\u0085\u00A0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200A\u2028\u2029\u202F\u205F\u3000'), 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz')
+				else coalesce($2->>'id', '') = coalesce(caller.credential->>'id', '') end
+			and (($2->>'owner' is null and caller.credential->>'owner' is null)
+				or translate(btrim($2->>'owner', E'\u0009\u000A\u000B\u000C\u000D\u0020\u0085\u00A0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200A\u2028\u2029\u202F\u205F\u3000'), 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz')
+					= translate(btrim(caller.credential->>'owner', E'\u0009\u000A\u000B\u000C\u000D\u0020\u0085\u00A0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200A\u2028\u2029\u202F\u205F\u3000'), 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz'))
+			and (($2->>'service' is null and caller.credential->>'service' is null) or $2->>'service' = caller.credential->>'service')
+	end, false)
+	from (select public.dispatch_viewer_credential() as credential) caller
 $$;
 
 create function public.dispatch_repo_visible(repo text) returns boolean

@@ -57,7 +57,7 @@ func newAllPublicPair(t *testing.T, world *driveWorld, documents bool, change fu
 		deps := world.rig.deps
 		deps.Store, deps.System = request, world.raw
 		if documents {
-			service := docs.New(docs.Deps{Store: world.raw, Events: deps.Events, ServerURL: testServerURL, Identity: headerIdentity(world.raw), Settle: time.Hour})
+			service := docs.New(docs.Deps{Store: world.raw, Events: deps.Events, Origins: testOrigins, Identity: headerIdentity(world.raw), Settle: time.Hour})
 			t.Cleanup(func() {
 				if err := service.Shutdown(context.Background()); err != nil {
 					t.Errorf("shut the document service down: %v", err)

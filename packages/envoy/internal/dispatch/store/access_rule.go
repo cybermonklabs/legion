@@ -63,7 +63,9 @@ const SessionOwnerLock = "dispatch-session-owner"
 // transcript holds what it read while its person saw the project, so the content rule reads each
 // pair as a project the session acted in (access.SessionContentClause); nothing removes one.
 //
-// It first takes each person's SessionOwnerLock, exclusive, in login order
+// It runs as the owner (AsOwner) in tx: the sessions it reads are the people's, which a request's
+// viewer need not see, and a pair it misses would leave a session reading a project its person
+// lost. It first takes each person's SessionOwnerLock, exclusive, in login order
 // (lockSessionOwnersSQL), so two changes that lock the same people never wait on each other in a
 // cycle; it is the last advisory lock its callers take. A pair is written only where no row holds
 // it, as session_projects' are.
@@ -71,15 +73,17 @@ func RecordReachedProjects(ctx context.Context, tx pgx.Tx, keys, people []string
 	if len(keys) == 0 || len(people) == 0 {
 		return nil
 	}
-	if _, err := tx.Exec(ctx, lockSessionOwnersSQL(`from unnest($1::text[]) as tied (login)`), people); err != nil {
-		return fmt.Errorf("lock the sessions of the people who lost a project: %w", err)
-	}
-	lost := lostProjectSQL(`
+	return AsOwner(ctx, tx, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, lockSessionOwnersSQL(`from unnest($1::text[]) as tied (login)`), people); err != nil {
+			return fmt.Errorf("lock the sessions of the people who lost a project: %w", err)
+		}
+		lost := lostProjectSQL(`
 		join projects lost on lost.key = any($1::text[])`, `tied.login = any($2::text[])`, "lost")
-	if _, err := tx.Exec(ctx, insertReachedSQL("lost.key", lost), keys, people); err != nil {
-		return fmt.Errorf("record the projects the sessions of the people who lost one reached: %w", err)
-	}
-	return nil
+		if _, err := tx.Exec(ctx, insertReachedSQL("lost.key", lost), keys, people); err != nil {
+			return fmt.Errorf("record the projects the sessions of the people who lost one reached: %w", err)
+		}
+		return nil
+	})
 }
 
 // lostProjectSQL is the from and where of the sessions (tied, with its person's row tied_person)
