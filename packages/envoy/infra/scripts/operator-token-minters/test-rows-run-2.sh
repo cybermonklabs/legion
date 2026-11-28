@@ -332,13 +332,14 @@ if row cv; then
   passed "(cv) a part that builds the custom resources' rights or the binding namespaces' rights and fails, or prints nothing, reads UNKNOWN naming it, exits 2, and the RBAC step does not pass; a broken binding-rights.jq reads UNKNOWN in the code step too, which does not pass"
 fi
 
-# --- (cx) with_rights' own refusal. Every rights value a step joins goes through with_rights, which
-# refuses anything but two JSON arrays and returns 1, so the step's assignment stops the run under
-# errexit rather than let it go on without the rights the argument owed. A copy whose
-# webhook-backends.jq prints nothing leaves POWER_RIGHTS empty, which the CRD branch hands
-# with_rights: the run stops, printing with_rights' refusal and `UNKNOWN run`, exit 2, and the RBAC
-# step does not pass. Run by hand, the control is reviews.sh's with_rights as at cae4905130, which
-# read the empty argument as no rights: the RBAC step passes and the run exits 0. ---
+# --- (cx) with_rights' own refusal. Every rights value a step joins goes through join_rights, which
+# refuses anything but JSON arrays. A copy whose webhook-backends.jq prints nothing leaves
+# POWER_RIGHTS empty, which admission_power's CRD branch hands to join_rights: join_rights refuses it
+# and joins again with with_rights, two at a time, which prints its refusal and returns 1, so
+# join_rights returns 1 and the run stops under errexit rather than go on without the rights the
+# argument owed: it prints `UNKNOWN run`, exit 2, and the RBAC step does not pass. Run by hand, the
+# control is reviews.sh's with_rights as at cae4905130, which read the empty argument as no rights:
+# the RBAC step passes and the run exits 0. ---
 if row cx; then
   base_world
   script="$(script_copy cx)"
@@ -500,13 +501,16 @@ fi
 
 # --- (dg) each's bound. OPERATOR_MINTERS_TEST_SLOTS bounds a row's items as it bounds the row files:
 # each runs at most min(8, slots) of them at once, so under one slot, as CI runs each part (a pool
-# entry the pool counts as one slot), a part is one process at a time. Three probe items each mark
-# themselves running, look five times, 0.1 s apart, for the other items' marks, write down the ones
-# each look found, and take their own mark away; an item that found as many others at once as the
-# bound, or more, ran beside more items than the bound lets run. The bound is read from the
-# harness's own slots, its default where OPERATOR_MINTERS_TEST_SLOTS is unset. The row runs no
-# check. Run by hand, the control is each with a fixed bound of 8, whatever the slots, as it was
-# before the parts: under OPERATOR_MINTERS_TEST_SLOTS=1, p1 found p2 and p3. ---
+# entry the pool counts as one slot), a part runs one item at a time and keeps about one core busy
+# (rows (cy) and (cz) pin their overlapping review calls to one CPU). The row runs max(3, bound + 1)
+# probe items, p1 to pN, one more than the bound lets run at once (three under one slot), so an each
+# that ran more than the bound at once fails it whatever the bound. Each item marks itself running,
+# looks five times, 0.1 s apart, for the other items' marks, writes down the ones each look found,
+# and takes its own mark away; an item that found as many others at once as the bound, or more, ran
+# beside more items than the bound lets run. The bound is read from the harness's own slots, its
+# default where OPERATOR_MINTERS_TEST_SLOTS is unset. The row runs no check. Run by hand, the
+# control is each with a fixed bound of 8, whatever the slots, as it was before the parts: under
+# OPERATOR_MINTERS_TEST_SLOTS=1, p1 found p2 and p3; under 4, p1 found p2, p3, p4 and p5. ---
 # each_probe ITEM: marks ITEM running, writes the other items it finds running once a look, five
 # looks 0.1 s apart, one line a look, and takes its mark away.
 each_probe() {
@@ -525,9 +529,12 @@ each_probe() {
 if row dg; then
   dg_bound=$((slots < 8 ? slots : 8))
   mkdir "$temporary_dir/dg"
-  each each_probe p1 p2 p3
+  dg_count=$((dg_bound + 1 > 3 ? dg_bound + 1 : 3))
+  dg_items=()
+  for ((dg_i = 1; dg_i <= dg_count; dg_i++)); do dg_items+=("p$dg_i"); done
+  each each_probe "${dg_items[@]}"
   dg_over=""
-  for dg_item in p1 p2 p3; do
+  for dg_item in "${dg_items[@]}"; do
     dg_most=""
     while IFS= read -r dg_look; do
       read -ra dg_names <<<"$dg_look"

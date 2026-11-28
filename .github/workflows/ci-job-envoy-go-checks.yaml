@@ -111,8 +111,9 @@ jobs:
       # 587 s at main (merge-group jobs 140883927377 to 140901259898, 2026-11-27/28), so queued after
       # 24 minter entries they would start a minute or more later and end the job later;
       # queued first, they run beside the minter parts on the other two slots. Each minter part is
-      # one pool entry of one process (OPERATOR_MINTERS_TEST_SLOTS=1), so the pool's one slot for it
-      # is true.
+      # one pool entry under OPERATOR_MINTERS_TEST_SLOTS=1: one row file and one item at a time, so
+      # it keeps about one core busy (rows (cy) and (cz) pin their overlapping review calls to one
+      # CPU), and the pool's one slot for it is true.
       - name: Verdict test for infra/scripts/operator-token-minters.sh (fakes kubectl, gcloud and agent-secrets; no cluster or cloud), one pool entry for each row file
         run: |
           parts=$(bash infra/scripts/operator-token-minters.test.sh --parts)

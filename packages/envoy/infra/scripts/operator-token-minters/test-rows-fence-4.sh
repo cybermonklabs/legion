@@ -169,26 +169,7 @@ fi
 # own principal for its grant, beside the fence's credits (want_fence_credits); want_recorded holds
 # the run's last line to the FINDING and UNKNOWN lines it printed, so a line printed and not
 # recorded fails the row. ---
-fence_ephemeral_shared() {
-  local entry verb who what="patch or update of pods/ephemeralcontainers in dispatch, each on a ServiceAccount of its own"
-  fence_world
-  for entry in "$@"; do
-    IFS='|' read -r verb who <<<"$entry"
-    subject_grant operator-cluster "$(sa_subject legion "$who")" "$verb" "" pods ephemeralcontainers dispatch ""
-  done
-  fence_run
-  want_status 1 "$what"
-  want_recorded "$what"
-  for entry in "$@"; do
-    IFS='|' read -r verb who <<<"$entry"
-    want_line "FINDING system:serviceaccount:legion:$who: $verb pods/ephemeralcontainers in dispatch" \
-      "legion/$who with $verb pods/ephemeralcontainers in dispatch"
-    ! has_prefix "CREDIT system:serviceaccount:legion:$who: $verb pods/ephemeralcontainers" ||
-      fail "legion/$who with $verb pods/ephemeralcontainers in dispatch: the grant is credited"
-  done
-  want_fence_credits "$what"
-}
 if row fh; then
-  fence_ephemeral_shared "patch|worker" "update|dispatch-measure"
+  fence_pod_change_shared ephemeralcontainers "pods/ephemeralcontainers" "patch|worker" "update|dispatch-measure"
   passed "(fh) patch or update of pods/ephemeralcontainers in dispatch stays a finding beside the fence's credits"
 fi

@@ -286,25 +286,7 @@ fi
 # judged by its own line, exact, and by no CREDIT of its own principal for its grant, beside the
 # fence's credits (want_fence_credits); want_recorded holds the run's last line to the FINDING and
 # UNKNOWN lines it printed, so a line printed and not recorded fails the row. ---
-pod_change_shared() {
-  local entry verb who what="patch or update of pods in dispatch, each on a ServiceAccount of its own"
-  fence_world
-  for entry in "$@"; do
-    IFS='|' read -r verb who <<<"$entry"
-    subject_grant operator-cluster "$(sa_subject legion "$who")" "$verb" "" pods "" dispatch ""
-  done
-  fence_run
-  want_status 1 "$what"
-  want_recorded "$what"
-  for entry in "$@"; do
-    IFS='|' read -r verb who <<<"$entry"
-    want_line "FINDING system:serviceaccount:legion:$who: $verb pods in dispatch" "legion/$who with $verb pods in dispatch"
-    ! has_prefix "CREDIT system:serviceaccount:legion:$who: $verb pods in dispatch" ||
-      fail "legion/$who with $verb pods in dispatch: the grant is credited"
-  done
-  want_fence_credits "$what"
-}
 if row fk; then
-  pod_change_shared "patch|dispatch-measure" "update|worker"
+  fence_pod_change_shared "" "pods in dispatch" "patch|dispatch-measure" "update|worker"
   passed "(fk) patch or update of pods in dispatch, by which a label-only patch puts another pod behind the broker's Services, stays a finding beside the fence's credits"
 fi

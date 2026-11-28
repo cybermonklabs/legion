@@ -158,30 +158,8 @@ become_ways=(
   "escalate|rbac.authorization.k8s.io|roles|=escalate roles.rbac.authorization.k8s.io"
   "create|agents.x-k8s.io|sandboxes|=create sandboxes.agents.x-k8s.io"
 )
-become_way_shared() {
-  local way verb group resource sub i=0
-  base_world
-  echo sandboxes.agents.x-k8s.io >"$world/clusters/operator-cluster/api-resources"
-  add_sa operator-cluster ci runner
-  subject_grant operator-cluster "$(sa_subject ci runner)" create "" pods "" envoy-operator ""
-  for way in "$@"; do
-    i=$((i + 1))
-    IFS='|' read -r verb group resource sub <<<"${way%%=*}"
-    add_sa operator-cluster deploy "bot-$i"
-    subject_grant operator-cluster "$(sa_subject deploy "bot-$i")" "$verb" "$group" "$resource" "$sub" ci ""
-  done
-  run
-  want_status 1 "deploy/bot-1 to bot-$#, each with one way to become ci/runner in ci"
-  want_recorded "deploy/bot-1 to bot-$#, each with one way to become ci/runner in ci"
-  i=0
-  for way in "$@"; do
-    i=$((i + 1))
-    want_line "FINDING system:serviceaccount:deploy:bot-$i: ${way#*=} in ci, so it can become system:serviceaccount:ci:runner, which can create pods in envoy-operator" \
-      "deploy/bot-$i with ${way#*=} in ci"
-  done
-}
 if row aq; then
-  become_way_shared "${become_ways[@]}"
+  become_shared sandboxes.agents.x-k8s.io "${become_ways[@]}"
   passed "(aq) a ServiceAccount that can become one with a finding by each of ${#become_ways[@]} more namespaced rights is a finding naming the chain"
 fi
 

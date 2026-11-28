@@ -182,29 +182,8 @@ fi
 # fake answers each review by its subject, so each way is still judged by its own line, exact,
 # naming its own becomer; want_recorded holds the run's last line to the FINDING and UNKNOWN lines
 # it printed, so a line printed and not recorded fails the row. ---
-become_shared() {
-  local way verb resource sub name i=0
-  base_world
-  add_sa operator-cluster ci runner
-  subject_grant operator-cluster "$(sa_subject ci runner)" create "" pods "" envoy-operator ""
-  for way in "$@"; do
-    i=$((i + 1))
-    IFS='|' read -r verb resource sub name <<<"${way%%=*}"
-    add_sa operator-cluster deploy "bot-$i"
-    subject_grant operator-cluster "$(sa_subject deploy "bot-$i")" "$verb" "" "$resource" "$sub" ci "$name"
-  done
-  run
-  want_status 1 "deploy/bot-1 to bot-$#, each with one way to become ci/runner in ci"
-  want_recorded "deploy/bot-1 to bot-$#, each with one way to become ci/runner in ci"
-  i=0
-  for way in "$@"; do
-    i=$((i + 1))
-    want_line "FINDING system:serviceaccount:deploy:bot-$i: ${way#*=} in ci, so it can become system:serviceaccount:ci:runner, which can create pods in envoy-operator" \
-      "deploy/bot-$i with ${way#*=} in ci"
-  done
-}
 if row ai; then
-  become_shared "create|pods||=create pods" "create|serviceaccounts|token|runner=create serviceaccounts/token runner" \
-    "impersonate|serviceaccounts||runner=impersonate serviceaccounts runner" "create|pods|exec|=create pods/exec" "get|secrets||=get secrets"
+  become_shared "" "create||pods||=create pods" "create||serviceaccounts|token|runner=create serviceaccounts/token runner" \
+    "impersonate||serviceaccounts||runner=impersonate serviceaccounts runner" "create||pods|exec|=create pods/exec" "get||secrets||=get secrets"
   passed "(ai) a ServiceAccount that can become one with a finding, by each of the five ways in its namespace, is a finding naming the chain"
 fi

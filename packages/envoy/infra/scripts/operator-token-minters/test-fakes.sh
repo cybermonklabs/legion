@@ -4,11 +4,18 @@
 # operator-token-minters.test.sh puts first on PATH, each answering from the world directory a run
 # names. Sourced by the test, whose header says what each fake models.
 # fake writes the fake command $1 from the body on stdin, after the header every fake shares: the
-# world directory it reads, which each run names in OPERATOR_MINTERS_WORLD. A fake starts the bash
-# this test runs under ($BASH) by its path: a run calls the fakes about 56 times, and an
-# `env bash` line would start env for each.
+# world directory it reads, which each run names in OPERATOR_MINTERS_WORLD, and world_input. A fake
+# starts the bash this test runs under ($BASH) by its path: a run calls the fakes about 56 times, and
+# an `env bash` line would start env for each.
+# world_input FILE DEFAULT: the fake's stdin becomes the world's FILE, or DEFAULT where the world
+# holds none, for the jq that answers next, which reads it on its stdin; no process starts for
+# either.
 fake() {
-  { printf '#!%s\nset -euo pipefail\nworld="${OPERATOR_MINTERS_WORLD:?the test names the world in OPERATOR_MINTERS_WORLD}"\n' "$BASH" && cat; } >"$fake_bin/$1"
+  {
+    printf '#!%s\nset -euo pipefail\nworld="${OPERATOR_MINTERS_WORLD:?the test names the world in OPERATOR_MINTERS_WORLD}"\n' "$BASH"
+    printf '%s\n' 'world_input() { if [ -e "$1" ]; then exec <"$1"; else exec <<<"$2"; fi; }'
+    cat
+  } >"$fake_bin/$1"
   chmod +x "$fake_bin/$1"
 }
 
@@ -128,7 +135,7 @@ case "${words[*]}" in
     # not listed. The check lists scopes through the API (fake curl); this case lets a run of an
     # older script, which asked gcloud, be compared on the same world.
     [ ! -e "$world/refuse-scopes" ] || refuse container.fleet.scopes.list "Permission 'gkehub.scopes.list' denied on 'projects/${flag[project]:-}/locations/global/scopes'"
-    if [ -e "$world/scopes.json" ]; then exec <"$world/scopes.json"; else exec <<<'[]'; fi
+    world_input "$world/scopes.json" '[]'
     jq '[.[] | select(.name | contains("/locations/global/"))]'
     ;;
   "container fleet memberships get-credentials "*)
@@ -260,10 +267,6 @@ shaped_answer() {
   [ ! -e "$dir/object-$1" ] || { echo '{}'; exit 0; }
   [ ! -e "$dir/emptylist-$1" ] || { echo '{"apiVersion":"v1","kind":"List","items":[]}'; exit 0; }
 }
-# world_input FILE DEFAULT: the fake's stdin becomes the world's FILE, or DEFAULT where the world
-# holds none, for the jq that answers next: it reads them on stdin as it would from `cat FILE` or
-# `echo DEFAULT`, with no process for either.
-world_input() { if [ -e "$1" ]; then exec <"$1"; else exec <<<"$2"; fi; }
 case "${args[*]}" in
   "create -f - -o json")
     shaped_answer reviews
@@ -650,8 +653,8 @@ EOF
 # so a script that writes it into that configuration unescaped reads back another token, which
 # this fake refuses. ---
 fake curl <<'EOF'
-# The configuration, read whole by the shell with no process (its trailing line breaks kept, which
-# "$(cat)" would drop and no test below reads).
+# The configuration, read whole by the shell with no process; its trailing line breaks are kept, and
+# no test below reads them.
 IFS= read -r -d '' config || true
 url="" token=""
 for ((i = 1; i <= $#; i++)); do
@@ -672,7 +675,8 @@ done
 scheme=Bearer
 [[ "$config" == *"header = \"Authorization: $scheme example-access-token\""* ]] || { echo "fake curl: no bearer token on stdin" >&2; exit 2; }
 # A page token, as curl reads a quoted configuration value: \" is a double quote and \\ a backslash.
-# The shell finds its line, as `grep '^data-urlencode = "pageToken='` would, and reads it back.
+# The shell keeps each line of the configuration that starts `data-urlencode = "pageToken=` (more
+# than one joined by line breaks) and reads the token back from them.
 page_line=""
 while IFS= read -r line; do
   case "$line" in
@@ -701,7 +705,7 @@ deny() {
 project_of="${url#https://gkehub.googleapis.com/v1/projects/}"
 if [ "$url" = "https://gkehub.googleapis.com/v1/projects/$fleet_project/locations/-/scopes" ]; then
   [ ! -e "$world/refuse-scopes" ] || deny gkehub.scopes.list "projects/$fleet_project/locations/-/scopes"
-  if [ -e "$world/scopes.json" ]; then exec <"$world/scopes.json"; else exec <<<'[]'; fi
+  world_input "$world/scopes.json" '[]'
   jq --argjson at "${token:-0}" '. as $s | {scopes: [$s[$at] // empty]} + (if $at + 1 < ($s | length) then {nextPageToken: "p\\\"\($at + 1)"} else {} end)'
   exit 0
 fi

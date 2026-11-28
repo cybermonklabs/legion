@@ -155,18 +155,19 @@ fi
 # holding no global-default seats, gets one call; each run passes its step as one call does. A
 # REVIEW_WORKERS that is no whole number above 0 reads UNKNOWN naming it, exit 2. With four batches,
 # one later batch alone (one that does not hold the witness, read from a first run's recorded
-# requests) refused, or answering one review short, reads UNKNOWN, exit 2. Every item pins its
-# process to one CPU before its first run, so that the part takes no more than the one slot the pool
-# counts for it while the calls still overlap, and after each run holds each review call to that CPU
-# (the pin above); the later items' reset between their two runs removes each call's CPU list with
-# its other records, so the second run's calls are judged by their own. Run by hand, the control is
-# reviews.sh with review_workers' cap taken out (WORKERS set to REVIEW_WORKERS): the capped item
-# gets 4 calls, and the refused and no-seats items 4; and reviews.sh waiting on batch 0's call
-# alone: the later-refused item passes its step. ---
+# requests) refused, or answering one review short, reads UNKNOWN, exit 2. Every item but
+# bad-workers, which review refuses before any call, pins its process to one CPU before its first
+# run, so that the part takes no more than the one slot the pool counts for it while the calls still
+# overlap, and after each run holds each review call to that CPU (the pin above); the later items'
+# reset between their two runs removes each call's CPU list with its other records, so the second
+# run's calls are judged by their own. Run by hand, the control is reviews.sh with review_workers'
+# cap taken out (WORKERS set to REVIEW_WORKERS): the capped item gets 4 calls, and the refused and
+# no-seats items 4; and reviews.sh waiting on batch 0's call alone: the later-refused item passes
+# its step. ---
 worker_cap_row() {
   local dir="$world/clusters/operator-cluster" calls want later file
   base_world
-  pin_one_cpu "the review calls of item $1"
+  [ "$1" = bad-workers ] || pin_one_cpu "the review calls of item $1"
   case "$1" in
     capped) echo 2 >"$dir/global-default-seats"; want=2 ;;
     upper) echo 40 >"$dir/global-default-seats"; want=4 ;;
@@ -174,7 +175,6 @@ worker_cap_row() {
     no-seats) : >"$dir/metrics-without-seats"; want=1 ;;
     bad-workers)
       REVIEW_WORKERS=abc run
-      want_one_cpu_calls "a REVIEW_WORKERS that is no number"
       want_rbac_unknown "REVIEW_WORKERS is not a whole number from 1 to 9999, so the reviews were not asked" \
         "a REVIEW_WORKERS that is no number"
       return

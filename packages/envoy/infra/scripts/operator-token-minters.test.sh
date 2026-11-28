@@ -78,8 +78,9 @@
 # every file has ended, with the seconds the file took. OPERATOR_MINTERS_TEST_SLOTS names another
 # count, and bounds a row's items too: a row of one plant per item runs its items each in a world
 # of its own (each), up to 8 at a time and never more than the slots, so under
-# OPERATOR_MINTERS_TEST_SLOTS=1 a part runs one process at a time. CI runs each part as a pool
-# entry of its own, one process at a time, in envoy-go-checks
+# OPERATOR_MINTERS_TEST_SLOTS=1 a part runs one row file and one item at a time, and keeps about one
+# core busy (rows (cy) and (cz) pin their overlapping review calls to one CPU). CI runs each part as
+# a pool entry of its own under OPERATOR_MINTERS_TEST_SLOTS=1, in envoy-go-checks
 # (.github/workflows/ci-job-envoy-go-checks.yaml).
 set -euo pipefail
 shopt -s inherit_errexit
@@ -201,12 +202,10 @@ edit() {
   next="$(jq "$program" "$file" "$@")"
   printf '%s' "${next:+$next$'\n'}" >"$file"
 }
-# grant CLUSTER JSON: one RBAC grant on that cluster.
-grant() { edit "$world/clusters/$1/grants.json" '. + [$g]' --argjson g "$2"; }
-# sa_grant CLUSTER NAMESPACE NAME VERB GROUP RESOURCE SUBRESOURCE GRANT_NAMESPACE RESOURCE_NAME:
-# one grant to a ServiceAccount; an empty GRANT_NAMESPACE is a ClusterRoleBinding's, and an empty
-# RESOURCE_NAME names no resource. The edit that adds it, as grant's does, builds it, so no other jq
-# starts.
+# subject_grant CLUSTER SUBJECT VERB GROUP RESOURCE SUBRESOURCE GRANT_NAMESPACE RESOURCE_NAME: one
+# RBAC grant to SUBJECT, a JSON subject (sa_subject, group_subject, user_subject) on that cluster; an
+# empty GRANT_NAMESPACE is a ClusterRoleBinding's, and an empty RESOURCE_NAME names no resource. The
+# edit that adds it builds it, so no other jq starts.
 subject_grant() {
   local cluster="$1" subject="$2" verb="$3" group="$4" resource="$5" sub="$6" namespace="$7" name="$8"
   edit "$world/clusters/$cluster/grants.json" '. + [{subject: $s, verb: $v, group: $g, resource: $r, subresource: $sub,
@@ -389,6 +388,7 @@ fence_edit() {
 # fence_run ARGS...: the check pinned to fence_objects (fence_check, or run_script's copy when a row
 # names one) with the full flags, the broker as dispatch/envoy-broker with its database login there,
 # then ARGS, against the current world; sets output and status as run does.
+# shellcheck disable=SC2120 # the row files pass ARGS; this file's one call, in fence_pod_change_shared, passes none
 fence_run() { run_script="${run_script:-$fence_check}" run --broker-workload dispatch/envoy-broker --db-secret dispatch/envoy-broker-db "$@"; }
 # The CREDIT and ALLOWANCE lines (fa) wants, and the FINDING lines the same grants are once the fence
 # is not credited. A credit's sentence names the use the policy refuses; the allowance's, the
@@ -421,6 +421,66 @@ want_fence_findings() {
   done
   [ "$(count_prefix "CREDIT ")" -eq 0 ] || fail "$1: a CREDIT line"
   [ "$(count_prefix "ALLOWANCE ")" -eq 0 ] || fail "$1: an ALLOWANCE line"
+}
+# become_shared RESOURCE WAY...: rows (ai) and (aq), who can become a ServiceAccount with a finding,
+# every way in one world and one run. RESOURCE, when not empty, is the one namespaced, creatable
+# resource the world's discovery lists (api-resources), for a way on a custom resource. ci/runner
+# may create pods in envoy-operator, and each WAY, `verb|group|resource|subresource|name=the right
+# the run names` (an empty or left-out name names none), is granted in ci to a becomer of its own,
+# deploy/bot-<its place among the WAYs>, in deploy, which no grant gives a right in, so each chain
+# names ci/runner alone. The run must exit 1, its last line must count its FINDING and UNKNOWN lines
+# (want_recorded), and each WAY's line must name its own becomer.
+become_shared() {
+  local resource_line="$1" way verb group resource sub name i=0
+  shift
+  base_world
+  [ -z "$resource_line" ] || echo "$resource_line" >"$world/clusters/operator-cluster/api-resources"
+  add_sa operator-cluster ci runner
+  subject_grant operator-cluster "$(sa_subject ci runner)" create "" pods "" envoy-operator ""
+  for way in "$@"; do
+    i=$((i + 1))
+    IFS='|' read -r verb group resource sub name <<<"${way%%=*}"
+    add_sa operator-cluster deploy "bot-$i"
+    subject_grant operator-cluster "$(sa_subject deploy "bot-$i")" "$verb" "$group" "$resource" "$sub" ci "$name"
+  done
+  run
+  want_status 1 "deploy/bot-1 to bot-$#, each with one way to become ci/runner in ci"
+  want_recorded "deploy/bot-1 to bot-$#, each with one way to become ci/runner in ci"
+  i=0
+  for way in "$@"; do
+    i=$((i + 1))
+    want_line "FINDING system:serviceaccount:deploy:bot-$i: ${way#*=} in ci, so it can become system:serviceaccount:ci:runner, which can create pods in envoy-operator" \
+      "deploy/bot-$i with ${way#*=} in ci"
+  done
+}
+# fence_pod_change_shared SUBRESOURCE CREDIT ENTRY...: rows (fk) and (fh), a change of a pod in
+# dispatch (SUBRESOURCE empty) or of its ephemeral containers (SUBRESOURCE ephemeralcontainers) is
+# no credit, every ENTRY in one world and one run. Each ENTRY, `verb|who`, grants VERB on that pods
+# resource in dispatch to legion/WHO, a ServiceAccount of fence_world's that holds a grant the fence
+# credits. The run must exit 1, its last line must count its FINDING and UNKNOWN lines
+# (want_recorded), each ENTRY's finding must be on a line of its own, no line may hold `CREDIT
+# system:serviceaccount:legion:WHO: VERB CREDIT`, and the fence's credits stand (want_fence_credits).
+fence_pod_change_shared() {
+  local sub="$1" credit="$2" entry verb who right what
+  shift 2
+  right="pods${sub:+/$sub}"
+  what="patch or update of $right in dispatch, each on a ServiceAccount of its own"
+  fence_world
+  for entry in "$@"; do
+    IFS='|' read -r verb who <<<"$entry"
+    subject_grant operator-cluster "$(sa_subject legion "$who")" "$verb" "" pods "$sub" dispatch ""
+  done
+  # shellcheck disable=SC2119 # fence_run's ARGS are flags for the check; this run takes none
+  fence_run
+  want_status 1 "$what"
+  want_recorded "$what"
+  for entry in "$@"; do
+    IFS='|' read -r verb who <<<"$entry"
+    want_line "FINDING system:serviceaccount:legion:$who: $verb $right in dispatch" "legion/$who with $verb $right in dispatch"
+    ! has_prefix "CREDIT system:serviceaccount:legion:$who: $verb $credit" ||
+      fail "legion/$who with $verb $right in dispatch: the grant is credited"
+  done
+  want_fence_credits "$what"
 }
 
 # The checked permissions of roles/container.admin, as `gcloud iam roles describe` lists them, with
@@ -829,9 +889,13 @@ row() { [ -z "${OPERATOR_MINTERS_TEST_ROWS:-}" ] || [[ " $OPERATOR_MINTERS_TEST_
 # each FUNCTION ITEM...: FUNCTION ITEM for each item, each in a subshell with a world of its own,
 # up to min(8, slots) at a time, so that OPERATOR_MINTERS_TEST_SLOTS bounds the items as it bounds
 # the row files (one at a time under one slot); fails naming each item whose run failed, with what
-# it printed.
+# it printed. Once the bound is reached it waits for one of its own running items, named by their
+# pids (wait -n -p), and drops that one: bash 5.2.21's `wait -n` with no pid also returns, at once,
+# a job an earlier plain `wait` already reaped (an earlier each's last items), so it ran more items
+# at once than the bound (row dg).
 each() {
-  local fn="$1" i=0 running=0 failed=0 each_slots=$((slots < 8 ? slots : 8))
+  local fn="$1" i=0 failed=0 each_slots=$((slots < 8 ? slots : 8)) each_done
+  local -A each_running=()
   shift
   for item in "$@"; do
     i=$((i + 1))
@@ -843,10 +907,10 @@ each() {
       ) >"$temporary_dir/$fn-$i.out" 2>&1
       echo "$?" >"$temporary_dir/$fn-$i.status"
     } &
-    running=$((running + 1))
-    if [ "$running" -ge "$each_slots" ]; then
-      wait -n
-      running=$((running - 1))
+    each_running[$!]=1
+    if [ "${#each_running[@]}" -ge "$each_slots" ]; then
+      wait -n -p each_done "${!each_running[@]}"
+      unset "each_running[$each_done]"
     fi
   done
   wait
