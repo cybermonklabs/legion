@@ -2,6 +2,7 @@ package docs
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -1119,6 +1120,53 @@ func TestARecheckClosesAResidentIssueRoomWhoseDocumentsChanged(t *testing.T) {
 	}
 	if service.srv.GetDoc(kept.tree) == nil {
 		t.Errorf("the issue room whose documents stand as it loaded them is no longer resident")
+	}
+}
+
+// A move's notice (AnnounceDocumentRooms) closes the issue room it names only where that room
+// loaded the layout from before the move (documentRoomsMoved): an issue room loaded before the move
+// is closed, so its next load reads the new layout, and one loaded over the layout the move wrote -
+// the room a socket the move's own closes ended reconnects to - stays open, its socket with it.
+func TestAMoveNoticeClosesOnlyAnIssueRoomLoadedBeforeTheMove(t *testing.T) {
+	ctx := context.Background()
+	database := storetest.Open(t)
+	service, server := newTestServiceInstance(t, database)
+	stale, current := createIssueRoom(t, database, 1), createIssueRoom(t, database, 2)
+	connect := func(room issueRoom) *docstest.Peer {
+		t.Helper()
+		peer := connectPeer(t, server.URL, room.tree, "alice")
+		if err := peer.WaitForText(fragmentMarkdown(room.plan), planSeed, roomWait(t)); err != nil {
+			t.Fatal(err)
+		}
+		return peer
+	}
+	before := connect(stale)
+	moves := map[string]string{
+		stale.tree:   joinIssueRoom(t, database, stale, "notes"),
+		current.tree: joinIssueRoom(t, database, current, "notes"),
+	}
+	after := connect(current)
+
+	for room, document := range moves {
+		payload, err := json.Marshal(documentRooms{Room: room, Documents: []string{document}})
+		if err != nil {
+			t.Fatalf("encode the notice of the move into %s: %v", room, err)
+		}
+		service.documentRoomsMoved(ctx, string(payload))
+	}
+
+	select {
+	case <-before.Ended:
+	case <-time.After(roomWait(t)):
+		t.Fatalf("the notice left open the issue room loaded before the move")
+	}
+	select {
+	case <-after.Ended:
+		t.Fatalf("the notice closed the issue room loaded over the layout the move wrote")
+	case <-time.After(200 * time.Millisecond):
+	}
+	if service.srv.GetDoc(current.tree) == nil {
+		t.Errorf("the issue room loaded over the layout the move wrote is no longer resident")
 	}
 }
 
