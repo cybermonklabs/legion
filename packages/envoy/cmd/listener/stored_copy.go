@@ -190,8 +190,9 @@ func (e mayBeOwnUnread) Unwrap() []error { return []error{e.error, bus.ErrUnackn
 
 // storedCopy reads, through reader, the copy a duplicate verdict on item's publish to subject
 // named at seq: the message the stream holds at seq on subject, item's own topic for a send or a
-// topic publish and the holder's agent subject for a role forward (roleSend.deliveredHeld). Its
-// message id is made of its dedupe key and the subject it was stored on (bus.ForwardMsgID), and
+// topic publish and the holder's agent subject for a role forward (roleSend.heldCopy). Its
+// message id is made of its dedupe key and the subject it was stored on (bus.ForwardMsgID, or the
+// id a role forward takes past a withdrawn frame, withdrawnForwardMsgID), and
 // the read is of that subject alone, so the message is that copy only when it is at seq itself and
 // carries item's dedupe key. Its envelope's own topic is not compared: a role forward stored on a
 // holder's agent subject under that holder's own send key (contracts.RoleForwardDedupeKey) keeps
