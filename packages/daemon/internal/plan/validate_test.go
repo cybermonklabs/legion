@@ -808,16 +808,17 @@ func credentialIn(text string) string {
 // quotes the word, however long the word is: the word is read whole through the URL rule
 // (redact.URLCredentials) before it is cut to MostQuotedBytes, so the cut, and the length its mark
 // gives, are of what the rule left. Each place that quotes a word is given plantedURL: a need, a
-// role nobody defines, a role block's id, a key and a step read before the implementer, each a
-// reason of its task or of the whole plan, and one id on two blocks, a task id outside the form and
-// a step outside the grammar, each an error of the read, which the route answers as a reason of the
-// whole plan. Each case holds the reason's task, the quote of redactedURL cut and marked, and no
-// run of six bytes of plantedUser, and each error of the read names no length of plantedURL, which
-// would give away the length of its credential, where the rule leaves neither a part nor the length
-// of one (redact.URLCredentials). The fault is a cut made before the rule, which can end inside the
-// userinfo, before its "@", where the rule then finds no userinfo; the control is quoted cutting
-// first, under which each quote keeps 120 bytes of plantedUser. The fault of the length is an
-// error that prints the raw word's length beside its quote.
+// role nobody defines, a role block's id, a key acceptance does not take (a step of another role
+// may name any key, and acceptance takes owner alone) and a step read before the implementer, each
+// a reason of its task or of the whole plan, and one id on two blocks, a task id outside the form
+// and a step outside the grammar, each an error of the read, which the route answers as a reason of
+// the whole plan. Each case holds the reason's task, the quote of redactedURL cut and marked, and
+// no run of six bytes of plantedUser, and each error of the read names no length of plantedURL,
+// which would give away the length of its credential, where the rule leaves neither a part nor the
+// length of one (redact.URLCredentials). The fault is a cut made before the rule, which can end
+// inside the userinfo, before its "@", where the rule then finds no userinfo; the control is quoted
+// cutting first, under which each quote keeps 120 bytes of plantedUser. The fault of the length is
+// an error that prints the raw word's length beside its quote.
 func TestAReasonQuotesNoByteOfAURLsCredential(t *testing.T) {
 	d := Deployment{Roles: BuiltinRoles()}
 	implementer := Step{Role: "implementer"}
@@ -835,7 +836,7 @@ func TestAReasonQuotesNoByteOfAURLsCredential(t *testing.T) {
 		{"a need", Validate(planOf(t, 1, taskNeeding("a", plantedURL)), d), "a", quote},
 		{"a role nobody defines", Validate(withSteps(implementer, Step{Role: plantedURL}), d), "a", quote},
 		{"a role block's id", Supported(Plan{RoleBlocks: []string{plantedURL}, Tasks: []Task{{ID: "a", Steps: []Step{implementer}}}}, d), "", quote},
-		{"a key", Supported(withSteps(implementer, Step{Role: "acceptance", Key: plantedURL}), d), "a", quote},
+		{"a key acceptance does not take", Supported(withSteps(implementer, Step{Role: "acceptance", Key: plantedURL}), d), "a", quote},
 		{"a step read before the implementer", Supported(withSteps(Step{Role: "tester", Key: plantedURL}, implementer), d), "a", cut("tester:" + redactedURL)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

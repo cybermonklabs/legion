@@ -1107,7 +1107,8 @@ func TestTheServingRunBackfillsForARelaunchingClaim(t *testing.T) {
 // 20261128145833) to record on each claim the key its name belongs to: applied as main's, before
 // that table or those columns exist, each fails on the missing table or column; and one that
 // replaces an index a version of the list creates, as 20261128145834 replaces 20261105183200's
-// pod_resumes_one_open_per_role. 20261126163320 is the last migration that writes
+// pod_resumes_one_open_per_role. So does the launch totals' 20261125171320, which alters
+// step_starts (20261117004117). 20261126163320 is the last migration that writes
 // outbox_kind_check: it stands above main's 20261126110259, 20261122154643, 20261119203047 and
 // 20261119003157, which write it too, and main's 20261111090000, 20261111091500, 20261116144907
 // and 20261123212127 write none. The cache trimmer's two, 20261111090000 and 20261111091500, read
@@ -1127,8 +1128,9 @@ var thisRelease = map[int]bool{
 	20261116144907: true, 20261116165926: true, 20261117000528: true, 20261117004117: true,
 	20261117023932: true, 20261117034837: true, 20261117064152: true, 20261119003157: true,
 	20261119203047: true, 20261122154643: true, 20261123212127: true, 20261124022547: true,
-	20261124033010: true, 20261126110259: true, 20261126163320: true, 20261127224354: true,
-	20261128145833: true, 20261128145834: true, 20261128180707: true, 20261128190001: true,
+	20261124033010: true, 20261125171320: true, 20261126110259: true, 20261126163320: true,
+	20261127224354: true, 20261128145833: true, 20261128145834: true, 20261128180707: true,
+	20261128190001: true,
 }
 
 const idleRelease = 20261101222956

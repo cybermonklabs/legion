@@ -449,7 +449,8 @@ func listedPullRequest(t *testing.T, pr record.PullRequest) string {
 
 // listedPhases is rows with only the columns AllPhases reads (record.Postgres.AllPhases): the
 // issue, the role, the claim, the handoff commit, the pass, the handoff record and its version,
-// the rounds, the counts of the moves back, the review decision, the entry and the step the row ran.
+// the rounds, the counts of the moves back, the review decision, the entry and the step the row
+// runs, its task and its place.
 func listedPhases(rows []record.PhaseRow) []record.PhaseRow {
 	listed := make([]record.PhaseRow, len(rows))
 	for i, row := range rows {

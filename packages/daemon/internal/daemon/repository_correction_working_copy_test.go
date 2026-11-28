@@ -65,10 +65,11 @@ func newWorkingCopyRig(t *testing.T, runtimeName string) *workingCopyRig {
 			GivenBy: mustClaimToken(t, issue.Key, claim.RoleArchitect), GivenAt: time.Now().UTC().Add(-time.Hour)}
 		task := record.PlanTask{Issue: issue.Key, Generation: 1, Task: "a", PlanVersion: 2, BlockText: "Build the widget.\n" + workingCopyOwnersLine,
 			State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}}
-		steps := []record.PlanStep{
+		// Each step names its agent, as every writer of steps names it (record.NameAgents).
+		steps := record.NameAgents(nil, nil, nil, []record.PlanStep{
 			{Issue: issue.Key, Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: "implementation"},
 			{Issue: issue.Key, Generation: 1, Task: "a", Position: 2, Role: "reviewer", Type: "review"},
-		}
+		})
 		if err := records.PutIssue(ctx, tx, issue); err != nil {
 			return err
 		}
