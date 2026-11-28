@@ -44,8 +44,7 @@ func TestUntilIsAWaitThatNamesItsMoment(t *testing.T) {
 // A wait marked routine is the wait it marks: errors.Is matches ErrWaiting and the wait's own
 // sentinel, UntilAt reads the moment of a routine Until, and the message is the wait's. OnlyRoutine
 // finds the mark through %w and errors.Join; a routine wait joined to a fault is still a wait, and
-// not routine; a plain wait, a plain Until, a failure and nil are not routine. A refusal that is
-// no wait stays no wait once marked.
+// not routine. A refusal that is no wait stays no wait once marked.
 func TestARoutineWaitIsTheWaitItMarks(t *testing.T) {
 	held := New("the project release holds every start until the daemon's next boot")
 	routine := Routine(held)
@@ -79,17 +78,6 @@ func TestARoutineWaitIsTheWaitItMarks(t *testing.T) {
 	if got, ok := UntilAt(fmt.Errorf("retire LEGION-209: %w", errors.Join(parked))); !ok || !got.Equal(at) {
 		t.Fatalf("UntilAt of a routine Until joined and wrapped = %s, %v; want %s, true", got, ok, at)
 	}
-	for name, err := range map[string]error{
-		"a plain wait":         held,
-		"a wrapped plain wait": fmt.Errorf("launch LEGION-209: %w", Errorf("start of %s waits", "LEGION-209")),
-		"a plain Until":        Until(at, "a delivery waits for its launch's turn"),
-		"a failure":            errors.New("GitHub refused"),
-		"nil":                  nil,
-	} {
-		if OnlyRoutine(err) {
-			t.Errorf("OnlyRoutine(%s) = true, want false: nothing marked it", name)
-		}
-	}
 	refusal := errors.New("the project release holds every pod of the project until the daemon's next boot")
 	if marked := Routine(refusal); !OnlyRoutine(marked) || errors.Is(marked, ErrWaiting) || !errors.Is(marked, refusal) {
 		t.Fatalf("a marked refusal is routine %t, a wait %t, the refusal %t; want routine, no wait, the refusal",
@@ -99,8 +87,8 @@ func TestARoutineWaitIsTheWaitItMarks(t *testing.T) {
 
 // An error is only routine where every error in its chain is marked: a routine wait alone,
 // wrapped with %w, or joined to another routine wait. A routine wait joined to a failure or to a
-// wait nobody marked is not, though its mark is in the chain; nor are an unmarked wait, a failure
-// and nil.
+// wait nobody marked is not, though its mark is in the chain. A plain wait, a plain Until, a
+// failure and nil are not routine.
 func TestOnlyRoutineIsEveryErrorInTheChainMarked(t *testing.T) {
 	held := Routine(New("the project release holds every start until the daemon's next boot"))
 	parked := Routine(Until(time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC), "a delivery waits for its launch's turn"))
@@ -129,6 +117,7 @@ func TestOnlyRoutineIsEveryErrorInTheChainMarked(t *testing.T) {
 	for name, err := range map[string]error{
 		"a plain wait":         New("start waits for a turn"),
 		"a wrapped plain wait": fmt.Errorf("launch LEGION-209: %w", Errorf("start of %s waits", "LEGION-209")),
+		"a plain Until":        Until(time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC), "a delivery waits for its launch's turn"),
 		"a failure":            errors.New("GitHub refused"),
 		"nil":                  nil,
 	} {

@@ -1645,7 +1645,7 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   `supervise: timer`, `supervise: prompt outcome` and `supervise: an event failed`
   (`event=supervise.StalePlugin` for the stale-plugin pass), are at Debug rather than Error, with
   the release's refusal in `error=`. So are the lines of a start the runtime refused that way
-  after the route or the outbox row that asked for it had begun:
+  after the route had answered it under way, or after the outbox row that asked for it had begun:
   `api: a start answered while it ran ended in an error` and `outbox row failed`. A line that
   also carries a fault in `error=`, such as a database that did not answer, stays at Error.
 - **`supervise: the launch could not be written; trying it again at the probe interval`** means

@@ -785,11 +785,17 @@ func (d *RouteDecisions) begin(tokens []claim.Token) func() {
 // logFailure logs a route's failure at Error, or at Info once the daemon's stop has begun
 // (Options.Stopping): the stop is what cut it short, and the next boot takes the claim up.
 func (s *server) logFailure(msg string, args ...any) {
+	s.logFailureAt(slog.LevelError, msg, args...)
+}
+
+// logFailureAt logs a failure at level, or at Info once the daemon's stop has begun
+// (Options.Stopping): the stop is what cut it short. logFailure is it at Error; a caller whose
+// failure has a level of its own passes that level (logStartEnded).
+func (s *server) logFailureAt(level slog.Level, msg string, args ...any) {
 	if s.stopping.Err() != nil {
-		s.log.Info(msg, args...)
-		return
+		level = slog.LevelInfo
 	}
-	s.log.Error(msg, args...)
+	s.log.Log(context.Background(), level, msg, args...)
 }
 
 // logRequestFailure logs the failure of a call a route made on the request's own context: at Error
