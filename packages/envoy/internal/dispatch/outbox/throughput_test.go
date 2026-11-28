@@ -738,7 +738,7 @@ func TestTheOutboxHoldsManySendsOutstandingUnderRemoteLatency(t *testing.T) {
 					defer stop()
 					defer close(stopRelaying)
 					if !tc.burst {
-						testwait.Receive(t, fmt.Sprintf("%s: at least %d sends outstanding at the peak", name, minOutstanding), sends.ready)
+						testwait.Receive(t, fmt.Sprintf("%s: at least %d sends outstanding at the peak (the outbox waited for each send's answer before it made the next, instead of sending while earlier sends were unanswered)", name, minOutstanding), sends.ready)
 					}
 					waitFor(t, name+": every event published", func() bool { return unpublishedCount(t, rig.database) == 0 })
 					elapsed := rig.clock.Now().Sub(started)
@@ -748,12 +748,6 @@ func TestTheOutboxHoldsManySendsOutstandingUnderRemoteLatency(t *testing.T) {
 						t.Logf("%s: drained %d events on one issue in %s: %.1f events/s, %d sends outstanding at the peak", name, count, elapsed.Round(time.Millisecond), rate, peak)
 					} else {
 						t.Logf("%s: published %d events in %s: %.1f events/s, %d sends outstanding at the peak", name, count, elapsed.Round(time.Millisecond), rate, peak)
-					}
-
-					// One issue is one chain, so a burst holds a send or three at once whatever
-					// the drain does, and reads nothing here.
-					if !tc.burst && peak < minOutstanding {
-						t.Fatalf("%s: %d sends outstanding at the peak, want %d or more: the outbox waited for each send's answer before it made the next, instead of sending while earlier sends were unanswered", name, peak, minOutstanding)
 					}
 
 					issueOf := map[int64]string{}
