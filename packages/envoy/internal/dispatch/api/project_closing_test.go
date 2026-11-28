@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -14,15 +15,17 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testport"
 )
 
-// TestSwitchRefusedWhileDevboxTokenLive drives the unmounted switch handler under the owner's
-// viewer. The project stays closing until it is old enough and the broker counts zero live tokens.
+// TestSwitchRefusedWhileDevboxTokenLive drives the unmounted switch handler under each caller's
+// viewer. Only the owner can switch, and the same closing state must survive the broker's count.
 func TestSwitchRefusedWhileDevboxTokenLive(t *testing.T) {
 	const key, other = "CLOSE", "BACK"
+	database := storetest.Open(t)
 	var keyRequests, otherRequests, live atomic.Int32
-	var unavailable atomic.Bool
+	var unavailable, restartClosing atomic.Bool
 	expiry := time.Now().UTC().Add(time.Hour).Truncate(time.Second)
 	listener, err := testport.ListenLoopback()
 	if err != nil {
@@ -48,6 +51,14 @@ func TestSwitchRefusedWhileDevboxTokenLive(t *testing.T) {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
 		}
+		if project == key && restartClosing.Swap(false) {
+			// Replace the closing time during the count, keeping the new state old enough for the retry.
+			if _, err := database.Pool.Exec(r.Context(), `update projects set closing_since = closing_since + interval '1 second' where key = $1`, project); err != nil {
+				t.Errorf("restart closing %s during its broker count: %v", project, err)
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
+		}
 		count := live.Load()
 		var last *time.Time
 		if count > 0 {
@@ -58,17 +69,20 @@ func TestSwitchRefusedWhileDevboxTokenLive(t *testing.T) {
 	broker.Start()
 	t.Cleanup(broker.Close)
 
-	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{agentSecretsURL: broker.URL})
+	handler, _, deps, served := newRegisteredTestServer(t, testServerOptions{store: database, agentSecretsURL: broker.URL})
 	createSuggestionProject(t, handler, key)
 	createSuggestionProject(t, handler, other)
 	by := model.Actor{Kind: "user", ID: "alice", Proven: true, Credential: &model.Credential{Scopes: []string{model.ScopePerson}}}
+	member := by
+	member.ID = "bob"
+	listOnProject(t, database, key, "person", member.ID)
 	ctx := t.Context()
-	ownerCtx := testViewer(t, ctx, personViewer(t, database, "alice"))
-	switchPrivate := func(project string) *httptest.ResponseRecorder {
+	ownerCtx := testViewer(t, ctx, personViewer(t, database, by.ID))
+	switchPrivate := func(ctx context.Context, project string, actor model.Actor) *httptest.ResponseRecorder {
 		t.Helper()
-		r := httptest.NewRequestWithContext(ownerCtx, http.MethodPatch, "/api/v1/projects/"+project+"/access", nil)
+		r := httptest.NewRequestWithContext(ctx, http.MethodPatch, "/api/v1/projects/"+project+"/access", nil)
 		response := httptest.NewRecorder()
-		served.answerSwitchToPrivate(response, r, project, by)
+		served.answerSwitchToPrivate(response, r, project, actor)
 		return response
 	}
 	readClosing := func(project string, wantVisibility string) *time.Time {
@@ -81,47 +95,68 @@ func TestSwitchRefusedWhileDevboxTokenLive(t *testing.T) {
 		}
 		return since
 	}
-	checkMembership := func(project string, closed bool) {
+	checkMembership := func(project, person string, closed bool) {
 		t.Helper()
-		answer, err := access.Answer(ctx, database.Pool, project, by.ID)
+		answer, err := access.Answer(ctx, database.Pool, project, person)
 		if err != nil || answer.ClosedToDeveloperBoxes != closed {
-			t.Fatalf("membership answer of %s = %+v, %v; want closed_to_developer_boxes %t", project, answer, err, closed)
+			t.Fatalf("membership answer for %s on %s = %+v, %v; want closed_to_developer_boxes %t", person, project, answer, err, closed)
 		}
 		raw, err := json.Marshal(answer)
 		if err != nil || !strings.Contains(string(raw), `"closed_to_developer_boxes":`+strconv.FormatBool(closed)) {
-			t.Fatalf("membership JSON of %s = %s, %v; want closed_to_developer_boxes %t", project, raw, err, closed)
+			t.Fatalf("membership JSON for %s on %s = %s, %v; want closed_to_developer_boxes %t", person, project, raw, err, closed)
 		}
 	}
 
-	expectRefusal(t, "switch "+key, switchPrivate(key), http.StatusConflict, "DEVELOPER_BOX_TOKENS_LIVE", key, "counts 0 live")
+	memberCtx := testViewer(t, ctx, personViewer(t, database, member.ID))
+	expectRefusal(t, "non-owner's switch to private", switchPrivate(memberCtx, key, member), http.StatusForbidden, "PROJECT_OWNER_REQUIRED", "ask its owner, "+by.ID)
+	if first, second := keyRequests.Load(), otherRequests.Load(); first != 0 || second != 0 {
+		t.Fatalf("the non-owner's switch sent %d broker count requests for %s and %d for %s, want none", first, key, second, other)
+	}
+	if since := readClosing(key, model.ProjectPublic); since != nil {
+		t.Fatalf("the non-owner's switch started closing %s at %s, want no closing state", key, since)
+	}
+	checkMembership(key, member.ID, false)
+
+	expectRefusal(t, "first switch "+key, switchPrivate(ownerCtx, key, by), http.StatusConflict, "DEVELOPER_BOX_TOKENS_LIVE", key, "counts 0 live")
 	if readClosing(key, model.ProjectPublic) == nil {
 		t.Fatal("the first switch did not commit the closing start time")
 	}
-	checkMembership(key, true)
+	checkMembership(key, by.ID, true)
 	if _, err := database.Pool.Exec(ctx, `update projects set closing_since = statement_timestamp() - interval '61 seconds' where key = $1`, key); err != nil {
 		t.Fatalf("age the closing state: %v", err)
 	}
 	live.Store(1)
-	expectRefusal(t, "switch "+key, switchPrivate(key), http.StatusConflict, "DEVELOPER_BOX_TOKENS_LIVE", key, "counts 1 live", expiry.Format(time.RFC3339))
+	expectRefusal(t, "switch with one live token", switchPrivate(ownerCtx, key, by), http.StatusConflict, "DEVELOPER_BOX_TOKENS_LIVE", key, "counts 1 live", expiry.Format(time.RFC3339))
 	unavailable.Store(true)
-	expectRefusal(t, "switch "+key, switchPrivate(key), http.StatusServiceUnavailable, "DEVELOPER_BOX_TOKENS_UNAVAILABLE", key)
-	if readClosing(key, model.ProjectPublic) == nil {
+	expectRefusal(t, "switch during broker outage", switchPrivate(ownerCtx, key, by), http.StatusServiceUnavailable, "DEVELOPER_BOX_TOKENS_UNAVAILABLE", key)
+	since := readClosing(key, model.ProjectPublic)
+	if since == nil {
 		t.Fatal("the broker outage cleared the closing state")
 	}
 	unavailable.Store(false)
 	live.Store(0)
-	response := switchPrivate(key)
+	restartClosing.Store(true)
+	expectRefusal(t, "switch after the closing state changed during the broker count", switchPrivate(ownerCtx, key, by), http.StatusConflict, "DEVELOPER_BOX_TOKENS_LIVE", "the closing state of "+key+" changed")
+	wantRestart := since.Add(time.Second)
+	if restarted := readClosing(key, model.ProjectPublic); restarted == nil || !restarted.Equal(wantRestart) {
+		t.Fatalf("the refused switch left closing_since for %s at %v, want the restarted closing time %s", key, restarted, wantRestart)
+	}
+
+	response := switchPrivate(ownerCtx, key, by)
 	if response.Code != http.StatusOK {
-		t.Fatalf("switch with zero live tokens and an aged closing state = %d %s, want 200", response.Code, response.Body.String())
+		t.Fatalf("retry of the restarted closing state with zero live tokens = %d %s, want 200", response.Code, response.Body.String())
 	}
 	project := decodeBody[model.ProjectAccess](t, response)
-	if project.Project != key || project.Visibility != model.ProjectPrivate || project.ClosingSince != nil || readClosing(key, model.ProjectPrivate) != nil {
-		t.Fatalf("the completed switch did not leave %s private with no closing state: %+v", key, project)
+	if project.Project != key || project.Visibility != model.ProjectPrivate || project.ClosingSince != nil {
+		t.Fatalf("the completed switch did not answer %s as private with no closing state: %+v", key, project)
 	}
-	checkMembership(key, true)
+	if since := readClosing(key, model.ProjectPrivate); since != nil {
+		t.Fatalf("the completed switch left closing_since for %s at %s, want null", key, since)
+	}
+	checkMembership(key, by.ID, true)
 
-	expectRefusal(t, "switch "+other, switchPrivate(other), http.StatusConflict, "DEVELOPER_BOX_TOKENS_LIVE")
-	checkMembership(other, true)
+	expectRefusal(t, "first switch "+other, switchPrivate(ownerCtx, other, by), http.StatusConflict, "DEVELOPER_BOX_TOKENS_LIVE")
+	checkMembership(other, by.ID, true)
 	if err := pgx.BeginFunc(ownerCtx, deps.Store.Pool, func(tx pgx.Tx) error {
 		_, _, err := access.SetVisibility(ownerCtx, tx, deps.Events, other, model.ProjectPublic, by)
 		return err
@@ -131,8 +166,8 @@ func TestSwitchRefusedWhileDevboxTokenLive(t *testing.T) {
 	if readClosing(other, model.ProjectPublic) != nil {
 		t.Fatal("setting the project public did not clear its closing state")
 	}
-	checkMembership(other, false)
-	if first, second := keyRequests.Load(), otherRequests.Load(); first != 4 || second != 1 {
-		t.Fatalf("the broker received %d count requests for %s and %d for %s, want 4 and 1", first, key, second, other)
+	checkMembership(other, by.ID, false)
+	if first, second := keyRequests.Load(), otherRequests.Load(); first != 5 || second != 1 {
+		t.Fatalf("the broker received %d count requests for %s and %d for %s, want 5 and 1", first, key, second, other)
 	}
 }
