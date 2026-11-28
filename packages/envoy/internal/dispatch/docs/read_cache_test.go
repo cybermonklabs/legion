@@ -370,7 +370,7 @@ func newReadCacheService(t *testing.T, database *store.Store, persistence Versio
 		Persistence: persistence,
 		Events:      events.NewBroker(),
 		Identity:    headerIdentity(database),
-		ServerURL:   "https://dispatch.example",
+		Origins:     testOrigins,
 		Settle:      time.Hour,
 	})
 	testcleanup.Add(t, func() {
@@ -567,6 +567,8 @@ func TestPanickingColdLoadFailsTheRoomAndRecovers(t *testing.T) {
 }
 
 func TestColdLoadTimeoutIsServiceUnavailable(t *testing.T) {
+	// Not parallel: it writes the package variable coldReadTimeout, 20 ms here, which bounds every
+	// cold read in the process.
 	database := storetest.Open(t)
 	persistence := &timeoutLoadStore{VersionedStore: NewPgVersioned(database), started: make(chan struct{}, 1)}
 	artifactID := createDocument(t, database, "before")

@@ -32,6 +32,7 @@ import (
 // which the runner leaves behind as another agent's, so key k's return found that claim holding
 // the other agent's session.
 func TestAKeyKeepsTheNameWhoseClaimHoldsItsSessionAfterItsRowsAreGone(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	engine := returnEngine()
 	apply := applyFacts(t, pool, engine)

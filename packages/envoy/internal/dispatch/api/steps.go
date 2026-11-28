@@ -1,10 +1,12 @@
 package api
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"net/http"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -55,37 +57,57 @@ const (
 // stepRecordInput is the body PUT /api/v1/issues/{key}/steps/{id} takes: the writer, and each
 // field of the run the write states. A field the body leaves out, or sends null or "", states
 // nothing, so the write leaves it to the write that knows it. A first write of a run names its
-// task, step, kind, role and generation. returned_to 0 is place 0 and states it
-// (workflowstore.StepWrite). The enum tags are the words of contracts' STEP_KINDS and
-// STEP_RESULTS, which a tag cannot name; TestTheStepRouteNamesContractsWords holds them to those.
+// task, step, kind, role and generation. returned_to 0 is place 0 and states it, and answers []
+// states a run whose agent made no call (workflowstore.StepWrite). The enum tags are the words of
+// contracts' STEP_KINDS and STEP_RESULTS, which a tag cannot name;
+// TestTheStepRouteNamesContractsWords holds them to those.
 type stepRecordInput struct {
-	Actor      *model.Actor `json:"actor"`
-	Task       *string      `json:"task"`
-	Step       *int         `json:"step"`
-	Kind       *string      `json:"kind" enum:"step,retro,merge"`
-	Role       *string      `json:"role"`
-	Type       *string      `json:"type"`
-	Agent      *string      `json:"agent"`
-	Session    *string      `json:"session"`
-	Model      *string      `json:"model"`
-	Generation *int64       `json:"generation"`
-	StartedAt  *time.Time   `json:"started_at"`
-	EndedAt    *time.Time   `json:"ended_at"`
-	Result     *string      `json:"result" enum:"passed,failed,stopped"`
-	ReturnedTo *int         `json:"returned_to"`
-	Report     *string      `json:"report"`
+	Actor      *model.Actor       `json:"actor"`
+	Task       *string            `json:"task"`
+	Step       *int               `json:"step"`
+	Kind       *string            `json:"kind" enum:"step,retro,merge"`
+	Role       *string            `json:"role"`
+	Type       *string            `json:"type"`
+	Agent      *string            `json:"agent"`
+	Session    *string            `json:"session"`
+	Model      *string            `json:"model"`
+	SetModel   *string            `json:"set_model"`
+	Answers    *[]stepAnswerInput `json:"answers"`
+	Generation *int64             `json:"generation"`
+	StartedAt  *time.Time         `json:"started_at"`
+	EndedAt    *time.Time         `json:"ended_at"`
+	Result     *string            `json:"result" enum:"passed,failed,stopped"`
+	ReturnedTo *int               `json:"returned_to"`
+	Report     *string            `json:"report"`
+}
+
+// stepAnswerInput is one entry of a step write's answers: a model that answered the run's agent
+// and its count of calls. It has the fields of workflowstore.StepAnswer and model.StepAnswer, so
+// an entry converts between the three. A field added to one of them alone fails the build rather
+// than being dropped on the way.
+type stepAnswerInput struct {
+	Model string `json:"model" required:"true"`
+	Calls int64  `json:"calls" required:"true"`
 }
 
 // write is the step write input states, each field as the body sent it: the fields the record
 // shares with the rating route's body, which adds the rating and its reason to it, and with the
 // experiment route's body, which adds the experiment and the variant.
 func (input stepRecordInput) write() workflowstore.StepWrite {
-	return workflowstore.StepWrite{
+	write := workflowstore.StepWrite{
 		Task: input.Task, Kind: input.Kind, Role: input.Role, Type: input.Type, Agent: input.Agent,
-		Session: input.Session, Model: input.Model, Result: input.Result, Report: input.Report,
-		Generation: input.Generation, Place: input.Step, ReturnedTo: input.ReturnedTo,
+		Session: input.Session, Model: input.Model, SetModel: input.SetModel, Result: input.Result,
+		Report: input.Report, Generation: input.Generation, Place: input.Step, ReturnedTo: input.ReturnedTo,
 		StartedAt: input.StartedAt, EndedAt: input.EndedAt,
 	}
+	if input.Answers != nil {
+		answers := make([]workflowstore.StepAnswer, len(*input.Answers))
+		for index, answer := range *input.Answers {
+			answers[index] = workflowstore.StepAnswer(answer)
+		}
+		write.Answers = &answers
+	}
+	return write
 }
 
 // stepRatingInput is the body PUT /api/v1/issues/{key}/steps/{id}/rating takes: the step write's
@@ -285,12 +307,15 @@ func (s *server) lockRecordedIssue(w http.ResponseWriter, r *http.Request, tx pg
 	return project, true
 }
 
-// listIssueSteps is every run of every step of one issue, task by task in the order of each
-// task's first run: GET /api/v1/issues/{key}/steps. A closed issue's runs read as an open one's,
-// and a key no issue carries answers as GET /api/v1/issues/{key} does, 404 NOT_FOUND, so a
-// mistyped key never reads as an issue Legion never ran. Only a read that finds no run looks for
-// the issue: the write reads the issue before it records a run (404 ISSUE_NOT_FOUND), and no issue
-// is ever deleted, so a read that finds a run has found its issue.
+// listIssueSteps is GET /api/v1/issues/{key}/steps: the tasks of the issue's newest plan
+// (workflowstore.NewestPlan), in the plan's order, each with the needs its node records (null
+// where the node recorded none), the steps the plan gives it and every run of them ([] where none
+// ran); then every other task with a run, in the order of each such task's first run. It reads the
+// plan node and the runs alone, and no document. A closed issue's runs read as an open one's, and a
+// key no issue carries answers as GET /api/v1/issues/{key} does, 404 NOT_FOUND, so a mistyped key
+// never reads as an issue Legion never ran. Only a read that finds no run looks for the issue: the
+// write reads the issue before it records a run (404 ISSUE_NOT_FOUND), and no issue is ever
+// deleted, so a read that finds a run has found its issue.
 func (s *server) listIssueSteps(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -313,8 +338,50 @@ func (s *server) listIssueSteps(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	plan, err := workflowstore.NewestPlan(r.Context(), s.deps.Store.Pool, key)
+	if err != nil {
+		s.writeHandlerError(w, err)
+		return
+	}
 	read := model.IssueSteps{Issue: key, Tasks: []model.StepTask{}}
 	tasks := map[string]int{}
+	if plan != nil {
+		// A planned step stands where the newest run of it stands among the records of the plan's
+		// own run of the issue (its generation): the runs come in the order they happened. A run is
+		// of the step only where it stands at the step's place with the step's role: a later version
+		// of the plan in force can put another step at a place where an earlier step already ran.
+		// A run names no agent key, so a step `role:key` is matched by its role, which this release
+		// names at most once in a task. Its state is a word of contracts' PLANNED_STEP_STATES, which
+		// PlannedStep.State's enum tag holds (TestTheStepRouteNamesContractsWords).
+		type stepOf struct {
+			task string
+			step int
+			role string
+		}
+		newest := map[stepOf]string{}
+		for _, step := range steps {
+			if step.Generation == plan.Generation && step.Kind == workflowstore.StepKindStep {
+				newest[stepOf{step.Task, step.Place, step.Role}] = step.Result
+			}
+		}
+		for _, task := range plan.Tasks {
+			tasks[task.ID] = len(read.Tasks)
+			planned := model.StepTask{Task: task.ID, Planned: make([]model.PlannedStep, len(task.Steps)), Steps: []model.StepRecord{}}
+			for index, name := range task.Steps {
+				role, _, _ := strings.Cut(name, ":")
+				state := contracts.PlannedStepNotStarted
+				if result, ran := newest[stepOf{task.ID, index + 1, role}]; ran {
+					state = cmp.Or(result, contracts.PlannedStepRunning)
+				}
+				planned.Planned[index] = model.PlannedStep{Step: index + 1, Name: name, State: state}
+			}
+			if task.Needs != nil {
+				needs := append([]string{}, (*task.Needs)...)
+				planned.Needs = &needs
+			}
+			read.Tasks = append(read.Tasks, planned)
+		}
+	}
 	for _, step := range steps {
 		index, known := tasks[step.Task]
 		if !known {
@@ -329,13 +396,20 @@ func (s *server) listIssueSteps(w http.ResponseWriter, r *http.Request) {
 
 // stepRecord is a run as the routes answer it: an absent ReturnedTo, an empty report, a nil Rating
 // and a nil Experiment are a run that has none, which the answer carries as null, the rating and
-// its reason both, and the experiment and the variant both; a return to place 0 carries 0.
+// its reason both, and the experiment and the variant both; a return to place 0 carries 0. Answers
+// the node does not hold are null, and an empty list of them is [].
 func stepRecord(step workflowstore.StepRead) model.StepRecord {
 	record := model.StepRecord{
 		ID: step.ID, Issue: step.Issue, Task: step.Task, Step: step.Place, Kind: step.Kind,
 		Role: step.Role, Type: step.Type, Agent: step.Agent, Session: step.Session, Model: step.Model,
-		Generation: step.Generation, Attempt: step.Attempt, StartedAt: step.StartedAt,
-		EndedAt: step.EndedAt, Result: step.Result, ReturnedTo: step.ReturnedTo,
+		SetModel: step.SetModel, Generation: step.Generation, Attempt: step.Attempt,
+		StartedAt: step.StartedAt, EndedAt: step.EndedAt, Result: step.Result, ReturnedTo: step.ReturnedTo,
+	}
+	if step.Answers != nil {
+		record.Answers = make([]model.StepAnswer, len(*step.Answers))
+		for index, answer := range *step.Answers {
+			record.Answers[index] = model.StepAnswer(answer)
+		}
 	}
 	if step.Report != "" {
 		report := step.Report

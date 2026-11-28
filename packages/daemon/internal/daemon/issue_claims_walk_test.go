@@ -32,6 +32,7 @@ func agentClaimToken(t *testing.T, issue string, agent claim.Agent) claim.Token 
 // the six roles' tokens finds `…-implementer` alone, and the start would go on while
 // `…-implementer-2` still works in the old tree's workspace.
 func TestAStartWaitsForAnAgentWhoseNameIsNoRoleStillRunningInTheOldTree(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
@@ -69,6 +70,7 @@ func TestAStartWaitsForAnAgentWhoseNameIsNoRoleStillRunningInTheOldTree(t *testi
 // that reads the issue's claims by the six roles' tokens finds only the retired `…-implementer`
 // and removes the workspace under `…-implementer-2`, which a re-admission resumes in it.
 func TestTheWorkspaceRemovalWaitsForEachClaim(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()

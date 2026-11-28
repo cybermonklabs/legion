@@ -31,6 +31,7 @@ type roleHoldersRead struct {
 // the same way; Dispatch names its session for the role implementer, so the read and the match can
 // pass.
 func TestASecondAgentOfOneRoleIsAHolderOfItsRoleOnDispatch(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		steps []string

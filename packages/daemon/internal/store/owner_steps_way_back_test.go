@@ -48,7 +48,7 @@ func ownerStepsWayBack(t *testing.T) string {
 // foreign key on issue_plans. A rollback undoes its newest migration first, so a rollback past
 // this release runs that migration's way back before ownerStepsWayBack, as its header and
 // docs/kubernetes.md say: the drop of issue_plans is refused while plan_roles stands.
-const planRolesMigration = "20261125114700_plan_roles.up.sql"
+const planRolesMigration = "20261128210001_plan_roles.up.sql"
 
 // runPlanRolesWayBack runs the way back the header of planRolesMigration carries, its psql block
 // (headerWayBackOf), on store, as an operator runs it before this release's block.

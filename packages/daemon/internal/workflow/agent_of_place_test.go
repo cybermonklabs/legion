@@ -19,6 +19,7 @@ import (
 // the retro, so the retro's start names another agent than the one whose claim it runs on, and
 // that claim starts in a new session.
 func TestTheAgentOfAPlaceIsOneAgentByItsNameAndByItsIdentity(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		words string
 		// named and id are the name and the identity of the retro's agent.

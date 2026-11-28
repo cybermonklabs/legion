@@ -122,6 +122,7 @@ type Runtime struct {
 	probes       []ProbeResult
 	failures     map[string]error
 	drift        map[claim.Token][]string
+	repository   map[claim.Token]string
 	gone         map[claim.Token]bool
 	issuePods    map[string]string
 	keptVolumes  map[string]time.Time
@@ -170,6 +171,8 @@ type Runtime struct {
 	holdProbe  func(runtime.Locator)
 	queue      []runtime.Observation
 	minted     int
+	// probesOf is the answers queued for the probes of one claim's locators alone (ScriptProbeOf).
+	probesOf map[claim.Token][]ProbeResult
 }
 
 // NewRuntime is a fake ready to record: no script, controller launched by the daemon, real time.
@@ -178,7 +181,9 @@ func NewRuntime() *Runtime {
 		Now:         time.Now,
 		failures:    map[string]error{},
 		drift:       map[claim.Token][]string{},
+		repository:  map[claim.Token]string{},
 		gone:        map[claim.Token]bool{},
+		probesOf:    map[claim.Token][]ProbeResult{},
 		issuePods:   map[string]string{},
 		keptVolumes: map[string]time.Time{},
 		sessions:    map[claim.Token]string{},
@@ -215,6 +220,15 @@ func (r *Runtime) ScriptProbe(results ...ProbeResult) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.probes = append(r.probes, results...)
+}
+
+// ScriptProbeOf queues answers to the probes of token's locators alone, one per call, in order. A
+// probe of that claim takes them before the shared queue (ScriptProbe). A probe of another claim
+// never takes them, so a test that ends one claim's process hands its answer to no other claim.
+func (r *Runtime) ScriptProbeOf(token claim.Token, results ...ProbeResult) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.probesOf[token] = append(r.probesOf[token], results...)
 }
 
 // Emit hands the sweep observations. They are queued, so a test may emit before `Observe` is
@@ -280,6 +294,22 @@ func (r *Runtime) ScriptPodGone(token claim.Token, gone bool) {
 		return
 	}
 	r.gone[token] = true
+}
+
+// ScriptPodRepository makes every later PodRepository of token's claim answer repo, as the
+// Sandbox runtime answers with the repository the pod's own workspace fetch names. A claim no
+// call named answers "", which is a runtime whose processes share no such place and a pod that
+// clones no repository; "" clears this claim's answer. A replacement does not move it: the pod
+// built in the replaced one's stead is built from the configuration the daemon holds now, so a
+// test that relaunches a role into that pod scripts the repository that pod was built from.
+func (r *Runtime) ScriptPodRepository(token claim.Token, repo string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if repo == "" {
+		delete(r.repository, token)
+		return
+	}
+	r.repository[token] = repo
 }
 
 // ScriptIssuePod makes every later IssuePod of issue answer pod, as the Sandbox runtime answers
@@ -669,16 +699,16 @@ func (r *Runtime) Probe(_ context.Context, loc runtime.Locator) (runtime.Observa
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.calls = append(r.calls, Call{Method: "Probe", Locator: loc})
-	kind, detail, outOfMemory := runtime.Alive, "", false
-	if len(r.probes) > 0 {
-		next := r.probes[0]
-		r.probes = r.probes[1:]
-		if next.Err != nil {
-			return runtime.Observation{}, next.Err
-		}
-		kind, detail, outOfMemory = next.Kind, next.Detail, next.OutOfMemory
+	next := ProbeResult{Kind: runtime.Alive}
+	if own := r.probesOf[loc.Claim]; len(own) > 0 {
+		next, r.probesOf[loc.Claim] = own[0], own[1:]
+	} else if len(r.probes) > 0 {
+		next, r.probes = r.probes[0], r.probes[1:]
 	}
-	return runtime.Observation{Locator: loc, Kind: kind, At: r.Now(), Detail: detail, OutOfMemory: outOfMemory}, nil
+	if next.Err != nil {
+		return runtime.Observation{}, next.Err
+	}
+	return runtime.Observation{Locator: loc, Kind: next.Kind, At: r.Now(), Detail: next.Detail, OutOfMemory: next.OutOfMemory}, nil
 }
 
 // Observe is the sweep. Every observation emitted, before or after this call, reaches the

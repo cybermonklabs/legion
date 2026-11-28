@@ -45,6 +45,7 @@ func deploymentRig(t *testing.T) *rig {
 // an overlay of a role the deployment defines is taken, the image probe is told it, and two
 // runtimes built in one process each keep their own list, so no package variable holds it.
 func TestTheRuntimeTakesADeploymentRolesOverlays(t *testing.T) {
+	t.Parallel()
 	withChecker := testOptions()
 	withChecker.RoleApps.Deployed = appauth.DeploymentApps{"checker": appauth.Review}
 	withChecker.RoleConfigFiles = map[claim.Role][]string{"checker": {"/etc/checker.yml"}}
@@ -78,6 +79,7 @@ func TestTheRuntimeTakesADeploymentRolesOverlays(t *testing.T) {
 // for each of the eight, each holding the gh files of the App its role acts as (the render path
 // writeLauncherSecrets, gitHubBundles, GitHubCredential, AppRoleFor).
 func TestANewIssuePodBindsEachRoleOfTheDeploymentWithItsApp(t *testing.T) {
+	t.Parallel()
 	g := deploymentRig(t)
 	loc := g.spawn(testSpec(t, deploymentImplementer, claim.RoleImplementer, testTree))
 	name := loc.Sandbox.Name
@@ -127,6 +129,7 @@ func TestANewIssuePodBindsEachRoleOfTheDeploymentWithItsApp(t *testing.T) {
 // The launcher of a role of the deployment is accepted on its issue's pod as one of Legion's is,
 // and a role neither Legion, the deployment nor the issue's plan defines is refused.
 func TestALauncherOfADeploymentRoleIsAccepted(t *testing.T) {
+	t.Parallel()
 	g := deploymentRig(t)
 	loc := g.spawn(testSpec(t, deploymentImplementer, claim.RoleImplementer, testTree))
 	name := loc.Sandbox.Name
@@ -147,6 +150,7 @@ func TestALauncherOfADeploymentRoleIsAccepted(t *testing.T) {
 }
 
 func TestALauncherOfADroppedRoleCanReconnectAndStop(t *testing.T) {
+	t.Parallel()
 	g := deploymentRig(t)
 	const checker claim.Role = "checker"
 	token, err := claim.NewToken(testProject, testTree, checker)
@@ -214,6 +218,7 @@ func (t generationTokens) ReadToken(_ context.Context, role appauth.AppRole, own
 // leaves implementer-2 on the lease its build wrote, which expires within the hour while its
 // claim works.
 func TestTheRefreshPassesOverADroppedRolesClaimAndRefreshesAPlanAgentsClaim(t *testing.T) {
+	t.Parallel()
 	const checker claim.Role = "checker"
 	first, second := "first", "second"
 	tokens := generationTokens{lease: new(atomic.Pointer[string])}
@@ -339,6 +344,7 @@ func (a *askedRoles) take() []claim.Role {
 // issue fails while the plan names the agent; a rule of the deployment's roles alone gives coder
 // no slot, and no sweep opens the update round a start of coder into the pod waits for.
 func TestAnAgentWhoseFirstStepsRoleNamesNoAppGetsNoSlotInTheBuildOrTheSweep(t *testing.T) {
+	t.Parallel()
 	const checker claim.Role = "checker"
 	g := newRig(t, nil,
 		withOptions(func(o *Options) { o.RoleApps.Deployed = appauth.DeploymentApps{"critic": appauth.Review} }),
@@ -390,6 +396,7 @@ func TestAnAgentWhoseFirstStepsRoleNamesNoAppGetsNoSlotInTheBuildOrTheSweep(t *t
 // the App of the stored claim's role, which is refused (appauth.ErrRoleNotDefined), and every
 // launch into a new pod of the issue fails while that claim is stored.
 func TestABuildWritesTheSlotOfAClaimWhoseRoleNamesNoAppAsOneNoClaimRunsIn(t *testing.T) {
+	t.Parallel()
 	const checker claim.Role = "checker"
 	reviewer, err := claim.NewToken(testProject, testTree, claim.RoleReviewer)
 	if err != nil {
@@ -459,6 +466,7 @@ func TestABuildWritesTheSlotOfAClaimWhoseRoleNamesNoAppAsOneNoClaimRunsIn(t *tes
 // rule for a stored claim that can never start (gitHubBundles) is never the launching claim's,
 // whose process would otherwise start as the checker holding the review App's lease.
 func TestALaunchOfAClaimWhoseRoleNamesNoAppIsRefusedNamingTheRole(t *testing.T) {
+	t.Parallel()
 	const checker claim.Role = "checker"
 	reviewer, err := claim.NewToken(testProject, testTree, claim.RoleReviewer)
 	if err != nil {
@@ -496,6 +504,7 @@ func TestALaunchOfAClaimWhoseRoleNamesNoAppIsRefusedNamingTheRole(t *testing.T) 
 // checker's process starting in a kept pod holding the lease its slot held before, an App the
 // deployment no longer gives that role.
 func TestALaunchOfAClaimWhoseRoleNamesNoAppIntoAKeptPodIsRefusedBeforeAnyStart(t *testing.T) {
+	t.Parallel()
 	const checker claim.Role = "checker"
 	dropped := appauth.DeploymentApps{"critic": appauth.Review}
 	t.Run("a pod built after the drop lacks the role", func(t *testing.T) {
@@ -575,6 +584,7 @@ func TestALaunchOfAClaimWhoseRoleNamesNoAppIntoAKeptPodIsRefusedBeforeAnyStart(t
 // own, and the bound of a launch counts the calls of every role of the runtime's issue pods: a
 // runtime with one role more than Legion's six has a bound longer by that role's calls.
 func TestAPodsLogAndBoundCountItsDeploymentsRoles(t *testing.T) {
+	t.Parallel()
 	roles := append(slices.Clone(claim.Roles), "checker")
 	if got := containerLines("checker: a\nlauncher: b\n", 10, roles); got != "launcher: b" {
 		t.Errorf("the launcher's own lines = %q, want %q", got, "launcher: b")
@@ -601,6 +611,7 @@ func TestAPodsLogAndBoundCountItsDeploymentsRoles(t *testing.T) {
 // agent of the role, `launcher-checker-2`, is warned of while the role exists and taken with no
 // warning once it does not (TestAnOperatorVolumeOfASlotsFormIsTakenAndOneOfARolesSlotRefused).
 func TestAnOperatorVolumeMayNotTakeADeploymentRolesVolumeName(t *testing.T) {
+	t.Parallel()
 	podOf := func(name string) Pod {
 		return Pod{Volumes: []corev1.Volume{{Name: name, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}}}}
 	}
@@ -629,6 +640,7 @@ func TestAnOperatorVolumeMayNotTakeADeploymentRolesVolumeName(t *testing.T) {
 // The launcher credential a runtime holds for a role of the deployment's Secret goes with its
 // Sandbox, as each of Legion's roles' does: no deleted Sandbox's role keeps a credential cached.
 func TestTheLauncherCredentialOfADeploymentRoleIsForgottenWithItsSandbox(t *testing.T) {
+	t.Parallel()
 	opts := testOptions()
 	opts.RoleApps.Deployed = appauth.DeploymentApps{"checker": appauth.Review}
 	r, err := configure(opts)
@@ -654,6 +666,7 @@ func TestTheLauncherCredentialOfADeploymentRoleIsForgottenWithItsSandbox(t *test
 // (deleteIssueSecrets over Runtime.issueRoles). The control is the same release with the loop over
 // Legion's six alone, which leaves the checker's and the critic's Secrets behind.
 func TestTheReleaseOfAKeptVolumeDeletesEachDeploymentRolesSecret(t *testing.T) {
+	t.Parallel()
 	g := newRig(t, nil,
 		withOptions(func(o *Options) {
 			o.RoleApps.Deployed = appauth.DeploymentApps{"checker": appauth.Implement, "critic": appauth.Review}
@@ -691,6 +704,7 @@ func TestTheReleaseOfAKeptVolumeDeletesEachDeploymentRolesSecret(t *testing.T) {
 // (deleteIssueSecrets over the stored template's roles, builtRoles, as well as Runtime.issueRoles).
 // The control is the loop over the runtime's roles alone, which leaves the checker's Secret behind.
 func TestTheReleaseOfAKeptVolumeDeletesTheSecretOfARoleTheDeploymentLost(t *testing.T) {
+	t.Parallel()
 	g := newRig(t, nil,
 		withOptions(func(o *Options) {
 			o.RoleApps.Deployed = appauth.DeploymentApps{"checker": appauth.Implement, "critic": appauth.Review}

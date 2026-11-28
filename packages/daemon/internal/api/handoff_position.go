@@ -7,6 +7,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
@@ -19,9 +20,12 @@ import (
 // (record.ImplementerCounts), which tells each implementing, testing, and reviewing pass from the
 // last — the place the task stands at and its steps, the issue's phases rows, the handoff record
 // the implementer last named for a file-backed phase (record.PhaseRow.LastHandoff), its pull
-// request record, nil while none is recorded, and its production check, nil while none was ever
+// request record, nil while none is recorded — the completion route judges the head a completion
+// names against it, and the owed route reads it in merging, where a merged pull request is what
+// finishes the phase (workflow.PhaseFinished) — and its production check, nil while none was ever
 // opened. The row a completion is held to is read from these once the entry its claim serves is
-// known (run).
+// known (run), and the row the owed route reads is the asking role's row where the task stands
+// (roleRow).
 type completionPosition struct {
 	issue          *record.Issue
 	treeGeneration uint64
@@ -34,6 +38,25 @@ type completionPosition struct {
 	lastHandoff    string
 	pullRequest    *record.PullRequest
 	check          *record.ProductionCheck
+}
+
+// merged is whether the position's phase is merging and its pull request is merged: the fact
+// that finishes merging, read by the rule workflow.PhaseFinished applies, since the merger
+// merges and a merged root then stands in merging until the rest of its tree leaves.
+func (p completionPosition) merged() bool {
+	return p.issue != nil && p.issue.Phase == phase.Merging &&
+		p.pullRequest != nil && p.pullRequest.State == record.PullRequestMerged
+}
+
+// roleRow is role's row where the task stands (record.PhaseRowAt): the row of the step role works
+// there, since a role that stands at two steps of a task has a row for each, and the role's one row
+// for an issue with no plan rows. The owed route reads from it the phase entry the role's current
+// phase is on (record.PhaseRow.Entry, 0 on a row no start has stamped), whether the row records its
+// completion of that phase (record.PhaseRow.Completed) and the claim it names while it runs a step
+// of the plan (record.PhaseRow.Claim, set with StepTask), the row the completion route holds a
+// completion of a role that works the issue's phase to (run).
+func (p completionPosition) roleRow(role claim.Role) record.PhaseRow {
+	return record.PhaseRowAt(p.rows, role, p.task, p.at, p.steps)
 }
 
 // completingRun is the run a completion of a role is of, read from its position: that run's row
@@ -63,9 +86,10 @@ func (p completionPosition) run(role claim.Role, entry int64, works bool) comple
 	return run
 }
 
-// handoffPosition reads key's position (completionPosition); an issue the workflow does not record
-// is a position with no issue and no error. The pull request is its row alone
-// (record.Store.PullRequestRow): the route reads its head and its state and writes nothing of it.
+// handoffPosition reads key's position (completionPosition) for the completing role or the role
+// asking what it owes; an issue the workflow does not record is a position with no issue and no
+// error. The pull request is its row alone (record.Store.PullRequestRow): each route reads its head
+// and its state and writes nothing of it.
 func (s *server) handoffPosition(ctx context.Context, key string) (completionPosition, error) {
 	var position completionPosition
 	err := store.TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead}, func(ctx context.Context, tx pgx.Tx) error {

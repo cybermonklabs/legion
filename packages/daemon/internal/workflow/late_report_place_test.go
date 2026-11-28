@@ -30,6 +30,7 @@ import (
 // (stoppedStepReported), refuses the checker's and answers nil for the linter's: the linter's own
 // place, step 2, is not where the task stopped (Walk.runPlace of the linter's row against Walk.Place).
 func TestALateReportOfAStoppedTaskIsTheStoppedStepsAlone(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	engine := deploymentEngine()
 	root := stepRoot(t, pool, phase.Step)
@@ -131,6 +132,7 @@ func TestALateReportOfAStoppedTaskIsTheStoppedStepsAlone(t *testing.T) {
 //
 // (b) The reviewer's report of step 4, the run the stop ended, is refused TASK_STOPPED as before.
 func TestARolesReportOfItsEarlierStepIsTakenAfterAStopAtItsLaterStep(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	engine := returnEngine()
 	root := stepRoot(t, pool, phase.Admitted)

@@ -175,7 +175,7 @@ func TestATaskWithNoStepsRunsTheDefaultSteps(t *testing.T) {
 		t.Fatalf("StepsOf(a task of a sub-owner) = %+v, want no step", got)
 	}
 	for _, attributes := range []map[string]string{nil, {"steps": ""}, {"steps": "  "}} {
-		p, err := FromBlocks("plan-md", 1, []Block{{ID: "a", Type: "plan_task", Attributes: attributes, Text: "Do the change."}})
+		p, err := FromBlocks("plan-md", planDocument, 1, []Block{{ID: "a", Type: "plan_task", Attributes: attributes, Text: "Do the change."}})
 		if err != nil {
 			t.Fatalf("FromBlocks(%v): %v", attributes, err)
 		}
@@ -195,21 +195,24 @@ func TestATaskWithNoStepsRunsTheDefaultSteps(t *testing.T) {
 }
 
 // FromBlocks reads each `plan_task` block as a task, in the document's order, with what each
-// attribute says; each `needs` and `part_of` value is kept whole, as the block writes it. Each
-// `plan_role` block is a role the plan defines, read whole: its name (the block's id), its type,
-// its model and its prompt (the block's text). Every other block is the document's prose and no
-// part of the plan.
+// attribute says: each `needs` word as the id of the task it names, and a word that names no task
+// of the plan kept whole in Unresolved. A block whose parent is a task with a sub-owner is a part
+// of that task, by its id, and each block's `parent` is kept whole as who its parent is
+// (ParentRef), a requirement of another document among them. Each `plan_role` block is a role the
+// plan defines, read whole: its name (the block's id), its type, its model and its prompt (the
+// block's text). Every other block is the document's prose and no part of the plan.
 func TestFromBlocksReadsTaskAndRoleBlocks(t *testing.T) {
-	p, err := FromBlocks("plan-md", 3, []Block{
+	p, err := FromBlocks("plan-md", planDocument, 3, []Block{
 		{ID: "intro", Type: "paragraph", Text: "Why the issue is split so."},
 		{ID: "d", Type: "plan_task", Attributes: map[string]string{
-			"needs":  "dispatch://ACME-1/artifact/plan-md#b-a dispatch://ACME-1/artifact/plan-md#b-c@v2",
+			"needs":  "dispatch://ACME-1/artifact/plan-md#b-f1 dispatch://ACME-1/artifact/plan-md#b-c@v2",
 			"serves": "dispatch://ACME-1/spec#b-r1",
 			"steps":  "implementer:cd reviewer:r",
+			"parent": "dispatch://ACME-1/spec#b-r1",
 		}, Text: "What task D does."},
 		{ID: "f", Type: "plan_task", Attributes: map[string]string{"owner": "architect"}, Text: "What this part must reach."},
 		{ID: "f1", Type: "plan_task", Attributes: map[string]string{
-			"part_of": "dispatch://ACME-1/artifact/plan-md#b-f", "steps": "implementer reviewer", "merges": "true",
+			"parent": "dispatch://ACME-1/artifact/plan-md#b-f", "steps": "implementer reviewer", "merges": "true",
 		}, Text: "What task F1 does."},
 		{ID: "prober", Type: RoleBlockType, Attributes: map[string]string{"type": "testing", "model": "listed-model"}, Text: "# Prober\n\nYou probe."},
 	})
@@ -219,10 +222,10 @@ func TestFromBlocksReadsTaskAndRoleBlocks(t *testing.T) {
 	want := Plan{ArtifactID: "plan-md", Version: 3, Roles: []PlanRole{
 		{Name: "prober", Type: "testing", Model: "listed-model", Prompt: "# Prober\n\nYou probe."},
 	}, Tasks: []Task{
-		{ID: "d", Needs: []string{"dispatch://ACME-1/artifact/plan-md#b-a", "dispatch://ACME-1/artifact/plan-md#b-c@v2"},
+		{ID: "d", Needs: []string{"f1"}, Unresolved: []string{"dispatch://ACME-1/artifact/plan-md#b-c@v2"}, ParentRef: "dispatch://ACME-1/spec#b-r1",
 			Steps: []Step{{Role: "implementer", Key: "cd"}, {Role: "reviewer", Key: "r"}}, Text: "What task D does."},
 		{ID: "f", Owner: "architect", Text: "What this part must reach."},
-		{ID: "f1", PartOf: "dispatch://ACME-1/artifact/plan-md#b-f", Merges: true,
+		{ID: "f1", PartOf: "f", ParentRef: "dispatch://ACME-1/artifact/plan-md#b-f", Merges: true,
 			Steps: []Step{{Role: "implementer"}, {Role: "reviewer"}}, Text: "What task F1 does."},
 	}}
 	if !reflect.DeepEqual(p, want) {
@@ -232,7 +235,7 @@ func TestFromBlocksReadsTaskAndRoleBlocks(t *testing.T) {
 	// `merges` is read by its presence: only the word false says the task does not merge, so a
 	// bare attribute is never read as a task that keeps its work back.
 	for value, want := range map[string]bool{"false": false, "": true, "true": true} {
-		p, err := FromBlocks("plan-md", 1, []Block{{ID: "a", Type: "plan_task", Attributes: map[string]string{"merges": value, "steps": "implementer"}}})
+		p, err := FromBlocks("plan-md", planDocument, 1, []Block{{ID: "a", Type: "plan_task", Attributes: map[string]string{"merges": value, "steps": "implementer"}}})
 		if err != nil || p.Tasks[0].Merges != want {
 			t.Fatalf("FromBlocks(merges=%q) = %+v, %v, want Merges %v", value, p.Tasks, err, want)
 		}
@@ -240,7 +243,7 @@ func TestFromBlocksReadsTaskAndRoleBlocks(t *testing.T) {
 
 	// The blocks FromBlocks cannot read at all: steps outside the grammar, a task or a role with
 	// no id, and one id on two blocks of the plan.
-	if _, err := FromBlocks("plan-md", 1, []Block{{ID: "a", Type: "plan_task", Attributes: map[string]string{"steps": "implementer Reviewer"}}}); err == nil ||
+	if _, err := FromBlocks("plan-md", planDocument, 1, []Block{{ID: "a", Type: "plan_task", Attributes: map[string]string{"steps": "implementer Reviewer"}}}); err == nil ||
 		!strings.Contains(err.Error(), "task a") || !strings.Contains(err.Error(), `"Reviewer"`) {
 		t.Fatalf("FromBlocks(steps outside the grammar) error = %v, want one naming task a and the word", err)
 	}
@@ -250,12 +253,12 @@ func TestFromBlocksReadsTaskAndRoleBlocks(t *testing.T) {
 		"two tasks, one id":         {{ID: "a", Type: "plan_task"}, {ID: "a", Type: "plan_task"}},
 		"a task and a role, one id": {{ID: "a", Type: "plan_task"}, {ID: "a", Type: RoleBlockType}},
 	} {
-		if p, err := FromBlocks("plan-md", 1, blocks); err == nil {
+		if p, err := FromBlocks("plan-md", planDocument, 1, blocks); err == nil {
 			t.Errorf("FromBlocks(%s) = %+v, want an error", name, p)
 		}
 	}
 	// A document with no task block is read, as a plan with no task, which Validate refuses.
-	if p, err := FromBlocks("plan-md", 1, []Block{{ID: "intro", Type: "paragraph", Text: "No task here."}}); err != nil || len(p.Tasks) != 0 {
+	if p, err := FromBlocks("plan-md", planDocument, 1, []Block{{ID: "intro", Type: "paragraph", Text: "No task here."}}); err != nil || len(p.Tasks) != 0 {
 		t.Fatalf("FromBlocks(no task block) = %+v, %v, want a plan with no task and no error", p, err)
 	}
 }
@@ -321,7 +324,7 @@ func TestAPlansRoleOverridesTheDeploymentForANameOfItsOwnAlone(t *testing.T) {
 	}
 }
 
-// MovesBackPairs is every pair MovePairs holds but the 13 no line of a task Supported takes makes
+// CanMoveBack holds every pair MovePairs holds but the 13 no line of a task Supported takes makes
 // as a move back, written out here rather than read from the checks: each step phase, step among
 // them, to retro or to merging, and retro to merging, since the retro and the merge end every
 // line, in that order. Among the 44: a move back of another order than today's
@@ -330,29 +333,13 @@ func TestAPlansRoleOverridesTheDeploymentForANameOfItsOwnAlone(t *testing.T) {
 // (implementing-reviewing, on implementer reviewer implementer), the merge's move back to the
 // retro, and the moves of a step of a role the deployment defines, which may stand before the
 // implementer or after it: step-implementing (implementer checker), implementing-step (checker
-// implementer) and step-step (implementer checker linter). CanMoveBack answers each pair as the
-// list holds it, and the list is a fresh slice.
-func TestMovesBackPairsAreTheMovesBackOfEveryLineSupportedTakes(t *testing.T) {
+// implementer) and step-step (implementer checker linter).
+func TestCanMoveBackHoldsTheMovesBackOfEveryLineSupportedTakes(t *testing.T) {
 	never := []string{
 		"planning-retro", "implementing-retro", "testing-retro", "reviewing-retro", "accepting-retro",
 		"planning-merging", "implementing-merging", "testing-merging", "reviewing-merging", "accepting-merging",
 		"retro-merging",
 		"step-retro", "step-merging",
-	}
-	var want []string
-	for _, pair := range phase.MovePairs() {
-		if !slices.Contains(never, pair) {
-			want = append(want, pair)
-		}
-	}
-	got := MovesBackPairs()
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("MovesBackPairs() = %q (%d), want %q (%d)", got, len(got), want, len(want))
-	}
-	for _, pair := range []string{"testing-reviewing", "planning-implementing", "merging-retro", "step-implementing", "implementing-step", "step-step"} {
-		if !slices.Contains(got, pair) {
-			t.Errorf("MovesBackPairs() leaves out %s", pair)
-		}
 	}
 	for _, pair := range phase.MovePairs() {
 		from, to, _ := phase.ParsePair(pair)
@@ -361,9 +348,11 @@ func TestMovesBackPairsAreTheMovesBackOfEveryLineSupportedTakes(t *testing.T) {
 			t.Errorf("CanMoveBack(%s, %s) = %t, want %t", from, to, can, fires)
 		}
 	}
-	got[0] = "rubbish"
-	if MovesBackPairs()[0] == "rubbish" {
-		t.Fatal("MovesBackPairs returned the stored slice, which a caller can overwrite")
+	for _, move := range [][2]phase.Phase{{phase.Testing, phase.Reviewing}, {phase.Planning, phase.Implementing}, {phase.Merging, phase.Retro},
+		{phase.Step, phase.Implementing}, {phase.Implementing, phase.Step}, {phase.Step, phase.Step}} {
+		if !CanMoveBack(move[0], move[1]) {
+			t.Errorf("CanMoveBack(%s, %s) = false, want a move back", move[0], move[1])
+		}
 	}
 }
 
@@ -408,24 +397,25 @@ func TestEachTakenTaskReadsTasksOfAtMostMostEnumeratedSteps(t *testing.T) {
 	}
 }
 
-// MovesBackPairs loses no pair to its bound: the pairs are finite, and the tasks of one step more
+// CanMoveBack loses no pair to its bound: the pairs are finite, and the tasks of one step more
 // than MostEnumeratedSteps make none that the tasks of at most MostEnumeratedSteps do not
-// (MostEnumeratedSteps says why), and MovesBackPairs is the pairs of those. The fault is a bound
-// one step too low: the tasks of at most two steps make 20 of the 44 pairs, implementing-reviewing
-// and testing-reviewing not among them, and the test then fails naming the 24 they lose.
-func TestMovesBackPairsLoseNoPairPastMostEnumeratedSteps(t *testing.T) {
-	at, past := movesBackPairsOf(MostEnumeratedSteps), movesBackPairsOf(MostEnumeratedSteps+1)
+// (MostEnumeratedSteps says why), and CanMoveBack's set is the pairs of those. The fault is a
+// bound one step too low: the tasks of at most two steps make 20 of the 44 pairs,
+// implementing-reviewing and testing-reviewing not among them, and the test then fails naming the
+// 24 they lose.
+func TestCanMoveBackLosesNoPairPastMostEnumeratedSteps(t *testing.T) {
+	at, past := movesBackOf(MostEnumeratedSteps), movesBackOf(MostEnumeratedSteps+1)
 	if !reflect.DeepEqual(at, past) {
 		var lost []string
-		for _, pair := range past {
-			if !slices.Contains(at, pair) {
+		for _, pair := range phase.MovePairs() {
+			if past[pair] && !at[pair] {
 				lost = append(lost, pair)
 			}
 		}
 		t.Fatalf("the tasks of at most %d steps make %d pairs, and those of at most %d make %d: the bound loses %q",
 			MostEnumeratedSteps, len(at), MostEnumeratedSteps+1, len(past), lost)
 	}
-	if got := MovesBackPairs(); !reflect.DeepEqual(got, at) {
-		t.Fatalf("MovesBackPairs() = %q, want the pairs of the tasks of at most %d steps, %q", got, MostEnumeratedSteps, at)
+	if got := movesBack(); !reflect.DeepEqual(got, at) {
+		t.Fatalf("CanMoveBack's set = %v, want the pairs of the tasks of at most %d steps, %v", got, MostEnumeratedSteps, at)
 	}
 }

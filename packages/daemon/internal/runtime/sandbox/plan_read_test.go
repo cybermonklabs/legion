@@ -18,6 +18,7 @@ var errPlanUnread = errors.New("the database is not answering")
 // claim's launch budget. The pod then lacks a slot the plan names, which its update round adds
 // once the plan reads again (slotsDrift). The fault: the launch failed for the plan's read alone.
 func TestALaunchWhosePlanCannotBeReadBuildsTheSlotsOfItsRolesAndItsOwn(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		token claim.Token
@@ -50,6 +51,7 @@ func TestALaunchWhosePlanCannotBeReadBuildsTheSlotsOfItsRolesAndItsOwn(t *testin
 // claim's PodDrift read the plan, and failed with it, so the sweep read the pod as unread and held
 // every round of the deployment for the outage.
 func TestAPodsDriftReadsNothingOfItsPlan(t *testing.T) {
+	t.Parallel()
 	g := newRig(t, nil, withPlanAgents(map[claim.Agent]claim.Role{"implementer-2": claim.RoleImplementer}))
 	loc := g.spawn(testSpec(t, deploymentImplementer, claim.RoleImplementer, testTree))
 	g.store.failPlan(errPlanUnread)
@@ -66,6 +68,7 @@ func TestAPodsDriftReadsNothingOfItsPlan(t *testing.T) {
 // plan that cannot be read is the error it answers: the sweep that asks it once for the issue's pod
 // then decides on the pod's other reasons.
 func TestAPodsPlanSlotsAreOneReadOfItsPlan(t *testing.T) {
+	t.Parallel()
 	g := newRig(t, nil, withPlanAgents(map[claim.Agent]claim.Role{"implementer-2": claim.RoleImplementer}))
 	loc := g.spawn(testSpec(t, deploymentImplementer, claim.RoleImplementer, testTree))
 	before := g.store.planReadCount()

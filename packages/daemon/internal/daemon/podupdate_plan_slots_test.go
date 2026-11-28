@@ -39,6 +39,7 @@ func (r *planSlotsRuntime) PodSlotsDrift(_ context.Context, k runtime.Known) ([]
 // podRead with the pod's other reasons, so an outage of the store neither holds a round that the
 // configuration opens nor reads the pod as unread, and the failed read is logged as a warning.
 func TestTheSweepReadsAnIssuesPlanSlotsOnceForItsPod(t *testing.T) {
+	t.Parallel()
 	const issue = "LEGION-208"
 	image := "image ghcr.io/cybermonklabs/legion-worker@sha256:old, now ghcr.io/cybermonklabs/legion-worker@sha256:new"
 	slotsReason := "slots architect, planner, implementer, tester, reviewer, merger, now architect, planner, implementer, tester, reviewer, merger, implementer-2"
@@ -64,12 +65,12 @@ func TestTheSweepReadsAnIssuesPlanSlotsOnceForItsPod(t *testing.T) {
 			var logs strings.Builder
 			s := &supervision{runtime: rt, log: slog.New(slog.NewTextHandler(&logs, nil))}
 
-			reasons, reading := s.groupDrift(context.Background(), issue, group)
-			if reading != podRead {
-				t.Fatalf("the reading = %d, want podRead (%d): the pod was read", reading, podRead)
+			drift := s.groupDrift(context.Background(), issue, group)
+			if drift.reading != podRead {
+				t.Fatalf("the reading = %d, want podRead (%d): the pod was read", drift.reading, podRead)
 			}
-			if !slices.Equal(reasons, tc.want) {
-				t.Errorf("the reasons = %q, want %q", reasons, tc.want)
+			if !slices.Equal(drift.reasons, tc.want) {
+				t.Errorf("the reasons = %q, want %q", drift.reasons, tc.want)
 			}
 			if !slices.Equal(rt.asked, []claim.Token{group[0].Token}) {
 				t.Errorf("the plan's slots were asked through %v, want once, through %s", rt.asked, group[0].Token)

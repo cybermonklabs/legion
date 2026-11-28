@@ -70,7 +70,7 @@ type KeyName struct {
 // and, since a version replaces the rows of each task it gives and so can leave no row that names
 // the key, the name the lasting record holds for it, and the name whose claim holds its session
 // (NameClaimsOf). That holds whatever release wrote the rows: a claim of a release before the
-// claim recorded its session's agent records, once 20261125114600 has run, the agent
+// claim recorded its session's agent records, once 20261128190001 has run, the agent
 // that ran on it last where that release kept its latest start, else the agent the rows gave its
 // name last, so where that agent is a key's, the name stays the key's after the last row that said
 // so is gone. Where the agent recorded is one with no key that the release before gave a key's name
@@ -97,7 +97,7 @@ type KeyName struct {
 //  3. Each step with no key takes the name of the latest earlier row of its task, place and role
 //     with no key, where that row holds one, unless pass 2 or an earlier step of this pass gave
 //     that name, or a key holds it. A row that holds no name gives none: the first form of
-//     20261124213820 left every row it found at the empty string, and a step named "" has no
+//     20261128145833 left every row it found at the empty string, and a step named "" has no
 //     claim token, so such a step is named by pass 4.
 //  4. Each agent still with no name, in the order of its first step, takes the role of that first
 //     step, cut to 32 bytes (claim.RoleAgentName), where no agent of steps has that name, no key

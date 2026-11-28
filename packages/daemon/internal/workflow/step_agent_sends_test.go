@@ -28,6 +28,7 @@ import (
 // session it holds. The fault there: the start names step 3's agent on step 1's claim, which would
 // start step 3's agent in a new session on a claim that is not its own.
 func TestARetryAndAnOwedEntryNameTheAgentOfTheStepWhereTheIssueStands(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		send func(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, row record.PhaseRow)

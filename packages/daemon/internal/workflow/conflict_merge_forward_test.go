@@ -82,6 +82,18 @@ func confirmsConflict(t *testing.T, pool *pgxpool.Pool, rules *record.BaseRules)
 	applyRefusingNothing(t, pool, readsAfter(conflictConfirmWait), conflictingRead(rules))
 }
 
+// approvesAsTheReviewer is the reviewer's own approval of head with review id id, submitted at
+// submitted and applied by engine: a review of the review App whose Legion footer names head and
+// the session the reviewer's claim records, which it seeds (seedClaimSession). The reviewer of
+// these tests approves and does not complete, and only its own approval ends a round with no
+// completion: a person's waits for the completion (reviewRound).
+func approvesAsTheReviewer(t *testing.T, pool *pgxpool.Pool, engine *Engine, id int64, head string, submitted time.Time) {
+	t.Helper()
+	seedClaimSession(t, pool, reviewClaim, "ses-reviewer")
+	applyRefusingNothing(t, pool, engine, intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: id, State: "approved",
+		CommitID: head, HeadSHA: head, Author: testReviewApp, Body: reviewBody("ship it", head), SubmittedAt: submitted})
+}
+
 // mergeForwardMessages is every merge-forward message the outbox holds, in the order written, each
 // decoded as the outbox decodes it (queuedRows).
 func mergeForwardMessages(t *testing.T, pool *pgxpool.Pool) []record.MergeForwardMessage {
@@ -112,6 +124,7 @@ func seededClaim(t *testing.T, role claim.Role) claim.Token {
 // implementer's and the tester's steps is told once, by the ask: addressRoles names each claim
 // once.)
 func TestAMergeForwardMessageNamesTheClaimOfItsRolesStep(t *testing.T) {
+	t.Parallel()
 	implementer := claim.Token(token(t, "LEGION-208", claim.RoleImplementer))
 	keyB := claim.Token(token(t, "LEGION-208", claim.RoleReviewer))
 	for _, tc := range []struct {
@@ -207,6 +220,102 @@ func TestAMergeForwardAsksTheAgentOfTheTasksImplementationStep(t *testing.T) {
 			confirmsConflict(t, pool, &record.BaseRules{Required: []string{"ci"}})
 			if got := mergeForwardMessages(t, pool); !reflect.DeepEqual(got, tc.want) {
 				t.Fatalf("merge-forward messages %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}
+
+// One agent that works two steps gets each message no other message to it covers
+// (dispatch://INFRA-4112 R5). In the plan `implementer reviewer:a tester:a` key a's agent,
+// `…-reviewer`, ran the reviewer's step and runs the tester's, and a merge forward lands while the
+// issue is in testing, after the reviewer's step: the landed tells the tester to go on with its
+// step at the new head, and the review asks the reviewer to approve that head or request changes,
+// with no completion. Neither covers the other, so the one claim of key a gets both, the review
+// naming the head the merge left, and the record of the pull request keeps that the review was
+// asked (ReviewAsked), which holds the merger's merge to the reviewer's approval. The control is
+// the plan `implementer reviewer tester`, whose tester's claim gets the landed and whose
+// reviewer's claim gets the review.
+func TestTheAgentOfAKeyIsAskedToReviewAMergeThatLandsWhileItTests(t *testing.T) {
+	t.Parallel()
+	keyA := seededClaim(t, claim.RoleReviewer)
+	for _, tc := range []struct {
+		name             string
+		steps            []string
+		reviewer, tester claim.Token
+	}{
+		{name: "key a's agent on the reviewer's and the tester's steps", steps: []string{"implementer", "reviewer:a", "tester:a"},
+			reviewer: keyA, tester: keyA},
+		{name: "control: the reviewer and the tester on steps of no key", steps: []string{"implementer", "reviewer", "tester"},
+			reviewer: seededClaim(t, claim.RoleReviewer), tester: seededClaim(t, claim.RoleTester)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := plannedConflictIssue(t, phase.Testing, settledGreen("lint"), tc.steps...)
+			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: tc.reviewer, StepTask: "a", StepPlace: 2, Entry: 1})
+			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleTester, Claim: tc.tester, StepTask: "a", StepPlace: 3, Entry: 1})
+			confirmsConflict(t, pool, &record.BaseRules{Required: []string{"ci"}})
+			asked := len(mergeForwardMessages(t, pool))
+			landsMergeForward(t, pool)
+
+			landing := func(role claim.Role, token claim.Token, step record.MergeForwardStep) record.MergeForwardMessage {
+				return record.MergeForwardMessage{Role: role, Claim: token, Step: step, Head: conflictHead, Landed: forwardHead, Base: "main",
+					Phase: phase.Testing, PullRequest: 42, Why: record.ConflictCheckNotGreen}
+			}
+			want := []record.MergeForwardMessage{landing(claim.RoleTester, tc.tester, record.MergeForwardLanded),
+				landing(claim.RoleReviewer, tc.reviewer, record.MergeForwardReview)}
+			mf := recordedPR(t, pool, "LEGION-208").MergeForward
+			if got := mergeForwardMessages(t, pool)[asked:]; !reflect.DeepEqual(got, want) {
+				t.Errorf("the landing queued %+v while the record's merge forward is %+v, want %+v: the tester's claim told the head that landed and the reviewer's claim asked to review it",
+					got, mf, want)
+			}
+			if mf == nil || mf.Landed != forwardHead || !mf.ReviewAsked {
+				t.Errorf("the record's merge forward = %+v, want it landed at %s with the review asked", mf, forwardHead)
+			}
+		})
+	}
+}
+
+// One agent asked to merge the base forward is never held for that merge, and each launch of it is
+// asked again while the merge is owed (dispatch://INFRA-4112 R5). In the plan `implementer:a
+// tester:a` key a's agent, `…-implementer`, ran the implementer's step and runs the tester's, so the
+// ask of the implementer made in testing reaches its claim, and the tester's hold, which tells the
+// tester to stop writing while the implementer merges, does not: the ask covers it (mergeForward).
+// The ask is delivered to the claim's launch 1, and the ready of its launch 2 names the role of its
+// step now, the tester. That launch may run a fresh session, which holds no earlier message, so it
+// is asked the merge again (askAgainAtLaunch) and held by nothing (holdSentWorker): a hold would
+// have it wait for a merge that is its own to make. The control is `implementer tester`, whose
+// tester's launch 2 is held, and asked nothing.
+func TestAKeyedAgentAskedToMergeIsAskedAgainAtItsNextLaunchAndNeverHeld(t *testing.T) {
+	t.Parallel()
+	why := record.ConflictCheckNotGreen
+	implementer := seededClaim(t, claim.RoleImplementer)
+	for _, tc := range []struct {
+		name   string
+		steps  []string
+		tester claim.Token
+		// asked is what the confirmed conflict queues, and again what the ready of launch 2 of the
+		// tester's step's claim queues.
+		asked, again []record.MergeForwardMessage
+	}{
+		{name: "key a's agent on the implementer's and the tester's steps", steps: []string{"implementer:a", "tester:a"}, tester: implementer,
+			asked: []record.MergeForwardMessage{implementerAsked(t, phase.Testing, why)},
+			again: []record.MergeForwardMessage{sentAgain(implementerAsked(t, phase.Testing, why), 2)}},
+		{name: "control: the tester on a step of no key", steps: []string{"implementer", "tester"}, tester: seededClaim(t, claim.RoleTester),
+			asked: []record.MergeForwardMessage{implementerAsked(t, phase.Testing, why), heldIn(t, claim.RoleTester, phase.Testing, why)},
+			again: []record.MergeForwardMessage{heldIn(t, claim.RoleTester, phase.Testing, why)}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := plannedConflictIssue(t, phase.Testing, settledGreen("lint"), tc.steps...)
+			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: implementer, StepTask: "a", StepPlace: 1, Entry: 1})
+			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleTester, Claim: tc.tester, StepTask: "a", StepPlace: 2, Entry: 1})
+			confirmsConflict(t, pool, &record.BaseRules{Required: []string{"ci"}})
+			if got := mergeForwardMessages(t, pool); !reflect.DeepEqual(got, tc.asked) {
+				t.Fatalf("the confirmed conflict queued %+v, want %+v", got, tc.asked)
+			}
+			asksDelivered(t, pool, 1)
+			before := len(mergeForwardMessages(t, pool))
+			applyRefusingNothing(t, pool, readsAfter(2*time.Minute), intake.ClaimReady{Issue: "LEGION-208", Role: claim.RoleTester, Launch: 2})
+			if got := mergeForwardMessages(t, pool)[before:]; !reflect.DeepEqual(got, tc.again) {
+				t.Errorf("the ready of launch 2 of the tester's step's claim queued %+v, want %+v", got, tc.again)
 			}
 		})
 	}
@@ -598,7 +707,7 @@ func TestAConflictPastTheReviewIsTheMergersToMergeForward(t *testing.T) {
 // so reads as the implementer's (record.MergeForward.Asked) - stays the implementer's: a later
 // confirmed read asks nobody, and its rows, the implementer's ask and the merger's hold, are still
 // delivered. An ask of the implementer made before the review that has not landed when the issue
-// moves into merging stays the implementer's too: the move holds the merger (holdMerger) rather
+// moves into merging stays the implementer's too: the move holds the merger (holdStartedWorker) rather
 // than asking it, and once the implementer's merge lands the merger is told the new head and the
 // reviewer is asked to read it.
 func TestAnAskOfTheImplementerThatHasNotLandedKeepsItsMergeIntoMerging(t *testing.T) {
@@ -690,8 +799,7 @@ func TestAConflictAfterTheReviewLandsThroughTheMerger(t *testing.T) {
 		}
 	}
 
-	apply(2*time.Minute, intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 1, State: "approved", CommitID: conflictHead,
-		HeadSHA: conflictHead, Author: "a-writer", AuthorCanWrite: true, Body: "ship it", SubmittedAt: firstConflictRead.Add(2 * time.Minute)})
+	approvesAsTheReviewer(t, pool, readsAfter(2*time.Minute), 1, conflictHead, firstConflictRead.Add(2*time.Minute))
 	nothingAskedIn(phase.Accepting)
 	// The architect's sign-off names the claim, the generation and the run of accepting its route
 	// read, which the workflow judges again (rootsSignOff).
@@ -877,9 +985,7 @@ func TestAConflictIsActedOnOnlyWhenNeeded(t *testing.T) {
 		pool := seedConflictIssue(t, phase.Reviewing, "needs_review", settledGreen("ci", "pr-title"))
 		confirmsConflict(t, pool, every)
 		assertNothingActed(t, pool, phase.Reviewing)
-		applyRefusingNothing(t, pool, readsAfter(2*time.Minute), intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 1,
-			State: "approved", CommitID: conflictHead, HeadSHA: conflictHead, Author: "a-writer", AuthorCanWrite: true, Body: "ship it",
-			SubmittedAt: firstConflictRead.Add(2 * time.Minute)})
+		approvesAsTheReviewer(t, pool, readsAfter(2*time.Minute), 1, conflictHead, firstConflictRead.Add(2*time.Minute))
 		if got := issuePhase(t, pool); got != phase.Accepting {
 			t.Fatalf("after the approval the issue is in %s, want accepting: an approval of a conflicting head ends its round", got)
 		}
@@ -1641,8 +1747,9 @@ func TestAConflictKeepsPhaseSendsARetroCompletionAtAReplacedHeadToTheCurrentHead
 // asks it again only at a head the record holds in a confirmed conflict (mergeForwardOnEntry).
 // When the head a first merge forward left conflicts in its turn and is asked of again in
 // implementing, a MERGEABLE read of that head releases the conflict, and the implementer completes
-// at it without the merge, the move into testing asks nothing: the ask of implementing stands, and
-// no hold reached the tester. So the tester's completion naming no head is refused
+// at it without the merge, the move into testing asks nothing: the ask of implementing no longer
+// stands, so the implementer is told once that it is withdrawn (withdrawUnowed), and no hold
+// reached the tester. So the tester's completion naming no head is refused
 // HANDOFF_HEAD_MERGED_FORWARD (dispatch://INFRA-4374 R1) and sent to do the phase's work at the
 // head the pull request stands at, never to wait for the landed message of an ask whose hold it
 // was not sent. It records and moves nothing.

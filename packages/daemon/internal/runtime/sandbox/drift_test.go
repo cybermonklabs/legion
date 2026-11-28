@@ -804,6 +804,39 @@ func TestPodDriftIsNothingForTheControllersPod(t *testing.T) {
 	}
 }
 
+// PodRepository is the repository the pod's own workspace fetch clones, which is the repository
+// its launch named: the one every role in that pod works, and the owner whose gh directories and
+// token the pod holds, until the pod is replaced. The daemon reads it against the issue's record
+// and replaces a pod the record has moved away from (internal/daemon's groupDrift), so what is
+// read here is the pod's statement and nothing else.
+//
+// The controller's pod clones no repository and answers "", as does a claim that records no
+// process: an unknown, which says nothing about what anything was built from.
+func TestPodRepositoryIsWhatThePodsWorkspaceFetchClones(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil)
+	worker := workerSpec(t)
+	loc := g.spawn(worker)
+	repositoryOf := func(k runtime.Known) string {
+		t.Helper()
+		repo, err := g.r.PodRepository(g.ctx, k)
+		if err != nil {
+			t.Fatalf("PodRepository %s: %v", k.Claim, err)
+		}
+		return repo
+	}
+	if got, want := repositoryOf(runtime.Known{Claim: loc.Claim, Locator: &loc}), worker.Repository.String(); got != want {
+		t.Errorf("PodRepository = %q, want %q: the pod was built from the repository its launch named", got, want)
+	}
+	if got := repositoryOf(runtime.Known{Claim: workerToken}); got != "" {
+		t.Errorf("PodRepository of a claim running nowhere = %q, want nothing", got)
+	}
+	controller := g.spawn(controllerSpec(t))
+	if got := repositoryOf(runtime.Known{Claim: controller.Claim, Locator: &controller}); got != "" {
+		t.Errorf("PodRepository of the controller's pod = %q, want nothing: it clones no repository", got)
+	}
+}
+
 // The pod the locator records not being there is said, and never read as a pod that has drifted
 // from nothing: a Sandbox gone and a pod that is not the one the locator records each answer
 // runtime.ErrPodGone, however far the configuration has moved. The daemon's round turns on the
@@ -1368,6 +1401,7 @@ func slotsDriftOf(t *testing.T, ctx context.Context, r *Runtime, loc runtime.Loc
 // the start of that agent, which waits for a pod with its slot, is not left to wait for ever. A pod
 // that holds a slot the plan no longer names does not drift for it: it runs every agent there is.
 func TestAPodThatLacksASlotOfItsPlanDrifts(t *testing.T) {
+	t.Parallel()
 	want := "slots architect, planner, implementer, tester, reviewer, merger, now architect, planner, implementer, tester, reviewer, merger, implementer-2"
 	g := newRig(t, nil, withPlanAgents(map[claim.Agent]claim.Role{"implementer": claim.RoleImplementer, "reviewer": claim.RoleReviewer}))
 	loc := g.spawn(testSpec(t, deploymentImplementer, claim.RoleImplementer, testTree))
@@ -1397,6 +1431,7 @@ func TestAPodThatLacksASlotOfItsPlanDrifts(t *testing.T) {
 // came back as a reason, and a sweep with no round open could open a new round over a pod being
 // deleted.
 func TestAPodUnderASuspendedSandboxDoesNotDriftOnItsSlots(t *testing.T) {
+	t.Parallel()
 	g := newRig(t, nil, withPlanAgents(map[claim.Agent]claim.Role{"implementer": claim.RoleImplementer, "reviewer": claim.RoleReviewer}))
 	// The pod of a suspended Sandbox stays terminating, which is the window the reading below is
 	// taken in: the suspension has landed and the pod has not ended.
@@ -1434,6 +1469,7 @@ func TestAPodUnderASuspendedSandboxDoesNotDriftOnItsSlots(t *testing.T) {
 // round builds after the plan named the slot is the pod the round was for, and it is not replaced
 // again. The fault: every sweep replaces a pod that holds every slot its plan names.
 func TestAPodBuiltWithTheSlotsOfItsPlanDoesNotDrift(t *testing.T) {
+	t.Parallel()
 	agents := map[claim.Agent]claim.Role{"implementer": claim.RoleImplementer, "reviewer": claim.RoleReviewer, "implementer-2": claim.RoleImplementer}
 	g := newRig(t, nil, withPlanAgents(agents))
 	loc := g.spawn(testSpec(t, deploymentImplementer, claim.RoleImplementer, testTree))

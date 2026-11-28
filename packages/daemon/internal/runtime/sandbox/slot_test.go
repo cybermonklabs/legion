@@ -34,6 +34,7 @@ import (
 // (PodVolumeWarnings). A name no agent can take, such as `gh-cache`, stays the operator's, with no
 // warning.
 func TestAnOperatorVolumeOfASlotsFormIsTakenAndOneOfARolesSlotRefused(t *testing.T) {
+	t.Parallel()
 	// long is a role the deployment defines, of the grammar's full 32 bytes: its numbered agents
 	// take the role cut to fit.
 	long := strings.Repeat("r", 32)
@@ -97,6 +98,7 @@ func withPlanAgents(agents map[claim.Agent]claim.Role) rigOption {
 // hello of that slot is taken as the claim `…-implementer-2`. A plan whose names are all roles
 // builds the pod a plan of no agents builds, byte for byte.
 func TestAnIssuePodHasASlotForEachAgentNameOfItsPlan(t *testing.T) {
+	t.Parallel()
 	g := newRig(t, nil, withPlanAgents(map[claim.Agent]claim.Role{
 		"implementer": claim.RoleImplementer, "reviewer": claim.RoleReviewer, "implementer-2": claim.RoleImplementer,
 	}))
@@ -156,6 +158,7 @@ func TestAnIssuePodHasASlotForEachAgentNameOfItsPlan(t *testing.T) {
 // there and log a failure at each tick; the stand-in here renders a bundle for any role it is asked
 // for, named by that role, so such a refresh would show in the slot's files.
 func TestTheRefreshOfAPlanSlotWaitsForAClaimOfItsAgent(t *testing.T) {
+	t.Parallel()
 	var lease atomic.Pointer[string]
 	first, second := "first", "second"
 	lease.Store(&first)
@@ -241,6 +244,7 @@ func TestTheRefreshOfAPlanSlotWaitsForAClaimOfItsAgent(t *testing.T) {
 // claim of that agent is stored, the slot holds the App of the claim's role, as runtime.SlotRole
 // gives it: the implement App's for a claim of the implementer.
 func TestASlotWithNoClaimHoldsTheAppOfItsNameOnlyWhereItsNameIsARole(t *testing.T) {
+	t.Parallel()
 	g := newRig(t, nil, withPlanAgents(map[claim.Agent]claim.Role{"implementer-2": claim.RoleImplementer}))
 	sandbox := SandboxName(secondImplementer)
 	held := map[slotKey]slotHolder{}
@@ -271,6 +275,7 @@ func TestASlotWithNoClaimHoldsTheAppOfItsNameOnlyWhereItsNameIsARole(t *testing.
 // Sandbox, as each role's does, and the Secret of another Sandbox whose name begins with the
 // forgotten one's stays held.
 func TestTheLauncherCredentialOfAPlanSlotIsForgottenWithItsSandbox(t *testing.T) {
+	t.Parallel()
 	r, err := configure(testOptions())
 	if err != nil {
 		t.Fatal(err)
@@ -300,6 +305,7 @@ func TestTheLauncherCredentialOfAPlanSlotIsForgottenWithItsSandbox(t *testing.T)
 // generation is under its name, never under a role read off the token, so an address that moved
 // since that generation started is observed.
 func TestALocatorOfANameThatIsNoRoleIsAnIssuePodsAndIsObserved(t *testing.T) {
+	t.Parallel()
 	issue, _, ok := workerToken.Cut()
 	if !ok {
 		t.Fatalf("Cut(%s) names no issue", workerToken)
@@ -399,6 +405,7 @@ func TestALocatorOfANameThatIsNoRoleIsAnIssuePodsAndIsObserved(t *testing.T) {
 // App's token. A slot picked by the role would put both agents in one slot, where the second's
 // start takes the first's state home and address record from under it.
 func TestTwoAgentsOfOneRoleRunAtOneTimeInTwoSlots(t *testing.T) {
+	t.Parallel()
 	g := newRig(t, nil, withPlanAgents(map[claim.Agent]claim.Role{
 		"implementer": claim.RoleImplementer, "implementer-2": claim.RoleImplementer,
 	}))

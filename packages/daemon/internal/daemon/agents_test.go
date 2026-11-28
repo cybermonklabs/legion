@@ -53,10 +53,12 @@ func launchSpecsOf(rt *fake.Runtime, token claim.Token) []runtime.SpawnSpec {
 func sessionFile(c *stepClaimant) string { return "/sessions/" + c.session + ".jsonl" }
 
 // relaunchedAs is c's pane coming up in the launch the daemon makes of its claim after before
-// launches of it: the launch must run role and resume c's session. The earlier process's pane is
-// gone, as a relaunch ends it, so its stream closes; the new pane says hello with the launch's boot
-// token once the daemon has let the old stream go (helloAcked), registers in that same session and
-// says ready, as the plugin does. The claimant then works role. It answers the launch's spec.
+// launches of it: the launch must run role and resume c's session, by its file and by its id, the
+// id a Sandbox launch resumes an Oh My Pi role by (runtime.SpawnSpec.ResumeSessionID). The earlier
+// process's pane is gone, as a relaunch ends it, so its stream closes; the new pane says hello with
+// the launch's boot token once the daemon has let the old stream go (helloAcked), registers in that
+// same session and says ready, as the plugin does. The claimant then works role. It answers the
+// launch's spec.
 func (r *ownerStepsRig) relaunchedAs(c *stepClaimant, before int, role claim.Role) runtime.SpawnSpec {
 	t := r.t
 	t.Helper()
@@ -64,9 +66,9 @@ func (r *ownerStepsRig) relaunchedAs(c *stepClaimant, before int, role claim.Rol
 		return len(launchSpecsOf(r.rt, c.token)) > before
 	})
 	launch := lastLaunch(t, r.rt, c.token)
-	if launch.Role != role || launch.ResumeSessionFile != sessionFile(c) {
-		t.Fatalf("the daemon relaunched %s as %s resuming %q, want it as %s resuming %s, its own session", c.token, launch.Role,
-			launch.ResumeSessionFile, role, sessionFile(c))
+	if launch.Role != role || launch.ResumeSessionFile != sessionFile(c) || launch.ResumeSessionID != c.session {
+		t.Fatalf("the daemon relaunched %s as %s resuming %q by the session id %q, want it as %s resuming %s by the session id %s, its own session",
+			c.token, launch.Role, launch.ResumeSessionFile, launch.ResumeSessionID, role, sessionFile(c), c.session)
 	}
 	c.mu.Lock()
 	old := c.sh
@@ -354,7 +356,7 @@ func (r *ownerStepsRig) entryRose(c *stepClaimant, entered, before claim.Role) {
 // resume, whose way back also puts back one open resume per role, and the name of each step's
 // agent, so its plan rows name no agent, as that release wrote them. This release then boots,
 // migrates the key, the columns and the indexes again, the column naming each step for its role
-// (20261124213820), and the issue reaches done with the claims `…-implementer` and `…-reviewer` of
+// (20261128145833), and the issue reaches done with the claims `…-implementer` and `…-reviewer` of
 // its steps and no other.
 func TestAnIssueThatRanUnderTheReleaseBeforeKeepsItsClaims(t *testing.T) {
 	t.Parallel()
@@ -551,6 +553,7 @@ func roleTwiceHolds(r *ownerStepsRig, records []stepRecordRead) error {
 // retro, which the agent of the task's last implementer's step runs, is `…-implementer-2`'s. The
 // step records say the same: three agents, each in a session of its own.
 func TestASecondAgentOfOneRoleRunsInASessionOfItsOwn(t *testing.T) {
+	t.Parallel()
 	r := newAgentsRig(t)
 	if err := secondAgentHolds(r, r.walkSecondAgent(secondAgentPlan)); err != nil {
 		t.Fatal(err)
@@ -680,15 +683,17 @@ func keyBHolds(r *ownerStepsRig, records []stepRecordRead) error {
 }
 
 // reviewReported is the reviewer taking its task, writing its handoff record of the word review and
-// completing, as a reviewer reports its round, and then a person submitting state on the walk's pull
-// request (publishReview); the issue then reaches next. The completion stands before the review, so
-// the reviewer's row holds its report when the review moves the task on.
+// completing at the head it read, as a reviewer reports its round, and then a person submitting
+// state on the walk's pull request at that head (publishReview); the issue then reaches next. The
+// completion stands before the review, so the reviewer's row holds its report when the review moves
+// the task on, and it names the head a person's approval names, which a person's approval ends the
+// round only beside (workflow's reviewRound).
 func (r *stepRecordsRig) reviewReported(state string, next phase.Phase) {
 	t := r.t
 	t.Helper()
 	c := r.worker(claim.RoleReviewer)
 	c.take()
-	req := api.HandoffCompleteRequest{Summary: "reviewed"}
+	req := api.HandoffCompleteRequest{Summary: "reviewed", Commit: stepRecordsHead}
 	req.HandoffID, req.HandoffVersion = r.writeHandoff(c.session, "review")
 	if status, body := r.complete(c, req); status != http.StatusOK {
 		t.Fatalf("the reviewer's completion = %d %s, want 200", status, body)

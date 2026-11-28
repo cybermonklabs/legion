@@ -47,8 +47,8 @@ func TestTheRigsArchitectPromptIsTheDaemons(t *testing.T) {
 			{Name: "critic", Type: stepplan.TypeReview},
 		},
 		productionCheck: claim.RoleTester,
-		repository: func(context.Context, string) (ghrepo.Repository, string, error) {
-			return ghrepo.MustParse("example/widgets"), "trunk", nil
+		repository: func(context.Context, string) (launchRepository, error) {
+			return launchRepository{Repo: ghrepo.MustParse("example/widgets"), DefaultBranch: "trunk"}, nil
 		},
 		appOwners: func(context.Context, appauth.AppRole, claim.Role) []string { return []string{"example"} },
 	}

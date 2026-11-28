@@ -67,6 +67,12 @@ func (s pauseState) State(ctx context.Context, tx pgx.Tx) (api.State, []supervis
 	return state, claims, err
 }
 
+// ObservedState answers the empty state for the observed view: the pause commands read the whole
+// state.
+func (pauseState) ObservedState(context.Context, pgx.Tx) (api.State, []supervise.Claim, error) {
+	return api.State{}, nil, nil
+}
+
 // pauseCommandDaemon is a daemon of project LEGION as `legion project` and `legion state` reach it:
 // the real api.NewServer with the real pause service (internal/pause) over a database of the
 // test's own, on a loopback port.
@@ -283,6 +289,7 @@ func TestPauseCommands(t *testing.T) {
 // second agent such as `implementer-2`, or the agent of another role's name that holds the role
 // for a step — and the line names them apart, in the order the state lists them.
 func TestThePausedLineNamesTwoClaimsOfOneRoleApart(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process (plainStateOf); it changes the whole process's working directory (plainStateOf).
 	daemon := `"daemon":{"project":"LEGION","schemaVersion":6,"boots":1,"firstBootAt":"2026-09-23T00:00:00Z","startedAt":"2026-09-23T00:00:00Z"},` +
 		`"admission":{"cap":2,"active":[],"waiting":[]},"issues":{},"pendingStatusWrites":[]`
 	stop := func(agent, role string) string {

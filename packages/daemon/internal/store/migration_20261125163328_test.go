@@ -13,6 +13,7 @@ import (
 // another kind is none of this release's, and stays as it is. It clears every claim's mark, which
 // that release would leave standing for the roll forward to read as a message still waiting.
 func TestMessageWakePacingUpgradeAndWayBack(t *testing.T) {
+	t.Parallel()
 	const version = 20261125163328
 	ctx := t.Context()
 	st := emptyStore(t)
@@ -27,8 +28,8 @@ func TestMessageWakePacingUpgradeAndWayBack(t *testing.T) {
 		launch_failures, prompt_failures, prompt_retires, uncertain_streak)
 		values ('legion-legion-legion-208-implementer', 'legion', 'LEGION-208', 'LEGION-208', 'implementer', 1,
 		'session', '/session.jsonl', 'suspended', 0, 0, 0, 0)`)
-	exec(`insert into pod_resumes (project, issue, role, claim, kind, at)
-		values ('legion', 'LEGION-208', 'implementer', 'legion-legion-legion-208-implementer', 'delivery', now())`)
+	exec(`insert into pod_resumes (project, issue, role, kind, at)
+		values ('legion', 'LEGION-208', 'implementer', 'delivery', now())`)
 	if _, err := st.Migrate(ctx); err != nil {
 		t.Fatal(err)
 	}

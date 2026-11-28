@@ -60,6 +60,7 @@ func reviewerStepFour(t *testing.T, pool *pgxpool.Pool, engine *Engine, tester c
 // 4's first round was named step 2's commit as its own, so key s read only the change past a commit
 // another agent approved.
 func TestAnAgentsFirstReviewerStepReadsTheWholeChangeAtItsFirstRound(t *testing.T) {
+	t.Parallel()
 	for _, steps := range [][]string{
 		{"implementer:a", "reviewer", "tester:s", "reviewer:s"},
 		{"implementer:a", "reviewer:a", "tester:s", "reviewer:s", "reviewer:a"},
@@ -97,6 +98,7 @@ func TestAnAgentsFirstReviewerStepReadsTheWholeChangeAtItsFirstRound(t *testing.
 // agent's. (Two steps of one role with no key are two agents, which this release refuses as a
 // plan.)
 func TestAReviewerStepsFirstRoundIsNamedItsAgentsOwnCommit(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	engine := textEngine()
 	root := stepRoot(t, pool, phase.Admitted)
@@ -130,6 +132,7 @@ func reviewerStepFive(t *testing.T, pool *pgxpool.Pool, engine *Engine) map[int]
 // now, key s's at step 4, and cleared that row's commit as another agent's, so step 5 named `none`
 // and key s's commit, though agent a has a deciding review of its own on the task.
 func TestALaterReviewerStepIsNamedItsAgentsOwnCommitPastAnotherAgentsStep(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	engine := textEngine()
 	root := stepRoot(t, pool, phase.Admitted)
@@ -174,6 +177,7 @@ func stopsAndGivesVersionTwo(t *testing.T, pool *pgxpool.Pool, engine *Engine, r
 // whose agent is the role's own (record.RowWorker): its commit is not agent a's either. Before, a
 // row with no claim kept its commit for any agent.
 func TestAReviewerStepALaterVersionGivesToAnotherAgentIsNamedThatAgentsOwnCommit(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		noClaim bool
@@ -215,6 +219,7 @@ func TestAReviewerStepALaterVersionGivesToAnotherAgentIsNamedThatAgentsOwnCommit
 // commit was read from agent a's rows at earlier places alone, so step 2 named `none` and no other
 // agent's commit, though agent a's own review on the task had read stepFourRead.
 func TestAReviewerStepALaterVersionGivesToAnAgentIsNamedItsCommitOfALaterStep(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	engine := textEngine()
 	root := stepRoot(t, pool, phase.Admitted)
@@ -246,7 +251,11 @@ func wakesClaim(t *testing.T, pool *pgxpool.Pool, engine *Engine, token claim.To
 		if err != nil || !found || !released.Released() {
 			return fmt.Errorf("read the released claim %s: found %t, %v", token, found, err)
 		}
-		woken, err := engine.wakeReleased(ctx, tx, released, pods.WakeAgentMessage, "its detail", engine.now())
+		issue, err := engine.store.Issue(ctx, tx, released.Issue)
+		if err != nil || issue == nil {
+			return fmt.Errorf("read the released claim %s's issue: found %t, %v", token, issue != nil, err)
+		}
+		woken, err := engine.wakeReleased(ctx, tx, issue, released, pods.WakeAgentMessage, "its detail")
 		if err == nil && !woken {
 			err = fmt.Errorf("the wake of %s took no wake", token)
 		}
@@ -262,6 +271,7 @@ func wakesClaim(t *testing.T, pool *pgxpool.Pool, engine *Engine, token claim.To
 // its round (queuedRow) from the issue's phases rows; given no rows, it would name no other agent's
 // commit, which is this test's control.
 func TestAWakeInAReviewerStepOfAnotherAgentNamesThatAgentsCommit(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	engine := textEngine()
 	root := stepRoot(t, pool, phase.Admitted)
@@ -285,6 +295,7 @@ func TestAWakeInAReviewerStepOfAnotherAgentNamesThatAgentsCommit(t *testing.T) {
 // commit. Before, the queue read the role's row now, step 5's, and named agent a's commit and entry
 // to key s as its own.
 func TestAWakeOfAnEarlierReviewerStepsAgentNamesItsOwnRow(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	engine := textEngine()
 	root := stepRoot(t, pool, phase.Admitted)
@@ -385,6 +396,7 @@ func agentRReviewsAtStepFourAndReturns(t *testing.T, pool *pgxpool.Pool, engine 
 // each row of agent r holds it. Before, each step's row kept the commit of its own step's reviews,
 // so step 2's next round named firstRead, its own first round's, an older review of agent r's.
 func TestAnEarlierReviewerStepsNextRoundIsNamedItsAgentsNewerCommitOfALaterStep(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	engine := textEngine()
 	two := agentRReviewsAtStepFourAndReturns(t, pool, engine)
@@ -398,6 +410,7 @@ func TestAnEarlierReviewerStepsNextRoundIsNamedItsAgentsNewerCommitOfALaterStep(
 // names thirdRead, agent r's newest commit, which step 2's review read, and each row of agent r
 // holds it. Before, step 4's row kept secondRead, its own round's.
 func TestALaterReviewerStepsNextRoundIsNamedItsAgentsNewerCommitOfAnEarlierStep(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	engine := textEngine()
 	agentRReviewsAtStepFourAndReturns(t, pool, engine)
@@ -417,6 +430,7 @@ func TestALaterReviewerStepsNextRoundIsNamedItsAgentsNewerCommitOfAnEarlierStep(
 // that token, and names none to another key's agent, which reads the whole change. Before, such a
 // row kept its commit for any agent.
 func TestARowOfNoStepKeepsItsCommitForTheRolesOwnTokenAlone(t *testing.T) {
+	t.Parallel()
 	issue := record.Issue{Key: "LEGION-208", Project: "LEGION"}
 	own, err := stepClaim(issue, issue.Key, claim.RoleReviewer)
 	if err != nil {

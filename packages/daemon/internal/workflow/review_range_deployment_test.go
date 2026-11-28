@@ -69,6 +69,7 @@ func stepReviewedHead(t *testing.T, pool *pgxpool.Pool, key string, role claim.R
 // suite: with the commit the critic's phases row holds cleared between the rounds, the critic's
 // second task names none, so the commit comes from that row alone.
 func TestAReviewStepOfADeploymentRoleGetsTheCommitItsRunBeforeRead(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		role    claim.Role
@@ -154,7 +155,7 @@ func resetCritic(t *testing.T) (*pgxpool.Pool, *Engine, record.Issue) {
 	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: "critic", Claim: "critic-claim", Entry: resetEntry,
 		EntryTask: "Continue child. Issue: LEGION-208. Phase: step.", ReviewedHead: stepCommitW})
 	seedRecord(t, pool, func(tx pgx.Tx) error {
-		return record.NewStore().ClearTreeGeneration(t.Context(), tx, "LEGION-207", time.Now().UTC())
+		return deploymentEngine().ClearTreeGeneration(t.Context(), tx, "LEGION-207", time.Now().UTC())
 	})
 	if head := stepReviewedHead(t, pool, "LEGION-208", "critic"); head != "" {
 		t.Fatalf("the critic's row holds the commit %q right after the clear of its tree's generation, want none", head)
@@ -174,6 +175,7 @@ func resetCritic(t *testing.T) (*pgxpool.Pool, *Engine, record.Issue) {
 // writes X, which that task names. Without the promotion (the root waits in the line), the row
 // stands on the entry before the reset with no task, and a completion of that entry writes none.
 func TestACompletionOfTheEntryBeforeAResetMovesNoStepCommit(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name     string
 		promoted bool
@@ -231,6 +233,7 @@ func TestACompletionOfTheEntryBeforeAResetMovesNoStepCommit(t *testing.T) {
 // ready of the critic's claim at step 2 of `implementer critic`, whose row holds X, sends a resume
 // task naming X; the same ready with the row holding none names no commit.
 func TestAResumedReviewStepIsToldTheCommitItsStepRead(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		head string
@@ -292,6 +295,7 @@ func criticReportsAt(t *testing.T, pool *pgxpool.Pool, engine *Engine, id string
 // step 3, and its first task names agent a's own commit of step 2. Before, step 3 named no commit at
 // all, and step 4's first run cleared the commit it took from step 3's row as another agent's.
 func TestAReviewStepOfADeploymentRoleIsNamedItsAgentsCommitOrAnotherAgentsBesideNone(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		words []string
@@ -329,6 +333,7 @@ func TestAReviewStepOfADeploymentRoleIsNamedItsAgentsCommitOrAnotherAgentsBeside
 // c's agent passes step 2 at X and fails step 4 at Y, the task returns to step 1, and step 2's next
 // task names Y, each row of key c's agent holding it. Before, step 2's row kept X, its own run's.
 func TestADeploymentReviewStepIsNamedItsAgentsNewestCommitOfAnotherStep(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	engine := deploymentEngine()
 	critics(t, pool, engine, "implementer:a", "critic:c", "checker", "critic:c")

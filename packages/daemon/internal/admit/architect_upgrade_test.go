@@ -63,9 +63,9 @@ func applyArchitectUpgrade(t *testing.T, pool *pgxpool.Pool) {
 }
 
 // phaseStepKeyVersion is the migration that keys a phases row by its step
-// (internal/store/migrations/20261125114500_phase_step_key.up.sql), whose version stands above
+// (internal/store/migrations/20261128180707_phase_step_key.up.sql), whose version stands above
 // every migration these tests run, so a rollback past any of them runs its way back first.
-const phaseStepKeyVersion = 20261125114500
+const phaseStepKeyVersion = 20261128180707
 
 // phaseStepKeyWayBack is the way back the header of phaseStepKeyVersion carries
 // (migrations.WayBack): it keeps the row of each role with the highest entry, writes the key
@@ -750,9 +750,9 @@ func TestTheArchitectUpgradeRunsAgainAfterTheWayBackAndARollForward(t *testing.T
 					t.Fatalf("the arms %s is marked told for at generation %d = %v, want the first and the third the second run wrote",
 						root.key, root.generation, marks)
 				}
-				if row := architectRow(t, pool, root.key); row.Entry != 1 || row.EntryVerbatim {
-					t.Fatalf("the architect row of %s after the roll-forward = entry %d, sent again as written %t; want the 1 the second run "+
-						"wrote, which the derivation's send reads", root.key, row.Entry, row.EntryVerbatim)
+				if row := architectRow(t, pool, root.key); row.Entry != 1 || row.EntryAwaiting != nil {
+					t.Fatalf("the architect row of %s after the roll-forward = entry %d, keeping the wait %+v; want the 1 the second run "+
+						"wrote and no wait, which the derivation's send reads", root.key, row.Entry, row.EntryAwaiting)
 				}
 				var given, served, handshakeEntry int64
 				var handshakeQueued *time.Time
