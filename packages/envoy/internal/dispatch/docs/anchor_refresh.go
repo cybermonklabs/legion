@@ -393,25 +393,66 @@ func stateRefreshedAnchoredIn(b *store.WriteBatch, tuples []graphstore.Tuple) {
 }
 
 // CommentAnchorInBlock is a comment's document anchor whose occurrence a read asks for
-// (AnchorOccurrences): the id of the mark it names, the block it names, and its quote as stored.
+// (AnchorOccurrences): the id of the mark it names, the block over whose plain text its occurrence
+// is counted, and its quote as stored. The block is the caller's: the tree read names the block of
+// the node it hangs the comment under, the anchor's own block or the typed block that holds it
+// (api's occurrenceBlock).
 type CommentAnchorInBlock struct {
 	MarkID, BlockID, Quote string
 }
 
 // AnchorOccurrences is, by index into anchors, the zero-based occurrence of each comment's anchor
-// on artifactID's document within the block it names (this issue's spec R31): the number of that
-// block's matches of its quote that start before its mark, the occurrence
-// pmdoc.QuoteFinder.FindInBlock takes for the mark (QuoteFinder.OccurrenceInBlock). The document is
-// read as a read of its text reads it (documentTree), with no lock taken and no room loaded, and
-// every mark is found in one walk of it (pmdoc.FindMarks). A comment's mark is a comment mark or,
-// for a suggestion, a suggestion mark (commentMarkType), and an anchor names its id alone, so each
-// is looked up as either. An anchor whose mark the document no longer holds, or holds outside the
-// block it names, has no occurrence, nor has any anchor on a document with no state.
+// on artifactID's document within the block each names (this issue's spec R31), counted over that
+// block's plain text: its words as pmdoc.QuoteFinder.FindInBlock reads them, without a directive
+// line, its attributes or inline Markdown syntax. It is the number of that block's matches of its
+// quote that start before its mark, the occurrence FindInBlock takes for the mark
+// (QuoteFinder.OccurrenceInBlock). The document is read as a read of its blocks reads it
+// (anchoredTree), with no lock taken and no room loaded, and every mark is found in one walk of it
+// (pmdoc.FindMarks). A comment's mark is a comment mark or, for a suggestion, a suggestion mark
+// (commentMarkType), and an anchor names its id alone, so each is looked up as either. An anchor
+// whose mark the document no longer holds, or holds outside the block it names, has no
+// occurrence, nor has any anchor on a document with no state or with no comment's mark.
 func (s *Service) AnchorOccurrences(ctx context.Context, artifactID string, anchors []CommentAnchorInBlock) (map[int]int, error) {
-	tree, err := s.documentTree(ctx, artifactID)
+	tree, err := s.anchoredTree(ctx, artifactID)
 	if err != nil || tree == nil {
 		return nil, err
 	}
+	return anchorOccurrencesIn(tree, artifactID, anchors)
+}
+
+// BlocksAndAnchorOccurrences is what Blocks and AnchorOccurrences answer of artifactID's document,
+// read once (readDocument) for both: the tree read reads a spec's block positions and its
+// comments' occurrences off the same document, and two reads of a room this process holds made
+// its tree out of the live document twice, 3 ms of a spec view of 1,393 requirements beside 600
+// comments. The blocks are the caller's own, as Blocks hands them out; with no anchors it answers
+// no occurrences and looks for none.
+func (s *Service) BlocksAndAnchorOccurrences(ctx context.Context, artifactID string, anchors []CommentAnchorInBlock) ([]model.ArtifactBlock, map[int]int, error) {
+	read, tree, err := s.readDocument(ctx, artifactID)
+	var blocks []model.ArtifactBlock
+	switch {
+	case err != nil:
+		return nil, nil, err
+	case read != nil:
+		blocks, tree = slices.Clone(read.blocks), read.tree
+	case tree == nil:
+		return nil, nil, nil
+	default:
+		if _, blocks, err = documentBlocks(tree); err != nil {
+			return nil, nil, err
+		}
+	}
+	if tree == nil || len(anchors) == 0 {
+		return blocks, nil, nil
+	}
+	occurrences, err := anchorOccurrencesIn(tree, artifactID, anchors)
+	if err != nil {
+		return nil, nil, err
+	}
+	return blocks, occurrences, nil
+}
+
+// anchorOccurrencesIn is AnchorOccurrences of tree, artifactID's document as anchoredTree reads it.
+func anchorOccurrencesIn(tree *pmdoc.Node, artifactID string, anchors []CommentAnchorInBlock) (map[int]int, error) {
 	keys := make([]pmdoc.MarkRef, 0, 2*len(anchors))
 	for _, anchor := range anchors {
 		keys = append(keys, pmdoc.MarkRef{Type: string(MarkComment), ID: anchor.MarkID}, pmdoc.MarkRef{Type: string(MarkSuggestion), ID: anchor.MarkID})
@@ -435,6 +476,22 @@ func (s *Service) AnchorOccurrences(ctx context.Context, artifactID string, anch
 		}
 	}
 	return occurrences, nil
+}
+
+// anchoredTree is artifactID's document as a read of its text and blocks reads it (readDocument),
+// for AnchorOccurrences: the tree of the transaction's fork or of the room this process holds,
+// else, for a document no room holds, the tree its cold read kept beside the rendering of the
+// stored state (buildDocumentRead keeps it for a document holding a comment's mark), so every read
+// of one stored state, the tree read's positions of its blocks (Blocks) among them, folds the
+// history once: a read of the spec of 1,393 requirements beside 9,252 comments decoded that
+// history on every read. It is nil for a document with no state and for a cold read of one that
+// holds no comment's mark, in which no anchor finds its mark.
+func (s *Service) anchoredTree(ctx context.Context, artifactID string) (*pmdoc.Node, error) {
+	read, tree, err := s.readDocument(ctx, artifactID)
+	if err != nil || read == nil {
+		return tree, err
+	}
+	return read.tree, nil
 }
 
 // NodeAnchorOrphans is what one write orphans of the node anchors on the nodes it writes

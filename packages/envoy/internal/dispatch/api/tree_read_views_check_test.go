@@ -92,13 +92,16 @@ func TestAQueryVersionWithNoRecordedRevisionAnswersNotRecorded(t *testing.T) {
 // by id, then the ranked siblings by rank, then a block that holds no rank yet, new in a deferred
 // version, by made_at and then by id. On a server whose settlement waits an hour and which starts
 // no block-index reconciliation, an issue born converted holds r2 and then r1 in its spec, so r2
-// holds the lower rank, against the order of their ids; alice comments on it, and then a session
-// opens an ask on it; and an upload of the spec past the bound (deferralList) adds r3, which that
-// deferred write writes with no rank. The tree read with no view answers the issue's children
-// the comment, the ask, r2, r1 and r3 in that order, and so does the walk of the tuples
-// (docs.WalkIssueTree), which the record of every query follows (R14). Else the test fails,
-// printing `<read> answers the issue's children <got>, want <want>: <node> stands at <index>,
-// where <node> belongs`.
+// holds the lower rank, against the order of their ids; alice comments on it, and comments again,
+// the second comment stored made at the instant the first was made and with an id that sorts below
+// the first's (treeReadViewsTiedComment), so the two tie on made_at and the tie goes against the
+// order they were written; then a session opens an ask on it; and an upload of the spec past the
+// bound (deferralList) adds r4 and then r3, which that deferred write writes with no rank, both
+// made at its one instant, so their tie goes by id against their order in the document. The tree
+// read with no view answers the issue's children the second comment, the first, the ask, r2, r1,
+// r3 and r4 in that order, and so does the walk of the tuples (docs.WalkIssueTree), which the
+// record of every query follows (R14). Else the test fails, printing `<read> answers the issue's
+// children <got>, want <want>: <node> stands at <index>, where <node> belongs`.
 func TestTheTreeReadAnswersTheConversationBeforeTheRankedSiblings(t *testing.T) {
 	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})
 	ctx := context.Background()
@@ -106,37 +109,49 @@ func TestTheTreeReadAnswersTheConversationBeforeTheRankedSiblings(t *testing.T) 
 	spec := requirementMarkdown("r2", "The list shows the urgent asks first.") + "\n" + requirementMarkdown("r1", "The list shows each ask's urgency.")
 	issue := createDigestIssue(t, handler, database, "SIBS", "The order of an issue's children", spec, false)
 	comment, _ := personComment(t, handler, database, issue.Key, "Which asks does the list show first?")
+	tied := treeReadViewsTiedComment(t, database, issue.Key, comment, "And which asks does it show last?")
 	ask := createIssueAsk(t, handler, issue.Key, "Does urgency come before age?")
 	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "spec",
-		spec+"\n"+requirementMarkdown("r3", "The list shows the oldest ask last.")+"\n"+deferralList(itemsOverTheBlockBound, "end"))
+		spec+"\n"+requirementMarkdown("r4", "The list shows the closed asks after the open ones.")+"\n"+
+			requirementMarkdown("r3", "The list shows the oldest ask last.")+"\n"+deferralList(itemsOverTheBlockBound, "end"))
 
 	read := treeRead(t, handler, issue.Key, "", "alice", false)
-	held, ranks := map[string]string{}, map[string]string{}
-	for _, block := range []string{"r2", "r1", "r3"} {
+	held, ranks, made := map[string]string{}, map[string]string{}, map[string]*time.Time{}
+	for _, block := range []string{"r2", "r1", "r3", "r4"} {
 		node, found := blockNodeOf(read, block)
 		if !found {
 			t.Fatalf("the tree read of %s answers no requirement %s: %v", issue.Key, block, read.addresses())
 		}
-		held[block] = node.Kind + ":" + node.ID
+		held[block], made[block] = node.Kind+":"+node.ID, node.MadeAt
+		deferred := block == "r3" || block == "r4"
 		switch ranked := node.Rank != nil; {
-		case block == "r3" && ranked:
-			t.Fatalf("the tree read of %s answers r3 with the rank %s, want none until the reconciliation ranks it: this case proves nothing", issue.Key, *node.Rank)
-		case block != "r3" && !ranked:
+		case deferred && ranked:
+			t.Fatalf("the tree read of %s answers %s with the rank %s, want none until the reconciliation ranks it: this case proves nothing", issue.Key, block, *node.Rank)
+		case !deferred && !ranked:
 			t.Fatalf("the tree read of %s answers %s with no rank: this case proves nothing", issue.Key, block)
 		case ranked:
 			ranks[block] = *node.Rank
 		}
+	}
+	if made["r3"] == nil || made["r4"] == nil || !made["r3"].Equal(*made["r4"]) || held["r3"] >= held["r4"] {
+		t.Fatalf("the tree read of %s answers r3 (%s) made at %v and r4 (%s) made at %v, want one instant, the deferred version's, and r3 the lower id: this case proves nothing",
+			issue.Key, held["r3"], made["r3"], held["r4"], made["r4"])
 	}
 	if ranks["r2"] >= ranks["r1"] || held["r2"] < held["r1"] {
 		t.Fatalf("the tree read of %s answers r2 (%s) at the rank %q and r1 (%s) at %q, want r2 the lower rank and the greater id: this case proves nothing",
 			issue.Key, held["r2"], ranks["r2"], held["r1"], ranks["r1"])
 	}
 	said, _ := read.node(t, graphstore.KindComment, comment)
+	again, _ := read.node(t, graphstore.KindComment, tied)
 	asked, _ := read.node(t, graphstore.KindAsk, ask)
 	if said.MadeAt == nil || asked.MadeAt == nil || !said.MadeAt.Before(*asked.MadeAt) {
 		t.Fatalf("the tree read of %s answers the comment made at %v and the ask made at %v, want the comment first: this case proves nothing", issue.Key, said.MadeAt, asked.MadeAt)
 	}
-	want := []string{graphstore.KindComment + ":" + comment, graphstore.KindAsk + ":" + ask, held["r2"], held["r1"], held["r3"]}
+	if again.MadeAt == nil || !again.MadeAt.Equal(*said.MadeAt) {
+		t.Fatalf("the tree read of %s answers the second comment %s made at %v and the first %s at %v, want one instant: this case proves nothing", issue.Key, tied, again.MadeAt, comment, said.MadeAt)
+	}
+	want := []string{graphstore.KindComment + ":" + tied, graphstore.KindComment + ":" + comment, graphstore.KindAsk + ":" + ask,
+		held["r2"], held["r1"], held["r3"], held["r4"]}
 	order := func(what string, children []string) {
 		t.Helper()
 		var got []string
@@ -176,4 +191,35 @@ func TestTheTreeReadAnswersTheConversationBeforeTheRankedSiblings(t *testing.T) 
 		}
 	}
 	order("the walk of "+issue.Key, children)
+}
+
+// treeReadViewsTiedComment writes a comment of issueKey after the comment first, by first's author,
+// in the row and the index a comment route writes (indexItemAsARouteDoes), stored made at the
+// instant first was made and with an id that sorts below first's, as two comments written in one
+// instant are stored, and returns its id. A first comment whose id sorts below that id (a chance
+// of one in 2^60) proves nothing, and the test stops.
+func treeReadViewsTiedComment(t *testing.T, database *store.Store, issueKey, first, body string) string {
+	t.Helper()
+	ctx := context.Background()
+	const id = "00000000-0000-4000-8000-000000000001"
+	if id >= first {
+		t.Fatalf("the comment %s of %s sorts below %s, so no tie it breaks shows the order: this case proves nothing", first, issueKey, id)
+	}
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	var at time.Time
+	if err := tx.QueryRow(ctx, `
+		insert into comments (id, issue_key, author, body, created_at)
+		select $1::uuid, issue_key, author, $3, created_at from comments where id = $2::uuid
+		returning created_at`, id, first, body).Scan(&at); err != nil {
+		t.Fatalf("write a comment of %s made when %s was: %v", issueKey, first, err)
+	}
+	indexItemAsARouteDoes(t, tx, refs.ItemComment, id, body, at)
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit the comment %s of %s: %v", id, issueKey, err)
+	}
+	return id
 }

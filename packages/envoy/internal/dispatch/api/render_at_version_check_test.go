@@ -200,7 +200,9 @@ func TestADocumentNoQueryRecordCoversRecordsNoDigest(t *testing.T) {
 	handler, database, _ := newTestServer(t, testServerOptions{})
 	const project = "NODIGEST"
 	createRoomProject(t, handler, project)
-	issue, tree := createRoomIssue(t, handler, database, project, "A document no record covers", "The spec of the issue.\n", "")
+	// The spec holds a criterion, so the spec record a misfill could write on a row of a version no
+	// record covers is a record of a node, not the digest of an empty record.
+	issue, tree := createRoomIssue(t, handler, database, project, "A document no record covers", ":::criterion{#k1}\nThe spec of the issue.\n:::\n", "")
 	if tree == "" {
 		t.Fatalf("issue %s holds no tree, want it born converted", issue.Key)
 	}
@@ -317,6 +319,18 @@ func renderAtVersionQuiet(t *testing.T, database *store.Store, key, specID strin
 	})
 }
 
+// renderAtVersionAskMadeAt is when the node of the ask askID was made (graph_nodes.made_at): the
+// node the decisions query takes the ask by.
+func renderAtVersionAskMadeAt(t *testing.T, database *store.Store, askID string) time.Time {
+	t.Helper()
+	var made time.Time
+	if err := database.Pool.QueryRow(context.Background(),
+		`select made_at from graph_nodes where kind = $1 and id = $2`, graphstore.KindAsk, askID).Scan(&made); err != nil {
+		t.Fatalf("read the node of the ask %s: %v", askID, err)
+	}
+	return made
+}
+
 // renderAtVersionAtCreate and renderAtVersionOnceOpened are the words a version of the decisions
 // query of renderAtVersionDecisionsSpec stores. Version 1, the create's, stores the rendering of
 // the query's answer at the create (R15: "Each of its versions stores the readable rendering of
@@ -358,9 +372,13 @@ func requireRenderAtVersionDecisionsVersion(t *testing.T, database *store.Store,
 // second issue the test creates first, so the decisions query's answer holds nodes at the create.
 // Version 1 of the issue's decisions query node, the create's, holds a version_renders row with a
 // time and a seq, and docs.RenderVersion answers it from the source tree as its stored bytes, byte
-// for byte, which hold the two decisions: the ask has no node until the spec's settlement opens it
-// after the create (renderAtVersionAtCreate). Every version written once the ask is open holds its
-// question too. Alice answers the ask through POST /api/v1/asks/{id}/answer, which changes the
+// for byte, which hold the two decisions and not the ask's question: the ask has no node until the
+// spec's settlement opens it after the create, so its node is made after version 1's row time and
+// the query's answer at that time does not hold it (renderAtVersionAtCreate). The opening of the
+// ask changes the query's answer, so the query takes version 2, written for the opened ask, whose
+// row time is no earlier than the ask's node and which stores the question, the two decisions and
+// renders from the tree as its stored bytes; every later version holds the question too. Alice
+// answers the ask through POST /api/v1/asks/{id}/answer, which changes the
 // query's answer, so the query takes a version written for it, of which the test reads the same.
 // She then moves the second decision's block under the
 // criterion through PATCH /api/v1/issues/{key}/nodes/{id}, with the body {parent} and an If-Match
@@ -374,7 +392,10 @@ func requireRenderAtVersionDecisionsVersion(t *testing.T, database *store.Store,
 // the index of a version of the decisions query indexes no reference; the same read from the spec
 // answers the mention of the second issue, written from the paragraph inside the first decision.
 // The census of the rendered versions reads no difference at any version of the decisions query
-// and counts none of them as deferred.
+// and counts none of them as deferred. Last, on an issue of its own, a PATCH that moves a
+// requirement under another criterion changes the head render and no byte of the version before
+// it, and one that moves a room paragraph under another paragraph moves the tree alone
+// (renderAtVersionPatchCase).
 func TestTheDecisionsQueryVersionsRenderTheirAnswerAsOfTheirRow(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -389,13 +410,34 @@ func TestTheDecisionsQueryVersionsRenderTheirAnswerAsOfTheirRow(t *testing.T) {
 	key := issue.Key
 	decisions := renderAtVersionDecisionsOf(t, database, key, project)
 
-	// Version 1, the create's.
-	requireRenderAtVersionDecisionsVersion(t, database, decisions, 1, renderAtVersionAtCreate)
+	// Version 1, the create's: the two decisions, and not the ask's question.
+	_, first := requireRenderAtVersionDecisionsVersion(t, database, decisions, 1, renderAtVersionAtCreate)
+	if stored := storedVersionMarkdown(t, database, decisions.id, 1); strings.Contains(stored, renderAtVersionQuestion) {
+		t.Errorf("version 1 of %s stores the question of the ask a1, which has no node at its row time: %q", decisions.refKey, stored)
+	}
 	asks := readingAsksOpened(t, handler, key, map[string]string{"a1": renderAtVersionQuestion})
 	renderAtVersionQuiet(t, database, key, issue.PrimaryArtifactID)
 
-	// The answer changes the query's answer.
+	// The opening of the ask changes the query's answer (R15): the ask's node is made after version
+	// 1's row time, and the query takes version 2, written for the opened ask, which holds its
+	// question.
 	unanswered := renderAtVersionNewest(t, database, decisions.id)
+	made := renderAtVersionAskMadeAt(t, database, asks["a1"])
+	if first.at != nil && !made.After(*first.at) {
+		t.Errorf("the node of the ask a1 was made at %s, no later than the row time of version 1 of %s, %s, want it made after: the create writes version 1 before the spec's settlement opens the ask",
+			made.Format(time.RFC3339Nano), decisions.refKey, first.at.Format(time.RFC3339Nano))
+	}
+	if unanswered < 2 {
+		t.Errorf("the opening of the ask a1 leaves %s at version %d, want version 2 written for the opened ask, holding its question", decisions.refKey, unanswered)
+	} else if _, second := requireRenderAtVersionDecisionsVersion(t, database, decisions, 2, renderAtVersionOnceOpened); second.at != nil && second.at.Before(made) {
+		t.Errorf("version 2 of %s holds the row time %s, before the node of the ask a1 was made at %s, want the version written for the opened ask",
+			decisions.refKey, second.at.Format(time.RFC3339Nano), made.Format(time.RFC3339Nano))
+	}
+	for number := 3; number <= unanswered; number++ {
+		requireRenderAtVersionDecisionsVersion(t, database, decisions, number, renderAtVersionOnceOpened)
+	}
+
+	// The answer changes the query's answer.
 	answerDecisionBlock(t, handler, asks["a1"], "alice", []string{"AES"}, "", nil)
 	renderAtVersionQuiet(t, database, key, issue.PrimaryArtifactID)
 	answered := renderAtVersionNewest(t, database, decisions.id)
@@ -490,4 +532,8 @@ func TestTheDecisionsQueryVersionsRenderTheirAnswerAsOfTheirRow(t *testing.T) {
 		}
 	}
 	t.Logf("the decisions query %s stands at version %d: the answer's from version %d, the move's from version %d", decisions.refKey, movedTo, unanswered+1, answered+1)
+
+	t.Run("a PATCH changes the head render and no byte of an earlier version", func(t *testing.T) {
+		renderAtVersionPatchCase(t, handler, database, project)
+	})
 }

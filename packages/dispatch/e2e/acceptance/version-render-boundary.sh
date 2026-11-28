@@ -18,25 +18,28 @@
 #
 # It prints the two counts of R19 over that corpus, each with the database's time: the
 # artifact_versions rows with a markdown body, and the standing approvals (the newest review of a
-# document an approval of its newest version); a count of zero fails. It renders every version row
-# with a markdown body through the one renderer (GET /api/v1/artifacts/{id}/versions/{number}, as
-# the person, who may see every block of the version) and compares the answer's markdown with
-# artifact_versions.markdown byte for byte, and the answer's Dispatch-Render-Source with `stored`:
-# one mismatch fails, printing the artifact, the version number and the offset of the first byte
-# that differs. It prints how many it rendered, and reads no version_renders row for any of them,
-# so the set is the pre-cutover side. For each standing approval over a rendered version it
-# recomputes the digest artifact_version_text_sha256 takes of the stored markdown (the sha256 of
-# its UTF-8 bytes) and compares it with artifact_reviews.content_sha256; one difference fails. It
-# reads the update trigger on that column, artifact_reviews_content_sha256_update, out of the
-# catalog. It reads the version whose markdown is null, the image's, and finds it served as plain
-# file bytes (the image's own, as image/png) with no Dispatch-Render-Source header, rather than
-# rendered as an empty document (Verification v231). Last it
+# document an approval of its newest version); a count of zero fails. Before it renders anything it
 # makes #author-only a block written author-only: the earlier release writes every block at the
 # visibility `project` and refuses a `visibility` attribute (seed-corpus.sh's head comment), so the
 # driver sets that block's graph_nodes row to visibility author in the store, its one write after
-# the upgrade. It reads the rendered versions that hold a block written author-only (a block node
-# of visibility author whose fence the version's markdown holds): at least one must stand, and each
-# renders for bob with that block absent and the rest of the version byte for byte as stored.
+# the upgrade. It reads the versions that hold a block written author-only (a block node of
+# visibility author whose fence the version's markdown holds): at least one must stand. It renders
+# every version row with a markdown body through the one renderer
+# (GET /api/v1/artifacts/{id}/versions/{number}, as the person, who wrote #author-only and so may
+# see every block of the version) and compares the answer's markdown with artifact_versions.markdown
+# byte for byte, and the answer's Dispatch-Render-Source with `stored`: one mismatch fails, printing
+# the artifact, the version number and the offset of the first byte that differs, and the block
+# written author-only where the version holds it. Every version that holds that block must be
+# among those it compares, so the byte comparison covers the block while it stands author-only. It
+# prints how many it rendered, and reads no version_renders row for any of them, so the set is the
+# pre-cutover side. For each standing approval over a rendered version it recomputes the digest
+# artifact_version_text_sha256 takes of the stored markdown (the sha256 of its UTF-8 bytes) and
+# compares it with artifact_reviews.content_sha256; one difference fails. It reads the update
+# trigger on that column, artifact_reviews_content_sha256_update, out of the catalog. It reads the
+# version whose markdown is null, the image's, and finds it served as plain file bytes (the image's
+# own, as image/png) with no Dispatch-Render-Source header, rather than rendered as an empty
+# document (Verification v231). Last it renders each version that holds the block written
+# author-only for bob, with that block absent and the rest of the version byte for byte as stored.
 #
 # Inputs: DATABASE_URL (infra_1253_upgrade on this machine), DISPATCH_TOKEN (e2e-token), PROJECT
 # (CORE), DEV_SIGNIN_LOGIN (alice), BASELINE_SHA or BASELINE_BINARY, and `envoy-dispatch` on PATH,
@@ -245,12 +248,40 @@ pass "$section" "the corpus holds $versions versions with a markdown body and $a
 # --- render: every version with a markdown body, byte for byte ---------------------------------------
 
 section=render
+# No API write of the earlier release can make a block author-only, so the store's row of
+# #author-only is set to visibility author here, before any version is rendered: the byte
+# comparison below then reads that block while it stands author-only, as the person who wrote it.
+with_vars "$section" "set the block #author-only of private.md to visibility author" \
+  "update graph_nodes set visibility = 'author'
+   where kind = 'block' and id = (select ref_key from artifacts where id = :'doc'::uuid) || '#author-only'
+   returning id" doc="$author_only_written"
+[[ -n "$answer" && "$answer" != *$'\n'* ]] ||
+  fail "$section" "the block #author-only of private.md stands at visibility author" \
+    "the update changed '$answer', want the one node of that block"
+readonly author_only_node="$answer"
+pass "$section" "the block $author_only_node of private.md stands at visibility author"
+query "$section" "read the versions that hold the block written author-only" "
+  select coalesce(string_agg(v.artifact_id || ' ' || v.number, E'\n' order by v.number), '')
+  from artifact_versions v join artifacts a on a.id = v.artifact_id
+  join graph_nodes n on n.kind = 'block' and n.id = a.ref_key || '#author-only' and n.visibility = 'author'
+  where v.artifact_id = '$author_only_written' and v.markdown like '%{#author-only %'"
+readonly held="$answer"
+[[ -n "$held" ]] ||
+  fail "$section" "at least one rendered version holds a block written author-only" \
+    "private.md ($author_only_written) holds no block node of visibility author"
+held_count="$(grep -c . <<<"$held")"
+readonly held_count
 query "$section" "list the versions with a markdown body" \
   "select coalesce(string_agg(artifact_id || ' ' || number, E'\n' order by artifact_id, number), '') from artifact_versions where markdown is not null"
 readonly rendered_versions="$answer"
 rendered=0
+rendered_author_only=0
 while read -r id number; do
   [[ -n "$number" ]] || continue
+  holds_author_only=""
+  if grep -qxF "$id $number" <<<"$held"; then
+    holds_author_only=", which holds the block $author_only_node written author-only"
+  fi
   version_render_boundary_read "$work/jar" "/api/v1/artifacts/$id/versions/$number"
   tree_want 200 "$section" "render version $number of $id"
   jq -j '.markdown' "$work/body" >"$work/rendered" || fail "$section" "render version $number of $id" "no markdown in the answer: $(body)"
@@ -258,15 +289,20 @@ while read -r id number; do
   if ! cmp -s "$work/stored" "$work/rendered"; then
     version_render_boundary_first_difference "$work/stored" "$work/rendered"
     fail "$section" "every version written before the cutover renders as artifact_versions.markdown, byte for byte" \
-      "artifact $id version $number differs from byte $tree_value (stored $(wc -c <"$work/stored") bytes, rendered $(wc -c <"$work/rendered"))"
+      "artifact $id version $number differs from byte $tree_value (stored $(wc -c <"$work/stored") bytes, rendered $(wc -c <"$work/rendered"))$holds_author_only"
   fi
   [[ "$render_source" == stored ]] ||
     fail "$section" "the renderer says version $number of $id answers its stored bytes" "Dispatch-Render-Source reads '$render_source', want stored"
   rendered=$((rendered + 1))
+  [[ -z "$holds_author_only" ]] || rendered_author_only=$((rendered_author_only + 1))
 done <<<"$rendered_versions"
 ((rendered == versions)) ||
   fail "$section" "the renderer rendered every version with a markdown body" "it rendered $rendered of $versions"
 pass "$section" "rendered $rendered versions, each byte for byte as artifact_versions.markdown and answered as its stored bytes"
+((rendered_author_only == held_count)) ||
+  fail "$section" "the byte comparison covered every version that holds the block written author-only, while it stood author-only" \
+    "it compared $rendered_author_only of the $held_count versions of private.md ($author_only_written) that hold $author_only_node"
+pass "$section" "the byte comparison read each of the $held_count versions of private.md that hold the block $author_only_node while it stood author-only, as $person_login, who wrote it"
 query "$section" "count the version_renders rows of the rendered versions" \
   "select count(*) from version_renders r join artifact_versions v on v.artifact_id = r.artifact_id and v.number = r.number
    where v.markdown is not null"
@@ -322,25 +358,8 @@ pass "$section" "version $null_number of $null_id ($image is the image) is serve
 # --- hidden: a block written author-only, read by a reader it is hidden from ----------------------------
 
 section=hidden
-# No API write of the earlier release can make a block author-only, so the store's row of
-# #author-only is set to visibility author here, after the render section read it as the person.
-with_vars "$section" "set the block #author-only of private.md to visibility author" \
-  "update graph_nodes set visibility = 'author'
-   where kind = 'block' and id = (select ref_key from artifacts where id = :'doc'::uuid) || '#author-only'
-   returning id" doc="$author_only_written"
-[[ -n "$answer" && "$answer" != *$'\n'* ]] ||
-  fail "$section" "the block #author-only of private.md stands at visibility author" \
-    "the update changed '$answer', want the one node of that block"
-pass "$section" "the block $answer of private.md stands at visibility author"
-query "$section" "read the rendered versions that hold the block written author-only" "
-  select coalesce(string_agg(v.artifact_id || ' ' || v.number, E'\n' order by v.number), '')
-  from artifact_versions v join artifacts a on a.id = v.artifact_id
-  join graph_nodes n on n.kind = 'block' and n.id = a.ref_key || '#author-only' and n.visibility = 'author'
-  where v.artifact_id = '$author_only_written' and v.markdown like '%{#author-only %'"
-held="$answer"
-[[ -n "$held" ]] ||
-  fail "$section" "at least one rendered version holds a block written author-only" \
-    "private.md ($author_only_written) holds no block node of visibility author"
+# #author-only stands at visibility author since the render section set it so; each version that
+# holds it renders for the reader it is hidden from.
 while read -r id number; do
   [[ -n "$number" ]] || continue
   version_render_boundary_stored "$id" "$number" "$work/stored"

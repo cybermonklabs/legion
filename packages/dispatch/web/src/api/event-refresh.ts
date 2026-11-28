@@ -509,6 +509,12 @@ const TREE_NODES_MOVED: Readonly<
   "artifact.changes_requested": EVERY_KIND,
   // The notice of a person's settled edits, each of which its own version carried.
   "artifact.human_edited": [],
+  // Dispatch's record digest of a query document's version and its verdict on whether the
+  // document's newest review stands as an approval there, which the document's own read and the
+  // issue's document list answer: the fill writes the version's digest and repins the reviews its
+  // write carried, none of which a tree read carries, and a request it retracts sends its own
+  // `ask.resolved`.
+  "artifact.digest": [],
   // The block index catching up on documents a write left owing it, whose versions sent their
   // own `artifact.version`, and a document's retirement, which states the document gone and, for
   // a pre-mortem, writes the lens it became: neither is shown to leave any kind alone.
@@ -2088,6 +2094,20 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
       { exact: true, queryKey: ["issue", key, "results"] },
       { exact: true, queryKey: ["decisions", key] },
       ...event.payload.artifact_ids.map((id) => ({ queryKey: artifactBlocksQuery(id).queryKey }))
+    );
+    return targets;
+  }
+  if (event.type === "artifact.digest") {
+    // Dispatch filled the record digest of a query document's version and evaluated whether its
+    // approval stands. What moves is that approval alone - the `approval` the document's own read
+    // carries (`current_sha256`, `digest_owed`, and whether it stands) and each row of the issue's
+    // document list, whose chip draws it - so those two reads, by their exact keys. The version's
+    // own `artifact.version` refreshed its text, blocks, asks and the issue's coverage already, and
+    // the reads under the document's key (`["artifact", id, ...]`: its text, blocks, asks and each
+    // version) hold nothing a digest changes.
+    targets.push(
+      { exact: true, queryKey: ["artifacts", key] },
+      { exact: true, queryKey: ["artifact", event.payload.artifact_id] }
     );
     return targets;
   }

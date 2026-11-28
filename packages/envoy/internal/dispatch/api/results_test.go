@@ -861,10 +861,9 @@ func TestResultAtACommitTheRepositoryDoesNotHoldIsRefused(t *testing.T) {
 	if results := checkOf(t, readResults(t, handler, issue.Key), "k1").Results; len(results) != 0 {
 		t.Fatalf("the refused check holds %+v, want no result", results)
 	}
-	// Then the event. lastIssueEventPayload reads the newest event's payload alone, and a
-	// payload carries no type, so the absence is asked of the events table by type: that says
-	// the event was never appended, where the newest payload would say only that it is not the
-	// newest one.
+	// Then the event. The absence is asked of the events table by type: that says the event was
+	// never appended, where the newest event's payload would say only that it is not the newest
+	// one.
 	if events := resultEventsOn(t, database, issue.Key); events != 0 {
 		t.Fatalf("the check's issue holds %d result.recorded events, want none", events)
 	}
@@ -4134,6 +4133,15 @@ func TestACICheckNamePaddedWithSpacesIsRefusedOrReadAsTheRunItNames(t *testing.T
 		written := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
 			"name": "verification.md", "content": ciCheckBlock("c1", attributes),
 		}, "alice")
+		// A tab is a control character, which a directive attribute may not hold: the write is
+		// refused 400 INVALID_MARKDOWN naming the block and `ci_check`, not read as the run.
+		if strings.HasPrefix(padded, "\t") {
+			expectControlCharRefusal(t, fmt.Sprintf("ci_check %q", padded), written.Code, written.Body.Bytes(), "ci_check", "U+0009")
+			if !strings.Contains(written.Body.String(), "check block") || !strings.Contains(written.Body.String(), "c1") {
+				t.Fatalf("ci_check %q: refusal = %s, want it to name check block c1", padded, written.Body.String())
+			}
+			continue
+		}
 		if written.Code == http.StatusBadRequest && strings.Contains(written.Body.String(), "INVALID_CI_CHECK") {
 			continue
 		}

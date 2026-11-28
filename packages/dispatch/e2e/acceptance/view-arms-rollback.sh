@@ -540,6 +540,61 @@ view_arms_once() {
   pass "$section" "$stage graph_edges answers $edge once, through the $answering arm alone$what"
 }
 
+# view_arms_counts_sql EDGE: one SQL statement answering `EDGE|<graph_edges>|<old arm>|<store arm>`,
+# how many rows graph_edges, EDGE's old arm on its own and the store's arm on its own answer EDGE
+# with, each arm as view_arms_load kept its text.
+view_arms_counts_sql() {
+  local edge="$1" where old store
+  where="$(view_arms_where "$edge")"
+  view_arms_old_arm "$edge"
+  old="$arm_name"
+  view_arms_store_arm "$edge"
+  store="$arm_name"
+  printf "select %s || '|' || (select count(*) from graph_edges where %s)
+    || '|' || (select count(*) from (%s) arm (from_kind, from_id, kind, to_kind, to_id, created_at, source_seq) where %s)
+    || '|' || (select count(*) from (%s) arm (from_kind, from_id, kind, to_kind, to_id, created_at, source_seq) where %s);\n" \
+    "$(lit "$edge")" "$where" "$(<"$work/arm.$old")" "$where" "$(<"$work/arm.$store")" "$where"
+}
+
+# view_arms_once_by_row SECTION STAGE EDGE ISSUE [WHAT]: graph_edges answers EDGE, the child_of of
+# the issue ISSUE whose row a build of the release before wrote naming no node, once, through the
+# arm the row's state at that read names: the old arm while the row names no node, the store's once
+# it names its node, the other arm nowhere. The row and the three counts are read in one snapshot
+# (repeatable read), so no tick of this head's commits between them. This head's block-index tick
+# gives such a row its node and states its parent whenever it owes the object pass
+# (docs' writeObjectNodesAnotherBuildWrote: each process's first tick, a tick whose events name such
+# a row, and one an interval after its last pass), so either state can stand when the read runs.
+view_arms_once_by_row() {
+  local section="$1" stage="$2" edge="$3" issue="$4" what="${5:+ ($5)}" node rows old store old_arm store_arm
+  with_vars "$section" "read $issue's row and $edge in one snapshot" "
+    begin isolation level repeatable read;
+    select coalesce((select coalesce(node_kind, '') || ' ' || coalesce(node_address, '') from issues where key = :'i'), '(no row)');
+    $(view_arms_counts_sql "$edge")
+    commit;" "i=$issue"
+  node="${answer%%$'\n'*}"
+  IFS='|' read -r _ rows old store <<<"${answer#*$'\n'}"
+  view_arms_old_arm "$edge"
+  old_arm="$arm_name"
+  view_arms_store_arm "$edge"
+  store_arm="$arm_name"
+  [[ "$rows" == 1 ]] || fail "$section" "$stage graph_edges answers $edge once$what" "it answers it $rows times"
+  case "$node" in
+    " ")
+      [[ "$old" == 1 ]] || fail "$section" "$stage the $old_arm arm answers $edge once$what" "it answers it $old times"
+      [[ "$store" == 0 ]] ||
+        fail "$section" "$stage the $store_arm arm answers $edge nowhere$what: the $old_arm arm answers it" "it answers it $store times"
+      pass "$section" "$stage graph_edges answers $edge once, through the $old_arm arm alone$what"
+      ;;
+    "issue $issue")
+      [[ "$store" == 1 && "$old" == 0 ]] ||
+        fail "$section" "$stage the $store_arm arm alone answers $edge once$what, $issue's row naming its node since this head's object pass gave it one" \
+          "the $store_arm arm answers it $store times and the $old_arm arm $old times"
+      pass "$section" "$stage graph_edges answers $edge once, through the $store_arm arm alone$what: this head's object pass has given $issue's row its node since"
+      ;;
+    *) fail "$section" "$stage $issue's row names no node, or its own" "it reads '$node'" ;;
+  esac
+}
+
 # view_arms_nowhere SECTION STAGE EDGE WHY: graph_edges answers EDGE nowhere, nor does its old arm or
 # the store's on its own.
 view_arms_nowhere() {
@@ -934,63 +989,6 @@ readonly cited_edge="artifact $cited_id mentions issue $child"
 view_arms_wait_edge "$section" "$cited_edge"
 view_arms_load "$section" "before the rollback:"
 view_arms_once "$section" "before the rollback:" store "$cited_edge" "a citation this head stated in the store"
-# By SQL, as a build of the release before writes and deletes: every row it writes names no node,
-# every row it deletes leaves its tuple standing, and an edge column it updates leaves the row's
-# node columns as they were. The release before's issue PATCH moves a parent in place so; no writer
-# of it moves a component's parent in place, since its importer deletes a source's components and
-# inserts them again, so the component's move stands for a later writer that updates the column.
-psql_run "$section" "write and delete rows as a build of the release before does" \
-  -v p="$project" -v target="$target" -v waiter="$waiter" -v child="$child" -v parent="$parent" \
-  -v deleted_link="$deleted_link" -v deleted_parent="$deleted_parent" -v moved="$moved" -v moved_to="$moved_to" <<'SQL'
-insert into issue_links (issue_key, kind, target_key, created_at) values (:'waiter', 'blocked_by', :'target', now() - interval '1 day');
-update issues set parent_key = :'parent', node_kind = null, node_address = null where key = :'child';
-delete from issue_links where issue_key = :'deleted_link' and target_key = :'target';
-update issues set parent_key = null where key = :'deleted_parent';
-update issues set parent_key = :'moved_to' where key = :'moved';
-insert into components (project_key, id, title, prose, parent, snapshot_id, source_id)
-  select project_key, 'relay', 'Relay', 'The relay.', 'legion', snapshot_id, source_id
-  from components where project_key = :'p' and id = 'legion';
-insert into component_depends (project_key, from_id, to_id) values (:'p', 'daemon', 'listener');
-delete from components where project_key = :'p' and id = 'workspace';
-delete from component_depends where project_key = :'p' and from_id = 'server' and to_id = 'listener';
-update components set parent = 'daemon' where project_key = :'p' and id = 'listener';
-insert into issue_components (issue_key, mode) values (:'waiter', 'explicit');
-insert into issue_component_members (issue_key, project_key, component_id) values (:'waiter', :'p', 'envoy');
-delete from issue_component_members where issue_key = :'deleted_link';
-SQL
-# The refs row of the citation goes alone, as an older build's re-index of a text no write changed
-# deletes an edge (migration 20261117025906): the document's text still cites C. In the transaction
-# that deletes it, graph_edges, its arm over refs and its tuple arm answer the citation nowhere: the
-# store states it, the tuple arm answers a document's mention only beside its refs row, and the arm
-# over refs answers none from a document that carries its node. Read after the commit, that would
-# race this head's forms drain, which the delete owes the document to (refs_forms_owed).
-with_vars "$section" "delete the refs row of $cited_id's citation of $child as a build of the release before does, and read graph_edges in that transaction" "
-  begin;
-  with gone as (
-    delete from refs where from_kind = 'artifact' and from_id = :'cited' and to_kind = 'issue' and to_id = :'child'
-    returning 1)
-  select count(*) from gone;
-  select (select count(*) from graph_edges where $(view_arms_where "$cited_edge"))
-    || '|' || (select count(*) from ($(<"$work/arm.refs")) arm (from_kind, from_id, kind, to_kind, to_id, created_at, source_seq)
-               where $(view_arms_where "$cited_edge"))
-    || '|' || (select count(*) from ($(<"$work/arm.tuple")) arm (from_kind, from_id, kind, to_kind, to_id, created_at, source_seq)
-               where $(view_arms_where "$cited_edge"));
-  commit;" "cited=$cited_id" "child=$child"
-[[ "${answer%%$'\n'*}" == 1 ]] ||
-  fail "$section" "delete the refs row of $cited_id's citation of $child" "it deleted ${answer%%$'\n'*} rows"
-[[ "${answer#*$'\n'}" == '0|0|0' ]] ||
-  fail "$section" "in the transaction that deletes its refs row, graph_edges, its arm over refs and its tuple arm answer $cited_edge nowhere" \
-    "they answer it (graph_edges|refs arm|tuple arm): ${answer#*$'\n'}"
-pass "$section" "in the transaction that deletes its refs row, graph_edges, its arm over refs and its tuple arm answer $cited_edge nowhere (a citation the store states whose refs row the release before deleted with no retraction)"
-pass "$section" "wrote and deleted the rows a build of the release before writes and deletes, by SQL"
-# This head's forms drain indexes the document again from its text within one of its passes, which
-# still cites C: it writes the refs row again and states the citation, so graph_edges answers it
-# once more, through the tuple arm, and the document's references read answers C once, at the block
-# that holds it, as it did throughout (refs' heldByABlock).
-view_arms_wait_edge "$section" "$cited_edge"
-view_arms_once "$section" "after the rollback:" store "$cited_edge" \
-  "a citation whose refs row this head's forms drain wrote again from the document's text"
-
 rollback_store=(
   "issue $stamped blocked_by issue $target"
   "issue $stamped child_of issue $parent"
@@ -1029,11 +1027,100 @@ for entry in "${rollback_deleted[@]}"; do
   rollback_gone+=("${entry%%|*}")
 done
 
+# By SQL, as a build of the release before writes and deletes: every row it writes names no node,
+# every row it deletes leaves its tuple standing, and an edge column it updates leaves the row's
+# node columns as they were. The release before's issue PATCH moves a parent in place so; no writer
+# of it moves a component's parent in place, since its importer deletes a source's components and
+# inserts them again, so the component's move stands for a later writer that updates the column.
+#
+# Each row a build of the release before writes naming no node, or moves in place, is read in the
+# transaction that writes it, before its commit: graph_edges answers it once, through its old arm
+# alone, as that release leaves it. Read after the commit, the issue's row would race this head's
+# block-index tick, which gives a row of an issue that names no node its node and states its parent
+# whenever it owes the object pass (docs' writeObjectNodesAnotherBuildWrote).
+{
+  printf 'begin;\n'
+  cat <<'SQL'
+insert into issue_links (issue_key, kind, target_key, created_at) values (:'waiter', 'blocked_by', :'target', now() - interval '1 day');
+update issues set parent_key = :'parent', node_kind = null, node_address = null where key = :'child';
+delete from issue_links where issue_key = :'deleted_link' and target_key = :'target';
+update issues set parent_key = null where key = :'deleted_parent';
+update issues set parent_key = :'moved_to' where key = :'moved';
+insert into components (project_key, id, title, prose, parent, snapshot_id, source_id)
+  select project_key, 'relay', 'Relay', 'The relay.', 'legion', snapshot_id, source_id
+  from components where project_key = :'p' and id = 'legion';
+insert into component_depends (project_key, from_id, to_id) values (:'p', 'daemon', 'listener');
+delete from components where project_key = :'p' and id = 'workspace';
+delete from component_depends where project_key = :'p' and from_id = 'server' and to_id = 'listener';
+update components set parent = 'daemon' where project_key = :'p' and id = 'listener';
+insert into issue_components (issue_key, mode) values (:'waiter', 'explicit');
+insert into issue_component_members (issue_key, project_key, component_id) values (:'waiter', :'p', 'envoy');
+delete from issue_component_members where issue_key = :'deleted_link';
+SQL
+  for entry in "${rollback_old[@]}"; do
+    view_arms_counts_sql "${entry%%|*}"
+  done
+  printf 'commit;\n'
+} >"$work/rollback.sql"
+psql_run "$section" "write and delete rows as a build of the release before does, and read each it writes in that transaction" \
+  -v p="$project" -v target="$target" -v waiter="$waiter" -v child="$child" -v parent="$parent" \
+  -v deleted_link="$deleted_link" -v deleted_parent="$deleted_parent" -v moved="$moved" -v moved_to="$moved_to" <"$work/rollback.sql"
+mapfile -t written <"$work/psql.out"
+((${#written[@]} == ${#rollback_old[@]})) ||
+  fail "$section" "read each row the release before writes in the transaction that writes it" "it read ${#written[@]} lines: ${written[*]}"
+for index in "${!rollback_old[@]}"; do
+  entry="${rollback_old[$index]}"
+  view_arms_old_arm "${entry%%|*}"
+  IFS='|' read -r edge rows old store <<<"${written[$index]}"
+  [[ "$edge" == "${entry%%|*}" && "$rows|$old|$store" == '1|1|0' ]] ||
+    fail "$section" "in the transaction that writes it, graph_edges answers ${entry%%|*} once, through the $arm_name arm alone (${entry#*|})" \
+      "it reads (edge|graph_edges|old arm|store arm): ${written[$index]}"
+  pass "$section" "in the transaction that writes it, graph_edges answers ${entry%%|*} once, through the $arm_name arm alone (${entry#*|})"
+done
+# The refs row of the citation goes alone, as an older build's re-index of a text no write changed
+# deletes an edge (migration 20261117025906): the document's text still cites C. In the transaction
+# that deletes it, graph_edges, its arm over refs and its tuple arm answer the citation nowhere: the
+# store states it, the tuple arm answers a document's mention only beside its refs row, and the arm
+# over refs answers none from a document that carries its node. Read after the commit, that would
+# race this head's forms drain, which the delete owes the document to (refs_forms_owed).
+with_vars "$section" "delete the refs row of $cited_id's citation of $child as a build of the release before does, and read graph_edges in that transaction" "
+  begin;
+  with gone as (
+    delete from refs where from_kind = 'artifact' and from_id = :'cited' and to_kind = 'issue' and to_id = :'child'
+    returning 1)
+  select count(*) from gone;
+  select (select count(*) from graph_edges where $(view_arms_where "$cited_edge"))
+    || '|' || (select count(*) from ($(<"$work/arm.refs")) arm (from_kind, from_id, kind, to_kind, to_id, created_at, source_seq)
+               where $(view_arms_where "$cited_edge"))
+    || '|' || (select count(*) from ($(<"$work/arm.tuple")) arm (from_kind, from_id, kind, to_kind, to_id, created_at, source_seq)
+               where $(view_arms_where "$cited_edge"));
+  commit;" "cited=$cited_id" "child=$child"
+[[ "${answer%%$'\n'*}" == 1 ]] ||
+  fail "$section" "delete the refs row of $cited_id's citation of $child" "it deleted ${answer%%$'\n'*} rows"
+[[ "${answer#*$'\n'}" == '0|0|0' ]] ||
+  fail "$section" "in the transaction that deletes its refs row, graph_edges, its arm over refs and its tuple arm answer $cited_edge nowhere" \
+    "they answer it (graph_edges|refs arm|tuple arm): ${answer#*$'\n'}"
+pass "$section" "in the transaction that deletes its refs row, graph_edges, its arm over refs and its tuple arm answer $cited_edge nowhere (a citation the store states whose refs row the release before deleted with no retraction)"
+pass "$section" "wrote and deleted the rows a build of the release before writes and deletes, by SQL"
+# This head's forms drain indexes the document again from its text within one of its passes, which
+# still cites C: it writes the refs row again and states the citation, so graph_edges answers it
+# once more, through the tuple arm, and the document's references read answers C once, at the block
+# that holds it, as it did throughout (refs' heldByABlock).
+view_arms_wait_edge "$section" "$cited_edge"
+view_arms_once "$section" "after the rollback:" store "$cited_edge" \
+  "a citation whose refs row this head's forms drain wrote again from the document's text"
+
 for edge in "${rollback_store[@]}"; do
   view_arms_once "$section" "after the rollback:" store "$edge" "a stamped row the release before left alone"
 done
+# After the commit the rows stand as that release left them, but for the issue's row, which this
+# head's object pass may have given its node since: it is read by the state its row holds.
 for entry in "${rollback_old[@]}"; do
-  view_arms_once "$section" "after the rollback:" old "${entry%%|*}" "${entry#*|}"
+  if [[ "${entry%%|*}" == "issue $child child_of issue $parent" ]]; then
+    view_arms_once_by_row "$section" "after the rollback:" "${entry%%|*}" "$child" "${entry#*|}"
+  else
+    view_arms_once "$section" "after the rollback:" old "${entry%%|*}" "${entry#*|}"
+  fi
 done
 for entry in "${rollback_deleted[@]}"; do
   view_arms_nowhere "$section" "after the rollback:" "${entry%%|*}" "${entry#*|}"
