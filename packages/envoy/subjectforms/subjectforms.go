@@ -34,3 +34,15 @@ func IssueEventKey(subject string) (key string, legacy, ok bool) {
 func CanonicalRole(role string) (project, name string, legacy bool) {
 	return contracts.CanonicalRole(role)
 }
+
+// PrivateSubject is contracts.PrivateSubject: subject in the private form of project,
+// private.<project>.<subject>.
+func PrivateSubject(project, subject string) string {
+	return contracts.PrivateSubject(project, subject)
+}
+
+// SplitPrivate is contracts.SplitPrivate: the project and the public name of a name in the
+// private form, and ok false for a name that is not private.<P>.notifications.….
+func SplitPrivate(subject string) (project, rest string, ok bool) {
+	return contracts.SplitPrivate(subject)
+}
