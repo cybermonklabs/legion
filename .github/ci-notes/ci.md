@@ -3283,16 +3283,15 @@ exits as the binary did; its header says what it passes on and what a row holds.
 variables, each unset and then empty, runs one four times), each replacing the job's, so it puts
 the job's `-exec=` entry first in each of them, and points GO_CPU_DIR at the job's directory.
 
-The CI filter engine refuses an env name outside `ENV_ALLOWED` around a go command it reduces or a
-step an exact entry pins, GOFLAGS among them, since most of its values change what go compiles or
-which tests run. It takes this one value
-(`.github/scripts/ci_filter_coverage.py#GO_CPU_GOFLAGS`): with `-exec` go compiles the same files, and the wrapper
-hands the test binary its arguments unchanged, so the same tests run, which
-`.github/scripts/go-cpu.test.sh` holds the wrapper to. It takes the value only whole, only in a
-workflow's or a job's `env:`, and only in a workflow file that holds the steps of a job whose gate
-reads the wrapper: `.github/ci-gates/envoy-go.py` reads it, so a change to the wrapper alone selects
-envoy-go. Another `-exec`, the value beside another entry and the value in a step's `env:` are
-refused as before.
+The CI filter engine refuses an env name outside `ENV_ALLOWED` around a go command it reduces or a step an exact entry pins, GOFLAGS among them, since most of its values change what go compiles or which tests run.
+It takes this one value (`.github/scripts/ci_filter_coverage.py#GO_CPU_GOFLAGS`): with `-exec` go compiles the same files, and the wrapper hands the test binary its arguments unchanged, so the same tests run, which `.github/scripts/go-cpu.test.sh` holds the wrapper to.
+It takes the value only whole, and only in a workflow's or a job's `env:`.
+It takes it only for the steps of a ci.yaml job whose gate reads the wrapper, so that a change to the wrapper selects the job it runs in.
+`.github/ci-gates/envoy-go.py` reads the wrapper, so a change to the wrapper alone selects envoy-go, and the value is taken for the steps envoy-go runs.
+The grant is the job's, not the file's.
+`.github/workflows/ci.yaml` holds the envoy-go job beside every other job, and a file that two jobs call runs its steps for each of them.
+In such a file, the value is refused for the steps of each job whose gate does not read the wrapper.
+Another `-exec`, the value beside another entry and the value in a step's `env:` are refused as before.
 
 Two steps around each job's tests print what the rows add up to:
 

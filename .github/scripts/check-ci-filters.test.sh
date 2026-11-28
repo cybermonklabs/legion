@@ -10,10 +10,10 @@
 # entry's pinned script or directory is refused naming the first line that differs, or both
 # directories, and on a -run or -skip list each test one side names and the other lacks, a step
 # an exact entry pins under an env, shell, container or job that could move it is refused naming
-# what does, but for GOFLAGS set to the CPU record's -exec alone in the workflow's or a job's env of
-# a file whose gate reads that wrapper, which moves nothing, and a change to only the record's
-# wrapper, runner or actions selects the envoy-go jobs that run them, a why that cites a step must
-# name a workflow file that still holds it,
+# what does, but for GOFLAGS set to the CPU record's -exec alone in the workflow's or a job's env
+# around the steps of a job whose gate reads that wrapper, which moves nothing, and a change to
+# only the record's wrapper, runner or actions selects the envoy-go jobs that run them, a why that
+# cites a step must name a workflow file that still holds it,
 # CI_OK_SELECTED_BY must map every job changes gates, it and CI_OK_PULL_REQUEST_ONLY must say what
 # each job's if: tests, every job of ci.yaml must be in exactly one of ci-ok's three classes
 # (CI_OK_SELECTED_BY, CI_OK_ALWAYS_RUN, CI_OK_EXEMPT) and a CI_OK_ALWAYS_RUN job must be gated by
@@ -4881,10 +4881,10 @@ done
 
 # One GOFLAGS value is taken as if its name were in ENV_ALLOWED (ci_filter_coverage.py's
 # GO_CPU_GOFLAGS): -exec of the wrapper that records the CPU of each test binary, as GOFLAGS' whole
-# value, in the workflow's or a job's env, in a workflow file holding the steps of a job whose gate
-# reads that wrapper. go compiles the same files with it, and the wrapper runs the same tests, so
-# the app job's simple go test stays reduced and its pinned step unrefused. Any other value, this
-# one in a step's env, and this one in a file whose gate does not read the wrapper move what the
+# value, in the workflow's or a job's env, around the steps of a ci.yaml job whose gate reads that
+# wrapper. go compiles the same files with it, and the wrapper runs the same tests, so the app job's
+# simple go test stays reduced and its pinned step unrefused. Any other value, this one in a step's
+# env, and this one around the steps of a job whose gate does not read the wrapper move what the
 # job runs as any other GOFLAGS does: each case below is one way a wider exception would let them.
 go_cpu_goflags='-exec=${{ github.workspace }}/.github/scripts/go-cpu-exec.py'
 
@@ -4965,8 +4965,8 @@ check "naming the pinned step and the workflow's GOFLAGS" \
   "$(contains "$out" '::error file=.github/workflows/ci.yaml::job app step "Test the app" is pinned whole by gate app.s exact entry, but the workflow.s env sets GOFLAGS, and that can change ')"
 check "and is that one problem" "$(contains "$out" '^::error::1 CI filter problem(s)$')"
 
-# The exception is the file's: a gate reading the wrapper takes it for the file that holds its
-# job's steps, ci.yaml here, and not for a workflow another job calls, whose gate does not read it.
+# The exception is the job's: a gate reading the wrapper takes it for the steps its own job runs,
+# app's in ci.yaml here, and not for a workflow another job calls, whose gate does not read it.
 echo "case: the wrapper's GOFLAGS in a called workflow's env, whose gate does not read the wrapper, widens its go command"
 root=$(fixture go-cpu-goflags-called-unread)
 calls_workflow "$root"
@@ -4980,6 +4980,27 @@ check "the report names the called file's GOFLAGS" \
 check "and the suite's filter takes every Go file" "$(widened suite)"
 check "while the app job under the same value in ci.yaml, whose gate reads the wrapper, stays reduced" \
   "$(contains "$out" '^report: app: 9 files (filter app)$')"
+
+# Nor is the exception the file's. ci.yaml holds the suite job, which calls suite.yaml, beside the
+# app job, as it holds envoy-go beside every other job. When only the suite gate reads the wrapper,
+# the value in ci.yaml's env is refused around the app job's own go step, since the app gate does
+# not read the wrapper, and the value in suite.yaml's env is taken around the suite job's step.
+echo "case: the wrapper's GOFLAGS in ci.yaml's env, where only another job's gate reads the wrapper, refuses a step pinned whole"
+root=$(fixture go-cpu-goflags-other-job)
+exact_step_table "$root"
+calls_workflow "$root"
+printf '#!/usr/bin/env python3\n' > "$root/.github/scripts/go-cpu-exec.py"
+replace "$root/.github/ci-gates/suite.py" '"the suite reads the definition of the steps it runs")' \
+  '"the suite reads the definition of the steps it runs"), Read(".github/scripts/go-cpu-exec.py", "the wrapper the GOFLAGS around the job names")'
+goflags_at "$root/.github/workflows/ci.yaml" workflow "$go_cpu_goflags"
+replace "$root/.github/workflows/suite.yaml" $'jobs:\n  rows:' $'env:\n  GOFLAGS: '"$go_cpu_goflags"$'\njobs:\n  rows:'
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "naming the app job's pinned step and the workflow's GOFLAGS" \
+  "$(contains "$out" '::error file=.github/workflows/ci.yaml::job app step "Test the app" is pinned whole by gate app.s exact entry, but the workflow.s env sets GOFLAGS, and that can change ')"
+check "and is that one problem" "$(contains "$out" '^::error::1 CI filter problem(s)$')"
+check "while the suite job's go command under the same value in suite.yaml, whose gate reads the wrapper, stays reduced" \
+  "$(contains "$out" '^report: suite: [0-9][0-9]* files (filter suite)$')"
 
 # A write of $GITHUB_ENV or $GITHUB_PATH reaches only the steps after the one that makes it, so a
 # write after the pinned step moves nothing it runs, while the same write before it does (the
