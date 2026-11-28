@@ -1,7 +1,7 @@
 {
-  "commit": "268f3f60cf0036acfb5922dfbf664c2a9ceda31c",
+  "commit": "7f7ea6194de6b981fa7d3563400e2c06c18c3d7a",
   "format": 4,
-  "parts": ["a5bd76db81d8fdaa653434fc589a634b1d4c14a9", "e18d2df4f6b3213f7774eff779db623dc29f8062"],
+  "parts": ["77e66b71dd021ae0d06372c4ae080ac78bf4573d", "e18d2df4f6b3213f7774eff779db623dc29f8062"],
   "view": "decisions",
   "widths": {
     "390": {
@@ -23,36 +23,9 @@
           "address": null,
           "anchors": [
             {
-              "name": "children[11]",
-              "ranks": {
-                "key": 0
-              }
-            }
-          ],
-          "aria": "- listitem:\n  - link \"{children[11]}\":\n    - /url: /issues/{children[11]}\n  - text: \"Child 12: each page of comments keeps every node the answer holds, in the order the read givesTriage\"",
-          "hidden": [],
-          "key": "{children[11]}",
-          "kind": "child",
-          "level": null,
-          "links": ["/issues/{children[11]}"],
-          "parentKey": null,
-          "tabStop": false,
-          "tabStops": [
-            {
-              "name": "{children[11]}",
-              "role": null,
-              "tag": "a"
-            }
-          ],
-          "words": "{children[11]} Child 12: each page of comments keeps every node the answer holds, in the order the read givesTriage"
-        },
-        {
-          "address": null,
-          "anchors": [
-            {
               "name": "children[7]",
               "ranks": {
-                "key": 1
+                "key": 0
               }
             }
           ],
@@ -77,9 +50,63 @@
           "address": null,
           "anchors": [
             {
-              "name": "children[9]",
+              "name": "children[11]",
+              "ranks": {
+                "key": 1
+              }
+            }
+          ],
+          "aria": "- listitem:\n  - link \"{children[11]}\":\n    - /url: /issues/{children[11]}\n  - text: \"Child 12: each page of comments keeps every node the answer holds, in the order the read givesTriage\"",
+          "hidden": [],
+          "key": "{children[11]}",
+          "kind": "child",
+          "level": null,
+          "links": ["/issues/{children[11]}"],
+          "parentKey": null,
+          "tabStop": false,
+          "tabStops": [
+            {
+              "name": "{children[11]}",
+              "role": null,
+              "tag": "a"
+            }
+          ],
+          "words": "{children[11]} Child 12: each page of comments keeps every node the answer holds, in the order the read givesTriage"
+        },
+        {
+          "address": null,
+          "anchors": [
+            {
+              "name": "children[10]",
               "ranks": {
                 "key": 2
+              }
+            }
+          ],
+          "aria": "- listitem:\n  - link \"{children[10]}\":\n    - /url: /issues/{children[10]}\n  - text: \"Child 11: the tree read holds one row for each statement, with its checks under itDone\"",
+          "hidden": [],
+          "key": "{children[10]}",
+          "kind": "child",
+          "level": null,
+          "links": ["/issues/{children[10]}"],
+          "parentKey": null,
+          "tabStop": false,
+          "tabStops": [
+            {
+              "name": "{children[10]}",
+              "role": null,
+              "tag": "a"
+            }
+          ],
+          "words": "{children[10]} Child 11: the tree read holds one row for each statement, with its checks under itDone"
+        },
+        {
+          "address": null,
+          "anchors": [
+            {
+              "name": "children[9]",
+              "ranks": {
+                "key": 3
               }
             }
           ],
@@ -109,90 +136,9 @@
           "address": null,
           "anchors": [
             {
-              "name": "children[8]",
-              "ranks": {
-                "key": 3
-              }
-            }
-          ],
-          "aria": "- listitem:\n  - link \"{children[8]}\":\n    - /url: /issues/{children[8]}\n  - text: \"Child 9: the contents pane pages every node the answer holds, in the order the read givesDone\"",
-          "hidden": [],
-          "key": "{children[8]}",
-          "kind": "child",
-          "level": null,
-          "links": ["/issues/{children[8]}"],
-          "parentKey": null,
-          "tabStop": false,
-          "tabStops": [
-            {
-              "name": "{children[8]}",
-              "role": null,
-              "tag": "a"
-            }
-          ],
-          "words": "{children[8]} Child 9: the contents pane pages every node the answer holds, in the order the read givesDone"
-        },
-        {
-          "address": null,
-          "anchors": [
-            {
-              "name": "children[12]",
-              "ranks": {
-                "key": 4
-              }
-            }
-          ],
-          "aria": "- listitem:\n  - link \"{children[12]}\":\n    - /url: /issues/{children[12]}\n  - text: \"Child 13: a folded branch orders the next page only when the reader presses for itDone\"",
-          "hidden": [],
-          "key": "{children[12]}",
-          "kind": "child",
-          "level": null,
-          "links": ["/issues/{children[12]}"],
-          "parentKey": null,
-          "tabStop": false,
-          "tabStops": [
-            {
-              "name": "{children[12]}",
-              "role": null,
-              "tag": "a"
-            }
-          ],
-          "words": "{children[12]} Child 13: a folded branch orders the next page only when the reader presses for itDone"
-        },
-        {
-          "address": null,
-          "anchors": [
-            {
-              "name": "children[13]",
-              "ranks": {
-                "key": 5
-              }
-            }
-          ],
-          "aria": "- listitem:\n  - link \"{children[13]}\":\n    - /url: /issues/{children[13]}\n  - text: \"Child 14: the first load counts one row for each statement, with its checks under itBacklog\"",
-          "hidden": [],
-          "key": "{children[13]}",
-          "kind": "child",
-          "level": null,
-          "links": ["/issues/{children[13]}"],
-          "parentKey": null,
-          "tabStop": false,
-          "tabStops": [
-            {
-              "name": "{children[13]}",
-              "role": null,
-              "tag": "a"
-            }
-          ],
-          "words": "{children[13]} Child 14: the first load counts one row for each statement, with its checks under itBacklog"
-        },
-        {
-          "address": null,
-          "anchors": [
-            {
               "name": "children[14]",
               "ranks": {
-                "key": 6
+                "key": 4
               }
             }
           ],
@@ -222,9 +168,36 @@
           "address": null,
           "anchors": [
             {
+              "name": "children[12]",
+              "ranks": {
+                "key": 5
+              }
+            }
+          ],
+          "aria": "- listitem:\n  - link \"{children[12]}\":\n    - /url: /issues/{children[12]}\n  - text: \"Child 13: a folded branch orders the next page only when the reader presses for itDone\"",
+          "hidden": [],
+          "key": "{children[12]}",
+          "kind": "child",
+          "level": null,
+          "links": ["/issues/{children[12]}"],
+          "parentKey": null,
+          "tabStop": false,
+          "tabStops": [
+            {
+              "name": "{children[12]}",
+              "role": null,
+              "tag": "a"
+            }
+          ],
+          "words": "{children[12]} Child 13: a folded branch orders the next page only when the reader presses for itDone"
+        },
+        {
+          "address": null,
+          "anchors": [
+            {
               "name": "children[16]",
               "ranks": {
-                "key": 7
+                "key": 6
               }
             }
           ],
@@ -249,36 +222,9 @@
           "address": null,
           "anchors": [
             {
-              "name": "children[17]",
-              "ranks": {
-                "key": 8
-              }
-            }
-          ],
-          "aria": "- listitem:\n  - link \"{children[17]}\":\n    - /url: /issues/{children[17]}\n  - text: \"Child 18: the reply line reads every node the answer holds, in the order the read givesDone\"",
-          "hidden": [],
-          "key": "{children[17]}",
-          "kind": "child",
-          "level": null,
-          "links": ["/issues/{children[17]}"],
-          "parentKey": null,
-          "tabStop": false,
-          "tabStops": [
-            {
-              "name": "{children[17]}",
-              "role": null,
-              "tag": "a"
-            }
-          ],
-          "words": "{children[17]} Child 18: the reply line reads every node the answer holds, in the order the read givesDone"
-        },
-        {
-          "address": null,
-          "anchors": [
-            {
               "name": "children[15]",
               "ranks": {
-                "key": 9
+                "key": 7
               }
             }
           ],
@@ -303,28 +249,109 @@
           "address": null,
           "anchors": [
             {
-              "name": "children[3]",
+              "name": "children[13]",
+              "ranks": {
+                "key": 8
+              }
+            }
+          ],
+          "aria": "- listitem:\n  - link \"{children[13]}\":\n    - /url: /issues/{children[13]}\n  - text: \"Child 14: the first load counts one row for each statement, with its checks under itBacklog\"",
+          "hidden": [],
+          "key": "{children[13]}",
+          "kind": "child",
+          "level": null,
+          "links": ["/issues/{children[13]}"],
+          "parentKey": null,
+          "tabStop": false,
+          "tabStops": [
+            {
+              "name": "{children[13]}",
+              "role": null,
+              "tag": "a"
+            }
+          ],
+          "words": "{children[13]} Child 14: the first load counts one row for each statement, with its checks under itBacklog"
+        },
+        {
+          "address": null,
+          "anchors": [
+            {
+              "name": "children[17]",
+              "ranks": {
+                "key": 9
+              }
+            }
+          ],
+          "aria": "- listitem:\n  - link \"{children[17]}\":\n    - /url: /issues/{children[17]}\n  - text: \"Child 18: the reply line reads every node the answer holds, in the order the read givesDone\"",
+          "hidden": [],
+          "key": "{children[17]}",
+          "kind": "child",
+          "level": null,
+          "links": ["/issues/{children[17]}"],
+          "parentKey": null,
+          "tabStop": false,
+          "tabStops": [
+            {
+              "name": "{children[17]}",
+              "role": null,
+              "tag": "a"
+            }
+          ],
+          "words": "{children[17]} Child 18: the reply line reads every node the answer holds, in the order the read givesDone"
+        },
+        {
+          "address": null,
+          "anchors": [
+            {
+              "name": "children[5]",
               "ranks": {
                 "key": 10
               }
             }
           ],
-          "aria": "- listitem:\n  - link \"{children[3]}\":\n    - /url: /issues/{children[3]}\n  - text: \"Child 4: the children's section keeps the next page only when the reader presses for itDone\"",
+          "aria": "- listitem:\n  - link \"{children[5]}\":\n    - /url: /issues/{children[5]}\n  - text: \"Child 6: the verification filter counts every node the answer holds, in the order the read givesNeeds review\"",
           "hidden": [],
-          "key": "{children[3]}",
+          "key": "{children[5]}",
           "kind": "child",
           "level": null,
-          "links": ["/issues/{children[3]}"],
+          "links": ["/issues/{children[5]}"],
           "parentKey": null,
           "tabStop": false,
           "tabStops": [
             {
-              "name": "{children[3]}",
+              "name": "{children[5]}",
               "role": null,
               "tag": "a"
             }
           ],
-          "words": "{children[3]} Child 4: the children's section keeps the next page only when the reader presses for itDone"
+          "words": "{children[5]} Child 6: the verification filter counts every node the answer holds, in the order the read givesNeeds review"
+        },
+        {
+          "address": null,
+          "anchors": [
+            {
+              "name": "children[22]",
+              "ranks": {
+                "key": 11
+              }
+            }
+          ],
+          "aria": "- listitem:\n  - link \"{children[22]}\":\n    - /url: /issues/{children[22]}\n  - text: \"Child 23: each page of comments names one row for each statement, with its checks under itBacklog\"",
+          "hidden": [],
+          "key": "{children[22]}",
+          "kind": "child",
+          "level": null,
+          "links": ["/issues/{children[22]}"],
+          "parentKey": null,
+          "tabStop": false,
+          "tabStops": [
+            {
+              "name": "{children[22]}",
+              "role": null,
+              "tag": "a"
+            }
+          ],
+          "words": "{children[22]} Child 23: each page of comments names one row for each statement, with its checks under itBacklog"
         },
         {
           "address": null,
@@ -332,7 +359,7 @@
             {
               "name": "children[19]",
               "ranks": {
-                "key": 11
+                "key": 12
               }
             }
           ],
@@ -359,7 +386,7 @@
             {
               "name": "children[20]",
               "ranks": {
-                "key": 12
+                "key": 13
               }
             }
           ],
@@ -389,55 +416,28 @@
           "address": null,
           "anchors": [
             {
-              "name": "children[22]",
-              "ranks": {
-                "key": 13
-              }
-            }
-          ],
-          "aria": "- listitem:\n  - link \"{children[22]}\":\n    - /url: /issues/{children[22]}\n  - text: \"Child 23: each page of comments names one row for each statement, with its checks under itBacklog\"",
-          "hidden": [],
-          "key": "{children[22]}",
-          "kind": "child",
-          "level": null,
-          "links": ["/issues/{children[22]}"],
-          "parentKey": null,
-          "tabStop": false,
-          "tabStops": [
-            {
-              "name": "{children[22]}",
-              "role": null,
-              "tag": "a"
-            }
-          ],
-          "words": "{children[22]} Child 23: each page of comments names one row for each statement, with its checks under itBacklog"
-        },
-        {
-          "address": null,
-          "anchors": [
-            {
-              "name": "children[21]",
+              "name": "children[18]",
               "ranks": {
                 "key": 14
               }
             }
           ],
-          "aria": "- listitem:\n  - link \"{children[21]}\":\n    - /url: /issues/{children[21]}\n  - text: \"Child 22: the tree read counts the next page only when the reader presses for itDone\"",
+          "aria": "- listitem:\n  - link \"{children[18]}\":\n    - /url: /issues/{children[18]}\n  - text: \"Child 19: the outline holds the next page only when the reader presses for itIn progress\"",
           "hidden": [],
-          "key": "{children[21]}",
+          "key": "{children[18]}",
           "kind": "child",
           "level": null,
-          "links": ["/issues/{children[21]}"],
+          "links": ["/issues/{children[18]}"],
           "parentKey": null,
           "tabStop": false,
           "tabStops": [
             {
-              "name": "{children[21]}",
+              "name": "{children[18]}",
               "role": null,
               "tag": "a"
             }
           ],
-          "words": "{children[21]} Child 22: the tree read counts the next page only when the reader presses for itDone"
+          "words": "{children[18]} Child 19: the outline holds the next page only when the reader presses for itIn progress"
         },
         {
           "address": null,
@@ -470,55 +470,82 @@
           "address": null,
           "anchors": [
             {
-              "name": "children[18]",
+              "name": "children[21]",
               "ranks": {
                 "key": 16
               }
             }
           ],
-          "aria": "- listitem:\n  - link \"{children[18]}\":\n    - /url: /issues/{children[18]}\n  - text: \"Child 19: the outline holds the next page only when the reader presses for itIn progress\"",
+          "aria": "- listitem:\n  - link \"{children[21]}\":\n    - /url: /issues/{children[21]}\n  - text: \"Child 22: the tree read counts the next page only when the reader presses for itDone\"",
           "hidden": [],
-          "key": "{children[18]}",
+          "key": "{children[21]}",
           "kind": "child",
           "level": null,
-          "links": ["/issues/{children[18]}"],
+          "links": ["/issues/{children[21]}"],
           "parentKey": null,
           "tabStop": false,
           "tabStops": [
             {
-              "name": "{children[18]}",
+              "name": "{children[21]}",
               "role": null,
               "tag": "a"
             }
           ],
-          "words": "{children[18]} Child 19: the outline holds the next page only when the reader presses for itIn progress"
+          "words": "{children[21]} Child 22: the tree read counts the next page only when the reader presses for itDone"
         },
         {
           "address": null,
           "anchors": [
             {
-              "name": "children[28]",
+              "name": "children[24]",
               "ranks": {
                 "key": 17
               }
             }
           ],
-          "aria": "- listitem:\n  - link \"{children[28]}\":\n    - /url: /issues/{children[28]}\n  - text: \"Child 29: the reply line orders one row for each statement, with its checks under itDone\"",
+          "aria": "- listitem:\n  - link \"{children[24]}\":\n    - /url: /issues/{children[24]}\n  - text: \"Child 25: the first load pages the next page only when the reader presses for itDone\"",
           "hidden": [],
-          "key": "{children[28]}",
+          "key": "{children[24]}",
           "kind": "child",
           "level": null,
-          "links": ["/issues/{children[28]}"],
+          "links": ["/issues/{children[24]}"],
           "parentKey": null,
           "tabStop": false,
           "tabStops": [
             {
-              "name": "{children[28]}",
+              "name": "{children[24]}",
               "role": null,
               "tag": "a"
             }
           ],
-          "words": "{children[28]} Child 29: the reply line orders one row for each statement, with its checks under itDone"
+          "words": "{children[24]} Child 25: the first load pages the next page only when the reader presses for itDone"
+        },
+        {
+          "address": null,
+          "anchors": [
+            {
+              "name": "children[25]",
+              "ranks": {
+                "key": 18
+              }
+            }
+          ],
+          "aria": "- listitem:\n  - link \"{children[25]}\":\n    - /url: /issues/{children[25]}\n  - text: \"Child 26: the children's section reads one row for each statement, with its checks under itTesting\"",
+          "hidden": [],
+          "key": "{children[25]}",
+          "kind": "child",
+          "level": null,
+          "links": ["/issues/{children[25]}"],
+          "parentKey": null,
+          "tabStop": false,
+          "tabStops": [
+            {
+              "name": "{children[25]}",
+              "role": null,
+              "tag": "a"
+            }
+          ],
+          "words": "{children[25]} Child 26: the children's section reads one row for each statement, with its checks under itTesting"
         },
         {
           "address": null,
@@ -526,7 +553,7 @@
             {
               "name": "children[26]",
               "ranks": {
-                "key": 18
+                "key": 19
               }
             }
           ],
@@ -546,33 +573,6 @@
             }
           ],
           "words": "{children[26]} Child 27: the view row holds every node the answer holds, in the order the read givesDone"
-        },
-        {
-          "address": null,
-          "anchors": [
-            {
-              "name": "children[29]",
-              "ranks": {
-                "key": 19
-              }
-            }
-          ],
-          "aria": "- listitem:\n  - link \"{children[29]}\":\n    - /url: /issues/{children[29]}\n  - text: \"Child 30: the outline counts every node the answer holds, in the order the read givesTriage\"",
-          "hidden": [],
-          "key": "{children[29]}",
-          "kind": "child",
-          "level": null,
-          "links": ["/issues/{children[29]}"],
-          "parentKey": null,
-          "tabStop": false,
-          "tabStops": [
-            {
-              "name": "{children[29]}",
-              "role": null,
-              "tag": "a"
-            }
-          ],
-          "words": "{children[29]} Child 30: the outline counts every node the answer holds, in the order the read givesTriage"
         },
         {
           "address": "/issues/{key}#b-d1",
@@ -855,12 +855,36 @@
           "words": "decisionPlanner · {day}Waiting for reviewDecision 29: The outline holds each reply under the post it answersThe first load orders the first 50 children of a node and a control for the rest, since the tree read holds one row for each statement, with its checks under it. It changes mergeTreePages.informsEach page of comments keeps…KeepChangein the conversation ›"
         },
         {
+          "address": "/issues/{key}#b-q8",
+          "anchors": [
+            {
+              "name": "ask \"Does the contents pane draws the words of a row whole, with no cut at six lines on every issue?\"",
+              "ranks": {
+                "closed": 33,
+                "made": 222
+              }
+            }
+          ],
+          "aria": "- 'treeitem \"Does the contents pane draws the words of a row whole, with no cut at six lines on every issue? Yes No Answer Written by a person alice The first load holds every node the answer holds, in the order the read gives. in the conversation question question Written by an agent Planner · {day} Question: answered Answered\" [level=1]':\n  - img \"question\"\n  - text: question\n  - img \"Written by an agent\"\n  - text: Planner · {day}\n  - 'img \"Question: answered\"'\n  - text: Answered\n  - paragraph: Does the contents pane draws the words of a row whole, with no cut at six lines on every issue?\n  - list:\n    - listitem: \"Yes\"\n    - listitem: \"No\"\n  - paragraph:\n    - text: Answer\n    - img \"Written by a person\"\n    - text: alice\n  - paragraph: The first load holds every node the answer holds, in the order the read gives.\n  - link \"in the conversation\":\n    - /url: /issues/{key}/asks/{ask \"Does the contents pane draws the words of a row whole, with no cut at six lines on every issue?\"}",
+          "hidden": [],
+          "key": "spec#b-q8",
+          "kind": "ask",
+          "level": 1,
+          "links": [
+            "/issues/{key}/asks/{ask \"Does the contents pane draws the words of a row whole, with no cut at six lines on every issue?\"}"
+          ],
+          "parentKey": null,
+          "tabStop": false,
+          "tabStops": [],
+          "words": "questionPlanner · {day}AnsweredDoes the contents pane draws the words of a row whole, with no cut at six lines on every issue?○Yes○NoAnsweraliceThe first load holds every node the answer holds, in the order the read gives.in the conversation ›"
+        },
+        {
           "address": "/issues/{key}#b-q11",
           "anchors": [
             {
               "name": "ask \"Does the tree read reads the first 50 children of a node and a control for the rest on every issue?\"",
               "ranks": {
-                "closed": 33,
+                "closed": 32,
                 "made": 222
               }
             }
@@ -877,30 +901,6 @@
           "tabStop": false,
           "tabStops": [],
           "words": "questionPlanner · {day}AnsweredDoes the tree read reads the first 50 children of a node and a control for the rest on every issue?○Yes○NoAnsweraliceThe children's section keeps the next page only when the reader presses for it.in the conversation ›"
-        },
-        {
-          "address": "/issues/{key}#b-q10",
-          "anchors": [
-            {
-              "name": "ask \"Does the first load keeps the 200 newest comments and the position of the oldest on every issue?\"",
-              "ranks": {
-                "closed": 32,
-                "made": 222
-              }
-            }
-          ],
-          "aria": "- 'treeitem \"Does the first load keeps the 200 newest comments and the position of the oldest on every issue? Yes No Answer Written by a person alice The tree read pages the 200 newest comments and the position of the oldest. in the conversation question question Written by an agent Planner · {day} Question: answered Answered\" [level=1]':\n  - img \"question\"\n  - text: question\n  - img \"Written by an agent\"\n  - text: Planner · {day}\n  - 'img \"Question: answered\"'\n  - text: Answered\n  - paragraph: Does the first load keeps the 200 newest comments and the position of the oldest on every issue?\n  - list:\n    - listitem: \"Yes\"\n    - listitem: \"No\"\n  - paragraph:\n    - text: Answer\n    - img \"Written by a person\"\n    - text: alice\n  - paragraph: The tree read pages the 200 newest comments and the position of the oldest.\n  - link \"in the conversation\":\n    - /url: /issues/{key}/asks/{ask \"Does the first load keeps the 200 newest comments and the position of the oldest on every issue?\"}",
-          "hidden": [],
-          "key": "spec#b-q10",
-          "kind": "ask",
-          "level": 1,
-          "links": [
-            "/issues/{key}/asks/{ask \"Does the first load keeps the 200 newest comments and the position of the oldest on every issue?\"}"
-          ],
-          "parentKey": null,
-          "tabStop": false,
-          "tabStops": [],
-          "words": "questionPlanner · {day}AnsweredDoes the first load keeps the 200 newest comments and the position of the oldest on every issue?○Yes○NoAnsweraliceThe tree read pages the 200 newest comments and the position of the oldest.in the conversation ›"
         },
         {
           "address": "/issues/{key}#b-q9",
@@ -927,28 +927,28 @@
           "words": "questionPlanner · {day}AnsweredDoes the verification filter counts every node the answer holds, in the order the read gives on every issue?○Yes○NoAnsweraliceThe reply line counts each reply under the post it answers.in the conversation ›"
         },
         {
-          "address": "/issues/{key}#b-q8",
+          "address": "/issues/{key}#b-q10",
           "anchors": [
             {
-              "name": "ask \"Does the contents pane draws the words of a row whole, with no cut at six lines on every issue?\"",
+              "name": "ask \"Does the first load keeps the 200 newest comments and the position of the oldest on every issue?\"",
               "ranks": {
                 "closed": 30,
                 "made": 222
               }
             }
           ],
-          "aria": "- 'treeitem \"Does the contents pane draws the words of a row whole, with no cut at six lines on every issue? Yes No Answer Written by a person alice The first load holds every node the answer holds, in the order the read gives. in the conversation question question Written by an agent Planner · {day} Question: answered Answered\" [level=1]':\n  - img \"question\"\n  - text: question\n  - img \"Written by an agent\"\n  - text: Planner · {day}\n  - 'img \"Question: answered\"'\n  - text: Answered\n  - paragraph: Does the contents pane draws the words of a row whole, with no cut at six lines on every issue?\n  - list:\n    - listitem: \"Yes\"\n    - listitem: \"No\"\n  - paragraph:\n    - text: Answer\n    - img \"Written by a person\"\n    - text: alice\n  - paragraph: The first load holds every node the answer holds, in the order the read gives.\n  - link \"in the conversation\":\n    - /url: /issues/{key}/asks/{ask \"Does the contents pane draws the words of a row whole, with no cut at six lines on every issue?\"}",
+          "aria": "- 'treeitem \"Does the first load keeps the 200 newest comments and the position of the oldest on every issue? Yes No Answer Written by a person alice The tree read pages the 200 newest comments and the position of the oldest. in the conversation question question Written by an agent Planner · {day} Question: answered Answered\" [level=1]':\n  - img \"question\"\n  - text: question\n  - img \"Written by an agent\"\n  - text: Planner · {day}\n  - 'img \"Question: answered\"'\n  - text: Answered\n  - paragraph: Does the first load keeps the 200 newest comments and the position of the oldest on every issue?\n  - list:\n    - listitem: \"Yes\"\n    - listitem: \"No\"\n  - paragraph:\n    - text: Answer\n    - img \"Written by a person\"\n    - text: alice\n  - paragraph: The tree read pages the 200 newest comments and the position of the oldest.\n  - link \"in the conversation\":\n    - /url: /issues/{key}/asks/{ask \"Does the first load keeps the 200 newest comments and the position of the oldest on every issue?\"}",
           "hidden": [],
-          "key": "spec#b-q8",
+          "key": "spec#b-q10",
           "kind": "ask",
           "level": 1,
           "links": [
-            "/issues/{key}/asks/{ask \"Does the contents pane draws the words of a row whole, with no cut at six lines on every issue?\"}"
+            "/issues/{key}/asks/{ask \"Does the first load keeps the 200 newest comments and the position of the oldest on every issue?\"}"
           ],
           "parentKey": null,
           "tabStop": false,
           "tabStops": [],
-          "words": "questionPlanner · {day}AnsweredDoes the contents pane draws the words of a row whole, with no cut at six lines on every issue?○Yes○NoAnsweraliceThe first load holds every node the answer holds, in the order the read gives.in the conversation ›"
+          "words": "questionPlanner · {day}AnsweredDoes the first load keeps the 200 newest comments and the position of the oldest on every issue?○Yes○NoAnsweraliceThe tree read pages the 200 newest comments and the position of the oldest.in the conversation ›"
         },
         {
           "address": "/issues/{key}#b-q7",
@@ -975,36 +975,12 @@
           "words": "questionPlanner · {day}AnsweredDoes each page of comments reads a child's status, what blocks it and who holds it on every issue?○Yes○NoAnsweraliceThe plan's chart draws the questions that wait on the reader before anything else.in the conversation ›"
         },
         {
-          "address": "/issues/{key}#b-q2",
-          "anchors": [
-            {
-              "name": "ask \"Does the view row keeps the first 50 children of a node and a control for the rest on every issue?\"",
-              "ranks": {
-                "closed": 28,
-                "made": 222
-              }
-            }
-          ],
-          "aria": "- 'treeitem \"Does the view row keeps the first 50 children of a node and a control for the rest on every issue? Yes No Answer Written by a person alice Each page of comments pages the next page only when the reader presses for it. in the conversation question question Written by an agent Planner · {day} Question: answered Answered\" [level=1]':\n  - img \"question\"\n  - text: question\n  - img \"Written by an agent\"\n  - text: Planner · {day}\n  - 'img \"Question: answered\"'\n  - text: Answered\n  - paragraph: Does the view row keeps the first 50 children of a node and a control for the rest on every issue?\n  - list:\n    - listitem: \"Yes\"\n    - listitem: \"No\"\n  - paragraph:\n    - text: Answer\n    - img \"Written by a person\"\n    - text: alice\n  - paragraph: Each page of comments pages the next page only when the reader presses for it.\n  - link \"in the conversation\":\n    - /url: /issues/{key}/asks/{ask \"Does the view row keeps the first 50 children of a node and a control for the rest on every issue?\"}",
-          "hidden": [],
-          "key": "spec#b-q2",
-          "kind": "ask",
-          "level": 1,
-          "links": [
-            "/issues/{key}/asks/{ask \"Does the view row keeps the first 50 children of a node and a control for the rest on every issue?\"}"
-          ],
-          "parentKey": null,
-          "tabStop": false,
-          "tabStops": [],
-          "words": "questionPlanner · {day}AnsweredDoes the view row keeps the first 50 children of a node and a control for the rest on every issue?○Yes○NoAnsweraliceEach page of comments pages the next page only when the reader presses for it.in the conversation ›"
-        },
-        {
           "address": "/issues/{key}#b-q5",
           "anchors": [
             {
               "name": "ask \"Does the reply line counts each reply under the post it answers on every issue?\"",
               "ranks": {
-                "closed": 27,
+                "closed": 28,
                 "made": 222
               }
             }
@@ -1023,60 +999,12 @@
           "words": "questionPlanner · {day}AnsweredDoes the reply line counts each reply under the post it answers on every issue?○Yes○NoAnsweraliceA folded branch reads one row for each statement, with its checks under it.in the conversation ›"
         },
         {
-          "address": "/issues/{key}#b-q1",
-          "anchors": [
-            {
-              "name": "ask \"Does the outline counts the 200 newest comments and the position of the oldest on every issue?\"",
-              "ranks": {
-                "closed": 26,
-                "made": 222
-              }
-            }
-          ],
-          "aria": "- 'treeitem \"Does the outline counts the 200 newest comments and the position of the oldest on every issue? Yes No Answer Written by a person alice The outline counts the 200 newest comments and the position of the oldest. in the conversation question question Written by an agent Planner · {day} Question: answered Answered\" [level=1]':\n  - img \"question\"\n  - text: question\n  - img \"Written by an agent\"\n  - text: Planner · {day}\n  - 'img \"Question: answered\"'\n  - text: Answered\n  - paragraph: Does the outline counts the 200 newest comments and the position of the oldest on every issue?\n  - list:\n    - listitem: \"Yes\"\n    - listitem: \"No\"\n  - paragraph:\n    - text: Answer\n    - img \"Written by a person\"\n    - text: alice\n  - paragraph: The outline counts the 200 newest comments and the position of the oldest.\n  - link \"in the conversation\":\n    - /url: /issues/{key}/asks/{ask \"Does the outline counts the 200 newest comments and the position of the oldest on every issue?\"}",
-          "hidden": [],
-          "key": "spec#b-q1",
-          "kind": "ask",
-          "level": 1,
-          "links": [
-            "/issues/{key}/asks/{ask \"Does the outline counts the 200 newest comments and the position of the oldest on every issue?\"}"
-          ],
-          "parentKey": null,
-          "tabStop": false,
-          "tabStops": [],
-          "words": "questionPlanner · {day}AnsweredDoes the outline counts the 200 newest comments and the position of the oldest on every issue?○Yes○NoAnsweraliceThe outline counts the 200 newest comments and the position of the oldest.in the conversation ›"
-        },
-        {
-          "address": "/issues/{key}#b-q3",
-          "anchors": [
-            {
-              "name": "ask \"Does a folded branch reads one row for each statement, with its checks under it on every issue?\"",
-              "ranks": {
-                "closed": 25,
-                "made": 222
-              }
-            }
-          ],
-          "aria": "- 'treeitem \"Does a folded branch reads one row for each statement, with its checks under it on every issue? Yes No Answer Written by a person alice The view row keeps the first 50 children of a node and a control for the rest. in the conversation question question Written by an agent Planner · {day} Question: answered Answered\" [level=1]':\n  - img \"question\"\n  - text: question\n  - img \"Written by an agent\"\n  - text: Planner · {day}\n  - 'img \"Question: answered\"'\n  - text: Answered\n  - paragraph: Does a folded branch reads one row for each statement, with its checks under it on every issue?\n  - list:\n    - listitem: \"Yes\"\n    - listitem: \"No\"\n  - paragraph:\n    - text: Answer\n    - img \"Written by a person\"\n    - text: alice\n  - paragraph: The view row keeps the first 50 children of a node and a control for the rest.\n  - link \"in the conversation\":\n    - /url: /issues/{key}/asks/{ask \"Does a folded branch reads one row for each statement, with its checks under it on every issue?\"}",
-          "hidden": [],
-          "key": "spec#b-q3",
-          "kind": "ask",
-          "level": 1,
-          "links": [
-            "/issues/{key}/asks/{ask \"Does a folded branch reads one row for each statement, with its checks under it on every issue?\"}"
-          ],
-          "parentKey": null,
-          "tabStop": false,
-          "tabStops": [],
-          "words": "questionPlanner · {day}AnsweredDoes a folded branch reads one row for each statement, with its checks under it on every issue?○Yes○NoAnsweraliceThe view row keeps the first 50 children of a node and a control for the rest.in the conversation ›"
-        },
-        {
           "address": "/issues/{key}#b-q6",
           "anchors": [
             {
               "name": "ask \"Does the children's section keeps the next page only when the reader presses for it on every issue?\"",
               "ranks": {
-                "closed": 24,
+                "closed": 27,
                 "made": 222
               }
             }
@@ -1100,7 +1028,7 @@
             {
               "name": "ask \"Does the plan's chart draws the questions that wait on the reader before anything else on every issue?\"",
               "ranks": {
-                "closed": 23,
+                "closed": 26,
                 "made": 222
               }
             }
@@ -1119,13 +1047,85 @@
           "words": "questionPlanner · {day}AnsweredDoes the plan's chart draws the questions that wait on the reader before anything else on every issue?○Yes○NoAnsweraliceThe Contents pane names a child's status, what blocks it and who holds it.in the conversation ›"
         },
         {
+          "address": "/issues/{key}#b-q2",
+          "anchors": [
+            {
+              "name": "ask \"Does the view row keeps the first 50 children of a node and a control for the rest on every issue?\"",
+              "ranks": {
+                "closed": 25,
+                "made": 222
+              }
+            }
+          ],
+          "aria": "- 'treeitem \"Does the view row keeps the first 50 children of a node and a control for the rest on every issue? Yes No Answer Written by a person alice Each page of comments pages the next page only when the reader presses for it. in the conversation question question Written by an agent Planner · {day} Question: answered Answered\" [level=1]':\n  - img \"question\"\n  - text: question\n  - img \"Written by an agent\"\n  - text: Planner · {day}\n  - 'img \"Question: answered\"'\n  - text: Answered\n  - paragraph: Does the view row keeps the first 50 children of a node and a control for the rest on every issue?\n  - list:\n    - listitem: \"Yes\"\n    - listitem: \"No\"\n  - paragraph:\n    - text: Answer\n    - img \"Written by a person\"\n    - text: alice\n  - paragraph: Each page of comments pages the next page only when the reader presses for it.\n  - link \"in the conversation\":\n    - /url: /issues/{key}/asks/{ask \"Does the view row keeps the first 50 children of a node and a control for the rest on every issue?\"}",
+          "hidden": [],
+          "key": "spec#b-q2",
+          "kind": "ask",
+          "level": 1,
+          "links": [
+            "/issues/{key}/asks/{ask \"Does the view row keeps the first 50 children of a node and a control for the rest on every issue?\"}"
+          ],
+          "parentKey": null,
+          "tabStop": false,
+          "tabStops": [],
+          "words": "questionPlanner · {day}AnsweredDoes the view row keeps the first 50 children of a node and a control for the rest on every issue?○Yes○NoAnsweraliceEach page of comments pages the next page only when the reader presses for it.in the conversation ›"
+        },
+        {
+          "address": "/issues/{key}#b-q3",
+          "anchors": [
+            {
+              "name": "ask \"Does a folded branch reads one row for each statement, with its checks under it on every issue?\"",
+              "ranks": {
+                "closed": 24,
+                "made": 222
+              }
+            }
+          ],
+          "aria": "- 'treeitem \"Does a folded branch reads one row for each statement, with its checks under it on every issue? Yes No Answer Written by a person alice The view row keeps the first 50 children of a node and a control for the rest. in the conversation question question Written by an agent Planner · {day} Question: answered Answered\" [level=1]':\n  - img \"question\"\n  - text: question\n  - img \"Written by an agent\"\n  - text: Planner · {day}\n  - 'img \"Question: answered\"'\n  - text: Answered\n  - paragraph: Does a folded branch reads one row for each statement, with its checks under it on every issue?\n  - list:\n    - listitem: \"Yes\"\n    - listitem: \"No\"\n  - paragraph:\n    - text: Answer\n    - img \"Written by a person\"\n    - text: alice\n  - paragraph: The view row keeps the first 50 children of a node and a control for the rest.\n  - link \"in the conversation\":\n    - /url: /issues/{key}/asks/{ask \"Does a folded branch reads one row for each statement, with its checks under it on every issue?\"}",
+          "hidden": [],
+          "key": "spec#b-q3",
+          "kind": "ask",
+          "level": 1,
+          "links": [
+            "/issues/{key}/asks/{ask \"Does a folded branch reads one row for each statement, with its checks under it on every issue?\"}"
+          ],
+          "parentKey": null,
+          "tabStop": false,
+          "tabStops": [],
+          "words": "questionPlanner · {day}AnsweredDoes a folded branch reads one row for each statement, with its checks under it on every issue?○Yes○NoAnsweraliceThe view row keeps the first 50 children of a node and a control for the rest.in the conversation ›"
+        },
+        {
+          "address": "/issues/{key}#b-q1",
+          "anchors": [
+            {
+              "name": "ask \"Does the outline counts the 200 newest comments and the position of the oldest on every issue?\"",
+              "ranks": {
+                "closed": 23,
+                "made": 222
+              }
+            }
+          ],
+          "aria": "- 'treeitem \"Does the outline counts the 200 newest comments and the position of the oldest on every issue? Yes No Answer Written by a person alice The outline counts the 200 newest comments and the position of the oldest. in the conversation question question Written by an agent Planner · {day} Question: answered Answered\" [level=1]':\n  - img \"question\"\n  - text: question\n  - img \"Written by an agent\"\n  - text: Planner · {day}\n  - 'img \"Question: answered\"'\n  - text: Answered\n  - paragraph: Does the outline counts the 200 newest comments and the position of the oldest on every issue?\n  - list:\n    - listitem: \"Yes\"\n    - listitem: \"No\"\n  - paragraph:\n    - text: Answer\n    - img \"Written by a person\"\n    - text: alice\n  - paragraph: The outline counts the 200 newest comments and the position of the oldest.\n  - link \"in the conversation\":\n    - /url: /issues/{key}/asks/{ask \"Does the outline counts the 200 newest comments and the position of the oldest on every issue?\"}",
+          "hidden": [],
+          "key": "spec#b-q1",
+          "kind": "ask",
+          "level": 1,
+          "links": [
+            "/issues/{key}/asks/{ask \"Does the outline counts the 200 newest comments and the position of the oldest on every issue?\"}"
+          ],
+          "parentKey": null,
+          "tabStop": false,
+          "tabStops": [],
+          "words": "questionPlanner · {day}AnsweredDoes the outline counts the 200 newest comments and the position of the oldest on every issue?○Yes○NoAnsweraliceThe outline counts the 200 newest comments and the position of the oldest.in the conversation ›"
+        },
+        {
           "address": "/issues/{key}/asks/{ask \"Should the tree read draws the words of a row whole, with no cut at six lines?\"}",
           "anchors": [
             {
               "name": "ask \"Should the tree read draws the words of a row whole, with no cut at six lines?\"",
               "ranks": {
                 "closed": 22,
-                "made": 22
+                "made": 21
               }
             }
           ],
@@ -1143,61 +1143,13 @@
           "words": "questionReviewer · {day}ResolvedShould the tree read draws the words of a row whole, with no cut at six lines?○Yes○Noin the conversation ›"
         },
         {
-          "address": "/issues/{key}/asks/{ask \"Should the view row keeps the 200 newest comments and the position of the oldest?\"}",
-          "anchors": [
-            {
-              "name": "ask \"Should the view row keeps the 200 newest comments and the position of the oldest?\"",
-              "ranks": {
-                "closed": 21,
-                "made": 20
-              }
-            }
-          ],
-          "aria": "- 'treeitem \"Should the view row keeps the 200 newest comments and the position of the oldest? in the conversation question question Written by an agent Tester · {day} Question: resolved Resolved\" [level=1]':\n  - img \"question\"\n  - text: question\n  - img \"Written by an agent\"\n  - text: Tester · {day}\n  - 'img \"Question: resolved\"'\n  - text: Resolved\n  - paragraph: Should the view row keeps the 200 newest comments and the position of the oldest?\n  - link \"in the conversation\":\n    - /url: /issues/{key}/asks/{ask \"Should the view row keeps the 200 newest comments and the position of the oldest?\"}",
-          "hidden": [],
-          "key": "{ask \"Should the view row keeps the 200 newest comments and the position of the oldest?\"}",
-          "kind": "ask",
-          "level": 1,
-          "links": [
-            "/issues/{key}/asks/{ask \"Should the view row keeps the 200 newest comments and the position of the oldest?\"}"
-          ],
-          "parentKey": null,
-          "tabStop": false,
-          "tabStops": [],
-          "words": "questionTester · {day}ResolvedShould the view row keeps the 200 newest comments and the position of the oldest?in the conversation ›"
-        },
-        {
-          "address": "/issues/{key}/asks/{ask \"Should the reply line keeps the first 50 children of a node and a control for the rest?\"}",
-          "anchors": [
-            {
-              "name": "ask \"Should the reply line keeps the first 50 children of a node and a control for the rest?\"",
-              "ranks": {
-                "closed": 20,
-                "made": 19
-              }
-            }
-          ],
-          "aria": "- 'treeitem \"Should the reply line keeps the first 50 children of a node and a control for the rest? in the conversation question question Written by an agent Reviewer · {day} Question: resolved Resolved\" [level=1]':\n  - img \"question\"\n  - text: question\n  - img \"Written by an agent\"\n  - text: Reviewer · {day}\n  - 'img \"Question: resolved\"'\n  - text: Resolved\n  - paragraph: Should the reply line keeps the first 50 children of a node and a control for the rest?\n  - link \"in the conversation\":\n    - /url: /issues/{key}/asks/{ask \"Should the reply line keeps the first 50 children of a node and a control for the rest?\"}",
-          "hidden": [],
-          "key": "{ask \"Should the reply line keeps the first 50 children of a node and a control for the rest?\"}",
-          "kind": "ask",
-          "level": 1,
-          "links": [
-            "/issues/{key}/asks/{ask \"Should the reply line keeps the first 50 children of a node and a control for the rest?\"}"
-          ],
-          "parentKey": null,
-          "tabStop": false,
-          "tabStops": [],
-          "words": "questionReviewer · {day}ResolvedShould the reply line keeps the first 50 children of a node and a control for the rest?in the conversation ›"
-        },
-        {
           "address": "/issues/{key}/asks/{ask \"Should each page of comments draws the questions that wait on the reader before anything else?\"}",
           "anchors": [
             {
               "name": "ask \"Should each page of comments draws the questions that wait on the reader before anything else?\"",
               "ranks": {
-                "closed": 19,
-                "made": 18
+                "closed": 21,
+                "made": 22
               }
             }
           ],
@@ -1215,13 +1167,37 @@
           "words": "questionTester · {day}ResolvedShould each page of comments draws the questions that wait on the reader before anything else?○Yes○Noin the conversation ›"
         },
         {
+          "address": "/issues/{key}/asks/{ask \"Should the view row keeps the 200 newest comments and the position of the oldest?\"}",
+          "anchors": [
+            {
+              "name": "ask \"Should the view row keeps the 200 newest comments and the position of the oldest?\"",
+              "ranks": {
+                "closed": 20,
+                "made": 19
+              }
+            }
+          ],
+          "aria": "- 'treeitem \"Should the view row keeps the 200 newest comments and the position of the oldest? in the conversation question question Written by an agent Tester · {day} Question: resolved Resolved\" [level=1]':\n  - img \"question\"\n  - text: question\n  - img \"Written by an agent\"\n  - text: Tester · {day}\n  - 'img \"Question: resolved\"'\n  - text: Resolved\n  - paragraph: Should the view row keeps the 200 newest comments and the position of the oldest?\n  - link \"in the conversation\":\n    - /url: /issues/{key}/asks/{ask \"Should the view row keeps the 200 newest comments and the position of the oldest?\"}",
+          "hidden": [],
+          "key": "{ask \"Should the view row keeps the 200 newest comments and the position of the oldest?\"}",
+          "kind": "ask",
+          "level": 1,
+          "links": [
+            "/issues/{key}/asks/{ask \"Should the view row keeps the 200 newest comments and the position of the oldest?\"}"
+          ],
+          "parentKey": null,
+          "tabStop": false,
+          "tabStops": [],
+          "words": "questionTester · {day}ResolvedShould the view row keeps the 200 newest comments and the position of the oldest?in the conversation ›"
+        },
+        {
           "address": "/issues/{key}/asks/{ask \"Should the verification filter keeps the next page only when the reader presses for it?\"}",
           "anchors": [
             {
               "name": "ask \"Should the verification filter keeps the next page only when the reader presses for it?\"",
               "ranks": {
-                "closed": 18,
-                "made": 21
+                "closed": 19,
+                "made": 20
               }
             }
           ],
@@ -1239,13 +1215,37 @@
           "words": "questionPlanner · {day}ResolvedShould the verification filter keeps the next page only when the reader presses for it?in the conversation ›"
         },
         {
+          "address": "/issues/{key}/asks/{ask \"Should the reply line keeps the first 50 children of a node and a control for the rest?\"}",
+          "anchors": [
+            {
+              "name": "ask \"Should the reply line keeps the first 50 children of a node and a control for the rest?\"",
+              "ranks": {
+                "closed": 18,
+                "made": 18
+              }
+            }
+          ],
+          "aria": "- 'treeitem \"Should the reply line keeps the first 50 children of a node and a control for the rest? in the conversation question question Written by an agent Reviewer · {day} Question: resolved Resolved\" [level=1]':\n  - img \"question\"\n  - text: question\n  - img \"Written by an agent\"\n  - text: Reviewer · {day}\n  - 'img \"Question: resolved\"'\n  - text: Resolved\n  - paragraph: Should the reply line keeps the first 50 children of a node and a control for the rest?\n  - link \"in the conversation\":\n    - /url: /issues/{key}/asks/{ask \"Should the reply line keeps the first 50 children of a node and a control for the rest?\"}",
+          "hidden": [],
+          "key": "{ask \"Should the reply line keeps the first 50 children of a node and a control for the rest?\"}",
+          "kind": "ask",
+          "level": 1,
+          "links": [
+            "/issues/{key}/asks/{ask \"Should the reply line keeps the first 50 children of a node and a control for the rest?\"}"
+          ],
+          "parentKey": null,
+          "tabStop": false,
+          "tabStops": [],
+          "words": "questionReviewer · {day}ResolvedShould the reply line keeps the first 50 children of a node and a control for the rest?in the conversation ›"
+        },
+        {
           "address": "/issues/{key}/asks/{ask \"Should the contents pane keeps one row for each statement, with its checks under it?\"}",
           "anchors": [
             {
               "name": "ask \"Should the contents pane keeps one row for each statement, with its checks under it?\"",
               "ranks": {
                 "closed": 17,
-                "made": 15
+                "made": 13
               }
             }
           ],
@@ -1263,52 +1263,28 @@
           "words": "questionPlanner · {day}ResolvedShould the contents pane keeps one row for each statement, with its checks under it?in the conversation ›"
         },
         {
-          "address": "/issues/{key}/asks/{ask \"Should the outline keeps a child's status, what blocks it and who holds it?\"}",
+          "address": "/issues/{key}/asks/{ask \"Should the children's section draws the 200 newest comments and the position of the oldest?\"}",
           "anchors": [
             {
-              "name": "ask \"Should the outline keeps a child's status, what blocks it and who holds it?\"",
+              "name": "ask \"Should the children's section draws the 200 newest comments and the position of the oldest?\"",
               "ranks": {
                 "closed": 16,
-                "made": 13
+                "made": 17
               }
             }
           ],
-          "aria": "- 'treeitem \"Should the outline keeps a child''s status, what blocks it and who holds it? in the conversation question question Written by an agent Tester · {day} Question: resolved Resolved\" [level=1]':\n  - img \"question\"\n  - text: question\n  - img \"Written by an agent\"\n  - text: Tester · {day}\n  - 'img \"Question: resolved\"'\n  - text: Resolved\n  - paragraph: Should the outline keeps a child's status, what blocks it and who holds it?\n  - link \"in the conversation\":\n    - /url: /issues/{key}/asks/{ask \"Should the outline keeps a child's status, what blocks it and who holds it?\"}",
+          "aria": "- 'treeitem \"Should the children''s section draws the 200 newest comments and the position of the oldest? Yes No in the conversation question question Written by an agent Tester · {day} Question: resolved Resolved\" [level=1]':\n  - img \"question\"\n  - text: question\n  - img \"Written by an agent\"\n  - text: Tester · {day}\n  - 'img \"Question: resolved\"'\n  - text: Resolved\n  - paragraph: Should the children's section draws the 200 newest comments and the position of the oldest?\n  - list:\n    - listitem: \"Yes\"\n    - listitem: \"No\"\n  - link \"in the conversation\":\n    - /url: /issues/{key}/asks/{ask \"Should the children's section draws the 200 newest comments and the position of the oldest?\"}",
           "hidden": [],
-          "key": "{ask \"Should the outline keeps a child's status, what blocks it and who holds it?\"}",
+          "key": "{ask \"Should the children's section draws the 200 newest comments and the position of the oldest?\"}",
           "kind": "ask",
           "level": 1,
           "links": [
-            "/issues/{key}/asks/{ask \"Should the outline keeps a child's status, what blocks it and who holds it?\"}"
+            "/issues/{key}/asks/{ask \"Should the children's section draws the 200 newest comments and the position of the oldest?\"}"
           ],
           "parentKey": null,
           "tabStop": false,
           "tabStops": [],
-          "words": "questionTester · {day}ResolvedShould the outline keeps a child's status, what blocks it and who holds it?in the conversation ›"
-        },
-        {
-          "address": "/issues/{key}/asks/{ask \"Should the first load draws each reply under the post it answers?\"}",
-          "anchors": [
-            {
-              "name": "ask \"Should the first load draws each reply under the post it answers?\"",
-              "ranks": {
-                "closed": 15,
-                "made": 14
-              }
-            }
-          ],
-          "aria": "- 'treeitem \"Should the first load draws each reply under the post it answers? Yes No in the conversation question question Written by an agent Reviewer · {day} Question: resolved Resolved\" [level=1]':\n  - img \"question\"\n  - text: question\n  - img \"Written by an agent\"\n  - text: Reviewer · {day}\n  - 'img \"Question: resolved\"'\n  - text: Resolved\n  - paragraph: Should the first load draws each reply under the post it answers?\n  - list:\n    - listitem: \"Yes\"\n    - listitem: \"No\"\n  - link \"in the conversation\":\n    - /url: /issues/{key}/asks/{ask \"Should the first load draws each reply under the post it answers?\"}",
-          "hidden": [],
-          "key": "{ask \"Should the first load draws each reply under the post it answers?\"}",
-          "kind": "ask",
-          "level": 1,
-          "links": [
-            "/issues/{key}/asks/{ask \"Should the first load draws each reply under the post it answers?\"}"
-          ],
-          "parentKey": null,
-          "tabStop": false,
-          "tabStops": [],
-          "words": "questionReviewer · {day}ResolvedShould the first load draws each reply under the post it answers?○Yes○Noin the conversation ›"
+          "words": "questionTester · {day}ResolvedShould the children's section draws the 200 newest comments and the position of the oldest?○Yes○Noin the conversation ›"
         },
         {
           "address": "/issues/{key}/asks/{ask \"Should a folded branch draws every node the answer holds, in the order the read gives?\"}",
@@ -1316,7 +1292,7 @@
             {
               "name": "ask \"Should a folded branch draws every node the answer holds, in the order the read gives?\"",
               "ranks": {
-                "closed": 14,
+                "closed": 15,
                 "made": 16
               }
             }
@@ -1335,28 +1311,52 @@
           "words": "questionPlanner · {day}ResolvedShould a folded branch draws every node the answer holds, in the order the read gives?○Yes○Noin the conversation ›"
         },
         {
-          "address": "/issues/{key}/asks/{ask \"Should the children's section draws the 200 newest comments and the position of the oldest?\"}",
+          "address": "/issues/{key}/asks/{ask \"Should the first load draws each reply under the post it answers?\"}",
           "anchors": [
             {
-              "name": "ask \"Should the children's section draws the 200 newest comments and the position of the oldest?\"",
+              "name": "ask \"Should the first load draws each reply under the post it answers?\"",
               "ranks": {
-                "closed": 13,
-                "made": 17
+                "closed": 14,
+                "made": 14
               }
             }
           ],
-          "aria": "- 'treeitem \"Should the children''s section draws the 200 newest comments and the position of the oldest? Yes No in the conversation question question Written by an agent Tester · {day} Question: resolved Resolved\" [level=1]':\n  - img \"question\"\n  - text: question\n  - img \"Written by an agent\"\n  - text: Tester · {day}\n  - 'img \"Question: resolved\"'\n  - text: Resolved\n  - paragraph: Should the children's section draws the 200 newest comments and the position of the oldest?\n  - list:\n    - listitem: \"Yes\"\n    - listitem: \"No\"\n  - link \"in the conversation\":\n    - /url: /issues/{key}/asks/{ask \"Should the children's section draws the 200 newest comments and the position of the oldest?\"}",
+          "aria": "- 'treeitem \"Should the first load draws each reply under the post it answers? Yes No in the conversation question question Written by an agent Reviewer · {day} Question: resolved Resolved\" [level=1]':\n  - img \"question\"\n  - text: question\n  - img \"Written by an agent\"\n  - text: Reviewer · {day}\n  - 'img \"Question: resolved\"'\n  - text: Resolved\n  - paragraph: Should the first load draws each reply under the post it answers?\n  - list:\n    - listitem: \"Yes\"\n    - listitem: \"No\"\n  - link \"in the conversation\":\n    - /url: /issues/{key}/asks/{ask \"Should the first load draws each reply under the post it answers?\"}",
           "hidden": [],
-          "key": "{ask \"Should the children's section draws the 200 newest comments and the position of the oldest?\"}",
+          "key": "{ask \"Should the first load draws each reply under the post it answers?\"}",
           "kind": "ask",
           "level": 1,
           "links": [
-            "/issues/{key}/asks/{ask \"Should the children's section draws the 200 newest comments and the position of the oldest?\"}"
+            "/issues/{key}/asks/{ask \"Should the first load draws each reply under the post it answers?\"}"
           ],
           "parentKey": null,
           "tabStop": false,
           "tabStops": [],
-          "words": "questionTester · {day}ResolvedShould the children's section draws the 200 newest comments and the position of the oldest?○Yes○Noin the conversation ›"
+          "words": "questionReviewer · {day}ResolvedShould the first load draws each reply under the post it answers?○Yes○Noin the conversation ›"
+        },
+        {
+          "address": "/issues/{key}/asks/{ask \"Should the outline keeps a child's status, what blocks it and who holds it?\"}",
+          "anchors": [
+            {
+              "name": "ask \"Should the outline keeps a child's status, what blocks it and who holds it?\"",
+              "ranks": {
+                "closed": 13,
+                "made": 15
+              }
+            }
+          ],
+          "aria": "- 'treeitem \"Should the outline keeps a child''s status, what blocks it and who holds it? in the conversation question question Written by an agent Tester · {day} Question: resolved Resolved\" [level=1]':\n  - img \"question\"\n  - text: question\n  - img \"Written by an agent\"\n  - text: Tester · {day}\n  - 'img \"Question: resolved\"'\n  - text: Resolved\n  - paragraph: Should the outline keeps a child's status, what blocks it and who holds it?\n  - link \"in the conversation\":\n    - /url: /issues/{key}/asks/{ask \"Should the outline keeps a child's status, what blocks it and who holds it?\"}",
+          "hidden": [],
+          "key": "{ask \"Should the outline keeps a child's status, what blocks it and who holds it?\"}",
+          "kind": "ask",
+          "level": 1,
+          "links": [
+            "/issues/{key}/asks/{ask \"Should the outline keeps a child's status, what blocks it and who holds it?\"}"
+          ],
+          "parentKey": null,
+          "tabStop": false,
+          "tabStops": [],
+          "words": "questionTester · {day}ResolvedShould the outline keeps a child's status, what blocks it and who holds it?in the conversation ›"
         },
         {
           "address": "/issues/{key}/asks/{ask \"Should the plan's chart keeps the words of a row whole, with no cut at six lines?\"}",
@@ -1383,85 +1383,13 @@
           "words": "questionReviewer · {day}AnsweredShould the plan's chart keeps the words of a row whole, with no cut at six lines?AnsweraliceThe plan's chart pages each reply under the post it answers.The first load keeps the 200 newest comments and the position of the oldest.in the conversation ›"
         },
         {
-          "address": "/issues/{key}/asks/{ask \"Should the reply line draws a child's status, what blocks it and who holds it?\"}",
-          "anchors": [
-            {
-              "name": "ask \"Should the reply line draws a child's status, what blocks it and who holds it?\"",
-              "ranks": {
-                "closed": 11,
-                "made": 10
-              }
-            }
-          ],
-          "aria": "- 'treeitem \"Should the reply line draws a child''s status, what blocks it and who holds it? Yes No Answer Written by a person alice Each page of comments reads a child''s status, what blocks it and who holds it. The view row orders one row for each statement, with its checks under it. in the conversation question question Written by an agent Tester · {day} Question: answered Answered\" [level=1]':\n  - img \"question\"\n  - text: question\n  - img \"Written by an agent\"\n  - text: Tester · {day}\n  - 'img \"Question: answered\"'\n  - text: Answered\n  - paragraph: Should the reply line draws a child's status, what blocks it and who holds it?\n  - list:\n    - listitem: \"Yes\"\n    - listitem: \"No\"\n  - paragraph:\n    - text: Answer\n    - img \"Written by a person\"\n    - text: alice\n  - paragraph: Each page of comments reads a child's status, what blocks it and who holds it.\n  - paragraph: The view row orders one row for each statement, with its checks under it.\n  - link \"in the conversation\":\n    - /url: /issues/{key}/asks/{ask \"Should the reply line draws a child's status, what blocks it and who holds it?\"}",
-          "hidden": [],
-          "key": "{ask \"Should the reply line draws a child's status, what blocks it and who holds it?\"}",
-          "kind": "ask",
-          "level": 1,
-          "links": [
-            "/issues/{key}/asks/{ask \"Should the reply line draws a child's status, what blocks it and who holds it?\"}"
-          ],
-          "parentKey": null,
-          "tabStop": false,
-          "tabStops": [],
-          "words": "questionTester · {day}AnsweredShould the reply line draws a child's status, what blocks it and who holds it?●Yes○NoAnsweraliceEach page of comments reads a child's status, what blocks it and who holds it.The view row orders one row for each statement, with its checks under it.in the conversation ›"
-        },
-        {
-          "address": "/issues/{key}/asks/{ask \"Should the view row draws the next page only when the reader presses for it?\"}",
-          "anchors": [
-            {
-              "name": "ask \"Should the view row draws the next page only when the reader presses for it?\"",
-              "ranks": {
-                "closed": 10,
-                "made": 9
-              }
-            }
-          ],
-          "aria": "- 'treeitem \"Should the view row draws the next page only when the reader presses for it? Yes No Answer Written by a person alice The Verification filter counts every node the answer holds, in the order the read gives. The plan''s chart pages each reply under the post it answers. in the conversation question question Written by an agent Planner · {day} Question: answered Answered\" [level=1]':\n  - img \"question\"\n  - text: question\n  - img \"Written by an agent\"\n  - text: Planner · {day}\n  - 'img \"Question: answered\"'\n  - text: Answered\n  - paragraph: Should the view row draws the next page only when the reader presses for it?\n  - list:\n    - listitem: \"Yes\"\n    - listitem: \"No\"\n  - paragraph:\n    - text: Answer\n    - img \"Written by a person\"\n    - text: alice\n  - paragraph: The Verification filter counts every node the answer holds, in the order the read gives.\n  - paragraph: The plan's chart pages each reply under the post it answers.\n  - link \"in the conversation\":\n    - /url: /issues/{key}/asks/{ask \"Should the view row draws the next page only when the reader presses for it?\"}",
-          "hidden": [],
-          "key": "{ask \"Should the view row draws the next page only when the reader presses for it?\"}",
-          "kind": "ask",
-          "level": 1,
-          "links": [
-            "/issues/{key}/asks/{ask \"Should the view row draws the next page only when the reader presses for it?\"}"
-          ],
-          "parentKey": null,
-          "tabStop": false,
-          "tabStops": [],
-          "words": "questionPlanner · {day}AnsweredShould the view row draws the next page only when the reader presses for it?●Yes○NoAnsweraliceThe Verification filter counts every node the answer holds, in the order the read gives.The plan's chart pages each reply under the post it answers.in the conversation ›"
-        },
-        {
-          "address": "/issues/{key}/asks/{ask \"Should a folded branch keeps each reply under the post it answers?\"}",
-          "anchors": [
-            {
-              "name": "ask \"Should a folded branch keeps each reply under the post it answers?\"",
-              "ranks": {
-                "closed": 9,
-                "made": 6
-              }
-            }
-          ],
-          "aria": "- 'treeitem \"Should a folded branch keeps each reply under the post it answers? Answer Written by a person alice The outline names the first 50 children of a node and a control for the rest. Each page of comments reads a child''s status, what blocks it and who holds it. in the conversation question question Written by an agent Reviewer · {day} Question: answered Answered\" [level=1]':\n  - img \"question\"\n  - text: question\n  - img \"Written by an agent\"\n  - text: Reviewer · {day}\n  - 'img \"Question: answered\"'\n  - text: Answered\n  - paragraph: Should a folded branch keeps each reply under the post it answers?\n  - paragraph:\n    - text: Answer\n    - img \"Written by a person\"\n    - text: alice\n  - paragraph: The outline names the first 50 children of a node and a control for the rest.\n  - paragraph: Each page of comments reads a child's status, what blocks it and who holds it.\n  - link \"in the conversation\":\n    - /url: /issues/{key}/asks/{ask \"Should a folded branch keeps each reply under the post it answers?\"}",
-          "hidden": [],
-          "key": "{ask \"Should a folded branch keeps each reply under the post it answers?\"}",
-          "kind": "ask",
-          "level": 1,
-          "links": [
-            "/issues/{key}/asks/{ask \"Should a folded branch keeps each reply under the post it answers?\"}"
-          ],
-          "parentKey": null,
-          "tabStop": false,
-          "tabStops": [],
-          "words": "questionReviewer · {day}AnsweredShould a folded branch keeps each reply under the post it answers?AnsweraliceThe outline names the first 50 children of a node and a control for the rest.Each page of comments reads a child's status, what blocks it and who holds it.in the conversation ›"
-        },
-        {
           "address": "/issues/{key}/asks/{ask \"Should the tree read keeps the questions that wait on the reader before anything else?\"}",
           "anchors": [
             {
               "name": "ask \"Should the tree read keeps the questions that wait on the reader before anything else?\"",
               "ranks": {
-                "closed": 8,
-                "made": 8
+                "closed": 11,
+                "made": 11
               }
             }
           ],
@@ -1479,13 +1407,37 @@
           "words": "questionTester · {day}AnsweredShould the tree read keeps the questions that wait on the reader before anything else?AnsweraliceA folded branch holds the questions that wait on the reader before anything else.The Verification filter counts every node the answer holds, in the order the read gives.in the conversation ›"
         },
         {
+          "address": "/issues/{key}/asks/{ask \"Should the reply line draws a child's status, what blocks it and who holds it?\"}",
+          "anchors": [
+            {
+              "name": "ask \"Should the reply line draws a child's status, what blocks it and who holds it?\"",
+              "ranks": {
+                "closed": 10,
+                "made": 8
+              }
+            }
+          ],
+          "aria": "- 'treeitem \"Should the reply line draws a child''s status, what blocks it and who holds it? Yes No Answer Written by a person alice Each page of comments reads a child''s status, what blocks it and who holds it. The view row orders one row for each statement, with its checks under it. in the conversation question question Written by an agent Tester · {day} Question: answered Answered\" [level=1]':\n  - img \"question\"\n  - text: question\n  - img \"Written by an agent\"\n  - text: Tester · {day}\n  - 'img \"Question: answered\"'\n  - text: Answered\n  - paragraph: Should the reply line draws a child's status, what blocks it and who holds it?\n  - list:\n    - listitem: \"Yes\"\n    - listitem: \"No\"\n  - paragraph:\n    - text: Answer\n    - img \"Written by a person\"\n    - text: alice\n  - paragraph: Each page of comments reads a child's status, what blocks it and who holds it.\n  - paragraph: The view row orders one row for each statement, with its checks under it.\n  - link \"in the conversation\":\n    - /url: /issues/{key}/asks/{ask \"Should the reply line draws a child's status, what blocks it and who holds it?\"}",
+          "hidden": [],
+          "key": "{ask \"Should the reply line draws a child's status, what blocks it and who holds it?\"}",
+          "kind": "ask",
+          "level": 1,
+          "links": [
+            "/issues/{key}/asks/{ask \"Should the reply line draws a child's status, what blocks it and who holds it?\"}"
+          ],
+          "parentKey": null,
+          "tabStop": false,
+          "tabStops": [],
+          "words": "questionTester · {day}AnsweredShould the reply line draws a child's status, what blocks it and who holds it?●Yes○NoAnsweraliceEach page of comments reads a child's status, what blocks it and who holds it.The view row orders one row for each statement, with its checks under it.in the conversation ›"
+        },
+        {
           "address": "/issues/{key}/asks/{ask \"Should each page of comments keeps every node the answer holds, in the order the read gives?\"}",
           "anchors": [
             {
               "name": "ask \"Should each page of comments keeps every node the answer holds, in the order the read gives?\"",
               "ranks": {
-                "closed": 7,
-                "made": 11
+                "closed": 9,
+                "made": 10
               }
             }
           ],
@@ -1508,8 +1460,8 @@
             {
               "name": "ask \"Should the verification filter draws the first 50 children of a node and a control for the rest?\"",
               "ranks": {
-                "closed": 6,
-                "made": 7
+                "closed": 8,
+                "made": 9
               }
             }
           ],
@@ -1527,13 +1479,109 @@
           "words": "questionReviewer · {day}AnsweredShould the verification filter draws the first 50 children of a node and a control for the rest?●Yes○NoAnsweraliceThe Contents pane draws the words of a row whole, with no cut at six lines.A folded branch holds the questions that wait on the reader before anything else.in the conversation ›"
         },
         {
+          "address": "/issues/{key}/asks/{ask \"Should a folded branch keeps each reply under the post it answers?\"}",
+          "anchors": [
+            {
+              "name": "ask \"Should a folded branch keeps each reply under the post it answers?\"",
+              "ranks": {
+                "closed": 7,
+                "made": 6
+              }
+            }
+          ],
+          "aria": "- 'treeitem \"Should a folded branch keeps each reply under the post it answers? Answer Written by a person alice The outline names the first 50 children of a node and a control for the rest. Each page of comments reads a child''s status, what blocks it and who holds it. in the conversation question question Written by an agent Reviewer · {day} Question: answered Answered\" [level=1]':\n  - img \"question\"\n  - text: question\n  - img \"Written by an agent\"\n  - text: Reviewer · {day}\n  - 'img \"Question: answered\"'\n  - text: Answered\n  - paragraph: Should a folded branch keeps each reply under the post it answers?\n  - paragraph:\n    - text: Answer\n    - img \"Written by a person\"\n    - text: alice\n  - paragraph: The outline names the first 50 children of a node and a control for the rest.\n  - paragraph: Each page of comments reads a child's status, what blocks it and who holds it.\n  - link \"in the conversation\":\n    - /url: /issues/{key}/asks/{ask \"Should a folded branch keeps each reply under the post it answers?\"}",
+          "hidden": [],
+          "key": "{ask \"Should a folded branch keeps each reply under the post it answers?\"}",
+          "kind": "ask",
+          "level": 1,
+          "links": [
+            "/issues/{key}/asks/{ask \"Should a folded branch keeps each reply under the post it answers?\"}"
+          ],
+          "parentKey": null,
+          "tabStop": false,
+          "tabStops": [],
+          "words": "questionReviewer · {day}AnsweredShould a folded branch keeps each reply under the post it answers?AnsweraliceThe outline names the first 50 children of a node and a control for the rest.Each page of comments reads a child's status, what blocks it and who holds it.in the conversation ›"
+        },
+        {
+          "address": "/issues/{key}/asks/{ask \"Should the view row draws the next page only when the reader presses for it?\"}",
+          "anchors": [
+            {
+              "name": "ask \"Should the view row draws the next page only when the reader presses for it?\"",
+              "ranks": {
+                "closed": 6,
+                "made": 7
+              }
+            }
+          ],
+          "aria": "- 'treeitem \"Should the view row draws the next page only when the reader presses for it? Yes No Answer Written by a person alice The Verification filter counts every node the answer holds, in the order the read gives. The plan''s chart pages each reply under the post it answers. in the conversation question question Written by an agent Planner · {day} Question: answered Answered\" [level=1]':\n  - img \"question\"\n  - text: question\n  - img \"Written by an agent\"\n  - text: Planner · {day}\n  - 'img \"Question: answered\"'\n  - text: Answered\n  - paragraph: Should the view row draws the next page only when the reader presses for it?\n  - list:\n    - listitem: \"Yes\"\n    - listitem: \"No\"\n  - paragraph:\n    - text: Answer\n    - img \"Written by a person\"\n    - text: alice\n  - paragraph: The Verification filter counts every node the answer holds, in the order the read gives.\n  - paragraph: The plan's chart pages each reply under the post it answers.\n  - link \"in the conversation\":\n    - /url: /issues/{key}/asks/{ask \"Should the view row draws the next page only when the reader presses for it?\"}",
+          "hidden": [],
+          "key": "{ask \"Should the view row draws the next page only when the reader presses for it?\"}",
+          "kind": "ask",
+          "level": 1,
+          "links": [
+            "/issues/{key}/asks/{ask \"Should the view row draws the next page only when the reader presses for it?\"}"
+          ],
+          "parentKey": null,
+          "tabStop": false,
+          "tabStops": [],
+          "words": "questionPlanner · {day}AnsweredShould the view row draws the next page only when the reader presses for it?●Yes○NoAnsweraliceThe Verification filter counts every node the answer holds, in the order the read gives.The plan's chart pages each reply under the post it answers.in the conversation ›"
+        },
+        {
+          "address": "/issues/{key}/asks/{ask \"Should the plan's chart draws the questions that wait on the reader before anything else?\"}",
+          "anchors": [
+            {
+              "name": "ask \"Should the plan's chart draws the questions that wait on the reader before anything else?\"",
+              "ranks": {
+                "closed": 5,
+                "made": 4
+              }
+            }
+          ],
+          "aria": "- 'treeitem \"Should the plan''s chart draws the questions that wait on the reader before anything else? Yes No Answer Written by a person alice The plan''s chart draws the questions that wait on the reader before anything else. The first load holds every node the answer holds, in the order the read gives. in the conversation question question Written by an agent Tester · {day} Question: answered Answered\" [level=1]':\n  - img \"question\"\n  - text: question\n  - img \"Written by an agent\"\n  - text: Tester · {day}\n  - 'img \"Question: answered\"'\n  - text: Answered\n  - paragraph: Should the plan's chart draws the questions that wait on the reader before anything else?\n  - list:\n    - listitem: \"Yes\"\n    - listitem: \"No\"\n  - paragraph:\n    - text: Answer\n    - img \"Written by a person\"\n    - text: alice\n  - paragraph: The plan's chart draws the questions that wait on the reader before anything else.\n  - paragraph: The first load holds every node the answer holds, in the order the read gives.\n  - link \"in the conversation\":\n    - /url: /issues/{key}/asks/{ask \"Should the plan's chart draws the questions that wait on the reader before anything else?\"}",
+          "hidden": [],
+          "key": "{ask \"Should the plan's chart draws the questions that wait on the reader before anything else?\"}",
+          "kind": "ask",
+          "level": 1,
+          "links": [
+            "/issues/{key}/asks/{ask \"Should the plan's chart draws the questions that wait on the reader before anything else?\"}"
+          ],
+          "parentKey": null,
+          "tabStop": false,
+          "tabStops": [],
+          "words": "questionTester · {day}AnsweredShould the plan's chart draws the questions that wait on the reader before anything else?●Yes○NoAnsweraliceThe plan's chart draws the questions that wait on the reader before anything else.The first load holds every node the answer holds, in the order the read gives.in the conversation ›"
+        },
+        {
+          "address": "/issues/{key}/asks/{ask \"Should the children's section keeps the next page only when the reader presses for it?\"}",
+          "anchors": [
+            {
+              "name": "ask \"Should the children's section keeps the next page only when the reader presses for it?\"",
+              "ranks": {
+                "closed": 4,
+                "made": 2
+              }
+            }
+          ],
+          "aria": "- 'treeitem \"Should the children''s section keeps the next page only when the reader presses for it? Answer Written by a person alice The first load holds every node the answer holds, in the order the read gives. The reply line counts each reply under the post it answers. in the conversation question question Written by an agent Planner · {day} Question: answered Answered\" [level=1]':\n  - img \"question\"\n  - text: question\n  - img \"Written by an agent\"\n  - text: Planner · {day}\n  - 'img \"Question: answered\"'\n  - text: Answered\n  - paragraph: Should the children's section keeps the next page only when the reader presses for it?\n  - paragraph:\n    - text: Answer\n    - img \"Written by a person\"\n    - text: alice\n  - paragraph: The first load holds every node the answer holds, in the order the read gives.\n  - paragraph: The reply line counts each reply under the post it answers.\n  - link \"in the conversation\":\n    - /url: /issues/{key}/asks/{ask \"Should the children's section keeps the next page only when the reader presses for it?\"}",
+          "hidden": [],
+          "key": "{ask \"Should the children's section keeps the next page only when the reader presses for it?\"}",
+          "kind": "ask",
+          "level": 1,
+          "links": [
+            "/issues/{key}/asks/{ask \"Should the children's section keeps the next page only when the reader presses for it?\"}"
+          ],
+          "parentKey": null,
+          "tabStop": false,
+          "tabStops": [],
+          "words": "questionPlanner · {day}AnsweredShould the children's section keeps the next page only when the reader presses for it?AnsweraliceThe first load holds every node the answer holds, in the order the read gives.The reply line counts each reply under the post it answers.in the conversation ›"
+        },
+        {
           "address": "/issues/{key}/asks/{ask \"Should the first load keeps the 200 newest comments and the position of the oldest?\"}",
           "anchors": [
             {
               "name": "ask \"Should the first load keeps the 200 newest comments and the position of the oldest?\"",
               "ranks": {
-                "closed": 5,
-                "made": 2
+                "closed": 3,
+                "made": 3
               }
             }
           ],
@@ -1556,7 +1604,7 @@
             {
               "name": "ask \"Should the outline draws one row for each statement, with its checks under it?\"",
               "ranks": {
-                "closed": 4,
+                "closed": 2,
                 "made": 5
               }
             }
@@ -1573,54 +1621,6 @@
           "tabStop": false,
           "tabStops": [],
           "words": "questionPlanner · {day}AnsweredShould the outline draws one row for each statement, with its checks under it?●Yes○NoAnsweraliceThe children's section keeps the next page only when the reader presses for it.The outline names the first 50 children of a node and a control for the rest.in the conversation ›"
-        },
-        {
-          "address": "/issues/{key}/asks/{ask \"Should the children's section keeps the next page only when the reader presses for it?\"}",
-          "anchors": [
-            {
-              "name": "ask \"Should the children's section keeps the next page only when the reader presses for it?\"",
-              "ranks": {
-                "closed": 3,
-                "made": 4
-              }
-            }
-          ],
-          "aria": "- 'treeitem \"Should the children''s section keeps the next page only when the reader presses for it? Answer Written by a person alice The first load holds every node the answer holds, in the order the read gives. The reply line counts each reply under the post it answers. in the conversation question question Written by an agent Planner · {day} Question: answered Answered\" [level=1]':\n  - img \"question\"\n  - text: question\n  - img \"Written by an agent\"\n  - text: Planner · {day}\n  - 'img \"Question: answered\"'\n  - text: Answered\n  - paragraph: Should the children's section keeps the next page only when the reader presses for it?\n  - paragraph:\n    - text: Answer\n    - img \"Written by a person\"\n    - text: alice\n  - paragraph: The first load holds every node the answer holds, in the order the read gives.\n  - paragraph: The reply line counts each reply under the post it answers.\n  - link \"in the conversation\":\n    - /url: /issues/{key}/asks/{ask \"Should the children's section keeps the next page only when the reader presses for it?\"}",
-          "hidden": [],
-          "key": "{ask \"Should the children's section keeps the next page only when the reader presses for it?\"}",
-          "kind": "ask",
-          "level": 1,
-          "links": [
-            "/issues/{key}/asks/{ask \"Should the children's section keeps the next page only when the reader presses for it?\"}"
-          ],
-          "parentKey": null,
-          "tabStop": false,
-          "tabStops": [],
-          "words": "questionPlanner · {day}AnsweredShould the children's section keeps the next page only when the reader presses for it?AnsweraliceThe first load holds every node the answer holds, in the order the read gives.The reply line counts each reply under the post it answers.in the conversation ›"
-        },
-        {
-          "address": "/issues/{key}/asks/{ask \"Should the view row keeps the first 50 children of a node and a control for the rest?\"}",
-          "anchors": [
-            {
-              "name": "ask \"Should the view row keeps the first 50 children of a node and a control for the rest?\"",
-              "ranks": {
-                "closed": 2,
-                "made": 1
-              }
-            }
-          ],
-          "aria": "- 'treeitem \"Should the view row keeps the first 50 children of a node and a control for the rest? Answer Written by a person alice The Verification filter orders the words of a row whole, with no cut at six lines. The plan''s chart draws the questions that wait on the reader before anything else. in the conversation question question Written by an agent Reviewer · {day} Question: answered Answered\" [level=1]':\n  - img \"question\"\n  - text: question\n  - img \"Written by an agent\"\n  - text: Reviewer · {day}\n  - 'img \"Question: answered\"'\n  - text: Answered\n  - paragraph: Should the view row keeps the first 50 children of a node and a control for the rest?\n  - paragraph:\n    - text: Answer\n    - img \"Written by a person\"\n    - text: alice\n  - paragraph: The Verification filter orders the words of a row whole, with no cut at six lines.\n  - paragraph: The plan's chart draws the questions that wait on the reader before anything else.\n  - link \"in the conversation\":\n    - /url: /issues/{key}/asks/{ask \"Should the view row keeps the first 50 children of a node and a control for the rest?\"}",
-          "hidden": [],
-          "key": "{ask \"Should the view row keeps the first 50 children of a node and a control for the rest?\"}",
-          "kind": "ask",
-          "level": 1,
-          "links": [
-            "/issues/{key}/asks/{ask \"Should the view row keeps the first 50 children of a node and a control for the rest?\"}"
-          ],
-          "parentKey": null,
-          "tabStop": false,
-          "tabStops": [],
-          "words": "questionReviewer · {day}AnsweredShould the view row keeps the first 50 children of a node and a control for the rest?AnsweraliceThe Verification filter orders the words of a row whole, with no cut at six lines.The plan's chart draws the questions that wait on the reader before anything else.in the conversation ›"
         },
         {
           "address": "/issues/{key}/asks/{ask \"Should the contents pane draws the words of a row whole, with no cut at six lines?\"}",
@@ -1647,28 +1647,28 @@
           "words": "questionReviewer · {day}AnsweredShould the contents pane draws the words of a row whole, with no cut at six lines?●Yes○NoAnsweraliceThe reply line counts each reply under the post it answers.The tree read pages the 200 newest comments and the position of the oldest.in the conversation ›"
         },
         {
-          "address": "/issues/{key}/asks/{ask \"Should the plan's chart draws the questions that wait on the reader before anything else?\"}",
+          "address": "/issues/{key}/asks/{ask \"Should the view row keeps the first 50 children of a node and a control for the rest?\"}",
           "anchors": [
             {
-              "name": "ask \"Should the plan's chart draws the questions that wait on the reader before anything else?\"",
+              "name": "ask \"Should the view row keeps the first 50 children of a node and a control for the rest?\"",
               "ranks": {
                 "closed": 0,
-                "made": 3
+                "made": 1
               }
             }
           ],
-          "aria": "- 'treeitem \"Should the plan''s chart draws the questions that wait on the reader before anything else? Yes No Answer Written by a person alice The plan''s chart draws the questions that wait on the reader before anything else. The first load holds every node the answer holds, in the order the read gives. in the conversation question question Written by an agent Tester · {day} Question: answered Answered\" [level=1]':\n  - img \"question\"\n  - text: question\n  - img \"Written by an agent\"\n  - text: Tester · {day}\n  - 'img \"Question: answered\"'\n  - text: Answered\n  - paragraph: Should the plan's chart draws the questions that wait on the reader before anything else?\n  - list:\n    - listitem: \"Yes\"\n    - listitem: \"No\"\n  - paragraph:\n    - text: Answer\n    - img \"Written by a person\"\n    - text: alice\n  - paragraph: The plan's chart draws the questions that wait on the reader before anything else.\n  - paragraph: The first load holds every node the answer holds, in the order the read gives.\n  - link \"in the conversation\":\n    - /url: /issues/{key}/asks/{ask \"Should the plan's chart draws the questions that wait on the reader before anything else?\"}",
+          "aria": "- 'treeitem \"Should the view row keeps the first 50 children of a node and a control for the rest? Answer Written by a person alice The Verification filter orders the words of a row whole, with no cut at six lines. The plan''s chart draws the questions that wait on the reader before anything else. in the conversation question question Written by an agent Reviewer · {day} Question: answered Answered\" [level=1]':\n  - img \"question\"\n  - text: question\n  - img \"Written by an agent\"\n  - text: Reviewer · {day}\n  - 'img \"Question: answered\"'\n  - text: Answered\n  - paragraph: Should the view row keeps the first 50 children of a node and a control for the rest?\n  - paragraph:\n    - text: Answer\n    - img \"Written by a person\"\n    - text: alice\n  - paragraph: The Verification filter orders the words of a row whole, with no cut at six lines.\n  - paragraph: The plan's chart draws the questions that wait on the reader before anything else.\n  - link \"in the conversation\":\n    - /url: /issues/{key}/asks/{ask \"Should the view row keeps the first 50 children of a node and a control for the rest?\"}",
           "hidden": [],
-          "key": "{ask \"Should the plan's chart draws the questions that wait on the reader before anything else?\"}",
+          "key": "{ask \"Should the view row keeps the first 50 children of a node and a control for the rest?\"}",
           "kind": "ask",
           "level": 1,
           "links": [
-            "/issues/{key}/asks/{ask \"Should the plan's chart draws the questions that wait on the reader before anything else?\"}"
+            "/issues/{key}/asks/{ask \"Should the view row keeps the first 50 children of a node and a control for the rest?\"}"
           ],
           "parentKey": null,
           "tabStop": false,
           "tabStops": [],
-          "words": "questionTester · {day}AnsweredShould the plan's chart draws the questions that wait on the reader before anything else?●Yes○NoAnsweraliceThe plan's chart draws the questions that wait on the reader before anything else.The first load holds every node the answer holds, in the order the read gives.in the conversation ›"
+          "words": "questionReviewer · {day}AnsweredShould the view row keeps the first 50 children of a node and a control for the rest?AnsweraliceThe Verification filter orders the words of a row whole, with no cut at six lines.The plan's chart draws the questions that wait on the reader before anything else.in the conversation ›"
         }
       ]
     },
@@ -1992,9 +1992,90 @@
           "address": null,
           "anchors": [
             {
-              "name": "children[9]",
+              "name": "children[8]",
               "ranks": {
                 "key": 0
+              }
+            }
+          ],
+          "aria": "- listitem:\n  - link \"{children[8]}\":\n    - /url: /issues/{children[8]}\n  - text: \"Child 9: the contents pane pages every node the answer holds, in the order the read givesDone\"",
+          "hidden": [],
+          "key": "{children[8]}",
+          "kind": "child",
+          "level": null,
+          "links": ["/issues/{children[8]}"],
+          "parentKey": null,
+          "tabStop": false,
+          "tabStops": [
+            {
+              "name": "{children[8]}",
+              "role": null,
+              "tag": "a"
+            }
+          ],
+          "words": "{children[8]} Child 9: the contents pane pages every node the answer holds, in the order the read givesDone"
+        },
+        {
+          "address": null,
+          "anchors": [
+            {
+              "name": "children[7]",
+              "ranks": {
+                "key": 1
+              }
+            }
+          ],
+          "aria": "- listitem:\n  - link \"{children[7]}\":\n    - /url: /issues/{children[7]}\n  - text: \"Child 8: the outline draws one row for each statement, with its checks under itTesting\"",
+          "hidden": [],
+          "key": "{children[7]}",
+          "kind": "child",
+          "level": null,
+          "links": ["/issues/{children[7]}"],
+          "parentKey": null,
+          "tabStop": false,
+          "tabStops": [
+            {
+              "name": "{children[7]}",
+              "role": null,
+              "tag": "a"
+            }
+          ],
+          "words": "{children[7]} Child 8: the outline draws one row for each statement, with its checks under itTesting"
+        },
+        {
+          "address": null,
+          "anchors": [
+            {
+              "name": "children[10]",
+              "ranks": {
+                "key": 2
+              }
+            }
+          ],
+          "aria": "- listitem:\n  - link \"{children[10]}\":\n    - /url: /issues/{children[10]}\n  - text: \"Child 11: the tree read holds one row for each statement, with its checks under itDone\"",
+          "hidden": [],
+          "key": "{children[10]}",
+          "kind": "child",
+          "level": null,
+          "links": ["/issues/{children[10]}"],
+          "parentKey": null,
+          "tabStop": false,
+          "tabStops": [
+            {
+              "name": "{children[10]}",
+              "role": null,
+              "tag": "a"
+            }
+          ],
+          "words": "{children[10]} Child 11: the tree read holds one row for each statement, with its checks under itDone"
+        },
+        {
+          "address": null,
+          "anchors": [
+            {
+              "name": "children[9]",
+              "ranks": {
+                "key": 3
               }
             }
           ],
@@ -2024,117 +2105,9 @@
           "address": null,
           "anchors": [
             {
-              "name": "children[10]",
-              "ranks": {
-                "key": 1
-              }
-            }
-          ],
-          "aria": "- listitem:\n  - link \"{children[10]}\":\n    - /url: /issues/{children[10]}\n  - text: \"Child 11: the tree read holds one row for each statement, with its checks under itDone\"",
-          "hidden": [],
-          "key": "{children[10]}",
-          "kind": "child",
-          "level": null,
-          "links": ["/issues/{children[10]}"],
-          "parentKey": null,
-          "tabStop": false,
-          "tabStops": [
-            {
-              "name": "{children[10]}",
-              "role": null,
-              "tag": "a"
-            }
-          ],
-          "words": "{children[10]} Child 11: the tree read holds one row for each statement, with its checks under itDone"
-        },
-        {
-          "address": null,
-          "anchors": [
-            {
-              "name": "children[11]",
-              "ranks": {
-                "key": 2
-              }
-            }
-          ],
-          "aria": "- listitem:\n  - link \"{children[11]}\":\n    - /url: /issues/{children[11]}\n  - text: \"Child 12: each page of comments keeps every node the answer holds, in the order the read givesTriage\"",
-          "hidden": [],
-          "key": "{children[11]}",
-          "kind": "child",
-          "level": null,
-          "links": ["/issues/{children[11]}"],
-          "parentKey": null,
-          "tabStop": false,
-          "tabStops": [
-            {
-              "name": "{children[11]}",
-              "role": null,
-              "tag": "a"
-            }
-          ],
-          "words": "{children[11]} Child 12: each page of comments keeps every node the answer holds, in the order the read givesTriage"
-        },
-        {
-          "address": null,
-          "anchors": [
-            {
-              "name": "children[7]",
-              "ranks": {
-                "key": 3
-              }
-            }
-          ],
-          "aria": "- listitem:\n  - link \"{children[7]}\":\n    - /url: /issues/{children[7]}\n  - text: \"Child 8: the outline draws one row for each statement, with its checks under itTesting\"",
-          "hidden": [],
-          "key": "{children[7]}",
-          "kind": "child",
-          "level": null,
-          "links": ["/issues/{children[7]}"],
-          "parentKey": null,
-          "tabStop": false,
-          "tabStops": [
-            {
-              "name": "{children[7]}",
-              "role": null,
-              "tag": "a"
-            }
-          ],
-          "words": "{children[7]} Child 8: the outline draws one row for each statement, with its checks under itTesting"
-        },
-        {
-          "address": null,
-          "anchors": [
-            {
-              "name": "children[17]",
-              "ranks": {
-                "key": 4
-              }
-            }
-          ],
-          "aria": "- listitem:\n  - link \"{children[17]}\":\n    - /url: /issues/{children[17]}\n  - text: \"Child 18: the reply line reads every node the answer holds, in the order the read givesDone\"",
-          "hidden": [],
-          "key": "{children[17]}",
-          "kind": "child",
-          "level": null,
-          "links": ["/issues/{children[17]}"],
-          "parentKey": null,
-          "tabStop": false,
-          "tabStops": [
-            {
-              "name": "{children[17]}",
-              "role": null,
-              "tag": "a"
-            }
-          ],
-          "words": "{children[17]} Child 18: the reply line reads every node the answer holds, in the order the read givesDone"
-        },
-        {
-          "address": null,
-          "anchors": [
-            {
               "name": "children[16]",
               "ranks": {
-                "key": 5
+                "key": 4
               }
             }
           ],
@@ -2159,36 +2132,9 @@
           "address": null,
           "anchors": [
             {
-              "name": "children[15]",
-              "ranks": {
-                "key": 6
-              }
-            }
-          ],
-          "aria": "- listitem:\n  - link \"{children[15]}\":\n    - /url: /issues/{children[15]}\n  - text: \"Child 16: the view row draws the next page only when the reader presses for itDone\"",
-          "hidden": [],
-          "key": "{children[15]}",
-          "kind": "child",
-          "level": null,
-          "links": ["/issues/{children[15]}"],
-          "parentKey": null,
-          "tabStop": false,
-          "tabStops": [
-            {
-              "name": "{children[15]}",
-              "role": null,
-              "tag": "a"
-            }
-          ],
-          "words": "{children[15]} Child 16: the view row draws the next page only when the reader presses for itDone"
-        },
-        {
-          "address": null,
-          "anchors": [
-            {
               "name": "children[13]",
               "ranks": {
-                "key": 7
+                "key": 5
               }
             }
           ],
@@ -2213,36 +2159,9 @@
           "address": null,
           "anchors": [
             {
-              "name": "children[12]",
-              "ranks": {
-                "key": 8
-              }
-            }
-          ],
-          "aria": "- listitem:\n  - link \"{children[12]}\":\n    - /url: /issues/{children[12]}\n  - text: \"Child 13: a folded branch orders the next page only when the reader presses for itDone\"",
-          "hidden": [],
-          "key": "{children[12]}",
-          "kind": "child",
-          "level": null,
-          "links": ["/issues/{children[12]}"],
-          "parentKey": null,
-          "tabStop": false,
-          "tabStops": [
-            {
-              "name": "{children[12]}",
-              "role": null,
-              "tag": "a"
-            }
-          ],
-          "words": "{children[12]} Child 13: a folded branch orders the next page only when the reader presses for itDone"
-        },
-        {
-          "address": null,
-          "anchors": [
-            {
               "name": "children[14]",
               "ranks": {
-                "key": 9
+                "key": 6
               }
             }
           ],
@@ -2272,82 +2191,141 @@
           "address": null,
           "anchors": [
             {
-              "name": "children[0]",
+              "name": "children[12]",
+              "ranks": {
+                "key": 7
+              }
+            }
+          ],
+          "aria": "- listitem:\n  - link \"{children[12]}\":\n    - /url: /issues/{children[12]}\n  - text: \"Child 13: a folded branch orders the next page only when the reader presses for itDone\"",
+          "hidden": [],
+          "key": "{children[12]}",
+          "kind": "child",
+          "level": null,
+          "links": ["/issues/{children[12]}"],
+          "parentKey": null,
+          "tabStop": false,
+          "tabStops": [
+            {
+              "name": "{children[12]}",
+              "role": null,
+              "tag": "a"
+            }
+          ],
+          "words": "{children[12]} Child 13: a folded branch orders the next page only when the reader presses for itDone"
+        },
+        {
+          "address": null,
+          "anchors": [
+            {
+              "name": "children[17]",
+              "ranks": {
+                "key": 8
+              }
+            }
+          ],
+          "aria": "- listitem:\n  - link \"{children[17]}\":\n    - /url: /issues/{children[17]}\n  - text: \"Child 18: the reply line reads every node the answer holds, in the order the read givesDone\"",
+          "hidden": [],
+          "key": "{children[17]}",
+          "kind": "child",
+          "level": null,
+          "links": ["/issues/{children[17]}"],
+          "parentKey": null,
+          "tabStop": false,
+          "tabStops": [
+            {
+              "name": "{children[17]}",
+              "role": null,
+              "tag": "a"
+            }
+          ],
+          "words": "{children[17]} Child 18: the reply line reads every node the answer holds, in the order the read givesDone"
+        },
+        {
+          "address": null,
+          "anchors": [
+            {
+              "name": "children[15]",
+              "ranks": {
+                "key": 9
+              }
+            }
+          ],
+          "aria": "- listitem:\n  - link \"{children[15]}\":\n    - /url: /issues/{children[15]}\n  - text: \"Child 16: the view row draws the next page only when the reader presses for itDone\"",
+          "hidden": [],
+          "key": "{children[15]}",
+          "kind": "child",
+          "level": null,
+          "links": ["/issues/{children[15]}"],
+          "parentKey": null,
+          "tabStop": false,
+          "tabStops": [
+            {
+              "name": "{children[15]}",
+              "role": null,
+              "tag": "a"
+            }
+          ],
+          "words": "{children[15]} Child 16: the view row draws the next page only when the reader presses for itDone"
+        },
+        {
+          "address": null,
+          "anchors": [
+            {
+              "name": "children[4]",
               "ranks": {
                 "key": 10
               }
             }
           ],
-          "aria": "- listitem:\n  - link \"{children[0]}\":\n    - /url: /issues/{children[0]}\n  - text: \"Child 1: each page of comments pages the next page only when the reader presses for itIn progress\"",
+          "aria": "- listitem:\n  - link \"{children[4]}\":\n    - /url: /issues/{children[4]}\n  - text: \"Child 5: the view row orders one row for each statement, with its checks under itBacklog · Blocked by\"\n  - link \"{children[5]}\":\n    - /url: /issues/{children[5]}",
           "hidden": [],
-          "key": "{children[0]}",
+          "key": "{children[4]}",
           "kind": "child",
           "level": null,
-          "links": ["/issues/{children[0]}"],
+          "links": ["/issues/{children[4]}", "/issues/{children[5]}"],
           "parentKey": null,
           "tabStop": false,
           "tabStops": [
             {
-              "name": "{children[0]}",
+              "name": "{children[4]}",
+              "role": null,
+              "tag": "a"
+            },
+            {
+              "name": "{children[5]}",
               "role": null,
               "tag": "a"
             }
           ],
-          "words": "{children[0]} Child 1: each page of comments pages the next page only when the reader presses for itIn progress"
+          "words": "{children[4]} Child 5: the view row orders one row for each statement, with its checks under itBacklog · Blocked by {children[5]}"
         },
         {
           "address": null,
           "anchors": [
             {
-              "name": "children[19]",
+              "name": "children[22]",
               "ranks": {
                 "key": 11
               }
             }
           ],
-          "aria": "- listitem:\n  - link \"{children[19]}\":\n    - /url: /issues/{children[19]}\n  - text: \"Child 20: the contents pane keeps one row for each statement, with its checks under itDone\"",
+          "aria": "- listitem:\n  - link \"{children[22]}\":\n    - /url: /issues/{children[22]}\n  - text: \"Child 23: each page of comments names one row for each statement, with its checks under itBacklog\"",
           "hidden": [],
-          "key": "{children[19]}",
+          "key": "{children[22]}",
           "kind": "child",
           "level": null,
-          "links": ["/issues/{children[19]}"],
+          "links": ["/issues/{children[22]}"],
           "parentKey": null,
           "tabStop": false,
           "tabStops": [
             {
-              "name": "{children[19]}",
+              "name": "{children[22]}",
               "role": null,
               "tag": "a"
             }
           ],
-          "words": "{children[19]} Child 20: the contents pane keeps one row for each statement, with its checks under itDone"
-        },
-        {
-          "address": null,
-          "anchors": [
-            {
-              "name": "children[21]",
-              "ranks": {
-                "key": 12
-              }
-            }
-          ],
-          "aria": "- listitem:\n  - link \"{children[21]}\":\n    - /url: /issues/{children[21]}\n  - text: \"Child 22: the tree read counts the next page only when the reader presses for itDone\"",
-          "hidden": [],
-          "key": "{children[21]}",
-          "kind": "child",
-          "level": null,
-          "links": ["/issues/{children[21]}"],
-          "parentKey": null,
-          "tabStop": false,
-          "tabStops": [
-            {
-              "name": "{children[21]}",
-              "role": null,
-              "tag": "a"
-            }
-          ],
-          "words": "{children[21]} Child 22: the tree read counts the next page only when the reader presses for itDone"
+          "words": "{children[22]} Child 23: each page of comments names one row for each statement, with its checks under itBacklog"
         },
         {
           "address": null,
@@ -2355,7 +2333,7 @@
             {
               "name": "children[18]",
               "ranks": {
-                "key": 13
+                "key": 12
               }
             }
           ],
@@ -2382,7 +2360,7 @@
             {
               "name": "children[20]",
               "ranks": {
-                "key": 14
+                "key": 13
               }
             }
           ],
@@ -2407,6 +2385,33 @@
             }
           ],
           "words": "{children[20]} Child 21: the plan's chart orders every node the answer holds, in the order the read givesTriage · Blocked by {children[18]}"
+        },
+        {
+          "address": null,
+          "anchors": [
+            {
+              "name": "children[19]",
+              "ranks": {
+                "key": 14
+              }
+            }
+          ],
+          "aria": "- listitem:\n  - link \"{children[19]}\":\n    - /url: /issues/{children[19]}\n  - text: \"Child 20: the contents pane keeps one row for each statement, with its checks under itDone\"",
+          "hidden": [],
+          "key": "{children[19]}",
+          "kind": "child",
+          "level": null,
+          "links": ["/issues/{children[19]}"],
+          "parentKey": null,
+          "tabStop": false,
+          "tabStops": [
+            {
+              "name": "{children[19]}",
+              "role": null,
+              "tag": "a"
+            }
+          ],
+          "words": "{children[19]} Child 20: the contents pane keeps one row for each statement, with its checks under itDone"
         },
         {
           "address": null,
@@ -2439,28 +2444,28 @@
           "address": null,
           "anchors": [
             {
-              "name": "children[22]",
+              "name": "children[21]",
               "ranks": {
                 "key": 16
               }
             }
           ],
-          "aria": "- listitem:\n  - link \"{children[22]}\":\n    - /url: /issues/{children[22]}\n  - text: \"Child 23: each page of comments names one row for each statement, with its checks under itBacklog\"",
+          "aria": "- listitem:\n  - link \"{children[21]}\":\n    - /url: /issues/{children[21]}\n  - text: \"Child 22: the tree read counts the next page only when the reader presses for itDone\"",
           "hidden": [],
-          "key": "{children[22]}",
+          "key": "{children[21]}",
           "kind": "child",
           "level": null,
-          "links": ["/issues/{children[22]}"],
+          "links": ["/issues/{children[21]}"],
           "parentKey": null,
           "tabStop": false,
           "tabStops": [
             {
-              "name": "{children[22]}",
+              "name": "{children[21]}",
               "role": null,
               "tag": "a"
             }
           ],
-          "words": "{children[22]} Child 23: each page of comments names one row for each statement, with its checks under itBacklog"
+          "words": "{children[21]} Child 22: the tree read counts the next page only when the reader presses for itDone"
         },
         {
           "address": null,
@@ -2498,36 +2503,9 @@
           "address": null,
           "anchors": [
             {
-              "name": "children[26]",
-              "ranks": {
-                "key": 18
-              }
-            }
-          ],
-          "aria": "- listitem:\n  - link \"{children[26]}\":\n    - /url: /issues/{children[26]}\n  - text: \"Child 27: the view row holds every node the answer holds, in the order the read givesDone\"",
-          "hidden": [],
-          "key": "{children[26]}",
-          "kind": "child",
-          "level": null,
-          "links": ["/issues/{children[26]}"],
-          "parentKey": null,
-          "tabStop": false,
-          "tabStops": [
-            {
-              "name": "{children[26]}",
-              "role": null,
-              "tag": "a"
-            }
-          ],
-          "words": "{children[26]} Child 27: the view row holds every node the answer holds, in the order the read givesDone"
-        },
-        {
-          "address": null,
-          "anchors": [
-            {
               "name": "children[24]",
               "ranks": {
-                "key": 19
+                "key": 18
               }
             }
           ],
@@ -2547,6 +2525,33 @@
             }
           ],
           "words": "{children[24]} Child 25: the first load pages the next page only when the reader presses for itDone"
+        },
+        {
+          "address": null,
+          "anchors": [
+            {
+              "name": "children[25]",
+              "ranks": {
+                "key": 19
+              }
+            }
+          ],
+          "aria": "- listitem:\n  - link \"{children[25]}\":\n    - /url: /issues/{children[25]}\n  - text: \"Child 26: the children's section reads one row for each statement, with its checks under itTesting\"",
+          "hidden": [],
+          "key": "{children[25]}",
+          "kind": "child",
+          "level": null,
+          "links": ["/issues/{children[25]}"],
+          "parentKey": null,
+          "tabStop": false,
+          "tabStops": [
+            {
+              "name": "{children[25]}",
+              "role": null,
+              "tag": "a"
+            }
+          ],
+          "words": "{children[25]} Child 26: the children's section reads one row for each statement, with its checks under itTesting"
         },
         {
           "address": "/issues/{key}#b-d1",
@@ -2853,36 +2858,12 @@
           "words": "questionPlanner · {day}AnsweredDoes the tree read reads the first 50 children of a node and a control for the rest on every issue?○Yes○NoAnsweraliceThe children's section keeps the next page only when the reader presses for it.in the conversation ›"
         },
         {
-          "address": "/issues/{key}#b-q8",
-          "anchors": [
-            {
-              "name": "ask \"Does the contents pane draws the words of a row whole, with no cut at six lines on every issue?\"",
-              "ranks": {
-                "closed": 32,
-                "made": 222
-              }
-            }
-          ],
-          "aria": "- 'treeitem \"Does the contents pane draws the words of a row whole, with no cut at six lines on every issue? Yes No Answer Written by a person alice The first load holds every node the answer holds, in the order the read gives. in the conversation question question Written by an agent Planner · {day} Question: answered Answered\" [level=1]':\n  - img \"question\"\n  - text: question\n  - img \"Written by an agent\"\n  - text: Planner · {day}\n  - 'img \"Question: answered\"'\n  - text: Answered\n  - paragraph: Does the contents pane draws the words of a row whole, with no cut at six lines on every issue?\n  - list:\n    - listitem: \"Yes\"\n    - listitem: \"No\"\n  - paragraph:\n    - text: Answer\n    - img \"Written by a person\"\n    - text: alice\n  - paragraph: The first load holds every node the answer holds, in the order the read gives.\n  - link \"in the conversation\":\n    - /url: /issues/{key}/asks/{ask \"Does the contents pane draws the words of a row whole, with no cut at six lines on every issue?\"}",
-          "hidden": [],
-          "key": "spec#b-q8",
-          "kind": "ask",
-          "level": 1,
-          "links": [
-            "/issues/{key}/asks/{ask \"Does the contents pane draws the words of a row whole, with no cut at six lines on every issue?\"}"
-          ],
-          "parentKey": null,
-          "tabStop": false,
-          "tabStops": [],
-          "words": "questionPlanner · {day}AnsweredDoes the contents pane draws the words of a row whole, with no cut at six lines on every issue?○Yes○NoAnsweraliceThe first load holds every node the answer holds, in the order the read gives.in the conversation ›"
-        },
-        {
           "address": "/issues/{key}#b-q9",
           "anchors": [
             {
               "name": "ask \"Does the verification filter counts every node the answer holds, in the order the read gives on every issue?\"",
               "ranks": {
-                "closed": 31,
+                "closed": 32,
                 "made": 222
               }
             }
@@ -2906,7 +2887,7 @@
             {
               "name": "ask \"Does the first load keeps the 200 newest comments and the position of the oldest on every issue?\"",
               "ranks": {
-                "closed": 30,
+                "closed": 31,
                 "made": 222
               }
             }
@@ -2923,6 +2904,30 @@
           "tabStop": false,
           "tabStops": [],
           "words": "questionPlanner · {day}AnsweredDoes the first load keeps the 200 newest comments and the position of the oldest on every issue?○Yes○NoAnsweraliceThe tree read pages the 200 newest comments and the position of the oldest.in the conversation ›"
+        },
+        {
+          "address": "/issues/{key}#b-q8",
+          "anchors": [
+            {
+              "name": "ask \"Does the contents pane draws the words of a row whole, with no cut at six lines on every issue?\"",
+              "ranks": {
+                "closed": 30,
+                "made": 222
+              }
+            }
+          ],
+          "aria": "- 'treeitem \"Does the contents pane draws the words of a row whole, with no cut at six lines on every issue? Yes No Answer Written by a person alice The first load holds every node the answer holds, in the order the read gives. in the conversation question question Written by an agent Planner · {day} Question: answered Answered\" [level=1]':\n  - img \"question\"\n  - text: question\n  - img \"Written by an agent\"\n  - text: Planner · {day}\n  - 'img \"Question: answered\"'\n  - text: Answered\n  - paragraph: Does the contents pane draws the words of a row whole, with no cut at six lines on every issue?\n  - list:\n    - listitem: \"Yes\"\n    - listitem: \"No\"\n  - paragraph:\n    - text: Answer\n    - img \"Written by a person\"\n    - text: alice\n  - paragraph: The first load holds every node the answer holds, in the order the read gives.\n  - link \"in the conversation\":\n    - /url: /issues/{key}/asks/{ask \"Does the contents pane draws the words of a row whole, with no cut at six lines on every issue?\"}",
+          "hidden": [],
+          "key": "spec#b-q8",
+          "kind": "ask",
+          "level": 1,
+          "links": [
+            "/issues/{key}/asks/{ask \"Does the contents pane draws the words of a row whole, with no cut at six lines on every issue?\"}"
+          ],
+          "parentKey": null,
+          "tabStop": false,
+          "tabStops": [],
+          "words": "questionPlanner · {day}AnsweredDoes the contents pane draws the words of a row whole, with no cut at six lines on every issue?○Yes○NoAnsweraliceThe first load holds every node the answer holds, in the order the read gives.in the conversation ›"
         },
         {
           "address": "/issues/{key}#b-q7",
@@ -2973,12 +2978,84 @@
           "words": "questionPlanner · {day}AnsweredDoes the children's section keeps the next page only when the reader presses for it on every issue?○Yes○NoAnsweraliceThe Verification filter orders the words of a row whole, with no cut at six lines.in the conversation ›"
         },
         {
+          "address": "/issues/{key}#b-q2",
+          "anchors": [
+            {
+              "name": "ask \"Does the view row keeps the first 50 children of a node and a control for the rest on every issue?\"",
+              "ranks": {
+                "closed": 27,
+                "made": 222
+              }
+            }
+          ],
+          "aria": "- 'treeitem \"Does the view row keeps the first 50 children of a node and a control for the rest on every issue? Yes No Answer Written by a person alice Each page of comments pages the next page only when the reader presses for it. in the conversation question question Written by an agent Planner · {day} Question: answered Answered\" [level=1]':\n  - img \"question\"\n  - text: question\n  - img \"Written by an agent\"\n  - text: Planner · {day}\n  - 'img \"Question: answered\"'\n  - text: Answered\n  - paragraph: Does the view row keeps the first 50 children of a node and a control for the rest on every issue?\n  - list:\n    - listitem: \"Yes\"\n    - listitem: \"No\"\n  - paragraph:\n    - text: Answer\n    - img \"Written by a person\"\n    - text: alice\n  - paragraph: Each page of comments pages the next page only when the reader presses for it.\n  - link \"in the conversation\":\n    - /url: /issues/{key}/asks/{ask \"Does the view row keeps the first 50 children of a node and a control for the rest on every issue?\"}",
+          "hidden": [],
+          "key": "spec#b-q2",
+          "kind": "ask",
+          "level": 1,
+          "links": [
+            "/issues/{key}/asks/{ask \"Does the view row keeps the first 50 children of a node and a control for the rest on every issue?\"}"
+          ],
+          "parentKey": null,
+          "tabStop": false,
+          "tabStops": [],
+          "words": "questionPlanner · {day}AnsweredDoes the view row keeps the first 50 children of a node and a control for the rest on every issue?○Yes○NoAnsweraliceEach page of comments pages the next page only when the reader presses for it.in the conversation ›"
+        },
+        {
+          "address": "/issues/{key}#b-q3",
+          "anchors": [
+            {
+              "name": "ask \"Does a folded branch reads one row for each statement, with its checks under it on every issue?\"",
+              "ranks": {
+                "closed": 26,
+                "made": 222
+              }
+            }
+          ],
+          "aria": "- 'treeitem \"Does a folded branch reads one row for each statement, with its checks under it on every issue? Yes No Answer Written by a person alice The view row keeps the first 50 children of a node and a control for the rest. in the conversation question question Written by an agent Planner · {day} Question: answered Answered\" [level=1]':\n  - img \"question\"\n  - text: question\n  - img \"Written by an agent\"\n  - text: Planner · {day}\n  - 'img \"Question: answered\"'\n  - text: Answered\n  - paragraph: Does a folded branch reads one row for each statement, with its checks under it on every issue?\n  - list:\n    - listitem: \"Yes\"\n    - listitem: \"No\"\n  - paragraph:\n    - text: Answer\n    - img \"Written by a person\"\n    - text: alice\n  - paragraph: The view row keeps the first 50 children of a node and a control for the rest.\n  - link \"in the conversation\":\n    - /url: /issues/{key}/asks/{ask \"Does a folded branch reads one row for each statement, with its checks under it on every issue?\"}",
+          "hidden": [],
+          "key": "spec#b-q3",
+          "kind": "ask",
+          "level": 1,
+          "links": [
+            "/issues/{key}/asks/{ask \"Does a folded branch reads one row for each statement, with its checks under it on every issue?\"}"
+          ],
+          "parentKey": null,
+          "tabStop": false,
+          "tabStops": [],
+          "words": "questionPlanner · {day}AnsweredDoes a folded branch reads one row for each statement, with its checks under it on every issue?○Yes○NoAnsweraliceThe view row keeps the first 50 children of a node and a control for the rest.in the conversation ›"
+        },
+        {
+          "address": "/issues/{key}#b-q4",
+          "anchors": [
+            {
+              "name": "ask \"Does the plan's chart draws the questions that wait on the reader before anything else on every issue?\"",
+              "ranks": {
+                "closed": 25,
+                "made": 222
+              }
+            }
+          ],
+          "aria": "- 'treeitem \"Does the plan''s chart draws the questions that wait on the reader before anything else on every issue? Yes No Answer Written by a person alice The Contents pane names a child''s status, what blocks it and who holds it. in the conversation question question Written by an agent Planner · {day} Question: answered Answered\" [level=1]':\n  - img \"question\"\n  - text: question\n  - img \"Written by an agent\"\n  - text: Planner · {day}\n  - 'img \"Question: answered\"'\n  - text: Answered\n  - paragraph: Does the plan's chart draws the questions that wait on the reader before anything else on every issue?\n  - list:\n    - listitem: \"Yes\"\n    - listitem: \"No\"\n  - paragraph:\n    - text: Answer\n    - img \"Written by a person\"\n    - text: alice\n  - paragraph: The Contents pane names a child's status, what blocks it and who holds it.\n  - link \"in the conversation\":\n    - /url: /issues/{key}/asks/{ask \"Does the plan's chart draws the questions that wait on the reader before anything else on every issue?\"}",
+          "hidden": [],
+          "key": "spec#b-q4",
+          "kind": "ask",
+          "level": 1,
+          "links": [
+            "/issues/{key}/asks/{ask \"Does the plan's chart draws the questions that wait on the reader before anything else on every issue?\"}"
+          ],
+          "parentKey": null,
+          "tabStop": false,
+          "tabStops": [],
+          "words": "questionPlanner · {day}AnsweredDoes the plan's chart draws the questions that wait on the reader before anything else on every issue?○Yes○NoAnsweraliceThe Contents pane names a child's status, what blocks it and who holds it.in the conversation ›"
+        },
+        {
           "address": "/issues/{key}#b-q1",
           "anchors": [
             {
               "name": "ask \"Does the outline counts the 200 newest comments and the position of the oldest on every issue?\"",
               "ranks": {
-                "closed": 27,
+                "closed": 24,
                 "made": 222
               }
             }
@@ -3002,7 +3079,7 @@
             {
               "name": "ask \"Does the reply line counts each reply under the post it answers on every issue?\"",
               "ranks": {
-                "closed": 26,
+                "closed": 23,
                 "made": 222
               }
             }
@@ -3021,157 +3098,13 @@
           "words": "questionPlanner · {day}AnsweredDoes the reply line counts each reply under the post it answers on every issue?○Yes○NoAnsweraliceA folded branch reads one row for each statement, with its checks under it.in the conversation ›"
         },
         {
-          "address": "/issues/{key}#b-q2",
-          "anchors": [
-            {
-              "name": "ask \"Does the view row keeps the first 50 children of a node and a control for the rest on every issue?\"",
-              "ranks": {
-                "closed": 25,
-                "made": 222
-              }
-            }
-          ],
-          "aria": "- 'treeitem \"Does the view row keeps the first 50 children of a node and a control for the rest on every issue? Yes No Answer Written by a person alice Each page of comments pages the next page only when the reader presses for it. in the conversation question question Written by an agent Planner · {day} Question: answered Answered\" [level=1]':\n  - img \"question\"\n  - text: question\n  - img \"Written by an agent\"\n  - text: Planner · {day}\n  - 'img \"Question: answered\"'\n  - text: Answered\n  - paragraph: Does the view row keeps the first 50 children of a node and a control for the rest on every issue?\n  - list:\n    - listitem: \"Yes\"\n    - listitem: \"No\"\n  - paragraph:\n    - text: Answer\n    - img \"Written by a person\"\n    - text: alice\n  - paragraph: Each page of comments pages the next page only when the reader presses for it.\n  - link \"in the conversation\":\n    - /url: /issues/{key}/asks/{ask \"Does the view row keeps the first 50 children of a node and a control for the rest on every issue?\"}",
-          "hidden": [],
-          "key": "spec#b-q2",
-          "kind": "ask",
-          "level": 1,
-          "links": [
-            "/issues/{key}/asks/{ask \"Does the view row keeps the first 50 children of a node and a control for the rest on every issue?\"}"
-          ],
-          "parentKey": null,
-          "tabStop": false,
-          "tabStops": [],
-          "words": "questionPlanner · {day}AnsweredDoes the view row keeps the first 50 children of a node and a control for the rest on every issue?○Yes○NoAnsweraliceEach page of comments pages the next page only when the reader presses for it.in the conversation ›"
-        },
-        {
-          "address": "/issues/{key}#b-q4",
-          "anchors": [
-            {
-              "name": "ask \"Does the plan's chart draws the questions that wait on the reader before anything else on every issue?\"",
-              "ranks": {
-                "closed": 24,
-                "made": 222
-              }
-            }
-          ],
-          "aria": "- 'treeitem \"Does the plan''s chart draws the questions that wait on the reader before anything else on every issue? Yes No Answer Written by a person alice The Contents pane names a child''s status, what blocks it and who holds it. in the conversation question question Written by an agent Planner · {day} Question: answered Answered\" [level=1]':\n  - img \"question\"\n  - text: question\n  - img \"Written by an agent\"\n  - text: Planner · {day}\n  - 'img \"Question: answered\"'\n  - text: Answered\n  - paragraph: Does the plan's chart draws the questions that wait on the reader before anything else on every issue?\n  - list:\n    - listitem: \"Yes\"\n    - listitem: \"No\"\n  - paragraph:\n    - text: Answer\n    - img \"Written by a person\"\n    - text: alice\n  - paragraph: The Contents pane names a child's status, what blocks it and who holds it.\n  - link \"in the conversation\":\n    - /url: /issues/{key}/asks/{ask \"Does the plan's chart draws the questions that wait on the reader before anything else on every issue?\"}",
-          "hidden": [],
-          "key": "spec#b-q4",
-          "kind": "ask",
-          "level": 1,
-          "links": [
-            "/issues/{key}/asks/{ask \"Does the plan's chart draws the questions that wait on the reader before anything else on every issue?\"}"
-          ],
-          "parentKey": null,
-          "tabStop": false,
-          "tabStops": [],
-          "words": "questionPlanner · {day}AnsweredDoes the plan's chart draws the questions that wait on the reader before anything else on every issue?○Yes○NoAnsweraliceThe Contents pane names a child's status, what blocks it and who holds it.in the conversation ›"
-        },
-        {
-          "address": "/issues/{key}#b-q3",
-          "anchors": [
-            {
-              "name": "ask \"Does a folded branch reads one row for each statement, with its checks under it on every issue?\"",
-              "ranks": {
-                "closed": 23,
-                "made": 222
-              }
-            }
-          ],
-          "aria": "- 'treeitem \"Does a folded branch reads one row for each statement, with its checks under it on every issue? Yes No Answer Written by a person alice The view row keeps the first 50 children of a node and a control for the rest. in the conversation question question Written by an agent Planner · {day} Question: answered Answered\" [level=1]':\n  - img \"question\"\n  - text: question\n  - img \"Written by an agent\"\n  - text: Planner · {day}\n  - 'img \"Question: answered\"'\n  - text: Answered\n  - paragraph: Does a folded branch reads one row for each statement, with its checks under it on every issue?\n  - list:\n    - listitem: \"Yes\"\n    - listitem: \"No\"\n  - paragraph:\n    - text: Answer\n    - img \"Written by a person\"\n    - text: alice\n  - paragraph: The view row keeps the first 50 children of a node and a control for the rest.\n  - link \"in the conversation\":\n    - /url: /issues/{key}/asks/{ask \"Does a folded branch reads one row for each statement, with its checks under it on every issue?\"}",
-          "hidden": [],
-          "key": "spec#b-q3",
-          "kind": "ask",
-          "level": 1,
-          "links": [
-            "/issues/{key}/asks/{ask \"Does a folded branch reads one row for each statement, with its checks under it on every issue?\"}"
-          ],
-          "parentKey": null,
-          "tabStop": false,
-          "tabStops": [],
-          "words": "questionPlanner · {day}AnsweredDoes a folded branch reads one row for each statement, with its checks under it on every issue?○Yes○NoAnsweraliceThe view row keeps the first 50 children of a node and a control for the rest.in the conversation ›"
-        },
-        {
-          "address": "/issues/{key}/asks/{ask \"Should the reply line keeps the first 50 children of a node and a control for the rest?\"}",
-          "anchors": [
-            {
-              "name": "ask \"Should the reply line keeps the first 50 children of a node and a control for the rest?\"",
-              "ranks": {
-                "closed": 22,
-                "made": 20
-              }
-            }
-          ],
-          "aria": "- 'treeitem \"Should the reply line keeps the first 50 children of a node and a control for the rest? in the conversation question question Written by an agent Reviewer · {day} Question: resolved Resolved\" [level=1]':\n  - img \"question\"\n  - text: question\n  - img \"Written by an agent\"\n  - text: Reviewer · {day}\n  - 'img \"Question: resolved\"'\n  - text: Resolved\n  - paragraph: Should the reply line keeps the first 50 children of a node and a control for the rest?\n  - link \"in the conversation\":\n    - /url: /issues/{key}/asks/{ask \"Should the reply line keeps the first 50 children of a node and a control for the rest?\"}",
-          "hidden": [],
-          "key": "{ask \"Should the reply line keeps the first 50 children of a node and a control for the rest?\"}",
-          "kind": "ask",
-          "level": 1,
-          "links": [
-            "/issues/{key}/asks/{ask \"Should the reply line keeps the first 50 children of a node and a control for the rest?\"}"
-          ],
-          "parentKey": null,
-          "tabStop": false,
-          "tabStops": [],
-          "words": "questionReviewer · {day}ResolvedShould the reply line keeps the first 50 children of a node and a control for the rest?in the conversation ›"
-        },
-        {
-          "address": "/issues/{key}/asks/{ask \"Should the tree read draws the words of a row whole, with no cut at six lines?\"}",
-          "anchors": [
-            {
-              "name": "ask \"Should the tree read draws the words of a row whole, with no cut at six lines?\"",
-              "ranks": {
-                "closed": 21,
-                "made": 22
-              }
-            }
-          ],
-          "aria": "- 'treeitem \"Should the tree read draws the words of a row whole, with no cut at six lines? Yes No in the conversation question question Written by an agent Reviewer · {day} Question: resolved Resolved\" [level=1]':\n  - img \"question\"\n  - text: question\n  - img \"Written by an agent\"\n  - text: Reviewer · {day}\n  - 'img \"Question: resolved\"'\n  - text: Resolved\n  - paragraph: Should the tree read draws the words of a row whole, with no cut at six lines?\n  - list:\n    - listitem: \"Yes\"\n    - listitem: \"No\"\n  - link \"in the conversation\":\n    - /url: /issues/{key}/asks/{ask \"Should the tree read draws the words of a row whole, with no cut at six lines?\"}",
-          "hidden": [],
-          "key": "{ask \"Should the tree read draws the words of a row whole, with no cut at six lines?\"}",
-          "kind": "ask",
-          "level": 1,
-          "links": [
-            "/issues/{key}/asks/{ask \"Should the tree read draws the words of a row whole, with no cut at six lines?\"}"
-          ],
-          "parentKey": null,
-          "tabStop": false,
-          "tabStops": [],
-          "words": "questionReviewer · {day}ResolvedShould the tree read draws the words of a row whole, with no cut at six lines?○Yes○Noin the conversation ›"
-        },
-        {
-          "address": "/issues/{key}/asks/{ask \"Should the verification filter keeps the next page only when the reader presses for it?\"}",
-          "anchors": [
-            {
-              "name": "ask \"Should the verification filter keeps the next page only when the reader presses for it?\"",
-              "ranks": {
-                "closed": 20,
-                "made": 19
-              }
-            }
-          ],
-          "aria": "- 'treeitem \"Should the verification filter keeps the next page only when the reader presses for it? in the conversation question question Written by an agent Planner · {day} Question: resolved Resolved\" [level=1]':\n  - img \"question\"\n  - text: question\n  - img \"Written by an agent\"\n  - text: Planner · {day}\n  - 'img \"Question: resolved\"'\n  - text: Resolved\n  - paragraph: Should the verification filter keeps the next page only when the reader presses for it?\n  - link \"in the conversation\":\n    - /url: /issues/{key}/asks/{ask \"Should the verification filter keeps the next page only when the reader presses for it?\"}",
-          "hidden": [],
-          "key": "{ask \"Should the verification filter keeps the next page only when the reader presses for it?\"}",
-          "kind": "ask",
-          "level": 1,
-          "links": [
-            "/issues/{key}/asks/{ask \"Should the verification filter keeps the next page only when the reader presses for it?\"}"
-          ],
-          "parentKey": null,
-          "tabStop": false,
-          "tabStops": [],
-          "words": "questionPlanner · {day}ResolvedShould the verification filter keeps the next page only when the reader presses for it?in the conversation ›"
-        },
-        {
           "address": "/issues/{key}/asks/{ask \"Should the view row keeps the 200 newest comments and the position of the oldest?\"}",
           "anchors": [
             {
               "name": "ask \"Should the view row keeps the 200 newest comments and the position of the oldest?\"",
               "ranks": {
-                "closed": 19,
-                "made": 21
+                "closed": 22,
+                "made": 22
               }
             }
           ],
@@ -3194,8 +3127,8 @@
             {
               "name": "ask \"Should each page of comments draws the questions that wait on the reader before anything else?\"",
               "ranks": {
-                "closed": 18,
-                "made": 18
+                "closed": 21,
+                "made": 19
               }
             }
           ],
@@ -3213,52 +3146,124 @@
           "words": "questionTester · {day}ResolvedShould each page of comments draws the questions that wait on the reader before anything else?○Yes○Noin the conversation ›"
         },
         {
-          "address": "/issues/{key}/asks/{ask \"Should the outline keeps a child's status, what blocks it and who holds it?\"}",
+          "address": "/issues/{key}/asks/{ask \"Should the tree read draws the words of a row whole, with no cut at six lines?\"}",
           "anchors": [
             {
-              "name": "ask \"Should the outline keeps a child's status, what blocks it and who holds it?\"",
+              "name": "ask \"Should the tree read draws the words of a row whole, with no cut at six lines?\"",
               "ranks": {
-                "closed": 17,
-                "made": 13
+                "closed": 20,
+                "made": 20
               }
             }
           ],
-          "aria": "- 'treeitem \"Should the outline keeps a child''s status, what blocks it and who holds it? in the conversation question question Written by an agent Tester · {day} Question: resolved Resolved\" [level=1]':\n  - img \"question\"\n  - text: question\n  - img \"Written by an agent\"\n  - text: Tester · {day}\n  - 'img \"Question: resolved\"'\n  - text: Resolved\n  - paragraph: Should the outline keeps a child's status, what blocks it and who holds it?\n  - link \"in the conversation\":\n    - /url: /issues/{key}/asks/{ask \"Should the outline keeps a child's status, what blocks it and who holds it?\"}",
+          "aria": "- 'treeitem \"Should the tree read draws the words of a row whole, with no cut at six lines? Yes No in the conversation question question Written by an agent Reviewer · {day} Question: resolved Resolved\" [level=1]':\n  - img \"question\"\n  - text: question\n  - img \"Written by an agent\"\n  - text: Reviewer · {day}\n  - 'img \"Question: resolved\"'\n  - text: Resolved\n  - paragraph: Should the tree read draws the words of a row whole, with no cut at six lines?\n  - list:\n    - listitem: \"Yes\"\n    - listitem: \"No\"\n  - link \"in the conversation\":\n    - /url: /issues/{key}/asks/{ask \"Should the tree read draws the words of a row whole, with no cut at six lines?\"}",
           "hidden": [],
-          "key": "{ask \"Should the outline keeps a child's status, what blocks it and who holds it?\"}",
+          "key": "{ask \"Should the tree read draws the words of a row whole, with no cut at six lines?\"}",
           "kind": "ask",
           "level": 1,
           "links": [
-            "/issues/{key}/asks/{ask \"Should the outline keeps a child's status, what blocks it and who holds it?\"}"
+            "/issues/{key}/asks/{ask \"Should the tree read draws the words of a row whole, with no cut at six lines?\"}"
           ],
           "parentKey": null,
           "tabStop": false,
           "tabStops": [],
-          "words": "questionTester · {day}ResolvedShould the outline keeps a child's status, what blocks it and who holds it?in the conversation ›"
+          "words": "questionReviewer · {day}ResolvedShould the tree read draws the words of a row whole, with no cut at six lines?○Yes○Noin the conversation ›"
         },
         {
-          "address": "/issues/{key}/asks/{ask \"Should a folded branch draws every node the answer holds, in the order the read gives?\"}",
+          "address": "/issues/{key}/asks/{ask \"Should the verification filter keeps the next page only when the reader presses for it?\"}",
           "anchors": [
             {
-              "name": "ask \"Should a folded branch draws every node the answer holds, in the order the read gives?\"",
+              "name": "ask \"Should the verification filter keeps the next page only when the reader presses for it?\"",
               "ranks": {
-                "closed": 16,
-                "made": 15
+                "closed": 19,
+                "made": 21
               }
             }
           ],
-          "aria": "- 'treeitem \"Should a folded branch draws every node the answer holds, in the order the read gives? Yes No in the conversation question question Written by an agent Planner · {day} Question: resolved Resolved\" [level=1]':\n  - img \"question\"\n  - text: question\n  - img \"Written by an agent\"\n  - text: Planner · {day}\n  - 'img \"Question: resolved\"'\n  - text: Resolved\n  - paragraph: Should a folded branch draws every node the answer holds, in the order the read gives?\n  - list:\n    - listitem: \"Yes\"\n    - listitem: \"No\"\n  - link \"in the conversation\":\n    - /url: /issues/{key}/asks/{ask \"Should a folded branch draws every node the answer holds, in the order the read gives?\"}",
+          "aria": "- 'treeitem \"Should the verification filter keeps the next page only when the reader presses for it? in the conversation question question Written by an agent Planner · {day} Question: resolved Resolved\" [level=1]':\n  - img \"question\"\n  - text: question\n  - img \"Written by an agent\"\n  - text: Planner · {day}\n  - 'img \"Question: resolved\"'\n  - text: Resolved\n  - paragraph: Should the verification filter keeps the next page only when the reader presses for it?\n  - link \"in the conversation\":\n    - /url: /issues/{key}/asks/{ask \"Should the verification filter keeps the next page only when the reader presses for it?\"}",
           "hidden": [],
-          "key": "{ask \"Should a folded branch draws every node the answer holds, in the order the read gives?\"}",
+          "key": "{ask \"Should the verification filter keeps the next page only when the reader presses for it?\"}",
           "kind": "ask",
           "level": 1,
           "links": [
-            "/issues/{key}/asks/{ask \"Should a folded branch draws every node the answer holds, in the order the read gives?\"}"
+            "/issues/{key}/asks/{ask \"Should the verification filter keeps the next page only when the reader presses for it?\"}"
           ],
           "parentKey": null,
           "tabStop": false,
           "tabStops": [],
-          "words": "questionPlanner · {day}ResolvedShould a folded branch draws every node the answer holds, in the order the read gives?○Yes○Noin the conversation ›"
+          "words": "questionPlanner · {day}ResolvedShould the verification filter keeps the next page only when the reader presses for it?in the conversation ›"
+        },
+        {
+          "address": "/issues/{key}/asks/{ask \"Should the reply line keeps the first 50 children of a node and a control for the rest?\"}",
+          "anchors": [
+            {
+              "name": "ask \"Should the reply line keeps the first 50 children of a node and a control for the rest?\"",
+              "ranks": {
+                "closed": 18,
+                "made": 18
+              }
+            }
+          ],
+          "aria": "- 'treeitem \"Should the reply line keeps the first 50 children of a node and a control for the rest? in the conversation question question Written by an agent Reviewer · {day} Question: resolved Resolved\" [level=1]':\n  - img \"question\"\n  - text: question\n  - img \"Written by an agent\"\n  - text: Reviewer · {day}\n  - 'img \"Question: resolved\"'\n  - text: Resolved\n  - paragraph: Should the reply line keeps the first 50 children of a node and a control for the rest?\n  - link \"in the conversation\":\n    - /url: /issues/{key}/asks/{ask \"Should the reply line keeps the first 50 children of a node and a control for the rest?\"}",
+          "hidden": [],
+          "key": "{ask \"Should the reply line keeps the first 50 children of a node and a control for the rest?\"}",
+          "kind": "ask",
+          "level": 1,
+          "links": [
+            "/issues/{key}/asks/{ask \"Should the reply line keeps the first 50 children of a node and a control for the rest?\"}"
+          ],
+          "parentKey": null,
+          "tabStop": false,
+          "tabStops": [],
+          "words": "questionReviewer · {day}ResolvedShould the reply line keeps the first 50 children of a node and a control for the rest?in the conversation ›"
+        },
+        {
+          "address": "/issues/{key}/asks/{ask \"Should the children's section draws the 200 newest comments and the position of the oldest?\"}",
+          "anchors": [
+            {
+              "name": "ask \"Should the children's section draws the 200 newest comments and the position of the oldest?\"",
+              "ranks": {
+                "closed": 17,
+                "made": 14
+              }
+            }
+          ],
+          "aria": "- 'treeitem \"Should the children''s section draws the 200 newest comments and the position of the oldest? Yes No in the conversation question question Written by an agent Tester · {day} Question: resolved Resolved\" [level=1]':\n  - img \"question\"\n  - text: question\n  - img \"Written by an agent\"\n  - text: Tester · {day}\n  - 'img \"Question: resolved\"'\n  - text: Resolved\n  - paragraph: Should the children's section draws the 200 newest comments and the position of the oldest?\n  - list:\n    - listitem: \"Yes\"\n    - listitem: \"No\"\n  - link \"in the conversation\":\n    - /url: /issues/{key}/asks/{ask \"Should the children's section draws the 200 newest comments and the position of the oldest?\"}",
+          "hidden": [],
+          "key": "{ask \"Should the children's section draws the 200 newest comments and the position of the oldest?\"}",
+          "kind": "ask",
+          "level": 1,
+          "links": [
+            "/issues/{key}/asks/{ask \"Should the children's section draws the 200 newest comments and the position of the oldest?\"}"
+          ],
+          "parentKey": null,
+          "tabStop": false,
+          "tabStops": [],
+          "words": "questionTester · {day}ResolvedShould the children's section draws the 200 newest comments and the position of the oldest?○Yes○Noin the conversation ›"
+        },
+        {
+          "address": "/issues/{key}/asks/{ask \"Should the first load draws each reply under the post it answers?\"}",
+          "anchors": [
+            {
+              "name": "ask \"Should the first load draws each reply under the post it answers?\"",
+              "ranks": {
+                "closed": 16,
+                "made": 16
+              }
+            }
+          ],
+          "aria": "- 'treeitem \"Should the first load draws each reply under the post it answers? Yes No in the conversation question question Written by an agent Reviewer · {day} Question: resolved Resolved\" [level=1]':\n  - img \"question\"\n  - text: question\n  - img \"Written by an agent\"\n  - text: Reviewer · {day}\n  - 'img \"Question: resolved\"'\n  - text: Resolved\n  - paragraph: Should the first load draws each reply under the post it answers?\n  - list:\n    - listitem: \"Yes\"\n    - listitem: \"No\"\n  - link \"in the conversation\":\n    - /url: /issues/{key}/asks/{ask \"Should the first load draws each reply under the post it answers?\"}",
+          "hidden": [],
+          "key": "{ask \"Should the first load draws each reply under the post it answers?\"}",
+          "kind": "ask",
+          "level": 1,
+          "links": [
+            "/issues/{key}/asks/{ask \"Should the first load draws each reply under the post it answers?\"}"
+          ],
+          "parentKey": null,
+          "tabStop": false,
+          "tabStops": [],
+          "words": "questionReviewer · {day}ResolvedShould the first load draws each reply under the post it answers?○Yes○Noin the conversation ›"
         },
         {
           "address": "/issues/{key}/asks/{ask \"Should the contents pane keeps one row for each statement, with its checks under it?\"}",
@@ -3285,52 +3290,52 @@
           "words": "questionPlanner · {day}ResolvedShould the contents pane keeps one row for each statement, with its checks under it?in the conversation ›"
         },
         {
-          "address": "/issues/{key}/asks/{ask \"Should the children's section draws the 200 newest comments and the position of the oldest?\"}",
+          "address": "/issues/{key}/asks/{ask \"Should a folded branch draws every node the answer holds, in the order the read gives?\"}",
           "anchors": [
             {
-              "name": "ask \"Should the children's section draws the 200 newest comments and the position of the oldest?\"",
+              "name": "ask \"Should a folded branch draws every node the answer holds, in the order the read gives?\"",
               "ranks": {
                 "closed": 14,
-                "made": 14
+                "made": 13
               }
             }
           ],
-          "aria": "- 'treeitem \"Should the children''s section draws the 200 newest comments and the position of the oldest? Yes No in the conversation question question Written by an agent Tester · {day} Question: resolved Resolved\" [level=1]':\n  - img \"question\"\n  - text: question\n  - img \"Written by an agent\"\n  - text: Tester · {day}\n  - 'img \"Question: resolved\"'\n  - text: Resolved\n  - paragraph: Should the children's section draws the 200 newest comments and the position of the oldest?\n  - list:\n    - listitem: \"Yes\"\n    - listitem: \"No\"\n  - link \"in the conversation\":\n    - /url: /issues/{key}/asks/{ask \"Should the children's section draws the 200 newest comments and the position of the oldest?\"}",
+          "aria": "- 'treeitem \"Should a folded branch draws every node the answer holds, in the order the read gives? Yes No in the conversation question question Written by an agent Planner · {day} Question: resolved Resolved\" [level=1]':\n  - img \"question\"\n  - text: question\n  - img \"Written by an agent\"\n  - text: Planner · {day}\n  - 'img \"Question: resolved\"'\n  - text: Resolved\n  - paragraph: Should a folded branch draws every node the answer holds, in the order the read gives?\n  - list:\n    - listitem: \"Yes\"\n    - listitem: \"No\"\n  - link \"in the conversation\":\n    - /url: /issues/{key}/asks/{ask \"Should a folded branch draws every node the answer holds, in the order the read gives?\"}",
           "hidden": [],
-          "key": "{ask \"Should the children's section draws the 200 newest comments and the position of the oldest?\"}",
+          "key": "{ask \"Should a folded branch draws every node the answer holds, in the order the read gives?\"}",
           "kind": "ask",
           "level": 1,
           "links": [
-            "/issues/{key}/asks/{ask \"Should the children's section draws the 200 newest comments and the position of the oldest?\"}"
+            "/issues/{key}/asks/{ask \"Should a folded branch draws every node the answer holds, in the order the read gives?\"}"
           ],
           "parentKey": null,
           "tabStop": false,
           "tabStops": [],
-          "words": "questionTester · {day}ResolvedShould the children's section draws the 200 newest comments and the position of the oldest?○Yes○Noin the conversation ›"
+          "words": "questionPlanner · {day}ResolvedShould a folded branch draws every node the answer holds, in the order the read gives?○Yes○Noin the conversation ›"
         },
         {
-          "address": "/issues/{key}/asks/{ask \"Should the first load draws each reply under the post it answers?\"}",
+          "address": "/issues/{key}/asks/{ask \"Should the outline keeps a child's status, what blocks it and who holds it?\"}",
           "anchors": [
             {
-              "name": "ask \"Should the first load draws each reply under the post it answers?\"",
+              "name": "ask \"Should the outline keeps a child's status, what blocks it and who holds it?\"",
               "ranks": {
                 "closed": 13,
-                "made": 16
+                "made": 15
               }
             }
           ],
-          "aria": "- 'treeitem \"Should the first load draws each reply under the post it answers? Yes No in the conversation question question Written by an agent Reviewer · {day} Question: resolved Resolved\" [level=1]':\n  - img \"question\"\n  - text: question\n  - img \"Written by an agent\"\n  - text: Reviewer · {day}\n  - 'img \"Question: resolved\"'\n  - text: Resolved\n  - paragraph: Should the first load draws each reply under the post it answers?\n  - list:\n    - listitem: \"Yes\"\n    - listitem: \"No\"\n  - link \"in the conversation\":\n    - /url: /issues/{key}/asks/{ask \"Should the first load draws each reply under the post it answers?\"}",
+          "aria": "- 'treeitem \"Should the outline keeps a child''s status, what blocks it and who holds it? in the conversation question question Written by an agent Tester · {day} Question: resolved Resolved\" [level=1]':\n  - img \"question\"\n  - text: question\n  - img \"Written by an agent\"\n  - text: Tester · {day}\n  - 'img \"Question: resolved\"'\n  - text: Resolved\n  - paragraph: Should the outline keeps a child's status, what blocks it and who holds it?\n  - link \"in the conversation\":\n    - /url: /issues/{key}/asks/{ask \"Should the outline keeps a child's status, what blocks it and who holds it?\"}",
           "hidden": [],
-          "key": "{ask \"Should the first load draws each reply under the post it answers?\"}",
+          "key": "{ask \"Should the outline keeps a child's status, what blocks it and who holds it?\"}",
           "kind": "ask",
           "level": 1,
           "links": [
-            "/issues/{key}/asks/{ask \"Should the first load draws each reply under the post it answers?\"}"
+            "/issues/{key}/asks/{ask \"Should the outline keeps a child's status, what blocks it and who holds it?\"}"
           ],
           "parentKey": null,
           "tabStop": false,
           "tabStops": [],
-          "words": "questionReviewer · {day}ResolvedShould the first load draws each reply under the post it answers?○Yes○Noin the conversation ›"
+          "words": "questionTester · {day}ResolvedShould the outline keeps a child's status, what blocks it and who holds it?in the conversation ›"
         },
         {
           "address": "/issues/{key}/asks/{ask \"Should the plan's chart keeps the words of a row whole, with no cut at six lines?\"}",
@@ -3357,37 +3362,13 @@
           "words": "questionReviewer · {day}AnsweredShould the plan's chart keeps the words of a row whole, with no cut at six lines?AnsweraliceThe plan's chart pages each reply under the post it answers.The first load keeps the 200 newest comments and the position of the oldest.in the conversation ›"
         },
         {
-          "address": "/issues/{key}/asks/{ask \"Should each page of comments keeps every node the answer holds, in the order the read gives?\"}",
-          "anchors": [
-            {
-              "name": "ask \"Should each page of comments keeps every node the answer holds, in the order the read gives?\"",
-              "ranks": {
-                "closed": 11,
-                "made": 11
-              }
-            }
-          ],
-          "aria": "- 'treeitem \"Should each page of comments keeps every node the answer holds, in the order the read gives? Answer Written by a person alice The view row orders one row for each statement, with its checks under it. The Contents pane draws the words of a row whole, with no cut at six lines. in the conversation question question Written by an agent Planner · {day} Question: answered Answered\" [level=1]':\n  - img \"question\"\n  - text: question\n  - img \"Written by an agent\"\n  - text: Planner · {day}\n  - 'img \"Question: answered\"'\n  - text: Answered\n  - paragraph: Should each page of comments keeps every node the answer holds, in the order the read gives?\n  - paragraph:\n    - text: Answer\n    - img \"Written by a person\"\n    - text: alice\n  - paragraph: The view row orders one row for each statement, with its checks under it.\n  - paragraph: The Contents pane draws the words of a row whole, with no cut at six lines.\n  - link \"in the conversation\":\n    - /url: /issues/{key}/asks/{ask \"Should each page of comments keeps every node the answer holds, in the order the read gives?\"}",
-          "hidden": [],
-          "key": "{ask \"Should each page of comments keeps every node the answer holds, in the order the read gives?\"}",
-          "kind": "ask",
-          "level": 1,
-          "links": [
-            "/issues/{key}/asks/{ask \"Should each page of comments keeps every node the answer holds, in the order the read gives?\"}"
-          ],
-          "parentKey": null,
-          "tabStop": false,
-          "tabStops": [],
-          "words": "questionPlanner · {day}AnsweredShould each page of comments keeps every node the answer holds, in the order the read gives?AnsweraliceThe view row orders one row for each statement, with its checks under it.The Contents pane draws the words of a row whole, with no cut at six lines.in the conversation ›"
-        },
-        {
           "address": "/issues/{key}/asks/{ask \"Should the view row draws the next page only when the reader presses for it?\"}",
           "anchors": [
             {
               "name": "ask \"Should the view row draws the next page only when the reader presses for it?\"",
               "ranks": {
-                "closed": 10,
-                "made": 10
+                "closed": 11,
+                "made": 11
               }
             }
           ],
@@ -3410,8 +3391,8 @@
             {
               "name": "ask \"Should the verification filter draws the first 50 children of a node and a control for the rest?\"",
               "ranks": {
-                "closed": 9,
-                "made": 9
+                "closed": 10,
+                "made": 7
               }
             }
           ],
@@ -3429,36 +3410,12 @@
           "words": "questionReviewer · {day}AnsweredShould the verification filter draws the first 50 children of a node and a control for the rest?●Yes○NoAnsweraliceThe Contents pane draws the words of a row whole, with no cut at six lines.A folded branch holds the questions that wait on the reader before anything else.in the conversation ›"
         },
         {
-          "address": "/issues/{key}/asks/{ask \"Should the reply line draws a child's status, what blocks it and who holds it?\"}",
-          "anchors": [
-            {
-              "name": "ask \"Should the reply line draws a child's status, what blocks it and who holds it?\"",
-              "ranks": {
-                "closed": 8,
-                "made": 7
-              }
-            }
-          ],
-          "aria": "- 'treeitem \"Should the reply line draws a child''s status, what blocks it and who holds it? Yes No Answer Written by a person alice Each page of comments reads a child''s status, what blocks it and who holds it. The view row orders one row for each statement, with its checks under it. in the conversation question question Written by an agent Tester · {day} Question: answered Answered\" [level=1]':\n  - img \"question\"\n  - text: question\n  - img \"Written by an agent\"\n  - text: Tester · {day}\n  - 'img \"Question: answered\"'\n  - text: Answered\n  - paragraph: Should the reply line draws a child's status, what blocks it and who holds it?\n  - list:\n    - listitem: \"Yes\"\n    - listitem: \"No\"\n  - paragraph:\n    - text: Answer\n    - img \"Written by a person\"\n    - text: alice\n  - paragraph: Each page of comments reads a child's status, what blocks it and who holds it.\n  - paragraph: The view row orders one row for each statement, with its checks under it.\n  - link \"in the conversation\":\n    - /url: /issues/{key}/asks/{ask \"Should the reply line draws a child's status, what blocks it and who holds it?\"}",
-          "hidden": [],
-          "key": "{ask \"Should the reply line draws a child's status, what blocks it and who holds it?\"}",
-          "kind": "ask",
-          "level": 1,
-          "links": [
-            "/issues/{key}/asks/{ask \"Should the reply line draws a child's status, what blocks it and who holds it?\"}"
-          ],
-          "parentKey": null,
-          "tabStop": false,
-          "tabStops": [],
-          "words": "questionTester · {day}AnsweredShould the reply line draws a child's status, what blocks it and who holds it?●Yes○NoAnsweraliceEach page of comments reads a child's status, what blocks it and who holds it.The view row orders one row for each statement, with its checks under it.in the conversation ›"
-        },
-        {
           "address": "/issues/{key}/asks/{ask \"Should the tree read keeps the questions that wait on the reader before anything else?\"}",
           "anchors": [
             {
               "name": "ask \"Should the tree read keeps the questions that wait on the reader before anything else?\"",
               "ranks": {
-                "closed": 7,
+                "closed": 9,
                 "made": 8
               }
             }
@@ -3475,6 +3432,54 @@
           "tabStop": false,
           "tabStops": [],
           "words": "questionTester · {day}AnsweredShould the tree read keeps the questions that wait on the reader before anything else?AnsweraliceA folded branch holds the questions that wait on the reader before anything else.The Verification filter counts every node the answer holds, in the order the read gives.in the conversation ›"
+        },
+        {
+          "address": "/issues/{key}/asks/{ask \"Should each page of comments keeps every node the answer holds, in the order the read gives?\"}",
+          "anchors": [
+            {
+              "name": "ask \"Should each page of comments keeps every node the answer holds, in the order the read gives?\"",
+              "ranks": {
+                "closed": 8,
+                "made": 9
+              }
+            }
+          ],
+          "aria": "- 'treeitem \"Should each page of comments keeps every node the answer holds, in the order the read gives? Answer Written by a person alice The view row orders one row for each statement, with its checks under it. The Contents pane draws the words of a row whole, with no cut at six lines. in the conversation question question Written by an agent Planner · {day} Question: answered Answered\" [level=1]':\n  - img \"question\"\n  - text: question\n  - img \"Written by an agent\"\n  - text: Planner · {day}\n  - 'img \"Question: answered\"'\n  - text: Answered\n  - paragraph: Should each page of comments keeps every node the answer holds, in the order the read gives?\n  - paragraph:\n    - text: Answer\n    - img \"Written by a person\"\n    - text: alice\n  - paragraph: The view row orders one row for each statement, with its checks under it.\n  - paragraph: The Contents pane draws the words of a row whole, with no cut at six lines.\n  - link \"in the conversation\":\n    - /url: /issues/{key}/asks/{ask \"Should each page of comments keeps every node the answer holds, in the order the read gives?\"}",
+          "hidden": [],
+          "key": "{ask \"Should each page of comments keeps every node the answer holds, in the order the read gives?\"}",
+          "kind": "ask",
+          "level": 1,
+          "links": [
+            "/issues/{key}/asks/{ask \"Should each page of comments keeps every node the answer holds, in the order the read gives?\"}"
+          ],
+          "parentKey": null,
+          "tabStop": false,
+          "tabStops": [],
+          "words": "questionPlanner · {day}AnsweredShould each page of comments keeps every node the answer holds, in the order the read gives?AnsweraliceThe view row orders one row for each statement, with its checks under it.The Contents pane draws the words of a row whole, with no cut at six lines.in the conversation ›"
+        },
+        {
+          "address": "/issues/{key}/asks/{ask \"Should the reply line draws a child's status, what blocks it and who holds it?\"}",
+          "anchors": [
+            {
+              "name": "ask \"Should the reply line draws a child's status, what blocks it and who holds it?\"",
+              "ranks": {
+                "closed": 7,
+                "made": 10
+              }
+            }
+          ],
+          "aria": "- 'treeitem \"Should the reply line draws a child''s status, what blocks it and who holds it? Yes No Answer Written by a person alice Each page of comments reads a child''s status, what blocks it and who holds it. The view row orders one row for each statement, with its checks under it. in the conversation question question Written by an agent Tester · {day} Question: answered Answered\" [level=1]':\n  - img \"question\"\n  - text: question\n  - img \"Written by an agent\"\n  - text: Tester · {day}\n  - 'img \"Question: answered\"'\n  - text: Answered\n  - paragraph: Should the reply line draws a child's status, what blocks it and who holds it?\n  - list:\n    - listitem: \"Yes\"\n    - listitem: \"No\"\n  - paragraph:\n    - text: Answer\n    - img \"Written by a person\"\n    - text: alice\n  - paragraph: Each page of comments reads a child's status, what blocks it and who holds it.\n  - paragraph: The view row orders one row for each statement, with its checks under it.\n  - link \"in the conversation\":\n    - /url: /issues/{key}/asks/{ask \"Should the reply line draws a child's status, what blocks it and who holds it?\"}",
+          "hidden": [],
+          "key": "{ask \"Should the reply line draws a child's status, what blocks it and who holds it?\"}",
+          "kind": "ask",
+          "level": 1,
+          "links": [
+            "/issues/{key}/asks/{ask \"Should the reply line draws a child's status, what blocks it and who holds it?\"}"
+          ],
+          "parentKey": null,
+          "tabStop": false,
+          "tabStops": [],
+          "words": "questionTester · {day}AnsweredShould the reply line draws a child's status, what blocks it and who holds it?●Yes○NoAnsweraliceEach page of comments reads a child's status, what blocks it and who holds it.The view row orders one row for each statement, with its checks under it.in the conversation ›"
         },
         {
           "address": "/issues/{key}/asks/{ask \"Should a folded branch keeps each reply under the post it answers?\"}",
@@ -3501,37 +3506,13 @@
           "words": "questionReviewer · {day}AnsweredShould a folded branch keeps each reply under the post it answers?AnsweraliceThe outline names the first 50 children of a node and a control for the rest.Each page of comments reads a child's status, what blocks it and who holds it.in the conversation ›"
         },
         {
-          "address": "/issues/{key}/asks/{ask \"Should the view row keeps the first 50 children of a node and a control for the rest?\"}",
-          "anchors": [
-            {
-              "name": "ask \"Should the view row keeps the first 50 children of a node and a control for the rest?\"",
-              "ranks": {
-                "closed": 5,
-                "made": 3
-              }
-            }
-          ],
-          "aria": "- 'treeitem \"Should the view row keeps the first 50 children of a node and a control for the rest? Answer Written by a person alice The Verification filter orders the words of a row whole, with no cut at six lines. The plan''s chart draws the questions that wait on the reader before anything else. in the conversation question question Written by an agent Reviewer · {day} Question: answered Answered\" [level=1]':\n  - img \"question\"\n  - text: question\n  - img \"Written by an agent\"\n  - text: Reviewer · {day}\n  - 'img \"Question: answered\"'\n  - text: Answered\n  - paragraph: Should the view row keeps the first 50 children of a node and a control for the rest?\n  - paragraph:\n    - text: Answer\n    - img \"Written by a person\"\n    - text: alice\n  - paragraph: The Verification filter orders the words of a row whole, with no cut at six lines.\n  - paragraph: The plan's chart draws the questions that wait on the reader before anything else.\n  - link \"in the conversation\":\n    - /url: /issues/{key}/asks/{ask \"Should the view row keeps the first 50 children of a node and a control for the rest?\"}",
-          "hidden": [],
-          "key": "{ask \"Should the view row keeps the first 50 children of a node and a control for the rest?\"}",
-          "kind": "ask",
-          "level": 1,
-          "links": [
-            "/issues/{key}/asks/{ask \"Should the view row keeps the first 50 children of a node and a control for the rest?\"}"
-          ],
-          "parentKey": null,
-          "tabStop": false,
-          "tabStops": [],
-          "words": "questionReviewer · {day}AnsweredShould the view row keeps the first 50 children of a node and a control for the rest?AnsweraliceThe Verification filter orders the words of a row whole, with no cut at six lines.The plan's chart draws the questions that wait on the reader before anything else.in the conversation ›"
-        },
-        {
           "address": "/issues/{key}/asks/{ask \"Should the plan's chart draws the questions that wait on the reader before anything else?\"}",
           "anchors": [
             {
               "name": "ask \"Should the plan's chart draws the questions that wait on the reader before anything else?\"",
               "ranks": {
-                "closed": 4,
-                "made": 1
+                "closed": 5,
+                "made": 2
               }
             }
           ],
@@ -3549,61 +3530,13 @@
           "words": "questionTester · {day}AnsweredShould the plan's chart draws the questions that wait on the reader before anything else?●Yes○NoAnsweraliceThe plan's chart draws the questions that wait on the reader before anything else.The first load holds every node the answer holds, in the order the read gives.in the conversation ›"
         },
         {
-          "address": "/issues/{key}/asks/{ask \"Should the contents pane draws the words of a row whole, with no cut at six lines?\"}",
-          "anchors": [
-            {
-              "name": "ask \"Should the contents pane draws the words of a row whole, with no cut at six lines?\"",
-              "ranks": {
-                "closed": 3,
-                "made": 0
-              }
-            }
-          ],
-          "aria": "- 'treeitem \"Should the contents pane draws the words of a row whole, with no cut at six lines? Yes No Answer Written by a person alice The reply line counts each reply under the post it answers. The tree read pages the 200 newest comments and the position of the oldest. in the conversation question question Written by an agent Reviewer · {day} Question: answered Answered\" [level=1]':\n  - img \"question\"\n  - text: question\n  - img \"Written by an agent\"\n  - text: Reviewer · {day}\n  - 'img \"Question: answered\"'\n  - text: Answered\n  - paragraph: Should the contents pane draws the words of a row whole, with no cut at six lines?\n  - list:\n    - listitem: \"Yes\"\n    - listitem: \"No\"\n  - paragraph:\n    - text: Answer\n    - img \"Written by a person\"\n    - text: alice\n  - paragraph: The reply line counts each reply under the post it answers.\n  - paragraph: The tree read pages the 200 newest comments and the position of the oldest.\n  - link \"in the conversation\":\n    - /url: /issues/{key}/asks/{ask \"Should the contents pane draws the words of a row whole, with no cut at six lines?\"}",
-          "hidden": [],
-          "key": "{ask \"Should the contents pane draws the words of a row whole, with no cut at six lines?\"}",
-          "kind": "ask",
-          "level": 1,
-          "links": [
-            "/issues/{key}/asks/{ask \"Should the contents pane draws the words of a row whole, with no cut at six lines?\"}"
-          ],
-          "parentKey": null,
-          "tabStop": false,
-          "tabStops": [],
-          "words": "questionReviewer · {day}AnsweredShould the contents pane draws the words of a row whole, with no cut at six lines?●Yes○NoAnsweraliceThe reply line counts each reply under the post it answers.The tree read pages the 200 newest comments and the position of the oldest.in the conversation ›"
-        },
-        {
-          "address": "/issues/{key}/asks/{ask \"Should the children's section keeps the next page only when the reader presses for it?\"}",
-          "anchors": [
-            {
-              "name": "ask \"Should the children's section keeps the next page only when the reader presses for it?\"",
-              "ranks": {
-                "closed": 2,
-                "made": 4
-              }
-            }
-          ],
-          "aria": "- 'treeitem \"Should the children''s section keeps the next page only when the reader presses for it? Answer Written by a person alice The first load holds every node the answer holds, in the order the read gives. The reply line counts each reply under the post it answers. in the conversation question question Written by an agent Planner · {day} Question: answered Answered\" [level=1]':\n  - img \"question\"\n  - text: question\n  - img \"Written by an agent\"\n  - text: Planner · {day}\n  - 'img \"Question: answered\"'\n  - text: Answered\n  - paragraph: Should the children's section keeps the next page only when the reader presses for it?\n  - paragraph:\n    - text: Answer\n    - img \"Written by a person\"\n    - text: alice\n  - paragraph: The first load holds every node the answer holds, in the order the read gives.\n  - paragraph: The reply line counts each reply under the post it answers.\n  - link \"in the conversation\":\n    - /url: /issues/{key}/asks/{ask \"Should the children's section keeps the next page only when the reader presses for it?\"}",
-          "hidden": [],
-          "key": "{ask \"Should the children's section keeps the next page only when the reader presses for it?\"}",
-          "kind": "ask",
-          "level": 1,
-          "links": [
-            "/issues/{key}/asks/{ask \"Should the children's section keeps the next page only when the reader presses for it?\"}"
-          ],
-          "parentKey": null,
-          "tabStop": false,
-          "tabStops": [],
-          "words": "questionPlanner · {day}AnsweredShould the children's section keeps the next page only when the reader presses for it?AnsweraliceThe first load holds every node the answer holds, in the order the read gives.The reply line counts each reply under the post it answers.in the conversation ›"
-        },
-        {
           "address": "/issues/{key}/asks/{ask \"Should the outline draws one row for each statement, with its checks under it?\"}",
           "anchors": [
             {
               "name": "ask \"Should the outline draws one row for each statement, with its checks under it?\"",
               "ranks": {
-                "closed": 1,
-                "made": 5
+                "closed": 4,
+                "made": 4
               }
             }
           ],
@@ -3621,13 +3554,61 @@
           "words": "questionPlanner · {day}AnsweredShould the outline draws one row for each statement, with its checks under it?●Yes○NoAnsweraliceThe children's section keeps the next page only when the reader presses for it.The outline names the first 50 children of a node and a control for the rest.in the conversation ›"
         },
         {
+          "address": "/issues/{key}/asks/{ask \"Should the view row keeps the first 50 children of a node and a control for the rest?\"}",
+          "anchors": [
+            {
+              "name": "ask \"Should the view row keeps the first 50 children of a node and a control for the rest?\"",
+              "ranks": {
+                "closed": 3,
+                "made": 1
+              }
+            }
+          ],
+          "aria": "- 'treeitem \"Should the view row keeps the first 50 children of a node and a control for the rest? Answer Written by a person alice The Verification filter orders the words of a row whole, with no cut at six lines. The plan''s chart draws the questions that wait on the reader before anything else. in the conversation question question Written by an agent Reviewer · {day} Question: answered Answered\" [level=1]':\n  - img \"question\"\n  - text: question\n  - img \"Written by an agent\"\n  - text: Reviewer · {day}\n  - 'img \"Question: answered\"'\n  - text: Answered\n  - paragraph: Should the view row keeps the first 50 children of a node and a control for the rest?\n  - paragraph:\n    - text: Answer\n    - img \"Written by a person\"\n    - text: alice\n  - paragraph: The Verification filter orders the words of a row whole, with no cut at six lines.\n  - paragraph: The plan's chart draws the questions that wait on the reader before anything else.\n  - link \"in the conversation\":\n    - /url: /issues/{key}/asks/{ask \"Should the view row keeps the first 50 children of a node and a control for the rest?\"}",
+          "hidden": [],
+          "key": "{ask \"Should the view row keeps the first 50 children of a node and a control for the rest?\"}",
+          "kind": "ask",
+          "level": 1,
+          "links": [
+            "/issues/{key}/asks/{ask \"Should the view row keeps the first 50 children of a node and a control for the rest?\"}"
+          ],
+          "parentKey": null,
+          "tabStop": false,
+          "tabStops": [],
+          "words": "questionReviewer · {day}AnsweredShould the view row keeps the first 50 children of a node and a control for the rest?AnsweraliceThe Verification filter orders the words of a row whole, with no cut at six lines.The plan's chart draws the questions that wait on the reader before anything else.in the conversation ›"
+        },
+        {
+          "address": "/issues/{key}/asks/{ask \"Should the contents pane draws the words of a row whole, with no cut at six lines?\"}",
+          "anchors": [
+            {
+              "name": "ask \"Should the contents pane draws the words of a row whole, with no cut at six lines?\"",
+              "ranks": {
+                "closed": 2,
+                "made": 3
+              }
+            }
+          ],
+          "aria": "- 'treeitem \"Should the contents pane draws the words of a row whole, with no cut at six lines? Yes No Answer Written by a person alice The reply line counts each reply under the post it answers. The tree read pages the 200 newest comments and the position of the oldest. in the conversation question question Written by an agent Reviewer · {day} Question: answered Answered\" [level=1]':\n  - img \"question\"\n  - text: question\n  - img \"Written by an agent\"\n  - text: Reviewer · {day}\n  - 'img \"Question: answered\"'\n  - text: Answered\n  - paragraph: Should the contents pane draws the words of a row whole, with no cut at six lines?\n  - list:\n    - listitem: \"Yes\"\n    - listitem: \"No\"\n  - paragraph:\n    - text: Answer\n    - img \"Written by a person\"\n    - text: alice\n  - paragraph: The reply line counts each reply under the post it answers.\n  - paragraph: The tree read pages the 200 newest comments and the position of the oldest.\n  - link \"in the conversation\":\n    - /url: /issues/{key}/asks/{ask \"Should the contents pane draws the words of a row whole, with no cut at six lines?\"}",
+          "hidden": [],
+          "key": "{ask \"Should the contents pane draws the words of a row whole, with no cut at six lines?\"}",
+          "kind": "ask",
+          "level": 1,
+          "links": [
+            "/issues/{key}/asks/{ask \"Should the contents pane draws the words of a row whole, with no cut at six lines?\"}"
+          ],
+          "parentKey": null,
+          "tabStop": false,
+          "tabStops": [],
+          "words": "questionReviewer · {day}AnsweredShould the contents pane draws the words of a row whole, with no cut at six lines?●Yes○NoAnsweraliceThe reply line counts each reply under the post it answers.The tree read pages the 200 newest comments and the position of the oldest.in the conversation ›"
+        },
+        {
           "address": "/issues/{key}/asks/{ask \"Should the first load keeps the 200 newest comments and the position of the oldest?\"}",
           "anchors": [
             {
               "name": "ask \"Should the first load keeps the 200 newest comments and the position of the oldest?\"",
               "ranks": {
-                "closed": 0,
-                "made": 2
+                "closed": 1,
+                "made": 5
               }
             }
           ],
@@ -3643,6 +3624,30 @@
           "tabStop": false,
           "tabStops": [],
           "words": "questionTester · {day}AnsweredShould the first load keeps the 200 newest comments and the position of the oldest?AnsweraliceThe tree read pages the 200 newest comments and the position of the oldest.The children's section keeps the next page only when the reader presses for it.in the conversation ›"
+        },
+        {
+          "address": "/issues/{key}/asks/{ask \"Should the children's section keeps the next page only when the reader presses for it?\"}",
+          "anchors": [
+            {
+              "name": "ask \"Should the children's section keeps the next page only when the reader presses for it?\"",
+              "ranks": {
+                "closed": 0,
+                "made": 0
+              }
+            }
+          ],
+          "aria": "- 'treeitem \"Should the children''s section keeps the next page only when the reader presses for it? Answer Written by a person alice The first load holds every node the answer holds, in the order the read gives. The reply line counts each reply under the post it answers. in the conversation question question Written by an agent Planner · {day} Question: answered Answered\" [level=1]':\n  - img \"question\"\n  - text: question\n  - img \"Written by an agent\"\n  - text: Planner · {day}\n  - 'img \"Question: answered\"'\n  - text: Answered\n  - paragraph: Should the children's section keeps the next page only when the reader presses for it?\n  - paragraph:\n    - text: Answer\n    - img \"Written by a person\"\n    - text: alice\n  - paragraph: The first load holds every node the answer holds, in the order the read gives.\n  - paragraph: The reply line counts each reply under the post it answers.\n  - link \"in the conversation\":\n    - /url: /issues/{key}/asks/{ask \"Should the children's section keeps the next page only when the reader presses for it?\"}",
+          "hidden": [],
+          "key": "{ask \"Should the children's section keeps the next page only when the reader presses for it?\"}",
+          "kind": "ask",
+          "level": 1,
+          "links": [
+            "/issues/{key}/asks/{ask \"Should the children's section keeps the next page only when the reader presses for it?\"}"
+          ],
+          "parentKey": null,
+          "tabStop": false,
+          "tabStops": [],
+          "words": "questionPlanner · {day}AnsweredShould the children's section keeps the next page only when the reader presses for it?AnsweraliceThe first load holds every node the answer holds, in the order the read gives.The reply line counts each reply under the post it answers.in the conversation ›"
         }
       ]
     }

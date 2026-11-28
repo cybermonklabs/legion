@@ -1,7 +1,7 @@
 {
-  "commit": "268f3f60cf0036acfb5922dfbf664c2a9ceda31c",
+  "commit": "7f7ea6194de6b981fa7d3563400e2c06c18c3d7a",
   "format": 4,
-  "parts": ["a5bd76db81d8fdaa653434fc589a634b1d4c14a9", "e18d2df4f6b3213f7774eff779db623dc29f8062"],
+  "parts": ["77e66b71dd021ae0d06372c4ae080ac78bf4573d", "e18d2df4f6b3213f7774eff779db623dc29f8062"],
   "view": "spec",
   "widths": {
     "390": {
@@ -23,36 +23,9 @@
           "address": null,
           "anchors": [
             {
-              "name": "children[11]",
-              "ranks": {
-                "key": 0
-              }
-            }
-          ],
-          "aria": "- listitem:\n  - link \"{children[11]}\":\n    - /url: /issues/{children[11]}\n  - text: \"Child 12: each page of comments keeps every node the answer holds, in the order the read givesTriage\"",
-          "hidden": [],
-          "key": "{children[11]}",
-          "kind": "child",
-          "level": null,
-          "links": ["/issues/{children[11]}"],
-          "parentKey": null,
-          "tabStop": false,
-          "tabStops": [
-            {
-              "name": "{children[11]}",
-              "role": null,
-              "tag": "a"
-            }
-          ],
-          "words": "{children[11]} Child 12: each page of comments keeps every node the answer holds, in the order the read givesTriage"
-        },
-        {
-          "address": null,
-          "anchors": [
-            {
               "name": "children[7]",
               "ranks": {
-                "key": 1
+                "key": 0
               }
             }
           ],
@@ -77,9 +50,63 @@
           "address": null,
           "anchors": [
             {
-              "name": "children[9]",
+              "name": "children[11]",
+              "ranks": {
+                "key": 1
+              }
+            }
+          ],
+          "aria": "- listitem:\n  - link \"{children[11]}\":\n    - /url: /issues/{children[11]}\n  - text: \"Child 12: each page of comments keeps every node the answer holds, in the order the read givesTriage\"",
+          "hidden": [],
+          "key": "{children[11]}",
+          "kind": "child",
+          "level": null,
+          "links": ["/issues/{children[11]}"],
+          "parentKey": null,
+          "tabStop": false,
+          "tabStops": [
+            {
+              "name": "{children[11]}",
+              "role": null,
+              "tag": "a"
+            }
+          ],
+          "words": "{children[11]} Child 12: each page of comments keeps every node the answer holds, in the order the read givesTriage"
+        },
+        {
+          "address": null,
+          "anchors": [
+            {
+              "name": "children[10]",
               "ranks": {
                 "key": 2
+              }
+            }
+          ],
+          "aria": "- listitem:\n  - link \"{children[10]}\":\n    - /url: /issues/{children[10]}\n  - text: \"Child 11: the tree read holds one row for each statement, with its checks under itDone\"",
+          "hidden": [],
+          "key": "{children[10]}",
+          "kind": "child",
+          "level": null,
+          "links": ["/issues/{children[10]}"],
+          "parentKey": null,
+          "tabStop": false,
+          "tabStops": [
+            {
+              "name": "{children[10]}",
+              "role": null,
+              "tag": "a"
+            }
+          ],
+          "words": "{children[10]} Child 11: the tree read holds one row for each statement, with its checks under itDone"
+        },
+        {
+          "address": null,
+          "anchors": [
+            {
+              "name": "children[9]",
+              "ranks": {
+                "key": 3
               }
             }
           ],
@@ -109,90 +136,9 @@
           "address": null,
           "anchors": [
             {
-              "name": "children[8]",
-              "ranks": {
-                "key": 3
-              }
-            }
-          ],
-          "aria": "- listitem:\n  - link \"{children[8]}\":\n    - /url: /issues/{children[8]}\n  - text: \"Child 9: the contents pane pages every node the answer holds, in the order the read givesDone\"",
-          "hidden": [],
-          "key": "{children[8]}",
-          "kind": "child",
-          "level": null,
-          "links": ["/issues/{children[8]}"],
-          "parentKey": null,
-          "tabStop": false,
-          "tabStops": [
-            {
-              "name": "{children[8]}",
-              "role": null,
-              "tag": "a"
-            }
-          ],
-          "words": "{children[8]} Child 9: the contents pane pages every node the answer holds, in the order the read givesDone"
-        },
-        {
-          "address": null,
-          "anchors": [
-            {
-              "name": "children[12]",
-              "ranks": {
-                "key": 4
-              }
-            }
-          ],
-          "aria": "- listitem:\n  - link \"{children[12]}\":\n    - /url: /issues/{children[12]}\n  - text: \"Child 13: a folded branch orders the next page only when the reader presses for itDone\"",
-          "hidden": [],
-          "key": "{children[12]}",
-          "kind": "child",
-          "level": null,
-          "links": ["/issues/{children[12]}"],
-          "parentKey": null,
-          "tabStop": false,
-          "tabStops": [
-            {
-              "name": "{children[12]}",
-              "role": null,
-              "tag": "a"
-            }
-          ],
-          "words": "{children[12]} Child 13: a folded branch orders the next page only when the reader presses for itDone"
-        },
-        {
-          "address": null,
-          "anchors": [
-            {
-              "name": "children[13]",
-              "ranks": {
-                "key": 5
-              }
-            }
-          ],
-          "aria": "- listitem:\n  - link \"{children[13]}\":\n    - /url: /issues/{children[13]}\n  - text: \"Child 14: the first load counts one row for each statement, with its checks under itBacklog\"",
-          "hidden": [],
-          "key": "{children[13]}",
-          "kind": "child",
-          "level": null,
-          "links": ["/issues/{children[13]}"],
-          "parentKey": null,
-          "tabStop": false,
-          "tabStops": [
-            {
-              "name": "{children[13]}",
-              "role": null,
-              "tag": "a"
-            }
-          ],
-          "words": "{children[13]} Child 14: the first load counts one row for each statement, with its checks under itBacklog"
-        },
-        {
-          "address": null,
-          "anchors": [
-            {
               "name": "children[14]",
               "ranks": {
-                "key": 6
+                "key": 4
               }
             }
           ],
@@ -222,9 +168,36 @@
           "address": null,
           "anchors": [
             {
+              "name": "children[12]",
+              "ranks": {
+                "key": 5
+              }
+            }
+          ],
+          "aria": "- listitem:\n  - link \"{children[12]}\":\n    - /url: /issues/{children[12]}\n  - text: \"Child 13: a folded branch orders the next page only when the reader presses for itDone\"",
+          "hidden": [],
+          "key": "{children[12]}",
+          "kind": "child",
+          "level": null,
+          "links": ["/issues/{children[12]}"],
+          "parentKey": null,
+          "tabStop": false,
+          "tabStops": [
+            {
+              "name": "{children[12]}",
+              "role": null,
+              "tag": "a"
+            }
+          ],
+          "words": "{children[12]} Child 13: a folded branch orders the next page only when the reader presses for itDone"
+        },
+        {
+          "address": null,
+          "anchors": [
+            {
               "name": "children[16]",
               "ranks": {
-                "key": 7
+                "key": 6
               }
             }
           ],
@@ -249,36 +222,9 @@
           "address": null,
           "anchors": [
             {
-              "name": "children[17]",
-              "ranks": {
-                "key": 8
-              }
-            }
-          ],
-          "aria": "- listitem:\n  - link \"{children[17]}\":\n    - /url: /issues/{children[17]}\n  - text: \"Child 18: the reply line reads every node the answer holds, in the order the read givesDone\"",
-          "hidden": [],
-          "key": "{children[17]}",
-          "kind": "child",
-          "level": null,
-          "links": ["/issues/{children[17]}"],
-          "parentKey": null,
-          "tabStop": false,
-          "tabStops": [
-            {
-              "name": "{children[17]}",
-              "role": null,
-              "tag": "a"
-            }
-          ],
-          "words": "{children[17]} Child 18: the reply line reads every node the answer holds, in the order the read givesDone"
-        },
-        {
-          "address": null,
-          "anchors": [
-            {
               "name": "children[15]",
               "ranks": {
-                "key": 9
+                "key": 7
               }
             }
           ],
@@ -303,28 +249,109 @@
           "address": null,
           "anchors": [
             {
-              "name": "children[3]",
+              "name": "children[13]",
+              "ranks": {
+                "key": 8
+              }
+            }
+          ],
+          "aria": "- listitem:\n  - link \"{children[13]}\":\n    - /url: /issues/{children[13]}\n  - text: \"Child 14: the first load counts one row for each statement, with its checks under itBacklog\"",
+          "hidden": [],
+          "key": "{children[13]}",
+          "kind": "child",
+          "level": null,
+          "links": ["/issues/{children[13]}"],
+          "parentKey": null,
+          "tabStop": false,
+          "tabStops": [
+            {
+              "name": "{children[13]}",
+              "role": null,
+              "tag": "a"
+            }
+          ],
+          "words": "{children[13]} Child 14: the first load counts one row for each statement, with its checks under itBacklog"
+        },
+        {
+          "address": null,
+          "anchors": [
+            {
+              "name": "children[17]",
+              "ranks": {
+                "key": 9
+              }
+            }
+          ],
+          "aria": "- listitem:\n  - link \"{children[17]}\":\n    - /url: /issues/{children[17]}\n  - text: \"Child 18: the reply line reads every node the answer holds, in the order the read givesDone\"",
+          "hidden": [],
+          "key": "{children[17]}",
+          "kind": "child",
+          "level": null,
+          "links": ["/issues/{children[17]}"],
+          "parentKey": null,
+          "tabStop": false,
+          "tabStops": [
+            {
+              "name": "{children[17]}",
+              "role": null,
+              "tag": "a"
+            }
+          ],
+          "words": "{children[17]} Child 18: the reply line reads every node the answer holds, in the order the read givesDone"
+        },
+        {
+          "address": null,
+          "anchors": [
+            {
+              "name": "children[5]",
               "ranks": {
                 "key": 10
               }
             }
           ],
-          "aria": "- listitem:\n  - link \"{children[3]}\":\n    - /url: /issues/{children[3]}\n  - text: \"Child 4: the children's section keeps the next page only when the reader presses for itDone\"",
+          "aria": "- listitem:\n  - link \"{children[5]}\":\n    - /url: /issues/{children[5]}\n  - text: \"Child 6: the verification filter counts every node the answer holds, in the order the read givesNeeds review\"",
           "hidden": [],
-          "key": "{children[3]}",
+          "key": "{children[5]}",
           "kind": "child",
           "level": null,
-          "links": ["/issues/{children[3]}"],
+          "links": ["/issues/{children[5]}"],
           "parentKey": null,
           "tabStop": false,
           "tabStops": [
             {
-              "name": "{children[3]}",
+              "name": "{children[5]}",
               "role": null,
               "tag": "a"
             }
           ],
-          "words": "{children[3]} Child 4: the children's section keeps the next page only when the reader presses for itDone"
+          "words": "{children[5]} Child 6: the verification filter counts every node the answer holds, in the order the read givesNeeds review"
+        },
+        {
+          "address": null,
+          "anchors": [
+            {
+              "name": "children[22]",
+              "ranks": {
+                "key": 11
+              }
+            }
+          ],
+          "aria": "- listitem:\n  - link \"{children[22]}\":\n    - /url: /issues/{children[22]}\n  - text: \"Child 23: each page of comments names one row for each statement, with its checks under itBacklog\"",
+          "hidden": [],
+          "key": "{children[22]}",
+          "kind": "child",
+          "level": null,
+          "links": ["/issues/{children[22]}"],
+          "parentKey": null,
+          "tabStop": false,
+          "tabStops": [
+            {
+              "name": "{children[22]}",
+              "role": null,
+              "tag": "a"
+            }
+          ],
+          "words": "{children[22]} Child 23: each page of comments names one row for each statement, with its checks under itBacklog"
         },
         {
           "address": null,
@@ -332,7 +359,7 @@
             {
               "name": "children[19]",
               "ranks": {
-                "key": 11
+                "key": 12
               }
             }
           ],
@@ -359,7 +386,7 @@
             {
               "name": "children[20]",
               "ranks": {
-                "key": 12
+                "key": 13
               }
             }
           ],
@@ -389,55 +416,28 @@
           "address": null,
           "anchors": [
             {
-              "name": "children[22]",
-              "ranks": {
-                "key": 13
-              }
-            }
-          ],
-          "aria": "- listitem:\n  - link \"{children[22]}\":\n    - /url: /issues/{children[22]}\n  - text: \"Child 23: each page of comments names one row for each statement, with its checks under itBacklog\"",
-          "hidden": [],
-          "key": "{children[22]}",
-          "kind": "child",
-          "level": null,
-          "links": ["/issues/{children[22]}"],
-          "parentKey": null,
-          "tabStop": false,
-          "tabStops": [
-            {
-              "name": "{children[22]}",
-              "role": null,
-              "tag": "a"
-            }
-          ],
-          "words": "{children[22]} Child 23: each page of comments names one row for each statement, with its checks under itBacklog"
-        },
-        {
-          "address": null,
-          "anchors": [
-            {
-              "name": "children[21]",
+              "name": "children[18]",
               "ranks": {
                 "key": 14
               }
             }
           ],
-          "aria": "- listitem:\n  - link \"{children[21]}\":\n    - /url: /issues/{children[21]}\n  - text: \"Child 22: the tree read counts the next page only when the reader presses for itDone\"",
+          "aria": "- listitem:\n  - link \"{children[18]}\":\n    - /url: /issues/{children[18]}\n  - text: \"Child 19: the outline holds the next page only when the reader presses for itIn progress\"",
           "hidden": [],
-          "key": "{children[21]}",
+          "key": "{children[18]}",
           "kind": "child",
           "level": null,
-          "links": ["/issues/{children[21]}"],
+          "links": ["/issues/{children[18]}"],
           "parentKey": null,
           "tabStop": false,
           "tabStops": [
             {
-              "name": "{children[21]}",
+              "name": "{children[18]}",
               "role": null,
               "tag": "a"
             }
           ],
-          "words": "{children[21]} Child 22: the tree read counts the next page only when the reader presses for itDone"
+          "words": "{children[18]} Child 19: the outline holds the next page only when the reader presses for itIn progress"
         },
         {
           "address": null,
@@ -470,55 +470,82 @@
           "address": null,
           "anchors": [
             {
-              "name": "children[18]",
+              "name": "children[21]",
               "ranks": {
                 "key": 16
               }
             }
           ],
-          "aria": "- listitem:\n  - link \"{children[18]}\":\n    - /url: /issues/{children[18]}\n  - text: \"Child 19: the outline holds the next page only when the reader presses for itIn progress\"",
+          "aria": "- listitem:\n  - link \"{children[21]}\":\n    - /url: /issues/{children[21]}\n  - text: \"Child 22: the tree read counts the next page only when the reader presses for itDone\"",
           "hidden": [],
-          "key": "{children[18]}",
+          "key": "{children[21]}",
           "kind": "child",
           "level": null,
-          "links": ["/issues/{children[18]}"],
+          "links": ["/issues/{children[21]}"],
           "parentKey": null,
           "tabStop": false,
           "tabStops": [
             {
-              "name": "{children[18]}",
+              "name": "{children[21]}",
               "role": null,
               "tag": "a"
             }
           ],
-          "words": "{children[18]} Child 19: the outline holds the next page only when the reader presses for itIn progress"
+          "words": "{children[21]} Child 22: the tree read counts the next page only when the reader presses for itDone"
         },
         {
           "address": null,
           "anchors": [
             {
-              "name": "children[28]",
+              "name": "children[24]",
               "ranks": {
                 "key": 17
               }
             }
           ],
-          "aria": "- listitem:\n  - link \"{children[28]}\":\n    - /url: /issues/{children[28]}\n  - text: \"Child 29: the reply line orders one row for each statement, with its checks under itDone\"",
+          "aria": "- listitem:\n  - link \"{children[24]}\":\n    - /url: /issues/{children[24]}\n  - text: \"Child 25: the first load pages the next page only when the reader presses for itDone\"",
           "hidden": [],
-          "key": "{children[28]}",
+          "key": "{children[24]}",
           "kind": "child",
           "level": null,
-          "links": ["/issues/{children[28]}"],
+          "links": ["/issues/{children[24]}"],
           "parentKey": null,
           "tabStop": false,
           "tabStops": [
             {
-              "name": "{children[28]}",
+              "name": "{children[24]}",
               "role": null,
               "tag": "a"
             }
           ],
-          "words": "{children[28]} Child 29: the reply line orders one row for each statement, with its checks under itDone"
+          "words": "{children[24]} Child 25: the first load pages the next page only when the reader presses for itDone"
+        },
+        {
+          "address": null,
+          "anchors": [
+            {
+              "name": "children[25]",
+              "ranks": {
+                "key": 18
+              }
+            }
+          ],
+          "aria": "- listitem:\n  - link \"{children[25]}\":\n    - /url: /issues/{children[25]}\n  - text: \"Child 26: the children's section reads one row for each statement, with its checks under itTesting\"",
+          "hidden": [],
+          "key": "{children[25]}",
+          "kind": "child",
+          "level": null,
+          "links": ["/issues/{children[25]}"],
+          "parentKey": null,
+          "tabStop": false,
+          "tabStops": [
+            {
+              "name": "{children[25]}",
+              "role": null,
+              "tag": "a"
+            }
+          ],
+          "words": "{children[25]} Child 26: the children's section reads one row for each statement, with its checks under itTesting"
         },
         {
           "address": null,
@@ -526,7 +553,7 @@
             {
               "name": "children[26]",
               "ranks": {
-                "key": 18
+                "key": 19
               }
             }
           ],
@@ -548,39 +575,12 @@
           "words": "{children[26]} Child 27: the view row holds every node the answer holds, in the order the read givesDone"
         },
         {
-          "address": null,
-          "anchors": [
-            {
-              "name": "children[29]",
-              "ranks": {
-                "key": 19
-              }
-            }
-          ],
-          "aria": "- listitem:\n  - link \"{children[29]}\":\n    - /url: /issues/{children[29]}\n  - text: \"Child 30: the outline counts every node the answer holds, in the order the read givesTriage\"",
-          "hidden": [],
-          "key": "{children[29]}",
-          "kind": "child",
-          "level": null,
-          "links": ["/issues/{children[29]}"],
-          "parentKey": null,
-          "tabStop": false,
-          "tabStops": [
-            {
-              "name": "{children[29]}",
-              "role": null,
-              "tag": "a"
-            }
-          ],
-          "words": "{children[29]} Child 30: the outline counts every node the answer holds, in the order the read givesTriage"
-        },
-        {
           "address": "/issues/{key}#b-r2",
           "anchors": [
             {
               "name": "ask \"Should the view row keeps the first 50 children of a node and a control for the rest?\"",
               "ranks": {
-                "closed": 2,
+                "closed": 0,
                 "made": 1
               }
             }
@@ -602,7 +602,7 @@
             {
               "name": "ask \"Should the view row keeps the first 50 children of a node and a control for the rest?\"",
               "ranks": {
-                "closed": 2,
+                "closed": 0,
                 "made": 1
               }
             }
@@ -619,101 +619,13 @@
           "words": "The Contents pane names a child's status, what blocks it and who holds it, whatever the size of the issue.2 checks"
         },
         {
-          "address": "/issues/{key}#b-r10",
-          "anchors": [
-            {
-              "name": "ask \"Should the first load keeps the 200 newest comments and the position of the oldest?\"",
-              "ranks": {
-                "closed": 5,
-                "made": 2
-              }
-            }
-          ],
-          "aria": "- treeitem \"The reply line counts each reply under the post it answers, whatever the size of the issue. The outline names the first 50 children of a node and a control for the rest at every width. 3 checks\" [level=1]:\n  - paragraph: The reply line counts each reply under the post it answers, whatever the size of the issue. The outline names the first 50 children of a node and a control for the rest at every width.\n  - link \"3 checks\":\n    - /url: /issues/{key}/verification#b-r10",
-          "hidden": [],
-          "key": "spec#b-r10",
-          "kind": "requirement",
-          "level": 1,
-          "links": ["/issues/{key}/verification#b-r10"],
-          "parentKey": null,
-          "tabStop": false,
-          "tabStops": [],
-          "words": "The reply line counts each reply under the post it answers, whatever the size of the issue. The outline names the first 50 children of a node and a control for the rest at every width.3 checks"
-        },
-        {
-          "address": "/issues/{key}#b-r13",
-          "anchors": [
-            {
-              "name": "ask \"Should the first load keeps the 200 newest comments and the position of the oldest?\"",
-              "ranks": {
-                "closed": 5,
-                "made": 2
-              }
-            }
-          ],
-          "aria": "- treeitem \"The outline names the first 50 children of a node and a control for the rest, whatever the size of the issue. 4 checks\" [level=1]:\n  - paragraph: The outline names the first 50 children of a node and a control for the rest, whatever the size of the issue.\n  - link \"4 checks\":\n    - /url: /issues/{key}/verification#b-r13",
-          "hidden": [],
-          "key": "spec#b-r13",
-          "kind": "requirement",
-          "level": 1,
-          "links": ["/issues/{key}/verification#b-r13"],
-          "parentKey": null,
-          "tabStop": false,
-          "tabStops": [],
-          "words": "The outline names the first 50 children of a node and a control for the rest, whatever the size of the issue.4 checks"
-        },
-        {
-          "address": "/issues/{key}#b-r16",
-          "anchors": [
-            {
-              "name": "ask \"Should the first load keeps the 200 newest comments and the position of the oldest?\"",
-              "ranks": {
-                "closed": 5,
-                "made": 2
-              }
-            }
-          ],
-          "aria": "- treeitem \"The Contents pane draws the words of a row whole, with no cut at six lines, whatever the size of the issue. The plan's chart pages each reply under the post it answers at every width. 4 checks\" [level=1]:\n  - paragraph: The Contents pane draws the words of a row whole, with no cut at six lines, whatever the size of the issue. The plan's chart pages each reply under the post it answers at every width.\n  - link \"4 checks\":\n    - /url: /issues/{key}/verification#b-r16",
-          "hidden": [],
-          "key": "spec#b-r16",
-          "kind": "requirement",
-          "level": 1,
-          "links": ["/issues/{key}/verification#b-r16"],
-          "parentKey": null,
-          "tabStop": false,
-          "tabStops": [],
-          "words": "The Contents pane draws the words of a row whole, with no cut at six lines, whatever the size of the issue. The plan's chart pages each reply under the post it answers at every width.4 checks"
-        },
-        {
-          "address": "/issues/{key}#b-r17",
-          "anchors": [
-            {
-              "name": "ask \"Should the first load keeps the 200 newest comments and the position of the oldest?\"",
-              "ranks": {
-                "closed": 5,
-                "made": 2
-              }
-            }
-          ],
-          "aria": "- treeitem \"A folded branch holds the questions that wait on the reader before anything else, whatever the size of the issue. 3 checks\" [level=1]:\n  - paragraph: A folded branch holds the questions that wait on the reader before anything else, whatever the size of the issue.\n  - link \"3 checks\":\n    - /url: /issues/{key}/verification#b-r17",
-          "hidden": [],
-          "key": "spec#b-r17",
-          "kind": "requirement",
-          "level": 1,
-          "links": ["/issues/{key}/verification#b-r17"],
-          "parentKey": null,
-          "tabStop": false,
-          "tabStops": [],
-          "words": "A folded branch holds the questions that wait on the reader before anything else, whatever the size of the issue.3 checks"
-        },
-        {
           "address": "/issues/{key}#b-r6",
           "anchors": [
             {
               "name": "ask \"Should the children's section keeps the next page only when the reader presses for it?\"",
               "ranks": {
-                "closed": 3,
-                "made": 4
+                "closed": 4,
+                "made": 2
               }
             }
           ],
@@ -734,8 +646,8 @@
             {
               "name": "ask \"Should the children's section keeps the next page only when the reader presses for it?\"",
               "ranks": {
-                "closed": 3,
-                "made": 4
+                "closed": 4,
+                "made": 2
               }
             }
           ],
@@ -756,8 +668,8 @@
             {
               "name": "ask \"Should the children's section keeps the next page only when the reader presses for it?\"",
               "ranks": {
-                "closed": 3,
-                "made": 4
+                "closed": 4,
+                "made": 2
               }
             }
           ],
@@ -773,26 +685,92 @@
           "words": "The tree read pages the 200 newest comments and the position of the oldest, whatever the size of the issue.3 checks"
         },
         {
-          "address": "/issues/{key}#b-r33",
+          "address": "/issues/{key}#b-r10",
           "anchors": [
             {
-              "name": "ask \"Should the tree read keeps the questions that wait on the reader before anything else?\"",
+              "name": "ask \"Should the first load keeps the 200 newest comments and the position of the oldest?\"",
               "ranks": {
-                "closed": 8,
-                "made": 8
+                "closed": 3,
+                "made": 3
               }
             }
           ],
-          "aria": "- treeitem \"The tree read holds one row for each statement, with its checks under it, whatever the size of the issue. 2 checks\" [level=1]:\n  - paragraph: The tree read holds one row for each statement, with its checks under it, whatever the size of the issue.\n  - link \"2 checks\":\n    - /url: /issues/{key}/verification#b-r33",
+          "aria": "- treeitem \"The reply line counts each reply under the post it answers, whatever the size of the issue. The outline names the first 50 children of a node and a control for the rest at every width. 3 checks\" [level=1]:\n  - paragraph: The reply line counts each reply under the post it answers, whatever the size of the issue. The outline names the first 50 children of a node and a control for the rest at every width.\n  - link \"3 checks\":\n    - /url: /issues/{key}/verification#b-r10",
           "hidden": [],
-          "key": "spec#b-r33",
+          "key": "spec#b-r10",
           "kind": "requirement",
           "level": 1,
-          "links": ["/issues/{key}/verification#b-r33"],
+          "links": ["/issues/{key}/verification#b-r10"],
           "parentKey": null,
           "tabStop": false,
           "tabStops": [],
-          "words": "The tree read holds one row for each statement, with its checks under it, whatever the size of the issue.2 checks"
+          "words": "The reply line counts each reply under the post it answers, whatever the size of the issue. The outline names the first 50 children of a node and a control for the rest at every width.3 checks"
+        },
+        {
+          "address": "/issues/{key}#b-r13",
+          "anchors": [
+            {
+              "name": "ask \"Should the first load keeps the 200 newest comments and the position of the oldest?\"",
+              "ranks": {
+                "closed": 3,
+                "made": 3
+              }
+            }
+          ],
+          "aria": "- treeitem \"The outline names the first 50 children of a node and a control for the rest, whatever the size of the issue. 4 checks\" [level=1]:\n  - paragraph: The outline names the first 50 children of a node and a control for the rest, whatever the size of the issue.\n  - link \"4 checks\":\n    - /url: /issues/{key}/verification#b-r13",
+          "hidden": [],
+          "key": "spec#b-r13",
+          "kind": "requirement",
+          "level": 1,
+          "links": ["/issues/{key}/verification#b-r13"],
+          "parentKey": null,
+          "tabStop": false,
+          "tabStops": [],
+          "words": "The outline names the first 50 children of a node and a control for the rest, whatever the size of the issue.4 checks"
+        },
+        {
+          "address": "/issues/{key}#b-r16",
+          "anchors": [
+            {
+              "name": "ask \"Should the first load keeps the 200 newest comments and the position of the oldest?\"",
+              "ranks": {
+                "closed": 3,
+                "made": 3
+              }
+            }
+          ],
+          "aria": "- treeitem \"The Contents pane draws the words of a row whole, with no cut at six lines, whatever the size of the issue. The plan's chart pages each reply under the post it answers at every width. 4 checks\" [level=1]:\n  - paragraph: The Contents pane draws the words of a row whole, with no cut at six lines, whatever the size of the issue. The plan's chart pages each reply under the post it answers at every width.\n  - link \"4 checks\":\n    - /url: /issues/{key}/verification#b-r16",
+          "hidden": [],
+          "key": "spec#b-r16",
+          "kind": "requirement",
+          "level": 1,
+          "links": ["/issues/{key}/verification#b-r16"],
+          "parentKey": null,
+          "tabStop": false,
+          "tabStops": [],
+          "words": "The Contents pane draws the words of a row whole, with no cut at six lines, whatever the size of the issue. The plan's chart pages each reply under the post it answers at every width.4 checks"
+        },
+        {
+          "address": "/issues/{key}#b-r17",
+          "anchors": [
+            {
+              "name": "ask \"Should the first load keeps the 200 newest comments and the position of the oldest?\"",
+              "ranks": {
+                "closed": 3,
+                "made": 3
+              }
+            }
+          ],
+          "aria": "- treeitem \"A folded branch holds the questions that wait on the reader before anything else, whatever the size of the issue. 3 checks\" [level=1]:\n  - paragraph: A folded branch holds the questions that wait on the reader before anything else, whatever the size of the issue.\n  - link \"3 checks\":\n    - /url: /issues/{key}/verification#b-r17",
+          "hidden": [],
+          "key": "spec#b-r17",
+          "kind": "requirement",
+          "level": 1,
+          "links": ["/issues/{key}/verification#b-r17"],
+          "parentKey": null,
+          "tabStop": false,
+          "tabStops": [],
+          "words": "A folded branch holds the questions that wait on the reader before anything else, whatever the size of the issue.3 checks"
         },
         {
           "address": "/issues/{key}#b-r12",
@@ -800,8 +778,8 @@
             {
               "name": "ask \"Should the reply line draws a child's status, what blocks it and who holds it?\"",
               "ranks": {
-                "closed": 11,
-                "made": 10
+                "closed": 10,
+                "made": 8
               }
             }
           ],
@@ -817,13 +795,35 @@
           "words": "The children's section keeps the next page only when the reader presses for it, whatever the size of the issue. The view row orders one row for each statement, with its checks under it at every width.No plan task3 checks"
         },
         {
+          "address": "/issues/{key}#b-r33",
+          "anchors": [
+            {
+              "name": "ask \"Should the tree read keeps the questions that wait on the reader before anything else?\"",
+              "ranks": {
+                "closed": 11,
+                "made": 11
+              }
+            }
+          ],
+          "aria": "- treeitem \"The tree read holds one row for each statement, with its checks under it, whatever the size of the issue. 2 checks\" [level=1]:\n  - paragraph: The tree read holds one row for each statement, with its checks under it, whatever the size of the issue.\n  - link \"2 checks\":\n    - /url: /issues/{key}/verification#b-r33",
+          "hidden": [],
+          "key": "spec#b-r33",
+          "kind": "requirement",
+          "level": 1,
+          "links": ["/issues/{key}/verification#b-r33"],
+          "parentKey": null,
+          "tabStop": false,
+          "tabStops": [],
+          "words": "The tree read holds one row for each statement, with its checks under it, whatever the size of the issue.2 checks"
+        },
+        {
           "address": "/issues/{key}#b-r38",
           "anchors": [
             {
               "name": "ask \"Should the outline keeps a child's status, what blocks it and who holds it?\"",
               "ranks": {
-                "closed": 16,
-                "made": 13
+                "closed": 13,
+                "made": 15
               }
             }
           ],
@@ -844,7 +844,7 @@
             {
               "name": "ask \"Should the children's section draws the 200 newest comments and the position of the oldest?\"",
               "ranks": {
-                "closed": 13,
+                "closed": 16,
                 "made": 17
               }
             }
@@ -866,7 +866,7 @@
             {
               "name": "ask \"Should the children's section draws the 200 newest comments and the position of the oldest?\"",
               "ranks": {
-                "closed": 13,
+                "closed": 16,
                 "made": 17
               }
             }
@@ -888,8 +888,8 @@
             {
               "name": "ask \"Should each page of comments draws the questions that wait on the reader before anything else?\"",
               "ranks": {
-                "closed": 19,
-                "made": 18
+                "closed": 21,
+                "made": 22
               }
             }
           ],
@@ -910,7 +910,7 @@
             {
               "name": "posts[4]",
               "ranks": {
-                "made": 23
+                "made": 26
               }
             }
           ],
@@ -980,7 +980,7 @@
             {
               "name": "posts[9]",
               "ranks": {
-                "made": 59
+                "made": 58
               }
             }
           ],
@@ -1022,7 +1022,7 @@
             {
               "name": "posts[19]",
               "ranks": {
-                "made": 106
+                "made": 102
               }
             }
           ],
@@ -1043,7 +1043,7 @@
             {
               "name": "posts[29]",
               "ranks": {
-                "made": 113
+                "made": 115
               }
             }
           ],
@@ -1064,7 +1064,7 @@
             {
               "name": "posts[24]",
               "ranks": {
-                "made": 116
+                "made": 118
               }
             }
           ],
@@ -1127,7 +1127,7 @@
             {
               "name": "posts[44]",
               "ranks": {
-                "made": 170
+                "made": 165
               }
             }
           ],
@@ -1148,7 +1148,7 @@
             {
               "name": "posts[49]",
               "ranks": {
-                "made": 180
+                "made": 177
               }
             }
           ],
@@ -1398,7 +1398,7 @@
     },
     "1440": {
       "focus": {
-        "key": "spec#b-r10",
+        "key": "spec#b-r6",
         "parentKey": null
       },
       "keys": [
@@ -1716,9 +1716,90 @@
           "address": null,
           "anchors": [
             {
-              "name": "children[9]",
+              "name": "children[8]",
               "ranks": {
                 "key": 0
+              }
+            }
+          ],
+          "aria": "- listitem:\n  - link \"{children[8]}\":\n    - /url: /issues/{children[8]}\n  - text: \"Child 9: the contents pane pages every node the answer holds, in the order the read givesDone\"",
+          "hidden": [],
+          "key": "{children[8]}",
+          "kind": "child",
+          "level": null,
+          "links": ["/issues/{children[8]}"],
+          "parentKey": null,
+          "tabStop": false,
+          "tabStops": [
+            {
+              "name": "{children[8]}",
+              "role": null,
+              "tag": "a"
+            }
+          ],
+          "words": "{children[8]} Child 9: the contents pane pages every node the answer holds, in the order the read givesDone"
+        },
+        {
+          "address": null,
+          "anchors": [
+            {
+              "name": "children[7]",
+              "ranks": {
+                "key": 1
+              }
+            }
+          ],
+          "aria": "- listitem:\n  - link \"{children[7]}\":\n    - /url: /issues/{children[7]}\n  - text: \"Child 8: the outline draws one row for each statement, with its checks under itTesting\"",
+          "hidden": [],
+          "key": "{children[7]}",
+          "kind": "child",
+          "level": null,
+          "links": ["/issues/{children[7]}"],
+          "parentKey": null,
+          "tabStop": false,
+          "tabStops": [
+            {
+              "name": "{children[7]}",
+              "role": null,
+              "tag": "a"
+            }
+          ],
+          "words": "{children[7]} Child 8: the outline draws one row for each statement, with its checks under itTesting"
+        },
+        {
+          "address": null,
+          "anchors": [
+            {
+              "name": "children[10]",
+              "ranks": {
+                "key": 2
+              }
+            }
+          ],
+          "aria": "- listitem:\n  - link \"{children[10]}\":\n    - /url: /issues/{children[10]}\n  - text: \"Child 11: the tree read holds one row for each statement, with its checks under itDone\"",
+          "hidden": [],
+          "key": "{children[10]}",
+          "kind": "child",
+          "level": null,
+          "links": ["/issues/{children[10]}"],
+          "parentKey": null,
+          "tabStop": false,
+          "tabStops": [
+            {
+              "name": "{children[10]}",
+              "role": null,
+              "tag": "a"
+            }
+          ],
+          "words": "{children[10]} Child 11: the tree read holds one row for each statement, with its checks under itDone"
+        },
+        {
+          "address": null,
+          "anchors": [
+            {
+              "name": "children[9]",
+              "ranks": {
+                "key": 3
               }
             }
           ],
@@ -1748,117 +1829,9 @@
           "address": null,
           "anchors": [
             {
-              "name": "children[10]",
-              "ranks": {
-                "key": 1
-              }
-            }
-          ],
-          "aria": "- listitem:\n  - link \"{children[10]}\":\n    - /url: /issues/{children[10]}\n  - text: \"Child 11: the tree read holds one row for each statement, with its checks under itDone\"",
-          "hidden": [],
-          "key": "{children[10]}",
-          "kind": "child",
-          "level": null,
-          "links": ["/issues/{children[10]}"],
-          "parentKey": null,
-          "tabStop": false,
-          "tabStops": [
-            {
-              "name": "{children[10]}",
-              "role": null,
-              "tag": "a"
-            }
-          ],
-          "words": "{children[10]} Child 11: the tree read holds one row for each statement, with its checks under itDone"
-        },
-        {
-          "address": null,
-          "anchors": [
-            {
-              "name": "children[11]",
-              "ranks": {
-                "key": 2
-              }
-            }
-          ],
-          "aria": "- listitem:\n  - link \"{children[11]}\":\n    - /url: /issues/{children[11]}\n  - text: \"Child 12: each page of comments keeps every node the answer holds, in the order the read givesTriage\"",
-          "hidden": [],
-          "key": "{children[11]}",
-          "kind": "child",
-          "level": null,
-          "links": ["/issues/{children[11]}"],
-          "parentKey": null,
-          "tabStop": false,
-          "tabStops": [
-            {
-              "name": "{children[11]}",
-              "role": null,
-              "tag": "a"
-            }
-          ],
-          "words": "{children[11]} Child 12: each page of comments keeps every node the answer holds, in the order the read givesTriage"
-        },
-        {
-          "address": null,
-          "anchors": [
-            {
-              "name": "children[7]",
-              "ranks": {
-                "key": 3
-              }
-            }
-          ],
-          "aria": "- listitem:\n  - link \"{children[7]}\":\n    - /url: /issues/{children[7]}\n  - text: \"Child 8: the outline draws one row for each statement, with its checks under itTesting\"",
-          "hidden": [],
-          "key": "{children[7]}",
-          "kind": "child",
-          "level": null,
-          "links": ["/issues/{children[7]}"],
-          "parentKey": null,
-          "tabStop": false,
-          "tabStops": [
-            {
-              "name": "{children[7]}",
-              "role": null,
-              "tag": "a"
-            }
-          ],
-          "words": "{children[7]} Child 8: the outline draws one row for each statement, with its checks under itTesting"
-        },
-        {
-          "address": null,
-          "anchors": [
-            {
-              "name": "children[17]",
-              "ranks": {
-                "key": 4
-              }
-            }
-          ],
-          "aria": "- listitem:\n  - link \"{children[17]}\":\n    - /url: /issues/{children[17]}\n  - text: \"Child 18: the reply line reads every node the answer holds, in the order the read givesDone\"",
-          "hidden": [],
-          "key": "{children[17]}",
-          "kind": "child",
-          "level": null,
-          "links": ["/issues/{children[17]}"],
-          "parentKey": null,
-          "tabStop": false,
-          "tabStops": [
-            {
-              "name": "{children[17]}",
-              "role": null,
-              "tag": "a"
-            }
-          ],
-          "words": "{children[17]} Child 18: the reply line reads every node the answer holds, in the order the read givesDone"
-        },
-        {
-          "address": null,
-          "anchors": [
-            {
               "name": "children[16]",
               "ranks": {
-                "key": 5
+                "key": 4
               }
             }
           ],
@@ -1883,36 +1856,9 @@
           "address": null,
           "anchors": [
             {
-              "name": "children[15]",
-              "ranks": {
-                "key": 6
-              }
-            }
-          ],
-          "aria": "- listitem:\n  - link \"{children[15]}\":\n    - /url: /issues/{children[15]}\n  - text: \"Child 16: the view row draws the next page only when the reader presses for itDone\"",
-          "hidden": [],
-          "key": "{children[15]}",
-          "kind": "child",
-          "level": null,
-          "links": ["/issues/{children[15]}"],
-          "parentKey": null,
-          "tabStop": false,
-          "tabStops": [
-            {
-              "name": "{children[15]}",
-              "role": null,
-              "tag": "a"
-            }
-          ],
-          "words": "{children[15]} Child 16: the view row draws the next page only when the reader presses for itDone"
-        },
-        {
-          "address": null,
-          "anchors": [
-            {
               "name": "children[13]",
               "ranks": {
-                "key": 7
+                "key": 5
               }
             }
           ],
@@ -1937,36 +1883,9 @@
           "address": null,
           "anchors": [
             {
-              "name": "children[12]",
-              "ranks": {
-                "key": 8
-              }
-            }
-          ],
-          "aria": "- listitem:\n  - link \"{children[12]}\":\n    - /url: /issues/{children[12]}\n  - text: \"Child 13: a folded branch orders the next page only when the reader presses for itDone\"",
-          "hidden": [],
-          "key": "{children[12]}",
-          "kind": "child",
-          "level": null,
-          "links": ["/issues/{children[12]}"],
-          "parentKey": null,
-          "tabStop": false,
-          "tabStops": [
-            {
-              "name": "{children[12]}",
-              "role": null,
-              "tag": "a"
-            }
-          ],
-          "words": "{children[12]} Child 13: a folded branch orders the next page only when the reader presses for itDone"
-        },
-        {
-          "address": null,
-          "anchors": [
-            {
               "name": "children[14]",
               "ranks": {
-                "key": 9
+                "key": 6
               }
             }
           ],
@@ -1996,82 +1915,141 @@
           "address": null,
           "anchors": [
             {
-              "name": "children[0]",
+              "name": "children[12]",
+              "ranks": {
+                "key": 7
+              }
+            }
+          ],
+          "aria": "- listitem:\n  - link \"{children[12]}\":\n    - /url: /issues/{children[12]}\n  - text: \"Child 13: a folded branch orders the next page only when the reader presses for itDone\"",
+          "hidden": [],
+          "key": "{children[12]}",
+          "kind": "child",
+          "level": null,
+          "links": ["/issues/{children[12]}"],
+          "parentKey": null,
+          "tabStop": false,
+          "tabStops": [
+            {
+              "name": "{children[12]}",
+              "role": null,
+              "tag": "a"
+            }
+          ],
+          "words": "{children[12]} Child 13: a folded branch orders the next page only when the reader presses for itDone"
+        },
+        {
+          "address": null,
+          "anchors": [
+            {
+              "name": "children[17]",
+              "ranks": {
+                "key": 8
+              }
+            }
+          ],
+          "aria": "- listitem:\n  - link \"{children[17]}\":\n    - /url: /issues/{children[17]}\n  - text: \"Child 18: the reply line reads every node the answer holds, in the order the read givesDone\"",
+          "hidden": [],
+          "key": "{children[17]}",
+          "kind": "child",
+          "level": null,
+          "links": ["/issues/{children[17]}"],
+          "parentKey": null,
+          "tabStop": false,
+          "tabStops": [
+            {
+              "name": "{children[17]}",
+              "role": null,
+              "tag": "a"
+            }
+          ],
+          "words": "{children[17]} Child 18: the reply line reads every node the answer holds, in the order the read givesDone"
+        },
+        {
+          "address": null,
+          "anchors": [
+            {
+              "name": "children[15]",
+              "ranks": {
+                "key": 9
+              }
+            }
+          ],
+          "aria": "- listitem:\n  - link \"{children[15]}\":\n    - /url: /issues/{children[15]}\n  - text: \"Child 16: the view row draws the next page only when the reader presses for itDone\"",
+          "hidden": [],
+          "key": "{children[15]}",
+          "kind": "child",
+          "level": null,
+          "links": ["/issues/{children[15]}"],
+          "parentKey": null,
+          "tabStop": false,
+          "tabStops": [
+            {
+              "name": "{children[15]}",
+              "role": null,
+              "tag": "a"
+            }
+          ],
+          "words": "{children[15]} Child 16: the view row draws the next page only when the reader presses for itDone"
+        },
+        {
+          "address": null,
+          "anchors": [
+            {
+              "name": "children[4]",
               "ranks": {
                 "key": 10
               }
             }
           ],
-          "aria": "- listitem:\n  - link \"{children[0]}\":\n    - /url: /issues/{children[0]}\n  - text: \"Child 1: each page of comments pages the next page only when the reader presses for itIn progress\"",
+          "aria": "- listitem:\n  - link \"{children[4]}\":\n    - /url: /issues/{children[4]}\n  - text: \"Child 5: the view row orders one row for each statement, with its checks under itBacklog · Blocked by\"\n  - link \"{children[5]}\":\n    - /url: /issues/{children[5]}",
           "hidden": [],
-          "key": "{children[0]}",
+          "key": "{children[4]}",
           "kind": "child",
           "level": null,
-          "links": ["/issues/{children[0]}"],
+          "links": ["/issues/{children[4]}", "/issues/{children[5]}"],
           "parentKey": null,
           "tabStop": false,
           "tabStops": [
             {
-              "name": "{children[0]}",
+              "name": "{children[4]}",
+              "role": null,
+              "tag": "a"
+            },
+            {
+              "name": "{children[5]}",
               "role": null,
               "tag": "a"
             }
           ],
-          "words": "{children[0]} Child 1: each page of comments pages the next page only when the reader presses for itIn progress"
+          "words": "{children[4]} Child 5: the view row orders one row for each statement, with its checks under itBacklog · Blocked by {children[5]}"
         },
         {
           "address": null,
           "anchors": [
             {
-              "name": "children[19]",
+              "name": "children[22]",
               "ranks": {
                 "key": 11
               }
             }
           ],
-          "aria": "- listitem:\n  - link \"{children[19]}\":\n    - /url: /issues/{children[19]}\n  - text: \"Child 20: the contents pane keeps one row for each statement, with its checks under itDone\"",
+          "aria": "- listitem:\n  - link \"{children[22]}\":\n    - /url: /issues/{children[22]}\n  - text: \"Child 23: each page of comments names one row for each statement, with its checks under itBacklog\"",
           "hidden": [],
-          "key": "{children[19]}",
+          "key": "{children[22]}",
           "kind": "child",
           "level": null,
-          "links": ["/issues/{children[19]}"],
+          "links": ["/issues/{children[22]}"],
           "parentKey": null,
           "tabStop": false,
           "tabStops": [
             {
-              "name": "{children[19]}",
+              "name": "{children[22]}",
               "role": null,
               "tag": "a"
             }
           ],
-          "words": "{children[19]} Child 20: the contents pane keeps one row for each statement, with its checks under itDone"
-        },
-        {
-          "address": null,
-          "anchors": [
-            {
-              "name": "children[21]",
-              "ranks": {
-                "key": 12
-              }
-            }
-          ],
-          "aria": "- listitem:\n  - link \"{children[21]}\":\n    - /url: /issues/{children[21]}\n  - text: \"Child 22: the tree read counts the next page only when the reader presses for itDone\"",
-          "hidden": [],
-          "key": "{children[21]}",
-          "kind": "child",
-          "level": null,
-          "links": ["/issues/{children[21]}"],
-          "parentKey": null,
-          "tabStop": false,
-          "tabStops": [
-            {
-              "name": "{children[21]}",
-              "role": null,
-              "tag": "a"
-            }
-          ],
-          "words": "{children[21]} Child 22: the tree read counts the next page only when the reader presses for itDone"
+          "words": "{children[22]} Child 23: each page of comments names one row for each statement, with its checks under itBacklog"
         },
         {
           "address": null,
@@ -2079,7 +2057,7 @@
             {
               "name": "children[18]",
               "ranks": {
-                "key": 13
+                "key": 12
               }
             }
           ],
@@ -2106,7 +2084,7 @@
             {
               "name": "children[20]",
               "ranks": {
-                "key": 14
+                "key": 13
               }
             }
           ],
@@ -2131,6 +2109,33 @@
             }
           ],
           "words": "{children[20]} Child 21: the plan's chart orders every node the answer holds, in the order the read givesTriage · Blocked by {children[18]}"
+        },
+        {
+          "address": null,
+          "anchors": [
+            {
+              "name": "children[19]",
+              "ranks": {
+                "key": 14
+              }
+            }
+          ],
+          "aria": "- listitem:\n  - link \"{children[19]}\":\n    - /url: /issues/{children[19]}\n  - text: \"Child 20: the contents pane keeps one row for each statement, with its checks under itDone\"",
+          "hidden": [],
+          "key": "{children[19]}",
+          "kind": "child",
+          "level": null,
+          "links": ["/issues/{children[19]}"],
+          "parentKey": null,
+          "tabStop": false,
+          "tabStops": [
+            {
+              "name": "{children[19]}",
+              "role": null,
+              "tag": "a"
+            }
+          ],
+          "words": "{children[19]} Child 20: the contents pane keeps one row for each statement, with its checks under itDone"
         },
         {
           "address": null,
@@ -2163,28 +2168,28 @@
           "address": null,
           "anchors": [
             {
-              "name": "children[22]",
+              "name": "children[21]",
               "ranks": {
                 "key": 16
               }
             }
           ],
-          "aria": "- listitem:\n  - link \"{children[22]}\":\n    - /url: /issues/{children[22]}\n  - text: \"Child 23: each page of comments names one row for each statement, with its checks under itBacklog\"",
+          "aria": "- listitem:\n  - link \"{children[21]}\":\n    - /url: /issues/{children[21]}\n  - text: \"Child 22: the tree read counts the next page only when the reader presses for itDone\"",
           "hidden": [],
-          "key": "{children[22]}",
+          "key": "{children[21]}",
           "kind": "child",
           "level": null,
-          "links": ["/issues/{children[22]}"],
+          "links": ["/issues/{children[21]}"],
           "parentKey": null,
           "tabStop": false,
           "tabStops": [
             {
-              "name": "{children[22]}",
+              "name": "{children[21]}",
               "role": null,
               "tag": "a"
             }
           ],
-          "words": "{children[22]} Child 23: each page of comments names one row for each statement, with its checks under itBacklog"
+          "words": "{children[21]} Child 22: the tree read counts the next page only when the reader presses for itDone"
         },
         {
           "address": null,
@@ -2222,36 +2227,9 @@
           "address": null,
           "anchors": [
             {
-              "name": "children[26]",
-              "ranks": {
-                "key": 18
-              }
-            }
-          ],
-          "aria": "- listitem:\n  - link \"{children[26]}\":\n    - /url: /issues/{children[26]}\n  - text: \"Child 27: the view row holds every node the answer holds, in the order the read givesDone\"",
-          "hidden": [],
-          "key": "{children[26]}",
-          "kind": "child",
-          "level": null,
-          "links": ["/issues/{children[26]}"],
-          "parentKey": null,
-          "tabStop": false,
-          "tabStops": [
-            {
-              "name": "{children[26]}",
-              "role": null,
-              "tag": "a"
-            }
-          ],
-          "words": "{children[26]} Child 27: the view row holds every node the answer holds, in the order the read givesDone"
-        },
-        {
-          "address": null,
-          "anchors": [
-            {
               "name": "children[24]",
               "ranks": {
-                "key": 19
+                "key": 18
               }
             }
           ],
@@ -2273,154 +2251,31 @@
           "words": "{children[24]} Child 25: the first load pages the next page only when the reader presses for itDone"
         },
         {
-          "address": "/issues/{key}#b-r10",
+          "address": null,
           "anchors": [
             {
-              "name": "ask \"Should the first load keeps the 200 newest comments and the position of the oldest?\"",
+              "name": "children[25]",
               "ranks": {
-                "closed": 0,
-                "made": 2
+                "key": 19
               }
             }
           ],
-          "aria": "- 'treeitem \"The reply line counts each reply under the post it answers, whatever the size of the issue. The outline names the first 50 children of a node and a control for the rest at every width. because: Should the first load keeps the 200 newest comments and the position of the oldest? “The tree read pages the 200 newest comments and the position of the oldest.” — Written by a person alice · {day} 3 checks Unknown\" [level=1]':\n  - paragraph: The reply line counts each reply under the post it answers, whatever the size of the issue. The outline names the first 50 children of a node and a control for the rest at every width.\n  - paragraph:\n    - text: \"because: Should the first load keeps the 200 newest comments and the position of the oldest?\"\n    - link \"“The tree read pages the 200 newest comments and the position of the oldest.”\":\n      - /url: /issues/{key}/asks/{ask \"Should the first load keeps the 200 newest comments and the position of the oldest?\"}\n    - text: —\n    - img \"Written by a person\"\n    - text: alice · {day}\n  - link \"3 checks\":\n    - /url: /issues/{key}/verification#b-r10\n  - img \"Unknown\"",
+          "aria": "- listitem:\n  - link \"{children[25]}\":\n    - /url: /issues/{children[25]}\n  - text: \"Child 26: the children's section reads one row for each statement, with its checks under itTesting\"",
           "hidden": [],
-          "key": "spec#b-r10",
-          "kind": "requirement",
-          "level": 1,
-          "links": [
-            "/issues/{key}/asks/{ask \"Should the first load keeps the 200 newest comments and the position of the oldest?\"}",
-            "/issues/{key}/verification#b-r10"
-          ],
-          "parentKey": null,
-          "tabStop": true,
-          "tabStops": [],
-          "words": "The reply line counts each reply under the post it answers, whatever the size of the issue. The outline names the first 50 children of a node and a control for the rest at every width.because: Should the first load keeps the 200 newest comments and the position of the oldest? “The tree read pages the 200 newest comments and the position of the oldest.” — alice · {day}3 checks"
-        },
-        {
-          "address": "/issues/{key}#b-r13",
-          "anchors": [
-            {
-              "name": "ask \"Should the first load keeps the 200 newest comments and the position of the oldest?\"",
-              "ranks": {
-                "closed": 0,
-                "made": 2
-              }
-            }
-          ],
-          "aria": "- 'treeitem \"The outline names the first 50 children of a node and a control for the rest, whatever the size of the issue. because: Should the first load keeps the 200 newest comments and the position of the oldest? “The tree read pages the 200 newest comments and the position of the oldest.” — Written by a person alice · {day} 4 checks Unknown\" [level=1]':\n  - paragraph: The outline names the first 50 children of a node and a control for the rest, whatever the size of the issue.\n  - paragraph:\n    - text: \"because: Should the first load keeps the 200 newest comments and the position of the oldest?\"\n    - link \"“The tree read pages the 200 newest comments and the position of the oldest.”\":\n      - /url: /issues/{key}/asks/{ask \"Should the first load keeps the 200 newest comments and the position of the oldest?\"}\n    - text: —\n    - img \"Written by a person\"\n    - text: alice · {day}\n  - link \"4 checks\":\n    - /url: /issues/{key}/verification#b-r13\n  - img \"Unknown\"",
-          "hidden": [],
-          "key": "spec#b-r13",
-          "kind": "requirement",
-          "level": 1,
-          "links": [
-            "/issues/{key}/asks/{ask \"Should the first load keeps the 200 newest comments and the position of the oldest?\"}",
-            "/issues/{key}/verification#b-r13"
-          ],
+          "key": "{children[25]}",
+          "kind": "child",
+          "level": null,
+          "links": ["/issues/{children[25]}"],
           "parentKey": null,
           "tabStop": false,
-          "tabStops": [],
-          "words": "The outline names the first 50 children of a node and a control for the rest, whatever the size of the issue.because: Should the first load keeps the 200 newest comments and the position of the oldest? “The tree read pages the 200 newest comments and the position of the oldest.” — alice · {day}4 checks"
-        },
-        {
-          "address": "/issues/{key}#b-r16",
-          "anchors": [
+          "tabStops": [
             {
-              "name": "ask \"Should the first load keeps the 200 newest comments and the position of the oldest?\"",
-              "ranks": {
-                "closed": 0,
-                "made": 2
-              }
+              "name": "{children[25]}",
+              "role": null,
+              "tag": "a"
             }
           ],
-          "aria": "- 'treeitem \"The Contents pane draws the words of a row whole, with no cut at six lines, whatever the size of the issue. The plan''s chart pages each reply under the post it answers at every width. because: Should the first load keeps the 200 newest comments and the position of the oldest? “The tree read pages the 200 newest comments and the position of the oldest.” — Written by a person alice · {day} 4 checks Unknown\" [level=1]':\n  - paragraph: The Contents pane draws the words of a row whole, with no cut at six lines, whatever the size of the issue. The plan's chart pages each reply under the post it answers at every width.\n  - paragraph:\n    - text: \"because: Should the first load keeps the 200 newest comments and the position of the oldest?\"\n    - link \"“The tree read pages the 200 newest comments and the position of the oldest.”\":\n      - /url: /issues/{key}/asks/{ask \"Should the first load keeps the 200 newest comments and the position of the oldest?\"}\n    - text: —\n    - img \"Written by a person\"\n    - text: alice · {day}\n  - link \"4 checks\":\n    - /url: /issues/{key}/verification#b-r16\n  - img \"Unknown\"",
-          "hidden": [],
-          "key": "spec#b-r16",
-          "kind": "requirement",
-          "level": 1,
-          "links": [
-            "/issues/{key}/asks/{ask \"Should the first load keeps the 200 newest comments and the position of the oldest?\"}",
-            "/issues/{key}/verification#b-r16"
-          ],
-          "parentKey": null,
-          "tabStop": false,
-          "tabStops": [],
-          "words": "The Contents pane draws the words of a row whole, with no cut at six lines, whatever the size of the issue. The plan's chart pages each reply under the post it answers at every width.because: Should the first load keeps the 200 newest comments and the position of the oldest? “The tree read pages the 200 newest comments and the position of the oldest.” — alice · {day}4 checks"
-        },
-        {
-          "address": "/issues/{key}#b-r17",
-          "anchors": [
-            {
-              "name": "ask \"Should the first load keeps the 200 newest comments and the position of the oldest?\"",
-              "ranks": {
-                "closed": 0,
-                "made": 2
-              }
-            }
-          ],
-          "aria": "- 'treeitem \"A folded branch holds the questions that wait on the reader before anything else, whatever the size of the issue. because: Should the first load keeps the 200 newest comments and the position of the oldest? “The tree read pages the 200 newest comments and the position of the oldest.” — Written by a person alice · {day} 3 checks Unknown\" [level=1]':\n  - paragraph: A folded branch holds the questions that wait on the reader before anything else, whatever the size of the issue.\n  - paragraph:\n    - text: \"because: Should the first load keeps the 200 newest comments and the position of the oldest?\"\n    - link \"“The tree read pages the 200 newest comments and the position of the oldest.”\":\n      - /url: /issues/{key}/asks/{ask \"Should the first load keeps the 200 newest comments and the position of the oldest?\"}\n    - text: —\n    - img \"Written by a person\"\n    - text: alice · {day}\n  - link \"3 checks\":\n    - /url: /issues/{key}/verification#b-r17\n  - img \"Unknown\"",
-          "hidden": [],
-          "key": "spec#b-r17",
-          "kind": "requirement",
-          "level": 1,
-          "links": [
-            "/issues/{key}/asks/{ask \"Should the first load keeps the 200 newest comments and the position of the oldest?\"}",
-            "/issues/{key}/verification#b-r17"
-          ],
-          "parentKey": null,
-          "tabStop": false,
-          "tabStops": [],
-          "words": "A folded branch holds the questions that wait on the reader before anything else, whatever the size of the issue.because: Should the first load keeps the 200 newest comments and the position of the oldest? “The tree read pages the 200 newest comments and the position of the oldest.” — alice · {day}3 checks"
-        },
-        {
-          "address": "/issues/{key}#b-r2",
-          "anchors": [
-            {
-              "name": "ask \"Should the view row keeps the first 50 children of a node and a control for the rest?\"",
-              "ranks": {
-                "closed": 5,
-                "made": 3
-              }
-            }
-          ],
-          "aria": "- 'treeitem \"The outline counts the 200 newest comments and the position of the oldest, whatever the size of the issue. The Contents pane names a child''s status, what blocks it and who holds it at every width. because: Should the view row keeps the first 50 children of a node and a control for the rest? “The Verification filter orders the words of a row whole, with no cut at six lines.” — Written by a person alice · {day} 3 checks Unknown\" [level=1]':\n  - paragraph: The outline counts the 200 newest comments and the position of the oldest, whatever the size of the issue. The Contents pane names a child's status, what blocks it and who holds it at every width.\n  - paragraph:\n    - text: \"because: Should the view row keeps the first 50 children of a node and a control for the rest?\"\n    - link \"“The Verification filter orders the words of a row whole, with no cut at six lines.”\":\n      - /url: /issues/{key}/asks/{ask \"Should the view row keeps the first 50 children of a node and a control for the rest?\"}\n    - text: —\n    - img \"Written by a person\"\n    - text: alice · {day}\n  - link \"3 checks\":\n    - /url: /issues/{key}/verification#b-r2\n  - img \"Unknown\"",
-          "hidden": [],
-          "key": "spec#b-r2",
-          "kind": "requirement",
-          "level": 1,
-          "links": [
-            "/issues/{key}/asks/{ask \"Should the view row keeps the first 50 children of a node and a control for the rest?\"}",
-            "/issues/{key}/verification#b-r2"
-          ],
-          "parentKey": null,
-          "tabStop": false,
-          "tabStops": [],
-          "words": "The outline counts the 200 newest comments and the position of the oldest, whatever the size of the issue. The Contents pane names a child's status, what blocks it and who holds it at every width.because: Should the view row keeps the first 50 children of a node and a control for the rest? “The Verification filter orders the words of a row whole, with no cut at six lines.” — alice · {day}3 checks"
-        },
-        {
-          "address": "/issues/{key}#b-r5",
-          "anchors": [
-            {
-              "name": "ask \"Should the view row keeps the first 50 children of a node and a control for the rest?\"",
-              "ranks": {
-                "closed": 5,
-                "made": 3
-              }
-            }
-          ],
-          "aria": "- 'treeitem \"The Contents pane names a child''s status, what blocks it and who holds it, whatever the size of the issue. because: Should the view row keeps the first 50 children of a node and a control for the rest? “The Verification filter orders the words of a row whole, with no cut at six lines.” — Written by a person alice · {day} 2 checks Unknown\" [level=1]':\n  - paragraph: The Contents pane names a child's status, what blocks it and who holds it, whatever the size of the issue.\n  - paragraph:\n    - text: \"because: Should the view row keeps the first 50 children of a node and a control for the rest?\"\n    - link \"“The Verification filter orders the words of a row whole, with no cut at six lines.”\":\n      - /url: /issues/{key}/asks/{ask \"Should the view row keeps the first 50 children of a node and a control for the rest?\"}\n    - text: —\n    - img \"Written by a person\"\n    - text: alice · {day}\n  - link \"2 checks\":\n    - /url: /issues/{key}/verification#b-r5\n  - img \"Unknown\"",
-          "hidden": [],
-          "key": "spec#b-r5",
-          "kind": "requirement",
-          "level": 1,
-          "links": [
-            "/issues/{key}/asks/{ask \"Should the view row keeps the first 50 children of a node and a control for the rest?\"}",
-            "/issues/{key}/verification#b-r5"
-          ],
-          "parentKey": null,
-          "tabStop": false,
-          "tabStops": [],
-          "words": "The Contents pane names a child's status, what blocks it and who holds it, whatever the size of the issue.because: Should the view row keeps the first 50 children of a node and a control for the rest? “The Verification filter orders the words of a row whole, with no cut at six lines.” — alice · {day}2 checks"
+          "words": "{children[25]} Child 26: the children's section reads one row for each statement, with its checks under itTesting"
         },
         {
           "address": "/issues/{key}#b-r6",
@@ -2428,8 +2283,8 @@
             {
               "name": "ask \"Should the children's section keeps the next page only when the reader presses for it?\"",
               "ranks": {
-                "closed": 2,
-                "made": 4
+                "closed": 0,
+                "made": 0
               }
             }
           ],
@@ -2443,7 +2298,7 @@
             "/issues/{key}/verification#b-r6"
           ],
           "parentKey": null,
-          "tabStop": false,
+          "tabStop": true,
           "tabStops": [],
           "words": "A folded branch reads one row for each statement, with its checks under it, whatever the size of the issue. The first load holds every node the answer holds, in the order the read gives at every width.because: Should the children's section keeps the next page only when the reader presses for it? “The first load holds every node the answer holds, in the order the read gives.” — alice · {day}3 checks"
         },
@@ -2453,8 +2308,8 @@
             {
               "name": "ask \"Should the children's section keeps the next page only when the reader presses for it?\"",
               "ranks": {
-                "closed": 2,
-                "made": 4
+                "closed": 0,
+                "made": 0
               }
             }
           ],
@@ -2478,8 +2333,8 @@
             {
               "name": "ask \"Should the children's section keeps the next page only when the reader presses for it?\"",
               "ranks": {
-                "closed": 2,
-                "made": 4
+                "closed": 0,
+                "made": 0
               }
             }
           ],
@@ -2498,29 +2353,154 @@
           "words": "The tree read pages the 200 newest comments and the position of the oldest, whatever the size of the issue.because: Should the children's section keeps the next page only when the reader presses for it? “The first load holds every node the answer holds, in the order the read gives.” — alice · {day}3 checks"
         },
         {
-          "address": "/issues/{key}#b-r12",
+          "address": "/issues/{key}#b-r2",
           "anchors": [
             {
-              "name": "ask \"Should the reply line draws a child's status, what blocks it and who holds it?\"",
+              "name": "ask \"Should the view row keeps the first 50 children of a node and a control for the rest?\"",
               "ranks": {
-                "closed": 8,
-                "made": 7
+                "closed": 3,
+                "made": 1
               }
             }
           ],
-          "aria": "- 'treeitem \"The children''s section keeps the next page only when the reader presses for it, whatever the size of the issue. The view row orders one row for each statement, with its checks under it at every width. No plan task because: Should the reply line draws a child''s status, what blocks it and who holds it? “Each page of comments reads a child''s status, what blocks it and who holds it.” — Written by a person alice · {day} 3 checks Unknown\" [level=1]':\n  - paragraph: The children's section keeps the next page only when the reader presses for it, whatever the size of the issue. The view row orders one row for each statement, with its checks under it at every width.\n  - text: No plan task\n  - paragraph:\n    - text: \"because: Should the reply line draws a child's status, what blocks it and who holds it?\"\n    - link \"“Each page of comments reads a child's status, what blocks it and who holds it.”\":\n      - /url: /issues/{key}/asks/{ask \"Should the reply line draws a child's status, what blocks it and who holds it?\"}\n    - text: —\n    - img \"Written by a person\"\n    - text: alice · {day}\n  - link \"3 checks\":\n    - /url: /issues/{key}/verification#b-r12\n  - img \"Unknown\"",
+          "aria": "- 'treeitem \"The outline counts the 200 newest comments and the position of the oldest, whatever the size of the issue. The Contents pane names a child''s status, what blocks it and who holds it at every width. because: Should the view row keeps the first 50 children of a node and a control for the rest? “The Verification filter orders the words of a row whole, with no cut at six lines.” — Written by a person alice · {day} 3 checks Unknown\" [level=1]':\n  - paragraph: The outline counts the 200 newest comments and the position of the oldest, whatever the size of the issue. The Contents pane names a child's status, what blocks it and who holds it at every width.\n  - paragraph:\n    - text: \"because: Should the view row keeps the first 50 children of a node and a control for the rest?\"\n    - link \"“The Verification filter orders the words of a row whole, with no cut at six lines.”\":\n      - /url: /issues/{key}/asks/{ask \"Should the view row keeps the first 50 children of a node and a control for the rest?\"}\n    - text: —\n    - img \"Written by a person\"\n    - text: alice · {day}\n  - link \"3 checks\":\n    - /url: /issues/{key}/verification#b-r2\n  - img \"Unknown\"",
           "hidden": [],
-          "key": "spec#b-r12",
+          "key": "spec#b-r2",
           "kind": "requirement",
           "level": 1,
           "links": [
-            "/issues/{key}/asks/{ask \"Should the reply line draws a child's status, what blocks it and who holds it?\"}",
-            "/issues/{key}/verification#b-r12"
+            "/issues/{key}/asks/{ask \"Should the view row keeps the first 50 children of a node and a control for the rest?\"}",
+            "/issues/{key}/verification#b-r2"
           ],
           "parentKey": null,
           "tabStop": false,
           "tabStops": [],
-          "words": "The children's section keeps the next page only when the reader presses for it, whatever the size of the issue. The view row orders one row for each statement, with its checks under it at every width.No plan taskbecause: Should the reply line draws a child's status, what blocks it and who holds it? “Each page of comments reads a child's status, what blocks it and who holds it.” — alice · {day}3 checks"
+          "words": "The outline counts the 200 newest comments and the position of the oldest, whatever the size of the issue. The Contents pane names a child's status, what blocks it and who holds it at every width.because: Should the view row keeps the first 50 children of a node and a control for the rest? “The Verification filter orders the words of a row whole, with no cut at six lines.” — alice · {day}3 checks"
+        },
+        {
+          "address": "/issues/{key}#b-r5",
+          "anchors": [
+            {
+              "name": "ask \"Should the view row keeps the first 50 children of a node and a control for the rest?\"",
+              "ranks": {
+                "closed": 3,
+                "made": 1
+              }
+            }
+          ],
+          "aria": "- 'treeitem \"The Contents pane names a child''s status, what blocks it and who holds it, whatever the size of the issue. because: Should the view row keeps the first 50 children of a node and a control for the rest? “The Verification filter orders the words of a row whole, with no cut at six lines.” — Written by a person alice · {day} 2 checks Unknown\" [level=1]':\n  - paragraph: The Contents pane names a child's status, what blocks it and who holds it, whatever the size of the issue.\n  - paragraph:\n    - text: \"because: Should the view row keeps the first 50 children of a node and a control for the rest?\"\n    - link \"“The Verification filter orders the words of a row whole, with no cut at six lines.”\":\n      - /url: /issues/{key}/asks/{ask \"Should the view row keeps the first 50 children of a node and a control for the rest?\"}\n    - text: —\n    - img \"Written by a person\"\n    - text: alice · {day}\n  - link \"2 checks\":\n    - /url: /issues/{key}/verification#b-r5\n  - img \"Unknown\"",
+          "hidden": [],
+          "key": "spec#b-r5",
+          "kind": "requirement",
+          "level": 1,
+          "links": [
+            "/issues/{key}/asks/{ask \"Should the view row keeps the first 50 children of a node and a control for the rest?\"}",
+            "/issues/{key}/verification#b-r5"
+          ],
+          "parentKey": null,
+          "tabStop": false,
+          "tabStops": [],
+          "words": "The Contents pane names a child's status, what blocks it and who holds it, whatever the size of the issue.because: Should the view row keeps the first 50 children of a node and a control for the rest? “The Verification filter orders the words of a row whole, with no cut at six lines.” — alice · {day}2 checks"
+        },
+        {
+          "address": "/issues/{key}#b-r10",
+          "anchors": [
+            {
+              "name": "ask \"Should the first load keeps the 200 newest comments and the position of the oldest?\"",
+              "ranks": {
+                "closed": 1,
+                "made": 5
+              }
+            }
+          ],
+          "aria": "- 'treeitem \"The reply line counts each reply under the post it answers, whatever the size of the issue. The outline names the first 50 children of a node and a control for the rest at every width. because: Should the first load keeps the 200 newest comments and the position of the oldest? “The tree read pages the 200 newest comments and the position of the oldest.” — Written by a person alice · {day} 3 checks Unknown\" [level=1]':\n  - paragraph: The reply line counts each reply under the post it answers, whatever the size of the issue. The outline names the first 50 children of a node and a control for the rest at every width.\n  - paragraph:\n    - text: \"because: Should the first load keeps the 200 newest comments and the position of the oldest?\"\n    - link \"“The tree read pages the 200 newest comments and the position of the oldest.”\":\n      - /url: /issues/{key}/asks/{ask \"Should the first load keeps the 200 newest comments and the position of the oldest?\"}\n    - text: —\n    - img \"Written by a person\"\n    - text: alice · {day}\n  - link \"3 checks\":\n    - /url: /issues/{key}/verification#b-r10\n  - img \"Unknown\"",
+          "hidden": [],
+          "key": "spec#b-r10",
+          "kind": "requirement",
+          "level": 1,
+          "links": [
+            "/issues/{key}/asks/{ask \"Should the first load keeps the 200 newest comments and the position of the oldest?\"}",
+            "/issues/{key}/verification#b-r10"
+          ],
+          "parentKey": null,
+          "tabStop": false,
+          "tabStops": [],
+          "words": "The reply line counts each reply under the post it answers, whatever the size of the issue. The outline names the first 50 children of a node and a control for the rest at every width.because: Should the first load keeps the 200 newest comments and the position of the oldest? “The tree read pages the 200 newest comments and the position of the oldest.” — alice · {day}3 checks"
+        },
+        {
+          "address": "/issues/{key}#b-r13",
+          "anchors": [
+            {
+              "name": "ask \"Should the first load keeps the 200 newest comments and the position of the oldest?\"",
+              "ranks": {
+                "closed": 1,
+                "made": 5
+              }
+            }
+          ],
+          "aria": "- 'treeitem \"The outline names the first 50 children of a node and a control for the rest, whatever the size of the issue. because: Should the first load keeps the 200 newest comments and the position of the oldest? “The tree read pages the 200 newest comments and the position of the oldest.” — Written by a person alice · {day} 4 checks Unknown\" [level=1]':\n  - paragraph: The outline names the first 50 children of a node and a control for the rest, whatever the size of the issue.\n  - paragraph:\n    - text: \"because: Should the first load keeps the 200 newest comments and the position of the oldest?\"\n    - link \"“The tree read pages the 200 newest comments and the position of the oldest.”\":\n      - /url: /issues/{key}/asks/{ask \"Should the first load keeps the 200 newest comments and the position of the oldest?\"}\n    - text: —\n    - img \"Written by a person\"\n    - text: alice · {day}\n  - link \"4 checks\":\n    - /url: /issues/{key}/verification#b-r13\n  - img \"Unknown\"",
+          "hidden": [],
+          "key": "spec#b-r13",
+          "kind": "requirement",
+          "level": 1,
+          "links": [
+            "/issues/{key}/asks/{ask \"Should the first load keeps the 200 newest comments and the position of the oldest?\"}",
+            "/issues/{key}/verification#b-r13"
+          ],
+          "parentKey": null,
+          "tabStop": false,
+          "tabStops": [],
+          "words": "The outline names the first 50 children of a node and a control for the rest, whatever the size of the issue.because: Should the first load keeps the 200 newest comments and the position of the oldest? “The tree read pages the 200 newest comments and the position of the oldest.” — alice · {day}4 checks"
+        },
+        {
+          "address": "/issues/{key}#b-r16",
+          "anchors": [
+            {
+              "name": "ask \"Should the first load keeps the 200 newest comments and the position of the oldest?\"",
+              "ranks": {
+                "closed": 1,
+                "made": 5
+              }
+            }
+          ],
+          "aria": "- 'treeitem \"The Contents pane draws the words of a row whole, with no cut at six lines, whatever the size of the issue. The plan''s chart pages each reply under the post it answers at every width. because: Should the first load keeps the 200 newest comments and the position of the oldest? “The tree read pages the 200 newest comments and the position of the oldest.” — Written by a person alice · {day} 4 checks Unknown\" [level=1]':\n  - paragraph: The Contents pane draws the words of a row whole, with no cut at six lines, whatever the size of the issue. The plan's chart pages each reply under the post it answers at every width.\n  - paragraph:\n    - text: \"because: Should the first load keeps the 200 newest comments and the position of the oldest?\"\n    - link \"“The tree read pages the 200 newest comments and the position of the oldest.”\":\n      - /url: /issues/{key}/asks/{ask \"Should the first load keeps the 200 newest comments and the position of the oldest?\"}\n    - text: —\n    - img \"Written by a person\"\n    - text: alice · {day}\n  - link \"4 checks\":\n    - /url: /issues/{key}/verification#b-r16\n  - img \"Unknown\"",
+          "hidden": [],
+          "key": "spec#b-r16",
+          "kind": "requirement",
+          "level": 1,
+          "links": [
+            "/issues/{key}/asks/{ask \"Should the first load keeps the 200 newest comments and the position of the oldest?\"}",
+            "/issues/{key}/verification#b-r16"
+          ],
+          "parentKey": null,
+          "tabStop": false,
+          "tabStops": [],
+          "words": "The Contents pane draws the words of a row whole, with no cut at six lines, whatever the size of the issue. The plan's chart pages each reply under the post it answers at every width.because: Should the first load keeps the 200 newest comments and the position of the oldest? “The tree read pages the 200 newest comments and the position of the oldest.” — alice · {day}4 checks"
+        },
+        {
+          "address": "/issues/{key}#b-r17",
+          "anchors": [
+            {
+              "name": "ask \"Should the first load keeps the 200 newest comments and the position of the oldest?\"",
+              "ranks": {
+                "closed": 1,
+                "made": 5
+              }
+            }
+          ],
+          "aria": "- 'treeitem \"A folded branch holds the questions that wait on the reader before anything else, whatever the size of the issue. because: Should the first load keeps the 200 newest comments and the position of the oldest? “The tree read pages the 200 newest comments and the position of the oldest.” — Written by a person alice · {day} 3 checks Unknown\" [level=1]':\n  - paragraph: A folded branch holds the questions that wait on the reader before anything else, whatever the size of the issue.\n  - paragraph:\n    - text: \"because: Should the first load keeps the 200 newest comments and the position of the oldest?\"\n    - link \"“The tree read pages the 200 newest comments and the position of the oldest.”\":\n      - /url: /issues/{key}/asks/{ask \"Should the first load keeps the 200 newest comments and the position of the oldest?\"}\n    - text: —\n    - img \"Written by a person\"\n    - text: alice · {day}\n  - link \"3 checks\":\n    - /url: /issues/{key}/verification#b-r17\n  - img \"Unknown\"",
+          "hidden": [],
+          "key": "spec#b-r17",
+          "kind": "requirement",
+          "level": 1,
+          "links": [
+            "/issues/{key}/asks/{ask \"Should the first load keeps the 200 newest comments and the position of the oldest?\"}",
+            "/issues/{key}/verification#b-r17"
+          ],
+          "parentKey": null,
+          "tabStop": false,
+          "tabStops": [],
+          "words": "A folded branch holds the questions that wait on the reader before anything else, whatever the size of the issue.because: Should the first load keeps the 200 newest comments and the position of the oldest? “The tree read pages the 200 newest comments and the position of the oldest.” — alice · {day}3 checks"
         },
         {
           "address": "/issues/{key}#b-r33",
@@ -2528,7 +2508,7 @@
             {
               "name": "ask \"Should the tree read keeps the questions that wait on the reader before anything else?\"",
               "ranks": {
-                "closed": 7,
+                "closed": 9,
                 "made": 8
               }
             }
@@ -2548,26 +2528,29 @@
           "words": "The tree read holds one row for each statement, with its checks under it, whatever the size of the issue.because: Should the tree read keeps the questions that wait on the reader before anything else? “A folded branch holds the questions that wait on the reader before anything else.” — alice · {day}2 checks"
         },
         {
-          "address": "/issues/{key}#b-r38",
+          "address": "/issues/{key}#b-r12",
           "anchors": [
             {
-              "name": "ask \"Should the outline keeps a child's status, what blocks it and who holds it?\"",
+              "name": "ask \"Should the reply line draws a child's status, what blocks it and who holds it?\"",
               "ranks": {
-                "closed": 17,
-                "made": 13
+                "closed": 7,
+                "made": 10
               }
             }
           ],
-          "aria": "- treeitem \"The Contents pane reads the 200 newest comments and the position of the oldest, whatever the size of the issue. The plan's chart holds a child's status, what blocks it and who holds it at every width. 1 check Unknown\" [level=1]:\n  - paragraph: The Contents pane reads the 200 newest comments and the position of the oldest, whatever the size of the issue. The plan's chart holds a child's status, what blocks it and who holds it at every width.\n  - link \"1 check\":\n    - /url: /issues/{key}/verification#b-r38\n  - img \"Unknown\"",
+          "aria": "- 'treeitem \"The children''s section keeps the next page only when the reader presses for it, whatever the size of the issue. The view row orders one row for each statement, with its checks under it at every width. No plan task because: Should the reply line draws a child''s status, what blocks it and who holds it? “Each page of comments reads a child''s status, what blocks it and who holds it.” — Written by a person alice · {day} 3 checks Unknown\" [level=1]':\n  - paragraph: The children's section keeps the next page only when the reader presses for it, whatever the size of the issue. The view row orders one row for each statement, with its checks under it at every width.\n  - text: No plan task\n  - paragraph:\n    - text: \"because: Should the reply line draws a child's status, what blocks it and who holds it?\"\n    - link \"“Each page of comments reads a child's status, what blocks it and who holds it.”\":\n      - /url: /issues/{key}/asks/{ask \"Should the reply line draws a child's status, what blocks it and who holds it?\"}\n    - text: —\n    - img \"Written by a person\"\n    - text: alice · {day}\n  - link \"3 checks\":\n    - /url: /issues/{key}/verification#b-r12\n  - img \"Unknown\"",
           "hidden": [],
-          "key": "spec#b-r38",
+          "key": "spec#b-r12",
           "kind": "requirement",
           "level": 1,
-          "links": ["/issues/{key}/verification#b-r38"],
+          "links": [
+            "/issues/{key}/asks/{ask \"Should the reply line draws a child's status, what blocks it and who holds it?\"}",
+            "/issues/{key}/verification#b-r12"
+          ],
           "parentKey": null,
           "tabStop": false,
           "tabStops": [],
-          "words": "The Contents pane reads the 200 newest comments and the position of the oldest, whatever the size of the issue. The plan's chart holds a child's status, what blocks it and who holds it at every width.1 check"
+          "words": "The children's section keeps the next page only when the reader presses for it, whatever the size of the issue. The view row orders one row for each statement, with its checks under it at every width.No plan taskbecause: Should the reply line draws a child's status, what blocks it and who holds it? “Each page of comments reads a child's status, what blocks it and who holds it.” — alice · {day}3 checks"
         },
         {
           "address": "/issues/{key}#b-r34",
@@ -2575,7 +2558,7 @@
             {
               "name": "ask \"Should the children's section draws the 200 newest comments and the position of the oldest?\"",
               "ranks": {
-                "closed": 14,
+                "closed": 17,
                 "made": 14
               }
             }
@@ -2597,7 +2580,7 @@
             {
               "name": "ask \"Should the children's section draws the 200 newest comments and the position of the oldest?\"",
               "ranks": {
-                "closed": 14,
+                "closed": 17,
                 "made": 14
               }
             }
@@ -2614,13 +2597,35 @@
           "words": "The outline pages the questions that wait on the reader before anything else, whatever the size of the issue.1 check"
         },
         {
+          "address": "/issues/{key}#b-r38",
+          "anchors": [
+            {
+              "name": "ask \"Should the outline keeps a child's status, what blocks it and who holds it?\"",
+              "ranks": {
+                "closed": 13,
+                "made": 15
+              }
+            }
+          ],
+          "aria": "- treeitem \"The Contents pane reads the 200 newest comments and the position of the oldest, whatever the size of the issue. The plan's chart holds a child's status, what blocks it and who holds it at every width. 1 check Unknown\" [level=1]:\n  - paragraph: The Contents pane reads the 200 newest comments and the position of the oldest, whatever the size of the issue. The plan's chart holds a child's status, what blocks it and who holds it at every width.\n  - link \"1 check\":\n    - /url: /issues/{key}/verification#b-r38\n  - img \"Unknown\"",
+          "hidden": [],
+          "key": "spec#b-r38",
+          "kind": "requirement",
+          "level": 1,
+          "links": ["/issues/{key}/verification#b-r38"],
+          "parentKey": null,
+          "tabStop": false,
+          "tabStops": [],
+          "words": "The Contents pane reads the 200 newest comments and the position of the oldest, whatever the size of the issue. The plan's chart holds a child's status, what blocks it and who holds it at every width.1 check"
+        },
+        {
           "address": "/issues/{key}#b-r39",
           "anchors": [
             {
               "name": "ask \"Should each page of comments draws the questions that wait on the reader before anything else?\"",
               "ranks": {
-                "closed": 18,
-                "made": 18
+                "closed": 21,
+                "made": 19
               }
             }
           ],
@@ -2662,7 +2667,7 @@
             {
               "name": "posts[4]",
               "ranks": {
-                "made": 27
+                "made": 25
               }
             }
           ],
@@ -2685,6 +2690,27 @@
           "words": "The plan's chart draws the questions that wait on the reader before anything else, whatever the size of the issue. The tree read pages the 200 newest comments and the position of the oldest at every width.because: “Decision 1: The Contents pane names a child's status, what blocks it and who holds it” — Planner · {day} · informed by Decision 13: The reply line… · {day}, Decision 19: The Verification… · {day}, Decision 25: The view row names… · {day}, Decision 7: The outline pages… · {day}4 checks"
         },
         {
+          "address": "/issues/{key}#b-r23",
+          "anchors": [
+            {
+              "name": "posts[11]",
+              "ranks": {
+                "made": 57
+              }
+            }
+          ],
+          "aria": "- treeitem \"The children's section orders a child's status, what blocks it and who holds it, whatever the size of the issue. 5 checks Unknown\" [level=1]:\n  - paragraph: The children's section orders a child's status, what blocks it and who holds it, whatever the size of the issue.\n  - link \"5 checks\":\n    - /url: /issues/{key}/verification#b-r23\n  - img \"Unknown\"",
+          "hidden": [],
+          "key": "spec#b-r23",
+          "kind": "requirement",
+          "level": 1,
+          "links": ["/issues/{key}/verification#b-r23"],
+          "parentKey": null,
+          "tabStop": false,
+          "tabStops": [],
+          "words": "The children's section orders a child's status, what blocks it and who holds it, whatever the size of the issue.5 checks"
+        },
+        {
           "address": "/issues/{key}#b-r22",
           "anchors": [
             {
@@ -2704,27 +2730,6 @@
           "tabStop": false,
           "tabStops": [],
           "words": "The tree read reads the first 50 children of a node and a control for the rest, whatever the size of the issue. Each page of comments holds the words of a row whole, with no cut at six lines at every width.5 checks"
-        },
-        {
-          "address": "/issues/{key}#b-r23",
-          "anchors": [
-            {
-              "name": "posts[11]",
-              "ranks": {
-                "made": 59
-              }
-            }
-          ],
-          "aria": "- treeitem \"The children's section orders a child's status, what blocks it and who holds it, whatever the size of the issue. 5 checks Unknown\" [level=1]:\n  - paragraph: The children's section orders a child's status, what blocks it and who holds it, whatever the size of the issue.\n  - link \"5 checks\":\n    - /url: /issues/{key}/verification#b-r23\n  - img \"Unknown\"",
-          "hidden": [],
-          "key": "spec#b-r23",
-          "kind": "requirement",
-          "level": 1,
-          "links": ["/issues/{key}/verification#b-r23"],
-          "parentKey": null,
-          "tabStop": false,
-          "tabStops": [],
-          "words": "The children's section orders a child's status, what blocks it and who holds it, whatever the size of the issue.5 checks"
         },
         {
           "address": "/issues/{key}#b-r24",
@@ -2753,7 +2758,7 @@
             {
               "name": "posts[19]",
               "ranks": {
-                "made": 108
+                "made": 107
               }
             }
           ],
@@ -2769,33 +2774,12 @@
           "words": "Each page of comments holds the words of a row whole, with no cut at six lines, whatever the size of the issue.3 checks"
         },
         {
-          "address": "/issues/{key}#b-r30",
-          "anchors": [
-            {
-              "name": "posts[29]",
-              "ranks": {
-                "made": 113
-              }
-            }
-          ],
-          "aria": "- treeitem \"The plan's chart reads the next page only when the reader presses for it, whatever the size of the issue. The tree read holds one row for each statement, with its checks under it at every width. No plan task 5 checks Unknown\" [level=1]:\n  - paragraph: The plan's chart reads the next page only when the reader presses for it, whatever the size of the issue. The tree read holds one row for each statement, with its checks under it at every width.\n  - text: No plan task\n  - link \"5 checks\":\n    - /url: /issues/{key}/verification#b-r30\n  - img \"Unknown\"",
-          "hidden": [],
-          "key": "spec#b-r30",
-          "kind": "requirement",
-          "level": 1,
-          "links": ["/issues/{key}/verification#b-r30"],
-          "parentKey": null,
-          "tabStop": false,
-          "tabStops": [],
-          "words": "The plan's chart reads the next page only when the reader presses for it, whatever the size of the issue. The tree read holds one row for each statement, with its checks under it at every width.No plan task5 checks"
-        },
-        {
           "address": "/issues/{key}#b-r26",
           "anchors": [
             {
               "name": "posts[24]",
               "ranks": {
-                "made": 114
+                "made": 117
               }
             }
           ],
@@ -2809,6 +2793,27 @@
           "tabStop": false,
           "tabStops": [],
           "words": "The view row counts the questions that wait on the reader before anything else, whatever the size of the issue. The Verification filter names the 200 newest comments and the position of the oldest at every width.3 checks"
+        },
+        {
+          "address": "/issues/{key}#b-r30",
+          "anchors": [
+            {
+              "name": "posts[29]",
+              "ranks": {
+                "made": 118
+              }
+            }
+          ],
+          "aria": "- treeitem \"The plan's chart reads the next page only when the reader presses for it, whatever the size of the issue. The tree read holds one row for each statement, with its checks under it at every width. No plan task 5 checks Unknown\" [level=1]:\n  - paragraph: The plan's chart reads the next page only when the reader presses for it, whatever the size of the issue. The tree read holds one row for each statement, with its checks under it at every width.\n  - text: No plan task\n  - link \"5 checks\":\n    - /url: /issues/{key}/verification#b-r30\n  - img \"Unknown\"",
+          "hidden": [],
+          "key": "spec#b-r30",
+          "kind": "requirement",
+          "level": 1,
+          "links": ["/issues/{key}/verification#b-r30"],
+          "parentKey": null,
+          "tabStop": false,
+          "tabStops": [],
+          "words": "The plan's chart reads the next page only when the reader presses for it, whatever the size of the issue. The tree read holds one row for each statement, with its checks under it at every width.No plan task5 checks"
         },
         {
           "address": "/issues/{key}#b-r37",
@@ -2837,7 +2842,7 @@
             {
               "name": "posts[39]",
               "ranks": {
-                "made": 152
+                "made": 153
               }
             }
           ],
@@ -2858,7 +2863,7 @@
             {
               "name": "posts[44]",
               "ranks": {
-                "made": 166
+                "made": 165
               }
             }
           ],
