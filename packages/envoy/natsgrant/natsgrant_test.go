@@ -694,12 +694,23 @@ func grantTable(t *testing.T) map[string]natsgrant.Permissions {
 		"Operator(prepare)":  natsgrant.Operator(natsgrant.OperatorPhasePrepare),
 		"Operator(held)":     natsgrant.Operator(natsgrant.OperatorPhaseHeld),
 	}
+	grants["DaemonAnswer("+heldAccount+")"] = natsgrant.DaemonAnswer(heldAccount)
+	grants["WithinProjects(Daemon(), PRIV)"] = heldGrant(t, "PRIV")
+	grants["WithinProjects(Daemon(), OTHER, PRIV)"] = heldGrant(t, "PRIV", "OTHER")
+	grants["MeasureAnswer()"] = natsgrant.MeasureAnswer()
+	grants["JSReadAnswer()"] = natsgrant.JSReadAnswer()
+	for _, phase := range []natsgrant.OperatorPhase{natsgrant.OperatorPhaseReleased, natsgrant.OperatorPhasePrepare, natsgrant.OperatorPhaseHeld} {
+		grants["OperatorAnswer("+string(phase)+")"] = natsgrant.OperatorAnswer(phase)
+	}
 	for _, id := range []string{"example-host-a", "example-dispatch", "example-hub"} {
 		grants["Listener("+id+")"] = natsgrant.Listener(id)
+		grants["ListenerAnswer("+id+")"] = natsgrant.ListenerAnswer(id)
 		grants["WebhookListener("+id+")"] = natsgrant.WebhookListener(id)
+		grants["WebhookListenerAnswer("+id+")"] = natsgrant.WebhookListenerAnswer(id)
 		grants["WebhookListenerHost("+id+")"] = natsgrant.WebhookListenerHost(id)
 		grants["ListenerHost("+id+")"] = natsgrant.ListenerHost(id)
 		grants["Dispatch("+id+")"] = natsgrant.Dispatch(id)
+		grants["DispatchAnswer("+id+")"] = natsgrant.DispatchAnswer(id)
 		grants["Host("+id+")"] = natsgrant.Host(id)
 		grants["Edge("+id+", PRIV)"] = edge(t, id, "PRIV")
 	}
