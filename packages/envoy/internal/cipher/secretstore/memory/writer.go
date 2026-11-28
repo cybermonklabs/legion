@@ -42,10 +42,9 @@ type Writer struct {
 	// prefix is the agent secrets' prefix the broker's settings name, from which a printed command
 	// names a secret as a session asks for it.
 	prefix string
-	// mu guards lose, deny and hang, the test hooks of the next calls.
+	// mu guards lose and hang, the test hooks of the next calls.
 	mu   sync.Mutex
 	lose map[string]bool
-	deny map[string]string
 	hang map[string]bool
 	// applied is Hooks.Applied as the writer was opened with it.
 	applied func(call string)
@@ -130,7 +129,7 @@ func (Backend) OpenWriter(_ context.Context, s secretstore.Settings, _ secretsto
 	if err != nil {
 		return nil, err
 	}
-	w := &Writer{Store: store, prefix: s.Prefix, lose: map[string]bool{}, deny: map[string]string{}, hang: map[string]bool{}}
+	w := &Writer{Store: store, prefix: s.Prefix, lose: map[string]bool{}, hang: map[string]bool{}}
 	hooksMu.Lock()
 	opened := hooks.Opened
 	w.applied = hooks.Applied
@@ -149,11 +148,9 @@ func (w *Writer) LoseNext(call string) {
 }
 
 // DenyNext makes the next call of kind call refused as access denied, the service's own text
-// being message, which no error this writer answers prints.
+// being message, which no error this writer answers prints: the store's FailNext of that refusal.
 func (w *Writer) DenyNext(call, message string) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	w.deny[call] = message
+	w.Store.FailNext(call, secretstore.Failure{Call: call, Words: "the memory store refused the call", Err: fmt.Errorf("%w: %s", ErrDenied, message)})
 }
 
 // HangNext makes the next call of kind call answer nothing until its context ends, and then the
@@ -165,23 +162,21 @@ func (w *Writer) HangNext(call string) {
 	w.hang[call] = true
 }
 
-// takeHooks answers whether the next call of kind call is to be denied, with what, whether its
-// answer is to be lost, and whether it hangs, clearing all three.
-func (w *Writer) takeHooks(call string) (denied bool, message string, lost, hang bool) {
+// takeHooks answers whether the next call of kind call is to have its answer lost and whether it
+// hangs, clearing both.
+func (w *Writer) takeHooks(call string) (lost, hang bool) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	message, denied = w.deny[call]
-	delete(w.deny, call)
 	lost = w.lose[call]
 	delete(w.lose, call)
 	hang = w.hang[call]
 	delete(w.hang, call)
-	return denied, message, lost, hang
+	return lost, hang
 }
 
 // start counts one call of kind call as the store counts its reads, answers the error a test set
-// for it, refuses it when DenyNext asked, and waits for ctx to end when HangNext asked; lost
-// reports whether its answer is to be lost.
+// for it (FailNext, Fail, DenyNext), and waits for ctx to end when HangNext asked; lost reports
+// whether its answer is to be lost.
 func (w *Writer) start(ctx context.Context, call string) (lost bool, err error) {
 	w.Store.mu.Lock()
 	err = w.Store.begin(call)
@@ -189,13 +184,10 @@ func (w *Writer) start(ctx context.Context, call string) (lost bool, err error) 
 	if err != nil {
 		return false, err
 	}
-	denied, message, lost, hang := w.takeHooks(call)
+	lost, hang := w.takeHooks(call)
 	if hang {
 		<-ctx.Done()
 		return false, ctx.Err()
-	}
-	if denied {
-		return false, secretstore.Failure{Call: call, Words: "the memory store refused the call", Err: fmt.Errorf("%w: %s", ErrDenied, message)}
 	}
 	return lost, nil
 }
@@ -446,27 +438,48 @@ func (c *create) Unsettled() string {
 // MadeBeforeValue is false: the memory store makes a secret with its value.
 func (c *create) MadeBeforeValue() bool { return false }
 
-// Set writes a new value of a secret the store holds.
-func (w *Writer) Set(ctx context.Context, id, value string) error {
-	lost, err := w.start(ctx, "set")
+// write runs one write of kind call under secretstore.CallDeadline, as every store's write call
+// is: it counts the call and answers what a test set for it (start), changes the file under its
+// lock (edit), whose wait for another writer's lock ends with the deadline having written
+// nothing, runs the Applied hook once the file changed, and answers lostAnswer where a test lost
+// its answer.
+func (w *Writer) write(ctx context.Context, call string, change func(secrets []Secret) ([]Secret, error)) error {
+	ctx, cancel := secretstore.WithCallDeadline(ctx)
+	defer cancel()
+	lost, err := w.start(ctx, call)
 	if err != nil {
 		return err
 	}
-	if _, err := w.edit(ctx, func(secrets []Secret) ([]Secret, error) {
-		i := find(secrets, id)
-		if i < 0 || secrets[i].DeletedAt != nil {
-			return nil, secretstore.ErrNotFound
+	if _, err := w.edit(ctx, change); err != nil {
+		return err
+	}
+	w.didApply(call)
+	if lost {
+		return lostAnswer(call)
+	}
+	return nil
+}
+
+// held is the index of the secret named id in secrets, which must be scheduled for deletion when
+// deleted is set and not when it is unset; ErrNotFound otherwise.
+func held(secrets []Secret, id string, deleted bool) (int, error) {
+	i := find(secrets, id)
+	if i < 0 || (secrets[i].DeletedAt != nil) != deleted {
+		return 0, secretstore.ErrNotFound
+	}
+	return i, nil
+}
+
+// Set writes a new value of a secret the store holds.
+func (w *Writer) Set(ctx context.Context, id, value string) error {
+	return w.write(ctx, "set", func(secrets []Secret) ([]Secret, error) {
+		i, err := held(secrets, id, false)
+		if err != nil {
+			return nil, err
 		}
 		secrets[i].Value = value
 		return secrets, nil
-	}); err != nil {
-		return err
-	}
-	w.didApply("set")
-	if lost {
-		return lostAnswer("set")
-	}
-	return nil
+	})
 }
 
 // CurrentTags reads a held secret's tags, with their etag and its source.
@@ -494,18 +507,15 @@ func (w *Writer) RemoveTags(ctx context.Context, id string, held secretstore.Hel
 	})
 }
 
-// writeTags applies change to the secret's tags when they still match held.
-func (w *Writer) writeTags(ctx context.Context, id string, held secretstore.HeldTags, change func(map[string]string)) error {
-	lost, err := w.start(ctx, "tags")
-	if err != nil {
-		return err
-	}
-	if _, err := w.edit(ctx, func(secrets []Secret) ([]Secret, error) {
-		i := find(secrets, id)
-		if i < 0 || secrets[i].DeletedAt != nil {
-			return nil, secretstore.ErrNotFound
+// writeTags applies change to the secret's tags when they still match etag; a lost answer leaves
+// the tags unknown (secretstore.TagsUnknown).
+func (w *Writer) writeTags(ctx context.Context, id string, heldTags secretstore.HeldTags, change func(map[string]string)) error {
+	err := w.write(ctx, "tags", func(secrets []Secret) ([]Secret, error) {
+		i, err := held(secrets, id, false)
+		if err != nil {
+			return nil, err
 		}
-		if held.Etag != "" && tagEtag(secrets[i].Tags) != held.Etag {
+		if tagEtag(secrets[i].Tags) != heldTags.Etag {
 			return nil, secretstore.ErrTagsChanged
 		}
 		tags := maps.Clone(secrets[i].Tags)
@@ -515,59 +525,37 @@ func (w *Writer) writeTags(ctx context.Context, id string, held secretstore.Held
 		change(tags)
 		secrets[i].Tags = tags
 		return secrets, nil
-	}); err != nil {
-		return err
+	})
+	if errors.Is(err, errAnswerLost) {
+		return secretstore.TagsUnknown{Err: err}
 	}
-	w.didApply("tags")
-	if lost {
-		return secretstore.TagsUnknown{Err: lostAnswer("tags")}
-	}
-	return nil
+	return err
 }
 
 // Delete schedules the secret for deletion and answers the end of its recovery window.
 func (w *Writer) Delete(ctx context.Context, id string) (time.Time, error) {
-	lost, err := w.start(ctx, "delete")
-	if err != nil {
-		return time.Time{}, err
-	}
 	now := time.Now().UTC()
-	if _, err := w.edit(ctx, func(secrets []Secret) ([]Secret, error) {
-		i := find(secrets, id)
-		if i < 0 || secrets[i].DeletedAt != nil {
-			return nil, secretstore.ErrNotFound
+	if err := w.write(ctx, "delete", func(secrets []Secret) ([]Secret, error) {
+		i, err := held(secrets, id, false)
+		if err != nil {
+			return nil, err
 		}
 		secrets[i].DeletedAt = &now
 		return secrets, nil
 	}); err != nil {
 		return time.Time{}, err
 	}
-	w.didApply("delete")
-	if lost {
-		return time.Time{}, lostAnswer("delete")
-	}
 	return now.Add(recoveryWindow), nil
 }
 
 // Restore brings back a secret scheduled for deletion.
 func (w *Writer) Restore(ctx context.Context, id string) error {
-	lost, err := w.start(ctx, "restore")
-	if err != nil {
-		return err
-	}
-	if _, err := w.edit(ctx, func(secrets []Secret) ([]Secret, error) {
-		i := find(secrets, id)
-		if i < 0 || secrets[i].DeletedAt == nil {
-			return nil, secretstore.ErrNotFound
+	return w.write(ctx, "restore", func(secrets []Secret) ([]Secret, error) {
+		i, err := held(secrets, id, true)
+		if err != nil {
+			return nil, err
 		}
 		secrets[i].DeletedAt = nil
 		return secrets, nil
-	}); err != nil {
-		return err
-	}
-	w.didApply("restore")
-	if lost {
-		return lostAnswer("restore")
-	}
-	return nil
+	})
 }
