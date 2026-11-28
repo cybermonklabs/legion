@@ -35,6 +35,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/testport"
 )
 
@@ -455,7 +456,7 @@ type gitHubStandIn struct {
 // runner is the production runner, with testTools' git and jj, whose git reaches the stand-in.
 func (s *gitHubStandIn) runner(t *testing.T) Runner {
 	t.Helper()
-	return NewRunnerIn(merge(merge(os.Environ(), testIdentity), s.env), testTimeout, testTools(t))
+	return NewRunnerIn(procgroup.NoReaper, merge(merge(os.Environ(), testIdentity), s.env), testTimeout, testTools(t))
 }
 
 func newGitHubStandIn(t *testing.T, http2 bool, token string, failures ...packFailure) *gitHubStandIn {
@@ -1693,7 +1694,7 @@ func TestFetchScrubsTheTokenFromATransferASignalEnded(t *testing.T) {
 	if err := execfile.Write(fakeGit, []byte(script), 0o700); err != nil {
 		t.Fatalf("write the stand-in git: %v", err)
 	}
-	run := NewRunner(time.Minute, map[string]string{"git": fakeGit})
+	run := NewRunner(procgroup.NoReaper, time.Minute, map[string]string{"git": fakeGit})
 
 	err = Fetch(context.Background(), run, fetchRequest(t))
 

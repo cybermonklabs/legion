@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/testparallel"
 )
 
@@ -161,7 +162,7 @@ func (r *recordingRunner) Run(ctx context.Context, command Command) (Result, err
 	// NewRunner's would be, so what a test sets with t.Setenv reaches provisioning, with the test's
 	// jj identity added (testIdentity), which no test sets on the process: tests that run at once
 	// change no variable they share.
-	return NewRunnerIn(merge(os.Environ(), testIdentity), r.timeout, r.tools).Run(ctx, actual)
+	return NewRunnerIn(procgroup.NoReaper, merge(os.Environ(), testIdentity), r.timeout, r.tools).Run(ctx, actual)
 }
 
 // testIdentity is the jj identity provisioning's commands run under: fixtureenv.Isolated's, which
@@ -1336,7 +1337,7 @@ func TestProvisionRestoresAWorkspaceWithNoRealParentCommit(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	run := NewRunner(testTimeout, testTools(t))
+	run := NewRunner(procgroup.NoReaper, testTimeout, testTools(t))
 	var logged []string
 	err := restoreGitWorktree(context.Background(), run, Workspace{Dir: other, Clone: clone}, func(line string) {
 		logged = append(logged, line)

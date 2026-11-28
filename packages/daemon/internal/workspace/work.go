@@ -1,7 +1,11 @@
 package workspace
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
 	"strings"
 )
 
@@ -10,7 +14,8 @@ import (
 // issue pod's launcher makes it where no role process runs (R6 of #5285). A pod
 // update round that replaces the pod without waiting for every role reads it to name what goes
 // with the pod, and the idle release, the release of a pod no claim owns and the close of a left
-// pod read it to take the pod only when it holds no work. Both readers run ReadWork, so they count
+// pod read it to take the pod only when it holds no work. Both readers record the working copy of
+// each task of the issue first (SnapshotTaskWorkingCopies) and then run ReadWork, so they count
 // the same work.
 
 // WorkRevset is the work the read counts: every commit under a workspace's working copy or a
@@ -70,4 +75,59 @@ func ReadWork(run func(args ...string) (string, error), jj, dir string, global .
 		return "", false, nil, err
 	}
 	return head, empty == "false", OutputLines(listed), nil
+}
+
+// SnapshotTaskWorkingCopies records the working copy of each task of issue that the clone of the
+// issue's own working copy dir holds, before a read of the clone's work (ReadWork): WorkRevset
+// counts the working copy of every workspace of the clone (working_copies()), and jj counts a
+// working copy only as its last snapshot left it, while no jj command may have run in a task's
+// working copy since its agent last wrote there. A task's working copy is the workspace of the
+// clone named for its branch without legion/ and lower-cased, beside the issue's own (TaskDir),
+// the part after the key read whole, a later give's `<slug>.<n>` included. A workspace of any
+// other name — the clone's own, whose working copy is never snapshotted (onClone), or one of no
+// task's branch — is not read, and neither is one whose directory is gone. guard, when not nil,
+// runs on each task's directory before any jj command does, as the caller guards the issue's own
+// directory (the launcher's GuardJJ), and its refusal is the read's.
+//
+// run runs one command in the directory it is given, the one its -R names (RunCommand under the
+// caller's budget, starter and environment), and answers its trimmed standard output. global are
+// jj options the caller puts before each command's own, as for ReadWork. The listing reads no
+// working copy (--ignore-working-copy); each recording is a read of a task's working-copy commit,
+// which snapshots it, as ReadWork's first command does the issue's. An error other than a missing
+// directory fails the recording, so the caller answers no read rather than one that says the disk
+// holds no work.
+func SnapshotTaskWorkingCopies(run func(dir string, args ...string) (string, error), jj, dir, issue string, guard func(dir string) error, global ...string) error {
+	command := func(args ...string) []string {
+		return append(append([]string{jj}, global...), args...)
+	}
+	listed, err := run(dir, command("workspace", "list", "-R", dir, "--ignore-working-copy", "-T", `name ++ "\n"`)...)
+	if err != nil {
+		return err
+	}
+	prefix := strings.ToLower(issue) + "."
+	for _, name := range OutputLines(listed) {
+		part, ok := strings.CutPrefix(name, prefix)
+		if !ok {
+			continue
+		}
+		branch := Bookmark(issue) + "." + part
+		taskDir, err := TaskDir(dir, branch)
+		if err != nil || filepath.Base(taskDir) != name {
+			continue
+		}
+		if _, err := os.Lstat(taskDir); errors.Is(err, fs.ErrNotExist) {
+			continue
+		} else if err != nil {
+			return fmt.Errorf("the working copy of %s: %w", branch, err)
+		}
+		if guard != nil {
+			if err := guard(taskDir); err != nil {
+				return err
+			}
+		}
+		if _, err := run(taskDir, command("log", "-R", taskDir, "-r", "@", "--no-graph", "-T", "commit_id")...); err != nil {
+			return err
+		}
+	}
+	return nil
 }

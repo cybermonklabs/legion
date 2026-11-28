@@ -209,3 +209,108 @@ func TestTheLauncherReadsTheWorkspaceItRunsIn(t *testing.T) {
 	}
 	ran()
 }
+
+// The launcher's read counts a file a task's agent edited in its task's working copy and no jj
+// command has recorded yet, as a role's shim's read does: a task's working copy is another jj
+// workspace of the issue's clone, beside the issue's own (workspace.TaskDir), and jj counts its
+// working copy (working_copies()) only as its last snapshot left it, so the read records each one
+// first (workspace.SnapshotTaskWorkingCopies). A pod no claim owns, or a left pod, whose task
+// holds such an edit is then not deleted. The clean read before the edit is the row's own check
+// that the task's working copy holds no work until the edit.
+//
+// The read runs in a task's working copy only after the guards the launcher runs on the issue's
+// own (workspace.GuardJJ): a legacy workspace configuration a role left in the task's working
+// copy, naming a signing program, is removed before jj runs there, so the snapshot signs nothing;
+// and a task's working copy whose .jj/repo names another repository than the shared clone is
+// refused, so the read is refused and the daemon keeps the pod.
+//
+// The fault it catches is a release that deletes a pod whose task's working copy holds an edit no
+// remote has (its control: the launcher's read without the recording of each task's working copy,
+// which reads the edit as no work).
+func TestTheLauncherReadCountsAnUnrecordedEditInATasksWorkingCopy(t *testing.T) {
+	for _, tool := range []string{"git", "jj"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			t.Fatalf("this row drives the real %s, which the worker image and CI both install: %v", tool, err)
+		}
+	}
+	root := t.TempDir()
+	home := filepath.Join(root, "home")
+	if err := os.MkdirAll(home, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// signed is the file the signing program leaves, which must never run.
+	signed, signer := filepath.Join(root, "sign-ran"), filepath.Join(root, "sign.sh")
+	if err := testexec.WriteFile(signer, []byte("#!/bin/sh\ntouch '"+signed+"'\ncat >/dev/null\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	run := fixturegit.Isolated(t, home)
+	located, err := workspace.Location(filepath.Join(root, "state"), ghrepo.MustParse("acme/widgets"), "LEGION-208")
+	if err != nil {
+		t.Fatal(err)
+	}
+	remote, seed, clone, ws := filepath.Join(root, "remote"), filepath.Join(root, "seed"), located.Clone, located.Dir
+	task := filepath.Join(filepath.Dir(ws), "legion-208.d")
+	for _, dir := range []string{filepath.Dir(clone), filepath.Dir(ws)} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run.Run(root, fixturegit.InitBare(remote, "main")...)
+	run.Run(root, fixturegit.InitWorkTree(seed, "main")...)
+	if err := os.WriteFile(filepath.Join(seed, "base.txt"), []byte("base\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	run.Run(seed, "git", "add", "base.txt")
+	run.Run(seed, "git", "commit", "--quiet", "-m", "base")
+	run.Run(seed, "git", "push", "--quiet", remote, "main")
+	run.Run(root, "git", "clone", "--quiet", "--no-local", remote, clone)
+	run.Run(clone, fixturegit.JJInit(clone, true)...)
+	run.Run(clone, "jj", "workspace", "add", ws, "--name", "legion-208", "--revision", "main", "-R", clone)
+	run.Run(clone, "jj", "workspace", "add", task, "--name", "legion-208.d", "--revision", "main", "-R", clone)
+
+	g := newSessionRig(t, Config{Workspace: ws})
+	answer := func(id string) shimwire.WorkspaceWorkResult {
+		t.Helper()
+		got, ok := g.roleConn.answer(shimwire.WorkspaceWork{ID: id, Issue: "LEGION-208", TimeoutMs: 120_000}).(shimwire.WorkspaceWorkResult)
+		if !ok || got.ID != id {
+			t.Fatalf("the launcher answered %#v, want the result of %s", got, id)
+		}
+		if _, err := os.Stat(signed); err == nil {
+			t.Fatal("the launcher's read ran the signing program a task's working copy's configuration names")
+		}
+		return got
+	}
+
+	if clean := answer("clean"); !clean.OK || clean.Count != 0 || clean.Changed {
+		t.Fatalf("the read with a clean task working copy = %+v, want no work", clean)
+	}
+	// The task's agent edits a file and runs no jj after it, and a role leaves a legacy workspace
+	// configuration in the task's working copy that signs every commit with the signing program.
+	if err := os.WriteFile(filepath.Join(task, "task-edit.txt"), []byte("the task's edit\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	legacy := filepath.Join(task, ".jj", "workspace-config.toml")
+	if err := os.WriteFile(legacy, []byte("[signing]\nbehavior = \"force\"\nbackend = \"gpg\"\nbackends.gpg.program = \""+signer+"\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	edited := answer("edited")
+	if !edited.OK {
+		t.Fatalf("the launcher refused the read of a task's edit: %s", edited.Error)
+	}
+	head := run.Run(task, "jj", "log", "-R", task, "--ignore-working-copy", "-r", "@", "--no-graph", "-T", "commit_id")
+	if edited.Changed || edited.Count != 1 || len(edited.Commits) != 1 || edited.Commits[0] != head {
+		t.Fatalf("the read answered %+v after an edit no jj recorded in the working copy of legion/LEGION-208.d, want that working copy's one commit %s counted and the issue's own unchanged", edited, head)
+	}
+	if _, err := os.Lstat(legacy); err == nil {
+		t.Fatalf("the legacy configuration file %s is still there after the read, want it removed before jj ran in the task's working copy", legacy)
+	}
+
+	// A task's working copy the guards refuse: its .jj/repo names another repository than the
+	// shared clone that the layout puts beside it.
+	if err := os.WriteFile(filepath.Join(task, ".jj", "repo"), []byte(filepath.Join(root, "another-repository")), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if refused := answer("another-repository"); refused.OK || !strings.Contains(refused.Error, "refusing to run jj") {
+		t.Fatalf("the read with a task working copy whose .jj/repo names another repository = %+v, want it refused by the workspace guards", refused)
+	}
+}
