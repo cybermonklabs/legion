@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,6 +14,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -83,12 +83,11 @@ func (r *roleClaimProcessRig) lookup(role string) *httptest.ResponseRecorder {
 	return recorder
 }
 
-// holdingProcessOf is the process the stored claim names, read from the bucket itself.
+// holdingProcessOf is the process the stored claim names, read from the bucket itself with the
+// test binary's deadline as the read's only bound (testwait.Context).
 func (r *roleClaimProcessRig) holdingProcessOf(t *testing.T, role string) string {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	claim, err := r.deps.registry.RoleClaim(ctx, role)
+	claim, err := r.deps.registry.RoleClaim(testwait.Context(t), role)
 	if err != nil {
 		t.Fatalf("read %s's claim: %v", role, err)
 	}
@@ -386,7 +385,7 @@ func TestTheRoleLookupAnswersALapsedHoldersProcess(t *testing.T) {
 	)
 	rig := newRoleClaimProcessRig(t, sessionID)
 	rig.seed(t, sessionID, role, holdingProcess)
-	if err := rig.deps.sessions.Delete(context.Background(), sessionID); err != nil {
+	if err := rig.deps.sessions.Delete(testwait.Context(t), sessionID); err != nil {
 		t.Fatalf("end %s's session: %v", sessionID, err)
 	}
 
@@ -428,7 +427,8 @@ func TestTheRoleLookupOfALapsedClaimThatNamesNoProcessLeavesTheFieldOut(t *testi
 		{name: "a gone holder whose record still stands", elapsed: 3 * time.Minute, state: session.Gone},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			ctx := context.Background()
+			t.Parallel()
+			ctx := testwait.Context(t)
 			d, now := stalledSessionsRig(t)
 			register(t, d, sessionID, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true, ClientInstanceID: holdingProcess})
 			claimRoles(t, d.registry, sessionID, role)

@@ -9,7 +9,6 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -29,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // grantGuardRig is one listener's registration and role routes over one account: a registry on a
@@ -47,7 +47,9 @@ type grantGuardRig struct {
 
 // newGrantGuardRig opens the rig and returns once the start's read of the role claims has
 // completed and armed the scheduled read, which the rig then holds: from here on a whole read
-// completes only when a case fires it.
+// completes only when a case fires it. Each registry's cache is waited for as ready, the gate the
+// listener's own start runs, with the test binary's deadline as the wait's only bound
+// (testwait.Context).
 func newGrantGuardRig(t *testing.T) *grantGuardRig {
 	t.Helper()
 	client := setupPublishTestClient(t)
@@ -59,13 +61,17 @@ func newGrantGuardRig(t *testing.T) *grantGuardRig {
 		t.Fatalf("open the listener's registry: %v", err)
 	}
 	t.Cleanup(registry.StopWatch)
-	waitForRegistry(t, registry)
+	if err := registry.WaitForCacheReady(testwait.Context(t)); err != nil {
+		t.Fatalf("wait for the registry's caches: %v", err)
+	}
 	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1))
 	if err != nil {
 		t.Fatalf("open the session registry: %v", err)
 	}
 	t.Cleanup(sessions.StopWatch)
-	waitForSessions(t, sessions)
+	if err := sessions.WaitForCacheReady(testwait.Context(t)); err != nil {
+		t.Fatalf("wait for the session registry's cache: %v", err)
+	}
 	deps := withRoleClaimDrain(t, &listenerDeps{client: client, registry: registry, sessions: sessions, consumers: setupSessionConsumers(t, client)})
 	logs := &cmdtest.LockedBuffer{}
 	logger := logging.NewWithWriter("test", logs)
@@ -83,27 +89,28 @@ func newGrantGuardRig(t *testing.T) *grantGuardRig {
 }
 
 // scheduled is the scheduled read the role claim watcher armed last and has not stopped. It is
-// waited for: a read records its completion a moment before the watcher arms the next.
+// waited for (testwait.Until): a read records its completion a moment before the watcher arms the
+// next.
 func (r *grantGuardRig) scheduled(t *testing.T) *kvwatchtest.Wait {
 	t.Helper()
-	var wait *kvwatchtest.Wait
-	waitFor(t, "the role claim watcher to arm its scheduled read", func() bool {
-		wait = r.reads.Armed()
-		return wait != nil
+	return testwait.Until(t, "the role claim watcher to arm its scheduled read", func() (*kvwatchtest.Wait, bool) {
+		wait := r.reads.Armed()
+		return wait, wait != nil
 	})
-	return wait
 }
 
 // repair fires the scheduled read the watcher holds and returns once the whole read it starts has
-// completed and armed the next, with the report of that read.
+// completed and armed the next (testwait.Until, whose failure prints the repair report it read
+// last), with the report of that read.
 func (r *grantGuardRig) repair(t *testing.T) store.RoleClaimRepairReport {
 	t.Helper()
 	fired := r.scheduled(t)
 	before := r.deps.registry.RoleClaimRepair()
 	fired.Fire()
-	waitFor(t, "the fired scheduled read of the role claims to complete", func() bool {
+	testwait.Until(t, "the fired scheduled read of the role claims to complete and arm the next", func() (store.RoleClaimRepairReport, bool) {
 		next := r.reads.Armed()
-		return next != nil && next != fired && r.deps.registry.RoleClaimRepair().Completed > before.Completed
+		report := r.deps.registry.RoleClaimRepair()
+		return report, next != nil && next != fired && report.Completed > before.Completed
 	})
 	return r.deps.registry.RoleClaimRepair()
 }
@@ -158,12 +165,11 @@ func claimThrough(t *testing.T, set http.Handler, sessionID, role, instance stri
 	return recorder
 }
 
-// storedRoleClaim is role's claim as registry's role bucket holds it now.
+// storedRoleClaim is role's claim as registry's role bucket holds it now, read with the test
+// binary's deadline as the read's only bound (testwait.Context).
 func storedRoleClaim(t *testing.T, registry *store.Registry, role string) store.RoleClaim {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	claim, err := registry.RoleClaim(ctx, role)
+	claim, err := registry.RoleClaim(testwait.Context(t), role)
 	if err != nil {
 		t.Fatalf("read %s's claim: %v", role, err)
 	}
@@ -178,16 +184,17 @@ func (r *grantGuardRig) claim(t *testing.T, sessionID, role, instance string) *h
 
 // seed registers holder as holdingProcess and has that process claim role, which writes the role's
 // lane topic onto holder's interest record beside the claim, and waits for the role claim copy to
-// name holder. It returns the claim as the bucket holds it.
+// name holder (testwait.Until, whose failure prints what the copy answered last). It returns the
+// claim as the bucket holds it.
 func (r *grantGuardRig) seed(t *testing.T, holder, role string) store.RoleClaim {
 	t.Helper()
 	r.register(t, holder, holdingProcess)
 	if recorder := r.claim(t, holder, role, holdingProcess); recorder.Code != http.StatusOK {
 		t.Fatalf("the seed claim of %s by %s: status %d %s, want 200", role, holdingProcess, recorder.Code, recorder.Body.String())
 	}
-	waitFor(t, fmt.Sprintf("%s's claim to reach the role claim copy", role), func() bool {
+	testwait.Until(t, fmt.Sprintf("%s's claim to reach the role claim copy", role), func() (string, bool) {
 		held, err := r.deps.registry.RolesHeldBy(holder)
-		return err == nil && slices.Contains(held, role)
+		return fmt.Sprintf("%s holds %v (%v)", holder, held, err), err == nil && slices.Contains(held, role)
 	})
 	return r.storedClaim(t, role)
 }
@@ -327,6 +334,7 @@ func TestTheGrantGuardRefusesWhileThisListenersRenewalsFailOrItsCopyIsStale(t *t
 	const holder = "ses_grant_guard"
 
 	t.Run("1 a renewal of the holder's claim failed on this listener", func(t *testing.T) {
+		t.Parallel()
 		const role = "guard-renewal-failed"
 		rig := newGrantGuardRig(t)
 		rig.seed(t, holder, role)
@@ -344,6 +352,7 @@ func TestTheGrantGuardRefusesWhileThisListenersRenewalsFailOrItsCopyIsStale(t *t
 	})
 
 	t.Run("2 the last whole read of the role claims is older than the bound", func(t *testing.T) {
+		t.Parallel()
 		const role = "guard-repair-late"
 		rig := newGrantGuardRig(t)
 		rig.seed(t, holder, role)
@@ -359,6 +368,7 @@ func TestTheGrantGuardRefusesWhileThisListenersRenewalsFailOrItsCopyIsStale(t *t
 	})
 
 	t.Run("3 no whole read of the role claims has completed", func(t *testing.T) {
+		t.Parallel()
 		const role = "guard-never-read"
 		rig := newGrantGuardRig(t)
 		rig.seed(t, holder, role)
@@ -384,6 +394,7 @@ func TestTheGrantGuardRefusesWhileThisListenersRenewalsFailOrItsCopyIsStale(t *t
 	})
 
 	t.Run("4 a renewal that lands clears the failure", func(t *testing.T) {
+		t.Parallel()
 		const role = "guard-failure-cleared"
 		rig := newGrantGuardRig(t)
 		rig.seed(t, holder, role)
@@ -413,6 +424,7 @@ func TestTheGrantGuardRefusesWhileThisListenersRenewalsFailOrItsCopyIsStale(t *t
 	})
 
 	t.Run("5 the role claim view cannot be served", func(t *testing.T) {
+		t.Parallel()
 		const role = "guard-view-refusing"
 		rig := newGrantGuardRig(t)
 		rig.seed(t, holder, role)
@@ -430,6 +442,7 @@ func TestTheGrantGuardRefusesWhileThisListenersRenewalsFailOrItsCopyIsStale(t *t
 	})
 
 	t.Run("6 control: nothing the guard reads refuses", func(t *testing.T) {
+		t.Parallel()
 		const role = "guard-control"
 		rig := newGrantGuardRig(t)
 		rig.seed(t, holder, role)

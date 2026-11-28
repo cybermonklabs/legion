@@ -1,9 +1,9 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -103,25 +103,20 @@ func (rig *recipientRig) publish(t *testing.T, topic, key string) *httptest.Resp
 // storeSessionEntryOf writes sessionID's interest row on topic and its session entry, last written
 // at heartbeat, straight into the stores, as a listener of a release older than the known-session
 // records left them: an interest row and an entry, and no record. The entry's age is what the
-// session registry judges it by (session.StateOf), so a heartbeat older than the live window is an
-// unresponsive session.
+// session registry judges it by (session.StateOf), on its own clock, which newKnownSessionRig opens
+// with no session.WithSessionClock: the wall clock, so heartbeat is read on the wall clock too. It
+// waits until the session cache reads the entry as want (testwait.Until, whose failure prints the
+// state it read last).
 func (rig *recipientRig) storeSessionEntryOf(t *testing.T, sessionID, topic string, heartbeat time.Time, want session.State) {
 	t.Helper()
 	if _, err := rig.harness.registry.Upsert(store.Interest{SessionID: sessionID, MachineID: "other-machine"}, []string{topic}); err != nil {
 		t.Fatalf("register %s's interest: %v", sessionID, err)
 	}
 	storeSessionHeartbeat(t, rig.harness.client, sessionID, heartbeat)
-	deadline := time.Now().Add(listenerWaitBound(t))
-	for {
-		if _, state := rig.harness.sessions.Lookup(sessionID); state == want {
-			break
-		}
-		if time.Now().After(deadline) {
-			_, state := rig.harness.sessions.Lookup(sessionID)
-			t.Fatalf("%s reads %s in the session cache, want %s", sessionID, state, want)
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	testwait.Until(t, fmt.Sprintf("%s to read %s in the session cache", sessionID, want), func() (session.State, bool) {
+		_, state := rig.harness.sessions.Lookup(sessionID)
+		return state, state == want
+	})
 	if record, known := rig.known.Get(sessionID); known {
 		t.Fatalf("%s has the known-session record %#v, so it is not the older listener's session", sessionID, record)
 	}
@@ -196,16 +191,18 @@ func (rig *recipientRig) watchCopiesOn(t *testing.T, clock *listenerClock) map[s
 	return copies
 }
 
-// awaitCopiesServable waits until every one of copies can be served.
+// awaitCopiesServable waits until every one of copies can be served (testwait.Until, whose failure
+// prints each copy's Servable answer as it read it last).
 func awaitCopiesServable(t *testing.T, copies map[string]countedCopy, what string) {
 	t.Helper()
-	waitFor(t, what, func() bool {
-		for _, cache := range copies {
-			if cache.Servable() != nil {
-				return false
-			}
+	testwait.Until(t, what, func() (map[string]error, bool) {
+		answers := make(map[string]error, len(copies))
+		servable := true
+		for name, cache := range copies {
+			answers[name] = cache.Servable()
+			servable = servable && answers[name] == nil
 		}
-		return true
+		return answers, servable
 	})
 }
 
@@ -357,6 +354,7 @@ func TestAPublishCountsOnlyFromCopiesThatCanBeServed(t *testing.T) {
 	t.Parallel()
 	for _, stale := range []string{"session", "interest"} {
 		t.Run(stale+" copy", func(t *testing.T) {
+			t.Parallel()
 			rig := newRecipientRig(t)
 			clock := &listenerClock{now: time.Now()}
 			copies := rig.watchCopiesOn(t, clock)
@@ -385,7 +383,7 @@ func TestAPublishCountsOnlyFromCopiesThatCanBeServed(t *testing.T) {
 				assertNoCounts(t, rig.publish(t, topic, "past-the-bound"))
 			}
 
-			if err := copies[stale].Rewatch(context.Background(), rig.harness.client.Conn); err != nil {
+			if err := copies[stale].Rewatch(testwait.Context(t), rig.harness.client.Conn); err != nil {
 				t.Fatalf("read the %s bucket again: %v", stale, err)
 			}
 			awaitCopiesServable(t, copies, "the "+stale+" copy to be served once it read its bucket again")

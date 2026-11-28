@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -11,8 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nats-io/nats.go"
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
@@ -82,6 +79,7 @@ func TestARoleLookupAnswersAnUnreadableClaimRecordAsAServerError(t *testing.T) {
 	const role = "reviewer"
 	for _, tc := range unreadableRoleClaims {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			state, registry := openUnreadableRoleClaim(t, role, tc.record)
 			recorder := httptest.NewRecorder()
 			roleGetHandler(state, logging.New("test")).ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/v1/roles/"+role, nil))
@@ -94,22 +92,21 @@ func TestARoleLookupAnswersAnUnreadableClaimRecordAsAServerError(t *testing.T) {
 // outcome rather than bus_unavailable, at WARN as every refusal is. It also raises no role-lane
 // exception: only a refusal that establishes the role has no live holder (unclaimed,
 // holder_lapsed) reports one, and an unreadable claim establishes nothing about the holder, so a
-// consumer of the lane is told nothing it would act on.
+// consumer of the lane is told nothing it would act on. The absence is read up to a marker
+// (noException): the probe is on the connection the route publishes exceptions on, so a marker
+// published there once the route has answered reaches it after any exception the route published
+// before answering. The one exception a route publishes after its answer, on a goroutine of its
+// own (publishRefusalException), is the no-holder 404's, which the 500 and the record's
+// role_claim_unreadable outcome rule out.
 func TestARolePublishAnswersAnUnreadableClaimRecordAsAServerError(t *testing.T) {
 	t.Parallel()
 	const role = "reviewer"
 	topic := contracts.RoleTopicPrefix + role
 	for _, tc := range unreadableRoleClaims {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			state, registry := openUnreadableRoleClaim(t, role, tc.record)
-			exceptionProbe, err := state.client.Conn.SubscribeSync(bus.ExceptionTopicPrefix + topic)
-			if err != nil {
-				t.Fatalf("subscribe to the role's exception lane: %v", err)
-			}
-			t.Cleanup(func() { _ = exceptionProbe.Unsubscribe() })
-			if err := state.client.Conn.Flush(); err != nil {
-				t.Fatalf("flush the exception subscription: %v", err)
-			}
+			probe := exceptionProbe(t, state.client)
 			recorder, record := serveRecorded(t,
 				func(logger *logging.Logger) http.HandlerFunc { return publishHandler(state, logger) },
 				postJSON("/v1/messages/publish", sendBody(map[string]any{
@@ -126,11 +123,7 @@ func TestARolePublishAnswersAnUnreadableClaimRecordAsAServerError(t *testing.T) 
 				"status":  float64(http.StatusInternalServerError),
 				"topic":   topic,
 			})
-			if message, err := exceptionProbe.NextMsg(250 * time.Millisecond); err == nil {
-				t.Fatalf("an unreadable claim raised an exception: %s", message.Data)
-			} else if !errors.Is(err, nats.ErrTimeout) {
-				t.Fatalf("wait for an exception: %v", err)
-			}
+			noException(t, probe)
 		})
 	}
 }
@@ -144,6 +137,7 @@ func TestASoftClaimOfAnUnreadableClaimRecordIsAServerErrorAndNotClaimedAgain(t *
 	const role, claimant = "reviewer", "ses_soft_claimant"
 	for _, tc := range unreadableRoleClaims {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			state, registry := openUnreadableRoleClaim(t, role, tc.record)
 			if err := state.sessions.Put(claimant, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true}); err != nil {
 				t.Fatalf("register %s: %v", claimant, err)
@@ -166,6 +160,9 @@ func TestARoleLookupReadsAClaimRecordThatNamesNoProcessAndNoRenewal(t *testing.T
 	client := setupPublishTestClient(t)
 	registry, sessions := setupSessionsTest(t, nil, nil)
 	state := &listenerDeps{client: client, registry: registry, sessions: sessions}
+	// The lookup weighs no moment the claim carries (it reads the holder's state from the holder's
+	// session entry, roles.ResolveHolder), so claimed_at is a wall-clock stamp, as an earlier build
+	// wrote it, and no verdict below reads it.
 	claimed := time.Now().UnixMilli()
 	for name, older := range map[string]struct{ role, holder, record string }{
 		"a structured claim an earlier build wrote": {

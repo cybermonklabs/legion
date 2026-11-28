@@ -10,7 +10,6 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -18,11 +17,11 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -109,24 +108,22 @@ func (r *roleClaimHandBackRig) send(method, target, body string) *httptest.Respo
 	return recorder
 }
 
-// stored is the role's claim as the bucket holds it now.
+// stored is the role's claim as the bucket holds it now, read with the test binary's deadline as
+// the read's only bound (testwait.Context).
 func (r *roleClaimHandBackRig) stored() store.RoleClaim {
 	r.t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	claim, err := r.deps.registry.RoleClaim(ctx, r.role)
+	claim, err := r.deps.registry.RoleClaim(testwait.Context(r.t), r.role)
 	if err != nil {
 		r.t.Fatalf("read %s's claim: %v", r.role, err)
 	}
 	return claim
 }
 
-// topics is the session's interest record as the routes have left it.
+// topics is the session's interest record as the routes have left it, read with the test binary's
+// deadline as the read's only bound (testwait.Context).
 func (r *roleClaimHandBackRig) topics() []string {
 	r.t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	item, err := r.deps.registry.Get(ctx, r.session)
+	item, err := r.deps.registry.Get(testwait.Context(r.t), r.session)
 	if err != nil {
 		r.t.Fatalf("read %s's interest record: %v", r.session, err)
 	}
@@ -222,6 +219,7 @@ func TestARegistrationRenewsTheRoleItHoldsWhateverTopicsItCarries(t *testing.T) 
 		"a registration that sent an empty one":   `"topics":[],`,
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			rig := newRoleClaimHandBackRig(t, sessionID, role)
 			rig.register(holdingProcess, rig.ownTopics())
 			rig.claim(holdingProcess)
@@ -304,7 +302,7 @@ func TestTheRoleLookupReportsTheHandBackMark(t *testing.T) {
 		t.Fatalf("the lookup of a claim its holder handed back answers handed_back %v, want true", held.HandedBack)
 	}
 
-	if err := rig.deps.sessions.Delete(context.Background(), sessionID); err != nil {
+	if err := rig.deps.sessions.Delete(testwait.Context(t), sessionID); err != nil {
 		t.Fatalf("end %s's session: %v", sessionID, err)
 	}
 	var lapsed listenerwire.RoleRefusal

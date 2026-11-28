@@ -1,8 +1,8 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
+	"fmt"
 	"net/http/httptest"
 	"slices"
 	"sync"
@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -25,23 +26,30 @@ const (
 )
 
 // newLostLaneRig is newRelayRig with the known-session store the publish route counts its
-// recipients from, as main wires the route with every store open.
+// recipients from, as main wires the route with every store open. It returns once the registry's
+// caches are ready (store.Registry.WaitForCacheReady), the gate the listener's own start runs,
+// with the test binary's deadline as that wait's only bound (testwait.Context).
 func newLostLaneRig(t *testing.T) *relayRig {
 	t.Helper()
 	rig := newRelayRig(t)
 	rig.deps.known = openKnownSessionsOn(t, rig.harness.client.Conn, time.Now)
 	rig.deps.confirmed = newConfirmedRecord(t)
-	waitForRegistry(t, rig.harness.registry)
+	if err := rig.harness.registry.WaitForCacheReady(testwait.Context(t)); err != nil {
+		t.Fatalf("wait for the registry's caches: %v", err)
+	}
 	return rig
 }
 
 // storeRawRow writes sessionID's interest row with topics added to whatever row the bucket holds,
 // straight into the bucket, as an earlier build's write left a row (no write of this build stores
 // a topic the session's filter would drop), and waits until the registry's copy, which the count
-// reads, holds it.
+// reads, holds it (testwait.Until, whose failure prints the topics the copy held last). A session
+// with no row is given one stamped now on the wall clock, the clock its callers' registries stamp
+// and judge rows by: the delivery harness under newRelayRig and newKnownSessionRig opens its
+// registry with no store.WithClock.
 func storeRawRow(t *testing.T, registry *store.Registry, client *bus.Client, sessionID string, topics ...string) {
 	t.Helper()
-	row, _, err := registry.RefreshAt(context.Background(), sessionID)
+	row, _, err := registry.RefreshAt(testwait.Context(t), sessionID)
 	if err != nil {
 		row = store.Interest{SessionID: sessionID, MachineID: "test-machine", UpdatedAt: time.Now().UnixMilli()}
 	}
@@ -57,22 +65,33 @@ func storeRawRow(t *testing.T, registry *store.Registry, client *bus.Client, ses
 	if _, err := interests.Put(sessionID, value); err != nil {
 		t.Fatalf("store %s's row naming %v: %v", sessionID, topics, err)
 	}
-	waitFor(t, "the registry's copy to hold "+sessionID+"'s row as stored", func() bool {
+	testwait.Until(t, "the registry's copy to hold "+sessionID+"'s row as stored", func() ([]string, bool) {
 		cached, ok := registry.Cached(sessionID)
-		return ok && !slices.ContainsFunc(topics, func(topic string) bool { return !slices.Contains(cached.Topics, topic) })
+		return cached.Topics, ok && !slices.ContainsFunc(topics, func(topic string) bool { return !slices.Contains(cached.Topics, topic) })
 	})
 }
 
 // rebuildFilter has sessionID's relay start again, which filters its consumer on its stored row
 // (sessionRelays.storedFilter, sessionDelivery.storedRowFilter): the filter a session's consumer
-// carries after a listener restart, whatever filter its registration set.
+// carries after a listener restart, whatever filter its registration set. It holds the session's
+// consumer lock while it asks for the restart, waits until the restart waits for that lock (two
+// users of it), lets it go, and waits until the restart is done with it (none), each through the
+// shared wait (testwait.Until), whose failure prints the count of users it read last.
 func rebuildFilter(t *testing.T, rig *relayRig, sessionID string) {
 	t.Helper()
-	unlock := rig.deps.consumers.locks.lock(sessionID)
+	locks := &rig.deps.consumers.locks
+	usersReach := func(n int) {
+		t.Helper()
+		testwait.Until(t, fmt.Sprintf("%d callers to hold or wait for the consumer lock of %s", n, sessionID), func() (int, bool) {
+			users := lockUsers(locks, sessionID)
+			return users, users == n
+		})
+	}
+	unlock := locks.lock(sessionID)
 	rig.relays.registered(sessionID, true, rig.deps.consumers.mark())
-	awaitLockUsers(t, &rig.deps.consumers.locks, sessionID, 2)
+	usersReach(2)
 	unlock()
-	awaitLockUsers(t, &rig.deps.consumers.locks, sessionID, 0)
+	usersReach(0)
 }
 
 // claimThroughRoute claims role for sessionID through POST /v1/roles/set, a hard claim, as a
@@ -132,23 +151,19 @@ func requireNoticeCounts(t *testing.T, notice laneNotice, wantTotal, wantConnect
 // It stores a message on the session's own agent subject after the notice and reads frames until
 // that one arrives: a consumer relays in stream order, so a consumer holding the notice relays it
 // first. The session's own message is the row's liveness control: a stand-in it never reaches
-// proves nothing about the notice, and fails the row as UNKNOWN.
+// proves nothing about the notice, and fails the row as UNKNOWN. Each frame is waited for through
+// the shared wait (testwait.Receive).
 func receivedNotice(t *testing.T, rig *relayRig, standIn *sessionStandIn, sessionID, eventID string) bool {
 	t.Helper()
 	own, _ := rig.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
 	received := false
-	deadline := time.After(listenerWaitBound(t))
 	for {
-		select {
-		case frame := <-standIn.frames:
-			switch frame.item.EventID {
-			case eventID:
-				received = true
-			case own.EventID:
-				return received
-			}
-		case <-deadline:
-			t.Fatalf("UNKNOWN: %s's own message never reached its stand-in, so its relay was not live and the notice's absence proves nothing", sessionID)
+		frame := testwait.Receive(t, fmt.Sprintf("UNKNOWN: %s's own message %s to reach its stand-in, without which its relay was not live and the notice's absence proves nothing", sessionID, own.EventID), standIn.frames)
+		switch frame.item.EventID {
+		case eventID:
+			received = true
+		case own.EventID:
+			return received
 		}
 	}
 }
@@ -166,6 +181,7 @@ func receivedNotice(t *testing.T, rig *relayRig, standIn *sessionStandIn, sessio
 func TestAPublishOnALaneNoConsumerFiltersOnCountsNoRecipient(t *testing.T) {
 	t.Parallel()
 	t.Run("control: the session holds the role", func(t *testing.T) {
+		t.Parallel()
 		rig := newLostLaneRig(t)
 		const sessionID = "ses_lost_lane_held"
 		standIn := startSessionStandIn(t, rig.url, sessionID, answerDone)
@@ -181,6 +197,7 @@ func TestAPublishOnALaneNoConsumerFiltersOnCountsNoRecipient(t *testing.T) {
 		}
 	})
 	t.Run("an earlier build's row holds the lane and no claim names the session", func(t *testing.T) {
+		t.Parallel()
 		rig := newLostLaneRig(t)
 		const sessionID = "ses_lost_lane_never_claimed"
 		standIn := startSessionStandIn(t, rig.url, sessionID, answerDone)
@@ -195,6 +212,7 @@ func TestAPublishOnALaneNoConsumerFiltersOnCountsNoRecipient(t *testing.T) {
 		}
 	})
 	t.Run("the role was taken over after the session registered the lane", func(t *testing.T) {
+		t.Parallel()
 		rig := newLostLaneRig(t)
 		const sessionID = "ses_lost_lane_taken_over"
 		standIn := startSessionStandIn(t, rig.url, sessionID, answerDone)
@@ -205,9 +223,9 @@ func TestAPublishOnALaneNoConsumerFiltersOnCountsNoRecipient(t *testing.T) {
 		// record keeps the lane exactly as a former holder's record does whenever the route's
 		// own rewrite of it did not run (TestAStoppedFormerHolderIsNoRecipientOfItsLostLane).
 		claimRoles(t, rig.harness.registry, "ses_lost_lane_new_holder", lostLaneRole)
-		waitFor(t, "the role claim view to show the role taken over", func() bool {
+		testwait.Until(t, "the role claim view to show the role taken over", func() (string, bool) {
 			held, err := rig.harness.registry.RolesHeldBy(sessionID)
-			return err == nil && !slices.Contains(held, lostLaneRole)
+			return fmt.Sprintf("%s holds %v (%v)", sessionID, held, err), err == nil && !slices.Contains(held, lostLaneRole)
 		})
 		if record, ok := rig.deps.known.Get(sessionID); !ok || !slices.Contains(record.Topics, lostLane) {
 			t.Fatalf("UNKNOWN: %s's known-session record is %+v (%t), not one naming %s, so the row tests nothing", sessionID, record, ok, lostLane)
@@ -237,6 +255,7 @@ func TestAStoppedFormerHolderIsNoRecipientOfItsLostLane(t *testing.T) {
 			name = "another session took the role through the claim route"
 		}
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			rig := newLostLaneRig(t)
 			const sessionID, next = "ses_lost_lane_stopped", "ses_lost_lane_next"
 			claimRoles(t, rig.harness.registry, sessionID, lostLaneRole)
@@ -276,6 +295,7 @@ func TestATakeoverNarrowsTheFormerHoldersFilterAtOnce(t *testing.T) {
 			name = "another session takes the role by a hard claim"
 		}
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			rig := newLostLaneRig(t)
 			const former, next = "ses_takeover_former", "ses_takeover_next"
 			formerStandIn := startSessionStandIn(t, rig.url, former, answerDone)

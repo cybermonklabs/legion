@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // roleClaimRelaunchRig is one listener's whole set of v1 routes over one listener's stores, with
@@ -70,7 +70,10 @@ func (r *roleClaimRelaunchRig) claim(instance string) *httptest.ResponseRecorder
 
 // cleanStop is the daemon's clean stop of a dead role's session: DELETE
 // /v1/sessions/<session_id>?if_not_registered_after=<the moment the probe judged the process
-// gone> (packages/daemon/internal/notify.HTTPPublisher.DeleteSession).
+// gone> (packages/daemon/internal/notify.HTTPPublisher.DeleteSession). The route weighs goneAt
+// against the moment the session registry stamped the registration with (the entry's UpdatedAt,
+// session.DeleteConditions.NotRegisteredAfter), and setupSessionsTest opens that registry with no
+// session.WithSessionClock, so a caller reads goneAt on the wall clock, the clock that stamped it.
 func (r *roleClaimRelaunchRig) cleanStop(goneAt time.Time) *httptest.ResponseRecorder {
 	target := fmt.Sprintf("/v1/sessions/%s?if_not_registered_after=%d", r.session, goneAt.UnixMilli())
 	return r.send(http.MethodDelete, target, "")
@@ -90,12 +93,11 @@ func (r *roleClaimRelaunchRig) send(method, target, body string) *httptest.Respo
 	return recorder
 }
 
-// stored is the role's claim as the bucket holds it now.
+// stored is the role's claim as the bucket holds it now, read with the test binary's deadline as
+// the read's only bound (testwait.Context).
 func (r *roleClaimRelaunchRig) stored() store.RoleClaim {
 	r.t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	claim, err := r.deps.registry.RoleClaim(ctx, r.role)
+	claim, err := r.deps.registry.RoleClaim(testwait.Context(r.t), r.role)
 	if err != nil {
 		r.t.Fatalf("read %s's claim: %v", r.role, err)
 	}
