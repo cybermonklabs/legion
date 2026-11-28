@@ -1,13 +1,16 @@
 package delivery
 
 import (
+	"cmp"
 	"context"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -39,13 +42,18 @@ func seedFirstSourceIssues(t *testing.T, ctx context.Context, pool *store.Pool) 
 
 // firstSourcePull is what one pull request says about itself: its title and body, its head
 // branch, its commit messages in commit order, the issue whose external link is its URL, if any,
-// and whether it is merged (open where it is not).
+// whether it is merged (open where it is not), and its updated_at (firstSourceUpdated where it is
+// empty).
 type firstSourcePull struct {
 	title, body, branch string
 	commits             []string
 	linkedBy            string
 	merged              bool
+	updated             string
 }
+
+// firstSourceUpdated is the updated_at of a firstSourcePull that names none.
+const firstSourceUpdated = "2026-11-28T12:57:00Z"
 
 // firstSourcePick is what one of the three places the pick is made concluded about a pull request:
 // the issue ("" for nobody) and the source that named it.
@@ -68,27 +76,50 @@ func firstSourceHead(number int) string {
 	return "402840284028402840284028402840284028" + strconv.Itoa(1000+number)
 }
 
+// firstSourceURL is the URL of pull request number of acme/gadgets.
+func firstSourceURL(number int) string {
+	return "https://github.com/acme/gadgets/pull/" + strconv.Itoa(number)
+}
+
+// firstSourcePullJSON is pull as GitHub writes pull request number of acme/gadgets, headed in
+// acme/gadgets itself at firstSourceHead: the answer of its read, and the pull_request of a
+// webhook (firstSourceEnvelope). A merged pull request is closed and merged, with its merge time.
+func firstSourcePullJSON(number int, pull firstSourcePull) map[string]any {
+	updated := cmp.Or(pull.updated, firstSourceUpdated)
+	answer := map[string]any{
+		"number": number, "title": pull.title, "body": pull.body, "html_url": firstSourceURL(number),
+		"user": map[string]any{"login": "octocat"}, "state": "open", "merged": pull.merged, "updated_at": updated,
+		"head": map[string]any{
+			"ref": pull.branch, "sha": firstSourceHead(number),
+			"repo": map[string]any{"full_name": "acme/gadgets"},
+		},
+		"base": map[string]any{"ref": "main"},
+	}
+	if pull.merged {
+		answer["state"], answer["merged_at"] = "closed", updated
+	}
+	return answer
+}
+
+// firstSourceEnvelope is the payload the listener's normalizer makes of GitHub's `pull_request`
+// webhook for action on pull request number of acme/gadgets as pull says it is (envelopePayload),
+// so a body longer than the envelope's cap reaches the intake cut, as contracts cuts it.
+func firstSourceEnvelope(t *testing.T, number int, action string, pull firstSourcePull) map[string]string {
+	t.Helper()
+	return envelopePayload(t, map[string]any{
+		"action": action, "repository": map[string]any{"full_name": "acme/gadgets"},
+		"pull_request": firstSourcePullJSON(number, pull),
+	})
+}
+
 // serveFirstSourcePull answers GitHub's two reads of pull request number in acme/gadgets, the pull
-// request and its commits, from pull, headed in acme/gadgets itself at firstSourceHead, and counts
-// the commit reads. A merged pull request is answered closed and merged, as GitHub answers one.
-func serveFirstSourcePull(t *testing.T, fake *fakeGitHub, number int, pull firstSourcePull) *atomic.Int32 {
+// request (firstSourcePullJSON) and its commits, from pull as it stands at each read, and counts
+// the commit reads.
+func serveFirstSourcePull(t *testing.T, fake *fakeGitHub, number int, pull *firstSourcePull) *atomic.Int32 {
 	t.Helper()
 	path := "/repos/acme/gadgets/pulls/" + strconv.Itoa(number)
-	state := "open"
-	if pull.merged {
-		state = "closed"
-	}
 	fake.handle("GET "+path, func(w http.ResponseWriter, _ *http.Request) {
-		mustEncode(t, w, map[string]any{
-			"number": number, "title": pull.title, "body": pull.body,
-			"html_url": "https://github.com/acme/gadgets/pull/" + strconv.Itoa(number),
-			"state":    state, "merged": pull.merged, "updated_at": "2026-11-28T12:57:00Z",
-			"head": map[string]any{
-				"ref": pull.branch, "sha": firstSourceHead(number),
-				"repo": map[string]any{"full_name": "acme/gadgets"},
-			},
-			"base": map[string]any{"ref": "main"},
-		})
+		mustEncode(t, w, firstSourcePullJSON(number, *pull))
 	})
 	var commitReads atomic.Int32
 	fake.handle("GET "+path+"/commits", func(w http.ResponseWriter, _ *http.Request) {
@@ -119,7 +150,7 @@ type firstSourcePicks struct {
 // (resolveStoredIssueKey), and the stored rows' pick in SQL (AttributePullRequests).
 func attributeEachWay(t *testing.T, ctx context.Context, pool *store.Pool, number int, pull firstSourcePull) firstSourcePicks {
 	t.Helper()
-	url := "https://github.com/acme/gadgets/pull/" + strconv.Itoa(number)
+	url := firstSourceURL(number)
 	if pull.linkedBy != "" {
 		if _, err := pool.Exec(ctx, `
 			insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'github')
@@ -130,7 +161,7 @@ func attributeEachWay(t *testing.T, ctx context.Context, pool *store.Pool, numbe
 	var picks firstSourcePicks
 
 	fake := newFakeGitHub(t)
-	commitReads := serveFirstSourcePull(t, fake, number, pull)
+	commitReads := serveFirstSourcePull(t, fake, number, &pull)
 	if err := unrenamed().RefreshPullRequestHead(ctx, pool, fake.newTestClient(), nil, "acme/gadgets", number, time.Now()); err != nil {
 		t.Fatalf("refresh #%d: %v", number, err)
 	}
@@ -360,49 +391,105 @@ func TestAttributionStopsAtTheFirstSourceThatNamesAnIssue(t *testing.T) {
 }
 
 // TestATruncatedEnvelopeBodyLeavesTheAttributionToTheReconcile: a `pull_request` envelope carries
-// at most 2048 runes of the body and says so in body_truncated, so a trailer past the cut is not in
-// it. Under the first-source walk a mention before the cut would decide for good: an unrelated
-// issue of this repository would be credited, or an issue of another repository would credit
-// nobody, and the write would be stamped read at this build's rule, so no later pass would look
-// again. The envelope therefore attributes nothing from a cut body and leaves the row unread, and
-// the reconcile's own read of the whole pull request decides.
+// only the first part of a long body, as the listener's normalizer cuts it (envelopePayload), so a
+// trailer past the cut is not in it. Under the first-source walk a mention before the cut would
+// decide: an unrelated issue of this repository would be credited, or an issue of another
+// repository would credit nobody, and the write would be stamped read at this build's rule. So
+// the envelope attributes nothing from a cut body, and its write is an incomplete one: it adds no
+// issue to a new row, takes none from a stored one, and leaves the row unread, whatever read
+// stamped it before, so the reconcile's own read of the whole pull request decides.
+//
+// The rows from 415 are the merge the earlier review named: a read credited the pull request,
+// its long body was then edited, and the edit and the merge arrived cut. A merged row is offered
+// to the reconcile only while it is unread (ListStalePullRequestHeads), so an incomplete write
+// that kept the earlier read's time kept that read's credit for good, while completePullRequest
+// credits the pull request's delivery row from the whole body.
 func TestATruncatedEnvelopeBodyLeavesTheAttributionToTheReconcile(t *testing.T) {
 	fastPageRetries(t)
 	pool, ctx := deliveryTestPool(t)
 	issues := seedFirstSourceIssues(t, ctx, pool)
+	evidence := strings.Repeat("Evidence. ", 300)
+	// declares is a long body whose first line is a trailer naming issue; mentions is a long body
+	// whose first line mentions issue and whose trailer, past the cut, names issues.own.
+	declares := func(issue string) string { return "Dispatch: " + issue + "\n\n" + evidence }
+	mentions := func(issue string) string {
+		return "Keeps the " + issue + " rows.\n\n" + evidence + "\n\nDispatch: " + issues.own
+	}
 	for _, tc := range []struct {
-		name    string
-		number  int
-		mention string
+		name   string
+		number int
+		// earlier is the body GitHub answers a read made before the envelopes, "" for no read;
+		// body is the body the envelopes carry, and GitHub answers after them.
+		earlier, body string
+		actions       []string
 	}{
-		{"the kept part mentions an unrelated issue of this repository", 411, issues.bystander},
-		{"the kept part mentions an issue of another repository", 412, issues.other},
+		{"opened: the kept part mentions an unrelated issue of this repository", 411, "", mentions(issues.bystander), []string{"opened"}},
+		{"opened: the kept part mentions an issue of another repository", 412, "", mentions(issues.other), []string{"opened"}},
+		{"merged: the kept part mentions an unrelated issue of this repository", 413, "", mentions(issues.bystander), []string{"closed"}},
+		{"merged: the kept part mentions an issue of another repository", 414, "", mentions(issues.other), []string{"closed"}},
+		{
+			"merged after a read credited another issue: the kept part mentions an unrelated issue of this repository",
+			415, declares(issues.bystander), mentions(issues.bystander), []string{"edited", "closed"},
+		},
+		{
+			"merged after a read credited another issue: the kept part mentions an issue of another repository",
+			416, declares(issues.bystander), mentions(issues.other), []string{"edited", "closed"},
+		},
+		{
+			"merged after a read credited another issue: the trailer the kept part holds was edited",
+			417, declares(issues.bystander), declares(issues.own), []string{"edited", "closed"},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			full := "Keeps the " + tc.mention + " rows.\n\n" + strings.Repeat("Evidence. ", 300) + "\n\nDispatch: " + issues.own
-			kept := string([]rune(full)[:2048])
-			url := "https://github.com/acme/gadgets/pull/" + strconv.Itoa(tc.number)
+			pull := firstSourcePull{title: "feat: the work", body: tc.earlier, branch: "topic"}
 			fake := newFakeGitHub(t)
-			serveFirstSourcePull(t, fake, tc.number, firstSourcePull{title: "feat: the work", body: full, branch: "topic"})
+			serveFirstSourcePull(t, fake, tc.number, &pull)
 			client := fake.newTestClient()
+			credited := ""
+			if tc.earlier != "" {
+				if err := unrenamed().RefreshPullRequestHead(ctx, pool, client, nil, "acme/gadgets", tc.number, time.Now()); err != nil {
+					t.Fatalf("read #%d before its edit: %v", tc.number, err)
+				}
+				credited = issues.bystander
+				if read := readHead(t, ctx, pool, "acme/gadgets", tc.number); creditedTo(read.IssueKey) != credited || read.CheckedAt == nil {
+					t.Fatalf("the read before the edit left #%d credited to %q and read at %v, want %s and read", tc.number, creditedTo(read.IssueKey), read.CheckedAt, credited)
+				}
+			}
+
+			pull.body = tc.body
 			intake := newIntake(tuningFor(t), nil, pool, deliveryTestLeases(t, pool), client, events.NewBroker(), nil, unrenamed())
-			if _, err := intake.recordPullRequestHead(ctx, map[string]string{
-				"kind": "pr", "action": "opened", "merged": "false", "repo": "acme/gadgets", "number": strconv.Itoa(tc.number),
-				"title": "feat: the work", "body": kept, "body_truncated": "true", "head_ref": "topic",
-				"head_repo": "acme/gadgets", "head_sha": firstSourceHead(tc.number), "base_ref": "main", "url": url,
-				"updated_at": "2026-11-28T12:57:00Z",
-			}, tc.number); err != nil {
-				t.Fatalf("record the head the envelope reports: %v", err)
+			for minute, action := range tc.actions {
+				pull.merged, pull.updated = action == "closed", fmt.Sprintf("2026-11-28T12:%02d:00Z", 58+minute)
+				payload := firstSourceEnvelope(t, tc.number, action, pull)
+				if kept := utf8.RuneCountInString(payload["body"]); kept >= utf8.RuneCountInString(pull.body) {
+					t.Fatalf("the %s envelope of #%d kept %d runes of a %d-rune body, want it cut: lengthen the body past the envelope's cap",
+						action, tc.number, kept, utf8.RuneCountInString(pull.body))
+				}
+				if _, err := intake.recordPullRequestHead(ctx, payload, tc.number); err != nil {
+					t.Fatalf("record the head the %s envelope reports: %v", action, err)
+				}
 			}
-			fromEnvelope := readHead(t, ctx, pool, "acme/gadgets", tc.number)
-			if fromEnvelope.IssueKey != nil || fromEnvelope.CheckedAt != nil {
-				t.Errorf("the envelope wrote #%d credited to %q and read at %v, want nobody and no read time: its body was cut before its trailer",
-					tc.number, creditedTo(fromEnvelope.IssueKey), fromEnvelope.CheckedAt)
+			if fromEnvelopes := readHead(t, ctx, pool, "acme/gadgets", tc.number); creditedTo(fromEnvelopes.IssueKey) != credited || fromEnvelopes.CheckedAt != nil {
+				t.Errorf("the envelopes left #%d credited to %q and read at %v, want %q and unread: a cut body is no read of the pull request",
+					tc.number, creditedTo(fromEnvelopes.IssueKey), fromEnvelopes.CheckedAt, credited)
 			}
+
 			NewReconcile(pool, client, events.NewBroker(), unrenamed()).runOnce(ctx)
-			if after := readHead(t, ctx, pool, "acme/gadgets", tc.number); creditedTo(after.IssueKey) != issues.own {
+			after := readHead(t, ctx, pool, "acme/gadgets", tc.number)
+			if creditedTo(after.IssueKey) != issues.own || after.AttributionSource != string(sourceTitleBody) {
 				t.Fatalf("after a reconcile pass #%d is credited to %q from %q, want %s from the whole body's trailer",
 					tc.number, creditedTo(after.IssueKey), after.AttributionSource, issues.own)
+			}
+			// The delivery row's pick, which completePullRequest makes from the whole body.
+			if key, _ := resolvedKey(t, ctx, pool, attributionFacts{
+				Repo: "acme/gadgets", URL: firstSourceURL(tc.number), Title: pull.title, Body: pull.body, HeadRef: pull.branch,
+			}); key != creditedTo(after.IssueKey) {
+				t.Errorf("#%d's delivery row is credited to %q from the whole body, its head row to %q", tc.number, key, creditedTo(after.IssueKey))
+			}
+			for _, issue := range []string{issues.own, issues.bystander} {
+				if holds, credited := headSetHolds(t, ctx, pool, issue, tc.number), issue == issues.own; holds != credited {
+					t.Errorf("%s's head set holds #%d: %v, want %v", issue, tc.number, holds, credited)
+				}
 			}
 		})
 	}
@@ -430,7 +517,7 @@ func TestTheReconcileTakesAStoredPullRequestFromAnIssueOnlyItsMergeCommitMention
 				merged: state == "merged",
 			}
 			fake := newFakeGitHub(t)
-			serveFirstSourcePull(t, fake, number, pull)
+			serveFirstSourcePull(t, fake, number, &pull)
 
 			// The row as rule 8 left it: credited to the mentioned issue, read a day ago.
 			read := time.Now().Add(-24 * time.Hour)
@@ -438,7 +525,7 @@ func TestTheReconcileTakesAStoredPullRequestFromAnIssueOnlyItsMergeCommitMention
 			if err := UpsertPullRequestHead(ctx, pool, broker, PullRequestHead{
 				Repo: "acme/gadgets", Number: number, HeadSHA: firstSourceHead(number), HeadRef: pull.branch, BaseRef: "main",
 				State: state, IssueKey: &issues.bystander, AttributionSource: string(sourceCommitMessage), AttributionComplete: true,
-				Title: pull.title, URL: "https://github.com/acme/gadgets/pull/4028", CheckedAt: &read,
+				Title: pull.title, URL: firstSourceURL(number), CheckedAt: &read,
 			}); err != nil {
 				t.Fatalf("store the row rule 8 left: %v", err)
 			}

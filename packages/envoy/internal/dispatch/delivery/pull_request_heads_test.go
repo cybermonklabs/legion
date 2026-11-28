@@ -745,10 +745,11 @@ func TestAForkPullRequestEnvelopeIsNoBasisForAResult(t *testing.T) {
 
 // An attribution the read-through cannot make from a title, body or branch is not deleted by
 // it. The read-through reads the commit messages, the fifth source, exactly as the event path
-// does, so a merged row attributed by them — which the reconcile never revisits — keeps its
-// issue when another result's read-through lists it again. #32 is the same row when that read
-// fails with something other than a rate limit: an incomplete read attributes nobody, and
-// nobody is not an answer it may write over the issue the row holds.
+// does, so a merged row attributed by them keeps its issue when another result's read-through
+// lists it again. #32 is the same row when that read fails with something other than a rate
+// limit: an incomplete read attributes nobody, and nobody is not an answer it may write over the
+// issue the row holds; nor is it a read of the row, so it leaves the row unread for the
+// reconcile's merged arm to read again.
 func TestAReadThroughKeepsAnAttributionOnlyTheCommitMessagesName(t *testing.T) {
 	fastPageRetries(t)
 	pool, ctx := deliveryTestPool(t)
@@ -787,7 +788,7 @@ func TestAReadThroughKeepsAnAttributionOnlyTheCommitMessagesName(t *testing.T) {
 		mustEncode(t, w, []any{map[string]any{"commit": map[string]any{"message": "HEAD-6: tidy the walk"}}})
 	})
 	// #32's commit messages are refused, which is no rate limit: the read-through writes the row
-	// incomplete, so it stamps nothing and deletes nothing.
+	// incomplete, so it deletes nothing and leaves the row unread.
 	fake.handle("GET /repos/acme/widgets/pulls/32/commits", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusForbidden)
 		fmt.Fprint(w, `{"message":"Resource not accessible by integration"}`)
@@ -808,8 +809,11 @@ func TestAReadThroughKeepsAnAttributionOnlyTheCommitMessagesName(t *testing.T) {
 	if unread.IssueKey == nil || *unread.IssueKey != "HEAD-6" || unread.AttributionSource != string(sourceCommitMessage) {
 		t.Fatalf("#32 = %+v, want HEAD-6 kept: a read that could not page the commit messages attributes nobody and deletes nobody", unread)
 	}
-	if unread.CheckedAt == nil || !unread.CheckedAt.Equal(merged) {
-		t.Fatalf("#32's checked_at = %v, want the stamp it had: this read-through was no complete read of it", unread.CheckedAt)
+	if unread.CheckedAt != nil {
+		t.Fatalf("#32's checked_at = %v, want none: this read-through was no complete read of it, so the reconcile reads it again", unread.CheckedAt)
+	}
+	if batch, err := ListStalePullRequestHeads(ctx, pool, PullRequestHeadBatch, time.Now()); err != nil || len(batch) != 1 || batch[0].Number != 32 {
+		t.Fatalf("the stale batch = %+v, %v; want #32 alone: a merged row left unread is the merged arm's whatever its issue", batch, err)
 	}
 }
 
@@ -955,21 +959,23 @@ func TestReconcileAttributesAMergedHeadTheEnvelopeLeftUnattributed(t *testing.T)
 		t.Fatalf("HeadAttributedTo(%s) before the pass = %v, %v; want false", issue, attributed, err)
 	}
 
-	// The bound, from the other side: a merged row that carries an attribution, and one this
-	// rule has already judged and left unattributed, are no business of the pass.
+	// The bound, from the other side: a merged row this rule has already read, whether the read
+	// credited it (#62) or left it unattributed (#63), is no business of the pass. Read an hour ago
+	// by this build's own rule, which is what takes each out of the merged arm: the arm offers a
+	// merged row once to each rule and once after each write that left it unread, and these rows
+	// have had their offer. A row stamped by an older rule is taken, which is
+	// TestReconcileAttributesAMergedHeadAnEarlierPassLeftCreditedToNobody (reconcile_test.go), and
+	// so is a row a later incomplete write left unread, whatever its issue, which is
+	// TestAMergeEnvelopeNamingNoHeadRepositoryKeepsTheStoredAttribution below.
 	eventAt := time.Date(2026, 2, 6, 0, 0, 0, 0, time.UTC)
+	read := time.Now().Add(-time.Hour).Truncate(time.Microsecond)
 	if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{
 		Repo: "acme/widgets", Number: 62, HeadSHA: "dddddddddddddddddddddddddddddddddddddddd",
 		HeadRef: "legion/HEAD-7", BaseRef: "main", State: "merged", IssueKey: &issue,
-		AttributionSource: "title_body", EventAt: &eventAt,
+		AttributionSource: "title_body", AttributionComplete: true, EventAt: &eventAt, CheckedAt: &read,
 	}); err != nil {
 		t.Fatalf("store the attributed merged head: %v", err)
 	}
-	// Read an hour ago by this build's own rule, which is what takes it out of the merged arm:
-	// the arm offers a merged row to each rule once, and this row has had its offer. A row
-	// stamped by an older rule is taken, which is
-	// TestReconcileAttributesAMergedHeadAnEarlierPassLeftCreditedToNobody (reconcile_test.go).
-	read := time.Now().Add(-time.Hour)
 	if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{
 		Repo: "acme/widgets", Number: 63, HeadSHA: "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
 		HeadRef: "topic", BaseRef: "main", State: "merged", EventAt: &eventAt, CheckedAt: &read,
@@ -1021,8 +1027,8 @@ func TestReconcileAttributesAMergedHeadTheEnvelopeLeftUnattributed(t *testing.T)
 		t.Fatalf("HeadAttributedTo(%s) after the pass = %v, %v; want true: a result stands at it",
 			issue, attributed, err)
 	}
-	if unread := readHead(t, ctx, pool, "acme/widgets", 62); unread.CheckedAt != nil {
-		t.Fatalf("#62 = %+v, want it never read: it carries an attribution already", unread)
+	if credited := readHead(t, ctx, pool, "acme/widgets", 62); credited.CheckedAt == nil || !credited.CheckedAt.Equal(read) {
+		t.Fatalf("#62 = %+v, want it left as this rule's read left it", credited)
 	}
 	if reads := pullReads.Load(); reads != 1 {
 		t.Fatalf("the pass read #61 from GitHub %d times, want once", reads)
@@ -1073,8 +1079,10 @@ func TestReconcileAttributesAMergedHeadTheEnvelopeLeftUnattributed(t *testing.T)
 // read, so it attributes nobody but writes over nobody's issue either. The listener ships from
 // its own release workflow, so until it is redeployed every envelope it publishes is such a
 // one — and the merge of a pull request an earlier `opened` envelope attributed and stamped
-// would otherwise land as "attributed to nobody, read already": out of the merged arm, which
-// takes only rows no read has reached, and no basis for good at the issue's own merged head.
+// would otherwise land as "attributed to nobody, read already": out of the merged arm, and no
+// basis for good at the issue's own merged head. Nor is the write a read: it leaves the row
+// unread, so the merged arm takes it once, whatever its issue, and the reconcile's read of GitHub
+// decides, since the pull request may have been edited to name another issue before it merged.
 func TestAMergeEnvelopeNamingNoHeadRepositoryKeepsTheStoredAttribution(t *testing.T) {
 	fastPageRetries(t)
 	pool, ctx := deliveryTestPool(t)
@@ -1132,14 +1140,35 @@ func TestAMergeEnvelopeNamingNoHeadRepositoryKeepsTheStoredAttribution(t *testin
 			issue, attributed, err)
 	}
 
-	// And the reconcile is no safety net to lean on here: the row is stamped and attributed, so
-	// the merged arm never takes it.
+	if settled.CheckedAt != nil {
+		t.Fatalf("#71's checked_at after the merge = %v, want none: the envelope was no complete read", settled.CheckedAt)
+	}
+
+	// So the reconcile's merged arm takes the row once, and its read of GitHub decides.
 	batch, err := ListStalePullRequestHeads(ctx, pool, PullRequestHeadBatch, time.Now())
 	if err != nil {
 		t.Fatalf("list the stale heads: %v", err)
 	}
-	if len(batch) != 0 {
-		t.Fatalf("the stale batch = %+v, want nothing: the merged row is attributed and stamped already", batch)
+	if len(batch) != 1 || batch[0].Number != 71 {
+		t.Fatalf("the stale batch = %+v, want #71: the merge left it unread, whatever its issue", batch)
+	}
+	fake.handle("GET /repos/acme/widgets/pulls/71", func(w http.ResponseWriter, _ *http.Request) {
+		mustEncode(t, w, map[string]any{
+			"number": 71, "title": "HEAD-8 the work", "body": "", "html_url": "https://github.com/acme/widgets/pull/71",
+			"state": "closed", "merged": true, "merged_at": "2026-02-08T00:00:00Z", "updated_at": "2026-02-08T00:00:00Z",
+			"head": map[string]any{"ref": "legion/HEAD-8", "sha": mergedHead, "repo": map[string]any{"full_name": "acme/widgets"}},
+			"base": map[string]any{"ref": "main"},
+		})
+	})
+	if err := NewReconcile(pool, fake.newTestClient(), nil, unrenamed()).reconcilePullRequestHeads(ctx, time.Now()); err != nil {
+		t.Fatalf("reconcile the pull request heads: %v", err)
+	}
+	read := readHead(t, ctx, pool, "acme/widgets", 71)
+	if read.IssueKey == nil || *read.IssueKey != issue || read.CheckedAt == nil {
+		t.Fatalf("#71 after the pass = %+v, want %s from GitHub's answer, stamped read", read, issue)
+	}
+	if again, err := ListStalePullRequestHeads(ctx, pool, PullRequestHeadBatch, time.Now()); err != nil || len(again) != 0 {
+		t.Fatalf("the stale batch after the pass = %+v, %v; want nothing: the read ends the offer", again, err)
 	}
 }
 

@@ -3352,6 +3352,12 @@ Neither kind is filled in afterwards: the backfill (`StoreAttributionInputs`) fi
 Two nullable columns with no default: the ALTER holds ACCESS EXCLUSIVE for its catalog write alone and rewrites no row, and its census answers `0`.
 The previous release names its insert columns and ignores these, so both builds can run together, and an image rollback leaves them in place.
 
+Migration `20261128191029_pull_request_heads_merged_unread_any_issue` rebuilds `pull_request_heads_merged_unread` partial on `state = 'merged' and checked_at is null`, where `20261111060005` made it partial on `issue_key is null` as well.
+The reconcile's merged arm now takes a merged row no read has reached since its last write whatever its issue (`delivery.ListStalePullRequestHeads`), since an incomplete write keeps the row's issue and leaves the row unread (`delivery.UpsertPullRequestHead`): a merge whose envelope carried a cut body or named no head repository kept an earlier read's issue, and the time of that read, so the arm never offered it again.
+The release before this one keeps working across the drop: its unread term is `state = 'merged' and issue_key is null and checked_at is null`, which implies the new predicate, so the new index serves it with the test on `issue_key` left to the recheck, and an index decides a plan and never an answer.
+`drop index` holds `ACCESS EXCLUSIVE` for the instant it unlinks the index and `create index` `SHARE` while it builds, both inside the runner's one transaction, over a table that holds a row per pull request Dispatch has seen an event for.
+Its census answers `0`.
+
 Migration `20261116163813_issue_role_holders` creates `issue_role_holders`, the session that holds each Legion role of an issue, which the Legion daemon publishes (`PUT /api/v1/issues/{key}/role-holders`, Routes below).
 The key is `(issue_key, role)`, and a unique index on `(issue_key, session)` keeps a session to one role of an issue.
 The `role` check names the six Legion roles, and a row goes with its issue.
@@ -3449,14 +3455,13 @@ An older event arriving after a newer one leaves the row as it is, and the recon
 That head pass runs whether or not the deployment has delivery settings, and before the deploy repository's permission check (`Reconcile.runOnce`):
 a recorded result is compared with those heads in every deployment, and behind the settings the pass never ran in one that had none, so a result recorded at a head a later push replaced went on standing at it for ever.
 A failed head pass is logged, and named in `delivery_settings.last_error` beside the other steps' failures when the pass reached them.
-The head pass also takes every merged row credited to nobody that the rule the running build judges by has not judged
-— one no read of GitHub has reached, and one an older rule judged
-— and offers such a row once per rule version (`delivery.AttributionRuleVersion`, `20261105070440_pull_request_heads_attribution_rule` below):
-a `pull_request` envelope naming no head repository attributes nobody, a pull request merged under an older rule keeps whatever that rule concluded, and nothing else ever looks at a merged row again, so without that arm a result at such a merged head would stand at no basis for good.
+The head pass also takes every merged row that no read of GitHub has reached since its last write, whatever its issue, and every merged row an older rule judged, and offers such a row once after each write that left it unread and once per rule version (`20261128191029_pull_request_heads_merged_unread_any_issue` above, `delivery.AttributionRuleVersion`, `20261105070440_pull_request_heads_attribution_rule` below):
+three writes leave a row unread without deciding its issue, and each keeps the issue the row held (`delivery.UpsertPullRequestHead`): a `pull_request` envelope naming no head repository, one carrying a body the listener cut, and an envelope or a read-through whose read of the commit messages GitHub refused.
+A pull request merged under an older rule keeps whatever that rule concluded, and nothing else ever looks at a merged row again, so without that arm a result at such a merged head would stand at no basis, or at the head of an issue the pull request no longer names, for good.
 The row is written outside the reconcile by the `pull_request` envelope, and by the read-through made for a commit that heads no pull request Dispatch knows (`delivery.Attributor.ReadThroughCommitPulls`):
 a recorded result makes one, and so does the read of an issue's results, which spends at most one such read per repository and commit every `delivery.CommitPullReadStaleAfter` (`GET /api/v1/issues/{key}/results`, Routes below).
 `pull_request_heads_issue_head` answers the heads one issue's checks are compared with, `pull_request_heads_open_stale` the reconcile's open batch, `pull_request_heads_merged_unread` and `pull_request_heads_merged_rule` its merged arm
-— the first partial on `state`, `issue_key` and `checked_at`, the second on `state = 'merged'` and keyed by `attribution_rule` (`20261111060005_pull_request_heads_merged_rule`)
+— the first partial on `state = 'merged' and checked_at is null` (`20261128191029_pull_request_heads_merged_unread_any_issue`), the second on `state = 'merged'` and keyed by `attribution_rule` (`20261111060005_pull_request_heads_merged_rule`)
 — and `pull_request_heads_repo_head` (`20261105112616`, below) the question the results read asks before it reads GitHub:
 whether any open or merged stored pull request has this commit of this repository as its head.
 A new table, as above; its census answers `0`.
