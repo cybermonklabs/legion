@@ -165,15 +165,16 @@ func TestATokenThatFitsTheRoleGrammarIsNeverPrinted(t *testing.T) {
 // where its pool id and provider id hold no token's run, as a writer audience that a broker's
 // token carries too is, and a broker audience that is the metadata's workload_pool, named only
 // where the pool has an audience's shape; a word that is no move of a hook's `moves`, a name two
-// hooks or two volumes carry, a mount's volume and a label named twice, each by its place; and a
-// path that fits no grammar of its key (an overlay, an `instructions`, an NFS export, a mount
-// path), never named. A key whose grammar takes a lower-case token as a name (a variant's name, a
-// bucket, a ServiceAccount, a claim) is tried with the tokens of mixed case alone, which that
-// grammar refuses; a row whose token stands where the reader takes a repository's name, an owner,
-// a watched workflow's file, a writer audience's id or a Workload Identity pool's project is tried
-// with the tokens that place takes (takes), of mixed case among them where it takes capitals,
-// since any other is refused as no such value first, as the rows of parseRepository, of a watched
-// workflow's form and of a metadata workload pool show. A repository's name, an owner and a
+// hooks, two experiments, two variants or two volumes carry, a mount's volume and a label named
+// twice, each by its place; and a path that fits no grammar of its key (an overlay, an
+// `instructions`, an NFS export, a mount path), never named. A key whose grammar takes a
+// lower-case token as a name (a variant's name, a bucket, a ServiceAccount, a claim) is tried with
+// the tokens of mixed case alone, which that grammar refuses; a row whose token stands where the
+// reader takes a repository's name, an owner, a watched workflow's file, a writer audience's id, a
+// Workload Identity pool's project or an experiment's or a variant's name is tried with the tokens
+// that place takes (takes), of mixed case among them where it takes capitals, since any other is
+// refused as no such value first, as the rows of parseRepository, of a watched workflow's form, of
+// a metadata workload pool and of a variant's name show. A repository's name, an owner and a
 // workflow's file each take a token of mixed case whose token's run shows only in lower case (for
 // an owner, the `glpat-` token alone), so each such row tries the case tokenShapedInAnyCase
 // guards; the test fails where none does.
@@ -188,11 +189,13 @@ func TestATokenWhereAWordANameOrAPathGoesIsNeverPrinted(t *testing.T) {
 	// asName, asOwner and asFile are the tokens GitHub serves as a repository's name and as an
 	// owner, and a watched workflow takes as its file; asWriterID the tokens a writer audience
 	// takes as its pool id and its provider id (ompsessions.ValidWriterAudience); asPool the
-	// tokens metadata.workload_pool takes before `.svc.id.goog` (workloadPool).
+	// tokens metadata.workload_pool takes before `.svc.id.goog` (workloadPool); asExperimentName
+	// the tokens an experiment and a variant take as a name (experimentNamePattern).
 	asName := ghrepo.IsName
 	asOwner := func(token string) bool { return repositoryShape.MatchString(token + "/a") }
 	asFile := func(token string) bool { return workflowFilePattern.MatchString(token + ".yaml") }
 	asPool := func(token string) bool { return workloadPool.MatchString(token + ".svc.id.goog") }
+	asExperimentName := experimentNamePattern.MatchString
 	// Some token of mixed case whose token's run shows only in lower case fits each place below,
 	// so its rows try what tokenShapedInAnyCase guards. The check reads the token's runs with the
 	// test's own patterns (holdsFakeRun), so a tokenShapedInAnyCase that stopped reading the lower
@@ -228,8 +231,9 @@ func TestATokenWhereAWordANameOrAPathGoesIsNeverPrinted(t *testing.T) {
 			// takes a lower-case token.
 			mixedOnly bool
 			// takes, where set, holds the tokens the row is tried with: the row's token stands
-			// where the reader takes a repository's name, an owner, a file, a writer audience's id
-			// or a Workload Identity pool's project (asName, asOwner, asFile, asWriterID, asPool).
+			// where the reader takes a repository's name, an owner, a file, a writer audience's
+			// id, a Workload Identity pool's project or an experiment's or a variant's name
+			// (asName, asOwner, asFile, asWriterID, asPool, asExperimentName).
 			takes func(token string) bool
 		}{
 			"a hook's moves": {body: hooks("{name: nudge, on: work_back, every: 1, roles: [implementer], moves: [" + token.text + "], prompt: Look again.}"),
@@ -250,6 +254,10 @@ func TestATokenWhereAWordANameOrAPathGoesIsNeverPrinted(t *testing.T) {
 				place: "projects.DEMO.experiments.alpha.variants.a.plan at line 7 "},
 			"a variant's name": {body: experimentsFile("{alpha: {variants: [{name: "+token.text+"}]}}", ""),
 				place: "projects.DEMO.experiments.alpha.variants[0] name must match ", mixedOnly: true},
+			"an experiment's name twice": {body: experimentsFile("{"+token.text+": {variants: [{name: only}]}, "+token.text+": {variants: [{name: other}]}}", ""),
+				place: "projects.DEMO.experiments key 2 names the experiment key 1 names", takes: asExperimentName},
+			"a variant's name twice": {body: experimentsFile("{alpha: {variants: [{name: "+token.text+"}, {name: "+token.text+"}]}}", ""),
+				place: "projects.DEMO.experiments.alpha.variants[1].name is the name projects.DEMO.experiments.alpha.variants[0] already carries", takes: asExperimentName},
 			"a variant's instructions": {body: experimentsFile("{alpha: {variants: [{name: only, instructions: "+token.text+"}]}}", ""),
 				place: "projects.DEMO.experiments.alpha.variants.only.instructions must be "},
 			"a variant's config_files": {body: experimentsFile("{alpha: {variants: [{name: only, config_files: ["+token.text+"]}]}}", ""),

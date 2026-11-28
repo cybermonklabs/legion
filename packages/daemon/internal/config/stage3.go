@@ -355,15 +355,16 @@ func readProject(value *yaml.Node, key string) (Project, []string, error) {
 }
 
 // readDefaultSteps is a project's `default_steps`: a list of steps, each entry one step in the
-// plan's grammar (plan.ParseSteps), a role or role:key. It refuses an entry whose role or key is
-// no word of the role grammar (roleWordShape) by its place alone (roleEntryAt): a token pasted
-// where a step goes is no word of the grammar, and plan.ParseSteps' own refusal quotes the word,
-// so the entry is never handed to it. An entry whose role and key fit the grammar holds no white
-// space and fits the plan's word for each (plan's nameWord), so it is the one step it names. The
-// loader holds the list to the checks a plan of the one task `default` with those steps passes
-// against Legion's own roles (plan.Refusals), and refuses an empty list, so the steps a task with
-// none runs are steps this release carries out. A refusal names the key, then gives every reason
-// of both checks.
+// plan's grammar (plan.ParseSteps), a role or role:key, with white space around it as
+// plan.ParseSteps reads it (strings.Fields), so `"implementer "` is the step implementer. It
+// refuses an entry that is not one word, and one whose role or key is no word of the role grammar
+// (roleWordShape), by its place alone (roleEntryAt): a token pasted where a step goes is no word
+// of the grammar, and plan.ParseSteps' own refusal quotes the word, so the entry is never handed
+// to it. A word whose role and key fit the grammar fits the plan's word for each (plan's
+// nameWord), so it is the one step it names. The loader holds the list to the checks a plan of
+// the one task `default` with those steps passes against Legion's own roles (plan.Refusals), and
+// refuses an empty list, so the steps a task with none runs are steps this release carries out. A
+// refusal names the key, then gives every reason of both checks.
 func readDefaultSteps(value *yaml.Node, key string) ([]plan.Step, error) {
 	words, err := readStrings(value, key)
 	if err != nil {
@@ -374,7 +375,11 @@ func readDefaultSteps(value *yaml.Node, key string) ([]plan.Step, error) {
 	}
 	steps := make([]plan.Step, 0, len(words))
 	for index, word := range words {
-		role, stepKey, keyed := strings.Cut(word, ":")
+		fields := strings.Fields(word)
+		if len(fields) != 1 {
+			return nil, roleEntryAt(key, index, "an entry is one step, a role or role:key, each")
+		}
+		role, stepKey, keyed := strings.Cut(fields[0], ":")
 		if !roleWordShape(role) || keyed && !roleWordShape(stepKey) {
 			return nil, roleEntryAt(key, index, "an entry is one step, a role or role:key, each")
 		}

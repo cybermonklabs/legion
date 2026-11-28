@@ -81,6 +81,17 @@ func TestDefaultStepsAreReadAndRefused(t *testing.T) {
 		t.Fatalf("DefaultSteps = %+v, want %+v", got, want)
 	}
 
+	// An entry is read as the plan reads a step, white space around it and all, so a quoted entry
+	// with a space after its role loads as that one step.
+	cfg, err = Load(writeConfigFile(t, defaultStepsFile(`{default_steps: ["implementer ", reviewer]}`)), noEnv)
+	if err != nil {
+		t.Fatalf(`Load(["implementer ", reviewer]): %v`, err)
+	}
+	want = []plan.Step{{Role: "implementer"}, {Role: "reviewer"}}
+	if got := cfg.Projects["ACME"].DefaultSteps; !reflect.DeepEqual(got, want) {
+		t.Fatalf("DefaultSteps = %+v, want %+v", got, want)
+	}
+
 	const yet = " This release of Legion does not carry it out yet."
 	for _, tc := range []struct {
 		name, value, refusal string

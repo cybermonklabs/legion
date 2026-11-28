@@ -188,6 +188,11 @@ var refusalFixtures = map[string]func(t *testing.T) string{
 	`projects.<KEY>.experiments.<NAME>.roles names "…", which is not a Legion issue role (…)`: func(t *testing.T) string {
 		return refusalFile{project: "    experiments: {plan-length: {roles: [controller], variants: [{name: long}, {name: control}]}}\n"}.refuse(t)
 	},
+	// An entry of no role grammar's word, named by its list and place alone (the capital is no
+	// role's): a project's default_steps, which no other row of the table reaches.
+	"… entry <n> is outside the role grammar: …": func(t *testing.T) string {
+		return refusalFile{project: "    default_steps: [implementer, Reviewer]\n"}.refuse(t)
+	},
 	"projects.<KEY>.experiments.<NAME>.variants is required: an experiment draws among the variants its block lists": func(t *testing.T) string {
 		return refusalFile{project: "    experiments: {plan-length: {mode: random}}\n"}.refuse(t)
 	},

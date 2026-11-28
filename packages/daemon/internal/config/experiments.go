@@ -297,7 +297,9 @@ func (cfg Config) ExperimentsDeclared() []Experiment {
 // read in the file's order and kept in that order, since a later reader loads a drawn unit's files
 // in the order the project's file declares the experiments and a mapping's iteration order is no
 // contract. A name is 1 to 32 characters of a-z, 0-9 and `-` (experimentNamePattern) and is named
-// once, because every draw records it.
+// once, because every draw records it. A name named twice is named as written only where it holds
+// no token's run (tokenShaped), and by the two keys' places otherwise: the pattern takes a
+// lower-case token, such as a 32-hex key.
 func readExperiments(value *yaml.Node, key string) ([]Experiment, error) {
 	if value.Kind != yaml.MappingNode {
 		return nil, fmt.Errorf("%s must be a mapping of an experiment's name to its block", key)
@@ -318,7 +320,11 @@ func readExperiments(value *yaml.Node, key string) ([]Experiment, error) {
 			}
 			return nil, fmt.Errorf("%s key %q must match %s: an experiment's name is recorded with every draw it makes", key, name, experimentNamePattern)
 		}
-		if slices.ContainsFunc(experiments, func(e Experiment) bool { return e.Name == name }) {
+		earlier := slices.IndexFunc(experiments, func(e Experiment) bool { return e.Name == name })
+		switch {
+		case earlier >= 0 && tokenShaped(name):
+			return nil, fmt.Errorf("%s key %d names the experiment key %d names: an experiment is named once, since every draw records its name", key, index/2+1, earlier+1)
+		case earlier >= 0:
 			return nil, fmt.Errorf("%s names %s twice", key, name)
 		}
 		experiment, err := readExperiment(blockNode, key+"."+name, name)
@@ -458,7 +464,9 @@ func readMode(value *yaml.Node, key string) (ExperimentMode, error) {
 // is the control the others are measured against. `plan: owner-alone` is refused: this release
 // does not carry it out. A name outside experimentNamePattern and a `plan` that is no word of
 // PlanGroup are named as written only where they have a key's shape (keyShape), as an
-// experiment's name is (readExperiments), and by their place otherwise.
+// experiment's name is (readExperiments), and by their place otherwise. A name two variants carry
+// is named as written only where it holds no token's run (tokenShaped), and by the two variants'
+// places otherwise (`variants[1]`), never by field, which holds the name.
 func readVariants(value *yaml.Node, key string) ([]Variant, error) {
 	if value.Kind != yaml.SequenceNode {
 		return nil, fmt.Errorf("%s must be a sequence of variant blocks", key)
@@ -485,6 +493,9 @@ func readVariants(value *yaml.Node, key string) ([]Variant, error) {
 			return nil, fmt.Errorf("%s names no name: a draw records the variant it drew by name", field)
 		case !experimentNamePattern.MatchString(variant.Name):
 			return nil, fmt.Errorf("%s must match %s: a draw records the variant it drew by name", wordNamed(field+" name", variant.Name), experimentNamePattern)
+		case slices.Contains(variantNames(variants), variant.Name) && tokenShaped(variant.Name):
+			return nil, fmt.Errorf("%s[%d].name is the name %s[%d] already carries: a variant is named once, since every draw records its name",
+				key, index, key, slices.Index(variantNames(variants), variant.Name))
 		case slices.Contains(variantNames(variants), variant.Name):
 			return nil, fmt.Errorf("%s names %s twice", key, variant.Name)
 		}
