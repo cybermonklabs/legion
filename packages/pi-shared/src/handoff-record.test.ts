@@ -246,7 +246,7 @@ const PUSH_IT = "is not on legion/LEGION-208@origin: push it";
  * while no role works the issue's phase (admitted, awaiting_person, awaiting_children, held, and
  * integrating, which the Go daemon has no phase for). Three answers come first: the completion
  * route refuses a request without a check opening in `done` with `409 CHECK_LOOK_NOT_SERVED`.
- * The same refusal applies in `verifying` if a non-merger claim serves a look and omits the
+ * The same refusal applies in `verifying` if a claim serves a look and omits the
  * check opening, even if the request carries a commit. The rows below do not serve looks.
  * The route returns `404 ISSUE_NOT_FOUND` for an unrecorded issue.
  * The engine refuses an architect's completion with `409 ACCEPTANCE_IS_SIGN_OFF`, since the

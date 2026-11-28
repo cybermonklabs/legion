@@ -2856,7 +2856,7 @@ export function legionPlanRatingLoneField(
  * completion, or a production check's look report when `checkOpenedAt` names that check.
  * Without it, the call is a phase completion. The daemon refuses it in `done` with
  * `CHECK_LOOK_NOT_SERVED`. It gives the same refusal in `verifying` if the claim serves
- * a look and is not the merger, even if the request includes a commit.
+ * a look, even if the request includes a commit. Only the check role's claim serves a look.
  * A file-backed phase (planning, implementing, testing, reviewing) ends with a handoff record on
  * the Dispatch issue, which the worker writes with `dispatch handoff-write` under its own session;
  * its completion names it, `handoffId` and `handoffVersion`, which the daemon reads back from

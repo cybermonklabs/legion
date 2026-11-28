@@ -6,7 +6,8 @@ package api
 // Older callers keep the singular fields and do not receive either list.
 // In verifying, handoff/complete returns 409 CHECK_LOOK_NOT_SERVED on a request without
 // checkOpenedAt from a claim that serves a look, even if the request names a commit.
-// It records nothing. The merger is exempt because its phase completion can still be owed.
+// It records nothing. Only the check role's claim serves a look, so the merger's
+// phase completion, which can still be owed in verifying, takes the phase path.
 const productionChecksContract = 20261128205853
 
 func init() {

@@ -180,14 +180,14 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	}
 	// One claim snapshot supplies the run, entry and served look: two reads could straddle a
 	// delivery's confirmation. The opening chooses the report path. In verifying, a claim
-	// that serves a look must name its check, even if the plugin sent a phase commit. The
-	// merger is exempt because its phase completion can still be owed in verifying.
+	// that serves a look must name its check, even if the plugin sent a phase commit. Only
+	// the check role's claim serves a look, so a merger's owed completion takes the phase path.
 	c := machine.Claim()
 	if req.CheckOpenedAt != nil {
 		s.checkReport(w, r, grant, position.check, position.openCheckRole != "", c.ServingCheck(), req)
 		return
 	}
-	if issue.Phase == phase.Verifying && grant.Role != claim.RoleMerger && c.ServingCheck().Look > 0 {
+	if issue.Phase == phase.Verifying && c.ServingCheck().Look > 0 {
 		s.writeFailure(w, r, http.StatusConflict, "CHECK_LOOK_NOT_SERVED", fmt.Sprintf(
 			"This claim serves a look of %s's production check. A report on that look must name its check with checkOpenedAt (check_opened_at in the tool). Nothing was recorded.",
 			grant.Issue))
