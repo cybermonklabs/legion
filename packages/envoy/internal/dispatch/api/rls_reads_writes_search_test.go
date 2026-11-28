@@ -3,7 +3,9 @@ package api
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -14,12 +16,16 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/going"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // TestDispatchRLSReadsWritesAndSearch holds plan.md's trace rows of R1 and R3 for the API
@@ -772,4 +778,375 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 			t.Errorf("alice, its sender, reads the message %d times and its node %d, want each once", seen, seenNode)
 		}
 	})
+
+	// D4's going rule and plan departure 15: a going request about every project ('') or about a
+	// key no project holds passes only to its own author, the viewer's caller
+	// (dispatch.viewer_credential) compared as goingRunIsTheCallers compares a run's reader with
+	// the run's author. Each run is asked through a server whose model searches HUSH's word and
+	// OPEN's and answers an item and a text for each hit (rlsGoingAnswerer), while HUSH and VEIL
+	// are private.
+	issuer := newServiceTokenIssuer(t)
+	goingServer := newRLSServer(t, w.database, rlsServerConfig{
+		embedder: w.embedder, broker: w.broker, oidc: issuer.verifier(t),
+		answerer: rlsGoingAnswerer{queries: []string{rlsWord[rlsHush], rlsWord[rlsOpen]}},
+	})
+	browserOn := func(login string) rlsSend {
+		return func(t *testing.T, method, target string, body any) *httptest.ResponseRecorder {
+			t.Helper()
+			return goingServer.as(t, login, method, target, body)
+		}
+	}
+	brokeredOn := func(token string) rlsSend {
+		return func(t *testing.T, method, target string, body any) *httptest.ResponseRecorder {
+			t.Helper()
+			return goingServer.serve(t, w.caller.presenting(t, method, target, token, body))
+		}
+	}
+	bearerOn := func(token string) rlsSend {
+		return func(t *testing.T, method, target string, body any) *httptest.ResponseRecorder {
+			t.Helper()
+			return goingServer.bearer(t, token, method, target, body)
+		}
+	}
+	// brokerSession is a broker token of bob's, bound to the world's caller, proving session.
+	brokerSession := func(session string) string {
+		answer := personScopedTokenAnswer(w.caller.jkt)
+		answer.Person, answer.Session = rlsMember, session
+		return w.brokerToken(answer)
+	}
+	// askEvery asks a question about every project as send's caller, who, waits until its run has
+	// stored its ending, and answers the run's id.
+	askEvery := func(t *testing.T, who string, send rlsSend) string {
+		t.Helper()
+		asked := send(t, http.MethodPost, "/api/v1/going/requests", map[string]any{"words": "What is going on, asked by " + who + "?", "project": ""})
+		if asked.Code != http.StatusCreated {
+			t.Fatalf("%s's question about every project: status=%d body=%s, want 201", who, asked.Code, asked.Body.String())
+		}
+		id := decodeBody[askedRun](t, asked).ID
+		goingFrames(t, w.database, id)
+		return id
+	}
+	// readsBack fails t unless send's caller, who, reads the run id back from its stream to its
+	// end, or, with reads false, unless it is answered as for a run nobody holds.
+	readsBack := func(t *testing.T, who string, send rlsSend, id string, reads bool) {
+		t.Helper()
+		stream := send(t, http.MethodGet, "/api/v1/going/requests/"+id+"/stream", nil)
+		if reads {
+			if stream.Code != http.StatusOK || !strings.Contains(stream.Body.String(), "event: "+contracts.GoingEventEnd) {
+				t.Errorf("%s's stream of the run %s: status=%d body=%s, want its frames to its end", who, id, stream.Code, cutBody(stream.Body.String()))
+			}
+			return
+		}
+		if code, _ := refusalOf(t, stream); stream.Code != http.StatusNotFound || code != codeGoingRequestNotFound {
+			t.Errorf("%s's stream of the run %s: status=%d body=%s, want 404 %s", who, id, stream.Code, cutBody(stream.Body.String()), codeGoingRequestNotFound)
+		}
+	}
+	// goingRowsAs is what the request store reads of the run id under a viewer whose caller is
+	// credential, while projects are private: its request, its frames and its posts.
+	goingRowsAs := func(t *testing.T, credential *model.CallerCredential, id string) [3]int {
+		t.Helper()
+		var rows [3]int
+		viewer := model.Viewer{Open: true, AnyPrivate: true, Credential: credential}
+		if err := w.deps.Store.Pool.QueryRow(store.WithViewer(ctx, viewer), `
+			select (select count(*) from going_requests where id = $1::uuid), (select count(*) from going_events where request_id = $1::uuid),
+				(select count(*) from going_request_posts where request_id = $1::uuid)`, id).Scan(&rows[0], &rows[1], &rows[2]); err != nil {
+			t.Fatalf("read the run %s under a viewer: %v", id, err)
+		}
+		return rows
+	}
+
+	t.Run("a_going_run_about_every_project_names_nothing_of_a_project_its_author_cannot_see", func(t *testing.T) {
+		// bob does not see HUSH, and alice does. Each asks about every project, and each run's model
+		// searches HUSH's word and OPEN's: alice's run finds HUSH's issue and remark, so bob's would
+		// find them too were the run's reads, on the copy of the request's context the run keeps
+		// (createGoingRequest's context.WithoutCancel), not under his viewer. bob's run's frames and
+		// posts name nothing of HUSH and VEIL, and hold OPEN's issue and remark.
+		marks := append(slices.Clone(hidden), rlsHush+"-", rlsVeil+"-")
+		bobs := askEvery(t, "bob", browserOn(rlsMember))
+		frames, posts := goingFrames(t, w.database, bobs), goingPosts(t, w.database, bobs)
+		requireNothingHidden(t, "bob's run's frames", frames, marks)
+		requireNothingHidden(t, "bob's run's posts", posts, marks)
+		requireHolds(t, "bob's run's frames", frames, open.issue)
+		requireHolds(t, "bob's run's posts", posts, open.comment)
+		alices := askEvery(t, "alice", browserOn(rlsOwner))
+		requireHolds(t, "alice's run's frames", goingFrames(t, w.database, alices), hush.issue)
+		requireHolds(t, "alice's run's posts", goingPosts(t, w.database, alices), hush.comment)
+	})
+	t.Run("a_going_request_about_every_project_is_accepted_and_read_back_by_each_credential_kind", func(t *testing.T) {
+		for _, kind := range []struct {
+			name string
+			send rlsSend
+		}{
+			{"a_person_at_a_browser", browserOn(rlsMember)},
+			{"a_broker_session", brokeredOn(brokerSession("ses_0c0c0c0c0c0c"))},
+			{"a_personal_token", bearerOn(w.personalToken(t, rlsMember))},
+			{"a_workload", bearerOn(issuer.mint(t, serviceTokenAudience))},
+		} {
+			t.Run(kind.name, func(t *testing.T) {
+				readsBack(t, kind.name, kind.send, askEvery(t, kind.name, kind.send), true)
+			})
+		}
+	})
+	t.Run("a_going_request_about_every_project_passes_only_to_its_author", func(t *testing.T) {
+		// alice's personal token asks about every project. Every other credential, a personal token
+		// of another owner and the deployment's shared token among them, is answered as for a run
+		// nobody holds, and reads neither the request nor its frames and posts under row security.
+		run := askEvery(t, "alice's personal token", bearerOn(w.personalToken(t, rlsOwner)))
+		if own := goingRowsAs(t, goingAuthorOf(t, w.database, run), run); own[0] != 1 || own[1] == 0 || own[2] == 0 {
+			t.Fatalf("alice's personal token reads [the request, its frames, its posts] of its own run %v times, want the request and some of each", own)
+		}
+		for _, other := range []struct {
+			name       string
+			send       rlsSend
+			credential *model.CallerCredential
+		}{
+			{"bob's personal token", bearerOn(w.personalToken(t, rlsMember)), &model.CallerCredential{Kind: "session", Owner: new(rlsMember)}},
+			{"the deployment's shared token", bearerOn("agent-token"), &model.CallerCredential{}},
+			{"alice at a browser", browserOn(rlsOwner), &model.CallerCredential{Kind: "user", ID: rlsOwner}},
+			{"a broker session of bob's", brokeredOn(brokerSession("ses_0d0d0d0d0d0d")), &model.CallerCredential{Kind: "session", ID: "ses_0d0d0d0d0d0d", Owner: new(rlsMember)}},
+			{"a workload", bearerOn(issuer.mint(t, serviceTokenAudience)), &model.CallerCredential{Service: new(serviceTokenSubject)}},
+		} {
+			readsBack(t, other.name, other.send, run, false)
+			if rows := goingRowsAs(t, other.credential, run); rows != [3]int{} {
+				t.Errorf("%s reads [the request, its frames, its posts] of alice's personal token's run %v times, want none", other.name, rows)
+			}
+		}
+	})
+	t.Run("a_going_run_is_read_back_only_as_SameCredential_decides", func(t *testing.T) {
+		// The architect's row (dispatch://INFRA-6168/comment/2dca33f1-dfc0-46f4-8fd2-9714d18b5017):
+		// bob at a browser and bob's personal token do not read each other's run; two broker
+		// sessions of bob's with different ids do not read each other's run; two personal tokens of
+		// bob's each read the other's run, as on main. Each reader's credential is the author its
+		// own run records, which is the caller its viewer carried.
+		type credential struct {
+			name string
+			send rlsSend
+			run  string
+		}
+		browser := &credential{name: "bob at a browser", send: browserOn(rlsMember)}
+		first := &credential{name: "bob's first personal token", send: bearerOn(w.personalToken(t, rlsMember))}
+		second := &credential{name: "bob's second personal token", send: bearerOn(w.personalToken(t, rlsMember))}
+		sessionA := &credential{name: "bob's broker session ses_0a0a0a0a0a0a", send: brokeredOn(brokerSession("ses_0a0a0a0a0a0a"))}
+		sessionB := &credential{name: "bob's broker session ses_0b0b0b0b0b0b", send: brokeredOn(brokerSession("ses_0b0b0b0b0b0b"))}
+		for _, asker := range []*credential{browser, first, second, sessionA, sessionB} {
+			asker.run = askEvery(t, asker.name, asker.send)
+		}
+		for _, pair := range []struct {
+			reader, author *credential
+			reads          bool
+		}{
+			{first, browser, false}, {browser, first, false},
+			{sessionB, sessionA, false}, {sessionA, sessionB, false},
+			{second, first, true}, {first, second, true},
+		} {
+			readsBack(t, pair.reader.name, pair.reader.send, pair.author.run, pair.reads)
+			if rows := goingRowsAs(t, goingAuthorOf(t, w.database, pair.reader.run), pair.author.run); (rows[0] == 1) != pair.reads || (rows[1] > 0) != pair.reads {
+				t.Errorf("%s reads [the request, its frames, its posts] of %s's run %v times under row security, want them read %t", pair.reader.name, pair.author.name, rows, pair.reads)
+			}
+		}
+	})
+	t.Run("the_going_author_rule_answers_as_goingRunIsTheCallers", func(t *testing.T) {
+		// Every author and caller of every credential kind, logins in another case or with white
+		// space around them, a sign that Postgres's lower() would fold and model.CanonicalLogin does
+		// not, and session ids and workloads that differ in one byte: under dispatch_app the rule's
+		// answer for a run about every project, or about a key no project holds, is
+		// goingRunIsTheCallers' for each pair; with the caller's credential '' or never set, no
+		// author passes, the viewer's person and session notwithstanding.
+		actors := []model.Actor{
+			{Kind: "user", ID: "bob"}, {Kind: "user", ID: " Bob\t"}, {Kind: "user", ID: "\u00a0BOB\u3000"},
+			{Kind: "user", ID: "kate"}, {Kind: "user", ID: "\u212aate"}, {Kind: "user", ID: "bob", Owner: new("bob")},
+			{Kind: "session", ID: "ses_a1"}, {Kind: "session", ID: "SES_A1"}, {Kind: "session", ID: " ses_a1"},
+			{Kind: "session", ID: "ses_a1", Owner: new("bob")}, {Kind: "session", ID: "ses_b2", Owner: new("bob")},
+			{Kind: "session", Owner: new("bob")}, {Kind: "session", Owner: new(" BOB\u2003")}, {Kind: "session", Owner: new("carol")},
+			{Kind: "session", Owner: new("")},
+			{Service: new("system:serviceaccount:legion:worker")}, {Service: new("system:serviceaccount:legion:Worker")},
+			{},
+		}
+		authors := make([]string, len(actors))
+		for index, actor := range actors {
+			encoded, err := json.Marshal(actor)
+			if err != nil {
+				t.Fatalf("encode %+v: %v", actor, err)
+			}
+			authors[index] = string(encoded)
+		}
+		const rule = `select array_agg(dispatch_going_request_visible($2, author::jsonb) order by at)
+			from unnest($1::text[]) with ordinality as listed (author, at)`
+		for _, project := range []string{"", rlsMissingProject} {
+			for _, caller := range actors {
+				var answers []bool
+				viewer := model.Viewer{Open: true, AnyPrivate: true, Credential: model.CallerCredentialOf(caller)}
+				if err := w.deps.Store.Pool.QueryRow(store.WithViewer(ctx, viewer), rule, authors, project).Scan(&answers); err != nil {
+					t.Fatalf("ask the going rule as %+v: %v", caller, err)
+				}
+				for index, author := range actors {
+					if want := goingRunIsTheCallers(author, caller); answers[index] != want {
+						t.Errorf("the going rule answers %t for a run about %q of %s read by %+v, want %t as goingRunIsTheCallers answers",
+							answers[index], project, authors[index], *model.CallerCredentialOf(caller), want)
+					}
+				}
+			}
+		}
+
+		// The caller's credential '' (a viewer that carries none) and never set (a connection of its
+		// own, on which no transaction set it), with the viewer's person bob and session ses_a1.
+		var answers []bool
+		if err := w.deps.Store.Pool.QueryRow(store.WithViewer(ctx, model.Viewer{Person: "bob", Session: "ses_a1", Open: true, AnyPrivate: true}),
+			rule, authors, "").Scan(&answers); err != nil {
+			t.Fatalf("ask the going rule with the credential '': %v", err)
+		}
+		if slices.Contains(answers, true) {
+			t.Errorf("with the credential '' the going rule passes the authors %v of %v, want none", answers, authors)
+		}
+		connection, err := pgx.ConnectConfig(ctx, w.database.Pool.Config().ConnConfig.Copy())
+		if err != nil {
+			t.Fatalf("open a connection of its own: %v", err)
+		}
+		defer connection.Close(ctx)
+		tx, err := connection.Begin(ctx)
+		if err != nil {
+			t.Fatalf("begin: %v", err)
+		}
+		defer tx.Rollback(ctx)
+		if _, err := tx.Exec(ctx, `select set_config('role', 'dispatch_app', true), set_config('dispatch.viewer_sees', '', true),
+			set_config('dispatch.viewer_person', 'bob', true), set_config('dispatch.viewer_open', 'true', true),
+			set_config('dispatch.viewer_session', 'ses_a1', true), set_config('dispatch.viewer_private', 'true', true)`); err != nil {
+			t.Fatalf("send every setting but the credential: %v", err)
+		}
+		var unset bool
+		if err := tx.QueryRow(ctx, `select dispatch_viewer_credential() is null, (`+rule+`)`, authors, "").Scan(&unset, &answers); err != nil {
+			t.Fatalf("ask the going rule with the credential unset: %v", err)
+		}
+		if !unset || slices.Contains(answers, true) {
+			t.Errorf("with the credential never set the reader answers null %t and the going rule passes the authors %v of %v, want null and none", unset, answers, authors)
+		}
+
+		// The rule's logins are canonical by graphcensus.CanonicalLoginSQL, the one spelling of
+		// model.CanonicalLogin in SQL, and by no other: each login it compares is that SQL, its set of
+		// white space written as the escape string that is the same text.
+		var source string
+		if err := w.database.Pool.QueryRow(ctx, `select prosrc from pg_proc where proname = 'dispatch_going_request_visible' and pronamespace = 'public'::regnamespace`).Scan(&source); err != nil {
+			t.Fatalf("read dispatch_going_request_visible: %v", err)
+		}
+		logins := []string{"coalesce($2->>'id', '')", "coalesce(caller.credential->>'id', '')", "$2->>'owner'", "caller.credential->>'owner'"}
+		for _, login := range logins {
+			spelled, raw, escaped := goingLoginSQL(t, login)
+			if !strings.Contains(source, spelled) {
+				t.Errorf("dispatch_going_request_visible does not compare %s as graphcensus.CanonicalLoginSQL spells it (%s):\n%s", login, spelled, source)
+			}
+			var same bool
+			if err := w.database.Pool.QueryRow(ctx, `select `+escaped+` = $1::text`, raw).Scan(&same); err != nil || !same {
+				t.Errorf("the escape string %s is not graphcensus' set of white space %q (%v)", escaped, raw, err)
+			}
+		}
+		if spellings := strings.Count(source, "translate("); spellings != len(logins) {
+			t.Errorf("dispatch_going_request_visible spells a login %d times, want the %d of graphcensus.CanonicalLoginSQL alone:\n%s", spellings, len(logins), source)
+		}
+	})
+}
+
+// rlsGoingAnswerer is the model of the going rows of TestDispatchRLSReadsWritesAndSearch: it
+// searches each of its queries through the run's search, reads the bodies of what each found
+// through the run's body read, which records the comments and messages among them as the run's
+// posts, and answers an item frame for each hit and a text frame of each body it read, then its
+// end, so a run's frames and posts name what its reads found and nothing else.
+type rlsGoingAnswerer struct{ queries []string }
+
+func (a rlsGoingAnswerer) Run(ctx context.Context, request going.Request, emit func(going.Event) error) error {
+	items := 0
+	for _, query := range a.queries {
+		hits, err := request.Search(ctx, query)
+		if err != nil {
+			return emit(going.Fault(contracts.GoingErrorAnswerFailed))
+		}
+		bodies, err := request.Bodies(ctx, hits)
+		if err != nil {
+			return emit(going.Fault(contracts.GoingErrorAnswerFailed))
+		}
+		for _, hit := range hits {
+			if err := emit(going.Item(hit)); err != nil {
+				return err
+			}
+			items++
+			if body, read := bodies[hit.Key()]; read {
+				if err := emit(going.Text(body)); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return emit(going.End(0, items))
+}
+
+// goingFrames waits until the going run id has stored its ending and answers every frame it holds,
+// one line each, "<name> <data>", read as the owner.
+func goingFrames(t *testing.T, database *store.Store, id string) string {
+	t.Helper()
+	return testwait.Until(t, "the going run "+id+" to store its ending", func() (string, bool) {
+		var ended bool
+		var frames string
+		if err := database.Pool.QueryRow(context.Background(), `
+			select coalesce(bool_or(name = any($2::text[])), false), coalesce(string_agg(name || ' ' || data::text, E'\n' order by sequence), '')
+			from going_events where request_id = $1::uuid
+		`, id, []string{contracts.GoingEventEnd, contracts.GoingEventError}).Scan(&ended, &frames); err != nil {
+			t.Fatalf("read the going run %s's frames: %v", id, err)
+		}
+		return frames, ended
+	})
+}
+
+// goingPosts is the id of every comment and message the going run id recorded as read for its
+// model, joined with spaces, read as the owner.
+func goingPosts(t *testing.T, database *store.Store, id string) string {
+	t.Helper()
+	var posts string
+	if err := database.Pool.QueryRow(context.Background(), `
+		select coalesce(string_agg(coalesce(comment_id::text, message_id::text), ' '), '') from going_request_posts where request_id = $1::uuid
+	`, id).Scan(&posts); err != nil {
+		t.Fatalf("read the going run %s's posts: %v", id, err)
+	}
+	return posts
+}
+
+// goingAuthorOf is the caller that asked the going run id as its row records it (the actor the
+// POST records, model.Actor.Recorded), which is the credential the caller's viewer carried.
+func goingAuthorOf(t *testing.T, database *store.Store, id string) *model.CallerCredential {
+	t.Helper()
+	var author []byte
+	if err := database.Pool.QueryRow(context.Background(), `select author from going_requests where id = $1::uuid`, id).Scan(&author); err != nil {
+		t.Fatalf("read the author of the going run %s: %v", id, err)
+	}
+	var actor model.Actor
+	if err := json.Unmarshal(author, &actor); err != nil {
+		t.Fatalf("decode the author %s of the going run %s: %v", author, id, err)
+	}
+	return model.CallerCredentialOf(actor)
+}
+
+// goingLoginSQL is graphcensus.CanonicalLoginSQL over login as the migration's going rule spells
+// it (spelled): the same SQL, its set of white space - characters a source file cannot show -
+// written as the escape string escaped, each character as \uXXXX in E'...', where graphcensus
+// writes the string raw.
+func goingLoginSQL(t *testing.T, login string) (spelled, raw, escaped string) {
+	t.Helper()
+	rendered := graphcensus.CanonicalLoginSQL(login)
+	head := "translate(btrim(" + login + ", '"
+	rest, found := strings.CutPrefix(rendered, head)
+	end := strings.IndexByte(rest, '\'')
+	if !found || end < 0 {
+		t.Fatalf("graphcensus.CanonicalLoginSQL(%q) is %q, which does not open with %q and a string literal", login, rendered, head)
+	}
+	raw = rest[:end]
+	var spelling strings.Builder
+	spelling.WriteString("E'")
+	for _, r := range raw {
+		if r > 0xFFFF {
+			fmt.Fprintf(&spelling, `\U%08X`, r)
+		} else {
+			fmt.Fprintf(&spelling, `\u%04X`, r)
+		}
+	}
+	spelling.WriteString("'")
+	escaped = spelling.String()
+	return strings.TrimSuffix(head, "'") + escaped + rest[end+1:], raw, escaped
 }

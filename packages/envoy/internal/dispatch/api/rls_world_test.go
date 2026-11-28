@@ -141,6 +141,10 @@ type rlsServerConfig struct {
 	// request store is opened from a traced store on database (storetest.TracedStore), and the
 	// system store stays database itself.
 	requestTracer pgx.QueryTracer
+	// answerer is Deps.Answerer, the model a going run asks; nil is a deployment with none.
+	answerer Answerer
+	// oidc verifies a workload's service-account token (Deps.OIDC); nil admits none.
+	oidc ServiceTokenVerifier
 }
 
 // rlsServer is one test server and what it was built of.
@@ -206,7 +210,7 @@ func newRLSServer(t *testing.T, database *store.Store, config rlsServerConfig) *
 		input.System = config.system
 	}
 	broker := events.NewBroker()
-	documents := docs.New(docs.Deps{Store: database, Request: input.Store, Events: broker, ServerURL: testServerURL, Settle: 20 * time.Millisecond, Identity: headerIdentity(database)})
+	documents := docs.New(docs.Deps{Store: database, Request: input.Store, Events: broker, Origins: testOrigins, Settle: 20 * time.Millisecond, Identity: headerIdentity(database)})
 	t.Cleanup(func() {
 		if err := documents.Shutdown(context.Background()); err != nil {
 			t.Errorf("shut the document service down: %v", err)
@@ -217,7 +221,7 @@ func newRLSServer(t *testing.T, database *store.Store, config rlsServerConfig) *
 	input.ServerURL = testServerURL
 	input.Docs = documents
 	input.Events = broker
-	input.SpecForm = specFormOn(t, "", testServerURL, documents)
+	input.SpecForm = specFormOn(t, "", testOrigins, documents)
 	input.AgentPublisher = NewAgentPublishRecorder()
 	input.ListenerTakeoverWindow = testTakeoverWindow
 	input.HorizonStallAfter = horizontest.StallWarning
@@ -227,6 +231,7 @@ func newRLSServer(t *testing.T, database *store.Store, config rlsServerConfig) *
 	input.AgentStream = config.agentStream
 	input.EnvoyURL, input.EnvoyAccountTokenFile = config.envoyURL, testEnvoyAccountTokenFile(t, config.envoyURL)
 	input.App, input.GitHubAPIBase = config.app, config.githubAPIBase
+	input.Answerer, input.OIDC = config.answerer, config.oidc
 	input.ParentStatusRule = ParentStatusRule{on: config.parentStatusRule}
 	if config.broker != nil {
 		input.BrokerTokens = rlsBrokerVerifier(t, database, config.broker)

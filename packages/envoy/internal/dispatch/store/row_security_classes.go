@@ -84,7 +84,10 @@ type RowSecurityTable struct {
 // The reasons the class list of plan D4 gives, shared by every table of a class whose row it
 // states no more of.
 const (
-	reasonOwnProject      = "its own project column, through dispatch_sees_project"
+	reasonOwnProject    = "its own project column, through dispatch_sees_project"
+	reasonGoingRequests = "its own project column through dispatch_going_request_visible: a question about a project by the project rule, " +
+		"and one about every project ('') or about a key no project holds by its own author alone, the viewer's caller " +
+		"(dispatch_viewer_credential) compared as model.Actor.SameCredential compares it"
 	reasonThroughIssue    = "the issue it names, under the row security of issues"
 	reasonIssueOrDocument = "the issue when issue_key is set, else the document it names"
 	reasonThroughDocument = "the document (artifacts) it names, under the row security of artifacts"
@@ -131,7 +134,7 @@ var RowSecurityClasses = map[string]RowSecurityTable{
 	"legion_current":            {RowSecurityProject, reasonOwnProject},
 	"legion_event_cursors":      {RowSecurityProject, reasonOwnProject},
 	"legion_event_parts":        {RowSecurityProject, reasonOwnProject},
-	"going_requests":            {RowSecurityProject, reasonOwnProject},
+	"going_requests":            {RowSecurityProject, reasonGoingRequests},
 	"search_text_versions":      {RowSecurityProject, reasonOwnProject},
 	"user_threads":              {RowSecurityProject, reasonOwnProject},
 

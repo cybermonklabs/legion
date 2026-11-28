@@ -819,6 +819,20 @@ func TestRequestPoolRunsAsNoBypassRLSRoleAndFailsClosed(t *testing.T) {
 				}
 			}
 		}
+		// The settings statement's sixth setting (plan D2): a viewer's caller reaches
+		// dispatch_viewer_credential as its JSON object, the owner and the workload left out where
+		// they are unset, and a viewer that carries none reads null.
+		withCaller := seesPublic
+		withCaller.Credential = &model.CallerCredential{Kind: "session", Owner: new("carol@example.com")}
+		var sent bool
+		if err := request.QueryRow(WithViewer(ctx, withCaller), `select dispatch_viewer_credential() = $1::jsonb`,
+			`{"kind": "session", "id": "", "owner": "carol@example.com"}`).Scan(&sent); err != nil || !sent {
+			t.Errorf("a viewer carrying a personal token's caller reads dispatch_viewer_credential() as that caller %t (%v), want true", sent, err)
+		}
+		var none bool
+		if err := request.QueryRow(WithViewer(ctx, seesPublic), `select dispatch_viewer_credential() is null`).Scan(&none); err != nil || !none {
+			t.Errorf("a viewer carrying no caller reads dispatch_viewer_credential() as null %t (%v), want true", none, err)
+		}
 	})
 
 	t.Run("read_side_by_side_reads_under_the_viewer", func(t *testing.T) {

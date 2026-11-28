@@ -806,7 +806,7 @@ func TestGoingRequestGivesItsRunAConnectionMarkOfItsOwn(t *testing.T) {
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("X-Dispatch-User", "alice")
 	response := httptest.NewRecorder()
-	rig.server.createGoingRequest(response, request)
+	viewed(rig.server, rig.server.createGoingRequest)(response, request)
 	if response.Code != http.StatusCreated {
 		t.Fatalf("ask: status=%d body=%s", response.Code, response.Body.String())
 	}

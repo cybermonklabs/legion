@@ -56,19 +56,21 @@ package api
 // one CI run of one project, so it writes that project's results and nothing of any other
 // project, private or not (routeDecl.ResultsScope). That limit is the results token's write
 // rule alone, and no rule of what any credential sees. Each resolver reads the visibility of the
-// target's project in the statement that reads that project, and the check passes it to the test. A
-// target of a private project that the credential does not name gets the refusal of a target
-// that resolves to nothing: an object that the caller cannot see answers as one that does not
-// exist. A target that resolves to no project at all, or to nothing at all — no such row, or an
-// id Postgres will not read as a uuid — is refused, so the check fails closed. Each resolver sends
-// Postgres the value the prefix layer resolved, the one the handler behind it sends too: an id
-// written as a unique prefix is the whole id by the time either reads it, and anything else is
-// the path value as written (resolveIDPrefixes, which register wraps outside this check for
-// exactly that reason). So the parser that decides what this check resolved is the parser the
-// handler then addresses its row by, and the two cannot disagree about which object a path
-// names: Go's uuid.Parse refuses spellings Postgres accepts (a hyphen after any group of four
-// digits), and a check that resolved nothing where the handler resolves a row would be a write
-// nothing judged.
+// target's project in the statement that reads that project, and the check passes it to the test.
+// Each reads as the owner (ownerProject), and answers a target of a project the request's viewer
+// does not see as a target that resolves to nothing, so it tells a hidden target from a missing
+// one only to answer both alike. A target of a private project that the credential does not name
+// gets the refusal of a target that resolves to nothing too: an object that the caller cannot see
+// answers as one that does not exist. A target that resolves to no project at all, or to nothing
+// at all — no such row, or an id Postgres will not read as a uuid — is refused, so the check fails
+// closed. Each resolver sends Postgres the value the prefix layer resolved, the one the handler
+// behind it sends too: an id written as a unique prefix is the whole id by the time either reads
+// it, and anything else is the path value as written (resolveIDPrefixes, which register wraps
+// outside this check for exactly that reason). So the parser that decides what this check
+// resolved is the parser the handler then addresses its row by, and the two cannot disagree about
+// which object a path names: Go's uuid.Parse refuses spellings Postgres accepts (a hyphen after
+// any group of four digits), and a check that resolved nothing where the handler resolves a row
+// would be a write nothing judged.
 //
 // Failing closed does not hide which ids exist, and does not claim to. A target of another
 // project that the credential covers reaches its handler. A target that resolves to nothing gets
@@ -102,6 +104,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const (
@@ -216,28 +219,33 @@ func (s *server) projectOfIssue(ctx context.Context, q queryer, r *http.Request)
 }
 
 // issueProject reads the project of the issue key and whether that project is private, in one
-// statement. An empty project with no error means that no issue has the key (scanProjectKey). It
-// serves the pre-handler check of an issue's address (projectOfIssue), the results routes' check
-// of a check's issue (checkIssueProject), a status change's check of its named issue under its
-// locks (planStatusChangeUnderLocks), and the reads under the locks of a parent
-// (validateIssueParent) and of a blocked_by target (writeBlockedBy). A write check that needs more
-// of the issue's row reads the project and its visibility in a statement of its own, as a
-// create's read of its parent under its locks does (readCreateParent).
+// statement (ownerProject). An empty project with no error means that no issue has the key, or
+// that the request's viewer does not see its project. It serves the pre-handler check of an
+// issue's address (projectOfIssue), the results routes' check of a check's issue
+// (checkIssueProject), a status change's check of its named issue under its locks
+// (planStatusChangeUnderLocks), and the reads under the locks of a parent (validateIssueParent)
+// and of a blocked_by target (writeBlockedBy). A write check that needs more of the issue's row
+// reads the project and its visibility in a statement of its own, as a create's read of its
+// parent under its locks does (readCreateParent).
 func issueProject(ctx context.Context, q queryer, key string) (project string, private bool, err error) {
-	return scanProjectKey(q.QueryRow(ctx, `
+	return ownerProject(ctx, q, `
 		select i.project_key, p.visibility = 'private'
 		from issues i
 		join projects p on p.key = i.project_key
 		where i.key = $1
-	`, key))
+	`, key)
 }
+
+// projectRow reads a project's own key and its visibility: the project of a project, which is
+// itself, and a key no project has resolves to none.
+const projectRow = `select key, visibility = 'private' from projects where key = $1`
 
 // projectOfProject is the one-row read the other resolvers make, against the projects table
 // itself: a project's own key is the project it belongs to, and a key no project has resolves
 // to none. It reads the key and the visibility alone rather than going through loadProject, whose
 // 404 this would only have to undo.
 func (s *server) projectOfProject(ctx context.Context, q queryer, r *http.Request) (string, bool, error) {
-	return scanProjectKey(q.QueryRow(ctx, `select key, visibility = 'private' from projects where key = $1`, r.PathValue("key")))
+	return ownerProject(ctx, q, projectRow, r.PathValue("key"))
 }
 
 // projectOfArtifact reads the project_key every artifact carries (docs.ArtifactColumns), which is
@@ -245,34 +253,34 @@ func (s *server) projectOfProject(ctx context.Context, q queryer, r *http.Reques
 // artifact carries none, so it resolves to no project and a project-scoped caller is refused
 // it.
 func (s *server) projectOfArtifact(ctx context.Context, q queryer, r *http.Request) (string, bool, error) {
-	return scanProjectKey(q.QueryRow(ctx, `
+	return ownerProject(ctx, q, `
 		select coalesce(a.project_key, ''), coalesce(p.visibility = 'private', false)
 		from artifacts a
 		left join projects p on p.key = a.project_key
 		where a.id = $1
-	`, r.PathValue("id")))
+	`, r.PathValue("id"))
 }
 
 // projectOfAsk resolves an ask's owner project and visibility through askedOfPersonJoins. An ask
 // belongs to an issue or a document, and takes that owner's project.
 func (s *server) projectOfAsk(ctx context.Context, q queryer, r *http.Request) (string, bool, error) {
-	return scanProjectKey(q.QueryRow(ctx, `
+	return ownerProject(ctx, q, `
 		select coalesce(i.project_key, ar.project_key, ''), coalesce(p.visibility = 'private', false)
 		from asks a`+askedOfPersonJoins+`
 		where a.id = $1
-	`, r.PathValue("id")))
+	`, r.PathValue("id"))
 }
 
 // projectOfComment is one hop to the comment's issue or document, since the comments table holds
 // no project of its own (store/migrations/0001_init.up.sql, 0009_project_artifacts.up.sql).
 func (s *server) projectOfComment(ctx context.Context, q queryer, r *http.Request) (string, bool, error) {
-	return scanProjectKey(q.QueryRow(ctx, `
+	return ownerProject(ctx, q, `
 		select coalesce(i.project_key, ar.project_key, ''), coalesce(p.visibility = 'private', false)
 		from comments c
 		left join issues i on i.key = c.issue_key
 		left join artifacts ar on ar.id = c.artifact_id`+ownerProjectJoin+`
 		where c.id = $1
-	`, r.PathValue("id")))
+	`, r.PathValue("id"))
 }
 
 // projectOfMessage is the same one hop for a message, which hangs from an issue or from nothing
@@ -280,13 +288,13 @@ func (s *server) projectOfComment(ctx context.Context, q queryer, r *http.Reques
 // to none here, and the two routes a session answers its own delivery on are classed
 // scopeSession rather than this.
 func (s *server) projectOfMessage(ctx context.Context, q queryer, r *http.Request) (string, bool, error) {
-	return scanProjectKey(q.QueryRow(ctx, `
+	return ownerProject(ctx, q, `
 		select coalesce(i.project_key, ''), coalesce(p.visibility = 'private', false)
 		from messages m
 		left join issues i on i.key = m.issue_key
 		left join projects p on p.key = i.project_key
 		where m.id = $1
-	`, r.PathValue("id")))
+	`, r.PathValue("id"))
 }
 
 // projectOfCheckResult is one hop to the project of the issue the result was recorded on,
@@ -297,18 +305,19 @@ func (s *server) projectOfMessage(ctx context.Context, q queryer, r *http.Reques
 // project, so a retraction asks access.CredentialCovers about a check of another project itself
 // (retractCheckResult), as the record route does (readResultRequest).
 func (s *server) projectOfCheckResult(ctx context.Context, q queryer, r *http.Request) (string, bool, error) {
-	return scanProjectKey(q.QueryRow(ctx, `
+	return ownerProject(ctx, q, `
 		select coalesce(i.project_key, ''), coalesce(p.visibility = 'private', false)
 		from check_results c
 		left join issues i on i.key = c.issue_key
 		left join projects p on p.key = i.project_key
 		where c.id = $1
-	`, r.PathValue("id")))
+	`, r.PathValue("id"))
 }
 
 // checkIssueProject reads the project of a check's issue, checkIssue, and whether that project is
-// private, for a caller whose credential names one project, caller. An issue with no row resolves
-// to no project and is refused, failing closed as the pre-handler check does.
+// private, for a caller whose credential names one project, caller. An issue with no row, or of a
+// project the request's viewer does not see, resolves to no project and is refused, failing
+// closed as the pre-handler check does.
 func checkIssueProject(ctx context.Context, q queryer, caller, checkIssue string) (string, bool, error) {
 	project, private, err := issueProject(ctx, q, checkIssue)
 	if err != nil {
@@ -321,18 +330,35 @@ func checkIssueProject(ctx context.Context, q queryer, caller, checkIssue string
 	return project, private, nil
 }
 
-// projectVisibility reads whether the project key is private, and whether any project has that
-// key: the one-statement read of a write whose project its body names (createIssue,
-// createGoingRequest).
+// projectVisibility reads whether the project key is private, and whether any project the
+// request's viewer sees has that key (ownerProject): the one-statement read of a write whose
+// project its body names (createIssue, createGoingRequest).
 func projectVisibility(ctx context.Context, q queryer, key string) (private, found bool, err error) {
-	err = q.QueryRow(ctx, `select visibility = 'private' from projects where key = $1`, key).Scan(&private)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return false, false, nil
+	project, private, err := ownerProject(ctx, q, projectRow, key)
+	return private, project != "", err
+}
+
+// ownerProject reads, with statement and its one argument, the project a write's target belongs
+// to and whether that project is private, as the owner (store.AsOwner, in q's transaction or in one
+// of its own on a pool), and answers a project that the request's viewer does not see (viewerSees)
+// as no project: every resolver tells a hidden target from a missing one only to answer both alike
+// (spec v7 R3, plan D5). A target that does not resolve - no such row, or a value Postgres will not
+// read as a uuid (unaddressed) - is no project either, rather than an error.
+func ownerProject(ctx context.Context, q queryer, statement, arg string) (project string, private bool, err error) {
+	err = store.InTransaction(ctx, q, func(tx pgx.Tx) error {
+		return store.AsOwner(ctx, tx, func(tx pgx.Tx) error {
+			return tx.QueryRow(ctx, statement, arg).Scan(&project, &private)
+		})
+	})
+	switch {
+	case unaddressed(err):
+		return "", false, nil
+	case err != nil:
+		return "", false, err
+	case !viewerSees(ctx, project, private):
+		return "", false, nil
 	}
-	if err != nil {
-		return false, false, err
-	}
-	return private, true, nil
+	return project, private, nil
 }
 
 // scanProjectKey reads a resolver's two columns, the project and whether it is private, answering

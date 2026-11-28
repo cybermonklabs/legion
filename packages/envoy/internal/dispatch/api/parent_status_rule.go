@@ -9,7 +9,6 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -74,8 +73,8 @@ type issueWriter struct {
 	// callerProject is the one project the request's credential names (callerProject), empty
 	// for a credential that names none and for the fix. A PATCH (writeIssue) and a status change
 	// (planStatusChangeUnderLocks) ask access.CredentialCovers about each issue of another
-	// project they write with it, and R24's conflict and the open-child check leave out of
-	// their answers each issue of a private project that the credential does not name
+	// project they write with it. R24's conflict and the open-child check leave out of their
+	// answers each issue that the request's viewer does not see, whatever the credential lists
 	// (seenConflictIssues, seenForeignChildren).
 	callerProject string
 	// human is true only for a request that presents no token and that the browser identity
@@ -243,7 +242,7 @@ type ruleIssue struct {
 
 // issueWriteRow is an issue's row as the builder of a plan reads it to fill in its steps. project
 // is the project the issue belongs to, and private whether that project is private, which a status
-// change asks access.CredentialCovers about (planStatusChangeUnderLocks).
+// change asks the viewer's sight and access.CredentialCovers about (planStatusChangeUnderLocks).
 type issueWriteRow struct {
 	key, title, status, project string
 	parent                      *string
@@ -309,7 +308,7 @@ func (s *server) refuseIssueWritePlan(ctx context.Context, q pgx.Tx, writer issu
 	if plan.unjudged {
 		return nil, nil
 	}
-	return parentStatusConflictOf(ctx, q, plan, writer.callerProject)
+	return parentStatusConflictOf(ctx, q, plan)
 }
 
 // writesStatus reports whether a step of the plan writes status.
@@ -338,9 +337,10 @@ type plannedIssue struct {
 // changes no pair reads nothing. Every writer of a pair holds the parent's owner lock, so two
 // writes of one pair are judged one after the other. The issues are listed in the order of the
 // steps, a parent before the children, and the children in the order of their numbers. The rule
-// judges every pair, an issue that caller, the one project the request's credential names, cannot
-// see included. The answer leaves out each such issue (seenConflictIssues).
-func parentStatusConflictOf(ctx context.Context, q pgx.Tx, plan issueWritePlan, caller string) (*parentStatusConflict, error) {
+// judges every pair, an issue that the request's viewer does not see included, so it reads the
+// issues as the owner (store.AsOwner, in q). The answer leaves out each issue the viewer does not
+// see (seenConflictIssues).
+func parentStatusConflictOf(ctx context.Context, q pgx.Tx, plan issueWritePlan) (*parentStatusConflict, error) {
 	var judged []issueWriteStep
 	var parentsOfChildren []string
 	for _, step := range plan.steps {
@@ -356,22 +356,25 @@ func parentStatusConflictOf(ctx context.Context, q pgx.Tx, plan issueWritePlan, 
 		return nil, nil
 	}
 	keys := issueWriteLocks(judged)
-	rows, err := q.Query(ctx, `
-		select i.key, i.title, i.status, i.parent_key, i.project_key, p.visibility = 'private'
-		from issues i
-		join projects p on p.key = i.project_key
-		where i.key = any($1) or i.parent_key = any($2)
-		order by i.project_key, i.number
-	`, keys, parentsOfChildren)
-	if err != nil {
-		return nil, fmt.Errorf("read the issues of a write's parent-status pairs: %w", err)
-	}
-	read, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (*plannedIssue, error) {
-		var issue plannedIssue
-		err := row.Scan(&issue.key, &issue.title, &issue.status, &issue.parent, &issue.project, &issue.private)
-		return &issue, err
-	})
-	if err != nil {
+	var read []*plannedIssue
+	if err := store.AsOwner(ctx, q, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `
+			select i.key, i.title, i.status, i.parent_key, i.project_key, p.visibility = 'private'
+			from issues i
+			join projects p on p.key = i.project_key
+			where i.key = any($1) or i.parent_key = any($2)
+			order by i.project_key, i.number
+		`, keys, parentsOfChildren)
+		if err != nil {
+			return err
+		}
+		read, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (*plannedIssue, error) {
+			var issue plannedIssue
+			err := row.Scan(&issue.key, &issue.title, &issue.status, &issue.parent, &issue.project, &issue.private)
+			return &issue, err
+		})
+		return err
+	}); err != nil {
 		return nil, fmt.Errorf("read the issues of a write's parent-status pairs: %w", err)
 	}
 	issues := make(map[string]*plannedIssue, len(read))
@@ -423,70 +426,80 @@ func parentStatusConflictOf(ctx context.Context, q pgx.Tx, plan issueWritePlan, 
 	if len(conflict.issues) == 0 {
 		return nil, nil
 	}
-	conflict.issues = seenConflictIssues(conflict.issues, caller)
+	conflict.issues = seenConflictIssues(ctx, conflict.issues)
 	return conflict, nil
 }
 
-// seenConflictIssues is issues without each issue of a private project that caller, the one
-// project the request's credential names, does not name (seenBy). A caller whose credential names
-// no project sees each issue. The rule has judged every pair already, so a conflict refuses the
-// write whatever this leaves, and its list can be empty. Every builder of a conflict that can list
-// such an issue answers through here (parentStatusConflictOf, openChildrenOfAClose): the parent of
-// a new issue (createParentConflict) is one that the create's read of its parent already covered.
-func seenConflictIssues(issues []parentStatusConflictIssue, caller string) []parentStatusConflictIssue {
-	if caller == "" {
-		return issues
-	}
-	return seenBy(caller, issues, func(issue parentStatusConflictIssue) (string, bool) { return issue.project, issue.private })
+// seenConflictIssues is issues without each issue that the request's viewer does not see
+// (seenBy). The rule has judged every pair already, so a conflict refuses the write whatever this
+// leaves, and its list can be empty. Every builder of a conflict that can list such an issue
+// answers through here (parentStatusConflictOf, openChildrenOfAClose): the parent of a new issue
+// (createParentConflict) is one that the create's read of its parent already covered.
+func seenConflictIssues(ctx context.Context, issues []parentStatusConflictIssue) []parentStatusConflictIssue {
+	return seenBy(ctx, issues, func(issue parentStatusConflictIssue) (string, bool) { return issue.project, issue.private })
 }
 
-// seenBy is items without each item of a private project that caller, the one project a
-// request's credential names, does not name (access.CredentialCovers), projectOf reading an item's
-// project and whether that project is private. An answer that can name an issue of such a project
+// seenBy is items without each item of a project that the request's viewer does not see
+// (viewerSees), whatever the request's credential lists, projectOf reading an item's project and
+// whether that project is private. An answer that can name an issue the viewer does not see
 // leaves it out through here: the issues of a 409 PARENT_STATUS_CONFLICT (seenConflictIssues), the
-// children of a 409 FOREIGN_CHILD_OPEN (seenForeignChildren), and the checks that a result's
-// check value matches (resolveCheck). Each caller answers a caller that names no project, "",
-// before it calls this, since such a caller sees every item.
-func seenBy[T any](caller string, items []T, projectOf func(T) (string, bool)) []T {
+// children of a 409 FOREIGN_CHILD_OPEN (seenForeignChildren), and the checks that a result's check
+// value matches (resolveCheck).
+func seenBy[T any](ctx context.Context, items []T, projectOf func(T) (string, bool)) []T {
 	seen := make([]T, 0, len(items))
 	for _, item := range items {
-		if project, private := projectOf(item); access.CredentialCovers(access.Credential{Listed: []string{caller}}, project, private) {
+		if project, private := projectOf(item); viewerSees(ctx, project, private) {
 			seen = append(seen, item)
 		}
 	}
 	return seen
 }
 
+// viewerSees reports whether the request's viewer (store.ViewerFrom) sees project, private whether
+// that project is private, by the project rule every policy holds (plan D4): the viewer's Sees
+// names it, or the viewer is open and the project public. A context that carries no viewer is the
+// server's own work, which reads every row as the owner does.
+func viewerSees(ctx context.Context, project string, private bool) bool {
+	viewer, ok := store.ViewerFrom(ctx)
+	if !ok {
+		return true
+	}
+	return viewer.All || slices.Contains(viewer.Sees, project) || (viewer.Open && !private)
+}
+
 // openChildrenOfAClose is the second read of a close with the rule on: the children of key
 // that are not done, read in the close's write phase after its own update of key's row. A create
 // under key holds no owner lock of key, so the close's first check cannot see a child whose create
 // has not committed. The create's share lock of key's row makes the close's update wait for that
-// commit, so this read, the statement after the update, sees the child. caller is the one project
-// the request's credential names, empty for one that names none: the answer leaves out each child
-// that caller cannot see (seenConflictIssues).
-func openChildrenOfAClose(ctx context.Context, tx pgx.Tx, key, caller string) (*parentStatusConflict, error) {
-	rows, err := tx.Query(ctx, `
-		select i.key, i.title, i.status, i.project_key, p.visibility = 'private'
-		from issues i
-		join projects p on p.key = i.project_key
-		where i.parent_key = $1 and i.status <> 'done'
-		order by i.project_key, i.number
-	`, key)
-	if err != nil {
-		return nil, fmt.Errorf("read the open children of a close: %w", err)
-	}
-	children, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (parentStatusConflictIssue, error) {
-		child := parentStatusConflictIssue{Relation: relationChild, of: key, reason: childReason("done")}
-		err := row.Scan(&child.Key, &child.Title, &child.Status, &child.project, &child.private)
-		return child, err
-	})
-	if err != nil {
+// commit, so this read, the statement after the update, sees the child. It reads every child as
+// the owner (store.AsOwner, in tx), a child the request's viewer does not see included, and the
+// answer leaves out each such child (seenConflictIssues).
+func openChildrenOfAClose(ctx context.Context, tx pgx.Tx, key string) (*parentStatusConflict, error) {
+	var children []parentStatusConflictIssue
+	if err := store.AsOwner(ctx, tx, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `
+			select i.key, i.title, i.status, i.project_key, p.visibility = 'private'
+			from issues i
+			join projects p on p.key = i.project_key
+			where i.parent_key = $1 and i.status <> 'done'
+			order by i.project_key, i.number
+		`, key)
+		if err != nil {
+			return err
+		}
+		children, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (parentStatusConflictIssue, error) {
+			child := parentStatusConflictIssue{Relation: relationChild, of: key, reason: childReason("done")}
+			err := row.Scan(&child.Key, &child.Title, &child.Status, &child.project, &child.private)
+			return child, err
+		})
+		return err
+	}); err != nil {
 		return nil, fmt.Errorf("read the open children of a close: %w", err)
 	}
 	if len(children) == 0 {
 		return nil, nil
 	}
-	return &parentStatusConflict{issues: seenConflictIssues(children, caller)}, nil
+	return &parentStatusConflict{issues: seenConflictIssues(ctx, children)}, nil
 }
 
 // createParentConflict is the conflict of a new issue, which is in triage, with a parent in

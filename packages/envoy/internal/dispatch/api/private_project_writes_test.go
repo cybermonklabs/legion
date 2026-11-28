@@ -32,10 +32,13 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -662,6 +665,15 @@ func TestAResultOnAPrivateProjectsCheckAnswersAsAMissingCheckToAnotherProjectsTo
 //   - unlink_children over a private child: the parent moves and the child stays under it.
 //
 // The token that names the private project moves or unlinks that issue in the same call.
+//
+// Three rows hold plan D5's events a permitted write appends on a parent the caller does not see
+// (the architect's three conditions, dispatch://INFRA-6168/comment/a4ee2301-e1c2-4ad5-8eda-6103a5776e70,
+// read as dispatch://INFRA-6168/comment/3b7c4d47-5300-4551-b0b4-eaf5aeec1d03): the token's status
+// change of an issue under a private parent, which appends child.status on that parent, and its
+// reparent of such an issue out from under it, which appends child.removed on it, each succeed,
+// store the event as the owner with only what the write puts there, and neither answer nor publish
+// it, and only the parent's viewers read it; a person at a browser who does not see a private
+// issue cannot put an issue under it, and is answered as for a parent no issue holds.
 func TestAStatusChangeLeavesOutAPrivateProjectsIssue(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{})
@@ -706,6 +718,17 @@ func TestAStatusChangeLeavesOutAPrivateProjectsIssue(t *testing.T) {
 			dryRun: http.StatusOK,
 		},
 	}
+	// heard is an issue of the token's own project under a private parent, for the row of the
+	// child.status event the parent hears; left is another, for the row of the child.removed event
+	// its parent hears when the token moves it under home, an issue of the token's own project.
+	heard := above("Started under a private parent that hears it")
+	left := above("Moved out from under a private parent")
+	home := rig.issue(t, brokerTestProject, "The new parent of an issue moved out from under a private parent", nil)
+	// stray and strayToo are issues of the token's own project that a person who does not see the
+	// private project puts under the private issue hidden and under a key no issue holds.
+	stray := rig.issue(t, brokerTestProject, "Put under a private parent by a person who does not see it", nil)
+	strayToo := rig.issue(t, brokerTestProject, "Put under a missing parent by the same person", nil)
+	hidden := rig.issue(t, privateTestProject, "A private parent a person does not see", nil)
 	rig.makePrivate(t)
 	cases[0].own, cases[0].private, cases[0].moved = [2]string{"in_progress", cases[0].scoped.private}, [2]string{model.IssueStatusTriage, ""}, [2]string{"in_progress", ""}
 	cases[1].own, cases[1].private, cases[1].moved = [2]string{"todo", ""}, [2]string{model.IssueStatusTriage, cases[1].scoped.own}, [2]string{"todo", cases[1].named.own}
@@ -785,6 +808,156 @@ func TestAStatusChangeLeavesOutAPrivateProjectsIssue(t *testing.T) {
 			checker.requireIssue(t, named.private, test.moved[0], test.moved[1])
 		})
 	}
+	// lastEvent is the id of the newest event of the log, read as the owner.
+	lastEvent := func(t *testing.T) int64 {
+		t.Helper()
+		var id int64
+		if err := rig.database.Pool.QueryRow(context.Background(), `select coalesce(max(id), 0) from events`).Scan(&id); err != nil {
+			t.Fatalf("read the newest event: %v", err)
+		}
+		return id
+	}
+	// statusOf is the status of the issue key, read as the owner.
+	statusOf := func(t *testing.T, key string) string {
+		t.Helper()
+		var status string
+		if err := rig.database.Pool.QueryRow(context.Background(), `select status from issues where key = $1`, key).Scan(&status); err != nil {
+			t.Fatalf("read the status of %s: %v", key, err)
+		}
+		return status
+	}
+	// parentHears holds the three conditions for the event eventType that write, the token's write
+	// of child, appends on parent, a private issue the token does not see. (1) The one event the
+	// write stores on parent, read as the owner, is eventType with exactly payload, and its actor
+	// is the caller, the token's session, as the actor of the write's own event of child is; and no
+	// event the request publishes is parent's. (2) The answer holds neither parent's title nor an
+	// event of it, and names its key only in child's own parent field; the token's read of parent's
+	// events answers what a missing issue's answers; and the token's read of the event log since
+	// the write holds child's events and none of parent's. (3) The write succeeds, and the person,
+	// who sees the private project, reads the event among parent's events.
+	parentHears := func(t *testing.T, child, parent, parentTitle, eventType string, payload map[string]any, write func() *httptest.ResponseRecorder) {
+		t.Helper()
+		ctx := context.Background()
+		before := lastEvent(t)
+		published, unsubscribe := rig.deps.Events.Subscribe()
+		defer unsubscribe()
+		answer := write()
+		requireTaken(t, "the token's write of "+child, answer, http.StatusOK)
+
+		wanted, err := json.Marshal(payload)
+		if err != nil {
+			t.Fatalf("encode the payload %v: %v", payload, err)
+		}
+		var stored, exact int
+		var actor []byte
+		if err := rig.database.Pool.QueryRow(ctx, `
+			select count(*), count(*) filter (where p.type = $3 and p.payload = $4::jsonb and p.actor = (
+				select c.actor from events c where c.issue_key = $5 and c.id > $2 order by c.id limit 1)),
+				coalesce((select c.actor from events c where c.issue_key = $5 and c.id > $2 order by c.id limit 1), 'null')::text
+			from events p where p.issue_key = $1 and p.id > $2
+		`, parent, before, eventType, string(wanted), child).Scan(&stored, &exact, &actor); err != nil {
+			t.Fatalf("read the events the write stored on %s: %v", parent, err)
+		}
+		if stored != 1 || exact != 1 {
+			t.Errorf("the write stored %d events on %s, %d of them %s with exactly %s and the actor of its own event of %s, want one",
+				stored, parent, exact, eventType, wanted, child)
+		}
+		var caller model.Actor
+		if err := json.Unmarshal(actor, &caller); err != nil || caller.Kind != "session" || caller.ID != brokerTestSession {
+			t.Errorf("the write's own event of %s carries the actor %s (%v), want the token's session %s", child, actor, err, brokerTestSession)
+		}
+		ownPublished := false
+		for drained := false; !drained; {
+			select {
+			case event, open := <-published:
+				if !open || event.Type == "" {
+					drained = true
+					continue
+				}
+				if event.IssueKey != nil && *event.IssueKey == parent {
+					t.Errorf("the request published %s of %s, an issue the token does not see", event.Type, parent)
+				}
+				if event.IssueKey != nil && *event.IssueKey == child {
+					ownPublished = true
+				}
+			default:
+				drained = true
+			}
+		}
+		if !ownPublished {
+			t.Errorf("the request published no event of %s, so what it published proves nothing", child)
+		}
+
+		body := answer.Body.String()
+		if strings.Contains(body, parentTitle) || strings.Contains(body, eventType) {
+			t.Errorf("the answer names %s's title or its %s event: %s", parent, eventType, body)
+		}
+		named := len(regexp.MustCompile(regexp.QuoteMeta(parent)+`(?:[^0-9]|$)`).FindAllStringIndex(body, -1))
+		if inParentField := strings.Count(body, `"parent":"`+parent+`"`); named != inParentField {
+			t.Errorf("the answer names %s %d times, %d of them in %s's own parent field, want it nowhere else: %s", parent, named, inParentField, child, body)
+		}
+		answeredAsMissing(t, "the token's read of the private parent's events",
+			rig.send(t, scopedToken, http.MethodGet, "/api/v1/issues/"+parent+"/events", nil),
+			rig.send(t, scopedToken, http.MethodGet, "/api/v1/issues/"+missingIssue+"/events", nil), parent, missingIssue)
+		log := rig.send(t, scopedToken, http.MethodGet, "/api/v1/events/log?after="+strconv.FormatInt(before, 10), nil)
+		if log.Code != http.StatusOK {
+			t.Fatalf("the token's read of the event log: status=%d body=%s", log.Code, log.Body.String())
+		}
+		if !strings.Contains(log.Body.String(), `"issue_key":"`+child+`"`) {
+			t.Errorf("the token's event log since the write holds no event of %s, so it proves nothing: %s", child, cutBody(log.Body.String()))
+		}
+		if strings.Contains(log.Body.String(), `"issue_key":"`+parent+`"`) || strings.Contains(log.Body.String(), parentTitle) {
+			t.Errorf("the token's event log holds an event of the private parent %s: %s", parent, cutBody(log.Body.String()))
+		}
+
+		parentEvents := rig.asPerson(t, http.MethodGet, "/api/v1/issues/"+parent+"/events", nil)
+		if parentEvents.Code != http.StatusOK {
+			t.Fatalf("the person's read of %s's events: status=%d body=%s", parent, parentEvents.Code, parentEvents.Body.String())
+		}
+		heardIt := false
+		for _, event := range decodeBody[[]model.Event](t, parentEvents) {
+			if eventPayload, ok := event.Payload.(map[string]any); ok && event.Type == eventType && eventPayload["child_key"] == child {
+				heardIt = true
+			}
+		}
+		if !heardIt {
+			t.Errorf("the person reads no %s event of %s among the private parent %s's events: %s", eventType, child, parent, parentEvents.Body.String())
+		}
+	}
+	t.Run("a_childs_status_change_under_a_hidden_parent_succeeds_and_only_the_parents_viewers_read_its_event", func(t *testing.T) {
+		from := statusOf(t, heard.own)
+		parentHears(t, heard.own, heard.private, heard.privateTitle, "child.status",
+			map[string]any{"child_key": heard.own, "from": from, "to": "in_progress"}, func() *httptest.ResponseRecorder {
+				return rig.send(t, scopedToken, http.MethodPost, "/api/v1/issues/"+heard.own+"/status-change", map[string]any{"status": "in_progress"})
+			})
+		checker.requireIssue(t, heard.own, "in_progress", heard.private)
+	})
+	t.Run("a_reparent_out_of_a_hidden_parent_succeeds_and_only_the_parents_viewers_read_child_removed", func(t *testing.T) {
+		status := statusOf(t, left.own)
+		parentHears(t, left.own, left.private, left.privateTitle, "child.removed",
+			map[string]any{"child_key": left.own}, func() *httptest.ResponseRecorder {
+				return rig.send(t, scopedToken, http.MethodPatch, "/api/v1/issues/"+left.own, map[string]any{"parent": home})
+			})
+		checker.requireIssue(t, left.own, status, home)
+	})
+	t.Run("a_reparent_into_a_hidden_parent_answers_as_a_missing_parent", func(t *testing.T) {
+		// bob, a person at a browser whom no access list names, does not see the private project:
+		// his PATCH that puts stray under hidden is answered 400 PARENT_INPUT with the body his PATCH
+		// that puts strayToo under a key no issue holds gets, and neither writes a row or an event.
+		// The person, who sees hidden, puts stray under it.
+		reparent := func(login, issue, parent string) func() *httptest.ResponseRecorder {
+			return func() *httptest.ResponseRecorder {
+				return rig.serve(withPerson(brokerRequest(t, http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"parent": parent}, "", ""), login))
+			}
+		}
+		rig.refusedAsMissing(t, []string{stray, strayToo, hidden}, http.StatusBadRequest, "PARENT_INPUT", hidden, missingIssue,
+			reparent("bob", stray, hidden), reparent("bob", strayToo, missingIssue))
+		moved := reparent(brokerTestPerson, stray, hidden)()
+		requireTaken(t, "the PATCH of the person who sees the private parent", moved, http.StatusOK)
+		if issue := decodeBody[model.Issue](t, moved); issue.Parent == nil || *issue.Parent != hidden {
+			t.Fatalf("the person's PATCH left %s under %v, want it under %s", issue.Key, issue.Parent, hidden)
+		}
+	})
 }
 
 // privateRow is the part of written's answer that holds the issues' rows and their events,

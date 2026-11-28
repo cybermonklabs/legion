@@ -279,56 +279,60 @@ func artifactIsUntouched(ctx context.Context, tx pgx.Tx, artifact model.Artifact
 	if unsettled {
 		return artifactNotUntouched(artifact, "an edit of it has not settled")
 	}
-	// What points at the document. An ask or a comment of an issue names one of its documents
-	// through its anchor or, for an ask written back as a question block, through
-	// block_artifact_id: asks_one_owner and comments_one_owner keep artifact_id for a project's
-	// documents, which this route does not remove. An approval request names every document it
-	// asks about in approval.documents, the spec and the issue's Verification document together
-	// among them.
-	var points struct {
-		comment, ask, approval, review, result, read bool
-	}
-	if err := tx.QueryRow(ctx, `
-		select exists(select 1 from comments c
-		              where c.artifact_id = $1 or c.anchor->>'artifact_id' = $2),
-		       exists(select 1 from asks k where k.kind <> 'approval'
-		              and (k.artifact_id = $1 or k.block_artifact_id = $1 or k.anchor->>'artifact_id' = $2)),
-		       exists(select 1 from asks k where k.kind = 'approval'
-		              and (k.artifact_id = $1 or k.block_artifact_id = $1
-		                   or jsonb_path_query_array(k.approval, '$."documents"[*]."artifact_id"') @> to_jsonb($2::text))),
-		       exists(select 1 from artifact_reviews w where w.artifact_id = $1),
-		       exists(select 1 from check_results c where c.check_artifact_id = $1),
-		       exists(select 1 from user_document_reads u where u.artifact_id = $1)
-	`, artifact.ID, artifact.ID).Scan(
-		&points.comment, &points.ask, &points.approval, &points.review, &points.result, &points.read,
-	); err != nil {
-		return fmt.Errorf("read what points at %s: %w", artifact.ID, err)
-	}
-	switch {
-	case points.comment:
-		return artifactNotUntouched(artifact, "a comment points at it")
-	case points.ask:
-		return artifactNotUntouched(artifact, "an ask points at it")
-	case points.approval:
-		return artifactNotUntouched(artifact, "an approval request points at it")
-	case points.review:
-		return artifactNotUntouched(artifact, "a review points at it")
-	case points.result:
-		return artifactNotUntouched(artifact, "a check result points at it")
-	case points.read:
-		return artifactNotUntouched(artifact, "a person has read it")
-	}
-	// What cites the document, read by package refs, which owns the three tables a link is
-	// stored in and the shape of each (refs.DocumentIsCited): a mention of the document in
-	// anybody's text, or of a block of it, is work the removal would leave pointing at nothing.
-	cited, err := refs.DocumentIsCited(ctx, tx, artifact.ID, artifact.RefKey)
-	if err != nil {
-		return err
-	}
-	if cited {
-		return artifactNotUntouched(artifact, "something in Dispatch links to it")
-	}
-	return nil
+	// What points at the document, and what cites it, read as the owner (store.AsOwner, in tx): a
+	// comment, an ask or a citation in a project the caller does not see still refuses the removal,
+	// as it would refuse anybody's, and the refusal names only the test the document failed.
+	return store.AsOwner(ctx, tx, func(tx pgx.Tx) error {
+		// An ask or a comment of an issue names one of its documents through its anchor or, for an
+		// ask written back as a question block, through block_artifact_id: asks_one_owner and
+		// comments_one_owner keep artifact_id for a project's documents, which this route does not
+		// remove. An approval request names every document it asks about in approval.documents,
+		// the spec and the issue's Verification document together among them.
+		var points struct {
+			comment, ask, approval, review, result, read bool
+		}
+		if err := tx.QueryRow(ctx, `
+			select exists(select 1 from comments c
+			              where c.artifact_id = $1 or c.anchor->>'artifact_id' = $2),
+			       exists(select 1 from asks k where k.kind <> 'approval'
+			              and (k.artifact_id = $1 or k.block_artifact_id = $1 or k.anchor->>'artifact_id' = $2)),
+			       exists(select 1 from asks k where k.kind = 'approval'
+			              and (k.artifact_id = $1 or k.block_artifact_id = $1
+			                   or jsonb_path_query_array(k.approval, '$."documents"[*]."artifact_id"') @> to_jsonb($2::text))),
+			       exists(select 1 from artifact_reviews w where w.artifact_id = $1),
+			       exists(select 1 from check_results c where c.check_artifact_id = $1),
+			       exists(select 1 from user_document_reads u where u.artifact_id = $1)
+		`, artifact.ID, artifact.ID).Scan(
+			&points.comment, &points.ask, &points.approval, &points.review, &points.result, &points.read,
+		); err != nil {
+			return fmt.Errorf("read what points at %s: %w", artifact.ID, err)
+		}
+		switch {
+		case points.comment:
+			return artifactNotUntouched(artifact, "a comment points at it")
+		case points.ask:
+			return artifactNotUntouched(artifact, "an ask points at it")
+		case points.approval:
+			return artifactNotUntouched(artifact, "an approval request points at it")
+		case points.review:
+			return artifactNotUntouched(artifact, "a review points at it")
+		case points.result:
+			return artifactNotUntouched(artifact, "a check result points at it")
+		case points.read:
+			return artifactNotUntouched(artifact, "a person has read it")
+		}
+		// What cites the document, read by package refs, which owns the three tables a link is
+		// stored in and the shape of each (refs.DocumentIsCited): a mention of the document in
+		// anybody's text, or of a block of it, is work the removal would leave pointing at nothing.
+		cited, err := refs.DocumentIsCited(ctx, tx, artifact.ID, artifact.RefKey)
+		if err != nil {
+			return err
+		}
+		if cited {
+			return artifactNotUntouched(artifact, "something in Dispatch links to it")
+		}
+		return nil
+	})
 }
 
 // artifactNotUntouched is the 409 refusing the removal of a document that holds something or that

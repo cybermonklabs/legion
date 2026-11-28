@@ -37,15 +37,18 @@ func NewPgPeopleStore(pool *Pool, keys auth.SigningKeys, revoker RefreshTokenRev
 	return &PgPeopleStore{pool: pool, seal: newRefreshTokenSeal(keys), revoker: revoker}
 }
 
-// Record notes that email has signed in, keeping any membership it already holds.
+// Record notes that email has signed in, keeping any membership it already holds; a row an admin
+// registered before the first sign-in (signed_in_at null) takes the time now. Its error does
+// not name email: a header identity (identity.HeaderIdentity) passes the request's own header
+// value here, and the error reaches the operator's log through writeHandlerError, which writes no
+// value a request's header carries (CodeQL go/clear-text-logging).
 func (s *PgPeopleStore) Record(ctx context.Context, email string) error {
 	if _, err := s.pool.Exec(ctx, `
-		insert into people (email)
-		select $1 where not exists (select 1 from people where email = $1 and signed_in_at is not null)
-		on conflict (email) do update set signed_in_at = excluded.signed_in_at
+		insert into people (email) values ($1)
+		on conflict (email) do update set signed_in_at = now()
 		where people.signed_in_at is null
 	`, email); err != nil {
-		return fmt.Errorf("record person %q: %w", email, err)
+		return fmt.Errorf("record the person a request names: %w", err)
 	}
 	return nil
 }
