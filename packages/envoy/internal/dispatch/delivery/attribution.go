@@ -32,8 +32,11 @@ import (
 //  5. a key in its commit messages, in commit order.
 //
 // Sources 4 and 5 each read their `Dispatch:` trailer lines first (dispatchTrailer): a key on such
-// a line ranks above every key the same text only mentions, as a source of its own. A trailer is
-// the pull request's own statement of its issue, so where a trailer names an issue the walk stops
+// a line ranks above every key the same text only mentions, as a source of its own. In the body
+// any line can be a trailer; in a commit message only a line below its subject line can
+// (commitTrailerKeys), since a subject is the commit's title, so a commit titled
+// "dispatch: keep the rows" declares nothing and its subject's keys are mentions. A trailer is the
+// pull request's own statement of its issue, so where a trailer names an issue the walk stops
 // there, and a key the body or the commits only mention is never reached: a body whose trailer
 // names an issue of another repository is credited to nobody, not to an issue of this repository
 // its prose mentions, and a merge commit's prose does not outrank the last commit's trailer
@@ -129,7 +132,8 @@ type AttributionInputs struct {
 
 // dispatchTrailer matches a `Dispatch:` trailer line, whatever its case and its indentation, and
 // captures what follows the colon. The colon must be followed by a space or a tab, so a line that
-// starts with a dispatch:// reference is no trailer.
+// starts with a dispatch:// reference is no trailer. It reads every line of the text it is given:
+// a body whole, and a commit message below its subject line alone (commitTrailerKeys).
 var dispatchTrailer = regexp.MustCompile(`(?im)^[ \t]*dispatch:[ \t]+(.*)$`)
 
 // trailerKeys is every key text's `Dispatch:` trailer lines name, deduplicated in first-seen order.
@@ -334,17 +338,19 @@ type attributionColumns struct {
 const attributionCandidateBound = 25
 
 // attributionCandidates is the issues the first of a pull request's five sources that names an
-// issue names, best first: the ranking is the file's, every candidate of a source before any of
-// the next, and within a source the order the keys were read in. The issues one place names
-// together — the issues whose link is the pull request's URL, or those whose link is the GitHub
-// issue one citation names — rank by key in byte order (`collate "C"`), and so do the statements
-// that order the candidates again, so two databases holding the same links rank them alike
-// whatever order the links were stored in: the first held candidate is the pull request's issue,
-// and ResolvedCandidates returns the whole answer. Only that first source's candidates leave this
-// statement: its rank is the best rank of the union, read with a window over the whole union
-// (`min(u.rank) over ()`) before the bound, so the bound keeps the best-ranked of them. The source
-// is chosen here, once, so no reader of the answer can pick from a later source. The union's arms
-// are written in that ranked order, so the text reads as the list at the top of this file reads.
+// issue names, best first. The union below ranks every candidate of a source before any of the
+// next, in the file's order, and the statement answers the candidates of the best rank alone: that
+// rank is read with a window over the whole union (`min(u.rank) over ()`) before the bound, so
+// the bound keeps the first source's own candidates, and the rank stays inside the statement, since
+// every candidate it answers has the same one. The source is chosen here, once, so no reader of the
+// answer can pick from a later source. Within the source the candidates keep the order the keys
+// were read in (n), and the issues one place names together — the issues whose link is the pull
+// request's URL, or those whose link is the GitHub issue one citation names — rank by key in byte
+// order (`collate "C"`), as do the statements that order the candidates again, so two databases
+// holding the same links rank them alike whatever order the links were stored in: the first held
+// candidate is the pull request's issue, and ResolvedCandidates returns the whole answer. The
+// union's arms are written in that ranked order, so the text reads as the list at the top of this
+// file reads.
 // The two link sources compare URLs lowercased on both sides: GitHub's owner and repository names
 // are case-insensitive, its answers spell them as their owners do (`Acme/Widgets`), and Dispatch
 // stores an issue's GitHub link lowercased (refs.ExternalRepo) or as a person typed it
@@ -356,8 +362,8 @@ const attributionCandidateBound = 25
 // a link stored under the new name credits one Dispatch stored under the old name. The
 // comparison is `lower(l.url) = any(…)`, which issue_external_links_url_lower still serves.
 func attributionCandidates(renames refs.Renames, c attributionColumns) string {
-	return `select s.key, s.source, s.rank, s.n from (
-	select u.key, u.source, u.rank, u.n, u.rank = min(u.rank) over () as first_source from (
+	return `select s.key, s.source, s.n from (
+	select u.key, u.source, u.n, u.rank = min(u.rank) over () as first_source from (
 		select l.issue_key as key, '` + string(sourceExternalLink) + `' as source, 0 as rank, 0 as n
 			from issue_external_links l where lower(l.url) = any(` + refs.URLSpellingsSQL(renames, c.URL) + `)
 		union all
@@ -380,7 +386,7 @@ func attributionCandidates(renames refs.Renames, c attributionColumns) string {
 		select m.key, '` + string(sourceCommitMessage) + `', 6, m.n
 			from unnest(` + c.CommitKeys + `) with ordinality m(key, n) join issues i on i.key = m.key
 	) u
-	) s where s.first_source order by s.rank, s.n, s.key collate "C" limit ` + strconv.Itoa(attributionCandidateBound)
+	) s where s.first_source order by s.n, s.key collate "C" limit ` + strconv.Itoa(attributionCandidateBound)
 }
 
 // attributionHeld is the condition a candidate of the first source passes to be the pull
@@ -443,7 +449,7 @@ select c.key, c.source, ` + attributionHeld(renames, attributionOneRepo) + ` as 
 from candidates c
 	left join issues i on i.key = c.key
 	` + refs.IssueRepoJoin + `
-order by c.rank, c.n, c.key collate "C"`
+order by c.n, c.key collate "C"`
 }
 
 // attributionRowColumns are a stored row's own columns, aliased src, which the two statements over
@@ -462,7 +468,7 @@ var attributionRowColumns = attributionColumns{
 // the same candidates alike.
 func attributionRowTerms(renames refs.Renames) string {
 	return `candidates as (
-			select src.repo as pr_repo, src.number as pr_number, f.key, f.rank, f.n
+			select src.repo as pr_repo, src.number as pr_number, f.key, f.n
 			from batch src
 			left join lateral (` + attributionCandidates(renames, attributionRowColumns) + `) f on true
 		), ` + attributionSubjects + `, ` + refs.IssueRepoTerms
@@ -485,14 +491,14 @@ func attributionBatchQuery(renames refs.Renames) string {
 			order by attribution_checked_at nulls first, repo, number
 			limit $1
 		), ` + attributionRowTerms(renames) + `, held as (
-			select c.pr_repo, c.pr_number, c.key, c.rank, c.n
+			select c.pr_repo, c.pr_number, c.key, c.n
 			from candidates c
 				left join issues i on i.key = c.key
 				` + refs.IssueRepoJoin + `
 			where ` + attributionHeld(renames, "c.pr_repo") + `
 		), picked as (
 			select distinct on (pr_repo, pr_number) pr_repo, pr_number, key
-			from held order by pr_repo, pr_number, rank, n, key collate "C"
+			from held order by pr_repo, pr_number, n, key collate "C"
 		), resolved as (
 			select src.repo, src.number, p.key, src.issue_key is distinct from p.key as changed
 			from batch src
@@ -515,8 +521,8 @@ func attributionBatchQuery(renames refs.Renames) string {
 // of the pull requests its two arrays name (repositories, then numbers) whose attribution inputs
 // are stored, and the same repository walk over every key they name. Where the batch holds each
 // candidate to the live default of its issue's project, this answers what that holding is made
-// of, so a reader can hold the candidates to the defaults it reads by: for each candidate, in rank
-// order, its issue's project, the repository its own chain names (repo.owned of
+// of, so a reader can hold the candidates to the defaults it reads by: for each candidate, best
+// first, its issue's project, the repository its own chain names (repo.owned of
 // refs.IssueRepoTerms) under its canonical name, whether that repository is the pull request's,
 // compared as attributionHeld compares them (both canonical, without case), and whether the walk
 // ran out of depth. A row whose five sources name nothing answers one row of no key, the
@@ -539,7 +545,7 @@ func resolvedCandidatesQuery(renames refs.Renames) string {
 		from candidates c
 			left join issues i on i.key = c.key
 			` + refs.IssueRepoJoin + `
-		order by c.pr_repo, c.pr_number, c.rank, c.n, c.key collate "C"`
+		order by c.pr_repo, c.pr_number, c.n, c.key collate "C"`
 }
 
 // Attributor attributes pull requests to issues by the rename pairs this process read at boot
@@ -641,7 +647,7 @@ func (a *Attributor) resolveStoredIssueKey(ctx context.Context, pool *store.Pool
 // that names an issue alone (attributionCandidates), so a later source is never reached.
 //
 // The pick is made in two places, not one: a whole batch of stored rows is picked for in SQL
-// instead, by attributionBatchQuery's `distinct on (pr_repo, pr_number) … order by … rank, n, key`
+// instead, by attributionBatchQuery's `distinct on (pr_repo, pr_number) … order by … n, key`
 // over its `held` term, since resolving a batch row by row would pay for a repository walk per
 // row (AttributePullRequests). The two are one rule because they read one ranked list and one
 // holding: attributionCandidates ranks and keeps the first source that names an issue,

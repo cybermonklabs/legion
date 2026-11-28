@@ -338,7 +338,7 @@ func TestAttributionStopsAtTheFirstSourceThatNamesAnIssue(t *testing.T) {
 			number: 308,
 			pull: firstSourcePull{
 				title: "chore: tidy", body: "No key here.", branch: "topic",
-				commits: []string{"wip", "Dispatch: NOPE-1"},
+				commits: []string{"wip", "Tidy\n\nDispatch: NOPE-1"},
 			},
 			want: "", from: sourceNone, readsCommits: true,
 		},
