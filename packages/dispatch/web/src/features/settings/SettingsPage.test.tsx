@@ -1,4 +1,5 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
+import type { WhoamiUser } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -40,6 +41,7 @@ function stubUnrelatedQueries() {
     getDeliverySettings: spyOn(api, "getDeliverySettings").mockResolvedValue(null),
     getLegionDaemon: spyOn(api, "getLegionDaemon").mockResolvedValue(null),
     getSignIns: spyOn(api, "getSignIns").mockResolvedValue({ signins: [] }),
+    listAccessGroups: spyOn(api, "listAccessGroups").mockResolvedValue([]),
     listAgentTokens: spyOn(api, "listAgentTokens").mockResolvedValue([]),
     listArchitectureSources: spyOn(api, "listArchitectureSources").mockResolvedValue([]),
     listProjectDefaultAssignees: spyOn(api, "listProjectDefaultAssignees").mockResolvedValue([]),
@@ -48,6 +50,13 @@ function stubUnrelatedQueries() {
       event_head: "0",
       kind: "user",
       login: "alice",
+    }),
+    whoAmIDetails: spyOn(api, "whoAmIDetails").mockResolvedValue({
+      admin: false,
+      kind: "user",
+      login: "alice",
+      member_kind: "full",
+      scopes: ["person", "approve", "p0"],
     }),
   };
 }
@@ -102,6 +111,46 @@ test("an address naming a section opens Settings at that section", async () => {
     for (const spy of Object.values(unrelated)) {
       spy.mockRestore();
     }
+  }
+});
+
+test("Settings scrolls to Groups after the full member identity arrives", async () => {
+  const unrelated = stubUnrelatedQueries();
+  const pending = Promise.withResolvers<WhoamiUser>();
+  unrelated.whoAmIDetails.mockReturnValue(pending.promise);
+  const getCredentialPending = spyOn(api, "getCredentialPending").mockResolvedValue(null);
+  const scrolled: string[] = [];
+  const scrollIntoView = spyOn(Element.prototype, "scrollIntoView").mockImplementation(function (
+    this: Element
+  ) {
+    scrolled.push(this.id);
+  });
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  try {
+    render(
+      <MemoryRouter initialEntries={["/settings#groups-heading"]}>
+        <QueryClientProvider client={queryClient}>
+          <SettingsPage />
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+    await waitFor(() => expect(unrelated.whoAmIDetails).toHaveBeenCalledTimes(1));
+    expect(scrolled).toEqual([]);
+    pending.resolve({
+      admin: false,
+      kind: "user",
+      login: "alice",
+      member_kind: "full",
+      scopes: ["person", "approve"],
+    });
+    await waitFor(() => expect(scrolled.at(-1)).toBe("groups-heading"));
+    expect(screen.queryByRole("heading", { name: "Members" })).not.toBeInTheDocument();
+  } finally {
+    cleanup();
+    queryClient.clear();
+    scrollIntoView.mockRestore();
+    getCredentialPending.mockRestore();
+    for (const spy of Object.values(unrelated)) spy.mockRestore();
   }
 });
 

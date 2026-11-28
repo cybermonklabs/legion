@@ -41,6 +41,7 @@ import {
 import { reachable, routeOf, unreachable } from "./reachability";
 
 import type {
+  AccessGroup,
   ArtifactVersionContent,
   ArtifactVersionText,
   AuthenticatedUser,
@@ -53,6 +54,7 @@ import type {
   IssueAskRow,
   IssueAskThreadRow,
   IssueReferencesAnswer,
+  Member,
   MessageRead,
   NewIssueSettings,
   ParentStatusConflictIssue,
@@ -1174,6 +1176,103 @@ export class DispatchApiClient {
     return this.post("/api/v1/projects", {}, input, bounds);
   }
 
+  /** Reads the project's owner, visibility and access list. */
+  getProjectAccess(key: string) {
+    return this.read("/api/v1/projects/{key}/access", { key });
+  }
+
+  patchProjectAccess(
+    key: string,
+    input: Body<"/api/v1/projects/{key}/access", "patch">,
+    bounds: WriteBounds
+  ) {
+    return this.patch("/api/v1/projects/{key}/access", { key }, input, bounds);
+  }
+
+  addProjectAccessPerson(key: string, email: string, bounds: WriteBounds) {
+    return this.put(
+      "/api/v1/projects/{key}/access/people/{email}",
+      { key, email },
+      undefined,
+      bounds
+    );
+  }
+
+  removeProjectAccessPerson(key: string, email: string, bounds: WriteBounds) {
+    return this.remove("/api/v1/projects/{key}/access/people/{email}", { key, email }, bounds);
+  }
+
+  addProjectAccessGroup(key: string, name: string, bounds: WriteBounds) {
+    return this.put(
+      "/api/v1/projects/{key}/access/groups/{name}",
+      { key, name },
+      undefined,
+      bounds
+    );
+  }
+
+  removeProjectAccessGroup(key: string, name: string, bounds: WriteBounds) {
+    return this.remove("/api/v1/projects/{key}/access/groups/{name}", { key, name }, bounds);
+  }
+
+  /** Reads the live personal tokens that explicitly list the project, as its owner. */
+  listProjectAccessTokens(key: string) {
+    return this.read("/api/v1/projects/{key}/access/tokens", { key });
+  }
+
+  revokeProjectAccessToken(key: string, id: string, bounds: WriteBounds) {
+    return this.remove("/api/v1/projects/{key}/access/tokens/{id}", { key, id }, bounds);
+  }
+
+  /** Reads every access group, following the server's name cursor until the last page. */
+  listAccessGroups(): Promise<AccessGroup[]> {
+    return this.#listCursorPages(
+      (after) => this.read("/api/v1/access-groups", {}, { after }),
+      (page) => page.groups
+    );
+  }
+
+  /** Creates an access group or replaces its members, optionally transferring ownership. */
+  putAccessGroup(
+    name: string,
+    input: Body<"/api/v1/access-groups/{name}", "put">,
+    bounds: WriteBounds
+  ) {
+    return this.put("/api/v1/access-groups/{name}", { name }, input, bounds);
+  }
+
+  /** Deletes a group and removes it from every project access list that names it. */
+  deleteAccessGroup(name: string, bounds: WriteBounds) {
+    return this.remove("/api/v1/access-groups/{name}", { name }, bounds);
+  }
+
+  /** Reads every member in email order, including those who have not signed in. */
+  listMembers(): Promise<Member[]> {
+    return this.#listCursorPages(
+      (after) => this.read("/api/v1/members", {}, { after }),
+      (page) => page.members
+    );
+  }
+
+  async #listCursorPages<Page extends { next?: string }, Row>(
+    read: (after: string | undefined) => Promise<Page>,
+    rowsOf: (page: Page) => readonly Row[] | null | undefined
+  ): Promise<Row[]> {
+    const rows: Row[] = [];
+    let after: string | undefined;
+    do {
+      const page = await read(after);
+      for (const row of rowsOf(page) ?? []) rows.push(row);
+      after = page.next;
+    } while (after !== undefined);
+    return rows;
+  }
+
+  /** Sets the member kind, registering the email if Dispatch does not yet know it. */
+  putMember(email: string, input: Body<"/api/v1/members/{email}", "put">, bounds: WriteBounds) {
+    return this.put("/api/v1/members/{email}", { email }, input, bounds);
+  }
+
   /** Every project with the person it defaults to: each one names somebody, so none is left out.
    *  Needs the `person` scope. */
   listProjectDefaultAssignees() {
@@ -1276,6 +1375,11 @@ export class DispatchApiClient {
     bounds: WriteBounds
   ) {
     return this.patch("/api/v1/me/agent-tokens/{id}", { id }, { scopes }, bounds);
+  }
+
+  /** Replaces the token's complete project list without changing its scopes. */
+  setAgentTokenProjects(id: string, projects: string[], bounds: WriteBounds) {
+    return this.patch("/api/v1/me/agent-tokens/{id}", { id }, { projects }, bounds);
   }
 
   async revokeAgentToken(id: string, bounds: WriteBounds): Promise<void> {
@@ -2103,13 +2207,9 @@ export class DispatchApiClient {
     return user;
   }
 
-  /** The scopes the caller's own credential holds, as `GET /api/v1/whoami` names them: for a
-   *  person at a browser, every scope of a person's own credential. `/auth/whoami` names none.
-   *  Settings offers Set P0 only where they name `p0`, which a build before it never does. A
-   *  list the answer leaves null holds none. */
-  async whoAmIScopes(): Promise<string[]> {
-    const whoami = await this.read("/api/v1/whoami", {});
-    return whoami.scopes ?? [];
+  /** The caller's membership and credential details, as the API identifies them. */
+  whoAmIDetails() {
+    return this.read("/api/v1/whoami", {});
   }
 
   /** Ends this browser's session. `/auth/logout` sits outside Dispatch's keyed layer and is the

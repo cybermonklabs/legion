@@ -95,6 +95,14 @@ export const DispatchServerStartedPayloadSchema = z.strictObject({
 
 export type DispatchServerStartedPayload = z.output<typeof DispatchServerStartedPayloadSchema>;
 
+/** `access_group.changed` names the group and what changed, without its owner or members. */
+export const AccessGroupEventPayloadSchema = z.strictObject({
+  name: z.string(),
+  change: z.enum(["created", "updated", "deleted"]),
+});
+
+export type AccessGroupEventPayload = z.output<typeof AccessGroupEventPayloadSchema>;
+
 interface DispatchEventBase {
   readonly id: number;
   readonly issue_key: string | null;
@@ -164,6 +172,10 @@ export type DispatchEvent =
   | (DispatchEventBase & {
       readonly type: "project.access_changed";
       readonly payload: ProjectAccessChangedEventPayload;
+    })
+  | (DispatchEventBase & {
+      readonly type: "access_group.changed";
+      readonly payload: AccessGroupEventPayload;
     })
   | (DispatchEventBase & { readonly type: "issue.created"; readonly payload: IssueEventPayload })
   | (DispatchEventBase & { readonly type: "issue.updated"; readonly payload: IssueEventPayload })
@@ -402,6 +414,7 @@ export type EventType = DispatchEvent["type"];
 /** Each member of `EventType` once: a record over the union, so the compiler refuses a type left
  *  out of it and a key that is no type. */
 const EVENT_TYPE_MEMBERS: Record<EventType, true> = {
+  "access_group.changed": true,
   "architecture.sync_failed": true,
   "architecture.synced": true,
   "artifact.approved": true,

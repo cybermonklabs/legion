@@ -13,6 +13,15 @@ import (
 // package cannot import, since access imports it.
 type OwnerGiver func(ctx context.Context, tx pgx.Tx, key, owner string) error
 
+// SignedInFullMember reports whether email names a full member who has signed in.
+func SignedInFullMember(ctx context.Context, q interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}, email string) (bool, error) {
+	var full bool
+	err := q.QueryRow(ctx, `select exists (select 1 from people where email = $1 and member_kind = 'full' and signed_in_at is not null)`, email).Scan(&full)
+	return full, err
+}
+
 // EnsureProjectOwners holds the boot to "every project has an owner" (R1). The migration that added
 // projects.owner (20261116015736_project_access) gave each project its default assignee as owner
 // where a `people` row holds that address, and an insert that names no owner takes its default
@@ -31,8 +40,8 @@ type OwnerGiver func(ctx context.Context, tx pgx.Tx, key, owner string) error
 // project's lock.
 func EnsureProjectOwners(ctx context.Context, pool *Pool, fallback string, give OwnerGiver) error {
 	if fallback != "" {
-		var full bool
-		if err := pool.QueryRow(ctx, `select exists (select 1 from people where email = $1 and member_kind = 'full')`, fallback).Scan(&full); err != nil {
+		full, err := SignedInFullMember(ctx, pool, fallback)
+		if err != nil {
 			return fmt.Errorf("read whether DISPATCH_PROJECT_OWNER_FALLBACK names a full member: %w", err)
 		}
 		if full {

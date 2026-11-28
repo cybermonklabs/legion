@@ -13,6 +13,12 @@ the Inbox at `/`, an issue workspace at `/issues/:key/*`, and the
 settings page at `/settings`; TanStack Query and the live socket's events
 feed keep the issue, Inbox, documents, and sidebar current.
 
+The project page's Access tab shows the project's owner, visibility, and access list.
+The owner can change the list, transfer ownership, and revoke personal tokens that list the project.
+Settings → Agent tokens shows and edits the private projects each personal token lists.
+Settings → Groups is for full members and lets group owners manage their groups.
+Settings → Members lets administrators change member kinds and register emails before first sign-in.
+
 The desktop shell has a sidebar, issue content, and review margin. Issue content has Spec,
 Conversation, Children, Artifacts, and Activity tabs; the Conversation lists one card per
 conversation and the Activity tab holds the issue's whole event history. The Spec document

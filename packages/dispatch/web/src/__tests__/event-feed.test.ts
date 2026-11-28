@@ -11,6 +11,7 @@ import {
 } from "../api/event-feed";
 import { askThreadsIssue, eventRefreshTargets } from "../api/event-refresh";
 import {
+  accessGroupsQuery,
   advancesIssuesQuery,
   agentMessagesQuery,
   architectureSourcesQuery,
@@ -23,6 +24,8 @@ import {
   prioritiesQuery,
   priorityHistoryQuery,
   prioritySummaryQuery,
+  projectAccessQuery,
+  projectAccessTokensQuery,
   projectArchitectureSourcesQuery,
   projectDefaultAssigneesQuery,
   projectIssuesQuery,
@@ -183,6 +186,12 @@ const READS = {
   // One priority's page margin, its history, under the same prefix.
   priorityHistory: { key: priorityHistoryQuery("linkage-closure").queryKey },
   prioritySummary: { key: prioritySummaryQuery().queryKey },
+  accessGroups: { key: accessGroupsQuery().queryKey },
+  accessGroupsWithSuffix: { key: [...accessGroupsQuery().queryKey, "other-read"] },
+  projectAccess: { key: projectAccessQuery("PROJ").queryKey },
+  projectAccessTokens: { key: projectAccessTokensQuery("PROJ").queryKey },
+  otherProjectAccess: { key: projectAccessQuery("CORE").queryKey },
+  otherProjectAccessTokens: { key: projectAccessTokensQuery("CORE").queryKey },
   projectDefaultAssignees: { key: projectDefaultAssigneesQuery().queryKey },
   projectInbox: { key: ["inbox", "CORE"] },
   projectList: { key: projectIssuesQuery("CORE", []).queryKey },
@@ -2015,11 +2024,15 @@ test("a priority.updated of a deleted priority refetches no issue read that does
   ]);
 });
 
-// No read of the dashboard carries a project's owner, visibility or access list yet, so a change of
-// them refreshes nothing. The feed knows the type, so it is no unknown one, which would refresh
-// every query.
-test("a project.access_changed refreshes no read", () => {
-  expect(refreshedReads(eventsByType["project.access_changed"])).toEqual([]);
+test("a project.access_changed refreshes only that project's access and token reads", () => {
+  expect(refreshedReads(eventsByType["project.access_changed"])).toEqual([
+    "projectAccess",
+    "projectAccessTokens",
+  ]);
+});
+
+test("an access_group.changed refreshes only the access groups read", () => {
+  expect(refreshedReads(eventsByType["access_group.changed"])).toEqual(["accessGroups"]);
 });
 
 /** One event of every type the feed can carry, keyed by type so a new one fails to compile here
@@ -2111,6 +2124,11 @@ const eventsByType: Record<EventType, DispatchEvent> = {
     "project.access_changed",
     { change: "owner", project: "PROJ" },
     { issue_key: null, project: "PROJ" }
+  ),
+  "access_group.changed": event(
+    "access_group.changed",
+    { name: "reviewers", change: "updated" },
+    { issue_key: null, project: undefined }
   ),
   "project.created": event("project.created", {}, { issue_key: null }),
   "project.updated": event("project.updated", {}, { issue_key: null }),

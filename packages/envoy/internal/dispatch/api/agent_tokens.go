@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const agentTokenPrefixLength = 8
@@ -26,7 +27,8 @@ const agentTokenPrefixLength = 8
 // so it finds no read-only token and answers it 401, rather than read its scopes and let it
 // write (migration 20261120023712_agent_read_tokens). Both tables carry the same columns, and
 // agentTokenColumns is what every statement here answers of a row, as scanAgentToken reads it.
-const agentTokenColumns = `id::text, name, prefix, scopes, created_at, last_used_at, revoked_at`
+const agentTokenMetadata = `id::text, name, prefix, scopes, projects, created_at, last_used_at`
+const agentTokenColumns = agentTokenMetadata + `, revoked_at`
 
 // The mint and a token's last use each run one of two statements, one per table. Each names its
 // table in its own text, so the census of item-row writers (item_writer_census_test.go) reads the
@@ -34,8 +36,8 @@ const agentTokenColumns = `id::text, name, prefix, scopes, created_at, last_used
 // agentTokenInsert is the mint's columns, their values and the row it answers (createAgentToken),
 // and agentTokenUse is a token's last use, written at most once a minute (personalTokenActor).
 const (
-	agentTokenInsert = `(owner, name, token_hash, prefix, scopes)
-		values ($1, $2, $3, $4, $5)
+	agentTokenInsert = `(owner, name, token_hash, prefix, scopes, projects)
+		values ($1, $2, $3, $4, $5, $6)
 		returning ` + agentTokenColumns
 	agentTokenUse = `set last_used_at = now()
 		where token_hash = $1
@@ -49,7 +51,7 @@ type createAgentTokenResponse struct {
 }
 
 // listAgentTokens is GET /api/v1/me/agent-tokens: the caller's tokens of both tables, newest
-// first, each with the scopes it holds, so a read-only token is listed holding read.
+// first, with their scopes and the projects visible to this request.
 func (s *server) listAgentTokens(w http.ResponseWriter, r *http.Request) {
 	actor, ok := s.actingPerson(w, r)
 	if !ok {
@@ -72,6 +74,7 @@ func (s *server) listAgentTokens(w http.ResponseWriter, r *http.Request) {
 	}
 	defer rows.Close()
 
+	viewer, _ := store.ViewerFrom(r.Context())
 	tokens := []model.AgentToken{}
 	for rows.Next() {
 		token, err := scanAgentToken(rows)
@@ -79,6 +82,8 @@ func (s *server) listAgentTokens(w http.ResponseWriter, r *http.Request) {
 			s.writeHandlerError(w, err)
 			return
 		}
+		token.Projects, token.ProjectsHidden = visibleTokenProjects(viewer, token.Projects)
+		token.ProjectsHidden = token.ProjectsHidden && actor.Act == nil
 		tokens = append(tokens, token)
 	}
 	if err := rows.Err(); err != nil {
@@ -97,7 +102,8 @@ type createAgentTokenInput struct {
 	// default. A token holds p0 only where its body names it and its maker holds it. A set that
 	// holds read is a read-only token's: read alone, or read beside person, never beside approve
 	// or p0.
-	Scopes *[]string `json:"scopes" enum:"person,approve,p0,read"`
+	Scopes   *[]string `json:"scopes" enum:"person,approve,p0,read"`
+	Projects *[]string `json:"projects"`
 }
 
 // createAgentToken is POST /api/v1/me/agent-tokens. Its answer is the one time the token's
@@ -124,6 +130,11 @@ func (s *server) createAgentToken(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	viewer, _ := store.ViewerFrom(r.Context())
+	projects, ok := tokenProjects(w, viewer, input.Projects)
+	if !ok {
+		return
+	}
 	// Each statement names its table in its own text (agentTokenInsert).
 	insert := `insert into agent_tokens ` + agentTokenInsert
 	if slices.Contains(scopes, model.ScopeRead) {
@@ -142,7 +153,7 @@ func (s *server) createAgentToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback(r.Context())
-	token, err := scanAgentToken(tx.QueryRow(r.Context(), insert, actor.ID, input.Name, hash[:], prefix, scopes))
+	token, err := scanAgentToken(tx.QueryRow(r.Context(), insert, actor.ID, input.Name, hash[:], prefix, scopes, projects))
 	if err != nil {
 		s.writeHandlerError(w, fmt.Errorf("create agent token: %w", err))
 		return
@@ -154,24 +165,20 @@ func (s *server) createAgentToken(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusCreated, createAgentTokenResponse{AgentToken: token, Token: plaintext})
 }
 
-// updateAgentTokenScopesInput is the body of PATCH /api/v1/me/agent-tokens/{id}. Its scopes never
-// hold read: no token changes to or from read only (updateAgentTokenScopes).
-type updateAgentTokenScopesInput struct {
-	Scopes *[]string `json:"scopes" required:"true" enum:"person,approve,p0"`
+// updateAgentTokenInput names the fields to replace. A missing field keeps its current value.
+type updateAgentTokenInput struct {
+	Scopes   *[]string `json:"scopes" enum:"person,approve,p0"`
+	Projects *[]string `json:"projects"`
 }
 
-// updateAgentTokenScopes is PATCH /api/v1/me/agent-tokens/{id}: the whole set one of the
-// caller's own tokens is to hold, with the mint's refusals. Its answer holds no plaintext — the
-// token's secret was shown once, at the mint — so its key keeps that answer, which is why it is
-// not in answerHoldsSecret (request_keys.go). The update runs in a transaction of the shared
-// pool, as every keyed write does: the commit step marks the request's key committed with the
-// write itself (markRequestKeyCommitted).
+// updateAgentToken replaces the requested fields of one of the caller's personal tokens.
+// Its transaction commits the change with the request key. Its answer contains no plaintext.
 //
 // No token changes to or from read only, so both are 400 TOKEN_SCOPES_INPUT: a set that holds
 // read, since a token that writes never gains it, and any set for a read-only token, whose scopes
 // never change at all. An agent holding a token keeps what it was given until the token is
 // revoked; a person who wants it to read only, or to write, makes a new token.
-func (s *server) updateAgentTokenScopes(w http.ResponseWriter, r *http.Request) {
+func (s *server) updateAgentToken(w http.ResponseWriter, r *http.Request) {
 	actor, ok := s.actingPerson(w, r)
 	if !ok {
 		return
@@ -179,24 +186,33 @@ func (s *server) updateAgentTokenScopes(w http.ResponseWriter, r *http.Request) 
 	if !requireUUIDPath(w, r, "token") {
 		return
 	}
-	var input updateAgentTokenScopesInput
+	var input updateAgentTokenInput
 	if err := decodeJSON(r, &input); err != nil {
 		s.writeHandlerError(w, err)
 		return
 	}
-	if input.Scopes == nil {
-		writeError(w, codeTokenScopesInput, http.StatusBadRequest,
-			"scopes is required: it is the whole set the token is to hold")
+	if input.Scopes == nil && input.Projects == nil {
+		writeError(w, codeTokenScopesInput, http.StatusBadRequest, "name scopes, projects, or both")
 		return
 	}
-	if slices.Contains(*input.Scopes, model.ScopeRead) {
-		writeError(w, codeTokenScopesInput, http.StatusBadRequest,
-			"no token's scopes change to or from read: a token that writes never gains read, and a read-only token keeps the scopes it was made with. A person makes a new token for that, and revokes this one")
-		return
+	var scopes, projects []string
+	if input.Scopes != nil {
+		if slices.Contains(*input.Scopes, model.ScopeRead) {
+			writeError(w, codeTokenScopesInput, http.StatusBadRequest,
+				"no token's scopes change to or from read: a token that writes never gains read, and a read-only token keeps the scopes it was made with. A person makes a new token for that, and revokes this one")
+			return
+		}
+		scopes, ok = tokenScopes(w, actor, input.Scopes)
+		if !ok {
+			return
+		}
 	}
-	scopes, ok := tokenScopes(w, actor, input.Scopes)
-	if !ok {
-		return
+	viewer, _ := store.ViewerFrom(r.Context())
+	if input.Projects != nil {
+		projects, ok = tokenProjects(w, viewer, input.Projects)
+		if !ok {
+			return
+		}
 	}
 	tx, err := s.begin(r.Context())
 	if err != nil {
@@ -206,10 +222,16 @@ func (s *server) updateAgentTokenScopes(w http.ResponseWriter, r *http.Request) 
 	defer tx.Rollback(r.Context())
 	token, err := scanAgentToken(tx.QueryRow(r.Context(), `
 		update agent_tokens
-		set scopes = $3
+		set scopes = coalesce($3::text[], scopes), projects = coalesce($4::text[], projects)
 		where id = $1 and owner = $2
-		returning `+agentTokenColumns, r.PathValue("id"), actor.ID, scopes))
-	if errors.Is(err, pgx.ErrNoRows) {
+		returning `+agentTokenColumns, r.PathValue("id"), actor.ID, scopes, projects))
+	if errors.Is(err, pgx.ErrNoRows) && input.Scopes == nil {
+		token, err = scanAgentToken(tx.QueryRow(r.Context(), `
+			update agent_read_tokens
+			set projects = $3
+			where id = $1 and owner = $2
+			returning `+agentTokenColumns, r.PathValue("id"), actor.ID, projects))
+	} else if errors.Is(err, pgx.ErrNoRows) {
 		// No token of the caller's that writes. One of the caller's read-only tokens is still
 		// refused by name, so the person learns why rather than that it is not there.
 		var readOnly bool
@@ -224,17 +246,28 @@ func (s *server) updateAgentTokenScopes(w http.ResponseWriter, r *http.Request) 
 				"this token is read only, and a read-only token keeps the scopes it was made with. A person makes a new token for other scopes, and revokes this one")
 			return
 		}
+	}
+	if errors.Is(err, pgx.ErrNoRows) {
 		writeError(w, "NOT_FOUND", http.StatusNotFound, "not found")
 		return
 	}
 	if err != nil {
-		s.writeHandlerError(w, fmt.Errorf("update agent token scopes: %w", err))
+		s.writeHandlerError(w, fmt.Errorf("update agent token: %w", err))
+		return
+	}
+	shown, hidden := visibleTokenProjects(viewer, token.Projects)
+	if actor.Act != nil && hidden {
+		// Rolling the update back prevents a credential from giving scopes to a token with
+		// a project it cannot see. The refusal does not name the hidden project.
+		writeError(w, codeTokenProjectsInput, http.StatusBadRequest,
+			"this token lists a project this request's credential does not see")
 		return
 	}
 	if err := tx.Commit(r.Context()); err != nil {
-		s.writeHandlerError(w, fmt.Errorf("update agent token scopes: %w", err))
+		s.writeHandlerError(w, fmt.Errorf("update agent token: %w", err))
 		return
 	}
+	token.Projects, token.ProjectsHidden = shown, hidden
 	WriteJSON(w, http.StatusOK, token)
 }
 
@@ -326,6 +359,46 @@ func callerScopes(actor model.Actor) []string {
 	return withoutP0(actor.Act.Scopes)
 }
 
+const (
+	codeTokenProjectsInput = "TOKEN_PROJECTS_INPUT"
+	maxTokenProjects       = 16
+)
+
+// tokenProjects returns the sorted, distinct project keys the request may give a token.
+// It refuses a hidden key and a missing key in the same words.
+func tokenProjects(w http.ResponseWriter, viewer model.Viewer, requested *[]string) ([]string, bool) {
+	if requested == nil || len(*requested) == 0 {
+		return []string{}, true
+	}
+	slices.Sort(*requested)
+	projects := slices.Compact(*requested)
+	if len(projects) > maxTokenProjects {
+		writeError(w, codeTokenProjectsInput, http.StatusBadRequest,
+			fmt.Sprintf("a token lists at most %d projects", maxTokenProjects))
+		return nil, false
+	}
+	for _, key := range projects {
+		if _, visible := slices.BinarySearch(viewer.Sees, key); !visible {
+			writeError(w, codeTokenProjectsInput, http.StatusBadRequest,
+				fmt.Sprintf("%q is no project this request's credential sees", key))
+			return nil, false
+		}
+	}
+	return projects, true
+}
+
+// visibleTokenProjects cuts a freshly scanned list to the projects the caller sees.
+func visibleTokenProjects(viewer model.Viewer, projects []string) ([]string, bool) {
+	if projects == nil {
+		return []string{}, false
+	}
+	shown := slices.DeleteFunc(projects, func(key string) bool {
+		_, visible := slices.BinarySearch(viewer.Sees, key)
+		return !visible
+	})
+	return shown, len(shown) < len(projects)
+}
+
 // revokeAgentToken is DELETE /api/v1/me/agent-tokens/{id}: it revokes one of the caller's tokens,
 // whichever table keeps it, in one statement. A token already revoked keeps the time it was first
 // revoked, so a repeat answers 204 as the first did.
@@ -367,13 +440,9 @@ func (s *server) revokeAgentToken(w http.ResponseWriter, r *http.Request) {
 // agent_read_tokens in one query, and answers the zero actor for a token neither table holds. A
 // row of agent_read_tokens is a read-only credential (model.Credential.ReadOnly), which the
 // read-only gate holds to the read class: its scopes are the person scope where the row holds it,
-// and never read, which marks the credential and is no scope a route can require. A row of
-// agent_tokens names its token's list of projects (agent_tokens.projects), which the credential
-// carries as Projects, so the token's viewer applies it (access.Resolve); a row of
-// agent_read_tokens carries no list and reads as an empty one. A token's use is written to its own
-// row at most once a minute, so a busy agent costs its row one write a minute rather than one a
-// request. It is credential resolution, which runs before the request's viewer is resolved, so it
-// reads and writes on the system store (plan D3).
+// and never read, which marks the credential and is no scope a route can require. Either table
+// supplies the token's project list to its viewer (access.Resolve). Credential resolution runs
+// on the system store before the request's viewer is resolved. It records use at most once a minute.
 func (s *server) personalTokenActor(ctx context.Context, plaintext string) (model.Actor, error) {
 	hash := sha256.Sum256([]byte(plaintext))
 	var id, name, owner string
@@ -385,7 +454,7 @@ func (s *server) personalTokenActor(ctx context.Context, plaintext string) (mode
 		from agent_tokens
 		where token_hash = $1
 		union all
-		select id::text, name, owner, scopes, '{}'::text[], revoked_at, true
+		select id::text, name, owner, scopes, projects, revoked_at, true
 		from agent_read_tokens
 		where token_hash = $1
 	`, hash[:]).Scan(&id, &name, &owner, &scopes, &projects, &revokedAt, &readOnly)
@@ -437,7 +506,7 @@ type rowScanner interface {
 
 func scanAgentToken(row rowScanner) (model.AgentToken, error) {
 	var token model.AgentToken
-	if err := row.Scan(&token.ID, &token.Name, &token.Prefix, &token.Scopes, &token.CreatedAt, &token.LastUsedAt, &token.RevokedAt); err != nil {
+	if err := row.Scan(&token.ID, &token.Name, &token.Prefix, &token.Scopes, &token.Projects, &token.CreatedAt, &token.LastUsedAt, &token.RevokedAt); err != nil {
 		return model.AgentToken{}, fmt.Errorf("scan agent token: %w", err)
 	}
 	return token, nil

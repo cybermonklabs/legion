@@ -84,19 +84,18 @@ the architect of an issue above, which writes with its own broker token. No othe
 mints holds `legion-status`, whatever session it carries. A job entry, of
 `BROKER_EXCHANGE_JOB_ACCOUNTS`, gives the pod's token its projects and no person: the token names
 the account as its service and holds no OAuth scope, so a route that needs one refuses it before
-Dispatch's project check runs. For an entry that names one project, that check judges the token as
-it judges a person's named token for that project; for an entry that names `public`, the token
-reaches every public project and the private projects the entry lists. That list is the broker's
-grant: at this release Dispatch does not read a `public` token's list, so such a token writes
-wherever a token that names no project may. A read entry, of `BROKER_EXCHANGE_READ_ACCOUNTS`, gives
-the pod's token a service and a fixed session instead, and no person and no project: the token holds
-the OAuth scope `read` alone. Dispatch serves such a token on the GET routes it classes as reads,
-and refuses it on every other route with `403 READ_ONLY_TOKEN`. The Envoy listener refuses it with
-`401`, and the
-NATS auth service refuses a connection that presents it as `not_a_session`
-([Operate](/legion/broker/operate/#what-to-run)). That token reads every read of Dispatch that
-needs no OAuth scope, for every project: each issue, closed and iceboxed ones included, with its
-documents, comments and asks. No setting holds a read entry to some projects.
+Dispatch's project check runs.
+An entry that names one project gives the token that project.
+For an entry that names `public`, the token
+reaches every public project and the private projects the entry lists.
+Dispatch uses that list to decide which private projects the token can reach.
+A read entry in `BROKER_EXCHANGE_READ_ACCOUNTS` gives the pod's token a service and a fixed session, but no person or project.
+The token holds the OAuth scope `read` alone.
+Dispatch serves it on the GET routes it classes as reads and refuses it on every other route with `403 READ_ONLY_TOKEN`.
+The Envoy listener returns `401`, and the NATS auth service refuses the connection as `not_a_session`
+([Operate](/legion/broker/operate/#what-to-run)).
+That token can call the Dispatch read routes that need no OAuth scope, but it cannot see private projects.
+No setting gives a read entry a project list.
 
 Any trade but a job entry's may also ask for the OAuth scope `read` (`scope=read`), whatever its
 subject. That includes a pod's token under any other entry, an account entry that names no person

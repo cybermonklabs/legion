@@ -53,6 +53,7 @@ export type ProjectRoute =
   | { kind: "architecture"; project: string }
   | { kind: "issues"; project: string }
   | { kind: "documents"; project: string }
+  | { kind: "access"; project: string }
   | ({
       kind: "document";
       project: string;
@@ -276,6 +277,7 @@ export function isProjectRoute(
     route.kind === "architecture" ||
     route.kind === "issues" ||
     route.kind === "documents" ||
+    route.kind === "access" ||
     route.kind === "document"
   );
 }
@@ -603,6 +605,9 @@ export function parseProjectPath(pathname: string, search = ""): ProjectRoute | 
   }
   if (target === "documents") {
     return { kind: "documents", project };
+  }
+  if (target === "access") {
+    return { kind: "access", project };
   }
   const document = target.match(/^documents\/([^/?#\s]+)$/);
   if (document === null) {
@@ -1255,7 +1260,7 @@ export function buildProjectPath(route: ProjectRoute): string {
   if (route.kind === "project") {
     return project;
   }
-  if (route.kind === "architecture" || route.kind === "issues" || route.kind === "documents") {
+  if (route.kind !== "document") {
     return `${project}/${route.kind}`;
   }
   const document = `${project}/documents/${encodeURIComponent(route.slug)}`;

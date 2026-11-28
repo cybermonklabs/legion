@@ -332,6 +332,39 @@ test("renders header, tabs, and the Issues panel; /documents selects Documents",
   }
 });
 
+test("Access follows Documents and loads only while its tab is open", async () => {
+  const user = userEvent.setup();
+  const readAccess = spyOn(api, "getProjectAccess").mockResolvedValue({
+    groups: [],
+    not_signed_in: [],
+    owner: "bob@example.com",
+    people: [],
+    project: "CORE",
+    slack_channels: [],
+    slack_channels_changed_at: null,
+    visibility: "public",
+  });
+  const page = renderPage("/projects/CORE/documents");
+  try {
+    expect(
+      await screen.findByRole("tab", { name: "Documents", selected: true })
+    ).toBeInTheDocument();
+    const tabs = within(screen.getByRole("tablist", { name: "Project" })).getAllByRole("tab");
+    expect(tabs.map((tab) => tab.textContent)).toEqual(["Issues", "Documents", "Access"]);
+    expect(readAccess).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("tab", { name: "Access" }));
+    expect(screen.getByTestId("location").textContent).toBe("/projects/CORE/access");
+    const panel = within(screen.getByRole("tabpanel", { name: "Access" }));
+    expect(await panel.findByText("bob@example.com")).toBeInTheDocument();
+    expect(readAccess).toHaveBeenCalledWith("CORE");
+    await user.click(screen.getByRole("tab", { name: "Documents" }));
+    expect(screen.queryByText("bob@example.com")).not.toBeInTheDocument();
+  } finally {
+    page.restore();
+    readAccess.mockRestore();
+  }
+});
+
 test("shows a compact blocker link only when asks await the viewer", async () => {
   const waiting = renderPage("/projects/CORE", undefined, "alice", [inboxRow()]);
   try {

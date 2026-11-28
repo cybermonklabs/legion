@@ -1,0 +1,224 @@
+package api
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"reflect"
+	"slices"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+func TestProjectAccessOwnerAndGroups(t *testing.T) {
+	const (
+		owner   = "owner@example.com"
+		other   = "other@example.com"
+		limited = "limited@example.com"
+		groups  = "/api/v1/access-groups"
+	)
+	handler, database, deps := newTestServer(t, testServerOptions{})
+	seedPeople(t, database, owner, other, limited)
+	if _, err := database.Pool.Exec(t.Context(), `update people set member_kind = 'restricted' where email = $1`, limited); err != nil {
+		t.Fatal(err)
+	}
+	call := func(t *testing.T, method, target string, body any, login string, status int, code string) *httptest.ResponseRecorder {
+		t.Helper()
+		response := dispatchRequest(t, handler, method, target, body, login)
+		if got, _ := answerCode(response); response.Code != status || got != code {
+			t.Fatalf("%s %s as %s = %d %s, want %d %s", method, target, login, response.Code, response.Body, status, code)
+		}
+		return response
+	}
+	project := func(t *testing.T, key string) string {
+		t.Helper()
+		call(t, http.MethodPost, "/api/v1/projects", map[string]string{"key": key, "name": key, "default_assignee": owner}, owner, http.StatusCreated, "")
+		return "/api/v1/projects/" + key + "/access"
+	}
+	readAccess := func(t *testing.T, path, login string) model.ProjectAccess {
+		t.Helper()
+		return decodeBody[model.ProjectAccess](t, call(t, http.MethodGet, path, nil, login, http.StatusOK, ""))
+	}
+	private := func(t *testing.T, key string) {
+		t.Helper()
+		ctx := t.Context()
+		tx, err := database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(ctx)
+		if _, _, err := access.SetVisibility(ctx, tx, deps.Events, key, model.ProjectPrivate, model.Actor{Kind: "user", ID: owner}); err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeGroup := func(t *testing.T, name, login string, members []string, nextOwner string) model.AccessGroup {
+		t.Helper()
+		body := map[string]any{"members": members}
+		if nextOwner != "" {
+			body["owner"] = nextOwner
+		}
+		return decodeBody[model.AccessGroup](t, call(t, http.MethodPut, groups+"/"+name, body, login, http.StatusOK, ""))
+	}
+
+	t.Run("owner_edits_access_and_person_removal_records_revocation", func(t *testing.T) {
+		path := project(t, "EDIT")
+		writeGroup(t, "crew", owner, []string{other}, "")
+		if initial := readAccess(t, path, owner); initial.Project != "EDIT" || initial.Owner != owner || initial.Visibility != model.ProjectPublic || len(initial.People)+len(initial.Groups) != 0 {
+			t.Fatalf("initial access = %+v", initial)
+		}
+		published, cancel := deps.Events.Subscribe()
+		defer cancel()
+		person, group := path+"/people/"+limited, path+"/groups/crew"
+		for _, edit := range []struct {
+			method, target string
+			people, groups []string
+		}{
+			{http.MethodPut, person, []string{limited}, nil},
+			{http.MethodPut, group, []string{limited}, []string{"crew"}},
+			{http.MethodDelete, person, nil, []string{"crew"}},
+			{http.MethodDelete, group, nil, nil},
+		} {
+			got := decodeBody[model.ProjectAccess](t, call(t, edit.method, edit.target, nil, owner, http.StatusOK, ""))
+			if !slices.Equal(got.People, edit.people) || !slices.Equal(got.Groups, edit.groups) {
+				t.Fatalf("%s %s access = %+v, want people %v and groups %v", edit.method, edit.target, got, edit.people, edit.groups)
+			}
+			event := testwait.Receive(t, "the committed project access event", published)
+			var committed bool
+			if err := database.Pool.QueryRow(t.Context(), `select exists(select 1 from events where id = $1 and project_key = 'EDIT' and type = 'project.access_changed')`, event.ID).Scan(&committed); err != nil || !committed {
+				t.Fatalf("published event %d was not found in the store: %v", event.ID, err)
+			}
+		}
+		if got := readAccess(t, path, owner); len(got.People)+len(got.Groups) != 0 {
+			t.Fatalf("access after removal = %+v", got)
+		}
+		var owed bool
+		if err := database.Pool.QueryRow(t.Context(), `select exists(select 1 from machine_login_revocations where email = $1 and done_at is null)`, limited).Scan(&owed); err != nil || !owed {
+			t.Fatalf("person removal left no pending machine login revocation: %v", err)
+		}
+		call(t, http.MethodDelete, groups+"/crew", nil, owner, http.StatusNoContent, "")
+	})
+
+	t.Run("project_owner_transfer_requires_a_signed_in_full_member", func(t *testing.T) {
+		path := project(t, "GIVE")
+		for _, candidate := range []string{limited, "unsigned@example.com"} {
+			call(t, http.MethodPatch, path, map[string]string{"owner": candidate}, owner, http.StatusBadRequest, "OWNER_NOT_ALLOWED")
+			if got := readAccess(t, path, owner); got.Owner != owner {
+				t.Fatalf("refused transfer to %s changed owner to %q", candidate, got.Owner)
+			}
+		}
+		given := decodeBody[model.ProjectAccess](t, call(t, http.MethodPatch, path, map[string]string{"owner": other}, owner, http.StatusOK, ""))
+		if given.Owner != other || readAccess(t, path, other).Owner != other {
+			t.Fatalf("transfer did not persist the new owner: %+v", given)
+		}
+		call(t, http.MethodPatch, path, map[string]string{"owner": owner}, owner, http.StatusForbidden, "PROJECT_OWNER_REQUIRED")
+	})
+
+	t.Run("every_project_write_requires_ownership", func(t *testing.T) {
+		path := project(t, "LOCKED")
+		writeGroup(t, "keep", owner, []string{}, "")
+		writeGroup(t, "not-listed", owner, []string{}, "")
+		call(t, http.MethodPut, path+"/people/"+limited, nil, owner, http.StatusOK, "")
+		call(t, http.MethodPut, path+"/groups/keep", nil, owner, http.StatusOK, "")
+		before := readAccess(t, path, other)
+		writes := []struct {
+			method, target string
+			body           any
+		}{
+			{http.MethodPatch, path, map[string]string{"owner": other}},
+			{http.MethodPut, path + "/people/" + other, nil},
+			{http.MethodDelete, path + "/people/" + limited, nil},
+			{http.MethodPut, path + "/groups/not-listed", nil},
+			{http.MethodDelete, path + "/groups/keep", nil},
+		}
+		for _, write := range writes {
+			call(t, write.method, write.target, write.body, other, http.StatusForbidden, "PROJECT_OWNER_REQUIRED")
+			if after := readAccess(t, path, owner); !reflect.DeepEqual(after, before) {
+				t.Fatalf("refused %s %s changed access from %+v to %+v", write.method, write.target, before, after)
+			}
+		}
+		private(t, "LOCKED")
+		call(t, http.MethodGet, path, nil, other, http.StatusNotFound, "PROJECT_NOT_FOUND")
+		for _, write := range writes {
+			call(t, write.method, write.target, write.body, other, http.StatusNotFound, "PROJECT_NOT_FOUND")
+		}
+		call(t, http.MethodGet, "/api/v1/projects/MISSING/access", nil, other, http.StatusNotFound, "PROJECT_NOT_FOUND")
+		call(t, http.MethodDelete, groups+"/keep", nil, owner, http.StatusNoContent, "")
+		call(t, http.MethodDelete, groups+"/not-listed", nil, owner, http.StatusNoContent, "")
+	})
+
+	t.Run("visibility_switch_refuses_private_but_allows_public", func(t *testing.T) {
+		path := project(t, "SWITCH")
+		call(t, http.MethodPatch, path, map[string]string{}, owner, http.StatusBadRequest, "PROJECT_ACCESS_INPUT")
+		call(t, http.MethodPatch, path, nil, owner, http.StatusBadRequest, "PROJECT_ACCESS_INPUT")
+		call(t, http.MethodPatch, path, map[string]string{"visibility": "hidden"}, owner, http.StatusBadRequest, "PROJECT_ACCESS_INPUT")
+		call(t, http.MethodPatch, path, map[string]string{"visibility": model.ProjectPrivate, "owner": other}, owner, http.StatusConflict, "PRIVATE_PROJECTS_OFF")
+		if got := readAccess(t, path, owner); got.Visibility != model.ProjectPublic || got.Owner != owner {
+			t.Fatalf("refused switch changed access: %+v", got)
+		}
+		private(t, "SWITCH")
+		madePublic := decodeBody[model.ProjectAccess](t, call(t, http.MethodPatch, path, map[string]string{"visibility": model.ProjectPublic}, owner, http.StatusOK, ""))
+		if madePublic.Visibility != model.ProjectPublic || readAccess(t, path, other).Visibility != model.ProjectPublic {
+			t.Fatalf("switch to public did not persist: %+v", madePublic)
+		}
+	})
+
+	t.Run("group_lifecycle_pagination_and_owner_checks", func(t *testing.T) {
+		if got := writeGroup(t, "alpha", owner, []string{limited}, ""); got.Owner != owner || got.Name != "alpha" || !slices.Equal(got.Members, []string{limited}) {
+			t.Fatalf("created group = %+v", got)
+		}
+		writeGroup(t, "beta", owner, []string{}, "")
+		first := decodeBody[model.AccessGroupPage](t, call(t, http.MethodGet, groups+"?limit=1", nil, owner, http.StatusOK, ""))
+		if len(first.Groups) != 1 || first.Groups[0].Name != "alpha" || first.Next != "alpha" {
+			t.Fatalf("first group page = %+v", first)
+		}
+		second := decodeBody[model.AccessGroupPage](t, call(t, http.MethodGet, groups+"?limit=1&after="+first.Next, nil, owner, http.StatusOK, ""))
+		if len(second.Groups) != 1 || second.Groups[0].Name != "beta" || second.Next != "" {
+			t.Fatalf("second group page = %+v", second)
+		}
+		for _, query := range []string{"?limit=0", "?limit=101", "?after=!"} {
+			call(t, http.MethodGet, groups+query, nil, owner, http.StatusBadRequest, "INVALID_QUERY")
+		}
+		call(t, http.MethodGet, groups, nil, limited, http.StatusForbidden, "FULL_MEMBER_REQUIRED")
+		alpha := groups + "/alpha"
+		call(t, http.MethodPut, alpha, map[string]any{"members": []string{other}}, other, http.StatusForbidden, "GROUP_OWNER_REQUIRED")
+		call(t, http.MethodDelete, alpha, nil, other, http.StatusForbidden, "GROUP_OWNER_REQUIRED")
+		unchanged := decodeBody[model.AccessGroupPage](t, call(t, http.MethodGet, groups+"?limit=1", nil, owner, http.StatusOK, ""))
+		if !reflect.DeepEqual(unchanged, first) {
+			t.Fatalf("refused edits changed the first page from %+v to %+v", first, unchanged)
+		}
+		if got := writeGroup(t, "alpha", owner, []string{owner, limited}, other); got.Owner != other || !slices.Equal(got.Members, []string{limited, owner}) {
+			t.Fatalf("rewritten group = %+v", got)
+		}
+		call(t, http.MethodDelete, alpha, nil, owner, http.StatusForbidden, "GROUP_OWNER_REQUIRED")
+		call(t, http.MethodDelete, alpha, nil, other, http.StatusNoContent, "")
+		call(t, http.MethodDelete, groups+"/beta", nil, owner, http.StatusNoContent, "")
+		call(t, http.MethodDelete, alpha, nil, other, http.StatusNotFound, "GROUP_NOT_FOUND")
+		if gone := decodeBody[model.AccessGroupPage](t, call(t, http.MethodGet, groups, nil, owner, http.StatusOK, "")); len(gone.Groups) != 0 {
+			t.Fatalf("group list after deletes = %+v", gone)
+		}
+	})
+
+	t.Run("group_admits_a_limited_member_and_delete_sweeps_hidden_lists", func(t *testing.T) {
+		path := project(t, "GROUPED")
+		private(t, "GROUPED")
+		writeGroup(t, "crew", other, []string{limited}, "")
+		call(t, http.MethodGet, path, nil, limited, http.StatusNotFound, "PROJECT_NOT_FOUND")
+		call(t, http.MethodPut, path+"/groups/crew", nil, owner, http.StatusOK, "")
+		if got := readAccess(t, path, limited); !slices.Equal(got.Groups, []string{"crew"}) || len(got.People) != 0 {
+			t.Fatalf("limited member's access via crew = %+v", got)
+		}
+		call(t, http.MethodGet, path, nil, other, http.StatusNotFound, "PROJECT_NOT_FOUND")
+		call(t, http.MethodDelete, groups+"/crew", nil, other, http.StatusNoContent, "")
+		var leftover int
+		if err := database.Pool.QueryRow(t.Context(), `select count(*) from project_access where project_key = 'GROUPED' and principal_kind = 'group' and principal = 'crew'`).Scan(&leftover); err != nil || leftover != 0 {
+			t.Fatalf("hidden access list retains %d crew entries: %v", leftover, err)
+		}
+		writeGroup(t, "crew", other, []string{limited}, "")
+		call(t, http.MethodGet, path, nil, limited, http.StatusNotFound, "PROJECT_NOT_FOUND")
+	})
+}

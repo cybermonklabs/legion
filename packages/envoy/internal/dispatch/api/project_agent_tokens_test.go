@@ -1,0 +1,206 @@
+package api
+
+import (
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+)
+
+func TestMultiProjectAgentTokens(t *testing.T) {
+	world := newRLSWorld(t)
+	alice, bob := world.browser(rlsOwner), world.browser(rlsMember)
+	const mine = "/api/v1/me/agent-tokens"
+	projectList := "/api/v1/projects/" + rlsHush + "/access/tokens"
+	checkProjects := func(label string, got, want []string) {
+		t.Helper()
+		if got == nil || !slices.Equal(got, want) {
+			t.Fatalf("%s projects = %#v, want %#v", label, got, want)
+		}
+	}
+	mint := func(send rlsSend, name string, projects, scopes []string, want ...string) createAgentTokenResponse {
+		t.Helper()
+		body := map[string]any{"name": name}
+		if projects != nil {
+			body["projects"] = projects
+		}
+		if scopes != nil {
+			body["scopes"] = scopes
+		}
+		res := send(t, http.MethodPost, mine, body)
+		requireAccessTokenStatus(t, res, http.StatusCreated, "")
+		out := decodeBody[createAgentTokenResponse](t, res)
+		checkProjects(name, out.Projects, want)
+		if out.Token == "" || out.ID == "" {
+			t.Fatalf("mint %s did not return a token and an id", name)
+		}
+		return out
+	}
+	sees := func(token createAgentTokenResponse, private ...string) {
+		t.Helper()
+		res := world.bearer(t, token.Token, http.MethodGet, "/api/v1/projects", nil)
+		requireAccessTokenStatus(t, res, http.StatusOK, "")
+		projects := decodeBody[[]model.Project](t, res)
+		var keys []string
+		for _, project := range projects {
+			keys = append(keys, project.Key)
+		}
+		slices.Sort(keys)
+		want := append([]string{rlsOpen, rlsList}, private...)
+		slices.Sort(want)
+		checkProjects(token.Name+" sees", keys, want)
+	}
+	ownList := func(send rlsSend) map[string]model.AgentToken {
+		t.Helper()
+		res := send(t, http.MethodGet, mine, nil)
+		requireAccessTokenStatus(t, res, http.StatusOK, "")
+		out := make(map[string]model.AgentToken)
+		for _, token := range decodeBody[[]model.AgentToken](t, res) {
+			out[token.ID] = token
+		}
+		return out
+	}
+
+	none := mint(alice, "none", nil, nil)
+	one := mint(alice, "one", []string{rlsHush}, nil, rlsHush)
+	both := mint(alice, "both", []string{rlsVeil, rlsHush, rlsHush}, nil, rlsHush, rlsVeil)
+	veil := mint(alice, "veil only", []string{rlsVeil}, nil, rlsVeil)
+	read := mint(alice, "read only", []string{rlsHush}, []string{model.ScopeRead}, rlsHush)
+	sees(none)
+	sees(one, rlsHush)
+	sees(both, rlsHush, rlsVeil)
+	sees(read, rlsHush)
+
+	tooMany := make([]string, 17)
+	for i := range tooMany {
+		tooMany[i] = fmt.Sprintf("KEY%d", i)
+	}
+	badMint := func(send rlsSend, projects []string) *httptest.ResponseRecorder {
+		t.Helper()
+		res := send(t, http.MethodPost, mine, map[string]any{"name": "refused", "projects": projects})
+		requireAccessTokenStatus(t, res, http.StatusBadRequest, codeTokenProjectsInput)
+		return res
+	}
+	hidden := badMint(bob, []string{rlsHush})
+	missing := badMint(bob, []string{rlsMissingProject})
+	answeredAsMissing(t, "mint with an unseen project", hidden, missing, rlsHush, rlsMissingProject)
+	badMint(alice, tooMany)
+	oneCaller := world.personal(one.Token)
+	badMint(oneCaller, []string{rlsVeil})
+	if len(ownList(alice)) != 5 || len(ownList(bob)) != 0 {
+		t.Fatal("a refused mint changed a person's token count")
+	}
+
+	patch := func(send rlsSend, token createAgentTokenResponse, body map[string]any) *httptest.ResponseRecorder {
+		return send(t, http.MethodPatch, mine+"/"+token.ID, body)
+	}
+	requireAccessTokenStatus(t, patch(oneCaller, one, map[string]any{"projects": []string{rlsHush, rlsVeil}}), http.StatusBadRequest, codeTokenProjectsInput)
+	requireAccessTokenStatus(t, patch(oneCaller, both, map[string]any{"scopes": []string{model.ScopePerson}}), http.StatusBadRequest, codeTokenProjectsInput)
+	requireAccessTokenStatus(t, patch(alice, one, map[string]any{}), http.StatusBadRequest, codeTokenScopesInput)
+	requireAccessTokenStatus(t, patch(alice, read, map[string]any{"scopes": []string{model.ScopePerson}}), http.StatusBadRequest, codeTokenScopesInput)
+	sees(one, rlsHush)
+	changed := patch(alice, none, map[string]any{"projects": []string{rlsVeil, rlsHush}})
+	requireAccessTokenStatus(t, changed, http.StatusOK, "")
+	checkProjects("patched token", decodeBody[model.AgentToken](t, changed).Projects, []string{rlsHush, rlsVeil})
+	sees(none, rlsHush, rlsVeil)
+	cleared := patch(alice, none, map[string]any{"projects": []string{}, "scopes": []string{model.ScopePerson}})
+	requireAccessTokenStatus(t, cleared, http.StatusOK, "")
+	checkProjects("cleared token", decodeBody[model.AgentToken](t, cleared).Projects, []string{})
+	sees(none)
+	changed = patch(alice, read, map[string]any{"projects": []string{rlsHush, rlsVeil}})
+	requireAccessTokenStatus(t, changed, http.StatusOK, "")
+	readAnswer := decodeBody[model.AgentToken](t, changed)
+	checkProjects("patched read-only token", readAnswer.Projects, []string{rlsHush, rlsVeil})
+	if !slices.Equal(readAnswer.Scopes, []string{model.ScopeRead}) {
+		t.Fatalf("read-only token scopes changed: %v", readAnswer.Scopes)
+	}
+	sees(read, rlsHush, rlsVeil)
+	listed := ownList(alice)
+	checkProjects("own list none", listed[none.ID].Projects, []string{})
+	checkProjects("own list one", listed[one.ID].Projects, []string{rlsHush})
+	checkProjects("own list both", listed[both.ID].Projects, []string{rlsHush, rlsVeil})
+	checkProjects("own list read only", listed[read.ID].Projects, []string{rlsHush, rlsVeil})
+	cut := ownList(oneCaller)[both.ID]
+	checkProjects("own list through HUSH token", cut.Projects, []string{rlsHush})
+	if cut.ProjectsHidden {
+		t.Fatal("a personal token learns that a sibling lists a project it cannot see")
+	}
+
+	for _, method := range []string{http.MethodGet, http.MethodDelete} {
+		path := projectList
+		if method == http.MethodDelete {
+			path += "/" + one.ID
+		}
+		requireAccessTokenStatus(t, bob(t, method, path, nil), http.StatusNotFound, "PROJECT_NOT_FOUND")
+	}
+	listOnProject(t, world.database, rlsHush, access.PrincipalPerson, rlsMember)
+	other := mint(bob, "bob's token", []string{rlsHush}, nil, rlsHush)
+	for _, method := range []string{http.MethodGet, http.MethodDelete} {
+		path := projectList
+		if method == http.MethodDelete {
+			path += "/" + other.ID
+		}
+		requireAccessTokenStatus(t, bob(t, method, path, nil), http.StatusForbidden, "PROJECT_OWNER_REQUIRED")
+	}
+	ownerList := func(send rlsSend) []model.ProjectAgentToken {
+		t.Helper()
+		res := send(t, http.MethodGet, projectList, nil)
+		requireAccessTokenStatus(t, res, http.StatusOK, "")
+		return decodeBody[[]model.ProjectAgentToken](t, res)
+	}
+	rows := ownerList(alice)
+	wantIDs := []string{other.ID, read.ID, both.ID, one.ID}
+	if len(rows) != len(wantIDs) {
+		t.Fatalf("project token list = %+v, want %d live tokens naming HUSH", rows, len(wantIDs))
+	}
+	for i, row := range rows {
+		person := rlsOwner
+		if i == 0 {
+			person = rlsMember
+		}
+		if row.ID != wantIDs[i] || row.Person != person || row.Prefix == "" || row.CreatedAt.IsZero() || row.Name == "" {
+			t.Fatalf("project token %d = %+v, want id=%s person=%s and metadata", i, row, wantIDs[i], person)
+		}
+	}
+	for _, row := range ownerList(oneCaller) {
+		checkProjects("project list through HUSH token", row.Projects, []string{rlsHush})
+	}
+	revoke := func(token createAgentTokenResponse) *httptest.ResponseRecorder {
+		return alice(t, http.MethodDelete, projectList+"/"+token.ID, nil)
+	}
+	requireAccessTokenStatus(t, revoke(veil), http.StatusNotFound, "NOT_FOUND")
+	for _, token := range []createAgentTokenResponse{other, read} {
+		requireAccessTokenStatus(t, revoke(token), http.StatusNoContent, "")
+		requireAccessTokenStatus(t, revoke(token), http.StatusNotFound, "NOT_FOUND")
+		requireAccessTokenStatus(t, world.bearer(t, token.Token, http.MethodGet, "/api/v1/projects", nil), http.StatusUnauthorized, "TOKEN_REVOKED")
+	}
+	if rows := ownerList(alice); len(rows) != 2 || rows[0].ID != both.ID || rows[1].ID != one.ID {
+		t.Fatalf("project list after revocation = %+v, want only the two still live", rows)
+	}
+
+	// A browser whose person lost access knows that the stored list is not empty.
+	if _, err := world.database.Pool.Exec(t.Context(), `delete from project_access where project_key = $1 and principal = $2`, rlsHush, rlsMember); err != nil {
+		t.Fatal(err)
+	}
+	cut = ownList(bob)[other.ID]
+	checkProjects("own browser after access removal", cut.Projects, []string{})
+	if !cut.ProjectsHidden {
+		t.Fatal("browser was not told the list omits projects")
+	}
+}
+
+func requireAccessTokenStatus(t *testing.T, res *httptest.ResponseRecorder, want int, wantCode string) {
+	t.Helper()
+	if res.Code != want {
+		t.Fatalf("response = %d %s, want %d %s", res.Code, cutBody(res.Body.String()), want, wantCode)
+	}
+	if wantCode != "" {
+		if code, _ := answerCode(res); code != wantCode {
+			t.Fatalf("response = %d %s, want code %s", res.Code, cutBody(res.Body.String()), wantCode)
+		}
+	}
+}

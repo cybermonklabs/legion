@@ -11,6 +11,7 @@ import {
   buildReferencePath,
   documentItemPath,
   documentRoute,
+  isProjectRoute,
   issueTabForRoute,
   itemRoute,
   nodeRouteFromHref,
@@ -110,6 +111,16 @@ test("a block id past the bound is no citation in text, but the server's referen
 
 test("dispatch references reject plural artifact paths", () => {
   expect(parseDispatchReference("dispatch://CORE-1/artifacts/design")).toBeUndefined();
+});
+
+test("the project Access tab builds and parses as a project route", () => {
+  const access = { kind: "access", project: "CORE" } as const;
+  const path = buildProjectPath(access);
+  expect(path).toBe("/projects/CORE/access");
+  expect(parseProjectPath(path)).toEqual(access);
+  expect(isProjectRoute(access)).toBe(true);
+  expect(routeProjectOf(path)).toBe("CORE");
+  expect(parseProjectPath(`${path}/people`)).toBeUndefined();
 });
 
 test("a route's project is a project path's key or the prefix of an issue path's key", () => {

@@ -275,9 +275,8 @@ func (a Actor) Reader() Actor {
 	return a
 }
 
-// MemberKind is how a person belongs to the deployment: a full member signed in under the
-// sign-in domain, and a restricted member signed in because a project's access list names them.
-// MemberNone is a login no `people` row holds.
+// MemberKind is how a person belongs to the deployment, whether or not they have signed in.
+// MemberNone is a login no people row holds.
 type MemberKind string
 
 const (
@@ -285,6 +284,19 @@ const (
 	MemberFull       MemberKind = "full"
 	MemberRestricted MemberKind = "restricted"
 )
+
+// Member is one email and its membership as the admin API answers it.
+type Member struct {
+	Email      string `json:"email"`
+	MemberKind string `json:"member_kind" enum:"full,limited"`
+	SignedIn   bool   `json:"signed_in"`
+}
+
+// MemberPage is one page of members. Next is the last email in a page that has another page.
+type MemberPage struct {
+	Members []Member `json:"members"`
+	Next    string   `json:"next,omitempty"`
+}
 
 // Viewer is what one caller may see, resolved once a request (access.Resolve). Sees is every
 // project it sees, sorted. Open is a viewer that is not a restricted member: it reads every row
@@ -418,13 +430,28 @@ type ActorOrigin struct {
 // AgentToken is the safely displayable metadata for a human-owned agent token. Scopes is the
 // OAuth scopes the token holds, the set its bearer may act within.
 type AgentToken struct {
+	ID       string   `json:"id"`
+	Name     string   `json:"name"`
+	Prefix   string   `json:"prefix"`
+	Scopes   []string `json:"scopes"`
+	Projects []string `json:"projects" nullable:"false"`
+	// ProjectsHidden tells the token owner's browser that the answer omits projects it cannot see.
+	ProjectsHidden bool       `json:"projects_hidden,omitempty"`
+	CreatedAt      time.Time  `json:"created_at"`
+	LastUsedAt     *time.Time `json:"last_used_at"`
+	RevokedAt      *time.Time `json:"revoked_at"`
+}
+
+// ProjectAgentToken is the metadata a project owner can read about a live personal token.
+type ProjectAgentToken struct {
 	ID         string     `json:"id"`
 	Name       string     `json:"name"`
 	Prefix     string     `json:"prefix"`
+	Person     string     `json:"person"`
 	Scopes     []string   `json:"scopes"`
+	Projects   []string   `json:"projects" nullable:"false"`
 	CreatedAt  time.Time  `json:"created_at"`
 	LastUsedAt *time.Time `json:"last_used_at"`
-	RevokedAt  *time.Time `json:"revoked_at"`
 }
 
 // Anchor identifies a document mark at a particular named version.
