@@ -4630,7 +4630,12 @@ func (m *Machine) start(ctx context.Context, token string) (runtime.Locator, res
 	if !errors.Is(err, runtime.ErrSessionFileMissing) {
 		return loc, wayFile, spec.Repository, err
 	}
-	return m.startFresh(ctx, token, SessionLossGone, err)
+	// CONTROL BRANCH, never merged (dispatch://INFRA-4112, check v-key-lost, control 1): the start
+	// of a claim whose recorded session no store holds, a keyed agent's among them, resumes the lost
+	// session again rather than starting a fresh agent for its key. The head forgets the session
+	// here and starts fresh on the same claim (startFresh).
+	loc, err = m.deps.Runtime.Resume(ctx, m.previous, spec)
+	return loc, wayFile, spec.Repository, err
 }
 
 // resumeByID is start's resume of the session a claim records with no file, by its id alone,
