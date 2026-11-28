@@ -3364,6 +3364,18 @@ test("the tree's keys move, fold, zoom and open the focused node", async ({ brow
 
     // . zooms into the focused node and , comes back out one level.
     const whole = await visibleIds(page);
+    // The rows of that level that stand in the viewport: the key back out draws them in its own
+    // commit, and the rows past them may come in later slices (decision 614).
+    const viewportHeight = page.viewportSize()?.height ?? 0;
+    const inView = (await drawnRows(page))
+      .filter(
+        (row) =>
+          row.visible &&
+          row.box !== null &&
+          row.box.y < viewportHeight &&
+          row.box.y + row.box.height > 0
+      )
+      .map((row) => row.id ?? "<no id>");
     await page.keyboard.press(".");
     const zoomed = await visibleIds(page);
     expect(
@@ -3372,9 +3384,14 @@ test("the tree's keys move, fold, zoom and open the focused node", async ({ brow
     ).toBeLessThan(whole.length);
     expect(zoomed[0], "the zoom key did not make the focused node the tree's root").toBe(branch);
     await page.keyboard.press(",");
-    expect(await visibleIds(page), "the key back out did not restore the level above").toEqual(
-      whole
-    );
+    const drawnAtOnce = await visibleIds(page);
+    expect(
+      inView.filter((id) => !drawnAtOnce.includes(id)),
+      "the key back out did not draw, in its own commit, the rows of the level above that stand in the viewport"
+    ).toEqual([]);
+    await expect
+      .poll(() => visibleIds(page), { message: "the key back out did not restore the level above" })
+      .toEqual(whole);
 
     // q moves to the next open question, whatever its depth.
     await page.keyboard.press("q");
