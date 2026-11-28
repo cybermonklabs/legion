@@ -91,6 +91,10 @@ func TestADigestAReindexChangedBeforeACutReadsAsItReadThenAfterALaterVersion(t *
 	respellVerification(t, database, document, number)
 	before := checkOf(t, readResults(t, handler, issue.Key), "k1").SHA256
 
+	// The upload's settlement runs in the background. While it is pending, the re-index reads the
+	// document's live text, in this build's spelling, as ahead of the version respellVerification
+	// stored, and leaves the document owed (docs' indexOwedDocument), so the re-index waits for it.
+	awaitSettledDocuments(t, database)
 	if _, err := database.Pool.Exec(t.Context(), `update document_block_versions set version = null where artifact_id = $1`, document); err != nil {
 		t.Fatalf("owe the document its block index: %v", err)
 	}
