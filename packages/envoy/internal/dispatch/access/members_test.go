@@ -27,7 +27,7 @@ func TestMemberKindAnnouncesOnlyCommittedChanges(t *testing.T) {
 	}
 	write := func(tx pgx.Tx, kind model.MemberKind, wantChanged bool) error {
 		t.Helper()
-		_, changed, err := SetMemberKind(ctx, tx, email, kind, model.Actor{Kind: "system", ID: "member kind test"})
+		_, changed, err := SetMemberKind(ctx, tx, email, kind)
 		if err == nil && changed != wantChanged {
 			t.Errorf("set kind %q: changed=%t, want %t", kind, changed, wantChanged)
 		}

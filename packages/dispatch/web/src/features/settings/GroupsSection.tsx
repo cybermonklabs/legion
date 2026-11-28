@@ -56,18 +56,17 @@ function useGroupWrite(onSaved: () => void) {
         ? api.deleteAccessGroup(name, bounds)
         : api.putAccessGroup(name, { members, ...change }, bounds),
     onSuccess: (saved, { name, members }) => {
-      if (saved === null) {
-        void queryClient.invalidateQueries({ queryKey });
-      } else {
+      // Saved with no answer to give: the store reads every query again.
+      if (saved !== null) {
         replaceQueryData<AccessGroup[]>(queryClient, queryKey, (rows = []) => {
           const otherGroups = rows.filter((row) => row.name !== name);
           return saved === undefined
             ? otherGroups
             : [...otherGroups, saved].sort((a, b) => (a.name < b.name ? -1 : 1));
         });
+        if (members === undefined)
+          void queryClient.invalidateQueries({ queryKey: ["project-access"] });
       }
-      if (members === undefined)
-        void queryClient.invalidateQueries({ queryKey: ["project-access"] });
       onSaved();
     },
   });

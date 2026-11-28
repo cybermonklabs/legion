@@ -50,9 +50,8 @@ function MembersForAdmin(): ReactNode {
     method: "PUT",
     write: (input, bounds) => api.putMember(input.email, { member_kind: input.kind }, bounds),
     onSuccess: (saved, input) => {
-      if (saved === null) {
-        void queryClient.invalidateQueries({ queryKey: query.queryKey });
-      } else {
+      // Saved with no answer to give: the store reads every query again.
+      if (saved !== null) {
         replaceQueryData<Member[]>(queryClient, query.queryKey, (rows = []) =>
           [...rows.filter((row) => row.email !== saved.email), saved].sort((a, b) =>
             a.email < b.email ? -1 : 1

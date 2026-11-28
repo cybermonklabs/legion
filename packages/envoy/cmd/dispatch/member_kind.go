@@ -40,7 +40,7 @@ func setMemberKind(ctx context.Context, args []string, databaseURL string, stdou
 	var changed bool
 	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
 		var err error
-		member, changed, err = access.SetMemberKind(ctx, tx, email, kind, model.Actor{Kind: "system", ID: "envoy-dispatch member-kind"})
+		member, changed, err = access.SetMemberKind(ctx, tx, email, kind)
 		return err
 	}); err != nil {
 		fmt.Fprintf(stderr, "member-kind: %v\n", err)

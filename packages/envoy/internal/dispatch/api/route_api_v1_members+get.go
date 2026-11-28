@@ -14,5 +14,5 @@ var _ = declareRoute(routeDecl{
 	Handler:     (*server).listMembers,
 	OAuthScopes: routeScopeSet{model.ScopePerson, model.ScopeApprove},
 	Read:        readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory},
-	Shape:       routeShape{Status: http.StatusOK, Response: model.MemberPage{}, Params: membersQuery{}},
+	Shape:       routeShape{Status: http.StatusOK, Response: model.MemberPage{}, Params: cursorPageQuery{}},
 })

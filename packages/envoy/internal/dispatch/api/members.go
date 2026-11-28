@@ -3,6 +3,7 @@ package api
 import (
 	"errors"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -14,9 +15,21 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-type membersQuery struct {
+type cursorPageQuery struct {
 	Limit int    `query:"limit"`
 	After string `query:"after"`
+}
+
+// pageLimit reads the optional page size, defaulting to the route's maximum.
+func pageLimit(query url.Values, max int) (int, error) {
+	value, present, valid := parseQueryInt(query, "limit", 1, max)
+	if !present {
+		return max, nil
+	}
+	if !valid {
+		return 0, errorf(http.StatusBadRequest, "INVALID_QUERY", "limit must be one integer from 1 to %d", max)
+	}
+	return value, nil
 }
 
 type memberInput struct {
@@ -32,32 +45,29 @@ func (s *server) isAdmin(actor model.Actor) bool {
 }
 
 // requireAdmin checks the admin list after the route has checked the credential's scopes.
-func (s *server) requireAdmin(w http.ResponseWriter, r *http.Request) (model.Actor, bool) {
+func (s *server) requireAdmin(w http.ResponseWriter, r *http.Request) bool {
 	actor, _, err := s.optionalActor(r)
 	if err != nil {
 		s.writeAuthenticationError(w, err)
-		return model.Actor{}, false
+		return false
 	}
 	if !s.isAdmin(actor) {
 		writeError(w, "ADMIN_REQUIRED", http.StatusForbidden, "only a Dispatch administrator can manage members")
-		return model.Actor{}, false
+		return false
 	}
-	return actor, true
+	return true
 }
 
 // listMembers answers one page in email order, with an email cursor when more members follow.
 func (s *server) listMembers(w http.ResponseWriter, r *http.Request) {
-	if _, ok := s.requireAdmin(w, r); !ok {
+	if !s.requireAdmin(w, r) {
 		return
 	}
 	query := r.URL.Query()
-	limit := maxMemberPage
-	if value, present, valid := parseQueryInt(query, "limit", 1, maxMemberPage); present {
-		if !valid {
-			writeError(w, "INVALID_QUERY", http.StatusBadRequest, "limit must be one integer from 1 to 100")
-			return
-		}
-		limit = value
+	limit, err := pageLimit(query, maxMemberPage)
+	if err != nil {
+		s.writeHandlerError(w, err)
+		return
 	}
 	var after string
 	if values, present := query["after"]; present {
@@ -100,8 +110,7 @@ func (s *server) listMembers(w http.ResponseWriter, r *http.Request) {
 
 // putMember registers a person or changes their kind, even on projects the admin cannot see.
 func (s *server) putMember(w http.ResponseWriter, r *http.Request) {
-	by, ok := s.requireAdmin(w, r)
-	if !ok {
+	if !s.requireAdmin(w, r) {
 		return
 	}
 	var input memberInput
@@ -129,7 +138,7 @@ func (s *server) putMember(w http.ResponseWriter, r *http.Request) {
 	var member model.Member
 	err = store.AsOwner(ctx, tx, func(tx pgx.Tx) error {
 		var err error
-		member, _, err = access.SetMemberKind(ctx, tx, r.PathValue("email"), kind, by)
+		member, _, err = access.SetMemberKind(ctx, tx, r.PathValue("email"), kind)
 		return err
 	})
 	if errors.Is(err, access.ErrPrincipalInput) {

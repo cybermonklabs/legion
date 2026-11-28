@@ -11,6 +11,7 @@ import {
 } from "../api/event-feed";
 import { askThreadsIssue, eventRefreshTargets } from "../api/event-refresh";
 import {
+  accessGroupsQuery,
   advancesIssuesQuery,
   agentMessagesQuery,
   architectureSourcesQuery,
@@ -185,6 +186,8 @@ const READS = {
   // One priority's page margin, its history, under the same prefix.
   priorityHistory: { key: priorityHistoryQuery("linkage-closure").queryKey },
   prioritySummary: { key: prioritySummaryQuery().queryKey },
+  accessGroups: { key: accessGroupsQuery().queryKey },
+  accessGroupsWithSuffix: { key: [...accessGroupsQuery().queryKey, "other-read"] },
   projectAccess: { key: projectAccessQuery("PROJ").queryKey },
   projectAccessTokens: { key: projectAccessTokensQuery("PROJ").queryKey },
   otherProjectAccess: { key: projectAccessQuery("CORE").queryKey },
@@ -1974,6 +1977,10 @@ test("a project.access_changed refreshes only that project's access and token re
   ]);
 });
 
+test("an access_group.changed refreshes only the access groups read", () => {
+  expect(refreshedReads(eventsByType["access_group.changed"])).toEqual(["accessGroups"]);
+});
+
 /** One event of every type the feed can carry, keyed by type so a new one fails to compile here
  *  until it has a row. */
 const eventsByType: Record<EventType, DispatchEvent> = {
@@ -2063,6 +2070,11 @@ const eventsByType: Record<EventType, DispatchEvent> = {
     "project.access_changed",
     { change: "owner", project: "PROJ" },
     { issue_key: null, project: "PROJ" }
+  ),
+  "access_group.changed": event(
+    "access_group.changed",
+    { name: "reviewers", change: "updated" },
+    { issue_key: null, project: undefined }
   ),
   "project.created": event("project.created", {}, { issue_key: null }),
   "project.updated": event("project.updated", {}, { issue_key: null }),

@@ -1214,15 +1214,11 @@ export class DispatchApiClient {
   }
 
   /** Reads every access group, following the server's name cursor until the last page. */
-  async listAccessGroups(): Promise<AccessGroup[]> {
-    const groups: AccessGroup[] = [];
-    let after: string | undefined;
-    do {
-      const page = await this.read("/api/v1/access-groups", {}, { after });
-      for (const group of page.groups ?? []) groups.push(group);
-      after = page.next;
-    } while (after !== undefined);
-    return groups;
+  listAccessGroups(): Promise<AccessGroup[]> {
+    return this.#listCursorPages(
+      (after) => this.read("/api/v1/access-groups", {}, { after }),
+      (page) => page.groups
+    );
   }
 
   /** Creates an access group or replaces its members, optionally transferring ownership. */
@@ -1240,15 +1236,25 @@ export class DispatchApiClient {
   }
 
   /** Reads every member in email order, including those who have not signed in. */
-  async listMembers(): Promise<Member[]> {
-    const members: Member[] = [];
+  listMembers(): Promise<Member[]> {
+    return this.#listCursorPages(
+      (after) => this.read("/api/v1/members", {}, { after }),
+      (page) => page.members
+    );
+  }
+
+  async #listCursorPages<Page extends { next?: string }, Row>(
+    read: (after: string | undefined) => Promise<Page>,
+    rowsOf: (page: Page) => readonly Row[] | null | undefined
+  ): Promise<Row[]> {
+    const rows: Row[] = [];
     let after: string | undefined;
     do {
-      const page = await this.read("/api/v1/members", {}, { after });
-      for (const member of page.members ?? []) members.push(member);
+      const page = await read(after);
+      for (const row of rowsOf(page) ?? []) rows.push(row);
       after = page.next;
     } while (after !== undefined);
-    return members;
+    return rows;
   }
 
   /** Sets the member kind, registering the email if Dispatch does not yet know it. */

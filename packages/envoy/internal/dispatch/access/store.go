@@ -63,6 +63,15 @@ func PersonPrincipal(email string) (string, error) {
 	return login, nil
 }
 
+// GroupPrincipal trims a group's name and refuses an invalid name as ErrPrincipalInput.
+func GroupPrincipal(name string) (string, error) {
+	name = strings.TrimSpace(name)
+	if !ValidGroupName(name) {
+		return "", fmt.Errorf("%w: %q is no group name", ErrPrincipalInput, name)
+	}
+	return name, nil
+}
+
 // MemberKind is the member kind of the person login names, MemberNone when no people row holds
 // them. Its error names the read that failed and never the login: every caller knows whom it
 // asked, and a caller that logs the error would otherwise write a person's email
@@ -80,9 +89,8 @@ func MemberKind(ctx context.Context, q Querier, login string) (model.MemberKind,
 }
 
 // SetMemberKind registers an email or changes its membership. It reports whether it wrote a row.
-// The transaction must see all projects, not only the acting admin's. The access announcement has
-// no actor or payload, unlike a project access event.
-func SetMemberKind(ctx context.Context, tx pgx.Tx, email string, kind model.MemberKind, _ model.Actor) (model.Member, bool, error) {
+// The transaction must see all projects, not only the acting admin's.
+func SetMemberKind(ctx context.Context, tx pgx.Tx, email string, kind model.MemberKind) (model.Member, bool, error) {
 	login, err := PersonPrincipal(email)
 	if err != nil {
 		return model.Member{}, false, err
@@ -121,29 +129,37 @@ func SetMemberKind(ctx context.Context, tx pgx.Tx, email string, kind model.Memb
 		if _, err := tx.Exec(ctx, `update people set member_kind = $2 where email = $1`, login, kind); err != nil {
 			return model.Member{}, false, fmt.Errorf("write a person's member kind: %w", err)
 		}
-		if len(publicProjects) > 0 {
-			// This also takes the session-owner lock. A group removal that got that lock
-			// first committed before we read its membership; one that gets it later
-			// sees the new kind when recording its own effects.
-			if err := store.RecordReachedProjects(ctx, tx, publicProjects, []string{login}); err != nil {
-				return model.Member{}, false, err
-			}
-			var lost bool
-			if err := tx.QueryRow(ctx, `select exists(select 1 from projects p where p.key = any($2)
-				and not coalesce(`+store.PersonSeesProjectSQL("$1", "$3", "p")+`, false))`, login, publicProjects, kind).Scan(&lost); err != nil {
-				return model.Member{}, false, fmt.Errorf("read whether a limited member lost a project: %w", err)
-			}
-			if lost {
-				if err := store.RecordMachineLoginRevocation(ctx, tx, login); err != nil {
-					return model.Member{}, false, err
-				}
-			}
+		if err := recordDowngradeLosses(ctx, tx, login, kind, publicProjects); err != nil {
+			return model.Member{}, false, err
 		}
 	}
 	if err := store.AnnounceAccessChange(ctx, tx); err != nil {
 		return model.Member{}, false, err
 	}
 	return answer, true, nil
+}
+
+// recordDowngradeLosses records projects the member no longer sees and revokes machine logins
+// if the downgrade took any project away.
+func recordDowngradeLosses(ctx context.Context, tx pgx.Tx, login string, kind model.MemberKind, public []string) error {
+	if len(public) == 0 {
+		return nil
+	}
+	// This also takes the session-owner lock. A group removal that got that lock
+	// first committed before we read its membership; one that gets it later
+	// sees the new kind when recording its own effects.
+	if err := store.RecordReachedProjects(ctx, tx, public, []string{login}); err != nil {
+		return err
+	}
+	var lost bool
+	if err := tx.QueryRow(ctx, `select exists(select 1 from projects p where p.key = any($2)
+		and not coalesce(`+store.PersonSeesProjectSQL("$1", "$3", "p")+`, false))`, login, public, kind).Scan(&lost); err != nil {
+		return fmt.Errorf("read whether a limited member lost a project: %w", err)
+	}
+	if lost {
+		return store.RecordMachineLoginRevocation(ctx, tx, login)
+	}
+	return nil
 }
 
 // lockPublicProjects locks the projects a downgrade can take away: a full member sees every
@@ -158,16 +174,18 @@ func lockPublicProjects(ctx context.Context, tx pgx.Tx) ([]string, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read public projects before a member kind change: %w", err)
 	}
+	if len(keys) == 0 {
+		return nil, nil
+	}
 	owners := make([]store.Owner, len(keys))
 	for i, key := range keys {
 		owners[i] = store.ProjectOwner(key)
 	}
-	if err := store.LockOwners(ctx, tx, owners...); err != nil {
-		return nil, err
-	}
 	var public []string
-	if err := tx.QueryRow(ctx, `select array(select key from projects where key = any($1) and visibility = 'public')`, keys).Scan(&public); err != nil {
-		return nil, fmt.Errorf("read projects still public under their locks: %w", err)
+	if err := store.LockOwnersAndRead(ctx, tx, owners, `
+		select array(select key from projects where key = any($1) and visibility = 'public')
+	`, []any{keys}, &public); err != nil {
+		return nil, err
 	}
 	return public, nil
 }
@@ -272,6 +290,19 @@ func ReadOwner(ctx context.Context, q Querier, key string) (*string, error) {
 	return owner, nil
 }
 
+// ReadGroupOwner reads a group's owner without taking a lock. A missing group is ErrGroupNotFound.
+func ReadGroupOwner(ctx context.Context, q Querier, name string) (string, error) {
+	var owner string
+	err := q.QueryRow(ctx, `select owner from access_groups where name = $1`, name).Scan(&owner)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", fmt.Errorf("%w: %s", ErrGroupNotFound, name)
+	}
+	if err != nil {
+		return "", fmt.Errorf("read the owner of group %s: %w", name, err)
+	}
+	return owner, nil
+}
+
 // lockProject takes project key's owner lock for the rest of tx; taking it again in tx returns at
 // once. The read it guards is a statement of its own after it (store.LockOwner). Its failure is
 // the store's, which names the project ("lock project <key>: …"), so it is not wrapped again.
@@ -334,8 +365,8 @@ func readProject(ctx context.Context, q Querier, key, where string, args ...any)
 // route reads owner yet, and the slice whose reads first do holds what they read to this rule.
 func OwnerAllowed(ctx context.Context, q Querier, owner string) (string, error) {
 	login := model.CanonicalLogin(owner)
-	var allowed bool
-	if err := q.QueryRow(ctx, `select exists (select 1 from people where email = $1 and member_kind = 'full' and signed_in_at is not null)`, login).Scan(&allowed); err != nil {
+	allowed, err := store.SignedInFullMember(ctx, q, login)
+	if err != nil {
 		return "", fmt.Errorf("read whether a person may own a project or group: %w", err)
 	}
 	if !allowed {
@@ -616,11 +647,7 @@ func principalOf(kind, principal string) (string, error) {
 	case PrincipalPerson:
 		return PersonPrincipal(principal)
 	case PrincipalGroup:
-		name := strings.TrimSpace(principal)
-		if !ValidGroupName(name) {
-			return "", fmt.Errorf("%w: %q is no group name", ErrPrincipalInput, name)
-		}
-		return name, nil
+		return GroupPrincipal(principal)
 	}
 	return "", fmt.Errorf("%w: a principal is a person or a group, not %q", ErrPrincipalInput, kind)
 }
@@ -982,11 +1009,9 @@ func PutGroup(ctx context.Context, tx pgx.Tx, ev *events.Broker, name, owner str
 	if len(people) > MaxGroupMembers {
 		return model.AccessGroup{}, model.Event{}, fmt.Errorf("%w: %d given", ErrGroupFull, len(people))
 	}
-	var held string
-	switch err := tx.QueryRow(ctx, `select owner from access_groups where name = $1`, name).Scan(&held); {
-	case errors.Is(err, pgx.ErrNoRows):
-	case err != nil:
-		return model.AccessGroup{}, model.Event{}, fmt.Errorf("read the owner of group %s: %w", name, err)
+	held, err := ReadGroupOwner(ctx, tx, name)
+	if err != nil && !errors.Is(err, ErrGroupNotFound) {
+		return model.AccessGroup{}, model.Event{}, err
 	}
 	if held != ownerLogin {
 		if err := roomForAGroup(ctx, tx, ownerLogin); err != nil {

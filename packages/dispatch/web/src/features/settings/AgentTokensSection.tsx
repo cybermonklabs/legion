@@ -423,10 +423,8 @@ export function AgentTokensSection(): ReactNode {
     method: "PATCH",
     write: (input, bounds) => api.setAgentTokenProjects(input.id, input.projects, bounds),
     onSuccess: (updated, input) => {
-      if (updated === null) {
-        void queryClient.invalidateQueries({ queryKey: agentTokensQueryKey });
-        return;
-      }
+      // Saved with no answer to give: the store reads every query again.
+      if (updated === null) return;
       replaceQueryData<AgentToken[]>(queryClient, agentTokensQueryKey, (current = []) =>
         current.map((token) => (token.id === input.id ? updated : token))
       );

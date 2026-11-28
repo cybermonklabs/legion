@@ -9,6 +9,7 @@ import {
 } from "../features/refs/routes";
 import { issueProject } from "../lib/issue-key";
 import {
+  accessGroupsQuery,
   agentMessagesQuery,
   architectureSourcesQuery,
   inboxQuery,
@@ -1121,6 +1122,9 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
       { exact: true, queryKey: projectAccessQuery(event.payload.project).queryKey },
       { exact: true, queryKey: projectAccessTokensQuery(event.payload.project).queryKey },
     ];
+  }
+  if (event.type === "access_group.changed") {
+    return [{ exact: true, queryKey: accessGroupsQuery().queryKey }];
   }
   if (event.type === "subscription.remove_requested") {
     return [];
