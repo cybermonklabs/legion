@@ -403,7 +403,7 @@ func TestAGoingActionTheCatalogueDoesNotHoldIsRefusedWithNoRequestMade(t *testin
 	t.Run("a row addressing the calling session takes it from the caller", func(t *testing.T) {
 		doer := &countingDoer{}
 		caller := GoingCaller{Catalogue: catalogue, BaseURL: "https://dispatch.invalid", Session: "sess-7", Doer: doer}
-		arguments := map[string]any{"ask": "01234567-0000-4000-8000-000000000001", "action": "follow"}
+		arguments := map[string]any{"ask": "01234567-0000-4000-8000-000000000001"}
 		if _, err := caller.Do(context.Background(), "dispatch_follow", arguments); err != nil {
 			t.Fatalf("follow an ask: %v", err)
 		}
@@ -423,6 +423,42 @@ func TestAGoingActionTheCatalogueDoesNotHoldIsRefusedWithNoRequestMade(t *testin
 		}
 		if len(doer.requests) != 0 {
 			t.Fatalf("the caller sent %d request(s) for a call no row takes", len(doer.requests))
+		}
+	})
+
+	t.Run("a follow and an unfollow name an ask or a comment, and one naming both or neither is refused with no request", func(t *testing.T) {
+		const ask, comment = "01234567-0000-4000-8000-000000000001", "01234567-0000-4000-8000-000000000002"
+		for _, row := range []struct{ action, argument, id, method, path string }{
+			{"dispatch_follow", "ask", ask, http.MethodPut, "/api/v1/asks/" + ask + "/followers/sess-7"},
+			{"dispatch_unfollow", "ask", ask, http.MethodDelete, "/api/v1/asks/" + ask + "/followers/sess-7"},
+			{"dispatch_follow", "comment", comment, http.MethodPut, "/api/v1/comments/" + comment + "/followers/sess-7"},
+			{"dispatch_unfollow", "comment", comment, http.MethodDelete, "/api/v1/comments/" + comment + "/followers/sess-7"},
+		} {
+			doer := &countingDoer{}
+			caller := GoingCaller{Catalogue: catalogue, BaseURL: "https://dispatch.invalid", Session: "sess-7", Doer: doer}
+			if _, err := caller.Do(context.Background(), row.action, map[string]any{row.argument: row.id}); err != nil {
+				t.Fatalf("%s an %s: %v", row.action, row.argument, err)
+			}
+			if sent := doer.requests[0]; sent.Method != row.method || sent.URL.Path != row.path {
+				t.Fatalf("%s an %s was sent as %s %s, want %s %s", row.action, row.argument, sent.Method, sent.URL.Path, row.method, row.path)
+			}
+		}
+		for _, action := range []string{"dispatch_follow", "dispatch_unfollow"} {
+			for name, arguments := range map[string]map[string]any{
+				"both":    {"ask": ask, "comment": comment},
+				"neither": {},
+			} {
+				doer := &countingDoer{}
+				caller := GoingCaller{Catalogue: catalogue, BaseURL: "https://dispatch.invalid", Session: "sess-7", Doer: doer}
+				_, err := caller.Do(context.Background(), action, arguments)
+				var refused GoingArgumentError
+				if !errors.As(err, &refused) || !strings.Contains(refused.Reason, "exactly one of ask and comment") {
+					t.Fatalf("%s naming %s answered %v, want the exactly-one refusal", action, name, err)
+				}
+				if len(doer.requests) != 0 {
+					t.Fatalf("%s naming %s sent %d request(s)", action, name, len(doer.requests))
+				}
+			}
 		}
 	})
 }
@@ -547,25 +583,39 @@ func TestTheGoingCatalogueIsMountedOnTheServedTable(t *testing.T) {
 
 // TestTheV2GoingTableIsTheSuccessorsOfTheV1Table: each tool's /api/v2 rows are the routes that
 // answer its /api/v1 rows under /api/v2 (each v1 row's Successor), no more and no fewer, so the two
-// catalogues offer the same actions on the same objects; the /api/v2 catalogue builds on the served
-// table, and a /api/v2 row naming a route of /api/v1, or fixing a body member the tool takes as an
-// argument, fails the build.
+// catalogues offer the same actions on the same objects; a /api/v1 row that names no Successor has
+// no /api/v2 route to answer it and must be on the awaiting list (testdata/v1-awaiting-v2-routes.txt);
+// the /api/v2 catalogue builds on the served table, and a /api/v2 row naming a route of /api/v1, or
+// fixing a body member the tool takes as an argument, fails the build.
 func TestTheV2GoingTableIsTheSuccessorsOfTheV1Table(t *testing.T) {
 	served := &server{}
 	routes := served.routes()
+	declared := map[string]bool{}
 	successors := map[string]string{}
 	for _, row := range v1Declarations() {
-		successors[row.Method+" "+row.Pattern] = row.Successor.Method + " /api/v2" + row.Successor.Pattern
+		name := row.Method + " " + row.Pattern
+		declared[name] = true
+		if row.Successor.Method != "" {
+			successors[name] = row.Successor.Method + " /api/v2" + row.Successor.Pattern
+		}
 	}
+	awaiting := readAwaitingV2Routes(t)
 	if len(goingToolRoutesV2) != len(goingToolRoutes) {
 		t.Fatalf("the /api/v2 table names %d tools, the /api/v1 table %d", len(goingToolRoutesV2), len(goingToolRoutes))
 	}
 	for tool, rows := range goingToolRoutes {
 		var want, got []string
 		for _, row := range rows {
-			next, named := successors[row.Method+" "+row.Pattern]
+			name := row.Method + " " + row.Pattern
+			if !declared[name] {
+				t.Fatalf("%s: %s is no v1 row", tool, name)
+			}
+			next, named := successors[name]
 			if !named {
-				t.Fatalf("%s: %s %s is no v1 row", tool, row.Method, row.Pattern)
+				if !slices.Contains(awaiting, name) {
+					t.Errorf("%s: %s names no Successor and is not on %s", tool, name, v1AwaitingV2List)
+				}
+				continue
 			}
 			if !slices.Contains(want, next) {
 				want = append(want, next)
@@ -633,8 +683,8 @@ func (d *handlerDoer) Do(request *http.Request) (*http.Response, error) {
 	return answer, nil
 }
 
-// TestTheV2ClaimFollowAndResolveRunThroughTheCallerAgainstV2: the /api/v2 catalogue's claim and
-// follow actions, both their rows, and the ask resolve with its fixed state, performed by
+// TestTheV2ClaimFollowAndResolveRunThroughTheCallerAgainstV2: the /api/v2 catalogue's claim action,
+// both its rows, its follow and unfollow of an ask, and the ask resolve with its fixed state, performed by
 // GoingCaller against /api/v2 of a running server, each send the row's method to the path its
 // arguments fill, are answered the status the route answers, and send no body member their route
 // does not declare: the argument that picks the row stays out, and the state is the row's own.
@@ -653,9 +703,9 @@ func TestTheV2ClaimFollowAndResolveRunThroughTheCallerAgainstV2(t *testing.T) {
 	}{
 		{"dispatch_claim", map[string]any{"issue": issue.Key}, "PUT /api/v2/issues/{key}/claim", "/api/v2/issues/" + issue.Key + "/claim", http.StatusOK},
 		{"dispatch_claim", map[string]any{"issue": issue.Key, "release": true}, "DELETE /api/v2/issues/{key}/claim", "/api/v2/issues/" + issue.Key + "/claim", http.StatusOK},
-		{"dispatch_follow", map[string]any{"ask": ask, "action": "follow"}, "PUT /api/v2/asks/{id}/followers/{session_id}",
+		{"dispatch_follow", map[string]any{"ask": ask}, "PUT /api/v2/asks/{id}/followers/{session_id}",
 			"/api/v2/asks/" + ask + "/followers/" + tourRecipient, http.StatusOK},
-		{"dispatch_follow", map[string]any{"ask": ask, "action": "unfollow"}, "DELETE /api/v2/asks/{id}/followers/{session_id}",
+		{"dispatch_unfollow", map[string]any{"ask": ask}, "DELETE /api/v2/asks/{id}/followers/{session_id}",
 			"/api/v2/asks/" + ask + "/followers/" + tourRecipient, http.StatusNoContent},
 		{"dispatch_resolve_ask", map[string]any{"ask": ask, "kind": "retracted", "reason": "The tour has its answer elsewhere."},
 			"PUT /api/v2/asks/{id}/state", "/api/v2/asks/" + ask + "/state", http.StatusOK},

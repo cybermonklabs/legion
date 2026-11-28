@@ -937,7 +937,7 @@ func (s *server) changeAskFollowerV2(
 		writeError(w, r, apicode.FollowerInput, "follower session id is required")
 		return false
 	}
-	// A person at a browser writes as themselves (changeAskFollower); every other credential acts
+	// A person at a browser writes as themselves (followerActor); every other credential acts
 	// as the addressed session, or as a person on another, as its body and scopes say.
 	actor = actor.Recorded()
 	if !human {

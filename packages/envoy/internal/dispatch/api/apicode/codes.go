@@ -745,4 +745,15 @@ var (
 	CheckRunUnreadable = v1Only("CHECK_RUN_UNREADABLE", http.StatusServiceUnavailable)
 	FilesUnreadable    = v1Only("FILES_UNREADABLE", http.StatusServiceUnavailable)
 	WorkflowUnreadable = v1Only("WORKFLOW_UNREADABLE", http.StatusServiceUnavailable)
+
+	// The refusals of PUT and DELETE /api/v1/comments/{id}/followers/{session_id}, a session's
+	// follow or leave of a comment thread (thread_followers.go): routes a merge on main added
+	// after /api/v2's freeze, which await their /api/v2 routes
+	// (testdata/v1-awaiting-v2-routes.txt), so only /api/v1 answers them until those routes land.
+	//
+	// AskThread refuses a comment in an ask's thread, which is the ask's to follow.
+	AskThread = v1Only("ASK_THREAD", http.StatusConflict)
+	// ThreadRootless refuses a comment whose thread reaches no root comment within the replies the
+	// outbox walks up (maxThreadFollowDepth), which /api/v1 answers under the comment's code at 409.
+	ThreadRootless = v1Only("INVALID_COMMENT", http.StatusConflict)
 )

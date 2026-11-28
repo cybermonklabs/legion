@@ -75,6 +75,8 @@ PATCH /api/v1/comments/{id}
 POST /api/v1/comments/{id}/accept
 GET /api/v1/comments/{id}/blocks
 POST /api/v1/comments/{id}/deliveries
+DELETE /api/v1/comments/{id}/followers/{session_id} # #6102, dispatch follow and dispatch unfollow, and a session can leave a comment thread (post-freeze, awaiting /api/v2)
+PUT /api/v1/comments/{id}/followers/{session_id} # #6102, dispatch follow and dispatch unfollow, and a session can leave a comment thread (post-freeze, awaiting /api/v2)
 GET /api/v1/comments/{id}/history # #3512, the author of a comment or an issue message can correct or delete it
 POST /api/v1/comments/{id}/reject
 POST /api/v1/comments/{id}/reopen
