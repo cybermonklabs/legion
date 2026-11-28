@@ -4378,7 +4378,9 @@ async function expectLabelsFitAfterInFrameChange() {
       fourChips
     );
 
-    // Both readings find room for all three chips. Only drawing the box narrows it.
+    // Both readings find room for all three chips. Only drawing the box narrows it, until the trim
+    // would take out the first chip: the box starts a row of its own with that chip and the count
+    // after it (R23 of dispatch://INFRA-3940/spec, `#b-r-first-label`).
     performance.clearMeasures(LABELS_MEASURE);
     room.width = 150;
     room.narrowWhenDrawn = 45;
@@ -4400,9 +4402,21 @@ async function expectLabelsFitAfterInFrameChange() {
     await nextReadingFrame();
     expect(fullLabelReadings(), "a break after the second reading must not start another").toBe(2);
     expect(box.classList.contains("invisible"), "the labels' box is drawn").toBe(false);
-    const settled = { count: "+3 labels", hidden: [], shown: [] };
+    const settled = { count: "+2 labels", hidden: [], shown: ["api"] };
     expect(afterRereading, "the trim and count are right before paint").toEqual(settled);
-    expect(labelsDrawn(room.width, room.narrowWhenDrawn)).toEqual(settled);
+    expect(labelsDrawn(room.width, room.narrowWhenDrawn), "the trimmed line holds still").toEqual(
+      settled
+    );
+    expect(box.style.minWidth, "the box takes the first whole pixel past the room").toBe(
+      "min(151px, 100%)"
+    );
+    expect(box.getBoundingClientRect().top, "the box should be on a row of its own").toBe(
+      LINE.row + 2
+    );
+    expect(
+      screen.getByTestId("issue-labels-left").getBoundingClientRect().top,
+      "the count stands after the first chip, on its row"
+    ).toBeLessThan(box.getBoundingClientRect().bottom);
   } finally {
     view.unmount();
     restore();

@@ -382,7 +382,11 @@ function ChildrenProgress({ childIssues }: { childIssues: readonly IssueChild[] 
  * `fitOf` put it. Only the first break in a chain hides the box and count and takes a re-reading.
  * A break in that reading's frame removes chips until all remaining chips fit.
  * The count includes every chip removed, and no reading follows. This ends the chain when only
- * the drawn fit narrows the box, as when it brings in a classic scrollbar.
+ * the drawn fit narrows the box, as when it brings in a classic scrollbar. Where the trim would
+ * take out the first chip, it puts the box on a line of its own at the first chip's width, as
+ * `fitOf` does, and draws that chip whole there with the count after it (R23 of
+ * dispatch://INFRA-3940/spec, `#b-r-first-label`). The trim records the width it leaves, so its
+ * own change starts no reading, and the line then holds still.
  */
 function HeaderLabels({
   labels,
@@ -451,7 +455,16 @@ function HeaderLabels({
         if (frameRereading) {
           // The count can return or grow after a trim and narrow the box again.
           while (shown < frameFit.shown) {
-            drawFit({ ...frameFit, shown });
+            // Where the trim would take out the first chip, the box keeps it on a line of its own.
+            const boxMinWidth =
+              shown === 0 && frameFit.boxMinWidth === undefined
+                ? measured("check", () => ownLineWidth(element, frameEnds))
+                : undefined;
+            drawFit(
+              boxMinWidth === undefined
+                ? { ...frameFit, shown }
+                : { ...frameFit, boxMinWidth, shown: 1 }
+            );
             width = measured("check", () => element.getBoundingClientRect().width);
             shown = within(frameEnds, width);
           }
@@ -610,6 +623,30 @@ function measured<T>(detail: "reading" | "check", read: () => T): T {
   }
 }
 
+/** The least width, in whole px, that takes the labels' box on to a line of its own with its
+ *  first chip whole (R23 of dispatch://INFRA-3940/spec, `#b-r-first-label`): the first chip's
+ *  width, and at least the first whole pixel past `room`, the room beside the field before the
+ *  box, so the field's line does not hold the box. */
+function ownLineLeast(firstEnd: number, room: number): number {
+  return Math.max(Math.ceil(firstEnd), Math.ceil(room + FIT_SLACK));
+}
+
+/** `ownLineLeast` for the box as drawn, as its `min-width`, at most the line's width: the room
+ *  beside the field runs from the box's left to its line's end, inside the line's padding and
+ *  rule. It reads the box, its line and the line's style, and makes no writes. Undefined where the
+ *  box is on no line. */
+function ownLineWidth(box: HTMLElement, ends: readonly number[]): string | undefined {
+  const line = box.parentElement;
+  if (line === null) return undefined;
+  const style = getComputedStyle(line);
+  const room =
+    line.getBoundingClientRect().right -
+    pixels(style.paddingRight) -
+    pixels(style.borderRightWidth) -
+    box.getBoundingClientRect().left;
+  return `min(${ownLineLeast(ends[0] ?? 0, room)}px, 100%)`;
+}
+
 type CountPlace = "beside" | "under";
 
 /** Which row holds the count relative to the box. */
@@ -686,9 +723,7 @@ function fitOf(
   let boxMinWidth: string | undefined;
   let countPlace: CountPlace = beside ? "beside" : "under";
   if (shown === 0 && line !== null) {
-    // The first chip's width, and at least the first whole pixel past the room beside the field:
-    // the box holds that chip, and the field's line does not hold the box.
-    const least = Math.max(Math.ceil(ends[0] ?? 0), Math.ceil(besideField + FIT_SLACK));
+    const least = ownLineLeast(ends[0] ?? 0, besideField);
     const style = getComputedStyle(line);
     const across =
       line.getBoundingClientRect().width -
