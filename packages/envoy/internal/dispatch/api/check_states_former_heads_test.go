@@ -95,7 +95,13 @@ func wantNoRowAt(t *testing.T, what string, rig *checkStatesRig, head string, ch
 // they differ from the fixture.
 func TestAFormerHeadOfAnOpenPullRequestKeepsItsStates(t *testing.T) {
 	var published afterAMoveFixture
+	// skipped is set by a case that skipped, as each does without DISPATCH_TEST_DATABASE_URL: it
+	// published nothing, so the fixture is neither compared with nor written from its empty list.
+	// Without this, such a run fails on the fixture, and under UPDATE_GOLDEN=1 writes null over each
+	// case. A case that stopped at a failure still writes what it kept, as settleKeeping says.
+	skipped := false
 	t.Run("a fail at the tested head after a move", func(t *testing.T) {
+		defer func() { skipped = skipped || t.Skipped() }()
 		kept := &published.FailAfterTheMove
 		rig := newCheckStatesRig(t, checkStatesTwoChecks)
 		upsertHead(t, rig, 70, eachHeadH1, rig.issue, "A change")
@@ -136,6 +142,7 @@ func TestAFormerHeadOfAnOpenPullRequestKeepsItsStates(t *testing.T) {
 		wantNoRowAt(t, "a fail at H1 after #70 closed", rig, eachHeadH1, "", "k1")
 	})
 	t.Run("passes at the tested head after a move", func(t *testing.T) {
+		defer func() { skipped = skipped || t.Skipped() }()
 		kept := &published.PassesAfterTheMove
 		rig := newCheckStatesRig(t, checkStatesTwoChecks)
 		upsertHead(t, rig, 70, eachHeadH1, rig.issue, "A change")
@@ -157,6 +164,9 @@ func TestAFormerHeadOfAnOpenPullRequestKeepsItsStates(t *testing.T) {
 		}
 	})
 
+	if skipped {
+		t.Skipf("a case skipped and published nothing: %s is neither compared nor written", afterAMoveFixturePath)
+	}
 	encoded, err := json.MarshalIndent(published, "", "  ")
 	if err != nil {
 		t.Fatalf("encode the published events: %v", err)
