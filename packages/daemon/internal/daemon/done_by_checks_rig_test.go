@@ -15,13 +15,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"os"
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -570,29 +568,14 @@ func (r *doneByChecksRig) publishPull(number int, action string) string {
 	return r.publishPullAs(number, action, fmt.Sprintf("pr-%d-%s", number, action))
 }
 
-// publishPullAs gives a second delivery of the same observation a distinct envelope id.
+// publishPullAs publishes the observation under envelope ID event.
 func (r *doneByChecksRig) publishPullAs(number int, action, event string) string {
 	r.t.Helper()
 	pull, held := r.standIn.pullRequest(number)
 	if !held {
 		r.t.Fatalf("GitHub holds no pull request #%d to publish %s of", number, action)
 	}
-	fields := map[string]string{
-		"action": action, "kind": "pr", "repo": liveRepo, "number": strconv.Itoa(pull.number), "title": doneByChecksTitle,
-		"url": pull.url(), "body": "", "author": stepRecordsPerson, "head_ref": pull.branch, "head_sha": pull.head,
-		"head_repo": liveRepo, "base_ref": pull.base, "merged": strconv.FormatBool(pull.merged),
-		"updated_at": pull.updatedAt.UTC().Format(time.RFC3339),
-	}
-	if pull.merged {
-		fields["merge_commit_sha"], fields["merged_by"] = pull.merge, stepRecordsPerson
-		fields["merged_at"] = pull.mergedAt.UTC().Format(time.RFC3339)
-	}
-	payload, err := json.Marshal(fields)
-	if err != nil {
-		r.t.Fatal(err)
-	}
-	subject := fmt.Sprintf("notifications.github.%s.pr.%d", r.subjectRepo(), pull.number)
-	return r.publish(subject, "github", event, string(payload))
+	return publishRigPull(&r.liveProof, pull.rigGitHubPull, doneByChecksTitle, action, event)
 }
 
 // record records verdict of doneByChecksCheck at commit (recordCheck).
@@ -1318,93 +1301,39 @@ func TestTheDoneByChecksRigDrivesAnIssueToItsMerge(t *testing.T) {
 // and the test's log names it. Every request is logged with who sent it: the daemon's App token is
 // workflowAppToken's, and every other is Dispatch's.
 type doneByChecksGitHub struct {
-	t   *testing.T
-	url string
-	mu  sync.Mutex
-	// parents is each commit GitHub holds, by its parents: a merge has two, the base none.
-	parents map[string][]string
-	// refs is each branch's head commit, by the branch's name.
-	refs map[string]string
+	*rigGitHubCore
 	// pulls is each pull request GitHub holds, by its number, and opened their numbers in the
 	// order they opened.
 	pulls  map[int]*doneByChecksPullRequest
 	opened []int
-	// refWrites is each write of a branch's ref GitHub took, in order.
-	refWrites []doneByChecksRefWrite
-	// served counts the requests a route answered; unserved is each request no route answered,
-	// as its caller, method and path.
-	served   int
-	unserved []string
-}
-
-// doneByChecksRefWrite is one write of a branch's ref GitHub took: its method (POST makes the
-// branch, PATCH moves it), the branch, the commit it stands at after the write, and who sent it.
-type doneByChecksRefWrite struct {
-	method, branch, sha, caller string
 }
 
 // doneByChecksPullRequest is one pull request as GitHub holds it.
 type doneByChecksPullRequest struct {
-	number             int
-	branch, head, base string
-	merged             bool
-	merge              string
-	openedAt           time.Time
-	updatedAt          time.Time
-	mergedAt           time.Time
-}
-
-// url is the pull request's page on GitHub.
-func (p doneByChecksPullRequest) url() string {
-	return fmt.Sprintf("https://github.com/%s/pull/%d", liveRepo, p.number)
+	rigGitHubPull
 }
 
 // answer is the pull request as GitHub's REST API answers it, the list form of a commit's pull
 // requests included: open and clean until it merges, closed and merged as merge from then on.
 func (p doneByChecksPullRequest) answer() map[string]any {
-	answer := map[string]any{
-		"number": p.number, "title": doneByChecksTitle, "body": "", "html_url": p.url(),
-		"user": map[string]any{"login": stepRecordsPerson}, "labels": []any{map[string]any{"name": "non-task"}},
-		"state": "open", "merged": false, "merged_at": nil, "closed_at": nil, "merge_commit_sha": nil,
-		"mergeable": true, "mergeable_state": "clean", "additions": 1, "deletions": 0,
-		"created_at": p.openedAt.UTC().Format(time.RFC3339), "updated_at": p.updatedAt.UTC().Format(time.RFC3339),
-		"head": map[string]any{"ref": p.branch, "sha": p.head, "repo": map[string]any{"full_name": liveRepo}},
-		"base": map[string]any{"ref": p.base, "repo": map[string]any{"full_name": liveRepo}},
-	}
-	if p.merged {
-		merged := p.mergedAt.UTC().Format(time.RFC3339)
-		answer["state"], answer["merged"], answer["merged_at"], answer["closed_at"] = "closed", true, merged, merged
-		answer["merge_commit_sha"], answer["mergeable_state"] = p.merge, "unknown"
-	}
-	return answer
+	return p.rigGitHubPull.answer(doneByChecksTitle, []any{map[string]any{"name": "non-task"}})
 }
 
 // newDoneByChecksGitHub starts the stand-in with main at doneByChecksBaseCommit and no pull request.
 func newDoneByChecksGitHub(t *testing.T) *doneByChecksGitHub {
 	t.Helper()
-	g := &doneByChecksGitHub{t: t, parents: map[string][]string{doneByChecksBaseCommit: nil}, refs: map[string]string{"main": doneByChecksBaseCommit},
-		pulls: map[int]*doneByChecksPullRequest{}}
+	g := &doneByChecksGitHub{rigGitHubCore: newRigGitHubCore(t, doneByChecksBaseCommit), pulls: map[int]*doneByChecksPullRequest{}}
+	g.requests = &rigGitHubRequests{}
 	repo := "/repos/" + liveRepo
 	routes := http.NewServeMux()
-	routes.HandleFunc("GET /app/installations", g.installations)
-	routes.HandleFunc("GET "+repo+"/installation", g.installation)
-	routes.HandleFunc("POST /app/installations/{id}/access_tokens", g.accessToken)
-	routes.HandleFunc("GET /installation/repositories", g.repositories)
+	g.registerRoutes(routes, repo)
 	routes.HandleFunc("GET "+repo, g.repository)
 	routes.HandleFunc("GET "+repo+"/pulls", g.pullsRoute)
 	routes.HandleFunc("GET "+repo+"/pulls/{number}", g.pullRequestRoute)
 	routes.HandleFunc("GET "+repo+"/pulls/{number}/commits", g.pullCommits)
 	routes.HandleFunc("GET "+repo+"/pulls/{number}/reviews", g.reviews)
-	routes.HandleFunc("GET "+repo+"/commits/{ref}", g.commit)
 	routes.HandleFunc("GET "+repo+"/commits/{sha}/pulls", g.commitPulls)
-	routes.HandleFunc("GET "+repo+"/compare/{basehead}", g.compare)
-	routes.HandleFunc("GET "+repo+"/git/ref/heads/{branch...}", g.ref)
-	routes.HandleFunc("GET "+repo+"/git/refs/heads/{branch...}", g.ref)
-	routes.HandleFunc("PATCH "+repo+"/git/refs/heads/{branch...}", g.updateRef)
-	routes.HandleFunc("POST "+repo+"/git/refs", g.createRef)
-	routes.HandleFunc("GET "+repo+"/collaborators/{user}/permission", g.permission)
 	routes.HandleFunc("POST /graphql", g.graphql)
-	routes.HandleFunc("/", g.noRoute)
 	g.url = githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
 		answered := &doneByChecksStatus{ResponseWriter: w, status: http.StatusOK}
 		routes.ServeHTTP(answered, r)
@@ -1424,79 +1353,17 @@ func (a *doneByChecksStatus) WriteHeader(status int) {
 	a.ResponseWriter.WriteHeader(status)
 }
 
-// standInCaller is who sent r: the daemon, whose App leases carry workflowAppToken, or Dispatch,
-// whose App signs a JWT and mints doneByChecksAppToken.
-func standInCaller(r *http.Request) string {
-	if strings.HasPrefix(r.Header.Get("Authorization"), "Bearer "+workflowAppToken) {
-		return "daemon"
-	}
-	return "dispatch"
-}
-
-// write answers body as JSON with status, and counts one request a route answered.
-func (g *doneByChecksGitHub) write(w http.ResponseWriter, status int, body any) {
-	g.mu.Lock()
-	g.served++
-	g.mu.Unlock()
-	encoded, err := json.Marshal(body)
-	if err != nil {
-		g.t.Errorf("encode the stand-in's answer: %v", err)
-		w.WriteHeader(http.StatusInternalServerError)
-		return
-	}
-	w.WriteHeader(status)
-	_, _ = w.Write(encoded)
-}
-
-// noRoute answers a request no route serves 404, and keeps it for the log.
-func (g *doneByChecksGitHub) noRoute(w http.ResponseWriter, r *http.Request) {
-	g.mu.Lock()
-	g.unserved = append(g.unserved, standInCaller(r)+" "+r.Method+" "+r.URL.RequestURI())
-	g.mu.Unlock()
-	g.t.Logf("github stand-in: no route for %s %s from %s: 404", r.Method, r.URL.RequestURI(), standInCaller(r))
-	w.WriteHeader(http.StatusNotFound)
-	_, _ = io.WriteString(w, `{"message":"Not Found"}`)
-}
-
 // logRequests logs how many requests the stand-in was sent, how many a route answered, and each
 // that no route answered.
 func (g *doneByChecksGitHub) logRequests() {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if len(g.unserved) == 0 {
-		g.t.Logf("github stand-in: %d requests, each answered by a route", g.served)
+	if len(g.requests.unserved) == 0 {
+		g.t.Logf("github stand-in: %d requests, each answered by a route", g.requests.served)
 		return
 	}
 	g.t.Logf("github stand-in: %d requests, %d answered by a route, %d with no route, each answered 404: %s",
-		g.served+len(g.unserved), g.served, len(g.unserved), strings.Join(g.unserved, "; "))
-}
-
-// doneByChecksInstallation is the App's one installation, on acme, as GitHub answers it.
-func doneByChecksInstallation() map[string]any {
-	return map[string]any{"id": 77, "app_slug": "dispatch-scratch", "account": map[string]any{"login": "acme"}, "permissions": doneByChecksPermissions()}
-}
-
-// doneByChecksPermissions is what the App may do on acme/widgets: read each thing Dispatch reads.
-func doneByChecksPermissions() map[string]string {
-	return map[string]string{"contents": "read", "pull_requests": "read", "actions": "read", "statuses": "read", "checks": "read", "metadata": "read"}
-}
-
-func (g *doneByChecksGitHub) installations(w http.ResponseWriter, _ *http.Request) {
-	g.write(w, http.StatusOK, []any{doneByChecksInstallation()})
-}
-
-func (g *doneByChecksGitHub) installation(w http.ResponseWriter, _ *http.Request) {
-	g.write(w, http.StatusOK, doneByChecksInstallation())
-}
-
-func (g *doneByChecksGitHub) accessToken(w http.ResponseWriter, _ *http.Request) {
-	g.write(w, http.StatusCreated, map[string]any{
-		"token": doneByChecksAppToken, "expires_at": time.Now().Add(time.Hour).UTC().Format(time.RFC3339), "permissions": doneByChecksPermissions(),
-	})
-}
-
-func (g *doneByChecksGitHub) repositories(w http.ResponseWriter, _ *http.Request) {
-	g.write(w, http.StatusOK, map[string]any{"total_count": 1, "repositories": []any{map[string]any{"full_name": liveRepo}}})
+		g.requests.served+len(g.requests.unserved), g.requests.served, len(g.requests.unserved), strings.Join(g.requests.unserved, "; "))
 }
 
 // repository is GET /repos/{repo}: its name, its default branch, and its node id, which the move
@@ -1525,7 +1392,7 @@ func (g *doneByChecksGitHub) openOn(number int, branch, head, base string) {
 	}
 	g.parents[head] = []string{parent}
 	g.refs[branch] = head
-	g.pulls[number] = &doneByChecksPullRequest{number: number, branch: branch, head: head, base: base, openedAt: now, updatedAt: now}
+	g.pulls[number] = &doneByChecksPullRequest{rigGitHubPull: rigGitHubPull{number: number, branch: branch, head: head, base: base, openedAt: now, updatedAt: now}}
 	g.opened = append(g.opened, number)
 }
 
@@ -1578,7 +1445,7 @@ func (g *doneByChecksGitHub) refWritesOf(branch string) []doneByChecksRefWrite {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	var writes []doneByChecksRefWrite
-	for _, write := range g.refWrites {
+	for _, write := range g.requests.refWrites {
 		if write.branch == branch {
 			writes = append(writes, write)
 		}
@@ -1652,50 +1519,6 @@ func (g *doneByChecksGitHub) reviews(w http.ResponseWriter, r *http.Request) {
 	g.write(w, http.StatusOK, []any{})
 }
 
-// resolve is the commit ref names, a branch or a commit, and whether GitHub holds it. Its caller
-// holds g.mu.
-func (g *doneByChecksGitHub) resolve(ref string) (string, bool) {
-	if head, branch := g.refs[ref]; branch {
-		return head, true
-	}
-	_, held := g.parents[ref]
-	return ref, held
-}
-
-// holds says whether commit's history holds ancestor, commit itself among it. Its caller holds g.mu.
-func (g *doneByChecksGitHub) holds(commit, ancestor string) bool {
-	if commit == ancestor {
-		return true
-	}
-	for _, parent := range g.parents[commit] {
-		if g.holds(parent, ancestor) {
-			return true
-		}
-	}
-	return false
-}
-
-// commit is GET /repos/{repo}/commits/{ref}: the commit a branch or a commit names, as its SHA alone
-// where the caller asks for that media type (HasCommit, Ref), and GitHub's 422 for a commit it does
-// not hold.
-func (g *doneByChecksGitHub) commit(w http.ResponseWriter, r *http.Request) {
-	g.mu.Lock()
-	sha, held := g.resolve(r.PathValue("ref"))
-	g.mu.Unlock()
-	if !held {
-		g.write(w, http.StatusUnprocessableEntity, map[string]string{"message": "No commit found for SHA: " + r.PathValue("ref")})
-		return
-	}
-	if strings.Contains(r.Header.Get("Accept"), "vnd.github.sha") {
-		g.mu.Lock()
-		g.served++
-		g.mu.Unlock()
-		_, _ = io.WriteString(w, sha)
-		return
-	}
-	g.write(w, http.StatusOK, map[string]string{"sha": sha})
-}
-
 // commitPulls is the pull requests GitHub associates with a commit: each pull request whose head
 // it is and, once merged, whose merge it is.
 func (g *doneByChecksGitHub) commitPulls(w http.ResponseWriter, r *http.Request) {
@@ -1709,115 +1532,6 @@ func (g *doneByChecksGitHub) commitPulls(w http.ResponseWriter, r *http.Request)
 	}
 	g.mu.Unlock()
 	g.write(w, http.StatusOK, listed)
-}
-
-// compare is GET /repos/{repo}/compare/{base}...{head}, each side a branch or a commit: identical
-// for one commit, behind where base's history holds head, ahead where head's holds base, and
-// diverged otherwise. A side GitHub does not hold is its 404.
-func (g *doneByChecksGitHub) compare(w http.ResponseWriter, r *http.Request) {
-	baseRef, headRef, cut := strings.Cut(r.PathValue("basehead"), "...")
-	g.mu.Lock()
-	base, baseHeld := g.resolve(baseRef)
-	head, headHeld := g.resolve(headRef)
-	status := "diverged"
-	switch {
-	case base == head:
-		status = "identical"
-	case g.holds(base, head):
-		status = "behind"
-	case g.holds(head, base):
-		status = "ahead"
-	}
-	g.mu.Unlock()
-	if !cut || !baseHeld || !headHeld {
-		g.write(w, http.StatusNotFound, map[string]string{"message": "Not Found"})
-		return
-	}
-	g.write(w, http.StatusOK, map[string]any{"status": status, "base_commit": map[string]string{"sha": base}, "commits": []any{}})
-}
-
-// doneByChecksRef is refs/heads/branch at sha, as GitHub answers a ref.
-func doneByChecksRef(branch, sha string) map[string]any {
-	return map[string]any{"ref": "refs/heads/" + branch, "object": map[string]string{"sha": sha, "type": "commit"}}
-}
-
-// ref is GET /repos/{repo}/git/ref/heads/{branch}: the branch's head, or GitHub's 404 for a branch
-// it does not have.
-func (g *doneByChecksGitHub) ref(w http.ResponseWriter, r *http.Request) {
-	branch := r.PathValue("branch")
-	g.mu.Lock()
-	head, held := g.refs[branch]
-	g.mu.Unlock()
-	if !held {
-		g.write(w, http.StatusNotFound, map[string]string{"message": "Not Found"})
-		return
-	}
-	g.write(w, http.StatusOK, doneByChecksRef(branch, head))
-}
-
-// createRef is POST /repos/{repo}/git/refs: a branch made at a commit GitHub holds, or GitHub's 422
-// for a branch it already has.
-func (g *doneByChecksGitHub) createRef(w http.ResponseWriter, r *http.Request) {
-	var made struct {
-		Ref string `json:"ref"`
-		SHA string `json:"sha"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&made); err != nil {
-		g.write(w, http.StatusBadRequest, map[string]string{"message": "Problems parsing JSON"})
-		return
-	}
-	branch, isBranch := strings.CutPrefix(made.Ref, "refs/heads/")
-	g.mu.Lock()
-	_, exists := g.refs[branch]
-	_, held := g.parents[made.SHA]
-	if isBranch && !exists && held {
-		g.refs[branch] = made.SHA
-		g.refWrites = append(g.refWrites, doneByChecksRefWrite{method: http.MethodPost, branch: branch, sha: made.SHA, caller: standInCaller(r)})
-	}
-	g.mu.Unlock()
-	switch {
-	case !isBranch || !held:
-		g.write(w, http.StatusUnprocessableEntity, map[string]string{"message": "Object does not exist"})
-	case exists:
-		g.write(w, http.StatusUnprocessableEntity, map[string]string{"message": "Reference already exists"})
-	default:
-		g.write(w, http.StatusCreated, doneByChecksRef(branch, made.SHA))
-	}
-}
-
-// updateRef is PATCH /repos/{repo}/git/refs/heads/{branch}: the branch moved to a commit GitHub
-// holds, or GitHub's 422 for a branch it does not have.
-func (g *doneByChecksGitHub) updateRef(w http.ResponseWriter, r *http.Request) {
-	var moved struct {
-		SHA string `json:"sha"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&moved); err != nil {
-		g.write(w, http.StatusBadRequest, map[string]string{"message": "Problems parsing JSON"})
-		return
-	}
-	branch := r.PathValue("branch")
-	g.mu.Lock()
-	_, exists := g.refs[branch]
-	_, held := g.parents[moved.SHA]
-	if exists && held {
-		g.refs[branch] = moved.SHA
-		g.refWrites = append(g.refWrites, doneByChecksRefWrite{method: http.MethodPatch, branch: branch, sha: moved.SHA, caller: standInCaller(r)})
-	}
-	g.mu.Unlock()
-	if !exists || !held {
-		g.write(w, http.StatusUnprocessableEntity, map[string]string{"message": "Reference does not exist"})
-		return
-	}
-	g.write(w, http.StatusOK, doneByChecksRef(branch, moved.SHA))
-}
-
-// permission is the person of the walk's reviews, who may write to acme/widgets.
-func (g *doneByChecksGitHub) permission(w http.ResponseWriter, r *http.Request) {
-	if r.PathValue("user") != stepRecordsPerson {
-		g.write(w, http.StatusNotFound, map[string]string{"message": "Not Found"})
-		return
-	}
-	g.write(w, http.StatusOK, map[string]any{"permission": "write", "user": map[string]string{"login": stepRecordsPerson}})
 }
 
 // graphql is the daemon's GraphQL root: the move of a branch for a next change (updateRefs,
@@ -1881,7 +1595,6 @@ func (g *doneByChecksGitHub) updateRefsMove(ref, before, after string, force boo
 	if !force && !g.holds(after, tip) {
 		return "Updating the ref " + ref + " is not a fast forward"
 	}
-	g.refs[branch] = after
-	g.refWrites = append(g.refWrites, doneByChecksRefWrite{method: "updateRefs", branch: branch, sha: after, caller: "daemon"})
+	g.setRef(branch, after, "updateRefs", "daemon")
 	return ""
 }

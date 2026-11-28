@@ -19,13 +19,8 @@ func TestAMergeCarriesWhenGitHubMergedIt(t *testing.T) {
 		{name: "none"},
 		{name: "one that does not parse", extra: map[string]any{"merged_at": "yesterday"}},
 	} {
-		fields := map[string]any{"kind": "pr", "action": "closed", "number": "42", "head_ref": "legion/LEGION-208", "head_sha": "head-2",
-			"base_ref": "main", "merged": "true", "merge_commit_sha": "merge-1"}
-		for key, value := range tc.extra {
-			fields[key] = value
-		}
 		decoded, err := decodeMessage("notifications.github.sjawhar.legion.pr.42", "CAPTURE", capturedRepositories,
-			githubEventEnvelope(t, "merged-"+tc.name, fields))
+			mergedEventEnvelope(t, "merged-"+tc.name, tc.extra))
 		want := PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge-1", HeadSHA: "head-2", Base: "main", MergedAt: tc.want}
 		if err != nil || !reflect.DeepEqual(decoded.Fact, want) {
 			t.Errorf("a merge with %s decoded to %#v (%v), want %#v", tc.name, decoded.Fact, err, want)
@@ -36,8 +31,7 @@ func TestAMergeCarriesWhenGitHubMergedIt(t *testing.T) {
 func TestDecodeMergedCarriesItsBase(t *testing.T) {
 	const base = "legion/ACME-0"
 	decoded, err := decodeMessage("notifications.github.sjawhar.legion.pr.42", "CAPTURE", capturedRepositories,
-		githubEventEnvelope(t, "stacked-merge", map[string]any{
-			"kind": "pr", "action": "closed", "number": "42", "merged": "true", "merge_commit_sha": "merge-1",
+		mergedEventEnvelope(t, "stacked-merge", map[string]any{
 			"head_ref": "legion/ACME-1", "head_sha": "head-1", "base_ref": base,
 		}))
 	if err != nil {
@@ -50,4 +44,14 @@ func TestDecodeMergedCarriesItsBase(t *testing.T) {
 	if merged.Base != base {
 		t.Fatalf("merged base = %q, want %q", merged.Base, base)
 	}
+}
+
+func mergedEventEnvelope(t *testing.T, event string, extra map[string]any) []byte {
+	t.Helper()
+	fields := map[string]any{"kind": "pr", "action": "closed", "number": "42", "head_ref": "legion/LEGION-208", "head_sha": "head-2",
+		"base_ref": "main", "merged": "true", "merge_commit_sha": "merge-1"}
+	for key, value := range extra {
+		fields[key] = value
+	}
+	return githubEventEnvelope(t, event, fields)
 }

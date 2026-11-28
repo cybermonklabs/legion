@@ -100,7 +100,7 @@ func TestRigDaemon(t *testing.T) {
 		}
 		t.Logf("before the fresh session, %s's registration on %s answered %d %s", second, token, status, strings.TrimSpace(body))
 
-		before := len(r.launchesOf(token))
+		before := len(launchesSince(r.rt, token, 0))
 		r.registerController()
 		status, body = r.freshSession(claim.RoleImplementer)
 		if status != http.StatusOK || strings.Contains(body, `"phaseNotRestarted"`) {
@@ -111,7 +111,7 @@ func TestRigDaemon(t *testing.T) {
 
 		delete(r.claims, token)
 		taken := r.worker(claim.RoleImplementer)
-		if launches := r.launchesOf(token); len(launches) != before+1 {
+		if launches := launchesSince(r.rt, token, 0); len(launches) != before+1 {
 			t.Fatalf("after the new session's ready the fake runtime holds %d launches of %s, want %d: the fresh session's one", len(launches), token, before+1)
 		}
 		if held := r.d.claim(token); held.Session != taken.session {
@@ -180,8 +180,8 @@ type rigDaemonWorld struct {
 	steps        []string
 }
 
-// rigDaemon is the label's whole daemon on Task 11a's rig (doneByChecksRig) for one world. The
-// owner gives no plan, so the task runs the project's default_steps, which are the world's steps.
+// rigDaemon is the label's whole daemon on the doneByChecksRig for one world.
+// The owner gives no plan, so the task runs the project's default_steps, which are the world's steps.
 // Every request the run sends to the daemon's HTTP API goes through a recording handler in front
 // of the daemon's own (calls). The project's controller session, once registered, mints the grant
 // of a fresh session.
@@ -195,16 +195,15 @@ type rigDaemon struct {
 	daemonLog *slog.Logger
 }
 
-// newRigDaemon is TestRigDaemon's daemon: Task 11a's own issue ACME-1, its pull request at
+// newRigDaemon is TestRigDaemon's daemon: issue ACME-1, its pull request at
 // stepRecordsHead, on a Dispatch of the test's own whose App reads the rig's GitHub stand-in. The
 // test makes the project, its default repository, the delivery settings, the issue and its
-// Verification document in that Dispatch, as Task 11a's rig makes them, then starts the daemon
-// over the fake runtime (start).
+// Verification document in that Dispatch, then starts the daemon over the fake runtime (start).
 func newRigDaemon(t *testing.T, steps []string, base string) *rigDaemon {
 	t.Helper()
 	natsURL := workflowNATS(t)
-	// The proof creates the stream the daemon consumes before Dispatch starts, as Task 11a's rig
-	// does: Dispatch reconciles that stream to its own settings as it starts, and a create of the
+	// The proof creates the stream the daemon consumes before Dispatch starts.
+	// Dispatch reconciles that stream to its own settings as it starts, and a create of the
 	// test's settings after that is refused as a stream already in use.
 	proof := newLiveProofOn(t, natsURL)
 	standIn := newDoneByChecksGitHub(t)
@@ -332,7 +331,7 @@ func (r *rigDaemon) wantStackedMergeNotice() {
 	}
 }
 
-// seedAt records the issue as Task 11a's rig seeds it (stepRecordsRig.seed): a root handed to
+// seedAt records the issue as stepRecordsRig.seed does: a root handed to
 // Legion at admitted, its gate approved, its lifecycle under the workflow, its pull request open
 // and clean at the world's head, and its architect's claim a launch a previous daemon began and
 // never recorded, which the boot relaunches. It writes no role prompt of its own (writePrompt), so
@@ -355,8 +354,9 @@ func (r *rigDaemon) seedAt(rank string, seq int64) {
 		}); err != nil {
 			return err
 		}
-		return r.records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: r.key, Repo: liveRepo,
-			Number: r.number, Branch: claim.IssueBranch(r.key), HeadSHA: r.world.head, MergeState: record.MergeStateClean, Failing: []string{}})
+		pull := stepRecordsPullRequest(r.key, r.number)
+		pull.HeadSHA = r.world.head
+		return r.records.PutPullRequest(ctx, tx, pull)
 	}); err != nil {
 		t.Fatalf("seed %s: %v", r.key, err)
 	}
@@ -456,25 +456,13 @@ func refusalOf(body string) string {
 	return refusal.Error
 }
 
-// launchesOf is each launch, Spawn or Resume, of token's claim the fake runtime was asked for, in
-// order.
-func (r *rigDaemon) launchesOf(token claim.Token) []fake.Call {
-	var launches []fake.Call
-	for _, call := range r.rt.Calls() {
-		if (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Claim == token {
-			launches = append(launches, call)
-		}
-	}
-	return launches
-}
-
 // awaitNewLaunch waits for a launch of token's claim after the first before of them, and fails
 // unless exactly one came and it is a Spawn under a boot token other than old.
 func (r *rigDaemon) awaitNewLaunch(token claim.Token, before int, old string) fake.Call {
 	r.t.Helper()
 	var launches []fake.Call
 	testwait.WithinPolling(r.t, stepRecordsWait, 50*time.Millisecond, "a new launch of "+string(token), func() bool {
-		launches = r.launchesOf(token)
+		launches = launchesSince(r.rt, token, 0)
 		return len(launches) > before
 	})
 	launched := launches[before:]
@@ -590,10 +578,7 @@ type rigDaemonStep struct {
 func (r *rigDaemon) rigRecord() rigDaemonRecord {
 	t := r.t
 	t.Helper()
-	issue, ok := r.d.state().Issues[r.key]
-	if !ok {
-		t.Fatalf("the daemon's state holds no issue %s", r.key)
-	}
+	issue := r.issue(r.key)
 	// Read with the agent's bearer, which the run's own Dispatch takes as well as the test's.
 	var read stepRecordsRead
 	if err := r.dispatchAPI().call(http.MethodGet, "/api/v1/issues/"+r.key+"/steps", nil, &read, http.StatusOK); err != nil {
@@ -611,33 +596,27 @@ func (r *rigDaemon) rigRecord() rigDaemonRecord {
 func (r *rigDaemon) defects() []rigDaemonDefect {
 	t := r.t
 	t.Helper()
-	rows, err := r.st.Pool().Query(context.Background(), `select id, text, role, head, generation, coalesce(carried_by, 0), withdrawn_at
-		from defects where issue = $1 order by id`, r.key)
-	if err != nil {
+	var defects []record.Defect
+	if err := store.Transact(t.Context(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		defects, err = r.records.Defects(ctx, tx, r.key)
+		return err
+	}); err != nil {
 		t.Fatalf("read the defects of %s: %v", r.key, err)
 	}
-	defer rows.Close()
-	all := []rigDaemonDefect{}
-	for rows.Next() {
-		var id, generation, carriedBy int64
-		var defect rigDaemonDefect
-		var withdrawnAt *time.Time
-		if err := rows.Scan(&id, &defect.Text, &defect.Role, &defect.Head, &generation, &carriedBy, &withdrawnAt); err != nil {
-			t.Fatalf("read a defect of %s: %v", r.key, err)
+	all := make([]rigDaemonDefect, 0, len(defects))
+	for _, row := range defects {
+		defect := rigDaemonDefect{
+			ID: strconv.FormatInt(row.ID, 10), Text: row.Text, Role: string(row.Role), Head: row.Head, Generation: row.Generation,
 		}
-		defect.ID, defect.Generation = strconv.FormatInt(id, 10), uint64(generation)
-		if carriedBy != 0 {
-			carried := uint64(carriedBy)
-			defect.CarriedBy = &carried
+		if row.CarriedBy != 0 {
+			defect.CarriedBy = &row.CarriedBy
 		}
-		if withdrawnAt != nil {
-			withdrawn := withdrawnAt.UTC().Format(time.RFC3339Nano)
+		if row.WithdrawnAt != nil {
+			withdrawn := row.WithdrawnAt.UTC().Format(time.RFC3339Nano)
 			defect.Withdrawn = &withdrawn
 		}
 		all = append(all, defect)
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("read the defects of %s: %v", r.key, err)
 	}
 	return all
 }

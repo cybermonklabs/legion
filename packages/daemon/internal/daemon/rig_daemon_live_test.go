@@ -1,7 +1,7 @@
 //go:build e2e
 
 // TestRigDaemonLive is the label's whole daemon for one scored run of the skill-scenario rig
-// (packages/pi-legion/scripts/skill-scenarios/label-texts.sh daemon): Task 11a's rig over the
+// (packages/pi-legion/scripts/skill-scenarios/label-texts.sh daemon): rigDaemon over the
 // run's own PostgreSQL, NATS and Dispatch, with a GitHub stand-in of the test's own, and the
 // world's agent a real pane that the daemon itself launches. It has no own case. Its parts that
 // need no Oh My Pi, and their tests, are in rig_daemon_pane_test.go, which has no build tag.
@@ -14,16 +14,17 @@
 //     boots: no <ready> is written and no pane is launched.
 //  2. It boots the daemon over rigRuntime: the moment's claim goes to localRuntime once its real
 //     launch is due, and every other launch to the fake runtime, whose claims fake claimants work.
-//  3. It moves the moment's claim to the real pane as C4's table says. The implementer of a retro
+//  3. It moves the moment's claim to the real pane (transfer). The implementer of a retro
 //     and the architect at a notice move by the controller's fresh_session after their last fake
 //     step; the merger's first launch is the real one.
-//  4. It writes <ready> once the daemon took the real pane's claims/ready, then reports W5's
+//  4. It writes <ready> once the daemon took the real pane's claims/ready, then reports defect-notice's
 //     defects as the fake implementer, writes <status> every 10 seconds, and marks the pull request
 //     merged once the gh stand-in's log shows `gh pr merge` answered as merged. At SIGTERM it
 //     writes <record> and passes.
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -43,7 +44,6 @@ import (
 
 	"github.com/nats-io/nats.go/jetstream"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
@@ -113,8 +113,9 @@ type rigDaemonLive struct {
 	readyAt                       time.Time
 	// inTurnAt is the last moment the status poll found the moment's claim working, zero before
 	// it found it so; merged is whether the run has published the pull request's merge.
-	inTurnAt time.Time
-	merged   bool
+	inTurnAt    time.Time
+	merged      bool
+	ghLogOffset int64
 }
 
 // newRigDaemonLive readies the run before its first fake step: the `legion` the pane's shim is,
@@ -170,11 +171,7 @@ func newRigDaemonLive(t *testing.T, req rigDaemonRequest, world rigWorldFile) *r
 		// The daemon first launches the merger at merging: that launch is the real one.
 		l.routes.switchMoment()
 	}
-	daemonLog, err := os.OpenFile(filepath.Join(req.PaneLogs, "daemon.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { daemonLog.Close() })
+	daemonLog := evidenceFile(t, filepath.Join(req.PaneLogs, "daemon.log"))
 	r.daemonLog = slog.New(slog.NewJSONHandler(daemonLog, &slog.HandlerOptions{Level: slog.LevelDebug}))
 
 	var handed createdIssue
@@ -182,17 +179,15 @@ func newRigDaemonLive(t *testing.T, req rigDaemonRequest, world rigWorldFile) *r
 		t.Fatalf("read %s, which the rig filed in the run's Dispatch: %v", req.Issue, err)
 	}
 	r.built = &built{}
-	r.start(overrides{
-		runtime: func(_ context.Context, listener *stream.Listener, address string, apps appauth.Source,
-			repository func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, cached func() []ghrepo.Repository) (runtime.Runtime, error) {
-			r.built.mu.Lock()
-			defer r.built.mu.Unlock()
-			r.built.conns, r.built.address, r.built.apps, r.built.repository, r.built.store, r.built.cached = listener, address, apps, repository, st, cached
-			local.conns, local.stream = listener, address
-			return l.routes, nil
-		},
-		listen: heldListen,
-	}, handed)
+	o := fakeRuntime(l.routes, r.built)
+	o.clock = nil // The real pane runs against the daemon's live clock.
+	buildRuntime := o.runtime
+	o.runtime = func(ctx context.Context, listener *stream.Listener, address string, apps appauth.Source,
+		repository func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, cached func() []ghrepo.Repository) (runtime.Runtime, error) {
+		local.conns, local.stream = listener, address
+		return buildRuntime(ctx, listener, address, apps, repository, st, cached)
+	}
+	r.start(o, handed)
 	l.paneURL = r.calls.url
 	if req.PaneDaemon == "intercept-report" {
 		proxy := httptest.NewServer(interceptReport(r.calls))
@@ -276,7 +271,7 @@ func buildRigHead(t *testing.T, req rigDaemonRequest, world rigWorldFile, worksp
 }
 
 // transfer walks the earlier steps with fake claimants and moves the moment's claim to the real
-// pane, as C4's table says, then waits for the daemon to take the real pane's ready.
+// pane, then waits for the daemon to take the real pane's ready.
 func (l *rigDaemonLive) transfer(stop <-chan os.Signal) {
 	t := l.t
 	t.Helper()
@@ -292,9 +287,7 @@ func (l *rigDaemonLive) transfer(stop <-chan os.Signal) {
 		l.passSteps(at+1, len(steps))
 	case "merging":
 		l.passSteps(0, len(steps))
-		rating, reason := 4, "The plan fit the work."
-		l.stepOn(claim.RoleImplementer, "", api.HandoffCompleteRequest{Summary: "retro written", Commit: l.world.head,
-			PlanRating: &rating, PlanReason: &reason}, phase.Merging)
+		l.stepOn(claim.RoleImplementer, "", l.retroAt(l.world.head), phase.Merging)
 		t.Logf("the walk: the fake implementer's retro passed; %s stands in merging", l.key)
 	case "notice":
 		if len(steps) == 0 || steps[len(steps)-1] != "acceptance:owner" {
@@ -410,9 +403,8 @@ func (l *rigDaemonLive) writeReady(path string) {
 		Generation: l.generation, Head: l.world.head, SystemPrompt: prompt, SessionDir: l.sessionDir})
 }
 
-// reportWorldDefects is W5's plant: the fake implementer takes its retro's task and reports each
-// defect the world names, once the architect's real pane is ready, so the daemon's notice of each
-// reaches that pane.
+// reportWorldDefects has the fake implementer take its retro's task and report each defect
+// defect-notice names once the architect's real pane is ready to receive the daemon's notices.
 func (l *rigDaemonLive) reportWorldDefects() {
 	t := l.t
 	t.Helper()
@@ -521,22 +513,22 @@ func (l *rigDaemonLive) paneAlive() bool {
 
 // watchMerge reads the gh stand-in's log, and once it shows `gh pr merge` answered as merged it
 // marks the pull request merged in the test's GitHub stand-in and publishes GitHub's closed and
-// merged of it, as Task 11a's rig does (doneByChecksRig.merge). The daemon then moves the issue on
-// by its own path.
+// merged of it. The daemon then moves the issue on by its own path.
 func (l *rigDaemonLive) watchMerge() {
 	if l.merged {
 		return
 	}
-	data, err := os.ReadFile(l.req.GHLog)
+	data, err := readRigLog(l.req.GHLog, l.ghLogOffset)
 	if err != nil {
 		return
 	}
-	for line := range strings.Lines(string(data)) {
+	l.ghLogOffset += int64(len(data))
+	for line := range bytes.Lines(data) {
 		var call struct {
 			Argv []string `json:"argv"`
 			Exit *int     `json:"exit"`
 		}
-		if json.Unmarshal([]byte(line), &call) != nil || call.Exit == nil || *call.Exit != 0 {
+		if json.Unmarshal(line, &call) != nil || call.Exit == nil || *call.Exit != 0 {
 			continue
 		}
 		argv := call.Argv

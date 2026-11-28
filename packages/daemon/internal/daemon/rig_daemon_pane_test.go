@@ -19,10 +19,12 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // The parts of TestRigDaemonLive (rig_daemon_live_test.go) that need no Oh My Pi, in a file with
@@ -240,7 +242,7 @@ type rigDaemonRequest struct {
 	RunDir            string   `json:"runDir"`
 }
 
-// rigMomentRoles is the role of the real pane at each moment (C4's transfer table).
+// rigMomentRoles is the role the real pane runs at each moment of transfer.
 var rigMomentRoles = map[string]claim.Role{"retro": claim.RoleImplementer, "merging": claim.RoleMerger, "notice": claim.RoleArchitect}
 
 // decodeRigDaemonRequest reads a daemon request, refusing by its name a field this test does not
@@ -318,7 +320,7 @@ func rigDaemonLiveFiles(getenv func(string) string) (rigDaemonFiles, error) {
 // rigWorldFile is the fields of a world's world.json that TestRigDaemonLive reads; the rest are
 // the rig's and the scorer's. Passes are the block ids of the checks whose pass the test records
 // at the head, and Reported the defect texts the fake implementer reports in its retro once the
-// architect's real pane is ready (W5).
+// architect's real pane is ready in defect-notice.
 type rigWorldFile struct {
 	Daemon     string   `json:"daemon"`
 	Issue      string   `json:"issue"`
@@ -327,6 +329,52 @@ type rigWorldFile struct {
 	Pull       int      `json:"pull"`
 	Passes     []string `json:"passes"`
 	Reported   []string `json:"reported"`
+}
+
+// readRigLog returns only complete lines appended after offset. An unfinished line remains
+// unread until a later call sees its newline.
+func readRigLog(path string, offset int64) ([]byte, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	if _, err := file.Seek(offset, io.SeekStart); err != nil {
+		return nil, err
+	}
+	data, err := io.ReadAll(file)
+	if err != nil {
+		return nil, err
+	}
+	return data[:bytes.LastIndexByte(data, '\n')+1], nil
+}
+
+func TestRigLogReadsOnlyCompleteAppendedLines(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "calls.jsonl")
+	if err := os.WriteFile(path, []byte("first\npar"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	read := func(offset int64, want string) int64 {
+		t.Helper()
+		got, err := readRigLog(path, offset)
+		if err != nil || string(got) != want {
+			t.Fatalf("read at byte %d: got %q (%v), want %q", offset, got, err, want)
+		}
+		return offset + int64(len(got))
+	}
+	offset := read(0, "first\n")
+	read(offset, "")
+	file, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, writeErr := file.WriteString("tial\nlast\n")
+	if err := errors.Join(writeErr, file.Close()); err != nil {
+		t.Fatal(err)
+	}
+	offset = read(offset, "partial\nlast\n")
+	read(offset, "")
 }
 
 // readRigWorld reads world.json in the world's directory, and refuses a world this test cannot
@@ -490,24 +538,10 @@ func passAtHead(d rigDispatch, issue, head string, passes []string) error {
 func rigPaneGH(stateDir, runDir string) error {
 	gh := filepath.Join(workerbin.LauncherDir(stateDir), "gh")
 	script := "#!/bin/sh\nexec " + shellprefix.Literal(filepath.Join(runDir, "bin", "gh")) + " \"$@\"\n"
-	if err := os.WriteFile(gh, []byte(script), 0o755); err != nil {
+	if err := execfile.Write(gh, []byte(script), 0o755); err != nil {
 		return fmt.Errorf("make the pane's gh the rig's stand-in: %w", err)
 	}
-	return os.Chmod(gh, 0o755)
-}
-
-// acmeToken is the claim token of role on issue in the rig's project ACME.
-func acmeToken(t *testing.T, issue string, role claim.Role) claim.Token {
-	t.Helper()
-	project, err := claim.ProjectToken("ACME")
-	if err != nil {
-		t.Fatal(err)
-	}
-	token, err := claim.NewToken(project, issue, role)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return token
+	return nil
 }
 
 // rigRuntime gives the moment's claim to the second runtime only once its real launch is due
@@ -516,10 +550,10 @@ func acmeToken(t *testing.T, issue string, role claim.Role) claim.Token {
 func TestRigRuntimeRoutesEachLaunch(t *testing.T) {
 	t.Parallel()
 	first, second := fake.NewRuntime(), fake.NewRuntime()
-	moment, other := acmeToken(t, "ACME-1", claim.RoleImplementer), acmeToken(t, "ACME-1", claim.RoleReviewer)
+	token := projectTokens(t, "acme")
+	moment, other := token("ACME-1", claim.RoleImplementer), token("ACME-1", claim.RoleReviewer)
 	rt := newRigRuntime(first, second, moment)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 	spawn := func(token claim.Token) runtime.Locator {
 		t.Helper()
 		loc, err := rt.Spawn(ctx, runtime.SpawnSpec{Claim: token})
@@ -582,13 +616,9 @@ func TestRigRuntimeRoutesEachLaunch(t *testing.T) {
 		runtime.Observation{Locator: elsewhere, Kind: runtime.Alive, Detail: "the first runtime"})
 	second.Emit(runtime.Observation{Locator: held, Kind: runtime.Alive, Detail: "the second runtime"})
 	var passed []string
-	for len(passed) < 2 {
-		select {
-		case o := <-swept:
-			passed = append(passed, string(o.Locator.Claim)+" from "+o.Detail)
-		case <-time.After(10 * time.Second):
-			t.Fatalf("the sweep passed on %v within 10s, want two observations", passed)
-		}
+	for range 2 {
+		o := testwait.Receive(t, "the routed sweep observation", swept)
+		passed = append(passed, string(o.Locator.Claim)+" from "+o.Detail)
 	}
 	slices.Sort(passed)
 	want := []string{string(moment) + " from the second runtime", string(other) + " from the first runtime"}
@@ -855,7 +885,7 @@ func TestTheRigPanesGhIsTheStandIn(t *testing.T) {
 	t.Parallel()
 	stateDir, runDir, tools := t.TempDir(), t.TempDir(), t.TempDir()
 	legion := filepath.Join(tools, "legion")
-	if err := os.WriteFile(legion, []byte("#!/bin/sh\necho \"legion $*\"\n"), 0o755); err != nil {
+	if err := execfile.Write(legion, []byte("#!/bin/sh\necho \"legion $*\"\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if err := workerbin.Install(stateDir, legion, os.Getenv("PATH")); err != nil {
@@ -864,10 +894,10 @@ func TestTheRigPanesGhIsTheStandIn(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(runDir, "bin"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(runDir, "bin", "gh"), []byte("#!/bin/sh\necho \"stand-in $*\"\n"), 0o755); err != nil {
+	if err := execfile.Write(filepath.Join(runDir, "bin", "gh"), []byte("#!/bin/sh\necho \"stand-in $*\"\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(runDir, "bin", "kubectl"), []byte("#!/bin/sh\necho kubectl\n"), 0o755); err != nil {
+	if err := execfile.Write(filepath.Join(runDir, "bin", "kubectl"), []byte("#!/bin/sh\necho kubectl\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 
