@@ -58,6 +58,8 @@ import (
 
 	"github.com/reearth/ygo/awareness"
 	"github.com/reearth/ygo/encoding"
+
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -234,7 +236,7 @@ func (p *relayProcess) lists(client uint64) (uint64, bool) {
 // scheduler hands this one the baton (relaySchedule.step) and waits for it to park (park) or
 // finish.
 type relayThread struct {
-	what    string
+	action  int
 	where   string
 	resume  chan struct{}
 	stopped chan struct{}
@@ -277,6 +279,13 @@ const (
 	opDeliver
 )
 
+// These describe operations that had nothing to do; they are not generator draws.
+const (
+	opEmptyFlush relayOpKind = opDeliver + 1 + iota
+	opBusyLane
+	opEmptyLane
+)
+
 // relayOp is one operation of a schedule: what it does, on which process, and - where the kind
 // names one - to which client.
 type relayOp struct {
@@ -289,6 +298,57 @@ type relayOp struct {
 	// move is whether an announcement carries a cursor that has moved, rather than the same
 	// cursor at a later clock.
 	move bool
+}
+
+// relayAction saves what a step described at the time it ran, not pointers to mutable clients
+// or inboxes. text is the frame's cursor state or the original notification payload.
+type relayAction struct {
+	kind              relayOpKind
+	number            int // zero if the operation did not start a thread
+	process, peer     string
+	client, clock     uint64
+	echoed, echoClock uint64
+	text              string
+}
+
+func (a relayAction) String() string {
+	var what string
+	switch a.kind {
+	case opAnnounce:
+		what = fmt.Sprintf("%s: client %d announces %s at clock %d", a.process, a.client, a.text, a.clock)
+	case opDepart:
+		what = fmt.Sprintf("%s: client %d's socket closes, removing it at clock %d", a.process, a.client, a.clock)
+	case opEcho:
+		what = fmt.Sprintf("%s: client %d's socket announces %s at clock %d and takes client %d away at clock %d",
+			a.process, a.client, a.text, a.clock, a.echoed, a.echoClock)
+	case opClose:
+		what = fmt.Sprintf("%s: the room closes, removing its local clients", a.process)
+	case opQuery:
+		what = fmt.Sprintf("%s: asks %s for its local clients' states", a.process, a.peer)
+	case opPurge:
+		what = fmt.Sprintf("%s: the room's tombstones are freed", a.process)
+	case opFlush:
+		what = fmt.Sprintf("%s: the coalescing window ends and its batch is sent", a.process)
+	case opEmptyFlush:
+		what = fmt.Sprintf("%s: a coalescing window ends with no batch pending", a.process)
+	case opDeliver:
+		what = fmt.Sprintf("%s: handles %s", a.process, describeNotification(a.text))
+	case opBusyLane:
+		what = fmt.Sprintf("%s: its awareness lane is still handling the notification before this one", a.process)
+	case opEmptyLane:
+		what = fmt.Sprintf("%s: nothing has arrived on its awareness lane", a.process)
+	}
+	if a.number != 0 {
+		return fmt.Sprintf("#%d %s", a.number, what)
+	}
+	return what
+}
+
+// A resume refers to its original action and saves the window it was parked in.
+type relayStep struct {
+	action int
+	where  string // empty for steps that are not resumes
+	drain  bool
 }
 
 // relayOpDraw is the bag each of a schedule's operations is drawn from. A reader's own frames are
@@ -318,16 +378,23 @@ type relaySchedule struct {
 	// started counts the threads the schedule has started, which numbers each in its steps: a
 	// room's flushes, say, all read alike without one.
 	started int
-	// steps is the schedule as it ran, one line to a step, which a failure prints.
-	steps []string
+	actions []relayAction
+	steps   []relayStep
 	// failures are what the schedule broke, which is nothing in a passing run.
 	failures []string
+	deadline <-chan struct{} // testwait.Context(t).Done(), shared by every schedule
+	// A timed-out thread may still be inside the relay. Report only what the scheduler
+	// had already seen, plus the give-up, without reading any live relay state.
+	stuckFailures []string
 }
 
 // newRelaySchedule builds the schedule seed names: two to four readers over two processes, and
 // ten to forty operations.
-func newRelaySchedule(seed uint64) *relaySchedule {
-	s := &relaySchedule{seed: seed, rand: rand.New(rand.NewPCG(seed, 0x9e3779b97f4a7c15))}
+func newRelaySchedule(deadline <-chan struct{}, seed uint64) *relaySchedule {
+	s := &relaySchedule{
+		seed: seed, rand: rand.New(rand.NewPCG(seed, 0x9e3779b97f4a7c15)),
+		deadline: deadline,
+	}
 	for i := range s.procs {
 		process := &relayProcess{
 			name:    string(rune('A' + i)),
@@ -419,7 +486,7 @@ func (s *relaySchedule) echoed(client int) int {
 // parked a step further, picked at random, until every operation has run and no thread is left.
 // It then drains and checks what the two rooms hold.
 func (s *relaySchedule) play() {
-	for len(s.ops) > 0 || len(s.threads) > 0 {
+	for s.stuckFailures == nil && (len(s.ops) > 0 || len(s.threads) > 0) {
 		pick := s.rand.IntN(len(s.threads) + min(len(s.ops), 1))
 		if pick == len(s.threads) {
 			op := s.ops[0]
@@ -427,17 +494,19 @@ func (s *relaySchedule) play() {
 			s.begin(op)
 			continue
 		}
-		s.resume(s.threads[pick], "")
+		s.resume(s.threads[pick], false)
 	}
 	s.drain()
-	s.check()
+	if s.stuckFailures == nil {
+		s.check()
+	}
 }
 
 // drain finishes what the schedule left in flight: every thread still parked, every coalescing
 // window still armed, and every notification still waiting on a lane - and what each of those
 // starts in turn, until the two processes owe each other nothing.
 func (s *relaySchedule) drain() {
-	for round := 0; ; round++ {
+	for round := 0; s.stuckFailures == nil; round++ {
 		if round > scheduleDrainRounds {
 			s.fail(fmt.Sprintf("the schedule never came to rest: %d threads, %d flushes and %d notifications after %d rounds of draining",
 				len(s.threads), len(s.procs[0].flushes)+len(s.procs[1].flushes), len(s.procs[0].inbox)+len(s.procs[1].inbox), round))
@@ -445,7 +514,7 @@ func (s *relaySchedule) drain() {
 		}
 		switch {
 		case len(s.threads) > 0:
-			s.resume(s.threads[0], "drain: ")
+			s.resume(s.threads[0], true)
 		case len(s.procs[0].flushes) > 0 || len(s.procs[1].flushes) > 0:
 			s.begin(relayOp{kind: opFlush, proc: s.withFlush()})
 		case len(s.procs[0].inbox) > 0 || len(s.procs[1].inbox) > 0:
@@ -480,6 +549,7 @@ func (s *relaySchedule) withNotification() int {
 // which the schedule records as it ran.
 func (s *relaySchedule) begin(op relayOp) {
 	process := s.procs[op.proc]
+	action := relayAction{kind: op.kind, process: process.name}
 	switch op.kind {
 	case opAnnounce:
 		client := s.clients[op.client]
@@ -489,13 +559,15 @@ func (s *relaySchedule) begin(op relayOp) {
 		}
 		state := fmt.Sprintf(`{"cursor":%d}`, client.at)
 		update := awarenessStates(client.id, 1, client.clock, state)
-		s.start(fmt.Sprintf("%s: client %d announces %s at clock %d", process.name, client.id, state, client.clock), nil, func() {
+		action.client, action.clock, action.text = client.id, client.clock, state
+		s.start(action, nil, func() {
 			s.applied(process, update, "a reader's frame")
 		})
 	case opDepart:
 		client := s.clients[op.client]
 		update := awarenessStates(client.id, 1, client.clock, "null")
-		s.start(fmt.Sprintf("%s: client %d's socket closes, removing it at clock %d", process.name, client.id, client.clock), nil, func() {
+		action.client, action.clock = client.id, client.clock
+		s.start(action, nil, func() {
 			s.applied(process, update, "a reader's socket closing")
 		})
 	case opEcho:
@@ -509,12 +581,13 @@ func (s *relaySchedule) begin(op relayOp) {
 			relayStateEntry(client.id, client.clock, state),
 			awarenessRemoval(echoed.id, echoed.clock),
 		})
-		s.start(fmt.Sprintf("%s: client %d's socket announces %s at clock %d and takes client %d away at clock %d",
-			process.name, client.id, state, client.clock, echoed.id, echoed.clock), nil, func() {
+		action.client, action.clock, action.text = client.id, client.clock, state
+		action.echoed, action.echoClock = echoed.id, echoed.clock
+		s.start(action, nil, func() {
 			s.applied(process, update, "a reader's frame carrying another reader's client")
 		})
 	case opClose:
-		s.start(fmt.Sprintf("%s: the room closes, removing its local clients", process.name), nil, func() {
+		s.start(action, nil, func() {
 			removal := process.relay.localRemoval(scheduleRoom, process.aw)
 			if removal == nil {
 				return
@@ -529,32 +602,37 @@ func (s *relaySchedule) begin(op relayOp) {
 			return
 		}
 		process.peer.inbox = append(process.peer.inbox, string(payload))
-		s.note(fmt.Sprintf("%s: asks %s for its local clients' states", process.name, process.peer.name))
+		action.peer = process.peer.name
+		s.note(action)
 	case opPurge:
-		s.start(fmt.Sprintf("%s: the room's tombstones are freed", process.name), nil, func() {
+		s.start(action, nil, func() {
 			reclaimAwarenessSlots(scheduleRoom, process.aw)
 		})
 	case opFlush:
 		if len(process.flushes) == 0 {
-			s.note(fmt.Sprintf("%s: a coalescing window ends with no batch pending", process.name))
+			action.kind = opEmptyFlush
+			s.note(action)
 			return
 		}
 		flush := process.flushes[0]
 		process.flushes = process.flushes[1:]
-		s.start(fmt.Sprintf("%s: the coalescing window ends and its batch is sent", process.name), nil, flush)
+		s.start(action, nil, flush)
 	case opDeliver:
 		if process.delivering {
-			s.note(fmt.Sprintf("%s: its awareness lane is still handling the notification before this one", process.name))
+			action.kind = opBusyLane
+			s.note(action)
 			return
 		}
 		if len(process.inbox) == 0 {
-			s.note(fmt.Sprintf("%s: nothing has arrived on its awareness lane", process.name))
+			action.kind = opEmptyLane
+			s.note(action)
 			return
 		}
 		payload := process.inbox[0]
 		process.inbox = process.inbox[1:]
 		process.delivering = true
-		s.start(fmt.Sprintf("%s: handles %s", process.name, describeNotification(payload)), func() { process.delivering = false }, func() {
+		action.text = payload
+		s.start(action, func() { process.delivering = false }, func() {
 			process.relay.received(context.Background(), payload)
 		})
 	}
@@ -573,11 +651,11 @@ func relayStateEntry(client, clock uint64, state string) []byte {
 // start runs body on a thread of its own, as far as its first window, and records what it is
 // doing. onDone runs once the thread has finished, where the operation holds something until
 // then.
-func (s *relaySchedule) start(what string, onDone func(), body func()) {
+func (s *relaySchedule) start(action relayAction, onDone func(), body func()) {
 	s.started++
-	what = fmt.Sprintf("#%d %s", s.started, what)
+	action.number = s.started
 	thread := &relayThread{
-		what:    what,
+		action:  s.note(action),
 		resume:  make(chan struct{}),
 		stopped: make(chan struct{}),
 		onDone:  onDone,
@@ -586,7 +664,7 @@ func (s *relaySchedule) start(what string, onDone func(), body func()) {
 	go func() {
 		defer func() {
 			if panicked := recover(); panicked != nil {
-				s.fail(fmt.Sprintf("%s panicked: %v", what, panicked))
+				s.fail(fmt.Sprintf("%s panicked: %v", s.actions[thread.action], panicked))
 			}
 			thread.done = true
 			thread.stopped <- struct{}{}
@@ -594,21 +672,30 @@ func (s *relaySchedule) start(what string, onDone func(), body func()) {
 		<-thread.resume
 		body()
 	}()
-	s.step(thread, what)
+	s.step(thread)
 }
 
 // resume carries a parked thread a step further.
-func (s *relaySchedule) resume(thread *relayThread, prefix string) {
-	s.step(thread, fmt.Sprintf("%sresume %s, parked %s", prefix, thread.what, thread.where))
+func (s *relaySchedule) resume(thread *relayThread, drain bool) {
+	s.steps = append(s.steps, relayStep{action: thread.action, where: thread.where, drain: drain})
+	s.step(thread)
 }
 
-// step hands thread the baton and waits for it to park or finish. Nothing else of the schedule
-// runs while it holds it, which is what makes a seed replay its schedule.
-func (s *relaySchedule) step(thread *relayThread, note string) {
-	s.note(note)
+// step hands the thread the baton and waits for it to park or finish. If the
+// shared wait gives up, the scheduler reports the stuck thread without touching
+// the state it holds.
+func (s *relaySchedule) step(thread *relayThread) {
+	failures := s.failures
 	s.running = thread
 	thread.resume <- struct{}{}
-	<-thread.stopped
+	select {
+	case <-thread.stopped:
+	case <-s.deadline:
+		s.stuckFailures = append(slices.Clone(failures), fmt.Sprintf(
+			"%s neither parked nor finished before the shared wait gave up (testwait.Context): it is stuck in the relay",
+			s.actions[thread.action]))
+		return
+	}
 	s.running = nil
 	if !thread.done {
 		return
@@ -700,7 +787,12 @@ func (s *relaySchedule) reader(client uint64) *relayClient {
 	return nil
 }
 
-func (s *relaySchedule) note(step string) { s.steps = append(s.steps, step) }
+func (s *relaySchedule) note(action relayAction) int {
+	index := len(s.actions)
+	s.actions = append(s.actions, action)
+	s.steps = append(s.steps, relayStep{action: index})
+	return index
+}
 
 func (s *relaySchedule) fail(what string) { s.failures = append(s.failures, what) }
 
@@ -790,21 +882,36 @@ func (s *relaySchedule) settled(client *relayClient, where string, there awarene
 func (s *relaySchedule) report() string {
 	var out strings.Builder
 	fmt.Fprintf(&out, "seed %d:\n", s.seed)
-	for _, failure := range s.failures {
+	failures := s.stuckFailures
+	if failures == nil {
+		failures = s.failures
+	}
+	for _, failure := range failures {
 		fmt.Fprintf(&out, "  %s\n", failure)
 	}
 	for _, client := range s.clients {
 		fmt.Fprintf(&out, "  client %d reads on %s\n", client.id, s.procs[client.home].name)
 	}
-	for _, process := range s.procs {
-		process.relay.mu.Lock()
-		listed := fmt.Sprint(process.relay.local[scheduleRoom])
-		process.relay.mu.Unlock()
-		fmt.Fprintf(&out, "  %s's room holds [%s]; its relay lists %s; the browser connected to it holds [%s]\n",
-			process.name, relayHeld(process.aw), listed, relayHeld(process.browser))
+	if s.stuckFailures == nil {
+		for _, process := range s.procs {
+			process.relay.mu.Lock()
+			listed := fmt.Sprint(process.relay.local[scheduleRoom])
+			process.relay.mu.Unlock()
+			fmt.Fprintf(&out, "  %s's room holds [%s]; its relay lists %s; the browser connected to it holds [%s]\n",
+				process.name, relayHeld(process.aw), listed, relayHeld(process.browser))
+		}
 	}
 	for i, step := range s.steps {
-		fmt.Fprintf(&out, "  %3d. %s\n", i+1, step)
+		action := s.actions[step.action]
+		if step.where == "" {
+			fmt.Fprintf(&out, "  %3d. %s\n", i+1, action)
+			continue
+		}
+		prefix := ""
+		if step.drain {
+			prefix = "drain: "
+		}
+		fmt.Fprintf(&out, "  %3d. %sresume %s, parked %s\n", i+1, prefix, action, step.where)
 	}
 	return out.String()
 }
@@ -854,10 +961,10 @@ func relayNotificationUpdate(message awarenessMessage) ([]awarenessEntry, error)
 
 // playRelaySchedule runs the schedule seed builds and returns what it broke, or the empty string
 // when every invariant held.
-func playRelaySchedule(seed uint64) string {
-	schedule := newRelaySchedule(seed)
+func playRelaySchedule(deadline <-chan struct{}, seed uint64) string {
+	schedule := newRelaySchedule(deadline, seed)
 	schedule.play()
-	if len(schedule.failures) == 0 {
+	if schedule.stuckFailures == nil && len(schedule.failures) == 0 {
 		return ""
 	}
 	return schedule.report()
@@ -869,8 +976,9 @@ func playRelaySchedule(seed uint64) string {
 // first, then as many randomized ones as scheduleCountEnv asks for.
 func TestEveryInterleavingOfARoomsAwarenessSettlesOnBothProcesses(t *testing.T) {
 	t.Parallel()
+	deadline := testwait.Context(t).Done()
 	for _, seed := range relayScheduleRegressions {
-		if report := playRelaySchedule(seed); report != "" {
+		if report := playRelaySchedule(deadline, seed); report != "" {
 			t.Fatalf("a schedule that once broke an invariant breaks it again:\n%s", report)
 		}
 	}
@@ -887,7 +995,7 @@ func TestEveryInterleavingOfARoomsAwarenessSettlesOnBothProcesses(t *testing.T) 
 	for worker := range workers {
 		group.Go(func() {
 			for seed := uint64(worker) + 1; seed <= uint64(count); seed += uint64(workers) {
-				report := playRelaySchedule(seed)
+				report := playRelaySchedule(deadline, seed)
 				if report == "" {
 					continue
 				}
