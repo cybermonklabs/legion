@@ -1,0 +1,45 @@
+-- 20261128211638_step_owner_told.up.sql — the launch and the session of the owner's claim that
+-- the owner-step of a step's run reached (record's step_starts.go).
+--
+-- step_starts.owner_told_session is the session the listener forwarded the owner-step of the
+-- place's open run to when it was last published, and step_starts.owner_told_launch the launch
+-- generation of the owner's claim where that claim, as the outbox read it before the publish, ran
+-- in that session, 0 where it did not (the daemon's ownerStepTold, record.Postgres.MarkOwnerStepTold),
+-- written only for the run the notice names. A published notice row is deleted, so nothing else
+-- records that a session got it. The owner's catch-up at a launch tells the acceptance again only
+-- where the claim that is ready now does not run in that session, or, where the mark names no
+-- session, is not that launch (workflow's claimReady, toldThisSession): a ready in the session it
+-- reached holds the notice in that session's transcript, and a fresh session holds none, after a
+-- loss or in the same launch where its resume of the session failed. Each start of the place begins
+-- a run no owner-step has reached (record.Postgres.RaiseStepStarts, OpenUncountedStep), 0 and ''.
+--
+-- Every row the table already holds takes the defaults, 0 and '': no publish was recorded, so the
+-- next launch of each owner at an acceptance that is still owed tells it the acceptance, once.
+--
+-- The release before this one names each column it reads and writes of step_starts, so it
+-- neither reads nor writes these, and every row it inserts takes the defaults. After a rollback
+-- its starts of a place leave them where this release left them, so at the roll-forward a run it
+-- started may name the launch and the session an earlier run of the place reached: a launch in
+-- that session is not told the newer run's acceptance at its ready, and the owner hears of it from
+-- its catch-up, which names the acceptance, and from the periodic pass over an owner idle past the
+-- silence bound (workflow's ownerSilent).
+--
+-- This release also queues notices of the kind owner-step, which the release before does not
+-- decode: docs/kubernetes.md, "Rolling back below the release whose owner does a step", gives the
+-- statement that deletes them for the project that rolls back, which runs before this block.
+--
+-- There is no down file. This directory keeps none, so the way back is the one transaction that
+-- closes this header, its last paragraph (migrations.WayBack), run with every daemon of the
+-- database stopped and before the release before starts, through psql '<postgres_dsn>' -X -v
+-- ON_ERROR_STOP=1. The release before needs neither statement to run, since it never names the
+-- columns: the delete of this migration's row is what makes the version the store reports that
+-- release's own again, and the drop is what lets this file run again at the roll-forward, which
+-- then adds the columns at their defaults. What the drop costs is the marks: after the
+-- roll-forward the next launch of each owner at an acceptance tells it the acceptance once more.
+--
+-- begin;
+-- alter table step_starts drop column if exists owner_told_launch, drop column if exists owner_told_session;
+-- delete from schema_version where version = 20261128211638;
+-- commit;
+alter table step_starts add column owner_told_launch bigint not null default 0,
+  add column owner_told_session text not null default '';

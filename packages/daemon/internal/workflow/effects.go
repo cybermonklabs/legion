@@ -496,7 +496,9 @@ const testerVerdictLabel = "Tester's verdict"
 // architect is already started — admission starts a root's with its tree and a child's own starts
 // with the child's first phase (StartFirstPhase). They start the step the issue stands in, which
 // no worker's start begins (startStandingStep): accepting's step, and nothing for admitted, which
-// runs none (stepAt).
+// runs none (stepAt). The start of the owner's acceptance tells its owner, the issue's own
+// architect, the step as one owner-step with the task told composes (tellOwnersAcceptance), so
+// accepting is told the whole task a worker's start is given.
 //
 // Every phase start of a child, the move into accepting among them, first starts the child's own
 // architect again when its claim has failed (reviveArchitect). The phase starts are the one place
@@ -509,8 +511,8 @@ const testerVerdictLabel = "Tester's verdict"
 // sweep runs every minute, so none of them revives the architect.
 //
 // told composes the start's task from where the work stands (standingPart), which start reads only
-// for a worker it starts: a phase that starts nobody is told no task, and done, which holds no
-// place in the line of an issue's plan, has no standing to name. w is the walk of issue's run as
+// for a worker it starts or an owner it tells: a phase that starts nobody is told no task, and done, which
+// holds no place in the line of an issue's plan, has no standing to name. w is the walk of issue's run as
 // its caller read it, after any move of its task (moveTask), which the standing and the entry read
 // in place of a read of their own: a transition reads its walk once.
 func (e *Engine) start(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, role claim.Role, told func(Standing) string,
@@ -523,7 +525,10 @@ func (e *Engine) start(ctx context.Context, tx pgx.Tx, issue record.Issue, w Wal
 		return err
 	}
 	if role == claim.RoleArchitect {
-		return e.startStandingStep(ctx, tx, issue, w)
+		if err := e.startStandingStep(ctx, tx, issue, w); err != nil {
+			return err
+		}
+		return e.tellOwnersAcceptance(ctx, tx, issue, w, told)
 	}
 	at, err := e.standingPart(ctx, tx, issue, w)
 	if err != nil {
@@ -588,7 +593,7 @@ func (e *Engine) reviveArchitect(ctx context.Context, tx pgx.Tx, issue record.Is
 // ownArchitectRun is the run of issue's own architect at issue's generation, its queued rows and
 // its claim (record.Store.RoleRun), and false for an issue with no architect of its own to start:
 // a tree root, whose architect is admission's, started with its tree, and an issue whose key makes
-// no claim token. reviveArchitect and ownArchitectStarting read it.
+// no claim token. reviveArchitect and restartFailedOwner read it.
 func (e *Engine) ownArchitectRun(ctx context.Context, tx pgx.Tx, issue record.Issue) (record.RoleRun, bool, error) {
 	if claim.IsTreeRoot(issue.Key, issue.Tree) {
 		return record.RoleRun{}, false, nil

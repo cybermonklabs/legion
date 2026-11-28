@@ -788,6 +788,14 @@ func (p *PodRecords) CancelPodBackstops(ctx context.Context, tx pgx.Tx, issue st
 	return CancelPodBackstops(ctx, tx, p.project, issue, "")
 }
 
+// ArmPodBackstop arms the backstop of issue's role inside the caller's transaction, to come due
+// at due, armed at armed (armPodBackstop): the fire of an owner's backstop that told nothing,
+// because the owner was not silent yet, arms it again where that silence would begin (workflow's
+// ownerBackstopFired). A role with an open backstop keeps the one it has.
+func (p *PodRecords) ArmPodBackstop(ctx context.Context, tx pgx.Tx, issue string, role claim.Role, armed, due time.Time) error {
+	return armPodBackstop(ctx, tx, PodWakeBackstop{Project: p.project, Issue: issue, Role: role, ArmedAt: armed, DueAt: due})
+}
+
 // OpenPodBackstop is whether issue's role has a backstop armed and not yet fired
 // (pod_wake_backstops, `not fired`): the release that suspended the role with its phase open
 // armed it, and it wakes the role when it comes due unless a wake takes it first (TakePodWake

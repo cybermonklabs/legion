@@ -2,6 +2,7 @@ package record
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/jackc/pgx/v5"
 
@@ -13,6 +14,23 @@ import (
 // (OwningIssue). It fails when that issue's key, or project, makes no claim token.
 func OwningArchitect(project string, tree map[string]Issue, issue Issue, fromParent bool, runs func(claim.Token) bool) (claim.Token, error) {
 	return claim.NewToken(project, OwningIssue(project, tree, issue, fromParent, runs), claim.RoleArchitect)
+}
+
+// OwnerClaim is the claim of the owner of issue's acceptance by rule: the architect of issue
+// itself, whatever architect runs now. The start record of the acceptance names it, and the
+// notice owner-step reaches it and no architect above it (the daemon's noticeArchitect), so a
+// child's acceptance waits for the child's own architect while that claim does not hold its role.
+// An architect above keeps sign_off and request_backward_move on the issue in accepting.
+func OwnerClaim(issue Issue) (claim.Token, error) {
+	project, err := claim.ProjectToken(issue.Project)
+	if err != nil {
+		return "", fmt.Errorf("the owner of %s: %w", issue.Key, err)
+	}
+	token, err := claim.NewToken(project, issue.Key, claim.RoleArchitect)
+	if err != nil {
+		return "", fmt.Errorf("the owner of %s: %w", issue.Key, err)
+	}
+	return token, nil
 }
 
 // NoticeStartsAtParent is whether the owner walk for a notice of kind, about role's claim, starts
