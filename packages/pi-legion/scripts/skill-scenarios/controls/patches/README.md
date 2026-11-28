@@ -5,6 +5,23 @@
 each committed patch and each drop text was read from. A path in a manifest is relative to the
 label's tree; a patch or a text file is relative to `packages/pi-legion/scripts/skill-scenarios/`.
 
+## The forward control patches (`controls/forward-only-*.txt`, `controls/forward-owner.txt`)
+
+These four patches follow the text commits in this branch:
+
+| Patch | What it is the diff of | `diff --git` hunks |
+| --- | --- | --- |
+| `forward-only-texts.patch` | the paths in `scored-job.sh`'s `forward_text_paths`, from the parent of the retro and merger commit through the default-branch merge commit | 9 |
+| `forward-only-sentences.patch` | "docs(prompts): the retro and the merger report a defect after the last step and go on" | 6 |
+| `forward-only-thread.patch` | "docs(prompts): at the retro, a review thread that needs a fix is reported, not sent back" | 4 |
+| `forward-owner.patch` | "docs(prompts): the architect answers a reported defect with no move back" | 3 |
+
+Each is made with `git diff --no-color --no-ext-diff --no-renames --unified=3 --diff-algorithm=myers
+--src-prefix=a/ --dst-prefix=b/`. `scored-job.sh`'s `forward_patch_made` makes each one again at the
+label's head, from the commit whose subject the table names, and holds the committed patch to those
+bytes (`forward_patch_holds`, C6 row 1).
+The combined patch retains the architect's defect response and later unrelated text changes.
+
 ## `owner-walk-D.patch` (`controls/owner-walk-D.txt`, `controls/owner-walk-D-strict.txt`)
 
 #4902's own change of `packages/daemon/internal/prompts/go/architect-common.md`: the paragraph

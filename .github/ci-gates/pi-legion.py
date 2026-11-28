@@ -6,11 +6,11 @@ GATE = gate("pi_legion", "pi-legion", runs=[
                f"daemon-pane.test.ts and daemon-standin.test.ts, run by {at('pi-legion', 'Test pi-legion')}", DAEMON, ["./cmd/daemon-pane"], mode="build",
                overlay={f"{DAEMON}/cmd/daemon-pane/main.go": "packages/pi-legion/scripts/skill-scenarios/daemon-pane.go"}),
     script_run("packages/pi-legion/scripts/skill-scenarios/label-texts.sh",
-               'go test -c -o "$bin/" ./internal/workflow ./internal/daemon ./internal/api',
+               'go test -c -tags e2e -o "$bin/" ./internal/workflow ./internal/daemon ./internal/api',
                "`label-texts.sh build`, which rig.sh batch-scored runs in a build pod's scored Job (scored-job.sh), "
                f"and in {at('pi-legion', 'Test pi-legion')} for each of the two batches of "
                "`packages/pi-legion/scripts/skill-scenarios/rig.test.ts#a kept notice`; label-texts.test.ts runs this line with a planted go",
-               DAEMON, ["./internal/workflow", "./internal/daemon", "./internal/api"], mode="test"),
+               DAEMON, ["./internal/workflow", "./internal/daemon", "./internal/api"], mode="test", tags="e2e"),
     # The kept-notice row runs a child owner's whole run through rig.sh: each batch builds the
     # Envoy listener and runs the connections program, and each run starts its own Dispatch
     # server through run-server.sh, all three of the envoy module.
