@@ -1001,6 +1001,9 @@ func TestReadmissionDuringANextChangeLeavesNoChangeOpen(t *testing.T) {
 	putIssue(t, pool, record.Issue{Key: "LEGION-LINGER", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
 		Title: "lingering", Tree: "LEGION-LINGER", Phase: phase.Done, Generation: 3, Status: "done", Rank: "A", LingerUntil: &until,
 		NextChange: 3, NextChanges: 1, MergerCompletionOwed: true})
+	// The root closed with no merge in its record: a person confirmed that its work never merged
+	// (D17), so the listing's todo re-admits the tree, its whole clear included, as today.
+	confirmNeverMerged(t, pool, "LEGION-LINGER")
 
 	reconcile(t, pool, admission, []dispatch.IssueSummary{{Key: "LEGION-LINGER", ResolvedRepo: "acme/widgets", Title: "lingering", Status: "todo", Rank: "A", HandedOver: handed}})
 	readmitted := issue(t, pool, "LEGION-LINGER")

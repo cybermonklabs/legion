@@ -1453,3 +1453,71 @@ func TestAnEarlierLingerCannotCloseAReopenedTree(t *testing.T) {
 		t.Fatalf("tree_close rows after the later linger's own close = 0, want its close")
 	}
 }
+
+// A request on a merged issue at done whose record still names its own generation as an open
+// change starts one next change. A person's done on an issue whose next change was open left that
+// record where the done ended no change, and a person's backlog during a change leaves it still:
+// no leave ends a change. StartNextChange's one guard read the record as a change still open and
+// started nothing, while the door had already taken the request, so the issue stood at done with
+// the status todo and its linger ended, and no change ever started. Each door starts the change on
+// such a record: a person's todo and the boot listing's todo on a closed root, and a person's todo
+// on a closed child of a live tree, which is the engine's door. Through the doors, a person's done
+// or backlog on a root's open change and a later todo start the root's second change.
+func TestARequestAfterAPersonClosedAnOpenChangeStartsANewOne(t *testing.T) {
+	// openChange writes key's record as a person's done on its open change left it where the done
+	// ended no change: its own generation is its open change (record.OnNextChange).
+	openChange := func(t *testing.T, pool *pgxpool.Pool, key string) {
+		t.Helper()
+		if _, err := pool.Exec(context.Background(), `update issues set next_change = generation where key = $1`, key); err != nil {
+			t.Fatalf("record the open change of %s: %v", key, err)
+		}
+	}
+	t.Run("a person's todo on a closed root", func(t *testing.T) {
+		pool := migratedPool(t)
+		admission := quiet(t, 4)
+		mnwClosedRoot(t, pool, true, false)
+		openChange(t, pool, mnwRoot)
+		mnwMoves(t, pool, admission, mnwMove(mnwRoot, "", "todo", mnwSeq+1, "person"))
+		mnwStarted(t, pool, mnwRoot, 2, mnwRoot, nil, record.RequesterPerson)
+	})
+	t.Run("the boot listing's todo on a closed root", func(t *testing.T) {
+		pool := migratedPool(t)
+		admission := quiet(t, 4)
+		mnwClosedRoot(t, pool, true, false)
+		openChange(t, pool, mnwRoot)
+		mnwListed(t, pool, admission, dispatch.IssueSummary{Key: mnwRoot, Title: mnwRoot, Status: "todo", Rank: "B", HandedOver: true,
+			LastSeq: mnwSeq + 1, ResolvedRepo: "acme/widgets"})
+		mnwStarted(t, pool, mnwRoot, 2, mnwRoot, nil, record.RequesterPerson)
+	})
+	t.Run("a person's todo on a closed child of a live tree", func(t *testing.T) {
+		pool := migratedPool(t)
+		admission := quiet(t, 4)
+		mnwPlacements()[2].seed(t, pool, false)
+		openChange(t, pool, mnwChild)
+		mnwMoves(t, pool, admission, mnwMove(mnwChild, mnwRoot, "todo", mnwSeq+1, "person"))
+		mnwStarted(t, pool, mnwChild, 2, mnwRoot, new(mnwRoot), record.RequesterPerson)
+	})
+	for _, end := range []string{"done", "backlog"} {
+		t.Run(fmt.Sprintf("a person's %s on a root's open change, then todo", end), func(t *testing.T) {
+			pool := migratedPool(t)
+			admission := quiet(t, 4)
+			mnwClosedRoot(t, pool, true, false)
+			mnwMoves(t, pool, admission, mnwMove(mnwRoot, "", "todo", mnwSeq+1, "person"))
+			mnwStarted(t, pool, mnwRoot, 2, mnwRoot, nil, record.RequesterPerson)
+			mnwMoves(t, pool, admission, mnwMove(mnwRoot, "", end, mnwSeq+2, "person"))
+			if got := issue(t, pool, mnwRoot); got.Phase != phase.Done || !got.Lingers() {
+				t.Fatalf("%s after the person's %s stands in %s, lingering %t; want done and lingering", mnwRoot, end, got.Phase, got.Lingers())
+			}
+			mnwMoves(t, pool, admission, mnwMove(mnwRoot, "", "todo", mnwSeq+3, "person"))
+			got := issue(t, pool, mnwRoot)
+			if got.Generation != 3 || got.NextChange != 3 || got.NextChanges != 2 || got.Phase == phase.Done || got.Phase == phase.Verifying || got.Lingers() {
+				t.Fatalf("%s after the later todo stands at generation %d in %s with status %s, change %d of %d, lingering %t; want its second change 3 started and its linger ended",
+					mnwRoot, got.Generation, got.Phase, got.Status, got.NextChange, got.NextChanges, got.Lingers())
+			}
+			if requests := mnwRequests(t, pool, mnwRoot); len(requests) != 2 || requests[1].carriedBy != 3 || requests[1].role != record.RequesterPerson {
+				t.Fatalf("the requests of %s = %+v, want the later one a person's, carried by generation 3", mnwRoot, requests)
+			}
+			mnwBranchedFrom(t, pool, mnwRoot, 3)
+		})
+	}
+}

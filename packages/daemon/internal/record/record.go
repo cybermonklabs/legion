@@ -378,7 +378,9 @@ type Issue struct {
 	// tells the controller only where it is set.
 	ClosedOnChecksAt *time.Time
 	// NextChange is the generation of the next change of the issue that is open: one that started
-	// and has neither merged nor ended with no pull request. It is 0 while none is open.
+	// and has neither merged, nor ended with no pull request, nor been ended by a person's done
+	// (workflow's personClosedPast). It is 0 while none is open. A park during a change leaves it
+	// set, and a request for new work takes it as ended (workflow's StartRequestedChange).
 	NextChange uint64
 	// NextChangeFollows is the number of the merged pull request the issue's newest next change
 	// started from: Merge's number at that start (workflow's StartNextChange), 0 where none

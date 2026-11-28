@@ -241,10 +241,19 @@ func (e *Engine) requestDoor(ctx context.Context, tx pgx.Tx, issue record.Issue,
 // StartRequestedChange starts the next change of key that request asked for at place, from the
 // record as it stands now, its merge snapshot saved: the one call every door makes once the
 // record's decision (RouteRequest) or a merge read's answer says the work merged.
+//
+// An issue at done works no change, so a change its record still names as open
+// (record.OnNextChange) is taken as ended. A person's done on an open change left such a record
+// before personClosedPast ended the change, and a park during a change leaves one still: no leave
+// ends a change. The door has already taken the request, so StartNextChange's guard, reading the
+// change as open, would start nothing and leave the issue at done for good.
 func (e *Engine) StartRequestedChange(ctx context.Context, tx pgx.Tx, key string, request Request, place ChangePlace) error {
 	issue, err := e.store.Issue(ctx, tx, key)
 	if err != nil || issue == nil {
 		return err
+	}
+	if issue.Phase == phase.Done && record.OnNextChange(*issue) {
+		issue.NextChange = 0
 	}
 	place.Request = &request
 	return e.StartNextChange(ctx, tx, *issue, nil, place)

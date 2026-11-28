@@ -1068,12 +1068,16 @@ func waitedFor(issue record.Issue) []string {
 	return items
 }
 
-// personClosedPast is a person's done on issue, which waits in verifying (D16, door 6): the close
-// stands, as a person's close does. Its message names what the close waited for, since a closed
-// issue still takes a message and Dispatch refuses close-wait.md's next version. The stored wait
-// says that the issue closed, and each open reason of a next change is marked closed by the
-// person. An open production check goes on as for any closed issue (leave). A merged child whose
-// check closed while it waited has its pod suspended by the leave, since no check runs on.
+// personClosedPast is a person's done on issue, which waits in verifying or whose next change is
+// open (D16, door 6): the close stands, as a person's close does. Its message names what the close
+// waited for, since a closed issue still takes a message and Dispatch refuses close-wait.md's next
+// version. The stored wait says that the issue closed, and each open reason of a next change is
+// marked closed by the person. The done ends that change, so the record names no change open
+// (Issue.NextChange) and a later request on the closed issue starts the next one, which
+// StartNextChange's guard refuses while a change stands open. The leave that follows writes the
+// issue as this leaves it. An open production check goes on as for any closed issue (leave). A
+// merged child whose check closed while it waited has its pod suspended by the leave, since no
+// check runs on.
 func (e *Engine) personClosedPast(ctx context.Context, tx pgx.Tx, issue *record.Issue) error {
 	now := e.now()
 	members, err := e.treeMembers(ctx, tx, *issue)
@@ -1105,6 +1109,7 @@ func (e *Engine) personClosedPast(ctx context.Context, tx pgx.Tx, issue *record.
 	if err := putStoredWait(issue, stored); err != nil {
 		return err
 	}
+	issue.NextChange = 0
 	e.logOnCommit(ctx, "workflow: a person closed an issue whose close waited for its checks", "issue", issue.Key, "waited", items)
 	return e.WriteIssue(ctx, tx, *issue)
 }

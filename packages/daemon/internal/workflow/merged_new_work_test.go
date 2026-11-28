@@ -323,8 +323,9 @@ func TestAMergeReadAnswerKeepsTheNewerSnapshot(t *testing.T) {
 
 // A person's request ends with no pull request only on that person's word: the owner's withdrawal
 // of it is refused DEFECT_REQUEST_OF_A_PERSON, and the change stays open. The person's done closes
-// the issue and marks the request closed_by_person. A request of the controller, withdrawn with its
-// evidence, ends the change with no pull request: the issue stands in verifying again.
+// the issue, ends the change, so the record names no change open, and marks the request
+// closed_by_person. A request of the controller, withdrawn with its evidence, ends the change with
+// no pull request: the issue stands in verifying again.
 func TestAPersonsRequestDoesNotEndOnTheOwnersWithdrawal(t *testing.T) {
 	t.Parallel()
 
@@ -347,8 +348,9 @@ func TestAPersonsRequestDoesNotEndOnTheOwnersWithdrawal(t *testing.T) {
 		done := todoBy("person", started.LastDispatchSeq+1)
 		done.Status, done.Type = "done", "issue.closed"
 		rig.fact(done)
-		if got := rig.issue(waitChild).Phase; got != phase.Done {
-			t.Fatalf("%s stands in %s after the person's done, want done", waitChild, got)
+		if got := rig.issue(waitChild); got.Phase != phase.Done || got.NextChange != 0 {
+			t.Fatalf("%s stands in %s with change %d open after the person's done, want done with no change open: the done ended it",
+				waitChild, got.Phase, got.NextChange)
 		}
 		if got := rig.requests(waitChild); len(got) != 1 || got[0].withdrawn != record.DefectClosedByPerson {
 			t.Fatalf("the request after the person's done = %+v, want it ended %s", got, record.DefectClosedByPerson)
