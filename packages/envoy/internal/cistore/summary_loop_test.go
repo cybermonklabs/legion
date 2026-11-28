@@ -528,7 +528,7 @@ func TestTheSummaryLoopSleepsWhileNothingChanges(t *testing.T) {
 	// record is never cached, so it changes nothing for the loop. Once its revision is applied, the
 	// replay has been.
 	marker := head{"example-org", "example-repo", "64", "ead000000000000000000000000000000000beef"}.key()
-	revision, err := store.watcher.KV().WatchHandle().Put(callContext(t), marker, []byte(`{"kind":"`+retiredHeadKind+`"}`))
+	revision, err := store.watcher.KV().WatchHandle().Put(testnats.Context(t), marker, []byte(`{"kind":"`+retiredHeadKind+`"}`))
 	if err != nil {
 		t.Fatalf("store the marker: %v", err)
 	}
@@ -638,7 +638,7 @@ func TestARecreatedBucketForgetsTheOldBucketsRecords(t *testing.T) {
 	// its context. testnats.RecreateKeyValue takes nats.go's older context, whose CreateKeyValue
 	// takes none, so that context waits as long as testnats.MaxWait says rather than nats.go's
 	// five seconds.
-	if err := store.watcher.KV().Streams().DeleteKeyValue(callContext(t), bus.CIStateBucket); err != nil {
+	if err := store.watcher.KV().Streams().DeleteKeyValue(testnats.Context(t), bus.CIStateBucket); err != nil {
 		t.Fatalf("delete the bucket: %v", err)
 	}
 	js, err := conn.JetStream(testnats.MaxWait(t))

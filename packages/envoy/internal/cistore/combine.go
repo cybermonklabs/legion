@@ -117,7 +117,9 @@ func (s *Store) leave(key string, c *keyCombiner, own *pendingMutation, cause er
 		c.queue = slices.DeleteFunc(c.queue, func(p *pendingMutation) bool { return p == own })
 	}
 	s.combineMu.Unlock()
-	// The caller left the queue, which queueHook hears of now that combineMu is let go.
+	// queueHook hears of this now that combineMu is let go, whether or not the queue changed: a
+	// caller still queued, or named the next writer, left it, but one whose mutation writeBatch had
+	// already taken into the batch being written was not in it, and the queue is as it was.
 	s.queueChanged(key)
 	return false, cause
 }
@@ -139,8 +141,9 @@ func (s *Store) handOverLocked(key string, c *keyCombiner) {
 	delete(s.combiners, key)
 }
 
-// queueChanged runs queueHook, when a test set one, with key, whose queue a caller just joined or
-// left. Its callers do not hold combineMu.
+// queueChanged runs queueHook, when a test set one, with key, whose queue a caller may just have
+// joined or left. The queue need not have changed (leave), so whoever the hook tells reads the
+// queue again rather than taking the call for a change. Its callers do not hold combineMu.
 func (s *Store) queueChanged(key string) {
 	if s.queueHook != nil {
 		s.queueHook(key)

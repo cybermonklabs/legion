@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -44,10 +45,11 @@ type writeKV struct {
 	getHold func()
 	written map[string][]writtenState
 
-	// queueChanged receives a signal each time a caller joins or leaves one of the store's
-	// records' queues (wrapStore sets the store's queueHook to send it), so waitQueued waits on it.
-	// One signal waiting is enough: waitQueued reads the queue afresh on each, so a change made
-	// while one waits is read with it.
+	// queueChanged receives a signal after each place where a caller may have joined or left one
+	// of the store's records' queues (wrapStore sets the store's queueHook to send it), so
+	// waitQueued waits on it. A signal is no news of a change, since the hook runs where the queue
+	// stayed as it was too, but a cue to read the queue again. One signal waiting is enough:
+	// waitQueued reads the queue afresh on each, so a change made while one waits is read with it.
 	queueChanged chan struct{}
 }
 
@@ -163,7 +165,7 @@ type storedRecord struct {
 // deadline as its context.
 func getRecord(t *testing.T, s *Store, key string) storedRecord {
 	t.Helper()
-	entry, err := s.watcher.KV().WatchHandle().Get(callContext(t), key)
+	entry, err := s.watcher.KV().WatchHandle().Get(testnats.Context(t), key)
 	if err != nil {
 		t.Fatalf("kv get: %v", err)
 	}
@@ -247,8 +249,9 @@ func queued(s *Store, key string) int {
 }
 
 // waitQueued waits until n callers are queued to be written to key, through the shared wait
-// (testwait.Receive) on kv's queueChanged, which s's queueHook signals at each change of a queue
-// (wrapStore), reading the count afresh after each; its failure names the last count it read.
+// (testwait.Receive) on kv's queueChanged, which s's queueHook signals wherever a caller may have
+// joined or left a queue (wrapStore): it reads the count afresh after each signal and takes none
+// for a change; its failure names the last count it read.
 func waitQueued(t *testing.T, s *Store, kv *writeKV, key string, n int) {
 	t.Helper()
 	for {
@@ -823,7 +826,7 @@ func TestALostCompareAndSwapRetriesTheWholeBatch(t *testing.T) {
 	fake, steps, start := onBackoffFake(s)
 	// The other task writes the bucket directly, outside this store, through the bucket's
 	// jetstream handle, whose calls take the test's deadline as their context.
-	other, ctx := s.watcher.KV().WatchHandle(), callContext(t)
+	other, ctx := s.watcher.KV().WatchHandle(), testnats.Context(t)
 	if err := record(s, h.check("seed", 400, "completed", "success", "2026-09-24T01:00:00Z")); err != nil {
 		t.Fatalf("seed the record: %v", err)
 	}
@@ -1167,7 +1170,7 @@ func TestADeletedBucketFailsAWriteWithinTheBudget(t *testing.T) {
 	s.logger = logging.NewWithWriter("test", &logs)
 	// The bucket is deleted through the jetstream package, whose call takes the test's deadline as
 	// its context.
-	if err := s.watcher.KV().Streams().DeleteKeyValue(callContext(t), bus.CIStateBucket); err != nil {
+	if err := s.watcher.KV().Streams().DeleteKeyValue(testnats.Context(t), bus.CIStateBucket); err != nil {
 		t.Fatalf("delete the bucket: %v", err)
 	}
 	h := head{"example-org", "example-repo", "42", "6666666666666666666666666666666666666666"}

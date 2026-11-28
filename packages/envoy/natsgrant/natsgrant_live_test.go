@@ -20,7 +20,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
@@ -46,22 +45,6 @@ func grantedConnection(t *testing.T, uri, seed string, options ...natsgo.Option)
 	return conn, errs
 }
 
-// callContext is the context each NATS call of these rows takes in place of a default wait of
-// nats.go's own: testwait.Context's, which ends at the test binary's deadline less testwait's
-// margin, as clock.WithShownDeadline shows it. Under -timeout 0 testwait.Context reports no
-// deadline, and nats.go then refuses a flush (nats.ErrNoDeadlineContext) and ends a JetStream call
-// at a default wait of its own (a legacy context's wait, 5 s unless its maker set one; the
-// jetstream package's DefaultTimeout), as bus ends a stored-message read at its own; shown a
-// deadline that bounds nothing, each call waits for its answer there, as every wait does.
-// nats.go's legacy KeyValue, CreateKeyValue and a bucket's Put and Get take no context, so these
-// rows make their bucket calls through the jetstream package, whose calls take one.
-func callContext(t *testing.T) context.Context {
-	t.Helper()
-	ctx, release := clock.WithShownDeadline(testwait.Context(t))
-	t.Cleanup(release)
-	return ctx
-}
-
 // refusedNaming waits for the server's permissions violation naming what, a fragment of its text
 // such as `Publish to "x"`, among errs, passing over every other error, and fails the test at
 // testwait's bound (testwait.Receive) when none comes.
@@ -75,16 +58,16 @@ func refusedNaming(t *testing.T, errs <-chan error, what string) {
 	}
 }
 
-// refusedRequest runs request on a goroutine of its own with a context under callContext's, waits
-// for the server's permissions violation naming what among errs (refusedNaming), then cancels the
-// context and returns request's error. request makes a request the server refuses as a publish, and
-// a refused publish gets no reply, so the violation, not a timeout of the request's own, is the event
-// that ends it. A request the server accepted is sent no violation, however late its answer, so the
-// wait for one fails and the request never reads as refused. request runs off the test goroutine,
-// so it calls no method of t.
+// refusedRequest runs request on a goroutine of its own with a context under testnats.Context's,
+// waits for the server's permissions violation naming what among errs (refusedNaming), then cancels
+// the context and returns request's error. request makes a request the server refuses as a publish,
+// and a refused publish gets no reply, so the violation, not a timeout of the request's own, is the
+// event that ends it. A request the server accepted is sent no violation, however late its answer,
+// so the wait for one fails and the request never reads as refused. request runs off the test
+// goroutine, so it calls no method of t.
 func refusedRequest(t *testing.T, errs <-chan error, what string, request func(ctx context.Context) error) error {
 	t.Helper()
-	ctx, cancel := context.WithCancel(callContext(t))
+	ctx, cancel := context.WithCancel(testnats.Context(t))
 	defer cancel()
 	returned := make(chan error, 1)
 	go func() { returned <- request(ctx) }()
@@ -117,7 +100,7 @@ func nextMsg(t *testing.T, sub *natsgo.Subscription, what string) *natsgo.Msg {
 // gone.
 func awaitGone(t *testing.T, admin natsgo.JetStreamContext, name, what string) {
 	t.Helper()
-	ctx := callContext(t)
+	ctx := testnats.Context(t)
 	testwait.Until(t, what, func() (string, bool) {
 		if present(t, ctx, admin, name) {
 			return name + " present", false
@@ -147,7 +130,7 @@ func TestTheEdgeGrantsConsumerCallsReachPastItsPublishList(t *testing.T) {
 		testnats.StaticUser{NKey: sharedKey, Publish: shared.Publish, Subscribe: shared.Subscribe},
 		testnats.StaticUser{NKey: readerKey, Publish: []string{"example.unused"}, Subscribe: []string{">"}},
 	), []string{"-js"}, false)
-	ctx := callContext(t)
+	ctx := testnats.Context(t)
 	owner, err := bus.ConnectOwningStream([]string{uri}, bus.WithName("shared"), bus.WithEnvironment(testnats.SeedOnly(sharedSeed)))
 	require.NoError(t, err, "the shared listener's user creates the stream")
 	t.Cleanup(owner.Close)
@@ -245,7 +228,7 @@ func TestAnEdgeMachineAnswersAnotherMachinesFrameAndReadsOnlyItsOwnReceipts(t *t
 		testnats.StaticUser{NKey: aKey, Publish: a.Publish, Subscribe: a.Subscribe},
 		testnats.StaticUser{NKey: bKey, Publish: b.Publish, Subscribe: b.Subscribe},
 	), []string{"-js"}, false)
-	ctx := callContext(t)
+	ctx := testnats.Context(t)
 	aConn, _ := grantedConnection(t, uri, aSeed)
 	bConn, bErrs := grantedConnection(t, uri, bSeed)
 	familyOf := func(machine string) string { return natsgrant.EdgeRelayReplyPrefix(machine) + ".>" }
@@ -300,7 +283,7 @@ func TestTheEdgeCannotSetABucketToRepublishIntoTheJetStreamAPI(t *testing.T) {
 		testnats.StaticUser{NKey: edgeKey, Publish: edge.Publish, Subscribe: edge.Subscribe},
 		testnats.StaticUser{NKey: adminKey, Publish: []string{">"}, Subscribe: []string{">"}},
 	), []string{"-js"}, false)
-	ctx := callContext(t)
+	ctx := testnats.Context(t)
 	adminConn, _ := grantedConnection(t, uri, adminSeed)
 	admin, err := adminConn.JetStream(testnats.MaxWait(t))
 	require.NoError(t, err)
@@ -395,7 +378,7 @@ func TestTheEdgeHoldsNoDirectGetWhoseAnswerReachesTheJetStreamAPI(t *testing.T) 
 		testnats.StaticUser{NKey: listenerKey, Publish: listener.Publish, Subscribe: listener.Subscribe},
 		testnats.StaticUser{NKey: adminKey, Publish: []string{">"}, Subscribe: []string{">"}},
 	), []string{"-js"}, false)
-	ctx := callContext(t)
+	ctx := testnats.Context(t)
 	adminConn, _ := grantedConnection(t, uri, adminSeed)
 	admin, err := adminConn.JetStream(testnats.MaxWait(t))
 	require.NoError(t, err)
@@ -545,7 +528,7 @@ func TestTheEdgeGrantsPushConsumerReachesItsAccountsJetStreamAPI(t *testing.T) {
 		},
 		[]testnats.StaticUser{{NKey: otherKey, Publish: everything, Subscribe: everything}},
 	), []string{"-js"}, false)
-	ctx := callContext(t)
+	ctx := testnats.Context(t)
 	owner, err := bus.ConnectOwningStream([]string{uri}, bus.WithName("shared"), bus.WithEnvironment(testnats.SeedOnly(sharedSeed)))
 	require.NoError(t, err, "the shared listener's user creates the stream")
 	t.Cleanup(owner.Close)
@@ -715,7 +698,7 @@ func TestAPushConsumersHeartbeatOnTheAPIDeletesAStreamWhileAClientSubscribesIt(t
 		testnats.StaticUser{NKey: sharedKey, Publish: shared.Publish, Subscribe: shared.Subscribe},
 		testnats.StaticUser{NKey: adminKey, Publish: []string{">"}, Subscribe: []string{">"}},
 	), []string{"-js"}, false)
-	ctx := callContext(t)
+	ctx := testnats.Context(t)
 	owner, err := bus.ConnectOwningStream([]string{uri}, bus.WithName("shared"), bus.WithEnvironment(testnats.SeedOnly(sharedSeed)))
 	require.NoError(t, err, "the shared listener's user creates the stream")
 	t.Cleanup(owner.Close)
@@ -774,7 +757,7 @@ func TestAPullStatusAndAnAckAnswerOnTheAPIDeleteAStream(t *testing.T) {
 		testnats.StaticUser{NKey: sharedKey, Publish: shared.Publish, Subscribe: shared.Subscribe},
 		testnats.StaticUser{NKey: adminKey, Publish: []string{">"}, Subscribe: []string{">"}},
 	), []string{"-js"}, false)
-	ctx := callContext(t)
+	ctx := testnats.Context(t)
 	owner, err := bus.ConnectOwningStream([]string{uri}, bus.WithName("shared"), bus.WithEnvironment(testnats.SeedOnly(sharedSeed)))
 	require.NoError(t, err, "the shared listener's user creates the stream")
 	t.Cleanup(owner.Close)
@@ -872,7 +855,7 @@ func TestTheEdgeCannotPublishADispatchEvent(t *testing.T) {
 		testnats.StaticUser{NKey: listenerKey, Publish: listener.Publish, Subscribe: listener.Subscribe},
 		testnats.StaticUser{NKey: readerKey, Publish: []string{"example.unused"}, Subscribe: []string{"notifications.>"}},
 	), []string{"-js"}, false)
-	ctx := callContext(t)
+	ctx := testnats.Context(t)
 
 	reader, _ := grantedConnection(t, uri, readerSeed)
 	events, err := reader.SubscribeSync("notifications.>")
@@ -955,7 +938,7 @@ func publishOutcome(t *testing.T, uri, seed string, reader *natsgo.Subscription,
 	for _, subject := range append(slices.Clone(subjects), sentinel) {
 		require.NoError(t, conn.Publish(subject, []byte(subject)))
 	}
-	require.NoError(t, conn.FlushWithContext(callContext(t)))
+	require.NoError(t, conn.FlushWithContext(testnats.Context(t)))
 	for {
 		msg := nextMsg(t, reader, "the sentinel "+sentinel+" at the reader, without which no publish reads as accepted")
 		if msg.Subject == sentinel {
@@ -999,7 +982,7 @@ func TestTheEdgeGrantPublishesOnlyItsOwnLanes(t *testing.T) {
 	reader, _ := grantedConnection(t, uri, readerSeed)
 	received, err := reader.SubscribeSync("notifications.>")
 	require.NoError(t, err)
-	require.NoError(t, reader.FlushWithContext(callContext(t)))
+	require.NoError(t, reader.FlushWithContext(testnats.Context(t)))
 	subjects := slices.Concat(edgeOwnLanes, edgeRefusedLanes)
 
 	accepted, refused := publishOutcome(t, uri, listenerSeed, received, subjects)

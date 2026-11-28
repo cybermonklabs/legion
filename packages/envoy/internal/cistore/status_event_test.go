@@ -50,7 +50,7 @@ func TestTheListenerDropsAStatusEvent(t *testing.T) {
 		t.Fatalf("subscribe: %v", err)
 	}
 	defer sub.Unsubscribe()
-	if err := client.Conn.FlushWithContext(callContext(t)); err != nil {
+	if err := client.Conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the subscription: %v", err)
 	}
 	post := func(event, delivery, body string) {
@@ -103,7 +103,7 @@ func TestTheListenerDropsAStatusEvent(t *testing.T) {
 		t.Fatalf("the bus carried %s from delivery %q before the pull request's envelope, want nothing but the pull request's envelopes", msg.Subject, env.SourceEventID)
 	}
 
-	if keys, err := ciBucket(t, client.Conn).Keys(callContext(t)); !errors.Is(err, jetstream.ErrNoKeysFound) {
+	if keys, err := ciBucket(t, client.Conn).Keys(testnats.Context(t)); !errors.Is(err, jetstream.ErrNoKeysFound) {
 		t.Fatalf("the CI bucket holds %v (%v) after a status delivery, want no record", keys, err)
 	}
 }

@@ -47,20 +47,6 @@ func openStore(t testing.TB, conn *natsgo.Conn, options ...Option) *Store {
 	return st
 }
 
-// callContext is the context each NATS call of the package's tests takes in place of a default
-// wait of nats.go's own: testwait.Context's, which ends at the test binary's deadline less
-// testwait's margin, as clock.WithShownDeadline shows it, so under that deadline it is
-// testwait.Context itself. Under -timeout 0 testwait.Context reports no deadline, and nats.go then
-// refuses a flush (nats.ErrNoDeadlineContext) and ends a jetstream call at the jetstream
-// package's DefaultTimeout (5 s); shown a deadline that bounds nothing, each call waits for its
-// answer there, as every wait does.
-func callContext(t testing.TB) context.Context {
-	t.Helper()
-	ctx, release := clock.WithShownDeadline(testwait.Context(t))
-	t.Cleanup(release)
-	return ctx
-}
-
 // standingFake is a fake clock for a row's stores (WithClock) that stands until the row moves it:
 // the stores stamp every record and claim at its moment, runSummaryTick runs each pass there, and
 // the row takes each moment it writes or judges from it, so no verdict reads the wall clock. A
@@ -167,10 +153,10 @@ func recordSuite(s *Store, owner, repo, number, sha, suiteID, status, conclusion
 
 // getState reads the durable state directly (bypassing the eventually-consistent
 // cache) so assertions are deterministic right after a write. It reads through the bucket's
-// jetstream handle, whose Get takes the test's deadline as its context (callContext).
+// jetstream handle, whose Get takes the test's deadline as its context (testnats.Context).
 func getState(t *testing.T, s *Store, owner, repo, number, sha string) State {
 	t.Helper()
-	entry, err := s.watcher.KV().WatchHandle().Get(callContext(t), Key(owner, repo, number, sha))
+	entry, err := s.watcher.KV().WatchHandle().Get(testnats.Context(t), Key(owner, repo, number, sha))
 	if err != nil {
 		t.Fatalf("kv get: %v", err)
 	}
@@ -522,7 +508,7 @@ func TestRewatchRestartsStoppedWatcher(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open replacement JetStream: %v", err)
 	}
-	kv, err := streams.KeyValue(callContext(t), bus.CIStateBucket)
+	kv, err := streams.KeyValue(testnats.Context(t), bus.CIStateBucket)
 	if err != nil {
 		t.Fatalf("open replacement CI bucket: %v", err)
 	}
@@ -531,7 +517,7 @@ func TestRewatchRestartsStoppedWatcher(t *testing.T) {
 	if err != nil {
 		t.Fatalf("marshal replacement state: %v", err)
 	}
-	if _, err := kv.Put(callContext(t), Key(state.Owner, state.Repo, state.Number, state.SHA), value); err != nil {
+	if _, err := kv.Put(testnats.Context(t), Key(state.Owner, state.Repo, state.Number, state.SHA), value); err != nil {
 		t.Fatalf("put replacement state: %v", err)
 	}
 	testwait.Until(t, "the rewatched store to receive the replacement state", func() ([]State, bool) {
@@ -560,7 +546,7 @@ func TestWatchEvictsMalformedState(t *testing.T) {
 		t.Fatalf("record valid state: %v", err)
 	}
 	waitCacheChecks(t, s, owner, repo, number, sha, 1)
-	if _, err := s.watcher.KV().WatchHandle().Put(callContext(t), Key(owner, repo, number, sha), []byte("{")); err != nil {
+	if _, err := s.watcher.KV().WatchHandle().Put(testnats.Context(t), Key(owner, repo, number, sha), []byte("{")); err != nil {
 		t.Fatalf("put malformed state: %v", err)
 	}
 
@@ -582,7 +568,7 @@ func TestWatchSkipsARetiredHeadRecord(t *testing.T) {
 		number = "42"
 		sha    = "abcdef1234567890abcdef1234567890abcdef12"
 	)
-	if _, err := s.watcher.KV().WatchHandle().Put(callContext(t), "head."+owner+"."+repo+"."+number,
+	if _, err := s.watcher.KV().WatchHandle().Put(testnats.Context(t), "head."+owner+"."+repo+"."+number,
 		[]byte(`{"kind":"head","sha":"`+sha+`","updated_at":"2026-09-07T03:00:00Z","generation":0}`)); err != nil {
 		t.Fatalf("put a retired head record: %v", err)
 	}
@@ -641,7 +627,7 @@ func TestARecordUnderAnOldKeySpellingIsNotCached(t *testing.T) {
 	}
 	waitCacheChecks(t, s, owner, "example.repo", number, sha, 1)
 	// The bucket's jetstream handle, whose calls take the test's deadline as their context.
-	kv, ctx := s.watcher.KV().WatchHandle(), callContext(t)
+	kv, ctx := s.watcher.KV().WatchHandle(), testnats.Context(t)
 	entry, err := kv.Get(ctx, Key(owner, "example.repo", number, sha))
 	if err != nil {
 		t.Fatalf("get the record: %v", err)
@@ -832,7 +818,7 @@ func TestClaimSettlementStampsClaimAtCASTime(t *testing.T) {
 	}
 	key := Key(owner, repo, pr, sha)
 	// The bucket's jetstream handle, whose calls take the test's deadline as their context.
-	bucket, ctx := s.watcher.KV().WatchHandle(), callContext(t)
+	bucket, ctx := s.watcher.KV().WatchHandle(), testnats.Context(t)
 	entry, err := bucket.Get(ctx, key)
 	if err != nil {
 		t.Fatalf("get state: %v", err)
@@ -959,7 +945,7 @@ func TestMarkSettledCacheWriteDoesNotOverwriteNewerWatcherRevision(t *testing.T)
 	originalKV := s.watcher.KV()
 	// The test's own read and write of the record go through the bucket's jetstream handle, whose
 	// calls take the test's deadline as their context.
-	bucket, ctx := originalKV.WatchHandle(), callContext(t)
+	bucket, ctx := originalKV.WatchHandle(), testnats.Context(t)
 	var watcherRevision uint64
 	useKV(t, s, &interleavingKV{
 		KeyValue: originalKV.Legacy(),

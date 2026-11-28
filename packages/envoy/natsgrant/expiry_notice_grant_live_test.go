@@ -114,7 +114,7 @@ func TestOnlyUsersOnTheListenersGrantWriteOrReadAnExpiryNotice(t *testing.T) {
 	hub := startExpiryGrantHub(t)
 	subject := expiryNoticeSubject
 	reader, _ := grantedConnection(t, hub.uri, hub.reader)
-	ctx := callContext(t)
+	ctx := testnats.Context(t)
 
 	t.Run("the listener's user stores a message on the subject and Dispatch's user reads it back", func(t *testing.T) {
 		body := []byte(`{"role":"` + expiryNoticeRole + `","sequence":3}`)

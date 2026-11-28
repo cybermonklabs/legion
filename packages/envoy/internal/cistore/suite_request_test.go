@@ -56,7 +56,7 @@ func TestASuiteRequestLeavesTheRecordAsItWas(t *testing.T) {
 	// stored is the record's revision and the suite 9200 it holds, nil for none.
 	stored := func() (uint64, map[string]any) {
 		t.Helper()
-		entry, err := kv.Get(callContext(t), key)
+		entry, err := kv.Get(testnats.Context(t), key)
 		if err != nil {
 			t.Fatalf("read the record: %v", err)
 		}

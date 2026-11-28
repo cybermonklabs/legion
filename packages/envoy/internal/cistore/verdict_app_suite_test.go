@@ -185,6 +185,21 @@ func (d *verdictDeployment) pastDebounce() time.Time {
 	return d.fake.Now().Add(loopDebounce + loopTick)
 }
 
+// onGrid reports whether at is an instant of the grid of one of d's summary loops, a whole number
+// of ticks, one or more, past where the fake stood as the loop started: a loop arms its timer at
+// those instants alone (cistore.StartSummaryLoop). A pass that lost the compare-and-swap of a claim
+// sleeps a backoff on the fake (cistore's casState) of at most 50 ms past the moment it lost, so
+// with every loop of d started at one moment, as each row here starts them, the backoff falls
+// between two instants of their grid.
+func (d *verdictDeployment) onGrid(at time.Time) bool {
+	for _, l := range d.listeners {
+		if since := at.Sub(l.loopStart); since >= loopTick && since%loopTick == 0 {
+			return true
+		}
+	}
+	return false
+}
+
 // cached waits until the cache of each of d's listeners holds the head's record as the bucket
 // holds it (awaitCachedAsStored), so each loop's change feed names the head's last write before the
 // fake moves: a pass that ran before its cache had the write would judge the record the write
@@ -324,29 +339,60 @@ func (l *verdictListener) settledByDebounce() (cistore.Summary, bool) {
 }
 
 // settlement waits for the head's next settlement through the shared wait (testwait.Until), whose
-// give-up names what, and returns it. Between two reads it moves the fake to the earliest moment a
-// loop armed, up to the head's debounce and a tick past its last write (pastDebounce): a loop
+// give-up names what, and returns it once every pass its moves of the fake fired has ended. It
+// starts while no pass runs: after verdictListenerOn, or after settledByDebounce, which waits for
+// each pass it fired to end. Between two reads it makes one move. While none of the passes it fired
+// runs, it moves to the earliest moment a loop armed, up to the head's debounce and a tick past its
+// last write (pastDebounce), and counts each loop timer due there (onGrid) as a pass fired: a loop
 // settles a ready head at the first instant of its grid past the debounce, so one that has not by
-// then does not on that clock.
+// then does not on that clock. While one runs, it moves only to a deadline on no loop's grid,
+// whatever pastDebounce is: the backoff of a pass that lost the compare-and-swap of its claim. Two
+// loops that started at one moment attempt a ready head at one instant, and the pass that loses
+// sleeps that backoff on the fake under no context the loop ends, until the fake passes it. Since
+// it moves to no instant of a grid while a pass runs, no loop timer is due as it is armed, so
+// every pass that runs is one a move fired and counted. So no pass of the row still runs, or sleeps
+// on the fake, once settlement returns, and each loop's endLoop ends it.
 func (l *verdictListener) settlement(what string) cistore.Summary {
 	t, d := l.t, l.deployment
 	t.Helper()
 	until := d.pastDebounce()
+	endedBefore, fired := d.passesEnded(), 0
 	var msg *nats.Msg
 	testwait.Until(t, what, func() (string, bool) {
-		select {
-		case msg = <-l.messages:
-			return "a settlement", true
-		default:
+		if msg == nil {
+			select {
+			case msg = <-l.messages:
+			default:
+			}
+		}
+		running := fired - (d.passesEnded() - endedBefore)
+		if msg != nil && running == 0 {
+			return "a settlement, and every pass the moves fired ended", true
 		}
 		armed, _ := d.fake.SetWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
-			if len(armed) == 0 || armed[0].After(until) {
+			if len(armed) == 0 {
 				return now, false
 			}
-			return armed[0], true
+			at := armed[0]
+			if running > 0 {
+				return at, !d.onGrid(at)
+			}
+			if at.After(until) {
+				return now, false
+			}
+			for _, deadline := range armed {
+				if deadline.Equal(at) && d.onGrid(deadline) {
+					fired++
+				}
+			}
+			return at, true
 		})
-		return fmt.Sprintf("no settlement with the fake at %s, timers armed at %v, moved up to %s",
-			d.fake.Now().Format(time.RFC3339Nano), armed, until.Format(time.RFC3339Nano)), false
+		settled := "no settlement"
+		if msg != nil {
+			settled = "a settlement"
+		}
+		return fmt.Sprintf("%s with the fake at %s, timers armed at %v, moved up to %s, %d of the %d passes the moves fired still running",
+			settled, d.fake.Now().Format(time.RFC3339Nano), armed, until.Format(time.RFC3339Nano), fired-(d.passesEnded()-endedBefore), fired), false
 	})
 	return l.decode(msg)
 }

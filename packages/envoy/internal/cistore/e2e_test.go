@@ -17,7 +17,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -35,7 +34,7 @@ const (
 )
 
 // loopClock is the fake clock a row's CI store, the writers beside it and its summary loop run on
-// (cistore.WithClock), and the passes that loop ended (summaryPasses, for
+// (cistore.WithClock, cistore.WithWriterClock), and the passes that loop ended (summaryPasses, for
 // cistore.WithSummaryObserver). It stands at start, a whole second, until the row moves it, so each
 // record written before the row moves it is stamped at start, where the loop's grid starts too.
 type loopClock struct {
@@ -100,22 +99,8 @@ func (c *loopClock) runTo(t *testing.T, until time.Time) {
 	}
 }
 
-// callContext is the context each NATS call and flush of the package's tests takes in place of a
-// default wait of nats.go's own: testwait.Context's, which ends at the test binary's deadline less
-// testwait's margin, as clock.WithShownDeadline shows it, so under that deadline it is
-// testwait.Context itself. Under -timeout 0 testwait.Context reports no deadline, and nats.go then
-// refuses a flush (nats.ErrNoDeadlineContext) and ends a jetstream call at the jetstream
-// package's DefaultTimeout (5 s); shown a deadline that bounds nothing, each call waits for its
-// answer there, as every wait does.
-func callContext(t *testing.T) context.Context {
-	t.Helper()
-	ctx, release := clock.WithShownDeadline(testwait.Context(t))
-	t.Cleanup(release)
-	return ctx
-}
-
 // ciBucket is the CI record bucket on conn through the jetstream package, whose calls take the
-// test's deadline as their context (callContext): nats.go's older KeyValue, Get and Keys take
+// test's deadline as their context (testnats.Context): nats.go's older KeyValue, Get and Keys take
 // none, and end at a timeout of their own.
 func ciBucket(t *testing.T, conn *natsgo.Conn) jetstream.KeyValue {
 	t.Helper()
@@ -123,7 +108,7 @@ func ciBucket(t *testing.T, conn *natsgo.Conn) jetstream.KeyValue {
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}
-	kv, err := js.KeyValue(callContext(t), bus.CIStateBucket)
+	kv, err := js.KeyValue(testnats.Context(t), bus.CIStateBucket)
 	if err != nil {
 		t.Fatalf("bind the CI bucket: %v", err)
 	}
@@ -135,7 +120,7 @@ func ciBucket(t *testing.T, conn *natsgo.Conn) jetstream.KeyValue {
 // clock: a pass that ran before the cache had that write would judge the record it replaced.
 func awaitCachedAsStored(t *testing.T, store *cistore.Store, conn *natsgo.Conn, key string) {
 	t.Helper()
-	entry, err := ciBucket(t, conn).Get(callContext(t), key)
+	entry, err := ciBucket(t, conn).Get(testnats.Context(t), key)
 	if err != nil {
 		t.Fatalf("read the record of %s: %v", key, err)
 	}
@@ -157,10 +142,10 @@ func awaitCachedAsStored(t *testing.T, store *cistore.Store, conn *natsgo.Conn, 
 }
 
 // nextMsg waits for sub's next message until the test binary's deadline less testwait's margin
-// (callContext), and fails the test naming what, the message it waited for, when none comes.
+// (testwait.Context), and fails the test naming what, the message it waited for, when none comes.
 func nextMsg(t *testing.T, sub *natsgo.Subscription, what string) *natsgo.Msg {
 	t.Helper()
-	msg, err := sub.NextMsgWithContext(callContext(t))
+	msg, err := sub.NextMsgWithContext(testwait.Context(t))
 	if err != nil {
 		t.Fatalf("gave up waiting for %s: %v", what, err)
 	}

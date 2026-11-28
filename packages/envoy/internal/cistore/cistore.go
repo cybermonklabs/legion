@@ -424,10 +424,13 @@ type Store struct {
 	// its compare-and-swap (write): a test makes another write land there, so the attempt loses
 	// its compare-and-swap and retries. Nil in every store but a test's.
 	casHook func(key string)
-	// queueHook, when set, runs with a record's key each time a caller joins or leaves that
-	// record's queue of callers waiting to be written (update, leave, writeBatch), once the queue
-	// has changed and combineMu is let go: a test waits on it for a caller to have queued rather
-	// than asking the queue at a pace. Nil in every store but a test's.
+	// queueHook, when set, runs with a record's key after each place where a caller may have
+	// joined or left that record's queue of callers waiting to be written (update, leave,
+	// writeBatch), once combineMu is let go. It runs where the queue did not change too: leave runs
+	// it for a caller whose mutation writeBatch had already taken out of the queue into the batch
+	// being written, which leaves the queue as it was. So a listener reads the queue again on each
+	// run and takes no run for a change: a test waits on it for a caller to have queued
+	// (waitQueued) rather than asking the queue at a pace. Nil in every store but a test's.
 	queueHook func(key string)
 }
 
@@ -540,6 +543,26 @@ type Writer struct {
 	store *Store
 }
 
+type writerOpts struct {
+	clock clock.Clock
+}
+
+// WriterOption configures OpenWriter.
+type WriterOption func(*writerOpts)
+
+// WithWriterClock sets the clock a writer runs on, clock.Real() by default and when c is nil, as
+// WithClock does for Open's store (Store.clock): the moment it stamps on each record it writes
+// (LastEventAt, which the listener's summary loop counts the debounce from) is read on it, and each
+// write's record wait (RecordWait), retry budget and backoff are timed on it, so a test runs the
+// writer and the listener on one fake.
+func WithWriterClock(c clock.Clock) WriterOption {
+	return func(o *writerOpts) {
+		if c != nil {
+			o.clock = c
+		}
+	}
+}
+
 // OpenWriter binds the existing CI state bucket for a process that writes records and reads none
 // of them into a cache: no watcher, no cache, no change feed and no summary loop, and it creates
 // nothing — the listener's Open stays the one owner of the bucket, its TTL and its copies. It
@@ -561,13 +584,10 @@ type Writer struct {
 // caller's context ends. The handle stays usable across a reconnect, since nats.go reconnects the
 // same *nats.Conn under it.
 //
-// Of opts only WithClock reaches a writer: the moment it stamps on each record it writes
-// (LastEventAt, which the listener's summary loop counts the debounce from) is read on that
-// clock, clock.Real() by default, so a test runs the writer and the listener on one fake. The
-// bucket's copies and its TTL are the listener's Open's, as are verify and the summary observer,
-// and a writer sets none of them.
-func OpenWriter(conn *nats.Conn, js nats.JetStreamContext, logger *logging.Logger, opts ...Option) (*Writer, error) {
-	o := openOpts{clock: clock.Real()}
+// It takes WriterOptions alone (WithWriterClock): the bucket's copies and its TTL are the
+// listener's Open's, as are verify and the summary observer, so no Option of Open's reaches it.
+func OpenWriter(conn *nats.Conn, js nats.JetStreamContext, logger *logging.Logger, opts ...WriterOption) (*Writer, error) {
+	o := writerOpts{clock: clock.Real()}
 	for _, f := range opts {
 		f(&o)
 	}

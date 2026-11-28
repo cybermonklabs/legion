@@ -133,7 +133,7 @@ func fillCIBucket(b *testing.B, conn *natsgo.Conn, kv bus.KeyValue, keys int) {
 			return js.PublishAsyncPending(), false
 		}
 	})
-	status, err := kv.WatchHandle().Status(callContext(b))
+	status, err := kv.WatchHandle().Status(testnats.Context(b))
 	if err != nil {
 		b.Fatalf("bucket status: %v", err)
 	}
@@ -179,7 +179,7 @@ func benchmarkStoreRewatch(b *testing.B, keys int) {
 		b.Fatalf("jetstream: %v", err)
 	}
 	// The bucket as Open makes it, so Open finds it already filled.
-	kv, err := bus.EnsureKeyValue(callContext(b), conn, js, &natsgo.KeyValueConfig{
+	kv, err := bus.EnsureKeyValue(testnats.Context(b), conn, js, &natsgo.KeyValueConfig{
 		Bucket:   bus.CIStateBucket,
 		Replicas: 1,
 		Storage:  natsgo.FileStorage,

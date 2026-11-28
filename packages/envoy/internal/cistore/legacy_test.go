@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -105,7 +106,7 @@ func putHeadGatedRecord(t *testing.T, s *Store, h head, lastEventAt int64, edit 
 	if err != nil {
 		t.Fatalf("encode the head-gated record: %v", err)
 	}
-	if _, err := s.watcher.KV().WatchHandle().Put(callContext(t), h.key(), raw); err != nil {
+	if _, err := s.watcher.KV().WatchHandle().Put(testnats.Context(t), h.key(), raw); err != nil {
 		t.Fatalf("store the head-gated record: %v", err)
 	}
 	waitCached(t, s, h.key(), func(st State) bool { return st.LastEventAt == lastEventAt })
@@ -130,7 +131,7 @@ func waitCached(t *testing.T, s *Store, key string, ok func(State) bool) {
 // read through the bucket's jetstream handle, whose Get takes the test's deadline as its context.
 func storedSchema(t *testing.T, s *Store, key string) (int, uint64) {
 	t.Helper()
-	entry, err := s.watcher.KV().WatchHandle().Get(callContext(t), key)
+	entry, err := s.watcher.KV().WatchHandle().Get(testnats.Context(t), key)
 	if err != nil {
 		t.Fatalf("kv get: %v", err)
 	}
@@ -391,7 +392,7 @@ func TestAHeadGatedListenerDecodesAStampedRecord(t *testing.T) {
 	if pub.count() != 1 {
 		t.Fatalf("published %d settlements, want 1", pub.count())
 	}
-	entry, err := store.watcher.KV().WatchHandle().Get(callContext(t), legacyHead.key())
+	entry, err := store.watcher.KV().WatchHandle().Get(testnats.Context(t), legacyHead.key())
 	if err != nil {
 		t.Fatalf("kv get: %v", err)
 	}

@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -346,7 +347,7 @@ func TestARecreatedRecordSettlesAStatusChangeWithItsCreatedAt(t *testing.T) {
 		t.Fatalf("before the recreation the head settled naming statuses %+v, want %+v", before.Statuses, want)
 	}
 
-	if err := s.watcher.KV().WatchHandle().Delete(callContext(t), h.key()); err != nil {
+	if err := s.watcher.KV().WatchHandle().Delete(testnats.Context(t), h.key()); err != nil {
 		t.Fatalf("delete the record as its TTL would: %v", err)
 	}
 	waitCacheStateMissing(t, s, h.owner, h.repo, h.number, h.sha)
