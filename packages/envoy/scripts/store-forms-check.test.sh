@@ -20,7 +20,9 @@
 #   6. writes that take effect while the broker only accepts each reread (STUB_ACCEPTED=1): each of
 #      the five write rows fails, naming the acceptance, `7 rows ran, 2 passed`, exit 1;
 #   7. a stack the session cannot be enrolled in (STUB_NO_ENROLL=1) runs no form: `0 rows ran`,
-#      exit 1.
+#      exit 1;
+#   8. a machine without setsid (a PATH that holds none) is refused naming it, exit 2, before any
+#      stack starts.
 #
 # It prints a PASS: or FAIL: line per property and then `store-forms-check.test.sh: passed` or
 # `store-forms-check.test.sh: failed (<n> of <m>)`, and exits 0 or 1.
@@ -188,6 +190,19 @@ run no-enroll STUB_NO_ENROLL=1 -- --store memory
 judge "$([ "$(cat "$WORK/no-enroll.exit")" = 1 ] && has no-enroll 'store-forms-check: 0 rows ran, 0 passed' &&
   grep -q 'could not enroll the session' "$WORK/no-enroll.err" && echo 0 || echo 1)" \
   "control 7: a stack the session cannot be enrolled in runs no form and fails" "$(seen no-enroll)"
+
+# A machine without setsid (macOS, by default): a PATH holding only what the check runs before its
+# stack, setsid not among it, so the refusal comes before any stack starts and names the tool.
+mkdir -p "$WORK/no-setsid"
+for tool in bash dirname jq; do
+  ln -s "$(command -v "$tool")" "$WORK/no-setsid/$tool"
+done
+set +e
+env PATH="$WORK/no-setsid" bash "$CHECK" --store memory >"$WORK/no-setsid.out" 2>"$WORK/no-setsid.err"
+echo "$?" >"$WORK/no-setsid.exit"
+set -e
+judge "$([ "$(cat "$WORK/no-setsid.exit")" = 2 ] && grep -qxF 'store-forms-check: setsid is required on PATH' "$WORK/no-setsid.err" && echo 0 || echo 1)" \
+  "control 8: a machine without setsid is refused naming it, before any stack starts" "exit $(cat "$WORK/no-setsid.exit"), stderr $(tr '\n' '|' <"$WORK/no-setsid.err")"
 
 if [ "$FAILED" -ne 0 ]; then
   echo "store-forms-check.test.sh: failed ($FAILED of $((PASSED + FAILED)))"

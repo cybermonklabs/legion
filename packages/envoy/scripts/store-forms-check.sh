@@ -35,9 +35,11 @@
 # rows ran and passed; a stack that never printed its banner's exports, or one it could not enroll
 # the session in, runs no row and exits 1. It stops the stack when it ends.
 #
-# Needs bash and jq, what dev-broker.sh needs (go, a Postgres: DEV_BROKER_POSTGRES_URL or Docker),
-# and, for --store gcp, gcloud. dev-broker.sh, agent-secrets and dev-airlock-stands are taken from
-# PATH where a test puts stand-ins there, else from this directory and the stack.
+# Needs bash, jq and setsid (the stack runs in a session of its own), what dev-broker.sh needs (go,
+# a Postgres: DEV_BROKER_POSTGRES_URL or Docker), and, for --store gcp, gcloud; it refuses, naming
+# the tool, before it starts anything when one of jq, setsid or gcloud is missing. dev-broker.sh,
+# agent-secrets and dev-airlock-stands are taken from PATH where a test puts stand-ins there, else
+# from this directory and the stack.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -79,6 +81,16 @@ fi
 if [ "$store" = memory ]; then
   unset DEV_BROKER_GCP_PREFIX DEV_BROKER_GCP_KMS_KEY_NAME
 fi
+tools=(jq setsid)
+if [ "$store" = gcp ]; then
+  tools+=(gcloud)
+fi
+for tool in "${tools[@]}"; do
+  command -v "$tool" >/dev/null || {
+    echo "store-forms-check: $tool is required on PATH" >&2
+    exit 2
+  }
+done
 
 work="$(mktemp -d)"
 broker_pid=""

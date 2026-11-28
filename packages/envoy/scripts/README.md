@@ -867,12 +867,16 @@ only when all seven passed; a stack that printed no banner, or that the session 
 enrolled in, runs no row and exits 1. `--control vanished` removes the secret behind the CLI's
 back after `create` (memory: from the file the broker follows; gcp: `gcloud secrets delete`), and
 the run must then fail on `show`. The GCP run leaves its secret deleted in Secret Manager's own
-sense (an expire time 30 days out); `gcloud secrets delete` removes it outright.
-`store-forms-check.test.sh` holds it to seven controls behind stand-ins for `dev-broker.sh`,
+sense (an expire time 30 days out); `gcloud secrets delete` removes it outright. It needs bash,
+jq and setsid (the stack runs in a session of its own), what `dev-broker.sh` needs, and for
+`--store gcp` gcloud; a missing one of jq, setsid or gcloud is refused by name, exit 2, before
+anything starts.
+`store-forms-check.test.sh` holds it to eight controls behind stand-ins for `dev-broker.sh`,
 `dev-airlock-stands` and `agent-secrets` on `PATH`, which `envoy-go-checks` runs as "Isolation
 test for store-forms-check.sh": a full pass on the broker's answers, a failed `show`, a banner
 without its exports, the vanished control, writes that change nothing, writes that take effect
-while the broker only accepts each reread, and a stack the session cannot be enrolled in.
+while the broker only accepts each reread, a stack the session cannot be enrolled in, and a
+machine without setsid.
 
 ## aws-moto-check.sh
 
