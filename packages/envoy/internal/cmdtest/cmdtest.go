@@ -149,8 +149,11 @@ func BuildCommand(t testing.TB, c Command) string {
 }
 
 // StartBuild starts the memoised build of c in a goroutine and logs its start and end to stderr.
-// Call the returned wait function before Main or Run removes the build directory. If called
-// outside those harnesses, it logs the refusal and returns a wait function that does nothing.
+// It runs the go command under nice -n 19 where nice is on the path, so a test process's serial
+// tests keep the CPUs and the build takes what they leave idle; a test that asks for the binary
+// through BuildCommand meanwhile waits for it in the memo. Call the returned wait function before
+// Main or Run removes the build directory. If called outside those harnesses, it logs the refusal
+// and returns a wait function that does nothing.
 func StartBuild(c Command) (wait func()) {
 	copyEnv := c.Env != nil
 	c, overlay, binary, err := buildEntry(c)
@@ -199,12 +202,12 @@ func buildEntry(c Command) (Command, string, *builtBinary, error) {
 func (b *builtBinary) build(c Command, overlay string, early bool) {
 	defer close(b.done)
 	if !early {
-		b.path, b.failure = runBuild(c, overlay)
+		b.path, b.failure = runBuild(c, overlay, false)
 		return
 	}
 	started := time.Now()
 	fmt.Fprintf(os.Stderr, "cmdtest: early build %s started\n", c.Name)
-	b.path, b.failure = runBuild(c, overlay)
+	b.path, b.failure = runBuild(c, overlay, true)
 	if b.path != "" {
 		fmt.Fprintf(os.Stderr, "cmdtest: early build %s ended after %s: %s\n", c.Name, time.Since(started), b.path)
 	} else {
@@ -219,8 +222,9 @@ func (b *builtBinary) build(c Command, overlay string, early bool) {
 // changed, as a developer's often is: internal/buildversion names a connection's build from that
 // record, and a test that reads a connection's name or a log line's name field would otherwise
 // pass on one checkout and fail on the other. A test that needs a stamped build passes its
-// -ldflags in Command.Flags, as BuildStamped does.
-func runBuild(c Command, overlay string) (string, string) {
+// -ldflags in Command.Flags, as BuildStamped does. With niced, for StartBuild's early builds, it
+// runs the go command under nice -n 19 where nice is on the path; every other build runs go as is.
+func runBuild(c Command, overlay string, niced bool) (string, string) {
 	buildCount.Lock()
 	buildCount.n++
 	dir := filepath.Join(builds, strconv.Itoa(buildCount.n))
@@ -240,6 +244,9 @@ func runBuild(c Command, overlay string) (string, string) {
 	}
 	args = append(args, target)
 	cmd := exec.Command("go", args...)
+	if nice, err := exec.LookPath("nice"); niced && err == nil {
+		cmd = exec.Command(nice, append([]string{"-n", "19", "go"}, args...)...)
+	}
 	cmd.Dir, cmd.Env = c.Dir, c.Env
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return "", fmt.Sprintf("%v\n%s", err, out)
