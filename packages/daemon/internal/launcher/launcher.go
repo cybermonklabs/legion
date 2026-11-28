@@ -1052,14 +1052,11 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart) shi
 	// The pod's own test database: the DSN this launcher serves, over whatever the daemon's start
 	// command carried, and no such variable at all when this launcher serves none (testPGEnv).
 	env = testPGEnv(env, m.cfg.TestPostgres)
-	// A start into a pod the daemon kept names the credential its slot's gh files must hold, which
-	// the daemon wrote into the slot's Secret just before: the child starts only once the kubelet's
-	// projection holds it, so its first push or comment is never made as the App the files held.
-	if command.GitHubCredential != nil {
-		if err := m.awaitGitHubCredential(ctx, env, command.Generation, *command.GitHubCredential, received); err != nil {
-			return abandon(err)
-		}
-	}
+	// CONTROL BRANCH, never merged (dispatch://INFRA-4112, check v-key-role, control 2): the child
+	// starts without the wait for the slot's gh files to hold the credential the start names, so a
+	// re-roled child can start while the files still hold the earlier App's token. The head waits
+	// here (awaitGitHubCredential).
+	_ = received
 	// The pod-local metadata endpoint: its address, over whatever the daemon's start command
 	// carried, when this launcher serves it, and the environment as it is when it does not
 	// (metadataEnv).
