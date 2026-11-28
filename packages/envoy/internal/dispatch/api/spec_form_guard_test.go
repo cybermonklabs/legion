@@ -443,6 +443,24 @@ func TestOnlyTheFormGateOpensOrAnswersAPersonsApproval(t *testing.T) {
 			t.Fatalf("the caller part with an ungated carry planted = %q, want one problem naming plantedCarry", problems)
 		}
 	})
+	// A docs function that holds a ledger writes a person's review through it (Ledger.QueueReview)
+	// as well as through QueueReview, so a carry written that way is a second writer the caller part
+	// must refuse too.
+	t.Run("control: a carry in the docs package that writes a person's approval through a ledger with no gate", func(t *testing.T) {
+		positions := token.NewFileSet()
+		const planted = "../../../internal/dispatch/docs/planted.go"
+		file, err := parser.ParseFile(positions, planted, "package docs\n\n"+
+			"func plantedLedgerCarry(ledger *Ledger, b *store.WriteBatch, artifact model.Artifact, review model.ArtifactReview) error {\n"+
+			"\tkind := cmp.Or(review.Kind, ReviewKindPerson)\n"+
+			"\treturn ledger.QueueReview(b, nil, artifact, 2, \"approved\", kind, review.Actor, nil, nil, nil)\n}\n", 0)
+		if err != nil {
+			t.Fatalf("parse the planted source: %v", err)
+		}
+		problems := approvalCallerProblems(append(slices.Clone(sources), moduleSource{path: planted, file: file, positions: positions}))
+		if len(problems) != 1 || !strings.Contains(problems[0], "plantedLedgerCarry") {
+			t.Fatalf("the caller part with an ungated carry through a ledger planted = %q, want one problem naming plantedLedgerCarry", problems)
+		}
+	})
 	t.Run("control: a second setter of the form gate", func(t *testing.T) {
 		positions := token.NewFileSet()
 		const planted = "../../../cmd/dispatch/planted.go"
