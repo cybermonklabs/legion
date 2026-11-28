@@ -112,8 +112,8 @@ func answer(t *testing.T, writer *Writer, revision uint64, caches ...*Store) {
 }
 
 // streamOf is the identity of the stream the bucket writer writes is held in now, read under the
-// test's deadline (callContext): with no deadline of its own, the jetstream read would end at
-// nats.go's default timeout.
+// test's context (callContext). The read is the product's own (bus.KeyValue.ReadStreamState),
+// which also ends at the bus's RequestTimeout, a bound of the product that no test sets.
 func streamOf(t *testing.T, writer *Writer) int64 {
 	t.Helper()
 	stream, err := streamIdentity(callContext(t), writer.store.kv())
