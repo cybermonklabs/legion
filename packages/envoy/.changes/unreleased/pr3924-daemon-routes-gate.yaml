@@ -5,10 +5,21 @@ body: |-
   issue's role holders (`PUT /api/v1/issues/{key}/role-holders`) - say so in their declarations
   (`routeDecl.DaemonWrites`), and one gate the server mounts each behind refuses every caller
   whose write names no daemon's session, before the handler does anything with the write. The
-  status, the code and the message are the ones the handlers answered: `403 STEP_WRITER` for the
-  records and `403 ROLE_HOLDER_FORBIDDEN` for the role holders. A body that is not JSON (`400
+  status and the code are the ones the handlers answered: `403 STEP_WRITER` for the records and
+  `403 ROLE_HOLDER_FORBIDDEN` for the role holders. A body that is not JSON (`400
   INVALID_JSON`), is too large (`413`) or is not sent as JSON (`415`) is still answered that first,
   and an actor that does not resolve its own refusal; but a caller that is not the daemon and sends
   JSON whose field other than `actor` holds a value of the wrong type is now answered the `403`
   where it was answered `400 INVALID_JSON`. The design-gate and gated-step publications state no
   gate and refuse no caller, as before.
+
+  A write that names the session of the issue's project's daemon, `legion-daemon:<PROJECT>`, now
+  passes the gate only on a credential that proves that session (the daemon's own broker token) or
+  that acts for no person (the credential the deployment configured, such as the shared token,
+  which a daemon with no broker token writes with). A credential that acts for a person - a
+  sign-in, a personal agent token whatever its scopes, or a broker token that holds `person` - is
+  refused the route's `403` whatever session it names, where a personal token that named the
+  daemon's session wrote a step record or an issue's role holders before. The `STEP_WRITER`
+  message, and the `ROLE_HOLDER_FORBIDDEN` one with `DISPATCH_LEGION_STATUS_SCOPE` off, name that
+  rule. A daemon whose `dispatch_token_file` holds a personal token is refused these writes: give
+  it the shared token, or its own broker token (`dispatch_token_broker`).

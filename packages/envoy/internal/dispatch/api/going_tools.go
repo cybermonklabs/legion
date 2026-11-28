@@ -1089,9 +1089,10 @@ const (
 	// goingExcludedDaemon is the reason of a route whose declaration states the daemon's gate
 	// (routeDecl.DaemonWrites, refuseNonDaemon): the gate refuses every session but the
 	// daemon's, before the route's handler does anything with the write. A person's sign-in is
-	// refused, and so is a person's token that proves its own session or names any other; a
-	// bearer that proves no session and names the daemon's in its body is taken for the daemon
-	// (daemonWrite), except on the role-holder publication with Deps.LegionStatusScope on, which
+	// refused, and so is a person's token, whether it proves its own session, names its own or
+	// names the daemon's; a bearer that proves no session, acts for no person and names the
+	// daemon's in its body, such as the shared token, is taken for the daemon (daemonWrite,
+	// isIssueDaemon), except on the role-holder publication with Deps.LegionStatusScope on, which
 	// passes only a credential that holds legion-status.
 	goingExcludedDaemon = "only the Legion daemon writes it: every other caller is refused (403)"
 	// goingExcludedDaemonUngated is the reason of PUT /api/v1/issues/{key}/design-gates and PUT

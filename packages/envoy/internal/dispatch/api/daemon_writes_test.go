@@ -19,12 +19,12 @@ import (
 // states DaemonWrites, read from the table so a route that states it later is held here too, is
 // built into the chain register mounts it behind (routeHandler) with its handler replaced by a
 // stand-in, so only the gate can refuse. Its person's calls - a browser sign-in, a personal token
-// holding person that names its own session, and a broker token acting for its person - are each
-// answered 403 with the code the declaration's gate names (daemonWrite.code), naming the daemon's
-// session, and the stand-in does not run; the daemon's calls run it once. That holds with
-// DISPATCH_LEGION_STATUS_SCOPE off, where the daemon writes with the shared token naming its
-// session or with its own broker token, and on, where it writes with its own broker token, which
-// holds legion-status and proves its session.
+// holding person that names its own session or the daemon's, and a broker token acting for its
+// person - are each answered 403 with the code the declaration's gate names (daemonWrite.code),
+// naming the daemon's session, and the stand-in does not run; the daemon's calls run it once.
+// That holds with DISPATCH_LEGION_STATUS_SCOPE off, where the daemon writes with the shared token
+// naming its session or with its own broker token, and on, where it writes with its own broker
+// token, which holds legion-status and proves its session.
 func TestADaemonRouteRefusesAPersonAheadOfItsHandler(t *testing.T) {
 	t.Parallel()
 	for _, setting := range []struct {
