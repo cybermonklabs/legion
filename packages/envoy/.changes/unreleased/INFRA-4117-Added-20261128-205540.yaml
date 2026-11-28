@@ -5,8 +5,9 @@ body: |-
   a write that puts `owner` into a document that holds none is refused, and a build of the release
   before answers a document that holds `owner` with `409 DOC_NEWER_CONTENT`. The block schema
   moves to version 8, and store migration 20261128205540 adds the attribute's node. At version 8 a
-  build also creates `plan_task`'s `parent`, which version 7 reads. The issue page labels `owner`
-  "task owner".
+  build also creates `plan_task`'s `parent`, which version 7 reads. A typed block's header shows
+  `owner` under its own name; the page's label table holds "task owner" for it, and no surface
+  shows that label yet.
 time: 2026-11-28T20:55:40Z
 custom:
     Issue: INFRA-4117
