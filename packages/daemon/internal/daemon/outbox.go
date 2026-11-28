@@ -2186,6 +2186,20 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 			"row", row.ID, "kind", payload.Kind, "issue", row.Issue, "architect", architect)
 		return nil
 	}
+	// An owner-step names the run of the acceptance it tells (record.Notice.OwnerStep), and a run
+	// that ended, or an issue that a hold or a move took off its acceptance, makes it stale: it
+	// finishes undelivered with one line, before it wakes anyone (ownerStepRuns).
+	if payload.OwnerStep != nil {
+		runs, err := r.ownerStepRuns(ctx, row.Issue, *payload.OwnerStep)
+		if err != nil {
+			return err
+		}
+		if !runs {
+			r.log.Info(ownerStepStaleLine, "row", row.ID, "issue", row.Issue, "architect", architect, "phase", payload.Phase,
+				"task", payload.OwnerStep.Task, "place", payload.OwnerStep.Place, "starts", payload.OwnerStep.Starts)
+			return nil
+		}
+	}
 	notice, key := payload.Published(row.ID)
 	if held := r.supervisedClaim(architect); stoppedWithTree(tree.root.Lingers(), held) {
 		if err := r.parkDecision(ctx, row.Issue, tree.root.Key, payload, key, row.ID); err != nil {
@@ -2240,8 +2254,82 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 		}
 		return fmt.Errorf("%w: %s's notice row %d waits behind its row %d", errNoticeWaits, architect, row.ID, earlier)
 	}
-	published := r.publish(ctx, notify.RoleTopicPrefix+string(architect), noticeSummary(payload.Kind, row.Issue), notice, key)
+	// The owner's claim is read before the publish of an owner-step, and the publish answers the
+	// session the listener forwarded it to; which of the two the step's run records is
+	// ownerStepTold's.
+	var told supervise.Claim
+	if payload.OwnerStep != nil {
+		told = r.supervisedClaim(architect).Claim
+	}
+	recipient, published := r.publishTo(ctx, notify.RoleTopicPrefix+string(architect), noticeSummary(payload.Kind, row.Issue), notice, key)
+	if published == nil && payload.OwnerStep != nil {
+		if err := r.ownerStepTold(ctx, row.Issue, *payload.OwnerStep, told, recipient); err != nil {
+			return err
+		}
+	}
 	return r.noticeAnswered(ctx, row, payload, tree, architect, published)
+}
+
+// ownerStepStaleLine is the line of an owner-step that finished undelivered (deliverNotice).
+const ownerStepStaleLine = "outbox owner-step finished undelivered: its acceptance no longer runs"
+
+// ownerStepRuns says whether the run of issue's acceptance an owner-step names still runs: the
+// issue stands unheld, and the place's latest run is open at the count of starts the notice names.
+// A run that ended, one a later start replaced, and a hold of the issue make the notice stale.
+func (r *outbox) ownerStepRuns(ctx context.Context, issue string, step record.NoticeStep) (bool, error) {
+	var runs bool
+	err := pgx.BeginTxFunc(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		stored, err := r.records.Issue(ctx, tx, issue)
+		if err != nil || stored == nil || stored.Hold != nil {
+			return err
+		}
+		start, err := r.records.StepStarts(ctx, tx, issue, step.StepPlace())
+		runs = err == nil && start.Run == record.RunOpen && start.Starts == step.Starts
+		return err
+	})
+	if err != nil {
+		return false, fmt.Errorf("read whether the run of %s's owner-step still runs: %w", issue, err)
+	}
+	return runs, nil
+}
+
+// ownerStepTold records on the run step names whom its owner-step reached
+// (record.Store.MarkOwnerStepTold), in a transaction of its own before the row is finished, by the
+// one rule of told (ownerToldMark). A published row is deleted, so this is what the owner's
+// catch-up at a later ready reads to tell the acceptance only to a session that was not given it
+// (workflow's claimReady): between the publish and the row's deletion the row itself is still
+// queued, which that ready reads as the acceptance being told already.
+func (r *outbox) ownerStepTold(ctx context.Context, issue string, step record.NoticeStep, told supervise.Claim, recipient string) error {
+	mark, ok := ownerToldMark(told, recipient)
+	if !ok {
+		return nil
+	}
+	if err := pgx.BeginTxFunc(ctx, r.pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
+		return r.records.MarkOwnerStepTold(ctx, tx, issue, step, mark)
+	}); err != nil {
+		return fmt.Errorf("record whom the owner-step of %s reached: %w", issue, err)
+	}
+	return nil
+}
+
+// ownerToldMark is the one rule of whom an owner-step reached (record.OwnerTold): recipient, the
+// session the listener says it forwarded the publish to (notify.HTTPPublisher.PublishTo), where
+// it names one. told, the owner's claim as it was read before the publish, adds its launch only
+// where that claim runs in recipient's session: a relaunch into a fresh session during the
+// publish can hand the role to the fresh session before the listener forwards, and the claim read
+// before names the session it left, whose launch is not the fresh session's. So the fresh session
+// is recorded, by its session alone, and its ready tells it nothing more. A listener that names
+// no recipient leaves told alone, launch and session, so the same relaunch then tells the fresh
+// session the acceptance once more: a repeat, never an acceptance left untold. The catch-up
+// decides a mark that names a session by that session alone, and only a mark with no session, a
+// claim that recorded none, by its launch (workflow's toldNow). ok is false for a mark that names
+// nobody, which records nothing, so the owner's next ready tells the acceptance again.
+func ownerToldMark(told supervise.Claim, recipient string) (record.OwnerTold, bool) {
+	mark := record.OwnerTold{Launch: told.Generation, Session: told.Session}
+	if recipient != "" && !told.HoldsSession(recipient) {
+		mark = record.OwnerTold{Session: recipient}
+	}
+	return mark, mark != record.OwnerTold{}
 }
 
 // roleMessage publishes one message to a role's topic, keyed by the row so a retried row is one
