@@ -1296,8 +1296,8 @@ func writeNulsInAttrs(attrs Attrs) {
 // writtenLineBreaks is a textblock's inline nodes with each soft break a space and each line feed
 // in text outside code followed by more than whitespace a hard break (asWritten), adjacent text
 // with the same marks merged, as the parser reads it. Whether only whitespace follows a node is
-// read once for the textblock, from its end, where asking it of the rest of the text at every line
-// was not.
+// read once for the textblock, walking back from its end (onlyWhitespaceAfter), so a textblock of
+// many lines costs one walk of its nodes, not a walk of the rest of them at each line.
 func writtenLineBreaks(nodes []*Node) []*Node {
 	out := make([]*Node, 0, len(nodes))
 	appendText := func(text string, marks []Mark) {

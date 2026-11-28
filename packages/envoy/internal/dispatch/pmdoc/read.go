@@ -78,7 +78,8 @@ func readTextInTransaction(text *crdt.YXmlText, copyAttrs bool) ([]*Node, error)
 }
 
 // readDocument is what every read of a whole fragment into a tree does: Read, ReadForRendering,
-// ReadUnshared and ReadInTransaction.
+// ReadUnshared, ReadInTransaction, and a write's read of the document it starts from
+// (heldInFragment).
 func readDocument(frag *crdt.YXmlFragment, readText textReader, copyAttrs bool) (*Node, error) {
 	children, err := readChildren(frag, readText, 1, copyAttrs)
 	if err != nil {

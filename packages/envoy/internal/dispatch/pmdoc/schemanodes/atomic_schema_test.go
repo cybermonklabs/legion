@@ -196,6 +196,13 @@ func requireReadersSeeWholeValues(t *testing.T, ctx context.Context, pool *store
 
 	reading, stopReading := context.WithCancel(ctx)
 	var readers sync.WaitGroup
+	// A failure below ends the row before it stops the readers. This cleanup stops them then,
+	// before the test's own cleanups put the boot schema back under them, so none reads or logs
+	// past the row. It waits as runInstaller's cleanup does, and for the same reason.
+	t.Cleanup(func() {
+		stopReading()
+		readers.Wait()
+	})
 	var versionsSeen sync.Map
 	tree, err := pmdoc.ParseRendering("Intro.\n")
 	if err != nil {
@@ -232,40 +239,32 @@ func requireReadersSeeWholeValues(t *testing.T, ctx context.Context, pool *store
 	}
 
 	wake := make(chan struct{}, 1)
-	installer := &Installer{Store: pool, Wake: wake, Retry: 10 * time.Millisecond}
-	installing, stopInstalling := context.WithCancel(ctx)
-	var reinstalls sync.WaitGroup
-	reinstalls.Add(1)
-	go func() {
-		defer reinstalls.Done()
-		installer.Run(installing)
-	}()
-	for round := range 40 {
-		version := built - 1
-		if round%2 == 0 {
-			version = built
-			flip(built, "live")
-		} else {
-			flip(built-1, "gone")
+	runInstaller(t, ctx, &Installer{Store: pool, Wake: wake, Retry: 10 * time.Millisecond}, func() {
+		for round := range 40 {
+			version := built - 1
+			if round%2 == 0 {
+				version = built
+				flip(built, "live")
+			} else {
+				flip(built-1, "gone")
+			}
+			// What the hub's wake says: look again. A signal already buffered is folded into the
+			// one there, as Hub.Wake folds its own.
+			select {
+			case wake <- struct{}{}:
+			default:
+			}
+			// Each flip is installed before the next is written, so the readers read through a
+			// reinstall every round however long one read of the store takes on a loaded machine;
+			// a fixed pause between flips let the installer read only one of them there.
+			testwait.Until(t, fmt.Sprintf("round %d: the installer to install version %d, the flip that round wrote", round, version), func() (int, bool) {
+				installed := pmdoc.SchemaVersion()
+				return installed, installed == version
+			})
 		}
-		// What the hub's wake says: look again. A signal already buffered is folded into the
-		// one there, as Hub.Wake folds its own.
-		select {
-		case wake <- struct{}{}:
-		default:
-		}
-		// Each flip is installed before the next is written, so the readers read through a
-		// reinstall every round however long one read of the store takes on a loaded machine;
-		// a fixed pause between flips let the installer read only one of them there.
-		testwait.Until(t, fmt.Sprintf("round %d: the installer to install version %d, the flip that round wrote", round, version), func() (int, bool) {
-			installed := pmdoc.SchemaVersion()
-			return installed, installed == version
-		})
-	}
-	stopInstalling()
-	reinstalls.Wait()
+	})
 	stopReading()
-	readers.Wait()
+	testwait.Returns(t, "the schema's readers to return once their context ended", readers.Wait)
 
 	var seen []int
 	versionsSeen.Range(func(version, _ any) bool {
@@ -332,23 +331,34 @@ func requireARefusedValueKeepsTheValueAndIsReadAgain(t *testing.T, ctx context.C
 
 // runInstaller runs installer on a goroutine of its own while check runs, then ends its context
 // and waits through the shared wait for Run to return, so nothing it does lands after this.
+//
+// A check that fails ends the row before that. The cleanup this registers ends Run then and waits
+// for it to return, before the test's own cleanups put the boot schema back and drop the store.
+// That wait is no wait of testwait's: a wait of testwait's that gave up leaves the cleanups the
+// margin before the binary's deadline, where every wait of testwait's asks once and fails, so one
+// there would fail the row a second time and leave Run running. Run returns once the read of the
+// store it is in returns, a read under the context the cleanup ended, and go test's alarm ends a
+// wait for one that never does, printing every goroutine's stack.
 func runInstaller(t *testing.T, ctx context.Context, installer *Installer, check func()) {
 	t.Helper()
 	running, stop := context.WithCancel(ctx)
-	defer stop()
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		installer.Run(running)
 	}()
+	t.Cleanup(func() {
+		stop()
+		<-done
+	})
 	check()
 	stop()
 	testwait.Receive(t, "the installer's Run to return once its context ended", done)
 }
 
-// readsAgain is how many times requireReadAgainAfter has an installer read a store again: the
-// reads again main's rows saw, which ran the installer for 300 ms at a 20 ms retry and held each
-// of its about 15 reads again to come at least the retry interval after the one before.
+// readsAgain is how many times requireReadAgainAfter has an installer read a store again: about
+// as many as these rows held when they ran the installer on the wall clock, for 300 ms at a 20 ms
+// retry, each read again at least the retry interval after the one before.
 const readsAgain = 15
 
 // requireReadAgainAfter holds an installer that could not install from a store to reading it

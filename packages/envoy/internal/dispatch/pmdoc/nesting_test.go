@@ -360,10 +360,12 @@ func TestParseRefusesAMebibyteOfQuotesInBoundedTime(t *testing.T) {
 	}
 }
 
-// Emphasis and strong nested one inside another (nestedEmphasis), to the bound, are read by every
-// reader of caller markdown, a document write's among them (upload: ParseForWrite, whose parse
-// ParseWritten is), and one level past it are refused at their line, naming the bound.
+// Emphasis and strong nested one inside another, each opener and closer a run of its own
+// (nestedEmphasis), are read at the bound by every reader of caller markdown (inlineMarkReaders),
+// a document write's ParseForWrite among them, and refused one level past it at their line, naming
+// the bound.
 func TestNestedEmphasisAndStrongAreReadAtTheBoundAndRefusedOnePastIt(t *testing.T) {
+	t.Parallel()
 	for _, reader := range inlineMarkReaders() {
 		t.Run(reader.name, func(t *testing.T) {
 			for _, marker := range []string{"*", "**"} {

@@ -11,7 +11,6 @@ import (
 	"github.com/yuin/goldmark/ast"
 	"github.com/yuin/goldmark/extension"
 	extensionast "github.com/yuin/goldmark/extension/ast"
-	"github.com/yuin/goldmark/parser"
 	gmtext "github.com/yuin/goldmark/text"
 )
 
@@ -28,6 +27,7 @@ import (
 // and 288 at v1.8.6) and one a character longer that no definition has, an image's `!` before a
 // reference, references after their definitions, and a document with no definition at all.
 func TestFootnoteReferencesResolveAsGoldmarksParserResolvesThem(t *testing.T) {
+	t.Parallel()
 	long := strings.Repeat("l", 1500)
 	for _, test := range []struct{ name, markdown string }{
 		{"repeated references", "a[^b] b[^a] c[^b] d[^a] e[^c] f[^b]\n\n[^a]: x\n\n[^b]: y\n\n[^c]: z\n"},
@@ -40,9 +40,8 @@ func TestFootnoteReferencesResolveAsGoldmarksParserResolvesThem(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			source := []byte(test.markdown)
-			pc := parser.NewContext()
-			pc.Set(writeBudgetKey, NewWriteBudget())
-			ours := footnoteNumbering(blockReader.md.Parser().Parse(gmtext.NewReader(source), parser.WithContext(pc)))
+			pc, _ := readContext(false, NewWriteBudget(), 0, false)
+			ours := footnoteNumbering(readSource(blockReader.md.Parser(), source, pc))
 			theirs := footnoteNumbering(goldmark.New(goldmark.WithExtensions(extension.Footnote)).Parser().Parse(gmtext.NewReader(source)))
 			if ours != theirs {
 				t.Errorf("%q: the document reader numbers %s, goldmark's footnote extension %s", test.markdown, ours, theirs)
