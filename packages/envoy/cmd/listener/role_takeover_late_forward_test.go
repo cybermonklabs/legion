@@ -73,7 +73,7 @@ func TestAForwardStoredAfterItsFenceIsNoDeliveryAndTheResendReachesTheNewHolderO
 	if resent.status != 200 || resent.Holder != b {
 		t.Fatalf("the send again answered %d %s; want 200 for %s", resent.status, resent.raw, b)
 	}
-	crashHeard(t, heardB, "the new holder to receive the message sent again", resent.EventID)
+	heardB.awaitEach(t, "the new holder to receive the message sent again", resent.EventID)
 	// A first: its relay judges the held forward, stored late on its subject, before its marker.
 	rig.heardThroughHandover(heardA, a, role)
 	rig.heardThroughHandover(heardB, b, role)
@@ -93,7 +93,7 @@ func TestAForwardStoredAfterItsFenceIsNoDeliveryAndTheResendReachesTheNewHolderO
 		if sent.status != 200 || sent.Holder != c {
 			t.Fatalf("the control publish answered %d %s; want 200 for %s", sent.status, sent.raw, c)
 		}
-		crashHeard(t, heard, "the control holder to receive its message", sent.EventID)
+		heard.awaitEach(t, "the control holder to receive its message", sent.EventID)
 	})
 }
 

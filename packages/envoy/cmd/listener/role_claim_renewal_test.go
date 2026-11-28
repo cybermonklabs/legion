@@ -43,26 +43,27 @@ type roleClaimRenewalRig struct {
 	clock     *listenerClock
 }
 
-// newRoleClaimRenewalRig is the rig over a registry on the wall clock (setupSessionsTest), for the
-// callers outside INFRA-6375's files, which read time.Now() against the renewals it stamps
-// (interest_record_size_test.go, role_acts_read_the_record_test.go). The change that moves its
-// last caller to newRoleClaimRenewalRigOn deletes it.
+// newRoleClaimRenewalRig is the rig over a registry on the wall clock (setupSessionsTest), whose
+// callers read time.Now() against the renewals it stamps. Callers not yet moved to
+// newRoleClaimRenewalRigOn still use this; it goes with its last caller.
 func newRoleClaimRenewalRig(t *testing.T) *roleClaimRenewalRig {
 	t.Helper()
 	registry, sessions := setupSessionsTest(t, nil, nil)
 	return roleClaimRenewalRigOver(t, setupPublishTestClient(t), registry, sessions)
 }
 
-// newRoleClaimRenewalRigOn is newRoleClaimRenewalRig with its registry on clock (store.WithClock), as
-// the grant guard rig's registry is (newGrantGuardRig). A registration's renewal stamps the claim
-// with the registry's clock (store.Registry.renewRoleClaim), so a case reads the moment it
-// registered at from clock, the clock that stamps it, and clock moves only when the case moves it.
-// The registry and the session registry are opened over a connection of their own, beside the
+// newRoleClaimRenewalRigOn is newRoleClaimRenewalRig with its registry on a clock of its own
+// (rig.clock, started at the wall clock's moment; store.WithClock), as the grant guard rig's
+// registry is (newGrantGuardRig). A registration's renewal stamps the claim with the registry's
+// clock (store.Registry.renewRoleClaim), so a case reads the moment it registered at from
+// rig.clock, the clock that stamps it, and rig.clock moves only when the case moves it. The
+// registry and the session registry are opened over a connection of their own, beside the
 // listener's, as setupSessionsTest opens them, and the rig returns once the caches of both are
 // ready, the gate the listener's own start runs, with the test binary's deadline as each wait's
 // only bound (testwait.Context).
-func newRoleClaimRenewalRigOn(t *testing.T, clock *listenerClock) *roleClaimRenewalRig {
+func newRoleClaimRenewalRigOn(t *testing.T) *roleClaimRenewalRig {
 	t.Helper()
+	clock := &listenerClock{now: time.Now()}
 	stores := setupPublishTestClient(t)
 	registry, err := store.Open(t.Context(), stores.Conn, store.WithReplicas(1), store.WithClock(clock.Now))
 	if err != nil {
@@ -146,10 +147,9 @@ func (r *roleClaimRenewalRig) register(sessionID, instance string) {
 	registerThrough(r.t, r.subscribe, sessionID, instance)
 }
 
-// lapsedClaim is lapsedClaimAt the wall clock's moment, for the callers outside INFRA-6375's files,
-// whose rig stamps renewals on the wall clock (newRoleClaimRenewalRig): interest_record_size_test.go
-// and role_acts_read_the_record_test.go. The change that moves its last caller to lapsedClaimAt
-// deletes it.
+// lapsedClaim is lapsedClaimAt the wall clock's moment, for a rig that stamps renewals on the wall
+// clock (newRoleClaimRenewalRig). Callers not yet moved to lapsedClaimAt still use this; it goes
+// with its last caller.
 func lapsedClaim(holder, instance string) store.RoleClaim {
 	return lapsedClaimAt(holder, instance, time.Now())
 }
@@ -179,7 +179,7 @@ func TestARegistrationRenewsTheClaimsItsOwnProcessHolds(t *testing.T) {
 		role      = "legion-controller"
 		sessionID = "ses_renewing_holder"
 	)
-	rig := newRoleClaimRenewalRigOn(t, &listenerClock{now: time.Now()})
+	rig := newRoleClaimRenewalRigOn(t)
 	seeded := rig.seed(role, lapsedClaimAt(sessionID, holdingProcess, rig.clock.Now()))
 	rig.clock.Advance(contracts.SessionHeartbeat)
 	registered := rig.clock.Now().UnixMilli()
@@ -208,7 +208,7 @@ func TestAnAdoptingRegistrationNamesItsProcessOnAClaimThatNamesNone(t *testing.T
 		role      = "legion-controller"
 		sessionID = "ses_adopting_holder"
 	)
-	rig := newRoleClaimRenewalRigOn(t, &listenerClock{now: time.Now()})
+	rig := newRoleClaimRenewalRigOn(t)
 	seeded := rig.seed(role, lapsedClaimAt(sessionID, "", rig.clock.Now()))
 	rig.clock.Advance(contracts.SessionHeartbeat)
 	registered := rig.clock.Now().UnixMilli()
@@ -273,7 +273,7 @@ func TestARegistrationOfTheLargestShapeInProductionStillRenewsItsClaim(t *testin
 	if !ok {
 		t.Fatalf("%s can have no session consumer", largestShapeHolder)
 	}
-	rig := newRoleClaimRenewalRigOn(t, &listenerClock{now: time.Now()})
+	rig := newRoleClaimRenewalRigOn(t)
 	budgetsUntilTheDeadline(t, rig.deps)
 	seeded := rig.seed(role, lapsedClaimAt(largestShapeHolder, "", rig.clock.Now()))
 	creates := watchConsumerConfigs(t, rig.deps.client.Conn, consumer)
@@ -382,13 +382,14 @@ func (w *consumerConfigs) read(t *testing.T) (configs, filters int) {
 	if err := w.conn.Flush(); err != nil {
 		t.Fatalf("flush the consumer create subscriptions: %v", err)
 	}
+	ctx := testwait.Context(t)
 	for _, sub := range w.subs {
 		queued, _, err := sub.Pending()
 		if err != nil {
 			t.Fatalf("count the consumer create requests: %v", err)
 		}
 		for range queued {
-			msg, err := sub.NextMsgWithContext(testwait.Context(t))
+			msg, err := sub.NextMsgWithContext(ctx)
 			if err != nil {
 				t.Fatalf("read a queued consumer create request: %v", err)
 			}
@@ -505,7 +506,7 @@ func TestARegistrationFromAnotherProcessRenewsNothing(t *testing.T) {
 		role      = "legion-controller"
 		sessionID = "ses_shared_id"
 	)
-	rig := newRoleClaimRenewalRigOn(t, &listenerClock{now: time.Now()})
+	rig := newRoleClaimRenewalRigOn(t)
 	seeded := rig.seed(role, lapsedClaimAt(sessionID, holdingProcess, rig.clock.Now()))
 	rig.clock.Advance(contracts.SessionHeartbeat)
 
@@ -528,7 +529,7 @@ func TestARegistrationWhoseRoleClaimViewCannotAnswerRenewsTheClaimItsRowNames(t 
 		role      = "legion-controller"
 		sessionID = "ses_refilling_view"
 	)
-	rig := newRoleClaimRenewalRigOn(t, &listenerClock{now: time.Now()})
+	rig := newRoleClaimRenewalRigOn(t)
 	seeded := rig.seed(role, lapsedClaimAt(sessionID, holdingProcess, rig.clock.Now()))
 	refuseRoleClaimView(t, rig.registry)
 	if _, err := rig.registry.RolesHeldBy(sessionID); !errors.Is(err, store.ErrRoleViewNotReady) {
@@ -577,7 +578,7 @@ func TestARegistrationWhoseRenewalLosesItsCompareAndSwapStillRegisters(t *testin
 		role      = "legion-controller"
 		sessionID = "ses_raced_holder"
 	)
-	rig := newRoleClaimRenewalRigOn(t, &listenerClock{now: time.Now()})
+	rig := newRoleClaimRenewalRigOn(t)
 	rig.seed(role, lapsedClaimAt(sessionID, holdingProcess, rig.clock.Now()))
 	winner := lapsedClaimAt(sessionID, secondProcess, rig.clock.Now())
 	winner.ClaimedAt, winner.RenewedAt = rig.clock.Now().UnixMilli(), rig.clock.Now().UnixMilli()

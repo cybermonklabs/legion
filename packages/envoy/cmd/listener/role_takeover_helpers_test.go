@@ -5,6 +5,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -91,11 +92,19 @@ type storedEnvelope struct {
 	item contracts.Envelope
 }
 
-// storedEnvelopes is every message the stream holds on subject, in stream order (readStored), with
-// its envelope. A read that fails, and a message no envelope decodes, fail t.
+// storedEnvelopes is every message the stream holds on subject, in stream order
+// (storedEnvelopesFrom), read under testwait.Context(t).
 func storedEnvelopes(t testing.TB, client *bus.Client, subject string) []storedEnvelope {
 	t.Helper()
-	messages, err := readStored(testwait.Context(t), client, subject)
+	return storedEnvelopesFrom(t, testwait.Context(t), client, subject, 1)
+}
+
+// storedEnvelopesFrom is every message the stream holds on subject at sequence from or later, in
+// stream order (readStoredFrom), with its envelope, read under ctx. A read that fails, and a
+// message no envelope decodes, fail t.
+func storedEnvelopesFrom(t testing.TB, ctx context.Context, client *bus.Client, subject string, from uint64) []storedEnvelope {
+	t.Helper()
+	messages, err := readStoredFrom(ctx, client, subject, from)
 	if err != nil {
 		t.Fatalf("read what the stream holds on %s: %v", subject, err)
 	}
@@ -503,10 +512,8 @@ func (h *heardFrames) all() []string {
 }
 
 // await waits up to within for the session to have received a frame of each of eventIDs, and
-// reports whether it did. It is the old form, whose bound is its caller's, kept for its callers in
-// role_claim_copy_behind_test.go and role_handoff_copy_behind_test.go, which another issue's change
-// owns; awaitEach is the form with no bound of its own, and the change that moves the last of those
-// callers to it deletes this one.
+// reports whether it did. It is the old form, whose bound is its caller's; awaitEach has none of
+// its own. Callers not yet moved to awaitEach still use this; it goes with its last caller.
 func (h *heardFrames) await(within time.Duration, eventIDs ...string) bool {
 	return testwait.Holds(within, 20*time.Millisecond, func() bool {
 		for _, eventID := range eventIDs {

@@ -69,6 +69,7 @@ func crashTakenBackBeforeItsRelayRan(t *testing.T) {
 		{"control: A back while B holds the role, then the role taken back: B alone receives it", "14c", false, 0},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
 			rig, event, toB := twoSessionStart(t, row.suffix)
 			a, b, role := "ses_cr"+row.suffix+"_a", "ses_cr"+row.suffix+"_b", "cr"+row.suffix
 			if row.claimBackFirst {
@@ -103,6 +104,7 @@ func crashTakenBackBeforeItsRelayRan(t *testing.T) {
 // no handover runs (throughHandover), A's first where this release's relay serves A.
 func crashRelayOfTheReleaseBefore(t *testing.T) {
 	t.Run("case: A's relay of the release before sends the frame: A and B each receive it once", func(t *testing.T) {
+		t.Parallel()
 		rig, event, toB := twoSessionStart(t, "15")
 		const a, b, role = "ses_cr15_a", "ses_cr15_b", "cr15"
 		ctx := testwait.Context(t)
@@ -131,6 +133,7 @@ func crashRelayOfTheReleaseBefore(t *testing.T) {
 		}
 	})
 	t.Run("control: A's relay of this release copies the frame and A does not receive it", func(t *testing.T) {
+		t.Parallel()
 		rig, event, toB := twoSessionStart(t, "15c")
 		const a, b, role = "ses_cr15c_a", "ses_cr15c_b", "cr15c"
 		back := startSessionStandIn(t, rig.url, a, answerDone)

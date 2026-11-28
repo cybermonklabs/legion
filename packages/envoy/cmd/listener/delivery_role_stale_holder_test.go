@@ -105,9 +105,7 @@ func newStaleHolderRig(t *testing.T, role, holder string, since time.Duration) s
 func (r staleHolderRig) settled(t *testing.T, role string) (exceptionReason string, forwarded *natsgo.Msg, claimant string) {
 	t.Helper()
 	cfg := r.harness.config
-	testwait.Eventually(t, "no handover of role "+role+"'s kept lane under way on the listener", func() bool {
-		return cfg.roleKeepDrains.idle(role)
-	})
+	awaitKeptHandoversIdle(t, &cfg, role)
 	if !cfg.roleForwards.wait(testwait.Context(t)) {
 		t.Fatalf("%d role forwards were still unreported when the shared wait gave up", cfg.roleForwards.outstanding())
 	}

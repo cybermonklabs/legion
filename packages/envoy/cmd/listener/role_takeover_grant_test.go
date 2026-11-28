@@ -174,7 +174,7 @@ func TestATakeoverCopyCompletesOnTheListenerThatHoldsTheGrant(t *testing.T) {
 	requireNoneHeard(t, heard, b, unread...)
 
 	rig.sweep(rig.cfg(), role)
-	crashHeard(t, heard, "the new holder to receive the message the previous holder did not read", unread...)
+	heard.awaitEach(t, "the new holder to receive the message the previous holder did not read", unread...)
 	rig.heardThroughHandover(heard, b, role)
 	if n := heard.count(unread[0]); n != 1 {
 		t.Fatalf("the new holder received the unread message %d times, want once", n)

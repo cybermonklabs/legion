@@ -237,10 +237,10 @@ func (rig *copiesRig) sendToSession(t *testing.T, sessionID string) string {
 	return item.EventID
 }
 
-// stored is every message the stream holds on subject, in stream order (storedEnvelopes).
+// stored is every message the stream holds on subject, in stream order (storedEnvelopesFrom).
 func (rig *copiesRig) stored(t *testing.T, subject string) []storedEnvelope {
 	t.Helper()
-	return storedEnvelopes(t, rig.harness.client, subject)
+	return storedEnvelopesFrom(t, rig.ctx, rig.harness.client, subject, 1)
 }
 
 // copiesStoredEvent is the message of eventID among held, and whether held has one.
@@ -323,12 +323,11 @@ func (r copiesReceived) missing(want []string) []string {
 }
 
 // take counts into r the next frame standIn receives, with the test binary's deadline as its only
-// bound (testwait.Receive), and returns its event id; the failure names what, with what r holds.
-func (r copiesReceived) take(t *testing.T, standIn *sessionStandIn, what string) string {
+// bound (testwait.Receive); the failure names what, with what r holds.
+func (r copiesReceived) take(t *testing.T, standIn *sessionStandIn, what string) {
 	t.Helper()
 	frame := testwait.Receive(t, fmt.Sprintf("%s; received so far, by event id: %v", what, r), standIn.frames)
 	r[frame.item.EventID]++
-	return frame.item.EventID
 }
 
 // drain counts into r every frame standIn has received that r has not counted yet, and returns at
@@ -393,11 +392,11 @@ func (rig *copiesRig) throughHandover(t *testing.T, standIn *sessionStandIn, ses
 	delete(received, after)
 }
 
-// awaitHandoverIdle waits for no handover of role to run on this listener (testwait.Eventually),
+// awaitHandoverIdle waits for no handover of role to run on this listener (awaitKeptHandoversIdle),
 // failing the row when one still runs once Eventually's minute has passed.
 func (rig *relayRig) awaitHandoverIdle(t *testing.T, role string) {
 	t.Helper()
-	testwait.Eventually(t, "no handover of role "+role+" to run on the listener", func() bool { return rig.handoverIdle(role) })
+	awaitKeptHandoversIdle(t, rig.deps.delivery, role)
 }
 
 // awaitHandoverReceived waits for no handover of role to run on this listener (awaitHandoverIdle),

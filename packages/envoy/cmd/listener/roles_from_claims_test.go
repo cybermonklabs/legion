@@ -475,16 +475,7 @@ func TestARecreatedRoleBucketIsNeverAnsweredAsAHolderWithoutItsRole(t *testing.T
 		}
 		acks = append(acks, ack)
 	}
-	testwait.Receive(t, fmt.Sprintf("the stream's acknowledgement of the %d filler claims", claims), burst.PublishAsyncComplete())
-	for i, ack := range acks {
-		select {
-		case <-ack.Ok():
-		case err := <-ack.Err():
-			t.Fatalf("store filler claim %d: %v", i, err)
-		default:
-			t.Fatalf("filler claim %d has no acknowledgement once the burst's were all read", i)
-		}
-	}
+	burstAcks(t, burst, fmt.Sprintf("the stream's acknowledgement of the %d filler claims", claims), acks)
 	put("reviewer", holder)
 	if err := registry.Rewatch(testwait.Context(t), client.Conn); err != nil {
 		t.Fatalf("Rewatch: %v", err)

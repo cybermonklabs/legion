@@ -298,10 +298,9 @@ func (rig *crashRig) onLane(role, message string) contracts.Envelope {
 func (rig *crashRig) lateForward(previous, role, message string) string {
 	rig.t.Helper()
 	item := newEnvelope("agent", contracts.RoleTopicPrefix+role, message)
-	forward := item
-	forward.DedupeKey = roleForwardDedupePrefix + item.DedupeKey
 	subject := contracts.LegacyAgentSubject(previous)
-	if err := rig.harness.client.PublishStoredAs(rig.ctx, subject, forward, bus.ForwardMsgID(item.EventID, subject)); err != nil {
+	forward, msgID := lateForwardOf(subject, item)
+	if err := rig.harness.client.PublishStoredAs(rig.ctx, subject, forward, msgID); err != nil {
 		rig.t.Fatalf("store the late forward on %s: %v", subject, err)
 	}
 	return item.EventID
@@ -327,10 +326,10 @@ func (rig *crashRig) storeToSession(sessionID string, n int) {
 	testwait.Receive(rig.t, fmt.Sprintf("the stream's acknowledgement of the %d messages stored to %s", n, sessionID), js.PublishAsyncComplete())
 }
 
-// stored is every envelope the stream holds on subject, in stream order (storedEnvelopes).
+// stored is every envelope the stream holds on subject, in stream order (storedEnvelopesFrom).
 func (rig *crashRig) stored(subject string) []storedEnvelope {
 	rig.t.Helper()
-	return storedEnvelopes(rig.t, rig.harness.client, subject)
+	return storedEnvelopesFrom(rig.t, rig.ctx, rig.harness.client, subject, 1)
 }
 
 // events is the event id of each envelope the stream holds on subject, in stream order.
@@ -362,22 +361,24 @@ func (rig *crashRig) seqOn(subject, eventID string) uint64 {
 	return 0
 }
 
-// awaitStored waits for an envelope of eventID on subject and returns it, with the test binary's
-// deadline as its only bound (testwait.Until), whose failure names the events subject held.
+// awaitStored waits for an envelope of eventID on subject and returns the first, in stream order,
+// with the test binary's deadline as its only bound (testwait.Until), whose failure names every
+// event subject held. Each poll reads only what subject stored since the one before it.
 func (rig *crashRig) awaitStored(subject, eventID, what string) storedEnvelope {
 	rig.t.Helper()
 	var found storedEnvelope
+	var seen []string
+	next := uint64(1)
 	testwait.Until(rig.t, fmt.Sprintf("%s: event %s on %s", what, eventID, subject), func() ([]string, bool) {
-		held := rig.stored(subject)
-		events := make([]string, len(held))
-		for i, stored := range held {
+		for _, stored := range storedEnvelopesFrom(rig.t, rig.ctx, rig.harness.client, subject, next) {
 			if stored.item.EventID == eventID {
 				found = stored
 				return nil, true
 			}
-			events[i] = stored.item.EventID
+			seen = append(seen, stored.item.EventID)
+			next = stored.seq + 1
 		}
-		return events, false
+		return seen, false
 	})
 	return found
 }
@@ -428,16 +429,14 @@ func (rig *crashRig) onlyRecord(role, previous string) crashRecord {
 	return records[0]
 }
 
-// idle waits until no handover of role is under way on cfg's listener (roleKeepGuards.idle): a
-// claim's own handover, say, whose goroutine has not yet taken the role's guard, or has and has
-// not ended. Waiting for the guard alone returned before such a goroutine took it, and the row
-// then read a takeover record its pass went on to write over (cmd/listener
+// idle waits until no handover of role is under way on cfg's listener (awaitKeptHandoversIdle,
+// roleKeepGuards.idle): a claim's own handover, say, whose goroutine has not yet taken the role's
+// guard, or has and has not ended. Waiting for the guard alone returned before such a goroutine
+// took it, and the row then read a takeover record its pass went on to write over (cmd/listener
 // TestAPassCannotWriteOverARecordAnotherPassMoved, envoy-go-race job 139604119157).
 func (rig *crashRig) idle(cfg listenerDeliveryHandlerConfig, role string) {
 	rig.t.Helper()
-	testwait.Eventually(rig.t, "no handover of role "+role+" under way on the listener", func() bool {
-		return cfg.roleKeepDrains.idle(role)
-	})
+	awaitKeptHandoversIdle(rig.t, &cfg, role)
 }
 
 // idle reports whether no handover of role is under way on the listener g belongs to: none was
@@ -504,7 +503,7 @@ func (rig *crashRig) renewEveryTry(role string) (tries *atomic.Int32, failed *at
 			return nil
 		}
 		n := tries.Add(1)
-		if err := crashRenew(bucket, role, rig.registryNow()); err != nil {
+		if err := crashRenew(bucket, role); err != nil {
 			failed.CompareAndSwap(nil, &err)
 		}
 		if n > 2 {
@@ -537,14 +536,10 @@ func (rig *crashRig) claimPastItsBudget(routeClock *clocktest.Fake, sessionID, r
 	return testwait.Receive(rig.t, sessionID+"'s claim of "+role+" answering once its budget ended", answered)
 }
 
-// registryNow is the moment on the clock the role claim registry stamps a claim's renewal with
-// and weighs it by (store.WithClock): the harness opens the registry with none, so it is the wall
-// clock's.
-func (rig *crashRig) registryNow() time.Time { return time.Now() }
-
-// crashRenew writes role's claim back with its renewal stamped now, a moment of the registry's
-// clock (crashRig.registryNow).
-func crashRenew(bucket natsgo.KeyValue, role string, now time.Time) error {
+// crashRenew writes role's claim back with its renewal stamped now on the wall clock: the clock the
+// harness's registry stamps a claim's renewal with and weighs it by, since it is opened with no
+// store.WithClock.
+func crashRenew(bucket natsgo.KeyValue, role string) error {
 	entry, err := bucket.Get(role)
 	if err != nil {
 		return err
@@ -553,7 +548,7 @@ func crashRenew(bucket natsgo.KeyValue, role string, now time.Time) error {
 	if err != nil {
 		return err
 	}
-	claim.RenewedAt = now.UnixMilli()
+	claim.RenewedAt = time.Now().UnixMilli()
 	record, err := json.Marshal(claim)
 	if err != nil {
 		return err
@@ -634,10 +629,10 @@ func (rig *crashRig) throughMarker(standIn *sessionStandIn, sessionID string) []
 func (rig *crashRig) heardThroughHandover(heard *heardFrames, sessionID, role string) {
 	rig.t.Helper()
 	first := rig.storeMarker(sessionID)
-	crashHeard(rig.t, heard, sessionID+" to receive the marker "+first+" stored on its own subject", first)
+	heard.awaitEach(rig.t, sessionID+" to receive the marker "+first+" stored on its own subject", first)
 	rig.idle(rig.cfg(), role)
 	second := rig.storeMarker(sessionID)
-	crashHeard(rig.t, heard, sessionID+" to receive the marker "+second+" stored on its own subject once no handover of role "+role+" ran", second)
+	heard.awaitEach(rig.t, sessionID+" to receive the marker "+second+" stored on its own subject once no handover of role "+role+" ran", second)
 }
 
 // storeMarker stores a message to sessionID itself on its own subject, no role message, and
@@ -650,21 +645,6 @@ func (rig *crashRig) storeMarker(sessionID string) string {
 		rig.t.Fatalf("store the marker on %s: %v", subject, err)
 	}
 	return marker.EventID
-}
-
-// crashHeard waits until heard, what a session's stand-in received (hear), holds a frame of each
-// of eventIDs, with the test binary's deadline as its only bound (testwait.Until), whose failure
-// names every event heard holds.
-func crashHeard(t *testing.T, heard *heardFrames, what string, eventIDs ...string) {
-	t.Helper()
-	testwait.Until(t, what, func() ([]string, bool) {
-		for _, eventID := range eventIDs {
-			if heard.count(eventID) == 0 {
-				return heard.all(), false
-			}
-		}
-		return nil, true
-	})
 }
 
 // crashRequireOneEach fails the row unless events holds each of want exactly once and nothing else.

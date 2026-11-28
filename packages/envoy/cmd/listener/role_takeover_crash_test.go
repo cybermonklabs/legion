@@ -36,32 +36,44 @@ import (
 // messages, and it has no seam to force a row's fault, so a row that waits for its seam fails there.
 func TestATakeoverCopyThatStopsOrRunsAgainLosesNothing(t *testing.T) {
 	t.Parallel()
-	t.Run("1 a listener stopped after the claim write leaves the copy to the next sweep", crashStoppedAfterTheClaimWrite)
-	t.Run("1b a record whose claim never landed leaves the holder that kept the role its own messages", crashRecordWhoseClaimNeverLanded)
-	t.Run("1c an older pass paused before its last write leaves a newer takeover of the holder to copy", crashOlderPassPausedBeforeItsLastWrite)
-	t.Run("2 a pass stopped after its first copy is gone on from and the lane holds one copy of each", crashPassStoppedAfterItsFirstCopy)
-	t.Run("3 two listeners copying one takeover at once leave one copy of each", crashTwoListenersCopyAtOnce)
-	t.Run("4 a release before any pass leaves the copy to the sweep for the next holder", crashReleasedBeforeAnyPass)
-	t.Run("4 the reaper deleting the claim before any pass leaves the copy to the sweep for the next holder", crashReapedBeforeAnyPass)
-	t.Run("5 a kept copy forwarded to the previous holder and not read reaches the new holder", crashKeptCopyForwardedAndNotRead)
-	t.Run("6 control a role taken back from a holder that read none of the copies reaches the first holder", crashRoleTakenBack)
-	t.Run("7 a claim that met a concurrent claim's write takes over from that claim's holder too", crashConcurrentClaims)
-	t.Run("7b a claim that meets a conflict at every try answers 503 and writes nothing", crashConflictAtEveryTry)
-	t.Run("8 a copied forward reaches the new holder with one forward prefix", crashCopiedForwardHasOnePrefix)
-	t.Run("9 passes past roleKeepScanMax go on from the record's sequence across a restart", crashPassesAcrossARestart)
-	t.Run("10 a release while the record is unfinished and a late forward still reach the next holder", crashReleaseWhileUnfinished)
-	t.Run("10b a forward whose resolution is past the fence resolves again and goes to the new holder", crashForwardPastTheFence)
-	t.Run("11 a forward stored after the claim's first pass is copied by the next pass", crashForwardStoredAfterTheFirstPass)
-	t.Run("12 every listener down past the hour after the takeover and the next sweep still copies", crashListenersDownPastTheHour)
-	t.Run("12b a forward stored inside the hour after the takeover is copied by the next pass, and the pass past the hour ends the record", crashForwardInsideTheHour)
-	t.Run("12d a record is held and copies a forward stored 55m after the takeover and ends only past its hour", crashRecordHeldToItsLastHour)
-	t.Run("12c a claim that meets a renewal at every try leaves the holder that kept the role its own messages", crashRenewalAtEveryTry)
-	t.Run("13 control a takeover record ahead of a kept copy changes nothing the lane's readers read", crashRecordAheadOfAKeptCopy)
-	t.Run("14 a role taken back before the previous holder's relay ran reaches both sessions", crashTakenBackBeforeItsRelayRan)
-	t.Run("15 a previous holder's relay of the release before reaches both sessions", crashRelayOfTheReleaseBefore)
-	t.Run("16 a role taken back reaches the previous holder through the copy of the new holder's frame", crashTakeBackReachesThePreviousHolder)
-	t.Run("17 the take-back copy is the same event under a dedupe key of its own", crashTakeBackCopyIsTheSameEvent)
-	t.Run("18 control the new holder receives a copy once, not twice", crashCopyReachesTheNewHolderOnce)
+	// Each row builds a crash rig of its own (newCrashRig: its own account through testnats.URL,
+	// its own listener, clocks and takeover seams), so the rows run beside each other.
+	for _, row := range []struct {
+		name string
+		run  func(*testing.T)
+	}{
+		{"1 a listener stopped after the claim write leaves the copy to the next sweep", crashStoppedAfterTheClaimWrite},
+		{"1b a record whose claim never landed leaves the holder that kept the role its own messages", crashRecordWhoseClaimNeverLanded},
+		{"1c an older pass paused before its last write leaves a newer takeover of the holder to copy", crashOlderPassPausedBeforeItsLastWrite},
+		{"2 a pass stopped after its first copy is gone on from and the lane holds one copy of each", crashPassStoppedAfterItsFirstCopy},
+		{"3 two listeners copying one takeover at once leave one copy of each", crashTwoListenersCopyAtOnce},
+		{"4 a release before any pass leaves the copy to the sweep for the next holder", crashReleasedBeforeAnyPass},
+		{"4 the reaper deleting the claim before any pass leaves the copy to the sweep for the next holder", crashReapedBeforeAnyPass},
+		{"5 a kept copy forwarded to the previous holder and not read reaches the new holder", crashKeptCopyForwardedAndNotRead},
+		{"6 control a role taken back from a holder that read none of the copies reaches the first holder", crashRoleTakenBack},
+		{"7 a claim that met a concurrent claim's write takes over from that claim's holder too", crashConcurrentClaims},
+		{"7b a claim that meets a conflict at every try answers 503 and writes nothing", crashConflictAtEveryTry},
+		{"8 a copied forward reaches the new holder with one forward prefix", crashCopiedForwardHasOnePrefix},
+		{"9 passes past roleKeepScanMax go on from the record's sequence across a restart", crashPassesAcrossARestart},
+		{"10 a release while the record is unfinished and a late forward still reach the next holder", crashReleaseWhileUnfinished},
+		{"10b a forward whose resolution is past the fence resolves again and goes to the new holder", crashForwardPastTheFence},
+		{"11 a forward stored after the claim's first pass is copied by the next pass", crashForwardStoredAfterTheFirstPass},
+		{"12 every listener down past the hour after the takeover and the next sweep still copies", crashListenersDownPastTheHour},
+		{"12b a forward stored inside the hour after the takeover is copied by the next pass, and the pass past the hour ends the record", crashForwardInsideTheHour},
+		{"12d a record is held and copies a forward stored 55m after the takeover and ends only past its hour", crashRecordHeldToItsLastHour},
+		{"12c a claim that meets a renewal at every try leaves the holder that kept the role its own messages", crashRenewalAtEveryTry},
+		{"13 control a takeover record ahead of a kept copy changes nothing the lane's readers read", crashRecordAheadOfAKeptCopy},
+		{"14 a role taken back before the previous holder's relay ran reaches both sessions", crashTakenBackBeforeItsRelayRan},
+		{"15 a previous holder's relay of the release before reaches both sessions", crashRelayOfTheReleaseBefore},
+		{"16 a role taken back reaches the previous holder through the copy of the new holder's frame", crashTakeBackReachesThePreviousHolder},
+		{"17 the take-back copy is the same event under a dedupe key of its own", crashTakeBackCopyIsTheSameEvent},
+		{"18 control the new holder receives a copy once, not twice", crashCopyReachesTheNewHolderOnce},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			row.run(t)
+		})
+	}
 }
 
 // (1) The listener stops after the claim write and before the claim's handover runs a pass
