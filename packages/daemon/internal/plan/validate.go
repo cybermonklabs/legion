@@ -549,7 +549,7 @@ func stepReasons(t Task, d Deployment, found *reasons) {
 	startsAt := map[string]int{} // the first step of the first agent that starts with each role
 	for i, step := range t.Steps {
 		at := i + 1
-		agent := AgentOf(t.ID, at, step)
+		agent := AgentOf(t.ID, at, Step{Role: step.Role}) // control: the validator ignores keys
 		if agentSeen[agent] || agent.Owner() {
 			continue
 		}
