@@ -34,7 +34,7 @@ func newListenerHub(service *Service) *pglisten.Hub {
 // (roomSync.connected); it waits for none, because a test whose dial is down at the start has to
 // write before any LISTEN stands. stop returns once the hub and every lane have returned, and its
 // wait for them has no span of its own: its one bound is the test binary's deadline less
-// testwait's margin (testwait.Receive).
+// testwait's margin (testwait.Returns).
 func startRoomSync(t *testing.T, hub *pglisten.Hub, rs *roomSync) (listening <-chan struct{}, stop func()) {
 	t.Helper()
 	connected := make(chan struct{}, 4)
@@ -56,16 +56,11 @@ func startRoomSync(t *testing.T, hub *pglisten.Hub, rs *roomSync) (listening <-c
 		defer running.Done()
 		run(ctx)
 	}()
-	done := make(chan struct{})
-	go func() {
-		running.Wait()
-		close(done)
-	}()
 	var once sync.Once
 	stop = func() {
 		once.Do(func() {
 			cancel()
-			testwait.Receive(t, "the room sync and its listener hub to return once their context ended", done)
+			testwait.Returns(t, "the room sync and its listener hub to return once their context ended", running.Wait)
 		})
 	}
 	testcleanup.Add(t, stop)

@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -37,17 +36,8 @@ func TestConditionalDocumentEditDoesNotOverwriteWriterDuringTableAnchorCheck(t *
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 			database := storetest.Open(t)
-			config := database.Pool.Config().Copy()
-			config.MaxConns = 8
 			testwait.Returns(t, "every connection of the test database's first pool to come back, so the pool closes", database.Pool.Close)
-			pool, err := pgxpool.NewWithConfig(context.Background(), config)
-			if err != nil {
-				t.Fatalf("open dedicated table-race pool: %v", err)
-			}
-			database.Pool = store.NewPool(pool)
-			testcleanup.Add(t, func() {
-				testwait.Returns(t, "every connection of the dedicated table-race pool to come back, so the pool closes", pool.Close)
-			})
+			database = storetest.Reopened(t, database, func(config *pgxpool.Config) { config.MaxConns = 8 })
 			artifactID := createDocument(t, database, "")
 			service := New(Deps{Store: database, Settle: time.Hour})
 			stop := testwait.Context(t)
@@ -144,7 +134,14 @@ func TestConditionalDocumentEditDoesNotOverwriteWriterDuringTableAnchorCheck(t *
 			browserMutated := make(chan struct{})
 			browserResult := make(chan error, 1)
 			go func() {
-				browserResult <- browserStyleWrite(service, artifactID, replaceRun("keep", "HUMAN WRITE"), browserMutated)
+				err := browserStyleWrite(service, artifactID, replaceRun("keep", "HUMAN WRITE"), browserMutated)
+				if err != nil {
+					// browserStyleWrite closes browserMutated only once its write is in the tree, so a
+					// write that failed closes it here: the wait below ends, and the browser writer's
+					// result fails the test with its error.
+					close(browserMutated)
+				}
+				browserResult <- err
 			}()
 			testwait.Receive(t, "the browser writer to mutate the live tree", browserMutated)
 			if err := gate.Commit(context.Background()); err != nil {
@@ -221,5 +218,3 @@ func documentTokenForTest(t *testing.T, service *Service, artifactID, markdown s
 	}
 	return token
 }
-
-// The WebSocket server's update observer persists the browser-style writer.

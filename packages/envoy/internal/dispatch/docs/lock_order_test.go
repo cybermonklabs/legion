@@ -177,9 +177,9 @@ func lockOrderDocument(t *testing.T) (*store.Store, *Service, string) {
 // either failure.
 func awaitUnblocked(t *testing.T, subject string, op func() error) {
 	t.Helper()
-	done := make(chan error, 1)
-	go func() { done <- op() }()
-	if err := testwait.Receive(t, subject+" to return while the document's owner lock and row are held (a writer the owner lock blocks never returns: a lock-order inversion)", done); err != nil {
+	var err error
+	testwait.Returns(t, subject+" to return while the document's owner lock and row are held (a writer the owner lock blocks never returns: a lock-order inversion)", func() { err = op() })
+	if err != nil {
 		t.Fatalf("run %s while the owner's lock and row are held: %v", subject, err)
 	}
 }
