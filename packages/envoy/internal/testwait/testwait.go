@@ -28,7 +28,7 @@
 // fails.
 //
 // The pace at which a condition is asked is the package's own (10 ms), and no wait here takes one;
-// UntilChanged asks at no pace, only at each change its reading's source signals.
+// UntilChanged asks at each change its reading's source signals, not at a pace.
 // legacy.go is the exception to this and to the bound above: it keeps main's UntilPolling,
 // WithinPolling, Holds and Bounded, which take a pace, a bound or both from their caller, for the
 // callers not yet moved off them.
@@ -176,15 +176,14 @@ func Until[T any](t testing.TB, what string, read func() (T, bool)) T {
 // makes the reading hold. read takes the channel under the same hold of the source's lock as the
 // reading, or before it, so a change that comes after the reading closes the channel the wait then
 // waits on; a channel taken after the reading misses a change that came between the two, and the
-// wait then waits for the next change or its end. It gives up where Until does, reading once more
-// once the moment GiveUpAt names has passed, and its failure is Until's, with the last value read.
-// Under -timeout 0 it waits for a change that makes the reading hold, with no end.
+// wait then waits for the next change or its end. It gives up where Until does: once the moment
+// GiveUpAt names has passed it reads once more, or once in all when it began past that moment, and
+// fails with Until's text and the last value read. Under -timeout 0 it waits for a change that
+// makes the reading hold, with no end.
 func UntilChanged[T any](t testing.TB, what string, read func() (T, bool, <-chan struct{})) T {
 	t.Helper()
 	end, bounded := GiveUpAt(t)
 	var expired <-chan time.Time
-	stop := func() bool { return false }
-	defer func() { stop() }()
 	over := false
 	for {
 		value, holds, changed := read()
@@ -195,11 +194,13 @@ func UntilChanged[T any](t testing.TB, what string, read func() (T, bool, <-chan
 			gaveUp(t, what, func() string { return fmt.Sprintf("%+v", value) })
 			return value
 		}
-		// The end's timer is armed only once a reading before the end did not hold, as an
-		// Eventually's is (askedBy), and waited on in received, whose select a step clock fires
-		// its timers for (waitFrames).
+		// The end's timer is armed once, only once a reading before the end did not hold, as an
+		// Eventually's is (askedBy), released when the wait returns, and waited on in received,
+		// whose select a step clock fires its timers for (waitFrames).
 		if bounded && expired == nil {
+			var stop func() bool
 			expired, stop = currentClock().Timer(end)
+			defer stop()
 		}
 		if _, woke := received(changed, expired); !woke {
 			// The end has come with no change beside it: the loop reads once more, then gives up.

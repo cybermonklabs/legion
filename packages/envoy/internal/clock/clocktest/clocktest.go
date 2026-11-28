@@ -97,7 +97,7 @@ type Fake struct {
 	// arms counts every arm, so the timers due together fire in the order they were armed.
 	arms    uint64
 	pending []*timer
-	// changed is closed by the next change of what is armed or of the fake's moment
+	// changed is closed by the next change of what is armed, or the next move of the fake
 	// (changedLocked), which the waits on what is armed wait for; nil until such a wait reads it
 	// (armedReading), and cleared by the change that closes it.
 	changed chan struct{}
@@ -385,16 +385,9 @@ func (c *Fake) armedLocked() []time.Time {
 // the last reading saw (armedReading).
 func (c *Fake) AwaitArmed(t testing.TB, what string, n int) []time.Time {
 	t.Helper()
-	var armed []time.Time
-	testwait.UntilChanged(t, fmt.Sprintf("%s (at least %d timers armed on the fake clock)", what, n), func() (string, bool, <-chan struct{}) {
-		pending, reading, changed := c.armedReading()
-		if len(pending) < n {
-			return reading, false, changed
-		}
-		armed = pending
-		return reading, true, changed
+	return c.awaitArmed(t, fmt.Sprintf("%s (at least %d timers armed on the fake clock)", what, n), func(armed []time.Time) bool {
+		return len(armed) >= n
 	})
-	return armed
 }
 
 // AwaitArmedAt waits until a timer due at at is pending on the fake, and returns the deadline of
@@ -404,16 +397,9 @@ func (c *Fake) AwaitArmed(t testing.TB, what string, n int) []time.Time {
 // to see armed; a failure prints it with at and what the last reading saw (armedReading).
 func (c *Fake) AwaitArmedAt(t testing.TB, what string, at time.Time) []time.Time {
 	t.Helper()
-	var held []time.Time
-	testwait.UntilChanged(t, what+" armed for "+at.Format(time.RFC3339Nano), func() (string, bool, <-chan struct{}) {
-		armed, reading, changed := c.armedReading()
-		if !slices.ContainsFunc(armed, at.Equal) {
-			return reading, false, changed
-		}
-		held = armed
-		return reading, true, changed
+	return c.awaitArmed(t, what+" armed for "+at.Format(time.RFC3339Nano), func(armed []time.Time) bool {
+		return slices.ContainsFunc(armed, at.Equal)
 	})
-	return held
 }
 
 // AwaitArmedCountAt waits until at least n timers due at at are pending on the fake, and returns
@@ -425,10 +411,21 @@ func (c *Fake) AwaitArmedAt(t testing.TB, what string, at time.Time) []time.Time
 // last reading saw (armedReading).
 func (c *Fake) AwaitArmedCountAt(t testing.TB, what string, at time.Time, n int) []time.Time {
 	t.Helper()
+	return c.awaitArmed(t, fmt.Sprintf("%s armed %d times for %s", what, n, at.Format(time.RFC3339Nano)), func(armed []time.Time) bool {
+		return len(slices.DeleteFunc(slices.Clone(armed), func(deadline time.Time) bool { return !deadline.Equal(at) })) >= n
+	})
+}
+
+// awaitArmed is the wait of AwaitArmed, AwaitArmedAt and AwaitArmedCountAt: it waits until holds
+// reports true of the deadline of every pending timer, earliest first, and returns the reading
+// that held. It reads them again at each change of what is armed (testwait.UntilChanged), and a
+// failure prints what with what the last reading saw (armedReading).
+func (c *Fake) awaitArmed(t testing.TB, what string, holds func(armed []time.Time) bool) []time.Time {
+	t.Helper()
 	var held []time.Time
-	testwait.UntilChanged(t, fmt.Sprintf("%s armed %d times for %s", what, n, at.Format(time.RFC3339Nano)), func() (string, bool, <-chan struct{}) {
+	testwait.UntilChanged(t, what, func() (string, bool, <-chan struct{}) {
 		armed, reading, changed := c.armedReading()
-		if count := len(slices.DeleteFunc(slices.Clone(armed), func(deadline time.Time) bool { return !deadline.Equal(at) })); count < n {
+		if !holds(armed) {
 			return reading, false, changed
 		}
 		held = armed
@@ -455,10 +452,11 @@ func (c *Fake) armedReading() ([]time.Time, string, <-chan struct{}) {
 	return armed, fmt.Sprintf("%d timers armed, due at %v, the fake at %v", len(armed), armed, now), changed
 }
 
-// changedLocked signals a change of what is armed or of the fake's moment to the waits on what is
+// changedLocked signals a change of what is armed, or a move of the fake, to the waits on what is
 // armed: it closes the channel they wait on, and the next reading makes another. Every arm
 // (placeLocked), every disarm, which a Stop, a Reset and a firing make (disarmLocked), and every
-// move of the fake's moment (setLocked) calls it under the lock.
+// move (setLocked) calls it under the lock. A held fake's wall clock moves with no call, and so
+// with no signal: it arms, fires and stops nothing, and the waits ask only of the deadlines.
 func (c *Fake) changedLocked() {
 	if c.changed != nil {
 		close(c.changed)

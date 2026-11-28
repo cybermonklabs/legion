@@ -15,11 +15,12 @@ import (
 )
 
 // awaitChildGuard is the -timeout TestAWaitForATimerNoOneArmsGivesUpByName gives its child, a hang
-// guard only (testwait.RunChild): each wait of the child runs in a synctest bubble, whose clock
-// moves to the wait's end once nothing else in the bubble can run, so the child gives up in no wall
-// time to speak of (the parent row took 0.01 s to 0.1 s, child included, on a 2-CPU pod). The guard
-// leaves each bubble more than the margin before the child's deadline, so each wait begins before
-// its end and waits on the fake's signal until the bubble's clock comes there.
+// guard only (testwait.RunChild). Each wait of the child runs in a synctest bubble, whose give-up
+// is the margin (30 s) short of what the child's deadline left as the bubble began, and whose clock
+// moves to that give-up once nothing else in the bubble can run, so the child gives up in no wall
+// time to speak of: the parent row took 0.01 s to 0.1 s, child included, on a 2-CPU pod, and 0.02 s
+// to 0.05 s under -race. A minute is the margin and 30 s more for the child to start and reach its
+// last bubble; a bubble begun later would give up as it began, which fails the row by name.
 const awaitChildGuard = time.Minute
 
 // A wait on what is armed whose timer no one arms waits on the fake's signal until the end of the
@@ -101,18 +102,12 @@ func TestAWaitOnWhatIsArmedReturnsAtTheArm(t *testing.T) {
 				go func() {
 					synctest.Wait()
 					c.AfterFunc(row.arm, func() {})
-					synctest.Wait()
-					select {
-					case <-returned:
-						atTheArm <- true
-					default:
-						atTheArm <- false
-					}
+					atTheArm <- closedOnceBlocked(returned)
 				}()
 				got := row.wait(t, c)
 				close(returned)
 				if !testwait.Receive(t, "the arming goroutine's reading, after the arm, of whether the wait had returned", atTheArm) {
-					t.Errorf("the wait had not returned once the goroutine that armed its timer, and every other goroutine of the bubble, had blocked after the arm: it did not wake at the arm")
+					t.Error("the wait had not returned once the goroutine that armed its timer, and every other goroutine of the bubble, had blocked after the arm: it did not wake at the arm")
 				}
 				if !slices.Equal(got, row.want) {
 					t.Errorf("the wait returned %v, want %v: every deadline pending at the arm, earliest first", got, row.want)
@@ -149,13 +144,7 @@ func TestAnArmThatRacesTheWaitsReadingWakesIt(t *testing.T) {
 				for !read.Load() {
 				}
 				c.AfterFunc(time.Minute, func() {})
-				synctest.Wait()
-				select {
-				case <-returned:
-					atTheArm <- true
-				default:
-					atTheArm <- false
-				}
+				atTheArm <- closedOnceBlocked(returned)
 			}()
 			for !running.Load() {
 				runtime.Gosched()
@@ -167,6 +156,19 @@ func TestAnArmThatRacesTheWaitsReadingWakesIt(t *testing.T) {
 			}
 		}
 	})
+}
+
+// closedOnceBlocked parks its goroutine until every other goroutine of its bubble has blocked, which
+// comes before the bubble's clock can move, and reports whether returned was closed by then: the
+// reading, after an arm, of whether the wait on it had already returned.
+func closedOnceBlocked(returned <-chan struct{}) bool {
+	synctest.Wait()
+	select {
+	case <-returned:
+		return true
+	default:
+		return false
+	}
 }
 
 // TestAWaitForATimerNoOneArmsChild is the child of TestAWaitForATimerNoOneArmsGivesUpByName: each
