@@ -19,7 +19,15 @@ const EMPTY: FallbackCooldownState = { levels: {} };
 function refused(state: FallbackCooldownState, selector: string, now: number, entryId = "e1") {
   return stepFallbackCooldown(
     state,
-    { kind: "fallback-applied", restoreTo: selector, entryId, cause: "refusal", now },
+    {
+      kind: "fallback-applied",
+      restoreTo: selector,
+      thinkingLevel: undefined,
+      fallbackLevel: undefined,
+      entryId,
+      cause: "refusal",
+      now,
+    },
     DEFAULT_FALLBACK_COOLDOWN
   );
 }
@@ -99,7 +107,15 @@ describe("when the session goes back", () => {
   test("any other fallback waits for the host to stop suppressing the model", () => {
     const state = stepFallbackCooldown(
       EMPTY,
-      { kind: "fallback-applied", restoreTo: OPUS, entryId: "e9", cause: "other", now: 5_000 },
+      {
+        kind: "fallback-applied",
+        restoreTo: OPUS,
+        thinkingLevel: undefined,
+        fallbackLevel: undefined,
+        entryId: "e9",
+        cause: "other",
+        now: 5_000,
+      },
       DEFAULT_FALLBACK_COOLDOWN
     );
     expect(state.arming).toEqual({
@@ -197,6 +213,34 @@ describe("what a relaunch restores", () => {
     expect(restoreFallbackCooldown([entry(record)])).toEqual(state);
   });
 
+  test("an arming carries the thinking level the session ran at before the fallback, and reads back with it", () => {
+    const state = stepFallbackCooldown(
+      EMPTY,
+      {
+        kind: "fallback-applied",
+        restoreTo: OPUS,
+        thinkingLevel: "xhigh",
+        fallbackLevel: "max",
+        entryId: "e1",
+        cause: "other",
+        now: 1_000,
+      },
+      DEFAULT_FALLBACK_COOLDOWN
+    );
+    expect(state.arming).toEqual({
+      restoreTo: OPUS,
+      entryId: "e1",
+      armedAt: 1_000,
+      dueAt: 1_000,
+      cause: "other",
+      thinkingLevel: "xhigh",
+      fallbackLevel: "max",
+    });
+    expect(restoreFallbackCooldown([entry(recordedFallbackCooldown(state))])).toEqual(state);
+    // An arming with no level records no key for one, as an older build's record holds none.
+    expect("thinkingLevel" in (refused(EMPTY, OPUS, 1_000).arming ?? {})).toBe(false);
+  });
+
   test("the newest readable entry wins, and one of the wrong shape is passed over", () => {
     const good = recordedFallbackCooldown(refused(EMPTY, OPUS, 1_000));
     expect(
@@ -206,6 +250,10 @@ describe("what a relaunch restores", () => {
         entry({
           levels: { [OPUS]: 2 },
           arming: { restoreTo: OPUS, entryId: "e1", armedAt: "now", dueAt: 1, cause: "refusal" },
+        }),
+        entry({
+          levels: {},
+          arming: { restoreTo: OPUS, entryId: "e2", dueAt: 1, cause: "refusal", thinkingLevel: 3 },
         }),
         entry({ state: "open", count: 2 }),
         entry({ levels: { [OPUS]: "two" } }),

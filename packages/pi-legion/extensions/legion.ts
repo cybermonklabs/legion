@@ -322,6 +322,7 @@ export default function legionExtension(pi: PiApi): void {
   const heldClock = fallbackClock(process.env, logger);
   const modelFallback = createModelFallback({
     setModel: async (model) => (await pi.setModel?.(model)) === true,
+    setThinkingLevel: (level) => pi.setThinkingLevel?.(level),
     saveState: (state) => pi.appendEntry(LEGION_FALLBACK_ENTRY, recordedFallbackCooldown(state)),
     now: heldClock?.now ?? (() => Date.now()),
     limits: fallbackCooldownLimits(process.env, logger),
