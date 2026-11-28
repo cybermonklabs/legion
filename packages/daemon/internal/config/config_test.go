@@ -2303,8 +2303,8 @@ func TestLoadRefuses(t *testing.T) {
 		},
 		{
 			name: "a hook naming a move the daemon does not count",
-			body: aHook("{name: stuck, on: work_back, every: 1, moves: [reviewing-implementing, testing-testing], roles: [tester], prompt: Words.}"),
-			want: `hooks[0].moves entry 2 is no move the daemon counts: a move is written "<from>-<to>", two workflow phases, which differ but in step-step`,
+			body: aHook("{name: stuck, on: work_back, every: 1, moves: [reviewing-implementing, retro-retro], roles: [tester], prompt: Words.}"),
+			want: `hooks[0].moves entry 2 is no move the daemon counts: a move is written "<from>-<to>", two workflow phases, which differ but in step-step and in a phase a step runs as moved back to itself, which a role at two steps of one task makes`,
 		},
 		{
 			name: "a hook with both prompt and prompt_file",
