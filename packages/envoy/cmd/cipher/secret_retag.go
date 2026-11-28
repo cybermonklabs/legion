@@ -360,13 +360,15 @@ func writeGuardRewrite(s *secretSession, id string, after map[string]string, rew
 //     decoder's reason;
 //   - any other read error refuses the retag, and it writes nothing.
 //
-// The value is read from held.Source, the source the tag read answered, as the broker reads it.
+// The value is read from held.Source, the source the tag read answered, as the broker reads it,
+// with ReadOptions.IncludeDeleted: a secret scheduled for deletion whose store still serves its
+// value (Secret Manager, until its expire_time) is checked as any other, as main's retag did.
 func checkRetagValue(s *secretSession, name string, held secretstore.HeldTags, after map[string]string) (unchecked string, err error) {
 	secretType := policy.TypeFromTags(after)
 	if !policy.ValidType(secretType) || secretType == policy.TypeFromTags(held.Tags) {
 		return "", nil
 	}
-	value, err := s.backend.Read(s.ctx, held.Source)
+	value, err := s.backend.Read(s.ctx, held.Source, secretstore.ReadOptions{IncludeDeleted: true})
 	switch {
 	case err == nil:
 		return "", checkValueFor(secretType, value)

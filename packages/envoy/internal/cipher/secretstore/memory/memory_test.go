@@ -43,7 +43,10 @@ func TestFailNextFailsOneCall(t *testing.T) {
 			_, err := store.Describe(ctx, prefix+"deel-api-key", secretstore.ReadOptions{})
 			return err
 		},
-		"read": func() error { _, err := store.Read(ctx, memory.Source(prefix+"deel-api-key")); return err },
+		"read": func() error {
+			_, err := store.Read(ctx, memory.Source(prefix+"deel-api-key"), secretstore.ReadOptions{})
+			return err
+		},
 	}
 	for call, f := range do {
 		if err := f(); !errors.Is(err, boom) {
@@ -64,12 +67,12 @@ func TestFailHoldsUntilCleared(t *testing.T) {
 	store := memory.New(memory.Secret{Name: prefix + "deel-api-key", Tags: map[string]string{"owner": "shared", "tier": "agent"}, Value: "v"})
 	store.Fail("read", boom)
 	for range 3 {
-		if _, err := store.Read(ctx, source); !errors.Is(err, boom) {
+		if _, err := store.Read(ctx, source, secretstore.ReadOptions{}); !errors.Is(err, boom) {
 			t.Fatalf("Read under Fail = %v, want boom", err)
 		}
 	}
 	store.Fail("read", nil)
-	if value, err := store.Read(ctx, source); err != nil || value != "v" {
+	if value, err := store.Read(ctx, source, secretstore.ReadOptions{}); err != nil || value != "v" {
 		t.Fatalf("Read after Fail(read, nil) = %q, %v; want the value", value, err)
 	}
 	if got := store.Calls("read"); got != 4 {

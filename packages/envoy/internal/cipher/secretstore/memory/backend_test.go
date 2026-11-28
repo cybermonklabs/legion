@@ -46,7 +46,7 @@ func TestTheBackendOpensItsFile(t *testing.T) {
 	if opened.Credentials != "memory secrets file" {
 		t.Fatalf("Credentials = %q, want memory secrets file", opened.Credentials)
 	}
-	if value, err := opened.Store.Read(context.Background(), memory.Source(prefix+"deel-api-key")); err != nil || value != "v" {
+	if value, err := opened.Store.Read(context.Background(), memory.Source(prefix+"deel-api-key"), secretstore.ReadOptions{}); err != nil || value != "v" {
 		t.Fatalf("the opened store reads %d bytes, %v; want the file's value", len(value), err)
 	}
 }

@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 )
 
@@ -199,7 +200,7 @@ func (m *Machine) checkProfile(ctx context.Context, mint Minter, enrollmentID, n
 	if err != nil {
 		return true, err
 	}
-	stored, err := m.Secrets.Read(ctx, source)
+	stored, err := m.Secrets.Read(ctx, source, secretstore.ReadOptions{})
 	if err != nil {
 		skippedNarrowingCheck(enrollmentID, name, "the stored value could not be read", err)
 		return false, nil

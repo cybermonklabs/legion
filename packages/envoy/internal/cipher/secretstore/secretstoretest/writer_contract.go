@@ -73,7 +73,7 @@ func readValue(t *testing.T, w secretstore.Writer, id string) string {
 	if err != nil || !ls.HasCurrentValue {
 		t.Fatalf("Describe(%s) = %+v, %v; want it with a current value", id, ls, err)
 	}
-	value, err := w.Read(ctx, ls.Source)
+	value, err := w.Read(ctx, ls.Source, secretstore.ReadOptions{})
 	if err != nil {
 		t.Fatalf("Read(%s): %v", ls.Source, err)
 	}
@@ -253,7 +253,7 @@ var writerCases = []writerCase{
 		if err != nil {
 			t.Fatalf("CurrentTags: %v", err)
 		}
-		if value, err := r.Writer.Read(ctx, heldTags.Source); err != nil || value != "first-value" {
+		if value, err := r.Writer.Read(ctx, heldTags.Source, secretstore.ReadOptions{}); err != nil || value != "first-value" {
 			t.Errorf("Read(HeldTags.Source) = %d bytes, %v; want the value", len(value), err)
 		}
 		set := map[string]string{"judge": "600"}

@@ -51,7 +51,7 @@ func TestClientWordsAnswerTheClientsFailure(t *testing.T) {
 	if _, err := broker.Describe(ctx, missing, secretstore.ReadOptions{}); err != secretstore.ErrNotFound {
 		t.Errorf("Describe of a missing secret with the broker's words = %v, want ErrNotFound itself", err)
 	}
-	if _, err := worded.Read(ctx, missing); !errors.Is(err, secretstore.ErrNotFound) || status.Code(errors.Unwrap(err)) != codes.NotFound {
+	if _, err := worded.Read(ctx, missing, secretstore.ReadOptions{}); !errors.Is(err, secretstore.ErrNotFound) || status.Code(errors.Unwrap(err)) != codes.NotFound {
 		t.Errorf("Read of a missing secret with the CLI's words = %v, want ErrNotFound printing the client's NotFound", err)
 	}
 }
@@ -89,13 +89,23 @@ func TestTheCLIsWordsChangeNoAnswerOfRead(t *testing.T) {
 		}
 	}
 	for _, id := range append(slices.Sorted(maps.Keys(secrets)), fakePrefix+"no-such-key") {
-		brokerAnswer, cliAnswer := answer(broker.Read(ctx, id)), answer(worded.Read(ctx, id))
+		brokerAnswer, cliAnswer := answer(broker.Read(ctx, id, secretstore.ReadOptions{})), answer(worded.Read(ctx, id, secretstore.ReadOptions{}))
 		if brokerAnswer != cliAnswer {
 			t.Errorf("Read %s: the broker's store answers %s and the CLI's %s, want the same", id, brokerAnswer, cliAnswer)
 		}
 	}
-	if got := answer(broker.Read(ctx, fakePrefix+"deleted-key")); got != "not found" {
+	if got := answer(broker.Read(ctx, fakePrefix+"deleted-key", secretstore.ReadOptions{})); got != "not found" {
 		t.Errorf("control: Read of a secret scheduled for deletion = %s, want not found", got)
+	}
+	// A read that asks for a secret scheduled for deletion (the CLI's retag; the broker never
+	// does) answers its value, with either wording, and leaves the broker's next read refusing it.
+	for _, store := range []gcp.Store{broker, worded} {
+		if got := answer(store.Read(ctx, fakePrefix+"deleted-key", secretstore.ReadOptions{IncludeDeleted: true})); got != "value v1" {
+			t.Errorf("Read with IncludeDeleted of a secret scheduled for deletion = %s, want its value", got)
+		}
+	}
+	if got := answer(broker.Read(ctx, fakePrefix+"deleted-key", secretstore.ReadOptions{})); got != "not found" {
+		t.Errorf("Read of a secret scheduled for deletion after an IncludeDeleted read = %s, want not found still", got)
 	}
 
 	held := fakePrefix + "held-key"
@@ -108,7 +118,7 @@ func TestTheCLIsWordsChangeNoAnswerOfRead(t *testing.T) {
 	if _, err := deniedBroker.List(ctx, fakePrefix+"held", secretstore.ReadOptions{}); errors.As(err, &one) {
 		t.Errorf("List with the broker's words = %v, want no SecretFailure", err)
 	}
-	if _, err := worded.Read(ctx, fakePrefix+"binary-key"); err == nil || err.Error() != "its value is not a non-empty UTF-8 string" {
+	if _, err := worded.Read(ctx, fakePrefix+"binary-key", secretstore.ReadOptions{}); err == nil || err.Error() != "its value is not a non-empty UTF-8 string" {
 		t.Errorf("Read of a value that is not UTF-8 with the CLI's words = %v, want the CLI's words", err)
 	}
 }

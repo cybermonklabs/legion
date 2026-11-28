@@ -45,7 +45,7 @@ func TestClientWordsAnswerTheClientsFailure(t *testing.T) {
 	calls := func(s aws.Store) map[string]error {
 		_, listErr := s.List(ctx, "example/agent-secrets/", secretstore.ReadOptions{})
 		_, describeErr := s.Describe(ctx, id, secretstore.ReadOptions{})
-		_, readErr := s.Read(ctx, id)
+		_, readErr := s.Read(ctx, id, secretstore.ReadOptions{})
 		return map[string]error{"List": listErr, "Describe": describeErr, "Read": readErr}
 	}
 	client := aws.Store{Client: failingCalls{awstest.NewLocal(), worded}, KeyARN: awstest.KeyARN, Words: secretstore.ClientWords{}}
@@ -80,11 +80,11 @@ func TestClientWordsAnswerTheClientsFailure(t *testing.T) {
 func TestClientWordsWordAValueThatIsNotText(t *testing.T) {
 	const source = "arn:aws:secretsmanager:us-east-1:1:secret:binary"
 	binary := binaryValue{awstest.NewLocal()}
-	_, err := (aws.Store{Client: binary, KeyARN: awstest.KeyARN, Words: secretstore.ClientWords{}}).Read(context.Background(), source)
+	_, err := (aws.Store{Client: binary, KeyARN: awstest.KeyARN, Words: secretstore.ClientWords{}}).Read(context.Background(), source, secretstore.ReadOptions{})
 	if !errors.Is(err, secretstore.ErrValueNotText) || err.Error() != "its value is not a non-empty string" {
 		t.Errorf("Read of a binary value with the CLI's words = %v, want ErrValueNotText in the CLI's words", err)
 	}
-	_, err = (aws.Store{Client: binary, KeyARN: awstest.KeyARN}).Read(context.Background(), source)
+	_, err = (aws.Store{Client: binary, KeyARN: awstest.KeyARN}).Read(context.Background(), source, secretstore.ReadOptions{})
 	if !errors.Is(err, secretstore.ErrValueNotText) || !strings.Contains(err.Error(), source) {
 		t.Errorf("Read of a binary value with the broker's words = %v, want ErrValueNotText naming the secret", err)
 	}

@@ -127,7 +127,7 @@ func listed(t *testing.T, r StoreRig, opts secretstore.ReadOptions, slugs ...str
 // read is the value the store answers for source, failing t on an error.
 func read(t *testing.T, r StoreRig, source string) string {
 	t.Helper()
-	value, err := r.Store.Read(context.Background(), source)
+	value, err := r.Store.Read(context.Background(), source, secretstore.ReadOptions{})
 	if err != nil {
 		t.Fatalf("Read(%s): %v", source, err)
 	}
@@ -204,7 +204,7 @@ var storeCases = []storeCase{
 		if ls, err := r.Store.Describe(ctx, id, secretstore.ReadOptions{}); !errors.Is(err, secretstore.ErrNotFound) {
 			t.Errorf("Describe(%s) = %+v, %v; want ErrNotFound for a secret scheduled for deletion", id, ls, err)
 		}
-		if _, err := r.Store.Read(ctx, deleted.Source); !errors.Is(err, secretstore.ErrNotFound) {
+		if _, err := r.Store.Read(ctx, deleted.Source, secretstore.ReadOptions{}); !errors.Is(err, secretstore.ErrNotFound) {
 			t.Errorf("Read(%s) = %v; want ErrNotFound for a secret scheduled for deletion", deleted.Source, err)
 		}
 	}},
@@ -214,7 +214,7 @@ var storeCases = []storeCase{
 		if ls.HasCurrentValue || ls.Version != "" {
 			t.Errorf("%s: HasCurrentValue %t, Version %q; want no value and no version", ls.ID, ls.HasCurrentValue, ls.Version)
 		}
-		if _, err := r.Store.Read(context.Background(), ls.Source); !errors.Is(err, secretstore.ErrNotFound) {
+		if _, err := r.Store.Read(context.Background(), ls.Source, secretstore.ReadOptions{}); !errors.Is(err, secretstore.ErrNotFound) {
 			t.Errorf("Read(%s) = %v; want ErrNotFound for a secret with no value", ls.Source, err)
 		}
 	}},
@@ -240,7 +240,7 @@ var storeCases = []storeCase{
 		source := listed(t, r, secretstore.ReadOptions{}, "removed-key")[r.Prefix+"removed-key"].Source
 		r.Remove(t, "removed-key")
 		settle(t, "Read("+source+") to answer ErrNotFound once it is removed", func() (error, bool) {
-			_, err := r.Store.Read(context.Background(), source)
+			_, err := r.Store.Read(context.Background(), source, secretstore.ReadOptions{})
 			return err, errors.Is(err, secretstore.ErrNotFound)
 		})
 	}},
@@ -251,7 +251,7 @@ var storeCases = []storeCase{
 		first := listed(t, r, secretstore.ReadOptions{}, "deel-api-key")[id]
 		r.Put(t, fixture("deel-api-key", "second-value"))
 		settle(t, "Read("+first.Source+") to answer the new value", func() (int, bool) {
-			value, err := r.Store.Read(ctx, first.Source)
+			value, err := r.Store.Read(ctx, first.Source, secretstore.ReadOptions{})
 			return len(value), err == nil && value == "second-value"
 		})
 		second, err := r.Store.Describe(ctx, id, secretstore.ReadOptions{})

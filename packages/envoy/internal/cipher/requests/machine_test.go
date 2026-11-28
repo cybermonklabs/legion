@@ -979,10 +979,10 @@ type gatedReader struct {
 	gate    chan struct{}
 }
 
-func (g gatedReader) Read(ctx context.Context, source string) (string, error) {
+func (g gatedReader) Read(ctx context.Context, source string, _ secretstore.ReadOptions) (string, error) {
 	g.entered <- struct{}{}
 	<-g.gate
-	return g.Reader.Read(ctx, source)
+	return g.Reader.Read(ctx, source, secretstore.ReadOptions{})
 }
 
 // awaitEntered waits for one announcement on entered, failing t after five seconds.

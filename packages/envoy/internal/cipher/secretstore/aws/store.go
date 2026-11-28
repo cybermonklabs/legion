@@ -299,8 +299,10 @@ func (a Store) onKey(kmsKeyID string, keys *keyIdentifiers) func(context.Context
 // is no longer readable - and must not be the broker's own 500. InvalidRequestException is that
 // state: GetSecretValue's other refusals name the request itself (InvalidParameterException) or the
 // key (DecryptionFailure), and this one is the only request state a caller can reach. A value that
-// is no non-empty SecretString - one stored as SecretBinary - wraps ErrValueNotText.
-func (a Store) Read(ctx context.Context, source string) (string, error) {
+// is no non-empty SecretString - one stored as SecretBinary - wraps ErrValueNotText. Since
+// Secrets Manager serves no value of a secret scheduled for deletion, ReadOptions change nothing
+// here: an IncludeDeleted read is refused the same way.
+func (a Store) Read(ctx context.Context, source string, _ secretstore.ReadOptions) (string, error) {
 	out, err := a.Client.GetSecretValue(ctx, &secretsmanager.GetSecretValueInput{SecretId: aws.String(source)})
 	var notFound *types.ResourceNotFoundException
 	var deleting *types.InvalidRequestException

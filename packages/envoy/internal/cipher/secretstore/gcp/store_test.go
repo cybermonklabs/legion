@@ -183,22 +183,22 @@ func TestGCPDescribeAndRead(t *testing.T) {
 			t.Fatalf("Describe(%s) = %v, want ErrNotFound", name, err)
 		}
 	}
-	if v, err := store.Read(ctx, fakePrefix+"served"); err != nil || v != "hello" {
+	if v, err := store.Read(ctx, fakePrefix+"served", secretstore.ReadOptions{}); err != nil || v != "hello" {
 		t.Fatalf("Read(served) = %q, %v", strings.ReplaceAll(v, "hello", "[ok]"), err)
 	}
-	if _, err := store.Read(ctx, fakePrefix+"missing"); !errors.Is(err, secretstore.ErrNotFound) {
+	if _, err := store.Read(ctx, fakePrefix+"missing", secretstore.ReadOptions{}); !errors.Is(err, secretstore.ErrNotFound) {
 		t.Fatalf("Read(missing) = %v, want ErrNotFound", err)
 	}
-	if _, err := store.Read(ctx, fakePrefix+"disabled"); !errors.Is(err, secretstore.ErrNotFound) {
+	if _, err := store.Read(ctx, fakePrefix+"disabled", secretstore.ReadOptions{}); !errors.Is(err, secretstore.ErrNotFound) {
 		t.Fatalf("Read(disabled) = %v, want ErrNotFound (FAILED_PRECONDITION)", err)
 	}
 	// Secret Manager would still answer its value; the store refuses it as Secrets Manager refuses
 	// a secret in its recovery window, so a grant made before the delete reads nothing after it.
-	if _, err := store.Read(ctx, fakePrefix+"expiring"); !errors.Is(err, secretstore.ErrNotFound) {
+	if _, err := store.Read(ctx, fakePrefix+"expiring", secretstore.ReadOptions{}); !errors.Is(err, secretstore.ErrNotFound) {
 		t.Fatalf("Read(expiring) = %v, want ErrNotFound: a secret scheduled for deletion is not readable", err)
 	}
 	for _, name := range []string{"empty", "binary"} {
-		_, err := store.Read(ctx, fakePrefix+name)
+		_, err := store.Read(ctx, fakePrefix+name, secretstore.ReadOptions{})
 		if !errors.Is(err, secretstore.ErrValueNotText) || errors.Is(err, secretstore.ErrNotFound) || !strings.Contains(err.Error(), "non-empty UTF-8") || strings.Contains(err.Error(), "\xff") {
 			t.Fatalf("Read(%s) = %v; want ErrValueNotText, naming the rule and never the bytes", name, err)
 		}
@@ -308,7 +308,7 @@ func TestGCPReadQuotaCost(t *testing.T) {
 	if got := cost(func() error { _, err := store.Describe(ctx, fakePrefix+"a", secretstore.ReadOptions{}); return err }); got != 2 {
 		t.Fatalf("Describe cost %d reads, want 2", got)
 	}
-	if got := cost(func() error { _, err := store.Read(ctx, fakePrefix+"a"); return err }); got != 1 {
+	if got := cost(func() error { _, err := store.Read(ctx, fakePrefix+"a", secretstore.ReadOptions{}); return err }); got != 1 {
 		t.Fatalf("Read cost %d reads, want 1 (its value access is the separate quota)", got)
 	}
 }
@@ -340,7 +340,7 @@ func TestGCPReadChecksDeletionOncePerWindow(t *testing.T) {
 	now := time.Date(2026, 10, 17, 0, 0, 0, 0, time.UTC)
 	gcp.SetClockForTest(store, func() time.Time { return now })
 	ctx := context.Background()
-	read := func() error { _, err := store.Read(ctx, fakePrefix+"a"); return err }
+	read := func() error { _, err := store.Read(ctx, fakePrefix+"a", secretstore.ReadOptions{}); return err }
 	if err := read(); err != nil {
 		t.Fatal(err)
 	}
@@ -376,7 +376,7 @@ func TestGCPReadCachesARefusalAndCoalescesConcurrentChecks(t *testing.T) {
 	ctx := context.Background()
 	before := f.Reads()
 	for range 5 {
-		if _, err := store.Read(ctx, fakePrefix+"gone"); !errors.Is(err, secretstore.ErrNotFound) {
+		if _, err := store.Read(ctx, fakePrefix+"gone", secretstore.ReadOptions{}); !errors.Is(err, secretstore.ErrNotFound) {
 			t.Fatalf("Read(gone) = %v, want ErrNotFound", err)
 		}
 	}
@@ -387,7 +387,7 @@ func TestGCPReadCachesARefusalAndCoalescesConcurrentChecks(t *testing.T) {
 	var wg sync.WaitGroup
 	for range 8 {
 		wg.Go(func() {
-			if _, err := store.Read(ctx, fakePrefix+"cold"); err != nil {
+			if _, err := store.Read(ctx, fakePrefix+"cold", secretstore.ReadOptions{}); err != nil {
 				t.Error(err)
 			}
 		})
@@ -422,7 +422,7 @@ func TestGCPBoundsItsRetriesAndKeepsAKeyFailureAnError(t *testing.T) {
 	if calls != gcp.MetadataAttemptsForTest {
 		t.Fatalf("GetSecret calls = %d, want %d", calls, gcp.MetadataAttemptsForTest)
 	}
-	if _, err := store.Read(context.Background(), fakePrefix+"broken"); err == nil || errors.Is(err, secretstore.ErrNotFound) {
+	if _, err := store.Read(context.Background(), fakePrefix+"broken", secretstore.ReadOptions{}); err == nil || errors.Is(err, secretstore.ErrNotFound) {
 		t.Fatalf("Read of an enabled version that answers FAILED_PRECONDITION = %v; want a logged error, not ErrNotFound", err)
 	}
 }
@@ -435,10 +435,10 @@ func TestGCPReadDoesNotCacheAFailedCheck(t *testing.T) {
 	f.Unavailable = map[string]int{"GetSecret": gcp.MetadataAttemptsForTest}
 	store := gcp.New(gcptest.Start(t, f), fakeKey)
 	ctx := context.Background()
-	if _, err := store.Read(ctx, fakePrefix+"a"); err == nil || errors.Is(err, secretstore.ErrNotFound) {
+	if _, err := store.Read(ctx, fakePrefix+"a", secretstore.ReadOptions{}); err == nil || errors.Is(err, secretstore.ErrNotFound) {
 		t.Fatalf("first Read through an outage = %v, want its error", err)
 	}
-	if v, err := store.Read(ctx, fakePrefix+"a"); err != nil || v != "v" {
+	if v, err := store.Read(ctx, fakePrefix+"a", secretstore.ReadOptions{}); err != nil || v != "v" {
 		t.Fatalf("second Read = %q, %v; want a fresh check that succeeds", v, err)
 	}
 }
@@ -451,7 +451,7 @@ func TestGCPReadCachesADisabledVersionsVerdict(t *testing.T) {
 	f := gcptest.NewFake(map[string]gcptest.Stored{fakePrefix + "off": off})
 	store := gcp.New(gcptest.Start(t, f), fakeKey)
 	for range 5 {
-		if _, err := store.Read(context.Background(), fakePrefix+"off"); !errors.Is(err, secretstore.ErrNotFound) {
+		if _, err := store.Read(context.Background(), fakePrefix+"off", secretstore.ReadOptions{}); !errors.Is(err, secretstore.ErrNotFound) {
 			t.Fatalf("Read(off) = %v, want ErrNotFound", err)
 		}
 	}

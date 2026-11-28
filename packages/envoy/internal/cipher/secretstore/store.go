@@ -76,15 +76,19 @@ var DefaultRereadBudget = ratelimit.Limit{Every: 250 * time.Millisecond, Burst: 
 // Reader answers a granted secret's value: what releasing a grant needs, and nothing more.
 type Reader interface {
 	// Read answers the current value of the secret source names (Listing.Source): ErrNotFound
-	// for one the store no longer holds, one scheduled for deletion or one with no current value,
-	// and an error wrapping ErrValueNotText for a current value that is not text.
-	Read(ctx context.Context, source string) (string, error)
+	// for one the store no longer holds, one with no current value and, unless opts.IncludeDeleted
+	// asks for it where the store's service still serves one, one scheduled for deletion; and an
+	// error wrapping ErrValueNotText for a current value that is not text. The broker sets no
+	// option; the agent-secrets CLI's retag reads with IncludeDeleted, as main's did.
+	Read(ctx context.Context, source string, opts ReadOptions) (string, error)
 }
 
-// ReadOptions asks List and Describe for more than the policy reads. The broker sets neither; the
-// agent-secrets CLI's list and show do.
+// ReadOptions asks List, Describe and Read for more than the policy reads. The broker sets
+// neither; the agent-secrets CLI's list, show and retag do.
 type ReadOptions struct {
-	// IncludeDeleted also answers a secret scheduled for deletion, with Listing.Deleted set.
+	// IncludeDeleted also answers a secret scheduled for deletion, with Listing.Deleted set, and
+	// Read its value where the store's service still serves one (Secret Manager does until the
+	// secret's expire_time; Secrets Manager refuses one in its recovery window).
 	IncludeDeleted bool
 	// Versions fills Listing.Versions, which may cost a call of its own per secret.
 	Versions bool

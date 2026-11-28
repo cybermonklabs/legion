@@ -358,24 +358,30 @@ func (g Store) onKey(keyVersion string) bool {
 // (FAILED_PRECONDITION), all the same answer to the caller: the secret is not readable. The value
 // must be non-empty UTF-8, since the broker injects it into an environment, and one that is not is
 // refused as ErrValueNotText; an error names the secret and never the bytes. The broker's store
-// and the CLI's take this one path; Words changes only how its failures read.
-func (g Store) Read(ctx context.Context, source string) (string, error) {
+// and the CLI's take this one path; Words changes only how its failures read. opts.IncludeDeleted,
+// which the broker never sets and the CLI's retag does, skips the GetSecret that refuses a secret
+// scheduled for deletion, so the read is AccessSecretVersion's alone, as main's CLI made it: Secret
+// Manager serves such a secret's value until its expire_time. No verdict of that read is held, so
+// the broker's held verdicts stay its own.
+func (g Store) Read(ctx context.Context, source string, opts secretstore.ReadOptions) (string, error) {
 	words := g.words()
-	if err := g.held.verdict(source, func() error {
-		secret, err := g.Client.GetSecret(ctx, &secretmanagerpb.GetSecretRequest{Name: source})
-		switch status.Code(err) {
-		case codes.OK:
-			if secret.GetExpireTime() != nil {
-				return secretstore.ErrNotFound
+	if !opts.IncludeDeleted {
+		if err := g.held.verdict(source, func() error {
+			secret, err := g.Client.GetSecret(ctx, &secretmanagerpb.GetSecretRequest{Name: source})
+			switch status.Code(err) {
+			case codes.OK:
+				if secret.GetExpireTime() != nil {
+					return secretstore.ErrNotFound
+				}
+				return nil
+			case codes.NotFound:
+				return words.Missing(err)
+			default:
+				return words.Failed("secret manager "+source, err)
 			}
-			return nil
-		case codes.NotFound:
-			return words.Missing(err)
-		default:
-			return words.Failed("secret manager "+source, err)
+		}); err != nil {
+			return "", err
 		}
-	}); err != nil {
-		return "", err
 	}
 	latest := source + "/versions/" + gcpLatest
 	out, err := g.Client.AccessSecretVersion(ctx, &secretmanagerpb.AccessSecretVersionRequest{Name: latest})

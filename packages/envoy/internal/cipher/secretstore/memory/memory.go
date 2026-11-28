@@ -225,8 +225,8 @@ func (s *Store) Describe(_ context.Context, id string, opts secretstore.ReadOpti
 }
 
 // Read answers the value of the secret source names: ErrNotFound for a source no memory secret has,
-// one scheduled for deletion and one with no value.
-func (s *Store) Read(_ context.Context, source string) (string, error) {
+// one with no value and, unless opts.IncludeDeleted asks for it, one scheduled for deletion.
+func (s *Store) Read(_ context.Context, source string, opts secretstore.ReadOptions) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.begin("read"); err != nil {
@@ -237,7 +237,7 @@ func (s *Store) Read(_ context.Context, source string) (string, error) {
 		return "", secretstore.ErrNotFound
 	}
 	secret, held := s.secrets[id]
-	if !held || secret.DeletedAt != nil || secret.Value == "" {
+	if !held || secret.DeletedAt != nil && !opts.IncludeDeleted || secret.Value == "" {
 		return "", secretstore.ErrNotFound
 	}
 	return secret.Value, nil

@@ -58,9 +58,9 @@ func (f Failing) Describe(ctx context.Context, id string, opts secretstore.ReadO
 	return f.Store.Describe(ctx, id, opts)
 }
 
-func (f Failing) Read(ctx context.Context, source string) (string, error) {
+func (f Failing) Read(ctx context.Context, source string, opts secretstore.ReadOptions) (string, error) {
 	if f.ReadErr != nil {
 		return "", f.ReadErr
 	}
-	return f.Store.Read(ctx, source)
+	return f.Store.Read(ctx, source, secretstore.ReadOptions{})
 }

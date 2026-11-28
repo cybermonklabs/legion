@@ -112,12 +112,12 @@ func (s *refStore) Describe(_ context.Context, id string, opts secretstore.ReadO
 	return ls, nil
 }
 
-func (s *refStore) Read(_ context.Context, source string) (string, error) {
+func (s *refStore) Read(_ context.Context, source string, opts secretstore.ReadOptions) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	_, id, _ := strings.Cut(source, ":")
 	held, ok := s.held[id]
-	if !ok || held.Value == "" || held.Deleted && s.mutant != "reads-deleted" {
+	if !ok || held.Value == "" || held.Deleted && !opts.IncludeDeleted && s.mutant != "reads-deleted" {
 		return "", secretstore.ErrNotFound
 	}
 	return held.Value, nil

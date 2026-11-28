@@ -39,11 +39,11 @@ type failingSecretRead struct {
 	err    error
 }
 
-func (f failingSecretRead) Read(ctx context.Context, source string) (string, error) {
+func (f failingSecretRead) Read(ctx context.Context, source string, _ secretstore.ReadOptions) (string, error) {
 	if source == f.source {
 		return "", f.err
 	}
-	return f.Reader.Read(ctx, source)
+	return f.Reader.Read(ctx, source, secretstore.ReadOptions{})
 }
 
 // storeSourceOf is the Secrets Manager source name the broker reads name's stored value with,

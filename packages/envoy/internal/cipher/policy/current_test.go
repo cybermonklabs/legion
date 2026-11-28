@@ -360,7 +360,7 @@ func (s *abandonedRead) release() {
 	s.holding = false
 }
 
-func (s *abandonedRead) Read(ctx context.Context, source string) (string, error) {
+func (s *abandonedRead) Read(ctx context.Context, source string, _ secretstore.ReadOptions) (string, error) {
 	s.mu.Lock()
 	held := s.holding && s.pass == 0
 	if s.holding && s.pass > 0 {
@@ -371,7 +371,7 @@ func (s *abandonedRead) Read(ctx context.Context, source string) (string, error)
 		<-ctx.Done()
 		return "", ctx.Err()
 	}
-	return s.Store.Read(ctx, source)
+	return s.Store.Read(ctx, source, secretstore.ReadOptions{})
 }
 
 // TestAReloadWhoseContextEndsDuringItsValueReadsRecordsTheReadsItFinished: a reload whose context

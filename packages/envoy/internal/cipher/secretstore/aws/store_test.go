@@ -117,7 +117,7 @@ func TestAWSListingIsUnfilledOnlyForATaggedSecretWithNoVersion(t *testing.T) {
 
 func TestAWSReadReturnsErrNotFoundOnResourceNotFoundException(t *testing.T) {
 	r := awsstore.Store{Client: stubSMAPI{err: &types.ResourceNotFoundException{}}}
-	_, err := r.Read(context.Background(), "arn:aws:secretsmanager:us-east-1:1:secret:missing")
+	_, err := r.Read(context.Background(), "arn:aws:secretsmanager:us-east-1:1:secret:missing", secretstore.ReadOptions{})
 	if !errors.Is(err, secretstore.ErrNotFound) {
 		t.Fatalf("expected ErrNotFound, got %v", err)
 	}
@@ -129,11 +129,11 @@ func TestAWSReadReturnsErrNotFoundOnResourceNotFoundException(t *testing.T) {
 // and from a Local holding such a secret.
 func TestAWSReadReturnsErrNotFoundForASecretScheduledForDeletion(t *testing.T) {
 	scheduled := &types.InvalidRequestException{Message: aws.String("You can't perform this operation on the secret because it was marked for deletion.")}
-	if _, err := (awsstore.Store{Client: stubSMAPI{err: scheduled}}).Read(context.Background(), "arn:aws:secretsmanager:us-east-1:1:secret:deleting"); !errors.Is(err, secretstore.ErrNotFound) {
+	if _, err := (awsstore.Store{Client: stubSMAPI{err: scheduled}}).Read(context.Background(), "arn:aws:secretsmanager:us-east-1:1:secret:deleting", secretstore.ReadOptions{}); !errors.Is(err, secretstore.ErrNotFound) {
 		t.Fatalf("Read(InvalidRequestException) = %v, want ErrNotFound", err)
 	}
 	deleting := awstest.LocalSecret{Name: "dev/agent-secrets/deleting", Value: "v", DeletedAt: new(time.Date(2026, 10, 12, 0, 0, 0, 0, time.UTC))}
-	if v, err := (awsstore.Store{Client: awstest.NewLocal(deleting)}).Read(context.Background(), deleting.Name); !errors.Is(err, secretstore.ErrNotFound) || v != "" {
+	if v, err := (awsstore.Store{Client: awstest.NewLocal(deleting)}).Read(context.Background(), deleting.Name, secretstore.ReadOptions{}); !errors.Is(err, secretstore.ErrNotFound) || v != "" {
 		t.Fatalf("Read(a Local secret scheduled for deletion) = %q, %v; want ErrNotFound and no value", v, err)
 	}
 }
@@ -163,7 +163,7 @@ func TestAWSReadOfAValueThatIsNotTextIsErrValueNotText(t *testing.T) {
 		"binary": {SecretBinary: []byte{0xff, 0x00}},
 		"empty":  {SecretString: aws.String("")},
 	} {
-		_, err := (awsstore.Store{Client: stubSMAPI{out: out}}).Read(context.Background(), "arn:aws:secretsmanager:us-east-1:1:secret:"+name)
+		_, err := (awsstore.Store{Client: stubSMAPI{out: out}}).Read(context.Background(), "arn:aws:secretsmanager:us-east-1:1:secret:"+name, secretstore.ReadOptions{})
 		if !errors.Is(err, secretstore.ErrValueNotText) || errors.Is(err, secretstore.ErrNotFound) || strings.Contains(err.Error(), "\xff") {
 			t.Fatalf("Read(a %s value) = %v; want ErrValueNotText, never quoting the bytes", name, err)
 		}
@@ -174,7 +174,7 @@ func TestAWSReadWrapsGenericErrorInsteadOfMappingToErrNotFound(t *testing.T) {
 	boom := errors.New("boom")
 	r := awsstore.Store{Client: stubSMAPI{err: boom}}
 	source := "arn:aws:secretsmanager:us-east-1:1:secret:present"
-	_, err := r.Read(context.Background(), source)
+	_, err := r.Read(context.Background(), source, secretstore.ReadOptions{})
 	if errors.Is(err, secretstore.ErrNotFound) {
 		t.Fatalf("a generic error must not be mapped to ErrNotFound, got %v", err)
 	}

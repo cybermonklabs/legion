@@ -356,7 +356,7 @@ type abandoningReader struct {
 	cancel context.CancelFunc
 }
 
-func (r abandoningReader) Read(ctx context.Context, _ string) (string, error) {
+func (r abandoningReader) Read(ctx context.Context, _ string, _ secretstore.ReadOptions) (string, error) {
 	r.cancel()
 	return "", fmt.Errorf("operation error Secrets Manager: GetSecretValue, %w", ctx.Err())
 }

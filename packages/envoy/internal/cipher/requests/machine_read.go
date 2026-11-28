@@ -795,7 +795,7 @@ func (m *Machine) release(ctx context.Context, g requestedSecret, served policy.
 		return secrets.Minted{}, mintedFrom{}, err
 	}
 	if !minted {
-		stored, err := m.Secrets.Read(ctx, source)
+		stored, err := m.Secrets.Read(ctx, source, secretstore.ReadOptions{})
 		if err != nil {
 			return secrets.Minted{}, mintedFrom{}, err
 		}
@@ -819,7 +819,7 @@ func (m *Machine) release(ctx context.Context, g requestedSecret, served policy.
 	// The version the policy lists for the value this release reads, which a refusal of that
 	// value below is keyed on: a load that lists a newer one meanwhile decodes that one itself.
 	version := m.Policy.Get().ValueVersion(g.name)
-	value, err := m.Secrets.Read(ctx, source)
+	value, err := m.Secrets.Read(ctx, source, secretstore.ReadOptions{})
 	if err != nil {
 		return secrets.Minted{}, mintedFrom{}, err
 	}

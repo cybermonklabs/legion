@@ -70,10 +70,10 @@ func (a arnSourced) Describe(ctx context.Context, id string, opts secretstore.Re
 	return ls, err
 }
 
-func (a arnSourced) Read(ctx context.Context, source string) (string, error) {
+func (a arnSourced) Read(ctx context.Context, source string, _ secretstore.ReadOptions) (string, error) {
 	id, ok := strings.CutPrefix(source, localARN)
 	if !ok {
 		return "", secretstore.ErrNotFound
 	}
-	return a.Store.Read(ctx, memory.Source(id))
+	return a.Store.Read(ctx, memory.Source(id), secretstore.ReadOptions{})
 }

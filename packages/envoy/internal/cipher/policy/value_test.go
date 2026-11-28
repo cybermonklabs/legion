@@ -31,14 +31,14 @@ type refusingReads struct {
 	refusing bool
 }
 
-func (r *refusingReads) Read(ctx context.Context, source string) (string, error) {
+func (r *refusingReads) Read(ctx context.Context, source string, _ secretstore.ReadOptions) (string, error) {
 	r.mu.Lock()
 	refusing := r.refusing
 	r.mu.Unlock()
 	if refusing {
 		return "", fmt.Errorf("read %s: %w", source, errReadRefused)
 	}
-	return r.Store.Read(ctx, source)
+	return r.Store.Read(ctx, source, secretstore.ReadOptions{})
 }
 
 func (r *refusingReads) refuse(refusing bool) {
@@ -424,8 +424,8 @@ func bootThrough(t *testing.T, store secretstore.Store) (*policy.Current, *metri
 // answers a secret whose value was stored as binary alone (secretstore.ErrValueNotText).
 type notText struct{ secretstore.Store }
 
-func (n notText) Read(ctx context.Context, source string) (string, error) {
-	if _, err := n.Store.Read(ctx, source); err != nil {
+func (n notText) Read(ctx context.Context, source string, _ secretstore.ReadOptions) (string, error) {
+	if _, err := n.Store.Read(ctx, source, secretstore.ReadOptions{}); err != nil {
 		return "", err
 	}
 	return "", fmt.Errorf("read %s: %w", source, secretstore.ErrValueNotText)
@@ -480,13 +480,13 @@ func (s *stalledRead) stall() (entered <-chan struct{}, release chan<- struct{})
 	return s.entered, s.released
 }
 
-func (s *stalledRead) Read(ctx context.Context, source string) (string, error) {
+func (s *stalledRead) Read(ctx context.Context, source string, _ secretstore.ReadOptions) (string, error) {
 	s.mu.Lock()
 	entered, released := s.entered, s.released
 	s.entered, s.released = nil, nil
 	s.mu.Unlock()
 	if entered == nil {
-		return s.Store.Read(ctx, source)
+		return s.Store.Read(ctx, source, secretstore.ReadOptions{})
 	}
 	close(entered)
 	<-released
@@ -564,7 +564,7 @@ func (s *lockedOutRead) holdList() (entered <-chan struct{}, release chan<- stru
 	return s.listEntered, s.listRelease
 }
 
-func (s *lockedOutRead) Read(ctx context.Context, source string) (string, error) {
+func (s *lockedOutRead) Read(ctx context.Context, source string, _ secretstore.ReadOptions) (string, error) {
 	s.mu.Lock()
 	entered, released := s.readEntered, s.readRelease
 	s.readEntered, s.readRelease = nil, nil
@@ -573,7 +573,7 @@ func (s *lockedOutRead) Read(ctx context.Context, source string) (string, error)
 		close(entered)
 		<-released
 	}
-	return s.Store.Read(ctx, source)
+	return s.Store.Read(ctx, source, secretstore.ReadOptions{})
 }
 
 func (s *lockedOutRead) List(ctx context.Context, prefix string, opts secretstore.ReadOptions) ([]secretstore.Listing, error) {
