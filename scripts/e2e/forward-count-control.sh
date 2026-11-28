@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
-# The live control of the count of returns from the retro and the merge (C7 of
-# the forward-only design, check `c-forward-count-control`). It drives
+# Test the count of returns from the retro and the merge (check `c-forward-count-control`). It drives
 # packages/daemon/internal/daemon/forward_count_live_test.go, which this script builds with
 # `-tags e2e`: nine issues in three projects (ACME, DECOY, CLEAR) walk through three real daemons
 # over one real Dispatch, each return is the role's own `request_backward_move` through the
@@ -12,8 +11,8 @@
 #   LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
 #     bash scripts/e2e/forward-count-control.sh [--control unread|no-failure|blocked|captured]
 #
-# It passes only on the eight issue lines of C7's table and the summary lines beside them, each
-# matched whole (`grep -x`). The program writes each line, so this script's own echo of a line
+# It checks the eight issue lines and their project summaries, matched whole (`grep -x`).
+# The program writes each line, so this script's own echo of a line
 # cannot match it.
 #
 # Its four controls, each of which bites on its own line and leaves every other line standing:
@@ -45,8 +44,16 @@ control=""
 while [ "$#" -gt 0 ]; do
   case $1 in
     --control)
-      control=${2:-}
-      shift 2 || true
+      if [ "$#" -lt 2 ] || [[ -z $2 || $2 == --* ]]; then
+        echo "$usage" >&2
+        exit 2
+      fi
+      control=$2
+      shift 2
+      ;;
+    --control=)
+      echo "$usage" >&2
+      exit 2
       ;;
     --control=*) control=${1#--control=} && shift ;;
     -h | --help)
@@ -80,11 +87,14 @@ mkdir -p "$evidence"
 # `unread` changes no part of the run: it is this script's own control over the readings.
 driver_control=$control
 [ "$driver_control" != unread ] || driver_control=""
-status=0
+set +e
 (
+  set -e
   export FORWARD_COUNT_CONTROL="$driver_control"
   live_daemon_proof 'forward count control' forward-count TestForwardCountControlEventsLive "$evidence" 50m
-) || status=$?
+)
+status=$?
+set -e
 if [ "$status" -ne 0 ]; then
   echo "FAIL the run: the driver exited $status; see $evidence/proof.log and $evidence/daemon.log" >&2
   exit "$status"

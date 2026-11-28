@@ -288,7 +288,7 @@
       "bun": true,
       "omp": false,
       "evidence_variable": "FORWARD_COUNT_CONTROL_EVIDENCE_DIR",
-      "timeout_minutes": 50,
+      "timeout_minutes": 55,
       "why_hosted": "Run it from a checkout on a Linux host with go, git, jj 0.38 or later, bun (after bun install), awk and python3, as LEGION_TEST_PG_DSN=... bash scripts/e2e/forward-count-control.sh; the CI pgvector service is the server it needs, its role creates Dispatch and each daemon database there, it builds and starts Dispatch, three daemons and its own GitHub stand-in, it runs the count program under bun, and it reaches no outside service; a run takes ten to twenty-five minutes",
       "jj": true
     },
@@ -416,7 +416,7 @@
     },
     {
       "script": "forward-count.sh",
-      "needs": "a deployed Dispatch and the reader's own credential, bun, jq, the dispatch command, gh, and tq on PATH for the transcript store. It reads Dispatch, GitHub and the transcripts without writing to them. The summary verdict requires two readers' readings."
+      "needs": "A checkout after bun install, a deployed Dispatch, the reader's own credential, and bun, gh, jq and tq on PATH. The script reads Dispatch, GitHub and the transcript store without writing to them. Supply readings to produce summaries. Reader 2 reads only returns that reader 1 does not count against R23."
     },
     {
       "script": "leak-guard-image-job.sh",

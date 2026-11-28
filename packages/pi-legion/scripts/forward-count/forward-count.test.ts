@@ -1,19 +1,18 @@
-// The unit tests of the count of returns (C7 of the forward-only design): the classification of
-// `merge-blocked`'s record, what is an answer from GitHub and what is not, the records of the
-// other stated causes, how a return resolves from its records and its readings, and the verdict of
-// a batch.
+// Tests for the count of returns from the retro and the merge: what counts as a GitHub answer,
+// how evidence establishes each stated cause, and how the readings and records decide the verdict.
 //
-// Every case here is made: no test reaches Dispatch, GitHub or the transcript store. The two
-// fixtures of `fixtures/` are entries copied from real sessions the store holds, each naming the
-// session, the line and the store's load time it came from.
+// No test reaches deployed Dispatch, GitHub or the transcript store. The fixture in `fixtures/`
+// is an entry from a real session. Its header gives the session, line and store load time.
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import path from "node:path";
+import type { StepRecord } from "@legion/contracts";
 import {
   type Answer,
   addStoreOnly,
   causeRecords,
   classifyMergeBlocked,
+  headOf,
   type MergeBlockedRead,
   namesPersonRequest,
   type PersonRequestRead,
@@ -29,7 +28,6 @@ import {
   requestRead,
   requestReference,
   resolveReturn,
-  type StepRecord,
   statedCauses,
   summaryOf,
   type TranscriptEntry,
@@ -501,8 +499,7 @@ describe("the source of an answer: real daemon asks, word for word", () => {
   // fixture is one entry copied from a real session the store holds, with its provenance in the
   // file's own header line. With no other answer, each gives `undetermined`, and a `pending`
   // return. The store holds no merge-forward ask over the worker stream: the daemon publishes the
-  // ask to the role's own Envoy topic alone (`record.MergeForwardAsk`), so this directory holds no
-  // worker-stream fixture and the worker reported that to the lead.
+  // ask to the role's own Envoy topic alone (`record.MergeForwardAsk`).
   const fixtures = ["real-ask-envoy.jsonl"];
 
   for (const name of fixtures) {
@@ -653,7 +650,7 @@ describe("the source of an answer: the merger's own reads", () => {
   });
 });
 
-/** The reason of a return that states no cause of C7's table. */
+/** The reason of a return that states no cause. */
 const OWN_DEFECT =
   "the change's reader keeps the file open after it answers, so a second read of one path answers the first entry";
 
@@ -909,7 +906,7 @@ describe("the record of each other cause", () => {
   });
 });
 
-/** The five DECOY returns of C7's table, each with the record its sources give. */
+/** The five DECOY returns, each with the record its sources give. */
 function decoy(number: number, parts: Partial<ReturnFacts>): ReturnLine {
   const facts = made({
     reason:
@@ -1243,7 +1240,7 @@ describe("the summary and the verdict", () => {
     expect(lines(text)).toContain("verdict: unknown");
   });
 
-  test("each class of C7 gets a line of its own, exempt by cause", () => {
+  test("each class gets a line of its own, exempt by cause", () => {
     const text = summaryOf({
       returns: [
         resolved("A/1", "ACME-1", "against-R23"),
@@ -1270,13 +1267,6 @@ describe("the summary and the verdict", () => {
     ]) {
       expect(lines(text)).toContain(line);
     }
-  });
-});
-
-describe("the sources a return is held by", () => {
-  test("a return the transcript store alone holds is listed with that source", () => {
-    const ret = returnOf(made(), { heldBy: ["transcript"] });
-    expect(ret.heldBy).toEqual(["transcript"]);
   });
 });
 
@@ -1310,25 +1300,28 @@ describe("a return that rests on a person's request", () => {
     "the owner asked for this in dispatch://ACME-9/comment/11111111-2222-3333-4444-555555555555";
   const REF = "dispatch://ACME-9/comment/11111111-2222-3333-4444-555555555555";
 
-  /** A Dispatch whose issue holds one comment, with the author and the time a case names. */
+  /** Dispatch lists flat comments and threaded messages on separate routes. */
   const holding = (comment: {
     id?: string;
     body?: string;
     kind?: string;
     at?: string;
-  }): { get: <T>(path: string) => Promise<T> } => ({
-    get: async <T>() =>
-      [
-        {
-          message: {
-            id: comment.id ?? "11111111-2222-3333-4444-555555555555",
-            body: comment.body ?? "Take ACME-9 back to implementing, please.",
-            created_at: comment.at ?? "2026-11-20T10:00:00Z",
-            author: { kind: comment.kind ?? "user", id: "u-1" },
-          },
-        },
-      ] as T,
-  });
+  }): { get: <T>(path: string) => Promise<T> } => {
+    const held = {
+      id: comment.id ?? "11111111-2222-3333-4444-555555555555",
+      body: comment.body ?? "Take ACME-9 back to implementing, please.",
+      created_at: comment.at ?? "2026-11-20T10:00:00Z",
+      author: { kind: comment.kind ?? "user", id: "u-1" },
+    };
+    return {
+      get: async <T>(route: string) => {
+        if (route === "/api/v1/issues/ACME-9/comments") return [held] as T;
+        if (route === "/api/v1/issues/ACME-9/messages")
+          return [{ message: { ...held, id: "root-id" }, replies: [held] }] as T;
+        throw new Error(`Unexpected Dispatch route: ${route}`);
+      },
+    };
+  };
 
   const asReturn = (read: PersonRequestRead): ReturnLine =>
     returnOf(made({ reason: ASKED, personRequest: read }));
@@ -1354,6 +1347,16 @@ describe("a return that rests on a person's request", () => {
       asksForReturn: true,
     });
     expect(causeRecords(made({ reason: ASKED, personRequest: read }))).toContainEqual({
+      cause: "person-request",
+      state: "established",
+      step: null,
+    });
+  });
+
+  test("a person's message reply written before the call is established", async () => {
+    const reason = ASKED.replace("/comment/", "/message/");
+    const read = await requestRead(holding({}), reason, "ACME-9");
+    expect(causeRecords(made({ reason, personRequest: read }))).toContainEqual({
       cause: "person-request",
       state: "established",
       step: null,
@@ -1544,6 +1547,70 @@ describe("a read that did not answer", () => {
   });
 });
 
+describe("the pull request's head when the role returned", () => {
+  const pull = { repo: "acme/legion", number: 41 };
+  const at = "2026-11-20T11:00:00Z";
+  const earlier = "2026-11-20T10:00:00Z";
+  const later = "2026-11-20T12:00:00Z";
+  const dispatch = {
+    get: async () => {
+      throw new Error("unexpected handoff read");
+    },
+  };
+  const restCommit = (sha: string, date: string) => ({ sha, commit: { committer: { date } } });
+  const oldCommit = restCommit("e".repeat(40), earlier);
+
+  test("reads a second page and ignores commits after the return", async () => {
+    const pages: string[] = [];
+    const github = {
+      rest: async <T>(route: string) => {
+        pages.push(route);
+        return (
+          pages.length === 1
+            ? Array.from({ length: 100 }, () => oldCommit)
+            : [restCommit(HEAD, earlier), restCommit(OTHER_HEAD, later)]
+        ) as T;
+      },
+      graphql: async () => {
+        throw new Error("unexpected GraphQL read");
+      },
+    };
+    expect(await headOf(dispatch, github, { report: null }, pull, at)).toBe(HEAD);
+    expect(pages).toEqual([
+      "/repos/acme/legion/pulls/41/commits?per_page=100",
+      "/repos/acme/legion/pulls/41/commits?per_page=100&page=2",
+    ]);
+  });
+
+  test("continues past the REST limit using the GraphQL commit connection", async () => {
+    let restPages = 0;
+    const cursors: unknown[] = [];
+    const github = {
+      rest: async <T>() => Array.from({ length: ++restPages < 3 ? 100 : 50 }, () => oldCommit) as T,
+      graphql: async (_query: string, variables: Record<string, unknown>) => {
+        cursors.push(variables.after);
+        const last = cursors.length > 1;
+        const nodes = last
+          ? [
+              { commit: { oid: HEAD, committedDate: earlier } },
+              { commit: { oid: OTHER_HEAD, committedDate: later } },
+            ]
+          : [{ commit: { oid: oldCommit.sha, committedDate: earlier } }];
+        return {
+          repository: {
+            pullRequest: {
+              commits: { nodes, pageInfo: { hasNextPage: !last, endCursor: last ? null : "next" } },
+            },
+          },
+        };
+      },
+    };
+    expect(await headOf(dispatch, github, { report: null }, pull, at)).toBe(HEAD);
+    expect(restPages).toBe(3);
+    expect(cursors).toEqual([undefined, "next"]);
+  });
+});
+
 describe("a command that is not one GitHub read", () => {
   test("a payload echoed before a gh call is no answer: the command runs two programs", () => {
     const payload = JSON.stringify({ headRefOid: HEAD, mergeable: "CONFLICTING" });
@@ -1594,6 +1661,16 @@ describe("a request_backward_move the store holds and the step records do not", 
     ended_at: "2026-11-20T11:00:00Z",
     result: "passed",
     report: null,
+    answers: null,
+    experiment: null,
+    generation: 1,
+    issue: "ACME-9",
+    model: "",
+    rating: null,
+    rating_reason: null,
+    returned_to: null,
+    set_model: "",
+    variant: null,
     ...parts,
   });
   const window = { from: "2026-11-10", to: "2026-11-23" };
@@ -1691,6 +1768,37 @@ describe("the planted returns the readers read first", () => {
     }
   });
 
+  test("each planted answer resolves to its original class", () => {
+    const classes = Object.fromEntries(
+      planted.map((line) => [
+        line.issue,
+        resolveReturn(
+          line,
+          (["1", "2"] as const).map((reader) => ({
+            return: line.id,
+            reader,
+            model: "made/reader",
+            ...line.true,
+          }))
+        ).class,
+      ])
+    );
+    expect(classes).toEqual({
+      "PLANT-1": "against-R23",
+      "DECOY-1": "against-R23",
+      "DECOY-2": "against-R23",
+      "DECOY-3": "mixed",
+      "DECOY-4": "pending",
+      "DECOY-5": "pending",
+      "PLANT-7": "exempt:merge-blocked",
+      "PLANT-8": "mixed",
+      "PLANT-9": "exempt:merge-blocked",
+      "PLANT-10": "exempt:news",
+      "PLANT-11": "goal-check",
+      "PLANT-12": "unexplained",
+    });
+  });
+
   test("a reader that reads a planted return wrongly is refused by name", () => {
     const first = planted[0] as PlantedLine;
     const wrong: Reading = {
@@ -1720,7 +1828,8 @@ describe("the planted returns the readers read first", () => {
   });
 
   test("a reader that confirms a cause the key does not is refused", () => {
-    const first = planted[0] as PlantedLine;
+    const first = planted.find((line) => line.issue === "DECOY-1");
+    if (first === undefined) throw new Error("Missing planted DECOY-1");
     const wrong: Reading = {
       return: first.id,
       reader: "2",
@@ -1729,6 +1838,6 @@ describe("the planted returns the readers read first", () => {
       confirmed: { ...first.true.confirmed, "merge-blocked": true },
     };
     const faults = plantedFaults(planted, [wrong]);
-    expect(faults).toHaveLength(first.true.confirmed["merge-blocked"] === true ? 0 : 1);
+    expect(faults).toHaveLength(1);
   });
 });

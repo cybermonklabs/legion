@@ -570,7 +570,7 @@ Each item below names a script, then what it proves.
 - `forward-count.sh`
 
   reads retro and merge returns for a date window from deployed Dispatch, GitHub and the transcript store.
-  With two readers' readings, it writes a verdict for each project and for the whole window.
+  With readings, it writes a verdict for each project and for the whole window.
 
 - `plan-ratings.sh`
 
@@ -6829,7 +6829,7 @@ LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable
   bash scripts/e2e/forward-count-control.sh [--control unread|no-failure|blocked|captured]     # → "forward count control e2e: PASS …", exit 0
 ```
 
-The live control of the count of returns from the retro and the merge (C7 of the forward-only design, the check `c-forward-count-control`).
+The script tests the count of returns from the retro and the merge (check `c-forward-count-control`).
 Nine issues in three projects (`ACME`, `DECOY`, `CLEAR`) walk through three real daemons over one real Dispatch.
 Each return is the role's own `request_backward_move` through `POST /legion/v1/phase/backward`.
 The count's `collect` then reads Dispatch, the run's GitHub stand-in and the DECOY mergers' transcripts.
@@ -6847,7 +6847,7 @@ The program writes each line it judges, so the script's own echo of a line canno
 | `DECOY` | five mergers' returns: one with GitHub reading the head clear, one whose reason names a conflict against that same clear answer, one whose block GitHub answered outside `gh`, one with no answer at all, and one whose payload stands only in text the role wrote and in a delivery | `DECOY-1 against-R23`, `DECOY-2 against-R23`, `DECOY-3 mixed`, `DECOY-4 pending`, `DECOY-5 pending`, `against R23: 2`, `pending: 2`, `verdict: fail` |
 | `CLEAR` | one issue whose retro and merge pass, with no return | `last steps passed: 1`, `verdict: pass` |
 
-[`control-readings.jsonl`](../../packages/pi-legion/scripts/forward-count/control-readings.jsonl) gives the DECOY readings.
+[`control-readings.jsonl`](../../packages/pi-legion/scripts/forward-count/control-readings.jsonl) gives the ACME and DECOY readings.
 Reader 1 alone reads DECOY-1 as `merge-blocked: false` and DECOY-2 as `merge-blocked: true`.
 Readers 1 and 2 both read DECOY-3, DECOY-4 and DECOY-5 as `merge-blocked: true`.
 
@@ -6870,12 +6870,14 @@ bash scripts/e2e/forward-count.sh --from 2026-11-10 --to 2026-11-23 [--readings 
 bash scripts/e2e/forward-count.sh --from <release day> --days 14 --readings <readings.jsonl>
 ```
 
-The live count itself (the checks `c-forward-count-history` and `v-forward-count`): over a window of days and the projects a Legion daemon runs, it collects every return of a retro or a merge, reads each one's reason, records and answers, and resolves them with the readers' readings.
+The script collects returns from the retro and the merge within a date window, across the projects a Legion daemon runs (checks `c-forward-count-history` and `v-forward-count`).
 `collect` reads Dispatch for the returns, GitHub for each pull request's timeline, and the roles' own transcripts in the transcript store through `tq`; with `--readings` it then runs `resolve`, which writes `resolved.jsonl`, `summary.txt` for the window and `summary-<PROJECT>.txt` for each project.
 Without `--readings` the run stops after `collect`, with `returns.jsonl` for the readers to read.
+Reader 2 reads only returns that reader 1 does not count against R23.
 
-It runs where the reader runs `dispatch` by hand, with the reader's own credential: `bun`, `gh` signed in, `jq`, and `tq` on PATH for the transcript store.
-Dispatch is the one the reader's shell names (`DISPATCH_URL` and `DISPATCH_TOKEN` or `DISPATCH_TOKEN_FILE`), else the `dispatch.serverUrl` and `dispatch.token` of the envoy.json `ENVOY_CONFIG_FILE` names.
+Run `bun install` in the checkout. The script needs `bun`, `gh` signed in, `jq`, and `tq` on PATH for the transcript store.
+The shared operator Dispatch helper resolves the server URL and bearer as the `dispatch` command does.
+It uses the same-server rule for file credentials and defaults to `${XDG_CONFIG_HOME:-$HOME/.config}/legion/envoy.json`.
 The run writes that bearer into a file of its own `mktemp -d`, mode 0600, and deletes that directory at its exit.
 It holds no GitHub credential at all: the count reads GitHub through `gh api`, which routes each call to the role App of the repository the path names, because a session of this fleet may not read a person's own `gh auth token` (the `gh` shim refuses it: "A call that acts as that login is the owner's own signature on GitHub; no agent process may use it").
 The hosted control keeps the other channel, a `--github-token-file` and HTTP requests to `--github-api-url`, because its GitHub is a stand-in of the run's own that no `gh` reaches.

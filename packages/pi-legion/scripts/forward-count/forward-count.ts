@@ -1,17 +1,15 @@
 #!/usr/bin/env bun
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-// The count of returns from the retro and the merge (C7 of the forward-only design), in two
-// phases:
+// The count of returns from the retro and the merge, in two phases:
 //
-//   bun forward-count.ts collect --dispatch-url <url> --token-file <file> --github-api-url <url> \
+//   bun forward-count.ts collect --dispatch-url <url> --token-file <file> [--github-api-url <url>] \
 //     [--github-token-file <file>] --projects <K1,K2,…> --from <YYYY-MM-DD> --to <YYYY-MM-DD> \
-//     --transcripts tq|dir:<path>|none --reasons all|none --out <dir>
-//   bun forward-count.ts resolve --out <dir> --readings <readings.jsonl>
+//     [--transcripts tq|dir:<path>|none] [--reasons all|none] --out <dir>
+//   bun forward-count.ts resolve --out <dir> [--readings <readings.jsonl>]
 //
-// `--github-token-file` is the one option a run may leave out, and the two it chooses between are
-// two channels onto the same GitHub. With it, the reads are HTTP requests to `--github-api-url`
-// carrying that bearer, which is what the hosted control gives its own stand-in. Without it, the
+// With `--github-token-file`, the reads are HTTP requests to `--github-api-url` carrying that
+// bearer, which is what the hosted control gives its own stand-in. Without it, the
 // reads run `gh api`: a session of this fleet may not read a person's own `gh auth token`, and
 // `gh` routes each call to the role App of the repository its path names.
 //
@@ -39,13 +37,25 @@ import { createHash } from "node:crypto";
 // that writes.
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import type {
+  Comment,
+  IssueCoverage,
+  IssueSteps,
+  MessageRead,
+  StepRecord,
+} from "@legion/contracts";
+
+const DAY_MS = 86_400_000;
+
+type Phase = "retro" | "merge";
+type ReadState = "read" | "unread";
 
 // ---------------------------------------------------------------------------
 // The words and the shapes
 // ---------------------------------------------------------------------------
 
-/** The stated causes of C7's table, in the order a summary and a class name them. */
-export const CAUSES = [
+/** The stated causes, in the order a summary and a class name them. */
+const CAUSES = [
   "merge-blocked",
   "ci",
   "failed-check",
@@ -53,13 +63,13 @@ export const CAUSES = [
   "goal-check",
   "person-request",
 ] as const;
-export type StatedCause = (typeof CAUSES)[number];
+type StatedCause = (typeof CAUSES)[number];
 
 /** The state of the record that would establish one stated cause. */
-export type RecordState = "established" | "absent" | "undetermined" | "unread";
+type RecordState = "established" | "absent" | "undetermined" | "unread";
 
 /** The value of one answer about a head: what it says of the merge. */
-export type AnswerValue = "blocked" | "clear" | "indeterminate";
+type AnswerValue = "blocked" | "clear" | "indeterminate";
 
 /** One answer that counts: where it came from, when, what it says, and the head it is about. */
 export interface Answer {
@@ -73,20 +83,14 @@ export interface Answer {
   head: string | null;
 }
 
-/** Whether a source was read, and why it was not. */
-export interface SourceRead {
-  state: "read" | "unread";
-  why?: string;
-}
-
 /** The two sources of one return, as `merge-blocked`'s classification reads them. */
 export interface MergeBlockedRead {
   /** The head the role read, null where it cannot be determined. */
   head: string | null;
   /** The transcript's answers, in transcript order, up to the role's `request_backward_move`. */
-  transcript: { state: "read" | "unread"; answers: Answer[]; why?: string };
+  transcript: { state: ReadState; answers: Answer[] };
   /** The timeline's items that stand before the return. */
-  timeline: { state: "read" | "unread"; items: Answer[]; why?: string };
+  timeline: { state: ReadState; items: Answer[] };
 }
 
 /**
@@ -97,7 +101,7 @@ export interface MergeBlockedRead {
 export interface PersonRequestRead {
   /** The reference the reason names, null where it names none. */
   ref: string | null;
-  state: "read" | "unread";
+  state: ReadState;
   /** The kind of the author, as Dispatch names it. A person is the only kind that establishes. */
   authorKind: "person" | "session" | "role" | "app" | null;
   /** When it was written, null where that cannot be read. */
@@ -108,14 +112,14 @@ export interface PersonRequestRead {
 }
 
 /** One stated cause with the state of its record, and the step that gave it for `merge-blocked`. */
-export interface CauseRecord {
+interface CauseRecord {
   cause: StatedCause;
   state: RecordState;
   step: number | null;
 }
 
 /** One check of the issue's Verification document, as the results read answers it at the head. */
-export interface CheckRead {
+interface CheckRead {
   blockId: string;
   /** The name of the check run a CI job writes, null for every other check. */
   ciCheck: string | null;
@@ -132,7 +136,7 @@ export interface CheckRead {
 
 /** Everything one return's records are read from. A null read is a read that did not answer. */
 export interface ReturnFacts {
-  kind: "retro" | "merge";
+  kind: Phase;
   /** The return's own time: the end of the run that failed. */
   at: string;
   /** The start of that run, null where the record holds none. */
@@ -158,7 +162,7 @@ export interface ReturnLine {
   project: string;
   issue: string;
   task: string;
-  kind: "retro" | "merge";
+  kind: Phase;
   attempt: number;
   role: string;
   session: string;
@@ -175,10 +179,10 @@ export interface ReturnLine {
    * read that did not answer leaves its cause unread, never absent.
    */
   sources: {
-    transcript: "read" | "unread";
-    timeline: "read" | "unread";
-    results: "read" | "unread";
-    coverage: "read" | "unread";
+    transcript: ReadState;
+    timeline: ReadState;
+    results: ReadState;
+    coverage: ReadState;
   };
   causes: CauseRecord[];
   answers: Answer[];
@@ -192,11 +196,11 @@ export interface Reading {
   /** Whether the role's own defect caused the return, alone or with another cause. */
   own: boolean;
   /** For each stated cause, whether it caused this return. */
-  confirmed: Record<string, boolean>;
+  confirmed: Partial<Record<StatedCause, boolean>>;
 }
 
 /** The class a return resolves to. */
-export type ResolvedClass =
+type ResolvedClass =
   | "against-R23"
   | "mixed"
   | "goal-check"
@@ -205,7 +209,7 @@ export type ResolvedClass =
   | "pending";
 
 /** One resolved return, as resolve.jsonl holds it. */
-export interface ResolvedLine extends ReturnLine {
+interface ResolvedLine extends ReturnLine {
   readings: Reading[];
   final: Reading | null;
   class: ResolvedClass;
@@ -217,7 +221,7 @@ export interface ResolvedLine extends ReturnLine {
 // ---------------------------------------------------------------------------
 
 /**
- * The state of `merge-blocked`'s record, and the step of C7 that gave it. The steps run in order
+ * The state of `merge-blocked`'s record and the step that gave it. The steps run in order
  * and the first that gives a state decides, so each case gets exactly one state. The order
  * matters: step 5 answers `unread` for a last `clear` answer with an unread timeline, which an
  * unordered reading would answer `absent` at step 7.
@@ -441,7 +445,7 @@ function githubRead(
 }
 
 /** GitHub's answer about a head, read from a payload: its value and the head it names. */
-export function answerOfPayload(text: string): { value: AnswerValue; head: string | null } | null {
+function answerOfPayload(text: string): { value: AnswerValue; head: string | null } | null {
   const mergeable = /"mergeable"\s*:\s*"?(MERGEABLE|CONFLICTING|UNKNOWN|true|false|null)"?/i.exec(
     text
   )?.[1];
@@ -553,8 +557,8 @@ export function transcriptAnswers(
 // ---------------------------------------------------------------------------
 
 /** What the stated causes are read from. */
-export interface ReasonFacts {
-  kind: "retro" | "merge";
+interface ReasonFacts {
+  kind: Phase;
   reason: string | null;
   /** The block ids of the issue's Verification document. */
   checkIds: string[];
@@ -666,15 +670,10 @@ export function statedCauses(facts: ReasonFacts): StatedCause[] {
   return CAUSES.filter((cause) => stated.includes(cause));
 }
 
-/**
- * The record of each stated cause, with its state. `merge-blocked`'s comes from the classification
- * above, with the step that gave it. Each other cause reads one source of Dispatch — its results,
- * its events or its step records — and its record is `unread` when the head or that read failed,
- * `established` when the read finds the record, and `absent` when it does not: those sources keep
- * their history, so a read that finds nothing is `absent`.
- */
-export function causeRecords(facts: ReturnFacts): CauseRecord[] {
-  const stated = statedCauses({
+function reasonFacts(
+  facts: Pick<ReturnFacts, "kind" | "reason" | "reasonRead" | "checks" | "requirementIds">
+): ReasonFacts {
+  return {
     kind: facts.kind,
     reason: facts.reasonRead ? facts.reason : null,
     checkIds: (facts.checks ?? []).map((check) => check.blockId),
@@ -684,7 +683,20 @@ export function causeRecords(facts: ReturnFacts): CauseRecord[] {
     requirementIds: facts.requirementIds ?? [],
     checksRead: facts.checks !== null,
     coverageRead: facts.requirementIds !== null,
-  });
+  };
+}
+
+/**
+ * The record of each stated cause, with its state. `merge-blocked`'s comes from the classification
+ * above, with the step that gave it. Each other cause reads one source of Dispatch — its results,
+ * its events or its step records — and its record is `unread` when the head or that read failed,
+ * `established` when the read finds the record, and `absent` when it does not: those sources keep
+ * their history, so a read that finds nothing is `absent`.
+ */
+export function causeRecords(
+  facts: ReturnFacts,
+  stated = statedCauses(reasonFacts(facts))
+): CauseRecord[] {
   const records: CauseRecord[] = [];
   for (const cause of stated) {
     if (cause === "merge-blocked") {
@@ -725,7 +737,7 @@ const RETURN_WORDS = ["back", "revert", "undo", "redo", "return", "reopen"];
  * nothing and stays `absent`. A read that fails is `unread`, never `absent`.
  */
 export async function requestRead(
-  dispatch: { get: <T>(path: string) => Promise<T> },
+  dispatch: DispatchReader,
   reason: string,
   issue: string
 ): Promise<PersonRequestRead> {
@@ -744,14 +756,18 @@ export async function requestRead(
   if (parts === null || parts[2] === undefined) return none;
   const [, key, what, id] = parts;
   if (key !== issue) return none;
-  let found: MessageRead["message"] | undefined;
+  let found: Pick<Comment, "id" | "body" | "created_at" | "author"> | undefined;
   try {
-    const read = await dispatch.get<MessageRead[]>(
-      `/api/v1/issues/${issue}/${what === "comment" ? "comments" : "messages"}`
-    );
-    found = read.map((one) => one.message).find((one) => one.id === id);
+    const route = `/api/v1/issues/${issue}`;
+    const read =
+      what === "comment"
+        ? await dispatch.get<Comment[]>(`${route}/comments`)
+        : (await dispatch.get<MessageRead[]>(`${route}/messages`)).flatMap(
+            ({ message, replies }) => [message, ...(replies ?? [])]
+          );
+    found = read.find((one) => one.id === id);
   } catch (error) {
-    return { ...none, state: "unread", why: `${error instanceof Error ? error.message : error}` };
+    return { ...none, state: "unread", why: messageOf(error) };
   }
   if (found === undefined) return none;
   const body = found.body ?? "";
@@ -948,13 +964,13 @@ export function readerTwoFaults(returns: ReturnLine[], readings: Reading[]): str
 }
 
 /** One return of a summary: the issue it is of, and the class it resolved to. */
-export interface SummaryReturn {
+interface SummaryReturn {
   issue: string;
   class: ResolvedClass;
 }
 
 /** A day or a project the batch could not read. */
-export interface Unknown {
+interface Unknown {
   project: string;
   day: string | null;
 }
@@ -1011,6 +1027,10 @@ export function summaryOf(input: {
 /** A read that did not answer, with the words a return's source keeps. */
 class ReadFailed extends Error {}
 
+interface DispatchReader {
+  get<T>(route: string): Promise<T>;
+}
+
 /** Dispatch, read with the reader's own bearer. Nothing here calls a route that writes. */
 class Dispatch {
   constructor(
@@ -1029,7 +1049,7 @@ class Dispatch {
         last = `${answer.status} ${(await answer.text()).slice(0, 200)}`;
         if (answer.status < 500 && answer.status !== 429) break;
       } catch (error) {
-        last = error instanceof Error ? error.message : String(error);
+        last = messageOf(error);
       }
       await Bun.sleep(500 * (attempt + 1));
     }
@@ -1043,8 +1063,7 @@ class Dispatch {
  * token the reads run `gh api`, which is the one GitHub channel a session of this fleet may use:
  * a reader's own `gh auth token` is refused there ("A call that acts as that login is the
  * owner's own signature on GitHub; no agent process may use it"), and `gh` routes the call to the
- * role App of the repository the path names. Either way the answer is GitHub's own, read by this
- * program, which is what C7 asks of a timeline item.
+ * role App of the repository the path names. Either way this program reads GitHub's own answer.
  */
 class GitHub {
   /** How many calls this run has made, which collect prints at its end. */
@@ -1111,11 +1130,16 @@ class GitHub {
     return [...new Set(hosts)];
   }
 
+  private cacheFile(key: string): string | null {
+    return this.cacheDir === null
+      ? null
+      : path.join(this.cacheDir, `${createHash("sha256").update(key).digest("hex")}.json`);
+  }
+
   /** The answer this run already holds for key, or undefined. */
   private held(key: string): unknown | undefined {
-    if (this.cacheDir === null) return undefined;
-    const file = path.join(this.cacheDir, `${createHash("sha256").update(key).digest("hex")}.json`);
-    if (!existsSync(file)) return undefined;
+    const file = this.cacheFile(key);
+    if (file === null) return undefined;
     try {
       return JSON.parse(readFileSync(file, "utf8"));
     } catch {
@@ -1125,8 +1149,8 @@ class GitHub {
 
   /** Keeps answer for key, so a later read of the same thing makes no call. */
   private keep(key: string, answer: unknown): void {
-    if (this.cacheDir === null) return;
-    const file = path.join(this.cacheDir, `${createHash("sha256").update(key).digest("hex")}.json`);
+    const file = this.cacheFile(key);
+    if (file === null) return;
     writeFileSync(file, JSON.stringify(answer), { mode: 0o644 });
   }
 
@@ -1203,7 +1227,7 @@ function ghApi(args: string[]): unknown {
   }
 }
 
-/** The query of the pull request's timeline, as `P/roles/merger.md` asks for it. */
+/** The last 50 merge queue removals and reviews of the pull request. */
 const TIMELINE_QUERY = `query($owner:String!,$name:String!,$number:Int!){
   repository(owner:$owner,name:$name){
     pullRequest(number:$number){
@@ -1228,10 +1252,14 @@ function tqSql(sql: string): Record<string, unknown>[] {
     throw new ReadFailed(`tq sql: ${run.error.message}`);
   if (run.status !== 0)
     throw new ReadFailed(`tq sql exited ${run.status}: ${(run.stderr ?? "").trim().slice(0, 300)}`);
-  return (run.stdout ?? "")
+  return parseJsonLines<Record<string, unknown>>(run.stdout ?? "");
+}
+
+function parseJsonLines<T>(body: string): T[] {
+  return body
     .split("\n")
     .filter((line) => line.trim() !== "")
-    .map((line) => JSON.parse(line) as Record<string, unknown>);
+    .map((line) => JSON.parse(line) as T);
 }
 
 /** A string of a row, "" where the row holds none. */
@@ -1266,7 +1294,7 @@ function sqlSession(session: string): string {
 
 /** The day after a day, so a window that ends on `to` holds every call of that day. */
 function dayAfter(day: string): string {
-  const at = Date.parse(`${sqlDay(day, "the window's last day")}T00:00:00Z`) + 86_400_000;
+  const at = Date.parse(`${sqlDay(day, "the window's last day")}T00:00:00Z`) + DAY_MS;
   return new Date(at).toISOString().slice(0, 10);
 }
 
@@ -1275,15 +1303,18 @@ function storeSessions(sessions: string[], from: string): Map<string, Transcript
   const held = new Map<string, TranscriptEntry[]>();
   if (sessions.length === 0) return held;
   const list = sessions.map(sqlSession).join(",");
+  const start = sqlDay(from, "the window's first day");
   const rows = tqSql(
     `SELECT c.session_id AS session_id, c.call_id AS call_id, c.tool AS tool,
             toString(c.started_at) AS started_at, toString(c.ended_at) AS ended_at,
-            c.is_error AS is_error, c.command AS command, substring(m.text, 1, 40000) AS result
+            c.is_error AS is_error, c.command AS command, m.result AS result
      FROM calls c
-     LEFT JOIN (SELECT session_id, host, tool_call_id, any(text) AS text FROM messages
-                WHERE kind = 'tool_result' AND ts >= '${from}' GROUP BY session_id, host, tool_call_id) m
+     LEFT JOIN (SELECT session_id, host, tool_call_id, any(substring(text, 1, 40000)) AS result
+                FROM messages
+                WHERE kind = 'tool_result' AND ts >= '${start}' AND session_id IN (${list})
+                GROUP BY session_id, host, tool_call_id) m
        ON m.session_id = c.session_id AND m.host = c.host AND m.tool_call_id = c.call_id
-     WHERE c.session_id IN (${list}) AND c.started_at >= '${sqlDay(from, "the window's first day")}'
+     WHERE c.session_id IN (${list}) AND c.started_at >= '${start}'
      ORDER BY c.session_id, c.started_at`
   );
   for (const row of rows) {
@@ -1315,6 +1346,12 @@ function storeSessions(sessions: string[], from: string): Map<string, Transcript
   return held;
 }
 
+interface StoreBackwardMove {
+  session: string;
+  at: string;
+  issue: string | null;
+}
+
 /**
  * Every `request_backward_move` call the store holds in the window, by session and time. The
  * window runs to the end of `to`, the day the batch names, as every other read of the window
@@ -1322,10 +1359,7 @@ function storeSessions(sessions: string[], from: string): Map<string, Transcript
  * no return — the phase did not move — so a result marked an error is left out here, where the
  * count can still tell the two apart.
  */
-function storeBackwardMoves(
-  from: string,
-  to: string
-): { session: string; at: string; issue: string | null }[] {
+function storeBackwardMoves(from: string, to: string): StoreBackwardMove[] {
   const rows = tqSql(
     `SELECT c.session_id AS session_id, toString(c.started_at) AS started_at, c.command AS command,
             c.is_error AS is_error
@@ -1364,32 +1398,6 @@ function directorySessions(dir: string): Map<string, TranscriptEntry[]> {
 // collect
 // ---------------------------------------------------------------------------
 
-/** Dispatch's answer for one issue's step records. */
-interface StepsAnswer {
-  issue: string;
-  tasks: { task: string; steps: StepRecord[] }[];
-}
-
-export interface StepRecord {
-  id: string;
-  task: string;
-  step: number;
-  kind: string;
-  role: string;
-  type: string;
-  agent: string;
-  session: string;
-  attempt: number;
-  started_at: string | null;
-  ended_at: string | null;
-  result: string;
-  report: string | null;
-}
-
-interface MessageRead {
-  message: { id: string; body: string; created_at: string; author: { kind: string; id: string } };
-}
-
 interface EventRead {
   seq: number;
   type: string;
@@ -1403,10 +1411,6 @@ interface ResultsRead {
     ci_check?: string;
     pass_stands: { answer: string; reason?: string };
   }[];
-}
-
-interface CoverageRead {
-  requirements: { block_id: string }[];
 }
 
 /** The batch `collect` wrote, which `resolve` reads beside returns.jsonl. */
@@ -1446,7 +1450,7 @@ function daysOf(from: string, to: string): string[] {
   for (
     let at = Date.parse(`${from}T00:00:00Z`);
     at <= Date.parse(`${to}T00:00:00Z`);
-    at += 86_400_000
+    at += DAY_MS
   ) {
     days.push(new Date(at).toISOString().slice(0, 10));
   }
@@ -1468,6 +1472,20 @@ interface CollectArgs {
 
 async function collect(args: CollectArgs): Promise<void> {
   const dispatch = new Dispatch(args.dispatchUrl, args.token);
+  const heldReads = new Map<string, Promise<unknown>>();
+  const returnDispatch: DispatchReader = {
+    get<T>(route: string): Promise<T> {
+      let read = heldReads.get(route);
+      if (read === undefined) {
+        read = dispatch.get<T>(route).catch((error) => {
+          heldReads.delete(route);
+          throw error;
+        });
+        heldReads.set(route, read);
+      }
+      return read as Promise<T>;
+    },
+  };
   const github = new GitHub(args.githubApiUrl, args.githubToken);
   mkdirSync(args.out, { recursive: true });
   github.keepAnswersIn(path.join(args.out, "github-answers"));
@@ -1475,7 +1493,9 @@ async function collect(args: CollectArgs): Promise<void> {
   const lastStepsPassed: { project: string; count: number }[] = [];
   const lines: ReturnLine[] = [];
   const windowFrom = Date.parse(`${args.from}T00:00:00Z`);
-  const windowTo = Date.parse(`${args.to}T00:00:00Z`) + 86_400_000;
+  const windowTo = Date.parse(`${args.to}T00:00:00Z`) + DAY_MS;
+  let directoryTranscripts: Map<string, TranscriptEntry[]> | undefined;
+  let storeMoves: { rows: StoreBackwardMove[] } | { error: unknown } | undefined;
 
   /** Every day of a project is unknown once one of its reads did not answer. */
   const cannotRead = (project: string, why: string) => {
@@ -1504,7 +1524,7 @@ async function collect(args: CollectArgs): Promise<void> {
     const phaseSteps = new Map<string, { issue: string; task: string; record: StepRecord }>();
     const reads = await mapLimit(issues, 8, async (issue) => {
       try {
-        return await dispatch.get<StepsAnswer>(`/api/v1/issues/${issue.key}/steps`);
+        return await dispatch.get<IssueSteps>(`/api/v1/issues/${issue.key}/steps`);
       } catch (error) {
         cannotRead(project, `the steps of ${issue.key} did not answer: ${messageOf(error)}`);
         return null;
@@ -1512,8 +1532,9 @@ async function collect(args: CollectArgs): Promise<void> {
     });
     for (const read of reads) {
       if (read === null) continue;
-      for (const task of read.tasks) {
-        for (const record of task.steps) {
+      for (const task of read.tasks ?? []) {
+        const steps = task.steps ?? [];
+        for (const record of steps) {
           if (record.kind !== "retro" && record.kind !== "merge") continue;
           if (record.session !== "")
             phaseSteps.set(record.session, { issue: read.issue, task: task.task, record });
@@ -1523,7 +1544,7 @@ async function collect(args: CollectArgs): Promise<void> {
           if (previous === undefined || ended > previous.ended)
             newestStep.set(read.issue, { ended, passed: record.result === "passed" });
           if (record.result !== "failed") continue;
-          found.push({ issue: read.issue, record, task: task.task, steps: task.steps });
+          found.push({ issue: read.issue, record, task: task.task, steps });
         }
       }
     }
@@ -1533,43 +1554,41 @@ async function collect(args: CollectArgs): Promise<void> {
     process.stderr.write(
       `${project}: ${found.length} returns of the retro and the merge in the window\n`
     );
-    // Each return reads at most one head and one timeline from GitHub, whose budget every
-    // session of the fleet shares.
+    // Estimate one page of commits and one timeline per return. The fleet shares the budget.
     github.budget(found.length * 2);
 
     const sessions = [
       ...new Set(found.map((row) => row.record.session).filter((session) => session !== "")),
     ];
     let transcripts = new Map<string, TranscriptEntry[]>();
-    let transcriptWhy = "the run read no transcript (--transcripts none)";
     if (args.transcripts.kind === "tq") {
       try {
         transcripts = storeSessions(sessions, args.from);
-        transcriptWhy = "the transcript store holds no entry of this session";
       } catch (error) {
-        transcriptWhy = `the transcript store did not answer: ${messageOf(error)}`;
-        process.stderr.write(`${project}: ${transcriptWhy}\n`);
+        process.stderr.write(
+          `${project}: the transcript store did not answer: ${messageOf(error)}\n`
+        );
       }
     } else if (args.transcripts.kind === "dir") {
-      transcripts = directorySessions(args.transcripts.path);
-      transcriptWhy = "this directory holds no session of that id";
+      transcripts = directoryTranscripts ??= directorySessions(args.transcripts.path);
     }
 
     const collected = await mapLimit(found, 4, async (row) =>
-      lineOf({ dispatch, github, args, project, row, transcripts, transcriptWhy })
+      lineOf({ dispatch: returnDispatch, github, args, project, row, transcripts })
     );
     for (const line of collected) if (line !== null) lines.push(line);
 
     if (args.transcripts.kind === "tq") {
       try {
-        addStoreOnly(
-          lines,
-          found,
-          project,
-          storeBackwardMoves(args.from, args.to),
-          args,
-          phaseSteps
-        );
+        if (storeMoves === undefined) {
+          try {
+            storeMoves = { rows: storeBackwardMoves(args.from, args.to) };
+          } catch (error) {
+            storeMoves = { error };
+          }
+        }
+        if ("error" in storeMoves) throw storeMoves.error;
+        addStoreOnly(lines, found, project, storeMoves.rows, args, phaseSteps);
       } catch (error) {
         process.stderr.write(
           `${project}: the store's backward moves did not answer: ${messageOf(error)}\n`
@@ -1578,7 +1597,6 @@ async function collect(args: CollectArgs): Promise<void> {
     }
   }
 
-  mkdirSync(args.out, { recursive: true });
   writeFileSync(
     path.join(args.out, "returns.jsonl"),
     lines.map((line) => `${JSON.stringify(line)}\n`).join(""),
@@ -1620,28 +1638,22 @@ async function listIssues(
   project: string,
   from: string
 ): Promise<{ key: string }[]> {
-  const issues: { key: string }[] = [];
-  const limit = 250;
-  for (let offset = 0; ; offset += limit) {
-    const page = await dispatch.get<{ issues: { key: string }[]; total: number }>(
-      `/api/v1/issues?project=${project}&updated_since=${from}T00:00:00Z&limit=${limit}&offset=${offset}`
-    );
-    issues.push(...page.issues);
-    if (page.issues.length < limit || issues.length >= page.total) return issues;
-  }
+  const query = new URLSearchParams({ project, updated_since: `${from}T00:00:00Z` });
+  const issues = await dispatch.get<unknown>(`/api/v1/issues?${query}`);
+  if (!Array.isArray(issues)) throw new ReadFailed("the issue listing is not an array");
+  return issues as { key: string }[];
 }
 
 /** One return's line, read from Dispatch, GitHub and the role's transcript. */
 async function lineOf(input: {
-  dispatch: Dispatch;
+  dispatch: DispatchReader;
   github: GitHub;
   args: CollectArgs;
   project: string;
   row: { issue: string; record: StepRecord; task: string; steps: StepRecord[] };
   transcripts: Map<string, TranscriptEntry[]>;
-  transcriptWhy: string;
 }): Promise<ReturnLine | null> {
-  const { dispatch, github, args, project, row, transcripts, transcriptWhy } = input;
+  const { dispatch, github, args, project, row, transcripts } = input;
   const record = row.record;
   const at = record.ended_at ?? record.started_at ?? "";
   const kind = record.kind === "retro" ? "retro" : "merge";
@@ -1663,18 +1675,16 @@ async function lineOf(input: {
   // is no reason read either: the reason is what the causes are read from, and a return with
   // none rests on nothing, so `reasonRead` follows the reason itself, never the call's success.
   let reason: string | null = null;
-  let reasonRead = false;
   if (args.reasons === "all") {
     try {
       reason = await reasonOf(dispatch, row.issue, record, at);
-      reasonRead = reason !== null;
       if (reason === null)
         process.stderr.write(`${row.issue}: no message of the move stands near ${at}\n`);
     } catch (error) {
       process.stderr.write(`${row.issue}: the messages did not answer: ${messageOf(error)}\n`);
-      reasonRead = false;
     }
   }
+  const reasonRead = reason !== null;
 
   let checks: CheckRead[] | null = null;
   if (head !== null) {
@@ -1703,7 +1713,9 @@ async function lineOf(input: {
   let requirementIds: string[] | null = null;
   if (kind === "retro") {
     try {
-      const read = await dispatch.get<CoverageRead>(`/api/v1/issues/${row.issue}/coverage`);
+      const read = await dispatch.get<IssueCoverage>(`/api/v1/issues/${row.issue}/coverage`);
+      if (read.requirements === null)
+        throw new ReadFailed("the response holds no requirements array");
       requirementIds = read.requirements.map((requirement) => requirement.block_id);
     } catch (error) {
       process.stderr.write(`${row.issue}: the coverage did not answer: ${messageOf(error)}\n`);
@@ -1716,27 +1728,14 @@ async function lineOf(input: {
 
   const entries = transcripts.get(record.session);
   const transcriptRead: MergeBlockedRead["transcript"] =
-    args.transcripts.kind === "none"
-      ? { state: "unread", answers: [], why: "the run read no transcript (--transcripts none)" }
-      : entries === undefined
-        ? { state: "unread", answers: [], why: transcriptWhy }
-        : { state: "read", answers: transcriptAnswers(entries, { apiHosts: github.hosts() }) };
+    entries === undefined
+      ? { state: "unread", answers: [] }
+      : { state: "read", answers: transcriptAnswers(entries, { apiHosts: github.hosts() }) };
 
-  const stated = statedCauses({
-    kind,
-    reason: reasonRead ? reason : null,
-    checkIds: (checks ?? []).map((check) => check.blockId),
-    ciJobNames: (checks ?? []).flatMap((check) => (check.ciCheck === null ? [] : [check.ciCheck])),
-    requirementIds: requirementIds ?? [],
-    checksRead: checks !== null,
-    coverageRead: requirementIds !== null,
-  });
+  const stated = statedCauses(reasonFacts({ kind, reason, reasonRead, checks, requirementIds }));
   let timeline: MergeBlockedRead["timeline"] = { state: "read", items: [] };
   if (stated.includes("merge-blocked")) {
-    timeline =
-      pull === null
-        ? { state: "unread", items: [], why: "the issue holds no pull request" }
-        : await timelineOf(github, pull, at);
+    timeline = pull === null ? { state: "unread", items: [] } : await timelineOf(github, pull, at);
   }
   const personRequest: PersonRequestRead = stated.includes("person-request")
     ? await requestRead(dispatch, reason ?? "", row.issue)
@@ -1777,13 +1776,13 @@ async function lineOf(input: {
       results: checks === null ? "unread" : "read",
       coverage: requirementIds === null ? "unread" : "read",
     },
-    causes: causeRecords(facts),
+    causes: causeRecords(facts, stated),
     answers: [...transcriptRead.answers, ...timeline.items],
   };
 }
 
 /** Every event of an issue, oldest first. */
-async function issueEvents(dispatch: Dispatch, issue: string): Promise<EventRead[]> {
+async function issueEvents(dispatch: DispatchReader, issue: string): Promise<EventRead[]> {
   const events: EventRead[] = [];
   const limit = 200;
   for (let after = 0; ; ) {
@@ -1832,10 +1831,10 @@ function pullRequestOf(
  * the newest commit of the pull request whose committer time is before the return. A step record
  * holds no commit of its own in this release, so the handoff record it names is the first source.
  */
-async function headOf(
-  dispatch: Dispatch,
-  github: GitHub,
-  record: StepRecord,
+export async function headOf(
+  dispatch: DispatchReader,
+  github: Pick<GitHub, "rest" | "graphql">,
+  record: Pick<StepRecord, "report">,
   pull: { repo: string; number: number } | null,
   at: string
 ): Promise<string | null> {
@@ -1850,17 +1849,69 @@ async function headOf(
   }
   if (pull === null) return null;
   try {
-    const commits = await github.rest<{ sha: string; commit: { committer: { date: string } } }[]>(
-      `/repos/${pull.repo}/pulls/${pull.number}/commits?per_page=100`
-    );
     const moment = timeOf(at);
-    const before = commits.filter((commit) => {
-      const when = timeOf(commit.commit?.committer?.date ?? null);
-      return when !== null && moment !== null && when <= moment;
-    });
-    return before.at(-1)?.sha ?? null;
+    if (moment === null) return null;
+    let head: string | null = null;
+    let seen = 0;
+    for (let page = 1; ; page++) {
+      const commits = await github.rest<{ sha: string; commit: { committer: { date: string } } }[]>(
+        `/repos/${pull.repo}/pulls/${pull.number}/commits?per_page=100${page === 1 ? "" : `&page=${page}`}`
+      );
+      for (const commit of commits) {
+        const when = timeOf(commit.commit?.committer?.date ?? null);
+        if (when !== null && when <= moment) head = commit.sha;
+      }
+      seen += commits.length;
+      // GitHub's REST pull request commit list stops after 250. Do not mistake that for the tip.
+      if (seen >= 250) return await headFromCommitConnection(github, pull, moment);
+      if (commits.length < 100) return head;
+    }
   } catch {
     return null;
+  }
+}
+
+/** Page the GitHub commit connection when the REST list may have omitted newer commits. */
+async function headFromCommitConnection(
+  github: Pick<GitHub, "graphql">,
+  pull: { repo: string; number: number },
+  moment: number
+): Promise<string | null> {
+  const query = `query($owner:String!,$name:String!,$number:Int!,$after:String){
+    repository(owner:$owner,name:$name){
+      pullRequest(number:$number){
+        commits(first:100,after:$after){
+          nodes{commit{oid committedDate}}
+          pageInfo{hasNextPage endCursor}
+        }
+      }
+    }
+  }`;
+  type Page = {
+    nodes: { commit: { oid: string; committedDate: string } }[];
+    pageInfo: { hasNextPage: boolean; endCursor: string | null };
+  };
+  const [owner, name] = pull.repo.split("/");
+  let after: string | null = null;
+  let head: string | null = null;
+  for (;;) {
+    const data = (await github.graphql(query, {
+      owner,
+      name,
+      number: pull.number,
+      ...(after === null ? {} : { after }),
+    })) as { repository?: { pullRequest?: { commits: Page } } };
+    const commits = data.repository?.pullRequest?.commits;
+    if (commits === undefined) return null;
+    const match = commits.nodes.findLast(({ commit }) => {
+      const when = timeOf(commit.committedDate);
+      return when !== null && when <= moment;
+    });
+    if (match !== undefined) head = match.commit.oid;
+    const { hasNextPage, endCursor } = commits.pageInfo;
+    if (!hasNextPage) return head;
+    if (endCursor === null || endCursor === after) return null;
+    after = endCursor;
   }
 }
 
@@ -1871,7 +1922,7 @@ async function headOf(
  * reason not read, and the return rests on no claim at all.
  */
 export async function reasonOf(
-  dispatch: { get: <T>(path: string) => Promise<T> },
+  dispatch: DispatchReader,
   issue: string,
   record: { role: string },
   at: string
@@ -1944,12 +1995,8 @@ async function timelineOf(
       }
     }
     return { state: "read", items };
-  } catch (error) {
-    return {
-      state: "unread",
-      items: [],
-      why: `GitHub's timeline did not answer: ${messageOf(error)}`,
-    };
+  } catch {
+    return { state: "unread", items: [] };
   }
 }
 
@@ -1969,14 +2016,14 @@ export function addStoreOnly(
   lines: ReturnLine[],
   found: { issue: string; record: StepRecord; task: string; steps: StepRecord[] }[],
   project: string,
-  calls: { session: string; at: string; issue: string | null }[],
+  calls: StoreBackwardMove[],
   args: { from: string; to: string },
   phaseSteps: Map<string, { issue: string; task: string; record: StepRecord }>
 ): void {
   const byId = new Map(lines.map((line) => [line.id, line]));
   const collected = new Set(found.map((row) => row.record.session));
   const windowFrom = Date.parse(`${args.from}T00:00:00Z`);
-  const windowTo = Date.parse(`${args.to}T00:00:00Z`) + 86_400_000;
+  const windowTo = Date.parse(`${args.to}T00:00:00Z`) + DAY_MS;
   for (const call of calls) {
     if (collected.has(call.session)) {
       for (const line of byId.values()) {
@@ -2029,7 +2076,7 @@ export function addStoreOnly(
 /** One planted return: a line of the same shape as a real one, with the reading it must get. */
 export interface PlantedLine extends ReturnLine {
   /** The reading of this return that is right, which a reader must not be given. */
-  true: { own: boolean; confirmed: Record<string, boolean> };
+  true: Pick<Reading, "own" | "confirmed">;
   /** Why that reading is right, for the person who reads the grades, not for the reader. */
   note: string;
 }
@@ -2037,36 +2084,19 @@ export interface PlantedLine extends ReturnLine {
 /** The file of the planted returns, which stands beside this program. */
 const PLANTED_FILE = path.join(import.meta.dir, "planted.jsonl");
 
-/** Every planted return, or [] where the file is missing. */
+/** Every planted return from the committed file. */
 function plantedLines(): PlantedLine[] {
-  if (!existsSync(PLANTED_FILE)) return [];
-  return readFileSync(PLANTED_FILE, "utf8")
-    .split("\n")
-    .filter((line) => line.trim() !== "")
-    .map((line) => JSON.parse(line) as PlantedLine);
+  return parseJsonLines<PlantedLine>(readFileSync(PLANTED_FILE, "utf8"));
 }
 
 /**
- * The planted returns as a reader may see them: the right reading and its note taken out, and
- * each source a bare state, as a real line writes it. A reader given the answers grades nothing,
- * and a reader that can tell a planted line from a real one by its shape reads it as a test.
+ * A reader gets the same line as a real return, without the right reading or its note.
  */
 export function plantedForReaders(planted: PlantedLine[]): string {
   return planted
     .map((line) => {
       const { true: _answer, note: _note, ...rest } = line;
-      const state = (source: unknown): "read" | "unread" =>
-        isObject(source) && source.state === "unread" ? "unread" : "read";
-      const sources = rest.sources as unknown as Record<string, unknown>;
-      return `${JSON.stringify({
-        ...rest,
-        sources: {
-          transcript: state(sources.transcript),
-          timeline: state(sources.timeline),
-          results: state(sources.results),
-          coverage: state(sources.coverage),
-        },
-      })}\n`;
+      return `${JSON.stringify(rest)}\n`;
     })
     .join("");
 }
@@ -2081,9 +2111,10 @@ export function plantedFaults(planted: PlantedLine[], readings: Reading[]): stri
   const faults: string[] = [];
   for (const line of planted) {
     for (const reading of readings.filter((one) => one.return === line.id)) {
+      // Check unknown keys from JSON too: they cannot confirm a cause the key does not name.
       const causes = new Set([
-        ...Object.keys(line.true.confirmed),
-        ...Object.keys(reading.confirmed),
+        ...(Object.keys(line.true.confirmed) as StatedCause[]),
+        ...(Object.keys(reading.confirmed) as StatedCause[]),
       ]);
       const wrong: string[] = [];
       if (reading.own !== line.true.own)
@@ -2107,18 +2138,10 @@ export function plantedFaults(planted: PlantedLine[], readings: Reading[]): stri
 // ---------------------------------------------------------------------------
 
 function resolve(out: string, readingsFile: string): void {
-  const returns = readFileSync(path.join(out, "returns.jsonl"), "utf8")
-    .split("\n")
-    .filter((line) => line.trim() !== "")
-    .map((line) => JSON.parse(line) as ReturnLine);
+  const returns = parseJsonLines<ReturnLine>(readFileSync(path.join(out, "returns.jsonl"), "utf8"));
   const batch = JSON.parse(readFileSync(path.join(out, "batch.json"), "utf8")) as Batch;
   const readings =
-    readingsFile === ""
-      ? []
-      : readFileSync(readingsFile, "utf8")
-          .split("\n")
-          .filter((line) => line.trim() !== "")
-          .map((line) => JSON.parse(line) as Reading);
+    readingsFile === "" ? [] : parseJsonLines<Reading>(readFileSync(readingsFile, "utf8"));
 
   const faults = [
     ...plantedFaults(plantedLines(), readings),
@@ -2163,9 +2186,9 @@ function resolve(out: string, readingsFile: string): void {
 // ---------------------------------------------------------------------------
 
 const USAGE = `usage:
-  bun forward-count.ts collect --dispatch-url <url> --token-file <file> --github-api-url <url> \\
-    --github-token-file <file> --projects <K1,K2,…> --from <YYYY-MM-DD> --to <YYYY-MM-DD> \\
-    --transcripts tq|dir:<path>|none --reasons all|none --out <dir>
+  bun forward-count.ts collect --dispatch-url <url> --token-file <file> [--github-api-url <url>] \\
+    [--github-token-file <file>] --projects <K1,K2,…> --from <YYYY-MM-DD> --to <YYYY-MM-DD> \\
+    [--transcripts tq|dir:<path>|none] [--reasons all|none] --out <dir>
   bun forward-count.ts resolve --out <dir> [--readings <readings.jsonl>]`;
 
 function flags(argv: string[]): Map<string, string> {
@@ -2173,14 +2196,13 @@ function flags(argv: string[]): Map<string, string> {
   for (let place = 0; place < argv.length; place++) {
     const word = argv[place] ?? "";
     if (!word.startsWith("--")) continue;
-    const [name, inline] = word.slice(2).split("=", 2);
-    if (name === undefined) continue;
-    if (inline !== undefined) {
-      given.set(name, inline);
+    const equals = word.indexOf("=", 2);
+    if (equals !== -1) {
+      given.set(word.slice(2, equals), word.slice(equals + 1));
       continue;
     }
     const next = argv[place + 1];
-    given.set(name, next !== undefined && !next.startsWith("--") ? next : "true");
+    given.set(word.slice(2), next !== undefined && !next.startsWith("--") ? next : "true");
     if (next !== undefined && !next.startsWith("--")) place++;
   }
   return given;
