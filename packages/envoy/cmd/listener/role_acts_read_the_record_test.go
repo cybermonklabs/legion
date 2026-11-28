@@ -260,8 +260,7 @@ func (r *roleActRig) handOver(t *testing.T, role string, clk *clocktest.Fake) (h
 	cfg.clock = clk
 	ctx, cancel := clk.WithTimeout(testwait.Context(t), 2*roleKeepDrainRetryPause)
 	t.Cleanup(cancel)
-	ended := make(chan error, 1)
-	go func() { ended <- drainKeptRole(ctx, cfg, role, time.Now) }()
+	ended := startDrain(ctx, cfg, role)
 	return endedOrPaused(t, clk, roleKeepDrainRetryPause, ended), ended
 }
 

@@ -125,7 +125,7 @@ func TestThePublishRouteRefusesDispatchAndGitHubLanes(t *testing.T) {
 		if answer.Holder != holder {
 			t.Fatalf("the role publish answered holder %q, want %s; body %s", answer.Holder, holder, recorder.Body.String())
 		}
-		if frame := expectFrames(t, frames, 1, 0)[0]; frame.EventID != answer.EventID || frame.Topic != roleTopic {
+		if frame := expectFrames(t, frames, 1)[0]; frame.EventID != answer.EventID || frame.Topic != roleTopic {
 			t.Fatalf("the holder received event %s on %s, want the answered event %s on %s", frame.EventID, frame.Topic, answer.EventID, roleTopic)
 		}
 		// The route has answered, so it has made every forward it makes.

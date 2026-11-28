@@ -38,7 +38,7 @@ func requireDeliveredTo(t *testing.T, d *listenerDeps, frames <-chan contracts.E
 		t.Fatalf("the publish with no source session answered %d %s, want 200 naming the live holder %s with nothing kept",
 			recorder.Code, recorder.Body.String(), holder)
 	}
-	if frame := expectFrames(t, frames, 1, 0)[0]; frame.EventID != answer.EventID {
+	if frame := expectFrames(t, frames, 1)[0]; frame.EventID != answer.EventID {
 		t.Fatalf("the holder was forwarded event %s, want the answered %s", frame.EventID, answer.EventID)
 	}
 	if count := storedForwards(t, d.client, contracts.LegacyAgentSubject(holder)); count != 1 {

@@ -171,6 +171,22 @@ func awaitHandoverPause(t *testing.T, clk *clocktest.Fake, pause time.Duration) 
 	clk.AwaitArmedAt(t, fmt.Sprintf("the handover's pause of %s before its next walk", pause), clk.Now().Add(pause))
 }
 
+// passHandoverPause waits until the handover under test has armed its pause of pause on clk
+// (awaitHandoverPause), then moves clk to that pause's end, so the handover walks the lane again.
+func passHandoverPause(t *testing.T, clk *clocktest.Fake, pause time.Duration) {
+	t.Helper()
+	awaitHandoverPause(t, clk, pause)
+	clk.Advance(pause)
+}
+
+// startDrain starts a handover of role's kept lane (drainKeptRole) on cfg under ctx, on a
+// goroutine of its own, and returns the channel its error comes on once it has returned.
+func startDrain(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string) <-chan error {
+	ended := make(chan error, 1)
+	go func() { ended <- drainKeptRole(ctx, cfg, role, time.Now) }()
+	return ended
+}
+
 // handoverEnd is what endedOrPaused found: the handover returned with err, or it is waiting in
 // the pause it armed (paused), and the deadlines armed on its clock at that reading.
 type handoverEnd struct {
@@ -277,8 +293,7 @@ func TestAKeptCopyWhoseForwardFailedReachesTheHolderWithNoSecondClaim(t *testing
 
 	lane.claim(t, holder, role)
 	testwait.Receive(t, "the first walk's forward, which fails", failed)
-	awaitHandoverPause(t, clk, roleKeepDrainRetryPause)
-	clk.Advance(roleKeepDrainRetryPause)
+	passHandoverPause(t, clk, roleKeepDrainRetryPause)
 	handed := lane.await(t, 1)
 
 	if handed[0].holder != holder || handed[0].key != keys[0] {
@@ -421,8 +436,7 @@ func TestAHandoverRetriesMoreFailedWalksThanItsIdleWalksAllow(t *testing.T) {
 	for walk := 1; walk <= failures; walk++ {
 		testwait.Receive(t, fmt.Sprintf("the forward of failed walk %d of %d", walk, failures), failed)
 		pause = roleKeepDrainBackoff(pause)
-		awaitHandoverPause(t, clk, pause)
-		clk.Advance(pause)
+		passHandoverPause(t, clk, pause)
 	}
 	handed := lane.await(t, 1)
 
@@ -471,8 +485,7 @@ func TestAHandoverResolvesTheHolderOfAWalkAfterThePauseBeforeIt(t *testing.T) {
 		close(failed)
 		return errors.New("the forward this listener's first walk of the lane ended on")
 	})
-	ended := make(chan error, 1)
-	go func() { ended <- drainKeptRole(ctx, cfg, role, time.Now) }()
+	ended := startDrain(ctx, cfg, role)
 
 	testwait.Receive(t, "the first walk's forward, which fails", failed)
 	awaitHandoverPause(t, clk, roleKeepDrainRetryPause)
@@ -749,24 +762,24 @@ func TestAHandoverRetriesALaneHeadReadThatFailedOnlyForAClaimedRole(t *testing.T
 			}
 
 			// Every read fails, so a handover that retries is ended by its own window. The window
-			// runs on the handover's clock, as its pauses do: two of its first pause hold the first
-			// read, the pause after it and the read behind that one, and end before anything that
-			// second read arms (its reads' bound and the pause after it). A handover that does not
-			// retry ends on its first read, with no pause armed.
+			// runs on the handover's clock, as its pauses do, and is two of its first pause: once
+			// that pause is armed the test moves the clock over it and the window's end in one step,
+			// which reaches nothing a read after the pause arms (its reads' bound and the pause after
+			// it), so whether the handover reads again before it finds its window ended or not, it
+			// ends on a read that failed. A handover that does not retry ends on its first read, with
+			// no pause armed.
 			clk := clocktest.New(time.Now())
 			cfg := harness.config
 			cfg.clock = clk
 			window := 2 * roleKeepDrainRetryPause
 			handoverCtx, cancelHandover := clk.WithTimeout(ctx, window)
 			defer cancelHandover()
-			ended := make(chan error, 1)
-			go func() { ended <- drainKeptRole(handoverCtx, cfg, role, time.Now) }()
+			ended := startDrain(handoverCtx, cfg, role)
 
 			end := endedOrPaused(t, clk, roleKeepDrainRetryPause, ended)
 			err := end.err
 			if end.paused {
-				clk.Advance(roleKeepDrainRetryPause)
-				clk.Advance(window - roleKeepDrainRetryPause)
+				clk.Advance(window)
 				err = testwait.Receive(t, "the handover to end with its window", ended)
 			}
 
@@ -856,8 +869,7 @@ func TestAHandoverOfAClaimedRoleRetriesAHolderResolutionThatFailed(t *testing.T)
 	clk := clocktest.New(time.Now())
 	cfg := *lane.deps.delivery
 	cfg.clock = clk
-	ended := make(chan error, 1)
-	go func() { ended <- drainKeptRole(ctx, cfg, role, time.Now) }()
+	ended := startDrain(ctx, cfg, role)
 	end := endedOrPaused(t, clk, roleKeepDrainRetryPause, ended)
 
 	if !failed.Load() {
@@ -954,9 +966,11 @@ func TestAHandoverReportsAHolderReadThatFailedAndNotOneItsShutdownCancelled(t *t
 			// handover's second read arms (that read's bound and the pause after it). The
 			// cancelled handover ends its own window from inside the read, as the listener's
 			// shutdown cancels a sweep's handover in the middle of one; the failed handover reads
-			// once, fails, waits its pause out and reads again before the window ends; the
-			// stalled handover does the same and is inside its second read when the window ends,
-			// which is where a handover's window usually ends.
+			// once, fails and arms its pause, and the test moves the clock over that pause and the
+			// window's end in one step, so whether the handover reads again before it finds its
+			// window ended or not, it ends on a read that failed; the stalled handover waits its
+			// pause out and is inside its second read when the window ends, which is where a
+			// handover's window usually ends.
 			clk := clocktest.New(time.Now())
 			cfg := harness.config
 			cfg.clock = clk
@@ -974,15 +988,15 @@ func TestAHandoverReportsAHolderReadThatFailedAndNotOneItsShutdownCancelled(t *t
 				return bucketThatFails{KeyValue: kv, err: errors.New("the session bucket's read did not answer")}
 			})
 
-			ended := make(chan error, 1)
-			go func() { ended <- drainKeptRole(handoverCtx, cfg, role, time.Now) }()
-			if !test.shutdown {
-				awaitHandoverPause(t, clk, roleKeepDrainRetryPause)
-				clk.Advance(roleKeepDrainRetryPause)
-				if test.stalled {
-					testwait.Receive(t, "the handover's second read of its holder's session, which stalls", stalls)
-				}
+			ended := startDrain(handoverCtx, cfg, role)
+			switch {
+			case test.stalled:
+				passHandoverPause(t, clk, roleKeepDrainRetryPause)
+				testwait.Receive(t, "the handover's second read of its holder's session, which stalls", stalls)
 				clk.Advance(window - roleKeepDrainRetryPause)
+			case !test.shutdown:
+				awaitHandoverPause(t, clk, roleKeepDrainRetryPause)
+				clk.Advance(window)
 			}
 			err := testwait.Receive(t, "the handover to end", ended)
 

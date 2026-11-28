@@ -20,6 +20,7 @@ import (
 	dispatchstore "github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // This file is the one proof that a role message Dispatch's outbox could not deliver reaches the
@@ -271,8 +272,9 @@ func TestAKeptCopyOfAFailedMentionReachesThatSessionUnderTheMentionsKey(t *testi
 		t.Fatalf("fail the mention's resend: %v", err)
 	}
 	var kept contracts.Envelope
+	ctx := testwait.Context(t)
 	waitFor(t, "the fallback pass to keep the held copy for the role's next holder", func() bool {
-		item, ok := readKeptRoleMessage(t, harness.client, role)
+		item, _, ok := readKeptRoleCopyWithin(ctx, t, harness.client, role)
 		kept = item
 		return ok && item.DedupeKey == mentionKey
 	})

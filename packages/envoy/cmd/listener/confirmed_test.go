@@ -177,20 +177,12 @@ func publishThrough(d *listenerDeps, body string) (*httptest.ResponseRecorder, t
 
 // expectFrames reads want frames from frames, each through the shared wait, and fails on a frame
 // past them that has already come. A caller proves that no later frame comes either by a state
-// read or by a marker published after the code under test's forwards (noFurtherFrame), and
-// passes a quiet of 0, which holds no span. A quiet above 0 is a window in which no further frame
-// may come (testwait.Quiet), kept for the callers that pass one, in files whose rows have not yet
-// moved to such a proof.
-func expectFrames(t *testing.T, frames <-chan contracts.Envelope, want int, quiet time.Duration) []contracts.Envelope {
+// read or by a marker published after the code under test's forwards (noFurtherFrame).
+func expectFrames(t *testing.T, frames <-chan contracts.Envelope, want int) []contracts.Envelope {
 	t.Helper()
 	got := make([]contracts.Envelope, 0, want)
 	for len(got) < want {
 		got = append(got, testwait.Receive(t, fmt.Sprintf("frame %d of the %d the stand-in is sent, after %d", len(got)+1, want, len(got)), frames))
-	}
-	if quiet > 0 {
-		testwait.Quiet(t, fmt.Sprintf("a frame past the %d the stand-in is sent", want), frames, quiet,
-			"the caller has not moved to a state read or to a marker published after the code under test's forwards (noFurtherFrame), so its quiet window is still its proof that no further frame comes")
-		return got
 	}
 	select {
 	case frame := <-frames:
@@ -308,7 +300,7 @@ func TestPublishRouteAnswersStoredOnceTheHoldersForwardIsKept(t *testing.T) {
 	if answer.Holder != "ses_holder" || answer.DedupeKey != "publish.stored-1" {
 		t.Fatalf("answer %s, want holder ses_holder and dedupe key publish.stored-1", recorder.Body.String())
 	}
-	for i, frame := range expectFrames(t, frames, 1, 0) {
+	for i, frame := range expectFrames(t, frames, 1) {
 		if frame.EventID != answer.EventID || frame.DedupeKey != roleForwardDedupePrefix+"publish.stored-1" || frame.Topic != contracts.RoleTopicPrefix+role {
 			t.Fatalf("frame %d: event %s dedupe key %s topic %s, want the answered event %s under %s on its role topic", i+1, frame.EventID, frame.DedupeKey, frame.Topic, answer.EventID, roleForwardDedupePrefix+"publish.stored-1")
 		}
@@ -381,7 +373,7 @@ func TestPublishRouteStoresOneCopyOfARoleForwardSentTwice(t *testing.T) {
 		}
 	}
 	// Both sends forwarded, so the stream took the message twice and stored it under one name.
-	for i, frame := range expectFrames(t, frames, 2, 0) {
+	for i, frame := range expectFrames(t, frames, 2) {
 		if frame.DedupeKey != roleForwardDedupePrefix+"publish.stored-once-1" {
 			t.Fatalf("forward %d: dedupe key %s, want %s", i+1, frame.DedupeKey, roleForwardDedupePrefix+"publish.stored-once-1")
 		}
@@ -505,7 +497,7 @@ func TestPublishRouteDoesNotForwardARepeatKeyItsHolderConfirmed(t *testing.T) {
 	if first.Code != http.StatusOK {
 		t.Fatalf("first send: status %d, want 200; body %s", first.Code, first.Body.String())
 	}
-	expectFrames(t, frames, 1, 0)
+	expectFrames(t, frames, 1)
 	repeat, _ := publishThrough(deps, body)
 	if repeat.Code != http.StatusOK {
 		t.Fatalf("repeat send: status %d, want 200; body %s", repeat.Code, repeat.Body.String())

@@ -184,6 +184,11 @@ func TestADispatchDeliveryToARolesFirstHolderIsKeptOnDispatchsPrincipalAlone(t *
 		t.Fatalf("the kept copy is from %q, session %q, source event %q; want Dispatch's, naming no session and the post %q",
 			kept.Source, kept.SourceSession, kept.SourceEventID, bus.DispatchPostEventID(deliveredPost))
 	}
+	ctx := testwait.Context(t)
+	keptCopy, err := client.LastStoredMessage(ctx, bus.KeptRoleSubject(role))
+	if err != nil {
+		t.Fatalf("read role %s's kept copy: %v", role, err)
+	}
 	awaitWake(t, wakes, wakeKindRole, role)
 
 	const holder = "ses_post_first_holder"
@@ -198,16 +203,31 @@ func TestADispatchDeliveryToARolesFirstHolderIsKeptOnDispatchsPrincipalAlone(t *
 		}
 	}
 	claim("first")
-	forwarded := expectFrames(t, frames, 1, 500*time.Millisecond)[0]
+	forwarded := expectFrames(t, frames, 1)[0]
 	if forwarded.EventID != result.EventID || forwarded.SourceEventID != kept.SourceEventID {
 		t.Fatalf("the first holder received event %s (source event %s), want the kept %s", forwarded.EventID, forwarded.SourceEventID, result.EventID)
 	}
-	claim("second")
-	select {
-	case again := <-frames:
-		t.Fatalf("a second claim of %s forwarded event %s again", role, again.EventID)
-	case <-time.After(time.Second):
+	// What keeps a second claim from forwarding the copy again is the cursor the first claim's
+	// handover leaves: past the copy, with no claim of it outstanding. It is read once that
+	// handover is over.
+	awaitKeptHandoversIdle(t, d.delivery, role)
+	cursor, err := client.ReadKeptRoleCursor(ctx, role)
+	if err != nil {
+		t.Fatalf("read role %s's drain cursor: %v", role, err)
 	}
+	if cursor.Cursor.Kept < keptCopy.Sequence || cursor.Cursor.Claiming != 0 {
+		t.Fatalf("role %s's drain cursor after the first claim's handover is %+v, want it past the kept copy at %d with no claim outstanding",
+			role, cursor.Cursor, keptCopy.Sequence)
+	}
+	claim("second")
+	// Once the second claim's handover is over too, the holder's agent subject holds every forward
+	// either handover stored, and a marker published after them on the client they forward on
+	// reaches the stand-in before any frame they did not send.
+	awaitKeptHandoversIdle(t, d.delivery, role)
+	if count := storedForwards(t, client, contracts.LegacyAgentSubject(holder)); count != 1 {
+		t.Fatalf("the stream holds %d messages on %s's agent subject after two claims of %s, want the one forward of the kept copy", count, holder, role)
+	}
+	noFurtherFrame(t, client.Conn, holder, frames)
 }
 
 // Dispatch's own principal publishing a post that is no delivery Dispatch makes for a role's first

@@ -263,14 +263,25 @@ func (r roleLaneTally) String() string {
 	return fmt.Sprintf("%d role messages taken, %d forwards delivered, %d failed", r.received, r.forwarded, r.failed)
 }
 
-// roleLaneLogged is what listener logged of role's messages.
+// roleLaneLogged is what listener logged of role's messages, counted in one pass over its output.
 func roleLaneLogged(listener *listenerProcess, role string) roleLaneTally {
-	onLane := func(record map[string]any) bool { return record["topic"] == contracts.RoleTopicPrefix+role }
-	return roleLaneTally{
-		received:  countRecords(listener, "listener received", onLane),
-		forwarded: countRecords(listener, "listener role forwarded", onLane),
-		failed:    countRecords(listener, "listener role forward failed", onLane),
+	topic := contracts.RoleTopicPrefix + role
+	var tally roleLaneTally
+	for line := range strings.SplitSeq(listener.Output.String(), "\n") {
+		var record map[string]any
+		if json.Unmarshal([]byte(line), &record) != nil || record["topic"] != topic {
+			continue
+		}
+		switch record["msg"] {
+		case "listener received":
+			tally.received++
+		case "listener role forwarded":
+			tally.forwarded++
+		case "listener role forward failed":
+			tally.failed++
+		}
 	}
+	return tally
 }
 
 // settledRoleForwards waits, through the shared wait, until the listeners have taken at least

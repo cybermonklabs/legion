@@ -52,7 +52,14 @@ func readKeptRoleMessage(t *testing.T, client *bus.Client, role string) (contrac
 // the stream stored it, and reports false when it holds none.
 func readKeptRoleCopy(t *testing.T, client *bus.Client, role string) (contracts.Envelope, time.Time, bool) {
 	t.Helper()
-	stored, err := client.LastStoredMessage(testwait.Context(t), bus.KeptRoleSubject(role))
+	return readKeptRoleCopyWithin(testwait.Context(t), t, client, role)
+}
+
+// readKeptRoleCopyWithin is readKeptRoleCopy with its read made within ctx, for a caller that
+// reads the lane again and again under one context.
+func readKeptRoleCopyWithin(ctx context.Context, t *testing.T, client *bus.Client, role string) (contracts.Envelope, time.Time, bool) {
+	t.Helper()
+	stored, err := client.LastStoredMessage(ctx, bus.KeptRoleSubject(role))
 	if errors.Is(err, natsgo.ErrMsgNotFound) {
 		return contracts.Envelope{}, time.Time{}, false
 	}
@@ -70,8 +77,9 @@ func readKeptRoleCopy(t *testing.T, client *bus.Client, role string) (contracts.
 // which the role lane writes after its own handler has answered, and returns it.
 func waitForKeptRoleMessage(t *testing.T, client *bus.Client, role, eventID string) contracts.Envelope {
 	t.Helper()
+	ctx := testwait.Context(t)
 	return testwait.Until(t, fmt.Sprintf("role %s's kept lane to hold event %s", role, eventID), func() (contracts.Envelope, bool) {
-		item, ok := readKeptRoleMessage(t, client, role)
+		item, _, ok := readKeptRoleCopyWithin(ctx, t, client, role)
 		return item, ok && item.EventID == eventID
 	})
 }
@@ -572,7 +580,7 @@ func TestAClaimForwardsEachKeptRoleMessageToItsNewHolderExactlyOnce(t *testing.T
 	}
 
 	claim("first")
-	forwarded := expectFrames(t, frames, 1, 0)[0]
+	forwarded := expectFrames(t, frames, 1)[0]
 	if forwarded.EventID != answer.EventID {
 		t.Fatalf("the claimant received event %s, want the kept %s", forwarded.EventID, answer.EventID)
 	}
@@ -936,8 +944,7 @@ func TestTwoDrainsOfOneRoleHandEachKeptCopyToExactlyOneHolder(t *testing.T) {
 
 	claimRoleWith(t, harness, holder, role, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true})
 	ctx := testwait.Context(t)
-	done := make(chan error, 1)
-	go func() { done <- drainKeptRole(ctx, first, role, time.Now) }()
+	done := startDrain(ctx, first, role)
 	testwait.Receive(t, "the first listener's drain to hold its first forward", started)
 	// The second listener's handover reads the claim the first is holding and leaves the lane to
 	// it, pausing bus.KeptRoleClaimWindow before it walks the lane again. That pause, waited on the
@@ -946,8 +953,7 @@ func TestTwoDrainsOfOneRoleHandEachKeptCopyToExactlyOneHolder(t *testing.T) {
 	// armed is judged by the error it returned, as one its pause ended.
 	secondCtx, cancelSecond := context.WithCancel(ctx)
 	defer cancelSecond()
-	ended := make(chan error, 1)
-	go func() { ended <- drainKeptRole(secondCtx, second, role, time.Now) }()
+	ended := startDrain(secondCtx, second, role)
 	end := endedOrPaused(t, clk, bus.KeptRoleClaimWindow, ended)
 	err := end.err
 	if end.paused {
@@ -1086,7 +1092,7 @@ func TestAKeptRoleMessageCarriesTheSenderThePublishStamped(t *testing.T) {
 	if claimRecorder.Code != http.StatusOK {
 		t.Fatalf("claim of %s: status %d, body %s", role, claimRecorder.Code, claimRecorder.Body.String())
 	}
-	forwarded := expectFrames(t, frames, 1, 0)[0]
+	forwarded := expectFrames(t, frames, 1)[0]
 	if forwarded.Sender == nil || forwarded.Sender.SessionID != sender || forwarded.Sender.Cwd != dir {
 		t.Fatalf("the forwarded copy's sender is %+v, want the stamp the publish made for %s", forwarded.Sender, sender)
 	}

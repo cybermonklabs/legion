@@ -393,8 +393,14 @@ func (r *hourRig) keep(role string, item contracts.Envelope) laneCopy {
 
 // readStored is every message the stream holds on subject, in stream order.
 func readStored(ctx context.Context, client *bus.Client, subject string) ([]bus.StoredMessage, error) {
+	return readStoredFrom(ctx, client, subject, 1)
+}
+
+// readStoredFrom is every message the stream holds on subject at sequence from or later, in stream
+// order.
+func readStoredFrom(ctx context.Context, client *bus.Client, subject string, from uint64) ([]bus.StoredMessage, error) {
 	var found []bus.StoredMessage
-	for next := uint64(1); ; {
+	for next := from; ; {
 		stored, err := client.NextStoredMessage(ctx, subject, next)
 		if errors.Is(err, natsgo.ErrMsgNotFound) {
 			return found, nil
@@ -579,7 +585,7 @@ func (r *hourRig) returnTo(holder, role, eventID string, frames <-chan contracts
 	if held := r.envelopesOn(subject); len(held) != 1 || held[0].EventID != eventID {
 		r.t.Fatalf("%s's agent subject holds %+v, want the kept copy of event %s once", holder, held, eventID)
 	}
-	if got := expectFrames(r.t, frames, 1, 0); got[0].EventID != eventID {
+	if got := expectFrames(r.t, frames, 1); got[0].EventID != eventID {
 		r.t.Fatalf("%s received event %s, want the kept %s", holder, got[0].EventID, eventID)
 	}
 	noFurtherFrame(r.t, r.client().Conn, holder, frames)
@@ -788,7 +794,7 @@ func TestAKeptRoleCopyIsForwardedOrReturned(t *testing.T) {
 		rig.moveClock(50 * time.Minute)
 		frames := startStandIn(t, rig.uri, holder)
 		rig.claim(rig.listeners[1], holder, role, liveRoleActEntry)
-		got := expectFrames(t, frames, 1, 0)[0]
+		got := expectFrames(t, frames, 1)[0]
 		if got.EventID != answer.EventID {
 			t.Fatalf("the claimant received event %s, want the kept %s", got.EventID, answer.EventID)
 		}
@@ -1045,8 +1051,7 @@ func TestAKeptRoleCopyIsForwardedOrReturned(t *testing.T) {
 		rig.moveClock(time.Hour + time.Minute)
 		pass := rig.startPass(0)
 		testwait.Receive(t, "the first publish of the dead letter, which fails", failed)
-		awaitHandoverPause(t, clk, roleKeepDrainRetryPause)
-		clk.Advance(roleKeepDrainRetryPause)
+		passHandoverPause(t, clk, roleKeepDrainRetryPause)
 		testwait.Receive(t, "the first listener's pass, whose handover walks the lane again after its pause", pass)
 		rig.waitDeadLetter(held)
 		rig.waitPassed(role, held.sequence)
@@ -1086,7 +1091,7 @@ func TestAKeptRoleCopyIsForwardedOrReturned(t *testing.T) {
 			session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true, Capabilities: []string{"btw"}})
 		rig.sweep()
 
-		got := expectFrames(t, frames, 1, 0)
+		got := expectFrames(t, frames, 1)
 		if got[0].EventID != later.item.EventID {
 			t.Fatalf("the live holder received event %s, want the later copy %s", got[0].EventID, later.item.EventID)
 		}
@@ -1204,8 +1209,7 @@ func TestAKeptRoleCopyIsForwardedOrReturned(t *testing.T) {
 		rig.moveClock(time.Hour + time.Minute)
 		pass := rig.startPass(0)
 		testwait.Receive(t, "the first publish of the dead letter, which fails", failed)
-		awaitHandoverPause(t, clk, roleKeepDrainRetryPause)
-		clk.Advance(roleKeepDrainRetryPause)
+		passHandoverPause(t, clk, roleKeepDrainRetryPause)
 		testwait.Receive(t, "the first listener's pass, whose handover walks the lane again after its pause", pass)
 		rig.waitDeadLetter(held)
 		rig.waitPassed(role, held.sequence)
@@ -1358,7 +1362,7 @@ func TestAKeptRoleCopyIsForwardedOrReturned(t *testing.T) {
 		rig.sweepTogether()
 
 		received := map[string]int{}
-		for _, frame := range expectFrames(t, frames, copies, 0) {
+		for _, frame := range expectFrames(t, frames, copies) {
 			received[frame.EventID]++
 		}
 		rig.waitPassed(role, held[copies-1].sequence)
@@ -1416,8 +1420,7 @@ func TestAKeptRoleCopyIsForwardedOrReturned(t *testing.T) {
 		rig.claim(rig.listeners[1], holder, role,
 			session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true, Capabilities: []string{"btw"}})
 		testwait.Receive(t, "the first publish of the dead letter, which fails", failed)
-		awaitHandoverPause(t, clk, roleKeepDrainRetryPause)
-		clk.Advance(roleKeepDrainRetryPause)
+		passHandoverPause(t, clk, roleKeepDrainRetryPause)
 		awaitKeptHandoversIdle(t, &rig.listeners[1].cfg, role)
 		rig.waitDeadLetter(held)
 		rig.waitPassed(role, held.sequence)
@@ -1474,8 +1477,7 @@ func TestAKeptRoleCopyIsForwardedOrReturned(t *testing.T) {
 		rig.moveClock(time.Hour + time.Minute)
 		pass := rig.startPass(0)
 		testwait.Receive(t, "the first publish of the dead letter, which fails", failed)
-		awaitHandoverPause(t, clk, roleKeepDrainRetryPause)
-		clk.Advance(roleKeepDrainRetryPause)
+		passHandoverPause(t, clk, roleKeepDrainRetryPause)
 		testwait.Receive(t, "the first listener's pass, whose handover walks the lane again after its pause", pass)
 		rig.waitDeadLetter(held)
 		rig.waitPassed(role, held.sequence)
@@ -1549,8 +1551,7 @@ func TestAKeptRoleCopyIsForwardedOrReturned(t *testing.T) {
 		rig.claim(rig.listeners[1], holder, role,
 			session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true, Capabilities: []string{"btw"}})
 		testwait.Receive(t, "the first publish of the dead letter, which fails", failed)
-		awaitHandoverPause(t, clk, roleKeepDrainRetryPause)
-		clk.Advance(roleKeepDrainRetryPause)
+		passHandoverPause(t, clk, roleKeepDrainRetryPause)
 		awaitKeptHandoversIdle(t, &rig.listeners[1].cfg, role)
 		rig.waitDeadLetter(held)
 		rig.waitPassed(role, held.sequence)
@@ -1949,7 +1950,7 @@ func TestARepeatedKeepIsOneCopyUntilItEnds(t *testing.T) {
 		firstCopy := publishKey(first, forwarded, forwardedKey, "the first copy, which a holder takes")
 		firstFrames := startStandIn(t, rig.uri, firstHolder)
 		rig.claim(first, firstHolder, forwarded, liveRoleActEntry)
-		if got := expectFrames(t, firstFrames, 1, 0); got[0].EventID != firstCopy.EventID {
+		if got := expectFrames(t, firstFrames, 1); got[0].EventID != firstCopy.EventID {
 			t.Fatalf("the first holder received event %s, want the first copy %s", got[0].EventID, firstCopy.EventID)
 		}
 		rig.settle(forwarded)
@@ -1966,7 +1967,7 @@ func TestARepeatedKeepIsOneCopyUntilItEnds(t *testing.T) {
 		}
 		nextFrames := startStandIn(t, rig.uri, nextHolder)
 		rig.claim(second, nextHolder, forwarded, liveRoleActEntry)
-		if got := expectFrames(t, nextFrames, 1, 0); got[0].EventID != secondCopy.EventID {
+		if got := expectFrames(t, nextFrames, 1); got[0].EventID != secondCopy.EventID {
 			t.Fatalf("the next holder received event %s, want the second copy %s", got[0].EventID, secondCopy.EventID)
 		}
 		rig.settle(forwarded)
@@ -2008,7 +2009,7 @@ func TestARepeatedKeepIsOneCopyUntilItEnds(t *testing.T) {
 		// one that hands the lane over.
 		rig.settle(ended)
 		rig.claim(second, endedHolder, ended, liveRoleActEntry)
-		if got := expectFrames(t, endedFrames, 1, 0); got[0].EventID != answers[2].EventID {
+		if got := expectFrames(t, endedFrames, 1); got[0].EventID != answers[2].EventID {
 			t.Fatalf("the holder of the second lane received event %s, want the third copy %s", got[0].EventID, answers[2].EventID)
 		}
 		rig.settle(ended)
@@ -2078,7 +2079,7 @@ func TestALapsedHolderIsKeptFor(t *testing.T) {
 		if held := rig.envelopesOn(contracts.LegacyAgentSubject(successor)); len(held) != 1 || held[0].EventID != answer.EventID {
 			t.Fatalf("%s's agent subject holds %+v, want the kept copy of event %s once", successor, held, answer.EventID)
 		}
-		if got := expectFrames(t, frames, 1, 0); got[0].EventID != answer.EventID {
+		if got := expectFrames(t, frames, 1); got[0].EventID != answer.EventID {
 			t.Fatalf("%s received event %s, want the kept %s", successor, got[0].EventID, answer.EventID)
 		}
 		if held := rig.envelopesOn(contracts.LegacyAgentSubject(holder)); len(held) != 0 {
@@ -2180,7 +2181,7 @@ func TestALapsedHolderIsKeptFor(t *testing.T) {
 		if held := rig.envelopesOn(contracts.LegacyAgentSubject(holder)); len(held) != 1 || held[0].EventID != answer.EventID {
 			t.Fatalf("%s's agent subject holds %+v, want the kept copy of event %s once", holder, held, answer.EventID)
 		}
-		if got := expectFrames(t, frames, 1, 0); got[0].EventID != answer.EventID {
+		if got := expectFrames(t, frames, 1); got[0].EventID != answer.EventID {
 			t.Fatalf("%s received event %s, want the kept %s", holder, got[0].EventID, answer.EventID)
 		}
 		noFurtherFrame(t, rig.client().Conn, holder, frames)
@@ -2233,7 +2234,7 @@ func TestALapsedHolderIsKeptFor(t *testing.T) {
 		if held := rig.envelopesOn(contracts.LegacyAgentSubject(holder)); len(held) != 1 || held[0].EventID != answer.EventID {
 			t.Fatalf("%s's agent subject holds %+v, want the kept copy of event %s once", holder, held, answer.EventID)
 		}
-		if got := expectFrames(t, frames, 1, 0); got[0].EventID != answer.EventID {
+		if got := expectFrames(t, frames, 1); got[0].EventID != answer.EventID {
 			t.Fatalf("%s received event %s, want the kept %s", holder, got[0].EventID, answer.EventID)
 		}
 		noFurtherFrame(t, rig.client().Conn, holder, frames)
@@ -2309,7 +2310,7 @@ func TestALapsedHolderIsKeptFor(t *testing.T) {
 		if held := rig.envelopesOn(contracts.LegacyAgentSubject(holder)); len(held) != 1 || held[0].EventID != answer.EventID {
 			t.Fatalf("%s's agent subject holds %+v, want the kept copy of event %s once", holder, held, answer.EventID)
 		}
-		if got := expectFrames(t, frames, 1, 0); got[0].EventID != answer.EventID {
+		if got := expectFrames(t, frames, 1); got[0].EventID != answer.EventID {
 			t.Fatalf("%s received event %s, want the kept %s", holder, got[0].EventID, answer.EventID)
 		}
 		noFurtherFrame(t, rig.client().Conn, holder, frames)
@@ -2358,18 +2359,15 @@ type hourWake struct {
 // span, so a row that reads them at each step pays for that step's reports alone.
 func (r *hourRig) wakes() []hourWake {
 	r.t.Helper()
-	for {
-		next := uint64(1)
-		if read := len(r.wakesRead); read > 0 {
-			next = r.wakesRead[read-1].sequence + 1
-		}
-		stored, err := r.client().NextStoredMessage(r.ctx, bus.LegionWakeTopic, next)
-		if errors.Is(err, natsgo.ErrMsgNotFound) {
-			return slices.Clone(r.wakesRead)
-		}
-		if err != nil {
-			r.t.Fatalf("read the wake reports from %d: %v", next, err)
-		}
+	from := uint64(1)
+	if read := len(r.wakesRead); read > 0 {
+		from = r.wakesRead[read-1].sequence + 1
+	}
+	reports, err := readStoredFrom(r.ctx, r.client(), bus.LegionWakeTopic, from)
+	if err != nil {
+		r.t.Fatalf("read the wake reports: %v", err)
+	}
+	for _, stored := range reports {
 		var item contracts.Envelope
 		if err := json.Unmarshal(stored.Data, &item); err != nil {
 			r.t.Fatalf("decode the wake report stored at %d: %v", stored.Sequence, err)
@@ -2383,6 +2381,7 @@ func (r *hourRig) wakes() []hourWake {
 		}
 		r.wakesRead = append(r.wakesRead, hourWake{sequence: stored.Sequence, key: item.DedupeKey, kind: report.Kind, role: report.Role})
 	}
+	return slices.Clone(r.wakesRead)
 }
 
 // sweptWakes is the dedupe key of every report a sweep raised for role, in stream order.

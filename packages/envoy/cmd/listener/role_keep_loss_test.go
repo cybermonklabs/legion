@@ -55,8 +55,7 @@ func TestAKeptCopyItsDrainNeverForwardedStillReachesTheRolesHolder(t *testing.T)
 	lost.forwardRole = inlineForward(func(string, contracts.Envelope, string, time.Duration) error {
 		return errors.New("this listener ended between its claim of the copy and its forward")
 	})
-	ended := make(chan error, 1)
-	go func() { ended <- drainKeptRole(lostCtx, lost, role, time.Now) }()
+	ended := startDrain(lostCtx, lost, role)
 	awaitHandoverPause(t, clk, roleKeepDrainRetryPause)
 	cancelLost()
 	if err := testwait.Receive(t, "the drain whose forward never completed to end", ended); err == nil {

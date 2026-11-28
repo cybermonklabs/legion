@@ -84,11 +84,9 @@ func TestADrainThatFailedAForwardLeavesThatCopyAndTheRestToTheNextDrain(t *testi
 	// pass comes after the pause the failed walk earns, waited on the handover's clock, which the
 	// test moves past it once it is armed. That its first walk ended on that forward is what
 	// attempted says below, and what the next drain is handed.
-	ended := make(chan error, 1)
-	go func() { ended <- drainKeptRole(ctx, failing, role, time.Now) }()
+	ended := startDrain(ctx, failing, role)
 	testwait.Receive(t, "the first walk's second forward, which fails", failedForward)
-	awaitHandoverPause(t, clk, roleKeepDrainRetryPause)
-	clk.Advance(roleKeepDrainRetryPause)
+	passHandoverPause(t, clk, roleKeepDrainRetryPause)
 	if err := testwait.Receive(t, "the drain whose second forward failed to end", ended); err != nil {
 		t.Fatalf("the drain whose second forward failed reported %v; want none: its last walk had no live holder and stopped at the copy that forward left", err)
 	}
@@ -252,8 +250,7 @@ func TestAClaimNoDrainReleasedHoldsTheLaneUntilItsWindowHasPassed(t *testing.T) 
 	held.clock = clk
 	heldCtx, cancelHeld := context.WithCancel(ctx)
 	defer cancelHeld()
-	ended := make(chan error, 1)
-	go func() { ended <- drainKeptRole(heldCtx, held, role, time.Now) }()
+	ended := startDrain(heldCtx, held, role)
 	awaitHandoverPause(t, clk, bus.KeptRoleClaimWindow)
 	cancelHeld()
 	if err := testwait.Receive(t, "the drain that found the claim outstanding to end", ended); err != nil {

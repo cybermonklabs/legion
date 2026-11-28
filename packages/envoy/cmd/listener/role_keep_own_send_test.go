@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http/httptest"
-	"slices"
 	"testing"
 	"time"
 
@@ -58,21 +57,12 @@ func TestAKeepWhoseOwnSendWentUnansweredSaysMaybeStoredHoweverItEnds(t *testing.
 				_, err := storeKeptRoleCopy(ctx, cfg, "own-send", item, publish)
 				ended <- err
 			}()
-			var err error
-			for done := false; !done; {
-				at := clk.Now().Add(inProcessPause)
-				done = testwait.Until(t, fmt.Sprintf("the keep to arm its pause of %s on its clock after a refused send, or to end", inProcessPause), func() (bool, bool) {
-					select {
-					case err = <-ended:
-						return true, true
-					default:
-						return false, slices.Contains(clk.Armed(), at)
-					}
-				})
-				if !done {
-					clk.Advance(inProcessPause)
-				}
+			end := endedOrPaused(t, clk, inProcessPause, ended)
+			for end.paused {
+				clk.Advance(inProcessPause)
+				end = endedOrPaused(t, clk, inProcessPause, ended)
 			}
+			err := end.err
 			if err == nil {
 				t.Fatal("the keep stored the copy; want it to fail")
 			}
