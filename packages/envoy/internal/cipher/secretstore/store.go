@@ -150,6 +150,9 @@ type Listing struct {
 	// the earliest moment the store may remove it for good, where that is not Deleted itself. Each
 	// is the zero time where the store answers none.
 	LastChanged, Deleted, EarliestPurge time.Time
+	// PurgeWindow is the store's own words for what EarliestPurge adds to Deleted ("Secrets
+	// Manager's 7-day minimum recovery window"), set beside EarliestPurge, "" where that is unset.
+	PurgeWindow string
 	// Versions maps each version id to its labels or state, as the store names them; nil unless
 	// the read set ReadOptions.Versions. Version, when set, is one of its keys.
 	Versions map[string][]string

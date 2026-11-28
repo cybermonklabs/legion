@@ -578,12 +578,6 @@ func withArticle(secretType string) string {
 	return "a " + secretType
 }
 
-// purgeWindowDays is the days from v's deletion to its EarliestPurge, the store's minimum recovery
-// window; a method, since a function of this package that returns one int is an exit code.
-func (v secretView) purgeWindowDays() int {
-	return int(v.EarliestPurge.Sub(*v.Deleted) / (24 * time.Hour))
-}
-
 // formatTime is t in UTC as RFC 3339, or "-" when Secrets Manager answered none.
 func formatTime(t *time.Time) string {
 	if t == nil {
@@ -1157,9 +1151,12 @@ type secretView struct {
 	// GCP, the expire_time it set, the future moment GCP deletes it for good (GCP has no separate
 	// scheduling moment to report, so this is not "when its deletion was scheduled" there).
 	Deleted *time.Time `json:"deleted,omitempty"`
-	// EarliestPurge is the earliest Secrets Manager can purge it, set while it is scheduled for
-	// deletion (secretstore.Listing.EarliestPurge): restorable at least until then, perhaps longer.
+	// EarliestPurge is the earliest the store can purge it, set while it is scheduled for deletion
+	// (secretstore.Listing.EarliestPurge): restorable at least until then, perhaps longer.
+	// PurgeWindow is the store's own words for what EarliestPurge adds to Deleted
+	// (secretstore.Listing.PurgeWindow), which the lines print and the JSON does not hold.
 	EarliestPurge *time.Time `json:"earliest_purge,omitempty"`
+	PurgeWindow   string     `json:"-"`
 	// Versions maps each version id to its AWS staging labels, or each GCP version number to its
 	// one-element state (ENABLED, DISABLED, DESTROYED). Only show answers it.
 	Versions map[string][]string `json:"versions,omitempty"`
@@ -1188,7 +1185,7 @@ func viewOf(l secretstore.Listing, prefix string) secretView {
 	return secretView{
 		Name: policy.DisplayName(prefix, l.ID), SecretName: l.ID, HasValue: l.HasCurrentValue,
 		Created: timeOrNil(l.Created), LastChanged: timeOrNil(l.LastChanged),
-		Deleted: timeOrNil(l.Deleted), EarliestPurge: timeOrNil(l.EarliestPurge),
+		Deleted: timeOrNil(l.Deleted), EarliestPurge: timeOrNil(l.EarliestPurge), PurgeWindow: l.PurgeWindow,
 		Versions: l.Versions,
 	}.withTags(l.Tags)
 }
@@ -1269,11 +1266,11 @@ func cmdSecretList(args []string, stdout, stderr io.Writer) int {
 	// secret for a script. The source names the one store every row was read from, since a
 	// machine can hold another secrets CLI listing other secrets under the same names.
 	fmt.Fprintf(stderr, "Every row is a secret in %s.\n", s.storeName())
-	// The legend names Secrets Manager's own recovery window, so it is printed only for a row
-	// that has one (EarliestPurge, AWS-only: GCP's expire_time is the exact purge moment, with
-	// no separate recovery window to explain).
+	// The legend names the store's own recovery window, so it is printed only for a row that has
+	// one (EarliestPurge, which a store sets beside the words for its window: AWS alone today, since
+	// GCP's expire_time is the exact purge moment, with no separate recovery window to explain).
 	if i := slices.IndexFunc(views, func(v secretView) bool { return v.EarliestPurge != nil }); i >= 0 {
-		fmt.Fprintf(stderr, "EARLIEST_PURGE is the deletion plus Secrets Manager's %d-day minimum recovery window: restore works at least until then; the window the delete chose may be longer.\n", views[i].purgeWindowDays())
+		fmt.Fprintf(stderr, "EARLIEST_PURGE is the deletion plus %s: restore works at least until then; the window the delete chose may be longer.\n", views[i].PurgeWindow)
 	}
 	return 0
 }
@@ -1325,8 +1322,8 @@ func cmdSecretShow(args []string, stdout, stderr io.Writer) int {
 	fmt.Fprintf(stdout, "proxy: %s\nproxy_narrowed: %s\nkinds_rollback_guard: %s\n", orDash(view.Proxy), orDash(view.ProxyNarrowed), kindsGuard)
 	switch {
 	case view.EarliestPurge != nil:
-		fmt.Fprintf(stdout, "deleted: %s\nearliest_purge: %s (the deletion plus Secrets Manager's %d-day minimum recovery window: restorable at least until then; the window the delete chose may be longer)\n",
-			formatTime(view.Deleted), formatTime(view.EarliestPurge), view.purgeWindowDays())
+		fmt.Fprintf(stdout, "deleted: %s\nearliest_purge: %s (the deletion plus %s: restorable at least until then; the window the delete chose may be longer)\n",
+			formatTime(view.Deleted), formatTime(view.EarliestPurge), view.PurgeWindow)
 	case view.Deleted != nil:
 		fmt.Fprintf(stdout, "deleted: %s\n", formatTime(view.Deleted))
 	}

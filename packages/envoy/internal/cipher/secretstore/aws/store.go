@@ -203,6 +203,7 @@ func (a Store) listing(s awsSecret, keys *keyIdentifiers, opts secretstore.ReadO
 	}
 	if s.deleted != nil {
 		ls.EarliestPurge = s.deleted.AddDate(0, 0, minRecoveryWindowDays)
+		ls.PurgeWindow = fmt.Sprintf("Secrets Manager's %d-day minimum recovery window", minRecoveryWindowDays)
 	}
 	if opts.Versions {
 		ls.Versions = maps.Clone(s.versions)
