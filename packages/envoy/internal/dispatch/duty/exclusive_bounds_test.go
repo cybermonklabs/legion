@@ -62,7 +62,7 @@ func TestExclusiveBoundsAPeriodReadThatWaitsOnALock(t *testing.T) {
 	if err := holder.Rollback(ctx); err != nil {
 		t.Fatalf("release duty_passes: %v", err)
 	}
-	waitForLeaseAfterBound(t, ctx, database, name)
+	waitForRelease(t, database, name)
 }
 
 // A pass can finish while its record waits behind a table lock. The deadline must return true
@@ -112,7 +112,7 @@ func TestExclusiveBoundsARecordThatGetsNoAnswer(t *testing.T) {
 	if got := recordedPasses(t, database, name); got != 0 {
 		t.Errorf("the timed-out record left %d rows for %s, want none", got, name)
 	}
-	waitForLeaseAfterBound(t, ctx, database, name)
+	waitForRelease(t, database, name)
 }
 
 // The lease take must refuse the pass when the fake reaches the take's deadline. The held write
@@ -165,7 +165,7 @@ func TestExclusiveBoundsAnUnlockThatGetsNoAnswer(t *testing.T) {
 	advanceLeaseBound(t, fake, "the unlock", answered, true)
 	requireLeaseDeadlineLog(t, &logs, "dispatch duty: free the lease")
 	requireConnections(t, leases, 0, 0, "a connection whose unlock reached its deadline must be destroyed")
-	waitForLeaseAfterBound(t, ctx, database, name)
+	waitForRelease(t, database, name)
 }
 
 func warmPeriodStatements(t *testing.T, ctx context.Context, fake *clocktest.Fake, leases *pgxpool.Pool, name string) {
@@ -211,14 +211,6 @@ func requireLeaseDeadlineLog(t *testing.T, logs *bytes.Buffer, message string) {
 		}
 	}
 	t.Fatalf("no deadline error on the %q log line:\n%s", message, output)
-}
-
-func waitForLeaseAfterBound(t *testing.T, ctx context.Context, database *store.Store, name string) {
-	t.Helper()
-	testwait.Until(t, "another session to take lease "+name+" after the deadline", func() (bool, bool) {
-		taken := tryLeaseAfterBound(t, ctx, database, name)
-		return taken, taken
-	})
 }
 
 func tryLeaseAfterBound(t *testing.T, ctx context.Context, database *store.Store, name string) bool {

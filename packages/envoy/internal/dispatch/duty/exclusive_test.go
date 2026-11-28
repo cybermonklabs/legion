@@ -296,12 +296,8 @@ func TestExclusiveFreesTheLeaseWhenShutdownInterruptsThePeriodRead(t *testing.T)
 		t.Fatal("the first gate did not run, so the lease connection has no prepared period read")
 	}
 
-	holder, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the transaction that holds duty_passes: %v", err)
-	}
-	defer func() { _ = holder.Rollback(context.Background()) }()
-	if _, err := holder.Exec(ctx, `lock table duty_passes in access exclusive mode`); err != nil {
+	holder := beginPassTableHolder(t, ctx, database)
+	if _, err := holder.Exec(ctx, lockPassTable); err != nil {
 		t.Fatalf("hold duty_passes: %v", err)
 	}
 
@@ -342,19 +338,9 @@ func TestExclusiveFreesTheLeaseWhenShutdownInterruptsThePeriodRead(t *testing.T)
 		t.Fatalf("lease pool after the stopped gate: total %d, idle %d; want its connection returned",
 			stat.TotalConns(), stat.IdleConns())
 	}
-	// From a connection of another pool: the lease connection's own session would take a lock it
-	// still held, since a session-level advisory lock is reentrant.
-	other, err := database.Pool.Acquire(ctx)
-	if err != nil {
-		t.Fatalf("acquire a connection of the shared pool: %v", err)
-	}
-	defer other.Release()
-	var taken bool
-	if err := other.QueryRow(ctx, duty.TakeLease, duty.LeaseNamespace, name).Scan(&taken); err != nil || !taken {
-		t.Fatalf("another session could not take the lease the stopped gate gave back: taken %t, error %v", taken, err)
-	}
-	if _, err := other.Exec(ctx, duty.FreeLease, duty.LeaseNamespace, name); err != nil {
-		t.Fatalf("give back the lease another session took: %v", err)
+	// Try from another pool because the lease connection's own session can retake a lock it still holds.
+	if !tryLeaseAfterBound(t, ctx, database, name) {
+		t.Fatal("another session could not take the lease the stopped gate gave back")
 	}
 }
 

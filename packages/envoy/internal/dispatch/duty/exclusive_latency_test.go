@@ -49,6 +49,10 @@ func TestExclusiveCountsATickStalledAfterItsMeasureInThePeriodItWasDueIn(t *test
 	var stalled atomic.Int32
 	config := database.Pool.Config()
 	config.MaxConns = 1
+	// The connection must be plaintext so slowWrites.Write sees the period read's SQL
+	// rather than TLS records when the DSN prefers or requires TLS.
+	config.ConnConfig.TLSConfig = nil
+	config.ConnConfig.Fallbacks = nil
 	// Exec mode sends the SQL in the same write as Bind and Execute, even after warm-up.
 	config.ConnConfig.DefaultQueryExecMode = pgx.QueryExecModeExec
 	config.ConnConfig.DialFunc = func(ctx context.Context, network, address string) (net.Conn, error) {

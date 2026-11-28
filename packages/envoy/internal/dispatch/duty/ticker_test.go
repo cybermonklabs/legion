@@ -191,7 +191,7 @@ func TestRunLeasedWaitsAnIntervalBeforeTheFirstTickWhenAsked(t *testing.T) {
 		leases := leasesOf(t, database)
 		fake := clocktest.New(tickDue)
 		ran := make(chan time.Time, 1)
-		startLeasedLoop(t, fake, nil, leases, name+"/first-tick", interval, func(context.Context) {
+		startLeasedLoop(t, fake, nil, leases, name+"-first-tick", interval, func(context.Context) {
 			select {
 			case ran <- fake.Now():
 			default:
@@ -221,7 +221,7 @@ func TestRunLeasedWaitsAnIntervalBeforeTheFirstTickWhenAsked(t *testing.T) {
 		waitCtx := testwait.Context(t)
 		go func() {
 			defer close(done)
-			duty.RunLeasedOn(ctx, fake, nil, leases, name+"/cancel", interval, duty.TickAfterInterval, func(context.Context) {
+			duty.RunLeasedOn(ctx, fake, nil, leases, name+"-cancel", interval, duty.TickAfterInterval, func(context.Context) {
 				close(entered)
 				select {
 				case <-release:
