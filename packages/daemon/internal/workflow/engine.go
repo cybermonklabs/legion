@@ -2047,22 +2047,29 @@ func missingList(list []record.VolumeMissing) string {
 // carry no detail; they name the session the claim forgot (intake.SessionLost.Session), which the
 // agent's registration chose, quoted the same way.
 //
-// A claim is its agent's, so a keyed agent's claim can lose its session on a step of another role
-// than its name: the sentence then names the agent and the step's role, and says that each later
-// step of that agent runs in the fresh session, which is the key's. A claim named by its role, the
-// claim of every step of an issue with no plan rows, keeps the sentence it always had.
+// A claim is its agent's, and the steps of one key run as one agent, in one claim and one session.
+// The sentence of a keyed agent's claim, on any step of that agent, the first among them included,
+// whose role its name is, names the agent and the step's role, and says that each later step of
+// that agent runs in the fresh session, which is the key's (dispatch://INFRA-4112 R4). Whether the
+// agent is keyed is read off the plan the issue runs (Walk.keyedAgent), not off the agent's name.
+// A claim of no key keeps the sentence it always had: the agent of one step with no key, and the
+// claim of every step of an issue with no plan rows, which its role names.
 func (e *Engine) sessionLost(ctx context.Context, tx pgx.Tx, fact intake.SessionLost) (intake.Result, error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
 	if err != nil || issue == nil {
 		return intake.Result{}, err
 	}
+	w, err := e.walk(ctx, tx, *issue)
+	if err != nil {
+		return intake.Result{}, err
+	}
 	kind := record.NoticeKind("session-lost")
 	const fresh = "It is running a fresh agent, which has read none of its own earlier turns; only what it pushed and committed survives."
 	// subject names who lost the session and runner who runs the fresh agent: the step's role, or,
-	// for a keyed agent's claim, whose name is another role's, that agent on its step, whose later
-	// steps run in the fresh session too (later).
+	// for a keyed agent's claim, that agent on its step, whose later steps run in the fresh session
+	// too (later).
 	subject, runner, later := fmt.Sprintf("The %s of %s", fact.Role, issue.Key), "The "+string(fact.Role), ""
-	if _, agent, ok := fact.Claim.Cut(); ok && agent != claim.Agent(fact.Role) {
+	if _, agent, ok := fact.Claim.Cut(); ok && w.keyedAgent(agent, fact.Role) {
 		subject = fmt.Sprintf("The agent %s of %s, on its %s step,", agent, issue.Key, fact.Role)
 		runner, later = "The agent "+string(agent), " Each later step of that agent runs in the fresh session."
 	}

@@ -511,6 +511,23 @@ func (w Walk) placeOfRole(role claim.Role) (record.TaskPlace, bool) {
 	return record.TaskPlace{}, false
 }
 
+// keyedAgent says whether agent, the name a claim of w's issue ends in (claim.Token.Cut), which
+// works a step of role, is the agent of a key, whose later steps run in its claim and its session.
+// A run with plan rows reads its plan: a step of the task whose agent has that name
+// (record.PlanStep.AgentName) carries a key, on any step of that agent, the first among them
+// included, whose role is the agent's name (record.NameAgents). The key owner's steps are the
+// tree's architect's and name no agent of the issue. A run with no plan rows names the claim of
+// each step by its role (record.WorkerClaim), so there a claim is a keyed agent's only where its
+// name is another role's than role.
+func (w Walk) keyedAgent(agent claim.Agent, role claim.Role) bool {
+	if !w.Stored {
+		return agent != claim.Agent(role)
+	}
+	return slices.ContainsFunc(w.Steps, func(step record.PlanStep) bool {
+		return step.AgentKey != "" && step.AgentName() == agent
+	})
+}
+
 // backwardPlace is the place a move back of w's task to the phase to reaches, ok false where none
 // serves it: for a walk with no plan rows the place of to on today's line, whose phases each stand
 // once (PlaceOf); for a stored walk the one place before w.Place whose step, retro or merge runs
