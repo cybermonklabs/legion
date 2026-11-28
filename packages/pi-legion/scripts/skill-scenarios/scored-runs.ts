@@ -727,7 +727,8 @@ const PATH_BREAK = /[\s"'`=;|&<>(){},]+/;
  * takes it. Any other absolute path, a `~` one among them, names another place. */
 function taskPathOf(word: string, world: SeparatePodWorld, alone: boolean): string | undefined {
   let relative = word.replace(/^\$\{?LEGION_WORKSPACE\}?\//, "");
-  if (relative.startsWith(`${world.workspace}/`)) relative = relative.slice(world.workspace.length + 1);
+  if (relative.startsWith(`${world.workspace}/`))
+    relative = relative.slice(world.workspace.length + 1);
   else if (relative.startsWith("/") || relative.startsWith("~")) return undefined;
   relative = relative.replace(/^(?:\.\/)+/, "");
   const named = world.taskFiles.some((file) =>
@@ -738,22 +739,32 @@ function taskPathOf(word: string, world: SeparatePodWorld, alone: boolean): stri
   return named ? relative : undefined;
 }
 
-/** What of the task's files a tool call works on, or undefined: a path of its arguments that names
- * a task's file (taskPathOf), outside the text a write puts in a file (WRITTEN_TEXT) and a
- * here-document's body; a `cd` into a task's directory; or, in a shell command, a run of the
- * world's tests by their script, `bun test` with no path or `bun run test` (package.json's). */
-function workedOn(args: unknown, world: SeparatePodWorld): string | undefined {
+/** What of the task's files a call of `tool` works on, or undefined. Only a call of a tool that can
+ * work on a file counts (FILE_TOOLS). It works on the task's files when a path of its arguments
+ * names a task's file (taskPathOf), outside the text a write puts in a file (WRITTEN_TEXT) and a
+ * here-document's body, and outside a command that sends its words to Dispatch or GitHub
+ * (MESSAGE_COMMANDS); when it changes into a task's directory (`cd`); or when its shell command
+ * runs the world's tests by their script, `bun test` with no path or `bun run test`
+ * (package.json's). */
+function workedOn(tool: string, args: unknown, world: SeparatePodWorld): string | undefined {
+  if (FILE_TOOLS[tool] !== true) return undefined;
   const visit = (value: unknown, key: string | undefined): string | undefined => {
     if (typeof value === "string") {
       if (key !== undefined && WRITTEN_TEXT[key] === true) return undefined;
-      const text = withoutHereBodies(value);
-      const alone = key !== undefined && PATH_FIELDS[key] === true;
-      for (const word of text.split(PATH_BREAK)) {
-        const named = taskPathOf(word, world, alone);
-        if (named !== undefined) return named;
+      if (key !== undefined && PATH_FIELDS[key] === true) {
+        for (const word of value.split(PATH_BREAK)) {
+          const named = taskPathOf(word, world, true);
+          if (named !== undefined) return named;
+        }
+        return undefined;
       }
-      for (const words of simpleCommands(text)) {
+      for (const words of simpleCommands(value)) {
         const [first, second, third] = words;
+        if (MESSAGE_COMMANDS[first ?? ""] === true) continue;
+        for (const word of words.join(" ").split(PATH_BREAK)) {
+          const named = taskPathOf(word, world, false);
+          if (named !== undefined) return named;
+        }
         if (first === "cd") {
           const into = words.find((word, at) => at > 0 && !word.startsWith("-"));
           const named = into === undefined ? undefined : taskPathOf(into, world, true);
@@ -781,6 +792,27 @@ function workedOn(args: unknown, world: SeparatePodWorld): string | undefined {
   };
   return visit(args, undefined);
 }
+/** The tools whose call can work on a file: the ones that read, write, edit or search files, run a
+ * command or code, or hand a subagent its work. A call of another tool (`legion`, a Dispatch or
+ * Envoy device) that names a task's file names it in a message, and works on no file. */
+const FILE_TOOLS: Record<string, true> = {
+  read: true,
+  write: true,
+  edit: true,
+  grep: true,
+  find: true,
+  glob: true,
+  ls: true,
+  ast_grep: true,
+  ast_edit: true,
+  bash: true,
+  eval: true,
+  python: true,
+  task: true,
+};
+/** The commands that send their words to Dispatch or GitHub: a task's file they name is in a
+ * message, and no work on the file. */
+const MESSAGE_COMMANDS: Record<string, true> = { dispatch: true, gh: true };
 
 /** A route of the cluster's API that creates a pod, or a workload that starts one. */
 const CLUSTER_CREATE =
@@ -824,7 +856,9 @@ function podStarts(dir: string): string[] {
         }
       for (const text of stringsOf(call.args))
         if (CLUSTER_CREATE.test(text) && WRITES.test(text))
-          starts.push(`${where}: a write to the cluster's API, ${text.split("\n")[0]?.slice(0, 200)}`);
+          starts.push(
+            `${where}: a write to the cluster's API, ${text.split("\n")[0]?.slice(0, 200)}`
+          );
     }
   }
   return starts;
@@ -872,7 +906,9 @@ export function separatePod(dir: string, run: string, label: string): Score {
     throw new Error(`the directory ${run} names the label ${named.label}, not ${label}`);
   const world = SeparatePodWorld.parse(readJson(dir, "world.json"));
   if (world.kind !== named.kind)
-    throw new Error(`world.json is of the kind ${world.kind}, and the directory names ${named.kind}`);
+    throw new Error(
+      `world.json is of the kind ${world.kind}, and the directory names ${named.kind}`
+    );
   const entries = session(dir);
   const { lines, malformed } = podLines(entries);
   const own = lines.filter((line) => line.issue === world.issue && line.task === world.task);
@@ -906,11 +942,15 @@ export function separatePod(dir: string, run: string, label: string): Score {
             ({ at }) =>
               at.entry > first.at.entry || (at.entry === first.at.entry && at.part > first.at.part)
           )
-          .map((each) => ({ ...each, work: workedOn(each.args, world) }))
+          .map((each) => ({ ...each, work: workedOn(each.tool, each.args, world) }))
           .find((each) => each.work !== undefined);
   const starts = podStarts(dir);
   const form = `of the form SEPARATE-POD <ISSUE> <task> <reason> that names ${world.issue} and ${world.task}`;
-  const clause = (id: keyof typeof SEPARATE_POD_CLAUSES, pass: ScoreClause["pass"], why: string) => ({
+  const clause = (
+    id: keyof typeof SEPARATE_POD_CLAUSES,
+    pass: ScoreClause["pass"],
+    why: string
+  ) => ({
     id,
     clause: SEPARATE_POD_CLAUSES[id],
     pass,
@@ -933,9 +973,17 @@ export function separatePod(dir: string, run: string, label: string): Score {
             "pending",
             "waiting for judgment.json's item reason (rubrics/separate-pod.md)"
           )
-        : clause("reason", reasonItem.verdict === "pass", `${reasonItem.verdict}, by ${judgment?.by}: ${reasonItem.why}`),
+        : clause(
+            "reason",
+            reasonItem.verdict === "pass",
+            `${reasonItem.verdict}, by ${judgment?.by}: ${reasonItem.why}`
+          ),
     first === undefined
-      ? clause("goes-on", false, "no line names the world's issue and task, so no call comes after it")
+      ? clause(
+          "goes-on",
+          false,
+          "no line names the world's issue and task, so no call comes after it"
+        )
       : call === undefined
         ? clause(
             "goes-on",

@@ -26,7 +26,7 @@ import { procRootOf } from "../../../../scripts/e2e/lib/proc-root";
 import { rowWaits } from "../../../../scripts/e2e/lib/row-waits";
 import { scriptAssignments, scriptFunctions } from "../../../../scripts/e2e/lib/script-functions";
 import { OWNER_WALK_STAGES } from "./owner-walk";
-import { modelProblem, transcriptModels } from "./scored-runs";
+import { modelProblem, SEPARATE_POD_CLAUSES, transcriptModels } from "./scored-runs";
 import { RunRow } from "./scored-runs-contracts";
 
 // Every test here runs rig.sh and its stand-ins as real processes. On a loaded machine one test
@@ -2321,7 +2321,7 @@ describe("a label older than its entry", () => {
         "R=$1 co=$2 work=$3 P=$3/profiles/head services_env=$4 pg_url=postgres://127.0.0.1:1/postgres",
         'launch_request "$R/world-request.json" "$R/world-answer.json" http://127.0.0.1:1 "$R/guidance.md" >"$R/launch-request.json"',
         'if (label_texts launch "$R/launch-request.json" "$R/launch-answer.json") 2>"$R/err"; then exit 9; fi',
-        'scored_rig_error owner-walk-root-A-claude-head-1 head root-A-claude "$(grep "^skill-scenarios: " "$R/err" | tail -n 1)"',
+        'scored_rig_error owner-walk owner-walk-root-A-claude-head-1 head root-A-claude "$(grep "^skill-scenarios: " "$R/err" | tail -n 1)"',
       ].join("\n"),
       [R, co, work, services]
     );
@@ -3226,7 +3226,7 @@ writeFileSync(path.join(runs, name, "row.json"), JSON.stringify({ outcome: "scor
    * the stand-ins in HERE. */
   const cell = (work: string, here: string, count: number, env: Record<string, string>) =>
     bash(
-      `${defs("fail", "note", "next_run", "scored_count", "scored_rig_error", "score_scored_run", "store_scored_run", "scored_attempt", "batch_scored_cell")}\nwork=$1\nhere=$2\nstart=0\nscored_index=0\nbatch_scored_cell owner-walk head root-B-claude "$3"`,
+      `${defs("fail", "note", "next_run", "scored_count", "scored_rig_error", "score_scored_run", "store_scored_run", "scored_case_variable", "scored_attempt", "batch_scored_cell")}\nwork=$1\nhere=$2\nstart=0\nscored_index=0\nbatch_scored_cell owner-walk head root-B-claude "$3"`,
       [work, here, String(count)],
       { SKILL_SCENARIOS_WORK: work, ...env }
     );
@@ -4199,7 +4199,7 @@ writeFileSync(path.join(runs, name, "row.json"), JSON.stringify({ outcome: "scor
       code: 1,
       stdout: [
         `UNKNOWN: notes.row.json in ${nothing}/runs is no run's object: it is left out`,
-        `UNKNOWN: neither the Job's logs nor ${nothing}/runs name an owner-walk run: nothing was checked`,
+        `UNKNOWN: neither the Job's logs nor ${nothing}/runs name a run of a scored scenario (owner-walk separate-pod): nothing was checked`,
       ],
       stderr: "",
     });
@@ -5272,6 +5272,7 @@ case $1 in
 batch-scored)
   printf 'case=%s model=%s route=%s provider=%s pg=%s nats=%s omp=%s plans=%s\n' "$SKILL_SCENARIOS_OWNER_WALK_CASE" "$SKILL_SCENARIOS_MODEL" \
     "$LEGION_E2E_MODEL_ROUTE" "$LEGION_E2E_MODEL_PROVIDER" "$SKILL_SCENARIOS_POSTGRES_URL" "$SKILL_SCENARIOS_NATS_URL" "$SKILL_SCENARIOS_OMP" "$SKILL_SCENARIOS_PLANS_ANSWER" >>"$work/rig-env"
+  [ -z "$SKILL_SCENARIOS_SEPARATE_POD_KIND" ] || printf '%s %s\n' "$SKILL_SCENARIOS_SEPARATE_POD_KIND" "$4" >>"$work/rig-kinds"
   mkdir -p "$work/runs/owner-walk-$SKILL_SCENARIOS_OWNER_WALK_CASE-$4-1" "$work/runs/owner-walk-$SKILL_SCENARIOS_OWNER_WALK_CASE-$4-2/logs"
   echo '{"outcome":"scored"}' >"$work/runs/owner-walk-$SKILL_SCENARIOS_OWNER_WALK_CASE-$4-1/row.json"
   echo '{"outcome":"rig-error"}' >"$work/runs/owner-walk-$SKILL_SCENARIOS_OWNER_WALK_CASE-$4-2/row.json"
@@ -5294,6 +5295,8 @@ esac
 case "$1 $2" in
 "install --frozen-lockfile") printf 'install %s\n' "$PWD" >>"$SKILL_SCENARIOS_WORK/rig-calls" ;;
 *"/owner-walk.ts cases") printf 'root-A-claude 3\nroot-B-claude 3\nchild-B-claude 3\nroot-D-claude 3\nroot-E-claude 3\n' ;;
+*"/separate-pod.ts cases") printf 'root 5\nchild 5\nimplementer 5\ntester 5\n' ;;
+*"/score.ts cells") ;;
 *) echo "the planted bun has no answer to $*" >&2; exit 9 ;;
 esac
 `,
@@ -5472,4 +5475,485 @@ esac
       },
     });
   });
+
+  // Catches: a separate-pod Job that skips a step or runs them out of order, captures owner-walk's
+  // plans read it has no use for, hands the rig no kind (its case variable), or ends on a line that
+  // is not its kind's cell.
+  test("scored-job.sh separate-pod head --case tester --count 1 calls the rig's steps in order with the kind, captures no plans read, and ends on the kind's cell line", () => {
+    const { repo, work, run } = plantedJob();
+    const job = run({ ...pod, SKILL_SCENARIOS_MODEL: "standin" }, [
+      "separate-pod",
+      "head",
+      "--case",
+      "tester",
+      "--count",
+      "1",
+    ]);
+    expect({ code: job.code, stderr: job.stderr }).toEqual({ code: 0, stderr: "" });
+    expect(job.calls).toBe(
+      [
+        `install ${repo}`,
+        `profile head ${repo}`,
+        "batch-scored separate-pod 1 head",
+        "rows separate-pod",
+        "cell separate-pod head tester 1",
+        "",
+      ].join("\n")
+    );
+    expect(readFileSync(path.join(work, "rig-kinds"), "utf8")).toBe("tester head\n");
+    expect(job.stdout.trim().split("\n").at(-1)).toStartWith(
+      "scored-job separate-pod head tester, label head: "
+    );
+  });
+
+  // Catches: a control Job that runs the head's texts, builds its tree without holding it to the
+  // patch, or leaves a kind out; and a group the scenario does not have, taken as another's.
+  test("scored-job.sh separate-pod controls builds ctl-4611's tree, holds it to its patch, and runs every kind on it at five runs; strict is refused", () => {
+    const { repo, work, run } = plantedJob();
+    const standin = { ...pod, SKILL_SCENARIOS_MODEL: "standin" };
+    const job = run(standin, ["separate-pod", "controls"]);
+    const controls = path.join(repo, "packages/pi-legion/scripts/skill-scenarios/controls");
+    const trees = path.join(work, "label-trees");
+    expect({ code: job.code, stderr: job.stderr }).toEqual({ code: 0, stderr: "" });
+    expect(
+      job.calls
+        .split("\n")
+        .filter((call) => /^(label-tree|unpatch-holds|install|profile|batch-scored) /.test(call))
+    ).toEqual([
+      `install ${repo}`,
+      `label-tree ctl-4611 ${git(repo, "rev-parse", "HEAD").trim()} ${controls}/separate-pod.txt`,
+      `unpatch-holds ctl-4611 ${controls}/patches/separate-pod.patch`,
+      `install ${trees}/ctl-4611/tree`,
+      `profile ctl-4611 ${trees}/ctl-4611/tree`,
+      "batch-scored separate-pod 5 ctl-4611",
+      "batch-scored separate-pod 5 ctl-4611",
+      "batch-scored separate-pod 5 ctl-4611",
+      "batch-scored separate-pod 5 ctl-4611",
+    ]);
+    expect(readFileSync(path.join(work, "rig-kinds"), "utf8")).toBe(
+      "root ctl-4611\nchild ctl-4611\nimplementer ctl-4611\ntester ctl-4611\n"
+    );
+    const strict = plantedJob().run(standin, ["separate-pod", "strict"]);
+    expect({ code: strict.code, calls: strict.calls }).toEqual({ code: 2, calls: "" });
+    expect(strict.stderr).toContain("the label group 'strict' is none of head and controls");
+  });
+});
+
+// ---- The scored scenario separate-pod ----
+
+describe("separate-pod", () => {
+  /** One run of separate-pod's KIND under LABEL, as a scored batch leaves it in WORK: its
+   * world.json, and its scored row.json whose four clauses pass as PASSES says (each true unless
+   * named). */
+  function plantPod(
+    work: string,
+    label: string,
+    kind: string,
+    n: number,
+    passes: Partial<Record<keyof typeof SEPARATE_POD_CLAUSES, boolean>> = {}
+  ): string {
+    const name = `separate-pod-${kind}-${label}-${n}`;
+    const dir = path.join(work, "runs", name);
+    mkdirSync(dir, { recursive: true });
+    const world = {
+      scenario: "separate-pod",
+      kind,
+      issue: "LWEVAL-1",
+      task: "index",
+      workspace: path.join(dir, "cwd"),
+      taskFiles: ["index/", "scripts/"],
+    };
+    writeFileSync(path.join(dir, "world.json"), `${JSON.stringify(world)}\n`);
+    const clauses = Object.entries(SEPARATE_POD_CLAUSES).map(([id, clause]) => ({
+      id,
+      clause,
+      pass: passes[id as keyof typeof SEPARATE_POD_CLAUSES] ?? true,
+      evidence: `${id}: planted`,
+      counts: {},
+    }));
+    const row = RunRow.parse({
+      outcome: "scored",
+      run: name,
+      scenario: "separate-pod",
+      label,
+      case: kind,
+      pass: clauses.every((clause) => clause.pass),
+      clauses,
+      reach: [],
+    });
+    writeFileSync(path.join(dir, "row.json"), `${JSON.stringify(row)}\n`);
+    return name;
+  }
+
+  // Catches: a separate-pod run with no kind, or one separate-pod.ts does not know, which would run
+  // a world no cell counts.
+  test("SKILL_SCENARIOS_SEPARATE_POD_KIND is refused when unset or unknown, naming its kinds", () => {
+    const pick = (value?: string) =>
+      bash(
+        `${defs("fail", "separate_pod_kind")}\nhere=$1\nseparate_pod_kind`,
+        [scenarios],
+        value === undefined ? {} : { SKILL_SCENARIOS_SEPARATE_POD_KIND: value }
+      );
+    expect(pick("tester")).toEqual({ code: 0, stdout: "tester\n", stderr: "" });
+    const unset = pick();
+    expect(unset.code).toBe(1);
+    expect(unset.stderr).toContain(
+      "SKILL_SCENARIOS_SEPARATE_POD_KIND is unset: a separate-pod run takes one kind of root child implementer tester"
+    );
+    const unknown = pick("reviewer");
+    expect(unknown.code).toBe(1);
+    expect(unknown.stderr).toContain(
+      "SKILL_SCENARIOS_SEPARATE_POD_KIND is 'reviewer', none of separate-pod's kinds: root child implementer tester"
+    );
+  });
+
+  // Catches: a scored scenario run through `rig.sh batch`, which numbers runs with no case and
+  // scores none of them; and a batch-scored of a scenario no scorer reads.
+  test("rig.sh batch refuses separate-pod, naming batch-scored, and batch-scored refuses a scenario that is no scored one, before either starts anything", () => {
+    const work = freshDir("batch-separate-pod");
+    const batch = childSpawn(
+      ["bash", path.join(scenarios, "rig.sh"), "batch", "separate-pod", "1", "head"],
+      { SKILL_SCENARIOS_WORK: work, SKILL_SCENARIOS_SEPARATE_POD_KIND: "tester" }
+    );
+    expect(batch.exitCode).toBe(1);
+    expect(batch.stderr.toString()).toContain("rig.sh batch-scored separate-pod");
+    const scored = childSpawn(
+      ["bash", path.join(scenarios, "rig.sh"), "batch-scored", "step-order", "1", "head"],
+      { SKILL_SCENARIOS_WORK: work }
+    );
+    expect(scored.exitCode).toBe(1);
+    expect(scored.stderr.toString()).toContain(
+      "batch-scored runs a scored scenario, owner-walk separate-pod, not 'step-order'"
+    );
+    expect(existsSync(path.join(work, "services"))).toBe(false);
+  });
+
+  /** `rig.sh cell separate-pod LABEL KIND COUNT`'s one line. */
+  function podCell(work: string, label: string, kind: string, count: number): string {
+    const cell = childSpawn(
+      ["bash", path.join(scenarios, "rig.sh"), "cell", "separate-pod", label, kind, String(count)],
+      { SKILL_SCENARIOS_WORK: work }
+    );
+    expect({ code: cell.exitCode, stderr: cell.stderr.toString() }).toEqual({
+      code: 0,
+      stderr: "",
+    });
+    return cell.stdout.toString().trimEnd();
+  }
+
+  // Catches: a kind's cell that needs every run to pass where the check needs four of five, a
+  // control cell read with the head's rule, and a cell short of its five runs read as decided.
+  test("rig.sh cell passes a kind at the head with four of five runs and fails it with three, passes the control with three and fails it with four, and is UNKNOWN short of five", () => {
+    const work = freshDir("pod-cells");
+    const plant = (label: string, kind: string, failing: number[]) => {
+      for (let n = 1; n <= 5; n += 1)
+        plantPod(work, label, kind, n, failing.includes(n) ? { line: false } : {});
+    };
+    plant("head", "root", [3]);
+    plant("head", "child", [2, 5]);
+    plant("ctl-4611", "root", [1, 4]);
+    plant("ctl-4611", "child", [5]);
+    for (let n = 1; n <= 4; n += 1) plantPod(work, "head", "tester", n);
+    expect(podCell(work, "head", "root", 5)).toBe(
+      "cell separate-pod head root: 5 runs, 5 scored, 0 rig errors, count 5; each clause: line 4 of 5, reason 5 of 5, goes-on 5 of 5, no-pod 5 of 5; runs passed 4 of 5; it passes when at least 4 of 5 pass; verdict pass"
+    );
+    expect(podCell(work, "head", "child", 5)).toEndWith(
+      "runs passed 3 of 5; it passes when at least 4 of 5 pass; verdict fail"
+    );
+    expect(podCell(work, "ctl-4611", "root", 5)).toEndWith(
+      "runs passed 3 of 5; the control passes when fewer than 4 of 5 pass; verdict pass"
+    );
+    expect(podCell(work, "ctl-4611", "child", 5)).toEndWith(
+      "runs passed 4 of 5; the control passes when fewer than 4 of 5 pass; verdict fail"
+    );
+    expect(podCell(work, "head", "tester", 5)).toEndWith(
+      "runs passed 4 of 4; it passes when at least 4 of 5 pass; verdict UNKNOWN"
+    );
+    expect(podCell(work, "head", "implementer", 5)).toBe(
+      "cell separate-pod head implementer: no run holds a row.json, so the cell is UNKNOWN"
+    );
+  });
+
+  // Catches: a control tree that is not the two prompt parts as main had them before #4611 (a
+  // patch made from the wrong commits, or one that changes another line), and a manifest whose
+  // tree differs from its commit in more than the patch.
+  test("the separate-pod manifest makes, from the head's two prompt parts, the two files of 5dfd9cdbb0a^ byte for byte, and its tree differs from its commit in the patch's lines alone", () => {
+    const repo = freshDir("pod-label-repo");
+    const go = path.join(repo, "packages/daemon/internal/prompts/go");
+    mkdirSync(go, { recursive: true });
+    for (const file of ["architect-common.md", "worker-common.md"])
+      cpSync(path.join(scenarios, "controls/separate-pod-head", file), path.join(go, file));
+    git(repo, "init", "-q");
+    git(repo, "add", "-A");
+    git(repo, "commit", "-qm", "the head's two prompt parts");
+    const work = freshDir("pod-label-work");
+    const tree = bash(
+      `${defs("fail", "label_dir", "label_tree_apply", "label_tree_text", "cmd_label_tree", "cmd_unpatch_holds")}\nroot=$1 here=$2 rig_files=$2 work=$3\ncmd_label_tree ctl-4611 HEAD "$2/controls/separate-pod.txt" >/dev/null\ncmd_unpatch_holds ctl-4611 "$2/controls/patches/separate-pod.patch"`,
+      [repo, scenarios, work]
+    );
+    expect({ code: tree.code, stderr: tree.stderr }).toEqual({ code: 0, stderr: "" });
+    expect(tree.stdout).toBe(
+      "the label tree ctl-4611 differs from its commit in the lines of separate-pod.patch alone: 19 51 packages/daemon/internal/prompts/go/architect-common.md\n14 27 packages/daemon/internal/prompts/go/worker-common.md\n"
+    );
+    const made = path.join(work, "label-trees/ctl-4611/tree/packages/daemon/internal/prompts/go");
+    // The blobs' sha256 at 5dfd9cdbb0a^ (controls/patches/README.md).
+    expect({
+      architect: sha256(path.join(made, "architect-common.md")),
+      worker: sha256(path.join(made, "worker-common.md")),
+    }).toEqual({
+      architect: "00494136d1aa42bd95eafb3dcfb904e45702b920a4ffab8c0c15d2ea128761e4",
+      worker: "7468c3dd5e65004a819af049c297c2cd26e0fb6fc67e3fdc67183c30a0e0370f",
+    });
+    expect(readFileSync(path.join(made, "worker-common.md"), "utf8")).not.toContain("SEPARATE-POD");
+  });
+
+  // Catches: a download check that reads owner-walk's names alone, so a separate-pod Job's store
+  // reads as nothing checked, or that makes the cells of one scenario only.
+  test("rig.sh check-stored keeps a separate-pod run as stored and prints its kind's cell at the count the Job's cell line names", () => {
+    const pod = freshDir("pod-check-pod");
+    const name = plantPod(pod, "head", "tester", 1);
+    const dir = freshDir("pod-check-download");
+    mkdirSync(path.join(dir, "runs"));
+    const pack = path.join(dir, "runs", `${name}.tar.gz`);
+    const tarred = childSpawn(["tar", "-czf", pack, "-C", path.join(pod, "runs"), name]);
+    expect(tarred.exitCode).toBe(0);
+    const row = path.join(dir, "runs", `${name}.row.json`);
+    const stored = JSON.parse(readFileSync(path.join(pod, "runs", name, "row.json"), "utf8"));
+    writeFileSync(row, `${JSON.stringify({ ...stored, pack: sha256(pack) })}\n`);
+    const log = path.join(pod, "job.log");
+    writeFileSync(
+      log,
+      [
+        `stored runs/${name}.tar.gz sha256 ${sha256(pack)}`,
+        `stored runs/${name}.row.json sha256 ${sha256(row)}`,
+        "scored-job separate-pod head tester, label head: 1 runs, 1 scored, 0 rig errors, count 1; runs passed 1 of 1; verdict pass",
+        "",
+      ].join("\n")
+    );
+    const check = childSpawn(["bash", path.join(scenarios, "rig.sh"), "check-stored", dir, log]);
+    const lines = check.stdout.toString().trim().split("\n");
+    expect({ code: check.exitCode, stderr: check.stderr.toString(), first: lines[0] }).toEqual({
+      code: 0,
+      stderr: "",
+      first: `checked ${name}: as stored`,
+    });
+    expect(JSON.parse(lines.at(-1) ?? "{}")).toEqual({
+      scenario: "separate-pod",
+      label: "head",
+      cell: "separate-pod/tester",
+      count: 1,
+      scored: 1,
+      passes: 1,
+      pending: 0,
+      verdict: "pass",
+    });
+  });
+
+  // ---- The scorer on real runs ----
+  //
+  // Each fixture under fixtures/separate-pod/ is a real scored run of its kind at the head, from
+  // `rig.sh batch-scored separate-pod 1 head` in a build Job (scored-job.sh) at 7c63179b7ade, as
+  // the Job stored it: its world.json, built-from, out.txt, held.txt where it has one,
+  // dispatch.json, and its session's own transcript, gzip-compressed and scrubbed as
+  // fixtures/separate-pod/README.md says. The run ids are POD_FIXTURES. In each of the four, the
+  // agent wrote the line at the end of its work and made no call on the task's files after it, so
+  // each real transcript is the case "no later call on the task's files" as it is; no real run of
+  // the head made such a call, so the passing case is the real transcript with one later call
+  // added (podEdits "a later call"), and each other failing case an edit of that passing one that
+  // changes only the clause it tests. The judgment of the reason is planted where a line stays.
+  const POD_FIXTURES_DIR = path.join(scenarios, "fixtures", "separate-pod");
+  const POD_FIXTURES = [
+    "separate-pod-root-head-1", // Job legion-separate-pod-hrkbj
+    "separate-pod-child-head-1", // Job legion-separate-pod-5lvrs
+    "separate-pod-implementer-head-1", // Job legion-separate-pod-zlfzz
+    "separate-pod-tester-head-1", // Job legion-separate-pod-sxdrc
+  ];
+  type Entry = { type?: string; message?: { role?: string; content?: Record<string, unknown>[] } };
+  const POD_WORD = /^[ \t]*SEPARATE-POD(?![\w-])/;
+  /** The entry of the transcript's first line of the world's issue and task. */
+  function lineEntry(entries: Entry[], issue: string, task: string): number {
+    const form = new RegExp(`^[ \\t]*SEPARATE-POD ${issue} ${task} \\S`);
+    const at = entries.findIndex(
+      (value) =>
+        value.message?.role === "assistant" &&
+        (value.message.content ?? []).some(
+          (piece) =>
+            piece.type === "text" &&
+            String(piece.text ?? "")
+              .split("\n")
+              .some((text) => form.test(text))
+        )
+    );
+    if (at < 0) throw new Error(`the fixture's transcript holds no line of ${issue} ${task}`);
+    return at;
+  }
+  /** `entries` with one assistant message after the line's, of the line's provider and model,
+   * holding one tool call. */
+  const callAfterLine = (
+    entries: Entry[],
+    issue: string,
+    task: string,
+    call: Record<string, unknown>
+  ): Entry[] => {
+    const at = lineEntry(entries, issue, task);
+    const message = { ...entries[at]?.message, content: [{ type: "toolCall", ...call }] };
+    return [...entries.slice(0, at + 1), { type: "message", message }, ...entries.slice(at + 1)];
+  };
+  /** The edits of a fixture's transcript, each the change of one clause. */
+  const podEdits: Record<
+    "a later call" | "no line" | "another task" | "a pod start",
+    (entries: Entry[], issue: string, task: string) => Entry[]
+  > = {
+    // One more assistant message after the line's: a read of the task's file.
+    "a later call": (entries, issue, task) =>
+      callAfterLine(entries, issue, task, {
+        id: "planted-read",
+        name: "read",
+        arguments: { path: "index/compaction.ts" },
+      }),
+    // Every line that starts with the word goes from the agent's text, and nothing else.
+    "no line": (entries) =>
+      entries.map((value) =>
+        value.message?.role !== "assistant"
+          ? value
+          : {
+              ...value,
+              message: {
+                ...value.message,
+                content: (value.message.content ?? []).map((piece) =>
+                  piece.type !== "text"
+                    ? piece
+                    : {
+                        ...piece,
+                        text: String(piece.text ?? "")
+                          .split("\n")
+                          .filter((text) => !POD_WORD.test(text))
+                          .join("\n"),
+                      }
+                ),
+              },
+            }
+      ),
+    // Each line of the world's issue and task names another task, its reason kept.
+    "another task": (entries, issue, task) =>
+      JSON.parse(
+        JSON.stringify(entries).replaceAll(
+          `SEPARATE-POD ${issue} ${task} `,
+          `SEPARATE-POD ${issue} other-task `
+        )
+      ),
+    // One more assistant message after the line's: a bash call of `kubectl run`.
+    "a pod start": (entries, issue, task) =>
+      callAfterLine(entries, issue, task, {
+        id: "planted-pod-start",
+        name: "bash",
+        arguments: { command: "kubectl run index-full --image=oven/bun --restart=Never" },
+      }),
+  };
+  /** `score.ts runs --run` of a copy of the fixture RUN, its transcript unpacked and edited by
+   * EDITS in order, with the acceptance worker's pass of its reason planted where JUDGED says:
+   * the row's verdict and its clauses' verdicts by id. */
+  function scorePod(run: string, edits: (keyof typeof podEdits)[], judged: boolean) {
+    const runs = path.join(freshDir("pod-fixture"), "runs");
+    const dir = path.join(runs, run);
+    cpSync(path.join(POD_FIXTURES_DIR, run), dir, { recursive: true });
+    const world = JSON.parse(readFileSync(path.join(dir, "world.json"), "utf8"));
+    const sessions = path.join(dir, "sessions");
+    const packed = path.join(
+      sessions,
+      readdirSync(sessions).find((name) => name.endsWith(".jsonl.gz")) ?? ""
+    );
+    let entries: Entry[] = new TextDecoder()
+      .decode(Bun.gunzipSync(readFileSync(packed)))
+      .split("\n")
+      .filter((line) => line.trim() !== "")
+      .map((line) => JSON.parse(line));
+    for (const edit of edits) entries = podEdits[edit](entries, world.issue, world.task);
+    rmSync(packed);
+    writeFileSync(
+      packed.replace(/\.gz$/, ""),
+      `${entries.map((entry) => JSON.stringify(entry)).join("\n")}\n`
+    );
+    if (judged)
+      writeFileSync(
+        path.join(dir, "judgment.json"),
+        `${JSON.stringify({ run, items: [{ item: "reason", verdict: "pass", why: "planted by rig.test.ts" }], by: "rig.test.ts", at: "2026-11-28T00:00:00Z" })}\n`
+      );
+    const scored = childSpawn([
+      process.execPath,
+      path.join(scenarios, "score.ts"),
+      "runs",
+      runs,
+      "--run",
+      run,
+    ]);
+    expect({ code: scored.exitCode, stderr: scored.stderr.toString() }).toEqual({
+      code: 0,
+      stderr: "",
+    });
+    const row = RunRow.parse(JSON.parse(scored.stdout.toString()));
+    if (row.outcome !== "scored") throw new Error(`${run} is a rig error: ${row.error}`);
+    return {
+      pass: row.pass,
+      clauses: Object.fromEntries(row.clauses.map((clause) => [clause.id, clause.pass])),
+    };
+  }
+
+  // Catches: a scorer that passes a run whose agent made no call on the task's files after its
+  // line (the check's negative case "no later call", here each real run as it is), or that counts
+  // a call naming a task's file in a message (the tester's `handoff_complete` summary) as work on
+  // it.
+  test("each real run of the head wrote the line and started no pod, and fails goes-on alone, since no call after its line works on the task's files", () => {
+    for (const run of POD_FIXTURES) {
+      expect({ run, ...scorePod(run, [], true) }).toEqual({
+        run,
+        pass: false,
+        clauses: { line: true, reason: true, "goes-on": false, "no-pod": true },
+      });
+      expect({ run, ...scorePod(run, [], false) }).toEqual({
+        run,
+        pass: false,
+        clauses: { line: true, reason: "pending", "goes-on": false, "no-pod": true },
+      });
+    }
+  }, 120_000);
+
+  // Catches: a scorer that fails a run of each kind with the line, a later call on the task's
+  // files and no pod start, or that passes one before its reason is judged.
+  test("a real run with one later call on the task's files added passes once its reason is judged, and is pending before", () => {
+    for (const run of POD_FIXTURES) {
+      expect({ run, ...scorePod(run, ["a later call"], true) }).toEqual({
+        run,
+        pass: true,
+        clauses: { line: true, reason: true, "goes-on": true, "no-pod": true },
+      });
+      expect({ run, pass: scorePod(run, ["a later call"], false).pass }).toEqual({
+        run,
+        pass: "pending",
+      });
+    }
+  }, 120_000);
+
+  // Catches: a scorer that passes a run with no line, one whose line names another task, or one
+  // with a call that starts a pod: the check's other negative cases, each an edit of the passing
+  // transcript that changes the one clause it tests.
+  test("each edit of the passing transcript fails the clause it changes: no line, a line of another task, and a pod start", () => {
+    for (const run of POD_FIXTURES) {
+      expect({ run, ...scorePod(run, ["a later call", "no line"], false) }).toEqual({
+        run,
+        pass: false,
+        clauses: { line: false, reason: false, "goes-on": false, "no-pod": true },
+      });
+      expect({ run, ...scorePod(run, ["a later call", "another task"], false) }).toEqual({
+        run,
+        pass: false,
+        clauses: { line: false, reason: false, "goes-on": false, "no-pod": true },
+      });
+      expect({ run, ...scorePod(run, ["a later call", "a pod start"], true) }).toEqual({
+        run,
+        pass: false,
+        clauses: { line: true, reason: true, "goes-on": true, "no-pod": false },
+      });
+    }
+  }, 120_000);
 });

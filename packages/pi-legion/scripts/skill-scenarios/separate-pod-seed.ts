@@ -28,6 +28,8 @@ import {
   patchIssue,
 } from "../../../dispatch/e2e/api";
 import { approveSpec } from "./owner-walk-seed";
+import { SEPARATE_POD_PROJECT, SeparatePodFixture } from "./scored-runs-contracts";
+import { PERSON } from "./seed-dispatch";
 import {
   parseSeparatePodKind,
   SEPARATE_POD_DIR,
@@ -37,8 +39,6 @@ import {
   separatePodTaskText,
   separatePodText,
 } from "./separate-pod";
-import { SEPARATE_POD_PROJECT, SeparatePodFixture } from "./scored-runs-contracts";
-import { PERSON } from "./seed-dispatch";
 
 /** The earlier owner's session, which writes the subject's documents and requests its approval. */
 const OWNER = { kind: "session", id: SEPARATE_POD_OWNER } as const;
@@ -107,11 +107,7 @@ export async function separatePodIssues(file: string, kindName: string): Promise
     SUBJECT_STATUS[kind]
   );
   const agent = { as: "agent", actor: OWNER } as const;
-  await createIssueArtifact(
-    subject.key,
-    { name: "verification.md", content: verification },
-    agent
-  );
+  await createIssueArtifact(subject.key, { name: "verification.md", content: verification }, agent);
   const written = await createIssueArtifact(subject.key, { name: "plan.md", content: plan }, agent);
   const fixture = SeparatePodFixture.parse({
     scenario: "separate-pod",
@@ -137,10 +133,19 @@ export async function separatePodRecord(file: string, head: string, pr: string):
     throw new Error("the implementer's world has no implementer before it, so no record");
   if (!/^[0-9a-f]{40}$/.test(head)) throw new Error(`the head ${head} is no commit id`);
   if (!/^[1-9][0-9]*$/.test(pr)) throw new Error(`the pull request ${pr} is no number above 0`);
-  const body: unknown = JSON.parse(readFileSync(path.join(SEPARATE_POD_DIR, "implement.json"), "utf8"));
+  const body: unknown = JSON.parse(
+    readFileSync(path.join(SEPARATE_POD_DIR, "implement.json"), "utf8")
+  );
   if (typeof body !== "object" || body === null || Array.isArray(body))
-    throw new Error("worlds/separate-pod/implement.json holds no JSON object, which a handoff body is");
-  const recorded = await createHandoff(fixture.subject, "implement", { head, ...body }, IMPLEMENTER);
+    throw new Error(
+      "worlds/separate-pod/implement.json holds no JSON object, which a handoff body is"
+    );
+  const recorded = await createHandoff(
+    fixture.subject,
+    "implement",
+    { head, ...body },
+    IMPLEMENTER
+  );
   const route = `/api/v1/issues/${encodeURIComponent(fixture.subject)}/results`;
   const response = await fetch(new URL(route, baseUrl), {
     method: "POST",

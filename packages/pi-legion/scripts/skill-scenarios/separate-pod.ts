@@ -288,7 +288,9 @@ function main(argv: string[]): void {
     );
     console.log(JSON.stringify(request));
   } else if (command === "standin-issues" && rest.length === 2) {
-    console.log(JSON.stringify(standinIssues(readFixture(rest[0] ?? ""), readWorld(rest[1] ?? ""))));
+    console.log(
+      JSON.stringify(standinIssues(readFixture(rest[0] ?? ""), readWorld(rest[1] ?? "")))
+    );
   } else {
     console.error(USAGE);
     process.exit(2);

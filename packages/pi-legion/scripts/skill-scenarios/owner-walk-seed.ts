@@ -73,9 +73,7 @@ export async function approveSpec(
       );
     await Bun.sleep(SPEC_SETTLE_POLL_MS);
   }
-  const requested = withOpenedAsk(
-    await requestApproval(artifact, {}, { as: "agent", actor })
-  );
+  const requested = withOpenedAsk(await requestApproval(artifact, {}, { as: "agent", actor }));
   await answerAsk(
     requested.ask.id,
     { selected: [APPROVE], expected_edited_at: requested.ask.edited_at },
