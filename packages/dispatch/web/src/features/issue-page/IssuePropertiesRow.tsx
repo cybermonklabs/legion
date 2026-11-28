@@ -19,7 +19,11 @@ import {
   pageWaitingBg,
   pageWaitingChip,
 } from "../../theme/classes";
-import { requestedDocument, useWaitingItems } from "../dashboard/useWaitingItems";
+import {
+  requestedDocument,
+  useWaitingItems,
+  useWaitingRequests,
+} from "../dashboard/useWaitingItems";
 import { ApprovalChip } from "../doc/ApprovalChip";
 import { waitingOnHuman } from "../inbox/BlockedOnYou";
 import { ApprovalSteps } from "../issue/ApprovalSteps";
@@ -41,23 +45,27 @@ import { useWaitingPress } from "./waiting";
 /**
  * The header's one properties line (the prototype's `#hdr-props`): the status, the priority,
  * the assignee, the children's progress as a bar with its two counts, the count of what waits
- * on the reader - or, while nothing does, whose turn the issue is - the approval control, the
- * one marker where the issue's message route reaches nobody, and then the labels, as many as fit
- * on the line, which ends with a count of those left over that opens Details at its Labels row.
- * Nothing else: every other property, and every control of one, is in Details
- * (`IssueMargin.tsx`).
+ * on the reader - or, while nothing does, whose turn the issue is - then, below 1024 px, the
+ * approval control (`HeaderApprovalControl`), the one marker where the issue's message route
+ * reaches nobody, and then the labels, as many as fit on the line, which ends with a count of
+ * those left over that opens Details at its Labels row. From 1024 px up the approval control
+ * stands on row one instead, after the overflow menu (decision 612, `IssueIdentityRow.tsx`), and
+ * this line keeps the same order without it. Nothing else: every other property, and every
+ * control of one, is in Details (`IssueMargin.tsx`).
  *
  * The line wraps rather than scrolling: nothing here is reached by dragging a row sideways.
  */
 export function IssuePropertiesRow({
-  documentArtifact,
+  approval,
   isClosed,
   issue,
   onOpenLabels,
   priorityWrite,
   writes,
 }: {
-  documentArtifact: Artifact | undefined;
+  /** The approval control (`HeaderApprovalControl`) where this line draws it, after the count:
+   *  below 1024 px. Nothing from 1024 px up, where row one draws it (decision 612). */
+  approval: ReactNode;
   isClosed: boolean;
   issue: IssueDetails;
   /** Opens Details at its Labels row, which lists every label with its control. */
@@ -86,31 +94,10 @@ export function IssuePropertiesRow({
   // events that name its key, never by its age (`EVENT_FRESH`), and none is the issue's whole
   // comments list: a Change is matched to its decision by its anchor, with no blocks read.
   const waiting = useWaitingItems(issue.key).items;
-  // The document each approval request that waits on the reader is on (`requestedDocument`). A
-  // stale approval is no request and moves no control.
-  const requested = waiting.flatMap((item) =>
-    item.kind === "approval" ? [requestedDocument(item.ask, issue)] : []
-  );
   // The detail carries waiting_on on every open ask; a response without it cannot say whose
   // turn it is, so the indicator stays off rather than shown wrong.
   const knowsWhoseTurn = openAsks.every((ask) => ask.waiting_on !== undefined);
   const agentsTurn = openAsks.length - waitingOnHuman(openAsks).length;
-  // The one shared read of the projects, under the key the shell's sidebar and the search
-  // palette already hold, kept fresh by the feed's events as the count's reads are
-  // (`EVENT_FRESH`), so a header mounted again does not send it a second time. Only a root of the
-  // issue's project has gated steps at all (`isProjectRoot`: no parent, or a parent of another
-  // project), so a child does not ask for the list, and while the read is pending or failed the
-  // issue draws its one chip rather than claiming a gate it has not read.
-  const projects = useQuery({ ...projectsQuery(), ...EVENT_FRESH, enabled: isProjectRoot(issue) });
-  const projectRow = projects.data?.find((candidate) => candidate.key === issue.project);
-  const entries = gatedStepEntries(projectRow, issue);
-  // Which document a step reviews is `gated-steps.ts`'s to say, so the chip asks the drawn
-  // entries rather than the gate's words: a gate that names no step for the primary document
-  // leaves that document's own state and its two controls to the chip.
-  const stepHoldsPrimaryDocument = entries.some(
-    (entry) => entry.document?.id === issue.primary_artifact_id
-  );
-  const approval = documentArtifact?.approval;
 
   return (
     <div
@@ -191,16 +178,71 @@ export function IssuePropertiesRow({
           </span>
         </span>
       ) : null}
-      {/* The approval control: a root issue of a gated project reads its gate step by
-          step, and the one chip stays beside those steps whenever no step reviews the primary
-          document, so an open request on that document can always be answered here. Every
-          other issue keeps the one chip, which says "Not requested" while nobody has asked.
-          Each document whose own request waits on the reader carries its own Approve and
-          Request changes here, the chip and each entry alike, and no other does; they are
-          Details' otherwise, with the steps' reasons. The chip, and each step's name, chip and
-          two actions (`layout="contents"`), are items of this line, the two actions kept
-          together as one: the approval control stands beside the count, and where the line has
-          no room left the two actions take the line under it together. */}
+      {/* The approval control below 1024 px, beside the count: where the line has no room left,
+          its two actions take the line under it together. From 1024 px up it is row one's, and
+          this is nothing (decision 612). */}
+      {approval}
+      {/* One marker, where the route reaches nobody; whether it reaches anyone otherwise, and
+          the route itself, are Details'. It speaks for the saved route only. */}
+      {writes.drafts.route === (issue.route ?? "") ? (
+        <UnreachableRouteMarker issue={issue} showRoute />
+      ) : null}
+      <HeaderLabels labels={issue.labels ?? []} onOpenAll={onOpenLabels} />
+    </div>
+  );
+}
+
+/**
+ * The header's approval control: a root issue of a gated project reads its gate step by step,
+ * and the one chip stays beside those steps whenever no step reviews the primary document, so
+ * an open request on that document can always be answered in the header. Every other issue
+ * keeps the one chip, which says "Not requested" while nobody has asked. Each document whose own
+ * request waits on the reader carries its own Approve and Request changes here, the chip and
+ * each entry alike, and no other does; they are Details' otherwise, with the steps' reasons. The
+ * chip, and each step's name, chip and two actions (`layout="contents"`), are items of the line
+ * that draws the control, the two actions kept together as one, so where that line has no room
+ * left the two actions take the line under it together.
+ *
+ * The header draws it on one line at a time (decision 612, `IssueHeader.tsx`): from 1024 px up
+ * on row one, after the overflow menu (`IssueIdentityRow.tsx`), inside the band that stays at
+ * the top of the screen from 761 px up, so the control stays in sight while the properties line
+ * scrolls away; below 1024 px on the properties line, after the count of what waits on the
+ * reader (`IssuePropertiesRow`). Either line draws this one component with the same props, so
+ * its dialogs, the boxes the header's keys and focus keeper read (`approval-chip-box.ts`) and
+ * its test ids are the same on both.
+ */
+export function HeaderApprovalControl({
+  documentArtifact,
+  issue,
+}: {
+  documentArtifact: Artifact | undefined;
+  issue: IssueDetails;
+}): ReactNode {
+  // The document each approval request that waits on the reader is on (`requestedDocument`).
+  // The requests are the approval-request items of the rule the properties line's count reads,
+  // over its two reads they come from alone, the reader's login and the issue's open asks
+  // (`useWaitingRequests`), so a stale approval is no request and moves no control.
+  const requested = useWaitingRequests(issue.key).map((item) => requestedDocument(item.ask, issue));
+  // The one shared read of the projects, under the key the shell's sidebar and the search
+  // palette already hold, kept fresh by the feed's events as the count's reads are
+  // (`EVENT_FRESH`), so a header mounted again, or the control drawn again on the other line,
+  // does not send it a second time. Only a root of the issue's project has gated steps at all
+  // (`isProjectRoot`: no parent, or a parent of another project), so a child does not ask for
+  // the list, and while the read is pending or failed the issue draws its one chip rather than
+  // claiming a gate it has not read.
+  const projects = useQuery({ ...projectsQuery(), ...EVENT_FRESH, enabled: isProjectRoot(issue) });
+  const projectRow = projects.data?.find((candidate) => candidate.key === issue.project);
+  const entries = gatedStepEntries(projectRow, issue);
+  // Which document a step reviews is `gated-steps.ts`'s to say, so the chip asks the drawn
+  // entries rather than the gate's words: a gate that names no step for the primary document
+  // leaves that document's own state and its two controls to the chip.
+  const stepHoldsPrimaryDocument = entries.some(
+    (entry) => entry.document?.id === issue.primary_artifact_id
+  );
+  const approval = documentArtifact?.approval;
+
+  return (
+    <>
       {documentArtifact === undefined || stepHoldsPrimaryDocument ? null : approval === undefined ||
         approval.state === "draft" ? (
         <span className={approvalPillClassName("draft", "compact", true)} {...pageChrome}>
@@ -226,13 +268,7 @@ export function IssuePropertiesRow({
           size="compact"
         />
       )}
-      {/* One marker, where the route reaches nobody; whether it reaches anyone otherwise, and
-          the route itself, are Details'. It speaks for the saved route only. */}
-      {writes.drafts.route === (issue.route ?? "") ? (
-        <UnreachableRouteMarker issue={issue} showRoute />
-      ) : null}
-      <HeaderLabels labels={issue.labels ?? []} onOpenAll={onOpenLabels} />
-    </div>
+    </>
   );
 }
 

@@ -53,6 +53,7 @@ import { appKeymap, useKeymapScope } from "../shell/keymap";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { writesOf } from "../writes/write-store";
 import { ACTION_WORDS } from "./approval-chip-box";
+import { CONTENTS_PANE_QUERY } from "./contents-frame";
 import { LABELS_MEASURE } from "./IssuePropertiesRow";
 import { HEADER_SCROLLS_QUERY } from "./identity-block";
 import { CONTROL_LABELS } from "./page-words";
@@ -285,6 +286,59 @@ async function openIssueActions(): Promise<void> {
   if (control.getAttribute("aria-expanded") !== "true") {
     await user.click(control);
   }
+}
+
+/** Row one of the header (`IssueIdentityRow.tsx`): the identity block's line that holds "Issue
+ *  actions". From 1024 px up, as happy-dom's own window is wide, it draws the approval control
+ *  after that menu, and the properties line draws none (decision 612). */
+function rowOne(): HTMLElement {
+  const block = document.querySelector("[data-identity-block]");
+  const row = [...(block?.children ?? [])].find(
+    (child) => child.querySelector(`button[aria-label="${CONTROL_LABELS.issue_actions}"]`) !== null
+  );
+  if (!(row instanceof HTMLElement)) throw new Error("the header draws no row one");
+  return row;
+}
+
+/** A width a case can move while the header is mounted, as `CONTENTS_PANE_QUERY` reads it: 1024
+ *  px and wider, the width the header's approval control stands on row one from (decision 612).
+ *  It answers that query by the width and keeps the listeners `useMediaQuery` registers on it,
+ *  so `setWidth` delivers the `change` a browser sends; every other query is answered as
+ *  happy-dom answers it, against its own 1024 px window. */
+function movableHeaderWidth(width: number): {
+  readonly restore: () => void;
+  readonly setWidth: (next: number) => void;
+} {
+  const originalMatchMedia = window.matchMedia;
+  const listeners = new Set<(event: Event) => void>();
+  let now = width;
+  const wide = {
+    addEventListener: (type: string, listener: EventListenerOrEventListenerObject | null) => {
+      if (type === "change" && typeof listener === "function") listeners.add(listener);
+    },
+    addListener: () => {},
+    dispatchEvent: () => true,
+    get matches() {
+      return now >= 1024;
+    },
+    media: CONTENTS_PANE_QUERY,
+    onchange: null,
+    removeEventListener: (type: string, listener: EventListenerOrEventListenerObject | null) => {
+      if (type === "change" && typeof listener === "function") listeners.delete(listener);
+    },
+    removeListener: () => {},
+  } as MediaQueryList;
+  window.matchMedia = (query: string) =>
+    query === CONTENTS_PANE_QUERY ? wide : originalMatchMedia.call(window, query);
+  return {
+    restore: () => {
+      window.matchMedia = originalMatchMedia;
+    },
+    setWidth: (next: number) => {
+      now = next;
+      for (const listener of listeners) listener(new Event("change"));
+    },
+  };
 }
 
 test("the header updates whose turn when a human clarification is latest", async () => {
@@ -627,8 +681,9 @@ test("the header keeps state actions available while approval awaits", async () 
     expect(
       within(stateActions).getByRole("combobox", { name: "Priority of CORE-1" })
     ).not.toBeNull();
-    expect(within(stateActions).getByRole("button", { name: "Awaiting approval" })).not.toBeNull();
-    expect(within(stateActions).getByRole("button", { name: "Approve" })).not.toBeNull();
+    // At happy-dom's 1024 px the approval control stands on row one (decision 612).
+    expect(within(rowOne()).getByRole("button", { name: "Awaiting approval" })).not.toBeNull();
+    expect(within(rowOne()).getByRole("button", { name: "Approve" })).not.toBeNull();
     // Close is an action, not a property, so it sits behind row one's one actions control.
     await openIssueActions();
     expect(screen.getByRole("button", { name: "Close issue" })).not.toBeNull();
@@ -662,8 +717,9 @@ test("the header draws a gated root issue's steps where the header's one chip sa
 
   try {
     await screen.findByRole("heading", { level: 1, name: issue.title });
-    const stateActions = screen.getByTestId("issue-state-actions");
-    const steps = await within(stateActions).findByTestId("issue-approval-steps");
+    // At happy-dom's 1024 px the approval control stands on row one (decision 612).
+    const line = rowOne();
+    const steps = await within(line).findByTestId("issue-approval-steps");
     // One line per gated step, in the order the deployment published them.
     expect(
       Array.from(steps.querySelectorAll("[data-approval-step]")).map((step) =>
@@ -677,10 +733,8 @@ test("the header draws a gated root issue's steps where the header's one chip sa
     expect(within(steps).getAllByText("Not requested").length).toBe(2);
     // The steps take the chip's place when one of them holds the primary document: the row
     // draws one approval area, not both, so it carries one pair of controls.
-    expect(
-      within(stateActions).queryAllByRole("button", { name: "Awaiting approval" }).length
-    ).toBe(1);
-    expect(within(stateActions).queryAllByRole("button", { name: "Approve" }).length).toBe(1);
+    expect(within(line).queryAllByRole("button", { name: "Awaiting approval" }).length).toBe(1);
+    expect(within(line).queryAllByRole("button", { name: "Approve" }).length).toBe(1);
   } finally {
     view.unmount();
     listProjects.mockRestore();
@@ -705,8 +759,8 @@ test("the header draws the steps of a root whose parent is in another project", 
 
   try {
     await screen.findByRole("heading", { level: 1, name: issue.title });
-    const stateActions = screen.getByTestId("issue-state-actions");
-    const steps = await within(stateActions).findByTestId("issue-approval-steps");
+    // At happy-dom's 1024 px the approval control stands on row one (decision 612).
+    const steps = await within(rowOne()).findByTestId("issue-approval-steps");
     expect(
       Array.from(steps.querySelectorAll("[data-approval-step]")).map((step) =>
         step.getAttribute("data-approval-step")
@@ -745,8 +799,9 @@ test("the header keeps the primary document's chip when no gated step reviews it
 
   try {
     await screen.findByRole("heading", { level: 1, name: issue.title });
-    const stateActions = screen.getByTestId("issue-state-actions");
-    const steps = await within(stateActions).findByTestId("issue-approval-steps");
+    // At happy-dom's 1024 px the approval control stands on row one (decision 612).
+    const line = rowOne();
+    const steps = await within(line).findByTestId("issue-approval-steps");
     expect(
       Array.from(steps.querySelectorAll("[data-approval-step]")).map((step) =>
         step.getAttribute("data-approval-step")
@@ -755,14 +810,59 @@ test("the header keeps the primary document's chip when no gated step reviews it
     // Neither step holds the primary document, so neither carries its state or its actions.
     expect(within(steps).getAllByText("Not requested").length).toBe(2);
     expect(within(steps).queryByRole("button", { name: "Awaiting approval" })).toBeNull();
-    // The primary document's own chip stays in the state row, with both of its controls.
-    expect(within(stateActions).getByRole("button", { name: "Awaiting approval" })).not.toBeNull();
-    expect(within(stateActions).getByRole("button", { name: "Approve" })).not.toBeNull();
-    expect(within(stateActions).getByRole("button", { name: "Request changes" })).not.toBeNull();
+    // The primary document's own chip stays on the steps' line, with both of its controls.
+    expect(within(line).getByRole("button", { name: "Awaiting approval" })).not.toBeNull();
+    expect(within(line).getByRole("button", { name: "Approve" })).not.toBeNull();
+    expect(within(line).getByRole("button", { name: "Request changes" })).not.toBeNull();
   } finally {
     view.unmount();
     listProjects.mockRestore();
     restore();
+  }
+});
+
+// Decision 612: R13 fixes the order of the properties line, not where the approval control
+// stands. From 1024 px up row one draws it, after the overflow menu, in the band that stays at
+// the top of the screen; below 1024 px the properties line draws it, after the count of what
+// waits on the reader. One line draws it at a time, the same chip with its two actions on
+// either, and a width that crosses 1024 px moves it.
+test("the approval control stands after the overflow menu from 1024 px up, and after the count below 1024 px", async () => {
+  const width = movableHeaderWidth(1440);
+  const restore = stubHeader(awaitingApprovalIssue());
+  const view = renderHeader("/issues/CORE-1/conversation");
+  /** That the header draws the document's chip and its two actions once, on `line`, with
+   *  `before` just before the chip's box, at the width `at` says. */
+  const expectPlaced = (at: string, line: HTMLElement, before: Element | null) => {
+    const chips = document.querySelectorAll('[data-approval-artifact="artifact-1"]');
+    expect(chips.length, `the chips drawn at ${at}`).toBe(1);
+    const box = chips[0]?.parentElement ?? null;
+    expect(box?.parentElement, `the line that holds the chip at ${at}`).toBe(line);
+    expect(box?.previousElementSibling, `what stands before the chip at ${at}`).toBe(before);
+    for (const name of ["Approve", "Request changes"]) {
+      const actions = screen.getAllByRole("button", { name });
+      expect(actions.length, `the ${name} drawn at ${at}`).toBe(1);
+      expect(box?.contains(actions[0] ?? null), `${name} beside the chip at ${at}`).toBe(true);
+    }
+  };
+
+  try {
+    await screen.findByRole("button", { name: "Approve" });
+    const menu = screen.getByRole("button", { name: CONTROL_LABELS.issue_actions }).parentElement;
+    const count = screen.getByTestId("issue-whose-turn");
+    expect(count.textContent).toBe("Waiting on you (1)");
+    const properties = screen.getByTestId("issue-state-actions");
+
+    expectPlaced("1440 px", rowOne(), menu);
+    act(() => width.setWidth(1023));
+    await waitFor(() => expectPlaced("1023 px", properties, count));
+    act(() => width.setWidth(1024));
+    await waitFor(() => expectPlaced("1024 px", rowOne(), menu));
+    act(() => width.setWidth(390));
+    await waitFor(() => expectPlaced("390 px", properties, count));
+  } finally {
+    view.unmount();
+    restore();
+    width.restore();
   }
 });
 
@@ -1006,10 +1106,9 @@ test("the header keeps an unrequested draft approval passive", async () => {
   try {
     await screen.findByRole("heading", { level: 1, name: issue.title });
     // The shared chip draws nothing for a draft, so these words are the header's own: its
-    // approval control says nobody has asked for one.
-    expect(
-      within(screen.getByTestId("issue-state-actions")).getByText(CONTROL_LABELS.not_requested)
-    ).toBeInTheDocument();
+    // approval control, on row one at happy-dom's 1024 px (decision 612), says nobody has asked
+    // for one.
+    expect(within(rowOne()).getByText(CONTROL_LABELS.not_requested)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Draft" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /^Approve$/ })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Request changes" })).not.toBeInTheDocument();
@@ -1145,10 +1244,11 @@ test("the approval chip's keys press its own actions, and only while those take 
 
   try {
     await screen.findByRole("heading", { level: 1, name: issue.title });
-    const stateActions = screen.getByTestId("issue-state-actions");
-    const approve = await within(stateActions).findByRole("button", { name: "Approve v2" });
-    const requestChanges = within(stateActions).getByRole("button", { name: "Request changes" });
-    const chip = stateActions.querySelector<HTMLElement>("[data-approval-artifact]");
+    // At happy-dom's 1024 px the approval control stands on row one (decision 612).
+    const line = rowOne();
+    const approve = await within(line).findByRole("button", { name: "Approve v2" });
+    const requestChanges = within(line).getByRole("button", { name: "Request changes" });
+    const chip = line.querySelector<HTMLElement>("[data-approval-artifact]");
     if (chip === null) throw new Error("the header draws no approval chip");
 
     // Off the chip, on Edit title, neither key applies, and `a` sends no review.
@@ -1344,12 +1444,14 @@ const changeRequest: ArtifactReview = {
 
 /** Opens the Request changes dialog by Enter on the header's Request changes, as a keyboard reader
  *  does, and types `CHANGE_REASON` into its text box, which the dialog focuses as it opens. Returns
- *  the dialog and the header's line of state controls, which the document's chip stands on. */
+ *  the dialog and the header's line the document's chip stands on: row one at happy-dom's 1024 px
+ *  (decision 612). */
 async function openRequestChanges(
   user: UserEvent
-): Promise<{ readonly dialog: HTMLElement; readonly stateActions: HTMLElement }> {
-  const stateActions = await screen.findByTestId("issue-state-actions");
-  const requestChanges = await within(stateActions).findByRole("button", {
+): Promise<{ readonly dialog: HTMLElement; readonly line: HTMLElement }> {
+  await screen.findByRole("heading", { level: 1, name: issue.title });
+  const line = rowOne();
+  const requestChanges = await within(line).findByRole("button", {
     name: "Request changes",
   });
   act(() => requestChanges.focus());
@@ -1358,15 +1460,15 @@ async function openRequestChanges(
   const reason = within(dialog).getByRole("textbox", { name: "Reason" });
   await waitFor(() => expect(reason).toHaveFocus());
   await user.keyboard(CHANGE_REASON);
-  return { dialog, stateActions };
+  return { dialog, line };
 }
 
-/** The chip's two actions the header draws, found as the header finds them: by the words each
- *  draws (`ACTION_WORDS`), since a name may also say the document. The dialog stands inside the
- *  same line, so its own Request changes is left out. */
-function headerReviewActions(stateActions: HTMLElement): HTMLElement[] {
+/** The chip's two actions the header draws on `line`, found as the header finds them: by the
+ *  words each draws (`ACTION_WORDS`), since a name may also say the document. The dialog stands
+ *  inside the same line, so its own Request changes is left out. */
+function headerReviewActions(line: HTMLElement): HTMLElement[] {
   const patterns = Object.values(ACTION_WORDS);
-  return within(stateActions)
+  return within(line)
     .queryAllByRole("button")
     .filter(
       (button) =>
@@ -1375,9 +1477,9 @@ function headerReviewActions(stateActions: HTMLElement): HTMLElement[] {
     );
 }
 
-/** The document's approval chip on the header's line of state controls. */
-function documentChip(stateActions: HTMLElement): HTMLElement {
-  const chip = stateActions.querySelector<HTMLElement>('[data-approval-artifact="artifact-1"]');
+/** The document's approval chip on the header's `line`. */
+function documentChip(line: HTMLElement): HTMLElement {
+  const chip = line.querySelector<HTMLElement>('[data-approval-artifact="artifact-1"]');
   if (chip === null) throw new Error("the header draws no approval chip for the document");
   return chip;
 }
@@ -1415,8 +1517,8 @@ test("a change request sent by Enter on the dialog's submit leaves the focus on 
   const view = renderHeader();
 
   try {
-    const { dialog, stateActions } = await openRequestChanges(user);
-    expect(headerReviewActions(stateActions).length).toBe(2);
+    const { dialog, line } = await openRequestChanges(user);
+    expect(headerReviewActions(line).length).toBe(2);
     const submit = within(dialog).getByRole("button", { name: "Request changes" });
     act(() => submit.focus());
     await user.keyboard("{Enter}");
@@ -1428,8 +1530,8 @@ test("a change request sent by Enter on the dialog's submit leaves the focus on 
       { reason: CHANGE_REASON, state: "changes_requested" },
       keyedAttempt
     );
-    expect(headerReviewActions(stateActions)).toEqual([]);
-    await waitFor(() => expect(documentChip(stateActions)).toHaveFocus());
+    expect(headerReviewActions(line)).toEqual([]);
+    await waitFor(() => expect(documentChip(line)).toHaveFocus());
   } finally {
     view.unmount();
     restore();
@@ -1442,8 +1544,8 @@ test("a change request sent by Ctrl+Enter in the dialog's text box leaves the fo
   const view = renderHeader();
 
   try {
-    const { dialog, stateActions } = await openRequestChanges(user);
-    expect(headerReviewActions(stateActions).length).toBe(2);
+    const { dialog, line } = await openRequestChanges(user);
+    expect(headerReviewActions(line).length).toBe(2);
     const reason = within(dialog).getByRole("textbox", { name: "Reason" });
     expect(reason).toHaveFocus();
     await user.keyboard("{Control>}{Enter}{/Control}");
@@ -1455,8 +1557,8 @@ test("a change request sent by Ctrl+Enter in the dialog's text box leaves the fo
       { reason: CHANGE_REASON, state: "changes_requested" },
       keyedAttempt
     );
-    expect(headerReviewActions(stateActions)).toEqual([]);
-    await waitFor(() => expect(documentChip(stateActions)).toHaveFocus());
+    expect(headerReviewActions(line)).toEqual([]);
+    await waitFor(() => expect(documentChip(line)).toHaveFocus());
   } finally {
     view.unmount();
     restore();
@@ -1474,9 +1576,9 @@ test("a change request closed by Escape while its write is out leaves the focus 
   const view = renderHeader();
 
   try {
-    const { dialog, stateActions } = await openRequestChanges(user);
-    expect(headerReviewActions(stateActions).length).toBe(2);
-    const requestChanges = headerReviewActions(stateActions).find((action) =>
+    const { dialog, line } = await openRequestChanges(user);
+    expect(headerReviewActions(line).length).toBe(2);
+    const requestChanges = headerReviewActions(line).find((action) =>
       ACTION_WORDS["request-changes"].test(action.textContent ?? "")
     );
     const submit = within(dialog).getByRole("button", { name: "Request changes" });
@@ -1505,8 +1607,8 @@ test("a change request closed by Escape while its write is out leaves the focus 
       landing.resolve();
       await landing.promise;
     });
-    await waitFor(() => expect(headerReviewActions(stateActions)).toEqual([]));
-    await waitFor(() => expect(documentChip(stateActions)).toHaveFocus());
+    await waitFor(() => expect(headerReviewActions(line)).toEqual([]));
+    await waitFor(() => expect(documentChip(line)).toHaveFocus());
     expect(createArtifactReview).toHaveBeenCalledTimes(1);
   } finally {
     // A case that fails while the write is held still lets it land before the header goes.
@@ -1529,8 +1631,8 @@ test.each(["Cancel", "Escape"])(
     const view = renderHeader("/issues/CORE-1", queryClient);
 
     try {
-      const { dialog, stateActions } = await openRequestChanges(user);
-      expect(headerReviewActions(stateActions).length).toBe(2);
+      const { dialog, line } = await openRequestChanges(user);
+      expect(headerReviewActions(line).length).toBe(2);
       act(() => {
         queryClient.setQueryData<IssueDetails>(
           ["issue", "CORE-1"],
@@ -1539,7 +1641,7 @@ test.each(["Cancel", "Escape"])(
         // The ask's event refreshes the open asks the header's count and its actions read too.
         queryClient.setQueryData(["asks", "CORE-1", "open"], []);
       });
-      await waitFor(() => expect(headerReviewActions(stateActions)).toEqual([]));
+      await waitFor(() => expect(headerReviewActions(line)).toEqual([]));
       expect(dialog).toBeInTheDocument();
 
       if (shutBy === "Cancel") {
@@ -1552,7 +1654,7 @@ test.each(["Cancel", "Escape"])(
       }
 
       await waitFor(() => expect(dialog).not.toBeInTheDocument());
-      await waitFor(() => expect(documentChip(stateActions)).toHaveFocus());
+      await waitFor(() => expect(documentChip(line)).toHaveFocus());
     } finally {
       view.unmount();
       restore();
@@ -1562,9 +1664,10 @@ test.each(["Cancel", "Escape"])(
 
 // The keeper finds the document's chip from where the lost control stood (`chipOfLostAction`):
 // the box `ApprovalChip` draws the chip in holds only the chip, its two actions and the dialogs it
-// opens. The Status select stands on the same line but outside that box, so when the issue's read
-// turns closed and disables it, the focus goes on to "Issue actions", not to the chip, whether the
-// document's request still waits on the reader or not.
+// opens. The Status select stands outside that box, on the properties line, while at happy-dom's
+// 1024 px the chip stands on row one right after "Issue actions" (decision 612), so when the
+// issue's read turns closed and disables the select, the focus goes on to "Issue actions", not to
+// the chip, whether the document's request still waits on the reader or not.
 test.each(["waits on the reader", "is answered"])(
   "the Status select disabled as the issue turns closed while the document's request %s leaves the focus on Issue actions, not on the chip",
   async (request) => {
@@ -1577,8 +1680,8 @@ test.each(["waits on the reader", "is answered"])(
     try {
       const stateActions = await screen.findByTestId("issue-state-actions");
       const status = within(stateActions).getByRole("combobox", { name: "Status" });
-      const chip = documentChip(stateActions);
-      expect(headerReviewActions(stateActions).length).toBe(request === "is answered" ? 0 : 2);
+      const chip = documentChip(rowOne());
+      expect(headerReviewActions(rowOne()).length).toBe(request === "is answered" ? 0 : 2);
       act(() => status.focus());
       act(() => {
         queryClient.setQueryData<IssueDetails>(["issue", "CORE-1"], {

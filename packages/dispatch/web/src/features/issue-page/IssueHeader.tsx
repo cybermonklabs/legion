@@ -13,14 +13,16 @@ import {
 } from "../../theme/classes";
 import { IssueStatusNotes } from "../issue/parent-status/IssueStatusNotes";
 import type { IssuePriorityWrite } from "../issue/useIssuePriority";
+import { useMediaQuery } from "../shell/useDialog";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { stoppedNote } from "../writes/useKeyedWrite";
 import { chipOfLostAction } from "./approval-chip-box";
+import { CONTENTS_PANE_QUERY } from "./contents-frame";
 import { type FocusFallback, useFocusKeeper } from "./focus-keeper";
 import type { IssueAction } from "./IssueActionsMenu";
 import type { IssueField } from "./IssueFieldForms";
 import { IssueIdentityRow } from "./IssueIdentityRow";
-import { IssuePropertiesRow } from "./IssuePropertiesRow";
+import { HeaderApprovalControl, IssuePropertiesRow } from "./IssuePropertiesRow";
 import { EDIT_TITLE_BUTTON, IssueTitleRow } from "./IssueTitleRow";
 import { useIdentityBlock } from "./identity-block";
 import { pageChrome } from "./page-structure";
@@ -53,12 +55,19 @@ const HEADER_FOCUS_FALLBACKS: readonly FocusFallback[] = [
  * The header: what tells a reader to act, and nothing else, drawn as the prototype's
  * `#hdr-sticky` and `#hdr-props` draw it.
  *
- * 1. The breadcrumb, the key, the control that copies it and the one overflow menu, with
- *    Details at the right (`IssueIdentityRow.tsx`).
+ * 1. The breadcrumb, the key, the control that copies it and the one overflow menu, then, from
+ *    1024 px up, the approval control, with Details at the right (`IssueIdentityRow.tsx`).
  * 2. The title, which is its own editor (`IssueTitleRow.tsx`).
  * 3. One properties line: the status, the priority, the assignee, the children's progress, the
- *    count of what waits on the reader, the approval control, the one marker where the route
- *    reaches nobody, and the labels that fit (`IssuePropertiesRow.tsx`).
+ *    count of what waits on the reader, below 1024 px the approval control, the one marker where
+ *    the route reaches nobody, and the labels that fit (`IssuePropertiesRow.tsx`).
+ *
+ * The approval control (`HeaderApprovalControl`) stands on one of the two lines at a time
+ * (decision 612): R13 fixes the order of the properties line, not where the control stands. From
+ * 1024 px up it is on row one, after the overflow menu, so it stays in sight in the identity block
+ * while the properties line scrolls away; below 1024 px it is on the properties line, after the
+ * count. No focus rule of the header reads which line it is on: the keeper's first fallback reads
+ * the chip's own box (`chipOfLostAction`), and the keys read the same box (`useHeaderKeys.ts`).
  *
  * Every other property, and every control of one, is in Details (`IssueMargin.tsx`), which the
  * control at the right of row one opens. The header and Details each call `useIssueHeaderWrites`
@@ -104,6 +113,11 @@ export function IssueHeader({
   const { drafts, pendingStatus, updateIssue } = writes;
   const block = useRef<HTMLDivElement | null>(null);
   const { condensed, scrolled } = useIdentityBlock(block);
+  // Row one holds the approval control from 1024 px up, the width the Contents pane stands beside
+  // the outline from, and the properties line holds it below (decision 612). One element, given
+  // to one line at a time, so the control is the same component with the same props on both.
+  const approvalOnRowOne = useMediaQuery(CONTENTS_PANE_QUERY);
+  const approval = <HeaderApprovalControl documentArtifact={documentArtifact} issue={issue} />;
   const header = useRef<HTMLElement | null>(null);
   useFocusKeeper(header, HEADER_FOCUS_FALLBACKS);
   useIssuePalette({
@@ -189,6 +203,7 @@ export function IssueHeader({
         ) : null}
         <IssueIdentityRow
           actions={actions}
+          approval={approvalOnRowOne ? approval : null}
           issueKey={issue.key}
           parent={issue.parent}
           project={issue.project}
@@ -201,7 +216,7 @@ export function IssueHeader({
         )}
       </div>
       <IssuePropertiesRow
-        documentArtifact={documentArtifact}
+        approval={approvalOnRowOne ? null : approval}
         isClosed={isClosed}
         issue={issue}
         onOpenLabels={onOpenLabels}
