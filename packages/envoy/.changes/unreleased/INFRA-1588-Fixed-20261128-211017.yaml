@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+  Dispatch no longer takes a person's credential as the Legion daemon. Before, a personal agent
+  token whose body named the session `legion-daemon:<PROJECT>` wrote that project's step records,
+  their ratings and experiments, its plans and its role holders as the daemon (200). Now the daemon
+  of the issue's project writes them only on its own broker token, which proves that session, or
+  on a credential that acts for no person, such as the shared agent token. A credential that acts
+  for a person (a sign-in, a personal agent token whatever its scopes, or a broker token that holds
+  `person`) is refused 403 `STEP_WRITER`, or 403 `ROLE_HOLDER_FORBIDDEN` on the role holders,
+  whatever session it names. A deployment whose `dispatch_token_file` holds a personal token must
+  give the daemon the shared agent token or turn on `dispatch_token_broker`.
+time: 2026-11-28T21:10:17Z
+custom:
+    Issue: INFRA-1588

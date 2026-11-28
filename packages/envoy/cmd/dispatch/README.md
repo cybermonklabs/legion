@@ -7033,7 +7033,7 @@ Each item below names a path with its method and identity, then its purpose.
   With the setting off, any actor other than the daemon's session is `403 ROLE_HOLDER_FORBIDDEN`, but for the daemon of another project.
   That daemon writes the set too when its broker token names its project `P` and proves its session `legion-daemon:<P>`.
   A daemon that runs a claim on another project's issue publishes that issue's set this way.
-  A bearer with no proven session can name the session of the issue's project's daemon in its body, but the project's `proven_sessions` setting can refuse it.
+  Only a bearer that proves no session and acts for no person, such as the shared token, can name the daemon's session in its body; one that acts for a person is `403 ROLE_HOLDER_FORBIDDEN`.
   With `proven_sessions` on (`/api/v1/projects/{key}/proven-sessions`, above), an actor whose credential does not prove its session, the session of the issue's project's daemon or of another project's daemon, is `403 ROLE_HOLDER_NOT_PROVEN`, after the `400` and `404` refusals.
   Each stored pair carries a mark that says whether a daemon's own token wrote it, the issue's project's daemon's or another project's daemon's (`issue_role_holders.daemon_proven`, Database migrations above).
   Each publication sets the mark on every pair it stores or keeps, regardless of either setting.
