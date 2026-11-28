@@ -19,6 +19,7 @@ import (
 	"github.com/reearth/ygo/encoding"
 	"github.com/reearth/ygo/persistence"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -36,31 +37,18 @@ func connectPeer(t *testing.T, serverURL, artifactID, login string) *docstest.Pe
 	return docstest.Dial(t, url, http.Header{"X-Dispatch-User": []string{login}}, artifactID, crdt.New())
 }
 
-// socketDeadline is the deadline a test's socket read takes: what the test binary's own deadline
-// leaves after the margin a failing test needs to report (testwait.Left), and never a span of
-// its own, so a frame that is merely late on a loaded machine is not read as one that never
-// came. A gorilla connection is corrupt after a read timeout, so this deadline ends the read
-// rather than polling it. It is safe on a goroutine other than the test's: a deadline already
-// used up is reported with t.Error, and the read then fails at once, as every wait of testwait
-// does. Under -timeout 0 testwait answers a span no read reaches.
+// socketDeadline is the shared wait's give-up for a socket read, or zero under -timeout 0.
+// A gorilla connection cannot read again after a timeout, so this deadline ends the read
+// rather than polling it.
 func socketDeadline(t *testing.T) time.Time {
 	t.Helper()
-	left, err := testwait.Left(t, socketDeadlineMargin)
-	if err != nil {
-		t.Error(err.Error())
-		return time.Now()
-	}
-	return time.Now().Add(left)
+	deadline, _ := testwait.GiveUpAt(t)
+	return deadline
 }
 
-// socketDeadlineMargin is what socketDeadline leaves of the test binary's deadline for the
-// failing test to report in and run its cleanups, the margin testwait's own waits leave.
-const socketDeadlineMargin = 30 * time.Second
-
 // documentDialer is the dialer a test opens a document socket with: gorilla's DefaultDialer, but
-// with its handshake bounded by what the test binary's own deadline leaves after
-// socketDeadlineMargin (testwait.Left), and not by DefaultDialer's fixed 45 s. The server's whole
-// admission of the socket runs inside that handshake - the issue read, the document's admission,
+// with its handshake bounded by the shared wait's give-up, not DefaultDialer's fixed 45 s.
+// The server's whole admission of the socket runs inside that handshake - the issue read,
 // the room's load and the browser's registration (Service.authorize) all come before its 101 - and
 // takes as long as the store and the machine take, so a dial that is merely slow on a loaded
 // machine is not read as one that failed. It is safe on a goroutine other than the test's: a
@@ -68,13 +56,15 @@ const socketDeadlineMargin = 30 * time.Second
 func documentDialer(t *testing.T) *gws.Dialer {
 	t.Helper()
 	dialer := *gws.DefaultDialer
-	left, err := testwait.Left(t, socketDeadlineMargin)
-	if err != nil {
-		t.Error(err.Error())
-		// Zero would mean no bound at all; the smallest one fails the dial at once.
-		left = time.Nanosecond
+	dialer.HandshakeTimeout = 0
+	if deadline, bounded := testwait.GiveUpAt(t); bounded {
+		dialer.HandshakeTimeout = time.Until(deadline)
+		if dialer.HandshakeTimeout <= 0 {
+			t.Errorf("the shared wait's give-up for the document handshake has passed")
+			// Zero disables Gorilla's handshake deadline; a negative timeout expires at once.
+			dialer.HandshakeTimeout = -time.Nanosecond
+		}
 	}
-	dialer.HandshakeTimeout = left
 	return &dialer
 }
 
@@ -158,7 +148,7 @@ func TestIssueReopenClosesADocumentConnectionAdmittedWhileClosed(t *testing.T) {
 			}
 			setIssueClosed(true)
 			reader := connectPeer(t, httpServer.URL, artifactID, "alice")
-			if err := reader.WaitForText(peerMarkdown, "before\n", 10*time.Second); err != nil {
+			if err := reader.AwaitText(t, peerMarkdown, "before\n"); err != nil {
 				t.Fatal(err)
 			}
 
@@ -173,13 +163,16 @@ func TestIssueReopenClosesADocumentConnectionAdmittedWhileClosed(t *testing.T) {
 			if err := reader.AskForDocument(); err != nil {
 				t.Fatalf("ask the room for the document after the reader's keystroke: %v", err)
 			}
-			select {
-			case <-reader.Answers:
-			case <-reader.Ended:
-				t.Fatal("the room closed the read-only reader's connection over its keystroke")
-			case <-time.After(10 * time.Second):
-				t.Fatal("the room did not answer the reader after its keystroke")
-			}
+			testwait.Until(t, "the room to answer the read-only reader after its keystroke", func() (string, bool) {
+				select {
+				case <-reader.Answers:
+					return "the room answered", true
+				case <-reader.Ended:
+					t.Fatal("the room closed the read-only reader's connection over its keystroke")
+				default:
+				}
+				return "no answer yet", false
+			})
 			if text := documentText(t, service, artifactID); text != "before\n" {
 				t.Fatalf("the room took the read-only reader's keystroke: it holds %q, want %q", text, "before\n")
 			}
@@ -193,15 +186,11 @@ func TestIssueReopenClosesADocumentConnectionAdmittedWhileClosed(t *testing.T) {
 			setIssueClosed(false)
 			// The regression check: the reopen ends the connection admitted read-only, which the
 			// browser's provider answers by reconnecting.
-			select {
-			case <-reader.Ended:
-			case <-time.After(5 * time.Second):
-				t.Fatal("the connection admitted while the issue was closed was still open 5s after the reopen")
-			}
+			testwait.Receive(t, "the reopen to end the connection admitted while the issue was closed", reader.Ended)
 			// The room a connection now loads takes edits. It loads from the store, so its copy
 			// also shows the read-only reader's keystroke never reached the store.
 			editor := connectPeer(t, httpServer.URL, artifactID, "alice")
-			if err := editor.WaitForText(peerMarkdown, "before\n", 10*time.Second); err != nil {
+			if err := editor.AwaitText(t, peerMarkdown, "before\n"); err != nil {
 				t.Fatal(err)
 			}
 			typeOver(t, editor, "before", "after")
@@ -364,7 +353,7 @@ func TestLoadFailureMakesDocumentServiceUnavailable(t *testing.T) {
 		Events:      events.NewBroker(),
 		Identity:    headerIdentity(database),
 	})
-	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
+	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), service) })
 
 	httpServer := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
 	testcleanup.Add(t, httpServer.Close)
@@ -394,7 +383,7 @@ func TestCorruptLoadRefusesTheSocketAndReadsAsUnloadable(t *testing.T) {
 		Events:      events.NewBroker(),
 		Identity:    headerIdentity(database),
 	})
-	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
+	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), service) })
 
 	httpServer := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
 	testcleanup.Add(t, httpServer.Close)
@@ -494,7 +483,7 @@ func TestTheStoreJudgesAnUpdateByItsHeader(t *testing.T) {
 				Identity:    headerIdentity(database),
 				Settle:      time.Hour,
 			})
-			testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
+			testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), service) })
 			// The failed room's eviction is held, so the failure it carries is still the room's
 			// to read below: the eviction releases the room's state as it goes.
 			hold := make(chan struct{})
@@ -577,7 +566,7 @@ func TestALoadThatPanicsFailsItsRoomWhereThePanicIsMet(t *testing.T) {
 				Identity:    headerIdentity(database),
 				Settle:      time.Hour,
 			})
-			testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
+			testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), service) })
 			// The failed room's eviction is held, so the failure the load leaves is still the
 			// room's to read below: the eviction releases the room's state as it goes.
 			evicting := make(chan struct{})
@@ -745,7 +734,7 @@ func TestShutdownClosesDocumentPeers(t *testing.T) {
 		Store: database, Events: events.NewBroker(),
 		Identity: headerIdentity(database),
 	})
-	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
+	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), service) })
 	seedServiceText(t, service, artifactID, "before")
 	httpServer := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
 	testcleanup.Add(t, httpServer.Close)
@@ -779,16 +768,21 @@ func TestShutdownClosesDocumentPeers(t *testing.T) {
 
 // Shutdown returns at its caller's deadline while an editor is connected and a durable append waits
 // on a lock, and the append still reaches the store once the lock is released.
+// The caller and service share a fake clock. The test reaches the caller's deadline but never
+// the service's drain budget, so a Shutdown that waits out its drain will not answer.
 func TestShutdownReturnsAtItsDeadlineWithAnEditorConnectedAndAnAppendLocked(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before")
+	callerClock := clocktest.New(time.Now())
 	service := New(Deps{
 		Store: database, Events: events.NewBroker(),
 		Identity: headerIdentity(database),
 		Settle:   time.Hour,
+		Clock:    callerClock,
 	})
-	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
+	stop := testwait.Context(t)
+	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, stop, service) })
 	seedServiceText(t, service, artifactID, "before")
 	httpServer := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
 	testcleanup.Add(t, httpServer.Close)
@@ -812,9 +806,16 @@ func TestShutdownReturnsAtItsDeadlineWithAnEditorConnectedAndAnAppendLocked(t *t
 	if !service.hasDurableAppend(artifactID) {
 		t.Fatal("durable append finished while its advisory lock was held")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 400*time.Millisecond)
+	ctx, cancel := callerClock.WithTimeout(context.Background(), 400*time.Millisecond)
 	defer cancel()
-	if err := service.Shutdown(ctx); !errors.Is(err, context.DeadlineExceeded) {
+	shutdown := make(chan error, 1)
+	go func() { shutdown <- service.Shutdown(ctx) }()
+	testwait.Until(t, "Shutdown to scan the room with the locked append", func() (string, bool) {
+		scanned := service.shuttingDown(artifactID)
+		return fmt.Sprintf("room marked for shutdown: %t", scanned), scanned
+	})
+	callerClock.Advance(400 * time.Millisecond)
+	if err := testwait.Receive(t, "Shutdown to return at its caller's deadline", shutdown); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("shutdown with an editor connected and an append locked = %v, want deadline exceeded", err)
 	}
 	if err := locker.Commit(context.Background()); err != nil {
@@ -824,13 +825,11 @@ func TestShutdownReturnsAtItsDeadlineWithAnEditorConnectedAndAnAppendLocked(t *t
 	// (room.connected), and the eviction compacts the rows it can (compactRoom), so a row count is
 	// not what says the append landed. The durable-append signal alone proves the locked write
 	// reached the store; the content check below proves what it reached the store as.
-	waitCtx, waitCancel := context.WithTimeout(context.Background(), time.Minute)
-	defer waitCancel()
-	if err := service.waitForDurableAppends(waitCtx, artifactID); err != nil {
+	if err := service.waitForDurableAppends(testwait.Context(t), artifactID); err != nil {
 		t.Fatalf("wait for the locked append to be stored: %v", err)
 	}
 	reloaded := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour})
-	defer reloaded.Shutdown(context.Background())
+	defer docstest.Shutdown(t, context.Background(), reloaded)
 	if got, err := reloaded.Text(context.Background(), artifactID); err != nil || got != "after\n" {
 		t.Fatalf("text after the shutdown the locked append outlasted = %q (%v), want after", got, err)
 	}
@@ -847,7 +846,7 @@ func TestAppendFailureClosesDocumentConnectionAndReloadsRoom(t *testing.T) {
 		Identity:    headerIdentity(database),
 		Settle:      time.Hour,
 	})
-	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
+	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), service) })
 	seedServiceText(t, service, artifactID, "before")
 	httpServer := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
 	testcleanup.Add(t, httpServer.Close)
@@ -878,7 +877,7 @@ func TestFailedRoomEvictsAndReloadsOnNextAccess(t *testing.T) {
 		Events:      events.NewBroker(),
 		Identity:    headerIdentity(database),
 	})
-	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
+	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), service) })
 	seedServiceText(t, service, artifactID, "before")
 	httpServer := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
 	testcleanup.Add(t, httpServer.Close)
