@@ -400,3 +400,80 @@ func TestTheFakeComparesTwoBranchesAsGitHubDoes(t *testing.T) {
 		t.Errorf("compare with a branch the repository lacks = %d, want 404", status)
 	}
 }
+
+// A request that names a ref or a sha in a form GitHub takes no name in is refused before any git
+// runs: a branch that starts with `-`, which git would read as an option, a branch that holds
+// `..`, which git reads as a range of commits, and a sha that is not 40 lower-case hex digits. A
+// read, merge or compare is 404 with the message GitHub gives a name it lacks, and a create is 422.
+// The repository is removed before the first request, so a git the fake ran would fail: in a read,
+// merge or compare that fails the test (failed) and answers 500, and in a create it answers
+// "Object does not exist" in place of the refusal.
+func TestTheFakeRefusesARefOrShaThatIsNoNameGitHubTakes(t *testing.T) {
+	g := GitRepository(t, "acme", "widgets", "main")
+	main := g.Head(t, "main")
+	if err := os.RemoveAll(g.Dir()); err != nil {
+		t.Fatalf("remove the repository: %v", err)
+	}
+	api := serveRepo(t, g) + "/repos/acme/widgets"
+
+	for _, row := range []struct {
+		name         string
+		method, path string
+		request      map[string]string
+		status       int
+		message      string
+	}{
+		{
+			name: "a read of a branch that starts with -", method: http.MethodGet, path: "/git/ref/heads/--help",
+			status: http.StatusNotFound, message: "Not Found",
+		},
+		{
+			name: "a compare whose base starts with -", method: http.MethodGet, path: "/compare/--help...main",
+			status: http.StatusNotFound, message: "Not Found",
+		},
+		{
+			name: "a compare whose head holds ..", method: http.MethodGet, path: "/compare/main...main..a",
+			status: http.StatusNotFound, message: "Not Found",
+		},
+		{
+			name: "a merge whose head starts with -", method: http.MethodPost, path: "/merges",
+			request: map[string]string{"base": "main", "head": "--help", "commit_message": "join"},
+			status:  http.StatusNotFound, message: "Head does not exist",
+		},
+		{
+			name: "a merge whose base holds ..", method: http.MethodPost, path: "/merges",
+			request: map[string]string{"base": "main..a", "head": "main", "commit_message": "join"},
+			status:  http.StatusNotFound, message: "Base does not exist",
+		},
+		{
+			name: "a create of a branch that starts with -", method: http.MethodPost, path: "/git/refs",
+			request: map[string]string{"ref": "refs/heads/--help", "sha": main},
+			status:  http.StatusUnprocessableEntity, message: "Invalid request.",
+		},
+		{
+			name: "a create of a branch that holds ..", method: http.MethodPost, path: "/git/refs",
+			request: map[string]string{"ref": "refs/heads/main..a", "sha": main},
+			status:  http.StatusUnprocessableEntity, message: "Invalid request.",
+		},
+		{
+			name: "a create at a sha that is not hex", method: http.MethodPost, path: "/git/refs",
+			request: map[string]string{"ref": "refs/heads/a", "sha": strings.Repeat("z", 40)},
+			status:  http.StatusUnprocessableEntity, message: "Invalid request.",
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			// A GET sends no body: request stays a nil any, which send reads as none.
+			var request any
+			if row.request != nil {
+				request = row.request
+			}
+			status, body := send(t, row.method, api+row.path, request)
+			if status != row.status {
+				t.Fatalf("%s %s = %d %s, want %d", row.method, row.path, status, body, row.status)
+			}
+			if message := fieldOf(t, []byte(body), "message"); message != row.message {
+				t.Errorf("%s %s answered the message %v, want %q", row.method, row.path, message, row.message)
+			}
+		})
+	}
+}

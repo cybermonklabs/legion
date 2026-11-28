@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -125,17 +126,24 @@ func (g *GitRepo) Head(t *testing.T, branch string) string {
 //
 //   - GET /repos/{owner}/{name}: the repository's full_name and default_branch.
 //   - GET /repos/{owner}/{name}/git/ref/heads/{branch}: the branch's head, or 404.
-//   - POST /repos/{owner}/{name}/git/refs: the ref made at the commit it names (201), or 422
-//     "Reference already exists" with the ref left where it was.
+//   - POST /repos/{owner}/{name}/git/refs: the branch refs/heads/{branch} made at the commit it
+//     names (201), or 422 "Reference already exists" with the ref left where it was.
 //   - POST /repos/{owner}/{name}/merges: 201 with the sha of a merge commit on base whose parents
 //     are base's head and head's head, in that order; 204 with no body where base holds head
 //     already; 409 "Merge conflict" with base left where it was; 404 for a base or head the
 //     repository lacks.
-//   - GET /repos/{owner}/{name}/compare/{base}...{head}, each a branch or a commit: the head's
-//     commits base lacks (ahead_by, total_commits) and base's commits the head lacks (behind_by),
-//     the status they make (ahead, behind, identical or diverged), the merge base and base's
-//     commit, and the files the head changes since the merge base; 404 for a branch or commit the
-//     repository lacks.
+//   - GET /repos/{owner}/{name}/compare/{base}...{head}, each a branch or a full commit id: the
+//     head's commits base lacks (ahead_by, total_commits) and base's commits the head lacks
+//     (behind_by), the status they make (ahead, behind, identical or diverged), the merge base and
+//     base's commit, and the files the head changes since the merge base; 404 for a branch or
+//     commit the repository lacks.
+//
+// Each branch and commit a request names is checked as the handler reads it, before any git runs:
+// a branch must be a name the fake takes (branchPattern, lockOrHead), and the commit of a create a
+// full commit id (commitPattern). A read, merge or compare naming anything else is 404, as GitHub
+// answers a name it lacks, and a create is 422 "Invalid request.", as the fake answers a body it
+// cannot read. Every name reaches git after --end-of-options, and a merge's commit message on
+// git's standard input, so git reads none of a request's text as an option.
 //
 // Any other request is the caller's: Handler writes nothing for it and answers false, so a test's
 // own handler goes on. A failure of the fake's own git fails the test and answers 500.
@@ -159,8 +167,13 @@ func (g *GitRepo) Handler(w http.ResponseWriter, r *http.Request) bool {
 	return true
 }
 
-// readRef answers the read of branch's ref.
+// readRef answers the read of branch's ref; a branch that is no name the fake takes is one the
+// repository lacks.
 func (g *GitRepo) readRef(w http.ResponseWriter, branch string) {
+	if !branchPattern.MatchString(branch) || lockOrHead(branch) {
+		g.refuse(w, http.StatusNotFound, "Not Found")
+		return
+	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	head, err := g.head(branch)
@@ -174,31 +187,37 @@ func (g *GitRepo) readRef(w http.ResponseWriter, branch string) {
 	}
 }
 
-// createRef answers the create of the ref r's body names, at the commit it names.
+// createRef answers the create of the branch ref r's body names, at the commit it names.
 func (g *GitRepo) createRef(w http.ResponseWriter, r *http.Request) {
 	var create struct {
 		Ref string `json:"ref"`
 		SHA string `json:"sha"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&create); err != nil || !strings.HasPrefix(create.Ref, "refs/") || create.SHA == "" {
+	// The ref and the sha are read into variables of their own before they are checked, and git is
+	// handed only those: the ref spelled again from the branch the check passed.
+	err := json.NewDecoder(r.Body).Decode(&create)
+	branch, heads := strings.CutPrefix(create.Ref, "refs/heads/")
+	sha := create.SHA
+	if err != nil || !heads || !branchPattern.MatchString(branch) || lockOrHead(branch) || !commitPattern.MatchString(sha) {
 		g.refuse(w, http.StatusUnprocessableEntity, "Invalid request.")
 		return
 	}
+	ref := "refs/heads/" + branch
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if _, err := g.git("rev-parse", "--verify", "--quiet", create.Ref); err == nil {
+	if _, err := g.git("rev-parse", "--verify", "--quiet", "--end-of-options", ref); err == nil {
 		g.refuse(w, http.StatusUnprocessableEntity, "Reference already exists")
 		return
 	}
-	if _, err := g.git("cat-file", "-e", create.SHA+"^{commit}"); err != nil {
+	if _, err := g.git("cat-file", "-e", "--end-of-options", sha+"^{commit}"); err != nil {
 		g.refuse(w, http.StatusUnprocessableEntity, "Object does not exist")
 		return
 	}
-	if _, err := g.git("update-ref", create.Ref, create.SHA, orZero("")); err != nil {
-		g.failed(w, "create "+create.Ref, err)
+	if _, err := g.git("update-ref", "--end-of-options", ref, sha, orZero("")); err != nil {
+		g.failed(w, "create "+ref, err)
 		return
 	}
-	g.answer(w, http.StatusCreated, refAnswer(create.Ref, create.SHA))
+	g.answer(w, http.StatusCreated, refAnswer(ref, sha))
 }
 
 // merge answers the merge of the head r's body names into its base, with its commit message.
@@ -212,9 +231,24 @@ func (g *GitRepo) merge(w http.ResponseWriter, r *http.Request) {
 		g.refuse(w, http.StatusUnprocessableEntity, "Invalid request.")
 		return
 	}
-	message := merge.CommitMessage
+	// The base and head are read into variables of their own before they are checked, and git is
+	// handed only those. A base or head that is no name the fake takes is one the repository lacks.
+	baseName, headName, message := merge.Base, merge.Head, merge.CommitMessage
+	if !branchPattern.MatchString(baseName) || lockOrHead(baseName) {
+		g.refuse(w, http.StatusNotFound, "Base does not exist")
+		return
+	}
+	if !branchPattern.MatchString(headName) || lockOrHead(headName) {
+		g.refuse(w, http.StatusNotFound, "Head does not exist")
+		return
+	}
 	if message == "" {
-		message = "Merge " + merge.Head + " into " + merge.Base
+		message = "Merge " + headName + " into " + baseName
+	}
+	// The message reaches git on its standard input (-F -) rather than as an argument, ended with
+	// a line break as -m ends it, so the merge commit is the one -m would make.
+	if !strings.HasSuffix(message, "\n") {
+		message += "\n"
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -222,52 +256,52 @@ func (g *GitRepo) merge(w http.ResponseWriter, r *http.Request) {
 	// merge commit's move of it; the merge is then made again on base's new head, as GitHub makes
 	// a merge on the head base has when it lands.
 	for attempt := 1; ; attempt++ {
-		base, err := g.head(merge.Base)
+		base, err := g.head(baseName)
 		if err != nil {
-			g.failed(w, "read the merge's base "+merge.Base, err)
+			g.failed(w, "read the merge's base "+baseName, err)
 			return
 		}
 		if base == "" {
 			g.refuse(w, http.StatusNotFound, "Base does not exist")
 			return
 		}
-		head, err := g.head(merge.Head)
+		head, err := g.head(headName)
 		if err != nil {
-			g.failed(w, "read the merge's head "+merge.Head, err)
+			g.failed(w, "read the merge's head "+headName, err)
 			return
 		}
 		if head == "" {
 			g.refuse(w, http.StatusNotFound, "Head does not exist")
 			return
 		}
-		switch holds, err := g.exitsZero("merge-base", "--is-ancestor", head, base); {
+		switch holds, err := g.exitsZero("merge-base", "--is-ancestor", "--end-of-options", head, base); {
 		case err != nil:
-			g.failed(w, "read whether "+merge.Base+" holds "+merge.Head, err)
+			g.failed(w, "read whether "+baseName+" holds "+headName, err)
 			return
 		case holds:
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
-		tree, err := g.git("merge-tree", "--write-tree", base, head)
+		tree, err := g.git("merge-tree", "--write-tree", "--end-of-options", base, head)
 		var exit *exec.ExitError
 		if errors.As(err, &exit) && exit.ExitCode() == 1 {
 			g.refuse(w, http.StatusConflict, "Merge conflict")
 			return
 		}
 		if err != nil {
-			g.failed(w, "merge "+merge.Head+" into "+merge.Base, err)
+			g.failed(w, "merge "+headName+" into "+baseName, err)
 			return
 		}
-		commit, err := g.git("commit-tree", firstLine(tree), "-p", base, "-p", head, "-m", message)
+		commit, err := g.gitWith(g.env, message, "commit-tree", "-p", base, "-p", head, "-F", "-", "--end-of-options", firstLine(tree))
 		if err != nil {
-			g.failed(w, "make the merge commit of "+merge.Head+" into "+merge.Base, err)
+			g.failed(w, "make the merge commit of "+headName+" into "+baseName, err)
 			return
 		}
-		if _, err := g.git("update-ref", "refs/heads/"+merge.Base, commit, base); err != nil {
-			if now, read := g.head(merge.Base); read == nil && now != base && attempt < 5 {
+		if _, err := g.git("update-ref", "--end-of-options", "refs/heads/"+baseName, commit, base); err != nil {
+			if now, read := g.head(baseName); read == nil && now != base && attempt < 5 {
 				continue
 			}
-			g.failed(w, "move "+merge.Base+" to its merge commit", err)
+			g.failed(w, "move "+baseName+" to its merge commit", err)
 			return
 		}
 		g.answer(w, http.StatusCreated, map[string]any{
@@ -281,7 +315,9 @@ func (g *GitRepo) merge(w http.ResponseWriter, r *http.Request) {
 // compare answers the compare of the two commits basehead names, base...head.
 func (g *GitRepo) compare(w http.ResponseWriter, basehead string) {
 	baseName, headName, ok := strings.Cut(basehead, "...")
-	if !ok {
+	// A base or head that is no name the fake takes, a branch's or a commit id's (whose 40 hex
+	// digits are a branch name too), is one the repository lacks.
+	if !ok || !branchPattern.MatchString(baseName) || lockOrHead(baseName) || !branchPattern.MatchString(headName) || lockOrHead(headName) {
 		g.refuse(w, http.StatusNotFound, "Not Found")
 		return
 	}
@@ -330,14 +366,14 @@ func (g *GitRepo) compare(w http.ResponseWriter, basehead string) {
 // distance is how many commits head has that base lacks, how many base has that head lacks, and
 // their merge base.
 func (g *GitRepo) distance(base, head string) (ahead, behind int, mergeBase string, err error) {
-	if mergeBase, err = g.git("merge-base", base, head); err != nil {
+	if mergeBase, err = g.git("merge-base", "--end-of-options", base, head); err != nil {
 		return 0, 0, "", err
 	}
 	for _, count := range []struct {
 		into  *int
 		since string
 	}{{&ahead, base + ".." + head}, {&behind, head + ".." + base}} {
-		out, err := g.git("rev-list", "--count", count.since)
+		out, err := g.git("rev-list", "--count", "--end-of-options", count.since)
 		if err == nil {
 			*count.into, err = strconv.Atoi(out)
 		}
@@ -351,7 +387,7 @@ func (g *GitRepo) distance(base, head string) (ahead, behind int, mergeBase stri
 // changedFiles is each file head changes since from, as GitHub lists a comparison's files: its
 // name, its name before a rename, and what the change did to it. It is empty, not nil, for none.
 func (g *GitRepo) changedFiles(from, head string) ([]map[string]string, error) {
-	out, err := g.git("diff", "--name-status", "-M", "-z", from, head)
+	out, err := g.git("diff", "--name-status", "-M", "-z", "--end-of-options", from, head)
 	if err != nil {
 		return nil, err
 	}
@@ -370,10 +406,10 @@ func (g *GitRepo) changedFiles(from, head string) ([]map[string]string, error) {
 	return files, nil
 }
 
-// commitOf is the commit name names, a branch first and else a commit id, or "" where the
-// repository has neither.
+// commitOf is the commit name names, a branch first and else a full commit id (commitPattern), or
+// "" where the repository has neither.
 func (g *GitRepo) commitOf(name string) (string, error) {
-	if commit, err := g.head(name); err != nil || commit != "" {
+	if commit, err := g.head(name); err != nil || commit != "" || !commitPattern.MatchString(name) {
 		return commit, err
 	}
 	return g.verify(name)
@@ -386,7 +422,7 @@ func (g *GitRepo) head(branch string) (string, error) {
 
 // verify is the commit rev names, or "" where the repository has no such commit.
 func (g *GitRepo) verify(rev string) (string, error) {
-	commit, err := g.git("rev-parse", "--verify", "--quiet", rev+"^{commit}")
+	commit, err := g.git("rev-parse", "--verify", "--quiet", "--end-of-options", rev+"^{commit}")
 	var exit *exec.ExitError
 	if errors.As(err, &exit) && exit.ExitCode() == 1 {
 		return "", nil
@@ -468,4 +504,22 @@ func orZero(old string) string {
 func firstLine(out string) string {
 	line, _, _ := strings.Cut(out, "\n")
 	return line
+}
+
+// branchPattern matches a branch name of the shape the fake takes, one `git check-ref-format
+// --branch` accepts: letters, digits and `-` in `/`-separated components, each a run of them with
+// single `.`s between runs. So it starts with no `-`, which git would read as an option, and no
+// `/`; it ends with no `/` and no `.`; and it holds no `//`, no `..`, no component that starts
+// with `.`, and no `@{`. A handler matches each name a request gives with it in the `if` that
+// refuses the request, before the name reaches git. git still refuses two kinds of name it
+// matches: HEAD, and a name with a component that ends with `.lock` (lockOrHead).
+var branchPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]*(?:\.[A-Za-z0-9-]+)*(?:/[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*)*$`)
+
+// commitPattern matches a full commit id as GitHub writes one: 40 lower-case hex digits.
+var commitPattern = regexp.MustCompile(`^[0-9a-f]{40}$`)
+
+// lockOrHead says whether name, which branchPattern matches, is still no branch name git takes:
+// HEAD, or a name one of whose components ends with `.lock`.
+func lockOrHead(name string) bool {
+	return name == "HEAD" || strings.HasSuffix(name, ".lock") || strings.Contains(name, ".lock/")
 }
