@@ -220,11 +220,11 @@ func TestRenewStopsOnlyForTerminalBrokerCodes(t *testing.T) {
 }
 
 // TestRenewRetriesEveryOtherRefusal: a refusal outside the terminal set keeps the retry backoff.
-// POD_IDENTITY_MISMATCH is among them because the broker also answers it for a token it could not
-// verify while its issuer or key set was unreachable; a real mismatch is bounded by the lease,
-// after which the next renewal is ENROLLMENT_NOT_LIVE. POD_TOKEN_EXPIRED is retried with the token
-// the file holds next, and PROOF_INVALID that does not say "not live" (clock skew, key, URL) can
-// clear on its own.
+// POD_IDENTITY_MISMATCH is among them because an older broker answers it for a token it could not
+// verify while its issuer or key set was unreachable (a current one answers 503 ISSUER_UNAVAILABLE,
+// whose Retry-After renew waits out); a real mismatch is bounded by the lease, after which the next
+// renewal is ENROLLMENT_NOT_LIVE. POD_TOKEN_EXPIRED is retried with the token the file holds next,
+// and PROOF_INVALID that does not say "not live" (clock skew, key, URL) can clear on its own.
 func TestRenewRetriesEveryOtherRefusal(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (main.renewalSession, t.Setenv at renew_test.go:69); it signals the test process or changes its signal handling (main.renewalSession, main.sessionContext, main.chainSessionContext, main.buildChainSigner, main.selectSigner, main.signerChain, main.machineChainSource, main.registerMachine, main.registerMachineSession, (*Client).Token, (*Client).tradeHeld, (*Client).trade, (*ExternalAccountIdentity).Token, (gcloudToken).Token, main.runGcloud, main.runRecorded, main.watchSignalsWhileGcloudRuns, signal.Notify at secret_gcp.go:558); it sets a package variable the package's other tests read (main.renewalSession, main.sessionContext, main.chainSessionContext, main.buildChainSigner, main.selectSigner, main.signerChain, main.machineChainSource, main.registerMachine, main.registerMachineSession, (*Client).Token, (*Client).tradeHeld, (*Client).trade, (*ExternalAccountIdentity).Token, (gcloudToken).Token, main.runGcloud, main.runRecorded, runningGcloud set at secret_gcp.go:516).
 	for _, tc := range []struct {
