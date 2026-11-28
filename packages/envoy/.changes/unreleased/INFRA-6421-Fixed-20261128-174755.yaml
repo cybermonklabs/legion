@@ -11,7 +11,10 @@ body: |-
   "Sign-in refused"), and its clients dropped a credential that may have been sound. A token login
   answered so spends no address request. The sign-in's code flow, the broker's and Dispatch's,
   reads the ID token's keys through the same key-set cache as every other check, so Dispatch's
-  `/auth/callback` answers such a failure `503 SIGNIN_UNAVAILABLE`, not `502`. The clients wait
+  `/auth/callback` answers such a failure `503 SIGNIN_UNAVAILABLE`, not `502`. That check of the
+  sign-in's ID token now takes `RS256` and `ES256` alone, where it took the algorithms the
+  issuer's discovery document lists: an issuer that signs its ID tokens with another algorithm
+  has each sign-in refused. The clients wait
   the outage out: `internal/cipherclient` and `agent-secrets` (`enroll --pod`, `renew` and the
   trade of `login`) send no request to the route before the wait has passed, read a wait above 60
   seconds as 60, and one call with no deadline of its own tries for at most 2 minutes, then fails
