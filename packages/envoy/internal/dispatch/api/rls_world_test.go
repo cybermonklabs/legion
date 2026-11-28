@@ -210,7 +210,7 @@ func newRLSServer(t *testing.T, database *store.Store, config rlsServerConfig) *
 		input.System = config.system
 	}
 	broker := events.NewBroker()
-	documents := docs.New(docs.Deps{Store: database, Request: input.Store, Events: broker, ServerURL: testServerURL, Settle: 20 * time.Millisecond, Identity: headerIdentity(database)})
+	documents := docs.New(docs.Deps{Store: database, Request: input.Store, Events: broker, Origins: testOrigins, Settle: 20 * time.Millisecond, Identity: headerIdentity(database)})
 	t.Cleanup(func() {
 		if err := documents.Shutdown(context.Background()); err != nil {
 			t.Errorf("shut the document service down: %v", err)
@@ -221,7 +221,7 @@ func newRLSServer(t *testing.T, database *store.Store, config rlsServerConfig) *
 	input.ServerURL = testServerURL
 	input.Docs = documents
 	input.Events = broker
-	input.SpecForm = specFormOn(t, "", testServerURL, documents)
+	input.SpecForm = specFormOn(t, "", testOrigins, documents)
 	input.AgentPublisher = NewAgentPublishRecorder()
 	input.ListenerTakeoverWindow = testTakeoverWindow
 	input.HorizonStallAfter = horizontest.StallWarning
