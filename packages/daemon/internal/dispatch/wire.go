@@ -217,9 +217,6 @@ type treeNodeResponse struct {
 	Role     string              `json:"role"`
 	Parent   *treeParentResponse `json:"parent"`
 	Text     string              `json:"text"`
-	Document *struct {
-		Slug string `json:"slug"`
-	} `json:"document"`
 }
 
 // treeTupleResponse is one relation as a page answers it, with no issue field on either end.

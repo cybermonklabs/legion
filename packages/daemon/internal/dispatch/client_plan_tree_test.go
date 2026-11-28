@@ -11,22 +11,23 @@ import (
 	"testing"
 )
 
-// TestPlanTreeReadsEveryPageAtTheVersion catches a lost page or relation, addresses resolved
-// against the wrong document, and a block read from the head or with a different body cut.
+// TestPlanTreeReadsEveryPageAtTheVersion checks paging, room keys without document metadata,
+// listed document keys, and the primary document's room membership without a spec query.
+// It also catches a block read from the head or with a different body cut.
 func TestPlanTreeReadsEveryPageAtTheVersion(t *testing.T) {
 	const issue = "ACME-1"
 	const cursor = "block:a +/#"
 	const primary = "dispatch://ACME-1/spec"
-	const other = "dispatch://ACME-1/artifact/extra-md"
+	const other = "dispatch://ACME-1/artifact/tree"
 	const planRef = "dispatch://ACME-1/artifact/plan-md"
 	const verification = "dispatch://ACME-1/artifact/verification-md"
 	const room = "dispatch://ACME-1/tree"
 	const taskID = "ACME-1/tree-2#a"
 	const requirementID = "ACME-1/tree-2#r1"
 	const roleID = `role # & "x"`
-	const roleNodeID = "ACME-1/extra-md#" + roleID
+	const roleNodeID = "ACME-1/tree#" + roleID
 	const childID = "ACME-2/tree#a"
-	const taskText = "::::plan_task{#a steps=\"implementer reviewer\" needs=\"dispatch://ACME-1/artifact/extra-md#b-role\" future_attribute=\"&lt;&amp;&#x22;&gt;&#xA;&#xD;\"}\nDo it.  \n\n:::note\nAn example.\n:::\n::::"
+	const taskText = "::::plan_task{#a steps=\"implementer reviewer\" needs=\"" + other + "#b-role\" future_attribute=\"&lt;&amp;&#x22;&gt;&#xA;&#xD;\"}\nDo it.  \n\n:::note\nAn example.\n:::\n::::"
 	const roleText = ":::plan_role{id=\"role # &amp; &#x22;x&#x22;\"}\nOwn the review.\n:::"
 	taskEnd := map[string]string{"kind": "block", "id": taskID}
 	roleEnd := map[string]string{"kind": "block", "id": roleNodeID}
@@ -42,7 +43,6 @@ func TestPlanTreeReadsEveryPageAtTheVersion(t *testing.T) {
 		case "/api/v1/issues/ACME-1":
 			writeJSON(t, w, map[string]any{
 				"queries": []map[string]string{
-					{"query": "spec", "artifact_id": "spec-1"},
 					{"query": "plan", "artifact_id": "PLAN-1"},
 					{"query": "verification", "artifact_id": "VERIFICATION-1"},
 					{"query": "decisions", "artifact_id": "decisions-1"},
@@ -51,7 +51,7 @@ func TestPlanTreeReadsEveryPageAtTheVersion(t *testing.T) {
 					{"id": "spec-1", "slug": "spec-md", "primary": true},
 					{"id": "plan-1", "slug": "plan-md"},
 					{"id": "verification-1", "slug": "verification-md"},
-					{"id": "extra-1", "slug": "extra-md", "primary": false},
+					{"id": "extra-1", "slug": "tree", "primary": false},
 				},
 			})
 		case "/api/v1/issues/ACME-1/tree":
@@ -62,7 +62,6 @@ func TestPlanTreeReadsEveryPageAtTheVersion(t *testing.T) {
 			page := map[string]any{"issue": issue, "view": "plan", "version": 3, "converted": true}
 			switch {
 			case !q.Has("cursor"):
-				// The first page refers to room blocks without giving the room slug in a node.
 				page["nodes"] = []map[string]any{
 					{"kind": "block", "id": roleNodeID, "block_id": roleID, "supertag": "plan_role", "role": "query", "issue": issue,
 						"parent": requirementEnd, "text": roleText},
@@ -72,12 +71,9 @@ func TestPlanTreeReadsEveryPageAtTheVersion(t *testing.T) {
 			case q.Get("cursor") == cursor:
 				page["nodes"] = []map[string]any{
 					{"kind": "block", "id": taskID, "block_id": "a", "supertag": "plan_task", "role": "query", "parent": roleEnd,
-						"text": taskText, "attributes": map[string]string{"steps": "planner"}, "plan": map[string]any{"position": 999},
-						"document": map[string]any{"artifact_id": "plan-1", "slug": "plan-md", "position": 0}},
-					{"kind": "block", "id": childID, "block_id": "a", "supertag": "plan_task", "role": "query", "issue": "ACME-2", "text": "not our plan",
-						"document": map[string]any{"artifact_id": "plan-2", "slug": "plan-md", "position": 0}},
-					{"kind": "block", "id": requirementID, "block_id": "r1", "supertag": "requirement", "role": "context",
-						"document": map[string]any{"artifact_id": "spec-1", "slug": "spec-md", "position": 0}},
+						"text": taskText, "attributes": map[string]string{"steps": "planner"}, "plan": map[string]any{"position": 999}},
+					{"kind": "block", "id": childID, "block_id": "a", "supertag": "plan_task", "role": "query", "issue": "ACME-2", "text": "not our plan"},
+					{"kind": "block", "id": requirementID, "block_id": "r1", "supertag": "requirement", "role": "context"},
 				}
 				page["tuples"] = []map[string]any{{"kind": "needs", "from": taskEnd, "to": childEnd}}
 				page["cursor"] = nil
@@ -92,7 +88,7 @@ func TestPlanTreeReadsEveryPageAtTheVersion(t *testing.T) {
 			writeJSON(t, w, map[string]any{"number": 3, "markdown": taskText + "\n", "blocks": []map[string]any{{
 				"id": "a", "type": "plan_task", "from": 0, "to": len(taskText), "attributes": []map[string]string{
 					{"name": "steps", "value": "implementer reviewer"},
-					{"name": "needs", "value": "dispatch://ACME-1/artifact/extra-md#b-role"},
+					{"name": "needs", "value": other + "#b-role"},
 					{"name": "future_attribute", "value": "<&\">\n\r"},
 				},
 			}}})
@@ -167,24 +163,16 @@ func TestPlanTreeDistinguishesFallbackFromFailedReads(t *testing.T) {
 		{name: "repeated cursor", pages: 2, page: map[string]any{"cursor": "same"}, reason: `repeated cursor "same"`},
 		{name: "not typed text", pages: 1, page: map[string]any{"nodes": []map[string]any{{
 			"kind": "block", "id": "ACME-1/tree#a", "block_id": "a", "supertag": "plan_task", "role": "query", "text": "ordinary text",
-			"document": map[string]any{"artifact_id": "plan-1", "slug": "plan-md", "position": 0},
 		}}}, reason: `node "ACME-1/tree#a" has text that is not a fenced typed block`},
 		{name: "wrong closing fence", pages: 1, page: map[string]any{"nodes": []map[string]any{{
 			"kind": "block", "id": "ACME-1/tree#a", "block_id": "a", "supertag": "plan_task", "role": "query", "text": ":::plan_task{#a}\nDo it.\n:::garbage",
-			"document": map[string]any{"artifact_id": "plan-1", "slug": "plan-md", "position": 0},
 		}}}, reason: `node "ACME-1/tree#a" has text that is not a fenced typed block`},
 		{name: "wrong text id", pages: 1, page: map[string]any{"nodes": []map[string]any{{
 			"kind": "block", "id": "ACME-1/tree#a", "block_id": "a", "supertag": "plan_task", "role": "query", "text": ":::plan_task{#b}\nDo it.\n:::",
-			"document": map[string]any{"artifact_id": "plan-1", "slug": "plan-md", "position": 0},
 		}}}, reason: `node "ACME-1/tree#a" has text for plan_task block "b"`},
 		{name: "wrong wire id", pages: 1, page: map[string]any{"nodes": []map[string]any{{
 			"kind": "block", "id": "ACME-1/tree#a", "block_id": "b", "supertag": "plan_task", "role": "query", "text": ":::plan_task{#b}\nDo it.\n:::",
-			"document": map[string]any{"artifact_id": "plan-1", "slug": "plan-md", "position": 0},
 		}}}, reason: `node "ACME-1/tree#a" has block_id "b"`},
-		{name: "conflicting room slugs", pages: 1, page: map[string]any{"nodes": []map[string]any{
-			{"kind": "block", "id": "ACME-1/tree#a", "block_id": "a", "document": map[string]any{"artifact_id": "plan-1", "slug": "plan-md", "position": 0}},
-			{"kind": "block", "id": "ACME-1/tree-2#b", "block_id": "b", "document": map[string]any{"artifact_id": "plan-1", "slug": "plan-md", "position": 1}},
-		}}, reason: `different room slugs "tree" and "tree-2"`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var issueRead atomic.Bool
