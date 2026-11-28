@@ -133,40 +133,37 @@ func TestANamedCommitOfTwoRepositoriesIsDecidedByTheReadOfEach(t *testing.T) {
 	}
 }
 
-// TestTheOwnCIOfANamedReadIsItsFirstUnreadRead: ownCI alone, for a case a route read cannot set
-// up. At a named commit that heads acme/widgets#70, whose run passed, and acme/infra#9, the
-// check's own read is acme/infra's where that read did not answer: GitHub's (github_unreadable),
-// or Dispatch's own read of the repository the issue resolves to, which says whether the CI job's
-// result there takes the run's place (read_failed, jobAtHeadUnresolved). Where acme/infra's read
-// answered no result, the check's own read is acme/widgets' pass. A read that names no commit
-// keeps the read of the first head whatever another head read, since each head is a subject that
-// carries its own.
-func TestTheOwnCIOfANamedReadIsItsFirstUnreadRead(t *testing.T) {
+// TestOwnCIIsTheFirstUnreadReadOnlyAtANamedCommit: ownCI alone, over the reads deriveCIResults
+// hands it, of which it reads only the state. At a named commit that heads acme/widgets#70, whose
+// run passed, and acme/infra#9, the check's own read is acme/infra's where it did not answer, and
+// acme/widgets' where acme/infra's answered no result. With a third head, acme/tools#4, also
+// unread, it is the first unread read in the heads' order, acme/infra's, and not the last. A read
+// that names no commit keeps the read of the first head whatever another head read, since each
+// head is a subject that carries its own; no route test holds that row.
+func TestOwnCIIsTheFirstUnreadReadOnlyAtANamedCommit(t *testing.T) {
 	t.Parallel()
-	heads := []delivery.NewestHead{
-		{Repo: "acme/widgets", Number: 70, HeadSHA: ciRepositoryShared},
-		{Repo: "acme/infra", Number: 9, HeadSHA: ciRepositoryShared},
+	read := func(repo, state string) *model.CheckCI {
+		return &model.CheckCI{Run: "go-checks", State: state, Commit: ciRepositoryShared, Repo: repo}
 	}
-	widgets := &model.CheckCI{Run: "go-checks", State: model.CIStatePass, Case: ciConclusionSuccess,
-		Commit: ciRepositoryShared, Repo: "acme/widgets", Result: "ci-run:63"}
 	for _, row := range []struct {
-		state, ciCase string
-		named         bool
-		wantRepo      string
+		name     string
+		reads    []*model.CheckCI
+		named    bool
+		wantRepo string
 	}{
-		{model.CIStateUnread, ciCaseUnreadable, true, "acme/infra"},
-		{model.CIStateUnread, ciCaseReadFailed, true, "acme/infra"},
-		{model.CIStateNoResult, ciCaseAbsent, true, "acme/widgets"},
-		{model.CIStateUnread, ciCaseUnreadable, false, "acme/widgets"},
+		{"named, acme/infra unread", []*model.CheckCI{read("acme/widgets", model.CIStatePass), read("acme/infra", model.CIStateUnread)}, true, "acme/infra"},
+		{"named, acme/infra no result", []*model.CheckCI{read("acme/widgets", model.CIStatePass), read("acme/infra", model.CIStateNoResult)}, true, "acme/widgets"},
+		{"named, acme/infra and acme/tools unread", []*model.CheckCI{read("acme/widgets", model.CIStatePass), read("acme/infra", model.CIStateUnread), read("acme/tools", model.CIStateUnread)}, true, "acme/infra"},
+		{"no commit named, acme/infra unread", []*model.CheckCI{read("acme/widgets", model.CIStatePass), read("acme/infra", model.CIStateUnread)}, false, "acme/widgets"},
 	} {
-		infra := &model.CheckCI{Run: "go-checks", State: row.state, Case: row.ciCase, Commit: ciRepositoryShared, Repo: "acme/infra"}
-		atHead := map[ciHeadKey]*model.CheckCI{
-			ciHeadKeyOf("acme/widgets", ciRepositoryShared): widgets,
-			ciHeadKeyOf("acme/infra", ciRepositoryShared):   infra,
+		heads := make([]delivery.NewestHead, len(row.reads))
+		atHead := make(map[ciHeadKey]*model.CheckCI, len(row.reads))
+		for index, ci := range row.reads {
+			heads[index] = delivery.NewestHead{Repo: ci.Repo, Number: 70 - index, HeadSHA: ciRepositoryShared}
+			atHead[ciHeadKeyOf(ci.Repo, ciRepositoryShared)] = ci
 		}
 		if got := ownCI(atHead, heads, row.named); got.Repo != row.wantRepo {
-			t.Errorf("acme/infra's read %s (%s), named %v: the check's own read is %s's, want %s's",
-				row.state, row.ciCase, row.named, got.Repo, row.wantRepo)
+			t.Errorf("%s: the check's own read is %s's, want %s's", row.name, got.Repo, row.wantRepo)
 		}
 	}
 }
