@@ -77,7 +77,7 @@ import {
   signedIn,
 } from "./graph-edit-fixtures";
 import { newRowsOf } from "./new-rows";
-import { heldRead, readOutlinesAgain, useTakenTree } from "./node-writes";
+import { heldRead, readOutlinesAgain, serverRead, useTakenTree } from "./node-writes";
 import { ROW_MENU_ATTRIBUTE } from "./RowMenu";
 import { GRAPH_EDIT_META } from "./room-writes";
 
@@ -2176,7 +2176,7 @@ function heldNode(live: LiveOutline, id: string): TreeAnswerNode | undefined {
 
 /** Graph's read as the cache holds it: the server's answers alone, which no move writes into. */
 function cached(live: LiveOutline): TreeAnswer | undefined {
-  return live.client.getQueryData<TreeAnswer>(outlineQuery(KEY, "graph").queryKey);
+  return serverRead(live.client, KEY);
 }
 
 /** The `placement_seq` Graph's held read gives the node `id`. */

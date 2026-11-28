@@ -252,11 +252,12 @@ export function typeNewRow(
   queueMicrotask(() => placeHeld(client, issue));
 }
 
-/** Watches Graph's read of `issue` where nothing watches it yet: each answer of it in the cache,
- *  and each move or placing the server took that is drawn over it (`node-writes.ts`'
- *  `subscribeTaken`), lets go each placed row whose node the held read holds placed
- *  (`letPlacedGo`); each answer in the cache also sends the `PATCH` of each typed row whose node
- *  it holds (`placeHeld`). */
+/** Watches Graph's read of `issue` where nothing watches it yet. Each answer of that read in the
+ *  cache, and each change of `issue`'s list of moves and placings the server took - one taken, or
+ *  dropped by a read of the server (`node-writes.ts`' `subscribeTaken`) - lets go each placed row
+ *  whose node the held read holds placed (`letPlacedGo`); a change of another issue's list does
+ *  nothing. Each answer in the cache also sends the `PATCH` of each typed row whose node it holds
+ *  (`placeHeld`). */
 function watchHeld(client: QueryClient, issue: string, held: IssueRows): void {
   if (held.unwatch !== undefined) return;
   const hash = hashKey(outlineQuery(issue, "graph").queryKey);
@@ -274,9 +275,9 @@ function watchHeld(client: QueryClient, issue: string, held: IssueRows): void {
       });
     }
   });
-  const unwatchTaken = subscribeTaken(client, () =>
-    queueMicrotask(() => letPlacedGo(client, issue))
-  );
+  const unwatchTaken = subscribeTaken(client, (changed) => {
+    if (changed === issue) queueMicrotask(() => letPlacedGo(client, issue));
+  });
   held.unwatch = () => {
     unwatchCache();
     unwatchTaken();

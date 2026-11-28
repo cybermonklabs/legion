@@ -368,9 +368,19 @@ export function standsAt(
   return children[at + 1] === place.child;
 }
 
+/** The walk made of each read (`walkOf`). A read is never changed once it is made - a next page,
+ *  an older comment page and a taken move each make a new read, and no code writes a read's
+ *  `nodes`, its `cursor` or a field of one of its nodes in place - and a `Walk` is never changed
+ *  once `walkOf` returns it (`placementOf` makes a new one to give it another `open`), so a walk
+ *  holds for its read as long as the read is held. */
+const walks = new WeakMap<TreeAnswer, Walk>();
+
 /** Indexes `held`: its nodes by read id, each parent's children and its ranked children in the
- *  walk's order, and the nodes whose children may go on past the pages loaded. */
+ *  walk's order, and the nodes whose children may go on past the pages loaded; made once for each
+ *  read (`walks`). */
 function walkOf(held: TreeAnswer): Walk {
+  const kept = walks.get(held);
+  if (kept !== undefined) return kept;
   const byId = new Map<string, TreeAnswerNode>();
   const children = new Map<string, TreeAnswerNode[]>();
   const ranked = new Map<string, TreeAnswerNode[]>();
@@ -401,7 +411,9 @@ function walkOf(held: TreeAnswer): Walk {
       id = newest.get(id)?.parent?.id;
     }
   }
-  return { byId, children, open, ranked };
+  const walk = { byId, children, open, ranked };
+  walks.set(held, walk);
+  return walk;
 }
 
 /** The nodes of `held` whose children may go on past the pages loaded (`Walk.open`), which a

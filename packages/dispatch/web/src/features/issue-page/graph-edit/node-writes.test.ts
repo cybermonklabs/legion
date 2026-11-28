@@ -51,6 +51,7 @@ import {
   placeNode,
   readOutlinesAgain,
   refusalLine,
+  serverRead,
   useNodeWrites,
 } from "./node-writes";
 import { bandOf, placementOf, standsAt } from "./placement";
@@ -86,10 +87,13 @@ import { bandOf, placementOf, standsAt } from "./placement";
  *     node of that read id (`row` as `placementOf` takes it) and resolves with `{ status:
  *     "taken" }`, `{ status: "refused" }` or `{ status: "dropped", reason }` once it is sent,
  *     refused or dropped. The queue is one for each node; a move's body is made by `placementOf`
- *     when the move leaves the queue, on the held read with each earlier answer of the queue
- *     drawn over it (the answer's `parent`, `after` and `placement_seq`; the cache keeps the
- *     server's read as it answered it, and `heldRead` gives the read the page draws), and goes as
- *     one `PATCH` through the write store with `withIfMatch`;
+ *     when the move leaves the queue, on the read an act is planned on (`planningOf`): the
+ *     server's read as the cache holds it, with each earlier answer of the queue whose place that
+ *     read shows written over it (the answer's `parent`, `after` and `placement_seq`), the
+ *     `placement_seq` alone of each other, and the nodes whose children may go on past the loaded
+ *     pages as the server's walk stands them. The cache keeps the server's read as it answered it,
+ *     and `heldRead` gives the read the page draws. The body goes as one `PATCH` through the
+ *     write store with `withIfMatch`;
  *   - `lines: ReadonlyMap<string, { text: string }>`, the line of each row by read id, which a
  *     refusal and a drop write: `refusalLine`'s `text`, then, where moves were dropped, their
  *     count and `ANSWER_LINES.dropped_move` or `dropped_moves` ("2 moves were not sent");
@@ -207,7 +211,7 @@ function heldNode(client: QueryClient, id: string) {
 
 /** Graph's read as the cache holds it: the server's answers alone, which no move writes into. */
 function cached(client: QueryClient): TreeAnswer | undefined {
-  return client.getQueryData<TreeAnswer>(outlineQuery(KEY, "graph").queryKey);
+  return serverRead(client, KEY);
 }
 
 /** The ids of the held read's nodes under `parent`, in the read's order. */

@@ -272,13 +272,14 @@ function builtTree(reads: IssueTreeReads): TreeNode {
  * or an address (R15) - which place, order and word every node; no document's blocks are read.
  * Graph's read is drawn with each move and placing the server took since it began written over
  * it (`graph-edit/node-writes.ts`' `useTakenTree`), the cache keeping the server's answer.
- * `IssueTreeReads.tree` is that read's whole answer as loaded (R7), so
- * `presetView`, `filterSignals` and `blocksOf` read the one tree the page holds. Beside it stand
- * the reads that tell what the answer does not: the coverage, decisions, results, comments,
- * messages and the reader's login. Details' pins and the new page's margin share the outline's
- * asks read with each ask's thread (`issueAskThreadsQuery`). The comments also say which
- * decision a person asked to change (`decision-review.ts`); the login says which open questions
- * wait on the reader (`IssueTreeReads.viewer`).
+ * `IssueTreeReads.tree` is that read's whole answer as loaded (R7), so `presetView` and
+ * `filterSignals` read the one tree the page draws. `blocksOf` is `useTreeRead`'s, built from the
+ * read as the cache holds it, so in Graph it holds no taken move until the read after it (R7)
+ * answers. Beside the tree stand the reads that tell what the answer does not: the coverage,
+ * decisions, results, comments, messages and the reader's login. Details' pins and the new page's
+ * margin share the outline's asks read with each ask's thread (`issueAskThreadsQuery`). The
+ * comments also say which decision a person asked to change (`decision-review.ts`); the login
+ * says which open questions wait on the reader (`IssueTreeReads.viewer`).
  *
  * Each filter's view read (`viewQuery`) is watched here and never sent: `ViewReadProvider`
  * (`tree-read/view-read.tsx`) reads a view the first time its filter is on, and whatever it holds,
