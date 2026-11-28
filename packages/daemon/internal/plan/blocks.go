@@ -80,8 +80,11 @@ type Tree struct {
 
 // FromTree reads a version of the plan from Dispatch's tree. It places blocks by their tree
 // parents, checks each written parent reference against the blocks held at that version, and
-// resolves needs across the documents the tree holds. It otherwise reads blocks as FromBlocks
-// does, without changing the input.
+// resolves needs across the documents the tree holds: a `dispatch://` word names the block of
+// its document with its id, and any other word names the block whose id is the whole word, never
+// read for a `#b-` fragment, so a word that names a node outside the plan (the route's word for a
+// need the answer's tuples hold of such a node) stays unresolved whatever it holds. It otherwise
+// reads blocks as FromBlocks does, without changing the input.
 func FromTree(artifactID string, version int, tree Tree) (Plan, error) {
 	blocks := make([]Block, len(tree.Blocks))
 	documents := make(map[string]string, len(tree.Blocks))
@@ -122,7 +125,7 @@ func FromTree(artifactID string, version int, tree Tree) (Plan, error) {
 			}
 			return id
 		}
-		return neededID(word)
+		return word
 	})
 }
 

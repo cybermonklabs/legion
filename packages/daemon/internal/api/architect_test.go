@@ -116,6 +116,8 @@ type statusRecorder struct {
 	// planErr, when set, every such read's answer instead.
 	plans   map[string]dispatch.DocumentVersion
 	planErr error
+	// tree reads the wire answers where the case serves a tree. Nil keeps the document read.
+	tree *dispatch.HTTPClient
 	// reads is every issue and document read, in order: `issue:<key>`, `approval:<id>` and
 	// `plan:<id>@<version>`.
 	reads []string
@@ -140,8 +142,11 @@ func (r *statusRecorder) PlanDocument(_ context.Context, artifactID string, vers
 	return document, nil
 }
 
-// PlanTree answers that the fake serves no tree, so callers can read its document versions.
-func (r *statusRecorder) PlanTree(context.Context, string, string, int) (dispatch.PlanTree, error) {
+// PlanTree reads the tree through the HTTP client a case set, or says the fake serves no tree.
+func (r *statusRecorder) PlanTree(ctx context.Context, issue, artifactID string, version int) (dispatch.PlanTree, error) {
+	if r.tree != nil {
+		return r.tree.PlanTree(ctx, issue, artifactID, version)
+	}
 	return dispatch.PlanTree{}, fmt.Errorf("%w: the fake serves no tree", dispatch.ErrNoPlanTree)
 }
 

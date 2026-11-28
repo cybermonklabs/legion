@@ -125,13 +125,13 @@ func (s *server) writeRefusal(w http.ResponseWriter, r *http.Request, refusal *i
 
 // registerPlan is register_plan. It authorizes the owner (planOwner), reads the
 // document's approval for the version Dispatch has and the issue carrying it (documentOfIssue),
-// reads the plan's blocks at the version given, each task block in its place and each need as
-// the task it names (planAt, through plan.FromBlocks), and refuses with one reason for each cause
-// of a plan this release does not carry out or no release can (plan.Refusals), the first
-// plan.MostReasons of each kind named and the rest of it counted; each of those answers records
-// nothing. A plan both take is recorded as intake.PlanGiven, its needs as task ids, whose rules of
-// a later version are the workflow's, and answered with the act each running task stands at
-// (RunningStep), which the route reads once the fact is taken (runningAt).
+// reads the given version from the record, the issue's tree or the document (readGivenPlan),
+// and refuses with one reason for each cause of a plan this release does not carry out or no
+// release can (plan.Refusals), the first plan.MostReasons of each kind named and the rest of it
+// counted. Each of those answers records nothing. A plan both checks take is recorded as
+// intake.PlanGiven, its needs as task ids. The workflow judges its rules for a later version.
+// The answer names the act each running task stands at (RunningStep), which the route reads
+// once the fact is taken (runningAt).
 //
 // The fact's id is the issue, the generation the plan is given at, the document and the version.
 // No id decides whether a registration is one already taken (intake.ApplyFact applies every
@@ -178,11 +178,19 @@ func (s *server) registerPlan(w http.ResponseWriter, r *http.Request) {
 			"Dispatch shows %s at version %d, not %d; give register_plan a version that Dispatch has", artifactID, approval.LatestVersion, req.Version))
 		return
 	}
-	given, ok := s.planAt(w, r, artifactID, dispatch.DocumentRef(req.Issue, approval.Primary, approval.Slug), req.Version, req.Issue)
-	if !ok {
+	reference := dispatch.DocumentRef(req.Issue, approval.Primary, approval.Slug)
+	given, read := s.readGivenPlan(r.Context(), req.Issue, generation, artifactID, reference, req.Version)
+	s.log.Info("api: register_plan read a given plan", "issue", req.Issue, "document", reference,
+		"artifact", artifactID, "version", req.Version, "read", read.how, "why", read.why)
+	if read.dispatchFailure != "" {
+		s.refuseDispatchRead(w, r, read.dispatchFailure, registerPlanRoute)
 		return
 	}
-	// FromBlocks read each need as the task it names, so a need that names no task is Validate's,
+	if read.refusal != nil {
+		s.writeRefusal(w, r, read.refusal)
+		return
+	}
+	// The read resolves each need to the task it names. A need that names no task is Validate's,
 	// and the plan recorded and answered holds task ids, which every reader of a need reads. Both
 	// checks run, so a plan with two causes gets two reasons: what this release does not carry out
 	// yet, then what no release can, each check naming at most plan.MostReasons causes of each kind.
@@ -302,28 +310,87 @@ func (s *server) stopTask(w http.ResponseWriter, r *http.Request) {
 	s.applyFact(w, r, requestFactID("tasks/stop"), intake.TaskStopped{Issue: req.Issue, Task: req.Task, By: grant.Claim, Generation: recorded.Generation}, EmptyResponse{})
 }
 
-// planAt is the plan in version of the document artifactID, which documentOfIssue already held
-// to issue: its blocks as Dispatch gives them for that version (dispatch.Client.PlanDocument),
-// read as a plan (plan.FromBlocks) against reference, the document as a reference to one of its
-// blocks names it (dispatch.DocumentRef). So a `parent` puts a block under a block of this
-// document alone, and a `needs` word names an element of this document alone. A block the plan's
-// grammar cannot read, a `parent` that is not one reference among them, is a refused plan whose
-// one reason names the block; a Dispatch that gives no blocks cannot show Legion a plan at all.
-// Every refusal records nothing.
-func (s *server) planAt(w http.ResponseWriter, r *http.Request, artifactID, reference string, version int, issue string) (plan.Plan, bool) {
-	document, err := s.dispatch.PlanDocument(r.Context(), artifactID, version)
+// givenPlanRead names the source of a given version. why says why the tree was unavailable.
+// A failed read carries either a plan refusal or the subject of a Dispatch read that failed.
+type givenPlanRead struct {
+	how, why        string
+	refusal         *intake.Refusal
+	dispatchFailure string
+}
+
+// readGivenPlan reads the version its owner gave without writing a response or a fact.
+// Dispatch need not serve a version the daemon already holds. For other versions, only
+// ErrNoPlanTree permits the document read.
+func (s *server) readGivenPlan(ctx context.Context, issue string, generation uint64, artifactID, reference string, version int) (plan.Plan, givenPlanRead) {
+	stored, err := s.planInForce(ctx, issue, generation)
+	if err != nil {
+		s.log.Warn("api: register_plan could not read the plan in force", "issue", issue, "generation", generation, "error", err)
+	} else if stored != nil && stored.Version.ArtifactID == artifactID && stored.Version.Version == version {
+		return stored.Held(), givenPlanRead{how: "in force"}
+	}
+	answer, err := s.dispatch.PlanTree(ctx, issue, artifactID, version)
+	if errors.Is(err, dispatch.ErrNoPlanTree) {
+		given, read := s.planAt(ctx, artifactID, reference, version, issue)
+		read.why = redact.URLCredentials(err.Error())
+		return given, read
+	}
+	read := givenPlanRead{how: "tree"}
+	if err != nil {
+		what := fmt.Sprintf("the plan of the tree of %s at version %d", issue, version)
+		var refusal *dispatch.Error
+		if errors.As(err, &refusal) {
+			if refusal.Code == "QUERY_VERSION_NOT_RECORDED" {
+				reason := fmt.Sprintf("Dispatch answered %d %s for %s: %q. Give version %d again once Dispatch has recorded it.",
+					refusal.Status, refusal.Code, what, redact.URLCredentials(refusal.Message), version)
+				read.refusal = intake.PlanRefused([]plan.Refusal{{Reason: reason}})
+				return plan.Plan{}, read
+			}
+			what += fmt.Sprintf(" (Dispatch answered %d %s)", refusal.Status, refusal.Code)
+		}
+		read.dispatchFailure = what
+		return plan.Plan{}, read
+	}
+	given, err := plan.FromTree(artifactID, version, planTreeOf(answer))
+	if err != nil {
+		read.refusal = intake.PlanRefused([]plan.Refusal{{Reason: err.Error() + "."}})
+	}
+	return given, read
+}
+
+// planInForce reads the plan at the generation planOwner found. The version, tasks and steps
+// come from one read-only snapshot, as in runningAt, so they all describe the same plan.
+func (s *server) planInForce(ctx context.Context, issue string, generation uint64) (*record.StoredPlan, error) {
+	if s.pool == nil || s.records == nil {
+		return nil, errors.New("record dependencies are unavailable")
+	}
+	var stored *record.StoredPlan
+	err := store.TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead}, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		stored, err = s.records.Plan(ctx, tx, issue, generation)
+		return err
+	})
+	return stored, err
+}
+
+// planAt reads the plan from one version of the document, where Dispatch serves no tree of it.
+// A parent and a need name blocks of this document alone (plan.FromBlocks). An unreadable block
+// gives a plan refusal that names it. Dispatch must serve the version with its blocks.
+func (s *server) planAt(ctx context.Context, artifactID, reference string, version int, issue string) (plan.Plan, givenPlanRead) {
+	read := givenPlanRead{how: "document"}
+	document, err := s.dispatch.PlanDocument(ctx, artifactID, version)
 	switch {
 	case errors.Is(err, dispatch.ErrNoBlocks):
-		s.writeFailure(w, r, http.StatusBadGateway, "PLAN_UNREADABLE", fmt.Sprintf(
+		read.refusal = &intake.Refusal{Status: http.StatusBadGateway, Code: "PLAN_UNREADABLE", Message: fmt.Sprintf(
 			"Dispatch gave version %d of %s without its blocks, so Legion cannot read a plan from it: that Dispatch predates the plan's blocks. Nothing was recorded; give the plan again once Dispatch is upgraded",
-			version, artifactID))
-		return plan.Plan{}, false
+			version, artifactID)}
+		return plan.Plan{}, read
 	case dispatch.Missing(err), err == nil && document.IssueKey != issue:
-		s.writeFailure(w, r, http.StatusNotFound, "ARTIFACT_NOT_ON_ISSUE", fmt.Sprintf("%s is not a document of %s", artifactID, issue))
-		return plan.Plan{}, false
+		read.refusal = &intake.Refusal{Status: http.StatusNotFound, Code: "ARTIFACT_NOT_ON_ISSUE",
+			Message: fmt.Sprintf("%s is not a document of %s", artifactID, issue)}
+		return plan.Plan{}, read
 	case err != nil:
-		s.refuseDispatchRead(w, r, fmt.Sprintf("%s at version %d", artifactID, version), registerPlanRoute)
-		return plan.Plan{}, false
+		read.dispatchFailure = fmt.Sprintf("%s at version %d", artifactID, version)
+		return plan.Plan{}, read
 	}
 	blocks := make([]plan.Block, len(document.Blocks))
 	for i, block := range document.Blocks {
@@ -331,10 +398,9 @@ func (s *server) planAt(w http.ResponseWriter, r *http.Request, artifactID, refe
 	}
 	given, err := plan.FromBlocks(artifactID, reference, version, blocks)
 	if err != nil {
-		s.writeRefusal(w, r, intake.PlanRefused([]plan.Refusal{{Reason: err.Error() + "."}}))
-		return plan.Plan{}, false
+		read.refusal = intake.PlanRefused([]plan.Refusal{{Reason: err.Error() + "."}})
 	}
-	return given, true
+	return given, read
 }
 
 // registeredPlan is given as register_plan answers it, each task that runs with the act it stands
