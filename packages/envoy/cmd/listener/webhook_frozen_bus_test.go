@@ -23,7 +23,7 @@ const (
 	// webhookSecret signs every delivery these tests send.
 	webhookSecret = "frozen-bus-secret"
 	// githubRecordWithin is how long a CI delivery may take to answer a bus that stopped answering:
-	// the CI store's recordWait (4 s) and a margin, inside GitHub's 10 s.
+	// cistore.RecordWait (4 s) and a margin, inside GitHub's 10 s.
 	githubRecordWithin = 5 * time.Second
 	// slackWithin is the Slack route's slackAnswerBudget (2.5 s) and a margin: Slack takes an event
 	// it has no answer to within 3 s as failed.
