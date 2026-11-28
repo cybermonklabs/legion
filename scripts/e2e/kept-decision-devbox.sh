@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# The devbox proof that a person's decision on a Legion tree out of the workflow reaches the
-# controller (INFRA-214, A3 and A4). A scratch Dispatch, NATS, a real Envoy listener, the Go daemon
-# and the operator-launched controller, all built from this checkout, run on this box with real
-# agents. Trees 1, 2 and 4 wait on their design gate, all moved to backlog: the operator's
+# The devbox proof that a person's decision on a Legion tree whose root is in backlog or icebox
+# reaches the controller (INFRA-214, A3 and A4). A scratch Dispatch, NATS, a real Envoy listener,
+# the Go daemon and the operator-launched controller, all built from this checkout, run on this box
+# with real agents. Trees 1, 2 and 4 wait on their design gate, all moved to backlog: the operator's
 # `legion issue status` moves trees 1 and 2 (the daemon's session), with the controller's hold mark
 # beside tree 1's move only, and the person moves tree 4. The person answers tree 1's question, and
 # the controller re-admits it from the `kept-decision` notice, since it is Legion's own hold; the
@@ -27,9 +27,9 @@ usage() {
   cat <<EOF
 usage: bash scripts/e2e/kept-decision-devbox.sh [--help]
 
-The devbox proof that a person's decision on a Legion tree out of the workflow reaches the
-controller, and that the controller's next start walks the roots out of the workflow (INFRA-214,
-A3 and A4). Devbox only.
+The devbox proof that a person's decision on a Legion tree whose root is in backlog or icebox
+reaches the controller, and that the controller's next start walks the roots in backlog or icebox
+(INFRA-214, A3 and A4). Devbox only.
 
 Inputs (environment):
   LEGION_E2E_MODEL_ROUTE         gateway or key-file (required)

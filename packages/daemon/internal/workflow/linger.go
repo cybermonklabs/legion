@@ -236,9 +236,11 @@ func (e *Engine) endTaskWithLeave(ctx context.Context, tx pgx.Tx, issue *record.
 }
 
 // releaseOutOfWorkflowClaim queues the row that clears the issue's Dispatch claim when the issue
-// leaves the workflow at backlog, icebox or triage rather than at a close: Dispatch releases a
-// claim at a close alone. The row carries nothing of the holder, which it reads with the issue's
-// record when it runs.
+// leaves the workflow at a status other than done, and queues none at done: Dispatch releases a
+// claim at a close alone. Every other departure queues it: a move to backlog, icebox or triage,
+// and the release of a root admission found with neither a slot nor a place in the line, which
+// leaves at the status it stands at (LeaveUnslotted). The row carries nothing of the holder, which
+// it reads with the issue's record when it runs.
 func (e *Engine) releaseOutOfWorkflowClaim(ctx context.Context, tx pgx.Tx, issue record.Issue, status string) error {
 	if status == "done" {
 		return nil
@@ -282,10 +284,10 @@ func leftNotice(child record.Issue, status string, pr *record.PullRequest, membe
 // cleanup are the operator's, which share the root's tokens and names, so no suspend,
 // IssueSuspend, linger close or disarm is queued for the workflow's record, and the workflow never
 // ran a phase of it to check in production. The one row it queues is the move's Dispatch claim
-// release (releaseOutOfWorkflowClaim), as every move short of a close does: it releases nothing while the
-// operator holds the tree, and writes why into the root's record (operator-tree), so a role that
-// reads the record learns why the claim stays; and if the operator's hold has ended by the time it
-// runs, it judges the claim as any move's row does.
+// release (releaseOutOfWorkflowClaim), as every move short of a close does: it releases nothing
+// while the operator holds the tree, and writes why into the root's record (operator-tree), so a
+// role that reads the record learns why the claim stays; and if the operator's hold has ended by
+// the time it runs, it judges the claim as any move's row does.
 func (e *Engine) leaveUnderOperator(ctx context.Context, tx pgx.Tx, root record.Issue, status string) error {
 	e.logOnCommit(ctx, "workflow: a waiting root left the workflow while the operator runs a tree under its key; the operator's tree is left alone",
 		"issue", root.Key, "tree", root.Tree, "status", status)
@@ -467,17 +469,17 @@ func (e *Engine) beginLinger(ctx context.Context, tx pgx.Tx, root record.Issue, 
 // while a member whose phase is done that a person set back to todo during the linger is handed
 // over, and is admitted fresh because its phase carries no run.
 //
-// The clause for a root that did not stay done — one a person or a controller moved out of the workflow — is narrow
-// on purpose. Such a root can be re-admitted, and a re-admission resumes a member of any other
-// phase where it stood (admit's startMidPhaseMembers), so nothing of it is stranded by waiting.
-// The one thing a re-admission cannot do is make the merge the move stopped: the merge is the
-// merger's own call, made in its own turn, and that turn ended with the move. So the member this
-// guard would otherwise strand is exactly the one holding an open pull request with no live tree
-// left to merge it — green and approved, with nothing in the workflow that would ever merge it.
-// Whether that pull request is open is the one fact here that record.Issue does not carry, so it
-// is read from the pull_requests row alone (record.Store.PullRequestRow): its state is all this
-// reads, so the read loads none of what the pull request remembers of its settled heads. It is
-// read only for a member of a non-done root's tree that this clause could take — one at
+// The clause for a root that did not stay done — one a person or a controller moved out of the
+// workflow — is narrow on purpose. Such a root can be re-admitted, and a re-admission resumes a
+// member of any other phase where it stood (admit's startMidPhaseMembers), so nothing of it is
+// stranded by waiting. The one thing a re-admission cannot do is make the merge the move stopped:
+// the merge is the merger's own call, made in its own turn, and that turn ended with the move. So
+// the member this guard would otherwise strand is exactly the one holding an open pull request with
+// no live tree left to merge it — green and approved, with nothing in the workflow that would
+// ever merge it. Whether that pull request is open is the one fact here that record.Issue does not
+// carry, so it is read from the pull_requests row alone (record.Store.PullRequestRow): its state is
+// all this reads, so the read loads none of what the pull request remembers of its settled heads.
+// It is read only for a member of a non-done root's tree that this clause could take — one at
 // phase.Merging that is in the workflow — so a tree of many members costs a handful of reads at
 // most.
 //
