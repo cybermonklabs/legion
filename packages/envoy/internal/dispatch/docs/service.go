@@ -138,8 +138,9 @@ type Deps struct {
 	// recordPublishedLoss), VerifyMark's wait for a mark (MarkWait, markTimerOn), a cold read's
 	// fold (coldReadTimeout), the compaction queue's waits (compactionQueue), an issue's
 	// settlement budget at its close (SettleIssueDocuments), Shutdown's drain budget
-	// (ShutdownDrainBudget) and each room's settlement timer (scheduleSettleAfterLocked); nil
-	// means the real clock. A test hands a clocktest fake and moves it past the wait; with a fake,
+	// (ShutdownDrainBudget), each room's settlement timer (scheduleSettleAfterLocked), and the
+	// reference excerpt reconciliation's timer (RunReferenceExcerptReconciliation). Nil means
+	// the real clock. A test hands a clocktest fake and moves it past the wait; with a fake,
 	// every settlement waits until the test moves the fake past its delay. It is also, when set,
 	// the clock the reference excerpt reconciliation reads the moment it stamps and judges a
 	// document's retry at (excerptMoment): nil, as production leaves it, hands those statements no
@@ -458,6 +459,10 @@ type Service struct {
 	// closes the room (evictFailed). Nil outside tests; tests use it to close and reload the room
 	// another way first.
 	beforeFailedEviction func(room string)
+	// excerptWaiting runs on the reference excerpt reconciliation loop each time it is about to
+	// wait (duty.WokenLoop.Waiting). Nil outside tests; tests use it to read when the timer is
+	// armed for, or that the loop rests with no timer and no queued wake.
+	excerptWaiting func(at time.Time, ok bool)
 	// beforeRefusedAppendClose runs on the goroutine the append gate's refusal of an append to a
 	// closed issue's document starts (refuseClosedIssueAppend), with the refused instance's mark
 	// taken and before the close runs. Nil outside tests; tests use it to count the closes that

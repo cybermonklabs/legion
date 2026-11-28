@@ -599,10 +599,12 @@ func (s *Service) runReferenceExcerptReconciliation(ctx context.Context, leases 
 	// failed is tried again by the next pass that runs.
 	marked := false
 	duty.RunWoken(ctx, duty.WokenLoop{
-		Lease:  referenceExcerptLease,
-		Leases: leases,
-		Wake:   wake,
-		MinGap: schedule.minGap,
+		Lease:   referenceExcerptLease,
+		Leases:  leases,
+		Wake:    wake,
+		MinGap:  schedule.minGap,
+		Clock:   s.clock,
+		Waiting: s.excerptWaiting,
 		Pass: func(ctx context.Context) time.Time {
 			if !marked {
 				marked = s.markStaleExcerpts(ctx)
@@ -632,11 +634,9 @@ func (s *Service) markStaleExcerpts(ctx context.Context) bool {
 // needs to run with no wake: now while a full batch leaves documents it can still record, else the
 // earliest due time of a document it deferred, else never. A pass whose own read failed asks again
 // after schedule.retryBase. Where Deps.Clock is nil, as in production, the due time is the earliest
-// retry's own moment, as Postgres stamped it (refs.NextExcerptRetry), as on main. Where a test set a
-// clock, the retry was stamped and is judged on that clock's reading (excerptMoment), so the due
-// time is the wait to it from that reading (refs.NextExcerptRetryAt), added to this process's wall
-// clock, the one the loop arms its timer on (duty.RunWoken) until duty takes a clock (INFRA-6392):
-// a fake however far from the wall clock moves the timer by no more than the wait.
+// retry's own moment, as Postgres stamped it (refs.NextExcerptRetry). Where a test sets a clock,
+// that clock stamps and judges the retry (excerptMoment). The pass adds the wait to that retry
+// (refs.NextExcerptRetryAt) to the reading of the same clock, on which the loop arms its timer.
 func (s *Service) reconcileExcerptPass(ctx context.Context, schedule excerptSchedule) time.Time {
 	documents, full, err := s.reconcileReferenceExcerpts(ctx, schedule.retryBase)
 	if documents > 0 {
@@ -647,9 +647,9 @@ func (s *Service) reconcileExcerptPass(ctx context.Context, schedule excerptSche
 		return time.Time{}
 	case err != nil:
 		slog.Error("dispatch: reconcile reference excerpts", "error", err)
-		return time.Now().Add(schedule.retryBase)
+		return s.clock.Now().Add(schedule.retryBase)
 	case full:
-		return time.Now()
+		return s.clock.Now()
 	}
 	var next time.Time
 	if judged := s.excerptMoment(); judged == nil {
@@ -658,7 +658,7 @@ func (s *Service) reconcileExcerptPass(ctx context.Context, schedule excerptSche
 		var wait time.Duration
 		var owed bool
 		if wait, owed, err = refs.NextExcerptRetryAt(ctx, s.store.Pool, judged); err == nil && owed {
-			next = time.Now().Add(wait)
+			next = s.clock.Now().Add(wait)
 		}
 	}
 	if err != nil {
@@ -666,7 +666,7 @@ func (s *Service) reconcileExcerptPass(ctx context.Context, schedule excerptSche
 			return time.Time{}
 		}
 		slog.Error("dispatch: reconcile reference excerpts", "error", err)
-		return time.Now().Add(schedule.retryBase)
+		return s.clock.Now().Add(schedule.retryBase)
 	}
 	return next
 }
