@@ -6351,6 +6351,16 @@ replace "$root/.github/workflows/results.yaml" "          set -o pipefail" $'   
 run_check "$root"
 check "passes with the -v of go build and go vet on a line of the step" "$(is "$status" 0)"
 replace "$root/.github/workflows/results.yaml" $'          set -o pipefail\n          go build -v ./mod/... && go vet -v ./mod/...' "          set -o pipefail"
+# A word bash fills in stands for go or for test only where the program of its simple command
+# stands, past NAME=value words and the programs that run the rest of their command: anywhere else
+# it is an argument of another program, and the line holds no go test.
+for other in 'make -C "$dir" test' 'ssh "$host" test -f go.mod' 'pnpm --filter "$pkg" test' \
+  'ln -sf /usr/local/go/bin/go "$HOME/.local/bin/go"' 'echo go "$GOVERSION"'; do
+  replace "$root/.github/workflows/results.yaml" "          set -o pipefail" $'          set -o pipefail\n'"          $other"
+  run_check "$root"
+  check "passes with $other on a line of the step" "$(is "$status" 0)"
+  replace "$root/.github/workflows/results.yaml" $'          set -o pipefail\n'"          $other" "          set -o pipefail"
+done
 replace "$root/.github/workflows/results.yaml" "go test -json -count=1" "go test -json -v -count=1"
 replace "$root/.github/workflows/results.yaml" "go test -json -v -count=1 -vet=off -run '^(TestA|TestB)\$' ./mod/..." \
   $'go -C mod test -json -count=1 \\\n            ./... -args -test.v=true'
@@ -6369,8 +6379,10 @@ for spelling in 'go -C=mod test' 'go --C mod test' 'go --C=mod test' 'go -C "$mo
   replace "$root/.github/workflows/results.yaml" "$spelling -json" "go -C mod test -json"
 done
 # A word bash fills in where go stands can run any program, one where test stands can be test, and a
-# -C directory bash splits can hold more words than one: each is refused, naming it.
-for row in '"$GO" test|$GO' '$GO -C mod test|$GO' 'go -C $module test|$module' 'go "$verb"|$verb'; do
+# -C directory bash splits can hold more words than one: each is refused, naming it, after env's or
+# timeout's words too.
+for row in '"$GO" test|$GO' '$GO -C mod test|$GO' 'go -C $module test|$module' 'go "$verb"|$verb' \
+  'env GOFLAGS=-mod=mod "$GO" test|$GO' 'timeout 600 "$GO" test|$GO'; do
   word=${row%|*} named=${row##*|}
   replace "$root/.github/workflows/results.yaml" "go -C mod test -json" "$word -json"
   run_check "$root"

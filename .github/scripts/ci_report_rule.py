@@ -302,9 +302,11 @@ class GoTest(NamedTuple):
 
 class Head(NamedTuple):
     """The head of a go test command, its go, -C and test, as go_test_head reads it: the first word
-    of it this check cannot read, or None, and the index of the token after test."""
+    of it this check cannot read, or None; the index of the token after test; and whether bash
+    fills in the word that stands for go or the one that stands for test."""
     unread: str | None
     end: int
+    filled: bool
 
 
 def go_test_head(tokens: list[Token], i: int) -> Head | None:
@@ -334,7 +336,58 @@ def go_test_head(tokens: list[Token], i: int) -> Head | None:
         unread = subcommand.text if unread is None else unread
     elif subcommand.text != "test" or subcommand.expands:
         return None
-    return Head(unread, j + 1)
+    return Head(unread, j + 1, go.expands or subcommand.expands)
+
+
+# The programs that run the rest of their command as a program of its own, past the options,
+# numbers and NAME=value words they take: those the repository writes before a go (env, xargs) and
+# their kin.
+WRAPPERS = {"command", "env", "exec", "nice", "nohup", "stdbuf", "time", "timeout", "xargs"}
+# A NAME=value word: one that leads a simple command, or one of env's, sets a variable and names no
+# program.
+ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\+?=")
+# A number or a duration that a wrapper takes before the program it runs, as timeout's 600 or 60m.
+NUMBER = re.compile(r"\d+(?:\.\d+)?[smhd]?")
+
+
+def command_start(tokens: list[Token], at: int) -> int:
+    """The index of the first token of the simple command that holds tokens[at]: the token after
+    the nearest operator before it that ends a command (COMMAND_ENDS) or opens the subshell or the
+    substitution that holds it. A subshell or a substitution closed before tokens[at] is part of
+    the command, as the $(...) of `$(command -v xargs) go test`; a redirection is no end of one."""
+    depth = 0
+    for k in range(at - 1, -1, -1):
+        token = tokens[k]
+        if not token.operator or REDIRECTION.fullmatch(token.text):
+            continue
+        for character in reversed(token.text):
+            if character == ")":
+                depth += 1
+            elif character == "(":
+                if depth == 0:
+                    return k + 1
+                depth -= 1
+            elif depth == 0 and character in "|;&":
+                return k + 1
+    return 0
+
+
+def program_at(tokens: list[Token], start: int) -> int:
+    """The index of the word bash runs as the program of the simple command from tokens[start]:
+    past the NAME=value words that lead it, and past each word of WRAPPERS, with the options,
+    numbers and NAME=value words it takes, to the program it runs. An operator's index, or
+    len(tokens), where no word stands there."""
+    k, wrapped = start, False
+    while k < len(tokens) and not tokens[k].operator:
+        word = tokens[k]
+        if not word.splits and (ASSIGNMENT.match(word.text) or wrapped and (
+                word.text.startswith("-") or NUMBER.fullmatch(word.text))):
+            k += 1
+        elif not word.expands and word.text.rsplit("/", 1)[-1] in WRAPPERS:
+            k, wrapped = k + 1, True
+        else:
+            return k
+    return k
 
 
 class Arguments(NamedTuple):
@@ -454,7 +507,11 @@ def command_lines(script: str) -> list[str]:
 
 def go_test_commands(script: str) -> list[GoTest]:
     """Each `go test` command of a run: script, as a GoTest, read over command_lines: one
-    go_test_head reads at a go, and read_arguments to the end of the command. Its refusal is XARGS
+    go_test_head reads at a go, and read_arguments to the end of the command. A head whose go or
+    test bash fills in ("$GO" test, go "$verb") counts only where the program of its simple command
+    stands (program_at): elsewhere such a word is an argument of another program, as the "$dir"
+    test of `make -C "$dir" test` or the go "$GOVERSION" of `echo go "$GOVERSION"`. A head of a
+    plain go and test counts anywhere on the line. Its refusal is XARGS
     for one that xargs runs, naming that xargs: the word, named xargs, of the simple command that
     holds the go, before it, which puts words of its input after the command's own, whatever they
     are, a -v among them, and no reading of the line sees them; else UNREAD for one whose head or
@@ -475,7 +532,7 @@ def go_test_commands(script: str) -> list[GoTest]:
             if i < read_to or token.operator or not token.expands and token.text.rsplit("/", 1)[-1] != "go":
                 continue
             head = go_test_head(tokens, i)
-            if head is None:
+            if head is None or head.filled and i != program_at(tokens, command_start(tokens, i)):
                 continue
             read = read_arguments(tokens, head.end)
             read_to = read.end
