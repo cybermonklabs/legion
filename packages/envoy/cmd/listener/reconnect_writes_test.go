@@ -231,9 +231,8 @@ func TestAWriteThroughANATSReconnectWaitsOrFailsByName(t *testing.T) {
 	}
 	// The marker uses the same listener publish path and connection. A publish buffered
 	// through the outage would reach JetStream on that connection before the marker.
-	marker := func(t *testing.T, listener *listenerProcess, js natsgo.JetStreamContext, topic string) {
+	waitForMarker := func(t *testing.T, js natsgo.JetStreamContext, topic string) {
 		t.Helper()
-		postReconnectRoute(t, listener, "/v1/messages/publish", publishBody(topic))
 		testwait.Until(t, "the listener's marker "+topic+" to reach the stream", func() (error, bool) {
 			_, err := js.GetLastMsg(bus.Stream, topic)
 			return err, err == nil
@@ -329,7 +328,19 @@ func TestAWriteThroughANATSReconnectWaitsOrFailsByName(t *testing.T) {
 		waitChildLine(t, listener, from, childReconnect)
 		listener.waitHealthy(t)
 		js = observe(t, uri)
-		marker(t, listener, js, topic+"-marker")
+		markerTopic := topic + "-marker"
+		const publishPath = "/v1/messages/publish"
+		body := publishBody(markerTopic)
+		// The short route budget can expire even after reconnect. The marker must land,
+		// but it need not land on the first attempt.
+		testwait.Until(t, "the listener's marker "+markerTopic+" to answer 200", func() (reconnectWritesAnswer, bool) {
+			answer := callReconnectRoute(t, listener, publishPath, body)
+			if answer.err != nil || (answer.status != http.StatusOK && answer.status != http.StatusServiceUnavailable) {
+				t.Fatalf("the marker publish on %s answered %s, want 200 or a retryable 503", markerTopic, answer)
+			}
+			return answer, answer.status == http.StatusOK
+		})
+		waitForMarker(t, js, markerTopic)
 		if entry, err := bucket(t, js, bus.RoleClaimBucket).Get(role); !errors.Is(err, natsgo.ErrKeyNotFound) {
 			t.Errorf("role %s's claim, answered 503 during the outage, reached the server after it came back: %v, %v", role, entry, err)
 		}
@@ -367,7 +378,9 @@ func TestAWriteThroughANATSReconnectWaitsOrFailsByName(t *testing.T) {
 		server.Start(t)
 		waitChildLine(t, listener, from, childReconnect)
 		js := observe(t, uri)
-		marker(t, listener, js, topic+"-marker")
+		markerTopic := topic + "-marker"
+		postReconnectRoute(t, listener, "/v1/messages/publish", publishBody(markerTopic))
+		waitForMarker(t, js, markerTopic)
 		if message, err := js.GetLastMsg(bus.Stream, topic); !errors.Is(err, natsgo.ErrMsgNotFound) {
 			t.Errorf("the publish on %s reached the stream after its caller cancelled it: %v (%v)", topic, message, err)
 		}

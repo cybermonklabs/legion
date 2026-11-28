@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/internal/webhook"
 )
@@ -308,11 +309,11 @@ func TestTheListenerStatesItsWebhookBodyBudgetAtItsStart(t *testing.T) {
 	t.Parallel()
 	binary := cmdtest.Build(t, "envoy-listener")
 	t.Run("set", func(t *testing.T) {
-		listener := startListenerProcess(t, binary, "nats://127.0.0.1:1", "body-budget-set", "ENVOY_WEBHOOK_BODY_BUDGET=1048576")
+		listener := startListenerProcess(t, binary, "nats://"+testport.Refused(t), "body-budget-set", "ENVOY_WEBHOOK_BODY_BUDGET=1048576")
 		listener.WaitForOutput(t, "listener webhook body budget: 1048576 bytes (1.0 MiB) held at once across every webhook route")
 	})
 	t.Run("unset", func(t *testing.T) {
-		listener := startListenerProcess(t, binary, "nats://127.0.0.1:1", "body-budget-unset")
+		listener := startListenerProcess(t, binary, "nats://"+testport.Refused(t), "body-budget-unset")
 		listener.WaitForOutput(t, "listener webhook body budget: 67108864 bytes (64.0 MiB) held at once across every webhook route")
 	})
 	t.Run("refused", func(t *testing.T) {
@@ -321,7 +322,7 @@ func TestTheListenerStatesItsWebhookBodyBudgetAtItsStart(t *testing.T) {
 			"PORT=0",
 			"ENVOY_LISTEN_HOST=127.0.0.1",
 			"ENVOY_MACHINE_ID=body-budget-refused",
-			"NATS_URLS=nats://127.0.0.1:1",
+			"NATS_URLS=nats://" + testport.Refused(t),
 			"ENVOY_API_TOKEN=" + listenerTestToken,
 			"ENVOY_WEBHOOK_BODY_BUDGET=64MiB",
 		}

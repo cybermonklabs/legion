@@ -107,7 +107,8 @@ func newPromptSessionConsumerRig(t *testing.T, streamURL, consumerURL string) *s
 			t.Logf("listener log:\n%s", logs.String())
 		}
 	})
-	cfg := listenerDeliveryHandlerConfig{client: client, registry: registry, sessions: sessions, logger: logger, machineID: "test-machine", now: time.Now}
+	now := time.Unix(0, 0)
+	cfg := listenerDeliveryHandlerConfig{client: client, registry: registry, sessions: sessions, logger: logger, machineID: "test-machine", now: func() time.Time { return now }}
 	delivery, err := connectSessionDelivery([]string{consumerURL},
 		inactiveThresholdFor(sessions, defaultSessionReapInterval, defaultSessionConsumerSweepInterval),
 		client, logger, bus.WithPromptReconnect(), bus.WithLogger(logger.Slog()))
