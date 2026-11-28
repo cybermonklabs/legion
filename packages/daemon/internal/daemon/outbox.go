@@ -2222,9 +2222,17 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 	// again at its turn or parkedWakeBound on, whichever comes first (parkedWait). An architect
 	// the daemon's boot starts after a project release is waited for too, and woken by nothing
 	// here. Each wait says which it is (wakeForDelivery), and each is a notice held for its
-	// architect still (errNoticeWaits).
+	// architect still (errNoticeWaits). The notice's wait is routine (wait.Routine) exactly when
+	// wakeForDelivery's is (wait.OnlyRoutine): errNoticeWaits carries no mark of its own, so a
+	// parked launch's wait, or a release's or a queued start's, wrapped beside it unmarked would
+	// read as a wait that is not routine, and settle would log it as a warning at every attempt
+	// from waitWarnAttempts on.
 	if err := r.wakeForDelivery(ctx, architect, "a notice of "+row.Issue, row.HeldByPause); errors.Is(err, wait.ErrWaiting) {
-		return fmt.Errorf("%w: %w", errNoticeWaits, err)
+		waits := fmt.Errorf("%w: %w", errNoticeWaits, err)
+		if wait.OnlyRoutine(err) {
+			return wait.Routine(waits)
+		}
+		return waits
 	} else if err != nil {
 		return err
 	}
