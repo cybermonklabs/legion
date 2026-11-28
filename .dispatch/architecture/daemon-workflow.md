@@ -1,11 +1,13 @@
 ---
 title: Admission and workflow
 parent: daemon
+paths: [packages/daemon/internal/admit, packages/daemon/internal/intake, packages/daemon/internal/workflow, packages/daemon/internal/classify, packages/daemon/internal/dispatch, packages/daemon/internal/notify, packages/daemon/internal/phase]
 ---
-Planned: the issue-cap admission line, durable Dispatch and GitHub event intake, classification, the transition table, status and notice effects, and the Go Dispatch client
-— `internal/admit`, `internal/intake`, `internal/workflow`, `internal/classify`, `internal/dispatch`, `internal/notify`, `internal/phase`.
-LEGION-219 (Stage 3) carries them; none exists on `main` yet, so this component has no paths.
-The planned workflow advances phases from facts the coordinator observes; agents do not choose the next phase.
+This component is the issue-cap admission line, durable Dispatch and GitHub event intake, classification, the transition table, status and notice effects, and the Go Dispatch client:
+`internal/admit`, `internal/intake`, `internal/workflow`, `internal/classify`, `internal/dispatch`, `internal/notify` and `internal/phase`.
+Each of these packages is on `main`, and they are the paths of this component. LEGION-219 (Stage 3) planned them.
+The workflow advances phases from facts that the coordinator observes. Agents do not choose the next phase.
+The Go Dispatch client keeps each attribute of each block of a version read, `owner` among them, by its name and with its value (`HTTPClient.PlanDocument`, `TestPlanDocumentReadsTheOwnerOfATaskBlock`).
 
 Admission and the workflow read the deployment's repository equivalence (`repository_renames`, `config.Config.RepositoryRenames`, a `ghrepo.Renames`) wherever they compare a repository's name, so a transfer that renames a repository leaves the trees already recorded under the old name running:
 in intake, `ConsumerSpec.Renames` carries the pair into the consumer's `recordedPullRequest` read;

@@ -1198,10 +1198,11 @@ export const CONTROL_LABELS = joinWords("CONTROL_LABELS", {
 } as const);
 
 /**
- * A plain label for every attribute a typed block can draw in its header, keyed by the
- * attribute's own name in `blocks.json`. The server-owned ones are here too, because a block
- * whose type the schema no longer describes draws every attribute it carries
- * (`renderTypedBlock`, `features/doc/typed-block-drawing.ts`).
+ * A plain label for every attribute that `blocks.json` declares, the server-owned ones too, keyed
+ * by the attribute's own name there. The page shows a label where it names an attribute in its
+ * own words: the facts of a check and of a result (`nodeFactLabel`) and the chip of a plan task's
+ * `needs` (`tree-drafts.ts`, `plan-order.ts`). A typed block's header shows each attribute under
+ * its own name, not under this label (`renderTypedBlock`, `features/doc/typed-block-drawing.ts`).
  *
  * A label is lowercase, like the block name it sits under, and the stylesheet adds the colon.
  */
