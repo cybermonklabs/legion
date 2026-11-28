@@ -729,6 +729,10 @@ func TestAStatusChangeLeavesOutAPrivateProjectsIssue(t *testing.T) {
 	stray := rig.issue(t, brokerTestProject, "Put under a private parent by a person who does not see it", nil)
 	strayToo := rig.issue(t, brokerTestProject, "Put under a missing parent by the same person", nil)
 	hidden := rig.issue(t, privateTestProject, "A private parent a person does not see", nil)
+	// inherited is a parent of the token's own project with no priority of its own and a private
+	// child under it with none either, so the child takes its priority from the parent: the row of
+	// the issue.updated a priority move of the parent appends on the child.
+	inherited := below("Prioritised over a private child")
 	rig.makePrivate(t)
 	cases[0].own, cases[0].private, cases[0].moved = [2]string{"in_progress", cases[0].scoped.private}, [2]string{model.IssueStatusTriage, ""}, [2]string{"in_progress", ""}
 	cases[1].own, cases[1].private, cases[1].moved = [2]string{"todo", ""}, [2]string{model.IssueStatusTriage, cases[1].scoped.own}, [2]string{"todo", cases[1].named.own}
@@ -956,6 +960,112 @@ func TestAStatusChangeLeavesOutAPrivateProjectsIssue(t *testing.T) {
 		requireTaken(t, "the PATCH of the person who sees the private parent", moved, http.StatusOK)
 		if issue := decodeBody[model.Issue](t, moved); issue.Parent == nil || *issue.Parent != hidden {
 			t.Fatalf("the person's PATCH left %s under %v, want it under %s", issue.Key, issue.Parent, hidden)
+		}
+	})
+	// The architect's ruling on priority inheritance under row security
+	// (dispatch://INFRA-6168/comment/41bdf384-7261-4e01-bc2f-8334ff604990): the token's write of
+	// its own issue's priority moves the priority of the private child under it, which takes its
+	// priority from it. The write succeeds; the child takes one issue.updated, stored as the owner,
+	// that names the resolved fields alone, with the child resolving to the parent's new priority
+	// from the parent and the actor of the write's own event; the request publishes no event of the
+	// child, its answer names the child nowhere, the token reads the child's events as a missing
+	// issue's and finds none of them in the event log; and the person, who sees the private
+	// project, reads the event among the child's events and the child at its new priority.
+	t.Run("a_priority_move_over_a_hidden_descendant_succeeds_and_only_its_projects_viewers_read_its_event", func(t *testing.T) {
+		ctx := context.Background()
+		before := lastEvent(t)
+		published, unsubscribe := rig.deps.Events.Subscribe()
+		defer unsubscribe()
+		answer := rig.send(t, scopedToken, http.MethodPatch, "/api/v1/issues/"+inherited.own, map[string]any{"priority": 2})
+		requireTaken(t, "the token's priority move of "+inherited.own, answer, http.StatusOK)
+
+		type storedEvent struct {
+			ID      int64
+			Type    string
+			Payload resolvedEventPayload
+			Actor   string
+		}
+		rows, err := rig.database.Pool.Query(ctx, `
+			select id, type, payload, actor::text from events where issue_key = $1 and id > $2 order by id`, inherited.private, before)
+		if err != nil {
+			t.Fatalf("read the events the write stored on %s: %v", inherited.private, err)
+		}
+		stored, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (storedEvent, error) {
+			var event storedEvent
+			var payload []byte
+			if err := row.Scan(&event.ID, &event.Type, &payload, &event.Actor); err != nil {
+				return event, err
+			}
+			return event, json.Unmarshal(payload, &event.Payload)
+		})
+		if err != nil {
+			t.Fatalf("read the events the write stored on %s: %v", inherited.private, err)
+		}
+		var ownActor string
+		if err := rig.database.Pool.QueryRow(ctx, `select actor::text from events where issue_key = $1 and id > $2 order by id limit 1`,
+			inherited.own, before).Scan(&ownActor); err != nil {
+			t.Fatalf("read the actor of the write's own event of %s: %v", inherited.own, err)
+		}
+		if len(stored) != 1 {
+			t.Fatalf("the write stored %d events on the private child %s, want one issue.updated: %+v", len(stored), inherited.private, stored)
+		}
+		event := stored[0]
+		if event.Type != "issue.updated" || !namesOnlyResolvedFields(event.Payload.Changed) ||
+			priorityName(event.Payload.ResolvedPriority) != "2" || deref(event.Payload.PriorityFrom) != inherited.own || event.Actor != ownActor {
+			t.Errorf("the write stored on %s %s changing %v, resolved_priority %s from %q, actor %s; want issue.updated naming only the resolved fields, 2 from %s, with the actor %s of the write's own event",
+				inherited.private, event.Type, event.Payload.Changed, priorityName(event.Payload.ResolvedPriority), deref(event.Payload.PriorityFrom), event.Actor, inherited.own, ownActor)
+		}
+
+		for drained := false; !drained; {
+			select {
+			case sent, open := <-published:
+				if !open || sent.Type == "" {
+					drained = true
+					continue
+				}
+				if sent.IssueKey != nil && *sent.IssueKey == inherited.private {
+					t.Errorf("the request published %s of %s, an issue the token does not see", sent.Type, inherited.private)
+				}
+			default:
+				drained = true
+			}
+		}
+		if body := answer.Body.String(); strings.Contains(body, inherited.private) || strings.Contains(body, inherited.privateTitle) {
+			t.Errorf("the token's priority move names the private child %s or its title: %s", inherited.private, body)
+		}
+		answeredAsMissing(t, "the token's read of the private child's events",
+			rig.send(t, scopedToken, http.MethodGet, "/api/v1/issues/"+inherited.private+"/events", nil),
+			rig.send(t, scopedToken, http.MethodGet, "/api/v1/issues/"+missingIssue+"/events", nil), inherited.private, missingIssue)
+		log := rig.send(t, scopedToken, http.MethodGet, "/api/v1/events/log?after="+strconv.FormatInt(before, 10), nil)
+		if log.Code != http.StatusOK {
+			t.Fatalf("the token's read of the event log: status=%d body=%s", log.Code, log.Body.String())
+		}
+		if !strings.Contains(log.Body.String(), `"issue_key":"`+inherited.own+`"`) {
+			t.Errorf("the token's event log since the write holds no event of %s, so it proves nothing: %s", inherited.own, cutBody(log.Body.String()))
+		}
+		if strings.Contains(log.Body.String(), inherited.private) || strings.Contains(log.Body.String(), inherited.privateTitle) {
+			t.Errorf("the token's event log names the private child %s: %s", inherited.private, cutBody(log.Body.String()))
+		}
+
+		childEvents := rig.asPerson(t, http.MethodGet, "/api/v1/issues/"+inherited.private+"/events", nil)
+		if childEvents.Code != http.StatusOK {
+			t.Fatalf("the person's read of %s's events: status=%d body=%s", inherited.private, childEvents.Code, childEvents.Body.String())
+		}
+		readIt := false
+		for _, read := range decodeBody[[]model.Event](t, childEvents) {
+			if read.Type == "issue.updated" && read.ID == event.ID {
+				readIt = true
+			}
+		}
+		if !readIt {
+			t.Errorf("the person reads no issue.updated of the priority move (event %d) among the private child %s's events: %s", event.ID, inherited.private, childEvents.Body.String())
+		}
+		child := rig.asPerson(t, http.MethodGet, "/api/v1/issues/"+inherited.private, nil)
+		if child.Code != http.StatusOK {
+			t.Fatalf("the person's read of %s: status=%d body=%s", inherited.private, child.Code, child.Body.String())
+		}
+		if read := decodeBody[model.Issue](t, child); priorityName(read.ResolvedPriority) != "2" || deref(read.PriorityFrom) != inherited.own {
+			t.Errorf("the person reads %s at resolved_priority %s from %q, want 2 from %s", inherited.private, priorityName(read.ResolvedPriority), deref(read.PriorityFrom), inherited.own)
 		}
 	})
 }

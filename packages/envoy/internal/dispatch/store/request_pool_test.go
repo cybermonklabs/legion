@@ -29,6 +29,15 @@ var (
 	seesPublic = model.Viewer{Person: "carol@example.com", Open: true, Sees: []string{"PUB"}, AnyPrivate: true}
 )
 
+// deploymentWideCoverageTables are main's search coverage tables (20261124011834): deployment-wide
+// counts of every project, which only the release before this one reads and writes while both
+// builds run (plan departure 16), so the role migration revokes every privilege dispatch_app takes
+// on them, and on the delta table's identity sequence (deploymentWideCoverageSequence).
+var deploymentWideCoverageTables = []string{"search_coverage_counts", "search_coverage_deltas", "search_coverage_filled"}
+
+// deploymentWideCoverageSequence is the identity sequence of search_coverage_deltas.
+const deploymentWideCoverageSequence = "search_coverage_deltas_id_seq"
+
 // requestPoolFixture is the database the request pool's rows share: a migrated database whose
 // pool is the system pool, PUB (public) and PRIV (private, owned by alice) each holding an issue
 // and a row of each shadowed kind (seedRequestPoolProject), and the request pool opened beside it.
@@ -309,6 +318,7 @@ func TestRequestPoolRunsAsNoBypassRLSRoleAndFailsClosed(t *testing.T) {
 		}
 	})
 
+	// Every relation but main's search coverage tables, which the next row holds to no privilege.
 	t.Run("request_role_reads_and_writes_every_table", func(t *testing.T) {
 		var usage bool
 		if err := f.system.Pool.QueryRow(ctx, `select has_schema_privilege($1, 'public', 'USAGE')`, requestRole).Scan(&usage); err != nil {
@@ -337,6 +347,9 @@ func TestRequestPoolRunsAsNoBypassRLSRoleAndFailsClosed(t *testing.T) {
 			if err := rows.Scan(&name, &kind, &first, &second, &third, &fourth); err != nil {
 				t.Fatalf("read %s's privileges: %v", requestRole, err)
 			}
+			if slices.Contains(deploymentWideCoverageTables, name) || name == deploymentWideCoverageSequence {
+				continue
+			}
 			if kind != "S" {
 				tables++
 			}
@@ -353,6 +366,54 @@ func TestRequestPoolRunsAsNoBypassRLSRoleAndFailsClosed(t *testing.T) {
 		if len(lacking) > 0 {
 			t.Errorf("%s lacks a privilege (select, insert, update and delete of a table; usage, select and update of a sequence) on %d relations of schema public: %s",
 				requestRole, len(lacking), strings.Join(lacking, ", "))
+		}
+	})
+
+	// The architect's condition on plan departure 16
+	// (dispatch://INFRA-6168/comment/13cf7988-37c2-4a4b-8e81-b56aaf9f6284): dispatch_app holds no
+	// privilege on main's three search coverage tables: a read and a write of each, and a use of the
+	// delta table's identity sequence, under a viewer that sees every project are refused (42501),
+	// so no request reads a total of every project.
+	t.Run("the_deployment_wide_coverage_tables_refuse_the_request_role", func(t *testing.T) {
+		request := f.requestPool(t)
+		for _, table := range deploymentWideCoverageTables {
+			var granted bool
+			if err := f.system.Pool.QueryRow(ctx, `
+				select has_table_privilege($1, $2, 'SELECT') or has_table_privilege($1, $2, 'INSERT')
+					or has_table_privilege($1, $2, 'UPDATE') or has_table_privilege($1, $2, 'DELETE')
+					or has_table_privilege($1, $2, 'TRUNCATE') or has_table_privilege($1, $2, 'REFERENCES')
+					or has_table_privilege($1, $2, 'TRIGGER')`, requestRole, "public."+table).Scan(&granted); err != nil {
+				t.Fatalf("read %s's privileges on %s: %v", requestRole, table, err)
+			}
+			if granted {
+				t.Errorf("%s holds a privilege on %s, want none: it counts the items of every project", requestRole, table)
+			}
+			refused := func(what string, err error) {
+				t.Helper()
+				var pgErr *pgconn.PgError
+				if !errors.As(err, &pgErr) || pgErr.Code != "42501" {
+					t.Errorf("%s of %s by %s under a viewer that sees every project answered %v, want 42501 (permission denied)", what, table, requestRole, err)
+				}
+			}
+			var rows int64
+			refused("a read", request.QueryRow(WithViewer(ctx, seesBoth), "select count(*) from public."+pgx.Identifier{table}.Sanitize()).Scan(&rows))
+			_, err := request.Exec(WithViewer(ctx, seesBoth), "delete from public."+pgx.Identifier{table}.Sanitize())
+			refused("a write", err)
+		}
+		var next int64
+		if err := request.QueryRow(WithViewer(ctx, seesBoth), `select nextval('public.`+deploymentWideCoverageSequence+`')`).Scan(&next); err == nil {
+			t.Errorf("%s took %d from %s, the identity sequence of search_coverage_deltas, want 42501 (permission denied)", requestRole, next, deploymentWideCoverageSequence)
+		} else if pgErr := (*pgconn.PgError)(nil); !errors.As(err, &pgErr) || pgErr.Code != "42501" {
+			t.Errorf("%s's use of %s answered %v, want 42501 (permission denied)", requestRole, deploymentWideCoverageSequence, err)
+		}
+		var sequenceGranted bool
+		if err := f.system.Pool.QueryRow(ctx, `
+			select has_sequence_privilege($1, $2, 'USAGE') or has_sequence_privilege($1, $2, 'SELECT') or has_sequence_privilege($1, $2, 'UPDATE')`,
+			requestRole, "public."+deploymentWideCoverageSequence).Scan(&sequenceGranted); err != nil {
+			t.Fatalf("read %s's privileges on %s: %v", requestRole, deploymentWideCoverageSequence, err)
+		}
+		if sequenceGranted {
+			t.Errorf("%s holds a privilege on %s, the identity sequence of search_coverage_deltas, want none", requestRole, deploymentWideCoverageSequence)
 		}
 	})
 

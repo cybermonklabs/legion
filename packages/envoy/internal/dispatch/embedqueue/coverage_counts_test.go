@@ -306,7 +306,7 @@ func TestAClaimOfAnIssuesRowRefreshesNothing(t *testing.T) {
 	rows := func() (embeddingXmin, stateXmin string, deltas int64) {
 		t.Helper()
 		if err := database.Pool.QueryRow(ctx, `
-			select e.xmin::text, s.xmin::text, (select count(*) from search_coverage_deltas)
+			select e.xmin::text, s.xmin::text, (select count(*) from search_coverage_project_deltas)
 			from embeddings e, search_coverage_issues s
 			where e.kind = 'issue' and e.id = $1 and s.key = $1`, key).Scan(&embeddingXmin, &stateXmin, &deltas); err != nil {
 			t.Fatalf("read the issue's rows: %v", err)
@@ -358,7 +358,7 @@ var countedTables = []string{"embeddings", "issues", "artifacts", "artifact_vers
 // transactions; so what one transaction wrote is the tally at its end less the tally at its start.
 const writeTally = `
 	select coalesce(sum(n_tup_ins + n_tup_upd + n_tup_del) filter (where relname = any($1::text[])), 0)::bigint,
-	       coalesce(sum(n_tup_ins) filter (where relname = 'search_coverage_deltas'), 0)::bigint
+	       coalesce(sum(n_tup_ins) filter (where relname = 'search_coverage_project_deltas'), 0)::bigint
 	from pg_stat_xact_user_tables where schemaname = 'public'`
 
 // requireDeltaRowsBounded fails the test unless write inserted at most twice as many delta rows as
@@ -405,11 +405,11 @@ func requireWriteKept(t *testing.T, database *store.Store, write string, run fun
 	return deltas
 }
 
-// deltaRows is how many delta rows search_coverage_deltas holds.
+// deltaRows is how many delta rows search_coverage_project_deltas holds.
 func deltaRows(t *testing.T, database *store.Store) int64 {
 	t.Helper()
 	var rows int64
-	if err := database.Pool.QueryRow(context.Background(), `select count(*) from search_coverage_deltas`).Scan(&rows); err != nil {
+	if err := database.Pool.QueryRow(context.Background(), `select count(*) from search_coverage_project_deltas`).Scan(&rows); err != nil {
 		t.Fatalf("count the delta rows: %v", err)
 	}
 	return rows
@@ -419,8 +419,8 @@ func deltaRows(t *testing.T, database *store.Store) int64 {
 // statement on the pool itself (scanPending, claimRenewal.renew, commitEmbeddings, retryRows), so
 // that the test holds no transaction of it: each is one update of rows of embeddings, which writes
 // no other counted table, so the rows it changed are the rows it answers (run's answer), and the
-// delta rows it inserted are how many more search_coverage_deltas holds after it, since nothing in
-// the test folds or recounts. It answers those delta rows.
+// delta rows it inserted are how many more search_coverage_project_deltas holds after it, since
+// nothing in the test folds or recounts. It answers those delta rows.
 func requirePoolWriteKept(t *testing.T, database *store.Store, write string, run func() (changed int64)) int64 {
 	t.Helper()
 	before := deltaRows(t, database)
@@ -1399,11 +1399,16 @@ func requireCountsBesideLiveWritesHeld(t *testing.T, fill bool, run func(context
 	second.write(t, open)
 	hold := begin("the hold on a base row")
 	if fill {
-		mustExec(t, hold, `insert into search_coverage_counts (kind, model, matched, dead, items) values ($1, '', false, false, 0)`, kind)
+		// The fill finds no base row, so the hold inserts the class's base row of each project the
+		// seed holds it in: ORCL's and LIVE's issues, LIVE's components, and the windows of no
+		// project (''), whose owners hold none. The fill's insert of the one it counts waits on it.
+		for _, project := range []string{"", "ORCL", "LIVE"} {
+			mustExec(t, hold, `insert into search_coverage_project_counts (kind, model, matched, dead, project_key, items) values ($1, '', false, false, $2, 0)`, kind, project)
+		}
 	} else {
-		tag, err := hold.Exec(ctx, `select 1 from search_coverage_counts where kind = $1 and model = '' and not matched and not dead for update`, kind)
-		if err != nil || tag.RowsAffected() != 1 {
-			t.Fatalf("hold the base row of %s's live unmatched class: %v (rows %d)", kind, err, tag.RowsAffected())
+		tag, err := hold.Exec(ctx, `select 1 from search_coverage_project_counts where kind = $1 and model = '' and not matched and not dead for update`, kind)
+		if err != nil || tag.RowsAffected() == 0 {
+			t.Fatalf("hold the base rows of %s's live unmatched class: %v (rows %d)", kind, err, tag.RowsAffected())
 		}
 	}
 
@@ -1475,15 +1480,20 @@ const countsLockWaits = `
 	      from pg_locks l
 	      where l.locktype = 'advisory' and l.objsubid = 1
 	        and l.database = (select oid from pg_database where datname = current_database())
-	        and l.objid::bigint = (hashtext('search-coverage-counts')::bigint & 4294967295)) counted`
+	        and l.objid::bigint = (hashtext('search-coverage-project-counts')::bigint & 4294967295)) counted`
 
 // TestAFoldAndARecountTakeTurnsOnOneTransactionLock holds R7g: a fold and a recount started at once
 // take turns on the one counts lock. The first is held, inside its transaction and so holding the
-// lock, on the component's base row, which the test holds; the second, started while it is held,
-// waits for the lock, and pg_locks names the first's backend as what it waits on. Once the hold
-// ends both end, the counts equal main's statement's, and pg_locks holds the counts lock for no
-// session, the two pooled connections that ran them still open: the lock ended with each
+// lock, on the component's base row of TURN, which the test holds; the second, started while it is
+// held, waits for the lock, and pg_locks names the first's backend as what it waits on. Once the
+// hold ends both end, the counts equal main's statement's, and pg_locks holds the counts lock for
+// no session, the two pooled connections that ran them still open: the lock ended with each
 // transaction.
+//
+// The counts keep a base row of a class only for a project that holds items of it, so the fill
+// counts a component of TURN first: that writes the base row the hold holds and the first then
+// waits on. Over no component the fill writes no component row at all, the hold holds nothing, and
+// the first ends without waiting.
 func TestAFoldAndARecountTakeTurnsOnOneTransactionLock(t *testing.T) {
 	t.Parallel()
 	ops := map[string]func(context.Context, *store.Store) error{"fold": foldCoverage, "recount": recountCoverage}
@@ -1493,6 +1503,7 @@ func TestAFoldAndARecountTakeTurnsOnOneTransactionLock(t *testing.T) {
 			database := storetest.Open(t)
 			seedEveryCoverageState(t, database)
 			seedComponentsArchitecture(t, database.Pool, "TURN", 904)
+			insertComponent(t, database.Pool, "TURN", "counted", 904)
 			fillCounts(t, database)
 			// A component's delta row, so the fold too writes the component's base row.
 			insertComponent(t, database.Pool, "TURN", "turns", 904)
@@ -1501,7 +1512,10 @@ func TestAFoldAndARecountTakeTurnsOnOneTransactionLock(t *testing.T) {
 				t.Fatalf("begin the hold: %v", err)
 			}
 			t.Cleanup(func() { _ = hold.Rollback(context.Background()) })
-			mustExec(t, hold, `select 1 from search_coverage_counts where kind = 'component' for update`)
+			tag, err := hold.Exec(ctx, `select 1 from search_coverage_project_counts where kind = 'component' for update`)
+			if err != nil || tag.RowsAffected() != 1 {
+				t.Fatalf("hold the component's base row of TURN: %v (rows %d), want the one the fill wrote", err, tag.RowsAffected())
+			}
 
 			ended := make(chan error, 2)
 			go func() { ended <- ops[order[0]](ctx, database) }()
@@ -1602,12 +1616,12 @@ func TestAFailedFoldLogsAndTheNextOneCatchesUp(t *testing.T) {
 		switch index {
 		case 1: // before the first fold; the loop's first run, a recount, is done
 			insertComponent(t, database.Pool, "FAIL", "folded", 905)
-			mustExec(t, database.Pool, `alter table search_coverage_counts add constraint fold_refused check (kind <> 'component') not valid`)
+			mustExec(t, database.Pool, `alter table search_coverage_project_counts add constraint fold_refused check (kind <> 'component') not valid`)
 		case 2: // before the second fold
 			if failed := passRecords(records, slog.LevelError, foldFailedLine); len(failed) != 1 {
 				t.Errorf("the first fold logged %d ERROR lines, want 1: %v", len(failed), records.Records())
 			}
-			mustExec(t, database.Pool, `alter table search_coverage_counts drop constraint fold_refused`)
+			mustExec(t, database.Pool, `alter table search_coverage_project_counts drop constraint fold_refused`)
 		}
 		return index == 3
 	}
@@ -1620,7 +1634,7 @@ func TestAFailedFoldLogsAndTheNextOneCatchesUp(t *testing.T) {
 		t.Errorf("the loop logged %d failed folds, want 1", len(failed))
 	}
 	var unfolded int
-	if err := database.Pool.QueryRow(context.Background(), `select count(*) from search_coverage_deltas`).Scan(&unfolded); err != nil || unfolded != 0 {
+	if err := database.Pool.QueryRow(context.Background(), `select count(*) from search_coverage_project_deltas`).Scan(&unfolded); err != nil || unfolded != 0 {
 		t.Errorf("after the next fold %d delta rows wait (%v), want the fold to have caught up", unfolded, err)
 	}
 	requireMainsAnswer(t, database, "after the fold that caught up")
