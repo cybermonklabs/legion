@@ -1945,24 +1945,15 @@ test.skipIf(skip)(
  * come due and ask the daemon before anything else reaches the session. */
 const FRESH_LIMITS = { ...QUICK_LIMITS, LEGION_STALL_RESUME_MS: "500" };
 
-/** The reminder wake a `POST /legion/v1/claims/activity` body reports
- * (`activity.phase.nextReminderAt`), or undefined where the body holds none. */
-function reportedWake(body: Record<string, unknown>): unknown {
-  const activity = body.activity;
-  if (typeof activity !== "object" || activity === null || !("phase" in activity)) return undefined;
-  const phase = activity.phase;
-  return typeof phase === "object" && phase !== null && "nextReminderAt" in phase
-    ? phase.nextReminderAt
-    : undefined;
-}
-
 /**
  * The boot's resume reminder of a fresh session, which the fresh-session rows watch through the
  * stand-in (`answer`). `asked` waits for the first `POST /legion/v1/claims/owed` the pane makes:
  * nothing else asks the daemon what the claim owes before the session's first turn ends, so that
  * question is the boot's. `cleared` waits, after that question, for an activity report that names
- * no reminder wake: the report the reminder sends once its check decided not to remind
- * (`wakeChanged`). Neither starts a turn, so a row's step goes on to start one.
+ * no reminder wake, read through the contract's own parse (`LegionActivityRequest`), as
+ * `wakeReportsAfter` reads it: the report the reminder sends once its check decided not to remind
+ * (`wakeChanged`). A report the contract does not describe fails `cleared` at once, naming it.
+ * Neither starts a turn, so a row's step goes on to start one.
  */
 function bootReminder(): {
   readonly answer: (url: URL, body: Record<string, unknown>) => undefined;
@@ -1972,14 +1963,24 @@ function bootReminder(): {
   const asked = Promise.withResolvers<void>();
   const cleared = Promise.withResolvers<void>();
   let question = false;
+  // A row that waits on `asked` alone leaves `cleared` unread: its failure is still `cleared`'s
+  // to give the row that reads it, and no rejection goes unhandled.
+  cleared.promise.catch(() => undefined);
   return {
     answer: (url, body) => {
       if (url.pathname === "/legion/v1/claims/owed") {
         question = true;
         asked.resolve();
       }
-      if (question && url.pathname === ACTIVITY_ROUTE && reportedWake(body) === null) {
-        cleared.resolve();
+      if (question && url.pathname === ACTIVITY_ROUTE) {
+        const report = LegionActivityRequest.safeParse(body);
+        if (!report.success) {
+          cleared.reject(
+            new Error(`an activity report the contract does not describe: ${report.error.message}`)
+          );
+        } else if (report.data.activity.phase.nextReminderAt === null) {
+          cleared.resolve();
+        }
       }
       return undefined;
     },

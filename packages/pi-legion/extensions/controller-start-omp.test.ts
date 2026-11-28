@@ -1128,15 +1128,18 @@ async function controllerInbound(nats: string): Promise<ControllerInbound> {
 // `notifications.agent.<sid>`, where no session listens for a frame - reads as the no-responders
 // half and is caught rather than passing as the silent half. Neither ends before the send's
 // deadline, so each is sent from a process of its own (`sentAlone`) whose deadline is a few
-// seconds off rather than at this row's guard, and that process says how much of its time was
-// left when the send gave up: none, for a send that offered the frame until its deadline. The
-// case needs the NATS server and not the binary, so it runs wherever one is configured. Its
-// guard holds those two processes, each a Bun start and a connect before its few seconds, so it
-// takes one of its own, past Bun's 5000 ms default: `useRowGuard` for the shared wait's deadline
-// and the same value as `test`'s third argument.
-/** How far off the deadline of the process `sentAlone` sends from lies. */
+// seconds off rather than at this row's guard. That process sends the frame twice: once on the
+// row's deadline, the path every send of this file takes, and once on a bound of its own
+// (`withinMs`, `sendRelayFrameWithin`), the path the Envoy card rows and the background subagent
+// row send on, which names the cause the last of its one-second requests met: the server's 503
+// for the id nobody holds, nats.js's TIMEOUT for the session that never answers. The case needs
+// the NATS server and not the binary, so it runs wherever one is configured. Its guard holds
+// those two processes, each a Bun start and a connect before its two sends of a few seconds, so
+// it takes one of its own, past Bun's 5000 ms default: `useRowGuard` for the shared wait's
+// deadline and the same value as `test`'s third argument.
+/** How far off the deadline of each send of the process `sentAlone` sends from lies. */
 const ALONE_SEND_MS = 3_000;
-const RELAY_ROW_GUARD_MS = ALONE_SEND_MS * 2 + 60_000;
+const RELAY_ROW_GUARD_MS = ALONE_SEND_MS * 4 + 60_000;
 test.skipIf(natsUrl === undefined && !onActions)(
   "a relay frame is answered by the session that takes it, and refused by its own cause when none does",
   async () => {
@@ -1160,11 +1163,13 @@ test.skipIf(natsUrl === undefined && !onActions)(
         delivered: 1,
       });
     /**
-     * The same send to `sid`, made by a process of its own: what it ended with, then the time its
-     * shared wait had left when it ended (`timeLeft`). That process is no `bun test`, so it waits
-     * by LEGION_PROOF_DEADLINE_MS (`@legion/test-fixtures/wait`), which it sets `ALONE_SEND_MS` off
-     * once it has connected, right before the send: a loaded machine's slow start of the process
-     * then spends none of the send's own time, so the no-responders half meets its 503 inside it.
+     * The same send to `sid`, made by a process of its own, twice: what the send on the deadline
+     * ended with, then what the send on a bound of its own (`withinMs`) ended with. That process
+     * is no `bun test`, so it waits by LEGION_PROOF_DEADLINE_MS (`@legion/test-fixtures/wait`),
+     * which it sets `ALONE_SEND_MS` off once it has connected and again before the second send,
+     * which takes what is left of that deadline as its bound, as the card rows do: a loaded
+     * machine's slow start of the process then spends none of a send's own time, so the
+     * no-responders half meets its 503 inside it.
      */
     const sentAlone = async (sid: string): Promise<string[]> => {
       const driver = Bun.spawn(
@@ -1175,19 +1180,22 @@ test.skipIf(natsUrl === undefined && !onActions)(
 import { timeLeft } from "@legion/test-fixtures/wait";
 import { connect, headers, StringCodec } from "nats";
 const connection = await connect({ servers: ${JSON.stringify(natsUrl)} });
+const send = (bound) =>
+  sendRelayFrame({
+    connection,
+    newHeaders: headers,
+    sessionID: ${JSON.stringify(sid)},
+    subject: ${JSON.stringify(subject)},
+    payload: StringCodec().encode(JSON.stringify({ event_id: "evt-alone" })),
+    seq: 1,
+    storedAt: new Date().toISOString(),
+    delivered: 1,
+    ...bound,
+  }).then(String, String).then((outcome) => outcome.replaceAll("\\n", " "));
 process.env.LEGION_PROOF_DEADLINE_MS = String(Date.now() + ${ALONE_SEND_MS});
-const outcome = await sendRelayFrame({
-  connection,
-  newHeaders: headers,
-  sessionID: ${JSON.stringify(sid)},
-  subject: ${JSON.stringify(subject)},
-  payload: StringCodec().encode(JSON.stringify({ event_id: "evt-alone" })),
-  seq: 1,
-  storedAt: new Date().toISOString(),
-  delivered: 1,
-}).then(String, String);
-console.log(outcome.replaceAll("\\n", " "));
-console.log(timeLeft());
+console.log(await send({}));
+process.env.LEGION_PROOF_DEADLINE_MS = String(Date.now() + ${ALONE_SEND_MS});
+console.log(await send({ withinMs: Math.floor(timeLeft()) }));
 await connection.close();`,
         ],
         {
@@ -1197,7 +1205,7 @@ await connection.close();`,
         }
       );
       const [printed] = await settled(
-        `the send to ${sid} from a process of its own`,
+        `the sends to ${sid} from a process of its own`,
         Promise.all([new Response(driver.stdout).text(), driver.exited])
       );
       return printed.trim().split("\n");
@@ -1250,23 +1258,33 @@ await connection.close();`,
       `${babbling} answered "sure thing" on ${ROLE_TOPIC_PREFIX}${controllerToken(PROJECT)}: a word the relay protocol does not hold, so it took no frame`
     );
 
+    // The send on the deadline names the subject and its cause with no bound of its own between
+    // them (`took no relay frame on <subject>: <cause>`), which only the catch of its wait's
+    // deadline writes; the send on a bound of its own names that bound (`within <n> ms`).
     const unheard = `nobody-${randomUUID()}`;
-    const [unheardOutcome, unheardLeft] = await sentAlone(unheard);
-    expect(unheardOutcome).toMatch(new RegExp(`${unheard} took no relay frame.*503`));
-    expect(unheardLeft).toBe("0");
+    const [unheardOutcome, unheardBounded] = await sentAlone(unheard);
+    expect(unheardOutcome).toMatch(new RegExp(`${unheard} took no relay frame on \\S+: .*503`));
+    expect(unheardBounded).toMatch(
+      new RegExp(`${unheard} took no relay frame .* within \\d+ ms: .*503`)
+    );
 
     const sid = `silent-${randomUUID()}`;
     // Taken and never answered: the send's one request is still out when its deadline comes.
     await listens(sid, () => undefined);
-    const [silentOutcome, silentLeft] = await sentAlone(sid);
+    const [silentOutcome, silentBounded] = await sentAlone(sid);
     expect(silentOutcome).toMatch(
-      new RegExp(`${sid} took no relay frame.*(still unanswered|TIMEOUT)`)
+      new RegExp(`${sid} took no relay frame on \\S+: .*still unanswered`)
     );
     // A session that never subscribed is the unheard half above, whose send meets a 503: the
     // cause text names that error beside "still unanswered" when an earlier request met it, so
     // the silent half refuses it, and holds that the one request out was taken.
     expect(silentOutcome).not.toMatch(/503|no responders/i);
-    expect(silentLeft).toBe("0");
+    // On a bound of its own each request waits a second, so the cause the last one met is
+    // nats.js's own timeout, and never a 503.
+    expect(silentBounded).toMatch(
+      new RegExp(`${sid} took no relay frame .* within \\d+ ms: .*TIMEOUT`)
+    );
+    expect(silentBounded).not.toMatch(/503|no responders/i);
   },
   RELAY_ROW_GUARD_MS
 );

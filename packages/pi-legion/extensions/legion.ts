@@ -316,8 +316,10 @@ export default function legionExtension(pi: PiApi): void {
   // fallback's clock (LEGION_FALLBACK_CLOCK_FILE, `fallbackClock`) sets both: the return reads
   // its reading, and a timer runs on the pane's host timer once a reading of the test's reaches
   // it. Unset, as every deployment runs, the return reads Date.now() and arms the host timer for
-  // the delay itself.
-  const heldClock = fallbackClock(process.env);
+  // the delay itself; so does a pane whose clock file's directory cannot be watched, and a clock
+  // whose file cannot be read reads the wall clock from then on, each with one warning on Oh My
+  // Pi's log.
+  const heldClock = fallbackClock(process.env, logger);
   const modelFallback = createModelFallback({
     setModel: async (model) => (await pi.setModel?.(model)) === true,
     saveState: (state) => pi.appendEntry(LEGION_FALLBACK_ENTRY, recordedFallbackCooldown(state)),

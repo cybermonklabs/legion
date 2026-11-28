@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, watch } from "node:fs";
+import { existsSync, type FSWatcher, readFileSync, watch } from "node:fs";
 import { basename, dirname } from "node:path";
 import { messageFor } from "@legion/envoy-client/errors";
 import { jsonLineRecord } from "@legion/envoy-client/json-line-record";
@@ -126,7 +126,8 @@ export interface FallbackClock {
   /** The clock's reading now. */
   readonly now: () => number;
   /** Runs `due` once the reading is `delayMs` past the reading now: at once where that is now, and
-   *  otherwise at the test's write that reaches it. */
+   *  otherwise at the test's write that reaches it, or, once the clock has fallen back to the wall
+   *  clock, on a timer of the process for what is left. */
   readonly arm: (due: () => void, delayMs: number) => void;
 }
 
@@ -137,16 +138,45 @@ export interface FallbackClock {
  * the new reading has reached. So the test, and not the time a loaded machine takes, decides when
  * a return's wait is over (`ModelFallbackDeps.now` and `armTimer`). The watch on the file's
  * directory holds no process open, and ends once the test has removed the file.
+ *
+ * A clock that cannot run never takes the pane down: a directory that cannot be watched (one that
+ * does not exist, say) gives no clock, so the pane reads `Date.now()` and arms its host's timer as
+ * every deployment does; a read of the file that fails, or that holds no reading, turns the clock
+ * into the wall clock for good, each timer still armed and every later one running on a timer of
+ * the process for what is left of it. Either writes one warning to `log`.
  */
-export function fallbackClock(env: Record<string, string | undefined>): FallbackClock | undefined {
+export function fallbackClock(
+  env: Record<string, string | undefined>,
+  log: FallbackChainLog
+): FallbackClock | undefined {
   const file = env[FALLBACK_CLOCK_FILE];
   if (file === undefined || file === "") return undefined;
-  const now = (): number => {
-    const reading = Number(readFileSync(file, "utf8").trim());
-    if (!Number.isFinite(reading)) throw new Error(`${file} holds no clock reading`);
-    return reading;
-  };
   const armed = new Set<{ readonly at: number; readonly due: () => void }>();
+  /** Whether a read of the file has failed: the clock is the wall clock from then on. */
+  let wall = false;
+  const toWall = (cause: string): number => {
+    if (!wall) {
+      wall = true;
+      log.warn(
+        "legion: the model fallback's held clock could not be read; it reads the wall clock from now on",
+        { file, cause }
+      );
+      for (const timer of armed) setTimeout(timer.due, Math.max(0, timer.at - Date.now()));
+      armed.clear();
+    }
+    return Date.now();
+  };
+  const now = (): number => {
+    if (wall) return Date.now();
+    let text: string;
+    try {
+      text = readFileSync(file, "utf8");
+    } catch (error) {
+      return toWall(messageFor(error));
+    }
+    const reading = Number(text.trim());
+    return Number.isFinite(reading) ? reading : toWall(`${file} holds no clock reading`);
+  };
   const runReached = (reading: number): void => {
     for (const timer of [...armed]) {
       if (timer.at > reading) continue;
@@ -155,19 +185,32 @@ export function fallbackClock(env: Record<string, string | undefined>): Fallback
     }
   };
   const name = basename(file);
-  const watcher = watch(dirname(file), (_event, changed) => {
-    if (changed !== name) return;
-    if (!existsSync(file)) {
-      watcher.close();
-      return;
-    }
-    runReached(now());
-  });
+  let watcher: FSWatcher;
+  try {
+    watcher = watch(dirname(file), (_event, changed) => {
+      if (changed !== name) return;
+      if (!existsSync(file)) {
+        watcher.close();
+        return;
+      }
+      runReached(now());
+    });
+  } catch (error) {
+    log.warn(
+      "legion: the model fallback's held clock cannot be watched; the fallback reads the wall clock",
+      { file, cause: messageFor(error) }
+    );
+    return undefined;
+  }
   watcher.unref();
   return {
     now,
     arm: (due, delayMs) => {
       const reading = now();
+      if (wall) {
+        setTimeout(due, delayMs);
+        return;
+      }
       armed.add({ at: reading + delayMs, due });
       runReached(reading);
     },

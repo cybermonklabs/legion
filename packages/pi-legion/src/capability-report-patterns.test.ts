@@ -195,6 +195,39 @@ describe("the rules that read the text before a start in code", () => {
   }
 });
 
+// The analyzer rows read the patterns each rule lists (`CredentialRule.patterns`), and two rules
+// run theirs from code (`redactUserinfo`, `redactJwts`), so a pattern added to that code with no
+// entry in its list would never be analyzed. Every regular expression runs through
+// `RegExp.prototype.exec`, which `String.prototype.replace` and `RegExp.prototype.test` call, so a
+// wrap of it sees each one cleanDetail runs.
+describe("the patterns the analyzer reads", () => {
+  test("are every regular expression cleanDetail runs over the fixture's details, and each of them runs there", () => {
+    const listed = new Map(
+      Object.entries(CLEAN_DETAIL_PATTERNS).map(([name, pattern]) => [pattern, name])
+    );
+    const ran = new Set<RegExp>();
+    const exec = RegExp.prototype.exec;
+    RegExp.prototype.exec = function (this: RegExp, text: string) {
+      ran.add(this);
+      return exec.call(this, text);
+    };
+    try {
+      for (const text of rowTexts()) cleanDetail(text);
+    } finally {
+      RegExp.prototype.exec = exec;
+    }
+    expect(
+      [...new Set([...ran].filter((pattern) => !listed.has(pattern)).map(String))],
+      "cleanDetail ran these, which no rule's or reading's list names, so no analyzer row reads them"
+    ).toEqual([]);
+    // And the wrap saw them: each listed pattern ran over these texts, so a list holding a pattern
+    // its code no longer runs is caught too.
+    expect([...listed].filter(([pattern]) => !ran.has(pattern)).map(([, name]) => name)).toEqual(
+      []
+    );
+  });
+});
+
 describe("the trailing-space trim", () => {
   test("is handed at most what the cut keeps, the attack on the pattern it replaced included", () => {
     // The cut keeps at most MAX_DETAIL_BYTES UTF-8 bytes, and so at most that many characters: the

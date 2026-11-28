@@ -3,6 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readdir, readFile } from "node:fs/promises";
 import * as path from "node:path";
 import { ROLE_TOPIC_PREFIX } from "@legion/contracts";
+import { hasErrnoCode } from "@legion/envoy-client/errors";
 import {
   type Block,
   type Cleanup,
@@ -145,6 +146,9 @@ interface Worker {
   /** The boot's two daemon-facing events in the order the stand-in took them: the boot's own
    * `claims/ready` ("ready") and the role claim reaching the listener ("claim"). */
   bootOrder(): readonly string[];
+  /** Whether the claim boot's record already held the bound's arming when the stand-in took the
+   * boot's own `claims/ready`, read before it answered; undefined before that ready came. */
+  armedBeforeReady(): boolean | undefined;
   /** How many runs of this session have ended: a message read inside a turn that is already
    * running arrives with none of them over. */
   runsEnded(): number;
@@ -231,6 +235,16 @@ async function startWorker(options: { readonly boundMs: number }): Promise<Worke
 
   const turns: Turn[] = [];
   const bootOrder: string[] = [];
+  let armedBeforeReady: boolean | undefined;
+  /** The claim boot's own record of its deferred step as it stands: only its finished lines, since
+   * the pane may still be writing it, and none while the boot has written none. */
+  const readClaimSteps = async (): Promise<z.infer<typeof ClaimStepSchema>[]> => {
+    const text = await readFile(claimRecord, "utf8").catch((error: unknown) => {
+      if (hasErrnoCode(error, "ENOENT")) return "";
+      throw error;
+    });
+    return completeLines(text).map((line) => ClaimStepSchema.parse(JSON.parse(line)));
+  };
   let roleHolder = "";
   let grants = 0;
   const { base } = serveStandin(cleanup, async (url, body) => {
@@ -260,8 +274,12 @@ async function startWorker(options: { readonly boundMs: number }): Promise<Worke
     }
     if (url.pathname === "/legion/v1/claims/ready") {
       // The boot's own, which the deferred claim's bound is armed after; a capability report
-      // later in the session's life is a ready of its own and moves nothing.
-      if (!bootOrder.includes("ready")) bootOrder.push("ready");
+      // later in the session's life is a ready of its own and moves nothing. The boot awaits this
+      // answer before it arms the bound, so the record holds no arming yet, by no clock.
+      if (!bootOrder.includes("ready")) {
+        bootOrder.push("ready");
+        armedBeforeReady = (await readClaimSteps()).some((step) => "armed" in step);
+      }
       return new Response(null, { status: 204 });
     }
     if (url.pathname === "/legion/v1/grants") {
@@ -397,6 +415,7 @@ async function startWorker(options: { readonly boundMs: number }): Promise<Worke
       await sent;
     },
     bootOrder: () => bootOrder,
+    armedBeforeReady: () => armedBeforeReady,
     runsEnded: () => runsEnded,
     async handOverOf(summary) {
       const files = (await readdir(sessions, { recursive: true })).filter((file) =>
@@ -409,12 +428,7 @@ async function startWorker(options: { readonly boundMs: number }): Promise<Worke
       if (written.length !== 1) throw new Error(`want one card carrying ${summary}: ${written}`);
       return CardEntrySchema.parse(JSON.parse(written[0] ?? "")).details.handOver;
     },
-    async claimSteps() {
-      return (await readFile(claimRecord, "utf8"))
-        .split("\n")
-        .filter((line) => line !== "")
-        .map((line) => ClaimStepSchema.parse(JSON.parse(line)));
-    },
+    claimSteps: readClaimSteps,
     async roleClaimedAt() {
       // pi-envoy writes the entry once the listener granted the claim, which can follow the
       // relay frame the listener hands over then. The pane is still writing its transcript, so
@@ -490,10 +504,12 @@ test.skipIf(skip)(
     // host wrote the card as one taken while a run was active.
     expect(worker.runsEnded()).toBe(0);
     expect(await worker.handOverOf(worker.kept)).toBe("run-active");
-    // The boot's own record: the first turn took the name, not the bound.
+    // The boot's own record: the first turn took the name, not the bound, and the bound was not
+    // armed before the boot's own `claims/ready` reached the stand-in.
     expect(
       (await worker.claimSteps()).flatMap((step) => ("claimedBy" in step ? [step.claimedBy] : []))
     ).toEqual(["first-turn"]);
+    expect(worker.armedBeforeReady()).toBe(false);
     read.reply("Read the task and the message.");
   },
   COLD_PANE_GUARD_MS
@@ -517,6 +533,9 @@ test.skipIf(skip)(
 
     const woken = await worker.nextTurn("the turn the kept message started");
     expect(worker.bootOrder()).toEqual(["ready", "claim"]);
+    // The bound counts from the boot's own `claims/ready`: when the stand-in took it, the boot's
+    // record held no arming of the bound yet, so it was armed after that ready, by no clock.
+    expect(worker.armedBeforeReady()).toBe(false);
     // At the bound, by the program's own records of when it acted, never the test's clock: the
     // boot recorded the moment it armed the bound and that the bound's timer took the name, and
     // the host stamped the role claim's transcript entry once the listener granted it. A timer
