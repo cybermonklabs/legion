@@ -3,7 +3,7 @@ package docs
 import (
 	"context"
 	"errors"
-	"runtime"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -33,24 +34,23 @@ func queuedAcrossProcesses(t *testing.T, database *store.Store, artifactID strin
 	return queued, rows
 }
 
-// admissionFrame is how a goroutine's stack (runtime.Stack) names admitConditionalEdit's frame.
+// admissionFrame is how a goroutine's trace (goroutinetest.Traces) names admitConditionalEdit's
+// frame.
 const admissionFrame = "github.com/sjawhar/envoy/internal/dispatch/docs.(*Service).admitConditionalEdit("
 
 // admissionsWaitingInMemory counts the goroutines the calling goroutine started that wait in
 // admitConditionalEdit's select for their document's admission token (gate.admit). It reads every
-// goroutine's stack (runtime.Stack) and counts one whose state is select and whose first frame
-// outside package runtime is admitConditionalEdit, whose one select is that wait. It is how a test
-// reads that an admission holds no connection: one counted has begun no transaction, and leaves
-// the select only once the token comes back or its context ends. Only the caller's own goroutines
-// count, by the "created by ... in goroutine <caller>" line their stacks end with, since the
-// package's tests run in parallel and the others park admissions of their own in the same select.
+// goroutine's trace (goroutinetest.Traces) and counts one whose state is select and whose first
+// frame outside package runtime is admitConditionalEdit, whose one select is that wait. It is how a
+// test reads that an admission holds no connection: one counted has begun no transaction, and
+// leaves the select only once the token comes back or its context ends. Only the caller's own
+// goroutines count, by the "created by ... in goroutine <caller>" line their traces end with, since
+// the package's tests run in parallel and the others park admissions of their own in the same
+// select.
 func admissionsWaitingInMemory() int {
-	buffer := make([]byte, 1<<24)
-	own := string(buffer[:runtime.Stack(buffer, false)])
-	caller, _, _ := strings.Cut(strings.TrimPrefix(own, "goroutine "), " ")
-	startedByCaller := " in goroutine " + caller + "\n"
+	startedByCaller := fmt.Sprintf(" in goroutine %d\n", goroutinetest.ID())
 	count := 0
-	for _, stack := range strings.Split(string(buffer[:runtime.Stack(buffer, true)]), "\n\n") {
+	for _, stack := range goroutinetest.Traces() {
 		header, frames, _ := strings.Cut(stack, "\n")
 		_, state, _ := strings.Cut(header, " [")
 		if !strings.HasPrefix(state, "select") || !strings.Contains(stack, startedByCaller) {
@@ -236,20 +236,16 @@ func TestConditionalEditAdmissionsOfADocumentWaitOnItsQueueLockThroughOneConnect
 	// take another connection or queue on the lock while the test holds it: the state read then is
 	// final, and no span needs to pass for a late one to show. A gate that let each admission take
 	// a connection queues a second backend on the lock instead, which ends the wait too, and the
-	// reading below fails it.
+	// reading that ended it fails the checks below.
 	type pileUp struct{ lockWaiters, inMemory int }
-	read := func() pileUp {
+	state := testwait.Until(t, "a second backend to queue on the document's queue lock, or the other admissions to wait for their admission in memory (the counts last read)", func() (pileUp, bool) {
 		count, err := storetest.LockWaiters(context.Background(), holder)
 		if err != nil {
 			t.Fatal(err)
 		}
-		return pileUp{lockWaiters: count, inMemory: admissionsWaitingInMemory()}
-	}
-	testwait.Until(t, "a second backend to queue on the document's queue lock, or the other admissions to wait for their admission in memory (the counts last read)", func() (pileUp, bool) {
-		state := read()
+		state := pileUp{lockWaiters: count, inMemory: admissionsWaitingInMemory()}
 		return state, state.lockWaiters > 1 || state.inMemory == storm-1
 	})
-	state := read()
 	if state.lockWaiters != 1 {
 		t.Fatalf("%d of the service's connections wait on the document's queue lock, want 1", state.lockWaiters)
 	}

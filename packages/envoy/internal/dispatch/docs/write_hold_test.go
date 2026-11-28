@@ -9,16 +9,13 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A transaction renders its document once. The edit's own rendering is what the version
@@ -124,28 +121,16 @@ func (c *anchorQueryCounter) TraceQueryStart(ctx context.Context, _ *pgx.Conn, d
 
 func (c *anchorQueryCounter) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
-// countedService is newTestService on a pool whose anchor reads are counted. Its cleanups shut
-// the service down, through the shared wait (docstest.Shutdown), then close the store's pool: the
-// counted pgx pool and every separate pool the service opened on it (store.Pool.Close), once every
-// connection they lent has come back.
+// countedService is newTestService on a pool whose anchor reads are counted: a store of its own
+// on the test's database (storetest.TracedStore), closed through the shared wait once the service
+// has shut down. The service's shutdown runs through the shared wait too (docstest.Shutdown).
 func countedService(t *testing.T) (*Service, string, *anchorQueryCounter) {
 	t.Helper()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "# First")
-	config := database.Pool.Config().Copy()
 	counter := &anchorQueryCounter{}
-	config.ConnConfig.Tracer = counter
-	counted, err := pgxpool.NewWithConfig(context.Background(), config)
-	if err != nil {
-		t.Fatalf("open counted pool: %v", err)
-	}
-	pool := store.NewPool(counted)
-	// Registered first, so it runs last: after the service's shutdown has given back what it held.
-	testcleanup.Add(t, func() {
-		testwait.Returns(t, "every connection of the counted pool to come back, so it closes", pool.Close)
-	})
 	service := New(Deps{
-		Store:  &store.Store{Pool: pool},
+		Store:  storetest.TracedStore(t, database, counter),
 		Events: events.NewBroker(),
 		Settle: time.Hour,
 	})

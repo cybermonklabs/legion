@@ -464,12 +464,15 @@ func heldAppendService(t *testing.T) (service *Service, artifactID string, enter
 			close(releaseCh)
 		}
 	}
-	testcleanup.Add(t, release)
 	testcleanup.Add(t, func() {
 		if err := service.Shutdown(context.Background()); err != nil {
 			t.Errorf("shutdown document service: %v", err)
 		}
 	})
+	// Registered after the service, it runs before the service's shutdown (cleanups run last in
+	// first out), so a row that fails while the first browser append is held lets it go rather than
+	// leave the shutdown waiting on it.
+	testcleanup.Add(t, release)
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
 	settleCurrentGeneration(t, service, artifactID)
 	return service, artifactID, enteredCh, release
