@@ -14,11 +14,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -27,7 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// builds is the directory Run made for this test process's binaries, empty outside Run.
+// builds is the directory Run made for this test process's binaries, empty until Run has made it.
 var builds string
 
 // processDirPrefix begins the name of each test process's directory of builds (builds), followed
@@ -57,7 +55,6 @@ func Run(run func() int) int {
 	}
 	builds = dir
 	code := run()
-	builds = ""
 	err = os.RemoveAll(dir)
 	release()
 	if err != nil {
@@ -82,12 +79,7 @@ func Build(t testing.TB, name string) string {
 // binary per commit.
 func BuildStamped(t testing.TB, name, commit string) string {
 	t.Helper()
-	return BuildCommand(t, StampedCommand(name, commit))
-}
-
-// StampedCommand returns the command BuildStamped builds, so it can also be started early.
-func StampedCommand(name, commit string) Command {
-	return Command{Name: name, Flags: []string{"-ldflags", "-X main.buildCommit=" + commit}}
+	return BuildCommand(t, Command{Name: name, Flags: []string{"-ldflags", "-X main.buildCommit=" + commit}})
 }
 
 // Command is a binary to build: Name is what the binary is called, Dir the directory go build
@@ -102,7 +94,7 @@ type Command struct {
 	Env    []string
 }
 
-// built is every binary this test process has built, by the build's key (buildEntry).
+// built is every binary this test process has built, by the build's key (BuildCommand).
 // go build relinks the whole binary into every -o path it is given, even with nothing to compile:
 // 7 to 9 s for the broker on a loaded dev box, and cmd/cipherd's tests start brokers from 29
 // buildBroker call sites and 66 startBroker calls, so each command is built once per test process
@@ -110,11 +102,10 @@ type Command struct {
 // once the package's tests end.
 var built sync.Map
 
-// builtBinary is one memoised build. The caller that sets started makes it. Closing done
-// publishes the path and failure to every caller that asks for the binary.
+// builtBinary is one memoised build: once makes it, path is what it wrote, empty where it failed,
+// and failure is why.
 type builtBinary struct {
-	started atomic.Bool
-	done    chan struct{}
+	once    sync.Once
 	path    string
 	failure string
 }
@@ -133,53 +124,13 @@ var buildCount struct {
 // and overlay are; the environment is the process's at the call when c.Env is nil.
 func BuildCommand(t testing.TB, c Command) string {
 	t.Helper()
-	c, overlay, binary, err := buildEntry(c)
-	if err != nil {
-		t.Fatalf("build %s: %v", c.Name, err)
-	}
-	if binary.started.CompareAndSwap(false, true) {
-		binary.build(c, overlay, false)
-	} else {
-		<-binary.done
-	}
-	if binary.path == "" {
-		t.Fatalf("build %s: %s", c.Name, binary.failure)
-	}
-	return binary.path
-}
-
-// StartBuild starts the memoised build of c in a goroutine and logs its start and end to stderr.
-// It runs the go command under nice -n 19 where nice is on the path, so a test process's serial
-// tests keep the CPUs and the build takes what they leave idle; a test that asks for the binary
-// through BuildCommand meanwhile waits for it in the memo. Call the returned wait function before
-// Main or Run removes the build directory. If called outside those harnesses, it logs the refusal
-// and returns a wait function that does nothing.
-func StartBuild(c Command) (wait func()) {
-	copyEnv := c.Env != nil
-	c, overlay, binary, err := buildEntry(c)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "cmdtest: early build %s not started: %v\n", c.Name, err)
-		return func() {}
-	}
-	if binary.started.CompareAndSwap(false, true) {
-		c.Flags = slices.Clone(c.Flags)
-		if copyEnv {
-			c.Env = slices.Clone(c.Env)
-		}
-		go binary.build(c, overlay, true)
-	}
-	return func() { <-binary.done }
-}
-
-// buildEntry resolves the command and finds the memo entry for its exact build inputs.
-func buildEntry(c Command) (Command, string, *builtBinary, error) {
 	if builds == "" {
-		return c, "", nil, fmt.Errorf("the package's TestMain does not run its tests through cmdtest.Main or cmdtest.Run, " +
-			"which make the directory the binary is written into")
+		t.Fatalf("build %s: the package's TestMain does not run its tests through cmdtest.Main or cmdtest.Run, "+
+			"which make the directory the binary is written into", c.Name)
 	}
 	dir, err := filepath.Abs(c.Dir)
 	if err != nil {
-		return c, "", nil, fmt.Errorf("the directory %q: %w", c.Dir, err)
+		t.Fatalf("build %s: the directory %q: %v", c.Name, c.Dir, err)
 	}
 	c.Dir = dir
 	if c.Env == nil {
@@ -189,30 +140,13 @@ func buildEntry(c Command) (Command, string, *builtBinary, error) {
 	// The count of the flags stands between them and the environment, so a value that moves from
 	// one of the two to the other is another key rather than the same one.
 	parts := append([]string{c.Name, c.Dir, c.Target, overlay, strconv.Itoa(len(c.Flags))}, c.Flags...)
-	key := strings.Join(append(parts, c.Env...), "\x00")
-	if entry, ok := built.Load(key); ok {
-		return c, overlay, entry.(*builtBinary), nil
+	entry, _ := built.LoadOrStore(strings.Join(append(parts, c.Env...), "\x00"), &builtBinary{})
+	binary := entry.(*builtBinary)
+	binary.once.Do(func() { binary.path, binary.failure = runBuild(c, overlay) })
+	if binary.path == "" {
+		t.Fatalf("build %s: %s", c.Name, binary.failure)
 	}
-	entry, _ := built.LoadOrStore(key, &builtBinary{done: make(chan struct{})})
-	return c, overlay, entry.(*builtBinary), nil
-}
-
-// build writes this entry's binary or records its failure, then releases the waiting callers.
-func (b *builtBinary) build(c Command, overlay string, early bool) {
-	defer close(b.done)
-	if !early {
-		b.path, b.failure = runBuild(c, overlay, false)
-		return
-	}
-	started := time.Now()
-	fmt.Fprintf(os.Stderr, "cmdtest: early build %s started\n", c.Name)
-	b.path, b.failure = runBuild(c, overlay, true)
-	if b.path != "" {
-		fmt.Fprintf(os.Stderr, "cmdtest: early build %s ended after %s: %s\n", c.Name, time.Since(started), b.path)
-	} else {
-		line, _, _ := strings.Cut(b.failure, "\n")
-		fmt.Fprintf(os.Stderr, "cmdtest: early build %s ended after %s: failed: %s\n", c.Name, time.Since(started), line)
-	}
+	return binary.path
 }
 
 // runBuild is one go build of c, into a binary named c.Name under a directory of its own in
@@ -221,9 +155,8 @@ func (b *builtBinary) build(c Command, overlay string, early bool) {
 // changed, as a developer's often is: internal/buildversion names a connection's build from that
 // record, and a test that reads a connection's name or a log line's name field would otherwise
 // pass on one checkout and fail on the other. A test that needs a stamped build passes its
-// -ldflags in Command.Flags, as BuildStamped does. With niced, for StartBuild's early builds, it
-// runs the go command under nice -n 19 where nice is on the path; every other build runs go as is.
-func runBuild(c Command, overlay string, niced bool) (string, string) {
+// -ldflags in Command.Flags, as BuildStamped does.
+func runBuild(c Command, overlay string) (string, string) {
 	buildCount.Lock()
 	buildCount.n++
 	dir := filepath.Join(builds, strconv.Itoa(buildCount.n))
@@ -242,13 +175,7 @@ func runBuild(c Command, overlay string, niced bool) (string, string) {
 		target = "."
 	}
 	args = append(args, target)
-	name := "go"
-	if niced {
-		if nice, err := exec.LookPath("nice"); err == nil {
-			name, args = nice, append([]string{"-n", "19", "go"}, args...)
-		}
-	}
-	cmd := exec.Command(name, args...)
+	cmd := exec.Command("go", args...)
 	cmd.Dir, cmd.Env = c.Dir, c.Env
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return "", fmt.Sprintf("%v\n%s", err, out)
