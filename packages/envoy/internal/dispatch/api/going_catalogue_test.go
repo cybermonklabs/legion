@@ -582,8 +582,8 @@ func TestTheGoingCatalogueIsMountedOnTheServedTable(t *testing.T) {
 }
 
 // TestTheV2GoingTableIsTheSuccessorsOfTheV1Table: each tool's /api/v2 rows are the routes that
-// answer its /api/v1 rows under /api/v2 (each v1 row's Successor), no more and no fewer, so the two
-// catalogues offer the same actions on the same objects; a /api/v1 row that names no Successor has
+// answer its /api/v1 rows under /api/v2 (each v1 row's Successor), no more and no fewer; a /api/v1
+// row that names no Successor has
 // no /api/v2 route to answer it and must be on the awaiting list (testdata/v1-awaiting-v2-routes.txt);
 // the /api/v2 catalogue builds on the served table, and a /api/v2 row naming a route of /api/v1, or
 // fixing a body member the tool takes as an argument, fails the build.
@@ -701,7 +701,7 @@ func TestTheV2ClaimFollowAndResolveRunThroughTheCallerAgainstV2(t *testing.T) {
 		path      string
 		status    int
 	}{
-		{"dispatch_claim", map[string]any{"issue": issue.Key}, "PUT /api/v2/issues/{key}/claim", "/api/v2/issues/" + issue.Key + "/claim", http.StatusOK},
+		{"dispatch_claim", map[string]any{"issue": issue.Key, "release": false}, "PUT /api/v2/issues/{key}/claim", "/api/v2/issues/" + issue.Key + "/claim", http.StatusOK},
 		{"dispatch_claim", map[string]any{"issue": issue.Key, "release": true}, "DELETE /api/v2/issues/{key}/claim", "/api/v2/issues/" + issue.Key + "/claim", http.StatusOK},
 		{"dispatch_follow", map[string]any{"ask": ask}, "PUT /api/v2/asks/{id}/followers/{session_id}",
 			"/api/v2/asks/" + ask + "/followers/" + tourRecipient, http.StatusOK},
