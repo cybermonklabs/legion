@@ -197,7 +197,7 @@ jobs:
       # as the Legion daemon published it, never the role the call names, and the CLI prints what
       # it stored and what became of the role the call named.
       - name: The role of a recorded result over the real CLI against a real Dispatch
-        run: ../../.github/scripts/harness-pool.sh start packages/envoy-client/src/__tests__/result-role.live.test.ts bun test src/__tests__/result-role.live.test.ts
+        run: ../../.github/scripts/harness-pool.sh start packages/envoy-client/src/__tests__/result-role.live.test.ts ../../.github/scripts/bun_test_run.py result-role bun test src/__tests__/result-role.live.test.ts
         working-directory: packages/envoy-client
       # The verdict on the suites the steps above queued: it waits for the last of them, prints
       # each one's log in a group of its own with its wall and CPU seconds, and fails naming each
