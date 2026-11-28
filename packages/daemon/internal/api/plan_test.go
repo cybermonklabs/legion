@@ -877,3 +877,44 @@ func TestStopTaskRecordsTheOwnersStop(t *testing.T) {
 		refusedSaying(t, stopTask(h, architect.grant(t), "LEGION-208", "a"), refusal.Status, refusal.Code, refusal.Message)
 	}
 }
+
+// Each plan this release does not carry out yet is refused through register_plan with 409
+// PLAN_REFUSED, each reason saying it does not carry it out yet, and no fact is recorded: one plan
+// for each family the release refuses (plan.Supported), (a) a key owner on a role but acceptance,
+// (b1) acceptance with no key, (b2) acceptance with another key, (c) no step implementer, (d) a
+// review step before any implementer and (f) an acceptance with no step before it. The part of
+// dispatch://INFRA-4382 that takes the owner's plans turns this list into the plans taken.
+//
+// The control: the causes of these families deleted from plan.stepReasons, on a scratch copy, make
+// each registration taken.
+func TestEachPlanThisReleaseDoesNotCarryOutYetIsRefused(t *testing.T) {
+	h, facts, statuses := planHarness(t)
+	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
+	families := []struct{ name, steps string }{
+		{name: "a key owner on a role but acceptance", steps: "implementer:owner reviewer"},
+		{name: "acceptance with no key", steps: "implementer reviewer acceptance"},
+		{name: "acceptance with another key", steps: "implementer reviewer acceptance:x"},
+		{name: "no step implementer", steps: "tester"},
+		{name: "a review step before any implementer", steps: "reviewer implementer"},
+		{name: "an acceptance with no step before it", steps: "acceptance"},
+	}
+	for i, family := range families {
+		statuses.givePlan(planDoc, i+1, taskBlock("a", family.steps))
+	}
+	for i, family := range families {
+		answer := registerPlan(h, architect.grant(t), "LEGION-208", planDoc, i+1)
+		if answer.Code != http.StatusConflict {
+			t.Fatalf("register %s (%s) = %d %s, want 409", family.name, family.steps, answer.Code, answer.Body)
+		}
+		var refusal PlanRefusal
+		decodeInto(t, answer, &refusal)
+		if !slices.ContainsFunc(refusal.Reasons, func(reason PlanReason) bool {
+			return strings.Contains(reason.Reason, "does not carry it out yet")
+		}) {
+			t.Fatalf("register %s (%s) is refused with %+v, want a reason that this release does not carry it out yet", family.name, family.steps, refusal)
+		}
+	}
+	if got := facts.recorded(); len(got) != 0 {
+		t.Fatalf("refused registrations recorded %#v, want nothing", got)
+	}
+}

@@ -113,3 +113,32 @@ func TestDefaultStepsAreReadAndRefused(t *testing.T) {
 		})
 	}
 }
+
+// Each plan this release does not carry out yet is refused as a project's default_steps, with
+// the words "does not carry it out yet" and no configuration loaded: one plan for each family the
+// release refuses (plan.Supported), (a) a key owner on a role but acceptance, (b1) acceptance with
+// no key, (b2) acceptance with another key, (c) no step implementer, (d) a review step before any
+// implementer and (f) an acceptance with no step before it. The part of dispatch://INFRA-4382 that
+// takes the owner's plans turns this list into the plans taken.
+//
+// The control: the causes of these families deleted from plan.stepReasons, on a scratch copy, make
+// each row load.
+func TestEachDefaultStepsThisReleaseDoesNotCarryOutYetIsRefused(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, value string }{
+		{name: "a key owner on a role but acceptance", value: "[implementer:owner, reviewer]"},
+		{name: "acceptance with no key", value: "[implementer, reviewer, acceptance]"},
+		{name: "acceptance with another key", value: "[implementer, reviewer, acceptance:x]"},
+		{name: "no step implementer", value: "[tester]"},
+		{name: "a review step before any implementer", value: "[reviewer, implementer]"},
+		{name: "an acceptance with no step before it", value: "[acceptance]"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			cfg, err := Load(writeConfigFile(t, defaultStepsFile("{default_steps: "+tc.value+"}")), noEnv)
+			if err == nil || !strings.Contains(err.Error(), "does not carry it out yet") || !strings.HasPrefix(err.Error(), "projects.ACME.default_steps") {
+				t.Fatalf("Load of default_steps %s = %+v, %v; want the refusal of a plan this release does not carry out yet", tc.value, cfg, err)
+			}
+		})
+	}
+}

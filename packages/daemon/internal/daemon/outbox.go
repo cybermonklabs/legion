@@ -2278,7 +2278,7 @@ const ownerStepStaleLine = "outbox owner-step finished undelivered: its acceptan
 // A run that ended, one a later start replaced, and a hold of the issue make the notice stale.
 func (r *outbox) ownerStepRuns(ctx context.Context, issue string, step record.NoticeStep) (bool, error) {
 	var runs bool
-	err := pgx.BeginTxFunc(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+	err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		stored, err := r.records.Issue(ctx, tx, issue)
 		if err != nil || stored == nil || stored.Hold != nil {
 			return err
@@ -2304,7 +2304,7 @@ func (r *outbox) ownerStepTold(ctx context.Context, issue string, step record.No
 	if !ok {
 		return nil
 	}
-	if err := pgx.BeginTxFunc(ctx, r.pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
+	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{}, func(ctx context.Context, tx pgx.Tx) error {
 		return r.records.MarkOwnerStepTold(ctx, tx, issue, step, mark)
 	}); err != nil {
 		return fmt.Errorf("record whom the owner-step of %s reached: %w", issue, err)
