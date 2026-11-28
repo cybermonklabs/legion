@@ -313,15 +313,25 @@ func (g Store) listing(ctx context.Context, secret *secretmanagerpb.Secret, opts
 	}
 	ls.OnKey = func(context.Context) (bool, error) { return onKey, nil }
 	if opts.Versions {
-		ls.Versions = map[string][]string{}
-		for v, err := range g.Client.ListSecretVersions(ctx, &secretmanagerpb.ListSecretVersionsRequest{Parent: name}).All() {
-			if err != nil {
-				return secretstore.Listing{}, g.words().Failed("list the versions of "+name, err)
-			}
-			ls.Versions[v.GetName()[strings.LastIndex(v.GetName(), "/")+1:]] = []string{v.GetState().String()}
+		if ls.Versions, err = g.versionStates(ctx, name); err != nil {
+			return secretstore.Listing{}, g.words().Failed("list the versions of "+name, err)
 		}
 	}
 	return ls, nil
+}
+
+// versionStates maps each of the secret name's version numbers to its one-element state (ENABLED,
+// DISABLED, DESTROYED), the GCP counterpart of AWS's version-to-stages map: what a listing with
+// ReadOptions.Versions holds, and what the writer counts a create's versions from.
+func (g Store) versionStates(ctx context.Context, name string) (map[string][]string, error) {
+	versions := map[string][]string{}
+	for v, err := range g.Client.ListSecretVersions(ctx, &secretmanagerpb.ListSecretVersionsRequest{Parent: name}).All() {
+		if err != nil {
+			return nil, err
+		}
+		versions[v.GetName()[strings.LastIndex(v.GetName(), "/")+1:]] = []string{v.GetState().String()}
+	}
+	return versions, nil
 }
 
 // onKey reports whether keyVersion, a version's kms_key_version_name

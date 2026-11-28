@@ -11,7 +11,7 @@
 // the secret's own expire_time, which GCP uses as a TTL: the secret (and every version it holds)
 // stays readable and restorable - clear expire_time to bring it back - until that moment, and GCP
 // deletes it for good once it passes, with no further restore. Delete therefore sets expire_time
-// to now plus recoveryWindowDays (the same window AWS's delete schedules), and Restore clears it;
+// to now plus secretstore.RecoveryWindowDays (the window AWS's delete schedules too), and Restore clears it;
 // the moment Delete sets is both "when it is deleted" and "the last moment it can be restored",
 // unlike AWS's separate DeletedDate and 7-day minimum recovery window, so a listing's
 // EarliestPurge is left unset here (list and show print only the deletion moment).
@@ -39,7 +39,6 @@ import (
 	"cloud.google.com/go/secretmanager/apiv1/secretmanagerpb"
 	"golang.org/x/oauth2"
 	"golang.org/x/oauth2/google"
-	"google.golang.org/api/iterator"
 	"google.golang.org/api/option"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -53,10 +52,6 @@ import (
 	"github.com/sjawhar/envoy/internal/googleidentity"
 	"github.com/sjawhar/envoy/internal/redact"
 )
-
-// recoveryWindowDays is the recovery window Delete schedules every deletion with, 30 days: the
-// expire_time it sets is that far ahead, the window AWS's delete schedules too.
-const recoveryWindowDays = 30
 
 // writerSettings are the broker's settings the writer reads: the prefix, this store's fields of
 // GET /v1/settings (SettingsFields), and how a field prints in a message (answer,
@@ -638,25 +633,6 @@ func (b *writer) RerunPrefix() string {
 	return prefix
 }
 
-// versionsOf maps each of id's version numbers to its one-element state, the GCP counterpart of
-// AWS's version-to-stages map.
-func (b *writer) versionsOf(ctx context.Context, id string) (map[string][]string, error) {
-	versions := map[string][]string{}
-	it := b.client.ListSecretVersions(ctx, &secretmanagerpb.ListSecretVersionsRequest{Parent: id})
-	for {
-		v, err := it.Next()
-		if errors.Is(err, iterator.Done) {
-			break
-		}
-		if err != nil {
-			return nil, err
-		}
-		number := v.GetName()[strings.LastIndex(v.GetName(), "/")+1:]
-		versions[number] = []string{v.GetState().String()}
-	}
-	return versions, nil
-}
-
 // Set adds value as the secret's new latest version.
 func (b *writer) Set(ctx context.Context, id, value string) error {
 	return b.addVersion(ctx, id, value)
@@ -741,10 +717,10 @@ func (b *writer) updateAnnotations(ctx context.Context, id string, held secretst
 	return err
 }
 
-// Delete sets the secret's expire_time recoveryWindowDays from now, the moment Secret Manager
-// deletes it for good, and answers that moment.
+// Delete sets the secret's expire_time secretstore.RecoveryWindowDays from now, the moment Secret
+// Manager deletes it for good, and answers that moment.
 func (b *writer) Delete(ctx context.Context, id string) (time.Time, error) {
-	expire := time.Now().UTC().Add(time.Duration(recoveryWindowDays) * 24 * time.Hour)
+	expire := time.Now().UTC().Add(time.Duration(secretstore.RecoveryWindowDays) * 24 * time.Hour)
 	_, err := b.client.UpdateSecret(ctx, &secretmanagerpb.UpdateSecretRequest{
 		Secret: &secretmanagerpb.Secret{
 			Name:       id,

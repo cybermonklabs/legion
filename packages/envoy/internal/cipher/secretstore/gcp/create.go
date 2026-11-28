@@ -138,7 +138,7 @@ func (n *newSecret) settleLostCreate(ctx context.Context) (secretstore.DiscardOu
 func (b *writer) countVersions(ctx context.Context, id string) (int, error) {
 	ctx, cancel := secretstore.WithCallDeadline(ctx)
 	defer cancel()
-	versions, err := b.versionsOf(ctx, id)
+	versions, err := b.versionStates(ctx, id)
 	return len(versions), err
 }
 

@@ -50,10 +50,6 @@ var (
 	_ STSAPI    = (*sts.Client)(nil)
 )
 
-// recoveryWindowDays is the recovery window Delete schedules every deletion with, 30 days: the
-// longest Secrets Manager allows, during which Restore brings the secret back.
-const recoveryWindowDays = 30
-
 // writerSettings are the broker's settings the writer reads: the prefix, this store's fields of
 // GET /v1/settings (SettingsFields), and how a field prints in a message (answer,
 // secretstore.Settings.Words).
@@ -406,7 +402,7 @@ func (b *writer) readBack(ctx context.Context, id string, check secretstore.TagC
 // moment that window ends, DeleteSecret's own DeletionDate.
 func (b *writer) Delete(ctx context.Context, id string) (time.Time, error) {
 	out, err := b.sm.DeleteSecret(ctx, &secretsmanager.DeleteSecretInput{
-		SecretId: aws.String(id), RecoveryWindowInDays: aws.Int64(recoveryWindowDays),
+		SecretId: aws.String(id), RecoveryWindowInDays: aws.Int64(secretstore.RecoveryWindowDays),
 	})
 	if err != nil {
 		return time.Time{}, err
