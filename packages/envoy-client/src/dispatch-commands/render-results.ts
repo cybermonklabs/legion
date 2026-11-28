@@ -6,6 +6,7 @@ import type {
   CheckPassStands,
   CheckResult,
   IssueCheckResults,
+  PassStandsSubject,
 } from "@legion/contracts";
 import { actorText } from "../actor-text";
 import { leftOutAt, orLeftOut } from "./as-of";
@@ -261,16 +262,57 @@ function resultLines(
   return [...lines, ...readingLines(result, brief)];
 }
 
+/** A head a check CI proves was read at, as GitHub names its pull request (`owner/repo#8`) where
+ *  Dispatch names the repository of the read, and as a result's line names the place otherwise. */
+function headName(subject: PassStandsSubject): string {
+  const { basis, ci } = subject;
+  if (basis.kind !== "pull_request" || basis.pull_request === undefined) return basisPlace(basis);
+  return ci?.repo === undefined
+    ? pullRequestName(basis, basis.pull_request)
+    : `${ci.repo}#${basis.pull_request}`;
+}
+
+/** Each compared head of a check CI proves that holds no pass, as its run's case there, its own
+ *  commit and its pull request (`absent at <sha> (owner/repo#8)`): the heads that keep a pass from
+ *  standing. A server that sends no `subjects` names none. */
+function headsWithoutPass(pass: CheckPassStands | undefined): string[] {
+  if (pass === undefined || pass.answer === "yes") return [];
+  return (pass.subjects ?? [])
+    .filter((subject) => subject.answer !== "yes")
+    .map((subject) => {
+      const outcome = subject.ci?.case ?? subject.reason ?? "no result";
+      const commit = subject.ci?.commit ?? subject.basis.commit ?? "an unnamed commit";
+      return `${outcome} at ${commit} (${headName(subject)})`;
+    });
+}
+
+/** The case of the run that derived `result`, read at the result's own head. `ci` is the read at
+ *  the newest head alone, and pass_stands carries the read at each head, each naming the result it
+ *  derived. A server that names no commit in `ci` read one head, so its case is the result's. */
+function derivedCase(check: CheckBlock, ci: CheckCI, result: CheckResult): string | undefined {
+  const reads = [ci, ...(check.pass_stands?.subjects ?? []).map((subject) => subject.ci)];
+  const own = reads.find((read) => read?.result === result.id);
+  if (own !== undefined) return own.case;
+  return ci.commit === undefined || ci.commit === result.commit_sha ? ci.case : undefined;
+}
+
 /** A check CI proves, which Dispatch marks with `ci`: no role records its result, so the check and
  *  its one result read as one line. A derived result names its verdict, its commit, the producer
- *  `ci`, the run and the conclusion that decided it, and where that commit stands, as a recorded
+ *  `ci`, the run and its conclusion at that commit, and where that commit stands, as a recorded
  *  result's line says it; a check the run did not decide says why, in the sentence Dispatch wrote.
  *  The check's words end the line. Whether a pass stands follows, from the same `pass_stands` and
- *  in the same words as a recorded check's head line, so the gate reads both kinds alike. The
+ *  in the same words as a recorded check's head line, so the gate reads both kinds alike, and
+ *  where it does not stand it names each head that holds no pass (headsWithoutPass): `ci` is the
+ *  newest head's read alone, so a check read at two heads can pass at one and not the other. The
  *  pull-request body line Dispatch wrote for the check follows, which the implementer copies, and
  *  then the run's reading: its conclusion, output and URL. */
 function ciCheckLines(check: CheckBlock, ci: CheckCI, brief: boolean): string[] {
-  const passStandsLine = `  ${passStandsText(check.pass_stands)}.`;
+  const blocking = headsWithoutPass(check.pass_stands);
+  const why =
+    blocking.length === 0
+      ? ""
+      : `, as ${blocking.length === 1 ? "this head has" : "these heads have"} no pass: ${blocking.join(", ")}`;
+  const passStandsLine = `  ${passStandsText(check.pass_stands)}${why}.`;
   const pullRequestLine = `  Pull request line: ${ci.line}`;
   const derived = check.results?.[0];
   if (derived === undefined) {
@@ -281,8 +323,10 @@ function ciCheckLines(check: CheckBlock, ci: CheckCI, brief: boolean): string[] 
     ];
   }
   const stands = commitStandsText(derived.commit_stands, undefined);
+  const outcome = derivedCase(check, ci, derived);
+  const runText = outcome === undefined ? `CI run ${ci.run}` : `CI run ${ci.run}, ${outcome}`;
   return [
-    `- ${check.block_id} (${check.when}): ${derived.verdict} at ${derived.commit_sha} by ${derived.role} (CI run ${ci.run}, ${ci.case}), ${stands.charAt(0).toLowerCase()}${stands.slice(1)}. ${check.text}`,
+    `- ${check.block_id} (${check.when}): ${derived.verdict} at ${derived.commit_sha} by ${derived.role} (${runText}), ${stands.charAt(0).toLowerCase()}${stands.slice(1)}. ${check.text}`,
     passStandsLine,
     pullRequestLine,
     ...readingLines(derived, brief, "  "),
