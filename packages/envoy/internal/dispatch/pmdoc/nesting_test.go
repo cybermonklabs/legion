@@ -360,6 +360,40 @@ func TestParseRefusesAMebibyteOfQuotesInBoundedTime(t *testing.T) {
 	}
 }
 
+// Emphasis and strong nested one inside another (nestedEmphasis), to the bound, are read by every
+// reader of caller markdown, a document write's among them (upload: ParseForWrite, whose parse
+// ParseWritten is), and one level past it are refused at their line, naming the bound.
+func TestNestedEmphasisAndStrongAreReadAtTheBoundAndRefusedOnePastIt(t *testing.T) {
+	for _, reader := range inlineMarkReaders() {
+		t.Run(reader.name, func(t *testing.T) {
+			for _, marker := range []string{"*", "**"} {
+				if _, err := reader.parse(nestedEmphasis(marker, expectedMaxInlineNesting)); err != nil {
+					t.Errorf("%q nested %d deep: %v, want it read", marker, expectedMaxInlineNesting, err)
+				}
+				if _, err := reader.parse(nestedEmphasis(marker, expectedMaxInlineNesting+1)); !refusedForInlineNesting(err) {
+					t.Errorf("%q nested %d deep: %v, want ErrSchema saying %q", marker, expectedMaxInlineNesting+1, err, inlineNestingRefusal)
+				}
+			}
+		})
+	}
+}
+
+// nestedEmphasis is emphasis nested depth deep, written with marker (`*` for emphasis, `**` for
+// strong): depth openers `<marker>a `, then `b`, then depth closers ` c<marker>`, each opener and
+// each closer a run of its own.
+func nestedEmphasis(marker string, depth int) string {
+	return strings.Repeat(marker+"a ", depth) + "b" + strings.Repeat(" c"+marker, depth)
+}
+
+// inlineNestingRefusal is what the refusal of a one-line body nested past the inline bound says.
+var inlineNestingRefusal = fmt.Sprintf("line 1 starts text nested inside more than %d inline marks", expectedMaxInlineNesting)
+
+// refusedForInlineNesting reports whether err refuses a one-line body for its inline marks nested
+// past the bound.
+func refusedForInlineNesting(err error) bool {
+	return errors.Is(err, ErrSchema) && strings.Contains(err.Error(), inlineNestingRefusal)
+}
+
 // A tree from any source is outside the schema when a node stands more than 1,000 levels below the
 // document. The CRDT chains below use the same Yjs element insertion a crafted browser client can
 // send, not Update, because Update validates the server-authored tree before it writes it.
