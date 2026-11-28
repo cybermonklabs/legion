@@ -125,8 +125,8 @@ func (r *hourRig) client() *bus.Client { return r.listeners[0].harness.client }
 const hourSweepInterval = 200 * time.Millisecond
 
 // startSweeps starts each listener's sweep of the kept lanes, the loop startKeptRoleSweep runs over
-// its pool of roleKeepSweepHandovers slots, at hourSweepInterval and phase zero, so each pass falls
-// on a whole interval of the clock and the first within one interval of the start (untilPhase). It
+// a state of its own (newKeptRoleSweep), at hourSweepInterval and phase zero, so each pass falls on
+// a whole interval of the clock and the first within one interval of the start (untilPhase). It
 // counts each pass whose scan of the lanes has ended (sweepKeptRoleLanes returned), and stops both
 // when the test ends, waiting for the pass each loop has in flight. A count does not wait for the
 // handovers a pass started: a handover runs on, under roleKeepHandoverWindow (10 minutes), for as
@@ -137,10 +137,10 @@ func (r *hourRig) startSweeps() {
 	ctx, cancel := context.WithCancel(context.Background())
 	var loops []<-chan struct{}
 	for _, l := range r.listeners {
-		cfg, slots, passes := l.cfg, make(chan struct{}, roleKeepSweepHandovers), &l.sweepPasses
+		cfg, sweep, passes := l.cfg, newKeptRoleSweep(), &l.sweepPasses
 		l.sweepStarted = true
 		loops = append(loops, startSweep(ctx, hourSweepInterval, 0, func(ctx context.Context) {
-			sweepKeptRoleLanes(ctx, cfg, slots)
+			sweepKeptRoleLanes(ctx, cfg, sweep)
 			passes.Add(1)
 		}))
 	}

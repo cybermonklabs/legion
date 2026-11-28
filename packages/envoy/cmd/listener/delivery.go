@@ -116,6 +116,17 @@ type listenerDeliveryHandlerConfig struct {
 	// roleKeptUndecodable counts the kept copies a walk ended because no read can decode them
 	// (envoy_role_kept_undecodable_total, judgeKeptRoleCopy).
 	roleKeptUndecodable *metrics.Counter
+	// roleKeptSweepWalked counts the kept copies the kept-role sweep's walks read
+	// (envoy_role_kept_sweep_walked_total, walkKeptCopies), one stream read each: every copy from
+	// where the sweep's last completed pass left off to the stream's end, so a reading that climbs
+	// by many each pass says that pass walked far behind the stream's end.
+	roleKeptSweepWalked *metrics.Counter
+	// roleKeptSweepHoldAge is the age, in seconds, of the kept copy the sweep's next walk starts at
+	// because a lane the sweep cannot say is finished holds it there
+	// (envoy_role_kept_sweep_hold_age_seconds, keptRoleSweep.advance), 0 when no copy holds the walk;
+	// a pass sets it once it has completed. A copy waiting inside its hour holds it for up to that
+	// hour and one interval, so a reading past two hours is a lane no handover ends.
+	roleKeptSweepHoldAge *metrics.Gauge
 	// takeoverFaults holds the takeover copy's test seams (takeoverFaultSet), shared by every copy
 	// of this configuration - its routes, relays and sweep - and nil in main.go, which forces no
 	// fault.

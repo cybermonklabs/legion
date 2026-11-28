@@ -626,7 +626,21 @@ restart, a rolling deploy - is picked up by a sweep every five minutes, which ha
 that holds copies after its cursor, whether the role has a live holder, a holder that is not live
 or no claim at all. Each listener sweeps at a phase of its own in each five minutes of the clock,
 read from a hash of its host name (in Kubernetes, the pod's name), so its first sweep comes within
-five minutes of its start and two listeners started together do not sweep together. A walk that
+five minutes of its start and two listeners started together do not sweep together. A sweep's
+pass walks the kept copies of every role from where its last completed pass left off to the
+stream's end, one stored-message read each, and reads the head and cursor of each lane it finds
+there. Only the stream's leader answers such a read, and each read loads the file-store block that
+holds its message, so a pass that read every lane's head wherever in the stream's 72 hours it lay
+loaded about the whole stream into the leader's memory. Its next pass starts at the oldest copy it
+found that its lane's cursor has not passed, or whose lane head it could not read, and past the
+last copy it walked when there is none; a copy waiting inside its hour keeps the walk about an hour
+and one interval behind the stream's end. The first pass of a listener process walks every kept
+copy the stream holds, and so does a pass that reads a stream identity other than the last
+(`envoy_stream_id`), since a stream created again numbers its messages from 1.
+`envoy_role_kept_sweep_walked_total` counts the copies the walks read, and
+`envoy_role_kept_sweep_hold_age_seconds` is the age of the copy the next walk starts at, 0 when none
+holds it back; a pass held at a copy two hours old or older names the role whose lane holds it at
+WARN (`listener kept role sweep's walk is held back at a copy two hours old or older`). A walk that
 finds no live holder ends each copy whose hour ended and stops at the first copy inside its hour,
 which waits for the role's next live holder. The walk and the handover, the sweep's included, read
 who holds the role from its claim record in the role bucket, never from the listener's copy of the

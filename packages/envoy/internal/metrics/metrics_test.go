@@ -51,6 +51,18 @@ func TestAnOptionalGaugeWritesNoSampleWhenItsFunctionReportsNone(t *testing.T) {
 	}
 }
 
+// A nil gauge, a field a test's handler config leaves unset, takes a set and stores nothing, as a
+// nil counter takes an add; a registered gauge's set is its next scrape's sample.
+func TestANilGaugeTakesASetAndStoresNothing(t *testing.T) {
+	var unset *Gauge
+	unset.Set(7)
+	r := New()
+	r.NewGauge("envoy_test_held", "Seconds the test holds").Set(7)
+	if body := scrape(t, r); !strings.Contains(body, "\nenvoy_test_held 7\n") {
+		t.Fatalf("scrape of a gauge set to 7 lacks the sample 7:\n%s", body)
+	}
+}
+
 // A gauge set writes, at each scrape, one sample for each series its function answers then, in
 // the order of their label text whatever order the function answered them in, and nothing for a
 // series it has stopped answering: a series leaves the scrape with no call to delete it. An empty

@@ -1,0 +1,23 @@
+kind: Fixed
+body: |-
+    The listener's kept-role sweep no longer reads the newest copy and the cursor of every kept role
+    lane on the stream every five minutes. Only the stream's leader answers those reads, and each one
+    loads the 8 MiB file-store block that holds its message; the lanes' newest copies lie all over
+    the stream's 72 hours, so each pass of each shared listener loaded about every block of the
+    stream into the leader's memory. On a stream the size of the deployment's (3.35 GB, about 2,300
+    lanes) one pass allocated 3,535 MiB and touched 398 of 399 blocks, and the deployment's leader
+    held 1.1 to 2.7 GiB more memory than the other servers. A pass now walks the kept copies from
+    where its last completed pass left off to the stream's end (`next_by_subj` on
+    `notifications.envoy.kept.role.>`) and reads the head and cursor of the lanes it finds there
+    alone; its next pass starts at the oldest copy it found that its lane's cursor has not passed or
+    whose lane head it could not read, so a copy that waits inside its hour keeps the walk about an
+    hour behind the stream's end, and every copy still ends at the end of its hour. A walk of the
+    last 70 minutes of kept copies on that stream allocated 54 MiB and touched 6 blocks. The first
+    pass of a listener process walks every kept copy, and so does a pass after the stream was created
+    again (`envoy_stream_id`). `envoy_role_kept_sweep_walked_total` counts the copies the walks read,
+    `envoy_role_kept_sweep_hold_age_seconds` is the age of the copy the next walk starts at (0 when
+    none holds it), and a pass held at a copy two hours old or older names the role at WARN.
+    `bus.Client.KeptRoleLanes`, the sweep's old read, is removed.
+time: 2026-11-28T22:39:52Z
+custom:
+    Issue: kept-sweep-window

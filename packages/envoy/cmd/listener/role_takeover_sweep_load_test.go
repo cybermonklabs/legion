@@ -32,11 +32,15 @@ type takeoverWire struct {
 // takeoverReads is what a listener's connection sent between two marks: previous, the
 // stored-message reads of an agent subject from a sequence on, which only a takeover pass makes of
 // a previous holder's subject; records, the reads of a takeover record's newest message
-// (bus.Client.TakeoverRecords); consumers, the reads of a session consumer's info, the grant's
-// probe among them (bus.SessionConsumers.ProbeConsumerCalls); and all, every JetStream API request
-// of the account, some another connection's.
+// (bus.Client.TakeoverRecords); walks, the reads of the next kept copy of any role
+// (bus.KeptRoleSubject(">")), which only the sweep's walk sends; heads, by role, the reads of the
+// newest message on a role's kept lane or on its drain cursor (readKeptLaneHead), which the sweep
+// and every pass of a handover alike send; consumers, the reads of a session consumer's info, the
+// grant's probe among them (bus.SessionConsumers.ProbeConsumerCalls); and all, every JetStream API
+// request of the account, some another connection's.
 type takeoverReads struct {
-	previous, records, consumers, all int
+	previous, records, walks, consumers, all int
+	heads                                    map[string]int
 }
 
 func watchTakeoverWire(t *testing.T, url string) *takeoverWire {
@@ -73,7 +77,7 @@ func (w *takeoverWire) countAfter(publishMark func() error) takeoverReads {
 	if err := publishMark(); err != nil {
 		w.t.Fatalf("publish the wire mark: %v", err)
 	}
-	var reads takeoverReads
+	reads := takeoverReads{heads: map[string]int{}}
 	for {
 		select {
 		case msg := <-w.messages:
@@ -101,6 +105,14 @@ func (w *takeoverWire) countAfter(publishMark func() error) takeoverReads {
 				reads.previous++
 			case strings.HasPrefix(read.Last, bus.TakeoverSubjectPrefix):
 				reads.records++
+			case read.Next == bus.KeptRoleSubject(">"):
+				reads.walks++
+			default:
+				for _, prefix := range []string{bus.KeptRoleSubjectPrefix, bus.KeptRoleCursorSubject("")} {
+					if role, found := strings.CutPrefix(read.Last, prefix); found {
+						reads.heads[role]++
+					}
+				}
 			}
 		case <-time.After(30 * time.Second):
 			w.t.Fatal("the wire mark did not come back within 30 s")

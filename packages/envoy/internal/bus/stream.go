@@ -316,9 +316,9 @@ const ConnectionProbeHeader = "Envoy-Probe"
 // (StreamSubjects).
 const KeptTopicPrefix = NotificationTopicPrefix + "envoy.kept."
 
-// KeptRoleSubjectPrefix begins the kept lane of every role (KeptRoleSubject): what a reader of all
-// of them filters the stream's subjects on and reads each role's own token back out of
-// (Client.KeptRoleLanes).
+// KeptRoleSubjectPrefix begins the kept lane of every role (KeptRoleSubject): the listener's
+// kept-role sweep walks every role's copies through KeptRoleSubject(">") and reads each copy's role
+// back out of its subject after this prefix (cmd/listener/role_keep_sweep.go, walkKeptCopies).
 const KeptRoleSubjectPrefix = KeptTopicPrefix + "role."
 
 // KeptRoleSubject is the kept lane of role: the role messages the listener could not deliver, each

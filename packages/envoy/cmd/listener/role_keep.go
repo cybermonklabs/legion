@@ -1166,7 +1166,8 @@ type keptLaneHead struct {
 // readKeptLaneHead reads role's kept lane and its drain cursor: the one pair of reads a pass of
 // the handover makes of that lane, which answers "anything left on it?" and carries the cursor
 // to the walk the pass starts (handOverKeptRole, walkKeptRole), and the pair the sweep makes to
-// decide whether a lane is worth a handover at all (sweepKeptRoleLanes).
+// decide whether a lane is worth a handover at all and where its next walk of the kept copies
+// starts (sweepKeptRoleLanes, laneHasCopiesLeft).
 //
 // The lane is read first, and a role nothing was ever kept for ends here, on one stream read
 // rather than two (nats.ErrMsgNotFound): the cursor says nothing a lane with no message can act

@@ -440,16 +440,36 @@ func TestAHandoverResolvesTheHolderOfAWalkAfterThePauseBeforeIt(t *testing.T) {
 	}
 }
 
-// sweepOnce makes one pass of the kept-role sweep over cfg, as the sweep's loop makes each
-// (startKeptRoleSweep), and returns once every handover the pass started has ended, with the wake
-// report it raises: it takes back every slot of the pass's pool, which a handover the sweep
-// started gives back as its last act, after its walks, after the role's guard it gives back
-// before the wake read, and after that wake read and the report it raises (sweepKeptRoleLanes).
+// sweepOnce makes one pass of the kept-role sweep over cfg, as the first pass of a sweep's loop
+// (startKeptRoleSweep), which walks every kept copy the stream holds, and returns once every
+// handover the pass started has ended, with the wake report it raises (sweepPassEnded).
 func sweepOnce(ctx context.Context, cfg listenerDeliveryHandlerConfig) {
-	slots := make(chan struct{}, roleKeepSweepHandovers)
-	sweepKeptRoleLanes(ctx, cfg, slots)
+	sweepPassEnded(ctx, cfg, newKeptRoleSweep())
+}
+
+// sweepAgain makes one more pass of sweep, one sweep loop's state (newKeptRoleSweep), over cfg
+// within two minutes, as that loop makes each of its passes, walking from where the last pass of
+// that loop that completed left off, and returns once every handover the pass started has ended
+// (sweepPassEnded).
+func sweepAgain(t *testing.T, cfg listenerDeliveryHandlerConfig, sweep *keptRoleSweep) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	sweepPassEnded(ctx, cfg, sweep)
+}
+
+// sweepPassEnded makes one pass of sweep over cfg and returns once every handover the pass started
+// has ended, with the wake report it raises: it takes back every slot of the sweep's pool, which a
+// handover the sweep started gives back as its last act, after its walks, after the role's guard it
+// gives back before the wake read, and after that wake read and the report it raises
+// (sweepKeptRoleLanes). It then gives the slots back, for the loop's next pass.
+func sweepPassEnded(ctx context.Context, cfg listenerDeliveryHandlerConfig, sweep *keptRoleSweep) {
+	sweepKeptRoleLanes(ctx, cfg, sweep)
 	for range roleKeepSweepHandovers {
-		slots <- struct{}{}
+		sweep.slots <- struct{}{}
+	}
+	for range roleKeepSweepHandovers {
+		<-sweep.slots
 	}
 }
 
