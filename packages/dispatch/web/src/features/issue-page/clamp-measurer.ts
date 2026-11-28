@@ -81,8 +81,9 @@ interface Watched {
  * `ResizeObserver`). Words that come near are measured in the next batch; words that go away
  * keep the cut they last had.
  *
- * The page's typeface arrives after the first frame (`font-display: swap`, one `loadingdone`
- * listener), and words laid out again in it can cross the sixth line where the fallback's did
+ * The page's typeface can arrive after the first frame, within the short block period of its
+ * `font-display: optional` (`styles.css`; one `loadingdone` listener), and words laid out
+ * again in it can cross the sixth line where the fallback's did
  * not, or hold back another count of words. So its arrival marks stale every row whose cut was
  * measured before it, near or far, and no row keeps a cut measured on the fallback face: a
  * stale row outside the view is measured in the next batch, wherever it is laid out, and a

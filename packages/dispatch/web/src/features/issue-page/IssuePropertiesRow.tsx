@@ -505,8 +505,9 @@ export function ChildrenProgress({
  * around it as it did then and the count names every chip left out. That reading is taken in
  * the commit that lays the chips out whenever the labels change, again on the next frame
  * whenever the line's width does, and again whenever the document's fonts finish loading: the
- * typeface can arrive after the first reading (`font-display: swap`) and widen the chips while
- * the line keeps its width. The frame between draws the last reading's chips at the new
+ * typeface can arrive after the first reading, within the short block period of its
+ * `font-display: optional` (`styles.css`), and widen the chips while the line keeps its
+ * width. The frame between draws the last reading's chips at the new
  * widths: the box wraps and draws its first line only, so a chip that no longer fits goes onto a
  * line the box clips away rather than past its edge, and each frame draws a chip whole or not
  * at all.
