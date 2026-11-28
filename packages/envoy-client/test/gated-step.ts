@@ -9,6 +9,9 @@ import type { CIResultsStack, JobRun, StoredResult } from "./ci-results-stack";
 // and its second. Row (b) of that suite ends the run's result grant there, and its control leaves
 // the grant live. Test-only: nothing outside this package's tests imports it.
 
+/** The gate in front of each call of the step's CLI (gated-cli.ts, beside this file): the first
+ *  call runs at once, and each later one waits for the row's `release`. */
+const GATED_CLI = join(import.meta.dir, "gated-cli.ts");
 /** The line every refusal of either port of a broker is logged as (answer.RefusalMessage). */
 const REFUSAL_LINE = "broker: answer refused";
 /** What the CLI says when the airlock's proxy refuses its CONNECT with 407: the `said` of the line
@@ -51,8 +54,6 @@ export interface GatedSuite {
   /** The spec files of the four checks, and those checks in the order the step calls them. */
   readonly SPEC_FOUR: string;
   readonly FOUR: readonly string[];
-  /** test/gated-cli.ts, the gate in front of each call. */
-  readonly GATED_CLI: string;
   readonly running: () => CIResultsStack;
   readonly checkoutOf: (name: string, spec: string) => Checkout;
   readonly jobOf: (checkout: Checkout, checkRunId: number) => JobRun;
@@ -71,7 +72,6 @@ export function gatedStepOf({
   work,
   SPEC_FOUR,
   FOUR,
-  GATED_CLI,
   running,
   checkoutOf,
   jobOf,

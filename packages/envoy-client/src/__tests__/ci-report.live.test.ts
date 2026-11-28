@@ -69,9 +69,6 @@ const SPEC_WITHOUT_SECOND = join(FIXTURES, "spec-without-the-second-check");
 const SPEC_FOUR = join(FIXTURES, "spec-four-checks");
 /** The four checks of SPEC_FOUR, in the order the step calls them: the order of their ids. */
 const FOUR = ["probe-a-passes", "probe-b-passes", "probe-c-passes", "probe-d-passes"] as const;
-/** The gate in front of each call of the step's CLI (test/gated-cli.ts): the first call runs at
- *  once, and each later one waits for the row's `release`. */
-const GATED_CLI = join(import.meta.dir, "..", "..", "test", "gated-cli.ts");
 /** The guard of each row that gates its calls: Bun's kill of the row (`test`'s third argument)
  *  and the deadline of its waits (`useRowGuard`). The row-deadline preload, which the stall job's
  *  command loads, counts that deadline from the row's start, so it ends the wait for the stack's
@@ -821,7 +818,6 @@ describe.skipIf(!dispatchStackEnabled)(
       work,
       SPEC_FOUR,
       FOUR,
-      GATED_CLI,
       running,
       checkoutOf,
       jobOf,
