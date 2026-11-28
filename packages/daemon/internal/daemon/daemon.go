@@ -44,7 +44,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
-	"github.com/sjawhar/legion/daemon/internal/natsauth"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/omplaunch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -346,6 +345,21 @@ type overrides struct {
 	// experiments, and an experiment that sets how an issue is done draws for each issue (config's
 	// checkExperimentPlans).
 	experimentSource func(uint64) (uint64, error)
+	// totalsRead runs once each fact's read of its agents' totals has made its reads, before the
+	// fact's transaction, on the fact's own goroutine (workflowRuntime.readTotals). It is given the
+	// agents read and the reads that gave totals. nil, in production, is nothing. It is the seam a
+	// test holds a fact at between its read and its transaction.
+	totalsRead func(agents []claim.Token, reads workflow.FactReads)
+	// totalsClock is the clock of each read of an agent's totals: it bounds the read at
+	// streamDrainBound and stamps when each answer came. nil is clock, the machines' own. A test
+	// gives it a clock of its own, whose bound it fires.
+	totalsClock supervise.Clock
+	// taskConfirmedApplied runs once the fact that a role's agent took its work has been applied, on
+	// that fact's own goroutine (workflowRuntime.taskConfirmed). It names the claim, the delivery
+	// the turn confirmed ("" for a claim that held none), and the error the fact met, nil where it
+	// applied. nil, in production, is nothing. The fact reads its agents' totals first, so it is the
+	// seam a test waits on before it holds those reads.
+	taskConfirmedApplied func(token claim.Token, delivery string, err error)
 }
 
 // Run is the daemon. It refuses what it cannot run on before it touches anything — the
@@ -575,6 +589,10 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		workflow.controllerFirstWake, workflow.idleTick, workflow.mergeStateRetry, workflow.entrySweep = o.controllerFirstWake, o.idleTick, o.mergeStateRetry, o.entrySweep
 		workflow.outboxSweep = o.outboxSweep
 		workflow.catchUpRetryDelay = o.catchUpRetry
+		// The reads of the agents' totals before each fact run on their own clock, and a test's
+		// seams see them and each confirmation of a task. Nothing applies a fact before this line.
+		workflow.totalsClock, workflow.totalsRead = plan.totalsClock, o.totalsRead
+		workflow.taskConfirmedApplied = o.taskConfirmedApplied
 		workflow.afterConversionStep = o.afterConversionStep
 		// The first boot on this release converts what the release before stored (decision 21 of
 		// dispatch://INFRA-4730): its steps that read the store alone run here, once the store has
@@ -780,8 +798,12 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		// listing misses (a move published while it is read) the consumer delivers. Both wait out
 		// an unreachable dependency on ctx, not the bounded boot budget just spent on everything
 		// before them, through the same bootprobe.Run mechanism the Apps' key proof uses, here
-		// with Attempts left at its unbounded zero. natsauth.Unreachable and dispatch.Unreachable each
-		// judge their own dependency; their own docs are the record of what each one waits on and
+		// with Attempts left at its unbounded zero. Each judges its own dependency, and package
+		// daemon derives neither decision itself: the NATS connect's is the resolved credential's
+		// own (plan.nats.credential, natsauth.Credential.WaitsOut), which waits out a NATS not
+		// reachable yet for every credential (natsauth.Unreachable) and, for the service token
+		// alone, a refusal of the NATS auth service too (natsauth.Refused), and the listing's is
+		// dispatch.Unreachable; their own docs are the record of what each one waits on and
 		// what it still refuses loud. reconcile's own Postgres transaction is judged by neither: a
 		// design choice, not an inability to tell its failures apart from NATS's or Dispatch's — the
 		// start judges a Postgres it cannot reach earlier, where it opens the store: it tries again
@@ -807,7 +829,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 			err = bootprobe.Run(probing, "connect Envoy NATS", readinessRetry, log,
 				readinessAttempt(func(attempt context.Context) error {
 					return workflow.connect(attempt, cfg, plan.nats)
-				}, bootTimeout, natsauth.Unreachable))
+				}, bootTimeout, plan.nats.credential.WaitsOut))
 		}
 		// Every boot fills the copy of Dispatch's issues from a listing of the project before its
 		// first decision (R16 of dispatch://INFRA-3320): the reconcile writes the listing's rows
@@ -1494,6 +1516,9 @@ type plan struct {
 	beforeDecision func(claim.Token, supervise.Event)
 	// streamListen is overrides.streamListen; nil binds the worker stream's address.
 	streamListen func(network, address string) (net.Listener, error)
+	// totalsClock is overrides.totalsClock, and clock where that is nil: the clock of each read of
+	// an agent's totals (workflowRuntime.readTotals).
+	totalsClock supervise.Clock
 }
 
 // appOwners is, for a daemon of runtimeName, the owner accounts the addressing of every launch
@@ -1614,6 +1639,10 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (plan, error) {
 	if clock == nil {
 		clock = supervise.RealClock{}
 	}
+	totalsClock := o.totalsClock
+	if totalsClock == nil {
+		totalsClock = clock
+	}
 	orphanSweep := o.orphanSweep
 	if orphanSweep == 0 {
 		orphanSweep = orphanSweepInterval
@@ -1643,6 +1672,7 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (plan, error) {
 		holdOutbox: o.holdOutbox, statusRowChecked: o.statusRowChecked, statusRowRead: o.statusRowRead,
 		gateRegistrationRead: o.gateRegistrationRead, dropConsumedEvent: o.dropConsumedEvent,
 		streamWaitBegan: o.streamWaitBegan, beforeDecision: o.beforeDecision, streamListen: o.streamListen,
+		totalsClock: totalsClock,
 	}
 	if cfg.Runtime.Name == "kubernetes" {
 		err = prepareSandbox(cfg, o, reads.sandbox, &p)
@@ -2337,7 +2367,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 			stateDir: cfg.StateDir, project: p.project, instructions: p.instructions, copies: p.instructionsCopies, secrets: p.secrets, prompts: p.prompts,
 			identity: p.identity, knownIdentity: p.knownIdentity, repository: p.launchRepository, owner: p.owner, log: log,
 			appOwners:   p.appOwners(cfg.Runtime.Name),
-			designSteps: cfg.Gates.Steps(), productionCheck: cfg.Projects[cfg.Project].ProductionCheck, slackChannels: cfg.Projects[cfg.Project].SlackChannels,
+			designSteps: cfg.Gates.Steps(), productionCheck: cfg.Projects[cfg.Project].ProductionCheck, slackChannels: cfg.Projects[cfg.Project].SlackChannels, watchedWorkflows: cfg.Projects[cfg.Project].WatchedWorkflows,
 			runtimeName: cfg.Runtime.Name, plugins: p.plugins,
 			commitIssueTrailerRepos: cfg.Projects[cfg.Project].CommitIssueTrailerRepos, same: p.repositories.same,
 			backend: cfg.BackendFor, hostWorkspaces: !rt.ProvisionsWorkspaces(), ensureWorkspace: p.ensureWorkspace,
@@ -3427,6 +3457,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		OperatorToken:      p.operatorToken,
 		Controller:         st,
 		Steps:              cfg.Gates.Steps(),
+		WatchedWorkflows:   cfg.Projects[cfg.Project].WatchedWorkflows,
 		ControllerLaunched: keeper != nil,
 		PluginRelaunchable: p.pluginRelaunchable,
 		NoPluginInstall:    func(c supervise.Claim) bool { return noPluginInstall(cfg, c) },

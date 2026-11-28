@@ -139,8 +139,10 @@ func seedOwedTree(t *testing.T, h *harness, first, size, links int) owedTree {
 			}
 			// The record names the Dispatch project its copy rows name, as the daemon records an
 			// issue, so a read of the copy's children of the asking issue finds the rest of the tree.
+			// Generation 1, the run admission starts an issue on: a claim serves a run of its issue,
+			// and one of generation 0, which no run has, owes nothing (record.PhaseOwed).
 			issue := record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root,
-				Project: testDispatchProject, Title: key, Phase: phase.Planning, Status: "in_progress"}
+				Project: testDispatchProject, Title: key, Phase: phase.Planning, Status: "in_progress", Generation: 1}
 			if parent != "" {
 				issue.Parent = &parent
 			}
