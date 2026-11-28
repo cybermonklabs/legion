@@ -748,7 +748,8 @@ func (s *publishSeam) assertTakenOver(t *testing.T, what string, held laneCopy, 
 // within its hour or dropped at its end, its sender gets one dead letter where it is owed one, and
 // every outcome is counted and logged once however many listeners and sweeps reach the copy. Each
 // row runs two listeners on a stream of its own, makes each pass of their sweeps itself where the
-// row sweeps (sweep, sweepTogether), and moves their clock rather than waiting an hour.
+// row sweeps (sweep, sweepTogether), or runs the sweep's loop on a fake clock it moves (row v), and
+// moves their clock rather than waiting an hour.
 func TestAKeptRoleCopyIsForwardedOrReturned(t *testing.T) {
 	t.Parallel()
 	t.Run("a a publish to a role with no claim is answered 202 with kept_until one hour after the keep", func(t *testing.T) {
@@ -1579,6 +1580,83 @@ func TestAKeptRoleCopyIsForwardedOrReturned(t *testing.T) {
 			if call.cursor.DeadLetter != "delivery_mode_unconfirmed" {
 				t.Fatalf("call %d of the dead letter's publish found the claim %+v, want its dead_letter to be delivery_mode_unconfirmed", i+1, call.cursor)
 			}
+		}
+	})
+
+	// The rows above make each pass of the sweeps themselves (sweepOnce). This one runs the sweep's
+	// loop as main.go starts it (startKeptRoleSweep): one pool of slots across its passes, and a
+	// pass at each instant of its phase in each interval, read and waited for on the listener's
+	// clock, a fake the row moves (driveClock). The row moves the fake to each instant only once
+	// the loop has armed it, and waits for that pass's effect before it moves on: the first pass,
+	// inside the copy's hour, walks the lane, leaves the copy on it and raises the role's wake
+	// report; the second, after the rig's clock has crossed the hour, drops the copy with its dead
+	// letter. A loop that returned after a pass arms no next instant, and the row fails there.
+	t.Run("v the sweep's loop passes again in each interval of the listener's clock and its second pass drops the copy its first left inside its hour", func(t *testing.T) {
+		t.Parallel()
+		rig := newHourRig(t)
+		const (
+			role   = "hour-swept-by-the-loop"
+			sender = "ses_hour_loop_sender"
+		)
+		first := rig.listeners[0]
+		clk := first.driveClock(t)
+		held := rig.keep(role, listenerCopy(role, sender, "a copy the sweep's loop reaches twice"))
+		interval := roleWakeInterval
+		phase := sweepPhase("hour-sweep-loop kept role sweep", interval)
+		ctx, cancel := context.WithCancel(rig.ctx)
+		done := startKeptRoleSweep(ctx, first.cfg, interval, phase)
+		t.Cleanup(func() {
+			cancel()
+			testwait.Receive(t, "the sweep's loop to return once its context ended", done)
+		})
+		// awaitArmed waits until the loop has armed its pass at at on the fake, and fails at once
+		// where the loop has returned instead.
+		awaitArmed := func(pass int, at time.Time) {
+			t.Helper()
+			armed := testwait.Until(t, fmt.Sprintf("the sweep's loop to arm its pass %d at %s on the listener's clock, or to return", pass, at), func() (bool, bool) {
+				select {
+				case <-done:
+					return false, true
+				default:
+				}
+				return true, slices.Contains(clk.Armed(), at)
+			})
+			if !armed {
+				t.Fatalf("the sweep's loop returned before it armed its pass %d at %s on the listener's clock (armed: %v): a loop that ends after a pass makes no other", pass, at, clk.Armed())
+			}
+		}
+
+		firstPass := clk.Now().Add(untilPhase(clk.Now(), interval, phase))
+		awaitArmed(1, firstPass)
+		clk.Set(firstPass)
+		testwait.Eventually(t, "the first pass's wake report of role "+role+", raised after its walk of the lane", func() bool {
+			return len(rig.sweptWakes(role)) == 1
+		})
+		if dropped, letters := rig.count(hourExpired), rig.deadLetters(sender, held.item.EventID); dropped != 0 || len(letters) != 0 {
+			t.Fatalf("inside the copy's hour, the first pass counted %d drops and stored %d dead letters, want none", dropped, len(letters))
+		}
+		if cursor := rig.cursor(role); cursor.Kept >= held.sequence {
+			t.Fatalf("after the first pass, role %s's cursor %+v is past the copy at %d, want the copy left on the lane inside its hour", role, cursor, held.sequence)
+		}
+
+		rig.moveClock(time.Hour + time.Minute)
+		secondPass := firstPass.Add(interval)
+		awaitArmed(2, secondPass)
+		clk.Set(secondPass)
+		rig.waitDeadLetter(held)
+		rig.waitPassed(role, held.sequence)
+		rig.waitReported(role, hourDeadLetterLine, 1)
+		awaitArmed(3, secondPass.Add(interval))
+		if dropped := rig.count(hourExpired); dropped != 1 {
+			t.Fatalf("envoy_role_kept_expired_total rose by %d, want one", dropped)
+		}
+		letters := rig.envelopesOn(contracts.LegacyAgentSubject(sender))
+		if len(letters) != 1 {
+			t.Fatalf("the sender's agent subject holds %d messages, want its one dead letter: %+v", len(letters), letters)
+		}
+		assertDeadLetterOf(t, letters[0], role, held, held.stored.Add(time.Hour), rig.now(), hourExpiryExplained)
+		if wakes := rig.sweptWakes(role); len(wakes) != 1 {
+			t.Fatalf("role %s's lane has raised wake reports %v, want the first pass's alone: the second found the copy past its hour", role, wakes)
 		}
 	})
 }

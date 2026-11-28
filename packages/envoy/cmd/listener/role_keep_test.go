@@ -339,10 +339,11 @@ func TestAPublishWithKeepFalseToAnUnheldRoleIsRefusedAndKeepsNothing(t *testing.
 // publishes again under the same id inProcessPause later, until an answer names the copy,
 // all inside its one window (storeKeptRoleCopy): a stream that refuses twice and then stores the
 // copy is a keep that kept it, under KeptMsgID each time, with its hour counted from the copy's
-// store time. A stream that refuses until the window has run out is a keep that failed, and the
-// lane holds nothing. No cluster gives the refusal on demand, so the keep is passed a publish that
-// answers it, which the keep takes in the stream's place. The pause is waited on the keep's clock
-// (cfg.clock), which the row that counts the pauses moves itself.
+// store time. A stream that refuses until the window has run out is a keep that published again
+// while its window was open and then failed, naming both, and the lane holds nothing. No cluster
+// gives the refusal on demand, so the keep is passed a publish that answers it, which the keep
+// takes in the stream's place. The pause is waited on the keep's clock (cfg.clock), which the rows
+// that count the pauses move themselves; the window that runs out runs on that clock too.
 func TestAKeepPublishesAgainWhileItsMessageIDIsStillInProcess(t *testing.T) {
 	t.Parallel()
 	const role = "kept-in-process"
@@ -414,14 +415,59 @@ func TestAKeepPublishesAgainWhileItsMessageIDIsStillInProcess(t *testing.T) {
 		t.Parallel()
 		harness := newListenerDeliveryHarness(t)
 		item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "kept-in-process-refused")
+		publishes := 0
+		refused := make(chan int, 8)
 		publish := func(context.Context, string, contracts.Envelope, string) (bus.StoredAck, error) {
+			publishes++
+			refused <- publishes
 			return bus.StoredAck{}, inProcess
 		}
-		// The keep's window has ended by the time its first publish is refused, so it publishes no
-		// more and fails naming both.
-		ctx, cancel := context.WithDeadline(context.Background(), time.Now())
+		clk := clocktest.New(time.Now())
+		cfg := harness.config
+		cfg.clock = clk
+		// The keep's window is on its clock, and ends inside its fourth pause: three pauses and a
+		// half of inProcessPause, as a window of four pauses ended inside the fourth on the wall
+		// clock, where each publish takes time too. The fake ends a pause and a window due at one
+		// moment in either order, so the window ends half a pause before the fourth pause would.
+		window := 4*inProcessPause - inProcessPause/2
+		end := clk.Now().Add(window)
+		ctx, cancel := clk.WithTimeout(testwait.Context(t), window)
 		defer cancel()
-		if _, err := storeKeptRoleCopy(ctx, harness.config, role, item, publish); !errors.Is(err, bus.ErrDuplicateInProcess) || !errors.Is(err, context.DeadlineExceeded) {
+		done := make(chan error, 1)
+		go func() {
+			_, err := storeKeptRoleCopy(ctx, cfg, role, item, publish)
+			done <- err
+		}()
+		// Each refusal is followed by a pause on the keep's clock while its window is open. The
+		// row moves the clock past each pause that ends inside the window, and to the window's end
+		// once the keep pauses past it, so the window ends while the keep waits to publish again.
+		for {
+			n := testwait.Receive(t, "a refusal of the keep's publish as in process", refused)
+			at := clk.Now().Add(inProcessPause)
+			paused := testwait.Until(t, fmt.Sprintf("the keep to arm its pause of %s after publish %d, or to end", inProcessPause, n), func() (bool, bool) {
+				if len(refused) > 0 || len(done) > 0 {
+					return false, true
+				}
+				return true, slices.Contains(clk.Armed(), at)
+			})
+			if !paused && len(done) == 0 {
+				t.Fatalf("the keep published again after publish %d with no pause of %s armed on its clock (armed: %v)", n, inProcessPause, clk.Armed())
+			}
+			if !paused {
+				break
+			}
+			if at.Before(end) {
+				clk.Advance(inProcessPause)
+				continue
+			}
+			clk.Set(end)
+			break
+		}
+		err := testwait.Receive(t, "the keep to end once its window ended", done)
+		if publishes <= 3 {
+			t.Fatalf("the keep published %d times, want more than three: its window of %s was open until its fourth pause, and the keep gave up while it could publish again (%v)", publishes, window, err)
+		}
+		if !errors.Is(err, bus.ErrDuplicateInProcess) || !errors.Is(err, context.DeadlineExceeded) {
 			t.Fatalf("a keep refused as in process until its window ended = %v, want a failed keep naming the refusal and the window", err)
 		}
 		assertNothingKept(t, harness.client, role)
