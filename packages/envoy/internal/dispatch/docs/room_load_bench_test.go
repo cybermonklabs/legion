@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // roomLoadComments is how many anchored comments a benchmark document of 30 or more versions
@@ -220,7 +221,7 @@ func writeRoomLoadComment(tb testing.TB, service *Service, artifactID string, in
 func evictRoomLoadRoom(tb testing.TB, service *Service, artifactID string) {
 	tb.Helper()
 	unlock := holdDocumentLock(tb, service.store, artifactID)
-	evicted := service.Evict(context.Background(), artifactID)
+	evicted := service.Evict(testwait.Context(tb), artifactID)
 	unlock()
 	if evicted != nil {
 		tb.Fatalf("evict document room: %v", evicted)
