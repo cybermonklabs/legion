@@ -100,14 +100,20 @@ func versionAnchorRefreshTrips(t *testing.T, changed int) int {
 		fmt.Fprintf(&text, "Paragraph %s here.\n\n", rows[index].quote)
 	}
 	seedServiceText(t, service, artifactID, text.String())
-	for _, row := range rows {
-		kind := MarkComment
-		if row.ask {
-			kind = MarkAsk
+	// The marks are setup, not what the test counts: one transaction marks every quote.
+	if err := joinedWrite(service, func(ctx context.Context) error {
+		for _, row := range rows {
+			kind := MarkComment
+			if row.ask {
+				kind = MarkAsk
+			}
+			if _, err := service.MarkQuote(ctx, artifactID, MarkSpec{Kind: kind, ID: row.id, By: alice}, row.quote, nil); err != nil {
+				return fmt.Errorf("mark %q: %w", row.quote, err)
+			}
 		}
-		if _, err := joinedMarkQuote(service, artifactID, MarkSpec{Kind: kind, ID: row.id, By: alice}, row.quote, nil); err != nil {
-			t.Fatalf("mark %q: %v", row.quote, err)
-		}
+		return nil
+	}); err != nil {
+		t.Fatalf("mark the anchors' quotes: %v", err)
 	}
 
 	tx, err := traced.Pool.Begin(ctx)
@@ -252,11 +258,26 @@ func versionAnchorRefreshTrips(t *testing.T, changed int) int {
 // update per table and one batch of events, the round trips the lock is held for do not grow with
 // the number of anchors that changed: two changed anchors, the ask and a comment, so both tables
 // are written, cost what twenty do. And what the version leaves - the rows, the events, their
-// order among the issue's events - is what it was.
+// order among the issue's events - is what it was. The two versions are of two documents, each on
+// a database of its own, so they are written at once.
 func TestAVersionWritesChangedAnchorsInRoundTripsThatDoNotGrowWithTheirCount(t *testing.T) {
 	t.Parallel()
-	two := versionAnchorRefreshTrips(t, 2)
-	all := versionAnchorRefreshTrips(t, anchorRefreshMarks)
+	var two, all int
+	t.Run("versions", func(t *testing.T) {
+		t.Run("two changed anchors", func(t *testing.T) {
+			t.Parallel()
+			two = versionAnchorRefreshTrips(t, 2)
+		})
+		t.Run("every anchor changed", func(t *testing.T) {
+			t.Parallel()
+			all = versionAnchorRefreshTrips(t, anchorRefreshMarks)
+		})
+	})
+	// A half that passed counted at least the round trip of its commit (versionAnchorRefreshTrips
+	// fails one that saw none), so a count of 0 is a half a -run filter left out: nothing to compare.
+	if t.Failed() || two == 0 || all == 0 {
+		return
+	}
 	t.Logf("a version holding its owner's row lock: %d round trips with 2 changed anchors, %d with %d", two, all, anchorRefreshMarks)
 	if all > two {
 		t.Errorf("a version with %d changed anchors made %d round trips holding its owner's row lock, against %d with two changed anchors: want no more",

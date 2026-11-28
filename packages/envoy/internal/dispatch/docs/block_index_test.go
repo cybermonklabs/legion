@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // blockIndexService is a document service whose settle delay is an hour, so no timer settles a
@@ -49,9 +50,7 @@ func blockIndexProcess(t *testing.T, database *store.Store, commit string) *Serv
 	t.Helper()
 	service := New(Deps{Store: database, Events: events.NewBroker(), Origins: testOrigins, Settle: time.Hour, BuildCommit: commit})
 	testcleanup.Add(t, func() {
-		stop, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		_ = service.Shutdown(stop)
+		_ = service.Shutdown(testwait.Context(t))
 	})
 	return service
 }

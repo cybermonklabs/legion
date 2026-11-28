@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // previousReleaseCommit is the commit a process of the release before this one registers under,
@@ -979,12 +980,11 @@ func requireCensusReadsZero(t *testing.T, database *store.Store, when string) {
 
 // awaitedBlockIndexTick runs one tick, from the start of every read, once the safe horizon the
 // tick reads the event log through has reached every event already written
-// (events.Horizon.Await), so the tick reads every event the test wrote before it.
+// (events.Horizon.Await), so the tick reads every event the test wrote before it. The wait's one
+// bound is the test binary's deadline less testwait's margin (testwait.Context).
 func awaitedBlockIndexTick(t *testing.T, service *Service) BlockIndexTick {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-	defer cancel()
-	if _, err := service.blockIndexHorizon().Await(ctx); err != nil {
+	if _, err := service.blockIndexHorizon().Await(testwait.Context(t)); err != nil {
 		t.Fatalf("await the event log's safe horizon: %v", err)
 	}
 	return reconcileBlockIndex(t, service, "")

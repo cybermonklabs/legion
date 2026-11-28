@@ -327,6 +327,7 @@ func TestHeldVersionBlocksMatchesAVersionAcrossCrossedEdits(t *testing.T) {
 	t.Parallel()
 	for _, mode := range []string{"rows", "deploy"} {
 		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
 			database, service := blockIndexService(t)
 			ctx := context.Background()
 			spec := createOwedDocument(t, database, service, "CORE-1", "", "spec",
