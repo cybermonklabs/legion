@@ -338,6 +338,88 @@ itself, whose tests import its sources by relative path.
   running. A request with a JSON object body, an empty body or no body is recorded and answered as
   the case's own answer decides.
 
+## Which bun tests a CI job ran
+
+- Every bun test step of `ci.yaml`'s run runs its bun test under `.github/scripts/bun_test_run.py`:
+  `../../.github/scripts/bun_test_run.py test bun run test` from a package, or
+  `.github/scripts/bun_test_run.py scripts-dispatch bun test scripts/dispatch` at the root. The
+  wrapper adds bun's JUnit reporter (`--reporter=junit --reporter-outfile`) and writes the record
+  of the run under `$RUNNER_TEMP/bun-test-reports/`, at the path of the working directory then
+  the name it is given (`packages/pi-shared/test.xml`, or `scripts-dispatch.xml` at the root): the
+  report, `<report>.run` before bun starts, `<report>.t` for a `-t` pattern, and `<report>.exit`
+  once bun has ended, with bun's exit status and error count. At status 0 the count is zero,
+  because bun 1.4.4 exits non-zero when its summary counts an error. At a non-zero status the
+  count comes from bun's summary. A whole summary block sets it to the block's error count, or
+  zero if the block has none. A walk back from a `Ran` line that finds a non-summary line leaves
+  the count unchanged. If the walk reaches the start of the trimmed 64 KiB buffer, it sets the
+  count to null even after an earlier whole block. The count starts at null, so it can also
+  stay null if bun prints no whole block or the step's log reader stalls past `DRAIN_SECONDS`
+  before the wrapper reaches it. When bun starts, the wrapper exits with bun's status, except
+  that it exits 1 if bun exits 0 and its record breaks clause 1, 2 or 4 (below). For a plain
+  run, the wrapper's verdict decides the step. For a run `.github/scripts/harness-pool.sh` starts,
+  the step that queues it passes. The pool's wait step reports the wrapper's verdict and names
+  the suite. The console is bun's, but for the `::error::` lines the wrapper adds when it refuses
+  a run or fails one.
+- `.github/scripts/bun_test_record.py` states the one rule that says when a run's record is
+  whole, in five clauses: an exit status is there; a report bun 1.4.4 writes is there; bun counted
+  no error outside a test (a file that does not load is one); no entry with no line is a failure
+  (a hook that threw, a `--parallel` worker that crashed); and a non-zero exit comes with a
+  failure the record shows. The reader prints an `unknown` line for each clause a run breaks, and
+  for clause 4 one for each failed entry, and exits 1; the wrapper exits 1 when bun exited 0 and
+  its run breaks one (bun 1.4.4 exits 0 and writes no report when it cannot write its outfile,
+  and when a test calls `process.exit`).
+- The wrapper refuses, before bun starts, a run whose record could not be whole. It checks `-t`
+  and `--test-name-pattern` on the command line and in the script `bun run` runs, even when
+  the pattern is attached to the flag (`-tpicked`, `-t=picked`, or `--test-name-pattern=picked`).
+  It refuses a pattern with a regular expression's special characters or more than 1,000
+  characters. It also refuses a reporter of the command's or the script's own, a `bun run` from
+  a directory with no `package.json`, a `bun run` that names no script, a `package.json` that
+  does not parse, a script name that `package.json` does not have, and a script that is not
+  one `bun test` command (for example, one with a line break). bun runs a script at its package's
+  root and gives the reporter flags to the last command alone. For a chained `test` script,
+  CI runs each test command under its own wrapper invocation. The "Test dispatch dashboard"
+  and "Test Envoy client" steps check that the package's chained script matches the commands
+  CI runs.
+- The job uploads that directory, its hidden files included, as the artifact
+  `bun-test-reports-<job id>` in its step "Keep the bun test reports"
+  (`.github/actions/bun-test-reports-upload`), under `if: always()`, after its last bun test step
+  (after the pool's wait, for a run `harness-pool.sh` starts). The job id is the check run id in
+  the job's URL. A re-run attempt gives the jobs it re-runs new ids and artifacts of their own; a
+  job it does not re-run is listed again under a new id with no artifact, and the artifact keeps
+  the id of the attempt that ran the job. The artifact is kept for the repository's retention,
+  90 days, and is public, as the log is.
+- `.github/scripts/check-workflow-files.sh`'s rule 10 (`.github/scripts/bun_test_steps.py`) refuses
+  a bare `bun test` or `bun run test…` in a form the rule reads. If a step uses
+  `harness-pool.sh start` to start the wrapper, a later step must run `harness-pool.sh wait`.
+  The job must use the upload action after its last bun test ends. The rule checks the first
+  such step for the name, condition and check run id above, even if a correct upload step
+  follows. It also checks the upload action's artifact name, path and hidden-files setting.
+- bun writes a test that a `-t` pattern does not select as skipped, exactly as it writes a
+  `test.skip`. So the reader calls a skipped test whose name the run's `<report>.t` does not find
+  `unselected`: it did not run in that step, which says nothing about its code.
+- `.github/scripts/bun_test_reports.py <run id>` prints one JSON line per test of the run: its job
+  and the attempt that ran it, its file from the repository's root, its name with its describe
+  blocks (`outer > inner > name`, as the console prints it), its status (pass, fail, skip, todo,
+  unselected), bun's seconds and its line. Where a record is not whole it prints an `unknown` line
+  and exits 1; its docstring lists every such line. `--store DIR` keeps what it downloads.
+- On a cancel or a step's `timeout-minutes` the runner signals the step's shell alone, so the
+  wrapper and bun run on until the job ends. A step's timeout ends that step as failed, not the
+  job as cancelled (`.github/scripts/ci-tools-proof.sh` reads such a step as `outcome=failure`),
+  so the reader's line for a cancelled job does not see it. An upload before bun ends finds the
+  run's marker with no exit status, which the first clause makes unknown; an upload after bun
+  ended on its own reads the run whole, as its tests did run.
+- A run's own tests can write into its artifact, so the reader treats it as untrusted input. It
+  matches a `.t` only as a literal substring and refuses a report with more than 100 nested
+  `<testsuite>` levels under clause 2. It names an artifact above 64 MiB without downloading it
+  if GitHub lists its size above that bound. It names an artifact without unpacking any member
+  if its members unpack to more than 64 MiB or it holds more than 10,000 zip members.
+- What the record cannot see: a step that never started (an earlier step failed, or its `if:` was
+  false) writes nothing, and nothing of it is printed. A file that did not load, a file or
+  describe whose hook threw, or a crashed worker can leave tests out of the report. The run is
+  unknown, and the log holds what bun printed. Rule 10 does not require the wrapper for forms
+  its docstring lists as unread or for workflows outside `ci.yaml`'s run. Such a bun test keeps
+  a record only if its step runs it under the wrapper anyway.
+
 ## A Bun test waits for its fact, and its command sets its one guard
 
 - Wait for a fact through `@legion/test-fixtures/wait` (`until`, `settled`), and give the wait no
@@ -1499,6 +1581,42 @@ It changes no output and no status; it does change the order in which a Python p
 
 This repository's artifacts can be downloaded by anyone for those 90 days, and GitHub's log masking does not reach them: the record holds each harness's output as the harness wrote it.
 No pooled harness is given a secret today — the shell harnesses run over fakes, and envoy-session-stall's suites over stacks of their own with fixture secrets made for the run — and a harness that is ever given one must keep it out of its output, as every harness whose log the wait prints already must.
+
+## Which tests a CI job ran
+
+Each `go test` run of ci.yaml's run keeps go's test2json events, one JSON object per line, in a file of its own, and each job uploads its files as the artifact `go-test-events-<job id>`, where the id is the check run id that the jobs API and the job's URL give.
+Without `-v`, a package that passes prints only its `ok` line, so the job's log names no test and gives no test a time; the events name each test, its result and its `Elapsed` seconds.
+
+To read one job's events:
+
+```sh
+gh run download <run id> -R cybermonklabs/legion -n go-test-events-<job id> -D <directory>
+jq -c 'select(.Test == "<TestName>" and (.Action == "pass" or .Action == "fail" or .Action == "skip"))' <directory>/*.jsonl
+```
+
+A test passed only where its own `pass` event is in the files: an event with `"Action": "pass"` and that test's `Package` and `Test`.
+A `run` event with no later `pass`, `fail` or `skip` for that test means the test did not finish (`go test`'s `-timeout`, a panic, or the end of the job can stop it), and it reads as unknown, never as a pass.
+A package's own result is the event with its `Package` and no `Test`.
+`gotestsum tool slowest --jsonfile <file> --threshold 1s` lists the tests of one file that took more than one second.
+
+A step runs its go test as `gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/<name>.jsonl" --format standard-quiet --raw-command -- go test -json <its arguments>`, with `--format standard-verbose` where its arguments hold `-v`.
+gotestsum (gotest.tools/gotestsum) runs that command as written, writes each event to the file as it reads it, prints a log and summary (with `standard-quiet`, used by most steps, the log has only package-level lines such as each package's `ok` or `FAIL` line and package output, and each failed test's `=== FAIL:` line and output appear only in the `=== Failed` summary section; with `standard-verbose`, the log has `go test -v` lines from the events, and the summary repeats each failed test's output), and exits with go test's status, `128+N` if gotestsum forwarded signal N to go test, `127` if a signal gotestsum did not forward ended go test, or `3` for gotestsum's own fault.
+gotestsum makes the file new, so `<name>` is a name that no other go test run of the job uses.
+`.github/scripts/ci_filter_coverage.py`'s `as_go_test` is the one reading of that form for every CI tool that reads a step's go test: it reads it as `go test <its arguments>`.
+The scripts that run go test themselves (`packages/envoy/scripts/database-skips.sh`, `backend-count.sh` and `forced-order.sh`, `packages/envoy/infra/scripts/race-unit.sh` and `natslive.sh`, and `.github/scripts/race_memory.py`) write each run's events to a file of their own in the same directory when `RUNNER_TEMP` is set, and to a temporary file that they delete when it is not.
+The job's step "Upload the go test events" (`.github/actions/go-test-events-upload`) runs after its last go test step, under `if: always()`, or under `always() &&` the conditions of its go test steps where each of them has one, so a failed, timed-out or cancelled job keeps the events written before it ended.
+A job whose go test ran and that kept no file, or whose upload failed, fails at that step, so a run whose record was lost never reads as green.
+
+A new `go test` step of ci.yaml's run keeps its events in the same way: its job has the install step (`.github/actions/install-gotestsum`) before it and the upload step after it.
+No check refuses a step that does not; the reviewer of the pull request holds that line.
+
+The `gotestsum` and `gotestsum-aarch64` rows of `.github/ci-tools.yaml` pin gotestsum. `.github/actions/install-gotestsum` installs it in CI.
+On a Linux workstation, download the release tarball from `primary` in the row for your architecture: `gotestsum` for x86_64 or `gotestsum-aarch64` for arm64.
+Run `sha256sum` on the entire tarball and compare its output with the row's `digest`.
+Only if the digest matches, extract the `gotestsum` member into a directory on your `PATH`.
+
+Anyone can download this repository's artifacts for 90 days, its default retention, and GitHub's log masking does not reach them: the events hold every test's output, the `t.Log` lines of a passing test among them.
+So a `go test` step gives its tests no secret, whether through the workflow's, the job's or the step's `env`, through `$GITHUB_ENV`, or in a file that an earlier step writes.
 
 ## A test asserts no count of work a broker may repeat
 
