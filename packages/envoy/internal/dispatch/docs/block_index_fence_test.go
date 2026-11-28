@@ -23,11 +23,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-// fenceWait is how long a step of this test waits for a writer it started on a connection of its
-// own to finish once the owed row it waited behind is released.
-const fenceWait = 30 * time.Second
 
 // highestTuple is the last sequence the tuple log holds: the mark a step's own appends are read
 // back after, and the one that says a step appended nothing.
@@ -344,9 +341,10 @@ func currentPartOf(t *testing.T, database *store.Store, address string) graphsto
 // backend - and a newer revision is stored while it waits; the writer then decides against that
 // revision and commits no tuple below it. The backfill takes the fence row after its owner lock
 // and reads its rows again under it, so its holder takes that row alone. The source tree is read
-// last: for any statement that writes a revision into document_block_versions outside the fence,
+// too: for any statement that writes a revision into document_block_versions outside the fence,
 // and for a revision test in refs.IndexOwedItemBlocks, which R23 reads as a writer outside the
-// fence.
+// fence. Each build's writers and the source tree's read are subtests of their own, which run
+// beside each other once the stale pass has ended.
 func TestAStaleWriteCannotAssertAParentANewerEditReplaced(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -396,10 +394,12 @@ func TestAStaleWriteCannotAssertAParentANewerEditReplaced(t *testing.T) {
 	}
 	stated := parentsNow(t, database, document)
 
-	// The stale pass runs on to its commit, and the fence refuses it.
+	// The stale pass runs on to its commit, and the fence refuses it. It and the control pass
+	// below date what they state at passAt, a fixed moment that no check reads.
 	const staleVersion = 1
+	passAt := time.Date(2026, 11, 28, 9, 0, 0, 0, time.UTC)
 	before := highestTuple(t, database)
-	_, won, write, err := refs.IndexBlocks(ctx, staleTx, document, staleVersion, time.Now(), staleMarkdown, staleBlocks, nil, nil, text.Origins{})
+	_, won, write, err := refs.IndexBlocks(ctx, staleTx, document, staleVersion, passAt, staleMarkdown, staleBlocks, nil, nil, text.Origins{})
 	if err != nil {
 		t.Fatalf("run the stale pass: %v", err)
 	}
@@ -438,7 +438,7 @@ func TestAStaleWriteCannotAssertAParentANewerEditReplaced(t *testing.T) {
 		t.Fatalf("begin the control pass: %v", err)
 	}
 	defer controlTx.Rollback(ctx)
-	_, won, write, err = refs.IndexBlocks(ctx, controlTx, document, third, time.Now(), staleMarkdown, staleBlocks, nil, nil, text.Origins{})
+	_, won, write, err = refs.IndexBlocks(ctx, controlTx, document, third, passAt, staleMarkdown, staleBlocks, nil, nil, text.Origins{})
 	if err != nil {
 		t.Fatalf("run the control pass: %v", err)
 	}
@@ -461,18 +461,32 @@ func TestAStaleWriteCannotAssertAParentANewerEditReplaced(t *testing.T) {
 		t.Errorf("the control pass changed nothing, so the stale pass proves nothing: parents %v", flattened)
 	}
 
-	requireTheVersionWriteIsFenced(t, database, service, thisBuildRace)
-	requireTheUploadIsFenced(t, database, service, thisBuildRace)
-	requireTheTickIsFenced(t, database, service, thisBuildRace)
-	requireTheBackfillIsFenced(t, database)
-	// From here on the release before is in the fleet, and every owner lock of this build takes
-	// the owner's row beside it.
-	registerEarlierBuildProcess(t, database)
-	requireTheVersionWriteIsFenced(t, database, service, earlierBuildRace)
-	requireTheUploadIsFenced(t, database, service, earlierBuildRace)
-	requireTheTickIsFenced(t, database, service, earlierBuildRace)
-	requireOnlyTheFenceWritesTheOwedRow(t)
-	requireNoRevisionTestOutsideTheFence(t)
+	// The writers' races and the read of the source tree run once the stale pass above has
+	// ended, beside each other: this build's writers on a database of their own, and the writers
+	// beside the release before on another, where that release is in the fleet from the start.
+	t.Run("this build's writers", func(t *testing.T) {
+		t.Parallel()
+		database, service := blockIndexService(t)
+		requireTheVersionWriteIsFenced(t, database, service, thisBuildRace)
+		requireTheUploadIsFenced(t, database, service, thisBuildRace)
+		requireTheTickIsFenced(t, database, service, thisBuildRace)
+		requireTheBackfillIsFenced(t, database)
+	})
+	t.Run("the writers beside the release before", func(t *testing.T) {
+		t.Parallel()
+		database, service := blockIndexService(t)
+		// The release before is in the fleet, and every owner lock of this build takes the
+		// owner's row beside it.
+		registerEarlierBuildProcess(t, database)
+		requireTheVersionWriteIsFenced(t, database, service, earlierBuildRace)
+		requireTheUploadIsFenced(t, database, service, earlierBuildRace)
+		requireTheTickIsFenced(t, database, service, earlierBuildRace)
+	})
+	t.Run("the source tree", func(t *testing.T) {
+		t.Parallel()
+		requireOnlyTheFenceWritesTheOwedRow(t)
+		requireNoRevisionTestOutsideTheFence(t)
+	})
 }
 
 // A mark of a higher marking rule that a writer taking no owner lock commits between a lower-rule
@@ -491,103 +505,107 @@ func TestAStaleWriteCannotAssertAParentANewerEditReplaced(t *testing.T) {
 // plans the pass (refs.PlanBlocks), on a document whose row stands at the version it indexes, below
 // it in store_version, with a mark of the pass's own rule; a statement of the higher rule then
 // commits on that row, one statement at a time; and only then does the pass queue its write
-// phase (store.RunWrite of refs.BlockIndexing.Queue) and commit.
+// phase (store.RunWrite of refs.BlockIndexing.Queue) and commit. Each statement is raced in a
+// subtest of its own, beside the other, on a database and builds of its own.
 func TestAHigherRulesMarkWrittenDuringALowerRulesPassSurvivesItsStand(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
-	database, lower := blockIndexService(t)
-	higher := markingRuleBuild(t, database, nextBuildCommit, lower.markingRule+1)
-	v, w := lower.markingRule, higher.markingRule
 	for _, between := range []struct {
 		name  string
-		write func(document string) error
+		write func(ctx context.Context, database *store.Store, document string, rule int) error
 	}{
-		{"markVersionedDocuments", func(document string) error {
-			_, err := database.Pool.Exec(ctx, markVersionedDocuments, []string{document}, w)
+		{"markVersionedDocuments", func(ctx context.Context, database *store.Store, document string, rule int) error {
+			_, err := database.Pool.Exec(ctx, markVersionedDocuments, []string{document}, rule)
 			return err
 		}},
-		{"oweDocumentIndexStatement", func(document string) error {
-			return oweDocumentIndex(ctx, database.Pool, document, w)
+		{"oweDocumentIndexStatement", func(ctx context.Context, database *store.Store, document string, rule int) error {
+			return oweDocumentIndex(ctx, database.Pool, document, rule)
 		}},
 	} {
-		slug := "raced-" + strings.ToLower(between.name)
-		document := createOwedDocument(t, database, lower, "CORE-1", "", slug, nestedSpec(slug), "")
-		settle(t, database, document)
-		drainBlockIndex(t, lower, "seed of "+slug)
-		version := restateAsThePreviousRelease(t, database, lower, document)
-		var marked int64
-		if err := database.Pool.QueryRow(ctx, markVersionedDocuments, []string{document}, v).Scan(&marked); err != nil || marked != 1 {
-			t.Fatalf("the marking of rule %d marked %d document(s) (%v), want %s", v, marked, err, document)
-		}
-		markdown, blocks, err := lower.TextWithBlocks(ctx, document)
-		if err != nil {
-			t.Fatalf("read %s: %v", document, err)
-		}
+		t.Run(between.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			database, lower := blockIndexService(t)
+			higher := markingRuleBuild(t, database, nextBuildCommit, lower.markingRule+1)
+			v, w := lower.markingRule, higher.markingRule
+			slug := "raced-" + strings.ToLower(between.name)
+			document := createOwedDocument(t, database, lower, "CORE-1", "", slug, nestedSpec(slug), "")
+			settle(t, database, document)
+			drainBlockIndex(t, lower, "seed of "+slug)
+			version := restateAsThePreviousRelease(t, database, lower, document)
+			var marked int64
+			if err := database.Pool.QueryRow(ctx, markVersionedDocuments, []string{document}, v).Scan(&marked); err != nil || marked != 1 {
+				t.Fatalf("the marking of rule %d marked %d document(s) (%v), want %s", v, marked, err, document)
+			}
+			markdown, blocks, err := lower.TextWithBlocks(ctx, document)
+			if err != nil {
+				t.Fatalf("read %s: %v", document, err)
+			}
 
-		// The lower rule's pass, through its read phase.
-		passConn, err := database.Pool.Dedicated(ctx, "block-index-lower-rule-pass")
-		if err != nil {
-			t.Fatalf("open the pass's connection: %v", err)
-		}
-		defer passConn.Close(ctx)
-		pass, err := passConn.Begin(ctx)
-		if err != nil {
-			t.Fatalf("begin the pass: %v", err)
-		}
-		defer pass.Rollback(ctx)
-		index, err := refs.ReadBlockIndex(ctx, pass, document)
-		if err != nil {
-			t.Fatal(err)
-		}
-		record, err := refs.ReadIndexedVersion(ctx, pass, document, version)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var versionAt, now time.Time
-		if err := pass.QueryRow(ctx, `
-			select created_at, now() from artifact_versions where artifact_id = $1 and number = $2
-		`, document, version).Scan(&versionAt, &now); err != nil {
-			t.Fatalf("read version %d of %s: %v", version, document, err)
-		}
-		indexing, err := refs.PlanBlocks(ctx, pass, index, v, now, refs.VersionBlocks{
-			ArtifactID: document, Record: record, Number: version, At: versionAt, Markdown: markdown, Blocks: blocks,
+			// The lower rule's pass, through its read phase.
+			passConn, err := database.Pool.Dedicated(ctx, "block-index-lower-rule-pass")
+			if err != nil {
+				t.Fatalf("open the pass's connection: %v", err)
+			}
+			defer passConn.Close(ctx)
+			pass, err := passConn.Begin(ctx)
+			if err != nil {
+				t.Fatalf("begin the pass: %v", err)
+			}
+			defer pass.Rollback(ctx)
+			index, err := refs.ReadBlockIndex(ctx, pass, document)
+			if err != nil {
+				t.Fatal(err)
+			}
+			record, err := refs.ReadIndexedVersion(ctx, pass, document, version)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var versionAt, now time.Time
+			if err := pass.QueryRow(ctx, `
+				select created_at, now() from artifact_versions where artifact_id = $1 and number = $2
+			`, document, version).Scan(&versionAt, &now); err != nil {
+				t.Fatalf("read version %d of %s: %v", version, document, err)
+			}
+			indexing, err := refs.PlanBlocks(ctx, pass, index, v, now, refs.VersionBlocks{
+				ArtifactID: document, Record: record, Number: version, At: versionAt, Markdown: markdown, Blocks: blocks,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !indexing.Won() {
+				t.Fatalf("the pass of rule %d at version %d of %s lost the fence in its read phase: this test proves nothing", v, version, document)
+			}
+
+			// The higher rule's statement commits on the row between the read phase and the stand.
+			if err := between.write(ctx, database, document, w); err != nil {
+				t.Fatalf("commit %s of rule %d: %v", between.name, w, err)
+			}
+			if err := store.RunWrite(ctx, pass, func(b *store.WriteBatch) error {
+				indexing.Queue(b)
+				return nil
+			}); err != nil {
+				t.Fatalf("run the pass's write phase: %v", err)
+			}
+			if err := graphstore.Caused(ctx, pass, indexing.Stated(), graphstore.NoEvent); err != nil {
+				t.Fatalf("append what the pass stated: %v", err)
+			}
+			if err := pass.Commit(ctx); err != nil {
+				t.Fatalf("commit the pass: %v", err)
+			}
+
+			raced := fmt.Sprintf("%s of rule %d committed between the read phase and the stand of a pass of rule %d", between.name, w, v)
+			row := blockRowOf(t, database, document)
+			if !row.standsAt(version) {
+				t.Errorf("%s: the pass left %s at version %s and stand %s, want version %d stated",
+					raced, document, standsText(row.version), standsText(row.stand), version)
+			}
+			if !row.marked || row.rule != w {
+				t.Errorf("%s: the stand cleared the mark of rule %d on %s, want it left", raced, w, document)
+			}
+			if _, written := tickWrites(t, higher); !written[document] || !blockRowOf(t, database, document).clearedAt(version) {
+				t.Errorf("%s: a build of rule %d then left the version %d of %s unwritten, want it written", raced, w, version, document)
+			}
 		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !indexing.Won() {
-			t.Fatalf("the pass of rule %d at version %d of %s lost the fence in its read phase: this test proves nothing", v, version, document)
-		}
-
-		// The higher rule's statement commits on the row between the read phase and the stand.
-		if err := between.write(document); err != nil {
-			t.Fatalf("commit %s of rule %d: %v", between.name, w, err)
-		}
-		if err := store.RunWrite(ctx, pass, func(b *store.WriteBatch) error {
-			indexing.Queue(b)
-			return nil
-		}); err != nil {
-			t.Fatalf("run the pass's write phase: %v", err)
-		}
-		if err := graphstore.Caused(ctx, pass, indexing.Stated(), graphstore.NoEvent); err != nil {
-			t.Fatalf("append what the pass stated: %v", err)
-		}
-		if err := pass.Commit(ctx); err != nil {
-			t.Fatalf("commit the pass: %v", err)
-		}
-
-		raced := fmt.Sprintf("%s of rule %d committed between the read phase and the stand of a pass of rule %d", between.name, w, v)
-		row := blockRowOf(t, database, document)
-		if !row.standsAt(version) {
-			t.Errorf("%s: the pass left %s at version %s and stand %s, want version %d stated",
-				raced, document, standsText(row.version), standsText(row.stand), version)
-		}
-		if !row.marked || row.rule != w {
-			t.Errorf("%s: the stand cleared the mark of rule %d on %s, want it left", raced, w, document)
-		}
-		if _, written := tickWrites(t, higher); !written[document] || !blockRowOf(t, database, document).clearedAt(version) {
-			t.Errorf("%s: a build of rule %d then left the version %d of %s unwritten, want it written", raced, w, version, document)
-		}
 	}
 }
 
@@ -795,7 +813,7 @@ func requireTheWriteIsFenced(t *testing.T, database *store.Store, service *Servi
 	if err := holder.Commit(ctx); err != nil {
 		t.Fatalf("commit the newer pass's revision: %v", err)
 	}
-	answer := <-answered
+	answer := testwait.Receive(t, writer+" that waited on the owner to answer once the newer pass committed", answered)
 	if answer.err != nil {
 		t.Fatalf("%s that waited on the owner: %v", writer, answer.err)
 	}
@@ -944,7 +962,7 @@ func requireTheTickIsFenced(t *testing.T, database *store.Store, service *Servic
 	if err := holder.Commit(ctx); err != nil {
 		t.Fatalf("commit the newer pass's mark: %v", err)
 	}
-	<-ticked
+	testwait.Receive(t, writer+" to end once the newer pass committed", ticked)
 	// What the tick must not do is commit the work of a revision below the stored one: no tuple
 	// and no projection row. The stored revision itself is not read back here, because the same
 	// tick's grammar arm owes the document an index again (oweDocumentIndex) and sets it null.
@@ -1030,12 +1048,7 @@ func requireTheBackfillIsFenced(t *testing.T, database *store.Store) {
 	if err := holder.Commit(ctx); err != nil {
 		t.Fatalf("commit the version write the backfill races: %v", err)
 	}
-	var answer backfillAnswer
-	select {
-	case answer = <-answered:
-	case <-time.After(fenceWait):
-		t.Fatalf("%s did not finish within %s of the owed row's release", writer, fenceWait)
-	}
+	answer := testwait.Receive(t, writer+" to finish once the owed row is released", answered)
 	if answer.err != nil {
 		t.Fatalf("%s: %v", writer, answer.err)
 	}
@@ -1075,6 +1088,16 @@ const (
 // up to the backtick that ends it.
 var owedRowWrite = regexp.MustCompile("(?is)(insert into|update)\\s+document_block_versions\\b[^`]*")
 
+// mayWriteTheOwedRow is whether owedRowWrite can match in text, read at the pace of a string
+// search. A match holds the table's name in some case, and (?i) reads case by Unicode's simple
+// folding, so every spelling of the name lowers (strings.ToLower) to "document_block_versions"
+// but one holding ſ (U+017F), the one fold of its letters that ToLower keeps, which (?i) reads as
+// s. The pattern itself reads the tree's 18 MB of source at a few megabytes a second, and under
+// the race detector it took most of this test's time; a few dozen of its files hold the name.
+func mayWriteTheOwedRow(text string) bool {
+	return strings.Contains(strings.ToLower(text), "document_block_versions") || strings.ContainsRune(text, 'ſ')
+}
+
 // requireOnlyTheFenceWritesTheOwedRow reads the source tree and fails on any statement that
 // writes a revision into document_block_versions outside the fenced writer. Each part of a
 // statement is held on its own (writesTheRevision): an insert's column list, and the assignments
@@ -1093,6 +1116,9 @@ func requireOnlyTheFenceWritesTheOwedRow(t *testing.T) {
 			t.Fatalf("read %s: %v", file, err)
 		}
 		text := string(body)
+		if !mayWriteTheOwedRow(text) {
+			continue
+		}
 		for _, match := range owedRowWrite.FindAllStringIndex(text, -1) {
 			statement := text[match[0]:match[1]]
 			if !writesTheRevision(statement) {

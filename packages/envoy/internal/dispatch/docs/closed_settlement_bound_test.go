@@ -12,10 +12,12 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // One resumption pass arms at most settlementResumeBatch documents, closed and open issues'
@@ -31,6 +33,13 @@ import (
 // than 50 + (50 × ⌈N/50⌉ − N) failing documents would take enough of the passes that the others
 // miss it on a correct build. The tests run each pass at age 0 and wait until every settlement it
 // armed has ended before the next, so each pass meets every row free.
+//
+// Each document is on an issue of its own (seedOwedDocuments). A settlement holds its issue's
+// owner lock from its read to its commit (lockArtifactOwner), so the documents of one issue
+// settle one after another; on issues of their own a pass's settlements, and each failing one's
+// retries, run beside each other. Which documents a pass arms reads only the pending-settlement
+// rows, not their issues. And a pass's settlements, and their retries, are armed with no settle
+// delay (settleAtOnce), so they start as they are armed and the tests wait out no timer.
 
 const (
 	// owedBeforeThePass is the paragraph each seeded document's live text holds, which its store
@@ -39,6 +48,12 @@ const (
 	// versionedBeforeThePass is each seeded document's version 1. It is not the live text, so each
 	// settlement writes a version, and the one the test fails fails at that write.
 	versionedBeforeThePass = "Versioned before the document was edited.\n"
+	// settleAtOnce is the settle delay a test gives a service once its passes may run: none, so
+	// each settlement a pass arms, and each retry of a failed one (retrySettleLocked), starts as
+	// it is armed, as SettleNow's does, and no test waits out a timer. It is set on the service
+	// (Service.settle), since New reads a Deps.Settle of zero as DefaultSettle. Until then the
+	// services' delay is an hour, so no settlement the seed armed runs.
+	settleAtOnce time.Duration = 0
 )
 
 // errEverySettlementFails is what afterSettleVersionWrite answers for a document whose every
@@ -47,8 +62,8 @@ var errEverySettlementFails = errors.New("the test fails every settlement of thi
 
 // TestTheResumptionArmsNoMoreThanItsBoundInOnePass seeds, in the order of their pending rows, 5
 // documents outside the Proof schema and 50 whose version write fails, then 120 others, by turns
-// on CORE-2, which is closed, and on CORE-1, which is open: the bound is one bound over both
-// issues. The passes go as settlementResumeBatch = 50 makes them:
+// on a closed issue and on an open one: the bound is one bound over closed and open issues'
+// documents. The passes go as settlementResumeBatch = 50 makes them:
 //
 //  1. the 55 failing documents are all untried, so the pass takes the 50 marked first;
 //  2. the 5 failing documents not yet tried and the 45 others marked first;
@@ -64,14 +79,14 @@ func TestTheResumptionArmsNoMoreThanItsBoundInOnePass(t *testing.T) {
 		t.Fatalf("settlementResumeBatch is %d, want 50: the spec gives the reason for 50, and this test's counts are chosen for it", settlementResumeBatch)
 	}
 	database, service := boundedResumptionService(t)
-	schema := seedOwedDocuments(t, service, "CORE", "CORE-1", "outside-the-schema", 5)
+	schema := seedOwedDocuments(t, service, "CORE", "outside-the-schema", 5)
 	for _, id := range schema {
 		leaveTheSchema(t, service, id)
 	}
-	hooked := seedOwedDocuments(t, service, "CORE", "CORE-1", "failing", 50)
-	open := seedOwedDocuments(t, service, "CORE", "CORE-1", "open", 60)
-	closed := seedOwedDocuments(t, service, "CORE", "CORE-2", "closed", 60)
-	setIssueClosedHere(t, service, "CORE-2", true)
+	hooked := seedOwedDocuments(t, service, "CORE", "failing", 50)
+	open := seedOwedDocuments(t, service, "CORE", "open", 60)
+	closed := seedOwedDocuments(t, service, "CORE", "closed", 60)
+	closeTheIssuesOf(t, service, closed)
 	var others []string
 	for i := range closed {
 		others = append(others, closed[i], open[i])
@@ -81,10 +96,10 @@ func TestTheResumptionArmsNoMoreThanItsBoundInOnePass(t *testing.T) {
 	markOwedInOrder(t, database, order)
 	kinds := documentKinds(map[string][]string{
 		"outside the schema": schema, "failing at the version write": hooked,
-		"on the closed CORE-2": closed, "on the open CORE-1": open,
+		"on a closed issue": closed, "on an open issue": open,
 	})
 	service.afterSettleVersionWrite = failOnTheHook(hooked)
-	service.settle = closedSettlementDelay
+	service.settle = settleAtOnce
 
 	for i, want := range [][]string{
 		failing[:50],
@@ -109,11 +124,11 @@ func TestTheResumptionArmsNoMoreThanItsBoundInOnePass(t *testing.T) {
 // TestFailingSettlementsWaitBehindOnWhicheverServiceRunsThePass runs the resumption on two
 // services of one database (newProcessPair), one pass on each. It seeds, in the order of their
 // pending rows, 5 documents outside the Proof schema and 55 whose version write fails, then 40
-// others, all on DOC-1. Pass 1 runs on task A and takes the 50 failing documents marked first.
-// Pass 2 runs on task B, which ran none of them: it takes the 10 failing documents no pass has
-// tried and the 40 others, since what pass 1 tried is in the rows, not in task A's memory. So the
-// 40 have all settled after ⌈40/50⌉ + 1 = 2 passes. Read from B's record of its passes, pass 2 ran
-// there, and A's record shows it armed nothing more.
+// others, each on an issue of its own in project DOC. Pass 1 runs on task A and takes the 50
+// failing documents marked first. Pass 2 runs on task B, which ran none of them: it takes the 10
+// failing documents no pass has tried and the 40 others, since what pass 1 tried is in the rows,
+// not in task A's memory. So the 40 have all settled after ⌈40/50⌉ + 1 = 2 passes. Read from B's
+// record of its passes, pass 2 ran there, and A's record shows it armed nothing more.
 func TestFailingSettlementsWaitBehindOnWhicheverServiceRunsThePass(t *testing.T) {
 	t.Parallel()
 	if settlementResumeBatch != 50 {
@@ -123,12 +138,12 @@ func TestFailingSettlementsWaitBehindOnWhicheverServiceRunsThePass(t *testing.T)
 	a, b := pair.taskA, pair.taskB
 	// Each pass a service runs is counted on its own hooks (countSettlementResumption).
 	a.hooks, b.hooks = newTestHooks(), newTestHooks()
-	schema := seedOwedDocuments(t, a, "DOC", "DOC-1", "outside-the-schema", 5)
+	schema := seedOwedDocuments(t, a, "DOC", "outside-the-schema", 5)
 	for _, id := range schema {
 		leaveTheSchema(t, a, id)
 	}
-	hooked := seedOwedDocuments(t, a, "DOC", "DOC-1", "failing", 55)
-	others := seedOwedDocuments(t, a, "DOC", "DOC-1", "owed", 40)
+	hooked := seedOwedDocuments(t, a, "DOC", "failing", 55)
+	others := seedOwedDocuments(t, a, "DOC", "owed", 40)
 	failing := slices.Concat(schema, hooked)
 	order := slices.Concat(failing, others)
 	markOwedInOrder(t, pair.database, order)
@@ -137,7 +152,7 @@ func TestFailingSettlementsWaitBehindOnWhicheverServiceRunsThePass(t *testing.T)
 	})
 	fail := failOnTheHook(hooked)
 	a.afterSettleVersionWrite, b.afterSettleVersionWrite = fail, fail
-	a.settle, b.settle = closedSettlementDelay, closedSettlementDelay
+	a.settle, b.settle = settleAtOnce, settleAtOnce
 
 	first := resumptionPass(t, a, order)
 	requireArmed(t, "pass 1, on task A", first, failing[:50], kinds)
@@ -162,51 +177,79 @@ func TestFailingSettlementsWaitBehindOnWhicheverServiceRunsThePass(t *testing.T)
 }
 
 // boundedResumptionService is a document service with its test hooks on and an hour's settle
-// delay, on a database holding project CORE and its issues CORE-1 and CORE-2, both open.
+// delay, on a database holding project CORE, whose issues the seed creates (seedOwedDocuments).
+// Its cleanup's Shutdown waits for each resident room's durable appends and settles each that
+// still owes one, the failing documents among them, and a durable append the drain cuts short
+// fails the shutdown, and with it the test. So the drain ends where the test gives up
+// (Deps.ShutdownDrainDeadline, testwait.GiveUpAt), not at production's ShutdownDrainBudget, a
+// span on the wall clock that a loaded machine can outlast; and the cleanup waits for Shutdown
+// through the shared wait (testwait.Returns), so a shutdown that never returns fails the test by
+// name rather than holding the test binary to its timeout.
 func boundedResumptionService(t *testing.T) (*store.Store, *Service) {
 	t.Helper()
 	database := storetest.Open(t)
 	if _, err := database.Pool.Exec(context.Background(), `
-		insert into projects (key, name, default_assignee) values ('CORE', 'Core', 'alice');
-		insert into issues (key, project_key, number, title, created_by, rank) values
-			('CORE-1', 'CORE', 1, 'One', '{"kind":"user","id":"alice"}', 'U'),
-			('CORE-2', 'CORE', 2, 'Two', '{"kind":"user","id":"alice"}', 'V');
+		insert into projects (key, name, default_assignee) values ('CORE', 'Core', 'alice')
 	`); err != nil {
 		t.Fatalf("seed project CORE: %v", err)
 	}
 	service := New(Deps{
-		Store:     database,
-		Events:    events.NewBroker(),
-		Origins:   testOrigins,
-		Settle:    time.Hour,
-		TestHooks: true,
+		Store:                 database,
+		Events:                events.NewBroker(),
+		Origins:               testOrigins,
+		Settle:                time.Hour,
+		TestHooks:             true,
+		ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t)),
 	})
 	testcleanup.Add(t, func() {
-		if err := service.Shutdown(context.Background()); err != nil {
+		var err error
+		testwait.Returns(t, "the document service to shut down", func() { err = service.Shutdown(context.Background()) })
+		if err != nil {
 			t.Errorf("shutdown document service: %v", err)
 		}
 	})
 	return database, service
 }
 
-// seedOwedDocuments creates count documents of issueKey in project projectKey, named slug-1 to
-// slug-count, in one statement, each with version 1 reading versionedBeforeThePass; service then
-// seeds each one's live text, owedBeforeThePass, into the store (SeedText), which leaves it owing
-// a settlement that writes a version. It answers their ids.
-func seedOwedDocuments(t *testing.T, service *Service, projectKey, issueKey, slug string, count int) []string {
+// seedOwedDocuments creates count documents in project projectKey, named slug-1 to slug-count,
+// each on an issue of its own, numbered on from the project's highest, and each with version 1
+// reading versionedBeforeThePass; service then seeds each one's live text, owedBeforeThePass,
+// into the store (SeedText), which leaves it owing a settlement that writes a version. It
+// answers their ids, in the order of their names.
+func seedOwedDocuments(t *testing.T, service *Service, projectKey, slug string, count int) []string {
 	t.Helper()
-	rows, err := service.store.Pool.Query(context.Background(), `
+	ctx := context.Background()
+	rows, err := service.store.Pool.Query(ctx, `
+		insert into issues (key, project_key, number, title, created_by, rank)
+		select $1 || '-' || (top.number + n), $1, top.number + n, $2 || '-' || n, '{"kind":"user","id":"alice"}', 'U'
+		from (select coalesce(max(number), 0) as number from issues where project_key = $1) top,
+			generate_series(1, $3::int) n
+		returning key
+	`, projectKey, slug, count)
+	if err != nil {
+		t.Fatalf("create the issues of the %s documents: %v", slug, err)
+	}
+	issues, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("create the issues of the %s documents: %v", slug, err)
+	}
+	if len(issues) != count {
+		t.Fatalf("created %d issues for the %s documents, want %d", len(issues), slug, count)
+	}
+	rows, err = service.store.Pool.Query(ctx, `
 		with created as (
 			insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by)
-			select $1, $2, $3 || '-' || n, $3 || '-' || n || '.md', 'doc', false, '{"kind":"user","id":"alice"}'
-			from generate_series(1, $4::int) n
-			returning id
+			select o.key, $2, $3 || '-' || o.n, $3 || '-' || o.n || '.md', 'doc', false, '{"kind":"user","id":"alice"}'
+			from unnest($1::text[]) with ordinality as o(key, n)
+			returning id, issue_key
 		), versions as (
 			insert into artifact_versions (artifact_id, number, markdown, authors)
-			select id, 1, $5, '[{"kind":"user","id":"alice"}]' from created
+			select id, 1, $4, '[{"kind":"user","id":"alice"}]' from created
 		)
-		select id::text from created
-	`, issueKey, projectKey, slug, count, versionedBeforeThePass)
+		select c.id::text from created c
+		join unnest($1::text[]) with ordinality as o(key, n) on o.key = c.issue_key
+		order by o.n
+	`, issues, projectKey, slug, versionedBeforeThePass)
 	if err != nil {
 		t.Fatalf("create the %s documents: %v", slug, err)
 	}
@@ -221,6 +264,27 @@ func seedOwedDocuments(t *testing.T, service *Service, projectKey, issueKey, slu
 		seedServiceText(t, service, id, owedBeforeThePass+"\n")
 	}
 	return ids
+}
+
+// closeTheIssuesOf closes the issue of each document of ids, as setIssueClosedHere closes one.
+func closeTheIssuesOf(t *testing.T, service *Service, ids []string) {
+	t.Helper()
+	rows, err := service.store.Pool.Query(context.Background(), `
+		select a.issue_key from unnest($1::uuid[]) as o(id) join artifacts a on a.id = o.id
+	`, ids)
+	if err != nil {
+		t.Fatalf("read the issues of the documents to close: %v", err)
+	}
+	issues, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read the issues of the documents to close: %v", err)
+	}
+	if len(issues) != len(ids) {
+		t.Fatalf("read %d issues of the %d documents to close, want one each", len(issues), len(ids))
+	}
+	for _, issue := range issues {
+		setIssueClosedHere(t, service, issue, true)
+	}
 }
 
 // leaveTheSchema has service's room of artifactID take an element the Proof schema does not hold
@@ -321,11 +385,17 @@ func resumptionCounts(t *testing.T, service *Service, ids []string) map[string]i
 // waitForSettlementsToEnd waits until no settlement of rooms is armed or running on service and
 // no room of them is failed and not yet evicted: each settlement a pass armed has ended, its
 // retries and its room's failure with it (retrySettleLocked, failRoomLocked), so the next pass
-// meets no row a settlement holds.
+// meets no row a settlement holds. Its failure prints how many were still underway.
 func waitForSettlementsToEnd(t *testing.T, service *Service, rooms []string) {
 	t.Helper()
-	waitFor(t, roomWait(t), fmt.Sprintf("the %d settlements the pass armed to end", len(rooms)), func() bool {
-		return !slices.ContainsFunc(rooms, func(room string) bool { return settlementUnderway(service, room) })
+	testwait.Until(t, fmt.Sprintf("the %d settlements the pass armed to end (the count still underway)", len(rooms)), func() (int, bool) {
+		underway := 0
+		for _, room := range rooms {
+			if settlementUnderway(service, room) {
+				underway++
+			}
+		}
+		return underway, underway == 0
 	})
 }
 
@@ -341,12 +411,11 @@ func settlementUnderway(service *Service, room string) bool {
 }
 
 // closeIdleConnections closes each connection database's shared pool holds idle, which pgx keeps
-// for half an hour. A pass's settlements of one issue's documents queue on the issue's row
-// (lockArtifactOwner), each holding a connection of its process's shared pool, so one pass leaves
-// up to settlementResumeBatch of them idle. Two processes holding that many pass the 100
-// connections a default Postgres serves, which the test server is (cmd/dispatch/README.md sizes
-// the database for two processes), so the process that ran a pass gives them back before the
-// other runs the next.
+// for half an hour. Each settlement of a pass holds a connection of its process's shared pool
+// while it runs, and they run beside each other, so one pass leaves up to settlementResumeBatch
+// of them idle. Two processes holding that many pass the 100 connections a default Postgres
+// serves, which the test server is (cmd/dispatch/README.md sizes the database for two
+// processes), so the process that ran a pass gives them back before the other runs the next.
 func closeIdleConnections(database *store.Store) {
 	ctx := context.Background()
 	for _, conn := range database.Pool.AcquireAllIdle(ctx) {
