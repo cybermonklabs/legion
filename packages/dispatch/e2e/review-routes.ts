@@ -523,6 +523,14 @@ export const reviewRoutes: readonly ReviewRoute[] = [
   },
   {
     kind: "excluded",
+    name: "project-access",
+    pattern: "/projects/:key/access",
+    reason:
+      "The shot limit is full and the saved layout traffic has no project access responses. " +
+      "ProjectAccessPanel.test.tsx checks the owner and read-only controls.",
+  },
+  {
+    kind: "excluded",
     name: "project-architecture",
     pattern: "/projects/:key/architecture",
     reason:

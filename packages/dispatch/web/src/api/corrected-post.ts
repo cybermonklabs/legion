@@ -259,6 +259,7 @@ export const REFUSAL_FAMILIES: Readonly<Record<string, RefusalWrite>> = {
  * someone reads its answer and puts it in one (`corrected-post-families.test.ts`).
  */
 export const NO_POST_FAMILIES: Readonly<Record<string, string>> = {
+  "access-groups": "access group names, owners and member emails",
   "agent-artifacts": "a session's files and their names",
   "agent-tokens": "the reader's agent tokens: names, scopes and times",
   "agents issue-picker": "the issues the Agents page's picker offers: keys and titles",
@@ -304,6 +305,8 @@ export const NO_POST_FAMILIES: Readonly<Record<string, string>> = {
   "priorities history": "one priority's history of its own fields",
   "priorities summary": "the two counts of work under no priority and parked under one",
   project: "a project's documents by name, as `artifacts` lists an issue's",
+  "project-access": "a project's owner, visibility and access list",
+  "project-access-tokens": "a project's personal token metadata",
   "project-default-assignees": "each project's default assignee",
   projects: "the projects",
   "references questions": "which asks a source cites, by id (census C.15)",
@@ -314,6 +317,7 @@ export const NO_POST_FAMILIES: Readonly<Record<string, string>> = {
   "user-state": "the reader's read, pin and dismiss marks per issue",
   users: "everyone who has signed in",
   whoami: "the signed-in principal",
+  "whoami-details": "the caller's membership and credential details",
   "whoami-scopes": "the scopes the signed-in person's own credential holds (GET /api/v1/whoami)",
 };
 

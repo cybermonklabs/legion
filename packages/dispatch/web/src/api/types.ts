@@ -1,4 +1,5 @@
 export type {
+  AccessGroup,
   Actor,
   ActorAct,
   ActorOrigin,
@@ -249,6 +250,8 @@ export type {
   PriorityWorkParked,
   ProgressCount,
   Project,
+  ProjectAccess,
+  ProjectAgentToken,
   ProjectDefaultAssignee,
   ProjectDefaultRepository,
   RecordResponse,
