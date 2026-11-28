@@ -287,6 +287,38 @@ issue_artifacts_blocks() {
   pass "$section" "each of the $count blocks of $document is a node holding its rank${with_text:+ and its text} and the supertag of its type"
 }
 
+# issue_artifacts_hang SECTION DOCUMENT ARTIFACT ISSUE: each block of ARTIFACT's newest version, as
+# its blocks read lists it and the reference read resolves DOCUMENT#b-<id>, hangs under ISSUE: the
+# chain of each node's newest part_of, from the block's node up, reaches the issue node ISSUE. It
+# fails naming the document and the block.
+issue_artifacts_hang() {
+  local section="$1" document="$2" artifact="$3" issue="$4" line id type count=0
+  local -a blocks
+  tree_send GET "/api/v1/artifacts/$artifact/blocks"
+  tree_want 200 "$section" "read the blocks of $document"
+  mapfile -t blocks < <(jq -r '.[] | "\(.id)\t\(.type)"' "$work/body")
+  ((${#blocks[@]} > 0)) || fail "$section" "read the blocks of $document" "the blocks read lists none"
+  for line in "${blocks[@]}"; do
+    IFS=$'\t' read -r id type <<<"$line"
+    issue_artifacts_resolve "$section" "$document#b-$id"
+    with_vars "$section" "read where block $id of $document hangs" "
+      with recursive up(kind, id, depth) as (
+        select :'k'::text, :'i'::text, 0
+        union all
+        select t.to_kind, t.to_id, up.depth + 1 from up
+        cross join lateral (select tuple.to_kind, tuple.to_id, tuple.asserted from graph_tuples tuple
+          where tuple.from_kind = up.kind and tuple.from_id = up.id and tuple.kind = 'part_of'
+          order by tuple.seq desc limit 1) t
+        where t.asserted and up.depth < 64)
+      select coalesce(bool_or(kind = 'issue' and id = :'o'), false) from up" "k=$resolved_kind" "i=$resolved_id" "o=$issue"
+    [[ "$answer" == t ]] ||
+      fail "$section" "the blocks of $issue's converted documents hang under $issue" \
+        "block $id ($type) of $document, node $resolved_kind $resolved_id: its part_of chain reaches no issue $issue"
+    count=$((count + 1))
+  done
+  pass "$section" "each of the $count blocks of $document hangs under $issue"
+}
+
 # issue_artifacts_edit SECTION ARTIFACT FROM TO: seed-corpus.sh's corpus_edit of one replace: the
 # agent replaces FROM by TO in ARTIFACT, which writes its next version.
 issue_artifacts_edit() {
@@ -556,6 +588,21 @@ done
 pass "$section" "the release before wrote its cursor row at marking_rule 1"
 issue_artifacts_stop_before
 pass "$section" "stopped the release before"
+# The fixture makes the horizon of rule 2 differ from the cursor of the build of rule 1: this head,
+# still held, writes a comment, an event after that build's last tick, so the horizon the next
+# boot's backfill records stands above that build's cursor (the restart reads which one this head's
+# cursor starts at).
+base="$tree_head_url"
+corpus_comment agent "$section" "$new" "A comment this head writes once the release before has stopped."
+with_vars "$section" "read the event of that comment and the cursor of the build of rule 1" "
+  select (select max(id) from events where type = 'comment.created' and payload->>'id' = :'c')
+         || '|' || coalesce((select max(event_id)::text from block_index_event_cursors where marking_rule = 1 and build_commit <> :'h'), 'none')" \
+  "c=$corpus_item" "h=$head_commit"
+IFS='|' read -r fixture_event rule1_cursor <<<"$answer"
+[[ "$fixture_event" =~ ^[0-9]+$ && "$rule1_cursor" =~ ^[0-9]+$ && "$fixture_event" -gt "$rule1_cursor" ]] ||
+  fail "$section" "the comment's event stands above the cursor of the build of rule 1" "its event reads $fixture_event and that cursor $rule1_cursor"
+readonly rule1_cursor
+pass "$section" "the comment's event, $fixture_event, stands above the cursor of the build of rule 1, $rule1_cursor"
 
 # --- restart: this head unheld, and what rule 2 states ------------------------------------------------
 
@@ -587,6 +634,47 @@ horizon="$answer"
   fail "$section" "the horizon of rule 2 stands above $new's issue.created event, so no tick of this head reads it" \
     "graph_backfill_horizon records $horizon for rule 2, and $new's issue.created event is $created_event"
 pass "$section" "the horizon of rule 2, $horizon, stands above $new's issue.created event, $created_event"
+# This head's cursor starts at the horizon of rule 2, not at the cursor of the build of rule 1, which
+# the fixture holds below that horizon (held, above). This head held no cursor row before this boot,
+# whose first tick that reads a proven horizon inserts it (docs' readEventsAfterCursor). The row
+# records how far this head's ticks have read, never where they started, so the driver reads the
+# start from what the ticks read: each tick of this head logs the events it read (`dispatch: block
+# index … events=<n>`, docs' blockIndexTick, on every tick that read one), and read with no tick
+# between (the logged sum agrees before and after the row is read), those sum to the events after
+# the horizon up to the row's event_id. A cursor that started at the cursor of rule 1 would have read
+# the events between the two as well, the fixture's comment among them.
+[[ "$horizon" -gt "$rule1_cursor" ]] ||
+  fail "$section" "the horizon of rule 2 stands above the cursor of the build of rule 1, so the case tells the two starts apart" \
+    "the horizon reads $horizon and the cursor of rule 1 $rule1_cursor"
+issue_artifacts_tick_events() {
+  local n
+  tick_events=0
+  while read -r n; do
+    tick_events=$((tick_events + n))
+  done < <(grep -F 'msg="dispatch: block index" ' "$tree_head_log" | sed -nE 's/.* events=([0-9]+)( .*)?$/\1/p')
+}
+deadline=$((SECONDS + tree_wait_seconds))
+while true; do
+  issue_artifacts_tick_events
+  logged_before="$tick_events"
+  with_vars "$section" "read this head's cursor and the events after the horizon and after the cursor of rule 1 up to it" "
+    with cursor as (select event_id from block_index_event_cursors where build_commit = :'h' and marking_rule = 2)
+    select coalesce((select event_id::text from cursor), 'none')
+           || '|' || (select count(*) from events where id > :'z'::bigint and id <= (select event_id from cursor))
+           || '|' || (select count(*) from events where id > :'r'::bigint and id <= (select event_id from cursor))" \
+    "h=$head_commit" "z=$horizon" "r=$rule1_cursor"
+  IFS='|' read -r head_start_cursor after_horizon after_rule1 <<<"$answer"
+  issue_artifacts_tick_events
+  [[ "$head_start_cursor" =~ ^[0-9]+$ && "$logged_before" == "$tick_events" && "$tick_events" == "$after_horizon" ]] && break
+  ((SECONDS < deadline)) ||
+    fail "$section" "this head's cursor starts at the horizon of rule 2, $horizon, and not at the cursor of the build of rule 1, $rule1_cursor" \
+      "its ticks logged $logged_before then $tick_events events read; its row reads $head_start_cursor, after which the log holds $after_horizon events after the horizon and $after_rule1 after the cursor of rule 1"
+  sleep "$tree_poll_seconds"
+done
+[[ "$after_rule1" != "$tick_events" ]] ||
+  fail "$section" "this head's cursor starts at the horizon of rule 2 and not at the cursor of the build of rule 1" \
+    "the $tick_events events its ticks read are as many as after either start: the case tells nothing"
+pass "$section" "this head's cursor starts at the horizon of rule 2, $horizon, not at the cursor of the build of rule 1, $rule1_cursor: its ticks read the $tick_events events after the horizon up to its row's $head_start_cursor, where a start at the cursor of rule 1 reads $after_rule1"
 issue_artifacts_row "$section" "$new_spec"
 [[ "$row_stated_version" == "$new_version" && "$row_stated_rule" == 2 && "$row_owed" == null ]] ||
   fail "$section" "the backfill of rule 2 marks $new's spec and the pass states it" \
@@ -691,6 +779,25 @@ for row in "spec $old/spec spec" "verification $old_verification_ref verificatio
   expect "$section" "GET /api/v1/issues/$old/artifacts answers $slug as $want" "[$want]" \
     --arg s "$slug" '[.[] | select(.slug == $s) | {primary, role}]'
 done
+# The conversion writes O's decisions query node (docs' writeDecisionsQuery), a non-spec query
+# node, which its own address answers with its query's name as `role`. The issue's list of its
+# artifacts lists no decisions query (api's issueArtifactsListed: Decisions is a view over decision
+# nodes and not a document), so the list is read to hold none.
+with_vars "$section" "read the decisions query node of $old" "
+  select coalesce((select string_agg(a.slug || '|' || a.ref_key, ',') from artifacts a
+                   join graph_nodes n on n.kind = 'artifact' and n.id = a.ref_key
+                   where a.issue_key = :'o' and n.attributes->>'query' = 'decisions'), '(none)')" "o=$old"
+[[ "$answer" =~ ^[^,|]+\|[^,|]+$ ]] ||
+  fail "$section" "$old holds one decisions query node after its conversion" "the artifacts of $old that are query nodes of query decisions read $answer"
+IFS='|' read -r decisions_slug decisions_ref <<<"$answer"
+want='{"primary":false,"role":"decisions"}'
+tree_send GET "/api/v1/issues/$old/artifacts/$decisions_slug"
+tree_want 200 "$section" "read $decisions_slug of $old"
+expect "$section" "GET /api/v1/issues/$old/artifacts/$decisions_slug answers the decisions query node $decisions_ref as $want" "$want" '{primary, role}'
+tree_send GET "/api/v1/issues/$old/artifacts"
+tree_want 200 "$section" "list $old's artifacts"
+expect "$section" "GET /api/v1/issues/$old/artifacts lists no decisions query node $decisions_ref (issueArtifactsListed)" "[]" \
+  --arg s "$decisions_slug" '[.[] | select(.slug == $s) | {primary, role}]'
 issue_artifacts_blocks "$section" "dispatch://$old/artifact/verification-md" "$old_verification"
 issue_artifacts_resolve "$section" "dispatch://$old/artifact/verification-md#b-c-old"
 with_vars "$section" "read where the check c-old hangs" "
@@ -705,6 +812,10 @@ with_vars "$section" "read where the check c-old hangs" "
   select coalesce(bool_or(kind = 'issue' and id = :'o'), false) from up" "k=$resolved_kind" "i=$resolved_id" "o=$old"
 [[ "$answer" == t ]] || fail "$section" "the blocks of $old's converted documents hang under $old" "c-old's part_of chain reaches no issue $old"
 pass "$section" "the blocks of $old's converted documents hang under $old"
+for row in "dispatch://$old/spec $old_spec" "dispatch://$old/artifact/verification-md $old_verification" "dispatch://$old/artifact/plan-md $old_plan"; do
+  read -r document artifact <<<"$row"
+  issue_artifacts_hang "$section" "$document" "$artifact" "$old"
+done
 query "$section" "read the role columns of $old's artifacts" \
   "select count(*) from artifacts where issue_key = '$old' and role is not null"
 [[ "$answer" == 0 ]] || fail "$section" "no column of $old's artifacts rows holds a role" "$answer rows hold one"
@@ -798,6 +909,18 @@ IFS='|' read -r head_cursor rule2_horizon rule1_cursors <<<"$answer"
   fail "$section" "this head's cursor stands at marking_rule 2 from the horizon rule 2 recorded" \
     "its cursor reads $head_cursor, the horizon $rule2_horizon, the cursors of rule 1 $rule1_cursors"
 pass "$section" "this head's cursor at marking_rule 2 reads $head_cursor, from the horizon $rule2_horizon (the cursors of rule 1: $rule1_cursors)"
+# The cursor is this head's own row, apart from the rows of the build of rule 1: this head holds
+# one row, at marking_rule 2, and every row at marking_rule 1 is another build's.
+with_vars "$section" "read the cursor rows of this head and of rule 1" "
+  select coalesce((select string_agg(marking_rule::text, ',') from block_index_event_cursors where build_commit = :'h'), 'none')
+         || '|' || (select count(*) from block_index_event_cursors where marking_rule = 1 and build_commit = :'h')
+         || '|' || (select count(*) from block_index_event_cursors where marking_rule = 1 and build_commit <> :'h')" \
+  "h=$head_commit"
+IFS='|' read -r head_rules head_rule1_rows other_rule1_rows <<<"$answer"
+[[ "$head_rules" == 2 && "$head_rule1_rows" == 0 && "$other_rule1_rows" -gt 0 ]] ||
+  fail "$section" "this head's cursor is its own row at marking_rule 2, not the cursor of the build of rule 1" \
+    "this head's rows read marking_rule $head_rules, $head_rule1_rows of its rows and $other_rule1_rows of other builds' read marking_rule 1"
+pass "$section" "this head's cursor is one row of its own at marking_rule 2, apart from the $other_rule1_rows row(s) of rule 1"
 issue_artifacts_edit "$section" "$old_notes" "The release before writes it again." "This head writes it last."
 corpus_version "$section" "$old_notes"
 last_notes="$tree_value"

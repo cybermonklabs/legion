@@ -370,27 +370,72 @@ corpus_large_document() {
   pass "$section" "wrote $issue $name (2 versions, $corpus_block_count blocks)"
 }
 
-# corpus_large_issue SECTION BLOCKS DOCUMENTS COMMENTS MESSAGES ASKS: writes the large issue - an
-# issue of DOCUMENTS documents holding BLOCKS blocks in all, as each document's blocks read of its
-# newest version counts them, with COMMENTS comments, MESSAGES messages and ASKS asks - against
-# `base`, as the agent `session` and the person tree_sign_in signed in, in `project`. Its spec,
-# verification.md and plan.md come first, then notes-NNN.md documents; each holds the shapes and
-# requirements, checks or tasks where it is a role document, and as many blocks more as bring the
-# issue to BLOCKS: each document takes its share of the blocks still to write, and once the first
-# notes document has shown how many blocks a notes document holds without them, every later one is
-# written to exactly its share, the last to what is left. A share smaller than a document's own
-# shapes leaves the issue over BLOCKS, never under. Every comment cites a block: a third of them
-# open a person's thread, a third are an agent's reply to the second block of the last such thread,
-# and a third are an agent's own; a third of the messages are a person's, a third an agent's reply
-# to the last of them, and a third an agent's own; half the
-# asks are answered. A person approves the spec, verification.md, plan.md and every tenth notes
-# document at their newest version. It sets corpus_key to the issue and prints its counts.
+# corpus_large_role_size SECTION ISSUE NAME DOCUMENT TARGET: brings the role document NAME of the
+# large issue, whose blocks corpus_large_document has just read into corpus_block_count, to the
+# TARGET blocks the role split states: one edit inserts a paragraph for each block it lacks, and its
+# blocks are read again, the difference added to corpus_large_written. A document already past
+# TARGET fails, since no edit here takes a block out.
+corpus_large_role_size() {
+  local section="$1" issue="$2" name="$3" document="$4" target="$5" missing index text=""
+  missing=$((target - corpus_block_count))
+  ((missing >= 0)) ||
+    fail "$section" "$issue $name holds the $target blocks the role split states" "its own text holds $corpus_block_count already"
+  if ((missing > 0)); then
+    for ((index = 1; index <= missing; index++)); do
+      text+="Paragraph $index that brings $name to the size the role split states."$'\n\n'
+    done
+    corpus_edit "$section" "bring $issue $name to the $target blocks the role split states" "$document" \
+      "$(jq -cn --arg m "$text" '[{op: "insert", after: "end", markdown: $m}]')"
+    corpus_blocks "$section" "$document"
+    corpus_large_written=$((corpus_large_written + corpus_block_count - target + missing))
+  fi
+  ((corpus_block_count == target)) ||
+    fail "$section" "$issue $name holds the $target blocks the role split states" "it holds $corpus_block_count"
+  pass "$section" "$issue $name holds the $target blocks the role split states"
+}
+
+# corpus_large_issue SECTION BLOCKS DOCUMENTS COMMENTS MESSAGES ASKS [ROLE_BLOCKS]: writes the large
+# issue - an issue of DOCUMENTS documents holding BLOCKS blocks in all, as each document's blocks
+# read of its newest version counts them, with COMMENTS comments, MESSAGES messages and ASKS asks -
+# against `base`, as the agent `session` and the person tree_sign_in signed in, in `project`. Its
+# spec, verification.md and plan.md come first, then notes-NNN.md documents; each holds the shapes
+# and requirements, checks or tasks where it is a role document, and as many blocks more as bring
+# the issue to BLOCKS: each document takes its share of the blocks still to write, and once the
+# first notes document has shown how many blocks a notes document holds without them, every later
+# one is written to exactly its share, the last to what is left. A share smaller than a document's
+# own shapes leaves the issue over BLOCKS, never under. ROLE_BLOCKS, where given, is the role split,
+# `<spec> <verification.md> <plan.md>`, the blocks each role document holds: each then holds its
+# requirements, checks or tasks and one paragraph in place of the shapes, is written to exactly
+# that many blocks (corpus_large_role_size), and the notes documents share the rest of BLOCKS.
+# Every comment cites a block: a third of them open a person's thread, a third are an agent's reply
+# to the second block of the last such thread, and a third are an agent's own; a third of the
+# messages are a person's, a third an agent's reply to the last of them, and a third an agent's
+# own; half the asks are answered. A person approves the spec, verification.md, plan.md and every
+# tenth notes document at their newest version. It sets corpus_key to the issue and prints its
+# counts.
 corpus_large_issue() {
-  local section="$1" blocks="$2" documents="$3" comments="$4" messages="$5" asks="$6"
+  local section="$1" blocks="$2" documents="$3" comments="$4" messages="$5" asks="$6" role_split="${7:-}"
   local key index name share filler notes_base="" left_docs left_blocks requirements=5 cited
+  local role_spec="" role_verification="" role_plan="" shapes_blocks=23
   local -a citable=() approve=()
   local root="" person_message=""
   corpus_large_written=0
+  if [[ -n "$role_split" ]]; then
+    read -r role_spec role_verification role_plan <<<"$role_split"
+    [[ "$role_spec" =~ ^[0-9]+$ && "$role_verification" =~ ^[0-9]+$ && "$role_plan" =~ ^[0-9]+$ ]] ||
+      fail "$section" "read the role split of the large issue" "'$role_split' is not three whole numbers"
+    shapes_blocks=1
+  fi
+
+  # large_shapes NAME PREFIX: a role document's shapes (corpus_shapes), or, under a role split, its
+  # one paragraph that names NAME, which corpus_revise finds as it finds the shapes' first.
+  large_shapes() {
+    if [[ -n "$role_split" ]]; then
+      printf 'A paragraph under the heading of %s.\n\n' "$1"
+    else
+      corpus_shapes "$1" "$2"
+    fi
+  }
 
   # share: the blocks the next document holds, the ceiling of what is left over the documents left.
   # Sets the caller's share.
@@ -410,7 +455,7 @@ corpus_large_issue() {
   # The three role documents' own blocks are not known before they are read, so each takes its
   # share less an estimate of what its shapes and typed blocks hold; the notes documents after them
   # make up the difference, since their own count is read off the first of them.
-  filler=$((share - 23 - 4 - 2 * requirements))
+  filler=$((${role_spec:-$share} - shapes_blocks - 4 - 2 * requirements))
   ((filler >= 0)) || filler=0
   {
     printf ':::callout{#memo kind="note" title=""}\nThe large issue holds as many blocks as the largest issue measured. Its documents hold the shapes the census reads. Its comments cite their blocks.\n:::\n\n'
@@ -418,19 +463,20 @@ corpus_large_issue() {
     for ((cited = 1; cited <= requirements; cited++)); do
       printf ':::requirement{#r-large-%d}\nThe large issue meets its requirement %d.\n:::\n\n' "$cited" "$cited"
     done
-    corpus_shapes spec large-spec
+    large_shapes spec large-spec
     corpus_filler spec "$filler"
   } >"$work/large-spec.md"
   corpus_issue "$section" "The largest issue, of $blocks blocks over $documents documents" "$work/large-spec.md"
   key="$corpus_key"
   corpus_large_document "$section" "$key" spec "$corpus_spec"
+  [[ -z "$role_split" ]] || corpus_large_role_size "$section" "$key" spec "$corpus_spec" "$role_spec"
   approve+=("$corpus_spec")
   citable+=("dispatch://$key/spec#b-r-large-1" "dispatch://$key/spec#b-$corpus_paragraph")
 
   if ((documents >= 2)); then
     index=1
     large_share
-    filler=$((share - 23 - 1 - 2 * requirements))
+    filler=$((${role_verification:-$share} - shapes_blocks - 1 - 2 * requirements))
     ((filler >= 0)) || filler=0
     {
       printf 'How the large issue is proved.\n\n'
@@ -438,11 +484,12 @@ corpus_large_issue() {
         printf ':::check{#c-large-%d serves="dispatch://%s/spec#b-r-large-%d" surface="cli" run="bash e2e/acceptance/seed-corpus.sh" negative_control="Leave requirement %d out and the check fails."}\nRequirement %d of the large issue is proved.\n:::\n\n' \
           "$cited" "$key" "$cited" "$cited" "$cited"
       done
-      corpus_shapes verification.md large-verification
+      large_shapes verification.md large-verification
       corpus_filler verification.md "$filler"
     } >"$work/large-verification.md"
     corpus_upload "$section" "$key" verification.md "$work/large-verification.md"
     corpus_large_document "$section" "$key" verification.md "$corpus_doc"
+    [[ -z "$role_split" ]] || corpus_large_role_size "$section" "$key" verification.md "$corpus_doc" "$role_verification"
     approve+=("$corpus_doc")
     citable+=("dispatch://$key/artifact/verification-md#b-c-large-1")
   fi
@@ -450,7 +497,7 @@ corpus_large_issue() {
   if ((documents >= 3)); then
     index=2
     large_share
-    filler=$((share - 23 - 1 - 2 * requirements))
+    filler=$((${role_plan:-$share} - shapes_blocks - 1 - 2 * requirements))
     ((filler >= 0)) || filler=0
     {
       printf 'How the large issue is built.\n\n'
@@ -459,11 +506,12 @@ corpus_large_issue() {
         printf ':::plan_task{#t-large-%d serves="dispatch://%s/spec#b-r-large-%d" needs="dispatch://%s/artifact/plan-md#b-t-large-%d"}\nWrite part %d of the large issue.\n:::\n\n' \
           "$cited" "$key" "$cited" "$key" "$((cited - 1))" "$cited"
       done
-      corpus_shapes plan.md large-plan
+      large_shapes plan.md large-plan
       corpus_filler plan.md "$filler"
     } >"$work/large-plan.md"
     corpus_upload "$section" "$key" plan.md "$work/large-plan.md"
     corpus_large_document "$section" "$key" plan.md "$corpus_doc"
+    [[ -z "$role_split" ]] || corpus_large_role_size "$section" "$key" plan.md "$corpus_doc" "$role_plan"
     approve+=("$corpus_doc")
     citable+=("dispatch://$key/artifact/plan-md#b-t-large-1")
   fi

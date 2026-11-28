@@ -19,7 +19,8 @@ package api
 // from packages/envoy, with DISPATCH_TEST_DATABASE_URL naming a Postgres server it may create a
 // database on, which loads pg_stat_statements (shared_preload_libraries=pg_stat_statements,
 // pg_stat_statements.track=all): the database time it prints is read there, and the check's median
-// stage (packages/dispatch/e2e/acceptance/tree-read-db-medians.sh) judges it over three Jobs.
+// stage (packages/dispatch/e2e/acceptance/tree-read-db-medians.sh) judges it over three Jobs
+// against the medians recorded in testdata/tree-read-bound-recorded.json.
 
 import (
 	"bytes"
@@ -54,6 +55,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testbaseline"
@@ -63,8 +65,9 @@ import (
 )
 
 // skeletonBoundMS is R8's bound on the p90 of the first page of each read of the tree route, on
-// every issue and for every filter. The bound on database time, at most twice the old page's
-// median, is the median stage's (packages/dispatch/e2e/acceptance/tree-read-db-medians.sh), over
+// every issue and for every filter. The bound on database time, a new median at most twice the
+// median recorded in testdata/tree-read-bound-recorded.json or, under a recorded 2 ms, at most 1 ms
+// above it, is the median stage's (packages/dispatch/e2e/acceptance/tree-read-db-medians.sh), over
 // the three Jobs' lines, and no one run judges it.
 const skeletonBoundMS = 200.0
 
@@ -152,13 +155,15 @@ func skeletonOtherDocuments() []int {
 }
 
 // skeletonIssue is one issue of the corpus as seeded: its key, its role documents' ids, the ids of
-// its other documents, and how many decision blocks its spec holds.
+// its other documents, how many decision blocks its spec holds, and the id of each comment the
+// seeding wrote on it, as each write answered it (requireSkeletonNewestComments).
 type skeletonIssue struct {
 	skeletonShape
 	key                      string
 	spec, verification, plan string
 	documents                []string
 	decisions                int
+	written                  []string
 }
 
 // ───── the two servers and the run's database ─────────────────────────────
@@ -515,11 +520,17 @@ func (s *skeletonStatements) waitWindowsOwed(t *testing.T, side string) {
 // ───── the corpus, written through the release before's own routes ─────────
 
 // skeletonTyped is a document of count typed blocks of directive, each holding one paragraph, with
-// attributes for each block's id.
+// attributes for each block's id (skeletonTypedFrom, from 1).
 func skeletonTyped(directive, prefix string, count int, attributes func(id string) string) string {
+	return skeletonTypedFrom(directive, prefix, 1, count, attributes)
+}
+
+// skeletonTypedFrom is the typed blocks of directive numbered first to last, each holding one
+// paragraph, with attributes for each block's id.
+func skeletonTypedFrom(directive, prefix string, first, last int, attributes func(id string) string) string {
 	var text strings.Builder
-	for index := range count {
-		id := fmt.Sprintf("%s%d", prefix, index+1)
+	for index := first; index <= last; index++ {
+		id := fmt.Sprintf("%s%d", prefix, index)
 		fmt.Fprintf(&text, ":::%s{#%s%s}\nThe %s %s holds one paragraph.\n:::\n\n", directive, id, attributes(id), directive, id)
 	}
 	return text.String()
@@ -686,10 +697,21 @@ func seedSkeleton(t *testing.T, s *readCostServer, conn *pgx.Conn, decides bool)
 			s.expect(t, fmt.Sprintf("answer ask %d of %s", index+1, issue.key), http.MethodPost, "/api/v1/asks/"+ask.ID+"/answer", readCostWriter,
 				map[string]any{"selected": []string{"Yes"}, "text": fmt.Sprintf("Yes, answer %d: we take that way.", index+1), "expected_edited_at": nil}, http.StatusOK)
 		}
+		issue.written = make([]string, shape.comments)
 		skeletonInParallel(t, "write the comments of "+issue.key, shape.comments, func(index int) error {
-			_, err := s.write(http.MethodPost, "/api/v1/issues/"+issue.key+"/comments", readCostWriter,
+			answer, err := s.write(http.MethodPost, "/api/v1/issues/"+issue.key+"/comments", readCostWriter,
 				map[string]any{"body": fmt.Sprintf("Comment %d of %s: a note on the work.", index+1, issue.key)}, http.StatusCreated)
-			return err
+			if err != nil {
+				return err
+			}
+			var comment struct {
+				ID string `json:"id"`
+			}
+			if err := json.Unmarshal(answer.body, &comment); err != nil || comment.ID == "" {
+				return fmt.Errorf("read comment %d of %s back: %v: %s", index+1, issue.key, err, answer)
+			}
+			issue.written[index] = comment.ID
+			return nil
 		})
 		issues = append(issues, issue)
 		t.Logf("c-tree-read-bound: seeded %s, the issue of %s (%s): %d requirements, %d decisions, %d checks, %d plan tasks, %d comments, %d asks of which %d answered, %d other documents",
@@ -721,7 +743,8 @@ func skeletonSpecIndexed(t *testing.T, s *readCostServer, conn *pgx.Conn, key st
 // skeletonStatements reads pg_stat_statements for the top-level statements of the run's database
 // and role, over a connection to a database of its own, as c-read-cost reads it
 // (readCostStatements on the root's branch): a snapshot before a batch of readings and one after,
-// and their difference per reading over the statements that ran at least once per reading.
+// and the delta of their total_exec_time, over every statement of that database and role, divided
+// by the readings (skeletonDatabaseTimeOf).
 type skeletonStatements struct {
 	conn     *pgx.Conn
 	database uint32
@@ -764,15 +787,21 @@ type skeletonStatementTotal struct {
 }
 
 // skeletonDatabaseTime is the database time of one interval per reading of the batch it is read
-// against: ms and calls of the statements that ran at least once per reading, otherMS and others of
-// those that ran fewer times, the calls per reading of each statement by its normalized text, and
-// the time per reading of each statement that ran at least once per reading, by its text; and, for
-// a batch, the window arm's backlog before it and after the idle interval that follows it.
+// against, as c-tree-read-bound measures it: ms, the delta of pg_stat_statements' total_exec_time
+// over every top-level statement of the run's database and role, divided by the readings, and calls,
+// the delta of their calls so divided. Beside them it keeps the part of each that a narrower
+// measure leaves out: onceMS, the time of the statements that ran at least once per reading alone,
+// the measure the medians of testdata/tree-read-bound-recorded.json were taken with, and otherMS and
+// others, the time and the count of the statements that ran fewer times, which ms holds and onceMS
+// does not. It keeps the calls per reading of each statement by its normalized text, the time per
+// reading of each statement by its text, and, for a batch, the window arm's backlog before it and
+// after the idle interval that follows it.
 type skeletonDatabaseTime struct {
 	readings   int
 	length     time.Duration
 	ms         float64
 	calls      float64
+	onceMS     float64
 	otherMS    float64
 	others     int
 	evicted    int64
@@ -845,7 +874,10 @@ func newSkeletonStatements(t *testing.T, databaseURL string, runConn *pgx.Conn) 
 	return s
 }
 
-// snapshot reads pg_stat_statements for the run's database and role.
+// snapshot reads pg_stat_statements for the run's database and role. It reads the top-level
+// statements alone: with pg_stat_statements.track=all a statement that a top-level statement runs
+// inside it, a function's or a trigger's, is recorded beside it as well, and the top-level
+// statement's total_exec_time already holds its time, so a sum over both would count it twice.
 func (s *skeletonStatements) snapshot(ctx context.Context) (skeletonSnapshot, error) {
 	snapshot := skeletonSnapshot{at: time.Now(), statements: map[int64]skeletonStatementTotal{}}
 	if err := s.conn.QueryRow(ctx, `select dealloc from pg_stat_statements_info`).Scan(&snapshot.evicted); err != nil {
@@ -896,7 +928,11 @@ func (s *skeletonStatements) measure(t *testing.T, readings int, batch func()) (
 	return database, skeletonDatabaseTimeOf(after, rested, readings)
 }
 
-// skeletonDatabaseTimeOf is the database time between two snapshots per reading of a batch.
+// skeletonDatabaseTimeOf is the database time between two snapshots per reading of a batch: the
+// delta of total_exec_time over every statement the second snapshot holds, a statement the first
+// does not hold, or whose calls fell meanwhile (an entry evicted and written again), counted from
+// zero, divided by readings. No statement is left out of ms for how often it ran; onceMS is the
+// part of ms that the statements which ran at least once per reading hold.
 func skeletonDatabaseTimeOf(before, after skeletonSnapshot, readings int) *skeletonDatabaseTime {
 	spent := &skeletonDatabaseTime{readings: readings, length: after.at.Sub(before.at), evicted: after.evicted - before.evicted,
 		byText: map[string]float64{}, spentBy: map[string]float64{}}
@@ -906,21 +942,23 @@ func skeletonDatabaseTimeOf(before, after skeletonSnapshot, readings int) *skele
 			was = skeletonStatementTotal{}
 		}
 		calls, ms := now.calls-was.calls, now.ms-was.ms
+		spent.ms += ms
+		spent.calls += float64(calls)
 		switch {
 		case calls >= int64(readings):
-			spent.ms += ms
-			spent.calls += float64(calls)
-			spent.spentBy[strings.Join(strings.Fields(now.query), " ")] += ms / float64(readings)
+			spent.onceMS += ms
 		case calls > 0:
 			spent.otherMS += ms
 			spent.others++
 		}
 		if calls > 0 {
+			spent.spentBy[strings.Join(strings.Fields(now.query), " ")] += ms / float64(readings)
 			spent.byText[skeletonNormalized(now.query)] += float64(calls) / float64(readings)
 		}
 	}
 	spent.ms /= float64(readings)
 	spent.calls /= float64(readings)
+	spent.onceMS /= float64(readings)
 	spent.otherMS /= float64(readings)
 	return spent
 }
@@ -936,12 +974,12 @@ func skeletonNormalized(query string) string {
 
 // line is the database time a read's line prints beside its percentiles.
 func (spent *skeletonDatabaseTime) line(idle *skeletonDatabaseTime) string {
-	line := fmt.Sprintf("database time %.2f ms per reading in %.1f statements, beside %.2f ms per reading in %d statements that ran fewer than %d times",
+	line := fmt.Sprintf("database time %.2f ms per reading in %.1f statements, %.2f ms of it in %d statements that ran fewer than %d times",
 		spent.ms, spent.calls, spent.otherMS, spent.others, spent.readings)
 	evicted := spent.evicted
 	if idle != nil {
 		line += fmt.Sprintf(", and %.2f ms per reading over an idle %s after the batch, %.2f ms of it in statements that ran %d times or more",
-			idle.ms+idle.otherMS, idle.length.Round(time.Millisecond), idle.ms, idle.readings)
+			idle.ms, idle.length.Round(time.Millisecond), idle.onceMS, idle.readings)
 		evicted += idle.evicted
 	}
 	if evicted > 0 {
@@ -1126,19 +1164,21 @@ func (filter skeletonFilter) oldMS(old map[string]float64) float64 {
 
 // measureSkeletonOld reads each of the old page's reads of each issue on s, the build of
 // BASELINE_SHA, each line naming the issue, the read and its request, and answers each read's
-// database time per reading, by issue and by name.
-func measureSkeletonOld(t *testing.T, statements *skeletonStatements, s *readCostServer, issues []*skeletonIssue) map[string]map[string]float64 {
+// database time per reading, by issue and by name: old, as the check measures it (ms), and once,
+// the time of its statements that ran at least once per reading alone (onceMS).
+func measureSkeletonOld(t *testing.T, statements *skeletonStatements, s *readCostServer, issues []*skeletonIssue) (old, once map[string]map[string]float64) {
 	t.Helper()
-	old := map[string]map[string]float64{}
+	old, once = map[string]map[string]float64{}, map[string]map[string]float64{}
 	for _, issue := range issues {
 		reads := skeletonOldReads(issue)
-		old[issue.key] = map[string]float64{}
+		old[issue.key], once[issue.key] = map[string]float64{}, map[string]float64{}
 		for _, name := range slices.Sorted(maps.Keys(reads)) {
 			what := fmt.Sprintf("%s (%s) old page, %s, GET %s", issue.key, issue.label, name, reads[name])
-			old[issue.key][name] = measureSkeletonRead(t, statements, s, what, reads[name]).database.ms
+			database := measureSkeletonRead(t, statements, s, what, reads[name]).database
+			old[issue.key][name], once[issue.key][name] = database.ms, database.onceMS
 		}
 	}
-	return old
+	return old, once
 }
 
 // ───── the pages this head answers ─────────────────────────────────────────
@@ -1404,7 +1444,7 @@ func requireSkeletonShape(t *testing.T, s *readCostServer, issues []*skeletonIss
 	}
 }
 
-// ───── the comments on the largest spec, and the plan of 12,050 tasks ───────
+// ───── the comments on the largest spec, and the 12,050 plan tasks ───────────
 
 // skeletonSpecComments is how many comments c-tree-read-bound writes on the spec's blocks of the
 // issue of the largest spec, as many as the issue of the most comments holds.
@@ -1472,35 +1512,71 @@ func requireCommentedSpec(t *testing.T, statements *skeletonStatements, s *readC
 	}
 }
 
-// skeletonPagedTasks is how many plan tasks the plan of the issue of the most blocks holds for the
-// paging case of c-tree-read-bound.
+// skeletonPagedTasks is how many plan tasks the issue of the most blocks holds for the paging case
+// of c-tree-read-bound: more than the node limit, issueTreePageSize, so a plan-task filter whose
+// pages ended at no bound of bytes would end its first page at the node limit.
 const skeletonPagedTasks = 12_050
 
-// requirePagedPlan writes, through this head's upload, a plan of skeletonPagedTasks tasks over the
-// plan of issue, the issue of the most blocks, and follows the plan-task filter's cursor to null once
-// the block index and the window arm owe nothing: each page stays below both bounds, the first ends
-// at the bound of bytes before the node limit, and every task stands exactly once, in walk order.
+// skeletonPagedInVerification is how many of the skeletonPagedTasks plan tasks stand in the
+// Verification document of the issue of the most blocks; its plan holds the rest. The check's words
+// name 12,050 plan tasks on the INFRA-3149 fixture and the plan-task filter's cursor, not one
+// document, and no one document can hold them all. A write may not leave a document whose markdown
+// makes more than pmdoc.MaxDocumentElements, 65,536 (docs' weigh, in growth.go). The upload of a
+// whole plan meets that bound, and so does an edit that grows a plan. One plan task, a typed block
+// that holds its paragraph, weighs 9 elements as pmdoc.MeasureDocument counts it (requirePagedPlan
+// prints it), so one document holds at most 7,281 of them. A plan task stands in the Verification
+// document as it stands in the plan: an authored node with no parent attribute and no serves
+// stands under its issue (refs' placeAuthored), and the block schema takes it in any document.
+// Under one parent the walk takes the Verification document's blocks before the plan's, each
+// document in its own order, by the bands their ranks open with (refs.RankBandVerification before
+// refs.RankBandPlan). So the Verification document holds p1 to p6025 and the plan holds p6026 to
+// p12050, and requirePagedPlan fails at the first task out of that order.
+const skeletonPagedInVerification = skeletonPagedTasks / 2
+
+// requirePagedPlan writes, through this head's routes, skeletonPagedTasks plan tasks into the
+// role documents of issue, the issue of the most blocks: p1 to p<skeletonPagedInVerification> at the
+// end of its Verification document (an edit's insert), and the rest as its plan (the upload with its
+// document token). Once the block index and the window arm owe nothing, it follows the plan-task
+// filter's cursor to null: each page stays below both bounds, the first ends at the bound of bytes
+// before the node limit, and every task stands exactly once, in walk order.
 func requirePagedPlan(t *testing.T, statements *skeletonStatements, s *readCostServer, conn *pgx.Conn, issue *skeletonIssue) {
 	t.Helper()
+	none := func(string) string { return "" }
+	planned := skeletonTypedFrom("plan_task", "p", skeletonPagedInVerification+1, skeletonPagedTasks, none)
+	verified := skeletonTypedFrom("plan_task", "p", 1, skeletonPagedInVerification, none)
+	for _, half := range []struct{ document, markdown string }{{"plan", planned}, {"Verification document", verified}} {
+		if size := pmdoc.MeasureDocument(half.markdown); size.TooLong() || size.TooHeavy() {
+			t.Fatalf("c-tree-read-bound: the plan tasks of %s's %s measure %+v, past what one document may hold (%d bytes, %d elements)",
+				issue.key, half.document, size, pmdoc.MaxDocumentBytes, pmdoc.MaxDocumentElements)
+		}
+	}
+	task := pmdoc.MeasureDocument(skeletonTypedFrom("plan_task", "p", 1, 1, none))
+	t.Logf("c-tree-read-bound: one plan task weighs %d elements, so one document holds at most %d of them (%d elements); %s's Verification document takes p1 to p%d and its plan p%d to p%d",
+		task.Elements, pmdoc.MaxDocumentElements/max(task.Elements, 1), pmdoc.MaxDocumentElements, issue.key,
+		skeletonPagedInVerification, skeletonPagedInVerification+1, skeletonPagedTasks)
+	// The plan is written first, so no block id the Verification document takes stands in the plan
+	// meanwhile.
 	var text struct {
 		Token string `json:"token"`
 	}
 	s.read(t, "read the plan of "+issue.key, "/api/v1/artifacts/"+issue.plan+"/text", &text)
-	s.expect(t, fmt.Sprintf("upload a plan of %d tasks to %s", skeletonPagedTasks, issue.key), http.MethodPost, "/api/v1/issues/"+issue.key+"/artifacts", readCostWriter,
-		map[string]any{
-			"name": "plan.md", "content": skeletonTyped("plan_task", "p", skeletonPagedTasks, func(string) string { return "" }),
-			"precondition": map[string]string{"document": text.Token},
-		}, http.StatusCreated)
-	side := "the plan of " + issue.key
+	s.expect(t, fmt.Sprintf("upload a plan of %d tasks to %s", skeletonPagedTasks-skeletonPagedInVerification, issue.key), http.MethodPost,
+		"/api/v1/issues/"+issue.key+"/artifacts", readCostWriter,
+		map[string]any{"name": "plan.md", "content": planned, "precondition": map[string]string{"document": text.Token}}, http.StatusCreated)
+	s.expect(t, fmt.Sprintf("insert %d plan tasks at the end of the Verification document of %s", skeletonPagedInVerification, issue.key), http.MethodPost,
+		"/api/v1/artifacts/"+issue.verification+"/edits", readCostWriter,
+		map[string]any{"ops": []map[string]any{{"op": "insert", "after": "end", "markdown": verified}}}, http.StatusOK)
+	side := "plan tasks of " + issue.key
 	waitSkeletonOwed(t, conn, side, nil)
 	statements.waitWindowsOwed(t, side)
 	label := fmt.Sprintf("%s (%s), filter kind=plan_task over %d plan tasks", issue.key, issue.label, skeletonPagedTasks)
 	pages := walkSkeletonPages(t, label, skeletonServerFetch(s), "/api/v1/issues/"+issue.key+"/tree"+kindFilterQuery("plan_task"), issueTreePageSize)
-	if len(pages) < 2 || len(pages[0].Nodes) >= issueTreePageSize {
-		nodes, size := 0, 0
-		if len(pages) > 0 {
-			nodes, size = len(pages[0].Nodes), pages[0].bytes
-		}
+	nodes, size := 0, 0
+	if len(pages) > 0 {
+		nodes, size = len(pages[0].Nodes), pages[0].bytes
+	}
+	t.Logf("c-tree-read-bound: %s answers %d pages, the first of %d nodes in %d bytes", label, len(pages), nodes, size)
+	if len(pages) < 2 || nodes >= issueTreePageSize {
 		t.Errorf("%s answers %d pages, the first of %d nodes in %d bytes, want it ended at %d bytes before %d nodes", label, len(pages), nodes, size, issueTreePageBytes, issueTreePageSize)
 	}
 	var tasks []string
@@ -1512,7 +1588,8 @@ func requirePagedPlan(t *testing.T, statements *skeletonStatements, s *readCostS
 	holdSkeletonCount(t, issue.key, "plan_task over the pages of its plan-task filter", len(tasks), skeletonPagedTasks)
 	for index, task := range tasks[:min(len(tasks), skeletonPagedTasks)] {
 		if want := fmt.Sprintf("p%d", index+1); task != want {
-			t.Errorf("%s answers the plan task %s at %d, want %s: every task once, in walk order", label, task, index, want)
+			t.Errorf("%s answers the plan task %s at %d, want %s: every task once, in walk order, the Verification document's p1 to p%d before the plan's",
+				label, task, index, want, skeletonPagedInVerification)
 			break
 		}
 	}
@@ -1583,31 +1660,39 @@ func requireSmallPages(t *testing.T) {
 
 // ───── the test ────────────────────────────────────────────────────────────
 
-// TestTheTreeReadAnswersTheSkeletonWithinItsBounds is c-tree-read-bound. It first reads its two
-// cases of a smaller node limit on a test server of its own (requireSmallPages). Then it boots the
-// build of BASELINE_SHA over a database of its own, seeds the four issues of skeletonShapes, with
-// the view content each holds, through that build's routes, waits until no document owes its block
-// index and the block index's window arm owes no document and no item its windows, and reads on
-// each issue each of the old page's reads. Then it stops that build, boots this checkout's over the
-// same database, waits until the boot's backfill is done, each issue holds its mark, no document
-// owes its block index and the window arm owes nothing, follows each read of skeletonFilters on each
-// issue through its cursor (walkSkeletonPages), holds each corpus to its shape, and reads each read
-// of skeletonFilters on each issue. Each read is read skeletonReadings times after skeletonWarmUps
-// warm-ups, after an analyze, and its line prints its p50, p90 and p99, its bytes, its database
-// time and statements per reading, the idle interval after it, and the window arm's backlog before
-// it and after that interval. Last, on this head, it writes the comments on the largest spec's
-// blocks (requireCommentedSpec) and the plan of 12,050 tasks (requirePagedPlan).
+// TestTheTreeReadAnswersTheSkeletonWithinItsBounds is c-tree-read-bound. It first holds every Go
+// file of packages/envoy outside the _test.go files to no write of Deps.IssueTreePageSize, in any
+// form (requireIssueTreePageSizeUnset), and reads its two cases of a smaller node limit on a test
+// server of its own (requireSmallPages). Then it boots the build of BASELINE_SHA over a database of
+// its own, seeds the four issues of skeletonShapes, with the view content each holds, through that
+// build's routes, waits until no document owes its block index and the block index's window arm
+// owes no document and no item its windows, and reads on each issue each of the old page's reads.
+// Then it stops that build, boots this checkout's over the same database, waits until the boot's
+// backfill is done, each issue holds its mark, no document owes its block index and the window arm
+// owes nothing, follows each read of skeletonFilters on each issue through its cursor
+// (walkSkeletonPages), holds each corpus to its shape and the read with no view of each to the
+// newest of the comments the seeding wrote on it (requireSkeletonNewestComments), and reads each
+// read of skeletonFilters on each issue. Each read is read skeletonReadings times after
+// skeletonWarmUps warm-ups, after an analyze, and its line prints its p50, p90 and p99, its bytes,
+// its database time and statements per reading, the idle interval after it, and the window arm's
+// backlog before it and after that interval. Last, on this head, it writes the comments on the
+// largest spec's blocks (requireCommentedSpec) and the 12,050 plan tasks (requirePagedPlan).
 //
 // It prints, for each issue and each read of skeletonFilters, `c-tree-read-bound: database time per
 // reading: fixture=<label> read=<filter> old=<ms> new=<ms>`, which the median stage judges over three
-// Jobs (tree-read-db-medians.sh). It fails where a read's p90 is above skeletonBoundMS, and where a
-// statement of a loader the read with no view sends runs more than once per reading of it or is not
-// in pg_stat_statements, and it records each count, page and bound it reads otherwise and goes on.
+// Jobs against the medians recorded in testdata/tree-read-bound-recorded.json
+// (tree-read-db-medians.sh): each value the delta of pg_stat_statements' total_exec_time over every
+// statement of the run's database and role, divided by the readings (skeletonDatabaseTimeOf). Beside
+// it, a line of its own prints the narrower measure those medians were taken with, which nothing
+// judges. It fails where a read's p90 is above skeletonBoundMS, and where a statement of a loader
+// the read with no view sends runs more than once per reading of it or is not in
+// pg_stat_statements, and it records each count, page and bound it reads otherwise and goes on.
 func TestTheTreeReadAnswersTheSkeletonWithinItsBounds(t *testing.T) {
 	began := time.Now()
 	t.Cleanup(func() {
 		t.Logf("c-tree-read-bound: TestTheTreeReadAnswersTheSkeletonWithinItsBounds took %s of wall time", time.Since(began).Round(time.Second))
 	})
+	requireIssueTreePageSizeUnset(t)
 	baseCommit := skeletonBaseCommit(t)
 	requireSmallPages(t)
 	databaseURL := skeletonDatabase(t)
@@ -1638,7 +1723,7 @@ func TestTheTreeReadAnswersTheSkeletonWithinItsBounds(t *testing.T) {
 	waitSkeletonOwed(t, conn, "release before's corpus", nil)
 	statements.waitWindowsOwed(t, "release before")
 	skeletonAnalyze(t, conn, "old side")
-	old := measureSkeletonOld(t, statements, base, issues)
+	old, oldOnce := measureSkeletonOld(t, statements, base, issues)
 	stopSkeletonServer(t, base)
 
 	// ───── second: this head over the same database ─────
@@ -1647,16 +1732,39 @@ func TestTheTreeReadAnswersTheSkeletonWithinItsBounds(t *testing.T) {
 	for index, issue := range issues {
 		keys[index] = issue.key
 	}
+	// The boot's backlog is also what the block-index tick does after the backfill: it reads the
+	// event log after its build's cursor one page a tick, every 30 s (docs' readEventsAfterCursor),
+	// and indexes again each document it marks, whose new windows the window arm then writes; it
+	// fills the record digests the backfill's versions owe and drains the queries they mark (docs'
+	// drainOwedQueryMarks); and the settlements the release before left owed at its shutdown are
+	// resumed (docs' resumeOwedSettlements). Their statements run beside the readings, where they
+	// count against the loaders' statements, so the readings wait them out as they wait out the
+	// window arm: until this head's cursor has read every event and nothing of them is owed.
+	bootStarted, firstUnread, firstSettlements, firstMarks, firstDigests := time.Now(), int64(-1), -1, -1, -1
 	waitSkeletonOwed(t, conn, "head's boot", func() (bool, string) {
 		if !strings.Contains(head.process.Output.String(), skeletonBackfillDone) {
 			return false, "the boot backfill is not done"
 		}
-		var marked int
-		if err := conn.QueryRow(context.Background(), `select count(*) from issue_head_marks where issue_key = any($1)`, keys).Scan(&marked); err != nil {
+		var marked, settlements, marks, digests int
+		var unread int64
+		if err := conn.QueryRow(context.Background(), `select
+			(select count(*) from issue_head_marks where issue_key = any($1)),
+			(select count(*) from doc_settlements_pending p join artifacts a on a.id = p.artifact_id where a.issue_key = any($1)),
+			(select count(*) from issue_query_marks where issue_key = any($1)),
+			(select count(*) from version_renders r join artifacts a on a.id = r.artifact_id where r.digest_owed and a.issue_key = any($1)),
+			(select count(*) from events e where e.id > coalesce((select max(c.event_id) from block_index_event_cursors c where c.build_commit = $2), 0))`,
+			keys, headCommit).Scan(&marked, &settlements, &marks, &digests, &unread); err != nil {
 			return false, err.Error()
 		}
-		return marked == len(keys), fmt.Sprintf("%d of the %d issues hold their mark", marked, len(keys))
+		if firstUnread < 0 {
+			firstUnread, firstSettlements, firstMarks, firstDigests = unread, settlements, marks, digests
+		}
+		return marked == len(keys) && unread == 0 && settlements == 0 && marks == 0 && digests == 0, fmt.Sprintf(
+			"%d of the %d issues hold their mark, the block-index tick has %d events to read, %d documents owe their settlement, %d issues owe their queries' versions and %d versions owe their record digests",
+			marked, len(keys), unread, settlements, marks, digests)
 	})
+	t.Logf("c-tree-read-bound: the head's boot left the block-index tick %d events to read, %d documents owing their settlement, %d issues owing their queries' versions and %d versions owing their record digests; none is owed after %s",
+		firstUnread, firstSettlements, firstMarks, firstDigests, time.Since(bootStarted).Round(time.Second))
 	statements.head = true
 	statements.waitWindowsOwed(t, "head")
 	skeletonAnalyze(t, conn, "new side")
@@ -1670,6 +1778,7 @@ func TestTheTreeReadAnswersTheSkeletonWithinItsBounds(t *testing.T) {
 		}
 	}
 	requireSkeletonShape(t, head, issues, walks)
+	requireSkeletonNewestComments(t, conn, issues, walks)
 	loaders := skeletonLoaders(t, issues[0].key)
 
 	// ───── third: this head's reads, the two cases written on this head, and the bounds ─────
@@ -1694,6 +1803,8 @@ func TestTheTreeReadAnswersTheSkeletonWithinItsBounds(t *testing.T) {
 		key, label, filter := read.issue.key, read.issue.label, read.filter.name
 		t.Logf("c-tree-read-bound: database time per reading: fixture=%s read=%s old=%.3f new=%.3f", label, filter,
 			read.filter.oldMS(old[key]), read.reading.database.ms)
+		t.Logf("c-tree-read-bound: the narrower database time, of the statements that ran at least once per reading alone, as the recorded medians were taken: "+
+			"fixture=%s read=%s old=%.3f new=%.3f", label, filter, read.filter.oldMS(oldOnce[key]), read.reading.database.onceMS)
 		if p90 := msOf(read.reading.p90); p90 > skeletonBoundMS {
 			t.Errorf("%s (%s), filter %s, has p90 %.1f ms, above %.0f", key, label, filter, p90, skeletonBoundMS)
 		}

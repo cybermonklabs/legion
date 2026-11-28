@@ -1777,16 +1777,22 @@ func (s *Service) retrySettleLocked(room string, state *roomState, generation ui
 
 // ArtifactVersionEventPayload is the one shape an `artifact.version` event is built from,
 // wherever it is appended, and it takes what the write moved in the reference graph, so no
-// producer can stay silent about the batched backlink counts it changed.
+// producer can stay silent about the batched backlink counts it changed, and what it knows of the
+// digest an approval of the version covers (VersionDigest): content_sha256 and digest_owed, which
+// a document's version carries and a file's or an image's, digest none, does not.
 func ArtifactVersionEventPayload(
 	artifactID, name string,
 	version model.Version,
 	diff *string,
 	changes model.ReferenceChanges,
+	digest VersionDigest,
 ) map[string]any {
 	payload := map[string]any{"artifact_id": artifactID, "name": name, "version": version}
 	if diff != nil {
 		payload["diff"] = *diff
+	}
+	if digest.ContentSHA256 != "" {
+		payload["content_sha256"], payload["digest_owed"] = digest.ContentSHA256, digest.Owed
 	}
 	model.NameReferenceChanges(payload, changes)
 	return payload
@@ -1795,15 +1801,17 @@ func ArtifactVersionEventPayload(
 // stampBlockIDs stamps the block ids doc's tree lacks or repeats on the tree as it stands
 // (rewriteRoom, over the room's layout, which is rewriteLive's for a room that is its own
 // document), and returns the stamped tree, how many top-level blocks each of the room's fragments
-// holds, how many ids it minted, and each ask block whose id it changed. Its caller decides from a
-// read of its own whether any id needs repair, so a document that needs none opens no
-// transaction, and records the stamped asks (recordStampedAskBlocks) once it holds the room's
-// state lock, which no Yjs transaction takes.
-func stampBlockIDs(doc *crdt.Doc, layout roomLayout, origin any) (*pmdoc.Node, []int, int, []stampedAsk, error) {
+// holds, how many ids it minted, and each ask block whose id it changed. An id two fragments of an
+// issue room hold stays with the fragment keepers names (keepPriorHolders), every other with its
+// first holder. Its caller decides from a read of its own whether any id needs repair, so a
+// document that needs none opens no transaction, and records the stamped asks
+// (recordStampedAskBlocks) once it holds the room's state lock, which no Yjs transaction takes.
+func stampBlockIDs(doc *crdt.Doc, layout roomLayout, origin any, keepers map[string]int) (*pmdoc.Node, []int, int, []stampedAsk, error) {
 	minted := 0
 	var stamped []stampedAsk
-	tree, counts, err := rewriteRoom(doc, layout, origin, func(live *pmdoc.Node) bool {
+	tree, counts, err := rewriteRoom(doc, layout, origin, func(live *pmdoc.Node, counts []int) bool {
 		before := askBlockOrder(live)
+		keepPriorHolders(live, counts, keepers)
 		minted = pmdoc.EnsureBlockIDsCount(live)
 		if minted > 0 && len(before) > 0 {
 			stamped = stampedAskBlocks(before, askBlockOrder(live))
@@ -2656,7 +2664,9 @@ func (s *Service) backfillBlockIDs(ctx context.Context, artifactID string) Block
 		if s.afterBackfillRead != nil {
 			s.afterBackfillRead(artifactID)
 		}
-		_, _, minted, stampRenamed, err := stampBlockIDs(doc, layout, origin)
+		// The backfill stamps ids a history stored before ids were written lacks, and reads no
+		// block index, so a repeat stays with its first holder in the room's order.
+		_, _, minted, stampRenamed, err := stampBlockIDs(doc, layout, origin, nil)
 		report.Stamped = minted
 		renamed = stampRenamed
 		return err

@@ -10,7 +10,7 @@ import {
 } from "../features/issue-page/tree-read/tree-fixtures";
 import { type TreeAnswer, viewKey } from "../features/issue-page/tree-read/tree-read";
 import { eventRefreshTargets } from "./event-refresh";
-import { issueTreeKey } from "./queries";
+import { conversationTreeKey, issueTreeKey } from "./queries";
 import { refreshQueries, trackQueryFetches } from "./query-refresh";
 import type { DispatchEvent, IssueTreeParent } from "./types";
 
@@ -1129,7 +1129,7 @@ test("a grandchild's document version marks its grandparent's outline and view w
 // `artifact.indexed` on the grandchild alone, with no ancestors: the page places the grandchild
 // from what it holds, as for a version. The pass marks nothing at once: the grandparent's outline
 // and view are marked at the end of the pass's burst, `INDEX_REFRESH_QUIET_MS` after it, as the
-// grandchild's own tree would be (`indexed-refresh.ts`' `readAfterIndexBurst`).
+// grandchild's own tree would be (`indexed-refresh.ts`' `indexedMarksNow`).
 test("a grandchild's block index catching up marks its grandparent's outline and view at the end of the index's quiet time, not at once, where the grandchild's detail names its parent", () => {
   jest.useFakeTimers();
   const client = new QueryClient();
@@ -1202,6 +1202,79 @@ test("a burst of a grandchild's block index passes reads its grandparent's open 
     });
   } finally {
     stop();
+    client.clear();
+    realClock();
+  }
+});
+
+// A parent's block index pass reaches its child's Verification view, which carries the parent's
+// requirement as context (`viewHoldingParent`), and holds that view alone, by its key exactly, for
+// the child's index read. A reader on the child with the Verification filter on holds the child's
+// Conversation read beside the view (`tree-read.ts`' `outlineOf`), which holds nothing of the
+// parent, and the child's Spec view, idle, holds nothing of it either: the burst's end reads the
+// view once and neither of the others, where a read of every query under the child's key would
+// read the Conversation read again and mark the Spec view stale.
+test("a burst of a parent's block index passes reads its child's view that holds the parent's node once, at the end of the burst, and neither the child's Conversation read nor a view of the child that holds nothing of the parent", async () => {
+  jest.useFakeTimers();
+  const client = new QueryClient();
+  trackQueryFetches(client);
+  const view = viewHoldingParent(client);
+  const conversation = conversationTreeKey("CORE-2");
+  client.setQueryData(
+    conversation,
+    treeAnswer(
+      [
+        treeNode("CORE-2", "issue", null),
+        treeNode("comment-2", "comment", "CORE-2", { issue: "CORE-2" }),
+      ],
+      [],
+      { issue: "CORE-2" }
+    )
+  );
+  const spec = viewKey("CORE-2", "spec");
+  client.setQueryData(
+    spec,
+    treeAnswer([treeNode("CORE-2", "issue", null)], [], { issue: "CORE-2", view: "spec" })
+  );
+  // When each read of the child's view and of its Conversation read began.
+  const begun = { conversation: [] as number[], view: [] as number[] };
+  const observe = (queryKey: readonly unknown[], reads: number[]) => {
+    const answer = client.getQueryData(queryKey);
+    return new QueryObserver(client, {
+      queryFn: async () => {
+        reads.push(Date.now());
+        return answer;
+      },
+      queryKey,
+      staleTime: Number.POSITIVE_INFINITY,
+    }).subscribe(() => undefined);
+  };
+  const stops = [observe(view, begun.view), observe(conversation, begun.conversation)];
+  // Moves the clock `ms` on and lets a read begun then answer.
+  const step = async (ms: number) => {
+    jest.advanceTimersByTime(ms);
+    await settle();
+  };
+  try {
+    for (let pass = 1; pass <= 3; pass += 1) {
+      if (pass > 1) await step(1_000);
+      const indexed = eventOf("artifact.indexed", { artifact_ids: [`artifact-${pass}`] }, "CORE-1");
+      refreshQueries(client, eventRefreshTargets(indexed, "alice"));
+      await settle();
+    }
+    // The last pass came at this instant.
+    const last = Date.now();
+    await step(INDEX_REFRESH_QUIET_MS - 1);
+    const before = begun.view.length;
+    await step(1);
+    expect({
+      before,
+      conversation: begun.conversation.map((at) => at - last),
+      spec: client.getQueryState(spec)?.isInvalidated,
+      view: begun.view.map((at) => at - last),
+    }).toEqual({ before: 0, conversation: [], spec: false, view: [INDEX_REFRESH_QUIET_MS] });
+  } finally {
+    for (const stop of stops) stop();
     client.clear();
     realClock();
   }
@@ -1443,6 +1516,52 @@ test("a view is marked with its outline where the outline's refetch is out and i
   expect(marks(), "the parent's outline and every view, after the outline's response").toEqual(
     EVERY_ANSWER
   );
+});
+
+// The same refetch of the parent's outline is out when its child's block index pass lands, and its
+// response holds the child's node. The outline is judged on that response and held for the
+// parent's index read, and each view that waits for the response is held with it, by its key
+// exactly, rather than marked as the response lands: none is marked when the outline answers, and
+// the outline and every view are marked at the end of the burst, `INDEX_REFRESH_QUIET_MS` after it.
+test("a view that waits for its outline's refetch is marked with the outline at the end of the index's quiet time, not when the outline answers, where a child's block index pass lands while the refetch is out", async () => {
+  jest.useFakeTimers();
+  const client = new QueryClient();
+  try {
+    const { marks } = parentBeforeTheCheck(
+      client,
+      treeAnswer([treeNode("CORE-1", "issue", null), PARENT_REQUIREMENT])
+    );
+    const response = Promise.withResolvers<unknown>();
+    const read = client.fetchQuery({
+      queryFn: () => response.promise,
+      queryKey: issueTreeKey("CORE-1"),
+      staleTime: 0,
+    });
+    const indexed = eventOf("artifact.indexed", { artifact_ids: ["artifact-2"] }, "CORE-2");
+    refreshQueries(client, eventRefreshTargets(indexed, "alice"));
+    response.resolve(
+      treeAnswer([
+        treeNode("CORE-1", "issue", null),
+        PARENT_REQUIREMENT,
+        treeNode("CORE-2", "issue", "CORE-1", { ...CHILD, text: "Draw each child" }),
+      ])
+    );
+    await read;
+    await settle();
+    const answered = marks();
+    jest.advanceTimersByTime(INDEX_REFRESH_QUIET_MS - 1);
+    const before = marks();
+    jest.advanceTimersByTime(1);
+    const none = { outline: false, plan: false, spec: false, verification: false };
+    expect({ answered, before, ended: marks() }).toEqual({
+      answered: none,
+      before: none,
+      ended: EVERY_ANSWER,
+    });
+  } finally {
+    client.clear();
+    realClock();
+  }
 });
 
 // A child stands where its part_of names a node of its parent - a requirement here - so the

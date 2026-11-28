@@ -1,16 +1,19 @@
-import type { QueryClient } from "@tanstack/react-query";
+import type { Query, QueryClient, QueryKey } from "@tanstack/react-query";
 
 import { issueTreeKey } from "../../../api/queries";
 import { type RefreshTarget, refreshQueries } from "../../../api/query-refresh";
 
 /**
  * How the issue page's trees are told of the block index catching up (`artifact.indexed`): once
- * for each burst of such events that reach one issue's trees (`readAfterIndexBurst`), the tree of
- * the event's own issue (`indexedTreeTarget`) and the trees and views of every other issue that
- * hold what the event moves, each issue above it among them (`api/event-refresh.ts`'
- * `treesHolding`). A module of its own beside `tree-read.ts`, which keeps the tree read fresh
- * otherwise (`subscribeTreeFreshness`), since `api/event-refresh.ts` imports this and the app's
- * entry imports that, and the entry loads no file of the new issue page's model
+ * for each burst of such events that reach one issue's trees (`indexedMarksNow`), which reads at
+ * its end what the burst's events reached and nothing else: the tree of the event's own issue and
+ * every view under its key (`indexedTreeTarget`), and each tree or view of another issue whose
+ * answer holds what the event moves, each issue above it among them (`api/event-refresh.ts`'
+ * `treesHolding`), by its own key alone. So a parent's pass reads its child's view that holds the
+ * parent's requirement, and not the child's Conversation read beside it, which holds nothing of
+ * the parent. A module of its own beside `tree-read.ts`, which keeps the tree read fresh otherwise
+ * (`subscribeTreeFreshness`), since `api/event-refresh.ts` imports this and the app's entry
+ * imports that, and the entry loads no file of the new issue page's model
  * (`__tests__/entry-closure.test.ts`), which `tree-read.ts` imports. It imports the tree's key and
  * the refresh scheduler alone.
  *
@@ -28,18 +31,18 @@ import { type RefreshTarget, refreshQueries } from "../../../api/query-refresh";
  */
 
 /**
- * How long after the last `artifact.indexed` event that reaches an issue's trees its tree and its
- * views are read again, once, for every event of the burst (`readAfterIndexBurst`), unless the
- * burst reached `INDEX_REFRESH_SPACING_MS` first, and no sooner than that long after the issue's
- * previous index read. So a pass of the index that comes alone, after ten seconds with no pass and
- * no index read, reaches the outline within it: two and a half seconds, root R43's bound on
- * drawing a view's first screen from a cold load, so the outline draws such a pass no later than a
- * reload begun at the event would, its read aside.
+ * How long after the last `artifact.indexed` event that reaches an issue's trees the trees and
+ * views of it that the burst reached are read again, once, for every event of the burst
+ * (`indexedMarksNow`), unless the burst reached `INDEX_REFRESH_SPACING_MS` first, and no sooner
+ * than that long after the issue's previous index read. So a pass of the index that comes alone,
+ * after ten seconds with no pass and no index read, reaches the outline within it: two and a half
+ * seconds, root R43's bound on drawing a view's first screen from a cold load, so the outline
+ * draws such a pass no later than a reload begun at the event would, its read aside.
  */
 export const INDEX_REFRESH_QUIET_MS = 2_500;
 
 /**
- * The longest an `artifact.indexed` event waits for its read (`readAfterIndexBurst`), however many
+ * The longest an `artifact.indexed` event waits for its read (`indexedMarksNow`), however many
  * events follow it, and the shortest time between two index reads of one issue. So a catch-up
  * reads the outline at most once in each ten seconds, not once a second as the scheduler would
  * (`MIN_REFETCH_INTERVAL_MS`), and the outline is never more than ten seconds behind the index
@@ -53,14 +56,19 @@ export const INDEX_REFRESH_QUIET_MS = 2_500;
 export const INDEX_REFRESH_SPACING_MS = 10_000;
 
 /** The open burst of `artifact.indexed` events that reach one issue's trees: when its first event
- *  came, and the timer that reads them at its end. */
+ *  came, the timer that reads them at its end, and what that read asks for: the issue's tree and
+ *  every view under its key, by prefix, once an event of the issue itself reached them (`every`),
+ *  and each tree or view of the issue that an event of another issue reached, by its key exactly
+ *  (`queries`, by the query's hash). */
 interface IndexBurst {
+  every: boolean;
   readonly first: number;
+  readonly queries: Map<string, QueryKey>;
   timer: number | undefined;
 }
 
 /** One client's index reads of each issue, by the issue's key: the burst open, from its first
- *  event until its end asks for the issue's tree, and when the last such read was asked for. */
+ *  event until its end asks for what it holds, and when the last such read was asked for. */
 interface IndexReads {
   readonly bursts: Map<string, IndexBurst>;
   readonly last: Map<string, number>;
@@ -69,24 +77,43 @@ interface IndexReads {
 const indexReads = new WeakMap<QueryClient, IndexReads>();
 
 /**
- * Asks on `client` for the index read of issue `key`'s trees, for an `artifact.indexed` event that
- * reaches one of them: the tree's key, by prefix, so the tree read and each view under it, read
- * once at the end of the burst the event is one of (`refreshQueries`), under the scheduler's rules
- * and the hold of the issue's writes, for every event the burst held. The burst ends
+ * Whether a check of an `artifact.indexed` event marks now the trees and views of issue `key` it
+ * reaches: only where it is handed no client, apart from a refresh, as another event's check
+ * would. Otherwise it marks none, holds them on `client` for the issue's index read, and answers
+ * false. That read asks once, at the end of the burst the event is one of (`refreshQueries`),
+ * under the scheduler's rules and the hold of the issue's writes, for what the burst's events
+ * reached: the issue's tree and every view under its key, by prefix, where an event of the issue
+ * itself reached them (`"every"`, `indexedTreeTarget`), which covers the rest; else each tree or
+ * view an event of another issue reached (`reached`, `api/event-refresh.ts`' `treesHolding`), by
+ * its key exactly, and no other query under the issue's key. The burst ends
  * `INDEX_REFRESH_QUIET_MS` after its last event, or `INDEX_REFRESH_SPACING_MS` after its first,
  * whichever is sooner, but no sooner than `INDEX_REFRESH_SPACING_MS` after the previous index read
  * of `key`, and the next event starts another burst. No wait is longer than
  * `INDEX_REFRESH_SPACING_MS`, a wall clock stepped backwards included. This is the one rule for
- * every tree such an event reaches: the event's own issue's (`indexedTreeTarget`) and each one of
- * another issue (`api/event-refresh.ts`' `treesHolding`), by the key of the issue it is the tree
- * of, so the events of an issue and of each issue under it share that issue's bursts.
+ * every tree such an event reaches, by the key of the issue it is the tree of, so the events of an
+ * issue and of each issue under it share that issue's bursts.
  */
-export function readAfterIndexBurst(client: QueryClient, key: string): void {
+export function indexedMarksNow(
+  client: QueryClient | undefined,
+  key: string,
+  reached: "every" | readonly Query[]
+): boolean {
+  if (client === undefined) return true;
   const reads = indexReads.get(client) ?? { bursts: new Map(), last: new Map() };
   indexReads.set(client, reads);
   const now = Date.now();
-  const burst = reads.bursts.get(key) ?? { first: now, timer: undefined };
+  const burst: IndexBurst = reads.bursts.get(key) ?? {
+    every: false,
+    first: now,
+    queries: new Map(),
+    timer: undefined,
+  };
   reads.bursts.set(key, burst);
+  if (reached === "every") {
+    burst.every = true;
+  } else {
+    for (const query of reached) burst.queries.set(query.queryHash, query.queryKey);
+  }
   window.clearTimeout(burst.timer);
   const ends = Math.min(INDEX_REFRESH_QUIET_MS, burst.first + INDEX_REFRESH_SPACING_MS - now);
   const spaced = (reads.last.get(key) ?? Number.NEGATIVE_INFINITY) + INDEX_REFRESH_SPACING_MS;
@@ -94,16 +121,23 @@ export function readAfterIndexBurst(client: QueryClient, key: string): void {
     () => {
       reads.bursts.delete(key);
       reads.last.set(key, Date.now());
-      refreshQueries(client, [{ queryKey: issueTreeKey(key) }]);
+      refreshQueries(
+        client,
+        burst.every
+          ? [{ queryKey: issueTreeKey(key) }]
+          : [...burst.queries.values()].map((queryKey) => ({ exact: true, queryKey }))
+      );
     },
     Math.min(INDEX_REFRESH_SPACING_MS, Math.max(ends, spaced - now))
   );
+  return false;
 }
 
 /**
  * The target an `artifact.indexed` event of issue `key` names its tree by (`event-refresh.ts`):
  * the tree's key, by prefix, as every event of the issue names it, with a check that reads nothing
- * now and asks for the issue's index read (`readAfterIndexBurst`). Any other event of the issue
+ * now and holds the tree and every view under its key for the issue's index read
+ * (`indexedMarksNow`), which reads them all once at the burst's end. Any other event of the issue
  * refreshes them as it did. A query whose read is out as the event comes is judged as that read
  * lands (`refreshQueries`), and counts as an event of then. A check handed no client, apart from a
  * refresh, reads the tree as another event's would.
@@ -111,10 +145,6 @@ export function readAfterIndexBurst(client: QueryClient, key: string): void {
 export function indexedTreeTarget(key: string): RefreshTarget {
   return {
     queryKey: issueTreeKey(key),
-    when: (_data, _query, client) => {
-      if (client === undefined) return true;
-      readAfterIndexBurst(client, key);
-      return false;
-    },
+    when: (_data, _query, client) => indexedMarksNow(client, key, "every"),
   };
 }
