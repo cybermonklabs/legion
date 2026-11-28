@@ -32,10 +32,10 @@ body: |-
   on the issue the session works on.
   `POST /api/v1/going/runs/{id}/undo` undoes one run while History lists it: it writes back the
   values the run's changes found where the item still holds what the run left, and keeps and names
-  a later value another writer left; it releases a claim the run took, unfollows, reopens a thread
-  the run resolved and resolves again one it reopened, retracts an ask the run opened, rejects the
-  run's open suggestions, closes the issues the run created with no message, and names a message
-  or a broadcast sent, not undone. So that an undo reads what each change found and left, routes
+  a later value another writer left; it releases a claim the run took, reopens a thread the run
+  resolved and resolves again one it reopened, retracts an ask the run opened, rejects the run's
+  open suggestions, closes the issues the run created with no message, and names a message or a
+  broadcast sent, not undone. So that an undo reads what each change found and left, routes
   answer more of their own transaction: `PATCH /api/v1/issues/{key}` answers `previous` and, for a
   rank, `rank_place`; `PATCH /api/v1/asks/{id}`, `POST /api/v1/comments/{id}/resolve` and
   `.../reopen` answer `previous`; `POST` and

@@ -506,17 +506,18 @@ func (items goingSchemaItemsOf) byID(tool string) []goingSchemaSet {
 }
 
 // goingSchemaFresh is the items each tool's write spoils for the next call, which the seed makes
-// afresh before every call of that tool: an issue a call closes or claims, an ask it resolves or
-// answers, a comment it resolves, a comment or a message it deletes, a document it edits or
-// removes, a group or a priority it deletes, a source or a daemon it removes.
+// afresh before every call of that tool: an issue a call closes or claims, an ask it resolves,
+// answers or unfollows, a comment it resolves, a comment or a message it deletes, a document it
+// edits or removes, a group or a priority it deletes, a source or a daemon it removes. A repeated
+// follow of an ask, and a repeated follow or leave of a thread, answers 204 again, so neither
+// spoils what it names.
 var goingSchemaFresh = map[string][]string{
 	"dispatch_issue_update":               {"issue"},
 	"dispatch_claim":                      {"issue"},
 	"dispatch_edit_ask":                   {"ask"},
 	"dispatch_resolve_ask":                {"ask"},
 	"dispatch_resolve_comment":            {"comment"},
-	"dispatch_follow":                     {"ask", "comment"},
-	"dispatch_unfollow":                   {"followedAsk", "comment"},
+	"dispatch_unfollow":                   {"followedAsk"},
 	"dispatch_doc_edit":                   {"editable"},
 	"dispatch_request_approval":           {"issue"},
 	"dispatch_plan_approve":               {"issue"},

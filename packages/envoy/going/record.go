@@ -22,13 +22,12 @@ var decisionModelsJSON []byte
 
 // R13's floors for Jev, in spec v61's words: "Jev chooses the right action on at least 95% of the
 // 117 cases of packages/envoy/going/bakeoff/cases.json, and 95% of its answers end in under 500
-// ms." The cases R13 counts are 114 since the follow cases left the set (r13Cases, fit_test.go), a
-// count a person approves with R13's new version. So a model is a candidate only where it chooses
-// the right action on at least JevRightFloor of the cases R13 names, all together, pooled over
-// every repeat (RightShare), and its p95 is under JevP95Ceiling (MeetsFloors). The floors admit a
-// model and rank nothing: a p95 well under the ceiling counts for no more than one just under it.
-// A run that measures fewer than LeastCases of R13's cases, or fewer than LeastChartCases
-// chart-worthy ones, is void (cmd/going-bakeoff).
+// ms." R13 names fewer of them now (r13Cases, fit_test.go, says how many and why). So a model
+// is a candidate only where it chooses the right action on at least JevRightFloor of the cases
+// R13 names, all together, pooled over every repeat (RightShare), and its p95 is under
+// JevP95Ceiling (MeetsFloors). The floors admit a model and rank nothing: a p95 well under the
+// ceiling counts for no more than one just under it. A run that measures fewer than LeastCases of
+// R13's cases, or fewer than LeastChartCases chart-worthy ones, is void (cmd/going-bakeoff).
 const (
 	JevRightFloor   = 0.95
 	JevP95Ceiling   = 500 * time.Millisecond // exclusive

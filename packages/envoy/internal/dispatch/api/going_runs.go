@@ -239,7 +239,7 @@ const (
 	goingFateStands
 	// goingFateNotTried is a call Undo tries nothing of: one that is sent, not undone by design,
 	// and one its record says changed nothing - a claim, a create or an approval request its route
-	// answered changed nothing, a follow or a thread left as it was found.
+	// answered changed nothing, a proven-sessions setting or a thread left as it was found.
 	goingFateNotTried
 )
 

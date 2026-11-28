@@ -465,9 +465,9 @@ const REMOVING_TOOLS: Readonly<Record<string, true>> = {
 };
 
 /** Whether a row closes, deletes or removes something (design v3, state 6), which the row marks
- *  in red: a tool that only removes, a release of a claim, an unfollow, a retracted result, a
- *  clear of a project's default repository (repo null), and a change of a field that closes the
- *  issue (status done) or takes a value out (`removedValues`), given the row's `changes`. */
+ *  in red: a tool that only removes, a release of a claim, a retracted result, a clear of a
+ *  project's default repository (repo null), and a change of a field that closes the issue
+ *  (status done) or takes a value out (`removedValues`), given the row's `changes`. */
 export function rowRemoves(row: GoingPlanRow, changes: readonly RowChange[]): boolean {
   const args = argumentsOf(row);
   if (REMOVING_TOOLS[row.tool] === true) return true;

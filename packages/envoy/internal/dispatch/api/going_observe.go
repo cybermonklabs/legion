@@ -181,7 +181,8 @@ func goingFields(field string) []string {
 // through the caller's own Doer. An issue's place in its project's ranking is read from the
 // store (rankPlace), since no route answers an issue's neighbours in rank order. landed reports
 // whether the write's last request committed a change in its route's own transaction, as that
-// request's landing records it: a follow answers 204 whether or not it changed anything.
+// request's landing records it: a change of a project's proven-sessions setting answers 200
+// whether or not it changed the setting.
 type goingObserver struct {
 	read   goingReader
 	s      *server
@@ -287,8 +288,8 @@ var goingAskFields = []string{"question", "options", "multiple", "urgency"}
 // tool's own reader (goingWriteTool.Observe). A write that changes a value of an item already
 // there reads that value before it, for a refusal's line, and takes from its route's answer the
 // value its transaction found and the one it left (stood and value): an issue's fields, an ask's
-// parts, a thread's resolution, a claim, a follow's change (goingObserver.landed) and, for a
-// document edit, the tokens that say whether the reads on either side of the edit read the
+// parts, a thread's resolution, a claim, a proven-sessions setting (goingObserver.landed) and,
+// for a document edit, the tokens that say whether the reads on either side of the edit read the
 // document it found and the one it left. A write that makes an item reads nothing before it and
 // reads the made item off its answer (made), but for an upload, which reads before it the
 // document its name writes the next version of, where there is one, and takes the version it
@@ -380,8 +381,8 @@ const goingProvenSessionsField = "proven_sessions"
 // route (the project as the list shows it) and the record it hands its landing
 // (provenSessionsLanded) both say it. The value is the setting as {proven_sessions} before and
 // after. What the change found is the setting it left turned over where its landing says it
-// changed the setting, as a follow's is (followed): both routes answer 200 whether or not they
-// changed it, and commit nothing, so land nothing, where it stood as asked.
+// changed the setting: both routes answer 200 whether or not they changed it, and commit
+// nothing, so land nothing, where it stood as asked.
 func (o goingObserver) provenSessionsSet(ctx context.Context, prepared goingPrepared, answer []byte, _ int, before goingObservation) (goingObservation, error) {
 	fields, issue := goingObservedOf(prepared)
 	observed := goingObservation{target: cmp.Or(prepared.call.path["key"], before.target), fields: fields, issue: issue}
@@ -499,16 +500,6 @@ func (o goingObserver) commentResolvedBy(ctx context.Context, prepared goingPrep
 		return o.commentResolved(ctx, prepared.call.path["id"])
 	}
 	return goingCommentResolved(answer, before)
-}
-
-// followedBy reads whether the session follows the ask or the comment thread before a follow or an
-// unfollow, and after it whether the write changed that (goingObserver.landed).
-func (o goingObserver) followedBy(ctx context.Context, prepared goingPrepared, answer []byte, _ int, before goingObservation) (goingObservation, error) {
-	if answer == nil {
-		path := prepared.call.path
-		return o.following(ctx, path["id"], path["session_id"], goingFollowsThread(prepared.route))
-	}
-	return o.followed(ctx, prepared, before)
 }
 
 // documentEditedBy reads the document an edit names before it, and after it the tokens and the
@@ -1245,92 +1236,6 @@ func goingCommentResolved(answer []byte, before goingObservation) (goingObservat
 	}
 	observed.value, observed.stood = left, goingJSONOrNull(found)
 	return observed, nil
-}
-
-// goingFollowing is a follow's value: the session, whether it follows the item, and whether that
-// item is a comment thread, named by any comment of it, rather than an ask.
-type goingFollowing struct {
-	Session   string `json:"session"`
-	Following bool   `json:"following"`
-	Thread    bool   `json:"thread,omitempty"`
-}
-
-// goingFollowsThread reports whether route follows or leaves a comment thread; every other row of
-// a follow or an unfollow follows or leaves an ask.
-func goingFollowsThread(route GoingRoute) bool {
-	row := route.Method + " " + route.Pattern
-	return row == goingThreadFollowRoute || row == goingThreadLeaveRoute
-}
-
-// following is whether session follows the ask, or, for a thread, the thread of the comment item.
-func (o goingObserver) following(ctx context.Context, item, session string, thread bool) (goingObservation, error) {
-	following, err := o.follows(ctx, item, session, thread)
-	observed := goingObservation{target: item, fields: goingFields("following")}
-	if err != nil {
-		return observed, err
-	}
-	observed.value = goingFollowing{Session: session, Following: following, Thread: thread}
-	return observed, nil
-}
-
-// followed is what a follow or an unfollow left, and what it found. The ask's route answers a
-// follow 204 whether or not the session followed the ask already, and an unfollow 404 where it did
-// not; a thread's answers both 204 whether or not they changed anything. So what a follow, or a
-// thread's leave, found is whether its own transaction committed a change, as its request's
-// landing records it in that transaction (goingObserver.landed). A thread's leave that committed
-// is taken as one that changed whether the thread reaches the session: it records the leave of a
-// session the thread reached only as a writer of its document or of the issue's spec, too.
-func (o goingObserver) followed(ctx context.Context, prepared goingPrepared, before goingObservation) (goingObservation, error) {
-	session := prepared.call.path["session_id"]
-	follows, thread := prepared.route.Method == http.MethodPut, goingFollowsThread(prepared.route)
-	observed := goingObservation{target: before.target, fields: before.fields, issue: before.issue,
-		value: goingFollowing{Session: session, Following: follows, Thread: thread}}
-	changed := true
-	if follows || thread {
-		if o.landed == nil {
-			return observed, errors.New("whether the follow changed anything is unknown")
-		}
-		landed, err := o.landed(ctx)
-		if err != nil {
-			return observed, err
-		}
-		changed = landed
-	}
-	observed.stood = goingJSONOrNull(goingFollowing{Session: session, Following: follows != changed, Thread: thread})
-	return observed, nil
-}
-
-// follows reports whether session follows the ask, or, for a thread, the thread of the comment
-// item (followsThread).
-func (o goingObserver) follows(ctx context.Context, item, session string, thread bool) (bool, error) {
-	if thread {
-		return o.followsThread(ctx, item, session)
-	}
-	var read struct {
-		Followers []struct {
-			SessionID string `json:"session_id"`
-		} `json:"followers"`
-	}
-	if err := o.read.get(ctx, goingAskPath(item, "followers"), &read); err != nil {
-		return false, err
-	}
-	for _, follower := range read.Followers {
-		if follower.SessionID == session {
-			return true, nil
-		}
-	}
-	return false, nil
-}
-
-// followsThread reports whether the thread of comment reaches session by the thread itself
-// (readThreadFollowing): the comment is read as the caller, so one the caller may not read is
-// refused as its route refuses it, and the thread from the store, as rankPlace reads an issue's
-// place, since no route answers who follows a comment thread.
-func (o goingObserver) followsThread(ctx context.Context, comment, session string) (bool, error) {
-	if err := o.read.get(ctx, goingCommentPath(comment), nil); err != nil {
-		return false, err
-	}
-	return readThreadFollowing(ctx, o.s.deps.Store.Pool, comment, session)
 }
 
 // editedDocument is the id of the document an edit writes, resolved from the slug the issue and

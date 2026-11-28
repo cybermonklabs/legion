@@ -34,8 +34,8 @@ func withThrowawayToolRoutes(t *testing.T, tool string, rows ...goingToolRoute) 
 }
 
 // goingDecisionActionNames is the nineteen actions the answer run's decision offers.
-// going/decision_models.json's measurement was made over these and dispatch_follow, which then
-// also named an unfollow; neither follow tool is offered now (going_tools.go says why).
+// going/record_test.go says what going/decision_models.json measured, and going_tools.go why
+// neither follow tool is offered.
 var goingDecisionActionNames = []string{
 	"dispatch_issue", "dispatch_issue_update", "dispatch_claim", "dispatch_ask", "dispatch_edit_ask",
 	"dispatch_resolve_ask", "dispatch_resolve_comment",

@@ -68,7 +68,7 @@ type goingSunkAnswer struct {
 // about to commit computed it: the landing records them in that transaction, so the change and
 // what its route answered of it commit together or not at all. The routes whose answer says what
 // they found and left call it just before their commit - an issue's update, create, claim and
-// release, an ask's edit and open, a thread's resolve, a follow, a document's edit and upload, an
+// release, an ask's edit and open, a thread's resolve, a document's edit and upload, an
 // approval request, a person's state of an issue, and a send to an agent, whose answer names the
 // message it stored - and nothing else is changed of them: off the bar's in-process path it does
 // nothing. The landing calls answer in the commit step, after the transaction's queued writes

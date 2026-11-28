@@ -82,11 +82,11 @@ func (route GoingRoute) runnableBy(caller goingCredential) bool {
 // so a person is never offered a handoff or a reply to a delivery, which only a session's bearer
 // may write. Only the proposed actions are offered, never every write tool: they are 19 of the
 // twenty going/decision_models.json measured the decision model on, every one but
-// dispatch_follow, which a run cannot write (going_tools.go says why), and that file stays the
-// record of the measurement over the twenty until c14 runs again over the 19. A choice among
-// actions the model was never measured on is one nothing says it makes well. A caller whose token
-// needs a proof per request is offered no action at all: the bar acts as a person's own
-// credential, and a broker-issued token is not one.
+// dispatch_follow, which a run cannot write (going_tools.go says why), and
+// going/decision_models.json stays the record of the measurement over the twenty until c14 runs
+// again over the 19. A choice among actions the model was never measured on is one nothing says
+// it makes well. A caller whose token needs a proof per request is offered no action at all: the
+// bar acts as a person's own credential, and a broker-issued token is not one.
 func (c GoingCatalogue) runnableBy(caller goingCredential) []GoingAction {
 	runnable := make([]GoingAction, 0, len(c.proposed))
 	if caller.proofBound {

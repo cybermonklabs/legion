@@ -109,10 +109,6 @@ func (s *server) changeThreadFollower(w http.ResponseWriter, r *http.Request, fo
 		s.writeHandlerError(w, err)
 		return
 	}
-	// What the route answers of this change, which says nothing more than that it committed,
-	// handed to the command bar's landing of this request (goingRecordAnswer), as a follow of an
-	// ask hands it.
-	goingRecordAnswer(ctx, http.StatusNoContent, func() any { return nil })
 	if err := tx.Commit(ctx); err != nil {
 		s.writeHandlerError(w, err)
 		return
@@ -151,10 +147,9 @@ func (state threadFollowState) leaveStands() bool {
 
 // threadFollowStateQuery reads threadFollowState for the thread rooted at $1 and the session $2.
 // It takes no row lock: every writer of comment_thread_follows holds the thread owner's lock
-// (changeThreadFollower), so the row holds still until the caller commits, and a read outside any
-// change (readThreadFollowing) reads the choice as it stands. The walk down from the root reads
-// every comment of the thread to the depth the outbox's walk stops at (maxThreadFollowDepth),
-// legacy nested replies included.
+// (changeThreadFollower), so the row holds still until the caller commits. The walk down from the
+// root reads every comment of the thread to the depth the outbox's walk stops at
+// (maxThreadFollowDepth), legacy nested replies included.
 const threadFollowStateQuery = `
 	with recursive thread as (
 		select id, 0 as depth from comments where id = $1
@@ -182,13 +177,12 @@ const threadFollowStateQuery = `
 const maxThreadFollowDepth = 32
 
 // threadRootOf climbs reply_to from commentID to the head of its thread, as the outbox's walk up
-// does, on q, a change's transaction or the pool: the root comment's id, or, where a comment of
-// the chain is in an ask's thread, that ask's id instead. Both are empty for a chain that reaches
-// no root within maxThreadFollowDepth replies, which only a cycle or a legacy chain deeper than the
-// outbox reads can be.
-func threadRootOf(ctx context.Context, q queryer, commentID string) (root, askID string, err error) {
+// does: the root comment's id, or, where a comment of the chain is in an ask's thread, that ask's
+// id instead. Both are empty for a chain that reaches no root within maxThreadFollowDepth replies,
+// which only a cycle or a legacy chain deeper than the outbox reads can be.
+func threadRootOf(ctx context.Context, tx pgx.Tx, commentID string) (root, askID string, err error) {
 	var rootID, ask *string
-	if err := q.QueryRow(ctx, `
+	if err := tx.QueryRow(ctx, `
 		with recursive up as (
 			select id, reply_to, ask_id, 0 as depth from comments where id = $1
 			union
@@ -211,43 +205,21 @@ func threadRootOf(ctx context.Context, q queryer, commentID string) (root, askID
 	return *rootID, "", nil
 }
 
-// readThreadFollowState is threadFollowState of sessionID in the thread rooted at root, read on q.
-func readThreadFollowState(ctx context.Context, q queryer, root, sessionID string) (threadFollowState, error) {
-	var state threadFollowState
-	var follows *bool
-	var since *time.Time
-	if err := q.QueryRow(ctx, threadFollowStateQuery, root, sessionID, maxThreadFollowDepth).
-		Scan(&follows, &since, &state.lastWritten); err != nil {
-		return state, fmt.Errorf("read session %s's place in the thread of comment %s: %w", sessionID, root, err)
-	}
-	if follows != nil && since != nil {
-		state.recorded, state.follows, state.since = true, *follows, *since
-	}
-	return state, nil
-}
-
-// readThreadFollowing is whether the thread of commentID reaches sessionID by the thread itself
-// (threadFollowState.following), read on q outside any change, as the command bar reads it before
-// a follow or a leave and before its undo (goingObserver.followsThread): false for a comment in an
-// ask's thread, which the ask's followers serve, and for one whose chain reaches no root.
-func readThreadFollowing(ctx context.Context, q queryer, commentID, sessionID string) (bool, error) {
-	root, askID, err := threadRootOf(ctx, q, commentID)
-	if err != nil || root == "" || askID != "" {
-		return false, err
-	}
-	state, err := readThreadFollowState(ctx, q, root, sessionID)
-	return state.following(), err
-}
-
 // setThreadFollow records that sessionID follows (follow) or left the thread rooted at root, in the
 // caller's transaction, and reports whether that changed anything: a follow changes nothing for a
 // session the thread already reaches (threadFollowState.following), and a leave nothing for one
 // whose leave stands. A change writes the choice with the database's clock_timestamp(), the clock
 // a comment's created_at is written on, so the outbox compares the two on one clock.
 func setThreadFollow(ctx context.Context, tx pgx.Tx, root, sessionID string, follow bool) (bool, error) {
-	state, err := readThreadFollowState(ctx, tx, root, sessionID)
-	if err != nil {
-		return false, err
+	var state threadFollowState
+	var follows *bool
+	var since *time.Time
+	if err := tx.QueryRow(ctx, threadFollowStateQuery, root, sessionID, maxThreadFollowDepth).
+		Scan(&follows, &since, &state.lastWritten); err != nil {
+		return false, fmt.Errorf("read session %s's place in the thread of comment %s: %w", sessionID, root, err)
+	}
+	if follows != nil && since != nil {
+		state.recorded, state.follows, state.since = true, *follows, *since
 	}
 	if follow && state.following() || !follow && state.leaveStands() {
 		return false, nil

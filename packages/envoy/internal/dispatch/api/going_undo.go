@@ -12,9 +12,8 @@ package api
 //     an issue's fields, an ask's parts, a document's content, a comment's or an issue message's
 //     body, of which a post deleted since is kept, named deleted, with no word of its body;
 //   - reverse calls the row's reverse route (goingToolRoute.UndoRoutes): a claim released or taken
-//     back, a follow of an ask or a comment thread unfollowed and an unfollow followed again, a
-//     resolved thread reopened and a reopened one resolved again, an opened ask retracted, a
-//     suggestion of the run that is still open rejected, and a project's proven-sessions setting
+//     back, a resolved thread reopened and a reopened one resolved again, an opened ask retracted,
+//     a suggestion of the run that is still open rejected, and a project's proven-sessions setting
 //     turned back;
 //   - close_created closes the issue the call created, with no message and no comment;
 //   - not_undone names the call "sent, not undone": a message, a broadcast, a review; a delete
@@ -518,8 +517,6 @@ func (u goingUndoer) kind(line goingUndoLine, undone goingUndone) goingUndoPlan 
 		return u.postBody(line, undone)
 	case line.Undo == goingUndoReverse && undone.tool == "dispatch_claim":
 		return u.claim(line, undone)
-	case line.Undo == goingUndoReverse && (undone.tool == "dispatch_follow" || undone.tool == "dispatch_unfollow"):
-		return u.follow(line, undone)
 	case line.Undo == goingUndoReverse && undone.tool == "dispatch_project_update":
 		return u.provenSessions(line, undone)
 	case line.Undo == goingUndoReverse && undone.tool == "dispatch_resolve_comment":
@@ -1545,52 +1542,6 @@ func (u goingUndoer) claim(line goingUndoLine, undone goingUndone) goingUndoPlan
 	}
 	return goingSending(line, &goingUndoSend{route: goingClaimRoute, values: values, body: map[string]any{},
 		condition: &goingCondition{WriteBack: true, ExpectUnclaimed: true}, landed: reversed, changed: changed})
-}
-
-// follow undoes a follow by unfollowing and an unfollow by following again, of the ask or the
-// comment thread the change named (goingFollowing.Thread), while the session still follows as the
-// change left it. A change that left the session as it found it is undone by nothing.
-func (u goingUndoer) follow(line goingUndoLine, undone goingUndone) goingUndoPlan {
-	var before, after goingFollowing
-	if json.Unmarshal(undone.before, &before) != nil || json.Unmarshal(undone.after, &after) != nil {
-		return goingStanding(func() goingUndoLine {
-			line.Outcome = goingFailed(errors.New("the change's record holds no follow to undo"))
-			return goingLineOf(line, undone.fields)
-		})
-	}
-	if before.Following == after.Following {
-		return goingNotTried(func() goingUndoLine {
-			line.Outcome = goingWriteOutcome{OK: true, Status: http.StatusOK, Message: "the change changed nothing, so there is nothing to undo"}
-			return goingLineOf(line, undone.fields)
-		})
-	}
-	return goingUndoPlan{next: func(ctx context.Context) (goingUndoLine, *goingUndoSend) {
-		following, err := u.observer.follows(ctx, undone.target, after.Session, after.Thread)
-		if err != nil {
-			line.Outcome = goingFailed(err)
-			return goingLineOf(line, undone.fields), nil
-		}
-		item, follow, unfollow := "the ask", goingFollowRoute, goingUnfollowRoute
-		if after.Thread {
-			item, follow, unfollow = "the thread of comment "+undone.target, goingThreadFollowRoute, goingThreadLeaveRoute
-		}
-		if following != after.Following {
-			state := "does not follow " + item + " now"
-			if following {
-				state = "follows " + item + " now"
-			}
-			line.Outcome = goingChanged([]string{fmt.Sprintf("session %s %s, which another writer left after this run, so it is kept", after.Session, state)}, nil)
-			return goingLineOf(line, undone.fields), nil
-		}
-		route := unfollow
-		if before.Following {
-			route = follow
-		}
-		reversed := line
-		reversed.Outcome = goingWriteOutcome{OK: true, Status: http.StatusOK, Message: "reversed"}
-		return line, &goingUndoSend{route: route, values: map[string]string{"id": undone.target, "session_id": after.Session},
-			landed: goingLineOf(reversed, undone.fields)}
-	}}
 }
 
 // goingProvenSessionsValue is a project's proven-sessions setting as the record of a change of it

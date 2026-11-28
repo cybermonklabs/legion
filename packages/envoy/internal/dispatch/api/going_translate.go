@@ -713,27 +713,19 @@ func goingTranslateNoBody(_ context.Context, _ goingReader, call goingCallInput)
 	return goingCall{path: call.path}, nil
 }
 
-// goingTranslateResolveComment resolves the thread whose root comment the call names, by id or by
-// a dispatch:// reference, whose id may be written short (goingPostID), and sends no body: the
-// resolve takes everything else from the caller's credential.
-func goingTranslateResolveComment(ctx context.Context, read goingReader, call goingCallInput) (goingCall, error) {
+// goingTranslateCommentID sends the call's path with its comment, named by id, by a dispatch://
+// reference whose id may be written short, or by a bare prefix of its id, resolved to the
+// comment's id (goingPostID), and sends no body: the route takes everything else from its path
+// and the caller's credential. A resolve names the root comment of the thread it resolves, and a
+// follow or a leave of a thread any comment of it, as the calling session its path names.
+func goingTranslateCommentID(ctx context.Context, read goingReader, call goingCallInput) (goingCall, error) {
 	id, err := goingPostID(ctx, read, "comment", call.path["id"])
 	if err != nil {
 		return goingCall{}, err
 	}
-	return goingCall{path: map[string]string{"id": id}}, nil
-}
-
-// goingTranslateThreadFollower follows or leaves the thread of the comment the call names, any
-// comment of it, by id or by a dispatch:// reference, whose id may be written short, or by a bare
-// prefix of its id (goingPostID), as the calling session its path names, and sends no body: the
-// route takes everything else from the caller's credential.
-func goingTranslateThreadFollower(ctx context.Context, read goingReader, call goingCallInput) (goingCall, error) {
-	id, err := goingPostID(ctx, read, "comment", call.path["id"])
-	if err != nil {
-		return goingCall{}, err
-	}
-	return goingCall{path: map[string]string{"id": id, "session_id": call.path["session_id"]}}, nil
+	path := maps.Clone(call.path)
+	path["id"] = id
+	return goingCall{path: path}, nil
 }
 
 // goingTranslateRoster sends read_roster, which takes no argument, as GET /api/v1/agents of the
