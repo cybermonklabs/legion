@@ -175,7 +175,8 @@ type comparisonReader struct {
 	branchIssues map[[3]string][2]bool
 	// headCI is the read of each check CI proves at each head it was read at, by the check's block
 	// id and then by the head's repository and commit (deriveCIResults), which answer gives each
-	// subject of it.
+	// subject of it. A read with no subjects, a named commit's, answers by the check's own `ci`
+	// alone, which deriveCIResults sets from these reads (ownCI).
 	headCI map[string]map[ciHeadKey]*model.CheckCI
 	// headAlone is, by the check's block id and then by the head's repository and commit, the
 	// result the read of a check CI proves derived at each former head the check states settler
@@ -240,7 +241,8 @@ const noCommitNamed = ""
 // the head's repository and commit, which the subject of that repository at that commit carries
 // (subjectState). alone is set beside it: the result a former head's own run derived, by that
 // head's repository and commit, which counts at the subject of that head and at no other
-// (eachSubjectStands).
+// (eachSubjectStands). Where there are no subjects, as at a named commit, passStandsOf reads the
+// check's own `ci`, which deriveCIResults sets from these reads (ownCI), and not this map.
 type comparison struct {
 	bases        []model.CheckBasis
 	merges       []mergeAnswer

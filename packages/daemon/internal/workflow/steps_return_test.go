@@ -531,9 +531,9 @@ func TestReturnToNamesAnEarlierStep(t *testing.T) {
 
 			assertRefusedReturnTo(t, pool, engine, root.Key, apply("fail-refused", failedTest(root.Key, tc.returnTo, "test-1")), before)
 
-			// The refusal recorded nothing, its handoff record among it, so the tester reports
-			// again with the same record, and the report naming no step returns to the
-			// implementer, the step of the type implementation before it.
+			// The refusal moved nothing and left its handoff record unused, so the tester reports
+			// again with the same record, naming no step, which is a new key, and that report
+			// returns to the implementer, the step of the type implementation before it.
 			if result := apply("fail-again", failedTest(root.Key, 0, "test-1")); result.Refusal != nil {
 				t.Fatalf("the tester's fail sent again without returnTo was refused: %+v", result.Refusal)
 			}
@@ -710,7 +710,7 @@ func TestAPassThatMovesNothingSaysNothingOfTheStepNamed(t *testing.T) {
 // the owner stopped task a in testing and gave version 3, `implementer reviewer`, which started
 // the task again at its implementer. The fail is a report of a run the daemon ended without it
 // (leftItsPhase), and returnTo names no step of the task now, so it is refused 409 RETURN_REFUSED
-// with what to send instead, and records nothing, as every returnTo the task's steps cannot take
+// with what to send instead, and moves nothing, as every returnTo the task's steps cannot take
 // is. The same fail naming no step is then taken on the tester's own row and moves nothing. Before,
 // the walk's error answered the route 500 FACT_APPLY_FAILED at every retry of the same fail.
 func TestALateFailNamingAStepOnALineThatLostItsPhaseIsRefused(t *testing.T) {

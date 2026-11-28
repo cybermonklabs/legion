@@ -517,12 +517,13 @@ describe("dispatch results: how many heads read yes", () => {
 });
 
 // A check CI proves is read at each open head, and the server names the head of the check's own
-// `ci` read and the result that read derived (`commit`, `repo`, `result`). Here ACME-1's repository
-// acme/app and the linked acme/infra hold one commit H as the heads of acme/app#70 and acme/infra#9,
-// and CI's run docs passed at both, so both reads carry the same pull-request body line. The check's
-// `ci` is the read of #70, which derived ci-run:701; the read of acme/infra#9 derived ci-run:902,
-// which is newer and so served first. The head line names ci-run:701, at #70, with its own reading.
+// `ci` read and the result that read derived (`commit`, `repo`, `result`).
 describe("dispatch results: the result a check CI proves derived from its read", () => {
+  // ACME-1's repository acme/app and the linked acme/infra hold one commit H as the heads of
+  // acme/app#70 and acme/infra#9, and CI's run docs passed at both, so both reads carry the same
+  // pull-request body line. The check's `ci` is the read of #70, which derived ci-run:701; the read
+  // of acme/infra#9 derived ci-run:902, which is newer and so served first. The head line names
+  // ci-run:701, at #70, with its own reading.
   test("names the result of the read the server names, where two heads' lines are equal", () => {
     const h = hex("5");
     const appHead = openHead(70, h);
@@ -588,6 +589,92 @@ describe("dispatch results: the result a check CI proves derived from its read",
     ]);
     expect(checkBlock(lines, "c1")[7]).toStartWith(`  - pass by ci at ${h}.`);
     expect(checkBlock(lines, "c1")[7]).toEndWith("Result ci-run:902.");
+  });
+
+  // A read that names a commit (`--at`), answered with the read of another head than the named
+  // one's, as a server before R8's --at clause answers it: the check's `ci` is the read of #71 at
+  // H2, which holds no run of docs, and its results hold ci-run:701, which #70's run derived at H1,
+  // the named commit. The head line takes no verdict from a result the `ci` read did not derive
+  // (model.CheckCI: a reader picks the derived result by `ci.result`): it says the read derived no
+  // result, in its own words. Main's renderer took the newest result of any head and printed
+  // "pass at H1 by ci (CI run docs, absent)".
+  test("takes no verdict from a result the `ci` read did not derive, at a named commit", () => {
+    const [h1, h2] = [hex("1"), hex("2")];
+    const named = { kind: "named", commit: h1 };
+    const lines = printed(
+      answer(
+        check("c1", "before_merge", {
+          ci_check: "docs",
+          ci: {
+            run: "docs",
+            state: "no_result",
+            case: "absent",
+            detail: `No CI run named docs is on ${h2}, the head of acme/app#71.`,
+            line: "- Check c1 (before_merge): CI run docs has no result (absent)",
+            commit: h2,
+            repo: "acme/app",
+          },
+          compared_with: [named],
+          results: [
+            result(
+              "ci-run:701",
+              "ci",
+              "pass",
+              h1,
+              { answer: "at_basis", basis: named },
+              "2026-11-19T00:01:00Z"
+            ),
+          ],
+          pass_stands: { answer: "yes", roles: ["ci"] },
+        })
+      )
+    );
+    expect(checkBlock(lines, "c1")[0]).toBe(
+      `- c1 (before_merge): no result: No CI run named docs is on ${h2}, the head of acme/app#71. The words of c1.`
+    );
+  });
+
+  // A read that names a commit (`--at`) that heads acme/app#70 and acme/infra#9, where docs passed
+  // in acme/app and GitHub could not be read for acme/infra. Such a read has no subjects, so the
+  // server answers the check's `ci` with the read that did not answer, and `pass_stands` unknown
+  // for read_failed. The head line names that read and why, and the pass line says a read did not
+  // answer, so no pass stands unexplained beside a pass at the commit.
+  test("names the read that did not answer, at a named commit of two repositories", () => {
+    const h = hex("4");
+    const named = { kind: "named", commit: h };
+    const detail = `GitHub could not be read for the check runs of acme/infra at ${h}: HTTP 502.`;
+    const lines = printed(
+      answer(
+        check("c1", "before_merge", {
+          ci_check: "docs",
+          ci: {
+            run: "docs",
+            state: "unread",
+            case: "github_unreadable",
+            detail,
+            line: "- Check c1 (before_merge): CI run docs has no result (github_unreadable)",
+            commit: h,
+            repo: "acme/infra",
+          },
+          compared_with: [named],
+          results: [
+            result(
+              "ci-run:701",
+              "ci",
+              "pass",
+              h,
+              { answer: "at_basis", basis: named },
+              "2026-11-19T00:01:00Z"
+            ),
+          ],
+          pass_stands: { answer: "unknown", reason: "read_failed" },
+        })
+      )
+    );
+    expect(checkBlock(lines, "c1").slice(0, 2)).toEqual([
+      `- c1 (before_merge): no result: ${detail} The words of c1.`,
+      "  A pass stands: not known, as a read Dispatch made did not answer.",
+    ]);
   });
 });
 

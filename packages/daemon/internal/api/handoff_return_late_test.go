@@ -22,8 +22,9 @@ import (
 // `implementer reviewer`, and its tester, whose run the daemon ended without its report, sends its
 // completion, with no verdict, naming the head it tested and returnTo 1. The report names no step
 // the task can return from, so the route answers 409 RETURN_REFUSED with what to send instead, and
-// records nothing; the same report with no returnTo is then taken (200), on the tester's own row. A
-// 500 would answer every retry of the same report the same way, since its key names the step.
+// the report moves nothing; the same report with no returnTo, a new key, is then taken (200), on
+// the tester's own row. A 500 would answer every retry of the same report the same way, since its
+// key names the step.
 func TestALateFailNamingAStepOffItsTasksLineIsRefusedNotFailed(t *testing.T) {
 	const root = "LEGION-208"
 	h, _, _ := newWorkflowHarness(t, workflow.Config{Project: testProject, Repositories: testRepositories,
