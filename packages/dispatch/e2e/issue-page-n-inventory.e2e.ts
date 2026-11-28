@@ -769,13 +769,16 @@ async function writeFromAnOpenIssue(
   // reader, who approves it from the page.
   await requestApproval(seeded.specArtifactId, { summary: "Read it back." }, asPlanner);
   await openPreset(page, seeded.key, "spec");
-  // Approve is the identity block's own chip, drawn with its two actions where the request waits
-  // on the reader (`IssuePropertiesRow.tsx`); the preset's toolbar draws how the document stands
-  // and no action (`features/doc/ApprovalChip.tsx`'s `showActions`).
-  await page
-    .getByTestId("issue-state-actions")
-    .getByRole("button", { name: /^Approve( v\d+)?$/ })
-    .click();
+  // Approve is the header's approval control's, drawn with its two actions where the request
+  // waits on the reader: from 1024 px up on the identity line, after the overflow menu, and below
+  // that width on the properties line, after the count (decision 612, R23,
+  // `IssueHeader.tsx`); the preset's toolbar draws how the document stands and no action
+  // (`features/doc/ApprovalChip.tsx`'s `showActions`).
+  const width = page.viewportSize()?.width;
+  if (width === undefined) throw new Error("the page has no viewport to place Approve by");
+  const approvalLine =
+    width >= 1024 ? page.locator("[data-identity-block]") : page.getByTestId("issue-state-actions");
+  await approvalLine.getByRole("button", { name: /^Approve( v\d+)?$/ }).click();
   await expect
     .poll(async () => (await getArtifact(seeded.specArtifactId)).approval?.state)
     .toBe("approved");

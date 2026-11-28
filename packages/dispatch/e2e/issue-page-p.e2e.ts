@@ -47,6 +47,7 @@ import {
   issueHeader,
   LABELS_READING,
   type LabelsAgainstTheCount,
+  type LinePart,
   LONGEST_LABEL,
   labelFillingTheRoom,
   labelsAgainstTheCount,
@@ -122,6 +123,30 @@ function reviewActions(scope: Locator): Locator {
     .getByRole("button")
     .filter({ hasText: new RegExp(sources.join("|")) })
     .and(scope.locator(':not([role="dialog"] *)'));
+}
+
+/** The overflow menu's control on the identity line. */
+const OVERFLOW_MENU: LinePart = {
+  name: "the overflow menu",
+  selector: `button[aria-label="${CONTROL_LABELS.issue_actions}"]`,
+};
+
+/** The parts of the identity line - the band that stays at the top of the screen, its row one
+ *  and the title - that `parts` names, by `name`, in the band's document order, read as
+ *  `lineOrder` reads the properties line: a run of one part's elements is named once, and a part
+ *  the band does not draw is not named. */
+function identityLineOrder(page: Page, parts: readonly LinePart[]): Promise<string[]> {
+  return identityBand(page).evaluate((band, parts) => {
+    const drawn = parts.flatMap(({ name, selector, words }) =>
+      [...band.querySelectorAll(selector)]
+        .filter((element) => words === undefined || (element.textContent ?? "").trim() === words)
+        .map((element) => ({ element, name }))
+    );
+    drawn.sort((a, b) =>
+      a.element.compareDocumentPosition(b.element) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1
+    );
+    return drawn.map(({ name }) => name).filter((name, at, names) => name !== names[at - 1]);
+  }, parts);
 }
 
 /** The words the labels' count reads with `left` labels it does not draw: `+3 labels`. */
@@ -369,15 +394,38 @@ test("the header holds its list and its limits at every width @phone", async ({ 
         parts.filter((part) => order.includes(part)),
         `the properties line is out of the list's order at ${width} px`
       ).toEqual(order);
-      // The approval control stands after the count and before the labels.
+      // The approval control (decision 612, R23): from 1024 px up it stands on the identity line,
+      // after the overflow menu and before Details, and the properties line draws the count and
+      // then the labels; below 1024 px it stands on the properties line, after the count and
+      // before the labels.
+      const onRowOne = width >= 1024;
       expect(
-        await lineOrder(page, [
-          { name: "the count", selector: '[data-testid="issue-whose-turn"]' },
-          { name: "the approval control", selector: "[data-approval-artifact]" },
-          { name: "the labels", selector: '[data-testid="issue-header-labels"]' },
-        ]),
-        `the approval control is not between the count and the labels at ${width} px`
-      ).toEqual(["the count", "the approval control", "the labels"]);
+        {
+          identity: await identityLineOrder(page, [
+            OVERFLOW_MENU,
+            { name: "the approval control", selector: "[data-approval-artifact]" },
+            { name: "Details", selector: '[data-testid="issue-details-control"]' },
+          ]),
+          properties: await lineOrder(page, [
+            { name: "the count", selector: '[data-testid="issue-whose-turn"]' },
+            { name: "the approval control", selector: "[data-approval-artifact]" },
+            { name: "the labels", selector: '[data-testid="issue-header-labels"]' },
+          ]),
+        },
+        onRowOne
+          ? `the approval control is not on the identity line after the overflow menu, with the count and then the labels on the properties line, at ${width} px`
+          : `the approval control is not between the count and the labels at ${width} px`
+      ).toEqual(
+        onRowOne
+          ? {
+              identity: ["the overflow menu", "the approval control", "Details"],
+              properties: ["the count", "the labels"],
+            }
+          : {
+              identity: ["the overflow menu", "Details"],
+              properties: ["the count", "the approval control", "the labels"],
+            }
+      );
 
       // The page draws the key and the title one time, the title as its one `h1`.
       await expect(
@@ -590,8 +638,9 @@ test("the header holds its list and its limits at every width @phone", async ({ 
       "an issue with no children draws its progress"
     ).toHaveCount(0);
 
-    // The parent, whose route reaches nobody, draws the header's one marker, after its approval
-    // control and before its one label.
+    // The parent, whose route reaches nobody, draws the header's one marker on the properties
+    // line, before its one label; at 1440 px its approval control, Not requested, stands on the
+    // identity line after the overflow menu (decision 612, R23).
     await patchIssue(seeded.parentKey, { labels: ["dispatch"] });
     await gotoIssue(page, `/issues/${seeded.parentKey}/conversation`);
     await expectHeaderDrawn(page);
@@ -599,14 +648,26 @@ test("the header holds its list and its limits at every width @phone", async ({ 
     await expect(issueHeader(page).getByRole("button", { name: "Approve" })).toHaveCount(0);
     await expect(issueHeader(page)).toContainText(CONTROL_LABELS.not_requested);
     await expect(headerLabels(page)).toHaveText(["dispatch"]);
+    const notRequested: LinePart = {
+      name: "the approval control",
+      selector: "span",
+      words: CONTROL_LABELS.not_requested,
+    };
     expect(
-      await lineOrder(page, [
-        { name: "the approval control", selector: "span", words: CONTROL_LABELS.not_requested },
-        { name: "the route's marker", selector: '[data-testid="issue-route-unreachable"]' },
-        { name: "the labels", selector: '[data-testid="issue-header-labels"]' },
-      ]),
-      `the route's marker is not between "${CONTROL_LABELS.not_requested}" and the labels`
-    ).toEqual(["the approval control", "the route's marker", "the labels"]);
+      {
+        identity: await identityLineOrder(page, [OVERFLOW_MENU, notRequested]),
+        properties: await lineOrder(page, [
+          { name: "the count", selector: '[data-testid="issue-whose-turn"]' },
+          notRequested,
+          { name: "the route's marker", selector: '[data-testid="issue-route-unreachable"]' },
+          { name: "the labels", selector: '[data-testid="issue-header-labels"]' },
+        ]),
+      },
+      `the route's marker is not before the labels, with "${CONTROL_LABELS.not_requested}" on the identity line after the overflow menu`
+    ).toEqual({
+      identity: ["the overflow menu", "the approval control"],
+      properties: ["the route's marker", "the labels"],
+    });
   });
 });
 

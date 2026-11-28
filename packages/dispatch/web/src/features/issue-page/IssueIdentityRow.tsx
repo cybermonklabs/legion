@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import type { ReactNode, Ref } from "react";
 import { Link } from "react-router-dom";
 
 import { linkHoverText, pageHeaderControl, pageInkText, pageQuietText } from "../../theme/classes";
@@ -14,27 +14,28 @@ import { useShellNavigation } from "./shell-navigation";
  * Row one of the header, in this order: the breadcrumb - the project, then the parent where the
  * issue has one, each as the way back up to it - the issue's key, the control that copies it,
  * the one overflow menu that holds the pin, close, reopen and the control that sets the parent,
- * and, from 1024 px up, the approval control (decision 612, `HeaderApprovalControl`), which
- * below that width stands on the properties line after the count of what waits on the reader
- * (`IssuePropertiesRow.tsx`). At its right end, Details opens the panel of every other property
- * over the right of the page; below the phone's width the row starts with the control that opens
- * the navigation, three strokes drawn as a shape, where the shell draws no rail (the 390 px
- * picture).
+ * and the place of the approval control (decision 612, `HeaderApprovalControl`), which stands
+ * there from 1024 px up and below that width on the properties line after the count of what
+ * waits on the reader (`IssuePropertiesRow.tsx`), one element the header moves between the two
+ * (`approval-place.ts`). At its right end, Details opens the panel of every other property over
+ * the right of the page; below the phone's width the row starts with the control that opens the
+ * navigation, three strokes drawn as a shape, where the shell draws no rail (the 390 px picture).
  *
  * It is the prototype's `.row1` and `.crumb`: the crumbs in the quiet grey, the key in the ink.
  */
 export function IssueIdentityRow({
   actions,
-  approval,
+  approvalPlace,
   issueKey,
   parent,
   project,
 }: {
   actions: readonly IssueAction[];
-  /** The approval control (`HeaderApprovalControl`) where row one draws it, after the overflow
-   *  menu: from 1024 px up, inside the band that stays at the top of the screen. Nothing below
-   *  1024 px, where the properties line draws it (decision 612). */
-  approval?: ReactNode;
+  /** Row one's place for the approval control, after the overflow menu, which the header fills
+   *  from 1024 px up, inside the band that stays at the top of the screen, and leaves empty below
+   *  1024 px, where the control stands on the properties line (decision 612,
+   *  `approval-place.ts`). */
+  approvalPlace?: Ref<HTMLDivElement>;
   issueKey: string;
   /** The issue this one sits under, drawn as the way back up to it. */
   parent: string | null;
@@ -116,7 +117,8 @@ export function IssueIdentityRow({
         />
       </div>
       <IssueActionsMenu actions={actions} />
-      {approval}
+      {/* No box of its own: the control's parts are items of this row. */}
+      <div className="contents" ref={approvalPlace} />
       <span className="flex-1" />
       {details === undefined ? null : (
         // A press leaves the focus where it is, so Details opens on the node the reader stood

@@ -12,9 +12,10 @@ import type { FocusLoss } from "./focus-keeper";
  * the keys do too.
  */
 
-/** A document's approval chip (`ApprovalChip`'s `data-approval-artifact`). The header draws it on
- *  its properties line alone (`IssuePropertiesRow.tsx`): one for the issue's document, and one on
- *  each entry of a gated root's steps. */
+/** A document's approval chip (`ApprovalChip`'s `data-approval-artifact`). The header draws it in
+ *  its approval control alone (`HeaderApprovalControl`, `IssuePropertiesRow.tsx`), which stands on
+ *  the identity line from 1024 px up and on the properties line below (decision 612): one for the
+ *  issue's document, and one on each entry of a gated root's steps. */
 const APPROVAL_CHIP = "[data-approval-artifact]";
 
 /** A chip's two actions: the buttons beside it in the box `ApprovalChip` draws it in, or in the

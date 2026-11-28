@@ -56,6 +56,7 @@ import {
   putIssueState,
   requestApproval,
   rotateLiveSockets,
+  setGatedSteps,
 } from "./api";
 import {
   countDocumentSockets,
@@ -161,9 +162,15 @@ import {
 } from "./issue-page-n-documents";
 import { withIssuePage } from "./issue-page-option";
 import {
+  approvalChip,
+  approvalEntry,
   expectHeaderDrawn,
   IPHONE_13,
+  identityBand,
   labelsAgainstTheCount,
+  MEASURED_TITLE,
+  propertiesLine,
+  TWENTY_LABELS,
   viewportAt,
   waitingCount,
 } from "./issue-page-p";
@@ -3335,4 +3342,179 @@ test("the header draws its first label whole at every width", async ({ page }) =
     await page.setViewportSize(viewportAt(width));
     await expectFirstLabelWhole(page, width);
   }
+});
+
+/** The message each reading of a dialog the approval control opens fails on (`c-approval-place`). */
+const NOT_DRAWN_WHOLE = "the dialog is not drawn whole above the identity band";
+
+/** The message the Request changes dialog's readings across 1024 px fail on (`c-approval-place`). */
+const CLOSED_ACROSS = "the Request changes dialog closed when the width crossed 1024 px";
+
+/** The three words the row types into the Request changes dialog's box. */
+const THREE_WORDS = "Name the owner";
+
+/**
+ * The large gated root of part P's row "the header holds its limits on a large gated root": a
+ * root of a project that gates its spec, under the measured title, with 24 children of which 3
+ * are done and 20 labels, in progress at P1, its spec's approval request waiting on the one who
+ * holds it, here the reader, alice. The header draws one step's chip, with its two actions.
+ */
+async function seedLargeGatedRoot(): Promise<{ readonly key: string; readonly spec: string }> {
+  await createProject({ key: "LIKE", name: "Large root" });
+  await setGatedSteps("LIKE", ["spec"]);
+  const root = await createIssue({
+    force: true,
+    project: "LIKE",
+    spec: "The plan.",
+    title: MEASURED_TITLE,
+  });
+  for (let at = 0; at < 24; at += 1) {
+    const child = await createIssue({
+      force: true,
+      parent: root.key,
+      project: "LIKE",
+      title: `Part ${at + 1} of the root`,
+    });
+    if (at < 3) await patchIssue(child.key, { status: "done" });
+  }
+  await patchIssue(root.key, {
+    assignee: "alice",
+    labels: [...TWENTY_LABELS],
+    priority: 1,
+    status: "in_progress",
+  });
+  const spec = root.primary_artifact_id ?? "";
+  await requestApproval(spec, { summary: "Read it." });
+  return { key: root.key, spec };
+}
+
+/** What a row reads of an open `dialog` that is to draw whole above the identity band: whether
+ *  its box is inside the window, and which of five points of the box - its centre and the middle
+ *  of each of its edges, 2 px inside it - has an element outside the dialog on top
+ *  (`document.elementFromPoint`), named with `where`. */
+function dialogDrawing(
+  dialog: Locator,
+  where: string
+): Promise<{ readonly covered: string[]; readonly inWindow: boolean; readonly where: string }> {
+  return dialog.evaluate((box, where) => {
+    const { bottom, left, right, top } = box.getBoundingClientRect();
+    const x = (left + right) / 2;
+    const y = (top + bottom) / 2;
+    const points: readonly (readonly [string, number, number])[] = [
+      ["centre", x, y],
+      ["top edge", x, top + 2],
+      ["right edge", right - 2, y],
+      ["bottom edge", x, bottom - 2],
+      ["left edge", left + 2, y],
+    ];
+    return {
+      covered: points
+        .filter(([, px, py]) => {
+          const topmost = document.elementFromPoint(px, py);
+          return topmost === null || !box.contains(topmost);
+        })
+        .map(([name]) => name),
+      inWindow: left >= 0 && top >= 0 && right <= innerWidth && bottom <= innerHeight,
+      where,
+    };
+  }, where);
+}
+
+/** Waits until `dialog` is drawn whole above the identity band (`dialogDrawing`): its box inside
+ *  the window, and the dialog itself topmost at its centre and at the middle of each edge. */
+async function expectDrawnWhole(dialog: Locator, where: string): Promise<void> {
+  await expect(dialog, `${NOT_DRAWN_WHOLE}: ${where} is not open`).toBeVisible();
+  await expect
+    .poll(() => dialogDrawing(dialog, where), { message: NOT_DRAWN_WHOLE })
+    .toEqual({ covered: [], inWindow: true, where });
+}
+
+// R23 of dispatch://INFRA-3940/spec (`c-approval-place`), on decision 612 of
+// dispatch://INFRA-1196/artifact/part-decisions-md: the header's approval control stands on the
+// identity line from 1024 px up and on the properties line below, one element that changes place
+// with the width and is never drawn again, and each of its dialogs draws whole above the identity
+// band, which stays at the top of the screen from 761 px up. At 1440 px, where the control stands
+// in that band, the Reviews dialog a chip opens is drawn whole - its box inside the window, and
+// the dialog itself topmost at its centre and at the middle of each edge - on an issue that draws
+// the document's one chip and on the large gated root, which draws one step's chip. Then Request
+// changes, opened from the header at 1440 px, is drawn whole; three words typed into its box stay
+// there, with the focus, as the window narrows to 900 px, where the control stands on the
+// properties line and the dialog is still open and still drawn whole; and Escape gives the focus
+// back to the Request changes that opened it, on that line. The first issue's title is the
+// measured one, two lines at 900 px, so there the band reaches below the dialog's top edge, and a
+// band stacked above the dialog covers that edge.
+// SLOW(>=2s): two issues written, one a root with 24 children, and three loads at 1440 px.
+test("the approval control keeps its dialog across 1024 px and draws it whole above the header @phone", async ({
+  page,
+}) => {
+  // Not measured in a browser yet: 30 writes and three loads; the bound is several times the
+  // part P row of the same root's, for a slow leg.
+  test.setTimeout(120_000);
+  await createProject({ key: "PLACE", name: "Approval place" });
+  const issue = await createIssue({
+    force: true,
+    project: "PLACE",
+    spec: "The plan.",
+    title: MEASURED_TITLE,
+  });
+  await patchIssue(issue.key, { assignee: "alice" });
+  const spec = issue.primary_artifact_id ?? "";
+  await requestApproval(spec, { summary: "Read it." });
+  const root = await seedLargeGatedRoot();
+
+  await page.setViewportSize(viewportAt(DESKTOP.width));
+  const reviews = page.getByRole("dialog", { name: "Reviews" });
+  for (const { chip, key, where } of [
+    { chip: approvalChip(page, spec), key: issue.key, where: "the document's chip" },
+    {
+      chip: approvalEntry(page, "spec").locator(`[data-approval-artifact="${root.spec}"]`),
+      key: root.key,
+      where: "the gated root's step chip",
+    },
+  ]) {
+    await gotoIssue(page, `/issues/${key}/conversation`);
+    await expectHeaderDrawn(page);
+    await expect(
+      identityBand(page).locator("[data-approval-artifact]"),
+      `${where} does not stand on the identity line at 1440 px`
+    ).toHaveCount(1);
+    await chip.click();
+    await expectDrawnWhole(reviews, `the Reviews dialog of ${where} at 1440 px`);
+    await reviews.getByRole("button", { exact: true, name: "Close" }).click();
+    await expect(reviews, `Close left the Reviews dialog of ${where} open`).toHaveCount(0);
+  }
+
+  await gotoIssue(page, `/issues/${issue.key}/conversation`);
+  await expectHeaderDrawn(page);
+  const requestChanges = page.getByRole("dialog", { name: "Request changes" });
+  await identityBand(page).getByRole("button", { exact: true, name: "Request changes" }).click();
+  await expectDrawnWhole(requestChanges, "the Request changes dialog at 1440 px");
+  const reason = requestChanges.getByRole("textbox", { name: "Reason" });
+  // The dialog gives its box the focus a frame after it opens (`useDialog`).
+  await expect(reason, "the Request changes dialog did not focus its box").toBeFocused();
+  await reason.fill(THREE_WORDS);
+
+  await page.setViewportSize(viewportAt(900));
+  await expect(requestChanges, CLOSED_ACROSS).toBeVisible();
+  await expect(reason, CLOSED_ACROSS).toHaveValue(THREE_WORDS);
+  await expect(
+    propertiesLine(page).locator("[data-approval-artifact]"),
+    "the approval control does not stand on the properties line at 900 px"
+  ).toHaveCount(1);
+  await expect(
+    identityBand(page).locator("[data-approval-artifact]"),
+    "the approval control stays on the identity line at 900 px"
+  ).toHaveCount(0);
+  await expect(
+    reason,
+    "the focus left the dialog's box when the width crossed 1024 px"
+  ).toBeFocused();
+  await expectDrawnWhole(requestChanges, "the Request changes dialog at 900 px");
+
+  await page.keyboard.press("Escape");
+  await expect(requestChanges, "Escape left the Request changes dialog open").toHaveCount(0);
+  await expect(
+    propertiesLine(page).getByRole("button", { exact: true, name: "Request changes" }),
+    "the dialog did not give the focus back to the Request changes it opened from"
+  ).toBeFocused();
 });

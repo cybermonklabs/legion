@@ -47,10 +47,12 @@ declare global {
  *   (`select[aria-label="Status"]`), the priority and the assignee (each a `select` named
  *   `Priority of <key>` and `Assignee of <key>`, drawn over an `aria-hidden` badge), the
  *   children's progress `[data-testid="issue-progress-children"]` and
- *   `[data-testid="issue-progress-subtree"]`, the count `[data-testid="issue-whose-turn"]`, the
- *   approval control, the route's marker `[data-testid="issue-route-unreachable"]`, the labels
- *   `[data-testid="issue-header-labels"] > [data-header-label]` and their count
- *   `[data-testid="issue-labels-left"]` (`IssuePropertiesRow.tsx`).
+ *   `[data-testid="issue-progress-subtree"]`, the count `[data-testid="issue-whose-turn"]`, below
+ *   1024 px the approval control, the route's marker `[data-testid="issue-route-unreachable"]`,
+ *   the labels `[data-testid="issue-header-labels"] > [data-header-label]` and their count
+ *   `[data-testid="issue-labels-left"]` (`IssuePropertiesRow.tsx`). From 1024 px up the approval
+ *   control stands on the identity line, after the overflow menu (decision 612,
+ *   `approval-place.ts`).
  */
 
 /** The desktop the rows read at 1440 px. */

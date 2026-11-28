@@ -821,28 +821,25 @@ test("the header keeps the primary document's chip when no gated step reviews it
   }
 });
 
-// Decision 612: R13 fixes the order of the properties line, not where the approval control
-// stands. From 1024 px up row one draws it, after the overflow menu, in the band that stays at
-// the top of the screen; below 1024 px the properties line draws it, after the count of what
-// waits on the reader. One line draws it at a time, the same chip with its two actions on
-// either, and a width that crosses 1024 px moves it.
-test("the approval control stands after the overflow menu from 1024 px up, and after the count below 1024 px", async () => {
+// Decision 612 and R23: R13 fixes the order of the properties line, not where the approval
+// control stands. From 1024 px up row one draws it, after the overflow menu, in the band that
+// stays at the top of the screen; below 1024 px the properties line draws it, after the count of
+// what waits on the reader. It is one element that a width crossing 1024 px moves and never draws
+// again (`approval-place.ts`): the chip and its two actions are the same elements on either line,
+// and a Request changes dialog open as the width crosses stays open, with the words typed in it
+// and the focus in its box, and as it closes gives the focus back to the Request changes that
+// opened it, on the line that holds it then.
+test("the approval control stands after the overflow menu from 1024 px up and after the count below 1024 px, one control whose open dialog keeps its words across 1024 px", async () => {
+  const user = userEvent.setup();
   const width = movableHeaderWidth(1440);
   const restore = stubHeader(awaitingApprovalIssue());
   const view = renderHeader("/issues/CORE-1/conversation");
-  /** That the header draws the document's chip and its two actions once, on `line`, with
-   *  `before` just before the chip's box, at the width `at` says. */
-  const expectPlaced = (at: string, line: HTMLElement, before: Element | null) => {
-    const chips = document.querySelectorAll('[data-approval-artifact="artifact-1"]');
-    expect(chips.length, `the chips drawn at ${at}`).toBe(1);
-    const box = chips[0]?.parentElement ?? null;
-    expect(box?.parentElement, `the line that holds the chip at ${at}`).toBe(line);
-    expect(box?.previousElementSibling, `what stands before the chip at ${at}`).toBe(before);
-    for (const name of ["Approve", "Request changes"]) {
-      const actions = screen.getAllByRole("button", { name });
-      expect(actions.length, `the ${name} drawn at ${at}`).toBe(1);
-      expect(box?.contains(actions[0] ?? null), `${name} beside the chip at ${at}`).toBe(true);
-    }
+  /** The item of `line` that holds `element`: the nearest element from `element` up whose parent
+   *  is `line`, or null where `line` does not hold it. */
+  const itemOf = (line: HTMLElement, element: Element): Element | null => {
+    let item: Element | null = element;
+    while (item !== null && item.parentElement !== line) item = item.parentElement;
+    return item;
   };
 
   try {
@@ -851,14 +848,73 @@ test("the approval control stands after the overflow menu from 1024 px up, and a
     const count = screen.getByTestId("issue-whose-turn");
     expect(count.textContent).toBe("Waiting on you (1)");
     const properties = screen.getByTestId("issue-state-actions");
+    const row = rowOne();
+    // The chip and its two actions as the header draws them at 1440 px: every width after it
+    // draws these same elements, moved.
+    const chip = documentChip(row);
+    const actions = headerReviewActions(row);
+    expect(actions.length).toBe(2);
+    /** That the header draws the document's chip and its two actions once, the elements it drew
+     *  at 1440 px, on `line`, beside each other, with `before` the line's item just before them,
+     *  at the width `at` says. */
+    const expectPlaced = (at: string, line: HTMLElement, before: Element | null) => {
+      expect(
+        document.querySelectorAll("[data-approval-artifact]").length,
+        `the chips drawn at ${at}`
+      ).toBe(1);
+      expect(documentChip(line), `the chip on the line at ${at} is drawn again`).toBe(chip);
+      expect(
+        itemOf(line, chip)?.previousElementSibling,
+        `what stands before the chip at ${at}`
+      ).toBe(before);
+      const drawn = headerReviewActions(line);
+      expect(drawn.length, `the actions drawn on the line at ${at}`).toBe(actions.length);
+      expect(
+        drawn.every((action, index) => action === actions[index]),
+        `the actions on the line at ${at} are drawn again`
+      ).toBe(true);
+      for (const action of actions) {
+        expect(chip.parentElement?.contains(action), `an action beside the chip at ${at}`).toBe(
+          true
+        );
+      }
+    };
 
-    expectPlaced("1440 px", rowOne(), menu);
+    expectPlaced("1440 px", row, menu);
     act(() => width.setWidth(1023));
     await waitFor(() => expectPlaced("1023 px", properties, count));
     act(() => width.setWidth(1024));
-    await waitFor(() => expectPlaced("1024 px", rowOne(), menu));
+    await waitFor(() => expectPlaced("1024 px", row, menu));
     act(() => width.setWidth(390));
     await waitFor(() => expectPlaced("390 px", properties, count));
+    act(() => width.setWidth(1440));
+    await waitFor(() => expectPlaced("1440 px", row, menu));
+
+    // Request changes opened on row one, with a reason typed in its box, stays open across both
+    // crossings, the same dialog with the same words and the focus still in its box.
+    const { dialog } = await openRequestChanges(user);
+    const reason = within(dialog).getByRole("textbox", { name: "Reason" });
+    const crossTo = async (at: string, next: number, line: HTMLElement, before: Element | null) => {
+      act(() => width.setWidth(next));
+      await waitFor(() => expectPlaced(at, line, before));
+      expect(line.contains(dialog), `the dialog moved with the control at ${at}`).toBe(true);
+      expect(
+        screen.getByRole("dialog", { name: "Request changes" }),
+        `the Request changes dialog at ${at}`
+      ).toBe(dialog);
+      expect(reason).toHaveValue(CHANGE_REASON);
+      expect(reason).toHaveFocus();
+    };
+    await crossTo("900 px", 900, properties, count);
+    await crossTo("1440 px", 1440, row, menu);
+
+    // Escape closes it, and the focus goes back to the Request changes that opened it.
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(dialog).not.toBeInTheDocument());
+    const requestChanges = actions.find((action) =>
+      ACTION_WORDS["request-changes"].test(action.textContent ?? "")
+    );
+    await waitFor(() => expect(requestChanges).toHaveFocus());
   } finally {
     view.unmount();
     restore();
