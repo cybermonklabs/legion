@@ -37,4 +37,5 @@ GATE = gate("envoy_go_checks", "envoy-go-checks", reads=reads(
     (".github/actions/harness-times-upload/**", at("envoy-go-checks", "Upload the harness case times")),
     # The runner's load, sampled from before the first harness until the upload keeps it.
     (".github/scripts/runner-load.sh", at("envoy-go-checks", "Sample the runner's load while the harnesses run")),
-) + setup_go("envoy-go-checks", f"{ENVOY}/go.mod") + bun_job("envoy-go-checks"))
+) + setup_go("envoy-go-checks", f"{ENVOY}/go.mod") + bun_job("envoy-go-checks")
+  + bun_test_run("envoy-go-checks", SCAN_TESTS_STEP))
