@@ -159,9 +159,9 @@ export interface AskBodyProps {
    *  renderer marks the ask's own texts. The mark stands on each such element and never on a
    *  box that holds several: a reader of the page takes each marked element's words whole, with
    *  its values taken out, and two controls in one marked box read as one word ("Answer" and
-   *  "Ask back" as "answerask"). The shared answer box, with its hint, and a refusal under it,
-   *  are the box's and the server's words, so the form that holds them wears the mark of a
-   *  value, and the options' name and each action in it the body's again. Dashboard hands them;
+   *  "Ask back" as "answerask"). The shared answer box and a refusal under it are the box's and
+   *  the server's words, so the form that holds them wears the mark of a value, and the options'
+   *  name and each action in it the body's again. Dashboard hands them;
    *  no other host does, so every other surface draws the elements it always drew, with no mark. */
   marks?: TextMarks;
   /** Called once the server has recorded the reader's decline (`DeclineControl`). */
@@ -372,18 +372,17 @@ export function AskBody({
     <>
       {/* While the body refuses the box is `readOnly`, never `disabled`, and takes no Ctrl+Enter,
           paste or drop (`refusing`). Inside `NoTooltips` the box is the page's
-          (`ON_PAGE.field`), with its label and the line under it in the page's words. The
-          Inbox's Enter puts the caret in the box by its `data-ask-answer` (`askAnswer`), as its
-          1 to 9 find an option by `data-ask-option` (`Inbox.tsx`). It grows with its text up to
-          half the window (`growingField`), so a reason that Dispatch wrote after a form refusal
-          shows whole and Answer stays on the screen. */}
+          (`ON_PAGE.field`), with its label in the page's words. The Inbox's Enter puts the caret
+          in the box by its `data-ask-answer` (`askAnswer`), as its 1 to 9 find an option by
+          `data-ask-option` (`Inbox.tsx`). It grows with its text up to half the window
+          (`growingField`), so a reason that Dispatch wrote after a form refusal shows whole and
+          Answer stays on the screen. */}
       <MentionField
         askAnswer={true}
         body={answerText}
         className={`font-normal ${growingField}`}
         fieldClassName={tooltips ? undefined : ON_PAGE.field}
         fieldRef={answerFieldRef}
-        hintClassName={tooltips ? undefined : `text-xs ${ON_PAGE.quiet}`}
         issueKey={displayedAsk.issue_key ?? undefined}
         label={
           reasonRequired
