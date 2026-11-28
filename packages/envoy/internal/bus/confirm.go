@@ -111,8 +111,9 @@ func windowSpent(ctx context.Context, deadline time.Time) error {
 	return nil
 }
 
-// confirmFlushed uses the window clock, if configured, for the remaining flush time. deadline
-// comes from a context and is a wall timestamp, including deadlines shown by WithShownDeadline.
+// confirmFlushed computes the remaining time from a wall deadline. The deadline may come from a
+// context (including one shown by WithShownDeadline) or from the request itself. The flush uses
+// the window clock for that remaining duration if the client has one.
 func (c *Client) confirmFlushed(ctx context.Context, conn *nats.Conn, subject string, before connState, deadline time.Time) error {
 	remaining := time.Until(deadline)
 	if remaining <= 0 {
@@ -202,10 +203,11 @@ func observeWithin(ctx context.Context, conn *nats.Conn) (connState, bool) {
 // The reads after the flush are made within ctx (observeWithin). Reads that have not answered when
 // ctx ends were made while nats.go holds its connection lock through a reconnect's handshake, and
 // fail the publish as unconfirmed, as a read that finds the connection not connected does. A
-// window's request passes context.Background(): its flush runs beside the wait for the answer.
-// Only the request's timeout waits for the flush's reads, when it fires before the flush has
-// returned (window.request). In production that timeout fires at the flush's own deadline; under a
-// test's expiry (requestExpiry) it can fire at once.
+// window's request runs its flush beside the wait for the answer. It passes context.Background()
+// unless the client has a window clock, in which case the context carries the request's wall
+// deadline. If the request times out before the flush returns, it waits for the flush's result
+// (window.request). In production the request's wall deadline sets the flush's time budget.
+// A test's requestExpiry or acknowledgement clock can end the answer wait before that deadline.
 //
 // One change goes unseen: the last error set to a shared nats.go value (ErrSlowConsumer,
 // ErrMaxSubscriptionsExceeded), then this publish's violation, then that same value again, all
