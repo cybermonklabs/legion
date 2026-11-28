@@ -5,14 +5,15 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/provider/websocket"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A warm fork takes the room's replica cloned under the replica's lock (Service.forkPoint),
@@ -193,11 +194,11 @@ func describeMarkdown(markdown *string) string {
 // then clones, and after each of its browser edits.
 func TestTheClonedForkMatchesTheReadPointsForkAcrossTheCorpus(t *testing.T) {
 	t.Parallel()
-	writes := 0
-	forks, documents := driveCorpusRooms(t, func(at corpusRoom) {
-		writes += compareForkReads(t, at)
+	var writes atomic.Int64
+	forks, documents := driveCorpusRooms(t, func(t *testing.T, at corpusRoom) {
+		writes.Add(int64(compareForkReads(t, at)))
 	})
-	t.Logf("%d fork pairs compared, with %d writes made on each fork, over %d corpus documents", forks, writes, documents)
+	t.Logf("%d fork pairs compared, with %d writes made on each fork, over %d corpus documents", forks, writes.Load(), documents)
 }
 
 // The clone is a document of its own: the write that runs on it changes nothing the replica
@@ -263,12 +264,14 @@ func TestAClonedForkAndItsReplicaAreIndependent(t *testing.T) {
 func TestEveryForkLeavesTheWriteAuthoringUnderItsForksClientID(t *testing.T) {
 	t.Parallel()
 	server := websocket.NewServer()
-	server.RoomIdleTimeout = time.Hour
+	// No clock seam reaches ygo's real-clock idle sweep. Keep it from retiring the room
+	// during the test; this window ends no wait.
+	server.RoomIdleTimeout = heldRoomIdleTimeout
 	service := &Service{srv: newRoomServer(server)}
+	// Register shutdown after the context's cleanup so shutdown runs before cancellation.
+	shutdownCtx := testwait.Context(t)
 	testcleanup.Add(t, func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		if err := server.Shutdown(ctx); err != nil {
+		if err := server.Shutdown(shutdownCtx); err != nil {
 			t.Errorf("shut the server down: %v", err)
 		}
 	})
