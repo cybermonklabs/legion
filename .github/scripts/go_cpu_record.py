@@ -160,10 +160,10 @@ one of POSTGRES_IMPORTS, or names one of POSTGRES_VARIABLES. Only test files cou
 the tests that open the database. `factors` splits the per-package ratios by it.
 
 Exit 2 is a usage error, a refused set of runs, a gh call for a run or its jobs that failed
-outright, or, for `cpu` and `coverage`, a --root with no go.mod naming a module, with the reason on
-stderr. The script talks to GitHub only through the gh CLI and gh's own credentials, holds every
-response in memory, and writes no file but the artifacts gh downloads into its temporary
-directory, each removed once read.
+outright, or, for `factors`, `cpu` and `coverage`, a --root with no go.mod naming a module, with
+the reason on stderr. The script talks to GitHub only through the gh CLI and gh's own credentials,
+holds every response in memory, and writes no file but the artifacts gh downloads into its
+temporary directory, each removed once read.
 
 Standard library only. Its tests are in go_cpu_record.test.sh.
 """
@@ -739,10 +739,14 @@ def shown(column: str, value: object) -> str:
 
 
 def factors_command(args: argparse.Namespace) -> int:
+    # A --root that holds no module gives no package a Postgres verdict; it is refused, as cpu and
+    # coverage refuse it, before any gh call.
+    root = Path(args.root)
+    module_of(root)
     runs, sha = read_set(args.runs)
     entries = job_runs(runs)
     with tempfile.TemporaryDirectory(prefix="go_cpu_record.") as scratch:
-        rows, unread, no_artifact = factor_rows(entries, Path(args.root), Path(scratch))
+        rows, unread, no_artifact = factor_rows(entries, root, Path(scratch))
     table(
         f"factors: {set_title(runs, sha)}; {len(rows)} job-runs of the counted jobs",
         ROW_COLUMNS,
