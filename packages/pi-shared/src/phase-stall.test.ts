@@ -287,8 +287,8 @@ test("the reminder text says what to do when handoff_complete is refused HANDOFF
     expect(lookNotOpen).toHaveLength(1);
     for (const step of [
       "the `look_id` you gave is not the id of the current look",
-      "if you hold a task of that check's current look, which the answer names, whose `look_id` is not the one you gave",
-      "report again with `check_opened_at` and `look_id` from your newest such task",
+      "if your newest task of that check's current look, which the answer names, gives a `look_id` other than the one you gave",
+      "report again with `check_opened_at` and `look_id` from that task",
       "otherwise do nothing more for that report, since the daemon sends you any next task of the check itself",
     ]) {
       expect(lookNotOpen[0]).toContain(step);

@@ -126,8 +126,8 @@ const TOOL_CALL_SHAPED = /<(?:[\w-]+:)?(?:function_calls\b|invoke\s+name\s*=|par
  * words. The first answer says that the issue has no open production check: no check is left to
  * report on. The second names an open check that opened at another time than the report's
  * `check_opened_at` (a check that a later merge opened, or a time no check opened at), and names
- * that check's current look. That check still takes a report made from a task of its own, which the
- * daemon sends its checking role itself.
+ * that check's current look. That check still takes a report made from the task of its current
+ * look.
  *
  * A report is refused `CHECK_LOOK_NOT_OPEN` when the look id it gives is not the id of the check's
  * current look (`checkReport` and `namesCurrentLook`, `packages/daemon/internal/api/handoff.go`):
@@ -185,11 +185,11 @@ export function owedReminder(work: string): string {
     "newest task of that check, or, if you hold no task of that check, do nothing more for that " +
     "report, since the daemon sends you any next task of the check itself. If it refuses your " +
     "check report `CHECK_LOOK_NOT_OPEN`, the `look_id` you gave is not the id of the current " +
-    "look: if you hold a task of that check's current look, which the answer names, whose " +
-    "`look_id` is not the one you gave, report again with `check_opened_at` and `look_id` from " +
-    "your newest such task, and otherwise do nothing more for that report, since the daemon " +
-    "sends you any next task of the check itself. If it answers `HANDOFF_ALREADY_RECORDED` while " +
-    "this reminder still comes, it " +
+    "look: if your newest task of that check's current look, which the answer names, gives a " +
+    "`look_id` other than the one you gave, report again with `check_opened_at` and `look_id` " +
+    "from that task, and otherwise do nothing more for that report, since the daemon sends you " +
+    "any next task of the check itself. If it answers `HANDOFF_ALREADY_RECORDED` while this " +
+    "reminder still comes, it " +
     "keeps the refusal of an earlier completion under that key and took none: read your record " +
     "with the `legion` tool's `read_record` and the refusal your first completion got, write a " +
     "new version of your handoff and complete naming it, or, if your phase writes no handoff, " +
