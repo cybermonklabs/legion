@@ -13,7 +13,7 @@ import (
 // A task in another order than today's moves back by its own order, so a hook fires on a move
 // back that is a forward pair of phase.Order: the tester of `implementer reviewer tester` sends
 // the work back from testing to reviewing. A task that names one role at two steps moves back from
-// the later to the earlier, a phase a step runs as moved back to itself (phase.StepPhases): the
+// the later to the earlier, a phase a step runs as moved back to itself (phase's stepPhases): the
 // implementer at step 3 of `implementer reviewer implementer`, two agents of the role, or of
 // `implementer:a reviewer implementer:a`, one agent, sends the work back to step 1, implementing
 // to implementing. The outbox takes each hook prompt, its row decodes to the same prompt, every
@@ -47,7 +47,7 @@ func TestAHookPromptOfAMoveOfAnyOrderIsWritten(t *testing.T) {
 		}
 	}
 	// A phase a step runs as, moved back to itself, is a move a task that names one role at two
-	// steps makes (phase.StepPhases), so its hook prompt is written like any other.
+	// steps makes (phase's stepPhases), so its hook prompt is written like any other.
 	if _, err := NewOutboxRow("LEGION-208", HookPrompt{Hook: "work-back", Role: claim.RoleTester, From: phase.Testing, To: phase.Testing,
 		Count: 1, Counts: map[string]int{"testing-testing": 1}, Prompt: "Say what is in your way."}, now); err != nil {
 		t.Fatalf("NewOutboxRow(testing to testing): %v, want it written: a role at two steps of one task makes that move back", err)

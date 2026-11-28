@@ -8,7 +8,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	stepplan "github.com/sjawhar/legion/daemon/internal/plan" // the package's own `plan` type holds the bare name
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -19,7 +18,7 @@ import (
 // prepareClaimForStep makes machine's claim, token, ready for the start of a phase entry (payload,
 // phaseEntry) before the start brings the claim back. The steps of one key are one claim, and its
 // next step may be of another role than the claim holds, or of another agent than the one whose
-// session it holds (agent, the start's agent, startAgent, and supervise.Claim.SessionAgent). Either
+// session it holds (work.Agent, the start's agent, startAgent, and supervise.Claim.SessionAgent). Either
 // way the process the claim may still run was started for the step before it, so the start asks
 // that process to suspend, as the daemon and keeping its session, and is a wait (wait.ErrWaiting)
 // on the row's backoff while the claim still runs: a claim in a turn holds the suspension for the
@@ -51,11 +50,11 @@ import (
 // its own, judged again by the re-role. So a move back in between costs the claim that one
 // suspension, and the move back's own start resumes it on its session in the role it holds.
 func (r *outbox) prepareClaimForStep(ctx context.Context, machine *supervise.Machine, row record.OutboxRow, issue record.Issue, token claim.Token,
-	payload record.SuperviseRequest, agent stepplan.AgentID, work supervise.StartWork) error {
+	payload record.SuperviseRequest, work supervise.StartWork) error {
 	held := machine.Claim()
 	step := phaseEntry(payload)
 	rerole := step && held.Role != payload.Role
-	if !rerole && !(step && held.SessionOfAnotherAgent(agent)) {
+	if !rerole && !(step && held.SessionOfAnotherAgent(work.Agent)) {
 		return suspendToLeave(ctx, machine, token, row.Issue, payload.Role, work)
 	}
 	if rerole {

@@ -1682,18 +1682,8 @@ func (r *Runtime) gitHubBundles(ctx context.Context, l *launch) (map[claim.Role]
 		if role == claim.RoleController {
 			bundle, err = r.controllerCredential(minting, "")
 		} else {
-			// The pod's launcher of role serves the slot of role's name.
-			slot := claim.Agent(role)
-			app, first := l.agentRoles[role]
-			if _, runs := holders[slotKey{sandbox: l.name, slot: slot}]; runs || !first {
-				app, err = r.slotAppRole(minting, holders, l.name, slot, "")
-				if err == nil && slot != launching && !r.namesApp(app) {
-					if app, first = l.agentRoles[role]; !first {
-						app, err = r.slotAppRole(minting, nil, l.name, slot, "")
-					}
-				}
-			}
-			if err == nil {
+			var app claim.Role
+			if app, err = r.builtSlotApp(minting, l, holders, launching, role); err == nil {
 				bundle, err = memo.Bundle(minting, app, l.spec.Repository)
 			}
 		}
@@ -1729,6 +1719,29 @@ func (r *Runtime) gitHubBundles(ctx context.Context, l *launch) (map[claim.Role]
 	}
 	l.gitHubDirs = shared
 	return bundles, nil
+}
+
+// builtSlotApp is the role whose App the slot of role's name holds in the pod l builds, as
+// gitHubBundles' comment gives the rule: where no stored claim of holders runs in the slot and it
+// is the slot of an agent of the plan (l.agentRoles), the App of that agent's first step; else the
+// App of the claim that runs in it (slotAppRole), or of its own name where none does. A claim of
+// another slot than launching, the launching claim's own, whose role names no App (namesApp) does
+// not hold its slot: the slot holds the App of its agent's first step, else that of its own name.
+func (r *Runtime) builtSlotApp(ctx context.Context, l *launch, holders map[slotKey]slotHolder, launching claim.Agent, role claim.Role) (claim.Role, error) {
+	// The pod's launcher of role serves the slot of role's name.
+	slot := claim.Agent(role)
+	first, planned := l.agentRoles[role]
+	if _, runs := holders[slotKey{sandbox: l.name, slot: slot}]; !runs && planned {
+		return first, nil
+	}
+	app, err := r.slotAppRole(ctx, holders, l.name, slot, "")
+	if err != nil || slot == launching || r.namesApp(app) {
+		return app, err
+	}
+	if planned {
+		return first, nil
+	}
+	return r.slotAppRole(ctx, nil, l.name, slot, "")
 }
 
 // ghDirsShared is the directories every role's bundle holds, sorted — what a pod of those roles

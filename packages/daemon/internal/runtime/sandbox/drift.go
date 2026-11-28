@@ -778,8 +778,8 @@ func templateRoles(s *sandbox) []claim.Role {
 
 // templateLacks answers, for a role, whether the Sandbox s's template was built without it: a
 // template that holds roles (templateRoles) lacks each role it does not hold, and a template no
-// launcher of this layout wrote holds none and lacks nothing. It is the one rule both a launch into
-// a kept pod (runtime.PodLacks, in relaunch) and PodLacksRole judge a pod by.
+// launcher of this layout wrote holds none and lacks nothing. It is the one rule a launch into a
+// kept pod (runtime.PodLacks, in relaunch), PodLacksRole and slotsDrift judge a pod by.
 func templateLacks(s *sandbox) func(role claim.Role) bool {
 	held := templateRoles(s)
 	return func(role claim.Role) bool { return len(held) > 0 && !slices.Contains(held, role) }
@@ -860,8 +860,8 @@ func (r *Runtime) PodSlotsDrift(ctx context.Context, k runtime.Known) ([]string,
 
 // slotsDrift is the one reason a pod built before an agent of its issue's plan drifts by: where the
 // plan in force names agents (Store.PlanAgents) one of whose names no role of the runtime has
-// (agentSlots), and the template of the stored Sandbox u binds no slot of that name
-// (templateRoles), `slots <the template's>, now <the slots a launch of the issue binds now>`. So
+// (agentSlots), and the template of the stored Sandbox u lacks a slot of that name
+// (templateLacks), `slots <the template's>, now <the slots a launch of the issue binds now>`. So
 // the update round opens over the pod, and a start of that agent, which waits while its pod lacks
 // its slot (runtime.PodLacks, in the launch and in the outbox's wait for its pod), waits for that
 // round alone. A slot
@@ -880,12 +880,11 @@ func (r *Runtime) slotsDrift(agents map[claim.Agent]claim.Role, u *unstructured.
 	if err != nil {
 		return nil, err
 	}
-	held := templateRoles(s)
-	if len(held) == 0 || !slices.ContainsFunc(slots, func(slot claim.Role) bool { return !slices.Contains(held, slot) }) {
+	if !slices.ContainsFunc(slots, templateLacks(s)) {
 		return nil, nil
 	}
 	now := append(slices.Clone(r.issueRoles), slots...)
-	return []string{"slots " + runtime.JoinRoles(held) + ", now " + runtime.JoinRoles(now)}, nil
+	return []string{"slots " + runtime.JoinRoles(templateRoles(s)) + ", now " + runtime.JoinRoles(now)}, nil
 }
 
 // PodLacksRole satisfies runtime.IssuePodRoles: the uid of the issue's live pod (livePod) whose

@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
@@ -92,8 +93,8 @@ func TestStepsOfOneKeyHaveOneAgent(t *testing.T) {
 func TestAStoredStepNamesItsAgent(t *testing.T) {
 	for _, tc := range []struct {
 		key    string
-		stored string
-		want   string
+		stored claim.Agent
+		want   claim.Agent
 	}{
 		{"", "", ""},
 		{"owner", "", ""},

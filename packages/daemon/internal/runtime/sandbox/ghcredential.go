@@ -156,8 +156,7 @@ func (r *Runtime) refreshGitHubCredentials(ctx context.Context) {
 			}
 			// The pod's launcher of each role serves the slot of that role's name.
 			slot := claim.Agent(role)
-			if _, runs := held[slotKey{sandbox: pod.Name, slot: slot}]; !runs &&
-				(!slices.Contains(configuredRoles, role) || !slices.Contains(r.launcherRoles(), role)) {
+			if _, runs := held[slotKey{sandbox: pod.Name, slot: slot}]; !runs && !slices.Contains(configuredRoles, role) {
 				continue
 			}
 			r.refreshGitHubCredential(ctx, pod, owner.UID, slot, held, repo, bundles)

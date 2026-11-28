@@ -908,8 +908,10 @@ func lostRole(role claim.Role, deployment plan.Deployment) bool {
 // from the role of its first step (record.NameAgents), so a pod of the deployment has no slot for
 // it, whatever role its step has now. A second or later agent of a role takes a numbered name of
 // that role (claim.NumberedAgentRole), such as `implementer-2`, which is no role itself: it is
-// lost only where that role is, and a numbered name of no role the deployment defines, such as
-// that of a role it lost, is lost. A step of the key owner has no name, and is never lost this way.
+// read against Legion's roles and the roles deployment defines, none of which is lost, so a
+// numbered name of one of them is not lost, and a numbered name of no role the deployment
+// defines, such as that of a role it lost, is lost. A step of the key owner has no name, and is
+// never lost this way.
 func lostAgent(name claim.Agent, deployment plan.Deployment) bool {
 	if name == "" || !lostRole(claim.Role(name), deployment) {
 		return false
@@ -918,8 +920,8 @@ func lostAgent(name claim.Agent, deployment plan.Deployment) bool {
 	for role := range deployment.Roles {
 		roles = append(roles, claim.Role(role))
 	}
-	of, numbered := claim.NumberedAgentRole(string(name), roles)
-	return !numbered || lostRole(of, deployment)
+	_, numbered := claim.NumberedAgentRole(string(name), roles)
+	return !numbered
 }
 
 // lostSlot says whether token's claim runs in a slot (claim.Token.Slot) that is a role deployment

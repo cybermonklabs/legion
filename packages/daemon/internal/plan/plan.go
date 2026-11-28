@@ -20,6 +20,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
@@ -103,7 +104,7 @@ func (id AgentID) Key() (string, bool) {
 // which 20261128145833 gave every step a release before the stored names wrote, except where the
 // first form of that migration ran: a row it left holds "" and reads as no name, and the third pass
 // of record.NameAgents leaves such a step to its fourth.
-func StoredAgentName(key, stored string) string {
+func StoredAgentName(key string, stored claim.Agent) claim.Agent {
 	if (Agent{Key: key}).Owner() {
 		return ""
 	}

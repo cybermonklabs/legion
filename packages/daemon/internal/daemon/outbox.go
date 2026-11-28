@@ -3568,7 +3568,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// under the machine's lock judges it again there and commits the start, since a move or a
 		// later entry can commit between that read and that lock; a later act judges nothing
 		// (supervise.Standing).
-		step := r.stepStanding(ctx, row, payload)
+		standing := r.stepStanding(ctx, row, payload)
 		// The agent this start is a run of (startAgent), one value for every act of the start that
 		// reads it: the one that makes the claim ready for the step, the record of the agent on a
 		// running claim, and the decision that brings the claim back.
@@ -3593,7 +3593,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// claim for: the machine refuses it under its lock, and the row finishes without acting,
 		// since the start of the step the issue stands in now readies the claim for that one.
 		if found {
-			if err := r.prepareClaimForStep(step, machine, row, issue, token, payload, agent, work); errors.Is(err, supervise.ErrStepLeft) {
+			if err := r.prepareClaimForStep(standing, machine, row, issue, token, payload, work); errors.Is(err, supervise.ErrStepLeft) {
 				r.log.Info("outbox start serves a step its issue left before its claim was readied for it; finished without acting", "row", row.ID,
 					"issue", issue.Key, "phase", payload.Phase, "entry", payload.Entry, "role", payload.Role, "claim", token, "agent", agent)
 				return nil
@@ -3712,7 +3712,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// to judge it, and a move or a later entry that committed since the fences above leaves the
 		// claim recording no agent, and the start finishes here without acting: its task would be
 		// refused at its delivery in any case.
-		if err := machine.TakeSessionFor(step, agent); errors.Is(err, supervise.ErrStepLeft) {
+		if err := machine.TakeSessionFor(standing, agent); errors.Is(err, supervise.ErrStepLeft) {
 			r.log.Info("outbox start serves a step its issue left before the running claim took its agent; finished without acting", "row", row.ID,
 				"issue", issue.Key, "phase", payload.Phase, "entry", payload.Entry, "role", payload.Role, "claim", token, "agent", agent)
 			return nil
@@ -4133,19 +4133,27 @@ func keepsStartTask(held supervise.Claim, payload record.SuperviseRequest) bool 
 }
 
 // claimsOfIssue is the machine of every claim of issue the daemon supervises, whatever its role
-// (one of Legion's six or a role the deployment defines), in token order, read from each claim's
-// view, which waits on no decision a claim has in flight and reads no store. A claim that can
-// still run a process is a supervised one, so this is every claim a start or a removal of the
-// issue's workspace waits on.
+// (one of Legion's six or a role the deployment defines), in token order (claimsOfIssueWhere). A
+// claim that can still run a process is a supervised one, so this is every claim a start or a
+// removal of the issue's workspace waits on.
 func (r *outbox) claimsOfIssue(issue string) []*supervise.Machine {
+	return r.claimsOfIssueWhere(issue, func(supervise.Claim) bool { return true })
+}
+
+// claimsOfIssueWhere is the machine of each claim of issue the daemon supervises for which keeps
+// answers true, in token order, read from each claim as its machine last published it
+// (supervise.Machine.Published), which waits on no decision a claim has in flight, reads no store
+// and copies no claim. The claims are kept before they are sorted, so a sort orders only the
+// claims kept.
+func (r *outbox) claimsOfIssueWhere(issue string, keeps func(supervise.Claim) bool) []*supervise.Machine {
 	var machines []*supervise.Machine
 	for _, machine := range r.supervisor.supervised() {
-		if machine.View().Claim.Issue == issue {
+		if held := machine.Published(); held.Issue == issue && keeps(held) {
 			machines = append(machines, machine)
 		}
 	}
 	slices.SortFunc(machines, func(a, b *supervise.Machine) int {
-		return strings.Compare(string(a.View().Claim.Token), string(b.View().Claim.Token))
+		return strings.Compare(string(a.Published().Token), string(b.Published().Token))
 	})
 	return machines
 }
@@ -4161,12 +4169,7 @@ func (r *outbox) claimsOfIssue(issue string) []*supervise.Machine {
 // finished at those fences. left is whether the issue was read and stands no longer; an issue with
 // no such claim is not read.
 func (r *outbox) retireUnstartedOfLeftIssue(ctx context.Context, row record.OutboxRow, issue string) (left bool, err error) {
-	var unstarted []*supervise.Machine
-	for _, machine := range r.claimsOfIssue(issue) {
-		if machine.View().Claim.Unstarted() {
-			unstarted = append(unstarted, machine)
-		}
-	}
+	unstarted := r.claimsOfIssueWhere(issue, supervise.Claim.Unstarted)
 	if len(unstarted) == 0 {
 		return false, nil
 	}
@@ -4183,7 +4186,7 @@ func (r *outbox) retireUnstartedOfLeftIssue(ctx context.Context, row record.Outb
 		return false, nil
 	}
 	for _, machine := range unstarted {
-		token := machine.View().Claim.Token
+		token := machine.Published().Token
 		if err := machine.Handle(ctx, supervise.RequestTreeClose{Claim: token}); err != nil {
 			return false, fmt.Errorf("retire claim %s, stored after %s left the workflow: %w", token, issue, err)
 		}
