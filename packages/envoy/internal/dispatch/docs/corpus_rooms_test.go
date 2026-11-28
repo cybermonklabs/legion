@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/reearth/ygo/crdt"
@@ -30,65 +31,72 @@ type corpusRoom struct {
 // and after each of a series of browser edits, half of them classified by the update observer and
 // half by the read that follows them, the two drainers of the room's log. It fails the test where
 // the replica does not hold what the position says it holds, and returns how many comparisons it
-// made and how many documents the corpus holds.
-func driveCorpusRooms(t *testing.T, compare func(at corpusRoom)) (comparisons, documents int) {
+// made and how many documents the corpus holds, after the parallel document subtests finish.
+func driveCorpusRooms(t *testing.T, compare func(t *testing.T, at corpusRoom)) (comparisons, documents int) {
 	t.Helper()
 	paths, err := filepath.Glob("../pmdoc/testdata/corpus/*.md")
 	if err != nil || len(paths) == 0 {
 		t.Fatalf("corpus: %v (%d documents)", err, len(paths))
 	}
-	service := &Service{}
-	for _, path := range paths {
-		name := strings.TrimSuffix(filepath.Base(path), ".md")
-		markdown, err := os.ReadFile(path)
-		if err != nil {
-			t.Fatalf("read %s: %v", path, err)
-		}
-		parsed, err := pmdoc.Parse(string(markdown))
-		if err != nil {
-			t.Fatalf("parse %s: %v", name, err)
-		}
-		update, err := encodeDocumentTree(parsed)
-		if err != nil {
-			t.Fatalf("encode %s: %v", name, err)
-		}
-		live := newDocumentCopy()
-		if err := crdt.ApplyUpdateV1(live, update, nil); err != nil {
-			t.Fatalf("load %s into a room: %v", name, err)
-		}
-		log := live.OpenUpdateLog()
-		replica := service.keepReplica(live, log, nil)
+	var compared atomic.Int64
+	// The non-parallel group joins all document subtests before we read the totals.
+	t.Run("corpus", func(t *testing.T) {
+		for _, path := range paths {
+			name := strings.TrimSuffix(filepath.Base(path), ".md")
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				service := &Service{}
+				markdown, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatalf("read %s: %v", path, err)
+				}
+				parsed, err := pmdoc.Parse(string(markdown))
+				if err != nil {
+					t.Fatalf("parse %s: %v", name, err)
+				}
+				update, err := encodeDocumentTree(parsed)
+				if err != nil {
+					t.Fatalf("encode %s: %v", name, err)
+				}
+				live := newDocumentCopy()
+				if err := crdt.ApplyUpdateV1(live, update, nil); err != nil {
+					t.Fatalf("load %s into a room: %v", name, err)
+				}
+				log := live.OpenUpdateLog()
+				defer log.Close()
+				replica := service.keepReplica(live, log, nil)
 
-		compare(corpusRoom{service, replica, name, live, name + ": a room with no transaction"})
-		comparisons++
-		if replica.doc == nil {
-			t.Fatalf("%s: the replica of a room with no transaction holds no state after the comparison, so no read took its copy from the room and started it from that copy", name)
-		}
+				compare(t, corpusRoom{service, replica, name, live, name + ": a room with no transaction"})
+				compared.Add(1)
+				if replica.doc == nil {
+					t.Fatalf("%s: the replica of a room with no transaction holds no state after the comparison, so no read took its copy from the room and started it from that copy", name)
+				}
 
-		for index, edit := range []struct {
-			what string
-			edit func()
-		}{
-			{"a block appended", func() {
-				editRoomDocument(t, live, appendBlocks(t, "A paragraph the read found.\n"))
-			}},
-			{"a table with marks appended", func() {
-				editRoomDocument(t, live, appendBlocks(t, "| Column | Value |\n| --- | --- |\n| row | **cell** |\n"))
-			}},
-			{"a word typed", func() { typeIntoLastParagraph(t, live, "typed ") }},
-			{"a character deleted", func() { deleteFromLastParagraph(t, live) }},
-		} {
-			edit.edit()
-			if index%2 == 0 {
-				replica.observe(name)
-			}
-			compare(corpusRoom{service, replica, name, live, name + ": " + edit.what})
-			comparisons++
-			if replica.doc == nil {
-				t.Fatalf("%s: the replica holds no state after %s, so no read walked it", name, edit.what)
-			}
+				for index, edit := range []struct {
+					what string
+					edit func()
+				}{
+					{"a block appended", func() {
+						editRoomDocument(t, live, appendBlocks(t, "A paragraph the read found.\n"))
+					}},
+					{"a table with marks appended", func() {
+						editRoomDocument(t, live, appendBlocks(t, "| Column | Value |\n| --- | --- |\n| row | **cell** |\n"))
+					}},
+					{"a word typed", func() { typeIntoLastParagraph(t, live, "typed ") }},
+					{"a character deleted", func() { deleteFromLastParagraph(t, live) }},
+				} {
+					edit.edit()
+					if index%2 == 0 {
+						replica.observe(name)
+					}
+					compare(t, corpusRoom{service, replica, name, live, name + ": " + edit.what})
+					compared.Add(1)
+					if replica.doc == nil {
+						t.Fatalf("%s: the replica holds no state after %s, so no read walked it", name, edit.what)
+					}
+				}
+			})
 		}
-		log.Close()
-	}
-	return comparisons, len(paths)
+	})
+	return int(compared.Load()), len(paths)
 }

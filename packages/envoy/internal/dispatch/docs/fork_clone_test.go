@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -193,11 +194,11 @@ func describeMarkdown(markdown *string) string {
 // then clones, and after each of its browser edits.
 func TestTheClonedForkMatchesTheReadPointsForkAcrossTheCorpus(t *testing.T) {
 	t.Parallel()
-	writes := 0
-	forks, documents := driveCorpusRooms(t, func(at corpusRoom) {
-		writes += compareForkReads(t, at)
+	var writes atomic.Int64
+	forks, documents := driveCorpusRooms(t, func(t *testing.T, at corpusRoom) {
+		writes.Add(int64(compareForkReads(t, at)))
 	})
-	t.Logf("%d fork pairs compared, with %d writes made on each fork, over %d corpus documents", forks, writes, documents)
+	t.Logf("%d fork pairs compared, with %d writes made on each fork, over %d corpus documents", forks, writes.Load(), documents)
 }
 
 // The clone is a document of its own: the write that runs on it changes nothing the replica
