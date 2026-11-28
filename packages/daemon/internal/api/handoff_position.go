@@ -18,14 +18,14 @@ import (
 // generation, which walks today's line), its pass — that task's count of returns to an earlier
 // step, which an issue with no plan rows keeps on its implementer's phases row
 // (record.ImplementerCounts), which tells each implementing, testing, and reviewing pass from the
-// last — the place the task stands at and its steps, the issue's phases rows, the handoff record
-// the implementer last named for a file-backed phase (record.PhaseRow.LastHandoff), its pull
-// request record, nil while none is recorded — the completion route judges the head a completion
-// names against it, and the owed route reads it in merging, where a merged pull request is what
-// finishes the phase (workflow.PhaseFinished) — and its production check, nil while none was ever
-// opened. The row a completion is held to is read from these once the entry its claim serves is
-// known (run), and the row the owed route reads is the asking role's row where the task stands
-// (roleRow).
+// last — the place the task stands at and its steps, the issue's phases rows, its pull request
+// record, nil while none is recorded — the completion route judges the head a completion names
+// against it, and the owed route reads it in merging, where a merged pull request is what finishes
+// the phase (workflow.PhaseFinished) — and its production check, nil while none was ever opened.
+// The row a completion is held to is read from these once the entry its claim serves is known
+// (run), and the row the owed route reads is the asking role's row where the task stands
+// (roleRow), as is the implementer's row whose handoff record (record.PhaseRow.LastHandoff), the
+// one it last named for a file-backed phase, the completion route compares a report with.
 type completionPosition struct {
 	issue          *record.Issue
 	treeGeneration uint64
@@ -35,7 +35,6 @@ type completionPosition struct {
 	at             record.TaskPlace
 	steps          []record.PlanStep
 	rows           []record.PhaseRow
-	lastHandoff    string
 	pullRequest    *record.PullRequest
 	check          *record.ProductionCheck
 }
@@ -134,7 +133,7 @@ func (s *server) handoffPosition(ctx context.Context, key string) (completionPos
 			return err
 		}
 		position = completionPosition{issue: issue, treeGeneration: root.Generation, lingers: root.Lingers(), task: task, pass: counts.Pass, at: at, steps: steps,
-			rows: rows, lastHandoff: record.PhaseRowAt(rows, claim.RoleImplementer, task, at, steps).LastHandoff, pullRequest: pr, check: check}
+			rows: rows, pullRequest: pr, check: check}
 		return nil
 	})
 	return position, err

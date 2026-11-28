@@ -317,7 +317,7 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	// whose words promise the claim the task of the entry the phase is on, and that task goes to the
 	// step's agent alone. A completion of an entry its own claim served, on a step of the role the
 	// task has since left for another agent's step, is not refused there: the fence answers it
-	// first, HANDOFF_NOT_CURRENT_PHASE naming that agent (intake.AnotherAgentsStep), as the
+	// first, HANDOFF_NOT_CURRENT_PHASE naming that agent (intake's anotherAgentsStep), as the
 	// workflow does. A role that does not work the issue's phase meets the fence's
 	// HANDOFF_NOT_CURRENT_PHASE here, which promises nothing, and the workflow judges the rest of
 	// its completion, the report of a run the task has left, in its own order (pastCompletion).
@@ -443,7 +443,8 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	}
 	// The phase's last handoff is stored text, so what this completion reports is compared as the
 	// store would keep it (storetext.Text).
-	if grant.Role == claim.RoleImplementer && issue.Phase == phase.Implementing && !position.lingers && storetext.Text(reported) != position.lastHandoff {
+	if grant.Role == claim.RoleImplementer && issue.Phase == phase.Implementing && !position.lingers &&
+		storetext.Text(reported) != position.roleRow(claim.RoleImplementer).LastHandoff {
 		if !s.implementationPullRequest(w, r, issue, position.pullRequest, eventID) {
 			return
 		}

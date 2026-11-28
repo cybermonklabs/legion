@@ -13,7 +13,7 @@ import (
 // A task in another order than today's moves back by its own order, so a hook fires on a move
 // back that is a forward pair of phase.Order: the tester of `implementer reviewer tester` sends
 // the work back from testing to reviewing. A task that names one role at two steps moves back from
-// the later to the earlier, a phase a step runs as moved back to itself (phase.StepPhases): the
+// the later to the earlier, a phase a step runs as moved back to itself (phase's stepPhases): the
 // implementer at step 3 of `implementer:a reviewer implementer:a` sends the work back to step 1,
 // implementing to implementing. The outbox takes each hook prompt, its row decodes to the same
 // prompt, every field whole, and its message lists the count of that move. The twin: a move back

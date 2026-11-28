@@ -71,8 +71,8 @@ type roleForReader struct {
 // held issue's retry restores only past the refusal of a plan's own hold, which is the one hold an
 // issue at admitted takes (Engine.retryOrEscalate, for the retry of a named claim), or reads the
 // roles of the retro and the merge alone, the places that stand after every step, and gives a task
-// at no act, as at admitted, its role's first place (record.RolePlace), or never reads admitted at
-// all because a check before it refuses that phase, which is what each named test holds it to. A
+// at no act, as at admitted, its role's first place (record's rolePlace), or never reads admitted
+// at all because a check before it refuses that phase, which is what each named test holds it to. A
 // parent's wait on its open children (awaiting_children.go, dispatch://INFRA-3320) is of the last
 // kind: each of its readers runs only past record.OpenChildHolds, which refuses admitted, or on the
 // start a hold kept, which is never admitted's. Where one reads accepting's architect it starts no
@@ -129,7 +129,7 @@ var roleForReaders = map[roleForSite]roleForReader{
 		"TestAMergeForwardTellsTheWorkerOfThePhaseInEveryOrder", "TestTheReviewOfAMergeForwardAtAStepTellsTheStepsRole"}},
 	// The retro's role and the merge's, each compared with the role whose place it reads; a task at
 	// no act reads the role's first place.
-	{file: "internal/record/phase_rows.go", fn: "RolePlace"}: {calls: 2, tests: []string{
+	{file: "internal/record/phase_rows.go", fn: "rolePlace"}: {calls: 2, tests: []string{
 		"TestPhaseRowAtIsTheRowOfARolesStepWhereTheTaskStands", "TestTwoCompletionsOfOneRoleInOnePassAreTwoFacts"}},
 	{file: "internal/record/plan.go", fn: "StoredPlan.Running"}: {calls: 1, tests: []string{
 		"TestALaterVersionChangesTheTextOfARunningTaskAlone", "TestRunningNamesTheRoleOfEachRunningActAndRefusesAPlaceNoRoleWorks"}},

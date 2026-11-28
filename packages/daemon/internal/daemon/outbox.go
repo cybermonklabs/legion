@@ -3244,7 +3244,7 @@ func startFenceOf(issue record.Issue, payload record.SuperviseRequest, rows func
 	if err != nil {
 		return fenceHolds, err
 	}
-	if _, left := record.StartLeft(read, payload.Role, payload.Entry); left {
+	if record.StartLeft(read, payload.Role, payload.Entry) {
 		return fenceEntry, nil
 	}
 	return fenceHolds, nil

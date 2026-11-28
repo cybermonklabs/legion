@@ -2568,7 +2568,7 @@ func NotCurrentPhase(role claim.Role, p phase.Phase, issue string) *Refusal {
 // entry only rises.
 //
 // An entry behind the row's whose run is another agent's is a turn of that agent
-// (AnotherAgentsStep): two agents of one role keep a row each, as `implementer:a tester:b
+// (anotherAgentsStep): two agents of one role keep a row each, as `implementer:a tester:b
 // implementer:b` does once a move back returns the task to key a's step 1 while key b's turn
 // of step 3 is still open. served, the claim the role's row on the served entry names, is then not
 // holder, the claim of the row the task stands at, whose entry's task goes to holder alone, so
@@ -2591,7 +2591,7 @@ func EntryFence(issue record.Issue, role claim.Role, served claim.Token, entry i
 		return &Refusal{Status: 409, Code: StaleEntryCode, Message: unraisedEntry(issue.Key, role, p, current, entry)}
 	}
 	if served != "" && holder != "" && served != holder {
-		return AnotherAgentsStep(issue.Key, role, p, current, entry, holder)
+		return anotherAgentsStep(issue.Key, role, p, current, entry, holder)
 	}
 	// The role works p, so the record p ends with, if any, is this role's (phase.Handoff).
 	_, _, recordBacked := phase.Handoff(p)
@@ -2611,7 +2611,7 @@ func EntryFence(issue record.Issue, role claim.Role, served claim.Token, entry i
 // claim, from a route before the claim was carried, is judged by its role. A completion of an
 // entry token's own claim served (served, record.ServedClaim) is the entry fence's to answer: a
 // step token ran that the task has since left for another agent's step, which EntryFence refuses
-// naming that agent (AnotherAgentsStep).
+// naming that agent (anotherAgentsStep).
 //
 // Both judges ask it before EntryFence: the completion route on its read, where the role works the
 // issue's phase, and the workflow's handoff on its own. Asked after, the fence would refuse such a
@@ -2626,12 +2626,12 @@ func StepsWorkerFence(issue string, role claim.Role, token, served claim.Token, 
 		token, role, issue, row.Claim)}
 }
 
-// AnotherAgentsStep is the 409 HANDOFF_NOT_CURRENT_PHASE refusal of a completion of entry serving
+// anotherAgentsStep is the 409 HANDOFF_NOT_CURRENT_PHASE refusal of a completion of entry serving
 // of role's phase p of issue, behind the entry current that the role's row where the task stands
 // is on, whose step is the work of another agent's claim, holder (EntryFence). The code is the one
 // every worker's prompt names for a completion of work it no longer has (NotCurrentPhase): the
 // completing claim has no step of the task to do, and nothing of holder's step comes to it.
-func AnotherAgentsStep(issue string, role claim.Role, p phase.Phase, current, serving int64, holder claim.Token) *Refusal {
+func anotherAgentsStep(issue string, role claim.Role, p phase.Phase, current, serving int64, holder claim.Token) *Refusal {
 	return &Refusal{Status: 409, Code: "HANDOFF_NOT_CURRENT_PHASE", Message: fmt.Sprintf(
 		"the %s step of %s that the task stands at, in phase %s, is the work of another agent's claim, %s, on entry %d; this completion is of entry %d, a step this claim ran that the task has left, so no task of that step comes to this claim: do not wait for one and do not complete again; this completion changed nothing",
 		role, issue, p, holder, current, serving)}

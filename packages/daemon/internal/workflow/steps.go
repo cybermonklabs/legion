@@ -352,13 +352,17 @@ func (e *Engine) upgradedStart(ctx context.Context, tx pgx.Tx, issue record.Issu
 		agent, err := e.startAgent(ctx, tx, issue, at)
 		return agent, time.Time{}, err
 	}
-	row, err := e.phaseRow(ctx, tx, issue, worker)
+	w, err := e.walk(ctx, tx, issue)
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	row, err := e.phaseRowOn(ctx, tx, issue, w, worker)
 	if err != nil {
 		return "", time.Time{}, err
 	}
 	if at == phase.Merging {
 		// The retro's completion is recorded on the row of the role that works the retro.
-		retro, err := e.phaseRow(ctx, tx, issue, phase.RoleFor(phase.Retro))
+		retro, err := e.phaseRowOn(ctx, tx, issue, w, phase.RoleFor(phase.Retro))
 		if err != nil {
 			return "", time.Time{}, err
 		}
@@ -366,7 +370,7 @@ func (e *Engine) upgradedStart(ctx context.Context, tx pgx.Tx, issue record.Issu
 			return "", time.Time{}, nil
 		}
 	}
-	agent, err := e.placeToken(ctx, tx, issue, at, worker)
+	agent, err := e.walkToken(issue, w, at, worker)
 	return agent, row.EntryRaisedAt.UTC(), err
 }
 

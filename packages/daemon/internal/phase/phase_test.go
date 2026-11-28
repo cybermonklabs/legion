@@ -135,7 +135,7 @@ func TestADeploymentRoleLeavesTheStepPhase(t *testing.T) {
 }
 
 // MovePairs is every move the daemon counts: each pair of two different phases of Order and step,
-// step-step, and the self-pair of each phase a step runs as (StepPhases). A task in another order
+// step-step, and the self-pair of each phase a step runs as (stepPhases). A task in another order
 // than today's moves back by its own order (workflow's Walk.MovesBack), so a move back of one
 // task, testing-reviewing, is a forward pair of Order; a task whose steps name two roles of the
 // deployment runs both as step, so one moves back to the other by step-step; and a task that
@@ -172,16 +172,16 @@ func TestMovePairsTakeTheStepPairs(t *testing.T) {
 		}
 	}
 	var selves []string
-	for _, self := range StepPhases() {
+	for _, self := range stepPhases {
 		selves = append(selves, Pair(self, self))
 	}
 	if !slices.Equal(pairs[57:], selves) {
 		t.Fatalf("MovePairs ends with %q, want the self-pair of each phase a step runs as, %q", pairs[57:], selves)
 	}
-	// Retro and merging stand once at the end of every line, so neither is in StepPhases and
+	// Retro and merging stand once at the end of every line, so neither is in stepPhases and
 	// neither has a self-pair.
 	for _, phase := range []Phase{Retro, Merging} {
-		if slices.Contains(StepPhases(), phase) || IsMovePair(phase, phase) {
+		if slices.Contains(stepPhases, phase) || IsMovePair(phase, phase) {
 			t.Fatalf("%s has a self-pair, want none: no line can move back from it to itself", phase)
 		}
 	}

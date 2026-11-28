@@ -1289,7 +1289,7 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 	// One such completion is the entry fence's to answer first: a completion of an entry its own
 	// claim served (record.ServedClaim), on a step of the role the task has since left for another
 	// agent's step. The fence refuses it HANDOFF_NOT_CURRENT_PHASE naming that agent and telling
-	// the claim no task of the step comes to it (intake.AnotherAgentsStep), which says more than
+	// the claim no task of the step comes to it (intake's anotherAgentsStep), which says more than
 	// this refusal does. Any other completion from a claim that does not work the step is refused
 	// here before the fence, as the completion route refuses it before its own where the role
 	// works the issue's phase (api's answerCompletion), since the fence's HANDOFF_STALE_ENTRY
@@ -1312,6 +1312,10 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 	if refusal := intake.EntryFence(*issue, fact.Role, served, fact.Entry, row, record.OtherStepsEntry(rows, row), fact.Commit, pr, nil); refusal != nil {
 		return intake.Result{Refusal: refusal, Unspent: true}, nil
 	}
+	// The step-worker fence again, with no served claim: the first let through a completion of an
+	// entry its own claim served, for EntryFence to answer, and EntryFence refuses nothing on a row
+	// that stands at entry 0. So a row that names its agent and stands at entry 0 still refuses a
+	// completion from any other claim here.
 	if refusal := intake.StepsWorkerFence(issue.Key, fact.Role, fact.Claim, "", row); refusal != nil {
 		return intake.Result{Refusal: refusal, Unspent: true}, nil
 	}
@@ -3340,7 +3344,7 @@ func (e *Engine) signOff(ctx context.Context, tx pgx.Tx, fact intake.SignOff) (i
 	if err != nil {
 		return intake.Result{}, err
 	}
-	report, err := e.phaseRow(ctx, tx, *issue, accepted)
+	report, err := e.phaseRowOn(ctx, tx, *issue, w, accepted)
 	if err != nil {
 		return intake.Result{}, err
 	}

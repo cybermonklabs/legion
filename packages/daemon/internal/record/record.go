@@ -3685,10 +3685,9 @@ type RoleClaim struct {
 	RetiredAtWriteMark int64
 	// GivenEntry is the phase entry of the last task this claim was queued
 	// (supervise.Claim.GivenEntry), and 0 for a claim that has been queued no task carrying one.
-	// Its readers are the admission pass, which tells a claim behind the entry its role's phases
-	// row names — one owed that entry's work — from one already holding it, and a phase worker's
-	// raise of its step's entry, which puts the entry above it (workflow's enter): the steps of one
-	// key are one claim, and the rows a new generation folds can keep no entry as high as it.
+	// Its readers tell a claim behind the entry its role's phases row names — one owed that
+	// entry's work — from one already holding it (workflow.GivenEntry), the admission pass among
+	// them.
 	GivenEntry int64
 	// LastReady is when the claim's agent last said it could be prompted (supervise.Claim.LastReady,
 	// last_ready), and the zero time for a claim whose agent never has. The ready of every launch
