@@ -9,9 +9,11 @@
 #
 #   subtree  Alice writes, under the spec's memo callout, two criteria K1 and K2, a requirement R1
 #            under K1 and two checks under R1, and moves R1 under K2: one part_of appended to K2, one
-#            retracted from K1, no tuple of either check, both checks under R1 in their order, and
-#            their serves tuples as they were. Every move taken answers its parent, the ranked
-#            sibling the store holds it right after (or null) and its placement_seq.
+#            retracted from K1, no tuple of either check, both checks under R1 in their order, R1
+#            under K2 alone in the tree read and in the store (the part_of tuples that stand, newest
+#            by time and then seq), and their serves tuples as they were. Every move taken answers
+#            its parent, the ranked sibling the store holds it right after (or null) and its
+#            placement_seq.
 #   refusals A parent inside the moving subtree and a parent in another tree are refused 400
 #            INVALID_POINTER, a stale If-Match 412, each storing nothing; the move kept R1's words.
 #            Lenses L1 (pre-mortem on K1), L2 (pre-mortem on K2, triggered by L1) and a risk under
@@ -502,6 +504,23 @@ rp_children "$key" "$k1"
 [[ ",$answer," != *",$r1,"* ]] ||
   fail "$section" "the subtree hangs under one parent" "$r1 hangs under both $k1 and $k2"
 pass "$section" "the tree reads R1 under K2 alone"
+# The tree read answers one parent of a node whatever the store holds: of the part_of tuples that
+# stand out of it, the newest (graphstore's headPlacementSQL). So the store itself is read too, by
+# the rule every reader of a node's place reads it by: of the part_of tuples out of R1, the newest
+# for each parent, by time and then seq, standing where it asserts. The old parent stands no more.
+with_vars "$section" "read the parents R1 stands under in the store" \
+  "select coalesce(string_agg(h.to_id, ',' order by h.to_id), '') from (
+     select distinct on (to_kind, to_id) to_kind, to_id, asserted from graph_tuples
+     where from_kind = 'block' and from_id = :'node' and kind = 'part_of' and to_kind <> 'value'
+     order by to_kind, to_id, at desc, seq desc) h
+   where h.asserted" node="$r1"
+if [[ "$answer" != "$k2" ]]; then
+  if [[ ",$answer," == *",$k1,"* && ",$answer," == *",$k2,"* ]]; then
+    fail "$section" "the subtree hangs under one parent" "$r1 hangs under both $k1 and $k2 in the store: the part_of tuples that stand out of it name $answer"
+  fi
+  fail "$section" "the subtree hangs under K2 alone in the store" "the part_of tuples that stand out of $r1 name '$answer', want $k2 alone"
+fi
+pass "$section" "the store holds R1 under K2 alone"
 rp_same_pointers "$section" "$c1" serves "$c1_serves"
 rp_same_pointers "$section" "$c2" serves "$c2_serves"
 
@@ -861,6 +880,17 @@ rp_stored() {
 }
 # rp_rank SECTION NODE: NODE's rank, in answer.
 rp_rank() { tree_node_value "$1" "$2" rank; }
+# rp_hold SECTION NODE: keeps NODE's part_of and rank as its last move left them, which every later
+# index pass keeps (the check after the edit of P1's words below): an index pass that some other
+# write of the room runs in between, before that edit, keeps them too, so they are read right after
+# the move and not after those passes.
+declare -A held_parent=() held_rank=()
+rp_hold() {
+  rp_parents "$1" "$2"
+  held_parent[$2]="$rp_parent"
+  rp_rank "$1" "$2"
+  held_rank[$2]="$answer"
+}
 chain_tag="$p3_tag"
 rp_chain "$section" "$p3" "$p2" null null
 rp_stored "$section" "$p3" "$p2"
@@ -868,6 +898,7 @@ rp_chain "$section" "$p3" "issue/$key" "$(jq -cn --arg a "$p2" '$a')" "$p2"
 rp_stored "$section" "$p3" "issue/$key"
 rp_chain "$section" "$p3" "$p2" null null
 rp_stored "$section" "$p3" "$p2"
+rp_hold "$section" "$p3"
 pass "$section" "the indent, outdent and second indent of P3 chained each answer's placement_seq"
 rp_tree "$section" "$key"
 first_under_p2="$(jq -r --arg p "$p2" '[.nodes[] | select(.parent.id == $p and .rank != null)][0].id // ""' "$work/tree.json")"
@@ -888,6 +919,7 @@ rp_move "$section" person "$key" "$c1" "$r1" "$c2"
 rp_stored "$section" "$c1" "$r1"
 rp_move "$section" person "$key" "$c1" "$r1" null
 rp_stored "$section" "$c1" "$r1"
+rp_hold "$section" "$c1"
 rp_edit "$section" "alice writes a third criterion K3" "$spec_doc" '[{"op": "insert", "after": "block:k2", "markdown": ":::criterion{#k3}\nA third criterion, indented and outdented.\n:::"}]'
 readonly k3="$(rp_block "$key" k3)" t4="$(rp_block "$key" t4)" t5="$(rp_block "$key" t5)"
 for pair in "$k3 $k2" "$r4 $r3" "$t5 $t4"; do
@@ -898,15 +930,9 @@ for pair in "$k3 $k2" "$r4 $r3" "$t5 $t4"; do
   rp_stored "$section" "$node" "$above"
   rp_move "$section" person "$key" "$node" "$home" "$above"
   rp_stored "$section" "$node" "$home"
+  rp_hold "$section" "$node"
 done
-# A text pass after the moves keeps every stored place.
-declare -A held_parent=() held_rank=()
-for node in "$p3" "$c1" "$k3" "$r4" "$t5"; do
-  rp_parents "$section" "$node"
-  held_parent[$node]="$rp_parent"
-  rp_rank "$section" "$node"
-  held_rank[$node]="$answer"
-done
+# Every later index pass keeps each stored place and rank as the last move left it.
 rp_edit "$section" "alice edits P1's words alone" "$tree_doc" '[{"op": "replace", "find": "The first prose block of the room, P1.", "with": "The first prose block of the room, P1, reworded."}]'
 rp_wait_indexed() {
   local deadline=$((SECONDS + 120))

@@ -19,7 +19,8 @@
 # every block a case moves, adding the Verification document and the plan with their blocks
 # through this head's POST /api/v1/issues/{key}/artifacts - a create with no content takes no
 # role document's name - each a document with a room of its own, and makes every move. Before
-# the first block and after the last move it reads no document_rooms row of the issue.
+# the first block, at every quiet point of the cases (tt_quiet) and after the last move it reads no
+# document_rooms row of the issue.
 #
 # A case that writes a version - rewritten, gained, dropped, list, order, callout, list paragraph -
 # opens an approval request on the document it writes right before the move, which names that
@@ -133,16 +134,20 @@ trap 'exit 143' TERM
 
 # --- the vocabulary of this driver ------------------------------------------------------------------
 
-# tt_rooms SECTION WHEN: the issue holds no document_rooms row, read at WHEN.
+# tt_rooms SECTION WHEN [quiet]: the issue holds no document_rooms row, read at WHEN; with quiet it
+# prints no PASS line.
 tt_rooms() {
   with_vars "$1" "read the document_rooms rows of $key" \
     "select count(*) from document_rooms r join artifacts a on a.id = r.artifact_id where a.issue_key = :'key'" key="$key"
   [[ "$answer" == 0 ]] || fail "$1" "the issue of the text cases holds no document_rooms row $2" "the issue $key of the text cases holds a document_rooms row, want none"
-  pass "$1" "$key holds no document_rooms row $2"
+  [[ "${3:-}" == quiet ]] || pass "$1" "$key holds no document_rooms row $2"
 }
 
 # tt_quiet SECTION: waits, at most 120 s, until no document of the issue owes a settlement or its
-# block index, so a version count and a pass's facts read what the moves left.
+# block index, so a version count and a pass's facts read what the moves left. Then it reads no
+# document_rooms row of the issue (tt_rooms): no step converts the issue while the cases run, since
+# this head holds R6's step (DISPATCH_TEST_HOLD_ISSUE_ROOM_STEP), and a conversion that a step made
+# reads here, at the first quiet point after it, before a case reads what it changed.
 tt_quiet() {
   local deadline=$((SECONDS + 120))
   while true; do
@@ -150,10 +155,11 @@ tt_quiet() {
       "select (select count(*) from doc_settlements_pending p join artifacts a on a.id = p.artifact_id where a.issue_key = :'key')
             + (select count(*) from document_block_versions v join artifacts a on a.id = v.artifact_id
                where a.issue_key = :'key' and (v.version is null or v.store_owed_at is not null))" key="$key"
-    [[ "$answer" != 0 ]] || return 0
+    [[ "$answer" != 0 ]] || break
     ((SECONDS < deadline)) || fail "$1" "the documents of $key settle and take their block index" "after 120 s they still owe $answer"
     sleep 1
   done
+  tt_rooms "$1" "at a quiet point of the cases" quiet
 }
 
 # tt_body AS PARENT [AFTER]: the body of a move under PARENT, after AFTER where it is given, with the
@@ -169,15 +175,19 @@ declare -a stored_nodes=() stored_parents=()
 
 # tt_move SECTION AS KEY ADDRESS PARENT [AFTER]: AS moves ADDRESS under PARENT (after AFTER, where it
 # is given) with the If-Match of its placement_seq, and wants 200 naming the parent and a
-# placement_seq; the move joins the blocks the stored section reads.
+# placement_seq; the move joins the blocks the stored section reads. Before the move, and again
+# where it answers another status, it reads no document_rooms row of the issue (tt_rooms): a move
+# that a conversion of the issue made fail is read as that conversion.
 tt_move() {
   local section="$1" as="$2" key="$3" address="$4" parent="$5" after="${6:-}" code tag
+  tt_rooms "$section" "before the move of $address" quiet
   tree_node_tag "$section" "$address"
   tag="$answer"
   tt_body "$as" "$parent" "$after"
   tree_node_send PATCH "$as" "$key" "$address" "$tag" "$answer" ""
   if [[ "$status" != 200 ]]; then
     code="$(jq -r '.code // ""' "$work/body" 2>/dev/null)" || code=""
+    tt_rooms "$section" "when the move of $address answered $status" quiet
     fail "$section" "the move of $address under $parent" "the move of $address under $parent answered $status${code:+ $code}, want 200: $(body)"
   fi
   expect "$section" "the move of $address answers its parent" "\"$parent\"" .parent
