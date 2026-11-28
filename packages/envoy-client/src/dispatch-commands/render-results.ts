@@ -272,18 +272,39 @@ function headName(subject: PassStandsSubject): string {
     : `${ci.repo}#${basis.pull_request}`;
 }
 
-/** Each compared head of a check CI proves that holds no pass, as its run's case there, its own
- *  commit and its pull request (`absent at <sha> (owner/repo#8)`): the heads that keep a pass from
- *  standing. A server that sends no `subjects` names none. */
-function headsWithoutPass(pass: CheckPassStands | undefined): string[] {
-  if (pass === undefined || pass.answer === "yes") return [];
-  return (pass.subjects ?? [])
-    .filter((subject) => subject.answer !== "yes")
-    .map((subject) => {
-      const outcome = subject.ci?.case ?? subject.reason ?? "no result";
-      const commit = subject.ci?.commit ?? subject.basis.commit ?? "an unnamed commit";
-      return `${outcome} at ${commit} (${headName(subject)})`;
-    });
+/** One compared head of a check CI proves, as its run's case there, its own commit and its pull
+ *  request (`absent at <sha> (owner/repo#8)`). A head that holds a pass and a fail is named by
+ *  that reason, since its run's case is the one result of the two that the run derived. */
+function headOutcome(subject: PassStandsSubject): string {
+  const outcome =
+    subject.reason === "pass_and_fail"
+      ? subject.reason
+      : (subject.ci?.case ?? subject.reason ?? "no result");
+  const commit = subject.ci?.commit ?? subject.basis.commit ?? "an unnamed commit";
+  return `${outcome} at ${commit} (${headName(subject)})`;
+}
+
+/** Why a pass of a check CI proves does not stand, from the state of each compared head
+ *  (headOutcome): the heads that read no hold no pass, and the heads that read unknown are not
+ *  known, each group in words of its own, joined by `and`. It is "" where a pass stands or a
+ *  server sends no `subjects`. ciCheckLines appends it to passStandsText's answer, which, read
+ *  with no check, names no reason of its own, so the line holds one `as`. */
+function headsWithoutPassText(pass: CheckPassStands | undefined): string {
+  if (pass === undefined || pass.answer === "yes") return "";
+  const subjects = pass.subjects ?? [];
+  const no = subjects.filter((subject) => subject.answer === "no").map(headOutcome);
+  const unknown = subjects.filter((subject) => subject.answer === "unknown").map(headOutcome);
+  const clauses = [
+    ...(no.length === 0
+      ? []
+      : [`${no.length === 1 ? "this head has" : "these heads have"} no pass: ${no.join(", ")}`]),
+    ...(unknown.length === 0
+      ? []
+      : [
+          `${unknown.length === 1 ? "this head is" : "these heads are"} not known: ${unknown.join(", ")}`,
+        ]),
+  ];
+  return clauses.length === 0 ? "" : `, as ${clauses.join(", and ")}`;
 }
 
 /** The case of the run that derived `result`, read at the result's own head. `ci` is the read at
@@ -302,17 +323,12 @@ function derivedCase(check: CheckBlock, ci: CheckCI, result: CheckResult): strin
  *  result's line says it; a check the run did not decide says why, in the sentence Dispatch wrote.
  *  The check's words end the line. Whether a pass stands follows, from the same `pass_stands` and
  *  in the same words as a recorded check's head line, so the gate reads both kinds alike, and
- *  where it does not stand it names each head that holds no pass (headsWithoutPass): `ci` is the
- *  newest head's read alone, so a check read at two heads can pass at one and not the other. The
- *  pull-request body line Dispatch wrote for the check follows, which the implementer copies, and
- *  then the run's reading: its conclusion, output and URL. */
+ *  where it does not stand it names each head that keeps it from standing (headsWithoutPassText):
+ *  `ci` is the newest head's read alone, so a check read at two heads can pass at one and not the
+ *  other. The pull-request body line Dispatch wrote for the check follows, which the implementer
+ *  copies, and then the run's reading: its conclusion, output and URL. */
 function ciCheckLines(check: CheckBlock, ci: CheckCI, brief: boolean): string[] {
-  const blocking = headsWithoutPass(check.pass_stands);
-  const why =
-    blocking.length === 0
-      ? ""
-      : `, as ${blocking.length === 1 ? "this head has" : "these heads have"} no pass: ${blocking.join(", ")}`;
-  const passStandsLine = `  ${passStandsText(check.pass_stands)}${why}.`;
+  const passStandsLine = `  ${passStandsText(check.pass_stands)}${headsWithoutPassText(check.pass_stands)}.`;
   const pullRequestLine = `  Pull request line: ${ci.line}`;
   const derived = check.results?.[0];
   if (derived === undefined) {
