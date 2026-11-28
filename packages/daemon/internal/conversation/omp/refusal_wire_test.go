@@ -152,7 +152,11 @@ func TestThePinnedOhMyPiOmitsUnreadableInlineImages(t *testing.T) {
 	f.add(`{"type":"message","message":{"role":"user","content":[{"type":"text","text":"Look."},` +
 		`{"type":"image","mimeType":"image/png","data":"blob:sha256:` + strings.Repeat("a", 64) + `"},` +
 		`{"type":"image","mimeType":"image/png","data":"cGx1bQ=="},` +
-		`{"type":"image","mimeType":"image/jpeg","data":` + quote(jpegWithThumbnail(t, true)) + `}],"timestamp":1}}`)
+		`{"type":"image","mimeType":"image/jpeg","data":` + quote(jpegWithThumbnail(t, true)) + `},` +
+		`{"type":"image","mimeType":"image/png","data":` + quote(middleCutPNG(t)) + `},` +
+		`{"type":"image","mimeType":"image/png","data":` + quote(base64.StdEncoding.EncodeToString([]byte("BMW is a car brand"))) + `},` +
+		`{"type":"image","mimeType":"image/png","data":` + quote(base64.StdEncoding.EncodeToString([]byte("II*\x00\x08\x00\x00\x00"))) + `},` +
+		`{"type":"image","mimeType":"image/png","data":` + quote(base64.StdEncoding.EncodeToString(oversizedPNG())) + `}],"timestamp":1}}`)
 	appendRaw(t, path, string(f.bytes()))
 	before, err := ReadFile(path, standInEndpoint)
 	if err != nil {
@@ -164,6 +168,14 @@ func TestThePinnedOhMyPiOmitsUnreadableInlineImages(t *testing.T) {
 	got := endpoint.lastAnthropic(t).turns(t, content)
 	resumed := resumedSession(t, before, content, standInEndpoint, followUp)
 	want := append(readerTurns(t, resumed.Messages), wireTurn{Role: "user", Blocks: []wireBlock{{Type: "text", Text: followUp}}})
+	// Both must send a note at the cut PNG's position. R5 allows Go's
+	// decoder to give a different reason for damaged PNG.
+	const bunCutNote = "[image omitted: undecodable image/png data (Image: decode failed)]"
+	cut := &want[len(want)-2].Blocks[4]
+	if cut.Type != "text" || !strings.HasPrefix(cut.Text, "[image omitted: undecodable image/png data (Image: ") {
+		t.Fatalf("middle-cut PNG = %+v, want a decoder omission note", cut)
+	}
+	cut.Text = bunCutNote
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("pinned request = %+v\nreader and follow-up = %+v", got, want)
 	}

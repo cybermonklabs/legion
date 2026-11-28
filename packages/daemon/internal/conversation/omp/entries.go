@@ -207,6 +207,8 @@ func parseSession(content []byte, resolve func(string) ([]byte, error)) (*parsed
 		if err != nil {
 			return nil, err
 		}
+		// Blob restoration changes only the resolved string tokens. Decode the
+		// patched line so raw fields keep their recorded bytes everywhere else.
 		if !bytes.Equal(restored, line) {
 			e = entry{}
 			if err := json.Unmarshal(restored, &e); err != nil {

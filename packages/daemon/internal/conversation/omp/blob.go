@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -59,72 +60,137 @@ func (b *sessionBlobs) restoreEntry(line []byte) ([]byte, error) {
 	if b.read == nil || (!bytes.Contains(line, []byte(blobPrefix)) && !bytes.Contains(line, []byte(`\u00`))) {
 		return line, nil
 	}
-	decoder := json.NewDecoder(bytes.NewReader(line))
-	decoder.UseNumber()
-	var entry any
-	if err := decoder.Decode(&entry); err != nil {
+	scan := blobScan{line: line, decoder: json.NewDecoder(bytes.NewReader(line))}
+	scan.decoder.UseNumber()
+	if _, err := scan.value(""); err != nil {
 		return nil, err
 	}
-	restored, changed, err := b.restore(entry, "")
-	if err != nil || !changed {
-		return line, err
+	slices.SortFunc(scan.sites, func(a, b blobSpan) int { return a.start - b.start })
+	var restored []byte
+	at := 0
+	for _, site := range scan.sites {
+		if site.end == 0 { // Shadowed by a duplicate key.
+			continue
+		}
+		value, err := b.resolve(site.ref, site.url)
+		if err != nil {
+			return nil, err
+		}
+		if value == site.ref {
+			continue
+		}
+		restored = append(restored, line[at:site.start]...)
+		quoted, err := json.Marshal(value)
+		if err != nil {
+			return nil, err
+		}
+		restored = append(restored, quoted...)
+		at = site.end
 	}
-	return json.Marshal(restored)
+	if at == 0 {
+		return line, nil
+	}
+	return append(restored, line[at:]...), nil
 }
 
-// restore follows resolvedImageSiteOf and blobRefSitesIn. Array elements
+// blobScan follows resolvedImageSiteOf and blobRefSitesIn. Array elements
 // inherit their holder's key. Snapcompact frames are not resolved by this pass.
-func (b *sessionBlobs) restore(value any, key string) (any, bool, error) {
-	changed := false
-	switch node := value.(type) {
-	case []any:
-		for i, child := range node {
-			restored, replace, err := b.restore(child, key)
-			if err != nil {
-				return nil, false, err
-			}
-			if replace {
-				node[i], changed = restored, true
-			}
-		}
-	case map[string]any:
-		kind, _ := node["type"].(string)
-		mime, _ := node["mimeType"].(string)
-		_, hasData := node["data"].(string)
-		field := ""
-		switch {
-		case hasData && (key == "content" && kind == "image" ||
-			key == "images" && (kind == "image" || strings.HasPrefix(strings.ToLower(mime), "image/"))):
-			field = "data"
-		case kind == "image_generation_call":
-			field = "result"
-		}
-		if ref, ok := node[field].(string); field != "" && ok && strings.HasPrefix(ref, blobPrefix) {
-			restored, err := b.resolve(ref, false)
-			if err != nil {
-				return nil, false, err
-			}
-			if restored != ref {
-				node[field], changed = restored, true
-			}
-			if field == "data" {
-				return node, changed, nil
-			}
-		}
-		for childKey, child := range node {
-			restored, replace, err := b.restore(child, childKey)
-			if err != nil {
-				return nil, false, err
-			}
-			if replace {
-				node[childKey], changed = restored, true
-			}
-		}
+// Only the string tokens at the collected byte ranges may change.
+type blobScan struct {
+	line    []byte
+	decoder *json.Decoder
+	sites   []blobSpan
+}
+
+type blobSpan struct {
+	start, end int
+	ref        string
+	url        bool
+}
+
+func (s *blobScan) value(key string) (blobSpan, error) {
+	before := int(s.decoder.InputOffset())
+	token, err := s.decoder.Token()
+	if err != nil {
+		return blobSpan{}, err
+	}
+	switch node := token.(type) {
 	case string:
-		if key == "image_url" {
-			restored, err := b.resolve(node, true)
-			return restored, restored != node, err
+		start := before + bytes.IndexByte(s.line[before:s.decoder.InputOffset()], '"')
+		site := blobSpan{start: start, end: int(s.decoder.InputOffset()), ref: node, url: key == "image_url"}
+		if site.url && strings.HasPrefix(node, blobPrefix) {
+			s.sites = append(s.sites, site)
+		}
+		return site, nil
+	case json.Delim:
+		switch node {
+		case '{':
+			if err := s.object(key); err != nil {
+				return blobSpan{}, err
+			}
+		case '[':
+			for s.decoder.More() {
+				if _, err := s.value(key); err != nil {
+					return blobSpan{}, err
+				}
+			}
+		}
+		_, err := s.decoder.Token() // Closing delimiter.
+		return blobSpan{}, err
+	}
+	return blobSpan{}, nil
+}
+
+func (s *blobScan) object(key string) error {
+	var kind, mime string
+	var data, result blobSpan
+	// Like JSON.parse, only the last occurrence of a property is visible.
+	start := len(s.sites)
+	var childSites map[string][2]int
+	for s.decoder.More() {
+		name, err := s.decoder.Token()
+		if err != nil {
+			return err
+		}
+		childKey := name.(string)
+		if old, ok := childSites[childKey]; ok {
+			for i := old[0]; i < old[1]; i++ {
+				s.sites[i].end = 0
+			}
+			delete(childSites, childKey)
+		}
+		childStart := len(s.sites)
+		span, err := s.value(childKey)
+		if err != nil {
+			return err
+		}
+		if childEnd := len(s.sites); childEnd > childStart {
+			if childSites == nil {
+				childSites = make(map[string][2]int)
+			}
+			childSites[childKey] = [2]int{childStart, childEnd}
+		}
+		switch childKey {
+		case "type":
+			kind = span.ref
+		case "mimeType":
+			mime = span.ref
+		case "data":
+			data = span
+		case "result":
+			result = span
 		}
 	}
-	return value, changed, nil
+	switch {
+	case data.end != 0 && (key == "content" && kind == "image" ||
+		key == "images" && (kind == "image" || strings.HasPrefix(strings.ToLower(mime), "image/"))):
+		if strings.HasPrefix(data.ref, blobPrefix) {
+			s.sites = append(s.sites[:start], data)
+		}
+	case kind == "image_generation_call":
+		if strings.HasPrefix(result.ref, blobPrefix) {
+			s.sites = append(s.sites, result)
+		}
+	}
+	return nil
 }
