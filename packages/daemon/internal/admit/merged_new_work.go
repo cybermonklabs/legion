@@ -36,6 +36,17 @@ func (a *Admission) readmitRequest(ctx context.Context, tx pgx.Tx, stored record
 	return a.readmit(ctx, tx, stored, o, false)
 }
 
+// readmitHanded re-admits stored, a child a hand-over or an orphan's carry makes a root of its
+// own. At done it has no run to carry, and its accepted todo is request, a request for new work
+// (D17), which the record decides (readmitRequest). Otherwise the re-admission carries the child's
+// own run (record.Issue.CarriesRun).
+func (a *Admission) readmitHanded(ctx context.Context, tx pgx.Tx, stored record.Issue, o observed, request workflow.Request) error {
+	if stored.Phase == phase.Done {
+		return a.readmitRequest(ctx, tx, stored, o, request)
+	}
+	return a.readmit(ctx, tx, stored, o, stored.CarriesRun())
+}
+
 // continueChange is readmit's continuation mode (D17, "The path of a request"): the issue stays the
 // root of its tree, or becomes a root of its own where it is a child that leaves its tree, and its
 // next change starts there (workflow's StartRequestedChange), which raises its own generation once
@@ -186,7 +197,7 @@ func (a *Admission) applyMergeRead(ctx context.Context, tx pgx.Tx, fact intake.M
 	if err != nil || !standing {
 		return err
 	}
-	if _, err := a.store.CancelMergeRead(ctx, tx, stored.Key); err != nil {
+	if err := a.store.CancelMergeRead(ctx, tx, stored.Key); err != nil {
 		return err
 	}
 	o := observed{Title: stored.Title, Parent: deref(stored.Parent), Rank: stored.Rank, Priority: stored.Priority, Resolved: stored.Resolved,

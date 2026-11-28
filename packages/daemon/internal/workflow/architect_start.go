@@ -345,12 +345,11 @@ func architectLead(start ArchitectStart) string {
 }
 
 // writeRequested writes the task of a root whose open next change a request for new work started
-// (D17, "The instruction"): the change runs with the root's approved design, and the request's
-// instruction follows (requestInstruction). The change's reasons are not listed here: the first
-// start of its phase names each of them, the request among them.
+// (D17, "The instruction"), requestedTask of the root: the change runs with the root's approved
+// design, and the request's instruction follows. The change's reasons are not listed here: the
+// first start of its phase names each of them, the request among them.
 func writeRequested(task *strings.Builder, start ArchitectStart) {
-	fmt.Fprintf(task, "%s is yours, and its next change %d runs with its approved design kept. %s",
-		start.Root.Key, start.Root.Generation, requestInstruction)
+	task.WriteString(requestedTask(start.Root))
 }
 
 // changeCarriesRequest says whether issue's open next change (record.OnNextChange) carries a request

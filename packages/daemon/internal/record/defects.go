@@ -174,8 +174,8 @@ func (s *Postgres) Defect(ctx context.Context, tx pgx.Tx, issue string, id int64
 	return &defect, nil
 }
 
-func (s *Postgres) ClearWaitWithdrawals(ctx context.Context, tx pgx.Tx, issue string, shown []WaitWithdrawal) error {
-	if len(shown) == 0 {
+func (s *Postgres) ClearWaitShown(ctx context.Context, tx pgx.Tx, issue string, shown StoredWait) error {
+	if len(shown.Withdrawn) == 0 && shown.Ended == nil {
 		return nil
 	}
 	var encoded []byte
@@ -192,48 +192,19 @@ func (s *Postgres) ClearWaitWithdrawals(ctx context.Context, tx pgx.Tx, issue st
 	if err := json.Unmarshal(encoded, &wait); err != nil {
 		return fmt.Errorf("read the stored wait of %s: %w", issue, err)
 	}
-	var kept []WaitWithdrawal
-	for _, withdrawn := range wait.Withdrawn {
-		if !slices.ContainsFunc(shown, func(said WaitWithdrawal) bool { return said.ID == withdrawn.ID && said.At.Equal(withdrawn.At) }) {
-			kept = append(kept, withdrawn)
-		}
+	held := len(wait.Withdrawn)
+	wait.Withdrawn = slices.DeleteFunc(wait.Withdrawn, func(withdrawn WaitWithdrawal) bool {
+		return slices.ContainsFunc(shown.Withdrawn, func(said WaitWithdrawal) bool { return said.ID == withdrawn.ID && said.At.Equal(withdrawn.At) })
+	})
+	changed := len(wait.Withdrawn) != held
+	if said, ended := shown.Ended, wait.Ended; said != nil && ended != nil &&
+		ended.Generation == said.Generation && ended.PullRequest == said.PullRequest && ended.At.Equal(said.At) {
+		wait.Ended = nil
+		changed = true
 	}
-	if len(kept) == len(wait.Withdrawn) {
+	if !changed {
 		return nil
 	}
-	wait.Withdrawn = kept
-	cleared, err := json.Marshal(wait)
-	if err != nil {
-		return fmt.Errorf("write the stored wait of %s: %w", issue, err)
-	}
-	if _, err := tx.Exec(ctx, "update issues set close_wait = $2 where key = $1", issue, cleared); err != nil {
-		return fmt.Errorf("write the stored wait of %s: %w", issue, err)
-	}
-	return nil
-}
-
-func (s *Postgres) ClearWaitEnded(ctx context.Context, tx pgx.Tx, issue string, shown *WaitChangeEnd) error {
-	if shown == nil {
-		return nil
-	}
-	var encoded []byte
-	if err := tx.QueryRow(ctx, "select close_wait from issues where key = $1 for update", issue).Scan(&encoded); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil
-		}
-		return fmt.Errorf("read the stored wait of %s: %w", issue, err)
-	}
-	if len(encoded) == 0 {
-		return nil
-	}
-	var wait StoredWait
-	if err := json.Unmarshal(encoded, &wait); err != nil {
-		return fmt.Errorf("read the stored wait of %s: %w", issue, err)
-	}
-	if wait.Ended == nil || *wait.Ended != *shown {
-		return nil
-	}
-	wait.Ended = nil
 	cleared, err := json.Marshal(wait)
 	if err != nil {
 		return fmt.Errorf("write the stored wait of %s: %w", issue, err)

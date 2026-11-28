@@ -1573,11 +1573,8 @@ func (a *Admission) applyObservation(ctx context.Context, tx pgx.Tx, stored reco
 					a.log.Info("admission hand-over", "issue", stored.Key, "tree", handover.Tree, "linger", handover.Generation)
 				})
 				// A handed child at done has no run to carry, and its accepted todo is a request for
-				// new work (D17), which the record decides (readmitRequest).
-				if stored.Phase == phase.Done {
-					return a.readmitRequest(ctx, tx, stored, o, workflow.RequestOf(observation))
-				}
-				return a.readmit(ctx, tx, stored, o, stored.CarriesRun())
+				// new work (D17), which the record decides (readmitHanded).
+				return a.readmitHanded(ctx, tx, stored, o, workflow.RequestOf(observation))
 			}
 		}
 	}
@@ -1593,10 +1590,7 @@ func (a *Admission) applyObservation(ctx context.Context, tx pgx.Tx, stored reco
 		// Legion: a child stranded by a root that closed before its hand-over existed carries its
 		// phase, gate and pull request too (record.Issue.CarriesRun).
 		store.OnCommit(ctx, func() { a.log.Info("admission orphan", "issue", stored.Key, "parent", observation.Parent) })
-		if stored.Phase == phase.Done {
-			return a.readmitRequest(ctx, tx, stored, o, workflow.RequestOf(observation))
-		}
-		return a.readmit(ctx, tx, stored, o, stored.CarriesRun())
+		return a.readmitHanded(ctx, tx, stored, o, workflow.RequestOf(observation))
 	}
 	if err := a.strandedRequest(ctx, tx, stored, observation.Status, workflow.RequestOf(observation)); err != nil {
 		return err
@@ -1672,10 +1666,7 @@ func (a *Admission) consumeHandover(ctx context.Context, tx pgx.Tx, fact intake.
 	}
 	// A handed child at done has no run to carry: its accepted todo is a request for new work,
 	// which its record shows (D17).
-	if stored.Phase == phase.Done {
-		return a.readmitRequest(ctx, tx, *stored, o, workflow.RecordedRequest(*stored))
-	}
-	return a.readmit(ctx, tx, *stored, o, stored.CarriesRun())
+	return a.readmitHanded(ctx, tx, *stored, o, workflow.RecordedRequest(*stored))
 }
 
 // orphan says whether an observation makes a recorded child an orphan, admitted as a root of its

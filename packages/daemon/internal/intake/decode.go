@@ -381,20 +381,21 @@ func DecodeDispatchEvent(project, key string, event []byte) (Fact, []string, err
 
 // issueEventTypes is every type of Dispatch event that is an issue event: one that carries the
 // issue as the event leaves it. decodeDispatchEvent reads a DispatchIssue from each such event,
-// and walkIssueEvents gives each such event of an issue's event log, so the two read one list,
-// and TestEveryIssueEventKindTheDaemonAdmitsFromCarriesTheResolvedShape ranges over it too, so a
+// walkIssueEvents gives each such event of an issue's event log, and reopenreport reads the
+// issue's status from each such event of its log, so they read one list (IsIssueEvent), and
+// TestEveryIssueEventKindTheDaemonAdmitsFromCarriesTheResolvedShape ranges over it too, so a
 // type added here fails that test until a fixture of the resolved shape holds an event of it.
 var issueEventTypes = []string{"issue.created", "issue.updated", "issue.closed"}
 
-// isIssueEvent says whether a Dispatch event of type typ is an issue event (issueEventTypes).
-func isIssueEvent(typ string) bool {
+// IsIssueEvent says whether a Dispatch event of type typ is an issue event (issueEventTypes).
+func IsIssueEvent(typ string) bool {
 	return slices.Contains(issueEventTypes, typ)
 }
 
 // decodeDispatchEvent decodes a checked Dispatch event of the daemon's project by its type, adding
 // to unread each field it took as unknown.
 func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
-	if isIssueEvent(event.Type) {
+	if IsIssueEvent(event.Type) {
 		var issue struct {
 			Key      string          `json:"key"`
 			Status   string          `json:"status"`

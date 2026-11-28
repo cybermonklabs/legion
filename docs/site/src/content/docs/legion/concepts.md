@@ -818,7 +818,7 @@ controller's agent holds the operator token as well.
 For a closed issue, only that confirmation runs the tree again whole, as a new generation from its
 architect.
 An issue parked before it closed is no closed issue: where its record shows no merge, its `todo`
-runs its tree again, as before.
+runs its tree again as a new generation, from its architect.
 
 ## The production check
 

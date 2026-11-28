@@ -127,14 +127,7 @@ func newControllerStartCommand(stderr, attempts io.Writer) *cobra.Command {
 // the probe, so the state directory is as it was. attempts is the stderr each foreground attempt
 // of the probe writes to as its own (newControllerStartCommand).
 func controllerStart(ctx context.Context, configPath, daemonURL string, stderr, attempts io.Writer) (int, error) {
-	absolute, err := filepath.EvalSymlinks(configPath)
-	if err == nil {
-		absolute, err = filepath.Abs(absolute)
-	}
-	if err != nil {
-		return 0, fmt.Errorf("controller configuration %s could not be read: %w", configPath, err)
-	}
-	cfg, err := config.LoadController(absolute, daemonURL)
+	cfg, err := loadControllerConfig(configPath, daemonURL)
 	if err != nil {
 		return 0, err
 	}
@@ -377,6 +370,22 @@ func controllerStart(ctx context.Context, configPath, daemonURL string, stderr, 
 		return 0, fmt.Errorf("run Oh My Pi: %w", err)
 	}
 	return 0, nil
+}
+
+// loadControllerConfig reads the controller's file at configPath with the strict operator-side
+// loader (config.LoadController), daemonURL as the start's --daemon-url: the path with its symbolic
+// links resolved and made absolute first, a path that does not resolve refused as a file that
+// could not be read. `legion controller start` (controllerStart) and `legion reopened-report`
+// (reopenedReportReader) read it so.
+func loadControllerConfig(configPath, daemonURL string) (config.ControllerConfig, error) {
+	absolute, err := filepath.EvalSymlinks(configPath)
+	if err == nil {
+		absolute, err = filepath.Abs(absolute)
+	}
+	if err != nil {
+		return config.ControllerConfig{}, fmt.Errorf("controller configuration %s could not be read: %w", configPath, err)
+	}
+	return config.LoadController(absolute, daemonURL)
 }
 
 // controllerEnvironment is what the controller's Oh My Pi is told on top of the operator's own

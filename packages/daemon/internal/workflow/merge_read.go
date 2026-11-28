@@ -29,6 +29,14 @@ const requestInstruction = "This issue's work merged, and " + RequestInstruction
 	"A request of a person ends with no pull request only when that person sets the issue to `done`, so ask them. " +
 	"This change's first phase does not wait for that edit."
 
+// requestedTask is the task of the architect that owns issue's open next change a request for new
+// work started, a root's (writeRequested) or a child's own (childArchitectStart): the change runs
+// with issue's approved design kept, and the request's instruction follows (requestInstruction).
+// It names none of the change's reasons: the first start of the change's phase names each.
+func requestedTask(issue record.Issue) string {
+	return fmt.Sprintf("%s is yours, and its next change %d runs with its approved design kept. %s", issue.Key, issue.Generation, requestInstruction)
+}
+
 // Request is one request for new work on an issue (D17): who asked (record.RequesterPerson,
 // claim.RoleController or claim.RoleArchitect), the text its request row keeps, and the person
 // whose event or grant asked, empty where no person's did. An unattributed request counts as a
@@ -124,7 +132,7 @@ func (e *Engine) RouteRequest(ctx context.Context, tx pgx.Tx, issue record.Issue
 			}
 		}
 		if pending != nil {
-			if _, err := e.store.CancelMergeRead(ctx, tx, issue.Key); err != nil {
+			if err := e.store.CancelMergeRead(ctx, tx, issue.Key); err != nil {
 				return RequestRunsToday, err
 			}
 		}
@@ -136,7 +144,7 @@ func (e *Engine) RouteRequest(ctx context.Context, tx pgx.Tx, issue record.Issue
 	}
 	if confirmed || !closedHistory(issue, pending) {
 		if pending != nil {
-			if _, err := e.store.CancelMergeRead(ctx, tx, issue.Key); err != nil {
+			if err := e.store.CancelMergeRead(ctx, tx, issue.Key); err != nil {
 				return RequestRunsToday, err
 			}
 		}
@@ -247,8 +255,13 @@ func (e *Engine) StartRequestedChange(ctx context.Context, tx pgx.Tx, key string
 // person ends the wait by linking the merged pull request. A later request by a person, a move to
 // todo the route made for them or a status move of theirs, makes the pending request the
 // person's: its asker and its text replace the row's. A later request of a session, the
-// controller's or an architect's, changes neither, nor does an edit, an echo or the listing.
+// controller's or an architect's, changes neither, nor does an edit, an echo or the listing. An
+// issue whose record, read in this transaction, shows no such request (Issue.MergeReadWaits)
+// writes nothing.
 func (e *Engine) pendingRequestEvent(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) error {
+	if !issue.MergeReadWaits {
+		return nil
+	}
 	refreshed, err := e.store.RefreshMergeRead(ctx, tx, issue.Key, e.now())
 	if err != nil || !refreshed {
 		return err
@@ -258,7 +271,7 @@ func (e *Engine) pendingRequestEvent(ctx context.Context, tx pgx.Tx, issue recor
 		return nil
 	}
 	req := RequestOf(fact)
-	taken, err := e.store.RequestMergeRead(ctx, tx, issue.Key, req.Requester, req.Text)
+	taken, err := e.store.TakeOverMergeRead(ctx, tx, issue.Key, req.Requester, req.Text)
 	if err != nil || !taken {
 		return err
 	}
@@ -286,7 +299,7 @@ func (e *Engine) closedHistoryMove(ctx context.Context, tx pgx.Tx, issue record.
 		return false, err
 	}
 	if pending != nil {
-		if _, err := e.store.CancelMergeRead(ctx, tx, issue.Key); err != nil {
+		if err := e.store.CancelMergeRead(ctx, tx, issue.Key); err != nil {
 			return false, err
 		}
 		e.logOnCommit(ctx, "workflow: a move out of todo ends the request that waited for its merge read", "issue", issue.Key,
@@ -358,7 +371,7 @@ func (e *Engine) mergeRead(ctx context.Context, tx pgx.Tx, fact intake.MergeRead
 	if err != nil || !live {
 		return intake.Result{}, err
 	}
-	if _, err := e.store.CancelMergeRead(ctx, tx, issue.Key); err != nil {
+	if err := e.store.CancelMergeRead(ctx, tx, issue.Key); err != nil {
 		return intake.Result{}, err
 	}
 	return intake.Result{}, e.StartRequestedChange(ctx, tx, issue.Key, req, ChangeInPlace(issue))
@@ -417,8 +430,9 @@ func (e *Engine) tellMergeUnread(ctx context.Context, tx pgx.Tx, pending record.
 
 // MergeUnreadCause is what a merge read that ended with no answer waits on, as merge-unread names
 // it: the stage that failed three times and its last failure, or a search that found no pull
-// request naming the issue with a merge. The outbox's executor names its MergeUnread fact's cause
-// by it too, so the notice at once and the daily one say the same.
+// request naming the issue with a merge. The outbox's executor names by it its MergeUnread fact's
+// cause and the wait its row saves, so the notice at once, the daily one and the row's wait say
+// the same.
 func MergeUnreadCause(progress record.MergeReadProgress) string {
 	if progress.State == record.MergeReadStateStopped {
 		return "its " + progress.Stage + " stage failed three times, the last with " + progress.Cause

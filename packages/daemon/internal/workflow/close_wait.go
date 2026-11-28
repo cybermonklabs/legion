@@ -155,7 +155,7 @@ func putStoredWait(issue *record.Issue, stored record.StoredWait) error {
 // and a lingering tree's merge among them, so a withdrawal made before a merge reaches the first
 // version written after it. A caller with one to add appends it to this. Ended is old's on the
 // same rule: the change's end sets it, and it stays until an uploaded version has said it
-// (record.Store.ClearWaitEnded), so a write of the wait between the end and that upload loses no
+// (record.Store.ClearWaitShown), so a write of the wait between the end and that upload loses no
 // end of a change from the document.
 func (e *Engine) waitOf(issue record.Issue, view closeView, old record.StoredWait, now time.Time) record.StoredWait {
 	wait := view.wait

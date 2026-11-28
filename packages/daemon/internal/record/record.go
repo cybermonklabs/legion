@@ -3101,14 +3101,15 @@ type Store interface {
 	// QueueMergeRead queues read as its issue's one merge_read row where none stands, and answers
 	// whether it queued one.
 	QueueMergeRead(ctx context.Context, tx pgx.Tx, read MergeRead, now time.Time) (bool, error)
-	// RequestMergeRead writes a later request's asker and text over issue's standing merge_read row,
-	// and answers whether one stood. The caller judges that the request is a person's.
-	RequestMergeRead(ctx context.Context, tx pgx.Tx, issue string, requester claim.Role, request string) (bool, error)
+	// TakeOverMergeRead writes a later request's asker and text over issue's standing merge_read
+	// row, so it takes over the request that waits, and answers whether one stood. The caller
+	// judges that the request is a person's.
+	TakeOverMergeRead(ctx context.Context, tx pgx.Tx, issue string, requester claim.Role, request string) (bool, error)
 	// RefreshMergeRead asks issue's standing merge_read row for one read of the issue's links, due at
 	// now, and answers whether one stood.
 	RefreshMergeRead(ctx context.Context, tx pgx.Tx, issue string, now time.Time) (bool, error)
-	// CancelMergeRead deletes issue's standing merge_read row, and answers whether one stood.
-	CancelMergeRead(ctx context.Context, tx pgx.Tx, issue string) (bool, error)
+	// CancelMergeRead deletes issue's standing merge_read row, where one stands.
+	CancelMergeRead(ctx context.Context, tx pgx.Tx, issue string) error
 	// UnreadMergeReads is each standing merge_read row of project whose read ended unread or
 	// stopped, by issue.
 	UnreadMergeReads(ctx context.Context, tx pgx.Tx, project string) ([]PendingMergeRead, error)
@@ -3127,18 +3128,16 @@ type Store interface {
 	// Defect is the defect id of issue, of any kind and whether or not it holds still, nil where
 	// issue holds no defect of that id: the one read that tells a withdrawal what it would end.
 	Defect(ctx context.Context, tx pgx.Tx, issue string, id int64) (*Defect, error)
-	// ClearWaitWithdrawals takes out of issue's stored wait (issues.close_wait, StoredWait.Withdrawn)
-	// each withdrawal of shown, matched by its defect and its time: the withdrawals a version of
-	// close-wait.md that Dispatch took said, so the next version does not say them again. A
-	// withdrawal the wait gained since that version was rendered stays. The caller holds the lock
-	// the workflow writes the wait under (treelifecycle.Serialize), so no write of it falls between
-	// this read and this write.
-	ClearWaitWithdrawals(ctx context.Context, tx pgx.Tx, issue string, shown []WaitWithdrawal) error
-	// ClearWaitEnded takes the end of a change out of issue's stored wait (StoredWait.Ended) where
-	// it is still shown, the end an uploaded version of close-wait.md said: the wait holds it until
-	// then, so a write of the wait between the end and that upload loses it from no version. The
-	// caller holds the lock the workflow writes the wait under, as for ClearWaitWithdrawals.
-	ClearWaitEnded(ctx context.Context, tx pgx.Tx, issue string, shown *WaitChangeEnd) error
+	// ClearWaitShown takes out of issue's stored wait (issues.close_wait) what shown, the wait a
+	// version of close-wait.md that Dispatch took rendered, said once, so the next version does not
+	// say it again: each withdrawal of shown (StoredWait.Withdrawn), matched by its defect and its
+	// time, and the end of a change shown said (StoredWait.Ended) where the wait still holds that
+	// end. The wait holds each until then, so a write of the wait between the withdrawal or the end
+	// and that upload loses it from no version, and a withdrawal or an end the wait gained since
+	// that version was rendered stays. It writes the wait only where it takes something out. The
+	// caller holds the lock the workflow writes the wait under (treelifecycle.Serialize), so no
+	// write of it falls between this read and this write.
+	ClearWaitShown(ctx context.Context, tx pgx.Tx, issue string, shown StoredWait) error
 	// WithdrawDefect ends the open reported defect or request id of issue with reason, at at. It
 	// answers false where issue holds no such row: none of that id, a check's or a production
 	// check's reason, one already withdrawn, or one a merged change carried. The reason is

@@ -27,11 +27,12 @@ const (
 // when the issue waits is the row's own column (Issue.CloseWaitSince), so it is not kept here
 // twice. Each item says since when it stands. Entered is the time of the issue's newest entry
 // into verifying, after which alone a read of the checks counts. Ended is the change that ended
-// last, said once in the version written when it ended. Withdrawn is each reported defect or
-// request the owning architect withdrew, with the reason, that no version Dispatch took has said yet: the one
-// builder of a wait carries it (workflow's waitOf), so every writer of the wait keeps it, the
-// entry into verifying included, and the row that uploads a version holding it takes exactly
-// those out after the upload (Store.ClearWaitWithdrawals), which is what says it once.
+// last: like Withdrawn, the wait keeps it until a version Dispatch took has said it. Withdrawn is
+// each reported defect or request the owning architect withdrew, with the reason, that no version
+// Dispatch took has said yet: the one builder of a wait carries both (workflow's waitOf), so every
+// writer of the wait keeps them, the entry into verifying included, and the row that uploads a
+// version holding them takes exactly those out after the upload (Store.ClearWaitShown), which is
+// what says each once.
 // Closed is when the issue closed, set in the last version only.
 //
 // A report of a defect in retro or merging (workflow's defectReport) stores the wait as well, so

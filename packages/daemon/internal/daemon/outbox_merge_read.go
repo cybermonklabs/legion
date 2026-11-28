@@ -175,14 +175,14 @@ func (r *outbox) mergeRead(ctx context.Context, row record.OutboxRow, payload re
 	if progress.Reserved {
 		// An attempt whose answer no turn saved: it was sent, or may have been. It stays spent.
 		progress = mergeReadFailed(progress, errors.New("a request whose answer was never saved: the daemon stopped after it was reserved"), now, true)
-		return r.saveMergeRead(ctx, row, progress, now)
+		return r.saveMergeRead(ctx, row, payload, progress, now)
 	}
 	request, merge, done := nextMergeRequest(payload.Issue, recorded, history.Evidence, &progress)
 	if done {
 		if merge.Merged() {
 			return r.answerMergeRead(ctx, row, payload, merge, progress, now)
 		}
-		return r.saveMergeRead(ctx, row, progress, now)
+		return r.saveMergeRead(ctx, row, payload, progress, now)
 	}
 	if !progress.RetryAt.IsZero() && progress.RetryAt.After(now) {
 		return wait.Until(progress.RetryAt, fmt.Sprintf("the merge read of %s tries its stage again at %s", row.Issue, progress.RetryAt.Format(time.RFC3339)))
@@ -219,13 +219,13 @@ func (r *outbox) mergeRead(ctx context.Context, row record.OutboxRow, payload re
 	if sendErr != nil {
 		progress = mergeReadFailed(progress, sendErr, now, false)
 		// A refresh whose read failed stays asked, and is tried again as its stage is.
-		return errors.Join(r.saveMergeRead(ctx, row, progress, now), mergeReadLimit(sendErr))
+		return errors.Join(r.saveMergeRead(ctx, row, payload, progress, now), mergeReadLimit(sendErr))
 	}
 	progress = applyMergeAnswer(payload.Issue, recorded, progress, request, answer)
 	if _, merge, done := nextMergeRequest(payload.Issue, recorded, history.Evidence, &progress); done && merge.Merged() {
 		return r.answerMergeRead(ctx, row, payload, merge, progress, now)
 	}
-	return r.saveMergeRead(ctx, row, progress, now)
+	return r.saveMergeRead(ctx, row, payload, progress, now)
 }
 
 // peek says whether the pass has an attempt left at now, without spending it, and else when the
@@ -262,7 +262,7 @@ func (r *outbox) answerMergeRead(ctx context.Context, row record.OutboxRow, payl
 	fact := intake.MergeRead{Issue: payload.Issue, Generation: payload.Generation, Merge: merge}
 	if _, err := intake.ApplyFact(ctx, r.pool, "outbox", fmt.Sprintf("merge-read:%s:%d:%d", row.Issue, row.ID, progress.Attempts), fact, r.handlers...); err != nil {
 		applied := fmt.Errorf("apply the merge read of %s: %w", row.Issue, err)
-		if saved := r.saveMergeRead(ctx, row, progress, now); saved != nil && !errors.Is(saved, wait.ErrWaiting) {
+		if saved := r.saveMergeRead(ctx, row, payload, progress, now); saved != nil && !errors.Is(saved, wait.ErrWaiting) {
 			return errors.Join(applied, saved)
 		}
 		return applied
@@ -274,9 +274,11 @@ func (r *outbox) answerMergeRead(ctx context.Context, row record.OutboxRow, payl
 
 // saveMergeRead saves progress under the row's lease and answers when the row runs next: at once
 // after a turn that left work, when its stage's retry is due, and a day on for a read that is
-// unread or stopped. A read that this save ends unread or stopped tells the workflow so once
-// (tellMergeUnread), so the controller hears of it at once, and the daily turn after that.
-func (r *outbox) saveMergeRead(ctx context.Context, row record.OutboxRow, progress record.MergeReadProgress, now time.Time) error {
+// unread or stopped, waiting on what merge-unread names (workflow.MergeUnreadCause). A read that
+// this save ends unread or stopped tells the workflow so once (tellMergeUnread), so the controller
+// hears of it at once, and the daily turn after that. payload is the row's payload as this turn
+// leased it.
+func (r *outbox) saveMergeRead(ctx context.Context, row record.OutboxRow, payload record.MergeRead, progress record.MergeReadProgress, now time.Time) error {
 	saved, err := checkpointMergeRead(ctx, func(ctx context.Context, write func(context.Context, pgx.Tx) error) error {
 		return store.Transact(ctx, r.pool, write)
 	}, row, progress)
@@ -287,33 +289,24 @@ func (r *outbox) saveMergeRead(ctx context.Context, row record.OutboxRow, progre
 		return fmt.Errorf("save the merge read of %s: %w", row.Issue, record.ErrOutboxLeaseLost)
 	}
 	if progress.State != "" {
-		r.tellMergeUnread(ctx, row, progress)
+		r.tellMergeUnread(ctx, row, payload, progress)
 	}
 	switch {
 	case progress.State != "":
-		return wait.Until(now.Add(mergeReadParked), fmt.Sprintf("the merge read of %s is %s: %s", row.Issue, progress.State, mergeReadCause(progress)))
+		return wait.Until(now.Add(mergeReadParked), fmt.Sprintf("the merge read of %s is %s: %s", row.Issue, progress.State, workflow.MergeUnreadCause(progress)))
 	case !progress.RetryAt.IsZero():
 		return wait.Until(progress.RetryAt, fmt.Sprintf("the merge read of %s tries its %s stage again: %s", row.Issue, progress.Stage, progress.Cause))
 	}
 	return wait.Until(now.Add(mergeReadTurnGap), fmt.Sprintf("the merge read of %s goes on at its next turn", row.Issue))
 }
 
-// mergeReadCause is what an unread or stopped read waits on, in the words a log line takes.
-func mergeReadCause(progress record.MergeReadProgress) string {
-	if progress.State == mergeStateStopped {
-		return "its " + progress.Stage + " stage failed three times: " + progress.Cause
-	}
-	return "no candidate answered with a merge that names the issue"
-}
-
 // tellMergeUnread posts the read's end with no answer (intake.MergeUnread) where the row stood
-// still reading when this turn leased it, so a read tells it once: a read that was unread or
-// stopped already, and only reads its links again, posts nothing. The workflow applies it under
-// the fact lock. A fact that fails to apply is logged, and the controller's daily turn tells the
-// controller instead (workflow's tellEachMergeUnread).
-func (r *outbox) tellMergeUnread(ctx context.Context, row record.OutboxRow, progress record.MergeReadProgress) {
-	var leased record.MergeRead
-	if err := json.Unmarshal(row.Payload, &leased); err != nil || leased.Progress.State != "" {
+// still reading when this turn leased it (leased, the row's payload), so a read tells it once: a
+// read that was unread or stopped already, and only reads its links again, posts nothing. The
+// workflow applies it under the fact lock. A fact that fails to apply is logged, and the
+// controller's daily turn tells the controller instead (workflow's tellEachMergeUnread).
+func (r *outbox) tellMergeUnread(ctx context.Context, row record.OutboxRow, leased record.MergeRead, progress record.MergeReadProgress) {
+	if leased.Progress.State != "" {
 		return
 	}
 	fact := intake.MergeUnread{Issue: leased.Issue, Generation: leased.Generation, Cause: workflow.MergeUnreadCause(progress)}

@@ -41,7 +41,7 @@ func (s *Postgres) PendingMergeRead(ctx context.Context, tx pgx.Tx, issue string
 
 // QueueMergeRead queues read as its issue's one merge_read row, due at now, where none stands, and
 // answers whether it queued one. A row that stands is left as it is: a later request reaches it
-// through RequestMergeRead alone.
+// through TakeOverMergeRead alone.
 func (s *Postgres) QueueMergeRead(ctx context.Context, tx pgx.Tx, read MergeRead, now time.Time) (bool, error) {
 	pending, err := s.PendingMergeRead(ctx, tx, read.Issue)
 	if err != nil || pending != nil {
@@ -57,11 +57,12 @@ func (s *Postgres) QueueMergeRead(ctx context.Context, tx pgx.Tx, read MergeRead
 	return true, nil
 }
 
-// RequestMergeRead writes requester and request over the asker and the text of issue's standing
-// merge_read row, and answers whether one stood. It writes those two fields alone, so the
-// executor's saved progress stays as the executor left it, and the apply of the read's fact reads
-// who asked from the row as it stands then. Its caller judges that the later request is a person's.
-func (s *Postgres) RequestMergeRead(ctx context.Context, tx pgx.Tx, issue string, requester claim.Role, request string) (bool, error) {
+// TakeOverMergeRead writes requester and request over the asker and the text of issue's standing
+// merge_read row, so a later request takes over the one that waits, and answers whether one stood.
+// It writes those two fields alone, so the executor's saved progress stays as the executor left
+// it, and the apply of the read's fact reads who asked from the row as it stands then. Its caller
+// judges that the later request is a person's.
+func (s *Postgres) TakeOverMergeRead(ctx context.Context, tx pgx.Tx, issue string, requester claim.Role, request string) (bool, error) {
 	tag, err := tx.Exec(ctx, `update outbox set payload = payload || jsonb_build_object('requester', $3::text, 'request', $4::text)
 		where issue = $1 and kind = $2`, issue, string(OutboxKindMergeRead), string(requester), request)
 	if err != nil {
@@ -84,14 +85,13 @@ func (s *Postgres) RefreshMergeRead(ctx context.Context, tx pgx.Tx, issue string
 	return tag.RowsAffected() > 0, nil
 }
 
-// CancelMergeRead deletes issue's standing merge_read row, and answers whether one stood: the
-// request it waited for is over.
-func (s *Postgres) CancelMergeRead(ctx context.Context, tx pgx.Tx, issue string) (bool, error) {
-	tag, err := tx.Exec(ctx, `delete from outbox where issue = $1 and kind = $2`, issue, string(OutboxKindMergeRead))
-	if err != nil {
-		return false, fmt.Errorf("cancel the merge read of %s: %w", issue, err)
+// CancelMergeRead deletes issue's standing merge_read row, where one stands: the request it waited
+// for is over.
+func (s *Postgres) CancelMergeRead(ctx context.Context, tx pgx.Tx, issue string) error {
+	if _, err := tx.Exec(ctx, `delete from outbox where issue = $1 and kind = $2`, issue, string(OutboxKindMergeRead)); err != nil {
+		return fmt.Errorf("cancel the merge read of %s: %w", issue, err)
 	}
-	return tag.RowsAffected() > 0, nil
+	return nil
 }
 
 // UnreadMergeReads is each standing merge_read row of project whose read ended with no answering

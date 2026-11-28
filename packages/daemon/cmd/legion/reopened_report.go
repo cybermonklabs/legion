@@ -10,7 +10,6 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -85,20 +84,13 @@ func runReopenedReport(ctx context.Context, configPath string, issues []string, 
 }
 
 // reopenedReportReader is the Dispatch client of the controller's file at configPath, read as
-// `legion controller start` reads it (controllerStart): the strict operator-side loader, and then
-// exactly one credential, the bearer `dispatch_token_file` points at, or this machine's own
+// `legion controller start` reads it (loadControllerConfig): the strict operator-side loader, and
+// then exactly one credential, the bearer `dispatch_token_file` points at, or this machine's own
 // identity traded at the secrets broker (`dispatch_token_broker`, reopenedReportBroker). A file
 // with no `dispatch_url`, or one that names neither credential, is refused: the report reads only
 // Dispatch.
 func reopenedReportReader(configPath string, getenv func(string) string) (*dispatch.HTTPClient, error) {
-	absolute, err := filepath.EvalSymlinks(configPath)
-	if err == nil {
-		absolute, err = filepath.Abs(absolute)
-	}
-	if err != nil {
-		return nil, fmt.Errorf("controller configuration %s could not be read: %w", configPath, err)
-	}
-	cfg, err := config.LoadController(absolute, "")
+	cfg, err := loadControllerConfig(configPath, "")
 	if err != nil {
 		return nil, err
 	}

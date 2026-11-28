@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -202,10 +203,6 @@ func (r *Row) read(ctx context.Context, reader Reader) {
 // todoStatus is Dispatch's status word that a request for new work sets.
 const todoStatus = "todo"
 
-// issueEventTypes is each type of Dispatch event that carries the issue as the event leaves it,
-// its status among it (intake's issueEventTypes).
-var issueEventTypes = []string{"issue.created", "issue.updated", "issue.closed"}
-
 // logEvent is one event of the issue's Dispatch log, as far as the report reads it.
 type logEvent struct {
 	Seq   int64  `json:"seq"`
@@ -253,7 +250,7 @@ func (r *Row) readLog(raw []json.RawMessage, closeWait, verification string) iss
 		mark := Mark{Seq: event.Seq, At: event.CreatedAt.UTC()}
 		actor := dispatch.Actor{Kind: event.Actor.Kind, ID: event.Actor.ID}
 		switch {
-		case slices.Contains(issueEventTypes, event.Type):
+		case intake.IsIssueEvent(event.Type):
 			var issue struct {
 				Status string `json:"status"`
 			}
@@ -438,10 +435,6 @@ func (r *Row) readVersions(ctx context.Context, reader Reader, verification stri
 	}
 }
 
-// checkBlockType is the type of a check block, as Dispatch's block schema spells it
-// (pmdoc/schema/blocks.json, block `check`).
-const checkBlockType = "check"
-
 // checksOf is each check block version number of the Verification document changed from the
 // version before it, as Dispatch compares the two (ArtifactChanges), and for a first version each
 // check block it holds (PlanDocument), as added.
@@ -453,7 +446,7 @@ func checksOf(ctx context.Context, reader Reader, verification string, number in
 			return nil, err
 		}
 		for _, block := range document.Blocks {
-			if block.Type == checkBlockType {
+			if block.Type == record.CheckBlockType {
 				checks = append(checks, dispatch.BlockChange{ID: block.ID, Type: block.Type, Change: dispatch.ChangeAdded})
 			}
 		}
@@ -464,7 +457,7 @@ func checksOf(ctx context.Context, reader Reader, verification string, number in
 		return nil, err
 	}
 	for _, block := range changes.Blocks {
-		if block.Type == checkBlockType {
+		if block.Type == record.CheckBlockType {
 			checks = append(checks, block)
 		}
 	}

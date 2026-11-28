@@ -952,12 +952,11 @@ func TestTheCountNamesEachChangesPullRequest(t *testing.T) {
 // with such an issue, its one hard guard holds the start: the record keeps the generation and the
 // count it had, and a request brought to it writes no request row.
 //
-// The guard is one of the places that hold "one change at a time", and it is kept. In admission's
-// door test ("a request read twice starts one change") a second read never reaches StartNextChange:
-// the observation's sequence fence (record.Issue.Outdates) and the doors' scope (an issue at done
-// or verifying, a root at done or lingering) stop it first, so taking the guard out there changes
-// nothing. Here the guard stands with no routing in front of it, and its control (door-repeat)
-// runs here.
+// The second half proves the guard alone, the control door-repeat: it calls StartNextChange and
+// StartRequestedChange with no routing in front of them, so nothing but the guard holds the start.
+// Admission's door test ("a request read twice starts one change") does not reach the guard: the
+// observation's sequence fence (record.Issue.Outdates) and the doors' scope (an issue at done or
+// verifying, a root at done or lingering) stop a second read before StartNextChange.
 func TestANextChangeNeverStartsWhileOneIsOpen(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, "")
