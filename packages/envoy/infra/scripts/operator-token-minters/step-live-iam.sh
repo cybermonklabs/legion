@@ -56,7 +56,9 @@ pool_member() {
   fi
   [ "${BASH_REMATCH[1]}" = "$POOL_NUMBER" ] || return 1
   uid="${BASH_REMATCH[3]}"
-  mapfile -t POOL_MEMBERS < <(POOL_UID="$uid" awk -F'\t' '$1 == ENVIRON["POOL_UID"] { print $2 "|" $3 ":" $4 }' "$WORK/uids.tsv")
+  # The UID is matched as text: awk compares two values that read as numbers as numbers, so 1e3
+  # would match a listed 1000; each side made a string, only the same text matches.
+  mapfile -t POOL_MEMBERS < <(POOL_UID="$uid" awk -F'\t' '($1 "") == (ENVIRON["POOL_UID"] "") { print $2 "|" $3 ":" $4 }' "$WORK/uids.tsv")
   [ "${#POOL_MEMBERS[@]}" -gt 0 ] || POOL_UNREAD="no ServiceAccount that the run listed on the clusters of the pool holds UID $uid"
 }
 # pool_unknown CHECK PRINCIPAL: the UNKNOWN on CHECK's step that PRINCIPAL, a member by UID whose

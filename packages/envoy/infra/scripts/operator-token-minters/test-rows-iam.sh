@@ -110,7 +110,8 @@
 #   (vc) ci/runner on two clusters under two UIDs: each member by UID is followed on the cluster
 #        that holds its UID alone, and the name member on both;
 #   (vd) a member by a UID no listed ServiceAccount holds reads UNKNOWN on grade-ci's minters step,
-#        naming the member and the UID, and nothing is followed from it;
+#        naming the member and the UID, and nothing is followed from it, a UID that reads as the
+#        number a listed one does (1e3 beside 1000) included;
 #   (ve) with the pool project's number unread, ci/runner's member by UID reads UNKNOWN naming
 #        that, and nothing is followed from it;
 #   (vf) a member by UID of another pool, or of another project number, is not followed, as another
@@ -1112,6 +1113,7 @@ uid_follow_member() {
     va-uid | vc-uid | ve-uid) uid_member "$ci_uid" ;;
     vc-uid2) uid_member "$ci_uid2" ;;
     vd-uid) uid_member "$unlisted_uid" ;;
+    vd-numeric) uid_member 1e3 ;;
     vf-pool) uid_member "$ci_uid" other-project.svc.id.goog ;;
     vf-number) uid_member "$ci_uid" "" 999999999999 ;;
     vf-name) printf '%s\n' "serviceAccount:other-project.svc.id.goog[ci/runner]" ;;
@@ -1121,8 +1123,9 @@ uid_follow_member() {
 }
 # uid_follow_run ITEM: the run of ITEM, <row>-<its member>, in its world, kept for uid_follow_load in
 # $temporary_dir/uid-follow-ITEM.out and .status. (vc) adds other-cluster, whose ci/runner holds
-# ci_uid2 and which apps/deployer may create pods in ci on; (ve) refuses the project's number, and
-# unbinds GKE's service agent, whose project number is then unread too.
+# ci_uid2 and which apps/deployer may create pods in ci on; (vd-numeric) plants 1000 as ci/runner's
+# UID in place of ci_uid; (ve) refuses the project's number, and unbinds GKE's service agent, whose
+# project number is then unread too.
 uid_follow_run() {
   case "$1" in
     un-*)
@@ -1140,6 +1143,7 @@ uid_follow_run() {
       sa_uid other-cluster ci runner "$ci_uid2"
       subject_grant other-cluster "$(sa_subject apps deployer)" create "" pods "" ci ""
       ;;
+    vd-numeric) sa_uid operator-cluster ci runner 1000 ;;
     ve-*)
       : >"$world/refuse-project-describe"
       unbind "$project_res" roles/container.serviceAgent
@@ -1252,9 +1256,11 @@ fi
 # --- (vd) A member by a UID that no ServiceAccount the run listed holds: UNKNOWN on grade-ci's minters
 # step naming the member and the UID, and nothing followed. Its control is ci/runner's name member:
 # the item by UID holds the control's lines with M swapped, less every line that becomes ci/runner
-# (on the operator's cluster and on grade-cluster), and the UNKNOWN. ---
+# (on the operator's cluster and on grade-cluster), and the UNKNOWN. A member by UID 1e3, with
+# ci/runner's UID 1000 (vd-numeric), is held the same way against the same control: a UID is text,
+# which only the same text holds, never another that reads as the same number. ---
 if row vd; then
-  each uid_follow_run vd-name vd-uid
+  each uid_follow_run vd-name vd-uid vd-numeric
   uid_follow_load vd-name
   want_status 1 "ci/runner's name member on grade-ci's account"
   want_line "$uid_wf" "ci/runner's name member on grade-ci's account"
@@ -1265,7 +1271,14 @@ if row vd; then
   uid_twin vd-name "$uid_ci_name" "$(uid_follow_member vd-uid)" "$(uid_become ci:runner)" "$(uid_become ci:runner "$uid_grade_cluster")"
   want_lines "a member by a UID no listed ServiceAccount holds" "FINDING UNKNOWN ALLOWANCE" "${UID_TWIN[@]}" \
     "$(uid_follow_unknown "$(uid_follow_member vd-uid)" "no ServiceAccount that the run listed on the clusters of the pool holds UID $unlisted_uid")"
-  passed "(vd) a member by a UID no listed ServiceAccount holds reads UNKNOWN on grade-ci's minters step, naming it and the UID, and nothing is followed from it"
+  uid_follow_load vd-numeric
+  uid_what="a member by UID 1e3, ci/runner's UID 1000"
+  want_status 1 "$uid_what"
+  ! has_line "$uid_wf" || fail "$uid_what: ci/runner is followed"
+  uid_twin vd-name "$uid_ci_name" "$(uid_follow_member vd-numeric)" "$(uid_become ci:runner)" "$(uid_become ci:runner "$uid_grade_cluster")"
+  want_lines "$uid_what" "FINDING UNKNOWN ALLOWANCE" "${UID_TWIN[@]}" \
+    "$(uid_follow_unknown "$(uid_follow_member vd-numeric)" "no ServiceAccount that the run listed on the clusters of the pool holds UID 1e3")"
+  passed "(vd) a member by a UID no listed ServiceAccount holds reads UNKNOWN on grade-ci's minters step, naming it and the UID, and nothing is followed from it, a member by UID 1e3 beside ci/runner's UID 1000 too"
 fi
 
 # --- (ve) The pool project's number unread: ci/runner's member by UID reads UNKNOWN naming that, and
