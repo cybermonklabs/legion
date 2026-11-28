@@ -37,9 +37,12 @@
 // Armed is the deadlines pending on the fake, in order: every timer armed and neither fired nor
 // stopped, a Sleep in progress and a deadline context not yet ended among them. AwaitArmed waits for
 // a count of them, AwaitArmedAt for one deadline among them and AwaitArmedCountAt for a count of
-// timers at one deadline, through testwait, as clockwork's
-// BlockUntilContext does, so a test moves the fake past a deadline only once the code has armed it,
-// and a failure names what the test expected, the deadlines it saw and the fake's moment.
+// timers at one deadline, as clockwork's BlockUntilContext does, so a test moves the fake past a
+// deadline only once the code has armed it. The fake signals each change of what is armed (an arm,
+// a Stop or Reset, a firing, a move), and a wait reads the pending deadlines again at that signal
+// (testwait.UntilChanged), not at a pace, so it returns at the arm itself. It gives up where the
+// wait the tests share does, and a failure names what the test expected, the deadlines it saw and
+// the fake's moment.
 //
 // SetWhen reads the fake's present and its pending deadlines, asks a question of them and makes
 // the move the answer names, under one hold of the fake's lock. A test that reads Armed and then
@@ -94,6 +97,10 @@ type Fake struct {
 	// arms counts every arm, so the timers due together fire in the order they were armed.
 	arms    uint64
 	pending []*timer
+	// changed is closed by the next change of what is armed or of the fake's moment
+	// (changedLocked), which the waits on what is armed wait for; nil until such a wait reads it
+	// (armedReading), and cleared by the change that closes it.
+	changed chan struct{}
 }
 
 var _ clock.Clock = (*Fake)(nil)
@@ -159,6 +166,7 @@ func (c *Fake) nowLocked() time.Time {
 }
 
 func (c *Fake) setLocked(at time.Time) {
+	c.changedLocked()
 	if c.held {
 		c.added = at.Sub(c.wall())
 		return
@@ -372,37 +380,38 @@ func (c *Fake) armedLocked() []time.Time {
 }
 
 // AwaitArmed waits until at least n timers are pending on the fake and returns their deadlines,
-// earliest first. what names what the test waits to see armed; a failure prints it with n and what
-// the last try read (armedReading).
+// earliest first. It reads them again at each change of what is armed, so it returns at the arm
+// that makes n. what names what the test waits to see armed; a failure prints it with n and what
+// the last reading saw (armedReading).
 func (c *Fake) AwaitArmed(t testing.TB, what string, n int) []time.Time {
 	t.Helper()
 	var armed []time.Time
-	testwait.Until(t, fmt.Sprintf("%s (at least %d timers armed on the fake clock)", what, n), func() (string, bool) {
-		pending, reading := c.armedReading()
+	testwait.UntilChanged(t, fmt.Sprintf("%s (at least %d timers armed on the fake clock)", what, n), func() (string, bool, <-chan struct{}) {
+		pending, reading, changed := c.armedReading()
 		if len(pending) < n {
-			return reading, false
+			return reading, false, changed
 		}
 		armed = pending
-		return reading, true
+		return reading, true, changed
 	})
 	return armed
 }
 
 // AwaitArmedAt waits until a timer due at at is pending on the fake, and returns the deadline of
 // every timer pending then, earliest first: the reading that held at. It looks for the one deadline
-// rather than a count, since the code's other timers on the fake may be pending beside it. what
-// names what the test waits to see armed; a failure prints it with at and what the last try read
-// (armedReading).
+// rather than a count, since the code's other timers on the fake may be pending beside it, and
+// reads again at each change of what is armed, as AwaitArmed does. what names what the test waits
+// to see armed; a failure prints it with at and what the last reading saw (armedReading).
 func (c *Fake) AwaitArmedAt(t testing.TB, what string, at time.Time) []time.Time {
 	t.Helper()
 	var held []time.Time
-	testwait.Until(t, what+" armed for "+at.Format(time.RFC3339Nano), func() (string, bool) {
-		armed, reading := c.armedReading()
+	testwait.UntilChanged(t, what+" armed for "+at.Format(time.RFC3339Nano), func() (string, bool, <-chan struct{}) {
+		armed, reading, changed := c.armedReading()
 		if !slices.ContainsFunc(armed, at.Equal) {
-			return reading, false
+			return reading, false, changed
 		}
 		held = armed
-		return reading, true
+		return reading, true, changed
 	})
 	return held
 }
@@ -411,33 +420,50 @@ func (c *Fake) AwaitArmedAt(t testing.TB, what string, at time.Time) []time.Time
 // the deadline of every timer pending then, earliest first: the reading that held them. It is for a
 // row that moves the fake to a deadline several timers share, one for each socket the code opened,
 // only once every one of them has armed it, so none is armed after the move and comes due at a
-// moment the row does not drive. what names what the test waits to see armed; a failure prints it
-// with at, n and what the last try read (armedReading).
+// moment the row does not drive. It reads again at each change of what is armed, as AwaitArmed
+// does. what names what the test waits to see armed; a failure prints it with at, n and what the
+// last reading saw (armedReading).
 func (c *Fake) AwaitArmedCountAt(t testing.TB, what string, at time.Time, n int) []time.Time {
 	t.Helper()
 	var held []time.Time
-	testwait.Until(t, fmt.Sprintf("%s armed %d times for %s", what, n, at.Format(time.RFC3339Nano)), func() (string, bool) {
-		armed, reading := c.armedReading()
+	testwait.UntilChanged(t, fmt.Sprintf("%s armed %d times for %s", what, n, at.Format(time.RFC3339Nano)), func() (string, bool, <-chan struct{}) {
+		armed, reading, changed := c.armedReading()
 		if count := len(slices.DeleteFunc(slices.Clone(armed), func(deadline time.Time) bool { return !deadline.Equal(at) })); count < n {
-			return reading, false
+			return reading, false, changed
 		}
 		held = armed
-		return reading, true
+		return reading, true, changed
 	})
 	return held
 }
 
 // armedReading is one reading of what is armed, for the waits on it: the deadline of every pending
-// timer, earliest first, and what a wait that gives up prints of them, read under one hold of the
-// lock: no timer armed, or how many are and their deadlines, and the fake's moment then.
-func (c *Fake) armedReading() ([]time.Time, string) {
+// timer, earliest first, what a wait that gives up prints of them (no timer armed, or how many are
+// and their deadlines, and the fake's moment then), and the channel the next change closes
+// (changed). All three are read under one hold of the lock, so a change that comes after the
+// reading, before the wait waits, closes the channel the wait then waits on.
+func (c *Fake) armedReading() ([]time.Time, string, <-chan struct{}) {
 	c.mu.Lock()
-	now, armed := c.nowLocked(), c.armedLocked()
+	if c.changed == nil {
+		c.changed = make(chan struct{})
+	}
+	now, armed, changed := c.nowLocked(), c.armedLocked(), c.changed
 	c.mu.Unlock()
 	if len(armed) == 0 {
-		return armed, fmt.Sprintf("no timer armed, the fake at %v", now)
+		return armed, fmt.Sprintf("no timer armed, the fake at %v", now), changed
 	}
-	return armed, fmt.Sprintf("%d timers armed, due at %v, the fake at %v", len(armed), armed, now)
+	return armed, fmt.Sprintf("%d timers armed, due at %v, the fake at %v", len(armed), armed, now), changed
+}
+
+// changedLocked signals a change of what is armed or of the fake's moment to the waits on what is
+// armed: it closes the channel they wait on, and the next reading makes another. Every arm
+// (placeLocked), every disarm, which a Stop, a Reset and a firing make (disarmLocked), and every
+// move of the fake's moment (setLocked) calls it under the lock.
+func (c *Fake) changedLocked() {
+	if c.changed != nil {
+		close(c.changed)
+		c.changed = nil
+	}
 }
 
 func (c *Fake) After(d time.Duration) <-chan time.Time { return c.NewTimer(d).C() }
@@ -496,6 +522,7 @@ func (c *Fake) arm(t *timer, due func(now time.Time) time.Time) {
 // caller runs once it has let the lock go, starts an AfterFunc's function on a goroutine of its
 // own, not waited for, or ends a deadline context.
 func (c *Fake) placeLocked(t *timer, at time.Time) func() {
+	c.changedLocked()
 	c.arms++
 	t.at, t.seq = at, c.arms
 	if at.After(c.nowLocked()) {
@@ -519,6 +546,7 @@ func (c *Fake) placeLocked(t *timer, at time.Time) func() {
 }
 
 func (c *Fake) disarmLocked(t *timer) {
+	c.changedLocked()
 	t.armed = false
 	if i := slices.Index(c.pending, t); i >= 0 {
 		c.pending = slices.Delete(c.pending, i, i+1)

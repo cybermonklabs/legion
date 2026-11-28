@@ -27,7 +27,8 @@
 // or less it still waits, up to a second before the deadline, where every other wait asks once and
 // fails.
 //
-// The pace at which a condition is asked is the package's own (10 ms), and no wait here takes one.
+// The pace at which a condition is asked is the package's own (10 ms), and no wait here takes one;
+// UntilChanged asks at no pace, only at each change its reading's source signals.
 // legacy.go is the exception to this and to the bound above: it keeps main's UntilPolling,
 // WithinPolling, Holds and Bounded, which take a pace, a bound or both from their caller, for the
 // callers not yet moved off them.
@@ -45,6 +46,9 @@
 //
 // Eventually waits until a condition holds. Until waits until a reading holds and returns it, and
 // its failure prints the last value it read, so a condition that can say what it saw returns that.
+// UntilChanged is Until for a reading whose source signals each change of what it reads, such as
+// clocktest's fake: it reads again at each change rather than at the package's pace, so it returns
+// at the change itself.
 // Receive waits for one receive from a channel. Next waits for an item of a Stream, such as a line
 // of a captured log, and reads a stream in order: the items before the one it returns, which did
 // not match, are passed over, and no later Next reads them, so two calls prove their two items came
@@ -164,6 +168,44 @@ func Until[T any](t testing.TB, what string, read func() (T, bool)) T {
 		return holds
 	}, func() string { return fmt.Sprintf("%+v", value) })
 	return value
+}
+
+// UntilChanged is Until for a reading whose source signals each change of what it reads: read
+// returns the reading, whether it holds, and a channel the next change closes. The wait reads again
+// each time that channel closes, and not at the package's pace, so it returns at the change that
+// makes the reading hold. read takes the channel under the same hold of the source's lock as the
+// reading, or before it, so a change that comes after the reading closes the channel the wait then
+// waits on; a channel taken after the reading misses a change that came between the two, and the
+// wait then waits for the next change or its end. It gives up where Until does, reading once more
+// once the moment GiveUpAt names has passed, and its failure is Until's, with the last value read.
+// Under -timeout 0 it waits for a change that makes the reading hold, with no end.
+func UntilChanged[T any](t testing.TB, what string, read func() (T, bool, <-chan struct{})) T {
+	t.Helper()
+	end, bounded := GiveUpAt(t)
+	var expired <-chan time.Time
+	stop := func() bool { return false }
+	defer func() { stop() }()
+	over := false
+	for {
+		value, holds, changed := read()
+		if holds {
+			return value
+		}
+		if over || bounded && !currentClock().Now().Before(end) {
+			gaveUp(t, what, func() string { return fmt.Sprintf("%+v", value) })
+			return value
+		}
+		// The end's timer is armed only once a reading before the end did not hold, as an
+		// Eventually's is (askedBy), and waited on in received, whose select a step clock fires
+		// its timers for (waitFrames).
+		if bounded && expired == nil {
+			expired, stop = currentClock().Timer(end)
+		}
+		if _, woke := received(changed, expired); !woke {
+			// The end has come with no change beside it: the loop reads once more, then gives up.
+			over = true
+		}
+	}
 }
 
 // Receive waits for one receive from ch (a value, or the close of ch, which gives the zero value).
