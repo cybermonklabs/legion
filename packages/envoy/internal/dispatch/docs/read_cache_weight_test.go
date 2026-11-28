@@ -43,14 +43,16 @@ func TestADocumentReadWeighsAboutTheHeapItHolds(t *testing.T) {
 	}
 }
 
-// heldByDocumentRead builds markdown's read and returns it with the heap it holds: what stays
-// allocated once collections have freed everything else its parse and its build made. A first
-// build of the same markdown, discarded, keeps the parser's one-time setup out of the count; each
-// reading follows two collections, since a sync.Pool's contents survive the first; and the least
-// of three builds is taken, since what anything else allocates meanwhile only adds to a reading.
+// heldByDocumentRead builds markdown's read and returns it with the heap it holds after
+// collections free the other allocations from decoding and folding. It writes the stored state
+// once before the first build and keeps it live across every reading, so it adds nothing to
+// the difference. The discarded first build keeps one-time setup out of the count. Each reading
+// follows two collections, since a sync.Pool's contents survive the first. The least of three
+// builds is taken, since what anything else allocates meanwhile only adds to a reading.
 func heldByDocumentRead(t *testing.T, markdown string) (*documentRead, int64) {
 	t.Helper()
-	buildTestDocumentRead(t, markdown)
+	state := newProofHistory(t, 1).write(markdown)
+	buildTestDocumentRead(t, state)
 	var read *documentRead
 	held := int64(math.MaxInt64)
 	for range 3 {
@@ -59,20 +61,20 @@ func heldByDocumentRead(t *testing.T, markdown string) (*documentRead, int64) {
 		runtime.GC()
 		runtime.GC()
 		runtime.ReadMemStats(&before)
-		read = buildTestDocumentRead(t, markdown)
+		read = buildTestDocumentRead(t, state)
 		runtime.GC()
 		runtime.GC()
 		runtime.ReadMemStats(&after)
 		held = min(held, int64(after.HeapAlloc)-int64(before.HeapAlloc))
 	}
+	runtime.KeepAlive(state)
 	return read, held
 }
 
-// buildTestDocumentRead builds markdown's read as a cold read does: from the tree of a document
-// decoded from its stored state, which holds strings of its own rather than the markdown's.
-func buildTestDocumentRead(t *testing.T, markdown string) *documentRead {
+// buildTestDocumentRead builds a read as a cold read does: it decodes a fresh document from
+// state and folds its tree. The decoded document holds its own strings, not the markdown's.
+func buildTestDocumentRead(t *testing.T, state []byte) *documentRead {
 	t.Helper()
-	state := newProofHistory(t, 1).write(markdown)
 	doc := newDocumentCopy()
 	if err := crdt.ApplyUpdateV1(doc, state, nil); err != nil {
 		t.Fatalf("decode the stored state: %v", err)
