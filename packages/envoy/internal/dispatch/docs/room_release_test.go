@@ -33,13 +33,15 @@ import (
 //
 // The editor opens its documents a batch at a time, each batch idling out before the next, as
 // documents are opened over a day: what fills the cap is how many were touched, not how many are
-// open at once. Each document is on an issue of its own (createDocumentsAcross).
+// open at once. The service's cap is releaseRoomCap, and every count is the cap's: a tenth of it
+// written and a tenth read through the API, the cap's worth opened in the editor in two batches of
+// half of it, and one document untouched. The written rooms and one batch, the most live at one
+// time, stay below the cap, so only a service that counts every document it touched fills it.
 func TestDocumentsOpenAfterMoreThanTheRoomCapWereTouched(t *testing.T) {
 	t.Parallel()
-	service, database := newRoomReleaseService(t)
-	const written, read, opened = 100, 100, maxLiveRooms
-	const documents = written + read + opened + 1
-	ids := createDocumentsAcross(t, database, documents, documents)
+	service, database := newRoomReleaseServiceWith(t, releaseRoomCap, time.Second)
+	const written, read, opened, perBatch = releaseRoomCap / 10, releaseRoomCap / 10, releaseRoomCap, releaseRoomCap / 2
+	ids := createDocuments(t, database, written+read+opened+1)
 	writtenIDs, readIDs, openedIDs := ids[:written], ids[written:written+read], ids[written+read:len(ids)-1]
 	untouched := ids[len(ids)-1]
 	httpServer := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
@@ -53,7 +55,7 @@ func TestDocumentsOpenAfterMoreThanTheRoomCapWereTouched(t *testing.T) {
 			t.Fatalf("read document %s: %v", id, err)
 		}
 	}
-	for batch := range slices.Chunk(openedIDs, 200) {
+	for batch := range slices.Chunk(openedIDs, perBatch) {
 		openInEditor(t, service, httpServer.URL, batch)
 		waitForLiveRooms(t, service, "the rooms the editor opened to go idle", written)
 	}
@@ -69,12 +71,11 @@ func TestDocumentsOpenAfterMoreThanTheRoomCapWereTouched(t *testing.T) {
 // Rooms the API opens - an agent's write, a read that warms the room - with no peer ever joining
 // are evicted on the idle schedule too, so touching more documents than the cap through the API
 // alone leaves a new document openable and the service's per-document maps empty once they idle.
-// Each document is on an issue of its own (createDocumentsAcross).
+// The service's cap is releaseRoomCap; the API touches fifty documents more than it.
 func TestRoomsTheAPIOpenedReleaseTheCapOnceIdle(t *testing.T) {
 	t.Parallel()
-	service, database := newRoomReleaseService(t)
-	const documents = maxLiveRooms + 51
-	ids := createDocumentsAcross(t, database, documents, documents)
+	service, database := newRoomReleaseServiceWith(t, releaseRoomCap, time.Second)
+	ids := createDocuments(t, database, releaseRoomCap+51)
 	touched, untouched := ids[:len(ids)-1], ids[len(ids)-1]
 	httpServer := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
 	testcleanup.Add(t, httpServer.Close)
@@ -100,10 +101,11 @@ func TestRoomsTheAPIOpenedReleaseTheCapOnceIdle(t *testing.T) {
 
 // A document opened and left without an edit never armed a settlement, so its state holds no
 // timer, and it goes with its room even while another document's settlement timer sits between its
-// registration and its attachment, which the register holds as a nil entry.
+// registration and its attachment, which the register holds as a nil entry. No room loads here, so
+// the service's rooms idle out after an hour (heldRoomIdleTimeout), past any run.
 func TestAStateWithNoTimerIsReleasedWhileAnotherRoomArmsOne(t *testing.T) {
 	t.Parallel()
-	service, _ := newRoomReleaseService(t)
+	service, _ := newRoomReleaseServiceWith(t, 0, heldRoomIdleTimeout)
 	const id = "00000000-0000-4000-8000-000000000513"
 	timerID := service.nextSettleTimer.Add(1)
 	service.registerSettleTimer(timerID)
@@ -119,10 +121,11 @@ func TestAStateWithNoTimerIsReleasedWhileAnotherRoomArmsOne(t *testing.T) {
 // settlement's timer to the close (closeRecordLocked), and nothing arms one again on the closed
 // room, so its state goes with its room. Its pending-settlement row stays: the resumption settles
 // the document from it whether or not the issue reopens (resumeOwedSettlements), as does its
-// room's next load.
+// room's next load. The service's rooms idle out after an hour (heldRoomIdleTimeout), past any
+// run, so no sweep of ygo's stands in for the close.
 func TestClosingAnIssueReleasesItsUnsettledDocuments(t *testing.T) {
 	t.Parallel()
-	service, database := newRoomReleaseService(t)
+	service, database := newRoomReleaseServiceWith(t, 0, heldRoomIdleTimeout)
 	service.settle = time.Hour // the issue closes before any settlement runs
 	ctx := context.Background()
 	ids := createDocuments(t, database, 3)
@@ -194,22 +197,37 @@ func TestAStateReleasedAsALookupFindsItTakesNoWrite(t *testing.T) {
 	}
 }
 
+// releaseRoomCap is the room cap (Deps.MaxLiveRooms) of the tests that touch more documents than
+// the cap, a tenth of production's maxLiveRooms: a socket's admission compares the count of rooms
+// that hold places with the cap (reserveRoom), and nothing reads the cap's size, so the tests'
+// counts, written from it, prove at a hundred what they would at a thousand.
+const releaseRoomCap = 100
+
 // newRoomReleaseService is a document service whose rooms idle out a second after their last
-// peer leaves rather than a minute, so a test can watch a thousand of them go. ygo's idle sweeper
+// peer leaves rather than a minute, so a test can watch a hundred of them go. ygo's idle sweeper
 // evicts them on the wall clock (provider/websocket/idle_sweep.go), which no clock of the test's
 // reaches, so a test waits for the evictions themselves.
 func newRoomReleaseService(t *testing.T) (*Service, *store.Store) {
 	t.Helper()
+	return newRoomReleaseServiceWith(t, 0, time.Second)
+}
+
+// newRoomReleaseServiceWith is newRoomReleaseService with a room cap of roomCap (Deps.MaxLiveRooms;
+// zero is maxLiveRooms) and rooms that idle out idle after their last use (Deps.RoomIdleTimeout).
+// ygo's idle sweeper reads the window when the first room starts it, and New sets it before any.
+// A test whose rooms must leave only through a close it asks for hands heldRoomIdleTimeout.
+func newRoomReleaseServiceWith(t *testing.T, roomCap int, idle time.Duration) (*Service, *store.Store) {
+	t.Helper()
 	database := storetest.Open(t)
 	service := New(Deps{
-		Store:    database,
-		Events:   events.NewBroker(),
-		Identity: identity.HeaderIdentity{People: store.NewPgPeopleStore(database.Pool, testSigningKey, nil)},
-		Origins:  testOrigins,
-		Settle:   20 * time.Millisecond,
+		Store:           database,
+		Events:          events.NewBroker(),
+		Identity:        identity.HeaderIdentity{People: store.NewPgPeopleStore(database.Pool, testSigningKey, nil)},
+		Origins:         testOrigins,
+		Settle:          20 * time.Millisecond,
+		MaxLiveRooms:    roomCap,
+		RoomIdleTimeout: idle,
 	})
-	// ygo's idle sweeper reads it when the first room starts it, so it is set before any room.
-	service.srv.RoomIdleTimeout = time.Second
 	testcleanup.Add(t, func() {
 		if err := service.Shutdown(context.Background()); err != nil {
 			t.Errorf("shutdown document service: %v", err)
@@ -222,16 +240,6 @@ func newRoomReleaseService(t *testing.T) (*Service, *store.Store) {
 // each with that paragraph's Proof state stored and a first version matching it, so loading one
 // owes no settlement.
 func createDocuments(t *testing.T, database *store.Store, n int) []string {
-	t.Helper()
-	return createDocumentsAcross(t, database, n, 1)
-}
-
-// createDocumentsAcross is createDocuments with the documents dealt in turn to issues DOC-1 to
-// DOC-<issues>, in the order of the ids it returns. A write through the API holds its document's
-// issue's lock until it commits, and so does the settlement it arms (lockArtifactOwner): on one
-// issue, each write waits for the settlement of the document written before it. On issues of
-// their own (issues n), no document's write or settlement waits for another's.
-func createDocumentsAcross(t *testing.T, database *store.Store, n, issues int) []string {
 	t.Helper()
 	tree, err := pmdoc.Parse("Room cap probe.")
 	if err != nil {
@@ -249,20 +257,10 @@ func createDocumentsAcross(t *testing.T, database *store.Store, n, issues int) [
 		}
 	})
 	createDocument(t, database, "") // the DOC project and issue DOC-1
-	if issues > 1 {
-		if _, err := database.Pool.Exec(context.Background(), `
-			insert into issues (key, project_key, number, title, created_by, rank)
-			select 'DOC-' || k, 'DOC', k, 'Document', '{"kind":"user","id":"alice"}', 'U'
-			from generate_series(2, $1::int) k
-			on conflict (key) do nothing
-		`, issues); err != nil {
-			t.Fatalf("create issues DOC-2 to DOC-%d: %v", issues, err)
-		}
-	}
 	rows, err := database.Pool.Query(context.Background(), `
 		with created as (
 			insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by)
-			select 'DOC-' || (1 + (g - 1) % $4::int), 'DOC', 'room-release-' || g, 'document.md', 'doc', false, '{"kind":"user","id":"alice"}'
+			select 'DOC-1', 'DOC', 'room-release-' || g, 'document.md', 'doc', false, '{"kind":"user","id":"alice"}'
 			from generate_series(1, $1) g
 			returning id
 		), seeded as (
@@ -272,7 +270,7 @@ func createDocumentsAcross(t *testing.T, database *store.Store, n, issues int) [
 		insert into artifact_versions (artifact_id, number, markdown, authors, doc_update_version)
 		select id, 1, $3, '[{"kind":"user","id":"alice"}]', 1 from created
 		returning artifact_id::text
-	`, n, crdt.EncodeStateAsUpdateV1(seed, nil), markdown, issues)
+	`, n, crdt.EncodeStateAsUpdateV1(seed, nil), markdown)
 	if err != nil {
 		t.Fatalf("create documents: %v", err)
 	}

@@ -267,34 +267,41 @@ func requireStoreNeverTorn(t *testing.T, database *store.Store, artifactID, afte
 // the store held the agent's row ahead of the updates it edits, which every reader of the store - a
 // cold fork, a read, the other process's catch-up - took for the document.
 //
-// Peers on both processes and agent writes on both interleave, 200 rounds: each round a peer on one
-// process rewrites a paragraph, the other process catches up, and there a peer rewrites another
-// paragraph, whose appends are held while an agent edits it. The paragraphs are rewritten rather
-// than added, and the history is compacted every few rounds as rooms' persistence compacts it.
+// Peers on both processes and agent writes on both interleave: each round a peer on one process
+// rewrites a paragraph, the other process catches up, and there a peer rewrites another paragraph,
+// whose appends are held while an agent edits it. The paragraphs are rewritten rather than added,
+// and the history is compacted every few rounds as rooms' persistence compacts it.
 //
-// The rounds run in runs of twenty, side by side, each run on a document, a database and two
-// processes of its own (storedHistoryRun). What a round checks, that the stored history loads with
-// nothing pending after each of its steps, holds the round's own texts and renders as its rooms do,
-// asks nothing of what the rounds before it left, which is a larger document: a browser of its own
-// for each edit, and the text each rewrote. A run of twenty holds each case the chain of 200 held:
-// a document's first rounds, rounds after a compaction with both rooms live across it, and either
-// process as the writer, which the round's number still chooses.
+// The rounds run in ten runs of twenty-five, side by side, 250 rounds and 20 compactions in all,
+// each run on a document, a database and two processes of its own (storedHistoryRun). Each run
+// holds a document's first rounds, the first of them making the checks a document's first round
+// makes; a compaction after its tenth round and another after its twentieth, each with both rooms
+// live across it, and five full rounds after the second; either process as the writer, in turn,
+// task A first; and at its end both rooms caught up, neither failed, and each rendering the store.
+// What a round checks, that the stored history loads with nothing pending after each of its steps,
+// holds the round's own texts and renders as its rooms do, asks nothing of what the rounds before
+// it left, which is a larger document: a browser of its own for each edit, and the text each
+// rewrote.
 func TestStoredHistoryIsNeverTorn(t *testing.T) {
 	t.Parallel()
-	const rounds, roundsPerRun = 200, 20
-	for first := 0; first < rounds; first += roundsPerRun {
+	const runs, roundsPerRun = 10, 25
+	for run := range runs {
+		first := run * roundsPerRun
 		t.Run(fmt.Sprintf("rounds %d to %d", first, first+roundsPerRun-1), func(t *testing.T) {
 			t.Parallel()
-			storedHistoryRun(t, first, first+roundsPerRun)
+			storedHistoryRun(t, first, roundsPerRun)
 		})
 	}
 }
 
-// storedHistoryRun runs rounds from to to-1 of TestStoredHistoryIsNeverTorn on a document of their
-// own, which two processes of their own (task A and task B) serve from a database of its own. The
-// run's first round also makes the checks a document's first round makes, which read every stored
-// row (requireStoredOnce) and the rows that owe a settlement (pendingAuthorRows).
-func storedHistoryRun(t *testing.T, from, to int) {
+// storedHistoryRun runs rounds first to first+rounds-1 of TestStoredHistoryIsNeverTorn on a
+// document of their own, which two processes of their own (task A and task B) serve from a
+// database of its own. Rounds are counted from the run's first: task A writes in the run's first
+// round and every second one after it, and the history is compacted after every compactEvery-th.
+// The run's first round also makes the checks a document's first round makes, which read every
+// stored row (requireStoredOnce) and the rows that owe a settlement (pendingAuthorRows). The
+// rounds' names, in texts, actors and failures, are their numbers in the whole test.
+func storedHistoryRun(t *testing.T, first, rounds int) {
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "# First")
 	taskA, gateA := newGatedServiceInstance(t, database)
@@ -329,8 +336,9 @@ func storedHistoryRun(t *testing.T, from, to int) {
 
 	const compactEvery = 10
 	otherText, typedText := "Other-start.", "Typed-start."
-	for round := from; round < to; round++ {
-		writer, other := processes[round%2], processes[(round+1)%2]
+	for step := range rounds {
+		round := first + step
+		writer, other := processes[step%2], processes[(step+1)%2]
 		typist := model.Actor{Kind: "user", ID: fmt.Sprintf("typist-%d", round)}
 
 		// A peer on the other process types; its append lands, and the writer's room catches up.
@@ -376,7 +384,7 @@ func storedHistoryRun(t *testing.T, from, to int) {
 		writer.gate.release()
 		waitForLandedAppends(t, writer.service, artifactID)
 		stored := requireStoreNeverTorn(t, database, artifactID, fmt.Sprintf("round %d: after the held appends landed on %s", round, writer.name))
-		if round == from {
+		if step == 0 {
 			requireStoredOnce(t, database, artifactID, keystroke)
 			if owed := pendingAuthorRows(t, database, artifactID); !slices.Contains(owed, typist) {
 				t.Fatalf("pending authors = %+v, want the typist %s, whose updates the agent's transaction stored", owed, typist.ID)
@@ -389,7 +397,7 @@ func storedHistoryRun(t *testing.T, from, to int) {
 			t.Fatalf("round %d: the stored document %q lacks %q or %q", round, stored, typedText, otherText)
 		}
 
-		if (round+1)%compactEvery == 0 {
+		if (step+1)%compactEvery == 0 {
 			// Both rooms at the head, as a compaction that keeps the head row alone leaves them
 			// standing.
 			catchUp(other)
