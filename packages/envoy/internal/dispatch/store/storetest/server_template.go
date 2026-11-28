@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
@@ -41,8 +42,8 @@ type scheme struct {
 // openScheme is production's scheme, the one Open's template takes (openSet). v1 is the form of the
 // names, the build lock and the hold together: a change to any of them is v2, whose sweeps then
 // never match a template a binary of v1 holds. Both locks take the two-key form, which never meets
-// the broker's storetest lock (the one-key hashtext('envoy broker storetest template')) or
-// Dispatch's own migration lock (8150001).
+// a one-key lock: Dispatch's own migration lock (8150001), or the one-key lock #5938 (INFRA-6295)
+// gives the broker's storetest, hashtext('envoy broker storetest template').
 var openScheme = scheme{
 	prefix:     "dispatch_shared_v1_",
 	buildClass: "envoy dispatch storetest template build",
@@ -62,11 +63,12 @@ var openSet = struct {
 }{openScheme, sync.OnceValues(templateDigest), migrateWithThisTree}
 
 // templateForm names each step storetest adds to Open's template outside the migrations, one a
-// line, in the order it runs them, so a change to one of them moves the template's name
-// (templateDigest) as a change to a migration file does, and a server never hands a binary a
-// template built with other steps. A step storetest adds to the template is added here: its
-// statement, after a newline, with the build's name written <template> where it takes one.
-var templateForm = testdb.WithoutJIT("<template>") + "\n" + embeddingsStatistics
+// line, in the order it runs them: JIT off on the build (testdb.WithoutJIT, with the build's name
+// written <template>), then each of templateSteps. A change to one of them moves the template's
+// name (templateDigest) as a change to a migration file does, so a server never hands a binary a
+// template built with other steps. A statement storetest runs on the template after the
+// migrations is added to templateSteps, which both runs it and names it here.
+var templateForm = strings.Join(append([]string{testdb.WithoutJIT("<template>")}, templateSteps...), "\n")
 
 // templateDigest is the digest that names Open's template in production: the SHA-256, in hex, of
 // the embedded migrations' digest (store.MigrationsDigest), a zero byte and templateForm. It covers
@@ -84,10 +86,10 @@ func templateDigest() (string, error) {
 // loginKey is the first 12 hex of the SHA-256 of login: the part of a template's name, and of its
 // builds' names, that is the login's own. Postgres copies a database that is not marked a template
 // only for its owner or a superuser, and a copy keeps the tables of its template's owner, so each
-// login makes and copies a template of its own, as the broker's storetest does. A login's name may
-// hold any character and run to 63 bytes, the most an identifier holds; its hash keeps every name
-// identifier-safe and short: dispatch_shared_v1_<16 hex>_<12 hex> is 48 bytes, and a build's
-// dispatch_shared_v1_build_<12 hex>_<16 hex> is 54.
+// login makes and copies a template of its own, as #5938 (INFRA-6295) makes the broker's storetest
+// do. A login's name may hold any character and run to 63 bytes, the most an identifier holds; its
+// hash keeps every name identifier-safe and short: dispatch_shared_v1_<16 hex>_<12 hex> is 48
+// bytes, and a build's dispatch_shared_v1_build_<12 hex>_<16 hex> is 54.
 func loginKey(login string) string {
 	sum := sha256.Sum256([]byte(login))
 	return hex.EncodeToString(sum[:6])
@@ -124,7 +126,8 @@ func (s scheme) namesTemplate(name, key string) bool {
 // postgres whatever database DISPATCH_TEST_DATABASE_URL names. It names itself "storetest template
 // <pid>" (application_name), so the rows that hold this binary's admin logins
 // (adminApplicationName) never hold it. Its mutex guards the connection, which TestMain, a
-// re-resolve (Open's clone) and Run's listing (listSharedTemplates) each use in turn.
+// re-resolve (Open's clone, or a Filled template's copy in makeFilled) and Run's listing
+// (listSharedTemplates) each use in turn.
 type templateConn struct {
 	mu sync.Mutex
 	// server is the server's URL as DISPATCH_TEST_DATABASE_URL names it, with no bound of this
@@ -207,31 +210,35 @@ func (c *templateConn) reconnectWhereLost(end time.Time, bounded bool) error {
 // It takes c's hold on the template (pg_advisory_lock_shared(hashtext(s.holdClass),
 // hashtext(name))) before its first look, and c keeps it, so no sweep drops the template while the
 // process runs. A template it finds it uses without the build lock: a database of the template's
-// name exists only once whole, after the rename that ends its build. Where it finds none it takes
-// the build lock (pg_advisory_lock(hashtext(s.buildClass), 0), a session lock, since create
-// database cannot run in a transaction and the hold must outlast any) and looks again, since
-// another process may have made it meanwhile. Where the template is still missing it drops its
-// login's unfinished builds (builds happen only under the lock, so one found there is a dead
-// maker's), creates a build named s.buildPrefix and 16 random hex, a file copy of template1 with
-// JIT off, has migrate bring it to the schema through a connection string bounded by end
-// (testdb.WithConnectEnd), ends any session still on it, closes it to connections, renames it to
-// the template's name and releases the lock.
+// name exists only once whole, after the rename that ends its build, and one a drop left invalid
+// counts as none (exists). Where it finds none it takes the build lock
+// (pg_advisory_lock(hashtext(s.buildClass), 0), a session lock, since create database cannot run
+// in a transaction and the hold must outlast any) and looks again, since another process may have
+// made it meanwhile. Where the template is still missing it drops the invalid database of its name
+// where there is one, and its login's unfinished builds (builds happen only under the lock, so one
+// found there is a dead maker's), creates a build named s.buildPrefix and 16 random hex, a file
+// copy of template1 with JIT off, has migrate bring it to the schema through a connection string
+// bounded by end (testdb.WithConnectEnd), ends any session still on it, closes it to connections,
+// renames it to the template's name and releases the lock.
 //
 // A maker that built then sweeps, outside the build lock, since each drop forces a checkpoint and
 // waits on every backend's barrier, which no waiting builder should pay: it drops each of s's
 // templates of its own login but its own and those c holds, whose hold key it can take without
 // waiting (pg_try_advisory_lock), since no running process holds it and so none can clone it. It
-// drops one with drop database if exists … with (force), releases the key, and writes
-// "storetest: swept <name>, which no running test process holds" to stderr. A process whose hold
-// waited on that key then finds its template gone and makes it again. A sweep that fails writes
-// why and leaves the rest: the template is made all the same.
+// drops one with drop database … with (force), releases the key, and writes "storetest: swept
+// <name>, which no running test process holds" to stderr. A process whose hold waited on that key
+// then finds its template gone and makes it again. A template another maker's sweep dropped after
+// this one listed it fails its drop as gone (SQLSTATE 3D000): this sweep dropped nothing, so it
+// neither answers it nor writes a line. A sweep that fails otherwise writes why and leaves the
+// rest: the template is made all the same.
 //
 // The wait for the build lock ends by end, or a second from now where less is left
-// (testdb.TimeoutUntil, the rule adminExecUntil's wait follows), through the connection's
-// lock_timeout, which ends the wait and leaves the connection, and with it the hold, open; its
-// error names the lock. Without bounded it has no bound. Every other statement runs with no bound
-// of this package's, as each admin statement does (adminExecUntil says why), and the wait for the
-// build's last sessions to end is testwait's (InHelper).
+// (testdb.TimeoutUntil, the rule adminExecUntil's wait follows), or lockTimeoutMax from now where
+// more is left, through the connection's lock_timeout, which ends the wait and leaves the
+// connection, and with it the hold, open; its error names the lock. Without bounded it has no
+// bound. Every other statement runs with no bound of this package's, as each admin statement does
+// (adminExecUntil says why), and the wait for the build's last sessions to end is testwait's
+// (InHelper).
 func serverTemplate(c *templateConn, s scheme, digest string, migrate func(databaseURL string) error, end time.Time, bounded bool) (name string, made bool, swept []string, err error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -263,18 +270,22 @@ func serverTemplate(c *templateConn, s scheme, digest string, migrate func(datab
 	return name, true, c.sweep(s, name, login), nil
 }
 
-// exists reports whether a database named name is on c's server.
+// exists reports whether a valid database named name is on c's server. A drop database stopped
+// before its end leaves the database listed in pg_database, marked invalid (datconnlimit -2), and
+// each clone of it then fails ("cannot use invalid database … as template", not SQLSTATE 3D000, so
+// createFrom does not resolve it again): an invalid template counts as none, and the next process
+// that asks for it makes it again (buildUnderLock).
 func (c *templateConn) exists(name string) (bool, error) {
 	var found bool
-	if err := c.conn.QueryRow(context.Background(), "select exists (select from pg_database where datname = $1)", name).Scan(&found); err != nil {
+	if err := c.conn.QueryRow(context.Background(), "select exists (select from pg_database where datname = $1 and datconnlimit <> -2)", name).Scan(&found); err != nil {
 		return false, fmt.Errorf("look for the template %s: %w", name, err)
 	}
 	return found, nil
 }
 
 // buildUnderLock is serverTemplate's part under the build lock: it waits for the lock, looks for
-// the template again, and where it is still missing builds it, and answers whether it did. It
-// releases the lock before it returns.
+// the template again, and where it is still missing drops an invalid database of its name and
+// builds it, and answers whether it did. It releases the lock before it returns.
 func (c *templateConn) buildUnderLock(s scheme, name, login string, migrate func(databaseURL string) error, end time.Time, bounded bool) (made bool, err error) {
 	if err := c.waitForBuildLock(s, end, bounded); err != nil {
 		return false, err
@@ -287,6 +298,12 @@ func (c *templateConn) buildUnderLock(s scheme, name, login string, migrate func
 	if found, err := c.exists(name); err != nil || found {
 		return false, err
 	}
+	ctx := context.Background()
+	// Under the build lock a database of the template's name that is not a valid one is one a drop
+	// left invalid (exists), and the rename that ends the build would fail on it.
+	if _, err := c.conn.Exec(ctx, "drop database if exists "+pgx.Identifier{name}.Sanitize()+" with (force)"); err != nil {
+		return false, fmt.Errorf("drop the invalid template %s: %w", name, err)
+	}
 	if err := c.dropUnfinishedBuilds(s, login); err != nil {
 		return false, err
 	}
@@ -295,7 +312,6 @@ func (c *templateConn) buildUnderLock(s scheme, name, login string, migrate func
 		return false, err
 	}
 	build := s.buildPrefix(login) + suffix
-	ctx := context.Background()
 	// A file copy of template1, for the reason each clone is one (the package comment).
 	if _, err := c.conn.Exec(ctx, cloneStatement(build, emptyTemplate)); err != nil {
 		return false, fmt.Errorf("create the template's build %s: %w", build, err)
@@ -351,13 +367,14 @@ func (c *templateConn) releaseBuildLock(s scheme) error {
 // (serverTemplate). The bound is the connection's lock_timeout, set for the wait alone, which
 // fails the statement and leaves the connection open: a context's end would close it, since pgx
 // answers one by setting the socket's deadline (pgconn's DeadlineContextWatcherHandler, its
-// default at v5.13.0), and the hold would end with it. A failed wait says how long it waited and
-// its bound, as an admin connection's wait does (acquireAdminUntil).
+// default at v5.13.0), and the hold would end with it. The bound is at most lockTimeoutMax. A
+// failed wait says how long it waited and the bound it set, as an admin connection's wait does
+// (acquireAdminUntil).
 func (c *templateConn) waitForBuildLock(s scheme, end time.Time, bounded bool) error {
 	ctx := context.Background()
 	bound := "no"
 	if bounded {
-		timeout := testdb.TimeoutUntil(end)
+		timeout := min(testdb.TimeoutUntil(end), lockTimeoutMax)
 		bound = "a " + timeout.String()
 		if _, err := c.conn.Exec(ctx, "select set_config('lock_timeout', $1, false)", strconv.FormatInt(timeout.Milliseconds(), 10)+"ms"); err != nil {
 			return fmt.Errorf("bound the wait for the template build lock %s: %w", buildLock(s), err)
@@ -378,6 +395,12 @@ func (c *templateConn) waitForBuildLock(s scheme, end time.Time, bounded bool) e
 	}
 	return nil
 }
+
+// lockTimeoutMax is the longest lock_timeout Postgres takes, 2147483647 ms (about 24.8 days), and
+// the longest bound waitForBuildLock sets. testdb.TimeoutUntil has no upper limit, and Postgres
+// refuses a longer lock_timeout, so under go test -timeout 600h a bound sent as it stands would
+// fail the set_config, and every Open of the binary with it; a wait so long ends at this instead.
+const lockTimeoutMax = 2147483647 * time.Millisecond
 
 // dropUnfinishedBuilds drops each database of c's login whose name begins with s.buildPrefix for
 // that login: under the build lock no other process is building, so each is a dead maker's. Only
@@ -433,8 +456,9 @@ func (c *templateConn) endSessionsOn(build string) error {
 
 // sweep drops each of s's templates of login (namesTemplate) on c's server but name and those c
 // holds, whose hold key c takes without waiting, and answers the ones it dropped (serverTemplate
-// says why). It writes one line to stderr for each it drops, and one for each that fails, which
-// leaves the rest unswept where the connection failed.
+// says why). It writes one line to stderr for each it drops, and one for each drop that fails for
+// any reason but that the database is already gone (SQLSTATE 3D000, which sweepEach passes over),
+// which leaves the rest unswept where the connection failed.
 func (c *templateConn) sweep(s scheme, name, login string) []string {
 	ctx := context.Background()
 	rows, err := c.conn.Query(ctx, `select datname from pg_database
@@ -452,7 +476,10 @@ func (c *templateConn) sweep(s scheme, name, login string) []string {
 }
 
 // sweepEach is sweep's drop of each of names that is one of s's templates of key and that c does
-// not hold.
+// not hold. Sweeps run outside the build lock, so two makers can list the same template, and the
+// second then takes its free hold key once the first dropped it: its drop, with no if exists,
+// fails as gone (SQLSTATE 3D000), and it neither answers the name nor writes a line, since it
+// dropped nothing.
 func (c *templateConn) sweepEach(s scheme, names []string, key string) []string {
 	ctx := context.Background()
 	var swept []string
@@ -468,11 +495,15 @@ func (c *templateConn) sweepEach(s scheme, names []string, key string) []string 
 		if !free {
 			continue
 		}
-		_, dropErr := c.conn.Exec(ctx, "drop database if exists "+pgx.Identifier{other}.Sanitize()+" with (force)")
+		_, dropErr := c.conn.Exec(ctx, "drop database "+pgx.Identifier{other}.Sanitize()+" with (force)")
 		_, unlockErr := c.conn.Exec(ctx, "select pg_advisory_unlock(hashtext($1), hashtext($2))", s.holdClass, other)
-		if dropErr != nil {
+		var pgError *pgconn.PgError
+		switch {
+		case errors.As(dropErr, &pgError) && pgError.Code == "3D000":
+			// Another maker's sweep dropped it after this one listed it: nothing was swept here.
+		case dropErr != nil:
 			fmt.Fprintf(os.Stderr, "storetest: could not sweep %s: %v\n", other, dropErr)
-		} else {
+		default:
 			swept = append(swept, other)
 			fmt.Fprintf(os.Stderr, "storetest: swept %s, which no running test process holds\n", other)
 		}
@@ -494,10 +525,11 @@ var openConn struct {
 // resolveOpen finds or makes Open's template (openSet) on the server DISPATCH_TEST_DATABASE_URL
 // names, under end, through serverTemplate on the process's template connection, which it opens
 // where none is open yet and opens again where it was lost (reconnectWhereLost), and answers the
-// template's name. Run calls it in TestMain (through makeOpen), and Open's clone again where its
-// template was gone (clone). It writes one line to stderr, naming the server by the host and port
-// of the URL alone: `storetest: Open's template <name> on <host:port> found in <d>`, `… made in
-// <d>`, or `storetest: Open's template on <host:port> could not be made after <d>: <error>`.
+// template's name. Run calls it in TestMain (through makeOpen), and Open's clone (clone) and a
+// Filled template's copy (makeFilled) again where the template was gone. It writes one line to
+// stderr, naming the server by the host and port of the URL alone: `storetest: Open's template
+// <name> on <host:port> found in <d>`, `… made in <d>`, or `storetest: Open's template on
+// <host:port> could not be made after <d>: <error>`.
 func resolveOpen(end time.Time, bounded bool) (string, error) {
 	began := time.Now()
 	name, made, host, err := findOrMakeOpen(end, bounded)

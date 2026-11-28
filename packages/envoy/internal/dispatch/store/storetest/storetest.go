@@ -108,16 +108,18 @@ func Open(t testing.TB) *store.Store {
 	return openTemplate(t, openKey, makeOpen, resolveOpen)
 }
 
-// migrateWithThisTree migrates the database databaseURL names with this tree's runner, and turns
-// autovacuum off for embeddings (embeddingsStatistics): a build of Open's template. It closes its
-// pool before it returns, so the build is left with no connection.
+// migrateWithThisTree migrates the database databaseURL names with this tree's runner, and then
+// runs each of templateSteps on it, in order: a build of Open's template. It closes its pool
+// before it returns, so the build is left with no connection.
 func migrateWithThisTree(databaseURL string) error {
 	return throughStore(databaseURL, func(ctx context.Context, database *store.Store) error {
 		if err := database.Migrate(ctx); err != nil {
 			return err
 		}
-		if _, err := database.Pool.Exec(ctx, embeddingsStatistics); err != nil {
-			return fmt.Errorf("turn autovacuum off for embeddings: %w", err)
+		for _, step := range templateSteps {
+			if _, err := database.Pool.Exec(ctx, step); err != nil {
+				return fmt.Errorf("run the template step %q: %w", step, err)
+			}
 		}
 		return nil
 	})
@@ -212,6 +214,11 @@ func (c *closedConnections) backends() []int32 {
 // runs. A test whose subject is the planner's choice analyzes the table itself
 // (search_index_test.go, docs' block_index_test.go).
 const embeddingsStatistics = `alter table embeddings set (autovacuum_enabled = false, toast.autovacuum_enabled = false)`
+
+// templateSteps are the statements storetest runs on Open's template after the migrations, each
+// in turn, in this order (migrateWithThisTree). The list also names the template (templateForm),
+// so a step added here changes the template's name.
+var templateSteps = []string{embeddingsStatistics}
 
 // ready makes sure the package's TestMain runs Run, skips t when DISPATCH_TEST_DATABASE_URL is
 // unset, and opens the admin pool, once: here, in the first test that asks, with that test's

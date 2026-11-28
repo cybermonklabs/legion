@@ -24,12 +24,10 @@ import (
 // never clones a template another tree made. The row digests every file under ../migrations as
 // store.MigrationsDigest digests the embedded ones (its path, migrations/<name>, a zero byte, its
 // length, a zero byte and its bytes, in path order) and wants the same digest: an embed that left
-// a file out, or a digest that skipped one, fails here. It wants templateForm to hold the text of
-// each step migrateWithThisTree runs outside the migrations, embeddingsStatistics (#6050), so a
-// change to that step's statement moves the template's name. It then wants the name Open's
-// template takes for a login to be the scheme's prefix, the first 16 hex of the SHA-256 of that
-// digest, a zero byte and templateForm, "_", and the first 12 hex of the SHA-256 of the login. It
-// needs no database.
+// a file out, or a digest that skipped one, fails here. It then wants the name Open's template
+// takes for a login to be the scheme's prefix, the first 16 hex of the SHA-256 of that digest, a
+// zero byte and templateForm, "_", and the first 12 hex of the SHA-256 of the login. It needs no
+// database.
 func TestTheTemplateNameNamesTheMigrationFilesOnDisk(t *testing.T) {
 	t.Parallel()
 	root := filepath.Join("..", "migrations")
@@ -59,9 +57,6 @@ func TestTheTemplateNameNamesTheMigrationFilesOnDisk(t *testing.T) {
 	}
 	if embedded != onDisk {
 		t.Fatalf("store.MigrationsDigest() is %s, and the files under %s digest to %s: the embedded set is not the files on disk", embedded, root, onDisk)
-	}
-	if !strings.Contains(templateForm, embeddingsStatistics) {
-		t.Fatalf("templateForm %q does not hold the step migrateWithThisTree runs outside the migrations, %q: a template built with another statement would keep the same name", templateForm, embeddingsStatistics)
 	}
 
 	digest, err := openSet.digest()

@@ -603,3 +603,83 @@ func TestAWaitForTheTemplateLockEndsByItsEnd(t *testing.T) {
 	}
 	t.Logf("the make answered: %v", err)
 }
+
+// TestAnInvalidTemplateIsMadeAgain: a drop database stopped before its end leaves the template
+// listed in pg_database, marked invalid (datconnlimit -2), and every clone of it then fails, so a
+// process that finds it so makes it again rather than answer it found. One connection makes the
+// template; the row marks it invalid by hand, as such a drop leaves it; a second connection then
+// asks for it and must answer it made, the template must be valid, and a clone of it must succeed.
+// Only a superuser may write pg_database, so the row skips where its login is none; it runs in CI,
+// whose login, postgres, is a superuser.
+func TestAnInvalidTemplateIsMadeAgain(t *testing.T) {
+	t.Parallel()
+	s := rowScheme(t)
+	admin := rowAdmin(t, s)
+	ctx := context.Background()
+	login := currentLogin(t, admin)
+	var superuser bool
+	if err := admin.QueryRow(ctx, "select rolsuper from pg_roles where rolname = current_user").Scan(&superuser); err != nil {
+		t.Fatalf("read whether the login %s is a superuser: %v", login, err)
+	}
+	if !superuser {
+		t.Skipf("the login %s is no superuser, and only a superuser may mark a database invalid by hand (update pg_database)", login)
+	}
+	digest := rowDigest(t)
+	name := makeRowTemplate(t, rowTemplateConn(t, shared.server), s, digest)
+	if _, err := admin.Exec(ctx, "update pg_database set datconnlimit = -2 where datname = $1", name); err != nil {
+		t.Fatalf("mark the template %s invalid: %v", name, err)
+	}
+	again, made, _ := askRowTemplate(t, rowTemplateConn(t, shared.server), s, digest)
+	if again != name || !made {
+		t.Fatalf("the ask for the invalid template %s answered %s, made %t; want %s, made again", name, again, made, name)
+	}
+	var valid bool
+	if err := admin.QueryRow(ctx, "select datconnlimit <> -2 from pg_database where datname = $1", name).Scan(&valid); err != nil {
+		t.Fatalf("read whether the template %s is valid: %v", name, err)
+	}
+	if !valid {
+		t.Fatalf("the template %s is still invalid after it was made again", name)
+	}
+	clone := cloneRowTemplate(t, admin, s, name)
+	t.Logf("the invalid template %s was made again, and %s cloned it", name, clone)
+}
+
+// TestABuildLockWaitPastLockTimeoutsRangeIsTaken: Postgres takes a lock_timeout of at most
+// 2147483647 ms, about 24.8 days, and a maker's end can lie further off, as under go test -timeout
+// 600h, where a bound for the build lock's wait sent as it stands fails, and every Open of the
+// binary with it. A make whose end the row sets 700 hours ahead, bounded, must make the template.
+// The verdict is the answer.
+func TestABuildLockWaitPastLockTimeoutsRangeIsTaken(t *testing.T) {
+	t.Parallel()
+	s := rowScheme(t)
+	rowAdmin(t, s)
+	c := rowTemplateConn(t, shared.server)
+	name, made, _, err := serverTemplate(c, s, rowDigest(t), rowMigrate, time.Now().Add(700*time.Hour), true)
+	if err != nil || !made {
+		t.Fatalf("the make whose end is 700 hours ahead answered %s, made %t, %v; want the template made", name, made, err)
+	}
+	t.Logf("the make whose end is 700 hours ahead made %s", name)
+}
+
+// TestASweepReportsOnlyWhatItDropped: sweeps run outside the build lock, so two makers can list the
+// same template no process holds, and the second then takes its free hold key once the first
+// dropped it. The row has a template connection sweep two names of the row's scheme and login that
+// no connection holds: one no database has, as the second maker finds it, and one a database the
+// row made has. The sweep must answer the second alone and leave it gone; a sweep that answered the
+// first would write "storetest: swept" for a template it never dropped.
+func TestASweepReportsOnlyWhatItDropped(t *testing.T) {
+	t.Parallel()
+	s := rowScheme(t)
+	admin := rowAdmin(t, s)
+	login := currentLogin(t, admin)
+	gone, there := s.templateName(rowDigest(t), login), s.templateName(rowDigest(t), login)
+	createRowDatabase(t, admin, there)
+	swept := rowTemplateConn(t, shared.server).sweepEach(s, []string{gone, there}, loginKey(login))
+	if !slices.Equal(swept, []string{there}) {
+		t.Fatalf("the sweep answered %s; want %s alone, which it dropped, and not %s, which no database had", namesOrNone(swept), there, gone)
+	}
+	if databaseExists(t, admin, there) {
+		t.Fatalf("the template %s is still on the server, though the sweep reports it swept", there)
+	}
+	t.Logf("the sweep dropped %s and passed over %s, which no database had", there, gone)
+}
