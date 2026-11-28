@@ -36,7 +36,9 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dpopproof"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The one minted grant the dpop rows are served by: its grant id and session, the token the
@@ -359,8 +361,8 @@ func TestAnEndedMintedGrantsValuesAreDropped(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	clock := &testClock{now: time.Date(2026, 11, 4, 9, 0, 0, 0, time.UTC)}
-	r := newRuledRig(t, dpopRules(), Options{DPoPKey: key, Now: clock.read})
+	fake := clocktest.New(time.Date(2026, 11, 4, 9, 0, 0, 0, time.UTC))
+	r := newRuledRig(t, dpopRules(), Options{DPoPKey: key, Clock: fake})
 	// Three grants of the one minted name, each with a placeholder and an end of its own: the
 	// first ends a quarter of an hour in, the other two an hour after it.
 	type mintedGrant struct {
@@ -368,9 +370,9 @@ func TestAnEndedMintedGrantsValuesAreDropped(t *testing.T) {
 		ends            time.Time
 	}
 	grants := []mintedGrant{
-		{"testkind:00000000-0000-4000-8000-000000000011", placeholder.MintedPrefix("testkind") + "QqRrSsTtUuVvWwXxYyZz0123456789cd", clock.read().Add(15 * time.Minute)},
-		{"testkind:00000000-0000-4000-8000-000000000012", placeholder.MintedPrefix("testkind") + "QqRrSsTtUuVvWwXxYyZz0123456789ef", clock.read().Add(time.Hour)},
-		{"testkind:00000000-0000-4000-8000-000000000013", placeholder.MintedPrefix("testkind") + "QqRrSsTtUuVvWwXxYyZz0123456789gh", clock.read().Add(time.Hour)},
+		{"testkind:00000000-0000-4000-8000-000000000011", placeholder.MintedPrefix("testkind") + "QqRrSsTtUuVvWwXxYyZz0123456789cd", fake.Now().Add(15 * time.Minute)},
+		{"testkind:00000000-0000-4000-8000-000000000012", placeholder.MintedPrefix("testkind") + "QqRrSsTtUuVvWwXxYyZz0123456789ef", fake.Now().Add(time.Hour)},
+		{"testkind:00000000-0000-4000-8000-000000000013", placeholder.MintedPrefix("testkind") + "QqRrSsTtUuVvWwXxYyZz0123456789gh", fake.Now().Add(time.Hour)},
 	}
 	for _, g := range grants {
 		connection := mintedConnection()
@@ -399,18 +401,18 @@ func TestAnEndedMintedGrantsValuesAreDropped(t *testing.T) {
 		t.Fatalf("the pod holds no values of grant %s after its write; the row cannot see a drop", first.id)
 	}
 	// Before the first grant's end, a new grant's read leaves the first grant's values held.
-	clock.set(first.ends.Add(-time.Minute))
+	fake.Set(first.ends.Add(-time.Minute))
 	write(second)
 	if !holds(first) || !holds(second) {
 		t.Fatalf("held: first %v, second %v; want both, since neither grant has ended", holds(first), holds(second))
 	}
 	// At its end the broker answers the first grant's placeholder as no live grant, and the next
 	// new grant's read drops the first grant's values and keeps the live ones.
-	clock.set(first.ends)
+	fake.Set(first.ends)
 	r.grants.refuseConnection(first.placeholder, requests.ErrGrantNotLive)
 	write(third)
 	if holds(first) {
-		t.Errorf("the pod still holds the values of grant %s, which ended at %s, with the clock at %s", first.id, first.ends, clock.read())
+		t.Errorf("the pod still holds the values of grant %s, which ended at %s, with the clock at %s", first.id, first.ends, fake.Now())
 	}
 	if !holds(second) || !holds(third) {
 		t.Errorf("held: second %v, third %v; want both, since neither grant has ended", holds(second), holds(third))
@@ -485,7 +487,8 @@ func TestAnAnswerAfterTheWriteMayHaveLeftSaysItsOutcomeIsUnknown(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		r := newRuledRig(t, dpopRules(), Options{DPoPKey: key, Watch: watchFast})
+		fake := cutClock()
+		r := newRuledRig(t, dpopRules(), Options{DPoPKey: key, Clock: fake})
 		r.grants.setConnection(mintedPlaceholder, mintedConnection())
 		r.grants.setValues(mintedGrantID, storedValues(mintedName, mintedToken))
 		r.answerWith(func(_ http.ResponseWriter, request *http.Request, _ proxyrulestest.Request) bool {
@@ -501,18 +504,13 @@ func TestAnAnswerAfterTheWriteMayHaveLeftSaysItsOutcomeIsUnknown(t *testing.T) {
 			answer, body := r.postMinted("Authorization", "DPoP "+mintedPlaceholder)
 			done <- result{answer, body}
 		}()
-		for deadline := time.Now().Add(cutWait); len(r.requests()) == 0; time.Sleep(time.Millisecond) {
-			if time.Now().After(deadline) {
-				t.Fatal("the write never reached the service")
-			}
-		}
+		testwait.Until(t, "the write to reach the service", func() (int, bool) {
+			reached := len(r.requests())
+			return reached, reached > 0
+		})
 		r.grants.refuseConnection(mintedPlaceholder, requests.ErrGrantNotLive)
-		var got result
-		select {
-		case got = <-done:
-		case <-time.After(2 * cutWait):
-			t.Fatal("the write was not answered after its grant ended")
-		}
+		watchTick(t, fake)
+		got := testwait.Receive(t, "the write to be answered once the watcher read its ended grant", done)
 		if got.answer.StatusCode != http.StatusProxyAuthRequired || got.answer.Header.Get("Cipher-Proxy-Forwarded") != "unknown" || got.answer.Header.Get("Cipher-Proxy-Code") != codeGrantNotLive {
 			t.Errorf("a write the service held when its grant ended = %d, Cipher-Proxy-Forwarded %q, Cipher-Proxy-Code %q (%s); want 407, unknown, %s", got.answer.StatusCode, got.answer.Header.Get("Cipher-Proxy-Forwarded"), got.answer.Header.Get("Cipher-Proxy-Code"), got.body, codeGrantNotLive)
 		}

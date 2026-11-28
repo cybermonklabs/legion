@@ -13,6 +13,7 @@ import (
 	"context"
 	"crypto/tls"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -31,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The places the proxy port refuses a call, each one no other row drives: the eight of the
@@ -108,22 +110,15 @@ func answersCounted(t *testing.T, registry *metrics.Registry, labels string) int
 
 // answersCountedReach waits for registry's sample naming labels to reach want: an answer is
 // counted once its handler returns, which for a streamed answer is after the client has read
-// it. It fails the row rather than hanging when the count never comes.
+// it. A count past want fails the row.
 func answersCountedReach(t *testing.T, registry *metrics.Registry, labels string, want int) {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
-	for {
+	got := testwait.Until(t, fmt.Sprintf("broker_answers_total{%s} to reach %d", labels, want), func() (int, bool) {
 		got := answersCounted(t, registry, labels)
-		if got >= want {
-			if got != want {
-				t.Errorf("broker_answers_total{%s} = %d; want %d", labels, got, want)
-			}
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("broker_answers_total{%s} = %d; want %d", labels, got, want)
-		}
-		time.Sleep(time.Millisecond)
+		return got, got >= want
+	})
+	if got != want {
+		t.Errorf("broker_answers_total{%s} = %d; want %d", labels, got, want)
 	}
 }
 
@@ -155,6 +150,9 @@ func TestEveryRefusalOfTheAirlockWritesOneRecord(t *testing.T) {
 	registry := metrics.New()
 	answers := answer.NewAnswers(registry)
 	plain := func(t *testing.T) *rig { return newRig(t, Options{Answers: answers}) }
+	// longPoll is the proxy's clock in the long-poll row, which the row moves one watch interval
+	// on once the grant has ended (watchTick).
+	longPoll := cutClock()
 	refused := fmt.Errorf("%w: AUTO_TOKEN", requests.ErrSecretNotInStore)
 	chain := fmt.Errorf("%w: record 9f2c: stored body does not reproduce its id", requests.ErrGrantChainInvalid)
 	// held is the rig of the hold's row being driven, which its drive moves into the hold: the
@@ -353,22 +351,47 @@ func TestEveryRefusalOfTheAirlockWritesOneRecord(t *testing.T) {
 		},
 		{
 			site: siteBoundCut, name: "a long poll whose grant ended while its service had not answered",
-			rig: func(t *testing.T) *rig { return newRig(t, Options{Answers: answers, Watch: watchFast}) },
+			rig: func(t *testing.T) *rig { return newRig(t, Options{Answers: answers, Clock: longPoll}) },
 			drive: func(t *testing.T, r *rig) proxyAnswer {
 				r.answerWith(func(_ http.ResponseWriter, request *http.Request, _ proxyrulestest.Request) bool {
 					<-request.Context().Done()
 					return true
 				})
-				// The grant ends once the call has reached the service, which is when the
-				// call is waiting on its answer.
+				type polled struct {
+					answer proxyAnswer
+					err    error
+				}
+				done := make(chan polled, 1)
+				client := r.client(workerPlaceholder)
 				go func() {
-					deadline := time.Now().Add(cutWait)
-					for len(r.requests()) == 0 && time.Now().Before(deadline) {
-						time.Sleep(time.Millisecond)
+					request, err := http.NewRequest(http.MethodGet, "https://"+boundHost+"/v1/poll", nil)
+					if err != nil {
+						done <- polled{err: err}
+						return
 					}
-					r.grants.refuseConnection(workerPlaceholder, requests.ErrGrantNotLive)
+					request.Header.Set("Authorization", "Bearer "+workerPlaceholder)
+					response, err := client.Do(request)
+					if err != nil {
+						done <- polled{err: err}
+						return
+					}
+					defer response.Body.Close()
+					body, err := io.ReadAll(response.Body)
+					done <- polled{answer: answeredBy(response, string(body)), err: err}
 				}()
-				return answeredBy(r.get(r.client(workerPlaceholder), "https://"+boundHost+"/v1/poll", "Authorization", "Bearer "+workerPlaceholder))
+				// The grant ends once the call has reached the service, which is when the
+				// call is waiting on its answer, and the watcher reads it at its next interval.
+				testwait.Until(t, "the long poll to reach the service", func() (int, bool) {
+					reached := len(r.requests())
+					return reached, reached > 0
+				})
+				r.grants.refuseConnection(workerPlaceholder, requests.ErrGrantNotLive)
+				watchTick(t, longPoll)
+				got := testwait.Receive(t, "the long poll to be answered once the watcher read its ended grant", done)
+				if got.err != nil {
+					t.Fatalf("the long poll through the proxy: %v", got.err)
+				}
+				return got.answer
 			},
 			status: http.StatusProxyAuthRequired, code: codeGrantNotLive, reason: requests.ErrGrantNotLive.Error(),
 			caller: boundCaller, secrets: []string{workerName}, host: boundHost, path: "/v1/poll",
