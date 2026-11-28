@@ -9,7 +9,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodDelete, Pattern: "/machine-logins/{id}", Auth: authAny, Versions: onlyV2,
-		Description: "Revoke a machine login, expired or not, ending every session it enrolled, a service's pods " +
+		Description: "Revoke a machine login, expired or not, ending the sessions it enrolled, a service's pods " +
 			"and a person's pod included: anyone signed in revokes a service's login, only the person who approved " +
 			"a person's machine login revokes that one, and only the person a person's pod login names (its " +
 			"person: the broker's BROKER_POD_OPERATORS maps the pod's Kubernetes account to that person) revokes " +

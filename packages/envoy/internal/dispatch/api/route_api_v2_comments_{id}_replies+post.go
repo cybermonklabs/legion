@@ -10,8 +10,8 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPost, Pattern: "/comments/{id}/replies", Auth: authBearer, Versions: onlyV2,
-		Description: "The mentioned session's answer to one delivery attempt of a comment {actor, attempt, target?, " +
-			"body | error, reply_to_block?, quote?, occurrence?}, under a bearer credential: the session names itself in actor, and the " +
+		Description: "The mentioned session's answer to one delivery attempt of a comment, " +
+			"under a bearer credential: the session names itself in actor, and the " +
 			"attempt, of the mention target names (required where the comment has several mentions, 400 " +
 			"MENTION_INPUT), must be that session's own; a cookie caller, an attempt that is not that session's own and " +
 			"a body naming neither or both of body and error are 403 REPLY_FORBIDDEN. For a mention of a role " +

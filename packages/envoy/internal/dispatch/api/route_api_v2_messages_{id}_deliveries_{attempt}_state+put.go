@@ -9,8 +9,8 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPut, Pattern: "/messages/{id}/deliveries/{attempt}/state", Auth: authBearer, Versions: onlyV2,
-		Description: "The attempt's session records that it took the message as its user's own turn {state: accepted, " +
-			"actor}, under a bearer credential, the session naming itself in actor: a cookie caller and another " +
+		Description: "The attempt's session records that it took the message as its user's own turn, " +
+			"under a bearer credential, the session naming itself in actor: a cookie caller and another " +
 			"session's attempt are 403 ACCEPT_FORBIDDEN. One compare-and-set: only a direct message to " +
 			"that session, on no issue, neither a broadcast's copy nor a reply in a broadcast's thread, in a thread whose " +
 			"root targets it (409 ACCEPT_NOT_DIRECT), that a person wrote (409 ACCEPT_NOT_WRITTEN_BY_PERSON) themselves, " +

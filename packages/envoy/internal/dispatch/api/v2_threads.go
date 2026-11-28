@@ -6,12 +6,6 @@ package api
 // issue's comments, messages and handoffs, a session's conversations and the broadcasts, each an
 // envelope; the state of a comment and of a message's delivery attempt, each a PUT of a body
 // keyed by state; a session's replies to its deliveries as collections (J21); and the creates.
-// Every write runs the work its /api/v1 route runs (writeComment, editCommentAs, deleteCommentAs,
-// reopenCommentAs, commentActionAs, retryCommentMention, answerCommentDelivery,
-// postIssueMessage, editMessageAs, deleteMessageAs, sendAgentMessage, retryMessageDelivery,
-// acceptDeliveryAs, answerMessageDelivery, sendBroadcast, recordHandoffInput), and every read of a
-// post's corrections the read its /api/v1 history runs (postHistory), each path object checked
-// first and answered with its own 404, and a {session_id} keeps the answer /api/v1 gives it (R7).
 
 import (
 	"context"
@@ -124,16 +118,16 @@ var correctionPosition = positionField{Field: "edited_at,id", Type: positionTime
 
 // postCorrectionsText is what the descriptions of a comment's and a message's corrections say
 // alike: the position, the order, the bounds and the refusals of a position.
-var postCorrectionsText = fmt.Sprintf("Each item is {id, body, edited_by, edited_at}. Position: edited_at,id, "+
+var postCorrectionsText = fmt.Sprintf("Position: edited_at,id, "+
 	"each bound <RFC3339 time>,<id>, the edited_at and id of an item a page answered, the id breaking a tie "+
 	"between two corrections written at one time. before keeps the items written before that item and after "+
 	"those written after it, both together a window; the items come newest first, and oldest first from an "+
-	"after. limit 1 to %d (default %d) and offset; {deleted_at, deleted_by, items, total, limit, offset}, total "+
+	"after. limit 1 to %d (default %d) and offset; total "+
 	"the exact count of the items the window keeps. An after or a before that is no time and id, and an after "+
 	"above the newest item, are 400 POSITION_INVALID naming the parameter and edited_at,id.",
 	contracts.PostHistoryPageLimit, contracts.PostHistoryPageLimit)
 
-// messageThreadText is what every description of a route answering message threads says of the
+// messageThreadText is what the descriptions of a route answering message threads say of the
 // row it answers.
 const messageThreadText = "Each thread is one row: its root message's own fields at top level, with the root's delivery " +
 	"attempts in deliveries, and replies, every message replying to it, oldest first, each with its own attempts."
@@ -154,7 +148,7 @@ type commentReadV2Query struct {
 // commentReadV2 is GET /api/v2/comments/{id}'s answer (the route map's J4): the comment's own
 // fields at top level, as GET /api/v1/comments/{id} answers them under comment, its replies beside
 // them, and its blocks with include=blocks, which GET /api/v1/comments/{id}/blocks answered. It is
-// a type of its own, so no /api/v1 shape's tags change (dispatch://INFRA-4071/spec R3).
+// a type of its own (dispatch://INFRA-4071/spec R3).
 type commentReadV2 struct {
 	shapedComment
 	Replies []shapedComment `json:"replies"`
@@ -187,10 +181,10 @@ type messageReadV2Query struct {
 	Include []string `query:"include,comma" enum:"blocks"`
 }
 
-// messageThreadV2 is one conversation as every /api/v2 read of messages answers it (the route
+// messageThreadV2 is one conversation as /api/v2 reads of messages answer it (the route
 // map's J4): the root message's own fields at top level, with its delivery attempts, and every
 // message replying to it beside them. GET /api/v1's messageRead nests the root under message; this
-// is a type of its own, so no /api/v1 shape's tags change (dispatch://INFRA-4071/spec R3).
+// is a type of its own (dispatch://INFRA-4071/spec R3).
 type messageThreadV2 struct {
 	shapedMessage
 	Replies []shapedMessage `json:"replies"`
@@ -230,7 +224,7 @@ type postCorrectionV2 struct {
 
 // postCorrectionsV2 is the body a post's corrections answer: the envelope of the bodies its edits
 // and its delete replaced (postHistoryRead's entries), with the delete mark the post carries beside
-// it, as every read of the post carries it.
+// it.
 type postCorrectionsV2 struct {
 	DeletedAt *time.Time   `json:"deleted_at"`
 	DeletedBy *model.Actor `json:"deleted_by"`
@@ -277,8 +271,8 @@ type broadcastsV2Query struct {
 }
 
 // createBroadcastV2Input is POST /api/v2/broadcasts's body. The idempotency_key member
-// createBroadcastInput refuses by name is no member here: no client of /api/v2 predates the
-// Idempotency-Key header, so a body naming it is a member the route does not declare, ignored as
+// createBroadcastInput refuses by name is no member here:
+// a body naming it is a member the route does not declare, ignored as
 // every such member is (R4).
 type createBroadcastV2Input struct {
 	Body       string   `json:"body" required:"true"`
@@ -821,8 +815,7 @@ func (s *server) createMessageDeliveryV2(w http.ResponseWriter, r *http.Request)
 // putDeliveryStateV2 answers PUT /api/v2/messages/{id}/deliveries/{attempt}/state: the accept POST
 // /api/v1/messages/{id}/deliveries/{attempt}/accept makes (acceptDeliveryAs), once the no-op rule
 // of dispatch://INFRA-4071/spec R8 has found the body is a change. The attempt already accepted as
-// the same session answers the attempt and writes nothing (putChangesNothing); every other accept
-// of an accepted message is the accept's own 409 ACCEPT_ALREADY_ACCEPTED or 403 ACCEPT_FORBIDDEN.
+// the same session answers the attempt and writes nothing (putChangesNothing).
 func (s *server) putDeliveryStateV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) ||
 		!requireBearerCaller(w, r, apicode.AcceptForbidden, "accept requires an agent bearer token") {
@@ -897,7 +890,7 @@ func (s *server) replyMessageV2(w http.ResponseWriter, r *http.Request) {
 }
 
 // listIssueMessagesV2 answers GET /api/v2/issues/{key}/messages: one page of the threads GET
-// /api/v1/issues/{key}/messages lists, the roots read by the one statement both versions run
+// /api/v1/issues/{key}/messages lists, the roots read by the statement both versions run
 // (issueRootMessages) and only the page's threads hydrated.
 func (s *server) listIssueMessagesV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {

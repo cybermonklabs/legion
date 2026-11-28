@@ -3,16 +3,16 @@ package api
 // v2_credentials.go is the credential pages' routes of /api/v2 (R1 of dispatch://INFRA-4071/spec):
 // the credential requests waiting on the caller and the state route their approve, deny and
 // dismiss become, the machine-login lookup, the grants and the machine logins the caller
-// may revoke, and the caller's own sign-ins, each a relay to the secrets broker as its /api/v1
-// route is (credential_requests.go). Nine things change. A broker list, which the broker does
+// may revoke, and the caller's own sign-ins, each a relay to the secrets broker.
+// A broker list, which the broker does
 // not page, is sliced by Dispatch into the envelope. A revoke is a DELETE (the route map's J5),
-// answering 204, or 200 {tokens_ended} for a sign-in. A refusal the broker answers is named as
-// every /api/v2 refusal is, under the code the route declares for it, with the broker's message
+// answering 204, or 200 tokens_ended for a sign-in. A refusal the broker answers is named
+// under the code the route declares for it, with the broker's message
 // and the members the broker's refusal carries beside it (brokerRefusalV2), where /api/v1 relays
 // the broker's bytes: the broker's own code at the broker's own status, but its refusals of
 // Dispatch's own ServiceAccount token at 502, and its RATE_LIMITED, which spends the bucket of the
-// address Dispatch calls from before any token is verified, at 503, since none of them is the
-// caller's fault, and a code the route does not declare as 502 AGENT_SECRETS_REFUSAL_UNDECLARED
+// address Dispatch calls from before any token is verified, at 503,
+// and a code the route does not declare as 502 AGENT_SECRETS_REFUSAL_UNDECLARED
 // (relayBrokerRefusalV2, R7). An id the broker holds no record of answers the broker's own 404
 // under one code of its object (R7). A decision whose code reads its record already in the state
 // sent, from a caller the broker would let decide it, is the no-op of R8: 200 with that record,
@@ -20,11 +20,10 @@ package api
 // denied is relayed, and the broker's 409 RECORD_TERMINAL is answered as that no-op, 200 with the
 // login as the lookup read it (putCredentialRequestStateV2). Any other decision that names a code
 // is answered with the record its code reads once the broker decided, not the broker's decision
-// answer. A decision relays the code alone, where /api/v1 relays a Dispatch sign-in's scopes on an
+// answer. A decision relays the code, where /api/v1 relays a Dispatch sign-in's scopes on an
 // approval too (decisionFor), so the broker refuses a sign-in's approval here 400 SCOPES_REQUIRED.
 // And the requests waiting on the caller are 404 FEATURE_OFF on a Dispatch with no broker, where
-// /api/v1 answers null (listCredentialRequestsV2). Every other answer of the broker is relayed
-// verbatim, as /api/v1 relays it.
+// /api/v1 answers null (listCredentialRequestsV2).
 
 import (
 	"cmp"
@@ -42,7 +41,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// The refusals of the broker's ids a credential route's path names (R7), and of every
+// The refusals of the broker's ids a credential route's path names (R7), and of a
 // credential route's relay to the secrets broker (brokerRefusals).
 var (
 	credentialRequestMissingRefusal = apicode.Refusal{Condition: apicode.CredentialRequestMissing, Code: apicode.CredentialRequestNotFound}
@@ -106,8 +105,8 @@ type brokerAccountRefusal struct {
 }
 
 // brokerAccountRefusals are the refusals the broker answers Dispatch's own call with before the
-// route runs, on every broker route a credential handler calls, each of which takes accountAuth
-// (the broker's route table), so every call declares them: RATE_LIMITED, which spends the bucket
+// route runs, on every broker route a credential handler calls,
+// so every call declares them: RATE_LIMITED, which spends the bucket
 // of the address Dispatch calls from before any token is verified, and the refusals of Dispatch's
 // own ServiceAccount token.
 var brokerAccountRefusals = []brokerAccountRefusal{
@@ -165,8 +164,7 @@ func (call brokerCall) without(code apicode.Code) brokerCall {
 	return call
 }
 
-// The calls the credential handlers make of the secrets broker, each named for the cipher.Client
-// method that makes it.
+// The calls the credential handlers make of the secrets broker.
 var (
 	// brokerGrantsCall is Client.Grants.
 	brokerGrantsCall = brokerCall{
@@ -298,30 +296,29 @@ func brokerRefusalAnswers(calls ...brokerCall) []routeAnswer {
 	return answers
 }
 
-// brokerRelayText is what every credential route says of the broker's answers.
+// brokerRelayText is what a credential route says of the broker's answers.
 const brokerRelayText = "404 FEATURE_OFF without a configured secrets broker, 503 AGENT_SECRETS_UNAVAILABLE when it " +
 	"cannot be reached, 500 AGENT_SECRETS_ACCOUNT_TOKEN_UNREADABLE when Dispatch cannot read its own ServiceAccount " +
 	"token for it, and every other refusal the broker answers under its own code, each listed in x-refusal-codes, " +
 	"with its message and, for a 4xx refusal of the broker's, its answer_id: at the broker's status, but its " +
-	"refusals of Dispatch's own ServiceAccount token (ACCOUNT_LACKS_POWER, ACCOUNT_NOT_LISTED, ACCOUNT_TOKENS_OFF, " +
-	"ACCOUNT_TOKEN_EXPIRED, ACCOUNT_TOKEN_INVALID, ACCOUNT_TOKEN_TOO_LONG_LIVED) at 502 and its RATE_LIMITED at 503 " +
+	"refusals of Dispatch's own ServiceAccount token " +
+	"at 502 and its RATE_LIMITED at 503 " +
 	"with the broker's Retry-After, since the broker refused Dispatch rather than the caller; a refusal under a " +
 	"code or at a status that is not listed is 502 AGENT_SECRETS_REFUSAL_UNDECLARED, naming the broker's status, " +
 	"code and message"
 
-// brokerPageText is what every credential list says of its page: the broker does not page, so
+// brokerPageText is what a credential list says of its page: the broker does not page, so
 // Dispatch slices what it answers.
-const brokerPageText = "limit 1 to 200 (default 50) and offset over what the broker answers, which Dispatch slices; " +
-	"{items, total, limit, offset}"
+const brokerPageText = "limit 1 to 200 (default 50) and offset over what the broker answers, which Dispatch slices"
 
-// brokerListV2Query is the query of every credential list: one page of what the broker answers.
+// brokerListV2Query is the query of a credential list: one page of what the broker answers.
 type brokerListV2Query struct {
 	pageQuery
 }
 
 // credentialRequestStateV2Input is PUT /api/v2/credential-requests/{id}/state's body of a decision,
-// either arm: the state the caller decides the request into and the machine login's typed code,
-// the one member of the browser's body this route relays. decisionFor under /api/v1 relays it and,
+// either arm: the state the caller decides the request into and the machine login's typed code.
+// decisionFor under /api/v1 relays it and,
 // on an approval, a Dispatch sign-in's scopes, which this route does not take, so the broker
 // refuses a sign-in's approval here 400 SCOPES_REQUIRED.
 type credentialRequestStateV2Input struct {
@@ -329,7 +326,7 @@ type credentialRequestStateV2Input struct {
 	Code  *string `json:"code"`
 }
 
-// credentialRequestDismissV2Input is the same route's body of a dismissal: the state alone, as
+// credentialRequestDismissV2Input is the same route's body of a dismissal: the state, as
 // POST /api/v1/credential-requests/{id}/dismiss reads nothing of its body. The approver is the
 // caller.
 type credentialRequestDismissV2Input struct {
@@ -451,8 +448,8 @@ func (s *server) revokeCredentialGrantV2(w http.ResponseWriter, r *http.Request)
 }
 
 // listCredentialRequestsV2 answers GET /api/v2/credential-requests: one page of the requests GET
-// /api/v1/credential-requests?approver=me relays. A Dispatch with no broker is 404 FEATURE_OFF, as
-// every other credential route but the capabilities read answers it, where /api/v1 answers null:
+// /api/v1/credential-requests?approver=me relays. A Dispatch with no broker is 404 FEATURE_OFF,
+// where /api/v1 answers null:
 // an empty page would read as nothing waiting, and a client stops asking only on the refusal.
 func (s *server) listCredentialRequestsV2(w http.ResponseWriter, r *http.Request) {
 	actor, ok := s.actingPerson(w, r)
@@ -473,11 +470,11 @@ func (s *server) listCredentialRequestsV2(w http.ResponseWriter, r *http.Request
 // and the dismissal POST /api/v1/credential-requests/{id}/dismiss relays (dismissCredentialRequestV2).
 //
 // The no-op rule of dispatch://INFRA-4071/spec R8 is the broker's request already in that state,
-// sent by a caller the broker would let decide it: a machine login's typed code is the only thing
-// that selects its record, so the record the code reads (Client.MachineLookup) is held to the
+// sent by a caller the broker would let decide it: a machine login's typed code
+// selects its record, so the record the code reads (Client.MachineLookup) is held to the
 // path's id, the state sent and the caller as one who may decide it (recordSetter) before anything
 // is relayed, and a PUT that would change nothing answers that record and relays no decision. A
-// deny of a service's login is the one decision whose caller Dispatch cannot judge: the broker
+// deny of a service's login is a decision whose caller Dispatch cannot judge: the broker
 // refuses it to a person Dispatch calls a restricted member, a member kind it asks for, and checks
 // that before it checks the record's state (machine.Service.ApplyDecision). So such a deny is
 // relayed, and where the code read the login already denied, the broker's 409 RECORD_TERMINAL,
@@ -623,11 +620,11 @@ func lookupMachineRecord(ctx context.Context, client *cipher.Client, code string
 // dispatch://INFRA-4071/spec R8 compares the caller with, login its canonical login: the caller
 // where the broker would let it decide stored, and otherwise a setter nobody matches. The broker's
 // rule over the record's kind, approver and service decides it (record.MayDecide), so for a
-// machine login, the one record this route reads, the no-op admits exactly the callers the
+// machine login, the one record this route reads, the no-op admits the callers the
 // decision it stands in for admits, a deny of a service's login aside, which
 // putCredentialRequestStateV2 leaves to the broker: anyone signed in for a service's machine
 // login, whatever approver it stored; otherwise the one person the approver names, so a person's
-// machine login whose approver is `anyone`, which only an older broker opened, admits nobody, and
+// machine login whose approver is `anyone`, which an older broker opened, admits nobody, and
 // its decision is relayed for the broker to refuse. MayDecide also admits anyone for a request
 // for a shared human-tier secret (the approver `anyone`), where since #4848 the broker refuses a
 // person Dispatch calls a restricted member; no such record reaches this rule, since the code's

@@ -1272,7 +1272,7 @@ var resolvedP0Requests = map[string]func(t *testing.T, rig *legionStatusRig){
 			rig.requireResolvedStatesKept(t, seed.issueNames, before)
 		})
 	},
-	// The two /api/v2 issue writes run the /api/v1 routes' work (createIssueFrom, writeIssue), so
+	// The /api/v2 issue writes run the /api/v1 routes' work (createIssueFrom, writeIssue), so
 	// the same rows reach them, under the same token, at their /api/v2 paths.
 	"POST /api/v2/issues": func(t *testing.T, rig *legionStatusRig) {
 		t.Helper()

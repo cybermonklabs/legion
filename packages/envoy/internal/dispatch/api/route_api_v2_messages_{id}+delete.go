@@ -10,7 +10,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodDelete, Pattern: "/messages/{id}", Auth: authAny, Versions: onlyV2,
-		Description: "Delete an issue message {actor?}: its author alone (403 NOT_AUTHOR). A session names itself in " +
+		Description: "Delete an issue message: its author alone (403 NOT_AUTHOR). A session names itself in " +
 			"actor where its credential proves none; a person's own credential - a browser cookie, or a personal token " +
 			"holding the person scope - is that person and names nothing. The message keeps its row and its place in " +
 			"its thread, and every read of it gives deleted_at and deleted_by and no body; the body it held is kept, " +

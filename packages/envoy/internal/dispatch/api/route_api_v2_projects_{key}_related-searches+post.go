@@ -13,7 +13,7 @@ var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPost, Pattern: "/projects/{key}/related-searches", Auth: authAny, Versions: onlyV2,
 		Description: fmt.Sprintf("Run the related-item check an issue create runs over a title and a text as long "+
-			"as an issue's spec {title?, text?, exclude_issue?, exclude_issues?, keywords_only?} (checked as the title, a "+
+			"as an issue's spec (checked as the title, a "+
 			"newline and the text; either alone is enough), writing nothing - no issue, ask, suggestion or "+
 			"related_checks record - and waiting at most 5 seconds. A title over %d characters is 400 CAP_EXCEEDED, "+
 			"and the text is held to the body's 1 MiB bound. exclude_issue leaves that issue of the project and "+
@@ -26,7 +26,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"check searched by meaning (never with keywords_only true, nor where it fell back to keywords): at most 2 "+
 			"answered question asks of other projects, each with its ask state, its answer and the project it stands in, "+
 			"ranked by meaning alone and offered with no claim that they answer the question. 404 PROJECT_NOT_FOUND for "+
-			"a project that does not exist. It answers for both forms of /api/v1/projects/{key}/related, so the Link of "+
+			"a project that does not exist. It answers for the forms of /api/v1/projects/{key}/related, so the Link of "+
 			"that route's GET names this POST: the GET's query fields go in this route's JSON body.",
 			contracts.IssueTitleMax, relatedExcludeLimit),
 		Handler:  s.postRelatedSearchV2,

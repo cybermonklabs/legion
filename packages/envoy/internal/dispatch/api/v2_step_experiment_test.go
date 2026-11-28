@@ -1,7 +1,7 @@
 package api
 
-// v2_step_experiment_test.go holds what #5014 gave the /api/v1 step records to their /api/v2
-// successors: the experiment write, PUT /api/v2/issues/{key}/steps/{id}/experiment, and the
+// v2_step_experiment_test.go holds
+// the experiment write, PUT /api/v2/issues/{key}/steps/{id}/experiment, and the
 // experiment and the variant GET /api/v2/issues/{key}/steps answers on each run and GET
 // /api/v2/projects/{key}/plans on each finished issue. The route tour draws the write's refusals
 // too (tourRefusals).
@@ -23,7 +23,7 @@ import (
 // /api/v2 step write made, the pair is what GET /api/v2/issues/{key}/steps answers on the run and,
 // once the issue is closed, what GET /api/v2/projects/{key}/plans answers on the issue, as the
 // /api/v1 reads answer them. The same pair sent again answers the record, and a second variant
-// leaves the first. Each refusal the write answers is one its row declares, and it answers every
+// leaves the first. The write answers every
 // refusal its row declares: an undeclared query key, an issue that does not exist, a body naming
 // neither, one naming the variant alone and a name outside the daemon's rule, a writer other than
 // the issue's daemon, a run of another issue, and a pair with no identity sent to an id no record

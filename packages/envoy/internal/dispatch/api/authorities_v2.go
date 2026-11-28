@@ -7,7 +7,7 @@ package api
 // gateV2Authorities refuses a request whose credential lacks it before the handler runs, so the
 // table, not a handler, says who may do what.
 //
-// Each route declares its rules on its own row, each one authorityRule. A state is a value of the
+// A route declares its rules on its own row, each one authorityRule. A state is a value of the
 // body member `state`, a field a body member's presence, a query value a value of a query key:
 //
 //	Authorities: []authorityRule{
@@ -26,7 +26,7 @@ package api
 // passes whatever session the credential proved. Where the path names a session only for one kind
 // of object, or the body names several, the body's type names them (sessionAddressing), and this
 // gate holds each to the session the caller's credential proved whatever OAuth scopes the row
-// declares (refusesSessionOtherThanProved). Two rows declare such a body: PATCH
+// declares (refusesSessionOtherThanProved). Rows declare such a body: PATCH
 // /api/v2/me/marks/{kind}/{id}, whose {id} is a session when {kind} is `agent`, and PATCH
 // /api/v2/me/marks, whose `agent` items each name one. Both need the person scope, and a broker
 // token of one session that holds it marks, through that path or those items, that session's
@@ -107,8 +107,8 @@ func (s *server) gateV2Authorities(route apiRoute, handler http.HandlerFunc) htt
 			return
 		}
 		// The caller is resolved once a request, at the first rule that holds, and carried on the
-		// request as the route's scope gate carries it (gateRouteScopes), so a second rule, every
-		// layer behind this one and the handler read it rather than look a token up again.
+		// request as the route's scope gate carries it (gateRouteScopes), so a second rule, the
+		// layers behind this one and the handler read it rather than look a token up again.
 		resolved := false
 		for _, rule := range rules {
 			if !rule.holdsFor(decoded) {

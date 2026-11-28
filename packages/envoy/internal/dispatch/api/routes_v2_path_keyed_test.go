@@ -12,7 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
-// TestEveryPathKeyedBehaviourHoldsOnV2 runs, through its /api/v2 route, each behaviour server code
+// TestEveryPathKeyedBehaviourHoldsOnV2 runs, through its /api/v2 route, a behaviour server code
 // once keyed on a /api/v1 route path (R10 of dispatch://INFRA-4071/spec), where no test of a route
 // group already proves it. Those that one does:
 //
@@ -87,7 +87,7 @@ func TestEveryPathKeyedBehaviourHoldsOnV2(t *testing.T) {
 			resolver, method, path string
 			body                   any
 		}
-		// One write of each object a /api/v2 row's ProjectOf resolves its project from, each
+		// One write of an object a /api/v2 row's ProjectOf resolves its project from, each
 		// pointed at an object of issue's project, which is not the token's.
 		writesOf := func(issue tourIssue) []write {
 			project := tour.projectOf(t, issue)
@@ -104,7 +104,7 @@ func TestEveryPathKeyedBehaviourHoldsOnV2(t *testing.T) {
 			}
 		}
 
-		// A credential that names one project writes every public project's objects, as one that
+		// A credential that names one project writes a public project's objects, as one that
 		// names none does (#4682, project_scope.go). The check fails closed on a target it resolves
 		// to no project, so an answer that is not PROJECT_SCOPE is the check having resolved the
 		// object to its public project and passed the write to the handler.
@@ -117,7 +117,7 @@ func TestEveryPathKeyedBehaviourHoldsOnV2(t *testing.T) {
 			}
 		}
 
-		// The one exception is a private project the credential does not name: its object is
+		// The exception is a private project the credential does not name: its object is
 		// answered as a target that resolves to no project, naming the token's project alone, so
 		// the answer says nothing of what the private project holds. The objects are made while
 		// the project is public, then it is made private.

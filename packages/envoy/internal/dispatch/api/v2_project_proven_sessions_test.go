@@ -12,7 +12,7 @@ import (
 // A project's proven-sessions setting on /api/v2 is the proven_sessions member of PATCH
 // /api/v2/projects/{key} (R1.7: a field of an item is a member of its PATCH): true is the write PUT
 // /api/v1/projects/{key}/proven-sessions makes and false the one its DELETE makes
-// (writeProjectProvenSessions), and every /api/v2 read of a project row answers it.
+// (writeProjectProvenSessions), and /api/v2 reads of a project row answer it.
 
 // v2ListedProvenSessions is project's proven_sessions as GET /api/v2/projects lists it.
 func v2ListedProvenSessions(t *testing.T, handler http.Handler, project string) bool {

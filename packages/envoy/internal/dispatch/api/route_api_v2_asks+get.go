@@ -12,7 +12,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Description: "The asks of every project, filtered; with no filter, every open ask of every project the caller reads, " +
 			"whoever it waits on. state=open (the default; an open ask on an open issue or a project document), answered, " +
 			"resolved or all. project=<key>, repeatable, keeps those projects' asks. waiting_on=me (the person scope) or " +
-			"<email> keeps the asks waiting on that person, resolved as each ask is read in three steps: the person the " +
+			"<email> keeps the asks waiting on that person, resolved as each ask is read: the person the " +
 			"question was handed to, then the issue's assignee, then the project's default assignee (an email nobody has " +
 			"signed in with is 400 ASSIGNEE_NOT_ALLOWED), and waiting_on=none the asks no step names anybody for. " +
 			"author_session=<session> keeps one session's own asks. " +
@@ -24,9 +24,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"no document is 404 NOT_FOUND and a prefix two sources carry 409 ID_AMBIGUOUS (any other source is 400 " +
 			"INVALID_QUERY). " + askRowText + " sort=priority (the default: the issue's priority, unset last, then whose " +
 			"turn it is, the person's before the agent's, then the latest activity, newest first) or created_at (oldest " +
-			"first), each reversed after a -. " + includedPageLimitText(v2AskList, askListV2Query{}) + " {items, total, limit, offset, count, " +
-			"waiting_on_human, waiting_on_agent, as_of}: count the rows the filters keep, as total does (under source=, " +
-			"one per question block, so an ask two blocks hold counts twice), the two waiting_on counts the rows among " +
+			"first), each reversed after a -. " + includedPageLimitText(v2AskList, askListV2Query{}) + " " +
+			"count the rows the filters keep, as total does (under source=, " +
+			"one per question block, so an ask two blocks hold counts twice), the waiting_on counts the rows among " +
 			"them whose state is open by whose turn it is (under state=open, the open asks on open " +
 			"issues and project documents; under another state, every ask of state open it keeps, one on a closed issue " +
 			"among them), and as_of the database time the read was made at.",

@@ -609,8 +609,8 @@ type DispatchArgs struct {
 
 	// ApiV1End is the instant Dispatch's /api/v1 ends, an RFC 3339 time such as
 	// 2027-01-01T00:00:00Z: DISPATCH_API_V1_END on the envoy-dispatch container alone, as
-	// written. While it is ahead every /api/v1 answer carries a Sunset header naming it; once it
-	// has passed every /api/v1 path answers 410 API_V1_ENDED, pointing to GET /api/v2. A value
+	// written. While it is ahead a /api/v1 answer carries a Sunset header naming it; once it
+	// has passed a /api/v1 path answers 410 API_V1_ENDED, pointing to GET /api/v2. A value
 	// Dispatch could not parse is refused here, since Dispatch refuses it at boot. Unset, nothing
 	// is rendered and /api/v1 has no end. An input of its own, so a deployment arms the end with
 	// an envoy-infra release and no Dispatch one.

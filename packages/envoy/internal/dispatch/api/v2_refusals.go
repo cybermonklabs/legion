@@ -1,8 +1,8 @@
 package api
 
-// v2_refusals.go is the refusals that the /api/v2 rows of more than one group declare, each a
+// v2_refusals.go is the refusals, each a
 // condition and its one code (dispatch://INFRA-4071/spec R7), and the families of them that one
-// shared write answers, which every row whose handler runs that write declares through one helper.
+// shared write answers.
 
 import (
 	"net/http"
@@ -64,7 +64,7 @@ var (
 // projectDocumentRefusals are the refusals of a route of a project document's comments, asks,
 // events or subscribers, after more, the route's own: a document its {id} names that does not
 // exist, an issue's document and a file of an agent's conversation, which documentOwnerFromRequest
-// answers on every such route.
+// answers.
 func projectDocumentRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	return append(more, documentMissingRefusal, documentOfIssueRefusal, documentOfConversationRefusal)
 }
@@ -81,10 +81,9 @@ var (
 )
 
 // documentRefusals are the refusals of a route that opens or reads a document through the
-// document service and passes its error on to writeHandlerError, after more, the route's own: the
-// four of a document the service could not serve. Every such row declares them through this
-// helper, so none leaves one out, but the rebuild (POST /api/v2/artifacts/{id}/rebuilds), which
-// lists two of the four itself: it repairs a history that does not load and parses its source
+// document service and passes its error on to writeHandlerError, after more, the route's own.
+// The rebuild (POST /api/v2/artifacts/{id}/rebuilds)
+// repairs a history that does not load and parses its source
 // again, so neither a history that does not load nor a stored tree outside the schema is its
 // refusal. A route that reaches the service only through anchorBlock declares none, since
 // anchorBlock names the error in the answer's anchor_block_error and answers no refusal.
@@ -93,7 +92,7 @@ func documentRefusals(more ...apicode.Refusal) []apicode.Refusal {
 }
 
 // The refusals of what a write puts into a document, and of what it names there, that the
-// document service answers on more than one route.
+// document service answers.
 var (
 	markdownRefusedRefusal       = apicode.Refusal{Condition: apicode.MarkdownRefused, Code: apicode.InvalidMarkdown}
 	askBlockRefusedRefusal       = apicode.Refusal{Condition: apicode.AskBlockRefused, Code: apicode.InvalidAskBlock}
@@ -109,8 +108,8 @@ var (
 // part, after more, the route's own: markdown that is no Proof document or names a block it may
 // not, an ask block that does not read or an open one it changes, a check block breaking a rule
 // of a check CI proves, and a document past its size bound. POST /api/v2/issues, which seeds its
-// spec straight into the store, the rebuild, which lists two of documentRefusals' four itself,
-// and the two markdown round trips, which write no document, declare them through this helper
+// spec straight into the store, the rebuild,
+// and the markdown round trips, which write no document, declare them through this helper
 // and not documentContentRefusals; the edit route declares its own, since it answers a markdown
 // refusal as INVALID_OP.
 func markdownWriteRefusals(more ...apicode.Refusal) []apicode.Refusal {
@@ -119,7 +118,7 @@ func markdownWriteRefusals(more ...apicode.Refusal) []apicode.Refusal {
 
 // documentContentRefusals are the refusals of markdown a write puts into a document through the
 // document service (an upload, an accepted suggestion), after more, the route's own: those of the
-// markdown (markdownWriteRefusals), with the four of a document the service could not serve.
+// markdown (markdownWriteRefusals).
 func documentContentRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	return documentRefusals(markdownWriteRefusals(more...)...)
 }
@@ -127,7 +126,7 @@ func documentContentRefusals(more ...apicode.Refusal) []apicode.Refusal {
 // anchorRefusals are the refusals of the anchor a comment or an ask writes on a document
 // (resolveAnchor), after more, the route's own: a quote the document does not hold or holds in
 // several places, a mark_id it does not hold when the wait ends, and marks past the document's
-// size bound, with the four of a document the service could not serve. The ambiguous quote's body
+// size bound. The ambiguous quote's body
 // is anchorRefusalAnswers'.
 func anchorRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	return documentRefusals(append(more, targetMissingRefusal, quoteAmbiguousRefusal, documentPastSizeBoundRefusal,

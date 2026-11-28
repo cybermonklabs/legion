@@ -832,7 +832,7 @@ export const DISPATCH_TOOL_DEADLINE_MS = 60_000;
 
 /**
  * The `User-Agent` of a client made with no program named (a test, an operator script):
- * `dispatch-client/` and this package's version. Each Legion entry point names itself instead
+ * `dispatch-client/` and this package's version. A Legion entry point names itself instead
  * (`DispatchClient`'s `userAgent`), as `<program>/<release>`, so Dispatch's access log can tell
  * its callers apart.
  */
@@ -1013,9 +1013,8 @@ class WriteAttemptSilent extends Error {
 
 /**
  * The first clause of the `DispatchWriteUnsettledError` of a write that got no answer, by the
- * `event` that ended it: the one place each ending's words are chosen, for a keyed write
- * (`#endWrite`) and for one of `#send`'s (`#sendOnce`, before its answer came or while its body was
- * read) alike. `last` is the failure the write ended on. A body that broke off is `last`'s own
+ * `event` that ended it.
+ * `last` is the failure the write ended on. A body that broke off is `last`'s own
  * message, which names the request (`bodyInterruption`). A transport failure after the attempt went
  * out names the request and the failure's own message, which for `DispatchUnreachableError` names
  * the server, the failure's class and the advice for a moved URL.
@@ -1343,7 +1342,7 @@ function stoppedEvent(
 
 /**
  * The table's event for an attempt whose answer's headers came and whose body did not, whole, and
- * what ended it, a keyed write's attempt (`#sendWrite`) and one of `#send`'s (`#sendOnce`) alike:
+ * what ended it:
  * the request reached whatever answered, and whether the write ran was the body's to say. A
  * deadline or a stop that ended the read is that stop (`stoppedEvent`), with the read's own error;
  * any other failure is the body breaking off (`body-broken`), an error naming `request`, the
@@ -1443,7 +1442,7 @@ const GATEWAY_PAGE = "which looks like a proxy or gateway page rather than Dispa
  * (`rowStores` of its `WriteCall.row`). A status that cannot clear answers the same request the
  * same way. One that can (`gatewayClears`) may clear for a read, and for a 2xx, which reaches here
  * only for a read, a PUT or a DELETE, none of which writes twice: a keyed write's 2xx is the write
- * table's (`#endWrite` and `#writePayload` read it), and `#route` gives every 2xx's body that is
+ * table's, and `#route` gives every 2xx's body that is
  * not Dispatch's JSON back as it came, or refuses one that holds a credential it presented
  * (`DispatchCredentialEchoError`), so the 2xx of `sendRoute`'s write never reaches here. A write
  * answered so may already have taken effect only when the request may have reached Dispatch
@@ -1737,7 +1736,7 @@ export interface DispatchClientOptions {
  * no route (`#noRoute`, which `#route` does not use) or as below; every other POST or PATCH goes
  * through `#sendWrite`, under one `Idempotency-Key`, on `writeRetry`'s pacing, and a person's
  * review through Cipher's proxy is such a write too, presenting the approve placeholder in the
- * credential's place on every attempt (`reviewArtifact`, `#throughProxy`). In both, a request
+ * credential's place on every attempt (`reviewArtifact`, `#throughProxy`). A request
  * whose broker token Dispatch says is no longer live is sent once more with a token traded
  * afresh.
  *
@@ -3710,7 +3709,7 @@ export class DispatchClient {
    * (`tokenNotChecked`), which did nothing; no answer once the request went out (`#sendOnce`),
    * where its transport failed after it went out or the call's deadline ended it in flight; and an
    * answer whose body broke off after its status came, or whose body the deadline ended, since
-   * `#sendOnce` reads a write's body whole and the request reached whatever answered. Two endings
+   * `#sendOnce` reads a write's body whole and the request reached whatever answered. Endings
    * with no definitive answer are thrown as they are: the caller's own stop in flight, before the
    * answer or during its body, and a transport failure that reached no server (`reachedNothing`,
    * or a CONNECT the airlock proxy refused, `AirlockTunnelRefusedError`). A gateway's 5xx or 408
@@ -3807,8 +3806,8 @@ export class DispatchClient {
       );
     }
     // A read's body is its caller's to read, a file version's bytes among them. A status that
-    // carries no body has none to read, and one outside 200 to 599, which only something in
-    // Dispatch's place sends, cannot be carried by a `Response` made here, so it is handed on as it
+    // carries no body has none to read, and one outside 200 to 599
+    // cannot be carried by a `Response` made here, so it is handed on as it
     // came.
     const { status, statusText, headers: answerHeaders } = answer;
     if (method === "GET" || NULL_BODY_STATUSES.has(status) || status < 200 || status > 599) {

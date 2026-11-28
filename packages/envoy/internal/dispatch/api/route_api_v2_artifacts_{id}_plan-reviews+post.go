@@ -10,7 +10,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPost, Pattern: "/artifacts/{id}/plan-reviews", Auth: authAny, Versions: onlyV2,
-		Description: "Record a plan review's approval of a plan version {version, actor?}, any authenticated caller, on " +
+		Description: "Record a plan review's approval of a plan version, any authenticated caller, on " +
 			"an issue's plan.md alone, and only while it is a document (409 NOT_PLAN_DOCUMENT otherwise; for a plan an " +
 			"upload stored as a file or an image, the refusal names its kind, and a Markdown upload under its name makes " +
 			"it a document): version is any settled version from 1 to the latest (400 INVALID_REVIEW otherwise). A plan " +

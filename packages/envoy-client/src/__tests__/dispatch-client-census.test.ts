@@ -6,7 +6,7 @@ import { bearerCredential } from "../bearer";
 import { DISPATCH_WRITE_RETRY, DispatchClient } from "../dispatch-http";
 import { CALLS, type ClientMethod, clientMethodNames } from "./dispatch-client-calls";
 
-// Every POST or PATCH the `dispatch` command makes carries one key, but the one `UNKEYED` names
+// Every POST or PATCH the `dispatch` command makes carries one key, but those `UNKEYED` names
 // with why, and every read, PUT or DELETE carries none, because every request DispatchClient makes
 // goes through its one request function. This drives every method of the class through a
 // recording fetch, so a method added later that reaches Dispatch any other way - its own fetch,

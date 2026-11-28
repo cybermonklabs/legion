@@ -35,12 +35,11 @@ const SCOPES = {
     "this credential acts as its person. A browser sign-in holds it, so does a personal token unless its owner took it away, and so does a token the secrets broker issued that acts for its person, a Dispatch sign-in's only where its person approved it.",
   approve:
     "beside `person`, this credential may do what settles work or controls a credential: a document review, keeping a decision, the answer of an ask of kind `approval`, a machine-login decision, a credential-grant, machine-login or sign-in revoke, and minting, changing or revoking a personal token. A browser sign-in holds it, and so does a personal token its owner gave it; of the tokens the secrets broker issues, only the approve-only token holds it, which no machine holds and which calls only the approve list's routes; and no credential holds `approve` without `person`.",
-  p0: "opens no route. It lets a write make work P0. A priority of 0 on `POST /api/v2/issues` and `PATCH /api/v2/issues/{key}`, and on the same two routes under `/api/v1`, needs it when the write makes the issue's own priority 0. An issue with no priority of its own takes the priority of the nearest issue above it that has one (`resolved_priority`). So a move under another parent (`parent` on `PATCH /api/v2/issues/{key}` and on `PATCH /api/v1/issues/{key}`) and a clear of the issue's own priority (`priority: null`) need `p0` where the issue, or an issue under it that takes its priority from it, goes from P1 to P3, or none, to P0. A new issue with no priority of its own under a parent that reads P0 needs `p0` too, unless the writer's session is the architect of that parent. A move that sets no parent needs no scope, and neither does `unlink_children` on `PATCH /api/v2/issues/{key}` or on `POST /api/v1/issues/{key}/status-change`: a detach makes no issue P0. Keeping P0, lowering it, priorities 1 to 3 and a move that leaves every priority as it was need no scope. A browser sign-in holds `p0`. A personal token holds it only where its maker gave it, and may hold it alone: no mint gives it by default. Of the tokens the secrets broker issues, only a Dispatch sign-in's holds `p0`, and only where its person ticked it on the machine-login page, which starts it unticked. No shared token or service-account token holds `p0`.",
+  p0: "opens no route. It lets a write make work P0. A priority of 0 on `POST /api/v2/issues` and `PATCH /api/v2/issues/{key}`, and on the same routes under `/api/v1`, needs it when the write makes the issue's own priority 0. An issue with no priority of its own takes the priority of the nearest issue above it that has one (`resolved_priority`). So a move under another parent (`parent` on `PATCH /api/v2/issues/{key}` and on `PATCH /api/v1/issues/{key}`) and a clear of the issue's own priority (`priority: null`) need `p0` where the issue, or an issue under it that takes its priority from it, goes from P1 to P3, or none, to P0. A new issue with no priority of its own under a parent that reads P0 needs `p0` too, unless the writer's session is the architect of that parent. A move that sets no parent needs no scope, and neither does `unlink_children` on `PATCH /api/v2/issues/{key}` or on `POST /api/v1/issues/{key}/status-change`: a detach makes no issue P0. Keeping P0, lowering it, priorities 1 to 3 and a move that leaves every priority as it was need no scope. A browser sign-in holds `p0`. A personal token holds it only where its maker gave it, and may hold it alone: no mint gives it by default. Of the tokens the secrets broker issues, only a Dispatch sign-in's holds `p0`, and only where its person ticked it on the machine-login page, which starts it unticked. No shared token or service-account token holds `p0`.",
 } satisfies Record<DispatchScope, string>;
 
 /** What a /api/v2 route serves, by its index entry's `kind` (`resourceKind` in the source,
- *  routes_versions.go). A route of the delivery pages or of a project's Legion board or daemon,
- *  which keeps its /api/v1 shape, names none. */
+ *  routes_versions.go). */
 const KINDS: Record<string, { label: string; meaning: string }> = {
   collection: {
     label: "a list",
@@ -55,8 +54,7 @@ const KINDS: Record<string, { label: string; meaning: string }> = {
   item: { label: "an item", meaning: "one item, at its list's path and its key." },
   singleton: {
     label: "a singleton",
-    meaning:
-      "one object with no key of its own: a setting, a project's own record, an issue's claim, the caller.",
+    meaning: "one object with no key of its own.",
   },
   state: {
     label: "a state",
@@ -70,8 +68,7 @@ const KINDS: Record<string, { label: string; meaning: string }> = {
   computation: { label: "a computation", meaning: "a computation that stores nothing." },
   bytes: {
     label: "bytes",
-    meaning:
-      "a read that answers bytes: a file's or a document's version, or the block schema's JSON.",
+    meaning: "a read that answers bytes.",
   },
   stream: { label: "a stream", meaning: "a read that answers server-sent events." },
 };
@@ -91,7 +88,7 @@ interface Route {
 }
 
 /** A route as GET /api/v2 lists it: every member present, the declarations a client reads to
- *  call it beside the five a /api/v1 route has (`routeIndexV2Entry` in the source). */
+ *  call it (`routeIndexV2Entry` in the source). */
 interface RouteV2 extends Route {
   scopes: string[];
   resource: string;
@@ -225,7 +222,7 @@ function callerSections(pastTime: string): string[] {
   ];
 }
 
-/** One route's heading, description and the lines every route has: who may call it, its scopes
+/** One route's heading, description and the lines a route has: who may call it, its scopes
  *  and its path parameters. */
 function routeLines(route: Route): string[] {
   const lines = [`### ${route.method} ${route.path}`, "", inline(route.description), ""];
@@ -293,8 +290,7 @@ function groupedRoutes<R extends Route>(routes: R[], extra: (route: R) => string
   return lines;
 }
 
-/** The paths of the routes that declare no kind: the rows another tree owns, which keep their
- *  /api/v1 shape at the same path under /api/v2 (the rows marked `OfINFRA979` in the source). */
+/** The paths of the routes that declare no kind. */
 function unboundPaths(routes: RouteV2[]): string {
   const paths = new Set(routes.filter((route) => route.kind === "").map((route) => route.path));
   return paths.size === 0 ? "" : codeList([...paths]);
@@ -305,9 +301,9 @@ function renderV2(routes: RouteV2[]): string {
   return [
     `Dispatch serves ${routes.length} routes under \`/api/v2\`, from ${V2_FIRST_RELEASE}. A running server lists the same table at \`GET /api/v2\`, which needs no credential. \`/api/v1\` is deprecated and ends on the date a deployment sets: [HTTP API v1](/legion/dispatch/reference/api-v1/) lists its routes and says how it ends.`,
     "",
-    "## What every route keeps",
+    "## What a route keeps",
     "",
-    "- A list answers `{items, total, limit, offset}`. A `limit` outside the route's bounds is refused `400 INVALID_LIMIT`, and an `offset` that is not a whole number of 0 or more `400 INVALID_OFFSET`. A list whose description names an `include` that renders each listed row takes at most 20 items, whatever its own bounds, when the request names that `include`. The global event log (`GET /api/v2/events`) and the caller's dismissed threads (`GET /api/v2/me/threads?state=dismissed`) answer `total: null`, since counting either costs more than its page; every other list answers an exact `total`.",
+    "- A list answers `{items, total, limit, offset}`. A `limit` outside the route's bounds is refused `400 INVALID_LIMIT`, and an `offset` that is not a whole number of 0 or more `400 INVALID_OFFSET`. A list whose description names an `include` that renders each listed row takes at most 20 items, whatever its own bounds, when the request names that `include`. The global event log (`GET /api/v2/events`) and the caller's dismissed threads (`GET /api/v2/me/threads?state=dismissed`) answer `total: null`, since counting either costs more than its page.",
     "- A log reads `after` and `before` in its one position field. An `after` past the log's last position, and a value not written as that field is, are refused `400 POSITION_INVALID`, naming the parameter and the field. `GET /api/v2/me/threads` reads them only with `state=dismissed`, and refuses them `400 INVALID_QUERY` in every other state.",
     "- A refusal holds `{code, error}`, and some codes add members beside them, such as the `candidates` of `409 TARGET_AMBIGUOUS`. Each code is one of one list the server declares, and one condition takes one code on every route.",
     "- A query key the route does not declare is refused `400 QUERY_KEY_UNKNOWN`, whose body also names the `key` and every key the route `declared`. A body member the route does not declare is ignored.",
@@ -319,13 +315,13 @@ function renderV2(routes: RouteV2[]): string {
     ...(unbound === ""
       ? []
       : [
-          `The routes at ${unbound} keep the shape and the answers they have at the same path under \`/api/v1\`, so none of these rules binds them, and they name nothing of what they serve below.`,
+          `The routes at ${unbound} keep the shape and the answers they have at the same path under \`/api/v1\`, and they name nothing of what they serve below.`,
           "",
         ]),
     ...callerSections(pastTimeV2(unbound)),
     "## What a route serves",
     "",
-    "Each route below names the resource it serves and what kind of thing that is:",
+    "A route below names the resource it serves and what kind of thing that is:",
     "",
     ...Object.values(KINDS).map(({ label, meaning }) => `- **${label}**: ${meaning}`),
     "",

@@ -623,8 +623,8 @@ func TestAReviewNamingNoVersionOfTheDocumentIsRefusedWithNothingWritten(t *testi
 // machine, which holds the person scope and never approve (brokerTokenActor), are each refused 403
 // OAUTH_SCOPE_REQUIRED by the row's scope gate (gateRouteScopes), which runs before the handler.
 // The person's broker token is refused the same on POST /api/v2/artifacts/{id}/reviews, the
-// /api/v2 route that answers this one, with the version in its body, before its decoder reads it:
-// /api/v2 grants nothing /api/v1 refuses. A personal token of the same person holding approve
+// /api/v2 route that answers this one, with the version in its body, before its decoder reads it.
+// A personal token of the same person holding approve
 // passes that gate and is refused 400 INVALID_REVIEW, so the number check is live for the callers
 // the 403 turned away. None of them writes a review.
 func TestAReviewByACallerWhoMayNotReviewIsRefusedForItsCredentialBeforeItsNumber(t *testing.T) {

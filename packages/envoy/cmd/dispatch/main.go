@@ -329,8 +329,8 @@ type bootConfig struct {
 	// WebDist is DISPATCH_WEB_DIST: the dashboard directory to serve, or empty to find it from
 	// the binary (defaultWebDistDir).
 	WebDist string
-	// APIV1End is DISPATCH_API_V1_END, the instant /api/v1 ends, which the router holds every
-	// /api/v1 path to (routes.AppContextOptions.APIV1End); zero, unset, is no end.
+	// APIV1End is DISPATCH_API_V1_END, the instant /api/v1 ends, which the router holds the
+	// /api/v1 paths to (routes.AppContextOptions.APIV1End); zero, unset, is no end.
 	APIV1End time.Time
 	// SigningKey is DISPATCH_SIGNING_KEY: the session cookie keys, the current one first, or the
 	// empty set to keep one key in the data dir (sessionSigningKey).

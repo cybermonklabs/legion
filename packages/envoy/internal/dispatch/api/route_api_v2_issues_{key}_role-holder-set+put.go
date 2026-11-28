@@ -10,8 +10,8 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPut, Pattern: "/issues/{key}/role-holder-set", Auth: authAny, Versions: onlyV2,
-		Description: fmt.Sprintf("Publish the session that holds each Legion role of this issue {holders}, a "+
-			"bearer naming its session in actor: each entry {role, session}, role one of architect, planner, "+
+		Description: fmt.Sprintf("Publish the session that holds each Legion role of this issue, a "+
+			"bearer naming its session in actor: role one of architect, planner, "+
 			"implementer, tester, reviewer and merger and session a session id of at most %d bytes, or [] for an "+
 			"issue where no session holds a role. legion-daemon:<project> is the session the Legion daemon of the "+
 			"issue's project writes as, <project> the key up to its first -. With DISPATCH_LEGION_STATUS_SCOPE on, "+
@@ -31,8 +31,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"issue's whole set and replaces the stored set under the issue's owner lock, so a session that it does "+
 			"not name holds no role of the issue, two writes at once store the set of the one that finishes last, "+
 			"and a pair that did not change keeps its recorded_at. A write that changes the set of pairs appends one "+
-			"issue event, issue.role_holders_changed, whose payload is {key, holders, previous_holders}: the set it "+
-			"stored and the set it replaced, each in workflow order, each pair {role, session, recorded_at}, as the "+
+			"issue event, issue.role_holders_changed, whose payload is the set it "+
+			"stored and the set it replaced, each in workflow order, as the "+
 			"write's actor and at the write's time; GET /api/v2/issues/{key}/events serves it, so the log says which "+
 			"session held each role at a past time, from the release that writes the event on. A write that keeps "+
 			"every pair appends nothing. The event is quiet and notifies nobody, and the write takes a closed issue. "+
@@ -41,7 +41,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"person or an architect of the issue or of an issue above it (403 DOCUMENT_WRITER_NOT_ARCHITECT). "+
 			"Answers 200 the set this write stored, %s; a body naming the set already stored, in any order, on a "+
 			"project a write has marked, whose every pair already records what this write's credential would record, "+
-			"answers that set and writes nothing. A body without holders, a role that is not one of the six, a "+
+			"answers that set and writes nothing. A body without holders, a "+
 			"session that "+
 			"is not a session id or is over %d bytes, a role or a session named twice and an empty session are each "+
 			"400 INVALID_ROLE_HOLDER, and nothing is stored. The session of an ended claim keeps its role until the "+

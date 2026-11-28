@@ -10,10 +10,10 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPut, Pattern: "/credential-requests/{id}/state", Auth: authAny, Versions: onlyV2,
-		Description: "Decide a machine login as the caller {state, code?}, or dismiss an expired credential " +
-			"request {state}. state approved or denied decides a machine login, and code is the login's " +
+		Description: "Decide a machine login as the caller, or dismiss an expired credential " +
+			"request. state approved or denied decides a machine login, and code is the login's " +
 			"confirmation code as the person typed it, which the secrets broker checks on both. The broker is " +
-			"sent code alone, never the scopes POST /api/v1/credential-requests/{id}/approve relays for a Dispatch " +
+			"sent code, never the scopes POST /api/v1/credential-requests/{id}/approve relays for a Dispatch " +
 			"sign-in, so it refuses a sign-in's approval here 400 SCOPES_REQUIRED. The broker " +
 			"decides whether the caller is its approver, refuses a secret request with 403 JUDGE_DECIDES while the " +
 			"model judge holds it and otherwise with 403 DECIDE_ON_BROKER_PAGE, naming its page on the broker in " +
@@ -24,13 +24,13 @@ var _ = declareRow(func(s *server) routeRow {
 			"answered as it stands, relaying nothing: an approval of an approved service's machine login sent by " +
 			"anyone signed in (the broker approves no service's login now), and a decision of another sent by the " +
 			"person its approver names. A deny of a service's machine login " +
-			"is relayed, since the broker alone asks what kind of member its caller is, and where the code read the " +
+			"is relayed, since the broker asks what kind of member its caller is, and where the code read the " +
 			"login already denied, the broker's refusal of a decided login (below) is answered 200 that login as it " +
 			"stands. Answers 200 the request as the broker " +
 			"records it once decided, the record POST /api/v2/machine-login-lookups answers. state dismissed takes " +
 			"an expired request, a secret request or a machine login whose deadline passed before anybody decided " +
-			"it, off every list for good, the caller's and, for a shared request, everybody's, and answers 200 the " +
-			"dismissal {record_id, dismissed_by, dismissed_at}: only a person whose list holds it may dismiss it, " +
+			"it, off the lists for good, the caller's and, for a shared request, everybody's, and answers 200 the " +
+			"dismissal: only a person whose list holds it may dismiss it, " +
 			"and a caller Dispatch calls a restricted member dismisses only their own machine logins; a request " +
 			"already dismissed is answered the dismissal the broker holds, and nothing is written. A caller the " +
 			"broker does not let decide or dismiss a request is 403 NOT_APPROVER, saying why; a request that can " +
@@ -39,7 +39,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"ask Dispatch what kind of member the caller is, and did not keep the caller as a full member within the " +
 			"hour, a deny of a service's machine login, and a dismissal " +
 			"of a secret request or of a service's machine login, is 503 MEMBER_KIND_UNCHECKABLE, writing nothing. " +
-			"Whichever the state, a secret request " +
+			"A secret request " +
 			"of a private project the caller may not see is 404 CREDENTIAL_REQUEST_NOT_FOUND, as is an id the broker " +
 			"holds no request of, and 503 PROJECT_ACCESS_UNAVAILABLE while the broker cannot ask Dispatch: for a " +
 			"request for a secret tagged with a project whatever the broker kept, and for any other unless it keeps " +

@@ -10,8 +10,8 @@ package api
 //
 // Rows 6, 17, 89, 91, 92, 161, 164 and 165 of the route map name a /api/v2 route whose path holds
 // a value the v1 request does not carry - the artifact a slug names, the issue a document belongs
-// to - and row 178 one route per project its list holds (handlerResolvedSuccessors). Each of
-// their handlers records the value with successorValue once it has resolved it, into the holder
+// to - and row 178 one route per project its list holds (handlerResolvedSuccessors). Their
+// handlers record the value with successorValue once it has resolved it, into the holder
 // the wrapper put on the request, and the wrapper fills the Link from it. A keyed write keeps
 // those values with its stored answer (withSuccessorValues), and a replay of that answer, which
 // runs no handler, records them again (recordStoredSuccessorValues), so it links what the first
@@ -348,8 +348,8 @@ func (w *successorWriter) Write(body []byte) (int, error) {
 	return w.ResponseWriter.Write(body)
 }
 
-// ReadFrom, Flush and Hijack are forwarded as typedWriter forwards them (response_compression.go),
-// so the wrapper costs a handler none of net/http's own interfaces: the v1 event stream
+// ReadFrom, Flush and Hijack are forwarded as typedWriter forwards them (response_compression.go):
+// the v1 event stream
 // (GET /api/v1/going/requests/{id}/stream) flushes, and a file's bytes are copied with ReadFrom.
 // ReadFrom and Flush each set the Link first, since each can be the moment the answer's head goes
 // out; Hijack sets none, since past the upgrade the connection's bytes are the handler's frames,

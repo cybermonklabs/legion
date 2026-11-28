@@ -10,7 +10,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPatch, Pattern: "/me/agent-tokens/{id}", Auth: authAny, Versions: onlyV2,
-		Description: "Set the scopes of one of the caller's personal agent tokens {scopes}: the whole set it is to " +
+		Description: "Set the scopes of one of the caller's personal agent tokens: the whole set it is to " +
 			"hold, with the mint's refusals. A set that names read is always 400 TOKEN_SCOPES_INPUT, and so is any " +
 			"other set for a read-only token once the set's own checks pass (a scope the caller does not hold is the " +
 			"403 below first); mint a new token instead. A set that names a scope the caller does not hold itself is 403 " +

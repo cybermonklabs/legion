@@ -12,7 +12,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Description: "Delete a comment {actor?}: its author alone (403 NOT_AUTHOR). A session names itself in actor " +
 			"where its credential proves none; a person's own credential - a browser cookie, or a personal token " +
 			"holding the person scope - is that person and names nothing. The comment keeps its row and its place in " +
-			"its thread, and every read of it gives deleted_at and deleted_by and no body; the body it held is kept, " +
+			"its thread, and a read of it gives deleted_at and deleted_by and no body; the body it held is kept, " +
 			"and GET /api/v2/comments/{id}/corrections reads the mark in its place. A suggestion of it still pending " +
 			"is rejected out of the document before the body goes, so an insert suggestion's text leaves the document " +
 			"with it; the suggestion's replacement text goes from the comment with the body, and the document version " +

@@ -174,10 +174,9 @@ func searchKeywordLegs(rank func(searchColumn string) string) string {
 }
 
 // searchProjectScope is how a statement narrows its rows to the projects a search names: to the
-// one project $2 names, or to every project where $2 is empty (searchOneProject), the form every
-// search of one project or of every project runs and the related-item check always runs; or to
-// each project of the list $2 names (searchSeveralProjects), two or more, which only GET
-// /api/v2/search-results binds (R1.3 of dispatch://INFRA-4071/spec). They are two forms of each
+// one project $2 names, or to every project where $2 is empty (searchOneProject); or to
+// each project of the list $2 names (searchSeveralProjects), two or more
+// (R1.3 of dispatch://INFRA-4071/spec). They are forms of each
 // statement rather than one list predicate, so the statements a search of one project or of
 // every project runs keep the text, and so the plans, their measurements were taken of.
 type searchProjectScope int
@@ -195,10 +194,8 @@ func (scope searchProjectScope) of(column string) string {
 	return "($2 = '' or " + column + " = $2)"
 }
 
-// searchWindow is the date window a statement's legs keep: from its start alone (searchSince), the
-// form every /api/v1 search, every /api/v2 search naming no to and every related-item check runs,
-// so their statements keep the text, and the plans, their measurements were taken of; or from its
-// start to its end (searchUntil), which only a GET /api/v2/search-results naming a to binds.
+// searchWindow is the date window a statement's legs keep: from its start alone (searchSince); or
+// from its start to its end (searchUntil).
 // searchQOpenerIn binds the end, and searchRowFilters reads it, in that form alone.
 type searchWindow int
 
@@ -333,7 +330,7 @@ func searchDocumentKeywordLegIn(rank func(searchColumn string) string, projects 
 
 // searchKeywordLegsSQL is search's own keyword legs, each arm ranked by ts_rank_cd with length
 // normalisation (searchKeywordRank), searchKeywordLegsSeveralSQL the same legs narrowed to several
-// projects, and the two Until forms each of them with the date window's end (searchWindow).
+// projects, and the Until forms each of them with the date window's end (searchWindow).
 var (
 	searchKeywordLegsSQL             = searchKeywordLegs(searchKeywordRank)
 	searchKeywordLegsSeveralSQL      = searchKeywordLegsIn(searchKeywordRank, searchSeveralProjects, searchSince)
@@ -559,7 +556,7 @@ select t.total, t.reachable, r.kind, case when r.owner_artifact_id is null then 
 // searchQOpener's own six from $9: $9 the fallback's rarest words, $10 the words it excludes,
 // $11 the issues the query names by key, $12 status, $13 author, $14 updated_since
 // (searchQueryArguments), and $15 the acting credential (refs.VisibilityArg). searchQuerySeveral
-// is the same statement over several projects, $2 their list (searchProjectScope), and the two
+// is the same statement over several projects, $2 their list (searchProjectScope), and the
 // Until forms each of them with the date window's end at $15, updated_to (searchWindow), and the
 // acting credential at $16.
 var (
@@ -720,7 +717,7 @@ func (k searchKinds) exclusion() string {
 // searchStatements is one set's statements: searchQuery's text and each of the three
 // searchQueryMeaning texts, every one of them over that set's kinds alone, and beside them the
 // forms /api/v2's search runs over the same kinds: over several projects (searchQuerySeveral and
-// the two meaning shapes of several projects) and naming the date window's end (the Until forms,
+// the meaning shapes of several projects) and naming the date window's end (the Until forms,
 // searchWindow). A set is one of 32, a closed vocabulary, so each is built once - on the first
 // search that asks for it - and kept for the life of the process, rather than built again for
 // every request a reader's typing makes. The three meanings are the three project scopes
@@ -1076,9 +1073,9 @@ func (s *server) beginSearchScan(ctx context.Context, scan []string) (pgx.Tx, er
 // $12: $12 the fallback's rarest words, $13 the words it excludes, $14 the issues the query names
 // by key, $15 status, $16 author, $17 updated_since (searchMeaningQueryArguments), and $18 the
 // acting credential. All three shapes take all eighteen; searchQueryMeaning reads $2 in its
-// keyword legs alone. The two shapes over several projects take the same eighteen, $2 their list
+// keyword legs alone. The shapes over several projects take the same eighteen, $2 their list
 // (searchProjectScope): on the candidate row's own column, and on the owner each arm joins. The
-// two Until forms, the joined shapes a search naming the date window's end runs
+// Until forms, the joined shapes a search naming the date window's end runs
 // (meaningStatementFor), take $18 updated_to (searchWindow) and the acting credential at $19.
 var (
 	searchQueryMeaning       = searchQOpener(12) + searchQueryMeaningBody(searchKeywordLegsSQL, searchFusedSQL, "", searchMeaningSeenParam, meaningEveryProject)
@@ -1697,10 +1694,8 @@ func searchTextProblem(searchText string) *apiError {
 }
 
 // searchAnswer is what both versions of the search route answer for parameters, once each has
-// read its own query into them: the ranked page (runSearch), what a search at a cut leaves out of
-// each ask hit (searchAsksAtTheCut, which only the /api/v1 routes reach, since only they read at a
-// cut), what search made of the words, where each ask hit stands and who wrote each comment,
-// message and ask hit. Each version writes it in its own shape, with the filters it narrowed by as
+// read its own query into them.
+// Each version writes it in its own shape, with the filters it narrowed by as
 // that version names them. A statement its bound ended (errSearchTimedOut) is answered 503
 // SEARCH_TIMEOUT in both.
 func (s *server) searchAnswer(r *http.Request, parameters searchParameters) (model.SearchResponse, error) {
@@ -1943,8 +1938,7 @@ func (s *server) runKeywordsOnly(ctx context.Context, parameters searchParameter
 // text is assumed already validated (length, non-empty after trimming); an empty project searches
 // every project, several take the several form, a search naming the date window's end the Until
 // form of either (searchWindow), an empty filter narrows nothing, and the kinds leave at least one
-// kind in. A search at a cut names one project or none and no end to the window: only the /api/v1
-// routes read at a cut, and neither names several projects or an end.
+// kind in. A search at a cut names one project or none and no end to the window.
 //
 // It runs in a read transaction of its own (beginKeywordScan), whose settings hold the statement
 // to the server's bound and check that its client is still connected, at a cut as at the
@@ -2107,8 +2101,7 @@ func meaningStatementFor(statements *searchStatements, project string, filled, f
 // /api/v2/search-results), chosen as a search of one project chooses: the shape reading each
 // candidate row's own column once the fill has labelled the corpus and the request narrows by
 // none of q's filters, and the joined shape otherwise, each the kind set's own (searchStatements).
-// Its shapes are the one-project shapes' names (noteShape), which a /api/v2 search names nowhere,
-// since only the /api/v1 route keys its request line (searchRequestKey).
+// Its shapes are the one-project shapes' names (noteShape).
 func meaningStatementForSeveral(statements *searchStatements, filled, filtered bool) (statement, shape string) {
 	if filled && !filtered {
 		return statements.meaningSeveral, searchShapeMeaningScoped

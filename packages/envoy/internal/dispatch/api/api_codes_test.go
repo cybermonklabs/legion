@@ -22,7 +22,7 @@ import (
 )
 
 // v1CodeExceptions are the pairs a constant renders under /api/v1 that testdata/v1-codes.txt does
-// not hold, each with why.
+// not hold, with why.
 var v1CodeExceptions = map[string]string{
 	"API_V1_ENDED 410":      "R3.4's end code, new",
 	"ORIGIN_REFUSED 403":    "R3.2's code for the cookie-origin guard, new",
@@ -31,7 +31,7 @@ var v1CodeExceptions = map[string]string{
 	"STATE_INVALID 400":     bothVersionRowCode,
 }
 
-// bothVersionRowCode is why /api/v1 answers the decoder's two codes no route of c8a44f97 answered.
+// bothVersionRowCode is why /api/v1 answers the decoder's codes no route of c8a44f97 answered.
 const bothVersionRowCode = "only a both-version routeRow's /api/v1 mount answers it, which none of c8a44f97's routes is " +
 	"(R2 of dispatch://INFRA-4071/spec: a new row is served in both versions by one declaration)"
 
@@ -43,7 +43,7 @@ func v1Pair(code apicode.Code) string {
 	return code.V1Name() + " " + strconv.Itoa(code.V1Status())
 }
 
-// readV1Codes is every pair testdata/v1-codes.txt lists: a `#` line is a comment, and a pair's
+// readV1Codes is the pairs testdata/v1-codes.txt lists: a `#` line is a comment, and a pair's
 // line may name the merge that added it after " #".
 func readV1Codes(t *testing.T) map[string]bool {
 	t.Helper()
@@ -72,8 +72,8 @@ func readV1Codes(t *testing.T) map[string]bool {
 	return listed
 }
 
-// v1CodeMismatches names every pair a /api/v1 constant of codes renders that listed does not hold
-// (but the named exceptions), every listed pair no constant renders, and every exception that is
+// v1CodeMismatches names the pairs a /api/v1 constant of codes renders that listed does not hold
+// (but the named exceptions), the listed pairs no constant renders, and the exceptions that are
 // no constant's pair or that the list holds after all.
 func v1CodeMismatches(codes []apicode.Code, listed map[string]bool) []string {
 	var mismatches []string
@@ -102,9 +102,7 @@ func v1CodeMismatches(codes []apicode.Code, listed map[string]bool) []string {
 	return mismatches
 }
 
-// /api/v1 answers every code and status it answered at c8a44f97 but those a later merge on main
-// dropped, and no other but those later merges on main added and the named exceptions (R3):
-// every constant that renders under /api/v1 renders a pair c8a44f97 wrote, or a later merge on
+// Every constant that renders under /api/v1 renders a pair c8a44f97 wrote, or a later merge on
 // main added, or one of the named exceptions, and every pair v1-codes.txt lists is still some
 // constant's. A v2-only code renders nothing under /api/v1.
 func TestV1CodesAreTheCodesOfC8a44f97(t *testing.T) {
@@ -134,12 +132,12 @@ func TestV1CodesAreTheCodesOfC8a44f97(t *testing.T) {
 	})
 }
 
-// refusalLiteralProblems names each literal in file that makes a refusal outside the writers: an
-// apicode.Code or apicode.Condition literal, which only package apicode makes, and an errorBody
-// literal anywhere but writeVersionedError, the one writer writeError and writeErrorAt write
+// refusalLiteralProblems names the literals in file that make a refusal outside the writers: an
+// apicode.Code or apicode.Condition literal, and an errorBody
+// literal anywhere but writeVersionedError, the writer writeError and writeErrorAt write
 // through, and testHookFailure, the test hooks' writer, which keeps its string codes because a
-// notification reaches it with no request. writers counts the errorBody literals each allowed
-// function holds.
+// notification reaches it with no request. writers counts the errorBody literals the allowed
+// functions hold.
 func refusalLiteralProblems(fset *token.FileSet, file *ast.File, writers map[string]int) []string {
 	var problems []string
 	for _, decl := range file.Decls {
@@ -175,10 +173,10 @@ func refusalLiteralProblems(fset *token.FileSet, file *ast.File, writers map[str
 }
 
 // No source of the api or routes package makes an apicode.Code (whose zero value the writers
-// answer 500), and none builds an errorBody but writeVersionedError, the one writer writeError and
-// writeErrorAt write through, and testHookFailure, the test hooks' writer. That is all it reads: a
+// answer 500), and none builds an errorBody but writeVersionedError, the writer writeError and
+// writeErrorAt write through, and testHookFailure, the test hooks' writer. A
 // refusal written with a body of its own through WriteJSON, its code named through refusalPair
-// (by every caller of refusalPair, writeV2DecodeError, writeHandlerError and writeClaimError among
+// (by the callers of refusalPair, writeV2DecodeError, writeHandlerError and writeClaimError among
 // them) or through the code's own name (the router's API_V1_ENDED), and the routes package's
 // writeCodeError, which takes its code as a string, make no literal it reads.
 func TestNoSourceMakesACodeOrAnErrorBodyOutsideItsWriters(t *testing.T) {

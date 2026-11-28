@@ -7,10 +7,10 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/issues/{key}/comments", Auth: authAny, Versions: onlyV2,
-		Description: "List an issue's comments, oldest first: its own, those anchored in its documents, every reply and " +
-			"every ask thread's comment. " +
+		Description: "List an issue's comments, oldest first: its own, those anchored in its documents, the replies and " +
+			"the ask threads' comments. " +
 			"artifact=<document id> keeps the comments anchored in one document of the issue, which are its root comments " +
-			"and suggestions alone, since a reply carries no anchor. limit 1 to 200 (default 50) and offset; {items, total, " +
+			"and suggestions, since a reply carries no anchor. limit 1 to 200 (default 50) and offset; {items, total, " +
 			"limit, offset}. The answer carries an ETag, which moves for every write the list shows, a delivery attempt " +
 			"that appends no event included, and for every page; If-None-Match answers 304. A comment's author carries " +
 			"proven: true when the write's credential proved it (a browser's person, a broker-issued token's session), and " +

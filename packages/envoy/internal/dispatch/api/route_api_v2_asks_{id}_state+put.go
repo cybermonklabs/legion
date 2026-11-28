@@ -9,14 +9,14 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPut, Pattern: "/asks/{id}/state", Auth: authAny, Versions: onlyV2,
-		Description: "Move an ask to a state, its body by state. {state: answered, selected?, text?, expected_edited_at, " +
-			"expected_answer_at?, actor?} answers it, which needs the person scope, and the approve scope for an approval request: " +
+		Description: "Move an ask to a state, its body by state. state: answered" +
+			" answers it, which needs the person scope, and the approve scope for an approval request: " +
 			"expected_edited_at is the edited_at of the wording answered, null for one never edited (absent is 400 " +
 			"ASK_REVISION_REQUIRED, one the ask has moved past 409 ASK_EDITED), and a change of the current answer by the " +
 			"person who gave it names that answer's at in expected_answer_at (another person's change is 403 NOT_ANSWERER, " +
-			"one the answer has moved past 409 ASK_ANSWER_CHANGED, an approval's 409 ASK_APPROVAL_REVIEW). {state: resolved " +
-			"or retracted, reason} closes it without an answer, for any caller, a bearer naming its session in actor. " +
-			"{state: declined, reason?, actor?} declines it, which needs the person scope: the reason stands beside the words " +
+			"one the answer has moved past 409 ASK_ANSWER_CHANGED, an approval's 409 ASK_APPROVAL_REVIEW). state: resolved " +
+			"or retracted closes it without an answer, for any caller, a bearer naming its session in actor. " +
+			"state: declined declines it, which needs the person scope: the reason stands beside the words " +
 			"Dispatch writes for the asking agent, and an approval request is 409 ASK_NOT_DECLINABLE. A block ask's block " +
 			"records the state too. A body equal to the ask's present state and fields, from the caller who set them, " +
 			"answers 200 and writes nothing; any other first answer to an answered ask, and a resolve, a retraction or a " +
@@ -27,7 +27,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"APPROVE_ONLY_TOKEN. " +
 			"Answers the ask as GET /api/v2/asks/{id} reads it; an Approve of an approval request is 409 SPEC_FORM when " +
 			"a text of a covered document breaks the form of The Spec (DISPATCH_SPEC_ROOTS), its body naming each text " +
-			"and its rule {code, error, refusal, next_step, changes_reason, findings, findings_total}; " +
+			"and its rule; " +
 			"400 STATE_INVALID for a state it does not declare, 400 INVALID_ANSWER, REASON_REQUIRED (an approval's Request " +
 			"changes with no text), INVALID_RESOLUTION or CAP_EXCEEDED for a body its " +
 			"state refuses, 409 ISSUE_CLOSED on a closed issue, 404 ASK_NOT_FOUND. " +

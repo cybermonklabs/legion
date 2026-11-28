@@ -12,7 +12,7 @@ import (
 // to true. One sent as false asks for nothing, as the tool's rule reads the options
 // (issueStatusOptionsOf), so the plain PATCH takes the body: a title beside it is written and
 // answered 200 with the issue, where the status-change form refuses it 400 STATUS_CHANGE_INPUT,
-// and a status beside it answers the issue, not the form's {issue, changed}.
+// and a status beside it answers the issue.
 func TestAV2StatusOptionSentFalseAsksForNothing(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)

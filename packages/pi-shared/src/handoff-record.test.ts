@@ -787,7 +787,7 @@ test("the pane's Dispatch reads the phase's newest record as the session's confi
     DISPATCH_URL: "http://dispatch.test",
     DISPATCH_TOKEN: paneDispatchToken,
   };
-  // The plugin that reads names itself: this module ships in both, and knows neither.
+  // The plugin that reads names itself.
   const latestHandoff = paneLatestHandoff(
     file,
     paneEnv,

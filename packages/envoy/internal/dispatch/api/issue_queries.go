@@ -54,7 +54,7 @@ var (
 	listIssuesPageQueryAtCut  = issueSummaryQuery(false, true, true, true)
 )
 
-// The four texts of GET /api/v2/issues and GET /api/v2/projects/{key}/issues, as the four above
+// The texts of GET /api/v2/issues and GET /api/v2/projects/{key}/issues, as the above
 // are /api/v1's, over the filters of /api/v2 (issueListFiltersV2): the same joins, order and
 // page cut, so the two versions answer the same rows for the same filters. /api/v2 answers no
 // listing at a cut (v2AsOf), so it has no text for one.
@@ -112,8 +112,7 @@ func issueSummaryQuery(pinned, paged, readAdvances, atCut bool) string {
 // binds parameters $1 to $parameters, and priorityTerms, the priority filter's terms over the same
 // project arm (issuePriorityFilterTermsOver): the pinned login and the page bind the parameters
 // after them. /api/v1 passes issueListFilters and issuePriorityFilterTerms, /api/v2
-// issueListFiltersV2 and issuePriorityFilterTermsV2, so the two versions run one statement shape
-// and differ in their filters alone.
+// issueListFiltersV2 and issuePriorityFilterTermsV2, so the two versions run one statement shape.
 func issueListingQuery(filters, priorityTerms string, parameters int, pinned, paged, readAdvances, atCut bool) string {
 	parameter := parameters + 1
 	pinnedJoin := ""
@@ -820,7 +819,6 @@ func normalizeIssueLabels(values []string) ([]string, error) {
 
 // labelLimit is what one label is held to, by its lower-cased key: the most UTF-16 units it may
 // run to, with no bound where that is 0, and whether it counts toward contracts.MaxIssueLabels.
-// Every limit bounds the empty key, the blank label every write and filter refuses.
 type labelLimit func(key string) (units int, counted bool)
 
 // callerLabelLimit is a caller's limits: every label counts, and runs to contracts.IssueLabelMax
@@ -1289,13 +1287,12 @@ type issueDetail struct {
 // issueReadParts are the parts of an issue's read beyond its row, its progress, its external
 // links and its artifacts: GET /api/v1/issues/{key} reads every one of them
 // (everyIssueReadPart), and GET /api/v2/issues/{key} only those its include= names (the route
-// map's J3), so a read that names none costs no blocks, ask, child, comment count, gate or
-// backlink statement.
+// map's J3).
 type issueReadParts struct {
 	blocks, openAsks, children, commentCount, designGates, referencedByCount bool
 }
 
-// everyIssueReadPart is every part of an issue's read, GET /api/v1/issues/{key}'s.
+// everyIssueReadPart are the parts of an issue's read, GET /api/v1/issues/{key}'s.
 var everyIssueReadPart = issueReadParts{
 	blocks: true, openAsks: true, children: true, commentCount: true, designGates: true, referencedByCount: true,
 }

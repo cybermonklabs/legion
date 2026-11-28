@@ -12,8 +12,8 @@ import (
 
 // A project's default repository on /api/v2 is the default_repository member of PATCH
 // /api/v2/projects/{key} (R1.7: a field of an item is a member of its PATCH), the write PUT
-// /api/v1/projects/{key}/default-repository makes (#4457, writeProjectDefaultRepository), and every
-// /api/v2 read of a project row answers it: GET /api/v2/projects and the PATCH's own answer.
+// /api/v1/projects/{key}/default-repository makes (#4457, writeProjectDefaultRepository), and
+// /api/v2 reads of a project row answer it: GET /api/v2/projects and the PATCH's own answer.
 
 // patchDefaultRepositoryV2 sends PATCH /api/v2/projects/{project} naming default_repository alone,
 // value an `owner/name` string, nil for null, or any other JSON value, as a person.

@@ -13,7 +13,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Description: "Follow an ask, so its answer, edits, resolution and replies reach the session: a session's own " +
 			"credential for itself, and a credential holding the person scope for any session; a bearer that holds no " +
 			"person scope names its session in actor, and acting on another session is 403 FOLLOWER_FORBIDDEN. Answers 200 " +
-			"the follower {session_id, since}; following an ask the session already follows answers the same and writes " +
+			"the follower; following an ask the session already follows answers the same and writes " +
 			"nothing. 404 ASK_NOT_FOUND.",
 		Handler:  s.followAskV2,
 		Resource: "followers", Kind: kindItem, Key: "{session_id}",

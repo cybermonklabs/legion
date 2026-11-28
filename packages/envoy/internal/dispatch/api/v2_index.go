@@ -12,10 +12,10 @@ type routeIndexV2Query struct {
 	pageQuery
 }
 
-// routeIndexV2Entry is the public shape of a route in GET /api/v2: its routeIndexEntry, every
-// member present whether the route declares it or not, and the declarations of R1 a client
-// reads to call it. A route that declares none of them - a test hook, a row of the INFRA-979
-// tree - answers them empty.
+// routeIndexV2Entry is the public shape of a route in GET /api/v2: its routeIndexEntry,
+// and the declarations of R1 a client
+// reads to call it. A route that declares none of them
+// answers them empty.
 type routeIndexV2Entry struct {
 	Method      string    `json:"method"`
 	Path        string    `json:"path"`

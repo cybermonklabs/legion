@@ -10,7 +10,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPost, Pattern: "/comments/{id}/deliveries", Auth: authAny, Versions: onlyV2,
-		Description: "Retry delivering one of a comment's mentions {delivery, target?}: a new attempt in the mode delivery " +
+		Description: "Retry delivering one of a comment's mentions: a new attempt in the mode delivery " +
 			"names (btw, aside or steer) to the target, one of the comment's mentions, which a comment of several " +
 			"mentions must name; another mode, no target on a comment of several mentions, and a target that is none of " +
 			"its mentions are 400 MENTION_INPUT. A bearer names its session in actor. Answers 201 the attempt as its " +

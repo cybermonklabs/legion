@@ -1,14 +1,9 @@
 package api
 
-// v2_me.go is the caller's own things under /api/v2/me but their Inbox threads (v2_logs.go) and
-// their sign-ins (v2_credentials.go) (R1 of dispatch://INFRA-4071/spec; the route map's rule 10):
-// who the caller is, in one shape where /api/v1/whoami answers two; their personal agent tokens;
-// their answers; and their marks, the person's own state on one object, which eleven /api/v1 rows
-// wrote and read one kind at a time and four routes answer here (the route map's section (e)).
-// Every route runs the work its /api/v1 route runs
-// (agentTokensOf, createAgentTokenFrom, updateAgentTokenScopesFrom, revokeAgentTokenOf,
-// readMyAnswers, writeUserIssueStateIn, writeUserAgentStateIn, writeDocumentRead, moveThreadReadIn,
-// snoozeAskIn, unsnoozeAskIn, markInboxReadThreads, dismissInboxThreads), each path object checked
+// v2_me.go is the caller's own things under /api/v2/me
+// (R1 of dispatch://INFRA-4071/spec; the route map's rule 10).
+// A route runs the work its /api/v1 route runs,
+// each path object checked
 // first and answered with its own 404 (R7): the {id} of an agent mark is a session and keeps the
 // answer /api/v1 gives it (R7), and an absent mark is its target's default state.
 
@@ -40,7 +35,7 @@ var (
 )
 
 // markTargetRefusals are the refusals of a mark's {kind}/{id}, beside a query key the route does
-// not declare: a kind that is none of the six, and the 404s of its target, by kind, which must
+// not declare: a kind that is none of the kinds, and the 404s of its target, by kind, which must
 // exist, but for an agent mark's session, which keeps the answer /api/v1 gives it
 // (dispatch://INFRA-4071/spec R7).
 func markTargetRefusals() []apicode.Refusal {
@@ -81,30 +76,30 @@ var markArms = map[string]any{
 	"ask":      askMarkV2Input{},
 }
 
-// markText is what every mark route says of a mark and of its fields by kind.
-const markText = "A mark is the caller's own state on one object, {kind, id, ...fields}, a field that is null left " +
-	"out: issue (id an issue key) {pinned, last_read_seq, pinned_items, seq}, pinned_items the markers of the issue's " +
+// markText is what a mark route says of a mark and of its fields by kind.
+const markText = "A mark is the caller's own state on one object, a field that is null left " +
+	"out: issue (id an issue key), pinned_items the markers of the issue's " +
 	"pinned items; agent (id a session) {cleared_before, read_through, unread_replies, pinned, pinned_at}, " +
 	"unread_replies the session's replies to the caller's direct messages newer than both marks and not read by id; " +
-	"document (id a document) {read_version, read_at}; thread (id an ask, or the root of a comment or an issue " +
-	"message thread) {read_through, dismissed, dismissed_at, version}, a row only for a thread the caller wrote in; " +
-	"message (id the root of a direct conversation) {dismissed, dismissed_at}; ask {snoozed_until}"
+	"document (id a document); thread (id an ask, or the root of a comment or an issue " +
+	"message thread), a row only for a thread the caller wrote in; " +
+	"message (id the root of a direct conversation); ask snoozed_until"
 
-// markWriteText is what both mark writes say of the fields each kind takes and their rules.
-const markWriteText = "issue {pinned?, last_read_seq?, pinned_items?, seq?, actor?}: each field replaces the stored " +
+// markWriteText is what mark writes say of the fields a kind takes and their rules.
+const markWriteText = "issue: each field replaces the stored " +
 	"one (last_read_seq from 0 to 2147483647, the largest event position the store holds), and a seq not above the " +
 	"stored one is 409 STATE_STALE with the stored mark as " +
-	"state; every write appends user_state.updated. agent {cleared_before?, read_through?, read_replies?, pinned?}, " +
+	"state; every write appends user_state.updated. agent, " +
 	"at least one: cleared_before replaces, read_through moves forward only, each RFC3339 and no more than a minute " +
 	"ahead of the server, read_replies marks the session's own replies read by id, and pinned pins the session to the " +
-	"caller's sidebar or unpins it. document {read_version}: replaces, from 0 to 2147483647 (the largest version " +
-	"number the store holds). thread {read_through?, dismissed?, version?}, at least one of " +
+	"caller's sidebar or unpins it. document read_version: replaces, from 0 to 2147483647 (the largest version " +
+	"number the store holds). thread, at least one of " +
 	"read_through and dismissed: read_through moves forward only, and dismissed true, which takes the version " +
 	"GET /api/v2/me/threads answered for the thread, takes it out of the Inbox and marks it read only while that " +
 	"version is still the thread's, so a dismissal buries no write nobody has read; dismissed false puts it back. " +
-	"message {dismissed, newest_reply?, unread_replies?}: dismissed true, which takes the newest session reply and the " +
+	"message: dismissed true, which takes the newest session reply and the " +
 	"unread replies the page drew in the thread, takes it out of the Inbox only while those are still the thread's; " +
-	"dismissed false puts it back. ask {snoozed_until}: an RFC3339 time in the future replaces the snooze, and null " +
+	"dismissed false puts it back. ask snoozed_until: an RFC3339 time in the future replaces the snooze, and null " +
 	"un-snoozes. A field of the wrong JSON type is 400 INVALID_JSON, a value its field refuses 400 INVALID_STATE, but " +
 	"an issue mark's actor naming a session other than the one the credential proved 403 " +
 	"ACTOR_SESSION_MISMATCH, and a snooze that is missing, malformed or not in the future 400 SNOOZE_INPUT."
@@ -265,8 +260,7 @@ func (s *server) listMyAnswersV2(w http.ResponseWriter, r *http.Request) {
 
 // markV2 is one mark of the caller's (the route map's section (e)): its kind, its target's id, and
 // the fields of its kind, each left out where its kind has none or it is null. It is one type for
-// every kind, so a list of every kind answers one item type; markText says which fields each kind
-// carries.
+// every kind, so a list of every kind answers one item type.
 type markV2 struct {
 	Kind string `json:"kind" enum:"issue,agent,document,thread,message,ask"`
 	ID   string `json:"id"`
@@ -309,7 +303,7 @@ type markUpdatesV2 struct {
 	Updated int `json:"updated"`
 }
 
-// The arms of a mark's write, one per kind (markArms). The issue arm takes PUT
+// The arms of a mark's write (markArms). The issue arm takes PUT
 // /api/v1/me/issues/{key}/state's body with dismissed named pinned_items, which is what it holds;
 // the agent arm is PUT /api/v1/me/agents/{session_id}/state's; the document arm PUT
 // /api/v1/me/documents/{id}/read's with version named read_version; the thread and message arms
@@ -350,7 +344,7 @@ type (
 )
 
 // sessionsAddressed is the session an agent mark's write goes into: the path's {id}, which is a
-// session for this kind alone (sessionAddressing).
+// session for this kind (sessionAddressing).
 func (agentMarkV2Input) sessionsAddressed(r *http.Request) []string {
 	return []string{r.PathValue("id")}
 }
@@ -359,13 +353,13 @@ func (agentMarkV2Input) sessionsAddressed(r *http.Request) []string {
 // and what to set on the threads it narrows to, never both.
 //
 // An agent mark names a session, in the path's {id} or in an item's, and gateV2Authorities holds
-// each to the session the caller's credential proved (sessionAddressing). Both marks writes need
+// each to the session the caller's credential proved (sessionAddressing). Marks writes need
 // the person scope, so a broker token that lacks it is refused by the route's own gate
 // (gateRouteScopes) before any session rule; one that holds it marks, through the path or the
 // items, its own session's agent conversation and is refused 403 SESSION_SCOPE for any other's,
 // though the row declares OAuth scopes (refusesSessionOtherThanProved, which exempts no such row
-// as refusesAnotherSession does). A credential that proves no session, a browser cookie or a
-// personal token, marks the person's agent conversation with any session. The filter form names
+// as refusesAnotherSession does). A credential that proves no session
+// marks the person's agent conversation with any session. The filter form names
 // no session, and sessionsAddressed names only the items, so a filter of kind agent
 // (`{"filter": {"kind": ["agent"]}, "set": {...}}`, patchMarksByFilter) marks the agent replies of
 // every session, even where a broker token of one session sends it, as /api/v1's POST
@@ -453,7 +447,7 @@ func (s *server) requireThreadV2(w http.ResponseWriter, r *http.Request, id stri
 
 // requireMarkTarget answers whether a mark's target exists, and where it does not writes its
 // kind's 404 (dispatch://INFRA-4071/spec R7), or 400 INVALID_KIND for a kind that is none of the
-// six. An agent mark's target is a session, which keeps the answer /api/v1 gives it (R7): it is
+// kinds. An agent mark's target is a session, which keeps the answer /api/v1 gives it (R7): it is
 // not held to exist.
 func (s *server) requireMarkTarget(w http.ResponseWriter, r *http.Request, kind, id string) bool {
 	switch kind {
@@ -507,7 +501,7 @@ func defaultMark(kind, id string) markV2 {
 	return markV2{Kind: kind, ID: id}
 }
 
-// The caller's stored marks of each kind but agent's, each read from the kind's own table: $1 the
+// The caller's stored marks of a kind but agent's, each read from the kind's own table: $1 the
 // caller's login, and $2 the one target to read, every target where it is null, by target id.
 const (
 	issueMarksQuery = `select issue_key, pinned, last_read_seq, dismissed, seq from user_issue_state
@@ -747,7 +741,7 @@ type markWrite struct {
 }
 
 // markItemWrite reads one item of PATCH /api/v2/me/marks in its kind's arm, as the decoder reads a
-// mark's body by the path's {kind}: a kind that is none of the six is 400 INVALID_KIND naming them,
+// mark's body by the path's {kind}: a kind that is none of the kinds is 400 INVALID_KIND naming them,
 // and a member the arm does not declare is ignored.
 func markItemWrite(item markItemV2) (markWrite, error) {
 	arm, known := markArms[item.Kind]
@@ -848,14 +842,12 @@ func (s *server) writeMarks(w http.ResponseWriter, r *http.Request, actor model.
 // below:
 //
 //  1. the caller's marks lock, alone (lockPersonMarks, marksAlone), first, before anything else.
-//     Every row of a mark is the caller's own - user_issue_state, user_agent_state,
-//     user_agent_read, user_agent_pin, user_agent_reply_read, user_document_reads,
-//     user_ask_snooze, user_threads and user_agent_thread_dismissed are each keyed on the login -
+//     A row of a mark is the caller's own,
 //     and the kinds other than thread and message take their rows in item order, which no lock
 //     taken up front can order: a row of user_issue_state or user_ask_snooze may not exist before
-//     its write inserts it. So this write runs before or after every other of the same person's
-//     that writes more than one mark row - another of these, a mark-all, a dismissal, a
-//     conversation's state - and waits holding nothing.
+//     its write inserts it. So this write runs before or after another of the same person's
+//     that writes more than one mark row
+//     and waits holding nothing.
 //  2. then, before any item is written, steps 1 to 3 of the Inbox's lock order
 //     (markInboxReadThreads) over every thread the request names (lockMarkThreads): the owner of
 //     each, documents then issues, each statement in lock-key order; the root of each Agent thread
@@ -873,9 +865,9 @@ func (s *server) writeMarks(w http.ResponseWriter, r *http.Request, actor model.
 //     owner after locks the transaction holds.
 //  3. the dismissals and the restores, which take the order's steps 4 and 5.
 //  4. the project of every issue, ask and thread the request names, in one sorted order
-//     (lockMarkProjects): each project an item write takes as it writes and each project an event
-//     of the request is appended to. That is the order's step 6, which every one of these writers
-//     takes after its rows, taken here before the first item write rather than after the last: two
+//     (lockMarkProjects): the projects an item write takes as it writes and the projects an event
+//     of the request is appended to. That is the order's step 6,
+//     taken here before the first item write rather than after the last: two
 //     people's writes that each took a project as an item reached it, or took one there and the
 //     rest with the events, would each hold a project the other waits for. A read mark's project
 //     is taken here whether or not the mark moves, so on this path a revisit of a thread that
@@ -885,10 +877,7 @@ func (s *server) writeMarks(w http.ResponseWriter, r *http.Request, actor model.
 //  5. each item write that is no dismissal, in order, over the caller's own rows; then the project
 //     of every event, held too (LockOwners), and the appends.
 //
-// Two people's writes take no row of each other's. What they share is the owners of the threads
-// they name, taken in step 2's one order, the projects, taken in step 4's, and a foreign key's `for
-// key share` on a target's row, which no lock of another person's write of marks conflicts with,
-// so neither waits on the other in a cycle (TestV2BulkMarksOfTwoPeopleAtOnceBothLand).
+// Two people's writes take no row of each other's.
 func (s *server) writeMarksIn(ctx context.Context, actor model.Actor, steps []markStep, dismissals markDismissals) (int, []model.Event, error) {
 	tx, err := s.begin(ctx)
 	if err != nil {

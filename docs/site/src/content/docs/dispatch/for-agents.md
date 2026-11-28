@@ -464,15 +464,11 @@ the API with its token as `Authorization: Bearer <token>`. A session under
 `DISPATCH_TOKEN_BROKER=1` holds no bearer: its tools read the API, and post a comment, through
 `dispatch proxy` ([The proxy](#the-proxy)).
 
-On `/api/v2` every list answers `{items, total, limit, offset}` and every refusal `{code, error}`,
-its code one of those `packages/contracts/schemas/dispatch-openapi-v2.json` declares for the route
-(`x-refusal-codes`), but for the codes the router answers in front of every route
-(`ORIGIN_REFUSED`, `HOST_MISMATCH`, `FORWARDED_FOR_INVALID`), a write a test hook slowed
-(`SLOW_WRITE_CUT_OFF`) and a server built with no store (`DATABASE_UNAVAILABLE`). A query key the
+On `/api/v2` every list answers `{items, total, limit, offset}`. A query key the
 route does not declare is refused
 `400 QUERY_KEY_UNKNOWN`, naming the key and every key the route declares, so a misspelt filter is
 never read as no filter,
-and every write takes an `Idempotency-Key`. Nine delivery and Legion routes are the exception:
+and every write takes an `Idempotency-Key`.
 `GET /api/v2/delivery/measures`, `GET /api/v2/delivery/pipeline`,
 `GET /api/v2/delivery/timeline`, `GET` and `PUT /api/v2/settings/delivery`,
 `GET /api/v2/projects/{key}/legion/board`, and `GET`, `PUT` and
@@ -482,9 +478,8 @@ no refusal codes for them, a query key they do not declare is not refused, and t
 only with `DISPATCH_TEST_HOOKS=1`, keep their `/api/v1` rules the same way.
 
 `/api/v1` is deprecated. Its routes keep their answers but for a few fixes of this release (the
-`unsettled` member a document's text read adds among them), each answer but dev sign-in's
-`421 HOST_MISMATCH`, the router's `400 FORWARDED_FOR_INVALID` and the redirect of a path that is
-not clean carries a `Link` header (`rel="successor-version"`) naming the `/api/v2` route that
+`unsettled` member a document's text read adds among them), each answer
+carries a `Link` header (`rel="successor-version"`) naming the `/api/v2` route that
 answers for it (or `GET /api/v2`), and a deployment ends it on a date it sets, after which every
 `/api/v1` path answers `410 API_V1_ENDED`
 ([HTTP API v1](/legion/dispatch/reference/api-v1/)). The `dispatch` command still calls `/api/v1`

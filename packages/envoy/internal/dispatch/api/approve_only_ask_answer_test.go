@@ -9,7 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// approveOnlyAsks are the two asks of one issue the approve-only token's answer tests send
+// approveOnlyAsks are the asks of one issue the approve-only token's answer tests send
 // answers to: a plain question, which the token may not answer, and an approval request of the
 // issue's document, which it may.
 type approveOnlyAsks struct {
@@ -52,7 +52,7 @@ func openApproveOnlyAsks(t *testing.T, rig *approveOnlyRig, version approveOnlyV
 
 // answering is the request that answers ask under token with selected and text, as version takes
 // it: POST /api/v1/asks/{id}/answer on /api/v1, and the state answered of PUT
-// /api/v2/asks/{id}/state on /api/v2, whose one route takes every state.
+// /api/v2/asks/{id}/state on /api/v2.
 func (version approveOnlyVersion) answering(t *testing.T, rig *approveOnlyRig, token, ask string, selected []string, text string) *http.Request {
 	t.Helper()
 	body := map[string]any{"selected": selected, "expected_edited_at": nil}
@@ -134,7 +134,7 @@ func TestAnApproveOnlyTokenIsRefusedARepeatOfTheAnswerThePersonGaveOnV2(t *testi
 
 // TestAnApproveOnlyTokenSendsNoStateOfAnAskButAnswered: PUT /api/v2/asks/{id}/state takes the
 // states resolved, retracted and declined as well as answered, and the approve list gives the
-// token the state answered alone. Each of the other three, sent to the approval request and to the
+// token the state answered alone. Each of the others, sent to the approval request and to the
 // question, is refused 403 APPROVE_ONLY_TOKEN, and neither ask moves.
 func TestAnApproveOnlyTokenSendsNoStateOfAnAskButAnswered(t *testing.T) {
 	t.Parallel()

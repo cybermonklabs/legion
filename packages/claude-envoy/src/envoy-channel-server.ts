@@ -226,7 +226,7 @@ function undefinedOnNotFound(error: unknown): undefined {
 /** The MCP `serverInfo`; the version is the package's, so it is spelled once. */
 export const MCP_SERVER_INFO = { name: "envoy", version: packageVersion } as const
 
-/** What every Dispatch request of this server names it as: the program and the package's release.
+/** What a Dispatch request of this server names it as: the program and the package's release.
  *  The hooks and the `dispatch` command name themselves apart. */
 export const CLAUDE_ENVOY_USER_AGENT = `claude-envoy/${packageVersion}`
 
@@ -369,8 +369,8 @@ export interface ChannelSessionOptions {
    * The router a person's messages go through (`./user-turn-router`), built for the record of
    * the session id now bound: at startup, and again whenever a `/clear` moves the session to
    * another id, since that record is kept per session id (`./user-turn-state`). It is handed the
-   * session's answer to a delivery on Dispatch (`reply`), which posts under `userAgent`, so the
-   * owner names its program once. Omitted, every frame arrives as the card it renders as.
+   * session's answer to a delivery on Dispatch (`reply`), which posts under `userAgent`.
+   * Omitted, every frame arrives as the card it renders as.
    */
   readonly router?: (state: UserTurnState, reply: UserTurnRouterOptions["reply"]) => UserTurnRouter
   readonly client: Pick<
@@ -540,8 +540,7 @@ class UnsupportedEnvoyToolError extends Error {
  * or the error that stopped it, so the sender sees the attempt fail instead of waiting on a reply
  * that never comes. `followUp` asks Dispatch to post an answer to an attempt its first reply
  * already settled, which every answer after the first needs (`postDeliveryReply`). `userAgent`
- * names the program that answers, which every caller gives: this server's own, or the Codex
- * server's (`CODEX_ENVOY_USER_AGENT`).
+ * names the program that answers.
  */
 export async function postDispatchReply(
   identity: SessionIdentity,

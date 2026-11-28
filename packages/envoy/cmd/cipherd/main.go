@@ -78,7 +78,7 @@ import (
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
-// buildCommit is the legion commit this binary was built from. Only the image build stamps it
+// buildCommit is the legion commit this binary was built from. The image build stamps it
 // (packages/envoy/docker/Dockerfile passes its LEGION_COMMIT build argument through -ldflags -X,
 // and refuses anything but a full commit sha), as it stamps cmd/dispatch's.
 var buildCommit string
@@ -86,7 +86,7 @@ var buildCommit string
 // buildRelease is the build the broker's Dispatch reads name themselves by (judge.Dispatch,
 // projectaccess.Client's and projectrepos.Client's Commit): the stamped buildCommit, else the
 // vcs.revision Go records in a build from a checkout (scripts/dev-broker.sh builds with no
-// -ldflags), else empty, which each reader names `(devel)`. The Envoy image is released as a
+// -ldflags), else empty, which a reader names `(devel)`. The Envoy image is released as a
 // build of one commit, and its version is decided after the image is built, so the commit is the
 // release the broker can name.
 func buildRelease() string {

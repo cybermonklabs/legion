@@ -4734,8 +4734,7 @@ console.log(JSON.stringify({ argv, consumed: consumeMarker([process.env.ASKGATE_
     // pair asked under two working directories; each pair the CLI holds there and the pre-check
     // lets run unread is named.
     test("the pre-check holds every upload the CLI's gate holds, in either of two working directories", () => {
-      // Each value as one single-quoted literal word, as the shell scan reads one; no name or
-      // path here holds a single quote.
+      // Each value as one single-quoted literal word, as the shell scan reads one.
       const quoted = (value: string) => ({ raw: `'${value}'`, value });
       const missed: Array<{ name: string; path: string; cwd: string }> = [];
       for (const cwd of ["/workspace", "/workspace/sub"]) {

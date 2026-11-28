@@ -9,9 +9,9 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPatch, Pattern: "/asks/{id}", Auth: authAny, Versions: onlyV2,
-		Description: "Change an open ask, one of two ways a request: reword it {question?, options?, multiple?, urgency?}, " +
+		Description: "Change an open ask: reword it, " +
 			"its author or a credential holding the person scope (another session's ask is 403 NOT_AUTHOR otherwise), a " +
-			"block ask's `:::ask` block rewritten with it; or hand it to another person {asked_of}, the email of somebody " +
+			"block ask's `:::ask` block rewritten with it; or hand it to another person asked_of, the email of somebody " +
 			"who has signed in (400 ASSIGNEE_NOT_ALLOWED otherwise), which needs the person scope: the ask waits on them " +
 			"from now on, wherever its issue goes, and naming the assignee of its own issue empties the field instead, so the " +
 			"ask follows its issue again; either way the row records who handed it on and when (asked_of_by, asked_of_at). " +

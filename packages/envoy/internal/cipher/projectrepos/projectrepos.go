@@ -55,8 +55,8 @@ const program = "envoy-broker-project-repositories"
 type Client struct {
 	// Commit is the commit the broker was built from (cmd/cipherd's buildRelease), which every
 	// read names in its User-Agent, `envoy-broker-project-repositories/<commit>`
-	// (dispatchread.Reader.Get), so Dispatch's access log tells this route's reads from every other
-	// caller's; empty names `(devel)`, a build that holds none. It is set before the first read and
+	// (dispatchread.Reader.Get), so Dispatch's access log tells this route's reads from other
+	// callers'; empty names `(devel)`, a build that holds none. It is set before the first read and
 	// never after.
 	Commit string
 

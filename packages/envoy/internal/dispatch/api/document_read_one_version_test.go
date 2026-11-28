@@ -71,8 +71,8 @@ func (h *splitReadHook) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data p
 
 func (h *splitReadHook) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
-// documentTextRead is one of the reads of a document's text that answer its version: the two
-// /api/v1 text reads and the two /api/v2 document reads with include=text, each with and without
+// documentTextRead is one of the reads of a document's text that answer its version: the
+// /api/v1 text reads and the /api/v2 document reads with include=text, each with and without
 // the blocks.
 type documentTextRead struct {
 	name   string

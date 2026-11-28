@@ -9,11 +9,11 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/artifacts/{id}/versions/{number}", Auth: authAny, Versions: onlyV2,
-		Description: "One version of a document, a file or an image, of any owner. A document version answers as JSON " +
-			"{markdown, number, named, summary, authors, created_at, size, mime?, sha256}; a file or an image version answers " +
+		Description: "One version of a document, a file or an image, of any owner. A document version answers as JSON" +
+			"; a file or an image version answers " +
 			"its bytes under its own content type, with Content-Disposition: attachment naming the artifact's name, " +
 			"-v<number> before the extension for an older version (report-v2.pdf), and Cache-Control: private, " +
-			"max-age=31536000, immutable. download=true answers every kind with Content-Disposition: attachment under that " +
+			"max-age=31536000, immutable. download=true answers with Content-Disposition: attachment under that " +
 			"name and Cache-Control: private, no-cache, and a document as its Markdown, text/markdown, its name ending in " +
 			".md when the stored name has no Markdown extension. A version's author carries proven: true only when the " +
 			"credential of every write that author made to the version proved it. include=blocks adds to a document " +
@@ -33,8 +33,7 @@ var _ = declareRow(func(s *server) routeRow {
 		IDs: v2DocumentIDs(),
 		// include=blocks parses the version (docs.VersionBlocks), and writeHandlerError names
 		// its refusal: an element a newer build wrote, or another tree outside the schema. The
-		// route never reaches the document service, so it declares neither of the other two
-		// refusals of documentRefusals.
+		// route never reaches the document service.
 		Refusals: []apicode.Refusal{
 			undeclaredKeyRefusal, documentMissingRefusal, versionMissingRefusal, fileStoreDownRefusal,
 			documentNewerContentRefusal, documentOutsideSchemaRefusal,

@@ -16,8 +16,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"that kind's. {project, source_kind, from, to} echo the filters (project [] and the rest null when absent), " +
 			"total, by_source_kind, by_outcome (found, none, not_made), by_search (meaning_and_keywords, keywords_only, " +
 			"not_made), by_reason (each reason a check was not made or searched by keywords only), completed (found or " +
-			"none), skipped_for_time (reason timeout), other_project_offers, and keyword_ms and total_ms each {count, " +
-			"p50, p95, max, over_300ms}: the checks holding that time, its discrete percentiles and largest value (null " +
+			"none), skipped_for_time (reason timeout), other_project_offers, and keyword_ms and total_ms: " +
+			"the checks holding that time, its discrete percentiles and largest value (null " +
 			"with no check), and how many took over 300 ms. other_project_offers is how many ask creates of the window " +
 			"offered at least one answered question of another project, a count of writes and not of items, read from " +
 			"write_suggestions over the same window and filters, and zero for a source kind no such row carries; the two " +

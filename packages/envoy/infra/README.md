@@ -1596,8 +1596,8 @@ unsetting it replaces the app's pods as any change to its pod template does.
 `apiV1End`, unset by default, is the instant Dispatch's `/api/v1` ends: an RFC 3339 time, with
 its offset, such as `2027-01-01T00:00:00Z` or `2027-01-01T09:00:00+09:00`, as Go's `time.RFC3339`
 parses it. The component sets `DISPATCH_API_V1_END` to it, as written, on the `envoy-dispatch`
-container alone. While the instant is ahead, every `/api/v1` answer carries a `Sunset` header
-(RFC 8594) naming it; once it has passed, every path under `/api/v1` answers `410` with the code
+container alone. While the instant is ahead, a `/api/v1` answer carries a `Sunset` header
+(RFC 8594) naming it; once it has passed, a path under `/api/v1` answers `410` with the code
 `API_V1_ENDED`, pointing to `GET /api/v2`, which lists every route. Dispatch reads the clock on
 each request, so the end takes effect at that instant with no restart. Before it registers a
 resource the component refuses, by name, a value that is not an RFC 3339 time, a date alone or a
@@ -1616,8 +1616,8 @@ has passed, the `410` name
 release the web app, the `dispatch` command, the Oh My Pi, Claude Code and Codex plugins, the
 Legion daemon and the secrets broker still do. The web app
 sets no `User-Agent` of its own, so its requests carry its browser's and Dispatch's access log
-does not name it; each of the others names itself in its `User-Agent`, which the access log
-records. Setting, changing or unsetting it replaces the app's pods as any change to its pod
+does not name it.
+Setting, changing or unsetting it replaces the app's pods as any change to its pod
 template does.
 
 `parentStatusRule`, `false` by default, turns on Dispatch's parent-status rule: `true` renders

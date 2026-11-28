@@ -319,7 +319,7 @@ func (s *server) uploadArtifactFor(w http.ResponseWriter, r *http.Request, targe
 }
 
 // storeUpload stores the upload input holds under target, once the route has read it: the work
-// of every upload, POST /api/v1/{issues,projects}/{key}/artifacts and
+// of POST /api/v1/{issues,projects}/{key}/artifacts and
 // /api/v1/agents/{session_id}/artifacts (uploadArtifactFor) and their /api/v2 routes
 // (uploadArtifactV2). It refuses what the upload cannot store and answers the stored version 201,
 // in the body answer gives.
@@ -875,9 +875,9 @@ func (s *server) storeArtifact(
 		// stored as a file or an image - before fileUnderRoleNameRefusal, or from a client that
 		// typed the upload by its path - makes it that document, as its next version: the reader
 		// that finds the document by its slug already reads it as the plan, the Verification
-		// document or the decisions document, and no other write could ever give it text. One
+		// document or the decisions document. One
 		// statement sets both columns, since artifacts_role_is_an_issue_document holds a role to
-		// a document. The file's versions keep their rows, and every reader of a version decides
+		// a document. The file's versions keep their rows, and a reader of a version decides
 		// by what that version stores (serveArtifactVersion). Every other change of kind is
 		// refused: a document never becomes a file, an artifact at any other slug keeps its kind,
 		// and a write with no content makes no document of one that exists.
@@ -886,7 +886,7 @@ func (s *server) storeArtifact(
 			s.writeHandlerError(w, r, artifactKindMismatch(input.name, artifact, kind))
 			return
 		}
-		// The update is a write like every other this route makes: queued here, ahead of the
+		// The update is a write: queued here, ahead of the
 		// version's, and run in the write phase, so the read phase - the seed's parse and render
 		// among it - holds no transaction id. The read phase reads the new kind and role off the
 		// row in hand, as it reads the role repair's below.
@@ -1249,7 +1249,7 @@ func (s *server) getArtifactText(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, answer)
 }
 
-// artifactTextBody is what the three text routes answer, with the blocks for a request that asked
+// artifactTextBody is what the text routes answer, with the blocks for a request that asked
 // for them with ?blocks=true (documentText).
 func (s *server) artifactTextBody(r *http.Request, artifactID string) (artifactText, error) {
 	return s.documentText(r.Context(), artifactID, r.URL.Query().Get("blocks") == "true")
@@ -1478,14 +1478,8 @@ const maxIntegerColumn = math.MaxInt32
 // an event list's after and before (parseEventPosition), a result's three counts
 // (checkResultInput.refusal, 400 RESULT_INPUT), the issue read position's last_read_seq
 // (lastReadSeqRefusal, 400 INVALID_STATE), and a going stream's Last-Event-ID header
-// (goingResumeFrom, which reads it as no point to resume from). /api/v2 holds the same numbers
-// where its routes read them apart from /api/v1's handlers, each with the refusal its row
-// declares: an owner's log's after and before (ownerEventsReadOf, 400 POSITION_INVALID), the
-// accept's attempt in its path (deliveryAttemptV2, 404 DELIVERY_NOT_FOUND), a document mark's
-// read_version and an issue mark's last_read_seq (planMarkWrite, 400 INVALID_STATE), a version's
-// {number} in its path, held to the artifact's own versions (getArtifactVersionV2, 404
-// VERSION_NOT_FOUND), and the change set's version_from and version_to, which its query's max tag
-// holds (artifactChangesV2Query, 400 INVALID_QUERY). The plan review's body needs no check of its
+// (goingResumeFrom, which reads it as no point to resume from).
+// The plan review's body needs no check of its
 // own, since it refuses every version above the plan's latest, which is within the bound
 // (createArtifactPlanReview). A reference's `@v<n>` pin is held to the same bound by its own
 // checks in refs (BlockTextAt, blockPrefixCandidates), which answer a version past it as one the
@@ -1534,7 +1528,7 @@ func (s *server) getArtifactVersion(w http.ResponseWriter, r *http.Request) {
 }
 
 // serveArtifactVersion answers version number of artifact, read with its versions: the work of
-// the four /api/v1 version routes (getArtifactVersion) and of GET
+// the /api/v1 version routes (getArtifactVersion) and of GET
 // /api/v2/artifacts/{id}/versions/{number} (getArtifactVersionV2). download answers a document's
 // Markdown, and every kind's bytes, as a download. withBlocks adds to a document version's JSON
 // that version's typed blocks (docs.VersionBlocks), /api/v1's `blocks=true` and /api/v2's
@@ -1547,7 +1541,7 @@ func (s *server) serveArtifactVersion(w http.ResponseWriter, r *http.Request, ar
 		latest = max(latest, version.Number)
 	}
 	// A document's version is read with its Markdown, which is nil for a version that stores a
-	// file's bytes instead; every version of a file or an image stores bytes.
+	// file's bytes instead; a version of a file or an image stores bytes.
 	var version model.Version
 	var stored *string
 	if artifact.Kind == "doc" {
@@ -1709,7 +1703,7 @@ func (s *server) createNamedVersion(w http.ResponseWriter, r *http.Request) {
 }
 
 // nameVersion names the document's current version as input asks, once the route has read its
-// body: the work of the three /api/v1 named-version routes (createNamedVersion) and of POST
+// body: the work of the /api/v1 named-version routes (createNamedVersion) and of POST
 // /api/v2/artifacts/{id}/versions (createNamedVersionV2). It answers the version 201.
 func (s *server) nameVersion(w http.ResponseWriter, r *http.Request, input createVersionInput) {
 	actor, ok := s.requireActor(w, r, input.Actor)
@@ -1898,7 +1892,7 @@ func (s *server) editArtifact(w http.ResponseWriter, r *http.Request) {
 }
 
 // applyEdits applies the op batch input holds to the document the path names, once the route has
-// read its body: the work of the three /api/v1 edit routes (editArtifact) and of POST
+// read its body: the work of the /api/v1 edit routes (editArtifact) and of POST
 // /api/v2/artifacts/{id}/edits (editArtifactV2). body is the request's bytes, which say the
 // members of each replace (replaceFieldsRefusal), so both versions refuse the same replace. It
 // answers what the batch did with its advice.
@@ -2859,10 +2853,10 @@ func createRoleNameRefusal(name, slug, role string) error {
 // the slug finds, plays one (documentRoleOf), or, where the name finds none, minted, the slug a
 // new artifact takes (nextArtifactSlug), is a role's. Such a document holds Markdown, and a file
 // stored there would read as the issue's plan, Verification document or decisions document to
-// every reader that finds it by its slug while holding no text any of them reads. A project's or
+// the readers that find it by its slug while holding no text any of them reads. A project's or
 // a session's artifact plays no role (documentPlays), and a slug the owner already holds mints
 // another (plan-md-2), which plays none either, so both answer nil, as a document upload does.
-// Both places that refuse an upload ask it, behind the writer check (refuseFileUnderRoleName),
+// The places that refuse an upload ask it, behind the writer check (refuseFileUnderRoleName),
 // before they compare kinds (refuseUploadBeforeItsObject, storeArtifact), so a file under the name
 // of a role document that is already a document reads this refusal and not ARTIFACT_KIND_MISMATCH.
 func fileUnderRoleNameRefusal(target artifactTarget, kind, name string, found *model.Artifact, minted string) error {
@@ -2878,7 +2872,7 @@ func fileUnderRoleNameRefusal(target artifactTarget, kind, name string, found *m
 	if role == "" {
 		return nil
 	}
-	// Every role document's name is its role's with the Markdown extension (plan.md). The advice
+	// A role document's name is its role's with the Markdown extension (plan.md). The advice
 	// names a path that is that name, which both the dispatch command of this release and the one
 	// deployed before it send as Markdown: this release's sends a --name ending in .md as
 	// text/markdown whatever its path (uploadedFile, packages/envoy-client/src/dispatch-commands/

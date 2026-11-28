@@ -3,19 +3,13 @@ package api
 // v2_projects.go is the projects, architecture, repositories, priorities and deployment settings
 // of /api/v2 (R1 of dispatch://INFRA-4071/spec): the projects and the patch of one, which takes
 // the default assignee, the gated steps, the default repository and the proven-sessions setting
-// that four PUTs and a DELETE of /api/v1 wrote (the route map's J16, and #4725's setting); a
-// project's architecture, its sources and the one sync route the three syncs of /api/v1 become
+// that PUTs and a DELETE of /api/v1 wrote (the route map's J16, and #4725's setting); a
+// project's architecture, its sources and the sync route the syncs of /api/v1 become
 // (J15); the finished issues with their plans and ratings, a row #4488 added; the related-item
-// search; the near-copy gate's records, in the envelope (two rows #4103 added); the read-only
+// search; the near-copy gate's records, in the envelope (rows #4103 added); the read-only
 // repository mappings the last release left and the App's
-// installation on one repository; the priorities and the acts of one (J29); the three deployment
-// settings (J19); and the counts of the related-item checks (J30). Every route runs the work its
-// /api/v1 route runs (createProjectFrom, writeProjectDefaultAssignee, writeProjectGatedSteps,
-// writeProjectDefaultRepository, writeProjectProvenSessions, getArchitectureTree, querySources,
-// putArchitectureSourceFrom, deleteArchitectureSourceAs, syncProjectSources,
-// projectFinishedIssues, answerRelated, readNearCopyCheck, getAppInstallation, readPriorities,
-// createPriorityFrom, patchPriorityFrom, deletePriorityAs, priorityActsOf, getNewIssueSettings,
-// getCredentialCapabilities, getGoingCapability, relatedChecksReportOf); the app-installation
+// installation on one repository; the priorities and the acts of one (J29); the deployment
+// settings (J19); and the counts of the related-item checks (J30). The app-installation
 // read's {owner}/{repo} keeps the answer /api/v1 gives it (R7).
 
 import (
@@ -63,9 +57,8 @@ const projectDefaultAssigneeText = "the person a project's unowned work lands on
 	"assignee, by nobody, under no parent or under a parent with nobody on it, goes to, and who a question on an issue " +
 	"nobody holds reaches"
 
-// architectureSourceText is what every route answering architecture sources says of the row.
-const architectureSourceText = "each source {project, repo, branch, enabled, created_by, created_at, last_sync_at, " +
-	"last_commit, last_error, components}, components how many components the project holds from it"
+// architectureSourceText is what the routes answering architecture sources say of the row.
+const architectureSourceText = "components how many components the project holds from it"
 
 // projectDefaultRepositoryText is what the routes that read or write a project's default repository
 // say of it.
@@ -85,13 +78,13 @@ type projectListV2Query struct {
 	Include []string `query:"include,comma" enum:"default_assignee"`
 }
 
-// projectV2 is a project as every /api/v2 read of projects answers it: model.Project's members,
+// projectV2 is a project as /api/v2 reads of projects answer it: model.Project's members,
 // with its default repository under the name PATCH /api/v2/projects/{key} writes it by, and its
 // default assignee where the request asks for it (include=default_assignee, or a patch that wrote
 // it), since the default names a person and only a caller holding the person scope reads it, and
 // on the create's answer, which tells the creator the default the create stored as POST
-// /api/v1/projects does (createdProject). It is a type of its own, so no /api/v1 shape's tags
-// change (dispatch://INFRA-4071/spec R3).
+// /api/v1/projects does (createdProject). It is a type of its own
+// (dispatch://INFRA-4071/spec R3).
 type projectV2 struct {
 	Key        string   `json:"key"`
 	Name       string   `json:"name"`
@@ -162,7 +155,7 @@ func (s *server) listProjectsV2(w http.ResponseWriter, r *http.Request) {
 
 // createProjectV2 answers POST /api/v2/projects: the create POST /api/v1/projects makes
 // (createProjectFrom), answered as GET /api/v2/projects lists the project, with the default
-// assignee the create stored, so one project has one shape at /api/v2 (dispatch://INFRA-4071/spec
+// assignee the create stored (dispatch://INFRA-4071/spec
 // R1).
 func (s *server) createProjectV2(w http.ResponseWriter, r *http.Request) {
 	created, ok := s.createProjectFrom(w, r, v2Body[createProjectInput](r))
@@ -176,7 +169,7 @@ func (s *server) createProjectV2(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// patchProjectV2Input is PATCH /api/v2/projects/{key}'s body: the four columns of a project the
+// patchProjectV2Input is PATCH /api/v2/projects/{key}'s body: the columns of a project the
 // PUTs and the DELETE of /api/v1 wrote (the route map's J16, and the proven-sessions setting #4725
 // added), each absent to leave it as it stands.
 type patchProjectV2Input struct {
@@ -189,7 +182,7 @@ type patchProjectV2Input struct {
 	GatedSteps *[]string `json:"gated_steps" enum:"decisions,criteria,spec"`
 	// DefaultRepository is the repository an issue of the project resolves to when neither the
 	// issue nor an issue above it names one: "owner/name" sets it and null clears it. It is held as
-	// its bytes because absent, null and a value are its three states (parseIssueRepo).
+	// its bytes because absent, null and a value are its states (parseIssueRepo).
 	DefaultRepository json.RawMessage `json:"default_repository"`
 	// ProvenSessions turns the project's proven-sessions setting on (true), as PUT
 	// /api/v1/projects/{key}/proven-sessions does, or off (false), as its DELETE does, which needs
@@ -207,10 +200,10 @@ type patchProjectV2Input struct {
 // default assignee is the person's own call, and turning the proven-sessions setting off weakens a
 // check, so a patch naming either writes its events as the person the credential acts for
 // (actingPerson), whose person scope the authority gate has already held it to; every other patch
-// names the caller as any write does (requireActor). The default repository belongs to the
+// names the caller (requireActor). The default repository belongs to the
 // deployment, so a credential scoped to one project is refused it here, the project this path
 // names included, as the PUT's write class refuses it (scopeDeployment); the row's own class,
-// scopeProject, is the other three fields'.
+// scopeProject, is the other fields'.
 func (s *server) patchProjectV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -442,8 +435,8 @@ type architectureSyncV2Input struct {
 	Repos []string `json:"repos"`
 }
 
-// syncArchitectureV2 answers POST /api/v2/projects/{key}/architecture-syncs, the one route the
-// three syncs of /api/v1 become (the route map's J15): every source of the project, as POST
+// syncArchitectureV2 answers POST /api/v2/projects/{key}/architecture-syncs, the route the
+// syncs of /api/v1 become (the route map's J15): every source of the project, as POST
 // /api/v1/projects/{key}/architecture-sources/sync imports them (syncProjectSources), or the ones
 // repos names, each as POST /api/v1/projects/{key}/architecture-sources/{owner}/{repo}/sync imports
 // it (Importer.Sync). Every named source is held to exist before any is imported, and each is
@@ -540,7 +533,7 @@ type nearCopyChecksV2Query struct {
 	To   *time.Time `query:"to"`
 }
 
-// The two reads of GET /api/v2/projects/{key}/near-copy-checks: one page of a project's rows ($1),
+// The reads of GET /api/v2/projects/{key}/near-copy-checks: one page of a project's rows ($1),
 // within [$2, $3) when given, oldest first, $4 of them from $5, and how many rows the window
 // holds.
 const (
@@ -562,7 +555,7 @@ select count(*)
 
 // listNearCopyChecksV2 answers GET /api/v2/projects/{key}/near-copy-checks: the rows GET
 // /api/v1/near-copy-checks?project={key} reads, in the envelope, paged by limit and offset in
-// place of /api/v1's after and next_after, since this read is none of the five logs of
+// place of /api/v1's after and next_after, since this read is none of the logs of
 // dispatch://INFRA-4071/spec R5.
 func (s *server) listNearCopyChecksV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
@@ -642,7 +635,7 @@ type repositoriesV2Query struct {
 	Project []string `query:"project"`
 }
 
-// The two reads of GET /api/v2/repositories: one page of the mappings of the projects $1 names, or
+// The reads of GET /api/v2/repositories: one page of the mappings of the projects $1 names, or
 // of every project where it is null, by repository, $2 of them from $3, and how many there are.
 const (
 	repositoriesV2PageQuery = `
@@ -689,15 +682,15 @@ func (s *server) listRepositoriesV2(w http.ResponseWriter, r *http.Request) {
 // prioritiesV2Query is GET /api/v2/priorities's query.
 type prioritiesV2Query struct {
 	pageQuery
-	// Project narrows the work counted and both faults to these projects, never the priorities.
+	// Project narrows the work counted and the faults to these projects, never the priorities.
 	Project []string `query:"project"`
 	// Include fault_issues adds each fault's newest rows.
 	Include []string `query:"include,comma" enum:"fault_issues"`
 }
 
 // prioritiesV2 is GET /api/v2/priorities's answer: the envelope of priorities, each beside the work
-// under it, and the two faults beside the envelope, each with its rows only where
-// include=fault_issues asks for them. It is a type of its own, so no /api/v1 shape's tags change
+// under it, and the faults beside the envelope, each with its rows only where
+// include=fault_issues asks for them. It is a type of its own
 // (dispatch://INFRA-4071/spec R3).
 type prioritiesV2 struct {
 	page[model.PriorityRow]
@@ -725,7 +718,7 @@ type priorityWorkParkedV2 struct {
 }
 
 // listPrioritiesV2 answers GET /api/v2/priorities: one page of what GET /api/v1/priorities reads
-// (readPriorities). limit=0 is /api/v1's summary=true: the read of the two fault counts alone,
+// (readPriorities). limit=0 is /api/v1's summary=true: the read of the fault counts alone,
 // which fills no priority's row and reads no fault row, unless include=fault_issues asks for the
 // rows, which only the whole read reads.
 func (s *server) listPrioritiesV2(w http.ResponseWriter, r *http.Request) {
@@ -854,7 +847,7 @@ type relatedCheckStatsV2Query struct {
 
 // relatedCheckStatsV2 is GET /api/v2/related-check-stats's answer: model.RelatedChecksReport, its
 // project echo the list project= names, where /api/v1's names one project. It is a type of its
-// own, so no /api/v1 shape's tags change (dispatch://INFRA-4071/spec R3).
+// own (dispatch://INFRA-4071/spec R3).
 type relatedCheckStatsV2 struct {
 	Project            []string                 `json:"project"`
 	SourceKind         *string                  `json:"source_kind"`

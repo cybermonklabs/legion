@@ -1161,7 +1161,7 @@ func (s *server) issueRootMessages(ctx context.Context, key string) ([]model.Mes
 // agentConversationRootsCTE names `roots`: every root of one session's conversations, with the
 // time it last moved and whether it holds a reply the caller has not read. Its parameters are
 // unreadDirectRepliesCTE's own (unreadDirectRepliesArgs), the session in $3, so a read appending
-// its own starts at $4; each read selects messageColumns and then unread from it, the columns
+// its own starts at $4; the reads select messageColumns and then unread from it, the columns
 // readAgentConversations scans.
 const agentConversationRootsCTE = `
 		with recursive` + unreadDirectRepliesCTE + `,

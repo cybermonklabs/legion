@@ -512,7 +512,7 @@ func TestAHumanAddsAndRemovesAnyFollower(t *testing.T) {
 }
 
 // PUT /api/v2/asks/{id}/followers/{session_id} reads the follower it answers on the follow's own
-// transaction, before the commit, as every other /api/v2 ask write reads its answer (askReadBack):
+// transaction, before the commit, as a /api/v2 ask write reads its answer (askReadBack):
 // a read that fails rolls the follow back and answers 500 with nothing stored and its
 // Idempotency-Key unclaimed, so the retry under that key follows afresh, and the follower answered
 // is the one a fresh read of the followers holds.

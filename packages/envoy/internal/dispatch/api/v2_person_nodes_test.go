@@ -9,12 +9,12 @@ import (
 // GET /api/v2/nodes?person=<login> is the /api/v2 successor of main's GET
 // /api/v1/people/{login}/nodes, which keeps main's bare answer (dispatch://INFRA-4071/spec R3). It
 // holds the parent's shape rules (dispatch://INFRA-2946/spec R1): (a) the list envelope
-// {items, total, limit, offset} with its bounds, 50 by default and 200 at most, a limit past 200
+// with its bounds, 50 by default and 200 at most, a limit past 200
 // refused 400 naming the bound (R1.4); (b) a top-level read across projects, which takes project as
 // a repeatable filter with no default project and declares itself cross-project (R1.3), and takes
 // the person as a filter, since a lookup by a key that is not the list's own is a filter (R1.2).
 // person is required, and a person filter value that names no person the reader may see answers
-// the empty page, as a filter value that names nothing answers on every /api/v2 list; /api/v1
+// the empty page, as a filter value that names nothing answers on /api/v2 lists; /api/v1
 // keeps its 404 NOT_FOUND for the same person.
 func TestTheV2PersonNodesAreACrossProjectListInTheEnvelope(t *testing.T) {
 	t.Parallel()

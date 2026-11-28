@@ -13,14 +13,13 @@ type putSetter struct {
 	anyone bool
 }
 
-// setBy is the setter an object records, in the form the handler compares its caller in: the
-// canonical login of the person who closed an ask or set a comment's state, the actor that
-// accepted a delivery attempt, the holder of a claim. An empty who is a setter nobody matches.
+// setBy is the setter an object records, in the form the handler compares its caller in.
+// An empty who is a setter nobody matches.
 func setBy(who string) putSetter {
 	return putSetter{who: who}
 }
 
-// noSetterRecorded is an object that records no setter - a follower, an architecture source -
+// noSetterRecorded is an object that records no setter
 // whose equal PUT is a no-op whoever sends it, since no caller is recorded as having set it.
 var noSetterRecorded = putSetter{anyone: true}
 
@@ -37,9 +36,6 @@ var noSetterRecorded = putSetter{anyone: true}
 // the object alone. The two are compared member by member: a nil and an empty slice or map are
 // equal, two times are equal at one instant whatever zone each is written in, and two pointers
 // are equal where both are nil or what they point to is.
-//
-// Every /api/v2 PUT answers 200 with the object, the follower PUT included, which /api/v1 answers
-// 204.
 func putChangesNothing[T any](sent, current T, setter putSetter, caller string) bool {
 	if !setter.anyone && (setter.who == "" || setter.who != caller) {
 		return false

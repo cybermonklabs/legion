@@ -544,7 +544,7 @@ func sameDocumentRow(t *testing.T, v1, v2 map[string]json.RawMessage, members []
 	}
 }
 
-// TestEachV2ArtifactListAnswersTheDocumentItsV1SlugReadAnswers: each
+// TestEachV2ArtifactListAnswersTheDocumentItsV1SlugReadAnswers: a
 // /api/v1 read by slug - an issue's document by its slug and by its exact file name, a project's
 // own, a conversation's file, and each one's text, blocks, summary and version - answers the
 // document the /api/v2 list filtered by that slug answers, as one row, with what include= adds;
@@ -870,7 +870,7 @@ func TestEachV2ArtifactRowCarriesTheFactsOfItsNewestVersion(t *testing.T) {
 // whole holds a page of its list to 20 (includedPageMax): include=text and include=blocks on an
 // issue's or a project's artifacts, each document's text up to a MiB and its tree of blocks
 // (documentBlocks); include=body on an issue's handoffs, each body up to
-// contracts.DispatchHandoffBodyMax; and include=thread on each of the three lists of asks, each
+// contracts.DispatchHandoffBodyMax; and include=thread on each of the lists of asks, each
 // ask's replies, rewordings, answers and followers (include=blocks and include=thread by the
 // architect's rulings of 2026-11-21 on dispatch://INFRA-4071, include=blocks on test round 3). On
 // each (list, include) row, all on one store: limit=21 or limit=200 with the include is 400

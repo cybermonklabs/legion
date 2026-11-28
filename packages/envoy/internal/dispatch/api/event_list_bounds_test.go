@@ -40,7 +40,7 @@ func TestAnEventPositionAboveTheColumnsRangeIsRefusedNotAFault(t *testing.T) {
 	}
 }
 
-// The same positions on the two /api/v2 logs that page by seq, an issue's and a project
+// The same positions on two /api/v2 logs that page by seq, an issue's and a project
 // document's: each refuses an after or a before above the column's range as it refuses any
 // position that is none of its positions, the code its row declares for one (400
 // POSITION_INVALID), and never answers 500. The control is the largest position the column holds:

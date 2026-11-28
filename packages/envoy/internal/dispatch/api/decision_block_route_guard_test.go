@@ -64,7 +64,7 @@ var decisionBlockExempt = map[string]string{
 	"POST /api/v1/artifacts/{id}/versions/{number}/reviews": reviewRouteExemption,
 
 	// The /api/v2 routes of the same writes, each left alone for its /api/v1 route's reason: the
-	// two ask creates, the ask's edit, its answer and its resolve (the states of one PUT), and
+	// ask creates, the ask's edit, its answer and its resolve (the states of one PUT), and
 	// the review, which names the version its caller read in its body.
 	"POST /api/v2/issues/{key}/asks":   "an ask's question and options are held by validateAskWording, and a decision block in an ask is left alone (dispatch://INFRA-1201/artifact/decisions-md)",
 	"POST /api/v2/artifacts/{id}/asks": "an ask's question and options are held by validateAskWording, and a decision block in an ask is left alone (dispatch://INFRA-1201/artifact/decisions-md)",

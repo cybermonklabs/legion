@@ -250,7 +250,7 @@ describe("the words a dispatch write that may have landed prints", () => {
     );
   });
 
-  // Every Dispatch that carries `b1c42d1d7d` runs the keyed layer on every write route, so a 500
+  // A Dispatch that carries `b1c42d1d7d` runs the keyed layer, so a 500
   // that carries no key back is asked again under the key all the same, with nothing asked first,
   // and the words say Dispatch finishes an attempt it received.
   test("a keyed upload Dispatch answers 500 with no key carried back is asked again and may or may not have taken effect", async () => {

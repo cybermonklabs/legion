@@ -11,7 +11,7 @@ import {
 } from "./context";
 import { documentTargets } from "./document-targets";
 
-/** The actor every write of the call carries: this session, by its id as `hostSession` reads it
+/** The actor a write of the call carries: this session, by its id as `hostSession` reads it
  *  (trimmed as Dispatch trims it), or `unknown` for a host that names no session or names one
  *  blank to Go. */
 function toolActor(origin: DispatchOrigin, session: SessionContext): Actor {

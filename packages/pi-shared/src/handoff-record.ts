@@ -153,7 +153,7 @@ export const pathJj: JjRunner = async (args, cwd) => {
  * one its plugin hands its shell as `ENVOY_CONFIG_FILE`), read again on each call with `env`, so a
  * file that moved its server takes effect without a restart. A pane whose Dispatch is off throws
  * why. `session` is the session this pane acts as, which a broker trade writes under. `userAgent`
- * is what the read names its program as: this module ships in both plugins, so the plugin that
+ * is what the read names its program as: the plugin that
  * calls says which it is.
  */
 export function paneLatestHandoff(

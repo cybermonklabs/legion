@@ -64,7 +64,7 @@ type OpenAPIFile struct {
 // each of every route that version mounts with its test hooks in, two spaces to the level and a
 // newline at its end. Two runs on one tree write identical bytes: every map it walks is sorted
 // and every list it writes is the table's own order. Both are rendered in one call because the
-// emitter's own tables (schemaNames, rawFieldSchemas) serve both, and a row of them is stale only
+// emitter's own tables serve both, and a row of them is stale only
 // when neither document reads it.
 func RenderOpenAPI() ([]OpenAPIFile, error) {
 	documents, err := openAPIDocuments()
@@ -102,8 +102,7 @@ func openAPIDocumentPathOf(version apiVersion) string {
 // stale rawFieldSchemas row instead of stopping at the first.
 type openAPIEmitter struct {
 	// version is the version of the API the document describes. The /api/v2 document states
-	// what R6 of dispatch://INFRA-4071 asks of it beside what the /api/v1 one states (each
-	// operation's refusal codes, its row's declarations, its unions, the object schemas closed),
+	// what R6 of dispatch://INFRA-4071 asks of it beside what the /api/v1 one states,
 	// and the /api/v1 document states none of these.
 	version   apiVersion
 	reflector *openapi31.Reflector
@@ -233,13 +232,10 @@ func openAPIDocument(version apiVersion) (*openAPIEmitter, *openapi31.Spec, erro
 				"committed so a client's types can be rendered from it, and `envoy-dispatch openapi " +
 				"--check` refuses a tree where it is stale. Each operation of a /api/v2 row lists " +
 				"the refusal codes it can answer with their statuses (x-refusal-codes): its row's own and " +
-				"those of every layer the server runs it behind, but the router's origin, host and forwarded-address " +
+				"those of the layers the server runs it behind, but the router's origin, host and forwarded-address " +
 				"guards in front of every route (ORIGIN_REFUSED, HOST_MISMATCH, FORWARDED_FOR_INVALID), the test hooks " +
 				"(SLOW_WRITE_CUT_OFF) and a server built with no store (DATABASE_UNAVAILABLE). " +
-				"The nine delivery and Legion rows of the INFRA-979 tree are the exception (the GET of " +
-				"/api/v2/delivery/measures, /api/v2/delivery/pipeline, /api/v2/delivery/timeline and " +
-				"/api/v2/projects/{key}/legion/board, the GET and PUT of /api/v2/settings/delivery, and " +
-				"the GET, PUT and DELETE of /api/v2/projects/{key}/legion/daemon): they keep their " +
+				"The delivery and Legion rows of the INFRA-979 tree are the exception: they keep their " +
 				"/api/v1 shape, so their operations list no x-refusal-codes, a query key they do not " +
 				"declare is not refused, and their PUT and DELETE take no Idempotency-Key. " +
 				"components.x-refusal-codes lists every code /api/v2 can answer, once; every object a " +
@@ -983,9 +979,9 @@ var callerCodes = []apicode.Code{
 }
 
 // openAPIOperationCodes are the refusal codes one /api/v2 route can answer, by name, each with its
-// status: the refusals its row declares, every code a layer the mount runs the route behind
+// status: the refusals its row declares, the codes a layer the mount runs the route behind
 // (routeHandler) can write, under the condition that layer runs in, and the codes of the writer's
-// resolution every handler runs that a row's body or scopes say it runs:
+// resolution a handler runs that a row's body or scopes say it runs:
 //
 //   - every route: the query decoder's (QUERY_KEY_UNKNOWN, INVALID_QUERY, and INVALID_LIMIT and
 //     INVALID_OFFSET where the query pages), the parameter check's (NUL_CHARACTER, INVALID_UTF8,
@@ -1016,7 +1012,7 @@ var callerCodes = []apicode.Code{
 //     person's ACTOR_SESSION_MISMATCH for a `session` parameter naming another session than the
 //     credential proved (actingPerson).
 //
-// Three answers stand outside the list, since no layer of the mount writes them for a request a
+// Answers stand outside the list, since no layer of the mount writes them for a request a
 // deployment serves: the router's guards in front of the mount (ORIGIN_REFUSED of the cookie-origin
 // guard, HOST_MISMATCH of dev sign-in mode, FORWARDED_FOR_INVALID of the client-address check), the
 // slow-write test hook's SLOW_WRITE_CUT_OFF, and DATABASE_UNAVAILABLE, which only a server built
@@ -1138,7 +1134,7 @@ func bodyNamesWriter(body requestBody) bool {
 }
 
 // openAPICodeStatus is the status a code answers with as the document writes it: the status, or
-// `*` for the one code whose status is the call's (ANSWER_NOT_KEPT), as v1-codes.txt writes it.
+// `*` for the code whose status is the call's (ANSWER_NOT_KEPT), as v1-codes.txt writes it.
 func openAPICodeStatus(code apicode.Code) any {
 	if code.StatusFromCall() {
 		return "*"

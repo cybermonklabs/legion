@@ -53,7 +53,7 @@ func TestTheCredentialStateAnswersItsOwnRecordAlone(t *testing.T) {
 // the state sent as it stands, relaying nothing, to the callers the broker would let decide it and
 // to no other (recordSetter, record.MayDecide): anyone signed in for a service's login, whatever
 // approver it stored, and otherwise the person its approver names. A person's machine login whose
-// approver is anyone, which only an older broker opened, is the broker's to refuse to everybody,
+// approver is anyone is the broker's to refuse to everybody,
 // so its state sent again by any person is relayed, and the broker's 403 NOT_APPROVER answered.
 // A login whose approver is a group is relayed the same way: Dispatch reads no group's members, so
 // the broker, which does, decides it. A deny of a service's login is relayed too, since the

@@ -17,8 +17,8 @@ import (
 
 func init() { addTourSteps("logs", logsTourSteps) }
 
-// logsTourSteps are the route tour's steps of five of the seven logs, the threads' steps holding
-// the two corrections logs': each read whole and each read from a position, but a document's log
+// logsTourSteps are the route tour's steps of the logs, the threads' steps holding
+// the corrections logs': each read whole and each read from a position, but a document's log
 // (/artifacts/{id}/events), which the tour reads from a position alone.
 func logsTourSteps() []tourStep {
 	alice := tourPerson("alice")
@@ -101,7 +101,7 @@ func (tour *routeTour) issueOfEvents(t *testing.T, events int) string {
 	issue := tour.issue(t)
 	key := issue.Key
 	// The create queues its spec's settlement, which can append to the issue's log after the
-	// create answers; the seed waits it out, so no write but the seed's moves last_seq.
+	// create answers; the seed waits it out.
 	awaitSettled(t, tour.database, issue.Document)
 	awaitBackgroundWrites(t, tour.served)
 	seedExec(t, tour.database, "the issue's events", `
@@ -138,11 +138,11 @@ type logAnswer struct {
 }
 
 // TestV2LogPositions is c-log-position of dispatch://INFRA-4071 (R5), with c-unknown-keys' offset
-// case: each log names the field its after and before read in its index entry; an after above the
+// case: a log names the field its after and before read in its index entry; an after above the
 // log's last written position, or one that is no position at all, is 400 POSITION_INVALID naming
 // the parameter and the field; a before past the end answers the newest page; the global event log
-// and the dismissed threads answer a null total, which the global log's index entry says, and every
-// other log an exact one; and an offset of a long log answers the page it names.
+// and the dismissed threads answer a null total, which the global log's index entry says, and the
+// other logs an exact one; and an offset of a long log answers the page it names.
 func TestV2LogPositions(t *testing.T) {
 	tour := newRouteTour(t)
 	alice := tourPerson("alice")

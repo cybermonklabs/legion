@@ -155,8 +155,8 @@ func TestTheSpecWriterExemptionsStillHold(t *testing.T) {
 
 // TestTheSpecWriterGuardSeesAPlantedWriter is the two negative controls of check 9d3e6a10, each on a
 // call graph planted from the source below, its table read as it is written (plantedRouteHandlers)
-// and its routes judged by the same helpers the two tests above call (specWriterReaches,
-// uncheckedSpecWriters, staleSpecWriterExemptions): the guard names both planted routes that reach
+// and its routes judged by the same helpers the two tests above call:
+// the guard names both planted routes that reach
 // ApplyOps without a check, including the one that writes through a plain docs function (as an
 // upload reaches ReplaceText through docs.WriteDocumentText). The exemption test names a planted
 // exempt route whose path calls the check. Neither helper reports the routes that check their

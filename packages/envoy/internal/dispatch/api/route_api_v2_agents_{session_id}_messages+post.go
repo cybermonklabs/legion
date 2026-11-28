@@ -7,8 +7,8 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPost, Pattern: "/agents/{session_id}/messages", Auth: authAny, Versions: onlyV2,
-		Description: "Send an issue-less targeted message to a session {body, delivery, in_reply_to?, in_reply_to_block?, " +
-			"quote?, occurrence?, connected_only?}, which needs the person scope: delivery is btw, aside or steer, and a reply names a message " +
+		Description: "Send an issue-less targeted message to a session" +
+			", which needs the person scope: delivery is btw, aside or steer, and a reply names a message " +
 			"of this session's conversation in in_reply_to. It is answered 201 once its own " +
 			"attempt has settled. A session the Envoy listener knows and that is not running is a recipient: the listener " +
 			"stores the message and hands it over when that session runs again, and the attempt is recorded queued; one " +

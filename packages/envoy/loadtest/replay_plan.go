@@ -1278,9 +1278,8 @@ const replayedFileSuffix = " (replayed file)"
 // decisions document (400 ARTIFACT_ROLE_NAME, R15 of dispatch://INFRA-4071/spec), and production
 // holds such files from before that refusal (dispatch://BET-1328's plan-md was stored as a file),
 // so under its recorded name such a file would stop the seed (ensureFile) and fail the run's
-// file-create and file-version actions. Every place that sends, adopts or looks up a file by its
-// name asks this (fileUpload, ensureFile), so a file's create, its versions and a resumed seed's
-// adoption all name one artifact. The file's bytes, size and type stay as recorded, so the load
+// file-create and file-version actions.
+// The file's bytes, size and type stay as recorded, so the load
 // is the same.
 func replayFileName(recorded string) string {
 	if model.RoleOfDocumentSlug(model.ArtifactSlug(recorded)) == "" {

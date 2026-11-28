@@ -20,8 +20,7 @@ import (
 
 const requestTimeout = 10 * time.Second
 
-// unstampedUserAgent is the User-Agent of a client given no release (Release): a build linked with
-// neither a release nor a revision (cmd/legion's dispatchRelease), and a test.
+// unstampedUserAgent is the User-Agent of a client given no release (Release).
 const unstampedUserAgent = "legion-daemon/(devel)"
 
 const dispatchServer = "Dispatch"
@@ -47,7 +46,7 @@ func WritesAs(session string) Option {
 
 // Release makes every request of the client name release, the build the daemon runs, in its
 // User-Agent (`legion-daemon/<release>`), so Dispatch's access log tells the daemon's calls from
-// every other client's. An empty release names none, and the client keeps `legion-daemon/(devel)`,
+// other clients. An empty release names none, and the client keeps `legion-daemon/(devel)`,
 // as a client made without this option does.
 func Release(release string) Option {
 	return func(c *HTTPClient) {

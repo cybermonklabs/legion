@@ -1058,7 +1058,7 @@ func unknownIDRouteRequest(t *testing.T, handler http.Handler, method, path stri
 // that exists and a block id nothing carries. A /api/v1 route is sent a probe of its own; a /api/v2
 // route is sent the request of the route tour's step of it that sends that wildcard missing
 // (tourStep.Missing), its first step where none does, which its decoder reads. A route whose code
-// is wrong fails by its own name. The one route that answers no 404 for an id it does not hold
+// is wrong fails by its own name. The route that answers no 404 for an id it does not hold
 // (NoNotFound) is held to that: its answer is anything but a 404.
 func TestEveryResolvingIDRouteAnswersTheNotFoundItNames(t *testing.T) {
 	t.Parallel()

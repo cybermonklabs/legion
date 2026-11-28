@@ -24,7 +24,7 @@ const (
 	priorityListQuantile = 0.9
 )
 
-// priorityListRequest is one of the three requests R1 holds: the list with no `limit`, as the
+// priorityListRequest is one of the requests R1 holds: the list with no `limit`, as the
 // priorities page and a priority's own page send it, which runs the unpaged statement, its first
 // page of 50, which runs the paged one, and that first page as GET /api/v2/issues answers it
 // (v2), which runs the paged statement of /api/v2 (listIssuesV2PageQuery), a text no /api/v1

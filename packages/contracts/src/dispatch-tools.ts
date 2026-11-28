@@ -227,7 +227,7 @@ export function fileNameExistsRule(kind: string, statesToken: boolean): string {
  * that are a PNG, JPEG, GIF or WebP are a picture, and anything else is a file. Dispatch refuses
  * such an upload under that name whatever it carries, `--force` and a token included (400
  * ARTIFACT_KIND_MISMATCH, "give it another name"), so the rule names another name and nothing
- * else. The one change of kind Dispatch takes is not this rule's: a Markdown upload under the name
+ * else. A change of kind Dispatch takes is not this rule's: a Markdown upload under the name
  * of an issue's plan, Verification document or decisions document that an earlier upload stored as
  * a file or a picture, which it takes as that artifact's next version and makes the document; the
  * command advises `--force` for it (`artifactNameExistsProblem`, packages/envoy-client).
@@ -264,12 +264,7 @@ const EXTENSION = /^[\p{L}\p{M}\p{N}_+-]{1,32}$/u;
 /**
  * The name Dispatch stores an upload under: the name the upload is sent as, trimmed as
  * `packages/envoy/internal/dispatch/api/artifacts.go` trims it, with Go's `strings.TrimSpace`,
- * which is `goTrimSpace` and not `trim` (`GO_TRIM_SPLIT`, `./go-blank.ts`). Every client reading
- * of an upload's name goes through it: the extension its type is read from (`uploadExtensionOf`),
- * the held-name check (`artifactUnderName`, `packages/envoy-client/src/dispatch-commands/`), and
- * AskGate's rules check and breaker (`uploadName` and `callKeys`,
- * `packages/pi-envoy/extensions/askgate/`), so two names Dispatch stores as one are one name to
- * each of them.
+ * which is `goTrimSpace` and not `trim` (`GO_TRIM_SPLIT`, `./go-blank.ts`).
  */
 export function uploadStoredName(name: string): string {
   return goTrimSpace(name);

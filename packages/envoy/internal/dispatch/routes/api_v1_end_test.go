@@ -35,7 +35,7 @@ func apiV1EndRouter(t *testing.T, end time.Time, now *time.Time) http.Handler {
 	return handler
 }
 
-// The end the tests set, as a deployment writes it with an offset, and its two renderings: the
+// The end the tests set, as a deployment writes it with an offset, and its renderings: the
 // Sunset header's IMF-fixdate, in GMT, and the 410's own text, as the setting gave it.
 var (
 	testAPIV1End    = time.Date(2027, time.January, 1, 9, 0, 0, 0, time.FixedZone("", 9*60*60))
@@ -51,7 +51,7 @@ type apiV1Request struct {
 	link               string
 }
 
-// apiV1Requests are a route's, an unknown path's and a test hook's: the three kinds of path the
+// apiV1Requests are a route's, an unknown path's and a test hook's: the kinds of path the
 // end holds, the hook asked with no credential so it answers without reaching a store.
 var apiV1Requests = []apiV1Request{
 	{"a route", http.MethodGet, "/api/v1/schema/blocks", http.StatusOK, `</api/v2/block-schema>; rel="successor-version"`},
@@ -65,7 +65,7 @@ func serveAt(handler http.Handler, method, path string) *httptest.ResponseRecord
 	return response
 }
 
-// Every /api/v1 answer, an unknown path's and a test hook's included, carries Deprecation dated
+// A /api/v1 answer, an unknown path's and a test hook's included, carries Deprecation dated
 // 00:00Z of the day apiV1DeprecatedAt names and a Link to its successor, and Sunset naming the
 // end while it is ahead (R3.1, R3.4); with the end unset it carries no Sunset, and an unknown path
 // still answers /api/v1's own NOT_FOUND. A /api/v2 answer carries none of the three.
@@ -105,9 +105,9 @@ func TestAV1AnswerCarriesItsDeprecationSuccessorAndSunset(t *testing.T) {
 	}
 }
 
-// Both of #4184's results routes, which a merge on main added after /api/v2's freeze and which
-// await their /api/v2 route (api/testdata/v1-awaiting-v2-routes.txt), answer as every /api/v1
-// route does - Deprecation, and Sunset while the end is ahead - and link GET /api/v2 on every
+// #4184's results routes, which a merge on main added after /api/v2's freeze and which
+// await their /api/v2 route (api/testdata/v1-awaiting-v2-routes.txt), answer as /api/v1
+// routes do - Deprecation, and Sunset while the end is ahead - and link GET /api/v2 on every
 // answer, a refusal the handler writes included: the read without its ?commit= is 400
 // INVALID_QUERY, and a person's write is 403 RESULTS_SCOPE_REQUIRED, since only a CI job's
 // results token writes a result. Neither reaches a store.
@@ -141,7 +141,7 @@ func TestARouteAwaitingItsV2RouteCarriesDeprecationAndLinksV2(t *testing.T) {
 
 // A /api/v1 write that a layer answers before reading its body, whose body runs past the route's
 // limit, is answered 413 in place of that layer's answer (the drain, api/body_drain.go), and that
-// 413 is a /api/v1 answer like any other: it carries Deprecation, the Link to its successor and,
+// 413 is a /api/v1 answer: it carries Deprecation, the Link to its successor and,
 // while the end is ahead, Sunset (R3.1, R3.4). The query's NUL is refused before any credential is
 // read, so the write needs no store.
 func TestAV1AnswerTheDrainReplacesCarriesItsDeprecationSuccessorAndSunset(t *testing.T) {
@@ -190,7 +190,7 @@ func TestAPIV1EndsAtTheInstantItsSettingNames(t *testing.T) {
 }
 
 // After the end, the 410 is where an operator sees who still calls /api/v1, so it writes the
-// access-log line every answer writes: its method, path, status and User-Agent, under the route
+// access-log line: its method, path, status and User-Agent, under the route
 // that would have served it, or unmatched for a path no route answers and for a method its route
 // does not serve, as the no-route answer's line names them.
 func TestTheEndOfAPIV1WritesAnAccessLogLine(t *testing.T) {

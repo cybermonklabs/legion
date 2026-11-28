@@ -10,7 +10,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPost, Pattern: "/artifacts/{id}/versions", Auth: authAny, Versions: onlyV2,
-		Description: "Name a document's current version {summary, actor?}, a bearer naming its session in actor: a new " +
+		Description: "Name a document's current version, a bearer naming its session in actor: a new " +
 			"named version of the live document, and artifact.version appended. Answers 201 the version. 400 " +
 			"INVALID_VERSION for a blank summary, 400 NOT_DOCUMENT, 409 ISSUE_CLOSED, 404 ARTIFACT_NOT_FOUND. " +
 			specWriterDocumentText("a named version of its spec or Verification document"),

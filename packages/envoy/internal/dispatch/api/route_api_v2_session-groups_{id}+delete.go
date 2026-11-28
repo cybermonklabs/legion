@@ -9,7 +9,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodDelete, Pattern: "/session-groups/{id}", Auth: authAny, Versions: onlyV2,
-		Description: "Delete a Delivery session group {actor?}: the group and its memberships go, and its sessions " +
+		Description: "Delete a Delivery session group: the group and its memberships go, and its sessions " +
 			"show as themselves again. 204. " + sessionGroupText + " 404 SESSION_GROUP_NOT_FOUND for an id no group " +
 			"carries.",
 		Handler:  s.deleteSessionGroupV2,

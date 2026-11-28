@@ -77,8 +77,8 @@ type Answer struct {
 // caller to read, whatever the status, but for these errors, each naming what failed and never the
 // token. Every call names the broker in its User-Agent as `<program>/<commit>`, commit being the
 // commit the broker was built from (cmd/cipherd's buildRelease) and `(devel)` when it is empty, a
-// build that holds none, so Dispatch's access log tells each client's calls from every other
-// caller's. An account token it cannot read is ErrBrokerRefused naming
+// build that holds none, so Dispatch's access log tells a client's calls from other
+// callers'. An account token it cannot read is ErrBrokerRefused naming
 // BROKER_PROJECT_ACCESS_TOKEN_FILE, and Dispatch is asked nothing. A 401 or a 403 is
 // ErrBrokerRefused too, Dispatch refusing that token, decided by the status alone before the body
 // is read: a body cut short or past the limit only leaves the error without the code it names, and

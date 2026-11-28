@@ -858,8 +858,8 @@ test("the Codex server names itself to Dispatch as codex-envoy and its release",
 // frame of a Codex session is answered as codex-envoy, and so is every reply its router posts
 // (the `reply` the session hands the delivery path and the router); a session started with none
 // answers as this server, claude-envoy and its release. Each answer names this session as its
-// actor and carries the session's Dispatch token: the delivery path's own cases hand it a
-// recording reply (`recordingReply`), so this is where the real reply's request is read. The reply
+// actor and carries the session's Dispatch token.
+// The reply
 // is Dispatch's own answer, which names the call's key back, so the channel reports it as made: it
 // writes no line saying it could not report the rejected delivery.
 test("a session answers Dispatch under the User-Agent it was started with", async () => {

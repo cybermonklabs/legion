@@ -937,9 +937,9 @@ release works against either while the release rolls.
 
 Dispatch serves two versions of its API side by side. `/api/v2`, from the first `legion-envoy`
 release that carries pull request #4274, is the one to call: every list answers
-`{items, total, limit, offset}`, every refusal is `{code, error}`, a query key a route does not
-declare is refused `400 QUERY_KEY_UNKNOWN`, and every write takes an `Idempotency-Key`. Nine
-delivery and Legion routes are the exception: `GET /api/v2/delivery/measures`,
+`{items, total, limit, offset}`, a query key a route does not
+declare is refused `400 QUERY_KEY_UNKNOWN`, and every write takes an `Idempotency-Key`.
+`GET /api/v2/delivery/measures`,
 `GET /api/v2/delivery/pipeline`, `GET /api/v2/delivery/timeline`, `GET` and
 `PUT /api/v2/settings/delivery`, `GET /api/v2/projects/{key}/legion/board`, and `GET`, `PUT` and
 `DELETE /api/v2/projects/{key}/legion/daemon` keep their `/api/v1` shape, so the OpenAPI document
@@ -953,18 +953,9 @@ the same list.
 `/api/v1` is deprecated. `GET /api/v1` and the
 [HTTP API v1 reference](/legion/dispatch/reference/api-v1/) list its routes, which keep the
 answers they had but for a few fixes of this release (the `unsettled` member a document's text
-read adds among them), and from that release on each answer, but dev sign-in's `421 HOST_MISMATCH`,
-the router's `400 FORWARDED_FOR_INVALID` and the redirect of a path that is not clean
-(`/api/v1//issues`), carries a `Deprecation` header and a `Link` header (`rel="successor-version"`)
-naming the `/api/v2` route that answers for it, or `GET /api/v2`. At that
-release the web app, the `dispatch` command, the Oh My Pi, Claude Code and Codex plugins, the
-Legion daemon and the Secrets Broker still call `/api/v1`. Each but the web app names itself and
-its release in its `User-Agent` (`dispatch/<version> (<plugin>)`, `pi-envoy/<version>`,
-`pi-legion/<version>`, `claude-envoy/<version>`, `claude-envoy-hooks/<version>`,
-`codex-envoy/<version>`, `codex-envoy-hooks/<version>`,
-`legion-daemon/<release>`, `envoy-broker-judge/<commit>`, `envoy-broker-project-access/<commit>`,
-`envoy-broker-project-repositories/<commit>`), so the `user_agent` of Dispatch's access log shows
-which of them still call it. The web app sets no `User-Agent` of its own: its requests carry its
+read adds among them), and from that release on each answer
+carries a `Deprecation` header and a `Link` header (`rel="successor-version"`)
+naming the `/api/v2` route that answers for it, or `GET /api/v2`. The web app sets no `User-Agent` of its own: its requests carry its
 browser's, so the access log does not name it.
 
 `/api/v1` ends at the instant `DISPATCH_API_V1_END` names, an RFC 3339 time with its offset, such

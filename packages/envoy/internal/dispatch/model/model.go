@@ -1696,7 +1696,7 @@ const (
 // every `dispatch://.../artifact/<slug>` reference to it name: the name lower-cased, each run of
 // other characters one dash, no dash at either end, and "artifact" for a name that leaves nothing.
 // An upload's slug (api's nextArtifactSlug) and a priority's id taken from its title
-// (priorityIDFromTitle) are both spelled by it.
+// (priorityIDFromTitle) are spelled by it.
 func ArtifactSlug(name string) string {
 	var slug strings.Builder
 	previousDash := false
@@ -2516,8 +2516,8 @@ type Version struct {
 	// doc-read --version` (packages/envoy-client/src/dispatch-commands/documents.ts,
 	// docReadCommand) reads a document's version that carries it as bytes, as a file is read, so a
 	// change that hashes a document's markdown into this field must change that reader too. The
-	// JSON answer of one document version alone (serveArtifactVersion) sets it to the sha256 of
-	// the markdown it answers, which no list of versions carries.
+	// JSON answer of one document version (serveArtifactVersion) sets it to the sha256 of
+	// the markdown it answers.
 	SHA256 *string `json:"sha256,omitempty"`
 	// Token is a file's or an image's version token (FileVersionToken): what an upload replacing
 	// that version names as its precondition's document token, and what `dispatch doc-read`
@@ -4219,7 +4219,7 @@ type UserAgentStateEventPayload struct {
 }
 
 // PriorityEventPayload is `priority.updated`: one write of one priority committed, through POST
-// /api/v1/priorities or PATCH or DELETE /api/v1/priorities/{id}, or the same three writes under
+// /api/v1/priorities or PATCH or DELETE /api/v1/priorities/{id}, or the same writes under
 // /api/v2 (api/priorities.go). It names the priority and which of the three writes it was, and
 // carries nothing else: a reader refetches its priorities reads on every write, and on a delete
 // also the work under that priority, the work under none and every issue read or listing whose rows
@@ -4397,7 +4397,7 @@ type PlannedStep struct {
 	State string `json:"state" enum:"not started,running,passed,failed,stopped"`
 }
 
-// IssueSteps is GET /api/v1/issues/{key}/steps, and what the /api/v2 reads page
+// IssueSteps is GET /api/v1/issues/{key}/steps, and what /api/v2 reads page
 // (api.issueStepTasks): GET /api/v2/issues/{key}/step-tasks pages its Tasks, and GET
 // /api/v2/issues/{key}/steps its runs, task after task. Its Tasks are the tasks of the issue's
 // newest plan, in the plan's order, each with its needs, its planned steps and every run of them;

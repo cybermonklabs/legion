@@ -7,7 +7,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/artifacts/{id}", Auth: authAny, Versions: onlyV2,
-		Description: "Read one artifact, of any owner and any kind, as every list of artifacts answers it. " +
+		Description: "Read one artifact, of any owner and any kind. " +
 			artifactRowText + " " + artifactIncludeText + " 404 ARTIFACT_NOT_FOUND.",
 		Handler:  s.getArtifactV2,
 		Resource: "artifacts", Kind: kindItem, Key: "{id}",

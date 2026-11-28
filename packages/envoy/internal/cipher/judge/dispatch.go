@@ -51,7 +51,7 @@ type Dispatch struct {
 	HTTP *http.Client
 	// Commit is the commit the broker was built from (cmd/cipherd's buildRelease), which every
 	// read names in its User-Agent, `envoy-broker-judge/<commit>`, so Dispatch's access log tells
-	// the judge's reads from every other caller's; empty names `(devel)`, a build that holds none.
+	// the judge's reads from other callers'; empty names `(devel)`, a build that holds none.
 	Commit string
 }
 

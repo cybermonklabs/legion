@@ -10,9 +10,9 @@ var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/messages/{id}", Auth: authAny, Versions: onlyV2,
 		Description: "Read the conversation a message belongs to, by the id of any message in it, issue-less or not: " +
-			"the thread root's own fields at top level with its delivery attempts, and replies, every message replying to " +
+			"the thread root's own fields at top level with its delivery attempts, and replies, the messages replying to " +
 			"it, oldest first, each with its own attempts. include=blocks adds blocks, the current blocks of the message " +
-			"the id names, in body order: {item, indexed, blocks: [{id, type, text, ref, from, to, embedding}]}, from and " +
+			"the id names, in body order, from and " +
 			"to UTF-16 code units into its stored body, ref absent for a direct message's block; a message owed a block " +
 			"index answers indexed false and no blocks. An issue thread is read by any caller. A direct (issue-less) " +
 			"thread is read whole by a credential holding the person scope, since the conversation is that person's own; " +

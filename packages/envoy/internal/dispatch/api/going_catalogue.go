@@ -88,7 +88,7 @@ type goingToolRoute struct {
 	// Body is the fixed part of the body a call of this row sends beside the tool's arguments:
 	// the state a /api/v2 state route moves to, such as {"state": "resolved"} on PUT
 	// /api/v2/asks/{id}/state. No member of it is an argument of the tool, which
-	// buildGoingCatalogue holds the table to. Nil on every row of the /api/v1 table.
+	// buildGoingCatalogue holds the table to.
 	Body map[string]any
 }
 
@@ -319,11 +319,11 @@ var goingToolRoutes = map[string][]goingToolRoute{
 // the /api/v1 rows it writes (each v1 row's successor), in the same order, which GET
 // /api/v2/going-actions serves and GoingCaller performs against /api/v2. Where the v2 route is a
 // state route its row carries the fixed part of its body: the ask's resolve and retract are one v2
-// route picked by the state, so they are two rows told apart by the tool's own `kind`. The three
+// route picked by the state, so they are two rows told apart by the tool's own `kind`. The
 // document-edit rows of /api/v1 are one, the document's own by id, since /api/v2 edits a document
 // by its id alone; a call naming a document by slug resolves it first, as a v1 call to the
-// document's own row does. And dispatch_issue_update's four rows, the three status-change rows
-// and the PATCH, are one, PATCH /api/v2/issues/{key}, whose body takes the status-change options.
+// document's own row does. And dispatch_issue_update's rows
+// are one, PATCH /api/v2/issues/{key}, whose body takes the status-change options.
 var goingToolRoutesV2 = map[string][]goingToolRoute{
 	"dispatch_issue": {{
 		Method: http.MethodPost, Pattern: "/api/v2/issues", Path: map[string]string{},
@@ -413,7 +413,7 @@ var goingToolRoutesV2 = map[string][]goingToolRoute{
 			Relations: []string{"owned_by", "anchored_to", "mentions"},
 		},
 	},
-	// The four corrections of a post, each at the one /api/v2 route its /api/v1 row names.
+	// The corrections of a post, each at the /api/v2 route its /api/v1 row names.
 	"dispatch_edit_comment": {{
 		Method: http.MethodPatch, Pattern: "/api/v2/comments/{id}",
 		Path: map[string]string{"id": "comment"}, Relations: []string{"mentions"},
@@ -512,7 +512,7 @@ type GoingRoute struct {
 	// path and the guard are how a call reaches this row (goingToolRoute); they are the
 	// caller's business rather than the reader's, so neither is served. body is the row's fixed
 	// body part, which GET /api/v2/going-actions serves (goingActionV2) and GET
-	// /api/v1/going/catalogue, whose rows carry none, does not.
+	// /api/v1/going/catalogue does not.
 	path         map[string]string
 	whenArgument string
 	whenValue    any
@@ -571,8 +571,8 @@ func (c GoingCatalogue) Lookup(name string) (GoingAction, bool) {
 // mutatingRoutes is every route of the table at version that changes something, in the shape
 // TestEveryMutatingRouteIsClassed reads the table in: a route whose method is not GET, each of
 // which must state a write class, a route file in its declaration's WriteClass and a routeRow in
-// its Scope column (undecidableWrites). It is the one classification of a write the server has,
-// and each catalogue is held to the routes of its own version.
+// its Scope column (undecidableWrites).
+// Each catalogue is held to the routes of its own version.
 func mutatingRoutes(routes []apiRoute, version apiVersion) map[string]bool {
 	mutating := make(map[string]bool, len(routes))
 	for _, route := range routes {
@@ -837,7 +837,7 @@ func (e GoingArgumentError) Error() string {
 //
 // On the /api/v2 catalogue an argument that picks among an action's rows (WhenArgument) is sent
 // to none of them: the row it picked, its method and its fixed body, already says what the
-// argument said, and no /api/v2 body declares it. The /api/v1 rows are sent every argument their
+// argument said. The /api/v1 rows are sent every argument their
 // path does not take, as they always were.
 func (c GoingCaller) Do(ctx context.Context, action string, arguments map[string]any) (*http.Response, error) {
 	entry, held := c.Catalogue.Lookup(action)

@@ -19,7 +19,7 @@ import (
 func init() { addTourSteps("issues", issuesTourSteps) }
 
 // issuesTourSteps are the route tour's steps of the issue routes: each
-// route, the list with its cross-project filters and its route_status cut, the read with every
+// route, the list with its cross-project filters and its route_status cut, the read with
 // include= and with the Legion state a daemon recorded, the patch of the design gates alone, and
 // the checks read with the commit at= names.
 func issuesTourSteps() []tourStep {

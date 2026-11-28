@@ -10,7 +10,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPost, Pattern: "/artifacts/{id}/reviews", Auth: authAny, Versions: onlyV2,
-		Description: "Approve or request changes on a document {state: approved or changes_requested, reason?, version?} " +
+		Description: "Approve or request changes on a document, state: approved or changes_requested " +
 			"(the person and approve scopes); changes_requested needs a reason (400 REASON_REQUIRED), and any other " +
 			"state, or a version that is an integer below 1, is 400 INVALID_REVIEW (a version that is no integer 400 " +
 			"INVALID_JSON). The review records the document's latest settled version, or, with an approval ask " +
@@ -19,7 +19,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"that would record another is 409 REVIEW_VERSION_MOVED, naming the version it would record, with nothing " +
 			"written. Answers 201 the review of this document. An approval is 409 SPEC_FORM when a text of a covered " +
 			"document that it reviews breaks the form of The Spec (DISPATCH_SPEC_ROOTS), its body naming each text and " +
-			"its rule {code, error, refusal, next_step, changes_reason, findings, findings_total}, changes_reason the " +
+			"its rule, changes_reason the " +
 			"text that a request for changes sends to the author; the form check does not refuse a request for " +
 			"changes. 409 NO_VERSION, 409 ISSUE_CLOSED, 400 NOT_DOCUMENT, 400 " +
 			"CAP_EXCEEDED for a reason past the bound, 404 ARTIFACT_NOT_FOUND.",

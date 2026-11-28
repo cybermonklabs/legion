@@ -20,7 +20,7 @@ import (
 func init() { addTourSteps("me", meTourSteps) }
 
 // meTourSteps are the route tour's steps of the caller's own routes and the credential routes:
-// each route, GET /api/v2/me for a person and for a bearer, every kind of mark read and
+// each route, GET /api/v2/me for a person and for a bearer, the kinds of mark read and
 // written, a thread's dismissal and restore, the bulk write in each of its forms, and a credential
 // request's approve, its deny, and the decision the broker already holds.
 func meTourSteps() []tourStep {
@@ -389,7 +389,7 @@ func (tour *routeTour) threadVersion(t *testing.T, root string) int64 {
 	return version
 }
 
-// TestV2MarksAnswerWhatEachKindStores holds five of the six mark kinds of the route map's section
+// TestV2MarksAnswerWhatEachKindStores holds the mark kinds of the route map's section
 // (e) to what each stores (a message mark's dismissal is the tour's step "message dismissed as the
 // page drew it"): a mark nobody wrote reads as its target's default; a mark written through PATCH
 // /api/v2/me/marks/{kind}/{id} answers, and reads back through GET of the same mark, its kind's own
@@ -572,7 +572,7 @@ func TestV2BulkMarksOfOnePersonAtOnceBothLand(t *testing.T) {
 // under /api/v1, all over the same Reply threads and the same session's Agent threads with
 // replies to read and to prune, sent at once, all land, round after round. Each takes that
 // person's mark rows in an order of its own; the person's marks lock (lockPersonMarks) holds the
-// bulk write and the conversation state alone, and lets the mark-all and the dismissal, which the
+// bulk write and the conversation state, and lets the mark-all and the dismissal, which the
 // Inbox's lock order already orders, run beside each other.
 func TestV2BulkMarksAndTheV1InboxWritesOfOnePersonAtOnceAllLand(t *testing.T) {
 	// A server whose session s1 is live, so each Agent thread's message reaches it and its replies

@@ -15,13 +15,13 @@ import (
 var mintedBlockID = regexp.MustCompile(`#[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`)
 
 // TestTheV2RoundTripsRefuseEachTextAsTheirV1RoutesDo holds POST /api/v2/markdown-round-trips and
-// POST /api/v2/markdown-file-round-trips, the successors of the two /api/v1 round trips, to what
+// POST /api/v2/markdown-file-round-trips, the successors of the /api/v1 round trips, to what
 // those answer for every text of the refusal corpus (roundTripRefusals): the same status, the same
 // words, the code /api/v2 names the /api/v1 code by (413 CAP_EXCEEDED is REQUEST_TOO_LARGE there),
 // and the mark of a refusal of the text (contracts.TextRefusalHeader), asked for a new document's
 // refusals and without them. A text holding U+0000 is among them: the v2 decoder leaves its refusal
 // to the handler (requestBody.TextChecked), which makes it in the upload's words, marked, as the
-// /api/v1 route does, so a client that moves to /api/v2 loses no refusal and no mark. A text the
+// /api/v1 route does. A text the
 // store takes is answered the markdown the /api/v1 route answers, a minted block id aside.
 func TestTheV2RoundTripsRefuseEachTextAsTheirV1RoutesDo(t *testing.T) {
 	handler := newTestHandler(t)
@@ -77,7 +77,7 @@ func TestTheV2RoundTripsRefuseEachTextAsTheirV1RoutesDo(t *testing.T) {
 	}
 }
 
-// TestEachRoundTripIgnoresAU0000InAMemberItDoesNotDeclare sends each of the four round trips, the
+// TestEachRoundTripIgnoresAU0000InAMemberItDoesNotDeclare sends each of the round trips, the
 // inline and the file one of /api/v1 and of /api/v2, a text the store takes beside a member the
 // body does not declare that holds U+0000. Each reads its body without the JSON routes' refusal of
 // U+0000 (readJSONBodyAllowingNUL, requestBody.TextChecked) and ignores the member, so each answers

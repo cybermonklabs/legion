@@ -29,7 +29,7 @@ import (
 )
 
 // tourRefusal is a refusal a route answers, its handler's or a layer's in front of it (the keyed
-// layer's, refusalKeyedStatusChange), that no other subtest of the tour sends: the change to its
+// layer's, refusalKeyedStatusChange): the change to its
 // step's request that draws it, and the code it is answered with.
 type tourRefusal struct {
 	Name   string
@@ -396,8 +396,8 @@ const tourNewerContentVersion = "Before.\n\n:::" + docs.UnknownElementForTest + 
 
 // refusalStoredVersion is a tourRefusal's change that stores markdown as the version its step's
 // path names, as another build could have rendered it, and reads that version with
-// include=blocks, which parses the version's own stored markdown (docs.VersionBlocks): the one read
-// of the route that meets a tree this build refuses. The test hooks that put a document's history
+// include=blocks, which parses the version's own stored markdown (docs.VersionBlocks).
+// The test hooks that put a document's history
 // outside the schema or past this build (POST /api/v1/artifacts/{id}/_test/outside-schema and
 // /_test/newer-content) write its live tree, which this read never reads.
 func refusalStoredVersion(markdown string) func(*testing.T, *routeTour, tourRequest) tourRequest {

@@ -233,7 +233,7 @@ func (s *server) putIssueStepExperimentFrom(w http.ResponseWriter, r *http.Reque
 	s.writeIssueStep(w, r, write, actor, key, unmade, unchanged)
 }
 
-// writeIssueStep is the one write of a step record behind every step route, by actor to the issue
+// writeIssueStep is the one write of a step record, by actor to the issue
 // key, each of which the route has checked (requireIssueDaemon): the issue is read, write (its ID,
 // Issue and Project filled here from the path and the issue row) is written, and the record is
 // answered as the read lists it. A write of an id no record has that names no identity to make one

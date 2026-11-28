@@ -43,7 +43,7 @@ type openAPIOperationForTest struct {
 	RefusalCodes map[string]any `json:"x-refusal-codes"`
 }
 
-// renderedOpenAPI is RenderOpenAPI's answer, rendered once for every test that reads a document
+// renderedOpenAPI is RenderOpenAPI's answer, rendered once for the tests that read a document
 // rather than the emit itself (TestOpenAPIDocumentIsTheSameBytesEveryRun renders its own).
 var renderedOpenAPI = sync.OnceValues(RenderOpenAPI)
 
@@ -988,8 +988,8 @@ func TestTheV2DocumentListsEveryCodeItCanAnswer(t *testing.T) {
 // R1 of dispatch://INFRA-4071/spec: one item has one shape. The 201 answer the /api/v2 document
 // gives POST /api/v2/projects holds exactly the members of an item of GET /api/v2/projects's page,
 // each $ref followed to the schema it names, default_assignee among them, the default the create
-// stored. A create that answers a project under another name of a member (default_repo, where every
-// other /api/v2 answer of a project says default_repository), or with a member the list's item
+// stored. A create that answers a project under another name of a member (default_repo),
+// or with a member the list's item
 // does not hold, fails here.
 func TestTheV2CreateOfAProjectAnswersTheItemItsListPages(t *testing.T) {
 	var document map[string]any

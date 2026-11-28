@@ -10,9 +10,9 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPost, Pattern: "/markdown-round-trips", Auth: authAny, Versions: onlyV2,
-		Description: fmt.Sprintf("The markdown Dispatch would store for {markdown}, the text an inline upload sends "+
+		Description: fmt.Sprintf("The markdown Dispatch would store for markdown, the text an inline upload sends "+
 			"as its content: the checks, the parse and the render an upload of a markdown document makes of the text "+
-			"alone, answered 200 {markdown}. The route writes nothing and reads no row. A caller compares the answer "+
+			"alone, answered 200 markdown. The route writes nothing and reads no row. A caller compares the answer "+
 			"with the text it holds, and refuses its own write where the two differ. A body naming no markdown asks "+
 			"about the empty text. Text every upload of a markdown document refuses for the text alone, a replacement "+
 			"included, is refused as that upload refuses it, with its status, code and words: 400 NUL_CHARACTER for "+

@@ -3,7 +3,7 @@
 // and of the sends still carrying it (clearDeletedPostBody, queueDeletedPostSettlement), and the
 // reads that serve the kept bodies, GET /api/v1/comments/{id}/history and GET
 // /api/v1/messages/{id}/history, and their /api/v2 successors GET /api/v2/comments/{id}/corrections
-// and GET /api/v2/messages/{id}/corrections (postHistory, one statement for all four). One table
+// and GET /api/v2/messages/{id}/corrections (postHistory, one statement). One table
 // holds the kept bodies of both kinds, keyed by the one of comment_id and message_id its row
 // carries (post_body_history, migration 20261110224508).
 //

@@ -86,7 +86,7 @@ func newCredentialTestHandlerReading(t *testing.T, brokerURL, tokenFile string) 
 
 // featureOffRoutes is every credential route that answers 404 FEATURE_OFF without a broker: all of
 // /api/v1's but its pending list, which answers null (TestListCredentialPendingWithAndWithoutABroker),
-// and every one of /api/v2's, its pending list among them, so a client tells a Dispatch with no
+// and /api/v2's, its pending list among them, so a client tells a Dispatch with no
 // broker from one with nothing waiting. body is what the route is sent, {} where it is nil; a
 // state is sent one its union takes, since the decoder refuses any other before the handler runs.
 var featureOffRoutes = []struct {

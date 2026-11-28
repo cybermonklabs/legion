@@ -18,8 +18,8 @@ import (
 
 func init() { addTourSteps("steps", stepsTourSteps) }
 
-// stepsTourSteps are the route tour's steps of an issue's step records, #4400's two routes, the
-// rating #4488 added and the experiment #5014 added: the read of every run of an issue, the end of
+// stepsTourSteps are the route tour's steps of an issue's step records, #4400's routes, the
+// rating #4488 added and the experiment #5014 added: the read of the runs of an issue, the end of
 // a run its start has made, as the issue's daemon writes it, the rating of a retro its start has
 // made, and the experiment and the variant of a run its start has made. A run's {id} names a
 // stored record only to a write that cannot make one, so the write's missing step is a write that
@@ -136,8 +136,8 @@ func tourExperiment() map[string]any {
 }
 
 // tourDefaultPlan is the plan of an issue's first run whose owner gave none, in the shape the
-// daemon writes it: the source default and the one task default, whose steps are four of the
-// daemon's five default steps of a project that names none (config.Project.RunsByDefault), all
+// daemon writes it: the source default and the one task default, whose steps are the
+// daemon's default steps of a project that names none (config.Project.RunsByDefault), all
 // but acceptance:owner.
 func tourDefaultPlan() map[string]any {
 	return map[string]any{

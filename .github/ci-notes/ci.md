@@ -425,11 +425,11 @@ the job's install. Only a type check reads them:
 dispatch-api.ts and dispatch-api-v2.ts re-export them with `export type *` and every other
 import of one is an `import type`, so Bun, `bun build`, Vite and Astro erase each of them.
 A change to what a typecheck compiles there is a change to one of those files, so the gate
-of every job whose tsc program holds the /api/v1 module declares the three
+of every job whose tsc program holds the /api/v1 module declares them
 (`.github/scripts/ci_job_reads.py#dispatch_api_types`), and the listing of a program gives
 a module's document and the generator in the module's place
 (`.github/scripts/ci_ts_listing.py#RENDERED`), so check-ts-filters.sh holds each
-gate to them. Only the contracts package's own program holds the /api/v2 module, and the
+gate to them. The contracts package's own program holds the /api/v2 module, and the
 contracts gate takes the whole package. The Go the documents are
 emitted from is not named here: a change to it is judged by envoy-go-build's
 `openapi --check`, whose gate declares that Go and both documents.

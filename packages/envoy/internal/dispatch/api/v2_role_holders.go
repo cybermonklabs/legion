@@ -1,14 +1,12 @@
 package api
 
-// v2_role_holders.go is an issue's role holders under /api/v2: the two routes #4228 added to
-// /api/v1 before /api/v2's change merged (testdata/v1-only-routes.txt), each answered at
+// v2_role_holders.go is an issue's role holders under /api/v2: the routes #4228 added to
+// /api/v1 before /api/v2's change merged (testdata/v1-only-routes.txt), answered at
 // /api/v2/issues/{key}/role-holder-set, a singleton of the issue whose PUT replaces it whole. A
 // singleton that holds a set is named the singular of the plural /api/v1 named it by, and -set
 // (the architect's ruling, dispatch://INFRA-4071/comment/fa6c9d57-e6a5-462b-8d95-063e5b48b163),
 // so the name is singular, as R1.1 of dispatch://INFRA-2946/spec names a singleton, and a reader
-// of the /api/v1 name can tell it. Both run the work their /api/v1 route runs
-// (getIssueRoleHolders, putIssueRoleHoldersFrom), the issue checked first and answered 404
-// ISSUE_NOT_FOUND (dispatch://INFRA-4071/spec R7).
+// of the /api/v1 name can tell it.
 
 import (
 	"cmp"
@@ -18,14 +16,14 @@ import (
 	"github.com/sjawhar/envoy/internal/legionagents"
 )
 
-// issueRoleHoldersText is what both role-holder routes' descriptions say of the set they answer.
-const issueRoleHoldersText = "{issue, holders}, each holder {role, session, recorded_at} in workflow order, [] when " +
+// issueRoleHoldersText is what the role-holder routes' descriptions say of the set they answer.
+const issueRoleHoldersText = "holders in workflow order, [] when " +
 	"no session holds a role"
 
 // putIssueRoleHoldersV2 answers PUT /api/v2/issues/{key}/role-holder-set: the publication PUT
 // /api/v1/issues/{key}/role-holders makes (putIssueRoleHoldersFrom), once the no-op rule of
-// dispatch://INFRA-4071/spec R8 has found the body is a change. The set records no setter, and the
-// daemon of the issue's project is its one writer, so a body naming the stored set answers it and
+// dispatch://INFRA-4071/spec R8 has found the body is a change. The set records no setter,
+// so a body naming the stored set answers it and
 // writes nothing (noSetterRecorded), once the core has refused the writers a write refuses, asked
 // the proof a write would ask for and found the project marked and each pair's daemon_proven what
 // the write would write (putIssueRoleHoldersFrom). The set is compared in workflow order, the

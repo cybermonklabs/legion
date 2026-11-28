@@ -12,13 +12,13 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPatch, Pattern: "/priorities/{id}", Auth: authAny, Versions: onlyV2,
-		Description: fmt.Sprintf("Write one priority's title, description or owner, and move its order {title?, "+
-			"description?, owner?, rank?, expected?}, a bearer naming its session in actor: each field named is "+
-			"written and each left out is left alone. rank is {before, after}, the priority this one lands above and "+
+		Description: fmt.Sprintf("Write one priority's title, description or owner, and move its order, "+
+			"a bearer naming its session in actor: each field named is "+
+			"written and each left out is left alone. rank is the priority this one lands above and "+
 			"the one it lands below; a rank naming neither, a neighbour that is this priority, one no live "+
 			"priority carries, and a before and an after where after does not stand above before in the order are "+
 			"each 400 RANK_INPUT. A title with nothing in it or over %[1]d characters and a body "+
-			"naming nothing to write are 400 PRIORITY_INPUT. expected is {title?, description?}, the value the "+
+			"naming nothing to write are 400 PRIORITY_INPUT. expected is the value the "+
 			"writer's edit of each started from, for the title and the description this same write writes; owner "+
 			"and rank take none. An expected naming an attribute the write does not write is 400 PRIORITY_INPUT. One "+
 			"that differs from the value the priority stores now (the title compared with the stored title exactly, "+

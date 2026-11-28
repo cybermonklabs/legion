@@ -23,11 +23,10 @@ const v1OnlyRoutesList = "testdata/v1-only-routes.txt"
 const v1AwaitingV2List = "testdata/v1-awaiting-v2-routes.txt"
 
 // v2RouteBound is R2's bound: the /api/v2 routes that answer the 184 rows of c8a44f97 the parent
-// maps - every row of its routes.txt but the INFRA-979 tree's five - number at most 137.
+// maps number at most 137.
 const v2RouteBound = 137
 
-// c8a44f97Rows is how many rows of c8a44f97's routes.txt the parent maps: every row but the
-// INFRA-979 tree's five.
+// c8a44f97Rows is how many rows of c8a44f97's routes.txt the parent maps.
 const c8a44f97Rows = 184
 
 // v1RowsMainRemoved names each of those rows a pull request merged into main took out of /api/v1
@@ -412,8 +411,8 @@ func TestEveryV1RowNamesItsV2Route(t *testing.T) {
 		}
 	})
 
-	// Every successor is a route the table mounts at /api/v2, which only the mount of a routeRow
-	// is: a row of the v1 table is mounted at its /api/v1 pattern alone (v1Route). A row the
+	// Every successor is a route the table mounts at /api/v2.
+	// A row of the v1 table is mounted at its /api/v1 pattern alone (v1Route). A row the
 	// awaiting list holds names none, and its answers link GET /api/v2 (linkSuccessor), which the
 	// table mounts too.
 	t.Run("successors-are-mounted", func(t *testing.T) {
@@ -502,7 +501,7 @@ func TestARowWithNoVersionsIsServedInBothVersions(t *testing.T) {
 	}
 }
 
-// A routeRow states every fact a v1 row's side maps state, in its own columns, and a mount whose
+// A mount whose
 // column is missing refuses to mount where a v1 row's missing side-map entry does (register): a
 // write with no write class, a route with no shape, an id wildcard with no id facts.
 func TestARowMissingAColumnRefusesToMount(t *testing.T) {

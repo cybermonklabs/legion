@@ -1,25 +1,19 @@
 package api
 
 // routes_versions.go is how one route table serves two versions of the API (R2 of
-// dispatch://INFRA-4071/spec). Three kinds of declaration feed it, and routes() makes one apiRoute
+// dispatch://INFRA-4071/spec). Kinds of declaration feed it, and routes() makes one apiRoute
 // of each (version, route) pair they declare:
 //
 //   - A route file's declaration (routeDecl, route_<path>+<method>.go) is a /api/v1 route as
 //     /api/v2 began, or one another pull request merged into main before /api/v2 merged, at its
-//     literal /api/v1 pattern. Its facts are its declaration's fields - its write class, its ID,
-//     its scopes, its read class, its shape, its approve facts and the route that answers it
-//     under /api/v2 (Successor), which a post-freeze route on testdata/v1-awaiting-v2-routes.txt
-//     does not name yet - and, for the keyed layer, the side maps keyed by "<method> <pattern>"
-//     (keyedReplays, keyedRereads, answerHoldsSecret, keyedUploads) and the pattern constants
-//     (issueUploadRoute, handoffWriteRoute, markdownRoundTripRoute, fileRoundTripRoute). The
-//     routes with a body limit of their own (routeBody) are the three uploads of keyedUploads,
-//     issueUploadRoute among them, and the routes of the other three constants; issueUploadRoute
-//     is also the route that refuses a closed owner (RefusesClosedOwner). /api/v1 alone serves
+//     literal /api/v1 pattern. Its facts are its declaration's fields
+//     and, for the keyed layer, the side maps keyed by "<method> <pattern>"
+//     and the pattern constants. /api/v1 alone serves
 //     it, and testdata/v1-only-routes.txt holds every one of them: those routes go when /api/v1
 //     ends.
 //   - A routeRow (each in a row file route_api_v2_<path>+<method>.go holding one declareRow) is a
-//     route written once, with a version-free pattern, and every fact a wrapper of register or a
-//     reader of the route reads is one of its named columns. It is served at /api/v2 and, unless
+//     route written once, with a version-free pattern.
+//     It is served at /api/v2 and, unless
 //     its Versions says otherwise, at /api/v1 too: a row a later change adds is served in both
 //     versions by one declaration (R2), and, unless it is a row of the INFRA-979 tree
 //     (OfINFRA979), the decoder and the authority gate read and hold its Query, its Body and its
@@ -29,8 +23,7 @@ package api
 //     /api/v2/_test/<that path without /api/v1 and /_test>, both only when Deps.TestHooksEnabled
 //     (testHookRoutes). Its facts are its declaration's, as a route file's are.
 //
-// Every wrapper of register reads the apiRoute's columns, but for those that compare its
-// "<method> <pattern>" with a route they name: routes() copies a declaration's facts into the
+// routes() copies a declaration's facts into the
 // columns of the routeRow its apiRoute carries (v1Route), so a wrapper that reads a column reads
 // one field whichever kind of declaration declared the route.
 
@@ -62,7 +55,7 @@ const (
 	onlyV2
 )
 
-// versionPrefix is the path every route of version is mounted under.
+// versionPrefix is the path the routes of version are mounted under.
 func versionPrefix(version apiVersion) string {
 	if version == apiV2 {
 		return "/api/v2"
@@ -71,12 +64,9 @@ func versionPrefix(version apiVersion) string {
 }
 
 // successor is what answers a /api/v1 route under /api/v2 (R2). For a row of c8a44f97 that is the
-// route the route map's section (a) names (dispatch://INFRA-2946/artifact/route-map-md), except
-// for row 67, which maps to the deployment-wide GET /deploy-runs/{id}
-// since its run is read from the deployment's own repository, and row 116 (GET /api/v1/limits),
-// which maps to the singleton GET /limit-set
-// (dispatch://INFRA-4071/comment/fa6c9d57-e6a5-462b-8d95-063e5b48b163). Section (a) predates the
-// rows main added after c8a44f97, #4103's near-copy rows and each later route listed in
+// route the route map's section (a) names (dispatch://INFRA-2946/artifact/route-map-md).
+// Section (a) predates the
+// rows main added after c8a44f97, #4103's near-copy rows and the later routes listed in
 // testdata/v1-only-routes.txt, and the map's later section "Rows other work added before the
 // server change merged" names the route for some of them. A post-freeze row, which
 // testdata/v1-awaiting-v2-routes.txt lists, names no successor until its /api/v2 route lands.
@@ -102,13 +92,12 @@ type successor struct {
 	// rows.
 	Path map[string]string
 	// Deleted marks a row with no /api/v2 route of its own, which Method and Pattern then name
-	// the route that answers for (a filter, a selector, a duplicate); every other row names its
-	// own route, at the same path, renamed, or merged with other rows into one.
+	// the route that answers for (a filter, a selector, a duplicate).
 	Deleted bool
 	// None is the version-free path of the list a client finds the values of the wildcard its
 	// handler resolves in, which a successful answer that resolved none links (Link, R3.1):
 	// row 178, every project's architecture sources, links each project it lists and /projects
-	// when it lists none. Empty for every other row.
+	// when it lists none.
 	None string
 }
 
@@ -161,29 +150,21 @@ const (
 	// kindCollection is a list of items: it answers {items, total, limit, offset} and takes
 	// limit and offset (R1.4); a POST to it creates an item (R1.7).
 	kindCollection resourceKind = "collection"
-	// kindLog is a collection read in order by its position field, after and before (R1.5): an
-	// issue's events, a document's, the global event log, the references, the caller's dismissed
-	// threads and a post's corrections.
+	// kindLog is a collection read in order by its position field, after and before (R1.5).
 	kindLog resourceKind = "log"
 	// kindItem is one item, at its collection's path and its key (R1.2).
 	kindItem resourceKind = "item"
-	// kindSingleton is one object with no key of its own: a deployment setting
-	// (/settings/<name>), the limit set (/limit-set), an issue's claim and its role-holder set, a
-	// retro's rating and a run's experiment, a repository's app installation, the caller (/me).
+	// kindSingleton is one object with no key of its own.
 	kindSingleton resourceKind = "singleton"
 	// kindState is an item's state, …/{id}/state, which a PUT moves with a typed body for each
 	// state (R1.7).
 	kindState resourceKind = "state"
-	// kindReport is a read computed from what Dispatch stores that is no list: an issue's
-	// coverage, a document's changes, a project's architecture, the counts of the related checks,
-	// the search coverage. It answers no envelope (R1.4).
+	// kindReport is a read computed from what Dispatch stores that is no list.
+	// It answers no envelope (R1.4).
 	kindReport resourceKind = "report"
-	// kindComputation is a computation that stores nothing, one route (R1.7): the related
-	// search, the two markdown round trips, the machine-login lookup and a result's dry run.
+	// kindComputation is a computation that stores nothing, one route (R1.7).
 	kindComputation resourceKind = "computation"
-	// kindBytes is a read that answers bytes: a file's version, a document version that answers
-	// the document's JSON or a file's bytes by what the artifact is, or the block schema's
-	// pre-rendered JSON (GET /block-schema) (R1.4).
+	// kindBytes is a read that answers bytes (R1.4).
 	kindBytes resourceKind = "bytes"
 	// kindStream is a read that answers an event stream (server-sent events), which no envelope
 	// can carry (R1.4).
@@ -194,20 +175,18 @@ const (
 type positionType string
 
 const (
-	// positionInteger is a whole number: an owner's event seq, the global event id, a
-	// reference's source_seq.
+	// positionInteger is a whole number.
 	positionInteger positionType = "integer"
 	// positionTimeAndID is a time and an id, `<RFC3339 time>,<id>`, for a log ordered by a time
-	// with an id to break its ties (R1.5): the caller's dismissed threads, and a post's
-	// corrections.
+	// with an id to break its ties (R1.5).
 	positionTimeAndID positionType = "time,id"
 )
 
 // positionField is the one field a log's after and before read (R5), which its index entry and
 // its documentation name.
 type positionField struct {
-	// Field is the field's name as the answer writes it: seq, id, source_seq, or for a
-	// positionTimeAndID both fields, dismissed_at,thread_id or edited_at,id.
+	// Field is the field's name as the answer writes it, or for a
+	// positionTimeAndID both fields.
 	Field string
 	Type  positionType
 }
@@ -284,17 +263,15 @@ type requestBody struct {
 	Opaque string
 	// TextChecked is a bodyJSON body whose handler checks the text it carries itself, as the
 	// /api/v1 route it answers for does, and refuses U+0000 in it under the upload's name for that
-	// text: the inline round trip's markdown as `content` (postMarkdownRoundTrip) and the file
-	// round trip's bytes as the file part (postFileRoundTrip). The decoder then reads it as that
+	// text. The decoder then reads it as that
 	// route reads it, without its own refusal of U+0000 (readJSONBodyAllowingNUL), so a U+0000 in
 	// a member the body does not declare is ignored at both paths. False for every other body,
 	// whose U+0000 the decoder refuses.
 	TextChecked bool
 }
 
-// routeBodyLimit is the largest body a route reads and its answer to a body one byte past it,
-// which the drain, the keyed layer and the decoder all read so none of them can disagree with
-// another; a route of the v1 table takes it from routeBody.
+// routeBodyLimit is the largest body a route reads and its answer to a body one byte past it;
+// a route of the v1 table takes it from routeBody.
 type routeBodyLimit struct {
 	Bytes    int64
 	TooLarge *apiError
@@ -304,7 +281,7 @@ type routeBodyLimit struct {
 // a JSON body larger than jsonBodyLimit allows; a zero BodyLimit takes the bound of its Body
 // (routeRow.bodyLimit).
 var (
-	// jsonBodyLimit is every JSON body's (decodeJSON): maxJSONRequestBytes.
+	// jsonBodyLimit is a JSON body's (decodeJSON): maxJSONRequestBytes.
 	jsonBodyLimit = routeBodyLimit{maxJSONRequestBytes, errJSONTooLarge}
 	// uploadBodyLimit is an upload's: a file and a megabyte of fields (keyedBodyMax).
 	uploadBodyLimit = routeBodyLimit{keyedBodyMax, errUploadTooLarge}
@@ -377,20 +354,20 @@ const (
 	documentOwnerProject
 )
 
-// routeRow is one route as a /api/v2 row file declares it (declareRow), every fact a named column. The
+// routeRow is one route as a /api/v2 row file declares it (declareRow). The
 // columns a row leaves at its zero value say "none": no write class on a read, no scope a caller
 // needs, no id the prefix layer resolves. routes() mounts the row once per version it serves
 // (mountRow), at versionPrefix(version)+Pattern, and the apiRoute it mounts carries the row whole.
 //
 // The R1 columns (Resource to CrossProject) are what the parent's shape test decides its rules 2
 // to 9 from (dispatch://INFRA-2946/spec, R1); the rows of the INFRA-979 tree (OfINFRA979) and the
-// test hooks are bound by none of them, and leave them empty.
+// test hooks are bound by none of them.
 type routeRow struct {
 	// Method is the route's HTTP method.
 	Method string
 	// Pattern is the route's path as ServeMux reads a pattern, without its version prefix:
 	// `/issues/{key}`, which is mounted at /api/v2/issues/{key}. The route index at /api/v2 itself
-	// is the one row with an empty Pattern. On an apiRoute it is the whole pattern the route is
+	// is the row with an empty Pattern. On an apiRoute it is the whole pattern the route is
 	// mounted at.
 	Pattern string
 	// Auth is who may call the route, as its handler checks it.
@@ -408,13 +385,8 @@ type routeRow struct {
 	Versions routeVersions
 	// OfINFRA979 marks a row of the INFRA-979 tree, whose row file states OfINFRA979: true and
 	// whose own spec decides it. Each such row is served in both versions by one declaration, at
-	// /api/v1 where that tree wrote it and at the same path under /api/v2: rows 65, 66, 71, 179 and
-	// 180 of c8a44f97's routes.txt, and the four #2731 added on main after it, a project's Legion
-	// daemon and board (dispatch://INFRA-1077, a child of INFRA-979). Each keeps its v1 handler,
-	// description, answers, codes and shape, and its facts that side maps held are its columns.
-	// The parent's shape rules bind none of them (dispatch://INFRA-2946/spec, R1): the shape test,
-	// the decoder, the v2 document's contract, the code list and the keyed writes of /api/v2 leave
-	// out every route mounted from a row it marks, at either version (v2Bound, decoded). The
+	// /api/v1 where that tree wrote it and at the same path under /api/v2.
+	// The parent's shape rules bind none of them (dispatch://INFRA-2946/spec, R1). The
 	// INFRA-979 tree adds its own rows as row files marked OfINFRA979 when it merges forward.
 	OfINFRA979 bool
 
@@ -444,7 +416,7 @@ type routeRow struct {
 	// `query:"<key>"` (and `enum:"…"`, `default:"…"`, `min:"…"`, `max:"…"` where the value is held
 	// to them); nil for a route that reads no query. A key it does not declare is refused (R4) on a
 	// route the decoder reads (apiRoute.decoded); a row of the INFRA-979 tree states its Query for
-	// the OpenAPI documents and the route index alone, and its handler ignores a key it does not
+	// the OpenAPI documents and the route index, and its handler ignores a key it does not
 	// read.
 	Query any
 	// Body is the route's request body and how it is written.
@@ -523,7 +495,7 @@ func (row routeRow) bodyLimit() routeBodyLimit {
 // /api/v1 and GET /api/v2 each list those of their own version, so the server and its indexes can
 // never disagree about what is served. Its routeRow is the row whole, its Pattern the whole
 // pattern the route is mounted at, and for a route file's declaration (a /api/v1 route, or a test
-// hook) every fact the declaration states is copied into the column a routeRow states it in
+// hook) the facts the declaration states are copied into the column a routeRow states it in
 // (v1Route), so a wrapper reads one field whichever kind of declaration declared the route.
 type apiRoute struct {
 	routeRow
@@ -544,7 +516,7 @@ type apiRoute struct {
 	// ApproveOnly is true on the /api/v1 routes the approve list names (approveList) and on
 	// the /api/v2 route each of them has as its Successor, and on no other: the limited-token gate
 	// reads it (refuseLimitedToken), so an approve-only token is refused on every other route of
-	// both versions before the route does anything. applyApprovePolicy stamps it, with the two
+	// both versions before the route does anything. applyApprovePolicy stamps it, with the
 	// fields below, as the table is built.
 	ApproveOnly bool
 	// ApproveStates is, on an /api/v2 route that takes several operations by the body's `state`,
@@ -586,10 +558,9 @@ func (route apiRoute) shape() routeShape {
 }
 
 // v1Route is the apiRoute of a route file's declaration at its literal /api/v1 pattern, its
-// handler bound to s: its five columns, and every fact the declaration, the keyed layer's side maps
+// handler bound to s: its columns, and the facts the declaration, the keyed layer's side maps
 // and the pattern constants hold for it copied into the columns a routeRow declares them in. For a
-// /api/v1 route these are the facts register has always read, so every /api/v1 behaviour stays
-// what it was.
+// /api/v1 route these are the facts register has always read.
 func v1Route(s *server, declaration routeDecl, replays map[string]keyedRoute) apiRoute {
 	row := routeRow{
 		Method: declaration.Method, Pattern: declaration.Pattern, Auth: declaration.Auth,

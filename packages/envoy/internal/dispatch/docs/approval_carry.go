@@ -889,7 +889,7 @@ func carryVerdict(input carryInput) bool {
 // version could be read: a version outside the Proof schema is logged and not readable, a number
 // below 1, before the document's first version, is no version and not readable either, and a
 // version holding an element this build does not know is an error (skipUnreadableVersion). A
-// version that stores no markdown is not readable: a document holds one only from before an
+// version that stores no markdown is not readable: a document holds one from before an
 // upload made a file or an image that document (the api package's storeArtifact), and an approval
 // of it - a plan review of a plan stored as a file - approved no text, so it carries nothing.
 func (s *Service) storedVersionTree(ctx context.Context, tx pgx.Tx, artifactID string, number int) (tree *pmdoc.Node, readable bool, err error) {

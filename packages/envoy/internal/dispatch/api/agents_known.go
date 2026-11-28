@@ -115,7 +115,7 @@ func (s *server) listKnownSessions(w http.ResponseWriter, r *http.Request) {
 
 // knownSessionsOf is the work GET /api/v1/agents/known and GET /api/v2/known-sessions
 // (listKnownSessionsV2) both do once each has read its caller as the acting person: asked held to
-// the rule listKnownSessions describes, each refusal 400 INVALID_QUERY naming id, and then the
+// the rule listKnownSessions describes, a refusal 400 INVALID_QUERY naming id, and then the
 // sessions of asked Dispatch holds any record of, in the order asked, each once, [] for none.
 func (s *server) knownSessionsOf(ctx context.Context, asked []string) ([]knownSession, error) {
 	switch {

@@ -839,7 +839,7 @@ func (s *server) createCommentFor(w http.ResponseWriter, r *http.Request, owner 
 }
 
 // writeComment writes the comment input asks on owner, once the route has read its body, and
-// answers it 201 with the write's advice: the work of every comment create, POST
+// answers it 201 with the write's advice: the work of POST
 // /api/v1/issues/{key}/comments and /api/v1/artifacts/{id}/comments (createCommentFor) and POST
 // /api/v2/issues/{key}/comments and /api/v2/artifacts/{id}/comments (createIssueCommentV2,
 // createArtifactCommentV2).

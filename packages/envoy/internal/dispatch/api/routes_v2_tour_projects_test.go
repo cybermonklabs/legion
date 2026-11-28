@@ -345,7 +345,7 @@ func (tour *routeTour) nearCopyCheck(t *testing.T) (project, id string) {
 }
 
 // repository stores a mapping of a repository of its own to a project of its own, as the last
-// release left the rows (nothing writes them now, #4457), answering the project and the
+// release left the rows (#4457), answering the project and the
 // repository's owner/name.
 func (tour *routeTour) repository(t *testing.T) (project, repo string) {
 	t.Helper()
@@ -489,7 +489,7 @@ func TestV2ArchitectureSyncAnswersAnAccessFailureOnTheSourcesRow(t *testing.T) {
 }
 
 // TestV2PrioritiesAtLimitZeroAnswerTheirCountsAlone: GET /api/v2/priorities?limit=0 is /api/v1's
-// summary=true, the navigation rail's read: no priority, the total of the live ones, and the two
+// summary=true, the navigation rail's read: no priority, the total of the live ones, and the
 // fault counts with no counts by project or priority and no rows, while include=fault_issues at
 // limit 0 adds the rows and the counts by project and by priority, and a page of one answers one
 // priority of the same total.

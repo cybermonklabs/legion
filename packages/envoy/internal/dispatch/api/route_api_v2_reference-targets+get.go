@@ -12,8 +12,8 @@ var _ = declareRow(func(s *server) routeRow {
 		Method: http.MethodGet, Pattern: "/reference-targets", Auth: authAny, Versions: onlyV2,
 		Description: fmt.Sprintf("What many dispatch:// references point at, in one read: ref=<dispatch ref> once per "+
 			"reference, at most %d of them; more than that is 400 CAP_EXCEEDED naming the cap. One member per ref in "+
-			"the request's order (a reference named twice answered twice), each {ref, kind, "+
-			"name, gone}: ref as the request wrote it, kind the kind of node it names, name the words shown for the target "+
+			"the request's order (a reference named twice answered twice): "+
+			"ref as the request wrote it, kind the kind of node it names, name the words shown for the target "+
 			"in place of its text (an issue's title, a document's name, an ask's question, a comment's or a message's body, "+
 			"a component's title, a block's text), and gone whether nothing answers to that reference now, once an id it "+
 			"writes short is resolved, which carries no name. A member naming a comment or a message, or a block of "+
@@ -30,8 +30,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"names, as GET /api/v2/references resolves its to=, and ref still echoes it as written: a prefix that nothing "+
 			"carries is answered gone, and a prefix that two or more items carry answers that member gone with ambiguous: "+
 			"true, which no other member carries, and every other member is answered; this read refuses no prefix. limit 1 "+
-			"to %d (default %d, so one read of at most the cap is one page) and offset page the members; {items, total, "+
-			"limit, offset}, total the count of refs named. The answer carries an ETag over the page, each tree and each "+
+			"to %d (default %d, so one read of at most the cap is one page) and offset page the members; "+
+			"total the count of refs named. The answer carries an ETag over the page, each tree and each "+
 			"ambiguous included; If-None-Match answers 304. This answers no edges: GET /api/v2/references reads one "+
 			"node's edges.", referenceTargetsMax, referenceTargetsMax, referenceTargetsMax),
 		Handler:  s.listReferenceTargetsV2,

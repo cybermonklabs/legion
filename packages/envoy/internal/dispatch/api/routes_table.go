@@ -199,7 +199,7 @@ var (
 // file of its own, route_<path>+<method>.go (internal/dispatch/routefile says how a pattern is
 // written into the name, and TestEachRouteIsDeclaredInTheFileItsNameNames holds each file to it),
 // and that file holds one declaration, `var _ = declareRoute(routeDecl{...})` for /api/v1 or
-// `var _ = declareRow(func(s *server) routeRow { ... })` for /api/v2 (for both, in the nine row
+// `var _ = declareRow(func(s *server) routeRow { ... })` for /api/v2 (for both, in the row
 // files of the INFRA-979 tree, OfINFRA979), whose fields are every fact Dispatch knows of the
 // route: two changes that add different routes touch no file in common.
 // routeDecl is a /api/v1 route as /api/v2 began, or one another pull request merged into main
@@ -372,7 +372,7 @@ func declareRoute(route routeDecl) routeDecl {
 }
 
 // rowRegistry is the constructor of every routeRow a /api/v2 row file declares, in the order the
-// files were initialized. Nothing appends to it once the package is initialized: routeRows reads
+// files were initialized. routeRows reads
 // it.
 var rowRegistry []func(*server) routeRow
 
@@ -489,9 +489,8 @@ const searchDeclaresTen = "This route declares all ten members and as_of, and an
 // where a sentence left behind on one row would stand as the other route's contract.
 const commentPartiesDescription = "A party address the body writes names that party, as an entry of mentions does. dispatch://agent/<session id> names a session and dispatch://role/<token> names a role, and the comment is delivered to each in the mode delivery names - btw, aside or steer - and in steer when the request names none. The same address inside a fenced code block, an indented code block or a code span names nobody. A person address, dispatch://person/<login>, names a reader of the record, and nothing is delivered to a person. The array and the body make one party set: over 10 delivering parties in it is 400 MENTION_INPUT. A target of a form no delivery route takes is also 400 MENTION_INPUT, whether the array or the body names it. For example, a session ID that contains a dot or a colon cannot be used as a delivery target."
 
-// unsettledText is what every read of a document's text says of unsettled (versionOfText): the
-// three text rows of /api/v1 and the include=text of /api/v2's document reads
-// (artifactIncludeText). A description is no comment, so the sentence is written once.
+// unsettledText is what the reads of a document's text say of unsettled (versionOfText).
+// A description is no comment, so the sentence is written once.
 const unsettledText = "unsettled is true when the markdown answered equals no stored version's markdown: the " +
 	"document holds edits no version holds yet, or its newest version was rendered by an older build; version is " +
 	"then the newest version, not the version of this text"
@@ -535,13 +534,13 @@ func threadPageDescription(entries, filters string) string {
 // serves a routeDecl file that is no test hook, and TestAV1OnlyRowOutsideTheFrozenListFails
 // refuses one testdata/v1-only-routes.txt does not hold. A routeRow served in both versions
 // outside the INFRA-979 tree is decoded and gated at both paths, its Query, its Body and its
-// Authorities included (apiRoute.decoded), and a row of that tree (OfINFRA979), today's only kind
-// served in both, is decoded and gated at neither; one that answers for /api/v1 routes which keep
+// Authorities included (apiRoute.decoded), and a row of that tree (OfINFRA979)
+// is decoded and gated at neither; one that answers for /api/v1 routes which keep
 // their own answer at /api/v1 is served at /api/v2 alone (Versions: onlyV2). register mounts what
 // this answers and refuses a table whose facts it cannot decide (undecidableWrites,
 // shapelessRoutes, undecidedIDRoutes, undecodableRoutes, readClassRefusals). It refuses an approve
 // list that does not map onto the table itself (applyApprovePolicy), by panic as it builds the
-// table, with each fault, which names its kind and its route, so no reader of the table meets one.
+// table, with each fault, which names its kind and its route.
 func (s *server) routes() []apiRoute {
 	replays := s.keyedReplays()
 	declared := slices.SortedFunc(slices.Values(routeRegistry), byPatternThenMethod)
@@ -559,8 +558,8 @@ func (s *server) routes() []apiRoute {
 	}
 	stampV2ReadClasses(routes)
 	// What each route's read class says of as_of (asOfDescription), on every route whose query the
-	// as_of gate reads: a route file's declaration, a test hook's two mounts and a row of the
-	// INFRA-979 tree at both its paths. A route whose query the decoder reads (apiRoute.decoded)
+	// as_of gate reads.
+	// A route whose query the decoder reads (apiRoute.decoded)
 	// declares no as_of and answers one 400 QUERY_KEY_UNKNOWN (asOfGate), so its description says
 	// nothing of as_of. It is written here, once each route's class is stamped, so the route
 	// index, the OpenAPI document and each client generated from it carry it, and the
@@ -571,7 +570,7 @@ func (s *server) routes() []apiRoute {
 		}
 	}
 	// The approve-only token's admission is compiled here, once, and the routes carry the result
-	// every layer that reads it uses: the three checks and the refusal's wording (approve_policy.go).
+	// (approve_policy.go).
 	if faults := applyApprovePolicy(routes, approveList(declared)); len(faults) > 0 {
 		panic("api: the route table's approve list is an invalid mapping: " + strings.Join(faults, "; "))
 	}
@@ -590,7 +589,7 @@ func (s *server) routeRows() []routeRow {
 	return rows
 }
 
-// patternThenMethod is the one order of the table, which its declarations and its rows are each
+// patternThenMethod is the order of the table, which its declarations and its rows are each
 // walked in (byPatternThenMethod, byRowPatternThenMethod): by pattern, and by method where one
 // pattern has more than one.
 func patternThenMethod(leftPattern, leftMethod, rightPattern, rightMethod string) int {
@@ -604,7 +603,7 @@ func byPatternThenMethod(left, right routeDecl) int {
 	return patternThenMethod(left.Pattern, left.Method, right.Pattern, right.Method)
 }
 
-// byRowPatternThenMethod is the one order (patternThenMethod) for routeRow values, which routeRows
+// byRowPatternThenMethod is the order (patternThenMethod) for routeRow values, which routeRows
 // answers them in.
 func byRowPatternThenMethod(left, right routeRow) int {
 	return patternThenMethod(left.Pattern, left.Method, right.Pattern, right.Method)

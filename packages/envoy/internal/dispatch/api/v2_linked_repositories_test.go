@@ -13,14 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// The facts #4426 taught the /api/v1 results and repository routes, shown on their /api/v2
-// successors: a result at a commit of a repository the issue links a pull request in is recorded
-// and read through /api/v2 with that repository named; a linked read that did not answer is 502
-// GITHUB_UNREADABLE on the /api/v2 record and dry run alike; a repository path GitHub's names
-// refuse is 400 INVALID_REPOSITORY on the /api/v2 app-installation read; and the mention rules the
-// dispatch_comment tool quotes are the /api/v2 comment create's own. #4457 ended the mapping
-// writes those facts also held, on both versions.
-
 // readChecksV2 is GET /api/v2/issues/{issue}/checks, its page read as the /api/v1 read's checks so
 // the results tests' helpers (checkOf, standsAt) read it.
 func readChecksV2(t *testing.T, handler http.Handler, issue string) issueResults {

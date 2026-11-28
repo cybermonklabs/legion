@@ -427,10 +427,9 @@ func TestTheProjectCreateRouteNamesItsDefaultAssigneeFieldAndRefusal(t *testing.
 // and that the read filters by no caller unless it asks for the caller's own (R10.1 of
 // dispatch://INFRA-2946/spec), at GET /api/v1/inbox and at GET /api/v2/asks alike; the /api/v1
 // descriptions of the default assignee's create, list and write state their side of the rule; and
-// none of the five descriptions the rule narrowed says what the rule makes false. This is a test of
+// none of the descriptions the rule narrowed says what the rule makes false. This is a test of
 // its own because the two route tests above read every description and assert no word of one: the
-// index test reads one description alone and the pin only holds each row to having one, so nothing
-// else fails when a description outlives the code it describes.
+// index test reads one description alone and the pin only holds each row to having one.
 func TestTheInboxRouteDescriptionStatesTheRule(t *testing.T) {
 	t.Parallel()
 	descriptions := map[string]string{}
@@ -438,14 +437,14 @@ func TestTheInboxRouteDescriptionStatesTheRule(t *testing.T) {
 		descriptions[route.Method+" "+route.Pattern] = route.Description
 	}
 	for _, want := range []struct{ route, says string }{
-		// The three steps, in the order the read resolves them.
+		// The steps, in the order the read resolves them.
 		{"GET /api/v1/inbox", "handed to"},
 		{"GET /api/v1/inbox", "the issue's assignee"},
 		{"GET /api/v1/inbox", "the project's default assignee"},
 		{"GET /api/v2/asks", "handed to"},
 		{"GET /api/v2/asks", "the issue's assignee"},
 		{"GET /api/v2/asks", "the project's default assignee"},
-		// With no filter the read lists every open ask, whoever it waits on.
+		// With no filter the read lists an open ask, whoever it waits on.
 		{"GET /api/v1/inbox", "filters by no caller unless ?assignee=me"},
 		{"GET /api/v2/asks", "with no filter, every open ask of every project the caller reads, whoever it waits on"},
 		// A create names the person, and says what happens when it names nobody.
@@ -471,7 +470,7 @@ func TestTheInboxRouteDescriptionStatesTheRule(t *testing.T) {
 		{"GET /api/v1/settings/project-default-assignees", "that names a default assignee"},
 		// The create chain's last step always lands, so it carries no qualification.
 		{"POST /api/v1/issues", "still names a person who has signed in"},
-		// The inbox resolves three steps and stops at none of them.
+		// The inbox resolves steps and stops at none of them.
 		{"GET /api/v1/inbox", "until somebody hands it on"},
 		// Neither read lists only the asks waiting on the caller unless it is asked to.
 		{"GET /api/v1/inbox", "waiting on the caller"},
@@ -608,7 +607,7 @@ func routeProbePath(pattern string) string {
 }
 
 // routeProbeBody is the JSON body a probe sends. Every mutation that decodes before it
-// authenticates accepts `actor` (a bearer's self-identification). Three kinds of route need more:
+// authenticates accepts `actor` (a bearer's self-identification). Kinds of route need more:
 // a review route refuses a body without a valid state (400 INVALID_REVIEW) before it reads the
 // document, so its probe is an approval; a reply route answers REPLY_FORBIDDEN to a malformed
 // reply as well as to the wrong caller, so its probe must be a complete reply to reach the caller

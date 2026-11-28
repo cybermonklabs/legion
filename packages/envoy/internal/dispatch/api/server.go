@@ -1080,14 +1080,8 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 // real one meets, and a test that walks the table with each row's handler replaced
 // (read_only_token_test.go) build the same chain.
 func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
-	// Every fact a layer below reads is the route's own (routes_versions.go): its version, which
-	// reaches the error writers on the request (withMountedRoute) and the drain from here, its
-	// replay and its body bound, its owner's closed state, its write class and the object its
-	// path names, the session its path names, its id facts, its scopes and whether a read-only
-	// token may call it, and on a route the decoder reads its query and body types and its
-	// authorities. The route itself rides the request too, for the code behind the layers
-	// that reads a fact of it: whose documents a slug names (loadArtifactForRequest) and the
-	// route a write's advice logs (routeName).
+	// The route itself rides the request too, for the code behind the layers
+	// that reads a fact of it.
 	//
 	// The decoder and the authority gate hold every route apiRoute.decoded names, a row served
 	// in both versions at its /api/v1 path as at its /api/v2 path, so that path reads, gates and
@@ -1157,8 +1151,7 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 	handler = s.refuseUnstorableParameters(route.Pattern, handler)
 	if decoder != nil {
 		// Just inside the route's scope gate, so a query key the route does not declare is
-		// refused 400 QUERY_KEY_UNKNOWN before any lookup or write (R4), and every layer behind
-		// reads the session the decoded query names (requestSession).
+		// refused 400 QUERY_KEY_UNKNOWN before any lookup or write (R4).
 		handler = s.readV2Query(decoder, handler)
 	}
 	if len(route.OAuthScopes) > 0 {
@@ -2540,7 +2533,7 @@ type errorBody struct {
 	Error string `json:"error"`
 }
 
-// writeError is the one error writer of both API versions: it answers code as the version the
+// writeError is the error writer of both API versions: it answers code as the version the
 // mount put on the request names it (requestAPIVersion), with its v1 name and status on a
 // /api/v1 route and its v2 ones on a /api/v2 route. A code the version does not answer - the
 // zero Code, a code of the other version alone, or AnswerNotKept, whose status is the call's
@@ -2552,7 +2545,7 @@ func writeError(w http.ResponseWriter, r *http.Request, code apicode.Code, messa
 	writeVersionedError(w, requestAPIVersion(r), code, 0, message)
 }
 
-// writeErrorAt is writeError for the one code whose status is the call's (apicode.AnswerNotKept,
+// writeErrorAt is writeError for the code whose status is the call's (apicode.AnswerNotKept,
 // the status of the first answer a keyed write could not keep): it answers that code at status,
 // and any other code as writeError answers a code the version does not answer.
 func writeErrorAt(w http.ResponseWriter, r *http.Request, code apicode.Code, status int, message string) {
@@ -2560,7 +2553,7 @@ func writeErrorAt(w http.ResponseWriter, r *http.Request, code apicode.Code, sta
 }
 
 // writeVersionedError is writeError and writeErrorAt for a version given rather than read from a
-// request, which the one writer that refuses from inside a ResponseWriter needs: the drain holds
+// request, which the writer that refuses from inside a ResponseWriter needs: the drain holds
 // no request, and the mount builds it with the route's version (drainingWriter.begin). status is
 // the call's status for a code that takes one, and 0 for every other.
 func writeVersionedError(w http.ResponseWriter, version apiVersion, code apicode.Code, status int, message string) {

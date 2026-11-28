@@ -20,7 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// widgetQuery is a made-up row's query, one field of each kind the decoder reads.
+// widgetQuery is a made-up row's query.
 type widgetQuery struct {
 	pageQuery
 	Project []string            `query:"project"`
@@ -43,7 +43,7 @@ type widgetBody struct {
 	Owner *string `json:"owner"`
 }
 
-// widgetResolved and widgetAnswered are the two arms of a made-up state union.
+// widgetResolved and widgetAnswered are the arms of a made-up state union.
 type widgetResolved struct {
 	State string `json:"state"`
 }
@@ -578,7 +578,7 @@ func TestABothVersionRowIsDecodedAndGatedAtBothPaths(t *testing.T) {
 // Every route the server's table mounts, test hooks included, is one undecodableRoutes refuses
 // nothing of. The INFRA-979 tree's rows, which that tree's spec decides and whose handlers read
 // their request as /api/v1 wrote it, are left out of the decoder and named by their /api/v1
-// mounts; TestABothVersionRowIsDecodedAndGatedAtBothPaths proves that both mounts of every other
+// mounts; TestABothVersionRowIsDecodedAndGatedAtBothPaths proves that both mounts of a
 // row served in both versions are decoded and gated.
 func TestEveryRowTheTableMountsIsDecodable(t *testing.T) {
 	served := &server{deps: Deps{TestHooksEnabled: true}}
@@ -697,7 +697,7 @@ func TestTheRendersTagHoldsTheListsPage(t *testing.T) {
 // and the page with those members (includedPageText), and the document's limit parameter the same
 // page and members. So a row cannot declare the members and leave its description or the document
 // silent, nor word its page from bounds other than its List. The lists that declare them - an
-// issue's and a project's artifacts, an issue's handoffs, and the three lists of asks - are among
+// issue's and a project's artifacts, an issue's handoffs, and the lists of asks - are among
 // the routes walked.
 func TestEveryListThatRendersItsRowsSaysItsPage(t *testing.T) {
 	tree, _ := readOpenAPITreeOf(t, apiV2)
@@ -742,8 +742,7 @@ func TestEveryListThatRendersItsRowsSaysItsPage(t *testing.T) {
 	}
 }
 
-// includedPageLimitText words a list's page from the bounds it is handed: every list that renders
-// its rows declares listBounds{} today, so the walk above passes whether it reads them or not. A
+// includedPageLimitText words a list's page from the bounds it is handed. A
 // made-up list bounded at 10 and 100 says its own limit, 1 to 100 (default 10), and the page with
 // the member that renders each listed row its own default under includedPageMax, 1 to 20 (default
 // 10) (includedPageDefault).

@@ -15,7 +15,7 @@ import (
 
 func init() { addTourSteps("asks", asksTourSteps) }
 
-// asksTourSteps are the route tour's steps of the asks: each route, each of the four
+// asksTourSteps are the route tour's steps of the asks: each route, the
 // states of PUT /api/v2/asks/{id}/state, and the reads with what include= and the filters add.
 func asksTourSteps() []tourStep {
 	alice := tourPerson("alice")
@@ -152,7 +152,7 @@ func TestTheAskListOfASourceAnswersItsQuestionMap(t *testing.T) {
 		values ($1::uuid, $2, $3::jsonb, 'Which way?', $4::uuid, 'q1')
 	`, blockAsk, issue.Key, idPrefixAuthor, issue.Document)
 	seedAskOpenedEvent(t, tour.database, issue.Key, blockAsk)
-	// An answered ask is in the map too: the map holds every state.
+	// An answered ask is in the map too.
 	answered := tour.ask(t, issue)
 	seedExec(t, tour.database, "an answered ask of a third block", `
 		update asks set state = 'answered', block_artifact_id = $2::uuid, block_id = 'q3',
@@ -213,7 +213,7 @@ func TestTheAskListOfASourceAnswersItsQuestionMap(t *testing.T) {
 	}
 }
 
-// TestAV2AskWhoseAnswerCannotBeReadOpensNothing: both /api/v2 ask creates read the ask row they
+// TestAV2AskWhoseAnswerCannotBeReadOpensNothing: the /api/v2 ask creates read the ask row they
 // answer on the write's own transaction before it commits (openAsk's readBack), so a read that
 // fails rolls the ask back - answered 500, with no ask stored - and a retry under the same
 // Idempotency-Key opens the ask once. A trigger makes the read fail: it leaves each new ask with

@@ -54,7 +54,7 @@ export interface DispatchProxyRun {
   /**
    * The `User-Agent` the proxy sends a request that carries none, the `dispatch` command's own
    * (`dispatchCommandUserAgent`), so Dispatch's access log names the program for a tool that does
-   * not name itself, as it names every other call of the command. A request that carries one is
+   * not name itself. A request that carries one is
    * sent on with the tool's.
    */
   readonly userAgent?: string | undefined;

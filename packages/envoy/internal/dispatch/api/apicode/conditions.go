@@ -1,10 +1,10 @@
 package apicode
 
 // Condition names one condition a request can be refused for. A v2 route but a row of the
-// INFRA-979 tree, which keeps its /api/v1 answers, and a test hook, which no rule of /api/v2 binds,
-// declares each refusal it answers as a Refusal, a (condition, code) pair, so one condition gets
+// INFRA-979 tree, which keeps its /api/v1 answers, and a test hook,
+// declares a refusal it answers as a Refusal, a (condition, code) pair, so one condition gets
 // one code on every route that declares it (dispatch://INFRA-4071/spec R7). Like a Code it is a
-// struct with an unexported field, so no package but this one names a condition and a string does
+// struct with an unexported field, so a string does
 // not convert to one.
 type Condition struct {
 	name string
@@ -21,7 +21,7 @@ type Refusal struct {
 
 // The objects a v2 path names, each missing: the path's {key}, {id}, {block_id}, {number} or
 // {attempt} names a row Dispatch stores, and that row does not exist (dispatch://INFRA-4071/spec
-// R7). A route answers each with the object's own not-found code.
+// R7).
 var (
 	IssueMissing             = Condition{"issue missing"}
 	ProjectMissing           = Condition{"project missing"}
@@ -45,8 +45,7 @@ var (
 	MachineLoginMissing      = Condition{"machine login missing"}
 	SigninMissing            = Condition{"sign-in missing"}
 	// ThreadMissing is the {id} of a thread mark (PATCH and GET /api/v2/me/marks/thread/{id})
-	// that names no thread's root: no ask, no root comment and no root message. A thread is one
-	// of the three by its root's id, so an id that names none of them names no thread.
+	// that names no thread's root: no ask, no root comment and no root message.
 	ThreadMissing = Condition{"thread missing"}
 	// StepMissing is a step record's {id} (PUT /api/v2/issues/{key}/steps/{id}, its /rating and
 	// its /experiment) that no record holds, under a write that does not name the run's identity:
@@ -185,7 +184,7 @@ var (
 	EditOpInvalid = Condition{"edit op invalid"}
 	// ReplaceFieldsInvalid is a replace op that names no with or a member a replace does not take.
 	ReplaceFieldsInvalid = Condition{"replace op fields invalid"}
-	// PreconditionMalformed is a precondition no write of the route can hold to: one naming blocks
+	// PreconditionMalformed is a precondition: one naming blocks
 	// on an upload, or one on an upload stored as a file.
 	PreconditionMalformed = Condition{"precondition malformed"}
 	// SuggestionActionInvalid is an accept of an unanchored suggestion, or an accept or a reject of
@@ -207,14 +206,14 @@ var (
 	// TokenScopesInvalid is a personal token's scopes left out of a change of them, or naming a
 	// scope the deployment does not know or the caller does not hold.
 	TokenScopesInvalid = Condition{"token scopes invalid"}
-	// MarkKindUnknown is a mark's kind that is none of the six a mark has.
+	// MarkKindUnknown is a mark's kind that is none a mark has.
 	MarkKindUnknown = Condition{"mark kind unknown"}
 	// MarkStateInvalid is a mark's set or a document mark's read_version the write refuses.
 	MarkStateInvalid = Condition{"mark state invalid"}
 	// SnoozeInvalid is an ask mark's snoozed_until left out or not in the future.
 	SnoozeInvalid = Condition{"snooze invalid"}
-	// RoleHoldersInvalid is a role-holder set the write refuses: holders left out, a role that is
-	// none of the six, a session that is no session id, a role or a session named twice.
+	// RoleHoldersInvalid is a role-holder set the write refuses: holders left out,
+	// a session that is no session id, a role or a session named twice.
 	RoleHoldersInvalid = Condition{"role holders invalid"}
 )
 
@@ -229,7 +228,7 @@ var (
 	// AcceptNotTheRecipient is a delivery accept from a cookie caller or from a session the attempt
 	// is not for.
 	AcceptNotTheRecipient = Condition{"accept from a caller that may not take the attempt"}
-	// HandoffFromCookie is a handoff a cookie caller writes, which an agent session writes alone.
+	// HandoffFromCookie is a handoff a cookie caller writes.
 	HandoffFromCookie = Condition{"handoff from a cookie caller"}
 	// RoleHolderNotTheDaemon is a role-holder set written by any actor but its project's Legion
 	// daemon session.
@@ -271,7 +270,7 @@ var (
 )
 
 // The conditions of the delivery attempt an accept names (PUT
-// /api/v2/messages/{id}/deliveries/{attempt}/state), each one of its compare-and-set's tests.
+// /api/v2/messages/{id}/deliveries/{attempt}/state).
 var (
 	AcceptOfIndirectMessage      = Condition{"accept of a message not sent directly to the session"}
 	AcceptOfMessageNoPersonWrote = Condition{"accept of a message no person wrote"}
@@ -564,9 +563,8 @@ var (
 )
 
 // The conditions of the refusals the secrets broker answers on the routes Dispatch's credential
-// routes call, one for each code it answers there, each that code relayed from the broker. Its
-// 404 NOT_FOUND is the condition of the object the route's path names (CredentialRequestMissing
-// and the three beside it).
+// routes call. Its
+// 404 NOT_FOUND is the condition of the object the route's path names.
 var (
 	BrokerAccountLacksPower        = Condition{"ACCOUNT_LACKS_POWER relayed from the secrets broker"}
 	BrokerAccountNotListed         = Condition{"ACCOUNT_NOT_LISTED relayed from the secrets broker"}

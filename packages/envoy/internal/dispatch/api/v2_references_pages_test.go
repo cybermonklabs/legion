@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-// GET /api/v2/issues/{key}/references pages each of the read's three lists in the envelope, as
+// GET /api/v2/issues/{key}/references pages each of the read's lists in the envelope, as
 // the architect ruled (dispatch://INFRA-4071/comment/7ce01db2-7ea2-4cc4-8dd7-d4b6e9e9fa05).
 //
 // The issue's comment links to another issue and to three documents of that issue, so links holds

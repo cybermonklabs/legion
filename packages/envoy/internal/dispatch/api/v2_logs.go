@@ -1,8 +1,8 @@
 package api
 
-// v2_logs.go is five of the seven logs of /api/v2 (R5 of dispatch://INFRA-4071/spec): the
+// v2_logs.go is logs of /api/v2 (R5 of dispatch://INFRA-4071/spec): the
 // global event log, an issue's and a project document's event logs, the reference graph's edges of
-// one node, and the caller's Inbox threads; a post's corrections, the other two, are
+// one node, and the caller's Inbox threads; a post's corrections are
 // v2_threads.go's (correctionPosition). Each is a list with one position field, which its row
 // names (routeRow.Position) and its index entry and description carry: after and before read that
 // field (the references are in created_at order, newest first, unless sort names another order or,
@@ -33,7 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// The refusals every /api/v2 read of a list declares, one code per condition (R7): a query key the
+// The refusals a /api/v2 read of a list declares, one code per condition (R7): a query key the
 // route does not declare, and a limit or an offset outside the route's bounds (R4, R1.4); and a
 // log's position that names none of its positions (R5).
 var (
@@ -48,7 +48,7 @@ func listRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	return append([]apicode.Refusal{undeclaredKeyRefusal, limitRefusal, offsetRefusal}, more...)
 }
 
-// The position fields of this file's five logs (R5; a post's corrections read correctionPosition,
+// The position fields of this file's logs (R5; a post's corrections read correctionPosition,
 // v2_threads.go): an owner's events by seq, the global log by id, the references by the source_seq
 // of the event that introduced each mention, and the caller's dismissed threads by when each was
 // dismissed, ties broken by the thread's id.
@@ -64,7 +64,7 @@ var (
 const ownerLogText = "Position: seq, each event's place in its owner's log. after=<seq> keeps the events above it and " +
 	"before=<seq> those below it, both together a window; ids=<id>,<id>... (event ids, at most 50) keeps those events alone. " +
 	"sort=seq (the default, oldest first) or -seq; with no sort, a before alone reads down from it, newest first, so a before " +
-	"past the last seq answers the newest page. limit 1 to 200 (default 200) and offset; {items, total, limit, offset}, total " +
+	"past the last seq answers the newest page. limit 1 to 200 (default 200) and offset; total " +
 	"the exact count of the events the filters keep. An after above the log's last seq, or an after or a before that is no " +
 	"integer from 0 to 2147483647 (the largest seq the store holds), is 400 POSITION_INVALID naming the parameter and " +
 	"seq; more than 50 ids is 400 INVALID_QUERY."

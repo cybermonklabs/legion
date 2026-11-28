@@ -126,7 +126,7 @@ const STANDBY_NOTE =
 /** How often the owning server checks it still owns the session. */
 const OWNER_RECHECK_MS = 5_000
 
-/** What every Dispatch request of this server names it as: the program and its own package's
+/** What a Dispatch request of this server names it as: the program and its own package's
  *  release (`codex/package.json`), as claude-envoy's channel server names itself. */
 export const CODEX_ENVOY_USER_AGENT = `codex-envoy/${CODEX_PACKAGE_VERSION}`
 

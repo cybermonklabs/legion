@@ -777,7 +777,7 @@ process.env.DISPATCH_HOST = "omp";
 // nothing on and turns both sections off.
 const CONFIG_FILE = sessionConfigFile("omp", process.env);
 if (CONFIG_FILE.path !== null) process.env.ENVOY_CONFIG_FILE = CONFIG_FILE.path;
-/** What every Dispatch request this plugin makes on its own names it as: the program and the
+/** What Dispatch requests this plugin makes on its own name it as: the program and the
  *  release it ships in. The `dispatch` command its sessions run names itself apart. */
 const PI_ENVOY_USER_AGENT = `pi-envoy/${packageVersion}`;
 /**

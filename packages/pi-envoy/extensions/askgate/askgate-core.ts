@@ -1402,7 +1402,7 @@ const flagName = (flag: Word) => flag.value.split("=", 1)[0];
  * The CLI resolves the path against the directory the command runs in, which the gate learns only
  * as it reads the files, before the dry run whose arguments decide (`readArgs`, which gives that
  * directory to `gatedWrite`). Resolved anywhere, a path ends in the same last part, so the root
- * stands in for the directory here. The one exception is a path that names the directory itself
+ * stands in for the directory here. The exception is a path that names the directory itself
  * or one above it (`.`, `..`, `x/..`), whose last part is that directory's own name: it may be a
  * document, and the read decides.
  *

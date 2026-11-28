@@ -32,7 +32,7 @@ It serves no repository of its own either
 — so a pair may be configured before the transfer and simply answers nothing until the events arrive under the new name.
 What moves a record onto another repository is Dispatch's own resolution of the issue, which `ApplyRepositoryChange` applies, and nothing else moves it.
 
-The Go Dispatch client (`internal/dispatch`, `New` with its `Release` option) takes the daemon's release from the workflow runtime (`openWorkflow`) and names it in every request's `User-Agent`, `legion-daemon/<release>`, or `legion-daemon/(devel)` when none is named, so Dispatch's access log tells the daemon's calls from every other client's.
+The Go Dispatch client (`internal/dispatch`, `New` with its `Release` option) takes the daemon's release from the workflow runtime (`openWorkflow`) and names it in every request's `User-Agent`, `legion-daemon/<release>`, or `legion-daemon/(devel)` when none is named.
 It still calls `/api/v1`, which Dispatch deprecates from the first `legion-envoy` release that carries pull request #4274 and serves until a deployment ends it.
 
 News of an approved new version reaches the holders of a tree's work from the record, never from a message composed when the gate moved.

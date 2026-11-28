@@ -18,7 +18,7 @@ import (
 func init() { addTourSteps("threads", threadsTourSteps) }
 
 // threadsTourSteps are the route tour's steps of the comments, messages, broadcasts and handoffs:
-// each route, each of the four states of PUT /api/v2/comments/{id}/state, a follow-up reply, and
+// the routes, the states of PUT /api/v2/comments/{id}/state, a follow-up reply, and
 // the reads with what include= and the filters add.
 func threadsTourSteps() []tourStep {
 	alice := tourPerson("alice")
@@ -283,7 +283,7 @@ func (tour *routeTour) resolvedComment(t *testing.T, issue tourIssue) string {
 
 // suggestion makes a suggestion on issue by alice, answering its id once the spec owes no
 // settlement: anchored to a quote of the issue's spec, which an accept applies, or floating, which
-// a reject alone decides.
+// a reject decides.
 func (tour *routeTour) suggestion(t *testing.T, issue tourIssue, anchored bool) string {
 	t.Helper()
 	input := map[string]any{"body": "Say it plainer.", "suggestion": map[string]any{"replace_with": "A paragraph"}}

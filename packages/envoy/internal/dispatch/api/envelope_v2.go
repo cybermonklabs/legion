@@ -29,8 +29,7 @@ type page[T any] struct {
 // the global event log, GET /api/v2/events, which a log read forward by id would count whole on
 // every page, about ten times the page for a reader near the oldest event, and the caller's
 // dismissed threads, GET /api/v2/me/threads?state=dismissed, every thread they have ever
-// dismissed (listMyThreadsV2), whose other states answer their exact total in it. Every other
-// list, every other log among them, answers page's exact total.
+// dismissed (listMyThreadsV2), whose other states answer their exact total in it.
 type logPage[T any] struct {
 	Items  []T  `json:"items"`
 	Total  *int `json:"total"`
@@ -63,10 +62,7 @@ func pageOf[T any](items []T, query pageQuery) page[T] {
 
 // includedPageMax is the largest page a list answers with an include member that renders each
 // listed row whole, which the list's query names in its include field's `renders` tag and the
-// decoder holds (holdIncludedPage): include=text and include=blocks on a list of an owner's
-// artifacts, each document's text up to pmdoc.MaxDocumentBytes and its tree of blocks,
-// include=body on an issue's handoffs, each body up to contracts.DispatchHandoffBodyMax, and
-// include=thread on a list of asks, each thread's replies, rewordings, answers and followers. A
+// decoder holds (holdIncludedPage). A
 // page of maxListLimit could hold 200 of them at once.
 const includedPageMax = 20
 

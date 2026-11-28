@@ -37,7 +37,7 @@ func TestAVersionNumberAboveTheColumnsRangeIsRefusedNotAFault(t *testing.T) {
 	}
 }
 
-// The same numbers on the two /api/v2 routes that read a named version, each answering with the
+// The same numbers on /api/v2 routes that read a named version, each answering with the
 // code its row declares for that value: GET …/versions/{number} answers a number the document has
 // no version of as the object its path names, 404 VERSION_NOT_FOUND, and GET …/changes holds
 // version_from and version_to to the range in its decoder, 400 INVALID_QUERY. Neither answers

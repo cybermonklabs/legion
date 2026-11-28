@@ -1,14 +1,13 @@
-// Package apicode is the one declared list of the codes Dispatch's API refuses a request with.
+// Package apicode is the declared list of the codes Dispatch's API refuses a request with.
 //
 // A Code is a struct with unexported fields, so no package but this one makes a code, and a string
-// literal does not convert to one: the API's error writers take a Code, so a refusal whose code is
-// not on this list does not build. Each code carries the name and status it answers under /api/v2
+// literal does not convert to one: the API's error writers take a Code.
+// Each code carries the name and status it answers under /api/v2
 // and the name and status it answers under /api/v1, which is the literal and the status that site
 // wrote before this list existed, but for the four v1 pairs new with it: API_V1_ENDED,
 // ORIGIN_REFUSED, QUERY_KEY_UNKNOWN and STATE_INVALID (TestV1CodesAreTheCodesOfC8a44f97 holds the
 // v1 pairs to the codes of c8a44f97, to those later merges on main added, and to the exceptions it
-// names, v1CodeExceptions). Most codes answer alike in both versions; the ones that do not are in
-// their own blocks below, each saying why.
+// names, v1CodeExceptions). Most codes answer alike in both versions.
 package apicode
 
 import (
@@ -29,8 +28,8 @@ type Code struct {
 	// answers.
 	v1Name   string
 	v1Status int
-	// fromCall marks the one code whose status is the call's rather than the code's
-	// (AnswerNotKept): its statuses are 0, and only writeErrorAt writes it.
+	// fromCall marks the code whose status is the call's rather than the code's
+	// (AnswerNotKept): its statuses are 0, and writeErrorAt writes it.
 	fromCall bool
 }
 
@@ -77,11 +76,10 @@ func (c Code) String() string {
 	return fmt.Sprintf("v2 %s, v1 %s", pair(c.name, c.status), pair(c.v1Name, c.v1Status))
 }
 
-// all is every code this file declares, in declaration order. Each constructor below appends the
-// code it makes, so a code cannot be declared without being listed.
+// all is the codes this file declares, in declaration order.
 var all []Code
 
-// All is every code the API can answer, in declaration order.
+// All is the codes the API can answer, in declaration order.
 func All() []Code { return slices.Clone(all) }
 
 func declare(c Code) Code {
@@ -114,7 +112,7 @@ func statusFromCall(name string) Code {
 	return declare(Code{name: name, v1Name: name, fromCall: true})
 }
 
-// The codes both versions answer alike: the name and the status each /api/v1 site wrote.
+// The codes both versions answer alike: the name and the status the /api/v1 sites wrote.
 var (
 	AcceptAlreadyAccepted      = both("ACCEPT_ALREADY_ACCEPTED", http.StatusConflict)
 	AcceptFailed               = both("ACCEPT_FAILED", http.StatusConflict)
@@ -367,7 +365,7 @@ var (
 	// deployment rather than to any one project.
 	ProjectScopeDeployment = both("PROJECT_SCOPE_DEPLOYMENT", http.StatusForbidden)
 	// QueuedOnBus is the queued-messages test hook's read on a process that publishes a queued
-	// message to NATS, where the stream holds it and no recorder of the process does (#4088).
+	// message to NATS, where the stream holds it (#4088).
 	QueuedOnBus = both("QUEUED_ON_BUS", http.StatusNotFound)
 	// RankInput refuses a move to a place the order does not have, which is the code and the
 	// wording the issue board's own drag is refused with (the api package's issue_rank.go).
@@ -463,7 +461,7 @@ var (
 	AsOfTokenNotServed = both(contracts.DispatchAsOfTokenNotServed, http.StatusForbidden)
 	// AsOfNotServed is an as_of sent to a row that holds no history (asOfGate): a /api/v1 route
 	// that does not answer as_of, and a row of the INFRA-979 tree at either path, whose query the
-	// decoder does not read. Every other /api/v2 row refuses as_of as it refuses any key it does
+	// decoder does not read. Another /api/v2 row refuses as_of as it refuses any key it does
 	// not declare (QueryKeyUnknown).
 	AsOfNotServed = both(contracts.DispatchAsOfNotServed, http.StatusBadRequest)
 	// The refusals of a write of a step record (steps.go), which the Legion daemon reads to end a
@@ -477,12 +475,12 @@ var (
 	PlanOtherIssue = both(contracts.PlanOtherIssueCode, http.StatusConflict)
 
 	// AnswerNotKept answers a repeat of a keyed write whose first answer could not be kept, with
-	// the status that first answer had (request_keys.go): its status is the call's, so only
+	// the status that first answer had (request_keys.go): its status is the call's, so
 	// writeErrorAt writes it.
 	AnswerNotKept = statusFromCall(contracts.IdempotencyAnswerNotKept)
 )
 
-// The identity layer's codes, which every authenticated route answers a caller that does not
+// The identity layer's codes, which an authenticated route answers a caller that does not
 // resolve with (identity.Refusal): no person, a sign-in issuer that cannot be reached, and any
 // other failure of the identity itself.
 var (
@@ -491,29 +489,29 @@ var (
 	IdentityError     = both("IDENTITY_ERROR", http.StatusInternalServerError)
 )
 
-// The router's codes, which it writes in front of every route, /api/v2 and /api/v1 alike.
+// The router's codes, which it writes in front of the routes, /api/v2 and /api/v1 alike.
 var (
 	// OriginRefused is the cookie-origin guard's 403 for a write a session cookie carries from
 	// another origin, which answered no code before /api/v2 (R3.2).
 	OriginRefused = both("ORIGIN_REFUSED", http.StatusForbidden)
 	// HostMismatch is dev sign-in mode's 421 for a request whose Host is not the dashboard's
-	// origin, which answers every path.
+	// origin.
 	HostMismatch = both("HOST_MISMATCH", http.StatusMisdirectedRequest)
-	// ForwardedForInvalid is the 400 the router answers, in front of everything else it runs, a
+	// ForwardedForInvalid is the 400 the router answers a
 	// request from a trusted proxy (DISPATCH_TRUSTED_PROXY_RANGES) whose X-Forwarded-For that proxy
 	// could not have written (routes' resolveClientAddress).
 	ForwardedForInvalid = both("FORWARDED_FOR_INVALID", http.StatusBadRequest)
 )
 
-// The codes /api/v1 wrote at two statuses, or for two conditions /api/v2 tells apart: one
-// constant for each, with the v1 name and status its sites wrote, and a v2 name of its own.
+// The codes /api/v1 wrote at two statuses, or for two conditions /api/v2 tells apart: a
+// constant with the v1 name and status its sites wrote, and a v2 name of its own.
 var (
 	// CapExceeded is a field, a block or a count past its cap (capExceededError,
 	// countExceededError, blockBoundError).
 	CapExceeded = both("CAP_EXCEEDED", http.StatusBadRequest)
 	// CapExceededTooLarge is a body, an upload or a document past its size bound, which /api/v1
 	// answered with the field cap's code at 413. /api/v2 answers it as it answers a JSON body past
-	// its bound (RequestTooLarge): every 413 of /api/v2 is REQUEST_TOO_LARGE.
+	// its bound (RequestTooLarge).
 	CapExceededTooLarge = renamed("CAP_EXCEEDED", http.StatusRequestEntityTooLarge, "REQUEST_TOO_LARGE")
 
 	// FileStoreUnavailable is a file store that failed the read or the write asked of it.
@@ -525,8 +523,8 @@ var (
 	// DocSchema is a document that holds a tree outside the schema.
 	DocSchema = both("DOC_SCHEMA", http.StatusConflict)
 	// DocSchemaInternal is a tree outside the schema that an operation produced, which is the
-	// server's fault: /api/v1 answered it DOC_SCHEMA at 500, and /api/v2 answers it as every
-	// other fault of the server.
+	// server's fault: /api/v1 answered it DOC_SCHEMA at 500, and /api/v2 answers it as
+	// another fault of the server.
 	DocSchemaInternal = renamed("DOC_SCHEMA", http.StatusInternalServerError, "INTERNAL")
 
 	// ParentInput is a parent the request names that cannot be the issue's parent: a value that is
@@ -551,7 +549,7 @@ var (
 
 	// SessionGroupNotFound is a session group's {id} that names no group, and a group gone before
 	// the write that read it could make it (delivery.ErrSessionGroupNotFound). /api/v1 answers
-	// both as it answers a row nothing holds (NOT_FOUND); /api/v2 names the group, the object its
+	// as it answers a row nothing holds (NOT_FOUND); /api/v2 names the group, the object its
 	// path names (dispatch://INFRA-4071/spec R7).
 	SessionGroupNotFound = renamed("NOT_FOUND", http.StatusNotFound, "SESSION_GROUP_NOT_FOUND")
 
@@ -562,16 +560,16 @@ var (
 	DeployRunNotFound = renamed("NOT_FOUND", http.StatusNotFound, "DEPLOY_RUN_NOT_FOUND")
 
 	// AskClosed is a first answer to an ask somebody has already answered (transitionAskTx),
-	// which /api/v1 answered under a code of its own. /api/v2 answers it as it answers every other
+	// which /api/v1 answered under a code of its own. /api/v2 answers it as it answers another
 	// transition of an answered ask (AskAnswered), so one condition takes one code there (R7).
 	AskClosed = renamed("ASK_CLOSED", http.StatusConflict, "ASK_ANSWERED")
 )
 
-// The decoder's codes that no route of c8a44f97 answered (decode_v2.go). /api/v1 answers them only
-// at the /api/v1 path of a row served in both versions that the decoder reads, every such row but
-// those of the INFRA-979 tree (apiRoute.decoded), which it reads as it reads the row's /api/v2
+// The decoder's codes that no route of c8a44f97 answered (decode_v2.go). /api/v1 answers them
+// at the /api/v1 path of a row served in both versions that the decoder reads
+// (apiRoute.decoded), which it reads as it reads the row's /api/v2
 // path (R2 of dispatch://INFRA-4071/spec: a new row is served in both versions by one
-// declaration); every other /api/v1 route ignores a key it does not read, as it always did.
+// declaration); another /api/v1 route ignores a key it does not read, as it always did.
 var (
 	// QueryKeyUnknown is a query key the route does not declare.
 	QueryKeyUnknown = both("QUERY_KEY_UNKNOWN", http.StatusBadRequest)
@@ -608,7 +606,7 @@ var (
 
 // The codes of the secrets broker's refusals on the routes Dispatch's /api/v2 credential routes
 // call (brokerCall in the api package), which /api/v2 answers with the broker's message and the
-// members its refusal carries, under the name its one error writer gives the code
+// members its refusal carries, under the name its error writer gives the code
 // (relayBrokerRefusalV2, refusalPair; dispatch://INFRA-4071/spec R7). /api/v1 names none of them:
 // it relays the broker's bytes, its code among them, as it always did.
 var (
@@ -618,8 +616,7 @@ var (
 	// broker. /api/v2 answers no code its document does not list, so it cannot pass the code on,
 	// nor the status, which a client would read with that status's meaning for an answer Dispatch
 	// did not understand. 502 is what a gateway answers for an upstream answer it cannot vouch for,
-	// which this is, and the message names the broker's status, code and message, so nothing the
-	// broker said is lost.
+	// which this is, and the message names the broker's status, code and message.
 	AgentSecretsRefusalUndeclared = v2Only("AGENT_SECRETS_REFUSAL_UNDECLARED", http.StatusBadGateway)
 
 	// The broker's own codes, each under the broker's name and at the broker's status. Its
@@ -693,7 +690,7 @@ var (
 	// is: the broker's configuration refused Dispatch, and a 401 would blame the caller's
 	// credential.
 	AccountTokensOff = v2Only("ACCOUNT_TOKENS_OFF", http.StatusBadGateway)
-	// RateLimited is the broker's 429 to Dispatch's calls, whose requests, those of every caller
+	// RateLimited is the broker's 429 to Dispatch's calls, whose requests, those of the callers
 	// of Dispatch together, spent the broker's bucket for the address they come from, which the
 	// broker spends before it verifies any token. It is answered 503 with the broker's Retry-After
 	// where the broker sent one: the service Dispatch relies on cannot take the call for now, and
@@ -703,11 +700,11 @@ var (
 
 // The codes only /api/v1 answers.
 var (
-	// APIV1Ended is every /api/v1 path once the deployment's end of /api/v1 has passed (R3.4).
+	// APIV1Ended is a /api/v1 path once the deployment's end of /api/v1 has passed (R3.4).
 	APIV1Ended = v1Only("API_V1_ENDED", http.StatusGone)
 
 	// The refusals of a read at a past time that answers as_of, which only a /api/v1 route is:
-	// /api/v2 stands at main's freeze, which answered no read at a past time
+	// /api/v2 stands at main's freeze
 	// (dispatch://INFRA-4071/spec R2). InvalidAsOf is an as_of the gate cannot read, one sent more
 	// than once, or a cut later than the database's present time (asOfGate); AsOfSearchNotFilled
 	// is a search at a cut that the keyword table's fill has not reached (writeSearchNotFilled).
@@ -720,7 +717,7 @@ var (
 	// /api/v1 answers them until that route lands. Its body's refusal is the issue results
 	// write's own RESULT_INPUT (ResultInput).
 	//
-	// ResultsScopeRequired refuses every credential but a CI job's results token.
+	// ResultsScopeRequired refuses a credential but a CI job's results token.
 	ResultsScopeRequired = v1Only("RESULTS_SCOPE_REQUIRED", http.StatusForbidden)
 	// CommitNotTheRuns refuses a result for another commit than the one the token's run tested.
 	CommitNotTheRuns = v1Only("COMMIT_NOT_THE_RUNS", http.StatusForbidden)

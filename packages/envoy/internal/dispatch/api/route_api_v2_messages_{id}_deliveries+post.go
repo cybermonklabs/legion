@@ -10,7 +10,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPost, Pattern: "/messages/{id}/deliveries", Auth: authAny, Versions: onlyV2,
-		Description: "Retry delivering a targeted message {delivery}: btw, aside or steer (400 MESSAGE_INPUT otherwise); a " +
+		Description: "Retry delivering a targeted message delivery: btw, aside or steer (400 MESSAGE_INPUT otherwise); a " +
 			"bearer names its session in actor. It resumes the attempt a stopped send left owed, carrying that attempt's " +
 			"urgency: in the same mode, or in any mode where no session had been resolved for it. An owed attempt already " +
 			"resolved to a session in another mode is failed, whether or not its send went out, and the retry opens an " +

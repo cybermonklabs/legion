@@ -5,7 +5,7 @@ package api
 // /api/v1/agents/known; the authority of GET /api/v2/agents/{session_id}/artifacts, whose list
 // form keeps the person scope GET /api/v1/agents/{session_id}/artifacts needs while its slug= form
 // keeps the authority of GET /api/v1/agents/{session_id}/artifacts/{slug}; and R26 (#4601) on
-// PATCH /api/v2/issues/{key}, both its plain form and its status-change form.
+// PATCH /api/v2/issues/{key}, its plain form and its status-change form.
 
 import (
 	"net/http"

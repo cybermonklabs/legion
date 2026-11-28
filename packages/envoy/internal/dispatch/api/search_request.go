@@ -25,8 +25,8 @@ import (
 // searchParameters is one validated search: the words, the filters every leg of it is narrowed
 // by, the project a bare issue number is read in, and the page. project is the one project the
 // search is narrowed to, empty for every project; projects is set in its place, with project
-// empty, where a request names several (two or more, which GET /api/v2/search-results alone
-// takes), and the statements then take their several-project form (searchProjectScope).
+// empty, where a request names several (two or more),
+// and the statements then take their several-project form (searchProjectScope).
 // numberProject is the project the page a person searched from names, which narrows nothing at
 // all (numberScope). since and until are the window the date filter keeps, [since, until), each
 // nil for no bound: /api/v1 names since alone. ownKeys is what runSearch resolves the words to

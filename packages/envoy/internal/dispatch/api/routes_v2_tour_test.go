@@ -73,8 +73,7 @@ type tourStep struct {
 	// app-installation read's {owner}/{repo}, which keep today's answer (ruling A).
 	Missing []tourMissing
 	// NoCredential is the 401 code the route answers a request with no credential, where it is
-	// not the identity layer's NO_IDENTITY; empty where it is, as on every route today, a
-	// bearer-only one included, which resolves its caller before it refuses one that is no bearer.
+	// not the identity layer's NO_IDENTITY; empty where it is.
 	NoCredential apicode.Code
 	// ReplayMoves are the members a route whose Replay answers the resource afresh answers as they
 	// stand at the repeat rather than as its first answer gave them, which the replays subtest
@@ -390,7 +389,7 @@ func TestV2RouteTour(t *testing.T) {
 	})
 }
 
-// stepRoute is the mounted route step calls, looked up as every test of the tour looks one up
+// stepRoute is the mounted route step calls, looked up as the tests of the tour look one up
 // (requireMounted).
 func (tour *routeTour) stepRoute(t *testing.T, step tourStep) apiRoute {
 	t.Helper()
@@ -665,7 +664,7 @@ func withoutMember(value any, path []string) any {
 	return value
 }
 
-// withUndeclaredMember is body with a member no route declares, zz_undeclared: a JSON object's
+// withUndeclaredMember is body with a member, zz_undeclared: a JSON object's
 // member, or an upload's field.
 func withUndeclaredMember(t *testing.T, body any) any {
 	t.Helper()

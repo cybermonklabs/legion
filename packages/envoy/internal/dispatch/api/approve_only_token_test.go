@@ -35,7 +35,7 @@ func approveOnlyAnswer(jkt string) ciphertoken.Introspection {
 // key of the project that version's issue is created under, so the two versions of a test never
 // share an issue. The approve list names /api/v1 routes, and the token may call the /api/v2 route
 // each has as its successor, so a proof of what the token does runs on both, but for the behaviour
-// only /api/v2 has (an answer's no-op and the states of a by-state route).
+// only /api/v2 has.
 type approveOnlyVersion struct {
 	prefix, project string
 }
@@ -48,8 +48,8 @@ var (
 // approveOnlyVersions is both versions, in the order a test that runs on each runs them.
 var approveOnlyVersions = []approveOnlyVersion{approveV1, approveV2}
 
-// approveOnlyRig is the registered server of a broker-token test, the one key every token it
-// presents is bound to, and the two tokens the approve-only tests send: the approve-only token the
+// approveOnlyRig is the registered server of a broker-token test, the key the tokens it
+// presents are bound to, and the tokens the approve-only tests send: the approve-only token the
 // secrets broker's proxy spends, and the person-scoped token of the box's own session, which holds
 // the person scope and not approve. Both act as the same person.
 type approveOnlyRig struct {
@@ -60,7 +60,7 @@ type approveOnlyRig struct {
 }
 
 // newApproveOnlyRig is a broker-token rig on a server built from serving, with the broker saying
-// what each of the two tokens is.
+// what the tokens are.
 func newApproveOnlyRig(t *testing.T, serving testServerOptions) *approveOnlyRig {
 	t.Helper()
 	rig := &approveOnlyRig{
@@ -80,7 +80,7 @@ func (rig *approveOnlyRig) send(t *testing.T, token, method, path string, body a
 	return rig.serve(rig.caller.presenting(t, method, path, token, body))
 }
 
-// refusedAsApproveOnly reports whether response is the 403 APPROVE_ONLY_TOKEN that every
+// refusedAsApproveOnly reports whether response is the 403 APPROVE_ONLY_TOKEN that an
 // approve-only check answers with. It reads the status and the code and never the message, which
 // says nothing of who refused or why that a code does not, and it reads any answer, a list or an
 // empty one among them, without failing on its shape.
@@ -164,8 +164,8 @@ func TestAnApproveOnlyTokenApprovesAsItsPersonAndNothingElse(t *testing.T) {
 // the change of a personal token - a token they make or widen would be an approve credential on the
 // box - and with the answer of an ask, which checks approve in its handler for an approval request.
 // The list is read against the table, so a row added later that needs approve is on it unless it is
-// named here. It is written once, for /api/v1 (approveList, over the route files that state
-// ApproveOnly), with the /api/v2 state of each entry beside it; the /api/v2 routes are the
+// named here. It is written for /api/v1 (approveList, over the route files that state
+// ApproveOnly), with the /api/v2 state of an entry beside it; the /api/v2 routes are the
 // successors the table gives them, which the table's build stamps on its rows once
 // (applyApprovePolicy), and this test names them from the rows that need approve, so the two lists
 // drifting apart fails it. The list holds 11 /api/v1 routes and 9 /api/v2 routes. The three

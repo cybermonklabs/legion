@@ -26,9 +26,9 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
-// routeTour is the server the route tour (TestV2RouteTour) drives, and that every other /api/v2
-// test needing its fakes drives too (TestV2DeclaredAuthority, TestV2Retries and TestV2LogPositions
-// among them), on a database of its own, with every service Dispatch calls faked as the package's
+// routeTour is the server the route tour (TestV2RouteTour) drives, and that other /api/v2
+// tests needing its fakes drive too (TestV2DeclaredAuthority, TestV2Retries and TestV2LogPositions
+// among them), on a database of its own, with the services Dispatch calls faked as the package's
 // other tests fake it. A step's setup makes what its request names through it (project, issue,
 // ask, comment), and tells a fake what to answer where its route calls one.
 type routeTour struct {
@@ -39,7 +39,7 @@ type routeTour struct {
 	// <pattern>": every route but the rows of the INFRA-979 tree and the test hooks.
 	routes map[string]apiRoute
 	// listener is the Envoy listener Dispatch asks about sessions (newFakeListener), behind the
-	// two delivery routes tourDeliveryListener answers for tourRecipient.
+	// delivery routes tourDeliveryListener answers for tourRecipient.
 	listener *fakeListener
 	// github is GitHub, behind an App key Dispatch holds.
 	github *tourGitHub
@@ -196,7 +196,7 @@ func (tour *routeTour) eventCount(t *testing.T, issue, eventType string) int {
 const tourRecipient = "session-tour-recipient"
 
 // tourDeliveryListener is the Envoy listener the tour's server is pointed at: the fake listener at
-// upstream (newFakeListener), which answers the interests and the session list, with the two
+// upstream (newFakeListener), which answers the interests and the session list, with the
 // routes a delivery takes answered in front of it - GET /v1/registry/<id>, which holds
 // tourRecipient alone and answers every other session 404 "no live session", and POST
 // /v1/messages/send, which takes every send.

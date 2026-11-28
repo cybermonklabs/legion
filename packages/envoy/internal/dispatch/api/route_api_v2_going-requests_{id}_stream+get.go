@@ -11,7 +11,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/going-requests/{id}/stream", Auth: authAny, Versions: onlyV2,
-		Description: fmt.Sprintf("One run's answer as server-sent events, which no envelope can carry: each frame is "+
+		Description: fmt.Sprintf("One run's answer as server-sent events: each frame is "+
 			"`id:` its sequence, `event:` its name (%s, %s, %s, %s, %s, %s, %s) and `data:` the JSON that frame "+
 			"carries, flushed as it is written, and the stream ends on %s or %s. Its position is the Last-Event-ID "+
 			"header: the stream answers the frames after that sequence, so a reader that drops rereads nothing. Any "+

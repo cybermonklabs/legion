@@ -10,11 +10,11 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPut, Pattern: "/issues/{key}/decisions/{block_id}/state", Auth: authAny, Versions: onlyV2,
-		Description: "Record that the caller, a person, agrees with a decision as the text they read it at {state: " +
-			"kept, text_sha256} (the person and approve scopes): text_sha256 is the decision's own from GET " +
+		Description: "Record that the caller, a person, agrees with a decision as the text they read it at " +
+			"(the person and approve scopes): text_sha256 is the decision's own from GET " +
 			"/api/v2/issues/{key}/decisions, and a decision whose text changed since is 409 DECISION_CHANGED with " +
-			"nothing written (400 INVALID_KEEP for a body without it). Answers the keep {artifact_id, block_id, " +
-			"changed_version, kept_by, kept_at} and appends decision.kept, which wakes nobody; a keep of the same " +
+			"nothing written (400 INVALID_KEEP for a body without it). Answers the keep " +
+			"and appends decision.kept, which wakes nobody; a keep of the same " +
 			"text_sha256 by the person who kept it answers the keep as it stands and writes nothing, and anybody " +
 			"else's moves the keep to them. 400 STATE_INVALID for any other state; {block_id} is the heading block of " +
 			"a decision of the issue's decisions.md outside `## Replaced`, and any other block is 404 BLOCK_NOT_FOUND; " +

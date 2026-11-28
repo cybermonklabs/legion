@@ -2726,7 +2726,7 @@ describe("executeDispatchTool", () => {
     expect(requests).toEqual(["/api/v1/asks/open?author_session=session-1"]);
   });
 
-  // Every write carries the actor `toolActor` builds from `hostSession`, the id cut as Go's
+  // A write carries the actor `toolActor` builds from `hostSession`, the id cut as Go's
   // `strings.TrimSpace` cuts it (goTrimSpace): a leading space and a trailing U+0085, which
   // `trim` keeps, go before the request, as they go from a path or a query.
   test("a write's actor carries the host session id trimmed as Go's strings.TrimSpace does", async () => {
@@ -6218,7 +6218,7 @@ describe("executeDispatchTool", () => {
       headers: { "Content-Type": "text/html" },
     });
 
-  // A request that got no answer, the client's timeout and two transport errors, each with what
+  // A request that got no answer, the client's timeout and transport errors, each with what
   // the call prints given the request it names and the caller's account, as a clause (`clause`,
   // "; …") and as a sentence (`sentence`, " The …"), and the attempts the write made. A timeout is
   // the call's deadline and ends it; a transport failure is asked again under the write's key
@@ -13017,13 +13017,13 @@ describe("executeDispatchTool", () => {
     // resolve to notes.md, and each pair goes up both ways, read from the path and with the bytes
     // AskGate read; each pair whose two answers part is named with both.
     //
-    // INFRA-4071, review 6012684631 at e0d2289b, four more paths: `../notes.md/` resolves to the
+    // INFRA-4071, review 6012684631 at e0d2289b, more paths: `../notes.md/` resolves to the
     // notes.md one directory up, `<cwd>/notes.md/.` to notes.md by its absolute path, and `a/b/..`
     // and `notes.md/..` to the directories a and <cwd>. A directory cannot be read, so with no
     // bytes of AskGate's the command refuses that upload as it reads the path, before anything
     // goes up; with AskGate's bytes it sends them, and the two answers agree as on every pair.
     // The gate and the declared type read one predicate (uploadIsDocument), so their agreement
-    // alone would hold were it to read a path as written: each path that resolves to another is
+    // alone would hold were it to read a path as written: a path that resolves to another is
     // also held exactly as the plain path it resolves to is, and each pair held otherwise is named.
     test("declares text/markdown exactly when AskGate holds the upload as a document, on the tester's matrix", async () => {
       const notes = text("# Notes\n");
@@ -13035,7 +13035,7 @@ describe("executeDispatchTool", () => {
       const paths = [...UPLOAD_MATRIX_PATHS, absolute];
       // The paths that name a directory, which no upload reads.
       const directories = ["a/b/..", "notes.md/.."];
-      // Each path that resolves to another, and the plain path it resolves to.
+      // Paths that resolve to another, and the plain paths they resolve to.
       const plain = new Map([
         ["notes.md/", "notes.md"],
         ["notes.md/.", "notes.md"],
@@ -13077,7 +13077,7 @@ describe("executeDispatchTool", () => {
             if (!gated && directories.includes(file)) {
               // The read's own error refuses it, EISDIR or Bun's for a directory ("Directories
               // cannot be read like files"): the upload rejects, and nothing goes up. A name that is
-              // not Markdown has its file read only by the upload, so the read of the names the
+              // not Markdown has its file read by the upload, so the read of the names the
               // owner holds (GET) may go first; no other request leaves.
               const requests: string[] = [];
               const answer = await uploadFrom(cwd, name, file, notes, false, requests).then(

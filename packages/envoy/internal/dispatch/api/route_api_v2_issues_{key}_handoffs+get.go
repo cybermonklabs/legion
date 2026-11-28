@@ -10,7 +10,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/issues/{key}/handoffs", Auth: authAny, Versions: onlyV2,
-		Description: fmt.Sprintf("List an issue's handoffs, each {id, issue_key, phase, version, author, created_at}, a "+
+		Description: fmt.Sprintf("List an issue's handoffs, a "+
 			"closed issue's too. phase=<phase> keeps one phase's (a lowercase slug, %s, 400 HANDOFF_INPUT otherwise). "+
 			"include=body adds each handoff's body, the exact text written, and for a caller that sent Dispatch-Trees: "+
 			"1 its field_trees, as GET /api/v2/handoffs/{id} gives them. sort=-created_at (the default: newest first, "+

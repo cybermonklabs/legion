@@ -1,19 +1,19 @@
 package api
 
-// approve_policy.go is what an approve-only token may do, in one file, so the policy is read in one
-// place and none of its checks hides among the scope and session layers they run beside. An
+// approve_policy.go is what an approve-only token may do.
+// An
 // approve-only token is the token the secrets broker mints for a person's approve grant, binds to
 // its own pod's key and spends through its proxy, never released (model.Credential.ApproveOnly). It
 // acts as its person with the scopes person and approve (brokerApproveOnlyScopes), never p0, so
-// these checks alone keep it to approvals.
+// these checks keep it to approvals.
 //
 // The approve list (approveList: the route files that state ApproveOnly) is compiled against the
 // route table once, as the table is built (applyApprovePolicy), and the rows carry the result: ApproveOnly, ApproveStates and
-// ApproveApprovalAsks. The three checks and the refusal's wording read those rows, never the list.
-// The checks sit at three places in a route's chain (routeHandler), each before the layers that
+// ApproveApprovalAsks. The checks and the refusal's wording read those rows, never the list.
+// The checks sit in a route's chain (routeHandler), before the layers that
 // look a key up, claim it or replay what it holds:
 //
-//   - the route, outside every other check of the route, in the limited-token gate inside
+//   - the route, in the limited-token gate inside
 //     decideBrokerToken, which resolves the credential it reads (refuseLimitedToken): a route the
 //     list does not name is 403 APPROVE_ONLY_TOKEN;
 //   - the state, once the decoder has read the body within the row's bound and before the
@@ -21,7 +21,7 @@ package api
 //     the token for the states approved and denied, PUT /api/v2/asks/{id}/state for answered and
 //     PUT /api/v2/issues/{key}/decisions/{block_id}/state for kept, and every other state such a
 //     row declares is 403 APPROVE_ONLY_TOKEN; a state the row does not declare is the decoder's 400
-//     STATE_INVALID, for every caller;
+//     STATE_INVALID;
 //   - the ask, outside the keyed layer (gateApproveOnlyAskAnswer): a keyed answer of an ask that
 //     is no approval request is 403 APPROVE_ONLY_TOKEN before its key is looked up, claimed or
 //     replayed, so the token is never handed an answer that another request stored under the same
@@ -60,11 +60,11 @@ type approveRoute struct {
 // approveList is the approve list: every /api/v1 route an approve-only token may call, each route
 // file whose declaration states ApproveOnly, in the order declared walks them, with what it takes
 // of the /api/v2 route that answers for it (ApproveState, ApproveApprovalAsks). Every other route
-// of the table, and GET /ws/live beside it, answers the token 403 APPROVE_ONLY_TOKEN before anything
-// else the route does (refuseLimitedToken), so a route added later stays closed to it until its
+// of the table, and GET /ws/live beside it, answers the token 403 APPROVE_ONLY_TOKEN
+// (refuseLimitedToken), so a route added later stays closed to it until its
 // file states ApproveOnly. The token may call, on /api/v2, the route each entry has as its
-// Successor and no other, whole or for the one state its entry names, so the list is written once
-// and the two versions cannot drift.
+// Successor and no other, whole or for the state its entry names, so
+// the two versions cannot drift.
 //
 // The list is the routes whose OAuthScopes name approve, the routes that settle what a person
 // settles, less two: the mint and the change of a personal token, since a token they made or
@@ -88,8 +88,8 @@ func approveList(declared []routeDecl) []approveRoute {
 // applyApprovePolicy compiles list against table once and stamps the result on table's rows:
 // ApproveOnly on each /api/v1 route the list names and on the /api/v2 route each has as its
 // Successor, ApproveStates on a successor the token may call for some of its states, and
-// ApproveApprovalAsks on each route of an entry that answers asks of every kind. It answers every
-// way the list fails to map onto the table, sorted and each naming the route it concerns, and
+// ApproveApprovalAsks on each route of an entry that answers asks of every kind. It answers the
+// ways the list fails to map onto the table, sorted and each naming the route it concerns, and
 // stamps nothing where it finds one:
 //
 //   - an entry that names a route twice, or one that is no /api/v1 route of the table;
@@ -97,12 +97,11 @@ func approveList(declared []routeDecl) []approveRoute {
 //     declared, one that a successor row deletes in favour of a filter, or one the table does not
 //     mount;
 //   - an entry that names no state for a successor that takes several operations by state, which
-//     would admit every one of them, and an entry that names a state of a successor that takes
+//     would admit them, and an entry that names a state of a successor that takes
 //     none, which would admit the whole route for one state of it: the privileges of the two
 //     versions would differ from what the list says;
 //   - an entry that names a state of a successor the decoder does not read (apiRoute.decoded),
-//     where no state check is mounted (gateApproveOnlyStates), so the token could send it every
-//     state;
+//     where no state check is mounted (gateApproveOnlyStates);
 //   - an entry that names a state its successor does not declare.
 //
 // An approve list that opens nothing, or opens more than it names, reads as though it did not, so
@@ -179,12 +178,10 @@ func applyApprovePolicy(table []apiRoute, list []approveRoute) []string {
 	return nil
 }
 
-// approveOnlyRefusalFor is the message of every 403 APPROVE_ONLY_TOKEN the route check answers
+// approveOnlyRefusalFor is the message of a 403 APPROVE_ONLY_TOKEN the route check answers
 // (refuseLimitedToken, server.approveRefusal): the approve list in words, the /api/v1 routes it
 // names and the /api/v2 routes each has as its successor, the states of a route that takes
-// several by state beside it. It reads the rows applyApprovePolicy stamped and derives nothing,
-// so it names every route the token may call on the day the table changes, and each is a route a
-// running Dispatch serves.
+// several by state beside it. It reads the rows applyApprovePolicy stamped and derives nothing.
 func approveOnlyRefusalFor(routes []apiRoute) string {
 	var v1, v2 []string
 	for _, route := range routes {
@@ -224,7 +221,7 @@ func (s *server) gateApproveOnlyStates(route apiRoute, next http.HandlerFunc) ht
 	return func(w http.ResponseWriter, r *http.Request) {
 		decoded, ok := decodedV2(r)
 		if !ok {
-			// register wraps this gate inside the decoder's layers alone, so a request that
+			// register wraps this gate inside the decoder's layers, so a request that
 			// reaches it undecoded is the server's own fault, and it is refused rather than let
 			// past a rule nothing could judge.
 			s.writeHandlerError(w, r, fmt.Errorf("%s %s: the approve-only state gate holds no decoded request", route.Method, route.Pattern))
@@ -245,8 +242,8 @@ func (s *server) gateApproveOnlyStates(route apiRoute, next http.HandlerFunc) ht
 // stateOutside is the first value of the body's `state` that none of allowed names, and true, or
 // "" and true for a body that sends no `state` at all; false when every `state` it sends is one of
 // allowed. It reads the body as holdsFor reads a rule on a member, every member that matches
-// `state` ignoring case, so no spelling of the member reaches the handler past the approve-only
-// state check (apiRoute.ApproveStates). The decoder has refused a state its route has no arm for,
+// `state` ignoring case.
+// The decoder has refused a state its route has no arm for,
 // and a body with none, before the check runs.
 func (d *v2Request) stateOutside(allowed []string) (string, bool) {
 	found := false

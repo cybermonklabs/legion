@@ -29,7 +29,7 @@ import (
 //     exclusively (moveThreadReadIn), and two writes that each held that owner in shared mode first
 //     would each wait for the other's shared hold to end;
 //   - an issue mark in one project and an ask snooze in the other, or a dismissal of a thread in
-//     the other: the snooze and the dismissal take their project only with the events, after the
+//     the other: the dismissal takes its project only with the events, after the
 //     issue mark took its own, so each write would hold one project and wait for the other's.
 //
 // The crossing is made rather than waited for. A transaction of the test's own holds every owner
@@ -40,8 +40,8 @@ import (
 // they do not, Postgres breaks the cycle with a 40P01 that its caller answers 500.
 func TestV2BulkMarksOfTwoPeopleAtOnceBothLand(t *testing.T) {
 	t.Parallel()
-	// No settlement runs during the test, so nothing but the two writes queues on what a row
-	// holds, and the writes' statements are bounded past any run, since each waits behind that
+	// No settlement runs during the test,
+	// and the writes' statements are bounded past any run, since each waits behind that
 	// hold for as long as a loaded machine takes to queue the other.
 	handler, database, _ := newTestServer(t, testServerOptions{settle: pastTheRun, inboxStatementBound: pastTheRun})
 	left := createInteractionIssue(t, handler, "LEFT", "Marks on the left", "A spec").Key
@@ -173,8 +173,8 @@ func TestV2BulkMarksOfTwoPeopleAtOnceBothLand(t *testing.T) {
 // issue mark written and its read mark not.
 func TestAV2ReadMarkOfAThreadWhoseRowLandsAfterItsWriteTookItsThreadsWritesNothing(t *testing.T) {
 	t.Parallel()
-	// As in TestV2BulkMarksOfTwoPeopleAtOnceBothLand: nothing but the write queues on what the
-	// test holds, and its statements are bounded past any run.
+	// As in TestV2BulkMarksOfTwoPeopleAtOnceBothLand:
+	// its statements are bounded past any run.
 	handler, database, _ := newTestServer(t, testServerOptions{settle: pastTheRun, inboxStatementBound: pastTheRun})
 	left := createInteractionIssue(t, handler, "LEFT", "Marks on the left", "A spec").Key
 	right := createInteractionIssue(t, handler, "RIGHT", "A thread on the right", "A spec").Key
@@ -240,7 +240,7 @@ func TestAV2MessageDismissalOfAThreadBackInTheInboxAfterItsWriteTookItsRootsWrit
 	t.Parallel()
 	// A server whose session s1 is live, so the Agent thread's message reaches it and its replies
 	// come back, as seedInboxRead builds one; and, as in TestV2BulkMarksOfTwoPeopleAtOnceBothLand,
-	// nothing but the write queues on what the test holds, and its statements are bounded past any
+	// its statements are bounded past any
 	// run.
 	live := true
 	sent := []map[string]any{}
@@ -319,8 +319,8 @@ func TestAV2MessageDismissalOfAThreadBackInTheInboxAfterItsWriteTookItsRootsWrit
 // row before it queued, Postgres breaks the cycle with a 40P01 that its caller answers 500.
 func TestAV1SnoozeAndAV2AskMarkOfOnePersonAtOnceBothLand(t *testing.T) {
 	t.Parallel()
-	// As in TestV2BulkMarksOfTwoPeopleAtOnceBothLand: nothing but the two writes queues on what the
-	// test holds, and the mark's statements are bounded past any run.
+	// As in TestV2BulkMarksOfTwoPeopleAtOnceBothLand:
+	// the mark's statements are bounded past any run.
 	handler, database, _ := newTestServer(t, testServerOptions{settle: pastTheRun, inboxStatementBound: pastTheRun})
 	issue := createInteractionIssue(t, handler, "LEFT", "Marks on the left", "A spec").Key
 	ask := createAnswerListAsk(t, handler, issue, "Which way?").ID
@@ -337,7 +337,7 @@ func TestAV1SnoozeAndAV2AskMarkOfOnePersonAtOnceBothLand(t *testing.T) {
 	}
 	snoozed := serveRequest(t, handler, http.MethodPut, "/api/v1/me/asks/"+ask+"/snooze", map[string]any{"snoozed_until": until()}, "alice")
 	// The snooze takes no marks lock to be watched by. It is the second backend to queue behind the
-	// hold, since nothing but the two writes queues there.
+	// hold.
 	type seen struct {
 		early   *httptest.ResponseRecorder
 		waiting int

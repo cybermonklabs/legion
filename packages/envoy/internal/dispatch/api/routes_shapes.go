@@ -707,7 +707,7 @@ func (shape routeShape) stated() bool { return shape.Status != 0 }
 // API" stops holding: a client would be given no type for it and would hand-write one. register
 // refuses to mount such a table, as it refuses a write class it cannot decide (undecidableWrites).
 // A routeRow that writes its request into Shape rather than into its Query and Body columns is
-// refused too, since the v2 decoder reads those columns alone, and the request it would decode is
+// refused too, since the v2 decoder reads those columns, and the request it would decode is
 // not the one the document describes.
 func shapelessRoutes(routes []apiRoute) []string {
 	var shapeless []string

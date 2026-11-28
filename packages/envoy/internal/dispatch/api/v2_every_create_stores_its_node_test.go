@@ -3,11 +3,7 @@ package api
 // v2_every_create_stores_its_node_test.go holds what #5491 (dispatch://INFRA-5569) gave the
 // /api/v1 creates to their /api/v2 successors: each /api/v2 route that answers for a row
 // TestEveryCreateStoresItsNode makes an issue, a document, an ask or a message through leaves that
-// object's node in its project, or between its parties, as the /api/v1 row does. Each runs the
-// core its /api/v1 row runs (createIssueFrom, storeUpload, openAsk, writeComment,
-// changeIssueStatusFrom, postIssueMessage, sendAgentMessage, sendBroadcast, answerCommentDelivery,
-// answerMessageDelivery, requestApproval, applyEdits, nameVersion, commentActionAs,
-// rebuildDocument), and this test holds the /api/v2 route to it.
+// object's node in its project, or between its parties, as the /api/v1 row does.
 
 import (
 	"context"
@@ -28,7 +24,7 @@ import (
 // (apiRoute.Successor): the successor of a row postCalls calls as a create, or as a write of a
 // document's text, must be a route v2CreateCalls holds a request for, and every other /api/v2 POST
 // row must answer for a row postCalls calls with the empty body (noObject). Either miss fails the
-// test by name. On a server seeded with one object of each kind (seedEveryKind), it calls each
+// test by name. On a server seeded (seedEveryKind), it calls each
 // route v2CreateCalls holds with its request, held to a 2xx, and every other /api/v2 POST row with
 // the empty body, whose answer it does not read; it settles every document the calls left owing a
 // settlement, requires each new ask block's ask, and asks graphcensus.ProjectComplete, which names
@@ -126,7 +122,7 @@ func (c v2CreateCall) sendAs(t *testing.T, handler http.Handler, method, path st
 // v2CreateCalls is the request of each /api/v2 route that answers for an /api/v1 row postCalls
 // calls as a create or a write of a document's text (its Successor in the table): the request
 // postCalls sends that row, which each /api/v2 body takes as it stands, but for the accept of a
-// suggestion, which /api/v2 writes as the comment's state. The three /api/v1 edits and the three
+// suggestion, which /api/v2 writes as the comment's state. The /api/v1 edits and the
 // named versions answer to one /api/v2 route each, which takes the document by its id. The accept
 // takes the fixture's suggestion and the rebuild its unloadable document, as their /api/v1 rows
 // do (everyKindFixture.path).

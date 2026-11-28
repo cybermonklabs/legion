@@ -443,12 +443,8 @@ func (s *server) markInboxRead(w http.ResponseWriter, r *http.Request) {
 // dismissal - and they are numbered here rather than there because one order written in two
 // places is two orders as soon as one of them is edited:
 //
-//  0. the advisory lock of the caller's marks, beside every other mark-all and dismissal
-//     (lockPersonMarks, marksBesideTheInbox), which every other write of more than one of a
-//     person's mark rows - a conversation's state, a write of several marks under /api/v2 -
-//     takes alone: those take the person's rows in orders of their own, so they run before or
-//     after this transaction rather than beside it, and the steps below order this one against
-//     every other mark-all and dismissal;
+//  0. the advisory lock of the caller's marks
+//     (lockPersonMarks, marksBesideTheInbox);
 //  1. the owner of every thread it marks, in shared mode (store.LockOwnersShared), documents
 //     then issues, each statement taking its own in ascending lock-key order
 //     (lockInboxReadOwners);

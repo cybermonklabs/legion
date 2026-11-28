@@ -7,9 +7,9 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPost, Pattern: "/artifacts/{id}/comments", Auth: authAny, Versions: onlyV2,
-		Description: "Comment on a project document or one of its quotes {body, anchor?, reply_to?, reply_to_block?, " +
-			"quote?, occurrence?, ask_id?, mentions?, delivery?, turn?, suggestion?}, a bearer naming its session in actor: a reply names the " +
-			"comment it answers in reply_to, and a suggestion {replace_with} proposes text for its anchored quote. Answers " +
+		Description: "Comment on a project document or one of its quotes" +
+			", a bearer naming its session in actor: a reply names the " +
+			"comment it answers in reply_to, and a suggestion replace_with proposes text for its anchored quote. Answers " +
 			"201 the comment with ask_waiting_on beside it (a project document's comment carries no advice); a repeat " +
 			"under its Idempotency-Key answers the comment as it stands, its owed mentions sent again. 400 " +
 			"INVALID_COMMENT for an empty body on a comment that carries no suggestion, 400 CAP_EXCEEDED " +

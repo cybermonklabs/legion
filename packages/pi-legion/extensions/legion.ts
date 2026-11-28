@@ -96,7 +96,7 @@ import {
   workspaceRecreatedNotice,
 } from "../src/workspace-recreated";
 
-/** What every Dispatch request this plugin makes names it as: the program and the release it
+/** What Dispatch requests this plugin makes name it as: the program and the release it
  *  ships in. */
 const PI_LEGION_USER_AGENT = `pi-legion/${pkg.version}`;
 

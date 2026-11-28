@@ -354,10 +354,10 @@ export interface SessionContext {
    */
   readonly linkBase: string | undefined;
   /** This host's own session id with Go's `strings.TrimSpace` cut from both ends (`goTrimSpace`):
-   *  Dispatch trims it on the routes that read it so (open-asks, follow, read --message) and
-   *  refuses an id holding whitespace on those that read it with `requestSessionID` (answers, a
-   *  picture upload), so an id blank to Go is none. Every command that sends the id reads it here,
-   *  in a path, a query or the actor every write carries (`toolActor`), and one that needs one
+   *  Dispatch trims it on the routes that read it so and
+   *  refuses an id holding whitespace on those that read it with `requestSessionID`,
+   *  so an id blank to Go is none. A command that sends the id reads it here,
+   *  and one that needs one
    *  refuses an empty one itself. */
   readonly hostSession: string | undefined;
   /**

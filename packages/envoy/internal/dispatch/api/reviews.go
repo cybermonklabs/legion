@@ -367,7 +367,7 @@ func (s *server) listArtifactReviews(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, reads)
 }
 
-// createArtifactReviewInput is the body of both /api/v1 review routes, POST
+// createArtifactReviewInput is the body of the /api/v1 review routes, POST
 // /api/v1/artifacts/{id}/reviews and POST /api/v1/artifacts/{id}/versions/{number}/reviews, and,
 // beside the version it names, of POST /api/v2/artifacts/{id}/reviews (artifactReviewV2Input).
 type createArtifactReviewInput struct {
@@ -425,7 +425,7 @@ func (s *server) recordArtifactReview(w http.ResponseWriter, r *http.Request, ve
 
 // recordReview records actor's review of the document {id} names, as input asks, once the route
 // has read its body and the version the caller read where it names one (readVersion, nil for
-// none): the work of both /api/v1 review routes (recordArtifactReview) and of POST
+// none): the work of the /api/v1 review routes (recordArtifactReview) and of POST
 // /api/v2/artifacts/{id}/reviews (createArtifactReviewV2), whose body names the version. It
 // answers the review 201.
 func (s *server) recordReview(w http.ResponseWriter, r *http.Request, actor model.Actor, input createArtifactReviewInput, readVersion *int) {
@@ -663,7 +663,7 @@ func (s *server) requestArtifactApproval(w http.ResponseWriter, r *http.Request)
 // for one that stood, and the answer as /api/v1 writes it, for the route to write in the shape of
 // its version; readBack reads on the write's transaction, before it commits, what the /api/v2 route
 // answers of the request's ask. A request it refuses it answers itself, and reports answered
-// false: each bare return below is such a refusal.
+// false.
 func (s *server) requestApproval(w http.ResponseWriter, r *http.Request, input approvalRequestInput, readBack askReadBack) (
 	status int, answer approvalRequestResponse, answered bool,
 ) {

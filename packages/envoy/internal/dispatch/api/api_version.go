@@ -6,8 +6,8 @@ import (
 )
 
 // apiVersion is the version of the API a route is mounted under, which decides the name and the
-// status each refusal code answers with (a Code of package apicode). The version reaches the error writers on
-// the request's context, which every layer of a route hands on: a ResponseWriter cannot carry
+// status a refusal code answers with (a Code of package apicode). The version reaches the error writers on
+// the request's context, which the layers of a route hand on: a ResponseWriter cannot carry
 // it, since the keyed layer's keyedAnswer hides the writer beneath it on purpose (request_keys.go).
 type apiVersion int
 
@@ -21,7 +21,7 @@ type mountKey struct{}
 
 // mount is what the mount puts on a request's context: the version its route is mounted under,
 // and the route itself, so the code behind the route keys a behaviour on the route the request
-// reached and never on its path (R10 of dispatch://INFRA-4071/spec): the route a write's advice
+// reached (R10 of dispatch://INFRA-4071/spec): the route a write's advice
 // names in its log lines (routeName), and whose documents a slug is read among
 // (loadArtifactForRequest).
 type mount struct {
@@ -33,9 +33,8 @@ type mount struct {
 }
 
 // withMountedRoute serves handler with route and its version on the request's context. register
-// wraps every route it mounts in it, outermost (routeHandler), so every layer of the route and its
-// handler answer for one version and read one route. The mount is made once, here, so a request
-// adds nothing to its context but the one value.
+// wraps the routes it mounts in it, outermost (routeHandler), so the layers of the route and its
+// handler answer for one version and read one route.
 func withMountedRoute(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
 	return withMount(&mount{version: route.Version, route: &route, name: route.Method + " " + route.Pattern}, handler)
 }
@@ -52,9 +51,8 @@ func withMount(served *mount, handler http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-// requestAPIVersion is the version the mount put on r, and apiV1 for a request that carries none:
-// every route but a /api/v2 one answers as /api/v1 always has, the two websockets and a request a
-// test drives at a handler directly among them. A nil r is the test hooks' fan-out, which another
+// requestAPIVersion is the version the mount put on r, and apiV1 for a request that carries none.
+// A nil r is the test hooks' fan-out, which another
 // process's notification reaches with no request at all (runTestHook).
 func requestAPIVersion(r *http.Request) apiVersion {
 	if r == nil {

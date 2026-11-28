@@ -29,15 +29,15 @@ const (
 // Two of the requests are on the seed of cmd/dispatch-seed --scale 1 (ten projects, the largest of
 // 8,000 issues) that the database DISPATCH_BENCH_DATABASE_URL names holds: the seed takes about an
 // hour to write, so the test reads one a build Job wrote rather than writing its own, as
-// TestStatementTimings does. CI leaves the variable unset, so there the test reads the last three
+// TestStatementTimings does. CI leaves the variable unset, so there the test reads the last
 // requests alone and says so in its first line; c-plan-stable's run refuses to start without the
 // variable. The two are the largest project's list as the project list sends it
 // (`?project=<p>&open=true`), and the same list with moves and no `open`, an API caller's shape
-// that reads the components of every issue of the project. The last three are on the corpus of
+// that reads the components of every issue of the project. The last are on the corpus of
 // production's counts (seedListCorpus): the priorities page's parked list, as GET /api/v1/issues
 // and as GET /api/v2/issues answer it, and the largest priority's pinned issues of two projects
 // updated before a bound, which only /api/v2 can ask (a project named twice, updated_to). The
-// /api/v2 two run the two texts of GET /api/v2/issues a request with no route_status sends
+// /api/v2 two run the texts of GET /api/v2/issues a request with no route_status sends
 // (listIssuesV2PageQuery, listPinnedIssuesV2PageQuery), which no /api/v1 request sends. The test
 // writes nothing to the seeded database but what a test server writes when it starts: its two
 // people.

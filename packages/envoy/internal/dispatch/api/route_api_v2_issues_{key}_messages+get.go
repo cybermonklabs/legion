@@ -7,7 +7,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/issues/{key}/messages", Auth: authAny, Versions: onlyV2,
-		Description: "List an issue's message threads, oldest first: every root message of the issue, a targeted one " +
+		Description: "List an issue's message threads, oldest first: the root messages of the issue, a targeted one " +
 			"listed like any other. " + messageThreadText + " limit 1 to 200 (default 50) and offset; {items, total, " +
 			"limit, offset}. 404 ISSUE_NOT_FOUND for an issue that does not exist.",
 		Handler:  s.listIssueMessagesV2,

@@ -348,7 +348,7 @@ test("the proxy's answer after the review may have reached Dispatch leaves the r
   const keys = new Set(
     fetchImpl.sent.map((sent) => new Headers(sent.init.headers).get("Idempotency-Key"))
   );
-  // A keyed write carries its key; only a write of #send's carries none (DispatchWriteUnsettledError).
+  // A keyed write carries its key (DispatchWriteUnsettledError).
   expect(unsettled.key).toBeString();
   expect([...keys]).toEqual([unsettled.key ?? null]);
   expect(fetchImpl.sent.length).toBeGreaterThan(1);

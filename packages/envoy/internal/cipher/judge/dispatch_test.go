@@ -28,7 +28,7 @@ func newDispatchClient(t *testing.T, d *dispatchStandIn, token string) Dispatch 
 }
 
 // TestTheReadNamesItself: both reads name the judge and the broker's build in their User-Agent,
-// so Dispatch's access log tells the judge's reads from every other caller's; a broker whose build
+// so Dispatch's access log tells the judge's reads from other callers'; a broker whose build
 // names no commit sends `(devel)`. The reads stay on /api/v1.
 func TestTheReadNamesItself(t *testing.T) {
 	const commit = "0123456789abcdef0123456789abcdef01234567"

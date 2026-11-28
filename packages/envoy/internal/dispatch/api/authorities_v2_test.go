@@ -203,7 +203,7 @@ func TestTheV2AuthorityGateHoldsEachDeclaredValue(t *testing.T) {
 
 // The gate resolves the caller once a request, at the first of the route's rules that holds, and
 // carries it on the request (resolvedCallerKey) as the route's scope gate does: a second rule that
-// holds, every layer behind the gate and the handler read that caller rather than look a personal
+// holds, the layers behind the gate and the handler read that caller rather than look a personal
 // token up again.
 func TestTheV2AuthorityGateCarriesTheCallerItResolved(t *testing.T) {
 	_, database, _, served := newRegisteredTestServer(t, testServerOptions{})

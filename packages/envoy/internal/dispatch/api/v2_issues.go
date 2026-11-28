@@ -1,20 +1,8 @@
 package api
 
-// v2_issues.go is the issues of /api/v2 (R1 of dispatch://INFRA-4071/spec): the
-// list of issues across projects, which also answers for GET /api/v1/issues/resolve (ref=), and a
-// project's own list of the same rows (R1.3 of dispatch://INFRA-2946/spec); the create; the lean
-// read of one issue, whose include= gives what GET /api/v1/issues/{key} answered (the route map's
-// J3); the patch, which takes the design gates PUT /api/v1/issues/{key}/design-gates wrote (J16);
-// the claim; and an issue's collaborators, coverage, decisions and the keep of one, references,
-// checks, results and the retraction of one, subscribers, the steps #4400 added to /api/v1 and the
-// write of one, the tasks of those steps with the needs #4948 added, the rating of a retro's run
-// and the plan of a run #4488 added, the dry run of a result #4517 added, and the experiment and
-// the variant of a run #5014 added. Every route runs the work its /api/v1 route runs
-// (readIssueListing, createIssueFrom, readIssueParts, patchIssueAs, changeIssueStatusFrom,
-// claimIssueAs, releaseIssueClaimAs, issueCollaboratorsOf, issueCoverage, issueDecisionsOf,
-// writeDecisionKeep, issueClosure, readIssueChecks, recordCheckResultFrom, dryRunCheckResultFrom,
-// retractCheckResultAs, subscribersOf, unsubscribeSession, issueStepTasks, putIssueStepFrom,
-// putIssueStepRatingFrom, putIssueStepExperimentFrom, putIssuePlanFrom), the patch's status-change
+// v2_issues.go is the issues of /api/v2 (R1 of dispatch://INFRA-4071/spec).
+// A route runs the work its /api/v1 route runs,
+// the patch's status-change
 // form running POST /api/v1/issues/{key}/status-change's; a {session_id} keeps the answer /api/v1
 // gives it (R7).
 
@@ -48,10 +36,8 @@ var resultMissingRefusal = apicode.Refusal{Condition: apicode.ResultMissing, Cod
 // not name the run's identity and so cannot make one (dispatch://INFRA-4071/spec R7).
 var stepMissingRefusal = apicode.Refusal{Condition: apicode.StepMissing, Code: apicode.StepNotFound}
 
-// stepRecordText is what every step route's description says of the record it answers.
-const stepRecordText = "{id, issue, task, step, kind, role, type, agent, session, model, set_model, answers, " +
-	"generation, attempt, started_at, ended_at, result, returned_to, report, rating, rating_reason, experiment, " +
-	"variant}, attempt its place among the issue's runs of the same task, step and kind from 1, rating and " +
+// stepRecordText is what a step route's description says of the record it answers.
+const stepRecordText = "attempt its place among the issue's runs of the same task, step and kind from 1, rating and " +
 	"rating_reason a retro's alone, and experiment and variant the experiment a draw put the issue in and the " +
 	"variant it drew there, each null where the run holds none"
 
@@ -63,8 +49,8 @@ var (
 )
 
 // The refusals of the members an issue's create and its patch both read (createIssueFrom,
-// patchIssueAs), and of the filters both lists of issues read (answerIssueListV2): a priority and
-// labels; and of an owner/repo#n reference of another shape (externalRef), which only POST
+// patchIssueAs), and of the filters the lists of issues read (answerIssueListV2),
+// and of an owner/repo#n reference of another shape (externalRef), which POST
 // /api/v2/issues (external) and GET /api/v2/issues (ref=) read.
 var (
 	priorityInvalidRefusal = apicode.Refusal{Condition: apicode.PriorityInvalid, Code: apicode.InvalidPriority}
@@ -73,9 +59,7 @@ var (
 )
 
 // issueFieldRefusals are the refusals of the members an issue's create and its patch both take,
-// with more, the route's own, after them: its advances, assignee, blocked_by, components,
-// priority (a priority of 0 among them, which needs the p0 scope), labels and parent, a title past
-// its bound, and the input either refuses whole.
+// with more, the route's own, after them.
 func issueFieldRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	return append([]apicode.Refusal{
 		undeclaredKeyRefusal, valuePastBoundRefusal, assigneeNotSignedInRefusal, priorityInvalidRefusal,
@@ -90,9 +74,8 @@ func issueFieldRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	}, more...)
 }
 
-// issueListRefusals are the refusals of both lists of issues (answerIssueListV2), with more, the
-// route's own, after them: a list's, the filters it refuses, the listener a route filter or reach
-// reads, and the acting person pinned=true reads.
+// issueListRefusals are the refusals of the lists of issues (answerIssueListV2), with more, the
+// route's own, after them.
 func issueListRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	return listRefusals(append(envoyListenerRefusals(
 		priorityInvalidRefusal, labelsInvalidRefusal, actingSessionMismatchRefusal,
@@ -101,16 +84,14 @@ func issueListRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	), more...)...)
 }
 
-// The refusals of an issue's claim (claimCycle): a holder that moved twice, and a holder the
-// caller may not displace.
+// The refusals of an issue's claim (claimCycle).
 var (
 	claimHolderMovedRefusal   = apicode.Refusal{Condition: apicode.ClaimHolderMoved, Code: apicode.ClaimContended}
 	issueHeldByAnotherRefusal = apicode.Refusal{Condition: apicode.IssueHeldByAnother, Code: apicode.IssueClaimed}
 )
 
-// claimCycleRefusals are the refusals of both claim routes (claimCycle), with more, the route's
-// own, after them: an issue that does not exist, a holder that moved twice, a holder the caller
-// may not displace, and the listener that judges a session holder's liveness.
+// claimCycleRefusals are the refusals of the claim routes (claimCycle), with more, the route's
+// own, after them.
 func claimCycleRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	return append([]apicode.Refusal{
 		undeclaredKeyRefusal, issueMissingRefusal, claimHolderMovedRefusal, issueHeldByAnotherRefusal,
@@ -120,7 +101,7 @@ func claimCycleRefusals(more ...apicode.Refusal) []apicode.Refusal {
 
 // checkResultRefusals are the refusals a result's record and its dry run both answer before the
 // record writes (readResultRequest, checkResultInput.refusal), with more, the route's own, after them,
-// and the four of a document the document service could not serve, since both read the check's
+// and those of a document the document service could not serve, since both read the check's
 // attributes out of the live document (resolveCheck, checkBlockAttributes).
 func checkResultRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	return append(documentRefusals([]apicode.Refusal{
@@ -142,10 +123,8 @@ var (
 	stepWriterRefusal         = apicode.Refusal{Condition: apicode.StepWriterNotTheDaemon, Code: apicode.StepWriter}
 )
 
-// stepWriteRefusals are the refusals of every step write route, the run's, its rating's and its
-// experiment's (requireIssueDaemon, writeIssueStep): an issue that does not exist, an id no record
-// holds under a write that names no identity to make one, a value outside its form, a record of
-// another issue, and a writer other than the session of its project's Legion daemon.
+// stepWriteRefusals are the refusals of the step write routes
+// (requireIssueDaemon, writeIssueStep).
 func stepWriteRefusals() []apicode.Refusal {
 	return []apicode.Refusal{
 		undeclaredKeyRefusal, issueMissingRefusal, stepMissingRefusal, stepInputInvalidRefusal,
@@ -159,7 +138,7 @@ var issuePinnedAuthority = authorityRule{
 	Where: authorityWhere{In: partQuery, Name: "pinned"}, Value: "true", Scopes: routeScopeSet{model.ScopePerson},
 }
 
-// The two reasons a check that compared with nothing names on /api/v2 in place of /api/v1's one,
+// The reasons a check that compared with nothing names on /api/v2 in place of /api/v1's one,
 // model.ReasonNoPullRequestOrBranch (R10 of dispatch://INFRA-4071/spec): the check's issue
 // resolves to a repository and holds no pull request, or it resolves to no repository at all.
 // /api/v1 keeps the one reason for both, since the deployed `dispatch` command keys a record by it.
@@ -168,7 +147,7 @@ const (
 	reasonNoRepository  = "no_repository"
 )
 
-// issueListText is what the descriptions of both lists of issues say of the filters, the order,
+// issueListText is what the descriptions of the lists of issues say of the filters, the order,
 // the row and the bounds alike.
 var issueListText = fmt.Sprintf("status=, repeatable, keeps the issues standing in any of those statuses (a "+
 	"blank value names none, and a value is matched as written, so a status the lifecycle does not hold matches no "+
@@ -188,13 +167,13 @@ var issueListText = fmt.Sprintf("status=, repeatable, keeps the issues standing 
 	"ENVOY_REFILLING where the listener cannot judge a route); pinned=true the issues the caller pinned, which needs "+
 	"the person scope; moved=true adds moved_at and moved_by to each issue standing in backlog or icebox, when it was "+
 	"moved there and by whom. Issues come in lifecycle order of their status, then by rank, creation time and key. "+
-	"Each is one row: its own fields (%s), its route's reach (route_status, route_holder, "+
-	"route_status_reason), closed_at, null while it is open, open_asks, how many open asks it has, and progress "+
-	"{tasks, children}, tasks and children each null when it has none. limit 1 to %d (default %d) and "+
-	"offset; {items, total, limit, offset}, total counting every issue the filters match.",
+	"Each is one row: its own fields (%s), its route's reach, "+
+	"closed_at, null while it is open, open_asks, how many open asks it has, and progress"+
+	", tasks and children each null when it has none. limit 1 to %d (default %d) and "+
+	"offset; total counting every issue the filters match.",
 	issuePriorityFields, contracts.MaxIssuePageLimit, contracts.DefaultIssuePageLimit)
 
-// issueClaimText is what both claim routes' descriptions say of their answer.
+// issueClaimText is what the claim routes' descriptions say of their answer.
 const issueClaimText = "The status does not move. Answers the issue with legion_managed_status beside it: true when " +
 	"the issue carries the legion label in any case, or sits under one that does, which means the Legion daemon owns " +
 	"the status and a status another writer sets is undone. 409 CLAIM_CONTENDED means the holder changed twice while " +
@@ -208,8 +187,8 @@ var (
 	v2ClaimRefusals = []routeAnswer{{Status: http.StatusConflict, Body: issueClaimedError{}}}
 )
 
-// issueFiltersV2 are the filters both lists of issues take, GET /api/v2/issues and GET
-// /api/v2/projects/{key}/issues: GET /api/v1/issues's, with each time window `<field>_from` and
+// issueFiltersV2 are the filters the lists of issues take:
+// GET /api/v1/issues's, with each time window `<field>_from` and
 // `<field>_to` (R1.5; the route map's D6).
 type issueFiltersV2 struct {
 	pageQuery
@@ -259,9 +238,9 @@ type issueReadV2Query struct {
 }
 
 // issueReadV2 is GET /api/v2/issues/{key}'s answer (the route map's J3): the issue's own fields
-// and its artifacts as every /api/v2 read of artifacts answers them, which is what GET
-// /api/v1/issues/{key}/summary answered and more, and each member include= names, which together
-// are what GET /api/v1/issues/{key} answered. It is a type of its own, so no /api/v1 shape's tags
+// and its artifacts as a /api/v2 read of artifacts answers them,
+// and each member include= names.
+// It is a type of its own, so no /api/v1 shape's tags
 // change (dispatch://INFRA-4071/spec R3).
 type issueReadV2 struct {
 	model.Issue
@@ -315,8 +294,8 @@ type patchIssueV2Input struct {
 	DesignGates *[]issueDesignGateInput `json:"design_gates"`
 	// A status option or dry_run set to true selects the multi-issue status-change form. One set
 	// to false asks for nothing, as issueStatusOptionsOf (packages/contracts/src/dispatch-tools.ts)
-	// reads the options: with none true, the plain PATCH runs on updateIssueInput, which declares
-	// none of these members, so a false one is taken as absent.
+	// reads the options: with none true, the plain PATCH runs on updateIssueInput,
+	// so a false one is taken as absent.
 	IncludeChildren *bool `json:"include_children,omitempty"`
 	UnlinkChildren  *bool `json:"unlink_children,omitempty"`
 	IncludeParent   *bool `json:"include_parent,omitempty"`
@@ -547,7 +526,7 @@ type issueChecksV2Query struct {
 }
 
 // checkV2 is one check as GET /api/v2/issues/{key}/checks answers it: model.CheckBlock, its
-// compared_nothing naming which of the two kinds of nothing stopped a check that compared with
+// compared_nothing naming which of the kinds of nothing stopped a check that compared with
 // nothing because there was nothing to compare with (R10 of dispatch://INFRA-4071/spec), where
 // /api/v1 names one reason for both. It is a type of its own, so no /api/v1 shape's tags change
 // (R3).
@@ -793,7 +772,7 @@ func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, answer)
 }
 
-// openIssueAsksV2 is every open ask of the issue key, oldest first, each as every /api/v2 read of
+// openIssueAsksV2 is every open ask of the issue key, oldest first, each as a /api/v2 read of
 // asks answers it (askV2), those whose block is in the document inDocument alone where it is not
 // "".
 func (s *server) openIssueAsksV2(ctx context.Context, r *http.Request, key, inDocument string) ([]askV2, error) {
@@ -1073,7 +1052,7 @@ func (s *server) listIssueReferencesV2(w http.ResponseWriter, r *http.Request) {
 
 // listIssueChecksV2 answers GET /api/v2/issues/{key}/checks: one page of the checks GET
 // /api/v1/issues/{key}/results reads (readIssueChecks), each check that compared with nothing for
-// want of anything to compare with naming which of the two cases stopped it
+// want of anything to compare with naming which of the cases stopped it
 // (comparedNothingV2), and no result answering /api/v1's compatibility currency.
 func (s *server) listIssueChecksV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
@@ -1285,8 +1264,8 @@ func (s *server) listIssueStepTasksV2(w http.ResponseWriter, r *http.Request) {
 // putIssueStepV2 answers PUT /api/v2/issues/{key}/steps/{id}: the write PUT
 // /api/v1/issues/{key}/steps/{id} makes (putIssueStepFrom), the issue held to exist first, once the
 // no-op rule of dispatch://INFRA-4071/spec R8 has found the body is a change; a write that names no
-// identity to an id no record has is 404 STEP_NOT_FOUND (R7). A record has one writer, the daemon
-// of its issue's project, which the write holds every caller to, so a body every member of which
+// identity to an id no record has is 404 STEP_NOT_FOUND (R7).
+// A body every member of which
 // the record holds as sent answers the record and writes nothing (noSetterRecorded).
 func (s *server) putIssueStepV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) || !s.requireIssueV2(w, r, r.PathValue("key")) {
@@ -1407,8 +1386,8 @@ func experimentHeld(sent stepExperimentInput, stored workflowstore.StepRead) ste
 
 // putIssuePlanV2 answers PUT /api/v2/issues/{key}/plans/{id}: the write PUT
 // /api/v1/issues/{key}/plans/{id} makes (putIssuePlanFrom), the issue held to exist first, once the
-// no-op rule of dispatch://INFRA-4071/spec R8 has found the body is a change. A plan has one
-// writer, the daemon of its issue's project, which the write holds every caller to, so a body every
+// no-op rule of dispatch://INFRA-4071/spec R8 has found the body is a change.
+// A body every
 // member of which the plan holds as sent answers the plan and writes nothing (noSetterRecorded).
 func (s *server) putIssuePlanV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) || !s.requireIssueV2(w, r, r.PathValue("key")) {

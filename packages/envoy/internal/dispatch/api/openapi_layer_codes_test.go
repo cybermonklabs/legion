@@ -27,8 +27,7 @@ type layerRefusal struct {
 }
 
 // Each layer the mount wraps a /api/v2 route in can refuse a request before the route's handler
-// runs, and each operation's x-refusal-codes lists every code those layers can answer it
-// (openAPIOperationCodes), as the document's description says. One route of each layer is sent
+// runs. One route of each layer is sent
 // the request that layer refuses, and the code answered is held to that operation's list in the
 // document.
 func TestEachLayersRefusalIsAmongItsOperationsCodes(t *testing.T) {

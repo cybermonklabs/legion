@@ -13,8 +13,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"first: those the caller approved, those whose approver is a group that lists the caller, those of the " +
 			"caller's own sessions, those the model judge approved in " +
 			"anyone's stead, and those a pod that acts for no person took without asking (a service's pod, or a " +
-			"person's pod the broker no longer maps), which nobody may revoke; each {grant_id, granted, record_id, " +
-			"enrollment, names, approver, decided_by, expires_at, created_at}. A grant the caller approved, or whose " +
+			"person's pod the broker no longer maps), which nobody may revoke. " +
+			"A grant the caller approved, or whose " +
 			"session acts for the caller, is listed whatever project it touches; a person's pod the broker no longer " +
 			"maps to the caller acts for no one, so its other grants are listed to the caller naming no operator. Any " +
 			"other grant of a private project the caller may not see is left out, and one the broker cannot ask " +

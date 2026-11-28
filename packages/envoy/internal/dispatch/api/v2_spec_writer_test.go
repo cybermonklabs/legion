@@ -1,10 +1,8 @@
 // v2_spec_writer_test.go holds R1 of INFRA-4764 - on an issue Legion runs, a version of its spec or
 // its Verification document from a writer who is no person and no architect of the issue, or of an
 // issue above it, is refused 403 DOCUMENT_WRITER_NOT_ARCHITECT (spec_writer.go) - to the /api/v2
-// routes, which run the same cores as their /api/v1 predecessors: each /api/v2 route that writes
-// such a version declares the refusal on its row, and refuses a worker's write as the /api/v1
-// route does, on the rig of spec_writer_test.go. The /api/v2 routes that need the person scope
-// (the accept and the reject of a suggestion, the answer and the decline of an ask, the rebuild)
+// routes, which run the same cores as their /api/v1 predecessors,
+// on the rig of spec_writer_test.go. The /api/v2 routes that need the person scope
 // refuse a worker at their gate with 403 OAUTH_SCOPE_REQUIRED, as their /api/v1 routes do.
 package api
 
@@ -150,10 +148,10 @@ func TestV2SpecWriteRefusesAWorkerOnEveryRoute(t *testing.T) {
 }
 
 // TestV2SpecWriteKeepsThePersonScopeRefusals is TestSpecWriteKeepsThePersonScopeRefusals on
-// /api/v2: the routes that write a version of a document and already need the person scope - the
+// /api/v2: the
 // accept and the reject of a suggestion (PUT /api/v2/comments/{id}/state), the answer and the
 // decline of an ask (PUT /api/v2/asks/{id}/state) and the rebuild (POST
-// /api/v2/artifacts/{id}/rebuilds) - answer C's tester 403 OAUTH_SCOPE_REQUIRED, with no new
+// /api/v2/artifacts/{id}/rebuilds) answer C's tester 403 OAUTH_SCOPE_REQUIRED, with no new
 // version, the suggestion still open and the ask still open; a person's accept of the same
 // suggestion is taken and writes a version.
 func TestV2SpecWriteKeepsThePersonScopeRefusals(t *testing.T) {

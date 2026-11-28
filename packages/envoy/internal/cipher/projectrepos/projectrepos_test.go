@@ -32,7 +32,7 @@ func clientOf(server *projectaccesstest.Server) *projectrepos.Client {
 }
 
 // TestTheReadNamesItself: every read names the repository client and the broker's build in its
-// User-Agent, so Dispatch's access log tells this client's reads from every other caller's; a
+// User-Agent, so Dispatch's access log tells this client's reads from other callers'; a
 // broker whose build names no commit sends `(devel)`. The reads stay on /api/v1.
 func TestTheReadNamesItself(t *testing.T) {
 	const commit = "0123456789abcdef0123456789abcdef01234567"

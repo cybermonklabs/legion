@@ -2,11 +2,11 @@ package api
 
 // v2_broker_refusals_test.go holds the refusals the /api/v2 credential routes declare for the
 // secrets broker (brokerCall) to the refusals the broker's own source answers on the routes they
-// call, and drives a refusal of each through both versions: /api/v2 answers it under the code it
+// call, and drives a refusal through both versions: /api/v2 answers it under the code it
 // declares, with the broker's message and the members its refusal carries beside it, and /api/v1
 // relays the broker's bytes (dispatch://INFRA-4071/spec R6 and R7; R3.1 for /api/v1).
 //ci:builds packages/envoy ./cmd/cipher-refgen readBrokerReference runs `go run ./cmd/cipher-refgen` in the module
-//ci:reads-set refgen_api readBrokerReference's cipher-refgen parses the broker's API package and every package its routes and bodies name (readAPI, apiPage)
+//ci:reads-set refgen_api readBrokerReference's cipher-refgen parses the broker's API package and the packages its routes and bodies name (readAPI, apiPage)
 //ci:reads packages/envoy/internal/cipher/config/*.go !**/*_test.go readBrokerReference's cipher-refgen parses it (configPage)
 //ci:reads packages/envoy/cmd/cipherd/*.go !**/*_test.go readBrokerReference's cipher-refgen parses it (configPage)
 //ci:reads packages/envoy/internal/cipher/helper/*.go !**/*_test.go readBrokerReference's cipher-refgen parses it (errorsPage, docConsts)
@@ -48,7 +48,7 @@ var v2BrokerCalls = map[string][]brokerCall{
 	"DELETE /api/v2/me/signins/{id}":             {brokerRevokeSignInCall},
 }
 
-// TestTheBrokerCallsDeclareEveryRefusalTheBrokerAnswers holds every call the /api/v2 credential
+// TestTheBrokerCallsDeclareEveryRefusalTheBrokerAnswers holds the calls the /api/v2 credential
 // handlers make of the secrets broker to the refusals the broker answers on its routes, as its
 // generated HTTP reference reads them from its source (readBrokerReference): each refusal the
 // broker answers there is one the call declares, by the broker's code at the broker's status -
@@ -212,7 +212,7 @@ type brokerReference struct {
 }
 
 // readBrokerReference reads the broker's generated HTTP reference: cmd/cipher-refgen's api.md,
-// which reads every refusal and its body from the broker's source (internal/cipher/api) with
+// which reads the refusals and their bodies from the broker's source (internal/cipher/api) with
 // go/ast and runs none of it, so no broker has to run to say what it answers.
 func readBrokerReference(t *testing.T) brokerReference {
 	t.Helper()
@@ -369,7 +369,7 @@ func brokerRouteOf(patterns []string, called string) bool {
 }
 
 // TestTheBrokersRefusalIsTypedOnV2AndRelayedVerbatimOnV1 drives one refusal of the secrets broker
-// through each /api/v2 credential route, each arm of the state route's, and the /api/v1 route it
+// through an /api/v2 credential route, an arm of the state route's, and the /api/v1 route it
 // stands beside. /api/v2 answers it brokerRefusalV2: under the code the route's call declares for
 // the broker's status and code - the broker's own, for its 404 NOT_FOUND the object's - at that
 // code's status, which is the broker's but for its refusals of Dispatch's own token (502) and its
@@ -557,8 +557,8 @@ func TestTheBrokersRefusalIsTypedOnV2AndRelayedVerbatimOnV1(t *testing.T) {
 	}
 }
 
-// bodyOrEmpty is body, or the empty JSON object where it is nil, which every credential route
-// takes (featureOffRoutes).
+// bodyOrEmpty is body, or the empty JSON object where it is nil, which the credential routes
+// take (featureOffRoutes).
 func bodyOrEmpty(body any) any {
 	if body == nil {
 		return map[string]any{}

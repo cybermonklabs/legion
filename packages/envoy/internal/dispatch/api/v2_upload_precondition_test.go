@@ -15,7 +15,7 @@ import (
 // (#3000): `precondition` is a member of the body the v2 decoder reads, JSON or multipart
 // (jsonArtifactUpload), and the answers are the ones /api/v1 gives, in the v2 shape. A
 // replacement that names no token is taken unchecked and counted, as /api/v1 takes it, until
-// every deployed client sends one (INFRA-4980); a token naming blocks is 400 INVALID_PRECONDITION;
+// deployed clients send one (INFRA-4980); a token naming blocks is 400 INVALID_PRECONDITION;
 // the live token is taken and not counted; and a token the document has moved past is still 409
 // PRECONDITION_FAILED naming the live token and version, and the field the token goes in.
 func TestV2UploadReplacingADocumentChecksTheBaseItNames(t *testing.T) {
@@ -152,7 +152,7 @@ func TestV2MultipartUploadNamesItsBaseInItsForm(t *testing.T) {
 }
 
 // A file's or a picture's replacement through /api/v2 names the token GET
-// /api/v2/artifacts/{id}/versions answers on the version that stands, the read the three upload
+// /api/v2/artifacts/{id}/versions answers on the version that stands, the read the upload
 // routes name for it (fileReplacementText), as /api/v1's reads state it (model.StateFileTokens):
 // the newest version's token from that list is taken, and once a later version stands, the token
 // read before it is refused 409 PRECONDITION_FAILED naming the version and the token that stand,

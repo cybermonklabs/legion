@@ -573,8 +573,8 @@ func threeBadRequests(t *testing.T) {
 	// Each route is sent the traversal words it does not declare (declaredQueryOf). A route the
 	// /api/v2 decoder reads refuses an undeclared query key before its handler runs (R4), so its
 	// walked read must answer that refusal, naming one of the words it was sent and every key
-	// the route declares, whatever its plain read answered. No other route - one of the /api/v1
-	// table, a row of the INFRA-979 tree - refuses an undeclared query parameter, and the base
+	// the route declares, whatever its plain read answered. No other route
+	// refuses an undeclared query parameter, and the base
 	// build answered each of them as it answers the plain read, so the walked read must answer
 	// exactly that: a refusal is an answer production never gave, and fails as any other. A word
 	// a route does declare - `kind` on GET /api/v1/me/replies and GET /api/v2/me/threads - is
@@ -828,8 +828,8 @@ func undeclaredTraversal(route apiRoute) string {
 
 // declaredQueryOf is every query key route declares: for a route the /api/v2 decoder reads
 // (decoded), the keys its refusal of an undeclared one names, session among them
-// (declaredQueryKeys); for every other - a route of the /api/v1 table, a row of the INFRA-979
-// tree - the query tags of its shape (its declaration's Shape for the /api/v1 table), as it reads
+// (declaredQueryKeys); for every other,
+// the query tags of its shape (its declaration's Shape for the /api/v1 table), as it reads
 // them.
 func declaredQueryOf(route apiRoute) []string {
 	if route.decoded() {

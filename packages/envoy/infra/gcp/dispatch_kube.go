@@ -985,7 +985,7 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 		appEnv = append(appEnv, valueEnv("DISPATCH_PPROF_PORT", strconv.Itoa(s.pprofPort)))
 	}
 	if s.apiV1End != "" {
-		// The end of /api/v1, which Dispatch holds each /api/v1 request to: a Sunset header while
+		// The end of /api/v1, which Dispatch holds /api/v1 requests to: a Sunset header while
 		// it is ahead, 410 API_V1_ENDED once it has passed. It renders last, and only when set, so
 		// a deployment that leaves it unset renders the pod it always had.
 		appEnv = append(appEnv, valueEnv("DISPATCH_API_V1_END", s.apiV1End))

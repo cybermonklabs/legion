@@ -156,7 +156,7 @@ func (s *server) recordDeploy(ctx context.Context, actor model.Actor, input depl
 }
 
 // listDeploys is GET /api/v1/deploys: every program's current deploy in the repository ?repo=
-// names (currentDeploysIn), answered {repo, deploys}.
+// names (currentDeploysIn).
 func (s *server) listDeploys(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return

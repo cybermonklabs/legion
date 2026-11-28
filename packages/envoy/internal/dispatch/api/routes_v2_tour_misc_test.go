@@ -107,7 +107,7 @@ func miscTourSteps() []tourStep {
 			// The coverage route answers 503 SEARCH_COVERAGE_NOT_FILLED until a fill of its counts
 			// has ended, and no test server runs the counts loop: the step fills them once for the
 			// tour's database (fillCoverageCounts), as the read-class drive does, and the triggers
-			// of every write after it keep them.
+			// of the writes after it keep them.
 			Method: http.MethodGet, Pattern: "/search-coverage", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
 				if _, err := embedqueue.Coverage(t.Context(), tour.database, ""); errors.Is(err, embedqueue.ErrCoverageNotFilled) {
@@ -327,7 +327,7 @@ func TestTheV2SearchNarrowsToTheProjectsAndTheWindowItNames(t *testing.T) {
 	}
 }
 
-// The two meaning statements of a search of several projects keep the items of those projects
+// The meaning statements of a search of several projects keep the items of those projects
 // and no other: each meaning leg, on the candidate row's own column and on the owner each arm
 // joins, answers the issues of the two projects named out of three whose vectors all stand near
 // the query.

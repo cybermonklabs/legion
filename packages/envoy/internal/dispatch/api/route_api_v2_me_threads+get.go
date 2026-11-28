@@ -16,7 +16,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"lists; agent lists their one-off messages to an agent session (a BTW, a broadcast's copy, or a Send or Aside the " +
 			"session did not take as a turn of its live conversation) holding a reply from that session; reply,agent lists " +
 			"both in one order. state is unread (the default), the rows somebody else has written in since they read them, " +
-			"newest reply first; inbox, every row in their Inbox, read or not, dismissed ones aside, newest reply first; or " +
+			"newest reply first; inbox, the rows in their Inbox, read or not, dismissed ones aside, newest reply first; or " +
 			"dismissed, what they have dismissed out of it, newest dismissal first. Position, of state=dismissed alone: " +
 			"dismissed_at,thread_id, each bound <RFC3339 time>,<thread id>, the position of a row a page answered: " +
 			"after keeps the rows dismissed after that row, oldest dismissal first, and before the rows dismissed before " +
@@ -24,11 +24,11 @@ var _ = declareRow(func(s *server) routeRow {
 			"above the newest dismissal, are 400 POSITION_INVALID naming the parameter and dismissed_at,thread_id). " +
 			"issue=<key> or artifact=<document id> narrows to one owner, and an agent row, which has neither, is then in " +
 			"no answer; both, and an after or a before under a state other than dismissed, are 400 INVALID_QUERY. " +
-			"limit 1 to 200 (default 50) and offset; {items, total, limit, offset, as_of}, total the exact " +
-			"count of both kinds the filters keep, and null under state=dismissed, which is read a page at a time from a " +
+			"limit 1 to 200 (default 50) and offset; total the exact " +
+			"count the filters keep, and null under state=dismissed, which is read a page at a time from a " +
 			"position, as the global event log is, rather than counted; as_of the database time of the one read-only " +
 			"repeatable-read snapshot " +
-			"every row was read in, which is what a mark-all passes back as its read mark. Each row names the thread, its " +
+			"the rows were read in, which is what a mark-all passes back as its read mark. Each row names the thread, its " +
 			"owner, its issue's own priority (priority, left out where it sets none), the priority that issue resolves " +
 			"to (resolved_priority: its own, else that of the nearest issue above it that has one) and the key of the " +
 			"issue that comes from (priority_from, null where it is the issue's own), those two always present and null " +

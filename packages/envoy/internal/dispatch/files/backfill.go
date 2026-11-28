@@ -60,7 +60,7 @@ func acquire(ctx context.Context, pool Querier) (func(), error) {
 }
 
 // fileVersion is one row of artifact_versions the passes walk: a version that stores a file's
-// bytes and no markdown, never a document's text. That is every version of a file or an image, and
+// bytes and no markdown, never a document's text. That is a version of a file or an image, and
 // a version a document holds from before an upload made a file or an image that document (the api
 // package's storeArtifact): the passes select a version by what it stores, not by its artifact's
 // kind, so they move, restore and verify those bytes as any file's.

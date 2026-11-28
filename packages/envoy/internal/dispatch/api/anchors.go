@@ -153,7 +153,7 @@ func (s *server) anchorBlock(ctx context.Context, anchor *model.Anchor) (model.A
 	default:
 		code = apicode.InternalError
 	}
-	// The field names the code by the name both versions give every document code and INTERNAL.
+	// The field names the code by the name both versions give a document code and INTERNAL.
 	slog.Warn("dispatch: answer a comment or ask read without its anchor's block position",
 		"artifact", anchor.ArtifactID, "block", *anchor.BlockID, "anchor_block_error", code.V1Name(), "error", err)
 	return model.AnchorPosition{AnchorBlockError: code.V1Name()}, nil

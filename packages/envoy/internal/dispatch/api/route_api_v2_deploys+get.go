@@ -10,7 +10,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/deploys", Auth: authAny, Versions: onlyV2,
-		Description: "Each program's current deploy in the repository repo= names (owner/repo; any other value, " +
+		Description: "The programs' current deploys in the repository repo= names (owner/repo; any other value, " +
 			"none among them, is 400 DEPLOY_INPUT), ordered by program, each with its source, its writer and its " +
 			"workflow run attempt, known or unknown. limit 1 to 200 (default 50) and offset; {items, total, limit, " +
 			"offset}.",

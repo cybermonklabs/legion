@@ -13,8 +13,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// TestV2DeclaredAuthority is c-authority of dispatch://INFRA-4071: the authority each state, field
-// and query value of the /api/v2 routes needs holds at run time, declared on the routes' rows and
+// TestV2DeclaredAuthority is c-authority of dispatch://INFRA-4071: the authority the states, fields
+// and query values of the /api/v2 routes need holds at run time, declared on the routes' rows and
 // held by their wrapper (gateV2Authorities) before the handler runs. A session token that holds no
 // person scope - alice's personal token holding no scope, acting for tourSession - resolves a
 // comment and an ask, and changes a project's gated steps, but is refused 403 OAUTH_SCOPE_REQUIRED

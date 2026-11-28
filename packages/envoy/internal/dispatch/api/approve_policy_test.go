@@ -9,15 +9,14 @@ import (
 
 // policyRow is one row of a hand-made table: name is "<method> <pattern>", and next is the
 // /api/v2 route an /api/v1 row names as its successor. A /api/v2 row is the mount of a routeRow,
-// which the decoder reads (apiRoute.decoded), as every /api/v2 row of the table is but the
-// INFRA-979 tree's and the test hooks'.
+// which the decoder reads (apiRoute.decoded).
 func policyRow(name string, version apiVersion, next successor, body requestBody) apiRoute {
 	method, pattern, _ := strings.Cut(name, " ")
 	return apiRoute{routeRow: routeRow{Method: method, Pattern: pattern, Body: body}, Version: version, Successor: next, columns: version == apiV2}
 }
 
 // policyTable is a table the approve list is compiled against in the tests below: /api/v1 routes
-// with each kind of successor the list may meet, a successor taken whole, one taken by state, one
+// with a successor taken whole, one taken by state, one
 // taken by state that the decoder does not read (a row of the INFRA-979 tree), one that is
 // deleted, one that is unmounted and one that is none, and the /api/v2 routes that answer for them.
 func policyTable() []apiRoute {
@@ -81,7 +80,7 @@ func TestTheApprovePolicyStampsTheRowsTheListNames(t *testing.T) {
 	}
 }
 
-// TestTheApprovePolicyRefusesAListThatDoesNotMapOntoTheTable: each way an approve list can open
+// TestTheApprovePolicyRefusesAListThatDoesNotMapOntoTheTable: a way an approve list can open
 // less or more than it names is a fault the compile reports, naming the route it concerns, and a
 // table with any fault is left unstamped: a route the table does not mount, one that is no
 // /api/v1 route, one listed twice; a route with no successor, a deleted one, or one the table does

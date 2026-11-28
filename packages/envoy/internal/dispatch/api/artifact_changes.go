@@ -144,7 +144,7 @@ func (s *server) changedDocument(w http.ResponseWriter, r *http.Request) (model.
 }
 
 // writeArtifactChanges answers the change set from version from to version to of the document
-// artifactID names, once the route has read both numbers and held from below to: the one core
+// artifactID names, once the route has read both numbers and held from below to: the core
 // of GET /api/v1/artifacts/{id}/changes and GET /api/v2/artifacts/{id}/changes, which answer one
 // body for one document and pair. A version the document does not have is 404 NOT_FOUND.
 //

@@ -583,8 +583,7 @@ func TestAMachineLoginDecisionNamesTheActingAgentOnItsAccessLogLine(t *testing.T
 // and is refused inside the answer (answerAsk) exactly as the gate refuses it - the code, the
 // scope named and the challenge header - with the request left open. Each answers any other kind
 // of ask, so it is the ask's kind alone that refuses. The broker-issued token is held to the same
-// on PUT /api/v2/asks/{id}/state, the /api/v2 route that answers an ask: /api/v2 grants nothing
-// /api/v1 refuses.
+// on PUT /api/v2/asks/{id}/state, the /api/v2 route that answers an ask.
 func TestAnsweringAnApprovalAskNeedsTheApproveScope(t *testing.T) {
 	t.Parallel()
 	for _, credential := range []struct {
@@ -663,11 +662,11 @@ func TestAnsweringAnApprovalAskNeedsTheApproveScope(t *testing.T) {
 
 // An approval request its person answered with a credential that holds approve is answered as it
 // stands, writing nothing, to that credential sending the same answer again on PUT
-// /api/v2/asks/{id}/state (the no-op rule, putChangesNothing), and to no credential that may not
-// approve: a token of the same person narrowed to person, and a person-scoped broker-issued token
+// /api/v2/asks/{id}/state (the no-op rule, putChangesNothing).
+// A token of the same person narrowed to person, and a person-scoped broker-issued token
 // acting for that person, which holds person and never approve (brokerPersonScopes), are each
-// refused 403 OAUTH_SCOPE_REQUIRED naming approve, with its challenge, as every answer of theirs to
-// that ask is, rather than told its approval stands.
+// refused 403 OAUTH_SCOPE_REQUIRED naming approve, with its challenge,
+// rather than told its approval stands.
 func TestTheV2NoOpAnswerOfAnApprovalAskNeedsTheApproveScope(t *testing.T) {
 	rig := newBrokerTokenRig(t)
 	handler, database := rig.handler, rig.database

@@ -1,7 +1,7 @@
 package api
 
-// decode_v2.go is the one reader of the request of every route apiRoute.decoded names (R4 of
-// dispatch://INFRA-4071/spec): every /api/v2 route but a row of the INFRA-979 tree and a test
+// decode_v2.go is the reader of the request of the routes apiRoute.decoded names (R4 of
+// dispatch://INFRA-4071/spec): the /api/v2 routes but a row of the INFRA-979 tree and a test
 // hook, and the /api/v1 path of a row served in both versions outside that tree (R2). A route's row
 // declares the types its query and its body are read into
 // (routeRow.Query, routeRow.Body), and decodeV2Request reads them from those types alone: a query
@@ -10,7 +10,7 @@ package api
 // was read from the request's context, v2Query[T](r) and v2Body[T](r), and reads no r.URL.Query(),
 // no r.FormValue and no r.Form (TestNoV2HandlerReadsTheRawQuery).
 //
-// register reads a request in three places of a route's chain (routeHandler):
+// register reads a request in places of a route's chain (routeHandler):
 //
 //   - the query just inside the route's scope gate (gateRouteScopes), so an undeclared key is
 //     refused before any lookup or write; the handlers authenticate themselves, so an anonymous
@@ -42,7 +42,7 @@ package api
 //   - querySort, under the one key `sort`: `sort=<field>` or `sort=-<field>` (R1.6), its fields
 //     the `enum` tag's list and the order a query that names none is answered in its `default`
 //     tag, both required.
-//   - `limit` and `offset`, the two int fields of pageQuery, which every list embeds: read against
+//   - `limit` and `offset`, the int fields of pageQuery, which every list embeds: read against
 //     the row's List bounds (R1.4), never against tags of their own.
 //
 // `enum:"a,b,c"` holds a string's value (each member of a slice's, a filter's value) to its list,
@@ -66,7 +66,7 @@ package api
 //
 // register refuses to mount a table whose rows declare a query or a body the decoder cannot read,
 // or an authority rule that could never hold (undecodableRoutes), so a wrong tag fails the
-// server's start and every test, never a request.
+// server's start, never a request.
 
 import (
 	"bytes"
@@ -129,7 +129,7 @@ type queryFilter[T any] struct {
 // queryNone is the value a queryFilter reads as the unset value of its field (R1.6).
 const queryNone = "none"
 
-// filterParts is how the decoder reaches the three parts of a queryFilter of any T.
+// filterParts is how the decoder reaches the parts of a queryFilter of any T.
 func (filter *queryFilter[T]) filterParts() (set, none *bool, value reflect.Value) {
 	return &filter.Set, &filter.None, reflect.ValueOf(&filter.Value).Elem()
 }
@@ -365,7 +365,7 @@ func (e *queryKeyUnknownError) Error() string {
 	return fmt.Sprintf("this route does not declare the query key %q; it declares %s", e.key, strings.Join(e.declared, ", "))
 }
 
-// queryKeyUnknownBody is the body of 400 QUERY_KEY_UNKNOWN: errorBody's two members, the key the
+// queryKeyUnknownBody is the body of 400 QUERY_KEY_UNKNOWN: errorBody's members, the key the
 // route does not declare, and every key it declares, sorted, `session` among them (R4).
 type queryKeyUnknownBody struct {
 	Code     string   `json:"code"`
@@ -449,7 +449,7 @@ const (
 	queryFilterValue
 	// querySortValue is the querySort under `sort`.
 	querySortValue
-	// queryLimit and queryOffset are pageQuery's two fields.
+	// queryLimit and queryOffset are pageQuery's fields.
 	queryLimit
 	queryOffset
 )

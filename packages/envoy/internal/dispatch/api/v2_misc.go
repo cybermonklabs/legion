@@ -1,20 +1,11 @@
 package api
 
-// v2_misc.go is the routes of /api/v2 no other group holds (R1 of dispatch://INFRA-4071/spec):
+// v2_misc.go is the routes of /api/v2 (R1 of dispatch://INFRA-4071/spec):
 // the agents and what people wrote to one of them, the block links, the reference targets (the
 // row #4178 added) and the block schema, search
 // and its coverage, the going actions and requests, the limits, the users, the dashboard builds,
-// the session groups, one deploy run, the markdown round trip and the CI reconcile passes; three
-// more no group holds are in the files of their /api/v1 routes: the deploys (results_deploys.go),
-// the known sessions (agents_known.go) and a person's nodes (person_nodes.go). Every route here
-// runs the work its /api/v1 route runs (agentRows, sessionanswers.List, blockLinkDocuments,
-// referenceTargets, searchAnswer, goingAsker, createGoingRequestFrom, signedInUsers,
-// liveDashboardEntries, createDeliverySessionGroupFrom, updateDeliverySessionGroupFrom,
-// deleteDeliverySessionGroupAs, markdownRoundTrip), or is that route's handler where it reads no
-// query and answers the same, but the going actions, which answer the /api/v2 catalogue
-// (goingToolRoutesV2) where /api/v1 answers its own, and the CI reconcile passes, which /api/v1
-// reads as the last 24 hours whole (cireconcile.RecentPasses) and /api/v2 within a window it names
-// (cireconcile.Passes). A list answers the envelope; a report, bytes, a stream and one object
+// the session groups, one deploy run, the markdown round trip and the CI reconcile passes.
+// A list answers the envelope; a report, bytes, a stream and one object
 // answer none (R1.4's departure). The {id} of a session group answers SESSION_GROUP_NOT_FOUND, of a
 // going request GOING_REQUEST_NOT_FOUND and of a deploy run DEPLOY_RUN_NOT_FOUND (R7);
 // {session_id} keeps the answer /api/v1 gives it (R7). A deploy run's id is GitHub's and its
@@ -75,9 +66,9 @@ func sessionGroupWriteRefusals(more ...apicode.Refusal) []apicode.Refusal {
 // settings (deliverySettings) on a Dispatch that holds none.
 var deliveryUnconfiguredRefusal = apicode.Refusal{Condition: apicode.DeliveryUnconfigured, Code: apicode.DeliveryNotConfigured}
 
-// sessionGroupText is what the three session-group writes say of a group and of who may write
+// sessionGroupText is what the session-group writes say of a group and of who may write
 // one.
-const sessionGroupText = "A group is a stable id, a name and the agent sessions it holds, and the Delivery page " +
+const sessionGroupText = "The Delivery page " +
 	"shows it as the Parent agent of every pull request whose first session it holds. Any signed-in person or " +
 	"agent writes one, a bearer naming its session in actor, and no event is appended; a credential scoped to " +
 	"one project is refused, since a group belongs to none."
@@ -157,7 +148,7 @@ func (s *server) listSessionAnswersV2(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, answer)
 }
 
-// blockLinksV2Query is GET /api/v2/block-links's query: the two documents, and the page.
+// blockLinksV2Query is GET /api/v2/block-links's query: the documents, and the page.
 type blockLinksV2Query struct {
 	pageQuery
 	// From is the document whose blocks hold the links, as a dispatch:// reference.
@@ -166,7 +157,7 @@ type blockLinksV2Query struct {
 	To string `query:"to"`
 }
 
-// blockLinksV2 is GET /api/v2/block-links's answer: the links in the envelope, the two document
+// blockLinksV2 is GET /api/v2/block-links's answer: the links in the envelope, the document
 // nodes beside it.
 type blockLinksV2 struct {
 	From model.GraphNode `json:"from"`
@@ -243,24 +234,24 @@ var searchResultsV2Description = fmt.Sprintf("Full-text search q= across issues,
 	"messages: every match ranked on one list across the kinds by one score, the keyword leg's length-normalised "+
 	"rank and the meaning leg's cosine weighted onto one scale and summed, with total, every match, and reachable, "+
 	"how many the pages can reach (each leg's best %d). A comment's, a message's and an ask's hit carries author, "+
-	"the actor that wrote it. A q that is one issue key in any form a person writes it - "+
+	"the actor that wrote it. A q that is one issue key - "+
 	"INFRA-1042, infra-1042, INFRA 1042, or the number alone, which names that issue of the project the number is "+
 	"read in, or of every project at once, all of them then heading the list in project order - puts that issue "+
 	"first. The number is read in the project the search is narrowed to where it names one; where it names "+
 	"several, it names that number's issue of each of them; and otherwise it is read in "+
 	"number_project, the project of the page the search was made from, which narrows nothing. A q is searched as "+
 	"typed, websearch_to_tsquery's AND of its words; only a q that matches nothing at all is searched a second time "+
-	"for its %d rarest words ORed, and the answer's query {operators, broadened} names the forms it read and whether "+
+	"for its %d rarest words ORed, and the answer's query names the forms it read and whether "+
 	"that second search answered. project=<key>, repeatable, narrows every leg to those projects, with no default "+
 	"project; status= the status of the issue a row belongs to (a row with no issue matches none); author= the "+
 	"actor id that wrote the item a row names; from and to, RFC3339, from inclusive and to exclusive, when that "+
-	"item was last written. filters echoes {project, status, author, from, to}, project [] for none. "+
+	"item was last written. filters echoes project, [] for none. "+
 	"kind=, repeatable, one of issue, document, comment, ask and message, keeps the rows of the kinds named alone, "+
 	"before anything is ranked, counted or paged, and none is every kind, as GET /api/v1/search/results reads it. "+
 	"keywords_only=true runs the keyword leg alone and makes no embedding call, and its answer is not stamped "+
 	"degraded; degraded names why a search that wanted meaning answered by keywords alone. Ordered by score, then "+
-	"recency, then id. limit 1 to %d (default %d) and offset; {items, total, limit, offset, reachable, took_ms, "+
-	"degraded?, query, filters}. A q under 2 characters and a from not before to are 400 INVALID_QUERY, and a q over "+
+	"recency, then id. limit 1 to %d (default %d) and offset. "+
+	"A q under 2 characters and a from not before to are 400 INVALID_QUERY, and a q over "+
 	"%d characters 400 CAP_EXCEEDED; a project or number_project that is not a project key is 400 INVALID_PROJECT or "+
 	"INVALID_NUMBER_PROJECT, and a status or an author that is none is 400 INVALID_STATUS or INVALID_AUTHOR. Each "+
 	"keyword and meaning statement of a search runs under a %s statement_timeout, the second search for the rarest "+
@@ -287,7 +278,7 @@ type searchResultsV2Query struct {
 	Kind []string `query:"kind" enum:"issue,document,comment,ask,message"`
 }
 
-// searchFiltersV2 is what a /api/v2 search narrowed every leg by: the projects, [] for every
+// searchFiltersV2 is what a /api/v2 search narrowed the legs by: the projects, [] for every
 // project, and the status, the author and the window, each left out where the request named none.
 type searchFiltersV2 struct {
 	Project []string `json:"project"`

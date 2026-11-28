@@ -129,7 +129,7 @@ import { JJ_BASE_CHAIN_TIMEOUT_MS, OPEN_ASKS_TIMEOUT_MS } from "./open-asks-boun
 // the scrub of the secrets it holds (`@legion/contracts/held-secrets`).
 scrubProcessStreams()
 
-/** What every Dispatch request of these hooks names them as: the program and the package's
+/** What a Dispatch request of these hooks names them as: the program and the package's
  *  release. The MCP server and the `dispatch` command name themselves apart. */
 const HOOKS_USER_AGENT = `claude-envoy-hooks/${packageVersion}`
 

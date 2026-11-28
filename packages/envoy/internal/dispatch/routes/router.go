@@ -1133,8 +1133,8 @@ func oauthStateCookieFor(value string, maxAge int, secure bool) *http.Cookie {
 	}
 }
 
-// The router's own refusal codes, for the /auth routes and the dashboard's files. They answer no
-// /api path, so they are this package's own and not apicode's, as SIGNIN_UNCONFIGURED,
+// The router's own refusal codes, for the /auth routes and the dashboard's files. They
+// are this package's own and not apicode's, as SIGNIN_UNCONFIGURED,
 // SIGNIN_SUPERSEDED, EVENT_HEAD_UNAVAILABLE and the dev sign-in's codes are.
 const (
 	// codeSigninStartFailed is a sign-in /auth/start could not open: no random state or nonce,
@@ -1175,7 +1175,7 @@ func writeCodeError(w http.ResponseWriter, status int, message, code string) {
 	api.WriteJSON(w, status, map[string]string{"error": message, "code": code})
 }
 
-// writeAPIRefusal answers a refusal the router writes in front of every route with a code of the
+// writeAPIRefusal answers a refusal the router writes in front of the routes with a code of the
 // API's own list (apicode): under the name and status /api/v2 gives it on a path under /api/v2,
 // and under /api/v1's on any other path, the /auth routes and the dashboard's among them.
 func writeAPIRefusal(w http.ResponseWriter, req *http.Request, code apicode.Code, message string) {
@@ -1190,7 +1190,7 @@ func writeAPIRefusal(w http.ResponseWriter, req *http.Request, code apicode.Code
 // dispatch://INFRA-4071/spec): 00:00Z of the day the change that added /api/v2 wrote its last
 // implementing head, which its implementer sets in that round. It is a date in code because no
 // build can know the day it is released: the Envoy image is built before the release job decides
-// its legion-envoy version, and the server knows only the commit it was built from (main's
+// its legion-envoy version, and the server knows the commit it was built from (main's
 // buildCommit), so the date can be some days before the release that carries it.
 var apiV1DeprecatedAt = time.Date(2026, time.November, 28, 0, 0, 0, 0, time.UTC)
 
@@ -1200,8 +1200,8 @@ var apiV1Deprecation = "@" + strconv.FormatInt(apiV1DeprecatedAt.Unix(), 10)
 // apiV1Roots is the path root of /api/v1, every path the end of /api/v1 holds (endAPIV1).
 var apiV1Roots = []string{"/api/v1"}
 
-// apiV1Index is the Link of a /api/v1 answer no route of its own names a successor for: an
-// unknown path, the cookie-origin guard's refusal, the end's 410. It links /api/v2, which lists
+// apiV1Index is the Link of a /api/v1 answer no route of its own names a successor for.
+// It links /api/v2, which lists
 // every route; a route's own answer replaces it with its successor (api's linkSuccessor).
 const apiV1Index = `</api/v2>; rel="successor-version"`
 

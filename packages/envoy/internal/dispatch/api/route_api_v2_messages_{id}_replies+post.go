@@ -10,8 +10,8 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPost, Pattern: "/messages/{id}/replies", Auth: authBearer, Versions: onlyV2,
-		Description: "The targeted session's answer to one delivery attempt of a message {actor, attempt, body | error, " +
-			"in_reply_to_block?, quote?, occurrence?}, under a bearer credential: the session names itself in actor, and the attempt must be " +
+		Description: "The targeted session's answer to one delivery attempt of a message, " +
+			"under a bearer credential: the session names itself in actor, and the attempt must be " +
 			"its own; a cookie caller, an attempt that is not its own and a body naming neither or both of body and " +
 			"error are 403 REPLY_FORBIDDEN. For an attempt sent for a route to a role (role:<name>), the role's live " +
 			"holder, as the Envoy listener names it, may answer it too; for one sent to a session (session:<id>), so " +

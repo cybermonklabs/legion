@@ -255,11 +255,8 @@ const asOfThreadPageAtACut = "At a cut, from as_of or from a token, order is 400
 // v2ReadClasses is the read class of every GET routeRow, keyed "GET /api/v2<pattern>", for each
 // version the row is served in: a routeRow states no class of its own, and one served in both
 // versions has one class at both paths (stampV2ReadClasses). It records each mounted GET
-// explicitly, so a new GET needs a review even when it resembles an existing read. Most rows copy
-// the class and note of the /api/v1 route they share a core with, from its declaration, with the
-// as_of kind /api/v2 takes (declaredRead); the INFRA-979 rows served in both versions, and each row
-// whose read is not its /api/v1 route's or that has none (GET /api/v2/issues/{key},
-// /artifacts/{id}, /asks, /me/marks, /references and others), state their own. No row answers
+// explicitly, so a new GET needs a review even when it resembles an existing read.
+// No row answers
 // as_of (asOfAnswers): /api/v2 stands at main's freeze commit 67bcd7c7, which answered no read at a
 // past time (dispatch://INFRA-4071/spec R2), so every row holds no history but GET /api/v2/me,
 // which describes the caller now as GET /api/v1/whoami does (asOfCaller). The INFRA-979 rows hold

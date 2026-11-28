@@ -1848,7 +1848,7 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 			for _, invalid := range []string{"2027-01-01", "2027-01-01T00:00:00", "next year"} {
 				refusedWith(t, map[string]string{"DISPATCH_API_V1_END": invalid}, fmt.Sprintf("DISPATCH_API_V1_END=%q is not an RFC 3339 time", invalid))
 			}
-			// The router main serves holds every /api/v1 path to it: with the end a day ahead an
+			// The router main serves holds the /api/v1 paths to it: with the end a day ahead an
 			// unknown path's 404 carries Sunset naming it, and with it a day back the path is 410.
 			unknownPathUnder := func(end time.Time) *httptest.ResponseRecorder {
 				boot := resolveWith(t, map[string]string{"DISPATCH_API_V1_END": end.Format(time.RFC3339)})

@@ -89,7 +89,7 @@ export interface DispatchCliIo {
   readText(path: string): string;
   readonly cwd: string;
   readonly fetchImpl?: typeof fetch;
-  /** The `User-Agent` every Dispatch request of the call sends (`dispatchCommandUserAgent`). */
+  /** The `User-Agent` a Dispatch request of the call sends (`dispatchCommandUserAgent`). */
   readonly userAgent?: string;
   /** The one bound of a CI job's `dispatch result --project` (`ResultBound`, its default in
    *  dispatch-commands/job-result.ts), which a test shortens to run it on the real clock. */
@@ -116,9 +116,9 @@ const USER_AGENT_TOKEN = /^[\x21-\x7e]+$/;
 /**
  * The `User-Agent` of the `dispatch` command whose module is at `moduleUrl` (its
  * `import.meta.url`): `dispatch/<version> (<package>)` of the host plugin that ships it, read from
- * the `package.json` at the plugin's root, the directory above the `dist/` both hosts' builds write
- * the bundle into as `dist/dispatch.js` (`scripts/build-dispatch-cli.sh`, and claude-envoy's
- * `scripts/build.ts`). Any other module, `bin/dispatch.ts` run from a checkout, or a bundle whose
+ * the `package.json` at the plugin's root, the directory above the `dist/` the hosts' builds write
+ * the bundle into as `dist/dispatch.js`.
+ * Any other module, `bin/dispatch.ts` run from a checkout, or a bundle whose
  * manifest gives no name and version, is `DISPATCH_COMMAND_SOURCE_USER_AGENT`. It never throws: no
  * call is refused for how it names itself.
  */
@@ -712,9 +712,9 @@ export async function runDispatchCli(
   for (const line of resolved.warnings) note(line);
   if ("problem" in resolved) return refuse(resolved.problem, USAGE, parsed.tool);
   const { config } = resolved;
-  // The fields the two executeDispatchTool calls below share, the dry run's and the record's,
-  // named once so that a field added here reaches both. A function rather than a value, so the
-  // session's title file is read as each call is built: inside that call's try, which makes a
+  // The fields the executeDispatchTool calls below share,
+  // named once so that a field added here reaches them. A function rather than a value, so the
+  // session's title file is read as a call is built: inside that call's try, which makes a
   // file that cannot be read the call's refusal (and the record's ledger entry), and for the
   // record only after its AskGate check and its session prune, which can return first or remove
   // the session's directory.

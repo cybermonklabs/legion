@@ -17,8 +17,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"issue holds when the write commits rather than replacing them; not with labels), route, parent, "+
 			"blocked_by, advances (with advances_revision, the revision the read gave, for a whole-set write), rank, "+
 			"assignee (the email of a person who has signed in, or null; anyone may reassign), external_links, repo or "+
-			"components ({mode: inherit|explicit|none, ids, reason}); design_gates, the whole set of documents its "+
-			"design-gate steps record [{step, artifact_id, holds}], step one of decisions, criteria and spec, "+
+			"components; design_gates, the whole set of documents its "+
+			"design-gate steps record, step one of decisions, criteria and spec, "+
 			"artifact_id the document that step's gate recorded and holds whether the deployment's gate holds the "+
 			"issue's tree on that step (left out or null, stored as null, which the superseded_approval advice answers "+
 			"by the project's gated_steps), or [] for none; a design_gates write of any set appends no event and "+
@@ -26,24 +26,23 @@ var _ = declareRow(func(s *server) routeRow {
 			"refuse_open_foreign_children, true beside a status of "+
 			"retro or done, which the Legion daemon's acceptance writes send: while a child of another project is open "+
 			"(any status but done and icebox), the write changes nothing and is 409 FOREIGN_CHILD_OPEN, naming in "+
-			"issues [{key, project, status}], in key order, each such child but one of a private project that the "+
+			"issues, in key order, each such child but one of a private project that the "+
 			"request's credential, naming one project, does not name, so issues can be empty. A design_gates step "+
-			"named twice, one that is "+
-			"none of the three, or an empty artifact_id, and refuse_open_foreign_children beside any other status, are "+
-			"400 INVALID_ISSUE. A closed issue takes rank, components, design_gates, an "+
-			"external_links write adding no URL and a reopening status, and is 409 ISSUE_CLOSED for anything else. "+
-			"Closing the issue (status done) withdraws every open ask it holds, each recorded resolved with resolution "+
-			"kind withdrawn naming the closer, and releases its claim; reopening it opens exactly those asks again. "+
+			"named twice, "+
+			"or an empty artifact_id, and refuse_open_foreign_children beside any other status, are "+
+			"400 INVALID_ISSUE. "+
+			"Closing the issue (status done) withdraws the open asks it holds, each recorded resolved with resolution "+
+			"kind withdrawn naming the closer, and releases its claim; reopening it opens those asks again. "+
 			"expected_sequence makes the write conditional: 409 ISSUE_CHANGED when the issue's last event is no longer "+
 			"that sequence. A parent that would make the issue its own ancestor, and a parent or blocked_by that would "+
 			"make it wait on itself, are 409 ISSUE_CYCLE. With the parent-status rule on, a change that breaks it is "+
 			"409 PARENT_STATUS_CONFLICT. Without status-change options, answers the issue with advice; a patch that "+
 			"changes nothing appends no event. With include_children, unlink_children, include_parent or dry_run true, "+
-			"send status and optionally expected_sequence and actor, with no other issue fields; an option sent as "+
+			"send status and optionally expected_sequence and actor; an option sent as "+
 			"false asks for nothing and is taken as absent. The server checks "+
 			"the plan, then changes each affected issue in a separate transaction, keeping the sequence fence and "+
-			"the progress of a keyed attempt. A dry run returns the plan without writing. This form answers "+
-			"{issue, changed}; a refusal of the status change carries the changes that committed before it, but one "+
+			"the progress of a keyed attempt. A dry run returns the plan without writing. "+
+			"A refusal of the status change carries the changes that committed before it, but one "+
 			"answered before the options are read carries no changed. Closing with include_children "+
 			"requires a browser sign-in. On an issue Legion runs, a close, a reopen and a labels or parent write that "+
 			"takes the issue out of Legion (unlink_children among them) are 403 DOCUMENT_WRITER_NOT_ARCHITECT from a "+
@@ -54,18 +53,18 @@ var _ = declareRow(func(s *server) routeRow {
 			"project, which this check does not judge. When Legion runs the issue, or an issue under it, before the "+
 			"move, the move is 403 DOCUMENT_WRITER_NOT_ARCHITECT too, wherever the new parent is, from a session that "+
 			"is no person and no architect of each such issue or of an issue above it where it stands. Neither check "+
-			"of a move passes the session of the project's Legion daemon. Each of these checks holds only once a "+
+			"of a move passes the session of the project's Legion daemon. These checks hold only once a "+
 			"role-holder publication has marked the issue's project, and while the project's proven_sessions is on "+
 			"it also refuses an architect's or the daemon's session on a credential that does not prove it. With "+
-			"DISPATCH_LEGION_STATUS_SCOPE on, three "+
+			"DISPATCH_LEGION_STATUS_SCOPE on, "+
 			"writes of a Legion issue (one that carries the legion label in any case, or is under an issue of its own "+
-			"project that does) need a credential that holds the person scope or legion-status, in both forms: a "+
+			"project that does) need a credential that holds the person scope or legion-status: a "+
 			"status write (the status the issue holds included) where the issue is a Legion issue before the call or "+
 			"after it, the removal of its legion label, and a move after which it is no longer a Legion issue. A "+
 			"credential that holds neither is 403 LEGION_STATUS_SCOPE_REQUIRED, with an insufficient_scope challenge "+
 			"naming legion-status, decided before PARENT_STATUS_CONFLICT and before the write's first field or event "+
 			"(in the status-change form, before its first step), though in the plain form a refused close can still "+
-			"have settled the issue's documents. The one "+
+			"have settled the issue's documents. The "+
 			"exception is the owning architect's status write: a broker-issued token whose session the Legion "+
 			"daemon's own token published as the architect of an issue above, of the issue's own project, before the "+
 			"call and after it, writes done, backlog, icebox or triage, with neither unlink_children nor "+
@@ -76,7 +75,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"the issues of a 409 PARENT_STATUS_CONFLICT leave out such an issue, so they can be empty. A priority of "+
 			"0 needs the p0 scope when the write makes the issue's own priority 0, from none or from another value: "+
 			"from a credential that does not hold p0 it is 403 OAUTH_SCOPE_REQUIRED naming p0, under a "+
-			"WWW-Authenticate challenge for p0, before every refusal that reads the issue (409 ISSUE_CHANGED and 409 "+
+			"WWW-Authenticate challenge for p0, before the refusals that read the issue (409 ISSUE_CHANGED and 409 "+
 			"ISSUE_CLOSED among them), and writes no field of the issue and no event of it. An issue with no "+
 			"priority of its own takes the priority of the nearest issue above it that has one (resolved_priority), "+
 			"and so does each issue under it that has none, so a move under a parent needs p0 where it makes the "+
@@ -106,14 +105,12 @@ var _ = declareRow(func(s *server) routeRow {
 				{Status: http.StatusConflict, Body: foreignChildOpenError{}},
 				{Status: http.StatusConflict, Body: parentStatusConflictBody{}},
 				{Status: http.StatusConflict, Body: statusChangeConflict{}},
-				// The status-change form's refusals carry changed at every status the keyed layer
+				// The status-change form's refusals carry changed at the statuses the keyed layer
 				// or the status change itself answers one at (refuseStatusChangeKey,
 				// writeStatusChangeRefusal): the keyed layer resolves the caller of a keyed
 				// request, so a credential that does not resolve is refused there, and a close's or
 				// a reopen's document work refuses at 503. patchIssueV2's
-				// own refusals before it reads the options carry none: its 404 for a missing issue,
-				// its 500 where that read fails, and, to a request with no Idempotency-Key, the 401,
-				// 429, 500 or 503 of a credential that does not resolve (requireAuthenticated).
+				// own refusals before it reads the options carry none.
 				{Status: http.StatusConflict, Body: statusChangeRefusal{}},
 				{Status: http.StatusBadRequest, Body: statusChangeRefusal{}},
 				{Status: http.StatusUnauthorized, Body: statusChangeRefusal{}},

@@ -1,13 +1,10 @@
 package api
 
-// v2_asks.go is the asks of /api/v2 (R1 of dispatch://INFRA-4071/spec): one list of asks across
-// projects, GET /api/v2/asks, which answers for GET /api/v1/asks/open, GET /api/v1/inbox and GET
-// /api/v1/references/questions (the route map's J24); one ask, its reword and hand-on, its
-// followers and its state; an issue's asks and the create of one. Every read of an ask answers the
-// one ask row, askV2 (J4, J24); every write but a follower's answers its core, askWriteV2, without
-// what include= adds; a follow answers the follower and an unfollow 204; and every write runs the
-// work its /api/v1 route runs (openAsk, rewordAsk, handAskOn, recordAnswer, recordResolution,
-// recordDecline, writeAskFollower), each path object checked first and answered with its own 404
+// v2_asks.go is the asks of /api/v2 (R1 of dispatch://INFRA-4071/spec).
+// A read of an ask answers the
+// ask row, askV2 (J4, J24); the writes but a follower's answer its core, askWriteV2, without
+// what include= adds; a follow answers the follower and an unfollow 204; and a write runs the
+// work its /api/v1 route runs, each path object checked first and answered with its own 404
 // (R7).
 
 import (
@@ -32,7 +29,7 @@ import (
 )
 
 // The authorities of the ask rows (authorities_v2.go): a value that reads or
-// writes as a person needs the person scope, every other value none.
+// writes as a person needs the person scope.
 var (
 	askMarkAuthority = authorityRule{
 		Where: authorityWhere{In: partQuery, Name: "include"}, Value: "mark", Scopes: routeScopeSet{model.ScopePerson},
@@ -51,18 +48,14 @@ var (
 	}
 )
 
-// The refusals of an ask's writes: a question, options or urgency its open or its reword refuses,
-// and a block ask whose block its document no longer holds when the ask is reworded, answered,
-// resolved or declined.
+// The refusals of an ask's writes.
 var (
 	askInvalidRefusal      = apicode.Refusal{Condition: apicode.AskInvalid, Code: apicode.InvalidAsk}
 	askBlockMissingRefusal = apicode.Refusal{Condition: apicode.AskBlockMissing, Code: apicode.TargetNotFound}
 )
 
 // askOpenRefusals are the refusals of the ask a document's or an issue's ask list opens (openAsk),
-// with more, the route's own, after them: a query key the route does not declare, its kind, its
-// question, options and urgency, a value past its bound, a document that is a file or an image,
-// and its anchor and what the document service answers it (anchorRefusals).
+// with more, the route's own, after them.
 func askOpenRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	return append(anchorRefusals([]apicode.Refusal{
 		undeclaredKeyRefusal, valuePastBoundRefusal, anchorInvalidRefusal, artifactNotDocumentRefusal,
@@ -71,19 +64,16 @@ func askOpenRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	}...), more...)
 }
 
-// The refusals of a follow and an unfollow of an ask (changeAskFollowerV2, askFollowerActor): a
-// blank {session_id}, and another session's follow from a credential without the person scope.
+// The refusals of a follow and an unfollow of an ask (changeAskFollowerV2, askFollowerActor).
 var (
 	followerSessionBlankRefusal   = apicode.Refusal{Condition: apicode.FollowerSessionBlank, Code: apicode.FollowerInput}
 	followOfAnotherSessionRefusal = apicode.Refusal{Condition: apicode.FollowOfAnotherSession, Code: apicode.FollowerForbidden}
 )
 
-// askRowText is what every description of a route answering asks says of the row it answers.
-const askRowText = "Each ask is one row: the ask's own fields at top level, opened_event_id, ref (its dispatch:// address, " +
-	"\"\" for an ask no address names), issue {key, title, assignee} or document {project, slug, name}, the issue's priority " +
-	"and last_reply; include=thread adds its thread (replies, edits (its rewordings), answers, followers, claimant, route, " +
-	"route_status, route_holder, route_status_reason) and include=mark (the person scope) the caller's mark on it, {kind, " +
-	"id, snoozed_until}."
+// askRowText is what a description of a route answering asks says of the row it answers.
+const askRowText = "The ask's own fields at top level, ref (its dispatch:// address, " +
+	"\"\" for an ask no address names); include=thread adds its thread and include=mark (the person scope) the " +
+	"caller's mark on it."
 
 func v2AskIDs() *idRoute { return &idRoute{Kind: "ask", NotFound: apicode.AskNotFound} }
 
@@ -91,10 +81,8 @@ func v2AskIDs() *idRoute { return &idRoute{Kind: "ask", NotFound: apicode.AskNot
 // (listBounds.limits), which each list's description words its page from.
 var v2AskList = listBounds{}
 
-// askWriteV2 is the ask a /api/v2 write of one answers - PATCH /api/v2/asks/{id}, PUT
-// /api/v2/asks/{id}/state, the two creates and the ask of an approval request - and the core of
-// every read of one (askV2): the ask as the dashboard reads it (shapedAsk) with what the lists
-// read beside it - its address, its owner, its issue's priority and its newest reply - at top
+// askWriteV2 is the ask a /api/v2 write of one answers and the core of a read of one (askV2): the
+// ask as the dashboard reads it (shapedAsk) with what the lists read beside it at top
 // level. A write never answers the members include= adds to a read, its thread and the caller's
 // mark (completeWrittenAskV2), so its type holds neither and the document states what the write
 // answers (dispatch://INFRA-4071/spec R6); so no answer a write's key keeps can hold a reply's
@@ -102,7 +90,7 @@ var v2AskList = listBounds{}
 // /api/v1 shape's tags change (R3).
 type askWriteV2 struct {
 	shapedAsk
-	// OpenedEventID is the id of the ask's ask.opened event, which every ask has: a value, where
+	// OpenedEventID is the id of the ask's ask.opened event: a value, where
 	// model.Ask's is a pointer the /api/v1 document leaves optional (R6). A read that finds none
 	// is the server's fault, and answers 500 naming the ask in the log (completeAsksV2).
 	OpenedEventID int64 `json:"opened_event_id"`
@@ -122,7 +110,7 @@ type askWriteV2 struct {
 	QuestionBlockID string `json:"question_block_id,omitempty"`
 }
 
-// askV2 is the one ask row of /api/v2's reads (the route map's J4 and J24): the ask as a write
+// askV2 is the ask row of /api/v2's reads (the route map's J4 and J24): the ask as a write
 // answers it (askWriteV2) and the members include= adds.
 type askV2 struct {
 	askWriteV2
@@ -133,7 +121,7 @@ type askV2 struct {
 }
 
 // askMarkV2 is the caller's own mark on an ask, as a mark of the caller's reads (the route map's
-// section (e)): its kind and id, and when the caller snoozed it until, null where they have not.
+// section (e)).
 type askMarkV2 struct {
 	Kind         string  `json:"kind"`
 	ID           string  `json:"id"`
@@ -162,9 +150,7 @@ type askListV2Query struct {
 	Sort querySort `query:"sort" enum:"priority,created_at" default:"priority"`
 }
 
-// askListV2 is the body GET /api/v2/asks answers: the envelope of ask rows, with GET
-// /api/v1/asks/open's counts and snapshot time beside it, and the question map's document where
-// the read named a source.
+// askListV2 is the body GET /api/v2/asks answers.
 type askListV2 struct {
 	page[askV2]
 	Count          int     `json:"count"`
@@ -238,8 +224,7 @@ func (s *server) askIncludeOf(w http.ResponseWriter, r *http.Request, include []
 	return read, true
 }
 
-// askV2Read is one statement over the asks a /api/v2 read lists: the conditions they meet, over
-// askReadFrom's joins, the arguments those conditions bind, and the order they are listed in.
+// askV2Read is one statement over the asks a /api/v2 read lists.
 type askV2Read struct {
 	conditions []string
 	arguments  []any
@@ -268,8 +253,7 @@ func (read askV2Read) clause() string {
 }
 
 // askV2Columns are what a /api/v2 read of asks selects beyond askReadColumns, off askReadFrom's
-// joins: the ask's issue's key, title, assignee and priority, and its own document's project, slug
-// and name.
+// joins.
 const askV2Columns = `, i.key, i.title, i.assignee, i.priority, ar.project_key, ar.slug, ar.name`
 
 // askV2Rows reads the rows read lists, in its order, one page of them where page is given and
@@ -388,7 +372,7 @@ func (s *server) completeWrittenAskV2(ctx context.Context, r *http.Request, rows
 	return rows[0].askWriteV2, nil
 }
 
-// prepareAsksV2 fills in the identity event, the inbound backlink count and the part ids every
+// prepareAsksV2 fills in the identity event, the inbound backlink count and the part ids a
 // list of asks batches (loadAskDetails), and the anchor's block position on the read of one ask
 // (single).
 func (s *server) prepareAsksV2(ctx context.Context, who model.Actor, rows []askV2, single bool) error {
@@ -440,7 +424,7 @@ func finishAsksV2(rows []askV2, reader *displayTreeReader) error {
 	return nil
 }
 
-// askV2Ref is the dispatch:// address of the ask row holds, as every writer of an ask's address
+// askV2Ref is the dispatch:// address of the ask row holds, as a writer of an ask's address
 // writes it (refs.AskRef): under its issue, or under the project document that owns it.
 func askV2Ref(row askV2) string {
 	ref := text.Ref{Kind: "ask", ID: row.ID}
@@ -468,9 +452,7 @@ func (s *server) askV2ByID(ctx context.Context, q queryer, id, markOf string) ([
 	return rows, nil
 }
 
-// askNotFoundV2 is the 404 ASK_NOT_FOUND a /api/v2 route answers for an id no ask has, written
-// once for each place that answers it: the read of the ask (askV2ByID), the check that it exists
-// (requireAskV2) and the approve-only check of a keyed answer (gateApproveOnlyAskAnswer).
+// askNotFoundV2 is the 404 ASK_NOT_FOUND a /api/v2 route answers for an id no ask has.
 func askNotFoundV2(id string) *apiError {
 	return &apiError{code: apicode.AskNotFound, message: "no ask has the id " + id}
 }
@@ -488,7 +470,7 @@ func (s *server) readAskV2(ctx context.Context, r *http.Request, id string, incl
 }
 
 // writtenAskRowsV2 reads on q what the answer of a write of the ask id names reads from the
-// tables: its row (askV2ByID) and what every list of asks batches beside it (loadAskDetails),
+// tables: its row (askV2ByID) and what a list of asks batches beside it (loadAskDetails),
 // its inbound backlink count as who counts it, for completeWrittenAskV2 to complete. A write of
 // the ask reads them on its own transaction before it commits (writtenAskV2), so a read that
 // fails rolls the write back.
@@ -503,7 +485,7 @@ func (s *server) writtenAskRowsV2(ctx context.Context, q queryer, who model.Acto
 	return rows, nil
 }
 
-// writtenAskV2 is the ask a /api/v2 write answers, read in two steps: readBack, the write's
+// writtenAskV2 is the ask a /api/v2 write answers, read in steps: readBack, the write's
 // askReadBack, reads its tables on q (writtenAskRowsV2): the write's transaction, before it
 // commits, or the pool for writeUnchanged's no-op. answer then completes the row, after the write
 // commits, or at once for writeUnchanged's no-op (completeWrittenAskV2). reader is the caller's
@@ -827,12 +809,12 @@ func (s *server) editAskV2(w http.ResponseWriter, r *http.Request) {
 }
 
 // putAskStateV2 answers PUT /api/v2/asks/{id}/state: each state's arm runs its /api/v1 route's
-// work through the one transition engine (closeAsk), once the no-op rule of
+// work through the transition engine (closeAsk), once the no-op rule of
 // dispatch://INFRA-4071/spec R8 has found the body is a change, answered with the ask read on the
 // write's transaction (writtenAskV2). An equal state from the caller who set it answers the ask
 // and writes nothing (putChangesNothing): the answer by the person who gave it, the resolution or
 // the decline by the actor who wrote it. An approval request's answer from a credential that does
-// not hold approve is refused before that compare, as every answer of its is (approvalAnswerRefusal).
+// not hold approve is refused before that compare (approvalAnswerRefusal).
 func (s *server) putAskStateV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -933,7 +915,7 @@ func actorIdentity(actor model.Actor) string {
 	return actor.Kind + ":" + actor.ID
 }
 
-// changeAskFollowerV2 is the follower write both /api/v2 follower routes make, as /api/v1's
+// changeAskFollowerV2 is the follower write the /api/v2 follower routes make, as /api/v1's
 // (changeAskFollower) make it, once the path's ask is held to exist: the session named in the path
 // put on or taken off the ask's followers, recorded as who the credential acts for, with readBack,
 // where it is given, reading what the route answers of the ask and the session on the write's own
@@ -974,8 +956,7 @@ func (s *server) changeAskFollowerV2(
 // followAskV2 answers PUT /api/v2/asks/{id}/followers/{session_id}: 200 with the follower, which
 // /api/v1 answers 204, a follow of a session already following changing nothing
 // (dispatch://INFRA-4071/spec R8: a follower records no setter, so any caller's equal PUT is a
-// no-op). The follower is read on the follow's own transaction, before it commits, as every other
-// /api/v2 ask write reads what it answers (askReadBack).
+// no-op). The follower is read on the follow's own transaction, before it commits (askReadBack).
 func (s *server) followAskV2(w http.ResponseWriter, r *http.Request) {
 	var answer model.AskFollower
 	if !s.changeAskFollowerV2(w, r, true, func(ctx context.Context, q queryer, askID, sessionID string) error {

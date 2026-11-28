@@ -66,7 +66,7 @@ func TestARolesDocumentIsAlwaysADocument(t *testing.T) {
 	}
 }
 
-// refuseFilesUnderRoleNames uploads a file or an image under each name and slug of an issue's role
+// refuseFilesUnderRoleNames uploads a file or an image under names and slugs of an issue's role
 // documents, none of which exists yet, through api's upload, and holds each to 400
 // ARTIFACT_ROLE_NAME naming the role and Markdown, with no artifact and no object left behind. The
 // controls are a file under another name on the issue and a file under plan.md on a project, whose
@@ -195,7 +195,7 @@ func convertAPlanStoredAsAFile(t *testing.T, api string) {
 			fileReview.Code, fileReview.Body.String())
 	}
 
-	// The converted plan takes every later write a document takes. The upload replaces the
+	// The upload replaces the
 	// document the conversion made, so it names the token of the version it replaces (#3000).
 	if again := dispatchRequest(t, handler, http.MethodPost, uploads, map[string]any{
 		"name": "plan.md", "content": markdown + "\nThe plan's second draft.\n",

@@ -462,7 +462,7 @@ func (s *server) writeUserAgentState(ctx context.Context, actor model.Actor, ses
 }
 
 // userAgentStateWrite is a write of one viewer's state on one conversation as
-// parseUserAgentStateInput reads it off its body: the two cutoffs, the replies read by id in their
+// parseUserAgentStateInput reads it off its body: the cutoffs, the replies read by id in their
 // canonical spelling and sorted, and the pin, each nil where the body leaves it out.
 type userAgentStateWrite struct {
 	clearedBefore, readThrough *time.Time
@@ -636,28 +636,20 @@ type personMarksLock int
 const (
 	// marksAlone holds it alone: a write whose mark rows are taken in an order of its own.
 	marksAlone personMarksLock = iota
-	// marksBesideTheInbox holds it beside the other writes that take it so: the Inbox's mark-all
-	// and its dismissal, which take a person's mark rows in the one order markInboxReadThreads
-	// writes down, and so are already ordered against each other by it.
+	// marksBesideTheInbox holds it beside the other writes that take it so.
 	marksBesideTheInbox
 )
 
 // personMarksLockNamespace is the first key of a person's marks lock ("MARK"), its second the
 // hashtext of the person's canonical login (lockPersonMarks), as an owner lock's are
 // (store.OwnerLockNamespace and the owner's key). It is the two-key form, which Postgres keeps
-// apart from the one-key locks - a document's room (docs' lockDocumentRoom) among them - and a
-// first key no other two-key lock of the server takes, so a person's mark writes wait on no lock
-// but another mark write of that person's. The lists of the server's two-key namespaces name it
-// beside the others (store.OwnerLockNamespace, docs.copiedAsksLockNamespace and lockProjectCopies,
-// duty.leaseNamespace, testHookLockNamespace), so the next namespace is chosen apart from it.
+// apart from the one-key locks - a document's room (docs' lockDocumentRoom) among them.
 const personMarksLockNamespace int32 = 0x4D41524B
 
 // lockPersonMarks takes, in tx, the advisory lock of the marks of the person login names, the
-// canonical login, as the first lock of every transaction that writes more than one of one
-// person's mark rows: the Inbox's mark-all (markInboxReadThreads) and its dismissal
-// (dismissInboxThreads) take it beside each other (marksBesideTheInbox); a conversation's state
-// (writeUserAgentState) and every named write of /api/v2/me/marks (writeMarksIn) take it alone
-// (marksAlone). Every such row is keyed on that person's login, and the orders differ: the
+// canonical login, as the first lock of a transaction that writes more than one of one
+// person's mark rows.
+// Every such row is keyed on that person's login, and the orders differ: the
 // mark-all and the dismissal take a person's threads, replies and prune across several sessions
 // in the Inbox's lock order, which orders the two against each other and against themselves
 // (TestInboxReadRacingAnotherMarkAll, TestDismissRacingAnotherDismissAndAMarkAll); a

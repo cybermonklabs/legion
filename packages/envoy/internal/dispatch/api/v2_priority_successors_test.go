@@ -1,8 +1,8 @@
 package api
 
 // v2_priority_successors_test.go holds what #4316 gave the /api/v1 priority and issue routes to
-// their /api/v2 successors: the issue listing's own=true, the description_tree_exact beside each
-// priority answer's description_tree, and the priority write's expected. The refusals of expected
+// their /api/v2 successors: the issue listing's own=true, the description_tree_exact beside the
+// priority answers' description_tree, and the priority write's expected. The refusals of expected
 // are drawn on the route tour too (tourRefusals).
 
 import (
