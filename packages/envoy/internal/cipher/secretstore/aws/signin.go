@@ -20,8 +20,8 @@ import (
 	"github.com/aws/smithy-go/logging"
 
 	"github.com/sjawhar/envoy/awsbody"
-	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/redact"
+	"github.com/sjawhar/envoy/internal/shellword"
 )
 
 // STSAPI is the one STS call the writer makes: whose sign-in this is.
@@ -206,7 +206,7 @@ func awsSourceOf(sources []aws.CredentialSource) awsSource {
 		prefix := ""
 		for _, name := range []string{"AWS_WEB_IDENTITY_TOKEN_FILE", "AWS_ROLE_ARN"} {
 			if value := os.Getenv(name); value != "" {
-				prefix += name + "=" + secretstore.ShellWord(value) + " "
+				prefix += name + "=" + shellword.Word(value) + " "
 			}
 		}
 		return awsSource{
@@ -218,7 +218,7 @@ func awsSourceOf(sources []aws.CredentialSource) awsSource {
 		source := awsSource{
 			phrase:  "the AWS profile " + profile + " (" + profileVar + ")",
 			another: "choose another with AWS_PROFILE",
-			prefix:  profileVar + "=" + secretstore.ShellWord(profile) + " ",
+			prefix:  profileVar + "=" + shellword.Word(profile) + " ",
 		}
 		if profileVar == "AWS_DEFAULT_PROFILE" {
 			source.another += ", which outranks AWS_DEFAULT_PROFILE"

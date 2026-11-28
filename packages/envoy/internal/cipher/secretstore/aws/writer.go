@@ -28,6 +28,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
+	"github.com/sjawhar/envoy/internal/shellword"
 )
 
 // WriterAPI is the Secrets Manager calls the writer makes: ListSecrets and DescribeSecret to
@@ -132,7 +133,7 @@ func newWriter(settings writerSettings, sm WriterAPI, st STSAPI, sources []aws.C
 // carries the variables that chose the sign-in, so it reads the store as the identity that wrote
 // to it.
 func (b *writer) agentSecrets(words ...string) string {
-	return secretstore.Command(b.RerunPrefix(), words...)
+	return shellword.Command(b.RerunPrefix(), words...)
 }
 
 // displayName is the NAME a session asks for the secret named id (policy.DisplayName).

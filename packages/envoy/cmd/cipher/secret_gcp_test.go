@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp/gcptest"
+	"github.com/sjawhar/envoy/internal/shellword"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testexec"
 )
@@ -661,16 +662,16 @@ func useGcloudThatAnswers(t *testing.T, account, authList, configList string) {
 		case "fail":
 			return `echo 'ERROR: (gcloud.` + command + `) the test fails it' >&2; exit 1`
 		case "hang":
-			return "exec " + secretstore.ShellWord(sleep) + " 30"
+			return "exec " + shellword.Word(sleep) + " 30"
 		}
-		return "printf '%s\\n' " + secretstore.ShellWord(answer)
+		return "printf '%s\\n' " + shellword.Word(answer)
 	}
 	script := strings.Join([]string{
 		"#!/bin/sh",
 		`case "$1 $2" in`,
 		`"auth list") ` + behave("auth.list", `[{"account":"`+account+`","status":"ACTIVE"}]`, authList) + ` ;;`,
 		`"config list") ` + behave("config.list", `{"auth":{}}`, configList) + ` ;;`,
-		`"auth print-access-token") printf '%s\n' ` + secretstore.ShellWord(gcptest.StubTokenPrefix+account) + ` ;;`,
+		`"auth print-access-token") printf '%s\n' ` + shellword.Word(gcptest.StubTokenPrefix+account) + ` ;;`,
 		`*) printf 'stub gcloud: unexpected command: %s\n' "$*" >&2; exit 2 ;;`,
 		"esac",
 		"",

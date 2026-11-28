@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp"
 	"github.com/sjawhar/envoy/internal/googleidentity"
+	"github.com/sjawhar/envoy/internal/shellword"
 	"github.com/sjawhar/envoy/testexec"
 )
 
@@ -285,16 +286,16 @@ func UseGcloud(t *testing.T, accounts ...string) GcloudStub {
 	dir := t.TempDir()
 	words := make([]string, len(accounts))
 	for i, account := range accounts {
-		words[i] = secretstore.ShellWord(account)
+		words[i] = shellword.Word(account)
 	}
 	first := ""
 	if len(accounts) > 0 {
-		first = secretstore.ShellWord(accounts[0])
+		first = shellword.Word(accounts[0])
 	}
-	environments := secretstore.ShellWord(filepath.Join(dir, "environments"))
+	environments := shellword.Word(filepath.Join(dir, "environments"))
 	script := strings.Join([]string{
 		"#!/bin/sh",
-		`printf '%s\n' "$*" >>` + secretstore.ShellWord(filepath.Join(dir, "commands")),
+		`printf '%s\n' "$*" >>` + shellword.Word(filepath.Join(dir, "commands")),
 		`for name in ` + strings.Join(GcloudVariables, " ") + `; do eval "value=\${$name-unset}"; printf '%s=%s\n' "$name" "$value"; done >>` + environments,
 		`printf '%s\n' -- >>` + environments,
 		`case "$1 $2" in`,

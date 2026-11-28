@@ -2,33 +2,9 @@ package secretstore
 
 import (
 	"context"
-	"regexp"
 	"strconv"
-	"strings"
 	"time"
 )
-
-// shellUnsafe is any character outside the set a POSIX shell reads literally in a bare word.
-var shellUnsafe = regexp.MustCompile(`[^A-Za-z0-9_./:@-]`)
-
-// ShellWord is s as one shell word: bare when every character is literal, else single-quoted with
-// each `'` closed, escaped and reopened.
-func ShellWord(s string) string {
-	if s != "" && !shellUnsafe.MatchString(s) {
-		return s
-	}
-	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
-}
-
-// Command is the command line a form prints for the person to run: prefix (the writer's
-// RerunPrefix), agent-secrets, then words, each a ShellWord, so running it signs in the same way.
-func Command(prefix string, words ...string) string {
-	quoted := make([]string, len(words))
-	for i, w := range words {
-		quoted[i] = ShellWord(w)
-	}
-	return prefix + "agent-secrets " + strings.Join(quoted, " ")
-}
 
 // CallDeadline bounds each store call a secret form makes, and so how long a create holds the
 // prompt or a signal waits on it. It is 60 s, Secret Manager's Go client's own default on each of

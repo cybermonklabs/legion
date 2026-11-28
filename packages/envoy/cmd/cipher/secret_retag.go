@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
+	"github.com/sjawhar/envoy/internal/shellword"
 )
 
 // githubOwnersCheck is the secretstore.TagCheck every tag write a secret form makes on the secret
@@ -34,8 +35,8 @@ func (s *secretSession) githubOwnersCheck(id string, held secretstore.HeldTags) 
 		name := policy.DisplayName(s.settings.SecretsPrefix, id)
 		return fmt.Errorf("%w, leaving type %q with github-owners %q, which the broker refuses; this retag's write landed beside another writer's, and nothing was restored. This retag read %s and found %s. Give that type its owners with `%s`, or drop the type with `%s`",
 			secretstore.ErrTagsChanged, secretType, owners, tagPairs(held.Tags), tagPairs(now),
-			secretstore.Command(s.backend.RerunPrefix(), "secret", "retag", name, "--type", secretType, "--github-owners", "LOGINS"),
-			secretstore.Command(s.backend.RerunPrefix(), "secret", "retag", name, "--type", policy.TagRemoved))
+			shellword.Command(s.backend.RerunPrefix(), "secret", "retag", name, "--type", secretType, "--github-owners", "LOGINS"),
+			shellword.Command(s.backend.RerunPrefix(), "secret", "retag", name, "--type", policy.TagRemoved))
 	}
 }
 

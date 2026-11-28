@@ -21,6 +21,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
+	"github.com/sjawhar/envoy/internal/shellword"
 )
 
 // createLabel is the label create sets on the secret it makes, to a value of its own
@@ -156,7 +157,7 @@ func (b *writer) deleteOutright(ctx context.Context, id, etag string) error {
 func (b *writer) gcloud(args ...string) string {
 	quoted := make([]string, len(args))
 	for i, arg := range args {
-		quoted[i] = secretstore.ShellWord(arg)
+		quoted[i] = shellword.Word(arg)
 	}
 	return fmt.Sprintf("`%sgcloud %s` (as %s)", b.gcloudPin(), strings.Join(quoted, " "), b.Identity())
 }
@@ -175,17 +176,17 @@ func (b *writer) gcloudPin() string {
 	case sourceChosenGcloud:
 		return b.RerunPrefix()
 	case sourceActiveGcloud:
-		return "CLOUDSDK_CORE_ACCOUNT=" + secretstore.ShellWord(b.gcloudAccount) + " "
+		return "CLOUDSDK_CORE_ACCOUNT=" + shellword.Word(b.gcloudAccount) + " "
 	case sourceCredentialsFile:
-		return "CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE=" + secretstore.ShellWord(b.credentialsFile) + " "
+		return "CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE=" + shellword.Word(b.credentialsFile) + " "
 	}
 	return ""
 }
 
 // agentSecrets is an agent-secrets command line for printing, with the sign-in prefix that makes
-// it sign in as this command did (RerunPrefix, secretstore.Command).
+// it sign in as this command did (RerunPrefix, shellword.Command).
 func (b *writer) agentSecrets(words ...string) string {
-	return secretstore.Command(b.RerunPrefix(), words...)
+	return shellword.Command(b.RerunPrefix(), words...)
 }
 
 // gcpNewSecret is the empty secret create made: name its whole resource name, secretID the id

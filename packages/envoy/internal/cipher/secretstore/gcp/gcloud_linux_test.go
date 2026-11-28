@@ -19,9 +19,9 @@ import (
 
 	"golang.org/x/oauth2"
 
-	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp/gcptest"
+	"github.com/sjawhar/envoy/internal/shellword"
 )
 
 // gcloudHeldDeadline is what these tests make the deadline on each store call
@@ -123,7 +123,7 @@ func TestGcloudThatExitsLeavingAChildTakesTheChildWithIt(t *testing.T) {
 	goAhead := filepath.Join(dir, "go")
 	// The stub waits for the go-ahead, and gives up when this test's process is gone, so a test
 	// that failed before its release leaves no stub behind.
-	wait := "while [ ! -e " + secretstore.ShellWord(goAhead) + " ]; do kill -0 " + strconv.Itoa(os.Getpid()) + " 2>/dev/null || exit 1; sleep 0.01; done\nexit 0"
+	wait := "while [ ! -e " + shellword.Word(goAhead) + " ]; do kill -0 " + strconv.Itoa(os.Getpid()) + " 2>/dev/null || exit 1; sleep 0.01; done\nexit 0"
 	gcloud, child := gcptest.GcloudStubIn(t, dir, wait)
 	release := func() {
 		if err := os.WriteFile(goAhead, nil, 0o600); err != nil {

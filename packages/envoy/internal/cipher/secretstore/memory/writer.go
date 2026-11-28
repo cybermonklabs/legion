@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
+	"github.com/sjawhar/envoy/internal/shellword"
 )
 
 // ErrDenied is the memory store's access denial: what a test's DenyNext answers, and what
@@ -460,7 +461,7 @@ func (c *create) name() string { return policy.DisplayName(c.w.prefix, c.id) }
 
 // show is the command that says what the store holds of the secret, in backquotes.
 func (c *create) show() string {
-	return "`" + secretstore.Command("", "secret", "show", c.name()) + "`"
+	return "`" + shellword.Command("", "secret", "show", c.name()) + "`"
 }
 
 // Discard has nothing to remove: Begin made nothing.

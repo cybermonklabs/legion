@@ -19,8 +19,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp/gcptest"
+	"github.com/sjawhar/envoy/internal/shellword"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -75,7 +75,7 @@ func TestGcloudSignInSignalHelper(t *testing.T) {
 		last = "exit 0"
 	}
 	if os.Getenv(gcloudExecs) != "" {
-		last = "echo $$ >" + secretstore.ShellWord(filepath.Join(filepath.Dir(pidFile), gcloudPidName)) + "\nexec sleep 3600"
+		last = "echo $$ >" + shellword.Word(filepath.Join(filepath.Dir(pidFile), gcloudPidName)) + "\nexec sleep 3600"
 	}
 	gcloud, child := gcptest.GcloudStubIn(t, filepath.Dir(pidFile), last)
 	if at != "" {

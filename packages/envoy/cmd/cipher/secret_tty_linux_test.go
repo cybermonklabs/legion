@@ -23,10 +23,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/shellword"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"golang.org/x/sys/unix"
 
-	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp/gcptest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -811,7 +811,7 @@ func TestPromptSignalHelper(t *testing.T) {
 func TestPromptCtrlCEndsTheProcessBySIGINT(t *testing.T) {
 	t.Parallel()
 	reset := []string{"env", "--default-signal=INT,TERM"}
-	helper := secretstore.ShellWord(os.Args[0]) + " -test.run=^TestPromptSignalHelper$"
+	helper := shellword.Word(os.Args[0]) + " -test.run=^TestPromptSignalHelper$"
 	for _, tc := range []struct {
 		name    string
 		command *exec.Cmd

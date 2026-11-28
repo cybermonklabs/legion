@@ -51,6 +51,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/googleidentity"
 	"github.com/sjawhar/envoy/internal/redact"
+	"github.com/sjawhar/envoy/internal/shellword"
 )
 
 // writerSettings are the broker's settings the writer reads: the prefix, this store's fields of
@@ -612,7 +613,7 @@ func (b *writer) ChooseAnother() string {
 }
 
 // RerunPrefix is the shell assignments a command line a form prints for running again
-// (secretstore.Command) needs to sign in as this one did, each shell-quoted, where a variable chose the
+// (shellword.Command) needs to sign in as this one did, each shell-quoted, where a variable chose the
 // source and may have been set for this one command: GOOGLE_APPLICATION_CREDENTIALS for the file
 // it named, as the absolute path of the file this sign-in read (credentialsFile), so the command
 // signs in with that same file in any shell and from any directory, and CLOUDSDK_ACTIVE_CONFIG_NAME
@@ -622,11 +623,11 @@ func (b *writer) RerunPrefix() string {
 	prefix := ""
 	switch b.source {
 	case sourceCredentialsFile:
-		prefix = "GOOGLE_APPLICATION_CREDENTIALS=" + secretstore.ShellWord(b.credentialsFile) + " "
+		prefix = "GOOGLE_APPLICATION_CREDENTIALS=" + shellword.Word(b.credentialsFile) + " "
 	case sourceChosenGcloud:
 		for _, name := range []string{"CLOUDSDK_ACTIVE_CONFIG_NAME", "CLOUDSDK_CORE_ACCOUNT"} {
 			if value := os.Getenv(name); value != "" {
-				prefix += name + "=" + secretstore.ShellWord(value) + " "
+				prefix += name + "=" + shellword.Word(value) + " "
 			}
 		}
 	}

@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp/gcptest"
+	"github.com/sjawhar/envoy/internal/shellword"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -739,7 +740,7 @@ func TestGCPSecretCreateRecoveryCommandsSignInAsTheCreateDid(t *testing.T) {
 		{"a key file", func(t *testing.T) {
 			gcptest.UseIdentity(t, "service_account", "robot@acme.iam.gserviceaccount.com")
 		}, func() (string, string) {
-			path := secretstore.ShellWord(os.Getenv("GOOGLE_APPLICATION_CREDENTIALS"))
+			path := shellword.Word(os.Getenv("GOOGLE_APPLICATION_CREDENTIALS"))
 			return "GOOGLE_APPLICATION_CREDENTIALS=" + path + " ", "CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE=" + path + " "
 		}},
 		{"a named gcloud login", func(t *testing.T) {

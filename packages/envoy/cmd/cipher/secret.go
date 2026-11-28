@@ -39,6 +39,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/backends"
 	"github.com/sjawhar/envoy/internal/cipherclient"
+	"github.com/sjawhar/envoy/internal/shellword"
 )
 
 type secretForm struct {
@@ -401,7 +402,7 @@ func (e promptControlByteError) name() string {
 // after deadline is refused the same way. At a terminal it prompts on stderr, once it holds the
 // terminal with echo off, naming deadline where there is one, and reads one line (readHidden),
 // as `gh secret set` does, so the value never shows on the screen; a value of more than one line
-// is refused there, naming pipeTo, the form's own command line (secretstore.Command) with the value piped
+// is refused there, naming pipeTo, the form's own command line (shellword.Command) with the value piped
 // in. Otherwise it reads all of secretStdin.
 //
 // Both arms then meet one tail: it refuses a value that is not valid UTF-8, whichever arm read
@@ -926,7 +927,7 @@ func rereadValue(s *secretSession, stdout, stderr io.Writer, form, name, secretT
 	}
 	fmt.Fprintf(stderr, "agent-secrets %s: the value of %s in %s stands, but %s serves %s as %s, not %s%s. Run `%s` to write the type again and ask it to reread %s, until that exits 0\n",
 		form, name, s.storeName(), s.src.brokerAt(), name, servedTypeName(s, r.Type), typeName(secretType), releases,
-		secretstore.Command(s.backend.RerunPrefix(), "secret", "retag", name, "--type", retag), name)
+		shellword.Command(s.backend.RerunPrefix(), "secret", "retag", name, "--type", retag), name)
 	return 1
 }
 
@@ -996,7 +997,7 @@ func typeTagHolds(s *secretSession, stderr io.Writer, form, name, secretType str
 		found = tagNone
 	}
 	fmt.Fprintf(stderr, "agent-secrets %s: the write to %s stands, but %s's type tag there is %s, not %s. Run `%s` to write the type again, until that exits 0\n",
-		form, s.storeName(), name, found, secretType, secretstore.Command(s.backend.RerunPrefix(), "secret", "retag", name, "--type", secretType))
+		form, s.storeName(), name, found, secretType, shellword.Command(s.backend.RerunPrefix(), "secret", "retag", name, "--type", secretType))
 	return false
 }
 
@@ -1010,7 +1011,7 @@ func sayUnchecked(s *secretSession, stderr io.Writer, form, name, secretType str
 	if secretType != "" {
 		fmt.Fprintf(stderr, "agent-secrets %s: %s carries the type tag %s in %s, but whether %s serves it as %s was not checked (%v), so this exit 0 says only that the store holds the tag. Store no key or login in %s until `%s`, run where this command has a broker identity (`%s`), prints `broker: serving %s from … (type %s)`\n",
 			form, name, secretType, s.storeName(), s.src.brokerAt(), secretType, unsigned, name,
-			secretstore.Command(s.backend.RerunPrefix(), "secret", "retag", name, "--type", secretType), cipherclient.SignInCommand, name, secretType)
+			shellword.Command(s.backend.RerunPrefix(), "secret", "retag", name, "--type", secretType), cipherclient.SignInCommand, name, secretType)
 		return
 	}
 	route := s.broker.baseURL.Call(s.broker.route("/v1/secrets/" + name + "/reread"))
@@ -1069,7 +1070,7 @@ func rereadCommand(name string) string {
 // secretShowCommand is the `secret show` that reads name's tags and versions under the sign-in
 // this session used: the command every line names that sends a person to read what a write left.
 func secretShowCommand(s *secretSession, name string) string {
-	return secretstore.Command(s.backend.RerunPrefix(), "secret", "show", name)
+	return shellword.Command(s.backend.RerunPrefix(), "secret", "show", name)
 }
 
 // secretView is what list and show print of one secret: never its value.
@@ -1456,7 +1457,7 @@ func cmdSecretCreate(args []string, stdout, stderr io.Writer) int {
 	// created the empty secret but before its answer reaches the form.
 	pending := &pendingCreate{s: s, form: form, name: name, secretType: policy.TypeFromTags(tags), owner: ownerValue, tier: *tier, stdout: stdout, stderr: stderr, created: s.backend.PrepareCreate(s.id(slug), tags)}
 	return runCreate(pending, func(deadline time.Time) (string, error) {
-		value, err := readSecretValue(name, secretstore.Command(s.backend.RerunPrefix(), command...), deadline, stderr)
+		value, err := readSecretValue(name, shellword.Command(s.backend.RerunPrefix(), command...), deadline, stderr)
 		if err == nil && policy.ValidType(f.Type) {
 			err = checkValueFor(f.Type, value)
 		}
@@ -1501,7 +1502,7 @@ func cmdSecretSet(args []string, stdout, stderr io.Writer) int {
 	if err := s.requireTypeTag(name, secretType); err != nil {
 		return secretFailIn(stderr, form, s, err)
 	}
-	value, err := readSecretValue(name, secretstore.Command(s.backend.RerunPrefix(), "secret", "set", name), time.Time{}, stderr)
+	value, err := readSecretValue(name, shellword.Command(s.backend.RerunPrefix(), "secret", "set", name), time.Time{}, stderr)
 	if err == nil && secretType != "" {
 		err = checkValueFor(secretType, value)
 	}

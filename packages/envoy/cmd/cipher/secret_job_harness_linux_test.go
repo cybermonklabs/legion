@@ -21,9 +21,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/shellword"
 	"golang.org/x/sys/unix"
-
-	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 )
 
 // promptShell gives the prompt a parent interactive shell in the same session, so
@@ -114,7 +113,7 @@ func (s *promptShell) send(text string) {
 func (s *promptShell) holdReads() (release func()) {
 	s.t.Helper()
 	file := filepath.Join(s.t.TempDir(), "release")
-	s.env += "AGENT_SECRETS_JOB_HOLD_READS=" + secretstore.ShellWord(file) + " "
+	s.env += "AGENT_SECRETS_JOB_HOLD_READS=" + shellword.Word(file) + " "
 	return func() {
 		s.t.Helper()
 		if err := os.WriteFile(file, nil, 0o600); err != nil {
@@ -225,13 +224,13 @@ func (s *promptShell) start(wrapper bool, background bool) {
 		reference = "AGENT_SECRETS_JOB_REFERENCE=" + s.foregroundState() + " "
 	}
 	// The helper's deadline is read after the probe above, so the probe's time is not in it.
-	command := reference + s.env + "AGENT_SECRETS_JOB_HELPER=1 " + secretstore.ShellWord(os.Args[0]) + " -test.run='^TestPromptJobHelper$'" + helperTimeout(s.t)
+	command := reference + s.env + "AGENT_SECRETS_JOB_HELPER=1 " + shellword.Word(os.Args[0]) + " -test.run='^TestPromptJobHelper$'" + helperTimeout(s.t)
 	if wrapper {
 		ignores := s.wrapperIgnores
 		if ignores == "" {
 			ignores = "TSTP"
 		}
-		command = "bash -c " + secretstore.ShellWord("trap '' "+ignores+"; "+command+"; echo WRAPPER_DONE")
+		command = "bash -c " + shellword.Word("trap '' "+ignores+"; "+command+"; echo WRAPPER_DONE")
 	}
 	if background {
 		command += " &"
@@ -267,7 +266,7 @@ func (s *promptShell) start(wrapper bool, background bool) {
 func (s *promptShell) foregroundState() string {
 	s.t.Helper()
 	s.reset()
-	probe := "AGENT_SECRETS_JOB_HELPER=1 AGENT_SECRETS_JOB_PROBE=1 " + secretstore.ShellWord(os.Args[0]) + " -test.run='^TestPromptJobHelper$'"
+	probe := "AGENT_SECRETS_JOB_HELPER=1 AGENT_SECRETS_JOB_PROBE=1 " + shellword.Word(os.Args[0]) + " -test.run='^TestPromptJobHelper$'"
 	s.typed = append(s.typed, probe)
 	s.send(probe + "\r")
 	s.wait("FOREGROUND_STATE=")
