@@ -93,17 +93,22 @@ func (Backend) OpenWriter(ctx context.Context, s secretstore.Settings, _ secrets
 }
 
 // HelpRows are the AWS variables of the CLI's environment table.
-func (Backend) HelpRows() string {
-	return `  AWS_PROFILE                the AWS profile the secret forms sign in with, against a broker on
-                             AWS; access keys in AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY, and
-                             AWS_WEB_IDENTITY_TOKEN_FILE, outrank it, as in the AWS CLI, and
-                             without it the AWS SDK's default credential chain signs in; every
-                             secret form needs a sign-in in the broker's account, and the
-                             store's IAM decides what it may do there
-  AWS_DEFAULT_PROFILE        the AWS profile the secret forms sign in with where AWS_PROFILE is
-                             unset; a profile either names that the AWS config does not hold
-                             stops the command
-`
+func (Backend) HelpRows() []secretstore.HelpRow {
+	return []secretstore.HelpRow{
+		{Variable: "AWS_PROFILE", Lines: []string{
+			"the AWS profile the secret forms sign in with, against a broker on",
+			"AWS; access keys in AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY, and",
+			"AWS_WEB_IDENTITY_TOKEN_FILE, outrank it, as in the AWS CLI, and",
+			"without it the AWS SDK's default credential chain signs in; every",
+			"secret form needs a sign-in in the broker's account, and the",
+			"store's IAM decides what it may do there",
+		}},
+		{Variable: "AWS_DEFAULT_PROFILE", Lines: []string{
+			"the AWS profile the secret forms sign in with where AWS_PROFILE is",
+			"unset; a profile either names that the AWS config does not hold",
+			"stops the command",
+		}},
+	}
 }
 
 // ProfileHint is the AWS clause of the CLI's --profile refusal.

@@ -89,19 +89,26 @@ func (Backend) OpenWriter(ctx context.Context, s secretstore.Settings, opts secr
 }
 
 // HelpRows are the Google variables of the CLI's environment table.
-func (Backend) HelpRows() string {
-	return `  CLOUDSDK_AUTH_ACCESS_TOKEN a Google access token the secret forms sign in with against a broker
-                             on Google Cloud; it outranks every other Google source
-  GOOGLE_APPLICATION_CREDENTIALS
-                             a Google credentials file the secret forms sign in with where no
-                             token is lent; it outranks the gcloud variables below
-  CLOUDSDK_ACTIVE_CONFIG_NAME
-                             the gcloud configuration whose login the secret forms sign in with,
-                             before the well-known credentials file, the active gcloud account
-                             and the metadata server
-  CLOUDSDK_CORE_ACCOUNT      the gcloud login the secret forms sign in with, at the same place in
-                             that order; the store's IAM decides what each may do
-`
+func (Backend) HelpRows() []secretstore.HelpRow {
+	return []secretstore.HelpRow{
+		{Variable: "CLOUDSDK_AUTH_ACCESS_TOKEN", Lines: []string{
+			"a Google access token the secret forms sign in with against a broker",
+			"on Google Cloud; it outranks every other Google source",
+		}},
+		{Variable: "GOOGLE_APPLICATION_CREDENTIALS", Lines: []string{
+			"a Google credentials file the secret forms sign in with where no",
+			"token is lent; it outranks the gcloud variables below",
+		}},
+		{Variable: "CLOUDSDK_ACTIVE_CONFIG_NAME", Lines: []string{
+			"the gcloud configuration whose login the secret forms sign in with,",
+			"before the well-known credentials file, the active gcloud account",
+			"and the metadata server",
+		}},
+		{Variable: "CLOUDSDK_CORE_ACCOUNT", Lines: []string{
+			"the gcloud login the secret forms sign in with, at the same place in",
+			"that order; the store's IAM decides what each may do",
+		}},
+	}
 }
 
 // ProfileHint is the Google Cloud clause of the CLI's --profile refusal.

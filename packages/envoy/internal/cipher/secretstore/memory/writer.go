@@ -94,7 +94,7 @@ func (Backend) Place(s secretstore.Settings) string {
 }
 
 // HelpRows is none: the memory store reads no environment variable of the CLI's.
-func (Backend) HelpRows() string { return "" }
+func (Backend) HelpRows() []secretstore.HelpRow { return nil }
 
 // ProfileHint is none: the memory store signs in nobody, so it has no clause of the --profile
 // refusal.

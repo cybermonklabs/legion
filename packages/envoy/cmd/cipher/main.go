@@ -109,6 +109,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/backends"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/redact"
@@ -335,9 +336,34 @@ func usage() string {
 func storeHelpRows() string {
 	var b strings.Builder
 	for _, backend := range backends.All() {
-		b.WriteString(backend.HelpRows())
+		for _, row := range backend.HelpRows() {
+			writeHelpRow(&b, row)
+		}
 	}
 	return b.String()
+}
+
+// helpColumn is where the environment table's descriptions start: two spaces, then the variable
+// padded to 27 columns.
+const helpColumn = 29
+
+// writeHelpRow writes row as a line of usage's environment table: two spaces and the variable, its
+// first description line at helpColumn on the same line where the variable leaves a space before
+// it, else on a line of its own, and each further line indented to helpColumn.
+func writeHelpRow(b *strings.Builder, row secretstore.HelpRow) {
+	indent := strings.Repeat(" ", helpColumn)
+	lines := row.Lines
+	if len(lines) == 0 {
+		lines = []string{""}
+	}
+	if len(row.Variable) < helpColumn-2 {
+		fmt.Fprintf(b, "  %-*s%s\n", helpColumn-2, row.Variable, lines[0])
+	} else {
+		fmt.Fprintf(b, "  %s\n%s%s\n", row.Variable, indent, lines[0])
+	}
+	for _, line := range lines[1:] {
+		fmt.Fprintf(b, "%s%s\n", indent, line)
+	}
 }
 
 func lookupCommand(name string) command {
