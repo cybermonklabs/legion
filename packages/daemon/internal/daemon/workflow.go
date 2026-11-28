@@ -3266,7 +3266,8 @@ func (w *workflowRuntime) closeNATS() {
 // before it is ready, while the store is still open, then closes the workflow's connections
 // (closeNATS) and ends every token_command its token manager still runs (appauth.Manager.Close),
 // waiting for each to exit, so a command waiting on a person's approval does not outlive the
-// daemon. Each of run's returns calls it before it closes the store.
+// daemon. Each return of run before it takes the boot over (takeBoot) calls it before it closes
+// the store.
 func (w *workflowRuntime) stop() {
 	if w == nil {
 		return

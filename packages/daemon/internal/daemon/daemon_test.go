@@ -723,9 +723,11 @@ func TestRunRecordsNoBootWhenItCannotTakeItsPort(t *testing.T) {
 // serves stamps its own at its stop: a row with no end is a boot that never shut down. The boots
 // that return early here find their port another listener's, or a Dispatch that answers the
 // reconcile's listing of issues with a body that is not JSON, which the reconcile refuses, or the
-// stop while the reconcile lists, which ends the boot cleanly. The state of a boot that serves gives
-// the moment it became ready as `daemon.startedAt`, after that listing, while its daemon_boot row
-// keeps the moment the boot recorded itself, before it.
+// same answer to the backfill's listing for a record with no repository, which refuses the boot
+// inside openWorkflow, after its record, or the stop while the reconcile lists, which ends the
+// boot cleanly. The state of a boot that serves gives the moment it became ready as
+// `daemon.startedAt`, after that listing, while its daemon_boot row keeps the moment the boot
+// recorded itself, before it.
 func TestAWorkflowBootStampsTheBootItRecordedWhereverItReturns(t *testing.T) {
 	t.Parallel()
 	// board is a Dispatch that answers the calls every boot makes (servedBootCall), and the boot's
@@ -762,12 +764,22 @@ func TestAWorkflowBootStampsTheBootItRecordedWhereverItReturns(t *testing.T) {
 		list func(stop context.CancelFunc) http.HandlerFunc
 		// takenPort leaves the daemon to bind its port itself, which another listener holds.
 		takenPort bool
+		// unfilled records an issue with no repository before the boot, which the boot's backfill
+		// lists Dispatch's issues to fill (fillRepositories) inside openWorkflow, after its record.
+		unfilled bool
 		// refusal is what run's error says, and "" a clean stop.
 		refusal string
 	}{
 		{name: "its port is another listener's", takenPort: true, refusal: "listen on ",
 			list: func(context.CancelFunc) http.HandlerFunc { return noIssues }},
 		{name: "its reconcile refuses Dispatch's listing", refusal: "list Dispatch issues for admission",
+			list: func(context.CancelFunc) http.HandlerFunc {
+				return func(w http.ResponseWriter, _ *http.Request) {
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = io.WriteString(w, "not json")
+				}
+			}},
+		{name: "its backfill refuses Dispatch's listing", unfilled: true, refusal: "list Dispatch issues to fill the records with no repository",
 			list: func(context.CancelFunc) http.HandlerFunc {
 				return func(w http.ResponseWriter, _ *http.Request) {
 					w.Header().Set("Content-Type", "application/json")
@@ -794,6 +806,21 @@ func TestAWorkflowBootStampsTheBootItRecordedWhereverItReturns(t *testing.T) {
 			o := daemonOverrides(t)
 			if tc.takenPort {
 				o.listen = nil
+			}
+			if tc.unfilled {
+				// The record store writes no record without its repository, so the row is emptied
+				// once written, as the migration that added the columns left every earlier row.
+				key := cfg.Project + "-1"
+				recordBeforeBoot(t, cfg, doneOn(key, cfg.Project, "acme/widgets", "main"))
+				st, err := store.Open(context.Background(), cfg.PostgresDSN)
+				if err != nil {
+					t.Fatalf("open the store: %v", err)
+				}
+				_, err = st.Pool().Exec(context.Background(), "update issues set repo = '', default_branch = '', github_repo = '' where key = $1", key)
+				st.Close()
+				if err != nil {
+					t.Fatalf("empty the repository of %s: %v", key, err)
+				}
 			}
 
 			err := run(ctx, cfg, quietLogger(), o)

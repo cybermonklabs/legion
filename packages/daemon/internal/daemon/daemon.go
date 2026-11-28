@@ -381,9 +381,12 @@ func handed(listener net.Listener) func(network, address string) (net.Listener, 
 
 // bootBudget is a budget of bootTimeout for the boot's next steps, on ctx's values but not its
 // cancellation: the steps between the store's open and the daemon's readiness that wait on no
-// other service end on this bound rather than on the signal, so a signal that arrives once the
-// store is open still leaves a daemon without the workflow a recorded, stamped boot (Run), and the
-// steps after readiness end on the signal through starting, which run derives from it.
+// other service, except openWorkflow's, end on this bound rather than on the signal, so a signal
+// that arrives once the store is open still leaves a daemon without the workflow a recorded,
+// stamped boot (Run), and the steps after readiness end on the signal through starting, which run
+// derives from it. openWorkflow runs on ctx, outside this budget, and a daemon with the workflow
+// records its boot there (workflowRuntime.recordBoot, store.Store.RecordWorkflowBoot): a signal
+// during that record rolls it back, and run returns with no boot row.
 // The store's open itself runs on ctx and outside any budget (storeOpenRetry). It carries the
 // boot's hold mark (store.WithTransactionTracking), since the boot's steps run one after another
 // on it: a step that asks the pool for a connection while one of its own transactions holds one
@@ -552,8 +555,13 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	workflow, err := openWorkflow(ctx, cfg, st, plan.project, dispatchTransport, plan.hookPrompts, plan.repositories, plan.installed, log, o.workflowTokens, o.githubAPI, wakePacer, plan.clock.Now, o.experimentSource, o.appCalls)
 	if err != nil {
 		st.Close()
+		// openWorkflow runs on ctx, so a stop ends whichever of its steps is under way: the Apps'
+		// logins and key proof; the boot's record, which the stop rolls back, leaving no row; or,
+		// after the record, the repository backfill and the publications and seeds it queues,
+		// where the stop leaves the boot's row, which openWorkflow stamped as it returned
+		// (stampRecordedBoot).
 		if ctx.Err() != nil {
-			log.Info("legion daemon stopped before it proved its GitHub Apps' keys", "project", cfg.Project)
+			log.Info("legion daemon stopped while it opened its workflow (its GitHub Apps' logins and key proof, its boot's record, its repository backfill or the publications it queues)", "project", cfg.Project)
 			return nil
 		}
 		return err

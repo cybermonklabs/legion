@@ -265,15 +265,19 @@ that, so it stops well inside a pod's termination grace. It ends no agent: the n
 every pod or pane still running and relaunches each launch the stop cut short.
 
 A signal that comes before the daemon is ready ends the boot step under way only when that step
-is the plugin gate, which runs first, the GitHub Apps' logins read and key proof, the image probe,
-or the NATS and Dispatch readiness checks, and the daemon then stops. A daemon with the workflow
-(`dispatch_url` set) records its boot once its key proof has passed, before its image probe and
-its readiness checks, so a signal during those leaves a boot it stamps as it stops, which
-`daemon.boots` counts; a daemon without the workflow records no boot before it is ready. The
-cluster check, opening and migrating the store, building the runtime and recording the boot are
-not cut short: each runs to its end, with at most 30 seconds between one of the steps that end at
-the signal and the next, and the daemon stops at the next such step, or once it is ready, and
-stamps any boot it recorded.
+is the plugin gate, which runs first; under `dispatch_token_broker`, the trade of the daemon's
+Dispatch credential and Dispatch's reading of it; opening the store; the GitHub Apps' logins read
+and key proof; in a daemon with the workflow, the boot's record and, after it, the repository
+backfill and the publications and gate seeds the boot queues; the image probe; or the NATS and
+Dispatch readiness checks. The daemon then stops. A daemon with the workflow (`dispatch_url` set)
+records its boot once its key proof has passed, before its repository backfill, its image probe
+and its readiness checks: a signal during the record leaves no boot, and a signal after it, during
+the backfill, the queued publications and seeds, the probe or the checks, leaves a boot it stamps
+as it stops, which `daemon.boots` counts; a daemon without the workflow records no boot before it
+is ready. The cluster check, migrating the store, building the runtime and, for a daemon without
+the workflow, recording the boot are not cut short: each runs to its end, with at most 30 seconds
+between one of the steps that end at the signal and the next, and the daemon stops at the next such
+step, or once it is ready, and stamps any boot it recorded.
 
 - **`legion daemon stopped draining the API`.** A request was still in flight after those 8
   seconds. The daemon cut it short, the caller got an error, and the next boot takes its claim up;
