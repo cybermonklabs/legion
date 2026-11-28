@@ -2,6 +2,7 @@ package config
 
 import (
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -66,9 +67,11 @@ type fakeToken struct {
 // fakeTokens are the tokens the tests of a refusal's text paste where a word, a name or a path
 // goes: a 32-hex API key that starts with a letter, a short lower-case base36 token and a 40-hex
 // token, each of lower case, and a `ghp_` token of 36 base62 characters, a 40-character base64
-// token and an `sk-ant-api03-` token, each of mixed case. Each prefix is joined at run time, as
-// cmd/legion's ghFakeToken is, so the source holds no literal of a credential's shape for a leak
-// check to stop.
+// token, an `sk-ant-api03-` token and a `glpat-` token of 20 characters, each of mixed case. The
+// `glpat-` token, 26 characters of [A-Za-z0-9-], is the one of mixed case an owner takes
+// (repositoryShape, 39 characters at most), and its run of letters and digits shows only in lower
+// case (tokenShapedInAnyCase). Each prefix is joined at run time, as cmd/legion's ghFakeToken is,
+// so the source holds no literal of a credential's shape for a leak check to stop.
 func fakeTokens() []fakeToken {
 	return []fakeToken{
 		{shape: "32-hex", text: "deadbeefcafe0123456789abcdef0123"},
@@ -77,6 +80,7 @@ func fakeTokens() []fakeToken {
 		{shape: "ghp", text: "ghp" + "_" + "FAKE0tokenONLY1forTHE2configTESTS3xZ", mixed: true},
 		{shape: "base64", text: "FAKEsecretKEY/forTHE+configTESTS/onlyAB1", mixed: true},
 		{shape: "sk-ant", text: "sk-ant" + "-api03-" + strings.Repeat("Fake0Key_For0Config-Tests0Only-", 3) + "AA", mixed: true},
+		{shape: "glpat", text: "glpat" + "-" + "FAKE0token1ONLYxTEST", mixed: true},
 	}
 }
 
@@ -95,15 +99,15 @@ func holdsNoPiece(t *testing.T, err error, token string) {
 // 32-hex API key that starts with a letter, and a short lower-case base36 token; each reader
 // refuses them for holding a token's run (tokenShaped). The others fall outside the grammar and
 // hold no such run, so the grammar check is the only guard against them: a `ghp_` token of 36
-// base62 characters, a 40-character base64 token and an `sk-ant-api03-` token, each of mixed case,
-// and a 40-hex token, which is longer than the grammar's 32 characters. Every reader of a role's
-// name or a type is tried: the three role-keyed settings, a role `roles` defines, a role's type,
-// `role_types`, a hook's `roles`, a project's `default_steps`, an experiment's `roles`, and a
-// project's `production_check`, which takes the tester's name or `off` and names another word only
-// when it has a key's shape (keyShape). A `default_steps` entry is judged before it is parsed as a
-// step, so an entry no step's grammar takes (a 32-hex key that starts with a digit, or a role and a
-// token in one entry) is named by its number too. The control is a role of the grammar that no
-// token is (`ghost`), named as written by the check across keys.
+// base62 characters, a 40-character base64 token, an `sk-ant-api03-` token and a `glpat-` token,
+// each of mixed case, and a 40-hex token, which is longer than the grammar's 32 characters. Every
+// reader of a role's name or a type is tried: the three role-keyed settings, a role `roles`
+// defines, a role's type, `role_types`, a hook's `roles`, a project's `default_steps`, an
+// experiment's `roles`, and a project's `production_check`, which takes the tester's name or `off`
+// and names another word only when it has a key's shape (keyShape). A `default_steps` entry is
+// judged before it is parsed as a step, so an entry no step's grammar takes (a 32-hex key that
+// starts with a digit, or a role and a token in one entry) is named by its number too. The control
+// is a role of the grammar that no token is (`ghost`), named as written by the check across keys.
 //
 // It reads the refusal's text for each 8-character piece of the token, not whether a guard ran or
 // which error was returned. The leak this test exists for was a guard that ran, on a path the
@@ -186,16 +190,21 @@ func TestATokenThatFitsTheRoleGrammarIsNeverPrinted(t *testing.T) {
 // exchange_audience that is the audience itself, named only where it has an audience's shape, a
 // Workload Identity pool's among them only where the project before `.svc.id.goog` is a project
 // id's, and a session database writer audience's only where its pool id and provider id hold no
-// token's run, as a writer audience that a broker's token carries too is; a word that is no move of
-// a hook's `moves`, a name two hooks or two volumes carry, a mount's volume and a label named
-// twice, each by its place; and a path that fits no grammar of its key (an overlay, an
-// `instructions`, an NFS export, a mount path, a role's `prompt_file`), never named. A key whose
+// token's run, as a writer audience that a broker's token carries too is, and a broker audience
+// that is the metadata's workload_pool, named only where the pool has an audience's shape; a word
+// that is no move of a hook's `moves`, a name two hooks or two volumes carry, a mount's volume and
+// a label named twice, each by its place; and a path that fits no grammar of its key (an overlay,
+// an `instructions`, an NFS export, a mount path, a role's `prompt_file`), never named. A key whose
 // grammar takes a lower-case token as a name (a variant's name, a bucket, a ServiceAccount, a
 // claim) is tried with the tokens of mixed case alone, which that grammar refuses; a row whose
-// token stands where the reader takes a repository's name, an owner, a watched workflow's file or
-// a writer audience's id is tried with the tokens that place takes, of mixed case among them where
-// it takes capitals, since any other is refused as no such value first, as the rows of
-// parseRepository and of a watched workflow's form show.
+// token stands where the reader takes a repository's name, an owner, a watched workflow's file, a
+// writer audience's id or a Workload Identity pool's project is tried with the tokens that place
+// takes (takes), of mixed case among them where it takes capitals, since any other is refused as
+// no such value first, as the rows of parseRepository, of a watched workflow's form and of a
+// metadata workload pool show. A repository's name, an owner and a workflow's file each take a
+// token of mixed case whose token's run shows only in lower case (for an owner, the `glpat-` token
+// alone), so each such row tries the case tokenShapedInAnyCase guards; the test fails where none
+// does.
 //
 // It reads the refusal's text for each 8-character piece of the token, as its sibling does.
 func TestATokenWhereAWordANameOrAPathGoesIsNeverPrinted(t *testing.T) {
@@ -206,10 +215,22 @@ func TestATokenWhereAWordANameOrAPathGoesIsNeverPrinted(t *testing.T) {
 	pod := func(lines string) string { return kubernetesFile + "    pod:\n" + lines }
 	// asName, asOwner and asFile are the tokens GitHub serves as a repository's name and as an
 	// owner, and a watched workflow takes as its file; asWriterID the tokens a writer audience
-	// takes as its pool id and its provider id (ompsessions.ValidWriterAudience).
+	// takes as its pool id and its provider id (ompsessions.ValidWriterAudience); asPool the
+	// tokens metadata.workload_pool takes before `.svc.id.goog` (workloadPool).
 	asName := ghrepo.IsName
 	asOwner := func(token string) bool { return repositoryShape.MatchString(token + "/a") }
 	asFile := func(token string) bool { return workflowFilePattern.MatchString(token + ".yaml") }
+	asPool := func(token string) bool { return workloadPool.MatchString(token + ".svc.id.goog") }
+	// Some token of mixed case whose token's run shows only in lower case fits each place below,
+	// so its rows try what tokenShapedInAnyCase guards. The check reads the lower case itself, so
+	// a tokenShapedInAnyCase that stopped reading it fails those rows, not this check.
+	for place, takes := range map[string]func(string) bool{"a repository's name": asName, "an owner": asOwner, "a workflow's file": asFile} {
+		if !slices.ContainsFunc(fakeTokens(), func(token fakeToken) bool {
+			return token.mixed && takes(token.text) && !tokenShaped(token.text) && tokenShaped(strings.ToLower(token.text))
+		}) {
+			t.Fatalf("no token of mixed case whose token's run shows only in lower case fits %s, so no row tries one there", place)
+		}
+	}
 	writerAudience := func(pool, provider string) string {
 		return "//iam.googleapis.com/projects/123456789012/locations/global/workloadIdentityPools/" + pool + "/providers/" + provider
 	}
@@ -234,8 +255,8 @@ func TestATokenWhereAWordANameOrAPathGoesIsNeverPrinted(t *testing.T) {
 			// takes a lower-case token.
 			mixedOnly bool
 			// takes, where set, holds the tokens the row is tried with: the row's token stands
-			// where the reader takes a repository's name, an owner or a file (asName, asOwner,
-			// asFile).
+			// where the reader takes a repository's name, an owner, a file, a writer audience's id
+			// or a Workload Identity pool's project (asName, asOwner, asFile, asWriterID, asPool).
 			takes func(token string) bool
 		}{
 			"a hook's moves": {body: hooks("{name: nudge, on: work_back, every: 1, roles: [implementer], moves: [" + token.text + "], prompt: Look again.}"),
@@ -337,6 +358,10 @@ func TestATokenWhereAWordANameOrAPathGoesIsNeverPrinted(t *testing.T) {
 				place: "runtime.kubernetes.sandbox.canary_issues entry 1 ", kubernetes: true},
 			"a metadata workload pool": {body: kubernetesFile + "    sandbox:\n      microvm:\n" + metadataLines(token.text, testIdentityProvider),
 				place: "runtime.kubernetes.sandbox.microvm.metadata.workload_pool must be ", kubernetes: true},
+			"a broker audience that is the metadata's workload pool": {body: kubernetesFile + "    agent_secrets:\n      url: https://secrets.internal.example\n" + agentSecretsTokenFile +
+				"      audience: " + token.text + ".svc.id.goog\n    sandbox:\n      type: microvm\n      microvm:\n        compute_class: example-microvm\n" +
+				metadataLines(token.text+".svc.id.goog", testIdentityProvider),
+				place: "runtime.kubernetes.agent_secrets.audience must differ from runtime.kubernetes.sandbox.microvm.metadata.workload_pool (the two are one value)", kubernetes: true, takes: asPool},
 			"agent_secrets.url": {body: kubernetesFile + "    agent_secrets:\n      url: http://" + token.text + "\n" + agentSecretsTokenFile,
 				place: "runtime.kubernetes.agent_secrets.url must ", kubernetes: true},
 			"agent_secrets' audience twice": {body: kubernetesFile + "    agent_secrets:\n      url: https://secrets.internal.example\n" + agentSecretsTokenFile +
