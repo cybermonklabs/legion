@@ -4,6 +4,9 @@ package api
 // oldest first, in productionChecks. The singular check still shows the newest open one.
 // closeWait.productionChecks shows each production check that holds the issue's close.
 // Older callers keep the singular fields and do not receive either list.
+// In verifying, handoff/complete returns 409 CHECK_LOOK_NOT_SERVED if the claim serves a look
+// and the request names neither checkOpenedAt nor a commit. It records nothing. A merger's
+// phase completion carries a commit and still takes the phase completion path.
 const productionChecksContract = 20261128205853
 
 func init() {

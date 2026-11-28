@@ -547,10 +547,10 @@ func (e *Engine) resultChanged(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 }
 
 // lookAfterNotRun opens one more look when a result is recorded for a Verification check
-// without a pass in the newest read. It prefers the production check of the result's exact
-// merge in this generation. A result at a later build commit or a pull request head may not
-// name a merge directly. In that case each check of this generation that closed not_run can
-// take one more look, including the newest merge's check as in the single-check release.
+// without a pass in the newest read. A result at a merge commit of the current generation
+// selects only that merge's check. A result at any other commit selects every check of the
+// current generation that closed not_run. This includes results recorded at a later build
+// commit or a pull request's final head.
 // No timer or deploy opens such a look. The check opens in place, with Last set and the look
 // counted on. Earlier rows and reports remain fenced by OpenedAt and look number. RelookSeq
 // records the event per check so a redelivery cannot reopen it again.

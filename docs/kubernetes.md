@@ -2376,9 +2376,12 @@ its step 4 is not needed, since every issue Sandbox is deleted here.
 
 `POST /legion/v1/handoff/complete` reports a production check's look only when the request names `checkOpenedAt` (the tool's `check_opened_at`), the check's opening time.
 The look task gives that time in RFC3339 with its stored microseconds.
-State, the caller's role and whether a phase task is pending do not decide which call it is.
-Without the field the request completes a phase.
-A done issue refuses that phase call with `CHECK_LOOK_NOT_SERVED` and names the missing field; it records nothing.
+The opening time in the request selects the check report path.
+Without the opening time, the request takes the phase completion path unless the daemon refuses it first.
+The daemon refuses a request without the opening time in `done` with `CHECK_LOOK_NOT_SERVED`.
+In `verifying`, it returns the same refusal if the claim serves a look and the request names neither the opening nor a commit.
+A merger's phase completion in `verifying` can still be owed and carries a commit.
+Neither refusal records anything.
 With the field the route first refuses a missing, closed or different check (`CHECK_NOT_OPEN`), then another role (`CHECK_ROLE_MISMATCH`), then a look the claim has not served (`CHECK_LOOK_NOT_SERVED`), before it applies any fact.
 A served look stays on the claim through phase tasks until another look replaces it, so its report can arrive after a phase task was queued.
 The check route runs no phase effects.

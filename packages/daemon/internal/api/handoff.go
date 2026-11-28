@@ -187,7 +187,13 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		s.checkReport(w, r, grant, position.check, position.openCheckRole != "", c.ServingCheck(), req)
 		return
 	}
-	if issue.Phase == phase.Done || (issue.Phase == phase.Verifying && c.ServingCheck().Look > 0 && req.Commit == "") {
+	if issue.Phase == phase.Verifying && c.ServingCheck().Look > 0 && req.Commit == "" {
+		s.writeFailure(w, r, http.StatusConflict, "CHECK_LOOK_NOT_SERVED", fmt.Sprintf(
+			"This claim serves a look of %s's production check. A report on that look must name its check with checkOpenedAt (check_opened_at in the tool). Nothing was recorded.",
+			grant.Issue))
+		return
+	}
+	if issue.Phase == phase.Done {
 		whose := "it has no open production check, so there is nothing here for any role to report"
 		if position.openCheckRole != "" {
 			whose = fmt.Sprintf(
@@ -195,8 +201,8 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 				position.openCheckRole)
 		}
 		s.writeFailure(w, r, http.StatusConflict, "CHECK_LOOK_NOT_SERVED", fmt.Sprintf(
-			"%s is %s: no phase of it is open, and this completion names no check with checkOpenedAt. This completion reported on nothing and recorded nothing: %s.",
-			grant.Issue, issue.Phase, whose))
+			"%s is done: no phase of it is open, and this completion names no check with checkOpenedAt. This completion reported on nothing and recorded nothing: %s.",
+			grant.Issue, whose))
 		return
 	}
 	if (grant.Role == claim.RoleImplementer || grant.Role == claim.RoleMerger) && !s.requireFailureFields(w, r, field{"commit", req.Commit}) {

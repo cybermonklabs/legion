@@ -25,6 +25,7 @@ import {
   paneLatestHandoff,
   pathJj,
 } from "./handoff-record";
+import { legionToolDescription } from "./legion-phase-ops";
 
 const ISSUE = "LEGION-208";
 const STANDING = "c0de0000000000000000000000000000000000ff";
@@ -245,11 +246,12 @@ const PUSH_IT = "is not on legion/LEGION-208@origin: push it";
  * phase, so a finished role's is answered `409 HANDOFF_NOT_CURRENT_PHASE`, and so is every one
  * while no role works the issue's phase (admitted, awaiting_person, awaiting_children, held, and
  * integrating, which the Go daemon has no phase for). Three answers come first: the completion
- * route answers any completion of a done issue from a session working no look
- * `409 CHECK_LOOK_NOT_SERVED` (the `legion` tool never asks this module there), one of an issue it
- * does not record (`unrecorded`) `404 ISSUE_NOT_FOUND`, and the engine answers every architect's
- * `409 ACCEPTANCE_IS_SIGN_OFF`, since the architect accepts with sign_off. A row that sends
- * nothing makes no request.
+ * route refuses a request without a check opening in `done` with `409 CHECK_LOOK_NOT_SERVED`.
+ * The same refusal applies in `verifying` if a claim serves a look and sends neither an opening
+ * nor a commit. Those are unnamed look reports, not the `verifying` phase completions in this
+ * table that carry a commit. The route returns `404 ISSUE_NOT_FOUND` for an unrecorded issue.
+ * The engine refuses an architect's completion with `409 ACCEPTANCE_IS_SIGN_OFF`, since the
+ * architect accepts with sign_off. A row that sends nothing makes no request.
  */
 const COMPLETIONS: Readonly<Record<LegionRole, Readonly<Record<LegionPhase, CompletionRow>>>> = {
   planner: {
@@ -472,6 +474,17 @@ test("every role in every phase: a phase the issue has left runs no workspace ch
   }
   expect(rows).toBe(LEGION_ROLES.length * LEGION_PHASES.length);
   expect(wrong).toEqual([]);
+});
+
+// The Go route tests send these requests. Here the tool description must tell a caller
+// when the daemon refuses a completion that names neither a commit nor a check opening.
+test.each([
+  ["done", "In `done`, the daemon refuses a call without `check_opened_at`"],
+  ["verifying", "In `verifying`, it also refuses a call from a claim that serves a look if it names neither a check nor a commit"],
+])("the completion guidance names the unnamed look refusal in %s", (_phase, rule) => {
+  const description = legionToolDescription({ envoyPublish: "envoy_publish" });
+  expect(description).toContain(rule);
+  expect(description).toContain("CHECK_LOOK_NOT_SERVED");
 });
 
 /** What Dispatch holds of the implement phase the implementer left, in the two shapes the
