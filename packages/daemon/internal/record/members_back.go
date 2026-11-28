@@ -18,21 +18,26 @@ import (
 // dispatch://INFRA-4730; R20 and R21 of dispatch://INFRA-3320). The release before suspended a
 // root's whole tree when the root left Legion's work: the leave (workflow's beginLinger at main
 // 4e851eb1) queued a suspend of every claim of every issue of the tree, which its outbox ran as a
-// suspension by the daemon (supervise.SuspendedByDaemon). A return of the root brought its members
-// back only at the promotion that opened its tree again, and the root carried a mark until then
-// (issues.members_owed). This release keeps no tree: a root's leave stops only its own claims, and
-// its return resumes only its own phase (R20). So nothing would bring such a member back.
+// suspension by the daemon (supervise.SuspendedByDaemon). Once the tree's linger expired, its close
+// retired every one of those claims (workflow's lingerExpired at main 7e7fdfd8). A return of the
+// root brought its members back only at the promotion that opened its tree again, and the root
+// carried a mark until then (issues.members_owed). This release keeps no tree: a root's leave
+// stops only its own claims, and its return resumes only its own phase (R20). So nothing would
+// bring such a member back.
 //
 // ReadMembersBack is the one reading of them. The conversion's step that brings them back calls it
 // (the daemon's bringMembersBack), and so does `legion members-back`, which an operator runs on the
 // store of the release a project's daemon runs before the upgrade. That release may be as old as
 // legion-v22.16.2. So it reads only columns that legion-v22.16.2's schema holds: issues.key, tree,
 // project, phase, held_from, status, generation, linger_until and released_for_wait_at;
-// slots.issue; claims.project, issue, role, state and suspended_by; pull_requests.issue and state;
-// tree_lifecycles.project, tree, authority and cleanup_confirmed_at; handovers.issue; and
-// dispatch_claims.key and claimed_by. The one column it reads that is newer,
-// issues.members_owed, it reads only where the store holds it (membersOwedRead). The steps of the
-// conversion before it change none of these.
+// slots.issue; claims.project, issue, role, state, suspended_by, tree and tree_epoch;
+// pull_requests.issue and state; tree_lifecycles.project, tree, epoch, authority, cleanup_started
+// and cleanup_confirmed_at; handovers.issue; and dispatch_claims.key and claimed_by. The one column
+// it reads that is newer, issues.members_owed, it reads only where the store holds it
+// (membersOwedRead). The steps of the conversion before it change none of these, and the one that
+// reserves the issues of a tree cleanup reads this selection and leaves out each member it names
+// (the daemon's reserveIssuesOfTreeCleanups), so that member's own lifecycle is opened, not
+// reserved.
 
 // MemberBack is one member that the first boot brings back: its key, the phase its record stands
 // in, where it starts again, its tree's root as the release before stored it (issues.tree), and how
@@ -88,6 +93,15 @@ func ReadMembersBack(ctx context.Context, tx pgx.Tx, project string) ([]MemberBa
 //     already suspended before the source existed. A claim the operator suspended holds until the
 //     operator resumes it, and a claim the idle release suspended comes back at the next wake of
 //     its role;
+//   - or that claim is retired and bound to the epoch of the member's stored tree whose cleanup the
+//     release before reserved under the workflow's authority (backClaim.lingerClosed), confirmed or
+//     not. That release reserved such a cleanup at its linger's close alone: the expiry queued a
+//     tree_close of every role of every member of the tree, the first of which to run reserved the
+//     cleanup, each retired its claim, and the last confirmed it (lingerExpired and the outbox's
+//     reservedTreeClose at main 7e7fdfd8). Its re-admission of the root then started every role
+//     with a claim row (startMidPhaseMembers). A claim retired while its tree's cleanup has not
+//     started — by a stop, or by its issue's own close — and one the operator's close of its tree
+//     retired are not taken;
 //   - no hand-over of the release before is in flight for it: the conversion's next step decides
 //     such an issue (the daemon's convertHandOvers);
 //   - no person holds its Dispatch claim (PersonActor): Legion never resumes work another owner
@@ -112,7 +126,7 @@ func membersBack(world membersBackWorld) []MemberBack {
 			continue
 		}
 		held, ok := world.claims[roleOf{issue: member.key, role: role}]
-		if !ok || held.state != supervise.StateSuspended || (held.by != supervise.SuspendedByDaemon && held.by != supervise.SuspendedByUnknown) {
+		if !ok || !held.broughtBack() {
 			continue
 		}
 		members = append(members, MemberBack{Key: member.key, Phase: member.phase, Root: root.key, Left: world.treeLeft(root)})
@@ -183,10 +197,26 @@ type roleOf struct {
 	role  claim.Role
 }
 
-// backClaim is the part of a claim that membersBack reads.
+// backClaim is the part of a claim that membersBack reads. lingerClosed says that the claim is
+// bound to the epoch of its issue's stored tree whose cleanup the release before reserved under the
+// workflow's authority, its linger's close.
 type backClaim struct {
-	state supervise.ClaimState
-	by    supervise.SuspendSource
+	state        supervise.ClaimState
+	by           supervise.SuspendSource
+	lingerClosed bool
+}
+
+// broughtBack says whether the claim of a member's phase is one that its root's departure stopped
+// (membersBack): suspended by the daemon or by the unknown source, or retired by its tree's
+// linger close.
+func (c backClaim) broughtBack() bool {
+	switch c.state {
+	case supervise.StateSuspended:
+		return c.by == supervise.SuspendedByDaemon || c.by == supervise.SuspendedByUnknown
+	case supervise.StateRetired:
+		return c.lingerClosed
+	}
+	return false
 }
 
 // membersOwedRead is what readMembersBackWorld reads as a root's issues.members_owed. Where the
@@ -231,14 +261,19 @@ func readMembersBackWorld(ctx context.Context, tx pgx.Tx, project string) (membe
 	}); err != nil {
 		return membersBackWorld{}, err
 	}
-	rows, err = tx.Query(ctx, `select issue, role, state, suspended_by from claims where project = $1 and issue <> ''`, token)
+	rows, err = tx.Query(ctx, `select c.issue, c.role, c.state, c.suspended_by, exists (select 1 from tree_lifecycles l
+			join issues i on i.key = c.issue and i.tree = l.tree
+			where l.project = c.project and l.tree = c.tree and l.epoch = c.tree_epoch and l.authority = 'workflow' and l.cleanup_started)
+		from claims c where c.project = $1 and c.issue <> ''`, token)
 	if err != nil {
 		return membersBackWorld{}, err
 	}
 	if _, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (struct{}, error) {
 		var issue, role, state, by string
-		err := row.Scan(&issue, &role, &state, &by)
-		world.claims[roleOf{issue: issue, role: claim.Role(role)}] = backClaim{state: supervise.ClaimState(state), by: supervise.SuspendSource(by)}
+		var closed bool
+		err := row.Scan(&issue, &role, &state, &by, &closed)
+		world.claims[roleOf{issue: issue, role: claim.Role(role)}] = backClaim{state: supervise.ClaimState(state), by: supervise.SuspendSource(by),
+			lingerClosed: closed}
 		return struct{}{}, err
 	}); err != nil {
 		return membersBackWorld{}, err

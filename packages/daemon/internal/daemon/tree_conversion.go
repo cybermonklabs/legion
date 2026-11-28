@@ -29,13 +29,14 @@ import (
 // the project's own, since several projects' daemons can share one database.
 //
 // The order is the decision's, with the claims' marks (7) after its steps that read only the
-// store. The steps that read only the store (1 to 7) run right after the store migrates and before
-// anything decodes a queued row (convertStore, before openUncountedRuns), and before supervision
-// reads the claims: the release before queued its rows with no fence, which step 1 gives them.
-// Then the boot's reconcile reads the listing and fills the copy of Dispatch's issues in a
-// transaction of its own, runs the steps that read the listing or the copy (8 to 11) and the record
-// (12), and only then the first admission pass (convertListed). A boot whose conversion is finished
-// runs the reconcile's one transaction, as every later boot does.
+// store, and the issue lifecycles of the claims the release before runs (8) after those. The steps
+// that read only the store (1 to 8) run right after the store migrates and before anything decodes
+// a queued row (convertStore, before openUncountedRuns), and before supervision reads the claims:
+// the release before queued its rows with no fence, which step 1 gives them, and wrote its claims
+// with no issue epoch, which step 8 binds. Then the boot's reconcile reads the listing and fills the
+// copy of Dispatch's issues in a transaction of its own, runs the steps that read the listing or
+// the copy (9 to 12) and the record (13), and only then the first admission pass (convertListed). A
+// boot whose conversion is finished runs the reconcile's one transaction, as every later boot does.
 const (
 	// convertFences stamps the fence of each row the release before queued without one
 	// (record.StampReleaseBeforeFences).
@@ -50,8 +51,8 @@ const (
 	// (record.HoldIssuesOfOperatorTrees).
 	convertOperatorHolds
 	// convertReservations makes each tree cleanup still reserved the reservation of each issue of
-	// it whose hand-over is not still to decide, and queues what finishes each
-	// (reserveIssuesOfTreeCleanups).
+	// it whose hand-over is not still to decide and that convertMembersBack does not bring back,
+	// and queues what finishes each (reserveIssuesOfTreeCleanups).
 	convertReservations
 	// convertTreeDraws copies each tree's tree-unit draws onto its started issues
 	// (record.CarryTreeDraws).
@@ -59,8 +60,12 @@ const (
 	// convertClaimGates marks each claim whose issue holds its own gate as holding it
 	// (markClaimsOfGateHolders).
 	convertClaimGates
+	// convertIssueLifecycles opens the lifecycle of each issue whose claims the release before runs
+	// and binds those claims to it, and queues again the cleanup of each issue a rollback left
+	// reserved with nothing to finish it (openIssueLifecycles).
+	convertIssueLifecycles
 	// convertMembersBack brings back each member that its root's departure suspended under the
-	// release before (bringMembersBack).
+	// release before, or whose phase worker that release's linger close retired (bringMembersBack).
 	convertMembersBack
 	// convertHandOvers finishes each hand-over whose write landed and cancels the rest
 	// (convertHandOvers).
@@ -82,7 +87,7 @@ type conversionStep struct {
 	run  func(ctx context.Context, tx pgx.Tx) error
 }
 
-// storeConversionSteps are the steps that read only the store, 1 to 7, in order.
+// storeConversionSteps are the steps that read only the store, 1 to 8, in order.
 func (w *workflowRuntime) storeConversionSteps() []conversionStep {
 	return []conversionStep{
 		{convertFences, "fence the rows the release before queued", func(ctx context.Context, tx pgx.Tx) error {
@@ -112,14 +117,15 @@ func (w *workflowRuntime) storeConversionSteps() []conversionStep {
 			return err
 		}},
 		{convertClaimGates, "mark each claim whose issue holds its own gate", w.markClaimsOfGateHolders},
+		{convertIssueLifecycles, "open the lifecycle of each issue whose claims the release before runs", w.openIssueLifecycles},
 	}
 }
 
-// listedConversionSteps are the steps that read the listing and the copy it filled, 8 to 11, and
-// the record, 12, in order. listing is the boot's listing of the project, by key.
+// listedConversionSteps are the steps that read the listing and the copy it filled, 9 to 12, and
+// the record, 13, in order. listing is the boot's listing of the project, by key.
 func (w *workflowRuntime) listedConversionSteps(listing map[string]dispatch.IssueSummary) []conversionStep {
 	return []conversionStep{
-		{convertMembersBack, "bring back each member its root's departure suspended", w.bringMembersBack},
+		{convertMembersBack, "bring back each member its root's departure stopped", w.bringMembersBack},
 		{convertHandOvers, "finish or cancel each hand-over", func(ctx context.Context, tx pgx.Tx) error {
 			return w.convertHandOvers(ctx, tx, listing)
 		}},
@@ -155,7 +161,7 @@ func (w *workflowRuntime) readConversion(ctx context.Context) (record.TreeConver
 	return conversion, err
 }
 
-// convertStore runs the steps of the conversion that read only the store (1 to 7) that the record
+// convertStore runs the steps of the conversion that read only the store (1 to 8) that the record
 // does not hold yet, and leaves the runtime converting (w.converting) until the boot's reconcile
 // has run the rest (convertListed). A project whose conversion is finished runs nothing. run calls
 // it once the store has migrated and the workflow is open, before anything decodes a queued row.
@@ -175,7 +181,7 @@ func (w *workflowRuntime) convertStore(ctx context.Context) error {
 
 // convertListed is the boot's reconcile of a project whose conversion is not finished: the copy of
 // Dispatch's issues is filled from issues, the boot's listing, in a transaction of its own; the
-// steps that read the listing or the copy and the record run (8 to 12) where the record does not
+// steps that read the listing or the copy and the record run (9 to 13) where the record does not
 // hold them yet; and then the first admission pass, in a transaction of its own. A retry of the
 // reconcile reads the record again, so it runs no step twice. It answers the keys that pass
 // refused (admitListing).
@@ -260,11 +266,17 @@ func (w *workflowRuntime) runConversionStep(ctx context.Context, step conversion
 // reserveIssuesOfTreeCleanups is step 5: each tree cleanup the release before reserved and has not
 // confirmed becomes the reservation of each issue of that tree's lifecycle
 // (record.ReserveIssuesOfTreeCleanups), and what finishes each is queued
-// (queueReservedCleanups). An issue whose hand-over the release before would still apply once its
-// write landed (handOverStands) is left out, with its lifecycle opened: whether it carries on as a
-// root of its own is step 9's, which reads the listing, and that step reserves it where it does
-// not (convertHandOvers). A reservation would hold such an issue's start and every launch of its
-// claims until a cleanup that its next run fences out confirms, which none ever does.
+// (queueReservedCleanups). Two kinds of issue are left out, with their lifecycles opened instead,
+// since a reservation would hold the issue's start and every launch of its claims until a cleanup
+// confirms that nothing would ever confirm. One is an issue whose hand-over the release before
+// would still apply once its write landed (handOverStands): whether it carries on as a root of its
+// own is step 10's, which reads the listing, and that step reserves it where it does not
+// (convertHandOvers); a cleanup reserved now would be fenced out by its next run. The other is a
+// member that step 9 brings back (record.ReadMembersBack): one whose phase worker the release
+// before suspended at its root's departure and whose own tree_close had not run when that release
+// stopped, or one whose phase worker that close had already retired. The return raises its phase
+// entry, so the issue_close rows queued here would be of an earlier entry and close nothing, and
+// its cleanup would wait for ever on the claims the return starts again.
 func (w *workflowRuntime) reserveIssuesOfTreeCleanups(ctx context.Context, tx pgx.Tx) error {
 	handovers, err := record.ReleaseBeforeHandovers(ctx, tx, w.dispatchProject)
 	if err != nil {
@@ -287,6 +299,13 @@ func (w *workflowRuntime) reserveIssuesOfTreeCleanups(ctx context.Context, tx pg
 			undecided = append(undecided, issue.Key)
 		}
 	}
+	members, err := record.ReadMembersBack(ctx, tx, w.dispatchProject)
+	if err != nil {
+		return err
+	}
+	for _, member := range members {
+		undecided = append(undecided, member.Key)
+	}
 	reserved, err := record.ReserveIssuesOfTreeCleanups(ctx, tx, w.dispatchProject, undecided)
 	if err != nil {
 		return err
@@ -297,7 +316,7 @@ func (w *workflowRuntime) reserveIssuesOfTreeCleanups(ctx context.Context, tx pg
 
 // queueReservedCleanups queues what finishes each reservation the conversion made of an issue a
 // tree cleanup of the release before covered. That release finished such a cleanup through its
-// tree's close rows, which step 10 deletes, so for each issue the workflow reserved and records,
+// tree's close rows, which step 11 deletes, so for each issue the workflow reserved and records,
 // each claim of it that has not retired is closed (an issue_close row, which retires it with its
 // session kept, as the tree's close did) and its own cleanup is queued (an issue_suspend row, whose
 // executor finishes a reserved cleanup once every claim of the issue has retired: it deletes the
@@ -380,7 +399,7 @@ func (w *workflowRuntime) liveRoles(ctx context.Context, tx pgx.Tx, key string) 
 // It reads only the store because supervision reads every claim before the boot's reconcile runs
 // the steps that read the listing (openSupervision), and builds its machines from that reading: a
 // claim a later step marked would be built unmarked, and its first write would store it unmarked
-// again. So no claim of a root a landed hand-over makes, which step 9 marks as holding its own
+// again. So no claim of a root a landed hand-over makes, which step 10 marks as holding its own
 // gate, is marked here: its architect's claim is made by the start the first admission pass
 // queues for it (workflow.Engine.StartArchitect, from admit's promotion of a queued root), which
 // reads the gate on the Dispatch chain and writes the mark (the outbox's start, launchOf), and
@@ -391,22 +410,52 @@ func (w *workflowRuntime) markClaimsOfGateHolders(ctx context.Context, tx pgx.Tx
 	return err
 }
 
-// bringMembersBack is step 8 (item 46 of dispatch://INFRA-4730; R20 and R21 of
+// openIssueLifecycles is step 8: the lifecycle of each issue whose claims the release before
+// runs is opened, or opened at its next epoch where this release had reserved its cleanup, and
+// those claims bound to it (record.OpenIssueLifecyclesOfLiveClaims), as the migration of
+// 20261122154645 does at the upgrade; and the cleanup of each issue whose reservation this release
+// left with no row to finish it, which the release before ran as its own suspension, is queued
+// again (record.StrandedIssueCleanups, queueReservedCleanups), so the reservation confirms. On the
+// first boot the migration did the first, and step 5 queued what finishes each reservation it
+// made, so this writes nothing; it acts on a roll forward after a rollback, whose way back deleted
+// the record. It reads only the store, since supervision builds each claim's machine from the
+// claims it reads before the boot's reconcile, with the issue epoch each holds then.
+func (w *workflowRuntime) openIssueLifecycles(ctx context.Context, tx pgx.Tx) error {
+	opened, err := record.OpenIssueLifecyclesOfLiveClaims(ctx, tx, w.dispatchProject)
+	if err != nil {
+		return err
+	}
+	w.logConverted(ctx, "issue lifecycles opened", opened)
+	stranded, err := record.StrandedIssueCleanups(ctx, tx, w.dispatchProject)
+	if err != nil {
+		return err
+	}
+	w.logConverted(ctx, "issue cleanups queued again", int64(len(stranded)))
+	return w.queueReservedCleanups(ctx, tx, stranded)
+}
+
+// bringMembersBack is step 9 (item 46 of dispatch://INFRA-4730; R20 and R21 of
 // dispatch://INFRA-3320). Each member that its root's departure left suspended under the release
-// before (record.ReadMembersBack) comes back into Legion's work as a return brings back an issue a
-// stop left in its phase (workflow.Engine.ReturnToWork): it resumes the phase it stands in at a new
-// phase entry, with its generation and its sessions, and every other claim of it that has run
-// comes back too. No event brings the member back, so the return reads Dispatch as the record last
-// read it (recordedReading). The return judges R9 before it starts anything
+// before, or whose phase worker that release's linger close then retired (record.ReadMembersBack),
+// comes back into Legion's work as a return brings back an issue a stop left in its phase
+// (workflow.Engine.ReturnToWork): it resumes the phase it stands in at a new phase entry, with its
+// generation and its sessions, and every other claim of it that has run comes back too. No event
+// brings the member back, so the return reads Dispatch as the record last read it
+// (recordedReading). The return judges R9 before it starts anything
 // (workflow.Engine.ReturnMemberToWork): where an open Dispatch child of the member holds the start
 // of the phase it stands in, planning through accepting, it waits in awaiting_children holding
-// that start instead, and no claim of it starts, nor its step.
+// that start instead, and no claim of it starts, nor its step. Its lifecycle is opened first where
+// it has none (openMemberLifecycle), so the claims the return starts can bind it.
 //
-// The step runs before the hand-overs (step 9), so it reads the store as the release before left
+// The step runs before the hand-overs (step 10), so it reads the store as the release before left
 // it, as `legion members-back` reads it before the upgrade (ListMembersBack): the members it brings
 // back are the members that listing prints. It logs one line for each member and one count.
 func (w *workflowRuntime) bringMembersBack(ctx context.Context, tx pgx.Tx) error {
 	members, err := record.ReadMembersBack(ctx, tx, w.dispatchProject)
+	if err != nil {
+		return err
+	}
+	project, err := claim.ProjectToken(w.dispatchProject)
 	if err != nil {
 		return err
 	}
@@ -418,17 +467,40 @@ func (w *workflowRuntime) bringMembersBack(ctx context.Context, tx pgx.Tx) error
 		if issue == nil {
 			return fmt.Errorf("bring back %s: the daemon records no such issue", member.Key)
 		}
+		if err := w.openMemberLifecycle(ctx, tx, project, member.Key); err != nil {
+			return fmt.Errorf("bring back %s: %w", member.Key, err)
+		}
 		waits, err := w.engine.ReturnMemberToWork(ctx, tx, *issue, recordedReading(*issue))
 		if err != nil {
 			return fmt.Errorf("bring back %s: %w", member.Key, err)
 		}
 		store.OnCommit(ctx, func() {
-			w.log.Info("the first boot's conversion brought back a member its root's departure suspended", "project", w.dispatchProject,
+			w.log.Info("the first boot's conversion brought back a member its root's departure stopped", "project", w.dispatchProject,
 				"issue", member.Key, "phase", member.Phase, "root", member.Root, "left", member.Left, "awaitingChildren", waits)
 		})
 	}
 	w.logConverted(ctx, "members brought back", int64(len(members)))
 	return nil
+}
+
+// openMemberLifecycle opens, under the workflow's authority, the lifecycle of key, a member that
+// bringMembersBack brings back, where it has none or its cleanup confirmed
+// (treelifecycle.Unit.Open): the claims its return starts bind it (the store's AdmitClaim), and
+// each launch of them checks it. A member whose phase worker its tree's linger close retired has
+// none, since the migration of 20261122154645 and step 8 open one only for an issue with a claim
+// not retired under a tree whose cleanup has not started, and step 5 only for an issue under a
+// tree whose cleanup is reserved and not confirmed. A lifecycle open, the operator's hold among
+// them, or reserved is left as it stands.
+func (w *workflowRuntime) openMemberLifecycle(ctx context.Context, tx pgx.Tx, project, key string) error {
+	lifecycle, found, err := treelifecycle.Issues.Read(ctx, tx, project, key)
+	if err != nil {
+		return err
+	}
+	if found && lifecycle.CleanupConfirmedAt.IsZero() {
+		return nil
+	}
+	_, err = w.records.OpenIssueLifecycle(ctx, tx, project, key, treelifecycle.AuthorityWorkflow)
+	return err
 }
 
 // recordedReading is issue's own record of Dispatch as an observation of it (workflow.RecordedFact):
@@ -474,7 +546,7 @@ func ListMembersBack(ctx context.Context, tx pgx.Tx, project string) (MembersBac
 	return listing, err
 }
 
-// convertHandOvers is step 9: the listing's reading of each hand-over's issue decides it. Where
+// convertHandOvers is step 10: the listing's reading of each hand-over's issue decides it. Where
 // the hand-over's write landed — Dispatch shows the issue todo with the label, which is what the
 // release before's own outbox read to apply it, and the release before would still have applied
 // it (handOverStands) — the issue is made the root of its own the release before's
@@ -540,7 +612,7 @@ func (w *workflowRuntime) handOverLanded(ctx context.Context, tx pgx.Tx, issue r
 // handOverStands says whether handover, of issue, is one the release before would still have
 // applied once its write landed: its fence is not cancelled, the issue still stands in the tree it
 // names, and that tree's root still lingers at the generation it names. Only the listing decides
-// such a hand-over (handOverLanded), so step 5 leaves its issue to step 9
+// such a hand-over (handOverLanded), so step 5 leaves its issue to step 10
 // (reserveIssuesOfTreeCleanups).
 func (w *workflowRuntime) handOverStands(ctx context.Context, tx pgx.Tx, issue record.Issue, handover record.ReleaseBeforeHandover) (bool, error) {
 	if handover.Cancelled || issue.Tree != handover.Tree {
@@ -699,7 +771,7 @@ func (w *workflowRuntime) carriedGate(ctx context.Context, tx pgx.Tx, key string
 	return &gate, nil
 }
 
-// tellRootsUnderParents is step 11 (R21 of dispatch://INFRA-3320): each recorded issue the release
+// tellRootsUnderParents is step 12 (R21 of dispatch://INFRA-3320): each recorded issue the release
 // before ran as a root of its own (its stored tree is its own key) whose Dispatch parent, in the
 // copy the boot's listing filled, is in Legion's work is told R18's notice through the path a
 // change of parent takes (workflow.Engine.TellParentAtFirstBoot): the mark of the parent it was

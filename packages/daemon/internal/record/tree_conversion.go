@@ -88,7 +88,20 @@ func RecordTreeConversionStep(ctx context.Context, tx pgx.Tx, project string, st
 // fenced none before. A row keyed by the project itself stands at the first fence (FirstFence).
 // It answers how many rows it stamped; a row that carries its whole fence is left as it is, and so
 // is every row of a kind that carries none, a claim release among them (FenceOf).
+//
+// First it moves the pod of each suspension and teardown (issue_suspend, issue_release) the release
+// before queued with one to readPodUid, the mirror of the rollback's way back: that release's
+// podUid on these rows is the pod a launcher's clean read named, which this release reads as
+// readPodUid (IssueSuspend.ReadPodUID, IssueRelease.ReadPodUID), and its podUid is the pod the row
+// acts on, the fence's. Left as podUid, the read pod would stand as the fence and the row would go
+// ahead on a pod that took the read pod's place. A row moved so lacks the fence's pod and is
+// stamped with it below. A row that names its phase entry is this release's own and is not moved.
 func StampReleaseBeforeFences(ctx context.Context, tx pgx.Tx, store Store, project string) (int64, error) {
+	if _, err := tx.Exec(ctx, `update outbox set payload = (payload - 'podUid') || jsonb_build_object('readPodUid', payload->>'podUid')
+		where split_part(issue, '-', 1) = $1 and kind in ('issue_suspend', 'issue_release') and coalesce(payload->>'podUid', '') <> ''
+			and coalesce(payload->>'readPodUid', '') = '' and coalesce((payload->>'entry')::bigint, 0) = 0`, project); err != nil {
+		return 0, fmt.Errorf("move the read pod of the suspensions and teardowns of %s a release before queued: %w", project, err)
+	}
 	var generationKinds, entryKinds, podKinds []string
 	var stopOps []string
 	for _, keys := range FencedKinds() {
@@ -283,13 +296,15 @@ type ReservedIssue struct {
 // cleanup confirmed, is left as it stands. So no claim of such an issue starts again until its own
 // cleanup, which deletes its pod, confirms, as none of the tree's would have until the tree's.
 //
-// Each issue of undecided is left out: a hand-over the release before had in flight for it would
-// still apply once its write landed, and whether it carries on as a root of its own or waits for a
-// person is the conversion's step that reads the listing (the daemon's convertHandOvers), which
-// reserves it where it does not carry on (ReserveIssueOfTreeCleanup). Its lifecycle is opened
-// instead, under the tree's authority at epoch one, as the migration of 20261122154645 opens the
-// lifecycle of each issue of a tree whose cleanup is not reserved, and each claim of it bound to no
-// epoch binds that one; a lifecycle it already has is left as it stands.
+// Each issue of undecided is left out: one whose fate a later step of the conversion decides. A
+// hand-over the release before had in flight for it would still apply once its write landed, and
+// whether it carries on as a root of its own or waits for a person is the conversion's step that
+// reads the listing (the daemon's convertHandOvers), which reserves it where it does not carry on
+// (ReserveIssueOfTreeCleanup); or it is a member the conversion brings back into Legion's work
+// (ReadMembersBack, the daemon's bringMembersBack), whose return a reservation would hold for good.
+// Its lifecycle is opened instead, under the tree's authority at epoch one, as the migration of
+// 20261122154645 opens the lifecycle of each issue of a tree whose cleanup is not reserved, and each
+// claim of it bound to no epoch binds that one; a lifecycle it already has is left as it stands.
 //
 // The tree's row is left as it is, for the release before. It answers each issue it reserved, in
 // key order; its caller queues what finishes each (the daemon's conversion).
@@ -394,6 +409,99 @@ func MarkClaimsOfGateHolders(ctx context.Context, tx pgx.Tx, project string) (in
 		return 0, fmt.Errorf("mark the claims of %s whose issue holds its own gate: %w", project, err)
 	}
 	return tag.RowsAffected(), nil
+}
+
+// OpenIssueLifecyclesOfLiveClaims gives each issue of project whose claims the release before runs
+// the lifecycle a launch of them checks (the store's CheckLaunch), as the migration of
+// 20261122154645 does at the upgrade. That migration runs once, and the release before writes no
+// issue lifecycle and inserts its claims at issue_epoch 0, which a launch refuses as unbound: so a
+// conversion run again after a rollback whose way back deleted its record opens here the lifecycle
+// of each issue that release started in between. Each issue a claim not retired names, whose
+// claim's stored tree has a lifecycle whose cleanup has not started, opens its own at epoch one
+// under that tree's authority, the workflow's where its claims' trees differ in it. One whose
+// cleanup this release reserved before the rollback, confirmed or not, opens its next epoch, as a
+// fresh open after a confirmed cleanup does (treelifecycle.Unit.Open): no claim of this release
+// outlives a confirmed cleanup, so the release before started the one that names it, and a
+// reservation still unconfirmed waits for claims that release ran again; where that reservation's
+// own issue_suspend row still stands, its run reserves the new epoch again if the issue is still
+// closed (the daemon's cleanupClosedIssue). An issue a claim of which is bound to a tree epoch
+// whose cleanup the release before reserved and has not confirmed is left to the step that
+// reserves the issues of those cleanups (ReserveIssuesOfTreeCleanups), and a lifecycle open is
+// left as it stands. Then each claim of an issue it opened, and each claim of project bound to no
+// epoch whose issue has a lifecycle, binds the epoch that lifecycle stands at. On the first boot
+// the migration has opened and bound all of it, and this writes nothing. It answers how many
+// lifecycles it opened.
+func OpenIssueLifecyclesOfLiveClaims(ctx context.Context, tx pgx.Tx, project string) (int64, error) {
+	token, err := claim.ProjectToken(project)
+	if err != nil {
+		return 0, fmt.Errorf("open the issue lifecycles of the live claims of %s: %w", project, err)
+	}
+	if err := treelifecycle.Serialize(ctx, tx); err != nil {
+		return 0, err
+	}
+	rows, err := tx.Query(ctx, `insert into issue_lifecycles (project, issue, epoch, authority)
+		select distinct on (c.issue) $1, c.issue, 1, l.authority from claims c
+		join tree_lifecycles l on l.project = c.project and l.tree = c.tree
+		where c.project = $1 and c.issue <> '' and c.state <> 'retired' and not l.cleanup_started
+			and not exists (select 1 from claims r join tree_lifecycles rl on rl.project = r.project and rl.tree = r.tree and rl.epoch = r.tree_epoch
+				where r.project = c.project and r.issue = c.issue and rl.cleanup_started and rl.cleanup_confirmed_at is null)
+		order by c.issue, l.authority = 'workflow' desc
+		on conflict (project, issue) do update set epoch = issue_lifecycles.epoch + 1, authority = excluded.authority,
+			cleanup_started = false, cleanup_confirmed_at = null, updated_at = now()
+			where issue_lifecycles.cleanup_started
+		returning issue`, token)
+	if err != nil {
+		return 0, fmt.Errorf("open the issue lifecycles of the live claims of %s: %w", project, err)
+	}
+	opened, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return 0, fmt.Errorf("open the issue lifecycles of the live claims of %s: %w", project, err)
+	}
+	if opened == nil {
+		opened = []string{}
+	}
+	if _, err := tx.Exec(ctx, `update claims c set issue_epoch = l.epoch from issue_lifecycles l
+		where c.project = $1 and l.project = c.project and l.issue = c.issue and c.issue_epoch <> l.epoch
+			and (c.issue_epoch = 0 or c.issue = any($2::text[]))`, token, opened); err != nil {
+		return 0, fmt.Errorf("bind the claims of %s to their issues' lifecycles: %w", project, err)
+	}
+	return int64(len(opened)), nil
+}
+
+// StrandedIssueCleanups is each issue of project whose own lifecycle this release reserved under
+// the workflow's authority before a rollback and whose cleanup nothing is left to finish, in key
+// order. The issue_suspend row whose executor finishes such a reservation (the daemon's
+// cleanupClosedIssue) outlives the rollback's way back, which strips its new keys, and the release
+// before runs it as its own suspension: it deletes the issue's Sandbox and confirms nothing, since
+// it keeps no issue lifecycle. So a roll forward finds the reservation unconfirmed with no row,
+// and every later start of the issue, and the orphan sweep of what it still holds, waits on it for
+// good. Its caller queues that row again (the daemon's queueReservedCleanups). A reservation whose
+// row still stands is that row's to finish, and one the operator took is the operator's close's.
+// A lifecycle whose issue the release before ran again is opened at its next epoch before this
+// reads (OpenIssueLifecyclesOfLiveClaims).
+func StrandedIssueCleanups(ctx context.Context, tx pgx.Tx, project string) ([]ReservedIssue, error) {
+	token, err := claim.ProjectToken(project)
+	if err != nil {
+		return nil, fmt.Errorf("read the stranded issue cleanups of %s: %w", project, err)
+	}
+	rows, err := tx.Query(ctx, `select l.issue, l.authority from issue_lifecycles l
+		where l.project = $1 and l.authority = 'workflow' and l.cleanup_started and l.cleanup_confirmed_at is null
+			and not exists (select 1 from outbox o where o.kind = $2 and o.issue = l.issue)
+		order by l.issue`, token, string(OutboxKindIssueSuspend))
+	if err != nil {
+		return nil, fmt.Errorf("read the stranded issue cleanups of %s: %w", project, err)
+	}
+	stranded, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (ReservedIssue, error) {
+		var issue ReservedIssue
+		var authority string
+		err := row.Scan(&issue.Issue, &authority)
+		issue.Authority = treelifecycle.Authority(authority)
+		return issue, err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("read the stranded issue cleanups of %s: %w", project, err)
+	}
+	return stranded, nil
 }
 
 // ReleaseBeforeHandover is one hand-over the release before had in flight (its handovers table):

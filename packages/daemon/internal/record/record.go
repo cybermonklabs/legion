@@ -3395,6 +3395,13 @@ type Store interface {
 	// at the fence issue stands at (NewFencedRow).
 	NameUndeliveredHookPrompt(ctx context.Context, tx pgx.Tx, issue string, role claim.Role, paragraph string, now time.Time, window time.Duration) (posts time.Time, opened bool, err error)
 	RetryOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, nextAt time.Time, lastErr string) error
+	// RetryOutboxAfterCheck is RetryOutbox for a row that waits on issue's open production check
+	// until at: it reads the check under a share lock on its row and retries the row at at while
+	// the check stands open, and at otherwise once it has closed or is gone, in tx. A close of the
+	// check writes its row, so it waits for tx, and what it does to the row after the close (the
+	// workflow's rearmRetentionEnd) comes after this retry; a close that committed first is read
+	// here, and the row does not wait for the check's bound.
+	RetryOutboxAfterCheck(ctx context.Context, tx pgx.Tx, id int64, leaseToken, issue string, at, otherwise time.Time, lastErr string) error
 	// OutboxAttempt is the attempt row id last sent on Dispatch's status-change route, the zero one
 	// for a row that sent none, and false for a row the outbox no longer holds.
 	OutboxAttempt(ctx context.Context, tx pgx.Tx, id int64) (OutboxAttempt, bool, error)
@@ -3416,6 +3423,8 @@ type Store interface {
 	DeleteReleaseRetry(ctx context.Context, tx pgx.Tx, issue string) error
 	// WaitingNotices is every notice row of project's issues not yet due at now, oldest first.
 	WaitingNotices(ctx context.Context, tx pgx.Tx, project string, now time.Time) ([]OutboxRow, error)
+	// WaitingRetentionEnds is every retention_end row of issue not yet due at now, oldest first.
+	WaitingRetentionEnds(ctx context.Context, tx pgx.Tx, issue string, now time.Time) ([]OutboxRow, error)
 	// ExpediteOutbox makes row due at now if it was due later, returning whether it moved the row.
 	// It takes the row, not its id, so a caller that wakes the row's lane has its issue and kind.
 	ExpediteOutbox(ctx context.Context, tx pgx.Tx, row OutboxRow, now time.Time) (bool, error)

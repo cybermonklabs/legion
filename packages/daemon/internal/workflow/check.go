@@ -479,7 +479,8 @@ func (e *Engine) nameWake(ctx context.Context, tx pgx.Tx, check *record.Producti
 // closeCheck closes the check with outcome (markCheckClosed) and ends the checking role's part in it:
 // its claim is closed (issue_close: retired, its session kept), and the issue's Sandbox is
 // suspended and deleted with the pod it ran in. An issue back in the workflow — one a new run
-// opened — retires nobody and suspends nothing: the claims and the pod are the new run's.
+// opened — retires nobody and suspends nothing: the claims and the pod are the new run's. The end
+// of the issue's retention that waited for this check is due now (rearmRetentionEnd).
 func (e *Engine) closeCheck(ctx context.Context, tx pgx.Tx, check *record.ProductionCheck, outcome record.CheckOutcome) error {
 	if err := e.markCheckClosed(ctx, tx, check, outcome); err != nil {
 		return err
@@ -497,7 +498,51 @@ func (e *Engine) closeCheck(ctx context.Context, tx pgx.Tx, check *record.Produc
 		Generation: issue.Generation, Reason: fmt.Sprintf("%s's production check closed as %s", issue.Key, outcome)}); err != nil {
 		return err
 	}
-	return e.suspendPod(ctx, tx, issue)
+	if err := e.suspendPod(ctx, tx, issue); err != nil {
+		return err
+	}
+	return e.rearmRetentionEnd(ctx, tx, issue)
+}
+
+// rearmRetentionEnd makes due now each retention_end row of issue that waited on its production
+// check alone, as the release before's close of a check re-armed the close of a tree past its
+// linger once no check of the tree was open. The row's executor (the daemon's retentionEnd) waits
+// while the check is open until the check is bound to have ended its last look, which can be
+// weeks after the check closes. A row waits on the check alone where the issue is out of Legion's
+// work, its retention's deadline (Issue.RetainedUntil) has passed and the row stands at the run
+// and phase entry the issue stands at (record.LateAt); any other row is left as it is, since it
+// waits for its deadline or finishes without acting when it runs.
+func (e *Engine) rearmRetentionEnd(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
+	now := e.now()
+	if record.InLegionsWork(issue) || issue.RetainedUntil == nil || now.Before(*issue.RetainedUntil) {
+		return nil
+	}
+	rows, err := e.store.WaitingRetentionEnds(ctx, tx, issue.Key, now)
+	if err != nil || len(rows) == 0 {
+		return err
+	}
+	fence, err := record.ReadFence(ctx, tx, e.store, issue.Key, false)
+	if err != nil {
+		return err
+	}
+	for _, row := range rows {
+		payload, err := record.DecodeOutboxPayload(row)
+		if err != nil {
+			return err
+		}
+		if record.LateAt(fence, payload) {
+			continue
+		}
+		moved, err := e.store.ExpediteOutbox(ctx, tx, row, now)
+		if err != nil {
+			return err
+		}
+		if moved {
+			e.logOnCommit(ctx, "workflow: the production check the end of an issue's retention waited on closed; the end is due now",
+				"issue", issue.Key, "row", row.ID)
+		}
+	}
+	return nil
 }
 
 // markCheckClosed writes the check closed now with outcome, its look closed with it, and logs the

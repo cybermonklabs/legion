@@ -73,7 +73,8 @@ var noticeKindsBeforeTheConversion = []string{
 
 // decodedBeforeTheConversion is the refusal of the release before's strict decode of a row of kind
 // with payload, nil where it takes the row: a kind it does not run, a key its type does not
-// declare, or a notice of a kind it does not know.
+// declare, a notice of a kind it does not know, or a re-parent seed that names no parent, tree or
+// words (its ReparentSeed's Validate, record/outbox.go at 7e7fdfd8).
 func decodedBeforeTheConversion(kind record.OutboxKind, payload []byte) string {
 	if kind == record.OutboxKindControllerNotice {
 		kind = record.OutboxKindNotice
@@ -102,6 +103,19 @@ func decodedBeforeTheConversion(kind record.OutboxKind, payload []byte) string {
 			return "the notice kind " + notice.Kind
 		}
 	}
+	if kind == record.OutboxKindReparentSeed {
+		var seed struct {
+			Parent string `json:"parent"`
+			Tree   string `json:"tree"`
+			Ran    string `json:"ran"`
+		}
+		if err := json.Unmarshal(payload, &seed); err != nil {
+			return err.Error()
+		}
+		if seed.Parent == "" || seed.Tree == "" || seed.Ran == "" {
+			return "a re-parent seed with no new parent, tree or words"
+		}
+	}
 	return ""
 }
 
@@ -113,11 +127,12 @@ func decodedBeforeTheConversion(kind record.OutboxKind, payload []byte) string {
 // its claims still naming LEGION-1's tree; LEGION-3, another such root that ran nothing and stands
 // at admitted; one unfinished row of each kind this release writes, each with the fence it queues
 // it with, and a row of each new shape (a retention_end, a reparented notice, a status-scope
-// controller notice, a status write with an option, R18's seed, a status write that waits for
-// another, one the controller asked for and one carrying the Dispatch status its record held when
-// it was queued); another project's status write with its fence and its retention_end; both
-// projects' records of their conversion; and session writes the repair
-// holds on unknown chains (held_session_writes): on a record in the workflow that Dispatch shows at
+// controller notice, a status write with an option, R18's seed, R18's seed of a parent taken away,
+// a status write that waits for another, one the controller asked for and one carrying the
+// Dispatch status its record held when it was queued); another project's status write with its
+// fence and its retention_end; both projects' records of their conversion; and session writes the
+// repair holds on unknown chains (held_session_writes): on a record in the workflow that Dispatch
+// shows at
 // the last of two held writes, on one Dispatch shows at its own status, on records at phase done,
 // on a record at each status of record.OutOfWorkflowStatuses, and on another project's record.
 //
@@ -125,8 +140,9 @@ func decodedBeforeTheConversion(kind record.OutboxKind, payload []byte) string {
 // row that carries a key this release adds or is of a kind or a notice kind it adds, and takes the
 // gate seed, the branch and the claim release, whose shape it shares. Then the block runs for
 // LEGION as the migration's header carries it, as one exec (the simple protocol a psql run uses).
-// After it, the rows of the new kinds and of an option are gone; every other LEGION row is still
-// there, the release before's decode takes it, and so does this release's, which reads it on the
+// After it, the rows of the new kinds, of an option and of a seed with no parent are gone; every
+// other LEGION row is still there, the release before's decode takes it, and so does this
+// release's, which reads it on the
 // roll forward; LEGION-2's and LEGION-3's records, claims, lifecycle, handed_over_roots row and
 // queued rows are what that release's own re-admission would have written; LEGION's record of the
 // conversion is gone; one reassert status write in the release before's shape sets back the held
@@ -317,6 +333,8 @@ func TestTheTreeConversionWayBackLeavesWhatTheReleaseBeforeReads(t *testing.T) {
 		{name: "R18's seed", issue: root, payload: record.ReparentSeed{Parent: "LEGION-8", Tree: root, Ran: "its run stays with it", Generation: 2,
 			Entry: 4, OldParent: "LEGION-9", Phase: phase.Implementing, Slot: true, Steps: []record.ReparentStep{{Step: record.DesignStepSpec, Open: true}}},
 			refused: true, after: `{"parent":"LEGION-8","tree":"LEGION-1","ran":"its run stays with it"}`},
+		{name: "R18's seed of a parent taken away", issue: root, payload: record.ReparentSeed{Tree: root, Ran: "its run stays with it", Generation: 2,
+			Entry: 4, OldParent: "LEGION-9", Phase: phase.Implementing, Slot: true}, deleted: true, refused: true},
 		{name: "a retention's end", issue: root, payload: record.RetentionEnd{Generation: 2, Entry: 4}, deleted: true, refused: true},
 		{name: "another project's status write", issue: other, payload: record.Fenced(record.OrdinaryStatusWrite("testing", "in_progress", ""),
 			record.Fence{Generation: 1, Entry: 2}), refused: true},

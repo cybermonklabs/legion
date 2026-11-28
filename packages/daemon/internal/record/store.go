@@ -4293,6 +4293,19 @@ func (s *Postgres) WaitingNotices(ctx context.Context, tx pgx.Tx, project string
 	return waiting, nil
 }
 
+func (s *Postgres) WaitingRetentionEnds(ctx context.Context, tx pgx.Tx, issue string, now time.Time) ([]OutboxRow, error) {
+	rows, err := tx.Query(ctx, `select `+outboxColumns+` from outbox where kind = $1 and issue = $2 and next_at > $3 order by id`,
+		string(OutboxKindRetentionEnd), issue, now)
+	if err != nil {
+		return nil, fmt.Errorf("list the waiting retention ends of %s: %w", issue, err)
+	}
+	waiting, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (OutboxRow, error) { return scanOutbox(row) })
+	if err != nil {
+		return nil, fmt.Errorf("list the waiting retention ends of %s: %w", issue, err)
+	}
+	return waiting, nil
+}
+
 func (s *Postgres) DropStatusWrites(ctx context.Context, tx pgx.Tx, issue string) error {
 	if _, err := tx.Exec(ctx, "delete from outbox where kind = $1 and issue = $2", string(OutboxKindDispatchStatus), issue); err != nil {
 		return fmt.Errorf("drop the queued status writes of %s: %w", issue, err)
@@ -4546,6 +4559,19 @@ func (s *Postgres) RetryOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseTo
 		return fmt.Errorf("retry outbox row %d: %w", id, err)
 	}
 	return nil
+}
+
+func (s *Postgres) RetryOutboxAfterCheck(ctx context.Context, tx pgx.Tx, id int64, leaseToken, issue string, at, otherwise time.Time,
+	lastErr string) error {
+	var open bool
+	err := tx.QueryRow(ctx, `select closed_at is null from production_checks where issue = $1 for share`, issue).Scan(&open)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return fmt.Errorf("read the production check of %s that outbox row %d waits on: %w", issue, id, err)
+	}
+	if !open {
+		at = otherwise
+	}
+	return s.RetryOutbox(ctx, tx, id, leaseToken, at, lastErr)
 }
 
 // OutboxAttempt reads the attempt status row id last sent on Dispatch's status-change route

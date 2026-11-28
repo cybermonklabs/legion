@@ -593,12 +593,17 @@ func TestTheTreeRollbackLive(t *testing.T) {
 			world.Queued[kind] = r.queue(effect)
 		}
 		r.queue(effects["dispatch_status with an option"])
+		// R18's seed of a parent taken away names no parent, which the release before refuses at every
+		// attempt: the step deletes it, as it deletes the reparented notices.
+		r.queue(treeEffect{a2, record.ReparentSeed{Tree: a, Ran: "it ran under " + a, Generation: moved, Entry: 1, OldParent: e,
+			Phase: phase.Planning, Slot: true}})
 		for what, query := range map[string]string{
 			"a retention_end":                `select count(*) from outbox where kind = 'retention_end'`,
 			"a reparented notice":            `select count(*) from outbox where kind = 'notice' and payload->>'kind' = 'reparented'`,
 			"a status-scope notice":          `select count(*) from outbox where kind = 'controller_notice' and payload->>'kind' = 'status-scope'`,
 			"a status write with an option":  `select count(*) from outbox where kind = 'dispatch_status' and payload ? 'includeChildren'`,
 			"a reparent seed of R18's shape": `select count(*) from outbox where kind = 'reparent_seed' and payload ? 'oldParent'`,
+			"a reparent seed with no parent": `select count(*) from outbox where kind = 'reparent_seed' and coalesce(payload->>'parent', '') = ''`,
 			"a held session write":           `select count(*) from issues where held_session_writes <> '[]'::jsonb`,
 		} {
 			if treeCount(t, pool, query) == 0 {
@@ -619,7 +624,8 @@ func TestTheTreeRollbackLive(t *testing.T) {
 			"the conversion's record (daemon.convertedAt)": `select count(*) from tree_conversions where project = $1`,
 			"a held session write":                         `select count(*) from issues where project = $1 and held_session_writes <> '[]'::jsonb`,
 			"a row of a kind or notice the release before refuses": `select count(*) from outbox where split_part(issue, '-', 1) = $1 and (kind = 'retention_end'
-				or payload->>'kind' in ('reparented', 'status-scope') or payload ?| array['includeChildren', 'unlinkChildren', 'includeParent'])`,
+				or payload->>'kind' in ('reparented', 'status-scope') or payload ?| array['includeChildren', 'unlinkChildren', 'includeParent']
+				or (kind = 'reparent_seed' and coalesce(payload->>'parent', '') = ''))`,
 		} {
 			if n := treeCount(t, pool, query, world.Project); n != 0 {
 				t.Fatalf("after the step the database holds %d of %s", n, what)

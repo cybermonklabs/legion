@@ -79,6 +79,13 @@ const (
 	backTesting          = "CAPTURE-21" // a member of CAPTURE-20 in testing, suspended before the source existed
 	backAcceptingWaiting = "CAPTURE-22" // a member of CAPTURE-10 in accepting, suspended by the daemon, with an open child
 	backAcceptingChild   = "CAPTURE-29" // an open Dispatch child of CAPTURE-22, which the daemon does not record
+	backClosed           = "CAPTURE-30" // a root a person set to backlog, whose tree's linger close ended
+	backLingered         = "CAPTURE-31" // a member of CAPTURE-30 in implementing, its implementer retired by that close
+	backStill            = "CAPTURE-35" // a root a person set to backlog, whose tree's lifecycle is open
+	backRetired          = "CAPTURE-36" // a member of CAPTURE-35 in implementing, its implementer retired by a stop
+	backClosing          = "CAPTURE-40" // a root a person set to backlog, whose tree's linger close was under way
+	backClosingSuspended = "CAPTURE-41" // a member of CAPTURE-40 in implementing, suspended by the daemon, its close not yet run
+	backClosingRetired   = "CAPTURE-42" // a member of CAPTURE-40 in implementing, its implementer retired by that close
 )
 
 // seedMembersBackWorld writes, on st, a store at the schema of a release before the one that
@@ -98,7 +105,15 @@ const (
 //     suspended by the daemon, CAPTURE-22 under CAPTURE-29, an open Dispatch child;
 //   - CAPTURE-20, a root a person set to backlog, whose linger is ahead, with CAPTURE-21 in testing,
 //     its tester's claim suspended before the source existed (unknown), and CAPTURE-17, suspended
-//     by the daemon, which its linger's close handed over with a write that did not land.
+//     by the daemon, which its linger's close handed over with a write that did not land;
+//   - CAPTURE-30, a root a person set to backlog whose linger's close ended: its tree's cleanup,
+//     under the workflow's authority, confirmed, with CAPTURE-31's implementer retired by that close;
+//   - CAPTURE-35, a root a person set to backlog whose tree's lifecycle is open, with CAPTURE-36's
+//     implementer retired by a stop, a claim retired for another reason than a linger's close;
+//   - CAPTURE-40, a root a person set to backlog whose linger's close was under way when the
+//     release before stopped: its tree's cleanup reserved under the workflow's authority and not
+//     confirmed, with CAPTURE-41's implementer still suspended by the daemon, its own tree_close not
+//     yet run, and CAPTURE-42's retired by that close.
 func seedMembersBackWorld(t *testing.T, st *store.Store) *copyBoard {
 	t.Helper()
 	ctx := context.Background()
@@ -110,6 +125,8 @@ func seedMembersBackWorld(t *testing.T, st *store.Store) *copyBoard {
 		generation        int
 		role              claim.Role
 		by                supervise.SuspendSource
+		// state is the claim's state, suspended where it is "".
+		state string
 	}
 	cases := []seeded{
 		{key: backRoot, tree: backRoot, status: "todo", at: phase.Admitted, generation: 2},
@@ -124,6 +141,13 @@ func seedMembersBackWorld(t *testing.T, st *store.Store) *copyBoard {
 		{key: backTesting, tree: backParked, status: "testing", at: phase.Testing, generation: 1, role: claim.RoleTester, by: supervise.SuspendedByUnknown},
 		{key: backAccepting, tree: backRoot, status: "in_progress", at: phase.Accepting, generation: 1, role: claim.RoleArchitect, by: supervise.SuspendedByDaemon},
 		{key: backAcceptingWaiting, tree: backRoot, status: "in_progress", at: phase.Accepting, generation: 1, role: claim.RoleArchitect, by: supervise.SuspendedByDaemon},
+		{key: backClosed, tree: backClosed, status: "backlog", at: phase.Done, generation: 1},
+		{key: backLingered, tree: backClosed, status: "in_progress", at: phase.Implementing, generation: 1, role: claim.RoleImplementer, state: "retired"},
+		{key: backStill, tree: backStill, status: "backlog", at: phase.Done, generation: 1},
+		{key: backRetired, tree: backStill, status: "in_progress", at: phase.Implementing, generation: 1, role: claim.RoleImplementer, state: "retired"},
+		{key: backClosing, tree: backClosing, status: "backlog", at: phase.Done, generation: 1},
+		{key: backClosingSuspended, tree: backClosing, status: "in_progress", at: phase.Implementing, generation: 1, role: claim.RoleImplementer, by: supervise.SuspendedByDaemon},
+		{key: backClosingRetired, tree: backClosing, status: "in_progress", at: phase.Implementing, generation: 1, role: claim.RoleImplementer, state: "retired"},
 	}
 	board := &copyBoard{}
 	for _, c := range cases {
@@ -152,7 +176,11 @@ func seedMembersBackWorld(t *testing.T, st *store.Store) *copyBoard {
 		if c.role == "" {
 			continue
 		}
-		seedConversionClaim(t, pool, c.key, c.role, c.tree, "suspended", "")
+		state := c.state
+		if state == "" {
+			state = "suspended"
+		}
+		seedConversionClaim(t, pool, c.key, c.role, c.tree, state, "")
 		token, err := claim.NewToken("capture", c.key, c.role)
 		if err != nil {
 			t.Fatal(err)
@@ -177,6 +205,9 @@ func seedMembersBackWorld(t *testing.T, st *store.Store) *copyBoard {
 	for _, statement := range []string{
 		`insert into dispatch_claims (key, claimed_by, claim_seq) values ('CAPTURE-16', 'user:pat', 1)`,
 		`insert into handovers (issue, tree, linger_generation) values ('CAPTURE-17', 'CAPTURE-20', 1)`,
+		`insert into tree_lifecycles (project, tree, epoch, authority, cleanup_started, cleanup_confirmed_at)
+			values ('capture', 'CAPTURE-30', 1, 'workflow', true, now()), ('capture', 'CAPTURE-35', 1, 'workflow', false, null),
+				('capture', 'CAPTURE-40', 1, 'workflow', true, null)`,
 	} {
 		if _, err := pool.Exec(ctx, statement); err != nil {
 			t.Fatalf("seed what the release before left: %v", err)
@@ -287,7 +318,7 @@ func roleStarts(t *testing.T, pool *store.Pool, key string, role claim.Role) []r
 }
 
 // The first boot on the release that stores no tree brings back each member that its root's
-// departure suspended under the release before (step 8 of the conversion, bringMembersBack; item
+// departure suspended under the release before (step 9 of the conversion, bringMembersBack; item
 // 46 of dispatch://INFRA-4730, R20 and R21 of dispatch://INFRA-3320). The world is the release
 // before's (seedMembersBackWorld), migrated and converted as the daemon boots. CAPTURE-11, whose
 // root CAPTURE-10 is back in Legion's work, and CAPTURE-21, whose root CAPTURE-20 a person set to
@@ -300,6 +331,15 @@ func roleStarts(t *testing.T, pool *store.Pool, key string, role claim.Role) []r
 // CAPTURE-17, whose hand-over the conversion's next step decides, stay as they were. Negative
 // control, run when this was written, failing this test and then reverted: with the step left out
 // of listedConversionSteps, CAPTURE-11's implementer stands at entry 3 after the boot.
+//
+// A member whose implementer the release before's linger close retired comes back the same way:
+// CAPTURE-31, whose tree's cleanup confirmed, has its own lifecycle opened for its return, and
+// CAPTURE-42, whose tree's cleanup was still reserved, comes back beside CAPTURE-41, whose
+// implementer that close had not reached. Neither of the two is reserved with the tree's other
+// issues (step 5): each one's lifecycle is open and no issue_close or issue_suspend of it is
+// queued, since the return's starts would leave such a close of an earlier entry closing nothing
+// and its cleanup waiting for good. CAPTURE-36, whose implementer a stop retired while its tree's
+// lifecycle stood open, stays as it was.
 func TestTheFirstBootBringsBackEachMemberItsRootsDepartureSuspended(t *testing.T) {
 	t.Parallel()
 	st, _ := storeWithholding(t, "legion_members_back", releaseBeforeMigrations...)
@@ -307,7 +347,7 @@ func TestTheFirstBootBringsBackEachMemberItsRootsDepartureSuspended(t *testing.T
 	// The members the boot brings back have no priority of their own, and Dispatch resolves each to
 	// the P0 of an issue above it in another project, as the release before's schema holds it.
 	inherited := record.Resolved{Priority: record.P0, From: "OTHER-7", Known: true}
-	for _, key := range []string{backReturned, backTesting} {
+	for _, key := range []string{backReturned, backTesting, backLingered, backClosingSuspended, backClosingRetired} {
 		if _, err := st.Pool().Exec(context.Background(), `update issues set resolved_known = $2, resolved_priority = $3, priority_from = $4 where key = $1`,
 			key, inherited.Known, inherited.Priority.Level(), inherited.From); err != nil {
 			t.Fatalf("seed the priority Dispatch resolves %s to: %v", key, err)
@@ -324,6 +364,9 @@ func TestTheFirstBootBringsBackEachMemberItsRootsDepartureSuspended(t *testing.T
 	}{
 		{backReturned, phase.Implementing, claim.RoleImplementer, 4},
 		{backTesting, phase.Testing, claim.RoleTester, 3},
+		{backLingered, phase.Implementing, claim.RoleImplementer, 4},
+		{backClosingSuspended, phase.Implementing, claim.RoleImplementer, 4},
+		{backClosingRetired, phase.Implementing, claim.RoleImplementer, 4},
 	} {
 		if entry := phaseEntry(t, pool, back.key, back.role); entry != back.entry {
 			t.Fatalf("the %s of %s stands at entry %d after the first boot, want %d: a new entry of the phase it stood in", back.role, back.key, entry, back.entry)
@@ -353,7 +396,7 @@ func TestTheFirstBootBringsBackEachMemberItsRootsDepartureSuspended(t *testing.T
 		t.Fatalf("the implementer of %s is owed the starts %+v, want none while its child is open", backWaiting, starts)
 	}
 
-	for _, kept := range []string{backOperator, backReleased, backStopped, backPersonHeld, backHandedOver} {
+	for _, kept := range []string{backOperator, backReleased, backStopped, backPersonHeld, backHandedOver, backRetired} {
 		if entry := phaseEntry(t, pool, kept, claim.RoleImplementer); entry != 3 {
 			t.Fatalf("the implementer of %s stands at entry %d after the first boot, want 3: nothing brings it back", kept, entry)
 		}
@@ -362,6 +405,33 @@ func TestTheFirstBootBringsBackEachMemberItsRootsDepartureSuspended(t *testing.T
 		}
 		if issue := memberRecord(t, pool, kept); issue.Phase != phase.Implementing {
 			t.Fatalf("%s stands in %s after the first boot, want implementing as the release before left it", kept, issue.Phase)
+		}
+	}
+
+	for _, key := range []string{backLingered, backClosingSuspended, backClosingRetired} {
+		var reserved bool
+		if err := pool.QueryRow(context.Background(), `select cleanup_started from issue_lifecycles where project = 'capture' and issue = $1`,
+			key).Scan(&reserved); err != nil || reserved {
+			t.Fatalf("the lifecycle of %s after the first boot is reserved: %t (%v), want it open for the member's return", key, reserved, err)
+		}
+	}
+	for _, key := range []string{backClosingSuspended, backClosingRetired} {
+		for _, row := range rowsOfKind(t, pool, record.OutboxKindIssueSuspend) {
+			if row.Issue == key {
+				t.Fatalf("the outbox holds the issue_suspend %s of %s, want none: it comes back and is not cleaned up", row.Payload, key)
+			}
+		}
+		for _, row := range rowsOfKind(t, pool, record.OutboxKindSupervise) {
+			if row.Issue != key {
+				continue
+			}
+			payload, err := record.DecodeOutboxPayload(row)
+			if err != nil {
+				t.Fatalf("decode outbox row %d: %v", row.ID, err)
+			}
+			if payload.(record.SuperviseRequest).Op == "issue_close" {
+				t.Fatalf("the outbox holds the issue_close %s of %s, want none: it comes back and is not closed", row.Payload, key)
+			}
 		}
 	}
 }
@@ -444,9 +514,12 @@ func TestTheFirstBootHoldsAMemberInAcceptingOnItsOpenChildAndStartsNoRoleOfIt(t 
 // members is read by that column's migration's own mark. It gives the same answer once the store
 // has migrated to this release and before the boot, and a store whose conversion has run lists
 // none. The world is seedMembersBackWorld's: the listing names CAPTURE-11, CAPTURE-12, CAPTURE-18
-// and CAPTURE-22 under CAPTURE-10, back in work and owing its members, and CAPTURE-21 under
-// CAPTURE-20, set to backlog; the boot then brings back each member it names, by a start of a role
-// of it or a wait on its open children, and no other.
+// and CAPTURE-22 under CAPTURE-10, back in work and owing its members, CAPTURE-21 under
+// CAPTURE-20, set to backlog, CAPTURE-31 under CAPTURE-30, whose implementer its tree's linger
+// close retired, and CAPTURE-41 and CAPTURE-42 under CAPTURE-40, whose linger close was under way,
+// each root set to backlog; and not CAPTURE-36, whose implementer a stop retired. The boot then
+// brings back each member it names, by a start of a role of it or a wait on its open children,
+// and no other.
 func TestTheMembersBackListingIsTheMembersTheFirstBootBringsBack(t *testing.T) {
 	t.Parallel()
 	for _, schema := range []struct {
@@ -469,6 +542,9 @@ func TestTheMembersBackListingIsTheMembersTheFirstBootBringsBack(t *testing.T) {
 				{Key: backAccepting, Phase: phase.Accepting, Root: backRoot, Left: record.TreeLeftReturned},
 				{Key: backTesting, Phase: phase.Testing, Root: backParked, Left: "backlog"},
 				{Key: backAcceptingWaiting, Phase: phase.Accepting, Root: backRoot, Left: record.TreeLeftReturned},
+				{Key: backLingered, Phase: phase.Implementing, Root: backClosed, Left: "backlog"},
+				{Key: backClosingSuspended, Phase: phase.Implementing, Root: backClosing, Left: "backlog"},
+				{Key: backClosingRetired, Phase: phase.Implementing, Root: backClosing, Left: "backlog"},
 			}
 			if before.BroughtBack || before.ConvertedAt != nil || !slices.Equal(before.Members, want) {
 				t.Fatalf("the listing on the store before the upgrade reads %+v, want the members %+v and no conversion", before, want)
@@ -483,7 +559,7 @@ func TestTheMembersBackListingIsTheMembersTheFirstBootBringsBack(t *testing.T) {
 			convertMembersBackWorld(t, st, board)
 			var brought []string
 			for _, key := range []string{backReturned, backWaiting, backOperator, backReleased, backStopped, backPersonHeld, backHandedOver,
-				backAccepting, backTesting, backAcceptingWaiting} {
+				backAccepting, backTesting, backAcceptingWaiting, backLingered, backRetired, backClosingSuspended, backClosingRetired} {
 				role := claim.RoleImplementer
 				switch key {
 				case backTesting:

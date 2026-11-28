@@ -1893,7 +1893,10 @@ A daemon of a release before migration `0058_catch_up_cursor` that runs on a dat
 Before a later release starts on that database again, set every cursor to null (`update issues set caught_up_seq = null`), or its boot catch-up replays the events the earlier daemon already applied;
 a catch-up from a null cursor replays nothing and sets the cursor to the issue's latest event on Dispatch (the comment of `0058_catch_up_cursor.up.sql` says why).
 
-A rollback from the release that stores no tree, or from a later one, to any release before it runs that release's step first, with every daemon of the database stopped, and only then the steps of each earlier release that the sections below give ([Rolling back the release that stores no tree](#rolling-back-the-release-that-stores-no-tree)).
+A rollback from the release that stores no tree, or from a later one, to any release before it takes one order of steps ([Rolling back the release that stores no tree](#rolling-back-the-release-that-stores-no-tree)).
+First, while that release's daemons still run, each drain that the sections below give for an earlier release runs, since a drain needs a daemon to run the rows it waits for.
+Dispatch's `DISPATCH_PARENT_STATUS_RULE` is turned off before the earlier image runs.
+Then, with every daemon of the database stopped, that release's step runs, and only then the statements of each earlier release that the sections below give.
 
 ### Upgrading a deployment with running trees
 
@@ -3714,7 +3717,7 @@ It still writes the old tree columns for the release before: `issues.tree` once,
 Its migration `20261122154644_issue_holds_gate` adds `issues.holds_gate`, set on every record whose key is its stored tree.
 Its migration `20261122154645_issue_facts` adds six columns of `issues` (`retained_until`, `carried_generation`, `carried_gate`, `pending_close`, `seen_seq` and `held_session_writes`), six of `claims` (`launch_tree`, `issue_epoch`, `holds_gate`, `launch_owner`, `published_since` and `unpublished_since`) and two of `outbox` (`attempt_key` and `attempt_body`), the tables `issue_lifecycles` and `tree_conversions`, the four functions the design news reads through over the Dispatch chain (`design_news_counts`, `design_news_credits_under`, `design_news_openings_under` and `design_news_told_of`), which the release before calls none of, and the outbox kind `retention_end` to the kind check.
 Its list and the lists of `20261126163320_state_events` and `20261128030241_outbox_kinds_after_the_state_events` name the same kinds, `merge_holds_changed` and the three state kinds among them, so the kind check is the same whichever of them a database applied last.
-The release also queues the architect notice kind `reparented` and the controller notice kind `status-scope`, a `dispatch_status` row that carries an option of Dispatch's status-change route (`includeChildren`, `unlinkChildren` or `includeParent`), and new keys on the payloads of kinds the release before reads.
+The release also queues the architect notice kind `reparented` and the controller notice kind `status-scope`, a `reparent_seed` row that names no parent, a `dispatch_status` row that carries an option of Dispatch's status-change route (`includeChildren`, `unlinkChildren` or `includeParent`), and new keys on the payloads of kinds the release before reads.
 The first boot on this release converts each project's store and records that it did in `tree_conversions`, which the state serves as `daemon.convertedAt`.
 
 An earlier daemon reads this much of the release:
@@ -3727,6 +3730,9 @@ An earlier daemon reads this much of the release:
 
 - **The two new notice kinds.**
   An earlier release refuses a notice of a kind it does not know (`record/outbox.go`), at every attempt.
+
+- **A reparent seed that names no parent.**
+  This release queues one when a person takes away the parent of an issue in Legion's work, and an earlier release refuses a seed with no new parent at every attempt.
 
 - **A status write with an option of the status-change route.**
   An earlier release knows none of the three options, and written without its option the write would break Dispatch's parent rule (dispatch://INFRA-3320 R24).
@@ -3745,6 +3751,8 @@ An earlier daemon reads this much of the release:
 
 - **The record of the conversion.**
   The step deletes the project's `tree_conversions` row, so the next boot on this release converts what the earlier release wrote in between.
+  That conversion opens the lifecycle of each issue whose claims the earlier release started, which each launch of this release checks.
+  It also queues again the cleanup of each issue whose cleanup this release had reserved and whose `issue_suspend` row the earlier release ran as its own, which confirms no reservation.
 
 - **A Sandbox's `legion.dev/tree` label.**
   This release labels a pod with the issue's gate root when it makes the pod and reads the label nowhere, while an earlier release deletes a tree's Sandboxes by that label and sweeps a Sandbox whose label is not its issue's stored tree, so the step relabels each Sandbox with the tree its issue stores.
@@ -3757,6 +3765,15 @@ An earlier daemon reads this much of the release:
 
 - **`issues.tree` and `claims.tree`** need no statement beyond the hand-over roots above: this release wrote each once and never changed it, so an issue whose Dispatch parent changed since its record stands in its old tree again.
 
+**Turn Dispatch's parent status rule off before the earlier image runs.**
+The rollback is safe only while Dispatch's `DISPATCH_PARENT_STATUS_RULE` is off.
+The earlier release writes statuses that the rule refuses with `409 PARENT_STATUS_CONFLICT`: a root's `done` while a child is parked, the `backlog` of the controller's backlog-then-todo restart of a root with a child in work, and a lingering tree's hand-over writes.
+It treats that refusal as final, so each such row ends refused, and the board and the records drift apart.
+So where Dispatch runs with the rule on, turn it off before the earlier image runs, with no process of the `on` setting still serving: stop every Dispatch process of that setting, or scale it to zero, before a process with the setting off serves.
+At its default one replica, `envoy-infra:gcp:Dispatch` does that with a Kubernetes Deployment's `strategy: Recreate` (its input `parentStatusRule`).
+Turn the rule on again only after this release runs again on every daemon that writes to that Dispatch.
+Turning it on again runs no second fix (`packages/envoy/cmd/dispatch/README.md`, "Running more than one process"): a parent and a child that came to break the rule while it was off still break it, and Dispatch refuses each status change of such a child until a person takes the child off that parent or closes it.
+
 **Run the step with every daemon of the database stopped, before the earlier image is pinned.**
 Replace `<PROJECT>` with the project's key: `project` in its `legion.yaml`, the part of each of its issue keys before the hyphen, such as `LEGION`.
 The SQL runs first:
@@ -3766,6 +3783,7 @@ The SQL runs first:
 delete from outbox where split_part(issue, '-', 1) = '<PROJECT>' and (kind = 'retention_end'
   or (kind = 'notice' and payload->>'kind' = 'reparented')
   or (kind = 'controller_notice' and payload->>'kind' = 'status-scope')
+  or (kind = 'reparent_seed' and coalesce(payload->>'parent', '') = '')
   or (kind = 'dispatch_status' and (payload ? 'includeChildren' or payload ? 'unlinkChildren' or payload ? 'includeParent')));
 -- The keys this release adds to the payloads of the kinds the release before reads.
 update outbox set payload = payload - 'generation' - 'entry' - 'after' - 'controller' - 'dispatchStatus'
@@ -3853,6 +3871,8 @@ What each costs:
 
 - a deleted `reparented` or `status-scope` notice: no one tells it again;
 
+- a deleted reparent seed that names no parent: no architect is told that the issue's parent was taken away, as the earlier release tells none;
+
 - a deleted status write with an option: a person makes that write again;
 
 - a held session write the step sets back: an architect above makes its write again once the earlier release runs, which judges it by its own rule, and a session with no claim of the issue's tree, or a person, makes again a write on a child that the earlier release takes as a person's move;
@@ -3863,7 +3883,11 @@ What each costs:
 
 **Every daemon sharing the database moves together.**
 Several projects' daemons can share one database ([Daemon-launched controller](#daemon-launched-controller), step 3), and each statement of the block names one project.
-Run the block once for each project of the database, with every daemon of the database stopped, and roll back every daemon of one database in the same change: a rollback below this release then runs the earlier releases' sections, whose statements act on every project's rows.
+Run the block once for each project of the database, with every daemon of the database stopped, and roll back every daemon of one database in the same change.
+A rollback below this release then takes the earlier releases' sections too, whose statements act on every project's rows.
+Their drains run first, while this release's daemons still run: a drain waits for a daemon to run the rows an earlier release cannot read, and no daemon runs once this release's step starts.
+The step also writes each `readPodUid` back as `podUid`, so a drain's check run after it would count none of those rows ([Rolling back the release that keeps no saved workspace](#rolling-back-the-release-that-keeps-no-saved-workspace)).
+Their statements run after this release's step.
 
 **Each project's daemon image moves first, and its worker image with it or after it.**
 The role prompts that state this release's rules ship with this release: the prompts are embedded in the `legion` binary, and the release links its plugin pair.
@@ -3874,16 +3898,20 @@ A project upgrades to this release only from a release that carries dispatch://I
 Its Dispatch runs dispatch://INFRA-4731's status-change route before the daemon upgrades, since this release sends each status write that carries an option there.
 A roll forward after a rollback converts again from the state the earlier release left, its rows included.
 That conversion also marks each claim the earlier release wrote whose issue holds its own gate, before the daemon builds any claim's machine, so an architect an operator started on a root while the rollback held is that tree's root again, and the operator's close of the tree is accepted.
+It opens the lifecycle of each issue whose claims the earlier release started, and binds those claims to it, before the daemon builds any claim's machine, so each of them launches again.
+An issue whose cleanup this release had reserved and that the earlier release started again opens its next lifecycle the same way, and one still to be cleaned up whose `issue_suspend` row is gone has that row queued again, so its cleanup confirms.
+Turn Dispatch's `DISPATCH_PARENT_STATUS_RULE` on again only once this release runs again on every daemon that writes to that Dispatch ([Rolling back the release that stores no tree](#rolling-back-the-release-that-stores-no-tree), above).
 
 #### Before the pin that carries the release that stores no tree moves: the members its first boot brings back
 
 This step is part of the upgrade to that release, not of its rollback.
 On the release before, a root that left Legion's work suspended the claims of every member of its tree, and only the root's re-admission brought the members back.
+Once the tree's linger ended, its close retired those claims, and the root's re-admission started them again.
 This release keeps no tree, so a root's return resumes only the root itself (dispatch://INFRA-3320 R20).
-So the first boot's conversion brings back each such member that is still in Legion's work itself (step 8, `bringMembersBack` in `internal/daemon/tree_conversion.go`).
+So the first boot's conversion brings back each such member that is still in Legion's work itself (step 9, `bringMembersBack` in `internal/daemon/tree_conversion.go`), one whose claims the linger's close retired among them.
 The member starts again in the phase it stands in, at a new phase entry.
 A member with an open Dispatch child, in any phase from `planning` through `accepting`, waits in `awaiting_children` instead, and none of its roles starts until no open child stands under it.
-The step leaves these as they are: a claim that the operator suspended, a claim that the idle release suspended, a member whose own status is out of work, and a member whose Dispatch claim a person holds.
+The step leaves these as they are: a claim that the operator suspended, a claim that the idle release suspended, a claim retired before its tree's linger closed, a member whose own status is out of work, and a member whose Dispatch claim a person holds.
 
 `legion members-back` of this release lists these members, with the selection that the step uses (`record.ReadMembersBack`).
 Run it once for each project, INFRA, BET, LINUX and OSSV, before the pin moves.
@@ -10182,6 +10210,8 @@ Then tell the roles of each such issue, through Dispatch, where their copied wor
 
 The release before reads and writes `workspace_bundles` at every idle pass and every role start, so a rollback to it runs this block first, with every daemon of the database stopped, before the earlier image is pinned.
 A workspace check that a left pod's close queued (an `issue_bundle` row whose payload names `closeRoles`), and one that a launcher reads (whose payload names `launcher` or `close`), is no row the release before can read, and nor is that close's `suspend` or `issue_suspend`, whose payload names `turnStart`, or the teardown (`issue_release`) or the suspension (`issue_suspend`) that a launcher's clean read lets through, whose payload names `readPodUid`, the pod that read found clean, so let the outbox run dry of them first: `select count(*) from outbox where kind = 'issue_bundle' or payload ? 'turnStart' or payload ? 'readPodUid'` prints 0.
+Let it run dry while the daemon that queued those rows still runs.
+A rollback that also crosses the release that stores no tree runs this drain before that release's step, while that release's daemon still runs: the step writes each `readPodUid` back as `podUid`, which this check does not count ([Rolling back the release that stores no tree](#rolling-back-the-release-that-stores-no-tree)).
 Nor does the release before decode the notice kinds `workspace-kept` and `workspace-taken`, which a later release added with no migration of their own, so delete the unsent ones before the block, the copies queued for the controller among them: `delete from outbox where kind in ('notice', 'controller_notice') and payload->>'kind' in ('workspace-kept', 'workspace-taken')`.
 An update round of that later release can also have kept a pod for its disk (R7 of #5285): it records the keep as an idle release's decline (`idle_release_declines`), which the block below drops, so the release before holds no pod for it, and its next update round over the pod replaces the pod whatever its disk holds; first list the kept pods with `select issue, pod_uid, reason, commits, changed from idle_release_declines`, and have a role of each such issue push its work, or tell the issue's architect through Dispatch that the rollback will take it.
 A later migration, `20261125023041_idle_release_declines_told_pod.up.sql`, adds `idle_release_declines.told_pod`, the pod the issue's architect was told of by its `workspace-kept` notice; the release before it reads no such column and writes its rows without it, so a rollback to the release that keeps no saved workspace but whose launcher makes no read (contract 217) takes those two steps for the launcher's check rows, the rows that name `readPodUid` and the `workspace-kept` notices, and neither block.

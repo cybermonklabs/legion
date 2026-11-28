@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/wait"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -26,6 +27,12 @@ import (
 // phase entry it was queued at (record.FenceOf, run): an issue that came back to work since stands
 // at a later entry, and the row finishes there without acting; one in Legion's work at this entry
 // finishes too.
+//
+// While the check is open the row waits, as that expiry did, until the check is bound to have
+// ended its last look (its bound and a look's, workflow.CheckLookBound), and runs once then; the
+// check's close makes it due sooner (workflow's rearmRetentionEnd). The wait is a checkOwed, whose
+// retry is written under a lock on the check (the outbox's retryAfterCheck), so a close between
+// this read and that write is not lost.
 func (r *outbox) retentionEnd(ctx context.Context, row record.OutboxRow, payload record.RetentionEnd) error {
 	if r.supervisor == nil {
 		return errors.New("retention end executor has no claim supervisor")
@@ -47,7 +54,10 @@ func (r *outbox) retentionEnd(ctx context.Context, row record.OutboxRow, payload
 		return err
 	}
 	if check != nil && check.Open() {
-		return wait.Errorf("the retention of %s ends after the production check it owes", issue.Key)
+		bound := check.BoundAt.Add(workflow.CheckLookBound)
+		return checkOwed{issue: issue.Key, error: wait.Until(bound, fmt.Sprintf(
+			"the retention of %s ends after the production check it owes, bound to end its last look by %s",
+			issue.Key, bound.UTC().Format(time.RFC3339)))}
 	}
 	for _, role := range claim.Roles {
 		token, err := claim.NewToken(r.project, row.Issue, role)
@@ -70,6 +80,16 @@ func (r *outbox) retentionEnd(ctx context.Context, row record.OutboxRow, payload
 		"generation", payload.Generation, "entry", payload.Entry)
 	return nil
 }
+
+// checkOwed is the wait of a row on its issue's open production check, until the moment its
+// error names (wait.Until): the outbox writes its retry under a share lock on the check's row
+// (retryAfterCheck), where an ordinary wait's retry is written with no read.
+type checkOwed struct {
+	issue string
+	error
+}
+
+func (c checkOwed) Unwrap() error { return c.error }
 
 // removeRetainedWorkspace removes issue's workspace on the daemon's own host at the end of its
 // retention (retentionEnd), which is what reads the issue's retained_until: a runtime that

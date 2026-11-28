@@ -103,13 +103,16 @@
 --
 -- A rollback of one project to the release before first runs, with its daemon stopped, the way
 -- back below (R22 of dispatch://INFRA-3320, decision 15 of dispatch://INFRA-4730), and only then
--- the way back of each earlier migration a rollback across them names. The release before decodes
--- an outbox payload strictly (record.DecodeOutboxPayload, DisallowUnknownFields) and refuses a
--- kind and a notice kind it does not know, at every attempt. So the way back deletes the rows
--- that release cannot run: each retention_end row (the release before's own linger serves the
--- deadline it carries, from the linger_until the conversion left), each reparented notice and each
--- status-scope controller notice (told again by no one), and each status write that carries an
--- option of Dispatch's status-change route (written without its option it would break R24; a
+-- the way back of each earlier migration a rollback across them names; a drain that an earlier
+-- release's rollback asks for runs before, while this release's daemon still runs. The release
+-- before decodes an outbox payload strictly (record.DecodeOutboxPayload, DisallowUnknownFields)
+-- and refuses a kind and a notice kind it does not know, at every attempt. So the way back deletes
+-- the rows that release cannot run: each retention_end row (the release before's own linger serves
+-- the deadline it carries, from the linger_until the conversion left), each reparented notice and
+-- each status-scope controller notice (told again by no one), each re-parent seed that names no
+-- parent, which this release queues when a person takes the parent of an issue in Legion's work
+-- away and which that release refuses (told again by no one), and each status write that carries
+-- an option of Dispatch's status-change route (written without its option it would break R24; a
 -- person makes that write again). It takes off each payload key this release adds to a kind that
 -- release reads, so those effects run after the rollback: the run and the phase entry each effect
 -- names, the pod a stop, a cleanup, a save or a release names, the architect a notice names, the
@@ -142,13 +145,13 @@
 -- on the board. It clears each of the project's claims' crossing times (published_since and
 -- unpublished_since), which the release before neither reads nor writes, so a later upgrade reads
 -- no crossing stamped before the rollback as a crossing after it. It deletes the project's record
--- of the conversion, which clears the state's
--- daemon.convertedAt, so the next boot on this release converts what the release before wrote in
--- between. Last it prints each issue that has a claim not retired with the tree it stores: a
--- Sandbox whose legion.dev/tree label differs from that tree is relabelled with it before the
--- release before
--- boots, since that release deletes a Sandbox by its tree label and sweeps one whose label is not
--- its issue's stored tree. Daemons of several projects can share the database, and each runs only
+-- of the conversion, which clears the state's daemon.convertedAt, so the next boot on this release
+-- converts what the release before wrote in between, the lifecycle of each issue whose claims that
+-- release started among it. Last it prints each issue that has a claim not retired with the tree
+-- it stores: a Sandbox whose legion.dev/tree label differs from that tree is relabelled with it
+-- before the release before boots, since that release deletes a Sandbox by its tree label and
+-- sweeps one whose label is not its issue's stored tree. Daemons of several projects can share the
+-- database, and each runs only
 -- its own project's rows (split_part(issue, '-', 1)), so each statement names the project,
 -- <PROJECT>, which the operator replaces with its key; the claims and the lifecycles name it by
 -- its claim token, the key in lower case (claim.ProjectToken). The way back is the last paragraph
@@ -159,6 +162,7 @@
 -- delete from outbox where split_part(issue, '-', 1) = '<PROJECT>' and (kind = 'retention_end'
 --   or (kind = 'notice' and payload->>'kind' = 'reparented')
 --   or (kind = 'controller_notice' and payload->>'kind' = 'status-scope')
+--   or (kind = 'reparent_seed' and coalesce(payload->>'parent', '') = '')
 --   or (kind = 'dispatch_status' and (payload ? 'includeChildren' or payload ? 'unlinkChildren' or payload ? 'includeParent')));
 -- -- The keys this release adds to the payloads of the kinds the release before reads.
 -- update outbox set payload = payload - 'generation' - 'entry' - 'after' - 'controller' - 'dispatchStatus'

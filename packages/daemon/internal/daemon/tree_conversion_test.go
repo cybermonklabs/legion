@@ -11,6 +11,7 @@ import (
 	"maps"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -23,6 +24,7 @@ import (
 	planwords "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
@@ -121,7 +123,7 @@ func rowsOfKind(t *testing.T, pool *store.Pool, kind record.OutboxKind) []record
 
 // The first boot on this release tells R18's notice of each issue the release before ran as a root
 // of its own whose Dispatch parent, in the copy the boot's listing fills, is in Legion's work (R21
-// of dispatch://INFRA-3320, step 11 of the first boot's conversion, decision 21 of
+// of dispatch://INFRA-3320, step 12 of the first boot's conversion, decision 21 of
 // dispatch://INFRA-4730). CAPTURE-500 is recorded as its own tree under CAPTURE-300, a root at
 // work, and the release before already told it under that parent (told_parent): after the boot it
 // owes one re-parent seed naming CAPTURE-300 as its new parent and no old parent, and the seed's
@@ -233,7 +235,9 @@ func TestTheFirstBootTellsEachRootUnderAParentAtWork(t *testing.T) {
 // encodes as that release's shape): after the conversion it decodes with the run and the entry its
 // kind carries, the pod for a kind that acts on one, and what the row named itself kept, and this
 // release would queue it as it stands (record.NewOutboxRow). A kind added to the fenced kinds fails
-// here until it has a case.
+// here until it has a case. A suspension and a teardown queued after a launcher's clean read named
+// that read's pod, pod-read-208, as their podUid, which this release reads as their read pod: each
+// reads pod-read-208 as its read pod and pod-uid-208 as its pod after the conversion.
 func TestTheFirstBootFencesEachRowTheReleaseBeforeQueued(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -258,6 +262,8 @@ func TestTheFirstBootFencesEachRowTheReleaseBeforeQueued(t *testing.T) {
 		record.IssueSuspend{Tree: key, Generation: 2, TreeGeneration: 2},
 		record.IssueWorkspaceCheck{Tree: key, Generation: 2, TreeGeneration: 2, Role: claim.RoleImplementer},
 		record.IssueRelease{Tree: key, Generation: 2, TreeGeneration: 2},
+		record.IssueSuspend{Tree: key, Generation: 2, TreeGeneration: 2, PodUID: "pod-read-208"},
+		record.IssueRelease{Tree: key, Generation: 2, TreeGeneration: 2, PodUID: "pod-read-208"},
 		record.IssueBranch{},
 		record.CheckWakeDue{Look: 1, Reason: "the agent's own wake"},
 		record.CheckLook{Look: 1},
@@ -337,6 +343,24 @@ func TestTheFirstBootFencesEachRowTheReleaseBeforeQueued(t *testing.T) {
 			}
 			if _, err := record.NewOutboxRow(key, decoded, time.Now()); err != nil {
 				t.Fatalf("this release would not queue the stamped row as it stands: %v", err)
+			}
+			// The release before's podUid on a suspension or a teardown is the pod its launcher's
+			// read named, which this release reads as the row's read pod.
+			var queuedRead, read string
+			switch value := payload.(type) {
+			case record.IssueSuspend:
+				queuedRead = value.PodUID
+			case record.IssueRelease:
+				queuedRead = value.PodUID
+			}
+			switch value := decoded.(type) {
+			case record.IssueSuspend:
+				read = value.ReadPodUID
+			case record.IssueRelease:
+				read = value.ReadPodUID
+			}
+			if read != queuedRead {
+				t.Fatalf("the row reads the read pod %q after the conversion, want %q, the pod the release before named: %s", read, queuedRead, stamped)
 			}
 		})
 	}
@@ -510,7 +534,7 @@ func TestTheConversionLeavesEveryClaimsCrossingsNull(t *testing.T) {
 	if err := bootConversionStoppedAt(ctx, w, convertRecord); !errors.Is(err, errStoppedAfterStep) {
 		t.Fatalf("the boot that converts the store ended with %v, want it to reach the last step", err)
 	}
-	if got := conversionDump(t, st.Pool())["tree_conversions"]; !slices.Equal(got, []string{"CAPTURE 12 t"}) {
+	if got := conversionDump(t, st.Pool())["tree_conversions"]; !slices.Equal(got, []string{fmt.Sprintf("CAPTURE %d t", convertRecord)}) {
 		t.Fatalf("the conversion is recorded as %q, want its last step and when it ended", got)
 	}
 	// The states are read in byte order (`collate "C"`), the order slices.Sorted gives want: the
@@ -534,7 +558,7 @@ func TestTheConversionLeavesEveryClaimsCrossingsNull(t *testing.T) {
 }
 
 // A hand-over the release before had in flight in a tree whose cleanup it reserved is decided by
-// the listing, not by the reservation (R22 of dispatch://INFRA-3320, steps 5 and 9 of the first
+// the listing, not by the reservation (R22 of dispatch://INFRA-3320, steps 5 and 10 of the first
 // boot's conversion, decision 21 of dispatch://INFRA-4730). CAPTURE-60 lingers at generation 2
 // with its tree cleanup reserved; CAPTURE-61 and CAPTURE-62, members in implementing whose
 // implementers still work, were handed over, and CAPTURE-63 is a done member whose suspended
@@ -642,7 +666,7 @@ func TestALandedHandOverUnderAReservedCleanupStartsAsARootOfItsOwn(t *testing.T)
 	}
 }
 
-// A hand-over whose write landed carries its run's plan into its new run (step 9 of the first
+// A hand-over whose write landed carries its run's plan into its new run (step 10 of the first
 // boot's conversion; main's #4611: an owner's plan picks which steps run). The release before
 // carried such a run into a root of its own at a new generation, in the phase it ran in, so that
 // run never leaves admitted, where a run's plan is written otherwise. finishHandOver copies the
@@ -735,7 +759,7 @@ func TestALandedHandOverCarriesItsPlanIntoItsNewRun(t *testing.T) {
 }
 
 // A hand-over whose write landed carries the member's open pull request into its new run with the
-// CI settlement fence it held (step 9 of the first boot's conversion, finishHandOver). The
+// CI settlement fence it held (step 10 of the first boot's conversion, finishHandOver). The
 // fence's generation is the listener's generation of the settlement that stands, not the issue's,
 // so a settlement of the head from before the carry, delivered late or replayed from a message
 // the intake gave up on, is as stale after the carry as it was before: the record keeps the newer
@@ -884,7 +908,7 @@ func planAtGeneration(stored *record.StoredPlan, generation uint64) *record.Stor
 // tree, which the workflow never starts. After the steps that read the store, that claim holds the
 // mark in the claims the boot's supervision reads (openSupervision), and in the machine the boot's
 // restore builds from them (supervisor.restore). CAPTURE-61 is a member of CAPTURE-60's tree whose
-// hand-over landed: step 9 makes it a root that holds its own gate, the first admission pass queues
+// hand-over landed: step 10 makes it a root that holds its own gate, the first admission pass queues
 // its architect's start (workflow.Engine.StartArchitect, which admit's promotion of a queued root
 // calls), and that start, run by the outbox, makes the architect's claim with the mark it reads on
 // the Dispatch chain (the outbox's start, launchOf). Negative control, run when this was written,
@@ -1007,9 +1031,12 @@ var errStoppedAfterStep = errors.New("the test stopped the boot after a step of 
 //     write landed (Dispatch shows it todo with the label), and CAPTURE-4, one whose write did not
 //     (Dispatch shows it in progress), each with its hand-over status row.
 //   - CAPTURE-6, a root a hand-over made at generation 1 with its gate, which the operator holds;
-//     CAPTURE-5, a root of its own whose Dispatch parent is CAPTURE-6; a notice to CAPTURE-6's
-//     architect queued with no fence; and the architects of both, written as the release before
-//     writes a claim, with no mark that its issue holds its gate.
+//     CAPTURE-5, a root of its own whose Dispatch parent is CAPTURE-6, whose tree's lifecycle that
+//     release opened; a notice to CAPTURE-6's architect queued with no fence; and the architects
+//     of both, written as the release before writes a claim, with no mark that its issue holds its
+//     gate and no issue epoch. The store carries every migration before the seed, so no
+//     migration opened CAPTURE-5's own lifecycle: the conversion finds it as a roll forward after a
+//     rollback does.
 //   - CAPTURE-7, a root a person set to backlog, and CAPTURE-8, a member of its tree in
 //     implementing whose implementer the root's departure suspended, at its third entry.
 func conversionScenario(t *testing.T, pool *store.Pool) *copyBoard {
@@ -1044,6 +1071,7 @@ func conversionScenario(t *testing.T, pool *store.Pool) *copyBoard {
 	for _, statement := range []string{
 		`insert into tree_lifecycles (project, tree, epoch, authority, cleanup_started) values ('capture', 'CAPTURE-1', 1, 'workflow', true)`,
 		`insert into tree_lifecycles (project, tree, epoch, authority) values ('capture', 'CAPTURE-6', 1, 'operator')`,
+		`insert into tree_lifecycles (project, tree, epoch, authority) values ('capture', 'CAPTURE-5', 1, 'workflow')`,
 		`insert into handed_over_roots (issue, generation, gate_carried) values ('CAPTURE-6', 1, true)`,
 		`update claims set suspended_by = 'daemon' where issue = 'CAPTURE-8'`,
 		`insert into handovers (issue, tree, linger_generation) values ('CAPTURE-3', 'CAPTURE-1', 2), ('CAPTURE-4', 'CAPTURE-1', 2)`,
@@ -1161,7 +1189,7 @@ func TestASecondConversionAndAnInterruptedOneChangeNothingMore(t *testing.T) {
 		return conversionDump(t, pool), w, pool
 	}
 	whole, w, pool := converted(t, convertRecord)
-	if got := whole["tree_conversions"]; !slices.Equal(got, []string{"CAPTURE 12 t"}) {
+	if got := whole["tree_conversions"]; !slices.Equal(got, []string{fmt.Sprintf("CAPTURE %d t", convertRecord)}) {
 		t.Fatalf("the conversion is recorded as %q, want its last step and when it ended", got)
 	}
 	// The premise: each step found something of the scenario to convert.
@@ -1177,14 +1205,16 @@ func TestASecondConversionAndAnInterruptedOneChangeNothingMore(t *testing.T) {
 			and exists (select 1 from outbox where kind = 'supervise' and issue = 'CAPTURE-2' and payload->>'op' = 'issue_close')`,
 		"a tree's draw carried onto a started issue (6)": `select count(*) from experiment_assignments where issue_key = 'CAPTURE-4' and carried`,
 		"a claim marked as holding its issue's gate (7)": `select count(*) from claims where issue in ('CAPTURE-5', 'CAPTURE-6') and holds_gate`,
-		"a member its root's departure suspended brought back (8)": `select count(*) from phases where issue = 'CAPTURE-8'
+		"the lifecycle of an issue whose claim the release before runs opened (8)": `select count(*) from issue_lifecycles where issue = 'CAPTURE-5'
+			and epoch = 1 and authority = 'workflow' and exists (select 1 from claims where issue = 'CAPTURE-5' and issue_epoch = 1)`,
+		"a member its root's departure suspended brought back (9)": `select count(*) from phases where issue = 'CAPTURE-8'
 			and role = 'implementer' and entry = 4 and exists (select 1 from outbox where kind = 'supervise' and issue = 'CAPTURE-8'
 			and payload->>'op' = 'start' and payload->>'role' = 'implementer' and (payload->>'entry')::bigint = 4)`,
-		"a landed hand-over finished (9)": `select count(*) from issues where key = 'CAPTURE-3' and tree = 'CAPTURE-1' and generation = 2
+		"a landed hand-over finished (10)": `select count(*) from issues where key = 'CAPTURE-3' and tree = 'CAPTURE-1' and generation = 2
 			and carried_generation = 2 and taken_back and status = 'todo' and holds_gate`,
-		"the rows only the release before runs deleted (10)": `select count(*) where not exists (select 1 from outbox where kind in ('linger_close', 'workspace_remove')
+		"the rows only the release before runs deleted (11)": `select count(*) where not exists (select 1 from outbox where kind in ('linger_close', 'workspace_remove')
 			or (kind = 'supervise' and payload->>'op' = 'tree_close') or payload->>'kind' = 'hand-over') and not exists (select 1 from handovers)`,
-		"a root under a parent at work told (11)": `select count(*) from outbox where kind = 'reparent_seed' and issue = 'CAPTURE-5'`,
+		"a root under a parent at work told (12)": `select count(*) from outbox where kind = 'reparent_seed' and issue = 'CAPTURE-5'`,
 	} {
 		var n int
 		if err := pool.QueryRow(ctx, query).Scan(&n); err != nil || n == 0 {
@@ -1203,5 +1233,135 @@ func TestASecondConversionAndAnInterruptedOneChangeNothingMore(t *testing.T) {
 				t.Fatalf("a conversion stopped after step %d and finished by the next boot left\n%q\nwant what one with no stop leaves\n%q", stop, got, whole)
 			}
 		})
+	}
+}
+
+// A roll forward after a rollback converts what the release before wrote in between, the issue
+// lifecycles a launch checks among it (step 8, openIssueLifecycles; R22 of dispatch://INFRA-3320).
+// The first boot converts CAPTURE-90, a root at work whose architect works. Before the rollback
+// this release closed CAPTURE-92 and confirmed its cleanup, and closed CAPTURE-93 with its cleanup
+// reserved and not yet confirmed, each claim of both retired. The rollback's step runs for CAPTURE
+// as the header of 20261122154645_issue_facts carries it (migrations.WayBack), and the release
+// before writes in between: CAPTURE-91, a root it started, its tree's lifecycle open and its
+// architect working at issue epoch 0; and CAPTURE-92, which a person reopened and that release
+// started again under its tree's lifecycle, its architect working at the epoch of the confirmed
+// cleanup. CAPTURE-93 has no issue_suspend row left, as where that release ran it as its own.
+// Before the next boot a launch of CAPTURE-91's and CAPTURE-92's architects is refused. That boot
+// converts again: CAPTURE-91 stands at epoch one and CAPTURE-92 at its next epoch, each architect
+// bound to it and launching, as CAPTURE-90's still does, and an issue_suspend of CAPTURE-93 is
+// queued again, which finishes its reservation.
+func TestARollForwardLaunchesTheClaimsTheReleaseBeforeStarted(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	const root, started, reopened, closing = "CAPTURE-90", "CAPTURE-91", "CAPTURE-92", "CAPTURE-93"
+	pool := isolatedOutboxPool(t)
+	records := record.NewStore()
+	exec := func(what, sql string, args ...any) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, sql, args...); err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+	}
+	openTree := func(tree string) {
+		t.Helper()
+		exec("open the tree of "+tree, `insert into tree_lifecycles (project, tree, epoch, authority) values ('capture', $1, 1, 'workflow')
+			on conflict (project, tree) do nothing`, tree)
+	}
+	putOutboxIssue(t, pool, records, conversionIssue(root, root, phase.Implementing, "in_progress", 1))
+	openTree(root)
+	seedConversionClaim(t, pool, root, claim.RoleArchitect, root, "working", "")
+	board := &copyBoard{listing: []map[string]any{
+		conversionSummary(root, "in_progress", 3, ""),
+		conversionSummary(started, "in_progress", 3, ""),
+		conversionSummary(reopened, "in_progress", 3, ""),
+		conversionSummary(closing, "done", 3, ""),
+	}}
+	w := copyRuntime(t, pool, board, 3)
+	w.projectID = "capture"
+	if err := bootConversionStoppedAt(ctx, w, convertRecord); !errors.Is(err, errStoppedAfterStep) {
+		t.Fatalf("the first boot's conversion ended with %v, want it to reach its last step", err)
+	}
+
+	for _, key := range []string{reopened, closing} {
+		putOutboxIssue(t, pool, records, conversionIssue(key, key, phase.Done, "done", 1))
+		seedConversionClaim(t, pool, key, claim.RoleArchitect, key, "retired", "")
+		exec("bind the claim of "+key, `update claims set issue_epoch = 1 where issue = $1`, key)
+	}
+	exec("confirm the cleanup of "+reopened, `insert into issue_lifecycles (project, issue, epoch, authority, cleanup_started, cleanup_confirmed_at)
+		values ('capture', $1, 1, 'workflow', true, now())`, reopened)
+	exec("reserve the cleanup of "+closing, `insert into issue_lifecycles (project, issue, epoch, authority, cleanup_started)
+		values ('capture', $1, 1, 'workflow', true)`, closing)
+
+	wayBack, err := migrations.WayBack(20261122154645)
+	if err != nil {
+		t.Fatalf("read the rollback's step: %v", err)
+	}
+	if _, err := pool.Exec(ctx, strings.ReplaceAll(wayBack, "<PROJECT>", "CAPTURE"), pgx.QueryExecModeSimpleProtocol); err != nil {
+		t.Fatalf("run the rollback's step: %v", err)
+	}
+	putOutboxIssue(t, pool, records, conversionIssue(started, started, phase.Implementing, "in_progress", 1))
+	openTree(started)
+	seedConversionClaim(t, pool, started, claim.RoleArchitect, started, "working", "")
+	exec("reopen "+reopened, `update issues set phase = 'implementing', status = 'in_progress', dispatch_status = 'in_progress' where key = $1`, reopened)
+	openTree(reopened)
+	exec("start the architect of "+reopened+" again", `update claims set state = 'working' where issue = $1`, reopened)
+
+	st, err := store.Open(ctx, pool.Config().ConnString())
+	if err != nil {
+		t.Fatalf("open the store: %v", err)
+	}
+	t.Cleanup(st.Close)
+	// launches is the refusal of a launch of each issue's claim not retired (the store's
+	// CheckLaunch), nil for one that launches.
+	launches := func() map[string]error {
+		t.Helper()
+		claims, err := st.Claims(ctx)
+		if err != nil {
+			t.Fatalf("read the claims: %v", err)
+		}
+		refusals := map[string]error{}
+		for _, c := range claims {
+			if c.Issue != "" && c.State != supervise.StateRetired {
+				refusals[c.Issue] = st.CheckLaunch(ctx, c)
+			}
+		}
+		return refusals
+	}
+	before := launches()
+	for _, key := range []string{started, reopened} {
+		if before[key] == nil {
+			t.Fatalf("a launch of the architect of %s goes ahead before the roll forward, want it refused: the case's premise", key)
+		}
+	}
+
+	if err := bootConversionStoppedAt(ctx, w, convertRecord); !errors.Is(err, errStoppedAfterStep) {
+		t.Fatalf("the roll forward's conversion ended with %v, want it to reach its last step", err)
+	}
+	after := launches()
+	for _, key := range []string{root, started, reopened} {
+		if err, launched := after[key]; !launched || err != nil {
+			t.Fatalf("a launch of the architect of %s after the roll forward (read %t) is refused: %v", key, launched, err)
+		}
+	}
+	rows, err := pool.Query(ctx, `select issue, concat_ws(' ', epoch, authority, cleanup_started) from issue_lifecycles where project = 'capture'`)
+	if err != nil {
+		t.Fatalf("read the issue lifecycles: %v", err)
+	}
+	lifecycles := map[string]string{}
+	if _, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (struct{}, error) {
+		var issue, lifecycle string
+		err := row.Scan(&issue, &lifecycle)
+		lifecycles[issue] = lifecycle
+		return struct{}{}, err
+	}); err != nil {
+		t.Fatalf("read the issue lifecycles: %v", err)
+	}
+	if want := map[string]string{root: "1 workflow f", started: "1 workflow f", reopened: "2 workflow f", closing: "1 workflow t"}; !maps.Equal(lifecycles, want) {
+		t.Fatalf("the issue lifecycles read %v after the roll forward (epoch, authority, reserved), want %v", lifecycles, want)
+	}
+	if suspensions := len(slices.DeleteFunc(rowsOfKind(t, pool, record.OutboxKindIssueSuspend), func(row record.OutboxRow) bool {
+		return row.Issue != closing
+	})); suspensions != 1 {
+		t.Fatalf("the roll forward queued %d issue_suspend rows of %s, want one, which finishes its reserved cleanup", suspensions, closing)
 	}
 }

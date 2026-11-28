@@ -903,7 +903,10 @@ func statusRefusalTold(r *outbox, row record.OutboxRow, payload record.StatusWri
 // when cause carries GitHub's rate limit and asks for longer, or at the moment cause names when it
 // is a wait that knows when it ends (wait.Until) and that moment is still ahead: a production
 // check's look that began before a pause ended names its bound, and the row runs again then rather
-// than climbing its backoff for days. A named moment already past is the backoff's.
+// than climbing its backoff for days. A named moment already past is the backoff's. A wait on the
+// issue's open production check (checkOwed) is written under a lock on the check
+// (retryAfterCheck), and falls back to the backoff where the check has closed since the run read
+// it.
 func (r *outbox) retry(ctx context.Context, row record.OutboxRow, cause error) error {
 	now := r.now().UTC()
 	delay := record.RetryBackoff(row.Attempts)
@@ -911,11 +914,33 @@ func (r *outbox) retry(ctx context.Context, row record.OutboxRow, cause error) e
 		delay = after
 	}
 	nextAt := now.Add(delay)
-	if at, ok := wait.UntilAt(cause); ok && at.After(now) {
-		nextAt = at.UTC()
-		r.log.Debug("outbox row waits until", "row", row.ID, "kind", row.Kind, "issue", row.Issue, "until", nextAt)
+	at, waits := wait.UntilAt(cause)
+	if !waits || !at.After(now) {
+		return r.retryAt(ctx, row, nextAt, cause)
 	}
-	return r.retryAt(ctx, row, nextAt, cause)
+	r.log.Debug("outbox row waits until", "row", row.ID, "kind", row.Kind, "issue", row.Issue, "until", at.UTC())
+	var owed checkOwed
+	if errors.As(cause, &owed) {
+		return r.retryAfterCheck(ctx, row, owed.issue, at.UTC(), nextAt, cause)
+	}
+	return r.retryAt(ctx, row, at.UTC(), cause)
+}
+
+// retryAfterCheck returns row, which waits on issue's open production check until at, to the
+// outbox in one transaction that reads the check under a share lock on its row
+// (record.Store.RetryOutboxAfterCheck): due at at while the check stands open, and at otherwise,
+// the row's backoff, once it has closed. The run read the check in a transaction of its own, so a
+// close could commit between that read and this write. A close that committed first is read here,
+// so the row does not wait for the bound of a check already closed; and a close not yet committed
+// writes the check's row, which waits for this transaction, so the close's making the row due
+// (the workflow's rearmRetentionEnd) lands after this write rather than under it.
+func (r *outbox) retryAfterCheck(ctx context.Context, row record.OutboxRow, issue string, at, otherwise time.Time, cause error) error {
+	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		return r.records.RetryOutboxAfterCheck(ctx, tx, row.ID, row.LeaseToken, issue, at, otherwise, cause.Error())
+	}); err != nil {
+		return fmt.Errorf("retry outbox row %d: %w", row.ID, err)
+	}
+	return nil
 }
 
 // retryAt returns row to the outbox, due again at nextAt, with cause as its last error. The row
