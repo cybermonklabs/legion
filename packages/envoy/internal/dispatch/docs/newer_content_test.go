@@ -185,6 +185,7 @@ func TestDocumentSocketClosesARoomHoldingNewerContentWithItsOwnCode(t *testing.T
 			name = "resident"
 		}
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			service, artifactID := newerContentDocument(t)
 			if !resident {
 				if err := service.Evict(context.Background(), artifactID); err != nil {

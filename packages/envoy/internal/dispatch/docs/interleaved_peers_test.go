@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // Two peers' updates reach the room's persistence in whatever order their read loops hand them
@@ -78,8 +79,10 @@ func TestARoomWhosePeersUpdatesReachItsPersistenceOutOfOrderSettlesBoth(t *testi
 		}
 		return true
 	}
-	waitFor(t, 10*time.Second, "both peers to hold the room's document", func() bool {
-		return holdsRoom(alpha) && holdsRoom(beta)
+	type peersHolding struct{ Alpha, Beta bool }
+	testwait.Until(t, "both peers to hold the room's document (whether each peer holds it, last read)", func() (peersHolding, bool) {
+		holding := peersHolding{Alpha: holdsRoom(alpha), Beta: holdsRoom(beta)}
+		return holding, holding.Alpha && holding.Beta
 	})
 
 	ctx := context.Background()
@@ -100,16 +103,13 @@ func TestARoomWhosePeersUpdatesReachItsPersistenceOutOfOrderSettlesBoth(t *testi
 	if _, err := alpha.Send(typeParagraph(alpha.Doc, "alpha")); err != nil {
 		t.Fatalf("send the first peer's keystroke: %v", err)
 	}
-	select {
-	case <-held:
-	case <-time.After(10 * time.Second):
-		t.Fatal("the room did not apply the first peer's update")
-	}
+	testwait.Receive(t, "the room to apply the first peer's update", held)
 	if _, err := beta.Send(typeParagraph(beta.Doc, "beta")); err != nil {
 		t.Fatalf("send the second peer's keystroke: %v", err)
 	}
-	waitFor(t, 10*time.Second, "the second peer's update to be stored", func() bool {
-		return storedClock(beta.Doc.ClientID()) > 0
+	testwait.Until(t, "the second peer's update to be stored (the second peer's stored clock, last read)", func() (uint64, bool) {
+		clock := storedClock(beta.Doc.ClientID())
+		return clock, clock > 0
 	})
 	if storedClock(alpha.Doc.ClientID()) == 0 {
 		t.Fatal("the second peer's update was stored ahead of the first's, which the room committed before it")
@@ -138,9 +138,7 @@ func TestARoomWhosePeersUpdatesReachItsPersistenceOutOfOrderSettlesBoth(t *testi
 
 	stored := storedUpdateCount(t, service.store, artifactID)
 	releaseHeld()
-	waitFor(t, 10*time.Second, "the room to count no update its persistence has not taken", func() bool {
-		return !service.hasPendingUpdates(artifactID) && !service.hasDurableAppend(artifactID)
-	})
+	testwait.Until(t, "the room to count no update its persistence has not taken (what the room counts, last read)", storeCountsOf(service, artifactID))
 	if after := storedUpdateCount(t, service.store, artifactID); after != stored {
 		t.Fatalf("the first peer's held hand-over left %d stored updates, want %d: it was stored already", after, stored)
 	}
@@ -157,8 +155,14 @@ func TestARoomWhosePeersUpdatesReachItsPersistenceOutOfOrderSettlesBoth(t *testi
 // everything the live room holds.
 func TestARoomsParkedOnlyCommitIsStoredAndReplaysFromItsLog(t *testing.T) {
 	t.Parallel()
-	t.Run("valid", func(t *testing.T) { parkedOnlyCommitSurvivesReload(t, false) })
-	t.Run("truncated_delete_set", func(t *testing.T) { parkedOnlyCommitSurvivesReload(t, true) })
+	t.Run("valid", func(t *testing.T) {
+		t.Parallel()
+		parkedOnlyCommitSurvivesReload(t, false)
+	})
+	t.Run("truncated_delete_set", func(t *testing.T) {
+		t.Parallel()
+		parkedOnlyCommitSurvivesReload(t, true)
+	})
 }
 
 func parkedOnlyCommitSurvivesReload(t *testing.T, truncated bool) {
@@ -201,8 +205,9 @@ func parkedOnlyCommitSurvivesReload(t *testing.T, truncated bool) {
 	// A peer update that only parks has no OnUpdate, so the peer path drains the log itself and
 	// stores the parked bytes (onPeerUpdate). A shutdown in that window must not lose an edit the
 	// room accepted.
-	waitFor(t, 10*time.Second, "the parked peer update to become durable", func() bool {
-		return storedUpdateCount(t, service.store, artifactID) > stored
+	testwait.Until(t, "the parked peer update to become durable (the stored update count, last read)", func() (int, bool) {
+		count := storedUpdateCount(t, service.store, artifactID)
+		return count, count > stored
 	})
 	if updates.Load() != 0 {
 		t.Fatalf("the parked-only commit called OnUpdate %d time(s), want none", updates.Load())
@@ -251,9 +256,7 @@ func parkedOnlyCommitSurvivesReload(t *testing.T, truncated bool) {
 	if applyErr != nil {
 		t.Fatalf("apply the predecessor update: %v", applyErr)
 	}
-	waitFor(t, 10*time.Second, "the room to count no persistence update after its parked-only commit", func() bool {
-		return !service.hasPendingUpdates(artifactID) && !service.hasDurableAppend(artifactID)
-	})
+	testwait.Until(t, "the room to count no persistence update after its parked-only commit (what the room counts, last read)", storeCountsOf(service, artifactID))
 	// The predecessor's commit stores the successor's structs again, in its own update: a load of
 	// the whole history holds each once.
 	history, err := service.persistence.Load(context.Background(), artifactID)
@@ -328,15 +331,14 @@ func TestAPeerUpdateThatChangesTheRoomAndParksKeepsBothAcrossARestart(t *testing
 	if err := peer.Write(ygsync.EncodeUpdate(mixed)); err != nil {
 		t.Fatalf("send an update that changes the room and parks: %v", err)
 	}
-	waitFor(t, 10*time.Second, "both parts of the peer's update to be stored", func() bool {
-		return storedUpdateCount(t, service.store, artifactID) >= stored+2
+	testwait.Until(t, "both parts of the peer's update to be stored (the stored update count, last read)", func() (int, bool) {
+		count := storedUpdateCount(t, service.store, artifactID)
+		return count, count >= stored+2
 	})
 	if pending := service.srv.GetDoc(artifactID).PendingStats(); pending.Items == 0 {
 		t.Fatalf("the room parked nothing of the update: %+v", pending)
 	}
-	waitFor(t, 10*time.Second, "the room to count no persistence update", func() bool {
-		return !service.hasPendingUpdates(artifactID) && !service.hasDurableAppend(artifactID)
-	})
+	testwait.Until(t, "the room to count no persistence update (what the room counts, last read)", storeCountsOf(service, artifactID))
 
 	loaded, err := service.persistence.Load(context.Background(), artifactID)
 	if err != nil {
@@ -356,6 +358,20 @@ func TestAPeerUpdateThatChangesTheRoomAndParksKeepsBothAcrossARestart(t *testing
 		t.Fatalf("the restart then predecessor holds %q, want the parked edit too", got)
 	}
 	assertStoredOrder(t, service, artifactID)
+}
+
+// roomStoreCounts is what a room counts of its updates' way to the store: an update its persistence
+// has not taken yet (Service.hasPendingUpdates) and a durable append that has not landed
+// (Service.hasDurableAppend).
+type roomStoreCounts struct{ Pending, DurableAppend bool }
+
+// storeCountsOf is a reading for testwait.Until of what the room artifactID counts, which holds
+// once it counts neither, so a wait that gives up prints both counts.
+func storeCountsOf(service *Service, artifactID string) func() (roomStoreCounts, bool) {
+	return func() (roomStoreCounts, bool) {
+		counts := roomStoreCounts{Pending: service.hasPendingUpdates(artifactID), DurableAppend: service.hasDurableAppend(artifactID)}
+		return counts, !counts.Pending && !counts.DurableAppend
+	}
 }
 
 // typeParagraph is one keystroke's transaction that types text into a new first paragraph.

@@ -3,16 +3,17 @@ package docs
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // residentShadow is the shadow room's current state holds, nil for none.
@@ -202,8 +203,9 @@ func TestAShadowIsFreedWhenItsRoomFails(t *testing.T) {
 		t.Fatal("the failed room still holds its shadow")
 	}
 	release()
-	waitFor(t, 10*time.Second, "the failed room's eviction to settle its record", func() bool {
-		return service.roomFailure(artifactID) == nil
+	testwait.Until(t, "the failed room's eviction to settle its record (the room's failure, last read)", func() (string, bool) {
+		failure := service.roomFailure(artifactID)
+		return fmt.Sprintf("%v", failure), failure == nil
 	})
 	if residentShadow(service, artifactID) != nil {
 		t.Fatal("the record that replaced the failed room's holds a shadow")
