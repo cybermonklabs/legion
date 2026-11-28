@@ -31,8 +31,12 @@ import (
 // (its process's, read once at start) is set back to it, which needs no privilege: an agent that
 // raises its own score in its in-process shell does not stay raised. A process of no role that the
 // classifier does not protect is left as it is. A write that fails is counted, logged once for
-// that process (its pid with its start time) and not tried again for as long as it lives. An
-// external program runs at its parent's score until the next scan, guestInterval at most.
+// that process (its pid with its start time) and not tried again for as long as it lives. A
+// process Oh My Pi starts as a tool process (its bash tool's external programs, the eval kernels,
+// `direnv`) writes 1000 into its own oom_score_adj before its first instruction from Oh My Pi
+// 18.18.6-sami.20261128-225428 on (`packages/utils/src/oom-score.ts` there), so the scan finds it
+// raised already; any other external program runs at its parent's score until the next scan,
+// guestInterval at most.
 //
 // The kills. The kernel counts each process it kills in the cgroup's oom_kill (memory.events in v2,
 // memory.oom_control in v1), and a killed grandchild's exit goes to its parent, not to the
@@ -266,7 +270,8 @@ type GuestConfig struct {
 }
 
 // guestInterval is the time between two scans: the guard's default interval, which bounds how long
-// an external program keeps its parent's score before the watch raises it.
+// an external program that does not raise its own score keeps its parent's before the watch
+// raises it.
 const guestInterval = time.Duration(shimwire.MemoryGuardIntervalDefault) * time.Millisecond
 
 // guestStatEvery is how often the watch reads memory.stat and the limit for its hourly line.

@@ -6254,6 +6254,8 @@ The watch lists the container's processes every 100 ms, the guard's default inte
 It asks the guard's classifier which processes are protected and whose role each one is (`podClassifier`, "What it protects, and why" in [The memory guard in an issue pod](#the-memory-guard-in-an-issue-pod)).
 At each scan it raises to `oom_score_adj` 1000 every process of a role that the classifier does not protect, where that process reads lower:
 an external program a command runs, a language server, the eval kernel, and a process that an Oh My Pi restart left under the role's `role-init`.
+From Oh My Pi `18.18.6-sami.20261128-225428` on, the tool processes Oh My Pi starts write 1000 into their own score as they start: its bash tool's external programs and the programs its builtins start, the eval kernels, its eval probe, its JS package installer and `direnv`; its `pty` shell and the shell that reads the rc file write it when their `-c` string starts (`packages/utils/src/oom-score.ts` and its callers there).
+The scan finds those raised already and writes nothing for them, so its own raise reaches a language server, a Claude Code role's commands, a process an Oh My Pi restart left, what a login or rc file starts before such a shell's `-c` string runs, and a process Oh My Pi spawned directly because its launcher could not start.
 It reads the process's start time again before each write, so a pid that another process took is not raised.
 
 The processes the classifier protects keep the starting score, which is the launcher's own `oom_score_adj` at its start:
@@ -6288,19 +6290,20 @@ The controller's pod is `Guaranteed` by the same rule over `runtime.kubernetes.r
 
 The watch can only raise a score.
 The `roles` container drops every capability, and without `CAP_SYS_RESOURCE` no process can set a score below a process's starting value, so no agent can be set below the starting score.
-An agent set lower would also shield its commands, since a process starts at its parent's score.
+An agent set lower would also shield its commands, since a process starts at its parent's score, except a tool process Oh My Pi raises as it starts (above).
 A process can raise the score of another process of the same user with no capability, and it can set a raised process back to the starting score with none either.
 A write that fails, as a write to a process that is not dumpable does, is logged once (`score failed`, below), counted in the hour's `unraised`, and not tried again while that process lives.
 
 **What the score does not do.**
 
-- It does not cover an external program's first moments.
-  A program starts at its parent's score, which is the starting score when the agent's shell ran it, and keeps that score until the next scan raises it, 100 ms at most.
+- It does not cover the first moments of an external program that does not raise its own score.
+  Such a program starts at its parent's score, which is the starting score when the agent's shell ran it, and keeps that score until the next scan raises it, 100 ms at most.
   In that time the kernel ranks it with the agents by its size alone.
+  A tool process Oh My Pi starts has no such moments: it raises its own score as it starts (above).
 
 - It does not separate the memory of Oh My Pi's shell from Oh My Pi's own.
   Oh My Pi's bash tool runs its shell inside the Oh My Pi process, so a builtin of that shell, such as `cat`, `grep`, `sed`, `head` or `tail`, uses the agent's own memory at the agent's score.
-  Only an external program that the shell starts is a process of its own, which the watch can raise.
+  Only an external program that the shell starts is a process of its own, which Oh My Pi raises as it starts, or the watch raises at its next scan.
 
 **The kills.**
 The kernel counts each process it stops in the cgroup's `oom_kill`: the `oom_kill` line of `memory.events` on cgroup v2, and of `memory.oom_control` on cgroup v1.
