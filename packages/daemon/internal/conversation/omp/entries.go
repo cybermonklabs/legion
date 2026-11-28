@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"slices"
 
 	"github.com/sjawhar/legion/daemon/internal/conversation"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
@@ -240,6 +241,29 @@ func parseBlocks(raw json.RawMessage, allowed map[string]bool, where string) ([]
 	for _, b := range blocks {
 		if !allowed[b.Type] {
 			return nil, conversation.Unknown("%s content block type %q", where, b.Type)
+		}
+	}
+	return blocks, nil
+}
+
+// parseInputBlocks is parseBlocks for the content of a user, developer, custom, hook or tool
+// result message. Such content with an image block whose data is missing or null refuses the
+// session: the pin counts every image of that content before it sends a request
+// (session-maintenance.ts:2905 runPrePromptCompactionIfNeeded through tokenizer.ts:455–476 and
+// 585–599, #imageBlockTokens :393–395, image-tokens.ts:61–62 base64ImageSize), and throws there.
+func parseInputBlocks(raw json.RawMessage, where string) ([]block, error) {
+	blocks, err := parseBlocks(raw, inputBlocks, where)
+	if err != nil || !slices.ContainsFunc(blocks, func(b block) bool { return b.Type == "image" && b.Data == "" }) {
+		return blocks, err
+	}
+	// Only an image with empty data can lack it; read those blocks' keys.
+	var fields []map[string]json.RawMessage
+	if json.Unmarshal(raw, &fields) != nil {
+		return blocks, nil
+	}
+	for i, b := range blocks {
+		if data := fields[i]["data"]; b.Type == "image" && (data == nil || string(data) == "null") {
+			return nil, conversation.Unknown("%s holds an image block with no data, which the pinned Oh My Pi cannot count before it sends a request", where)
 		}
 	}
 	return blocks, nil

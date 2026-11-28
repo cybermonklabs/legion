@@ -1,7 +1,6 @@
 package omp
 
 import (
-	"encoding/binary"
 	"math/bits"
 	"strconv"
 	"strings"
@@ -182,47 +181,52 @@ func utf16Length(s string) int {
 	return n
 }
 
-// bunHash matches Bun.hash(s).toString(36): Wyhash with seed zero over UTF-8.
+// bunHash matches Bun.hash(s).toString(36).
 func bunHash(s string) string {
-	const p0 = 0xa0761d6478bd642f
-	const p1 = 0xe7037ed1a0b428db
-	const p2 = 0x8ebc6af09c88c6e3
-	const p3 = 0x589965cc75374cc3
+	return strconv.FormatUint(wyhash(s), 36)
+}
+
+// wyhash is Bun.hash of a string (Bun 1.4.5): Zig's std.hash.Wyhash with seed 0 over the
+// string's UTF-8 bytes. It reads the string in place, so a large image costs no copy.
+func wyhash(s string) uint64 {
+	secret := [4]uint64{0xa0761d6478bd642f, 0xe7037ed1a0b428db, 0x8ebc6af09c88c6e3, 0x589965cc75374cc3}
 	mix := func(a, b uint64) uint64 {
 		hi, lo := bits.Mul64(a, b)
 		return hi ^ lo
 	}
-	var a, b uint64
-	seed := mix(p0, p1)
-	n := len(s)
-	if n <= 16 {
-		if n >= 4 {
-			read := func(i int) uint64 { return uint64(binary.LittleEndian.Uint32([]byte(s[i:]))) }
-			quarter := (n >> 3) << 2
-			a = read(0)<<32 | read(quarter)
-			b = read(n-4)<<32 | read(n-4-quarter)
-		} else if n > 0 {
-			a = uint64(s[0])<<16 | uint64(s[n>>1])<<8 | uint64(s[n-1])
-		}
-	} else {
-		read := func(i int) uint64 { return binary.LittleEndian.Uint64([]byte(s[i:])) }
-		i := 0
-		if n > 48 {
-			s1, s2 := seed, seed
-			for i+48 < n {
-				seed = mix(read(i)^p1, read(i+8)^seed)
-				s1 = mix(read(i+16)^p2, read(i+24)^s1)
-				s2 = mix(read(i+32)^p3, read(i+40)^s2)
-				i += 48
-			}
-			seed ^= s1 ^ s2
-		}
-		for i+16 < n {
-			seed = mix(read(i)^p1, read(i+8)^seed)
-			i += 16
-		}
-		a, b = read(n-16), read(n-8)
+	read64 := func(i int) uint64 {
+		return uint64(s[i]) | uint64(s[i+1])<<8 | uint64(s[i+2])<<16 | uint64(s[i+3])<<24 |
+			uint64(s[i+4])<<32 | uint64(s[i+5])<<40 | uint64(s[i+6])<<48 | uint64(s[i+7])<<56
 	}
-	b, a = bits.Mul64(a^p1, b^seed)
-	return strconv.FormatUint(mix(a^p0^uint64(n), b^p1), 36)
+	read32 := func(i int) uint64 {
+		return uint64(s[i]) | uint64(s[i+1])<<8 | uint64(s[i+2])<<16 | uint64(s[i+3])<<24
+	}
+	seed := mix(secret[0], secret[1])
+	state := [3]uint64{seed, seed, seed}
+	n := len(s)
+	var a, b uint64
+	switch {
+	case n > 16:
+		i := 0
+		if n >= 48 {
+			for ; i+48 < n; i += 48 {
+				for k := range state {
+					state[k] = mix(read64(i+16*k)^secret[k+1], read64(i+16*k+8)^state[k])
+				}
+			}
+			state[0] ^= state[1] ^ state[2]
+		}
+		for ; i+16 < n; i += 16 {
+			state[0] = mix(read64(i)^secret[1], read64(i+8)^state[0])
+		}
+		a, b = read64(n-16), read64(n-8)
+	case n >= 4:
+		quarter := (n >> 3) << 2
+		a = read32(0)<<32 | read32(quarter)
+		b = read32(n-4)<<32 | read32(n-4-quarter)
+	case n > 0:
+		a = uint64(s[0])<<16 | uint64(s[n>>1])<<8 | uint64(s[n-1])
+	}
+	hi, lo := bits.Mul64(a^secret[1], b^state[0])
+	return mix(lo^secret[0]^uint64(n), hi^secret[1])
 }

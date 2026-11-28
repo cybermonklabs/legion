@@ -144,6 +144,28 @@ func TestReadAssistantAnthropicCompaction(t *testing.T) {
 	}
 }
 
+// A replayable compaction payload on a user or developer message goes out as a native assistant
+// compaction block in place of the message's text, which the next assistant turn then carries; a
+// developer message so replayed is no developer turn.
+func TestReadUserAnthropicCompaction(t *testing.T) {
+	const payload = `{"type":"anthropicCompaction","provider":"anthropic","content":"Signed context.","signature":"c2ln"}`
+	for _, role := range []string{"user", "developer"} {
+		t.Run(role, func(t *testing.T) {
+			f := newFixture()
+			f.add(userEntry("Earlier request."))
+			f.add(`{"type":"message","message":{"role":` + quote(role) + `,"content":[{"type":"text","text":"Summary as text."}],"attribution":"agent","timestamp":1,"providerPayload":` + payload + `}}`)
+			f.add(claudeEntry("stop", `[{"type":"text","text":"Done."}]`))
+			s, err := Read(f.bytes(), Options{ReplayAnthropicCompaction: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			done := claude(text("Done."))
+			done.Native = &conversation.Native{Kind: conversation.AnthropicCompaction, Provider: "anthropic", Payload: json.RawMessage(payload)}
+			assertMessages(t, s.Messages, []conversation.Message{user("Earlier request."), done})
+		})
+	}
+}
+
 func TestReadLegacyFileNoteAfterAssistantCompaction(t *testing.T) {
 	const summary = `{"provider":"anthropic","content":"Archived.","encryptedContent":"old","filesText":"Retained file."}`
 	const payload = `{"type":"anthropicCompaction","provider":"anthropic","content":"More archive.","encryptedContent":"new"}`

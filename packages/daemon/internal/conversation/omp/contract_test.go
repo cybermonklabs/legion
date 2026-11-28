@@ -264,7 +264,7 @@ type anthropicRequest struct {
 }
 
 // wireTurn is one Anthropic message reduced to what the comparison checks: its role and each
-// block's type, text, signature or data, tool id, name and input, and result.
+// block's type, text, signature or data, tool id, name and input, result, and image source.
 type wireTurn struct {
 	Role   string      `json:"role"`
 	Blocks []wireBlock `json:"blocks"`
@@ -282,6 +282,8 @@ type wireBlock struct {
 	Input     any    `json:"input,omitempty"`
 	Result    string `json:"result,omitempty"`
 	IsError   bool   `json:"isError,omitempty"`
+	// Image is an image block's source: its type, media type, then its data, URL or file id.
+	Image string `json:"image,omitempty"`
 }
 
 // turns reduces the request's messages. date-cwd-reminder.ts says “Each placement is journaled
@@ -306,6 +308,13 @@ func (request anthropicRequest) turns(t *testing.T, content []byte) []wireTurn {
 			IsError   bool            `json:"is_error"`
 			Encrypted string          `json:"encrypted_content"`
 			Changes   any             `json:"tool_changes"`
+			Source    struct {
+				Type      string `json:"type"`
+				MediaType string `json:"media_type"`
+				Data      string `json:"data"`
+				URL       string `json:"url"`
+				FileID    string `json:"file_id"`
+			} `json:"source"`
 		}
 		var text string
 		if json.Unmarshal(message.Content, &text) == nil {
@@ -331,6 +340,9 @@ func (request anthropicRequest) turns(t *testing.T, content []byte) []wireTurn {
 				turn.Blocks = append(turn.Blocks, wireBlock{Type: "tool_use", ID: b.ID, Name: b.Name, Input: b.Input})
 			case "tool_result":
 				turn.Blocks = append(turn.Blocks, wireBlock{Type: "tool_result", ID: b.ToolUseID, Result: resultText(t, b.Content), IsError: b.IsError})
+			case "image":
+				source := b.Source
+				turn.Blocks = append(turn.Blocks, wireBlock{Type: "image", Image: source.Type + ":" + source.MediaType + ":" + source.Data + source.URL + source.FileID})
 			default:
 				t.Fatalf("a request block of type %q", b.Type)
 			}
@@ -486,16 +498,19 @@ func readerTurns(t *testing.T, messages []conversation.Message) []wireTurn {
 	for _, m := range messages {
 		var blocks []wireBlock
 		if m.Native != nil && m.Native.Kind == conversation.AnthropicCompaction {
-			var native struct {
-				Content   string `json:"content"`
-				Signature string `json:"signature"`
-				Encrypted string `json:"encryptedContent"`
-				Changes   any    `json:"toolChanges"`
+			// A folded turn carries its later compactions as Items, each sent as its own block.
+			for _, payload := range append([]json.RawMessage{m.Native.Payload}, m.Native.Items...) {
+				var native struct {
+					Content   string `json:"content"`
+					Signature string `json:"signature"`
+					Encrypted string `json:"encryptedContent"`
+					Changes   any    `json:"toolChanges"`
+				}
+				if err := json.Unmarshal(payload, &native); err != nil {
+					t.Fatal(err)
+				}
+				blocks = append(blocks, wireBlock{Type: "compaction", Text: native.Content, Signature: native.Signature, Encrypted: native.Encrypted, Changes: native.Changes})
 			}
-			if err := json.Unmarshal(m.Native.Payload, &native); err != nil {
-				t.Fatal(err)
-			}
-			blocks = append(blocks, wireBlock{Type: "compaction", Text: native.Content, Signature: native.Signature, Encrypted: native.Encrypted, Changes: native.Changes})
 		}
 		for _, b := range m.Content {
 			switch b.Type {
@@ -517,6 +532,15 @@ func readerTurns(t *testing.T, messages []conversation.Message) []wireTurn {
 					texts = append(texts, part.Text)
 				}
 				blocks = append(blocks, wireBlock{Type: "tool_result", ID: b.ToolCallID, Result: strings.Join(texts, "\n"), IsError: b.IsError})
+			case conversation.Image:
+				source := "base64:" + b.MediaType + ":" + b.ImageData
+				switch {
+				case b.ImageFileID != "":
+					source = "file::" + b.ImageFileID
+				case b.ImageURL != "":
+					source = "url::" + b.ImageURL
+				}
+				blocks = append(blocks, wireBlock{Type: "image", Image: source})
 			default:
 				t.Fatalf("a reader block of type %q", b.Type)
 			}

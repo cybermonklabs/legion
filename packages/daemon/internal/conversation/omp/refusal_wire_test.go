@@ -13,7 +13,26 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 )
 
+// The pinned Oh My Pi replays saved images, server tools and adjacent compactions natively, and
+// on this nonofficial endpoint collapses the two fallback segments to the reasoning of the last
+// segment that has any: an empty unsigned last segment has none, two signed ones keep the last.
 func TestThePinnedOhMyPiReplaysSavedNativeBlocksAndImages(t *testing.T) {
+	for _, tc := range []struct {
+		name, lastThinking, keptWire string
+		kept                         conversation.Block
+	}{
+		{"empty unsigned last segment", `{"type":"thinking","thinking":""}`, `{"type":"thinking","thinking":"old","signature":"b2xk"}`,
+			conversation.Block{Type: conversation.Thinking, Text: "old", Signature: "b2xk"}},
+		{"signed reasoning in both segments", `{"type":"thinking","thinking":"new","thinkingSignature":"bmV3"}`,
+			`{"type":"thinking","thinking":"new","signature":"bmV3"}`, conversation.Block{Type: conversation.Thinking, Text: "new", Signature: "bmV3"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) { assertSavedNativeReplay(t, tc.lastThinking, tc.keptWire, tc.kept) })
+	}
+}
+
+// assertSavedNativeReplay resumes a turn whose second fallback segment holds lastThinking, and
+// checks the thinking the collapse keeps: keptWire in the pinned request, kept in the reader's.
+func assertSavedNativeReplay(t *testing.T, lastThinking, keptWire string, kept conversation.Block) {
 	const model = "claude-opus-5-5"
 	endpoint := newAnthropicStandIn(t)
 	rig := newOMPRigForModel(t, conversation.AnthropicMessages, model, endpoint)
@@ -41,9 +60,8 @@ func TestThePinnedOhMyPiReplaysSavedNativeBlocksAndImages(t *testing.T) {
 
 	const serverTool = `{"type":"server_tool_use","id":"srvtoolu_one","name":"web_search","input":{"query":"plum"}}`
 	const toolResult = `{"type":"web_search_tool_result","tool_use_id":"srvtoolu_one","content":[]}`
-	const blocks = `[{"type":"thinking","thinking":"old","thinkingSignature":"b2xk"},` +
-		`{"type":"fallback","from":{"model":"claude-a"},"to":{"model":"claude-b"}},` +
-		`{"type":"thinking","thinking":""},` +
+	blocks := `[{"type":"thinking","thinking":"old","thinkingSignature":"b2xk"},` +
+		`{"type":"fallback","from":{"model":"claude-a"},"to":{"model":"claude-b"}},` + lastThinking + `,` +
 		`{"type":"anthropicServerTool","block":` + serverTool + `},{"type":"anthropicServerTool","block":` + toolResult + `},` +
 		`{"type":"text","text":"Native reply."}]`
 	f := &fixture{last: initial.Leaf}
@@ -99,7 +117,7 @@ func TestThePinnedOhMyPiReplaysSavedNativeBlocksAndImages(t *testing.T) {
 	var wantNative []map[string]any
 	if err := json.Unmarshal([]byte(`[{"type":"compaction","content":"Older context.","signature":"b2xk"},`+
 		`{"type":"compaction","content":"Prior context.","signature":"c2ln"},`+
-		`{"type":"thinking","thinking":"old","signature":"b2xk"},`+serverTool+`,`+toolResult+`,{"type":"text","text":"Native reply."}]`), &wantNative); err != nil {
+		keptWire+`,`+serverTool+`,`+toolResult+`,{"type":"text","text":"Native reply."}]`), &wantNative); err != nil {
 		t.Fatal(err)
 	}
 	// Cache control is a request marker, not a saved block field.
@@ -128,7 +146,7 @@ func TestThePinnedOhMyPiReplaysSavedNativeBlocksAndImages(t *testing.T) {
 		t.Fatalf("reader compaction payloads = %s, %s; want both in order", last.Native.Payload, last.Native.Items)
 	}
 	wantBlocks = []conversation.Block{
-		{Type: conversation.Thinking, Text: "old", Signature: "b2xk"},
+		kept,
 		{Type: conversation.AnthropicServerTool, NativeBlock: json.RawMessage(serverTool)},
 		{Type: conversation.AnthropicServerTool, NativeBlock: json.RawMessage(toolResult)},
 		text("Native reply."),
@@ -274,12 +292,16 @@ func TestThePinnedOhMyPiFallsBackFromUnreadableComputerScreenshot(t *testing.T) 
 	}, "pinned computer-result fallback")
 }
 
+// The pinned Oh My Pi replays only the signed compaction once any user, developer or assistant
+// history carries one, as the reader does: a signed assistant payload after a legacy summary or a
+// legacy assistant payload, a signed summary before a legacy assistant payload, and a signed
+// payload on a user message, which goes out as an assistant compaction block.
 func TestThePinnedOhMyPiPrefersSignedAnthropicCompaction(t *testing.T) {
 	const model = "claude-opus-5-5"
 	const followUp = "Follow-up."
 	const encrypted = `{"provider":"anthropic","content":"Legacy context.","encryptedContent":"ciphertext"}`
 	const signed = `{"type":"anthropicCompaction","provider":"anthropic","content":"Signed context.","signature":"c2ln"}`
-	for _, tc := range []string{"assistant", "summary"} {
+	for _, tc := range []string{"assistant", "summary", "signed summary", "user payload"} {
 		t.Run(tc, func(t *testing.T) {
 			endpoint := newAnthropicStandIn(t)
 			rig := newOMPRigForModel(t, conversation.AnthropicMessages, model, endpoint)
@@ -294,13 +316,24 @@ func TestThePinnedOhMyPiPrefersSignedAnthropicCompaction(t *testing.T) {
 			assistant := func(content, payload string) string {
 				return withMessageFields(assistantEntry("anthropic", conversation.AnthropicMessages, model, "stop", content), `,"providerPayload":`+payload)
 			}
-			if tc == "summary" {
+			legacy := `{"type":"anthropicCompaction",` + encrypted[1:]
+			switch tc {
+			case "summary":
 				f.add(`{"type":"compaction","summary":"Readable legacy summary.","firstKeptEntryId":"","tokensBefore":1000,"preserveData":{"anthropicCompaction":` + encrypted + `}}`)
-			} else {
-				f.add(assistant(`[{"type":"text","text":"First reply."}]`, `{"type":"anthropicCompaction",`+encrypted[1:]))
+				f.add(assistant(`[{"type":"text","text":"Signed reply."}]`, signed))
+			case "assistant":
+				f.add(assistant(`[{"type":"text","text":"First reply."}]`, legacy))
 				f.add(userEntry("Next request."))
+				f.add(assistant(`[{"type":"text","text":"Signed reply."}]`, signed))
+			case "signed summary":
+				f.add(`{"type":"compaction","summary":"Readable signed summary.","firstKeptEntryId":"","tokensBefore":1000,"preserveData":{"anthropicCompaction":{` +
+					strings.TrimPrefix(signed, `{"type":"anthropicCompaction",`) + `}}`)
+				f.add(assistant(`[{"type":"text","text":"Legacy reply."}]`, legacy))
+				f.add(userEntry("Next request."))
+			case "user payload":
+				f.add(assistant(`[{"type":"text","text":"First reply."}]`, legacy))
+				f.add(withMessageFields(userEntry("Summary as text."), `,"providerPayload":`+signed))
 			}
-			f.add(assistant(`[{"type":"text","text":"Signed reply."}]`, signed))
 			appendRaw(t, path, string(f.bytes()))
 			opts := standInEndpoint
 			opts.ReplayAnthropicCompaction = true

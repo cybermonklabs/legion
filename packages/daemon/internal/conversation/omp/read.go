@@ -109,7 +109,20 @@ func (s *Session) Answered(questionID string) bool { return s.answered[questionI
 // as an empty string. It needs the endpoint and authentication policy to encode tool names
 // and to add the tool-result id alias where required. Read selects the target API's
 // file reference, then a URL, then inline image data. BlobResolver supplies saved bytes.
-// Read replaces unreadable inline images with a text note.
+// Read first applies the pin's image-count clamp as the first request of a resumed process
+// does, then replaces unreadable inline images with a text note. The clamp counts and names
+// every image, and on Responses each computer screenshot, before that replacement. It drops
+// the images that the session's newest ImageDropEntryType entry for the conversation and
+// budget drops, on any branch and under the budget too. In a session with no such entry, it
+// drops the oldest images past the budget in the history before the newest reply, if the
+// target model gave that reply. When the remaining images still exceed the budget, it drops
+// the oldest down to half the budget, rounded up, or to the image count of the newest message
+// with images if that is larger and within the budget. A message left with no block gets the
+// pin's provider-image-limit note. Read assumes that the caller's prompt sends no image.
+// ImageCountBudget and RecordImageDrop describe the budget and the record the pin writes.
+// The pin throws and sends no request, so Read refuses the session, when user, developer,
+// custom or tool result content holds an image block with no data, or when the clamp needs
+// the newest reply's model and that reply's fallback boundary names no from model.
 // For Responses, Read carries the recorded detail. The sender defaults unrecorded detail
 // to auto and clamps original to auto if the resolved endpoint does not support original.
 // The session does not record images.blockImages or whether a route strips images
@@ -193,6 +206,18 @@ type Options struct {
 	// unresolved inline image block with Oh My Pi's undecodable-image note.
 	// ReadSQL uses the session database if no resolver is supplied.
 	BlobResolver func(hash string) ([]byte, error)
+	// ImageCountBudget is the resolved model's configured imageCountBudget (models.yml), a
+	// positive integer, or zero if none is configured. With zero the image-count clamp uses the
+	// pin's catalog budget: 200 on OpenAI; on Anthropic 90 if NonOfficialAnthropicEndpoint is
+	// set, else 600, or 100 for a Claude revision below 4.6 or a collapsed revision from 10 to
+	// 45. TextOnly turns the clamp off.
+	ImageCountBudget int
+	// RecordImageDrop, if set, receives the drop that the pin's clamp records for this request:
+	// after a forced drop, after it infers the drops of a session with no record, or when the
+	// entry it applies names an image twice. The pin appends it on the session's leaf as an
+	// ImageDropEntryType custom entry, whose data is the drop with "version": 1, before the
+	// request's prompt, which becomes that entry's child. Read writes nothing.
+	RecordImageDrop func(RecordedImageDrop)
 }
 
 // Read reads a session's content.
@@ -229,6 +254,9 @@ func Read(content []byte, opts Options) (*Session, error) {
 	s.API = built.api
 	if !supportedTarget(provider, s.API, model) {
 		return nil, conversation.Unknown("target provider %q, API %q, model %q is not supported", provider, s.API, model)
+	}
+	if built.messages, err = clampImageCount(built.messages, p.entries, provider, s.API, model, opts); err != nil {
+		return nil, err
 	}
 	s.Messages, err = toRequest(built.messages, target{
 		provider: provider, api: s.API, model: model, signing: !opts.ReplayUnsignedThinking,

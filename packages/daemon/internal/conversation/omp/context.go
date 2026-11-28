@@ -600,7 +600,7 @@ func messageEntryMessages(e *entry) ([]llmMessage, error) {
 	where := "message " + e.ID
 	switch m.Role {
 	case "user", "developer":
-		blocks, err := parseBlocks(m.Content, inputBlocks, where)
+		blocks, err := parseInputBlocks(m.Content, where)
 		if err != nil {
 			return nil, err
 		}
@@ -640,7 +640,7 @@ func messageEntryMessages(e *entry) ([]llmMessage, error) {
 			hasRequestControls: m.RequestControls != nil,
 		}}, nil
 	case "toolResult":
-		blocks, err := parseBlocks(m.Content, inputBlocks, where)
+		blocks, err := parseInputBlocks(m.Content, where)
 		if err != nil {
 			return nil, err
 		}
@@ -694,7 +694,7 @@ func customMessages(customType string, content json.RawMessage, attribution, whe
 		// Not custom message content: Oh My Pi restores no message from it.
 		return nil, nil
 	}
-	blocks, err := parseBlocks(content, inputBlocks, where)
+	blocks, err := parseInputBlocks(content, where)
 	if err != nil {
 		return nil, err
 	}
