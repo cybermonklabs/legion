@@ -324,6 +324,7 @@ func requireNoKeptCopyEnded(t *testing.T, rig *delivererRig) {
 func TestARoleMessageIsNotDeliveredToASessionWhoseRoleWasTaken(t *testing.T) {
 	t.Parallel()
 	t.Run("1 after a takeover the previous holder registers again and receives none of the role's messages, each reaches the new holder, one relay line per message", func(t *testing.T) {
+		t.Parallel()
 		rig := newDelivererRig(t)
 		const (
 			previous = "ses_deliverer_one_previous"
@@ -365,6 +366,7 @@ func TestARoleMessageIsNotDeliveredToASessionWhoseRoleWasTaken(t *testing.T) {
 	})
 
 	t.Run("2 with no takeover a holder that continues after more than 5 minutes without a registration receives its role messages", func(t *testing.T) {
+		t.Parallel()
 		rig := newDelivererRig(t)
 		const (
 			holder = "ses_deliverer_two_holder"
@@ -398,6 +400,7 @@ func TestARoleMessageIsNotDeliveredToASessionWhoseRoleWasTaken(t *testing.T) {
 	})
 
 	t.Run("2b the new holder received the copies and released the role, the previous holder registers again and receives none of them, the kept lane holds one copy of each", func(t *testing.T) {
+		t.Parallel()
 		rig := newDelivererRig(t)
 		const (
 			previous     = "ses_deliverer_twob_previous"
@@ -440,6 +443,7 @@ func TestARoleMessageIsNotDeliveredToASessionWhoseRoleWasTaken(t *testing.T) {
 	})
 
 	t.Run("3a a claim read that fails neither delivers nor acknowledges the role message, which is delivered once the read answers", func(t *testing.T) {
+		t.Parallel()
 		rig := newDelivererRig(t)
 		const (
 			holder = "ses_deliverer_threea_holder"
@@ -470,6 +474,7 @@ func TestARoleMessageIsNotDeliveredToASessionWhoseRoleWasTaken(t *testing.T) {
 	})
 
 	t.Run("3b a copy whose publish fails neither delivers nor acknowledges the role message, which is copied once the publish answers", func(t *testing.T) {
+		t.Parallel()
 		rig := newDelivererRig(t)
 		const (
 			previous = "ses_deliverer_threeb_previous"
@@ -516,6 +521,7 @@ func TestARoleMessageIsNotDeliveredToASessionWhoseRoleWasTaken(t *testing.T) {
 	})
 
 	t.Run("5a role messages a strict read refuses or misreads, while another session holds the role, each reach the holder once from the role's kept lane and not the session", func(t *testing.T) {
+		t.Parallel()
 		rig := newDelivererRig(t)
 		const (
 			sessionID = "ses_deliverer_fivea_session"
@@ -573,6 +579,7 @@ func TestARoleMessageIsNotDeliveredToASessionWhoseRoleWasTaken(t *testing.T) {
 	})
 
 	t.Run("5b role messages a strict read refuses or misreads, while the session holds the role, are delivered to it as before", func(t *testing.T) {
+		t.Parallel()
 		rig := newDelivererRig(t)
 		const (
 			holder = "ses_deliverer_fiveb_holder"
@@ -595,6 +602,7 @@ func TestARoleMessageIsNotDeliveredToASessionWhoseRoleWasTaken(t *testing.T) {
 	})
 
 	t.Run("5c messages whose role no read can tell, while another session holds a role, reach the session as every message that is no role message does, with no claim read", func(t *testing.T) {
+		t.Parallel()
 		rig := newDelivererRig(t)
 		const (
 			sessionID = "ses_deliverer_fivec_session"
@@ -635,6 +643,7 @@ func TestARoleMessageIsNotDeliveredToASessionWhoseRoleWasTaken(t *testing.T) {
 	})
 
 	t.Run("5e a session's own frames that are no role message - plain text, a topic that is a JSON object, and one nested 10,001 deep - reach it, with no role claimed anywhere", func(t *testing.T) {
+		t.Parallel()
 		rig := newDelivererRig(t)
 		const sessionID = "ses_deliverer_fivee_session"
 		heard := hearMarks(t, rig.url, sessionID)
@@ -664,6 +673,7 @@ func TestARoleMessageIsNotDeliveredToASessionWhoseRoleWasTaken(t *testing.T) {
 	})
 
 	t.Run("5d role messages of a role no session holds reach no session: the relay copies each to the role's kept lane", func(t *testing.T) {
+		t.Parallel()
 		rig := newDelivererRig(t)
 		const (
 			sessionID = "ses_deliverer_fived_session"

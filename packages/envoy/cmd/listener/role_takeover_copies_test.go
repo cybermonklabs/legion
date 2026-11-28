@@ -520,14 +520,17 @@ func (rig *copiesRig) holdRoleLaneForward(t *testing.T, eventID string) copiesHe
 func TestADifferentSessionThatTakesARoleReceivesTheUnreadRoleMessages(t *testing.T) {
 	t.Parallel()
 	t.Run("1 an outright claim by a different session after the holder crashed inside its live window", func(t *testing.T) {
+		t.Parallel()
 		copiesUnreadRoleMessagesRow(t, false)
 	})
 
 	t.Run("2 a soft claim by a different session after the holder's renewal lapsed", func(t *testing.T) {
+		t.Parallel()
 		copiesUnreadRoleMessagesRow(t, true)
 	})
 
 	t.Run("3 a forward that resolved the previous holder before the claim moved and was stored after the claim's pass", func(t *testing.T) {
+		t.Parallel()
 		rig := newCopiesRig(t)
 		passWrote := make(chan struct{}, 1)
 		setTakeoverFaults(t, rig.harness.config, takeoverFaultSet{
@@ -576,6 +579,7 @@ func TestADifferentSessionThatTakesARoleReceivesTheUnreadRoleMessages(t *testing
 	})
 
 	t.Run("4 more than roleKeepScanMax messages to the session with role messages of the role behind them", func(t *testing.T) {
+		t.Parallel()
 		rig := newCopiesRig(t)
 		setTakeoverFaults(t, rig.harness.config, takeoverFaultSet{relayCopy: copiesRelayCopyHeld(copiesRole)})
 		holder := rig.startHolder(t, copiesHolder)
@@ -601,6 +605,7 @@ func TestADifferentSessionThatTakesARoleReceivesTheUnreadRoleMessages(t *testing
 	})
 
 	t.Run("5 a role message stored more than roleKeepWindow before the takeover", func(t *testing.T) {
+		t.Parallel()
 		rig := newCopiesRig(t)
 		holder := rig.startHolder(t, copiesHolder)
 		rig.claim(t, copiesHolder, copiesRole, false)
@@ -670,6 +675,7 @@ func TestADifferentSessionThatTakesARoleReceivesTheUnreadRoleMessages(t *testing
 	})
 
 	t.Run("6 the previous holder's consumer was deleted at a clean deregistration after it acknowledged two role messages", func(t *testing.T) {
+		t.Parallel()
 		rig := newCopiesRig(t)
 		holder := rig.startHolder(t, copiesHolder)
 		rig.claim(t, copiesHolder, copiesRole, false)
@@ -705,6 +711,7 @@ func TestADifferentSessionThatTakesARoleReceivesTheUnreadRoleMessages(t *testing
 	})
 
 	t.Run("6b the previous holder's consumer was removed by the server with no resume record", func(t *testing.T) {
+		t.Parallel()
 		rig := newCopiesRig(t)
 		passWrote := make(chan struct{}, 1)
 		setTakeoverFaults(t, rig.harness.config, takeoverFaultSet{
@@ -753,6 +760,7 @@ func TestADifferentSessionThatTakesARoleReceivesTheUnreadRoleMessages(t *testing
 	})
 
 	t.Run("7 the read of the previous holder's consumer is refused", func(t *testing.T) {
+		t.Parallel()
 		rig := newCopiesRig(t)
 		var refusing atomic.Bool
 		refusing.Store(true)
@@ -802,6 +810,7 @@ func TestADifferentSessionThatTakesARoleReceivesTheUnreadRoleMessages(t *testing
 	})
 
 	t.Run("8 role messages a strict read refuses or misreads, and messages whose role no read can tell, all unread by the holder", func(t *testing.T) {
+		t.Parallel()
 		rig := newCopiesRig(t)
 		setTakeoverFaults(t, rig.harness.config, takeoverFaultSet{relayCopy: copiesRelayCopyHeld(copiesRole)})
 		holder := rig.startHolder(t, copiesHolder)

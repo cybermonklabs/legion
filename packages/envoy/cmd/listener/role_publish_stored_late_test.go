@@ -245,6 +245,7 @@ func TestALateForwardWhoseHolderStillHoldsTheRoleIsNotWithdrawn(t *testing.T) {
 // session that then claims the role, once. The head that told a mark by the key's prefix alone
 // ended that copy as a mark, so the session never received it.
 func TestASenderChosenKeyCannotForgeAWithdrawalMark(t *testing.T) {
+	t.Parallel()
 	rig := newCrashRig(t)
 	const b, role = "ses_forged_mark_b", "forged-mark"
 	item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, withdrawnFrameKeyPrefix+uuid.NewString())
