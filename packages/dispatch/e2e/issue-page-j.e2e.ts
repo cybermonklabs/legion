@@ -545,17 +545,22 @@ test("a Contents entry names an issue its words cite by key and title, as its ou
 
 // c-typeface, the typeface arriving late. The Contents list cuts each entry's first line at a word
 // to the room its box leaves it, measuring the words on a canvas in the face the list is drawn in
-// (`one-line.ts`), and `font-display: swap` (`styles.css`) draws the page's first frames in the
-// fallback while the typeface's file is on its way. This question is made of words the two faces
-// draw at very different widths - at 14 px a "1" is 5 px in Inter and 8 px in the DejaVu fallback
-// the browser suite's machines draw - so at the pane's width and at the sheet's the fallback's cut
-// holds two words or more fewer than the typeface's: an entry not cut again once the file arrives
-// leaves out words its box has room for.
+// (`one-line.ts`), and measures them again on each `loadingdone`. `styles.css` declares the face
+// `font-display: optional`, which applies no file that lands after the first text; a file that
+// lands within the face's short block period still lands after a first layout in the fallback's
+// metrics. The row's own route serves the face as `swap`, which lays out that late layout at the
+// moment the row lets the file through. This question is made of words the two faces draw at very
+// different widths - at 14 px a "1" is 5 px in Inter and 8 px in the DejaVu fallback the browser
+// suite's machines draw - so at the pane's width and at the sheet's the fallback's cut holds two
+// words or more fewer than the typeface's: an entry not cut again once the file arrives leaves out
+// words its box has room for. The face as shipped, its file let through after the list is drawn in
+// the fallback, changes nothing drawn: the entry keeps the fallback's cut.
 const FACE_MOVING_QUESTION =
   "Roll 1.1.11, 1.11.1, 11.1.1, 1.1.1, 11.11, 1.111, 111.1, 11.1.11 and 1.11.11 to the hosts first?";
 
-// SLOW(>=2s): two readers load the page, the second with the typeface's file held until its list
-// is drawn in the fallback, and each cut is waited for as the face arrives.
+// SLOW(>=2s): three readers load the page, the second with the face served as `swap` and the third
+// with it as shipped, each with the typeface's file held until its list is drawn in the fallback,
+// and each cut is waited for as the file arrives.
 test("a Contents entry is cut again in the typeface once its file arrives @phone", async ({
   browser,
 }) => {
@@ -591,6 +596,24 @@ test("a Contents entry is cut again in the typeface once its file arrives @phone
         await arrives.promise;
         await route.continue();
       });
+      // The face served as `swap`. The build names the page's one stylesheet `index-<hash>.css`
+      // under `/assets/`, and its minifier writes the family unquoted, so the face is found by
+      // its family's name inside its own `@font-face` rule.
+      let swapped = 0;
+      await reader.route("**/assets/index-*.css", async (route) => {
+        const sheet = await (await route.fetch()).text();
+        await route.fulfill({
+          body: sheet.replace(/@font-face\s*\{[^}]*\}/g, (face) =>
+            face.includes(TYPEFACE)
+              ? face.replace(/font-display\s*:\s*\w+/, () => {
+                  swapped += 1;
+                  return "font-display:swap";
+                })
+              : face
+          ),
+          contentType: "text/css",
+        });
+      });
       const late = await reader.newPage();
       await late.setViewportSize(size);
       // `commit`, because the page's load event waits on the held file.
@@ -605,6 +628,7 @@ test("a Contents entry is cut again in the typeface once its file arrives @phone
         .poll(() => typefaceStatuses(late), { message: `the ${TYPEFACE} file is not held` })
         .toEqual(["loading"]);
       expect(held, "no request for the typeface reached the hold").toBeGreaterThan(0);
+      expect(swapped, `the route served no ${TYPEFACE} face as swap`).toBeGreaterThan(0);
       await expect
         .poll(() => contentsLineFaults(entry, FACE_MOVING_QUESTION), {
           message: "the entry's line is not cut to its box in the fallback",
@@ -630,6 +654,56 @@ test("a Contents entry is cut again in the typeface once its file arrives @phone
     } finally {
       arrives.resolve();
       await reader.close();
+    }
+
+    // The face as shipped: a third reader's stylesheet served as it declares itself, with the
+    // file held until the list is drawn in the fallback and let through after.
+    const shipped = await asUser(browser, "alice");
+    const lands = Promise.withResolvers<void>();
+    try {
+      await withIssuePage(shipped, "alice");
+      await shipped.route(address, async (route) => {
+        await lands.promise;
+        await route.continue();
+      });
+      const kept = await shipped.newPage();
+      await kept.setViewportSize(size);
+      await kept.goto(`/issues/${seeded.key}`, { waitUntil: "commit" });
+      await expectIssuePageDrawn(kept);
+      if (phone) await outlineControl(kept).click();
+      const entry = (phone ? outlineSheet(kept) : contentsPane(kept)).locator(
+        `[data-contents-entry="${question.id}"]`
+      );
+      await expect(entry, "the Contents list does not list the question").toBeVisible();
+      await expect
+        .poll(() => typefaceStatuses(kept), { message: `the ${TYPEFACE} file is not held` })
+        .toEqual(["loading"]);
+      await expect
+        .poll(() => contentsLineFaults(entry, FACE_MOVING_QUESTION), {
+          message: "the entry's line is not cut to its box in the fallback",
+        })
+        .toEqual([]);
+      const inFallback = await entry.locator("[data-contents-line]").textContent();
+
+      lands.resolve();
+      await expect
+        .poll(() => typefaceStatuses(kept), {
+          message: `the ${TYPEFACE} file was not taken once it was let through`,
+        })
+        .toEqual(["loaded"]);
+      // `ready` settles once `loadingdone` has fired, on which the list measures its words again.
+      await kept.evaluate(() => document.fonts.ready.then(() => undefined));
+      await nextFrames(kept);
+      expect(
+        {
+          faults: await contentsLineFaults(entry, FACE_MOVING_QUESTION),
+          line: await entry.locator("[data-contents-line]").textContent(),
+        },
+        `the ${TYPEFACE} file let through after the fallback was drawn changed the entry's line`
+      ).toEqual({ faults: [], line: inFallback });
+    } finally {
+      lands.resolve();
+      await shipped.close();
     }
   });
 });
