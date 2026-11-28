@@ -1,6 +1,8 @@
 package daemon
 
 import (
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -16,11 +18,14 @@ import (
 // under tmux, for the repository the issue's record names
 // (TestTheWorkspaceDirIsTheAgentContainersWorkingDirectory and
 // TestTheWorkspaceDirIsThePanesStartDirectory hold each runtime's own process to that directory).
-// An issue whose record holds no repository, or one that does not parse, names the branch alone on
-// both runtimes: no launch of such a record reaches the runtime (specs.workerSpawnSpec refuses
-// it). A send to a process whose launch named none is asked of the runtime for the zero
-// Repository, as its launch was: tmux starts such a pane in `<state_dir>/workspaces/<issue>`, and
-// the Sandbox runtime refuses it, so the line names the branch alone there.
+// A task on a branch of its own asks for the name of its working copy, <KEY>.<part>, in place of
+// the key, and gets that name's directory beside the issue's, lower-cased as the issue's is
+// (workspace.Location). An issue whose record holds no repository, or one that does not parse,
+// names the branch alone on both runtimes: no launch of such a record reaches the runtime
+// (specs.workerSpawnSpec refuses it). A send to a process whose launch named none is asked of the
+// runtime for the zero Repository, as its launch was: tmux starts such a pane in
+// `<state_dir>/workspaces/<issue>`, and the Sandbox runtime refuses it, so the line names the branch
+// alone there.
 func TestEachTaskNamesTheDirectoryItsRuntimeStartsTheAgentIn(t *testing.T) {
 	t.Parallel()
 	issue := record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion"}
@@ -54,6 +59,11 @@ func TestEachTaskNamesTheDirectoryItsRuntimeStartsTheAgentIn(t *testing.T) {
 			dir := cfg.WorkspaceDir
 			if got := dir(issue.Key, repo); got != tc.want || got == "" {
 				t.Fatalf("the engine's workspace of %s = %q, want the runtime's %q", issue.Key, got, tc.want)
+			}
+			for _, working := range []string{"LEGION-208.b", "LEGION-208.b.2"} {
+				if got, want := dir(working, repo), filepath.Join(filepath.Dir(tc.want), strings.ToLower(working)); got != want {
+					t.Fatalf("the engine's workspace of the working copy %s = %q, want %q, beside the issue's %q", working, got, want, tc.want)
+				}
 			}
 			if got, want := workflow.WorkingCopy(issue, dir).String(), "Working copy: branch legion/LEGION-208, directory "+tc.want+"."; got != want {
 				t.Fatalf("the working copy line = %q, want %q", got, want)

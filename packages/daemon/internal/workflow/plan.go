@@ -102,7 +102,8 @@ func takesNoPlan(group record.Assignment) bool {
 // its start (CarryPlan without carried): each task waits at no act, and the transition starts the
 // first step of its line. Where the owner gave none, the run takes the project's default steps
 // (defaultRows). Nothing is passed over in silence, and the plan the run takes is the one the
-// telling names (tellPassedOver).
+// telling names (tellPassedOver). The task the run walks takes its branch in the transaction that
+// moves it into its first step (takeFirstPlan, startTaskCopy).
 //
 // An issue whose group runs the project's default steps (groupOf, takesNoPlan) takes the default
 // steps: the owner's plans are passed over too (passOverOwners), and the one notice that tells
@@ -141,10 +142,11 @@ func (e *Engine) planFirstStep(ctx context.Context, tx pgx.Tx, issue record.Issu
 }
 
 // takeFirstPlan writes stored, the plan the first step of issue's run walks, at the run's
-// generation, and tells what passed over earlier (tellPassedOver): the project's default steps for
-// none (defaultRows), a plan of another generation carried from its start (CarryPlan without
-// carried), and the generation's own rows kept as they are. planFirstStep and the stop of a task
-// before that step (taskStopped) take the first plan through it.
+// generation, gives the task the run walks its branch (startTaskCopy), and tells what passed over
+// earlier (tellPassedOver): the project's default steps for none (defaultRows), a plan of another
+// generation carried from its start (CarryPlan without carried), and the generation's own rows kept
+// as they are. planFirstStep and the stop of a task before that step (taskStopped) take the first
+// plan through it.
 func (e *Engine) takeFirstPlan(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, earlier []record.PlanVersion) error {
 	switch {
 	case stored == nil:
@@ -152,11 +154,18 @@ func (e *Engine) takeFirstPlan(ctx context.Context, tx pgx.Tx, issue record.Issu
 		if err := e.store.PutPlan(ctx, tx, version, tasks, steps); err != nil {
 			return err
 		}
-		stored = &record.StoredPlan{Version: version}
+		stored = &record.StoredPlan{Version: version, Tasks: tasks}
 	case stored.Version.Generation != issue.Generation:
 		if err := e.store.CarryPlan(ctx, tx, issue.Key, stored.Version.Generation, issue.Generation, false); err != nil {
 			return err
 		}
+	}
+	task, err := stored.Task()
+	if err != nil {
+		return err
+	}
+	if err := e.startTaskCopy(ctx, tx, issue, task); err != nil {
+		return err
 	}
 	return e.tellPassedOver(ctx, tx, issue, earlier, stored.Version)
 }

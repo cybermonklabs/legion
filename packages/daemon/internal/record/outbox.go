@@ -2071,14 +2071,17 @@ type IssueBranch struct {
 
 func (IssueBranch) OutboxKind() OutboxKind { return OutboxKindIssueBranch }
 
-// TaskBranch makes on GitHub the branch of a task of the plan of the row's issue that does not
-// take the issue's own branch (PlanTask.BranchOf, Postgres.AssignTaskBranch): at the repository's
-// default branch for a task with no needs, at the head of its one need, and at its first need with
-// a merge of each other need for a task with several, writing on the task's row each need whose
-// merge conflicted (Postgres.SetJoinConflicts). The task that takes the issue's own branch queues
-// none, since IssueBranch makes that branch. No start of the issue waits for a row of this kind,
-// as one waits for IssueBranch (outboxInOrder), so a branch GitHub keeps refusing holds back no
-// role of the issue.
+// TaskBranch makes on GitHub the branch of a task of the plan of the row's issue
+// (PlanTask.BranchOf, Postgres.AssignTaskBranch) from the work of the tasks it needs: at the
+// repository's default branch for a task with no needs, at the head of its one need, and at its
+// first need with a merge of each other need for a task with several, writing on the task's row
+// each need whose merge conflicted (Postgres.SetJoinConflicts). The workflow queues one for a task
+// that does not take the issue's own branch, and for a task on the issue's own branch that has
+// needs, whose work IssueBranch's branch at the default branch lacks (workflow's startTaskCopy); a
+// task on the issue's own branch with no needs queues none, since IssueBranch makes that branch,
+// so the one task of a plan of one queues none. No start of the issue waits for a row of this
+// kind, as one waits for IssueBranch (outboxInOrder), so a branch GitHub keeps refusing holds back
+// no role of the issue.
 type TaskBranch struct {
 	// Generation is the issue generation of the task's plan. A row that serves no task that starts,
 	// one of an earlier generation among them, finishes without acting.

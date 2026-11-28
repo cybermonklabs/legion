@@ -201,10 +201,13 @@ type Config struct {
 	// no repository, every launch of which the daemon refuses; every send of such a task names it
 	// again for the repository the process it goes to works (Engine.WorkingCopyAtSend), the zero
 	// Repository for a launch that named none, so a task kept across a correction of the issue's
-	// repository names the workspace that process is in. The daemon reads it from the runtime it
-	// runs (engineWorkspaceDir in internal/daemon), the one place each runtime puts that directory.
-	// Nil, or "" for a key and a repository, names no directory, and the task names the branch
-	// alone: an API-only daemon and every test that runs no runtime.
+	// repository names the workspace that process is in. Asked for the name of the working copy of
+	// a task on a branch of its own, <KEY>.<part> in place of key (workingCopyName), it is the
+	// directory the runtime places that working copy at, beside the issue's, which each start of
+	// that task names (taskWorkingCopy) and each send names again. The daemon reads it from the
+	// runtime it runs (engineWorkspaceDir in internal/daemon), the one place each runtime puts that
+	// directory. Nil, or "" for a key and a repository, names no directory, and the task names the
+	// branch alone: an API-only daemon and every test that runs no runtime.
 	WorkspaceDir func(key string, repo ghrepo.Repository) string
 }
 
