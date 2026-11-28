@@ -184,7 +184,8 @@ func (r *refresherRig) figuresFolded(t *testing.T) map[string]time.Time {
 // holds one folded alone over its headline series, each over its rows' parts and, in a
 // repository's cut, the zero part of each series of the eval a day of them holds no row of
 // (cutZeros, withZeros), as a read of the rows folds them. Of an eval whose ranges fold its jobs
-// (foldsJobs), each range holds the cell of each job of its job rows (withJobFigures) and each
+// (foldsJobs), each range holds the cell of each job of its job rows and the prints of its listed
+// rows and of each job's rows (withJobFigures, rowPrint) and each
 // day's stamp its job rows (stampOf). No list is sorted before the fold, so every quantile merges
 // and sorts its samples. The folds are the code's own (FoldStatistics, withZeros, withJobFigures,
 // encodeFigures), so a few stored figures are held to values worked out by hand as well
@@ -287,8 +288,16 @@ func (r *refresherRig) truthFigures(t *testing.T) map[string]figureRow {
 						folded := FoldStatistics(entry.Definition, listed, parts, span)
 						figures := encodeFigures(folded, via)
 						if foldsJobs(entry.Definition) {
-							_, ranJobs := jobsWithin(span.From, span.To)
-							figures = withJobFigures(folded, via, ranJobs)
+							jobRows, ranJobs := jobsWithin(span.From, span.To)
+							var listedPrint uint64
+							for _, row := range rows {
+								listedPrint += rowPrint(row.Part.Series, row.Part.Day, row.UpdatedAt, row.Part.ViaRepository)
+							}
+							prints := map[string]uint64{}
+							for _, row := range jobRows {
+								prints[row.Part.Series] += rowPrint(row.Part.Series, row.Part.Day, row.UpdatedAt, row.Part.ViaRepository)
+							}
+							figures = withJobFigures(folded, via, ranJobs, listedPrint, prints)
 						}
 						truth[rangeLine(project, repo, deployRepo, n, end, entry.Definition.EvalID)] = figureRow{
 							foldKey: key, figures: figures, oldest: oldest,
