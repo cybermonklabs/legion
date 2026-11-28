@@ -61,7 +61,6 @@ export interface GatedSuite {
     fixture: string,
     options: { readonly dispatchCli: string; readonly env: Readonly<Record<string, string>> }
   ) => Promise<Reported>;
-  readonly rowsAt: (commit: string) => Promise<StoredResult[]>;
   readonly described: (rows: readonly StoredResult[]) => string[];
   readonly stepAnswer: (reported: Reported) => { readonly counted: string | undefined };
 }
@@ -76,7 +75,6 @@ export function gatedStepOf({
   checkoutOf,
   jobOf,
   lastStep,
-  rowsAt,
   described,
   stepAnswer,
 }: GatedSuite) {
@@ -128,7 +126,7 @@ export function gatedStepOf({
     const { firstExit, storedFirst, mark, grantsEnded } = await (async () => {
       const firstExit = await gateFile("1.exit");
       await gateFile("2.waiting");
-      const storedFirst = described(await rowsAt(checkout.sha));
+      const storedFirst = described(await running().results(checkout.sha));
       const mark = running().logMark();
       const grantsEnded = endGrant ? await running().endResultGrants(checkRunId) : 0;
       return { firstExit, storedFirst, mark, grantsEnded };
@@ -175,7 +173,7 @@ export function gatedStepOf({
       }),
       refusals: seen.refusals,
       posts: seen.posts,
-      stored: described(await rowsAt(checkout.sha)),
+      stored: described(await running().results(checkout.sha)),
     };
   }
 

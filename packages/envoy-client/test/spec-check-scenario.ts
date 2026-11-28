@@ -1,7 +1,7 @@
 import { cpSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Checkout } from "./ci-report-step";
-import type { StoredResult } from "./ci-results-stack";
+import type { CIResultsStack } from "./ci-results-stack";
 
 // The scenario of The Spec that ci-report.live.test.ts hands `spec-check state --json`, the graph
 // logic's own command (specgraph.Derive), to read the state of one check over the rows Dispatch
@@ -20,8 +20,8 @@ export interface ScenarioSuite {
   readonly SPEC_WITHOUT_SECOND: string;
   readonly JOB: string;
   readonly PROBE: string;
-  /** Every stored row at a commit, as a person reads them. */
-  readonly rowsAt: (commit: string) => Promise<StoredResult[]>;
+  /** The running stack, whose Dispatch holds the rows. */
+  readonly running: () => CIResultsStack;
 }
 
 /** One commit of the scenario of `probeStates`: its checkout, and the legs of each run of JOB
@@ -38,7 +38,7 @@ export function probeStatesOf({
   SPEC_WITHOUT_SECOND,
   JOB,
   PROBE,
-  rowsAt,
+  running,
 }: ScenarioSuite) {
   /** The state of PROBE at each commit of `subjects`, by commit, as the graph logic derives it:
    *  `spec-check state --json` (specgraph.Derive) over a scenario of The Spec whose runs are the
@@ -64,7 +64,9 @@ export function probeStatesOf({
       JSON.parse(listed.stdout.toString()) as { id: string; procedure_sha256: string }[]
     ).find((check) => check.id === PROBE)?.procedure_sha256;
 
-    const rows = (await Promise.all(subjects.map(({ checkout }) => rowsAt(checkout.sha)))).flat();
+    const rows = (
+      await Promise.all(subjects.map(({ checkout }) => running().results(checkout.sha)))
+    ).flat();
     const runs = rows.map(({ seq, attestation: { subject, predicate } }) => {
       if (predicate.procedure_digest !== digest) {
         throw new Error(`row ${seq} holds words the approved text does not hold`);

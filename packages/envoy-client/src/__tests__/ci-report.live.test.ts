@@ -183,11 +183,6 @@ describe.skipIf(!dispatchStackEnabled)(
       });
     }
 
-    /** Every stored row at `commit`, as a person reads them, newest first. */
-    async function rowsAt(commit: string): Promise<StoredResult[]> {
-      return await running().results(commit);
-    }
-
     /** The job `run` writing a pass of `check` at its own commit itself, with the real CLI under
      *  `agent-secrets result-grant` and not through the step: the command's exit status and what
      *  it printed on both streams. */
@@ -280,7 +275,7 @@ describe.skipIf(!dispatchStackEnabled)(
         code: 0,
         lines: [`${PROBE} pass exit 0`, `${SECOND} fail exit 0`],
       });
-      const rows = await rowsAt(checkout.sha);
+      const rows = await running().results(checkout.sha);
       expect(described(rows)).toEqual([
         `${PROBE} pass job ${JOB} leg - attempt 1 at ${checkout.sha}`,
         `${SECOND} fail job ${JOB} leg - attempt 1 at ${checkout.sha}`,
@@ -305,7 +300,7 @@ describe.skipIf(!dispatchStackEnabled)(
         code: 0,
         lines: [`${PROBE} fail exit 0`, `${SECOND} pass exit 0`],
       });
-      expect(described(await rowsAt(checkout.sha))).toEqual([
+      expect(described(await running().results(checkout.sha))).toEqual([
         `${PROBE} fail job ${JOB} leg - attempt 1 at ${checkout.sha}`,
         `${SECOND} pass job ${JOB} leg - attempt 1 at ${checkout.sha}`,
       ]);
@@ -331,7 +326,7 @@ describe.skipIf(!dispatchStackEnabled)(
       expect({ code: written.code, named: written.printed.includes("CHECK_NOT_IN_FILES") }).toEqual(
         { code: 1, named: true }
       );
-      expect(described(await rowsAt(checkout.sha))).toEqual([
+      expect(described(await running().results(checkout.sha))).toEqual([
         `${PROBE} pass job ${JOB} leg - attempt 1 at ${checkout.sha}`,
       ]);
     }, 120_000);
@@ -359,7 +354,7 @@ describe.skipIf(!dispatchStackEnabled)(
         code: 0,
         lines: [`${PROBE} pass exit 0`, `${SECOND} fail exit 0`],
       });
-      expect(described(await rowsAt(checkout.sha))).toEqual([
+      expect(described(await running().results(checkout.sha))).toEqual([
         `${PROBE} pass job ${JOB} leg - attempt 1 at ${checkout.sha}`,
         `${SECOND} fail job ${JOB} leg - attempt 1 at ${checkout.sha}`,
       ]);
@@ -407,7 +402,7 @@ describe.skipIf(!dispatchStackEnabled)(
         `.dispatch/spec/z-lonely.yaml:1: another-lonely-statement: ${leaf}`,
       ]);
       expect(reported.stderr).toContain("the tree is refused, so no result is written");
-      expect(await rowsAt(checkout.sha)).toEqual([]);
+      expect(await running().results(checkout.sha)).toEqual([]);
     }, 120_000);
 
     test("a second job runs the named test and it passes there, the named job fails it: the stored rows are the named job's, and the second job's write is refused", async () => {
@@ -443,7 +438,7 @@ describe.skipIf(!dispatchStackEnabled)(
         refused: [true, true],
       });
 
-      expect(described(await rowsAt(checkout.sha))).toEqual([
+      expect(described(await running().results(checkout.sha))).toEqual([
         `${PROBE} fail job ${JOB} leg - attempt 1 at ${checkout.sha}`,
         `${SECOND} pass job ${JOB} leg - attempt 1 at ${checkout.sha}`,
       ]);
@@ -452,7 +447,9 @@ describe.skipIf(!dispatchStackEnabled)(
     test("each leg of a matrix writes its own result, and a second attempt of one leg leaves the other leg's row as it was", async () => {
       const checkout = checkoutOf("matrix", SPEC, MATRIX_WORKFLOW);
       const probeRows = async (): Promise<StoredResult[]> =>
-        (await rowsAt(checkout.sha)).filter((row) => row.attestation.predicate.check === PROBE);
+        (await running().results(checkout.sha)).filter(
+          (row) => row.attestation.predicate.check === PROBE
+        );
 
       const legA = await lastStep(checkout, legOf(checkout, 601, "a"), "go-test-all-pass.jsonl");
       const legB = await lastStep(checkout, legOf(checkout, 602, "b"), "go-test-first-fails.jsonl");
@@ -484,7 +481,7 @@ describe.skipIf(!dispatchStackEnabled)(
       const reported = await lastStep(checkout, jobOf(checkout, 611), "go-test-second-fails.jsonl");
       expect(reported.code).toBe(0);
 
-      expect(legsOf(await rowsAt(checkout.sha))).toEqual([
+      expect(legsOf(await running().results(checkout.sha))).toEqual([
         `${PROBE} check run 611: leg ""`,
         `${SECOND} check run 611: leg ""`,
       ]);
@@ -500,7 +497,7 @@ describe.skipIf(!dispatchStackEnabled)(
       );
       expect([legA.code, legB.code]).toEqual([0, 0]);
 
-      expect(legsOf(await rowsAt(checkout.sha))).toEqual([
+      expect(legsOf(await running().results(checkout.sha))).toEqual([
         `${PROBE} check run 612: leg "a"`,
         `${SECOND} check run 612: leg "a"`,
         `${PROBE} check run 613: leg "b"`,
@@ -508,7 +505,14 @@ describe.skipIf(!dispatchStackEnabled)(
       ]);
     }, 180_000);
 
-    const probeStates = probeStatesOf({ work, specCheck, SPEC_WITHOUT_SECOND, JOB, PROBE, rowsAt });
+    const probeStates = probeStatesOf({
+      work,
+      specCheck,
+      SPEC_WITHOUT_SECOND,
+      JOB,
+      PROBE,
+      running,
+    });
 
     // v-recorder: "A check with no result that counts does not read true" (The Spec's R7 and R9).
     // Dispatch stores the rows and derives no state of a check of the spec files; the graph logic
@@ -550,7 +554,7 @@ describe.skipIf(!dispatchStackEnabled)(
       ] as const;
       expect(
         await Promise.all(
-          subjects.map(async ({ checkout }) => described(await rowsAt(checkout.sha)))
+          subjects.map(async ({ checkout }) => described(await running().results(checkout.sha)))
         )
       ).toEqual([
         [`${PROBE} pass job ${JOB} leg - attempt 1 at ${reported.sha}`],
@@ -610,7 +614,10 @@ describe.skipIf(!dispatchStackEnabled)(
         lines: [`${PROBE} pass exit 1`, `${SECOND} pass exit 1`],
         refused: [true, true],
       });
-      expect({ tested: await rowsAt(checkout.sha), moved: await rowsAt(moved) }).toEqual({
+      expect({
+        tested: await running().results(checkout.sha),
+        moved: await running().results(moved),
+      }).toEqual({
         tested: [],
         moved: [],
       });
@@ -704,7 +711,7 @@ describe.skipIf(!dispatchStackEnabled)(
         server.stop(true);
       }
       // The write went to the stand-in alone: the stack's Dispatch holds no row at the commit.
-      expect(await rowsAt(checkout.sha)).toEqual([]);
+      expect(await running().results(checkout.sha)).toEqual([]);
     }, 120_000);
 
     // The same 201 with no key carried back is no answer of Dispatch's keyed layer: a proxy in
@@ -749,7 +756,7 @@ describe.skipIf(!dispatchStackEnabled)(
       } finally {
         server.stop(true);
       }
-      expect(await rowsAt(checkout.sha)).toEqual([]);
+      expect(await running().results(checkout.sha)).toEqual([]);
     }, 120_000);
 
     // The same 201 with no key carried back, now holding a stored result of the job's own write:
@@ -803,7 +810,7 @@ describe.skipIf(!dispatchStackEnabled)(
       } finally {
         server.stop(true);
       }
-      expect(await rowsAt(checkout.sha)).toEqual([]);
+      expect(await running().results(checkout.sha)).toEqual([]);
     }, 120_000);
 
     const gatedStep = gatedStepOf({
@@ -815,7 +822,6 @@ describe.skipIf(!dispatchStackEnabled)(
       checkoutOf,
       jobOf,
       lastStep,
-      rowsAt,
       described,
       stepAnswer,
     });
