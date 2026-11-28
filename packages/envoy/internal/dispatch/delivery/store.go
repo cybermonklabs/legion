@@ -369,8 +369,9 @@ func nonNil(list []string) []string {
 
 // StoreAttributionInputs writes the attribution inputs the backfill read for a complete row, the
 // session trailers its commits name and the issue resolved from them, leaving every other fact
-// the row holds alone. Conditioned on the inputs still being unread, so a concurrent completion
-// that stored them first is never overwritten by this older read.
+// the row holds alone. Conditioned on the inputs still being unread as the backfill reads that
+// (attributionInputsUnread), so a concurrent completion that stored them first is never
+// overwritten by this older read.
 func StoreAttributionInputs(ctx context.Context, pool *store.Pool, repo string, number int, inputs AttributionInputs, sessions []string, issueKey *string) error {
 	_, err := pool.Exec(ctx, `
 		update delivery_pull_requests
@@ -378,7 +379,7 @@ func StoreAttributionInputs(ctx context.Context, pool *store.Pool, repo string, 
 			attribution_commit_keys = $6, sessions = $7, issue_key = $8, attribution_checked_at = now(),
 			attribution_body_trailer_keys = $9, attribution_commit_trailer_keys = $10,
 			updated_at = now()
-		where repo = $1 and number = $2 and attribution_title_keys is null
+		where repo = $1 and number = $2 and `+attributionInputsUnread+`
 	`, repo, number, nonNil(inputs.TitleKeys), nonNil(inputs.CitedIssues), nonNil(inputs.BranchKeys),
 		nonNil(inputs.CommitKeys), nonNil(sessions), issueKey, nonNil(inputs.BodyTrailerKeys), nonNil(inputs.CommitTrailerKeys))
 	return err
@@ -549,7 +550,7 @@ func MarkPullRequestUnfetchable(ctx context.Context, pool *store.Pool, repo stri
 	_, err := pool.Exec(ctx, `
 		update delivery_pull_requests
 		set unfetchable_at = now(), unfetchable_reason = $3
-		where repo = $1 and number = $2 and (partial or attribution_title_keys is null)
+		where repo = $1 and number = $2 and (partial or `+attributionInputsUnread+`)
 	`, repo, number, reason)
 	return err
 }
@@ -576,14 +577,23 @@ func ListPartialPullRequests(ctx context.Context, pool *store.Pool) ([]DeliveryP
 	`)
 }
 
+// attributionInputsUnread is the condition on a delivery_pull_requests row whose attribution
+// inputs the backfill reads from GitHub: the inputs were never read (a row stored before they
+// were), or the trailer keys were not (a row stored before 20261128154633, or by the release
+// before it, which names neither column). The batch reads a null trailer column as no trailer, so
+// such a row read no further would be judged by its mentions alone for good, while its head row
+// is judged by its trailer. Every write of this build stores all six inputs or none, so the body's
+// trailer keys stand for both. delivery_pull_requests_attribution_unread is partial on it.
+const attributionInputsUnread = `(attribution_title_keys is null or attribution_body_trailer_keys is null)`
+
 // ListUnreadAttributionPullRequests lists up to limit complete rows whose attribution inputs
-// have never been read from GitHub (rows stored before they were), newest merge first: the
-// reconcile's backfill of them, through delivery_pull_requests_attribution_unread.
+// the backfill reads (attributionInputsUnread), newest merge first: the reconcile's backfill of
+// them, through delivery_pull_requests_attribution_unread.
 func ListUnreadAttributionPullRequests(ctx context.Context, pool *store.Pool, limit int) ([]DeliveryPullRequest, error) {
 	return listPullRequests(ctx, pool, `
 		select `+PullRequestColumns+`
 		from delivery_pull_requests
-		where attribution_title_keys is null and not partial and unfetchable_at is null
+		where `+attributionInputsUnread+` and not partial and unfetchable_at is null
 		order by merged_at desc nulls last, repo, number
 		limit $1
 	`, limit)

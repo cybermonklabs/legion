@@ -3346,10 +3346,13 @@ It deletes the migration's version row, so the next boot of this release applies
 
 Migration `20261128154633_delivery_pull_requests_trailer_keys` adds `delivery_pull_requests.attribution_body_trailer_keys` and `attribution_commit_trailer_keys`, nullable `text[]`: the keys a pull request's `Dispatch:` trailer lines name in its body and in its commit messages, which the attribution ranks above every key the same text only mentions (`dispatchTrailer` in `delivery/attribution.go`).
 They are read from GitHub with the other four attribution inputs, so `AttributePullRequests` judges a stored row by the same rule as its head row.
-A row stored before the migration holds null in both, which the attribution reads as no trailer, so such a row is judged by the keys it stored, as before.
-So does a row whose inputs the previous release stores while both builds run, or after an image rollback, since its writes name neither column.
-Neither kind is filled in afterwards: the backfill (`StoreAttributionInputs`) fills only a row whose title keys are null, and `UpsertPullRequest` keeps a stored value it is not given (`coalesce`), so only a later merge event this build reads would fill them.
-Two nullable columns with no default: the ALTER holds ACCESS EXCLUSIVE for its catalog write alone and rewrites no row, and its census answers `0`.
+A row stored before the migration holds null in both, and so does a row whose inputs the previous release stores while both builds run, or after an image rollback, since its writes name neither column.
+The attribution reads null as no trailer, so such a row would be judged by its mentions alone while its head row is judged by its trailer: two rows of one pull request disagreeing for good.
+So the backfill reads it from GitHub once more (`ListUnreadAttributionPullRequests`, `StoreAttributionInputs`): it takes a complete row whose title keys or body trailer keys are null, where it took one whose title keys are null alone, newest merge first and within its call budget, about 58 rows a pass (`attributionBackfillCalls`).
+Every write of this build stores all six inputs or none, so the body trailer keys stand for both.
+The migration replaces `delivery_pull_requests_attribution_unread` (`0085`) to follow that condition.
+The release before this one keeps working across the drop: its backfill's condition is `attribution_title_keys is null and not partial and unfetchable_at is null`, which implies the new predicate, so the new index serves it with the test on the title keys left to the recheck, and an index decides a plan and never an answer.
+The two nullable columns with no default are a catalog write alone and rewrite no row; the ALTER and the `drop index` hold ACCESS EXCLUSIVE for their catalog writes, and `create index` holds SHARE while it builds over the delivery population's merged pull requests, all inside the runner's one transaction; its census answers `0`.
 The previous release names its insert columns and ignores these, so both builds can run together, and an image rollback leaves them in place.
 
 Migration `20261128191029_pull_request_heads_merged_unread_any_issue` rebuilds `pull_request_heads_merged_unread` partial on `state = 'merged' and checked_at is null`, where `20261111060005` made it partial on `issue_key is null` as well.

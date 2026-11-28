@@ -816,12 +816,14 @@ func (s *seeding) write(ctx context.Context, pool *store.Pool) error {
 		return err
 	}
 	// The pull requests of Spec.Merged, each naming its issue as the attribution read would (its
-	// title's key), so nothing later reads it again. A history with none writes no row.
+	// title's key) and naming no trailer, so nothing later reads it again. A history with none
+	// writes no row.
 	if len(s.rows.prRepos) > 0 {
 		if err := exec("pull requests", `
 			insert into delivery_pull_requests (repo, number, title, url, author, created_at, merged_at, issue_key,
-				attribution_title_keys, attribution_cited_issues, attribution_branch_keys, attribution_commit_keys)
-			select repo, number, title, url, 'legion-bot', opened, merged, issue, array[issue], '{}', '{}', '{}'
+				attribution_title_keys, attribution_cited_issues, attribution_branch_keys, attribution_commit_keys,
+				attribution_body_trailer_keys, attribution_commit_trailer_keys)
+			select repo, number, title, url, 'legion-bot', opened, merged, issue, array[issue], '{}', '{}', '{}', '{}', '{}'
 			from unnest($1::text[], $2::int[], $3::text[], $4::text[], $5::text[], $6::timestamptz[], $7::timestamptz[])
 				as seeded(repo, number, title, url, issue, opened, merged)`,
 			s.rows.prRepos, s.rows.prNumbers, s.rows.prTitles, s.rows.prURLs, s.rows.prIssues,

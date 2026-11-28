@@ -509,7 +509,8 @@ func TestReconcileBackfillsAttributionInputsOnce(t *testing.T) {
 	}
 	if _, err := pool.Exec(ctx, `
 		update delivery_pull_requests
-		set attribution_title_keys = '{}', attribution_cited_issues = '{}', attribution_branch_keys = '{}', attribution_commit_keys = '{}'
+		set attribution_title_keys = '{}', attribution_cited_issues = '{}', attribution_branch_keys = '{}', attribution_commit_keys = '{}',
+			attribution_body_trailer_keys = '{}', attribution_commit_trailer_keys = '{}'
 		where number = 162`); err != nil {
 		t.Fatalf("store #162's inputs: %v", err)
 	}

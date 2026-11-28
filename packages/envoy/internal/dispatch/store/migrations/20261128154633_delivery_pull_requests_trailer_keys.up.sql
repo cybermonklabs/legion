@@ -9,14 +9,35 @@
 --
 -- They are read from GitHub with the other four attribution inputs and stored beside them, so
 -- AttributePullRequests judges a stored row by the same rule as the head row. A row stored before
--- this migration holds null in both, which the attribution reads as no trailer: such a row is
--- judged by the keys it stored, as before. So does a row whose inputs the previous release stores
--- while both builds run, or after an image rollback, since its writes name neither column.
--- Neither kind is filled in afterwards: the backfill (StoreAttributionInputs) fills only a row
--- whose title keys are null, and UpsertPullRequest keeps a stored value it is not given
--- (coalesce), so only a later merge event this build reads would fill them.
+-- this migration holds null in both, and so does a row whose inputs the previous release stores
+-- while both builds run, or after an image rollback, since its writes name neither column. The
+-- attribution reads null as no trailer, so until such a row is read again the batch judges it by
+-- its mentions alone, while its head row, which the reconcile reads from GitHub again under rule
+-- 10, is judged by its trailer: two rows of one pull request that would disagree for good. So
+-- the backfill reads it again (ListUnreadAttributionPullRequests): it takes a complete row whose
+-- title keys or body trailer keys are null, where it took one whose title keys are null alone,
+-- and StoreAttributionInputs and MarkPullRequestUnfetchable take the same rows. Every write of
+-- this build stores all six inputs or none, so a row with body trailer keys has commit trailer
+-- keys too. The backfill's call budget bounds the reads, newest merge first: about 58 rows a pass
+-- while nearly every pull request has under 100 commits, so 4,000 rows take about 70 passes, six
+-- hours (attributionBackfillCalls, delivery/reconcile.go).
 --
--- Two nullable columns with no default: the change is to the catalog alone and rewrites no row.
+-- delivery_pull_requests_attribution_unread (0085) follows the backfill's condition, so its read
+-- stays an index scan. Replacing it leaves the release before this one working, which is what
+-- the expand-then-contract rule asks of a drop (cmd/dispatch/README.md, "Database migrations"):
+-- that release's condition is `attribution_title_keys is null and not partial and unfetchable_at
+-- is null`, which implies the new predicate, so every row it wants is in the new index, with the
+-- test on the title keys left to the recheck; and an index decides a plan, never an answer.
+--
+-- The two nullable columns with no default are a change to the catalog alone and rewrite no row.
+-- `drop index` takes ACCESS EXCLUSIVE on delivery_pull_requests for the instant it unlinks the
+-- index, and `create index` SHARE while it builds, both inside the runner's one transaction: the
+-- table holds the delivery population's merged pull requests, thousands of rows, not millions.
+-- The census answers 0: this migration refuses and rewrites no row.
 alter table delivery_pull_requests
   add column attribution_body_trailer_keys text[],
   add column attribution_commit_trailer_keys text[];
+drop index delivery_pull_requests_attribution_unread;
+create index delivery_pull_requests_attribution_unread on delivery_pull_requests (merged_at desc)
+  where (attribution_title_keys is null or attribution_body_trailer_keys is null)
+    and not partial and unfetchable_at is null;

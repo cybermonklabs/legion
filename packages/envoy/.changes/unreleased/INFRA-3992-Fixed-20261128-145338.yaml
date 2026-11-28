@@ -13,12 +13,13 @@ body: |-
     `AttributionRuleVersion` is 10, so the reconcile judges each stored merged row once more; an
     open row is judged again at its next read. Migration
     `20261128154633_delivery_pull_requests_trailer_keys` stores the trailer keys of the delivery
-    timeline's pull requests. A `pull_request` webhook whose body the listener cut (past 2048
-    characters) credits no issue at its event: the reconcile credits the pull request at its next
-    pass, from GitHub's whole body. A head write that could not read every source, such as that
-    one, now leaves the row unread rather than keeping an earlier read's time, so the reconcile
-    reads it again, a merged row too: a long body edited before its merge no longer keeps the
-    issue an earlier read credited for good. Migration
+    timeline's pull requests, and the reconcile reads them from GitHub once for every pull request
+    stored before them, a few dozen a pass, newest merge first. A `pull_request` webhook whose body
+    the listener cut (past 2048 characters) credits no issue at its event: the reconcile credits
+    the pull request at its next pass, from GitHub's whole body. A head write that could not read
+    every source, such as that one, now leaves the row unread rather than keeping an earlier read's
+    time, so the reconcile reads it again, a merged row too: a long body edited before its merge
+    no longer keeps the issue an earlier read credited for good. Migration
     `20261128191029_pull_request_heads_merged_unread_any_issue` rebuilds the index of the
     reconcile's merged rows to match.
 time: 2026-11-28T14:53:38.000000000Z

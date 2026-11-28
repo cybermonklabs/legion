@@ -688,11 +688,11 @@ func (b *callBudget) settle(reserved, used int) {
 	b.changed.Broadcast()
 }
 
-// reconcileAttributionInputs reads, once each, the attribution inputs of complete rows stored
-// before those inputs were (ListUnreadAttributionPullRequests, newest first), within
-// attributionBackfillCalls, and stores them with the row's issue resolved from them. A rate limit
-// stops the batch and fails the pass, as for partial rows; a row the budget does not reach waits
-// for a later pass.
+// reconcileAttributionInputs reads, once each, the attribution inputs of complete rows whose
+// inputs, or whose trailer keys, were never read (ListUnreadAttributionPullRequests, newest
+// first), within attributionBackfillCalls, and stores them with the row's issue resolved from
+// them. A rate limit stops the batch and fails the pass, as for partial rows; a row the budget
+// does not reach waits for a later pass.
 func (r *Reconcile) reconcileAttributionInputs(ctx context.Context) error {
 	unread, err := ListUnreadAttributionPullRequests(ctx, r.pool, attributionBackfillRows)
 	if err != nil {
