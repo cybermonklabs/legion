@@ -55,15 +55,16 @@ refusal as one JSON line, `{"airlock_refused":{"status":<status>,"code":<code>,"
 so a program such as ci-report reads its status and the airlock's own code and never its words;
 `said` is the line a person reads. A tunnel it refuses at the CONNECT reaches the command as Bun's
 `ERR_PROXY_TUNNEL`, whose message carries the status line and which keeps the answer's headers,
-the `Cipher-Proxy-Code` among them (`code`, null where the answer names none): a 407 for a grant
-that ended (`GRANT_NOT_LIVE`), or a proxy password that names none, ends the write at once, and
-`said` is `AIRLOCK_TUNNEL_REFUSED: the airlock proxy refused the connection (407 Proxy
-Authentication Required); nothing was sent to Dispatch`; an outage, such as a 503, is a
-connection that never opened, asked again within the write's bound as a refused connection is,
+the `Cipher-Proxy-Code` among them (`code`, null at the CONNECT where the answer names none): a
+407 for a grant that ended (`GRANT_NOT_LIVE`), or a proxy password that names none, ends the
+write at once, and `said` is `AIRLOCK_TUNNEL_REFUSED: the airlock proxy refused the connection
+(407 Proxy Authentication Required); nothing was sent to Dispatch`; an outage, such as a 503, is
+a connection that never opened, asked again within the write's bound as a refused connection is,
 and then printed the same way. An answer the proxy gives itself inside an open connection, before
-any byte of the write left it, carries `Cipher-Proxy-Forwarded: false` and its
-`Cipher-Proxy-Code`, its line's `code`: its `said` is `<code>: <the proxy's words>; nothing was
-stored`, the words quoted through the client's bounded excerpt, one line with each piece of the
+any byte of the write left it, carries `Cipher-Proxy-Forwarded: false`: its line's `code` is its
+`Cipher-Proxy-Code`, or `HTTP_<status>` where it names none, and its `said` is `<code>: <the
+proxy's words>; nothing was stored`, the words quoted through the client's bounded excerpt, one
+line with each piece of the
 placeholder redacted; an outage of it (`503 GRANT_UNREADABLE`, `502 UPSTREAM_UNREACHABLE` for a
 dial to Dispatch that failed) is asked again within the bound first, since nothing reached
 Dispatch and the write is keyed, and any other status ends the write at once. Each exits 1, and

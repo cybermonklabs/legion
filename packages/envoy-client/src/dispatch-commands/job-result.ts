@@ -58,8 +58,11 @@ function outcomeCode(error: unknown): string {
 
 /** The line `{"airlock_refused": {"status", "code", "said"}}` that `jobResultCommand` prints for a
  *  refusal of the airlock proxy before the write left it: the answer's status, 0 where it named
- *  none, its `Cipher-Proxy-Code`, null where it named none, and `said`, the words a person reads,
- *  as a `printableLine`. A program reads the status and the code, and never the words. */
+ *  none; its code, the answer's `Cipher-Proxy-Code`, which where it named none is null at the
+ *  CONNECT (`AirlockTunnelRefusedError`, where a code not of the proxy's form counts as none) and
+ *  `HTTP_<status>` inside the tunnel (`AirlockRefusedError`, `proxyOwnAnswer`); and `said`, the
+ *  words a person reads, as a `printableLine`. A program reads the status and the code, and never
+ *  the words. */
 function airlockRefused(status: number, code: string | undefined, said: string): string {
   return printableJson(
     JSON.stringify({ airlock_refused: { status, code: code ?? null, said: printableLine(said) } })
@@ -85,7 +88,8 @@ function airlockRefused(status: number, code: string | undefined, said: string):
  * and its code and never its words: a tunnel it refused at the CONNECT
  * (`AirlockTunnelRefusedError`), with the tunnel's status and the answer's `Cipher-Proxy-Code`,
  * null where it named none, and an answer it gave itself inside an open connection
- * (`Cipher-Proxy-Forwarded: false`, `AirlockRefusedError`), with its status and its code. `said`
+ * (`Cipher-Proxy-Forwarded: false`, `AirlockRefusedError`), with its status and its
+ * `Cipher-Proxy-Code`, `HTTP_<status>` where it named none. `said`
  * is the line a person reads, saying that nothing reached Dispatch: `AIRLOCK_TUNNEL_REFUSED: …`
  * with the tunnel's status, or the answer's code and its words as the client's excerpt quotes
  * them. A 5xx of either is asked again within the bound first, as a connection that never opened

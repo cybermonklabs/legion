@@ -452,9 +452,10 @@ func printed(stderr, stdout string) string {
 // airlockRefusal is what the reporter reads of the line {"airlock_refused":{"status","code",
 // "said"}}, which the command prints for a refusal of the airlock proxy before the write left it
 // (`airlockRefused` in packages/envoy-client/src/dispatch-commands/job-result.ts): Code, the
-// airlock's own code of the refusal (its Cipher-Proxy-Code), empty where it named none, and Said,
-// the line a person reads, which the reporter prints. It reads no status: the code says what the
-// airlock refused, and a status says that of no airlock in particular.
+// airlock's own code of the refusal (its Cipher-Proxy-Code), which where the answer named none is
+// empty (the line's null) at the CONNECT and HTTP_<status> inside the tunnel, and Said, the line a
+// person reads, which the reporter prints. It reads no status: the code says what the airlock
+// refused, and a status says that of no airlock in particular.
 type airlockRefusal struct {
 	Code string `json:"code"`
 	Said string `json:"said"`
