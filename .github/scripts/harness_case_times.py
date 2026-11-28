@@ -169,9 +169,9 @@ def listing(repo: str, run: int, path: str, key: str) -> list[object]:
     """Every item of one of the run's listings, `jobs` or `artifacts`, a page at a time."""
     items: list[object] = []
     page = 1
+    query = "filter=all&" if key == "jobs" else ""
     size = JOBS_PAGE if key == "jobs" else PAGE
     while True:
-        query = "filter=all&" if key == "jobs" else ""
         endpoint = f"repos/{repo}/actions/runs/{run}/{path}?{query}per_page={size}&page={page}"
         done = run_gh(["api", endpoint])
         if done.returncode != 0:

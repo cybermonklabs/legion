@@ -112,8 +112,8 @@ how_ended() {
 #
 # The route is `.../runs/<id>/attempts/<n>/jobs?per_page=30` and not `filter=all`.
 # `filter=all` lists every attempt's jobs, so each re-run made the read heavier:
-# measured 2026-11-08 on run 42468236584 it answers 276 jobs over three pages, with
-# GitHub answering HTTP 502 on pages 2 and 3, where the attempt endpoint answers 46
+# measured 2026-11-08 on run 42468236584 at 100 to a page, it answers 276 jobs over three
+# pages, with GitHub answering HTTP 502 on pages 2 and 3, where the attempt endpoint answers 46
 # jobs on one page for each of attempts 1 to 6. Job 128737742196 of that run exited 1
 # on that 502 at 12:58:20Z, with 1291 browser rows and 0 failed. Thirty jobs to a page
 # and not 100: GitHub answered a page of 100 of run 46179591750's 122 jobs with HTTP

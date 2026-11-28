@@ -444,8 +444,8 @@ echo "case: a decided merge_group run of more jobs than a page reads every page,
 # A run of ci.yaml can have more than 100 jobs: run 46179591750, a pull request labelled full-ci,
 # had 122, and GitHub answered its jobs route at 100 to a page with HTTP 502 on each try, which
 # would leave every job here `unread`. The stand-in answers 30 jobs to a page and refuses a page
-# of more than 50, and of the jobs the map names, lint is on the first of the five pages and
-# envoy-client on the last.
+# of more than 50, and lint, of the always-run list, is on the first of the five pages and
+# envoy-client, of the map, on the last.
 jobs typecheck=in_progress lint=completed/success
 jq -nc 'range(1; 120) | {name: "job \(.)", status: "completed", conclusion: "success"}' >> "$work/jobs"
 jq -nc '{name: "envoy-client", status: "completed", conclusion: "failure"}' >> "$work/jobs"

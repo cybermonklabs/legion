@@ -76,11 +76,11 @@ case "\$*" in
       echo "gh: Server Error (HTTP 502)" >&2
       exit 1
     fi
-    pages=1
-    case " \$* " in *" --paginate "*) pages=0 ;; esac
-    jq -c --argjson per "\$per_page" --argjson pages "\$pages" \
+    paginate=false
+    case " \$* " in *" --paginate "*) paginate=true ;; esac
+    jq -c --argjson per "\$per_page" --argjson all "\$paginate" \
       '[.jobs as \$j | range(0; [\$j | length, 1] | max; \$per) as \$at | {jobs: \$j[\$at:\$at + \$per]}]
-       | if \$pages > 0 then .[:\$pages] else . end | .[]' "$work/reads-\$run/\$n" |
+       | if \$all then . else .[:1] end | .[]' "$work/reads-\$run/\$n" |
       jq -r "\$filter" ;;
   "api rate_limit "*)
     jq -r "\$filter" <<<'{"resources": {"core": {"remaining": 5000, "reset": 0}, "graphql": {"remaining": 5000, "reset": 0}}}' ;;
