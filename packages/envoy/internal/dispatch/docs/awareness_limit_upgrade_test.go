@@ -1,9 +1,6 @@
 package docs
 
-import (
-	"testing"
-	"time"
-)
+import "testing"
 
 // The per-socket bound holds on a real websocket upgrade, not only on a connection a test hands
 // the filter: a socket that announces ten awareness clients reaches the other readers of its room,
@@ -20,21 +17,35 @@ func TestADocumentSocketHoldsItsAwarenessBoundThroughARealUpgrade(t *testing.T) 
 	bob := pair.openReader(t, pair.serverB, "bob")
 	mallory := pair.openReader(t, pair.serverA, "mallory")
 
-	const announced = 10
-	for client := uint64(500_000); client < 500_000+announced; client++ {
-		if err := mallory.SetAwareness(client, map[string]any{"user": map[string]any{"name": "mallory"}}); err != nil {
-			t.Fatalf("announce client %d: %v", client, err)
-		}
+	const (
+		first     uint64 = 500_000
+		announced        = 10
+	)
+	for client := first; client < first+announced; client++ {
+		setAwareness(t, mallory, client, map[string]any{"user": map[string]any{"name": "mallory"}})
 	}
-	time.Sleep(2 * time.Second)
+	// A marker after the ten: the first client, which the bound lets through, once more in a state
+	// the room has not held. The socket's frames reach its room in the order mallory sent them (the
+	// filter rewrites each in turn, awareness_limit.go), and the room's changes reach carol, and
+	// through the relay bob, in the order the room made them (awareness_relay.go). So a reader that
+	// holds the marker holds whatever the ten frames before it left there, and the counts below
+	// read the room's last word on them, with no span to wait out.
+	marker := cursorOf("mallory", 1)
+	setAwareness(t, mallory, first, marker)
+	if err := carol.AwaitAwareness(t, holdsAwareness(first, marker)); err != nil {
+		t.Fatalf("carol on task A never held the socket's marker: %v", err)
+	}
+	if err := bob.AwaitAwareness(t, holdsAwareness(first, marker)); err != nil {
+		t.Fatalf("bob on task B never held the socket's marker: %v", err)
+	}
 	onA, onB := 0, 0
 	for client := range carol.AwarenessStates() {
-		if client >= 500_000 && client < 500_000+announced {
+		if client >= first && client < first+announced {
 			onA++
 		}
 	}
 	for client := range bob.AwarenessStates() {
-		if client >= 500_000 && client < 500_000+announced {
+		if client >= first && client < first+announced {
 			onB++
 		}
 	}

@@ -3,13 +3,15 @@ package docs
 import (
 	"context"
 	"errors"
+	"runtime"
+	"strings"
 	"testing"
-	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -29,6 +31,42 @@ func queuedAcrossProcesses(t *testing.T, database *store.Store, artifactID strin
 		t.Fatalf("read the document's conditional edit queue: %v", err)
 	}
 	return queued, rows
+}
+
+// admissionFrame is how a goroutine's stack (runtime.Stack) names admitConditionalEdit's frame.
+const admissionFrame = "github.com/sjawhar/envoy/internal/dispatch/docs.(*Service).admitConditionalEdit("
+
+// admissionsWaitingInMemory counts the goroutines the calling goroutine started that wait in
+// admitConditionalEdit's select for their document's admission token (gate.admit). It reads every
+// goroutine's stack (runtime.Stack) and counts one whose state is select and whose first frame
+// outside package runtime is admitConditionalEdit, whose one select is that wait. It is how a test
+// reads that an admission holds no connection: one counted has begun no transaction, and leaves
+// the select only once the token comes back or its context ends. Only the caller's own goroutines
+// count, by the "created by ... in goroutine <caller>" line their stacks end with, since the
+// package's tests run in parallel and the others park admissions of their own in the same select.
+func admissionsWaitingInMemory() int {
+	buffer := make([]byte, 1<<24)
+	own := string(buffer[:runtime.Stack(buffer, false)])
+	caller, _, _ := strings.Cut(strings.TrimPrefix(own, "goroutine "), " ")
+	startedByCaller := " in goroutine " + caller + "\n"
+	count := 0
+	for _, stack := range strings.Split(string(buffer[:runtime.Stack(buffer, true)]), "\n\n") {
+		header, frames, _ := strings.Cut(stack, "\n")
+		_, state, _ := strings.Cut(header, " [")
+		if !strings.HasPrefix(state, "select") || !strings.Contains(stack, startedByCaller) {
+			continue
+		}
+		for _, line := range strings.Split(frames, "\n") {
+			if strings.HasPrefix(line, "\t") || strings.HasPrefix(line, "runtime.") {
+				continue
+			}
+			if strings.HasPrefix(line, admissionFrame) {
+				count++
+			}
+			break
+		}
+	}
+	return count
 }
 
 // 32 conditional edits admitted across two processes fill the document's queue: the first holds
@@ -62,7 +100,7 @@ func TestTheConditionalEditQueueIsCappedAcrossProcesses(t *testing.T) {
 		}()
 	}
 	var held []func()
-	waitFor(t, roomWait(t), "32 conditional edits admitted across both processes", func() bool {
+	testwait.Until(t, "32 conditional edits admitted across both processes (the queued count last read)", func() (int, bool) {
 		select {
 		case result := <-results:
 			// Task B's first edit takes its turn at once; every other one waits for a turn.
@@ -73,7 +111,7 @@ func TestTheConditionalEditQueueIsCappedAcrossProcesses(t *testing.T) {
 		default:
 		}
 		queued, _ := queuedAcrossProcesses(t, database, artifactID)
-		return queued == maxQueuedConditionalEdits
+		return queued, queued == maxQueuedConditionalEdits
 	})
 	if queued, rows := queuedAcrossProcesses(t, database, artifactID); queued != maxQueuedConditionalEdits || rows != 2 {
 		t.Fatalf("the queue holds %d edits in %d rows, want %d in one row per process", queued, rows, maxQueuedConditionalEdits)
@@ -90,7 +128,7 @@ func TestTheConditionalEditQueueIsCappedAcrossProcesses(t *testing.T) {
 		release()
 	}
 	for range maxQueuedConditionalEdits - 1 - len(held) {
-		result := <-results
+		result := testwait.Receive(t, "a waiting conditional edit to end once its context was cancelled", results)
 		if result.err == nil {
 			// A waiter whose turn came as its context ended may take the turn.
 			result.release()
@@ -151,13 +189,29 @@ func TestANonMembersConditionalEditsCountForNothingAndAreDeleted(t *testing.T) {
 func TestConditionalEditAdmissionsOfADocumentWaitOnItsQueueLockThroughOneConnection(t *testing.T) {
 	t.Parallel()
 	const storm = 20
-	// pileUpWindow is how long the test leaves the admissions to pile onto the lock: far longer
-	// than twenty goroutines take to reach Begin, and it is only the passing case that waits it out.
-	const pileUpWindow = time.Second
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "# First")
 	// The service's pool is its own, so its acquired connections are the admissions' alone.
 	service, _ := newTestServiceInstance(t, storetest.SecondProcess(t, database))
+	type acquired struct {
+		release func()
+		err     error
+	}
+	results := make(chan acquired, storm)
+	// owed is how many of the storm's results the test has not received. A test that fails before
+	// it receives them all leaves the admissions behind it waiting for a turn nobody releases, and
+	// they keep the service reachable past its shutdown, which the package's leak report then waits
+	// out. Cleanups run after the deferred rollback has released the queue lock, and last in first
+	// out, so this one runs before the service shuts down: it receives each result still owed and
+	// releases each admitted edit, which hands the turn on, so every admission ends.
+	owed := 0
+	testcleanup.Add(t, func() {
+		for ; owed > 0; owed-- {
+			if result := testwait.Receive(t, "an admission the test left behind to end", results); result.err == nil {
+				result.release()
+			}
+		}
+	})
 	holder, err := database.Pool.Begin(context.Background())
 	if err != nil {
 		t.Fatalf("begin the queue lock's holder: %v", err)
@@ -167,32 +221,40 @@ func TestConditionalEditAdmissionsOfADocumentWaitOnItsQueueLockThroughOneConnect
 		t.Fatalf("hold the document's conditional edit queue lock: %v", err)
 	}
 
-	type acquired struct {
-		release func()
-		err     error
-	}
-	results := make(chan acquired, storm)
 	for range storm {
+		owed++
 		go func() {
 			release, err := service.AcquireConditionalEdit(context.Background(), artifactID)
 			results <- acquired{release: release, err: err}
 		}()
 	}
 	storetest.WaitForLockWaiters(t, holder, 1)
-	// A reading, not a wait for a fact: the admissions get pileUpWindow to pile onto the lock, and
-	// a correct run never queues a second, so a loaded machine only shortens what the window sees
-	// and cannot fail it.
-	waiting := 0
-	testwait.Holds(pileUpWindow, 10*time.Millisecond, func() bool {
+	// Each admission takes its gate's one admission token before it begins a transaction, and
+	// waits for it in memory (admitConditionalEdit). The token's holder now waits on the lock the
+	// test holds and gives the token back only once its transaction ends, and these admissions'
+	// contexts never end, so once the other storm-1 wait for the token in memory, no admission can
+	// take another connection or queue on the lock while the test holds it: the state read then is
+	// final, and no span needs to pass for a late one to show. A gate that let each admission take
+	// a connection queues a second backend on the lock instead, which ends the wait too, and the
+	// reading below fails it.
+	type pileUp struct{ lockWaiters, inMemory int }
+	read := func() pileUp {
 		count, err := storetest.LockWaiters(context.Background(), holder)
 		if err != nil {
 			t.Fatal(err)
 		}
-		waiting = count
-		return count >= storm
+		return pileUp{lockWaiters: count, inMemory: admissionsWaitingInMemory()}
+	}
+	testwait.Until(t, "a second backend to queue on the document's queue lock, or the other admissions to wait for their admission in memory (the counts last read)", func() (pileUp, bool) {
+		state := read()
+		return state, state.lockWaiters > 1 || state.inMemory == storm-1
 	})
-	if waiting != 1 {
-		t.Fatalf("%d of the service's connections wait on the document's queue lock, want 1", waiting)
+	state := read()
+	if state.lockWaiters != 1 {
+		t.Fatalf("%d of the service's connections wait on the document's queue lock, want 1", state.lockWaiters)
+	}
+	if state.inMemory != storm-1 {
+		t.Fatalf("%d admissions wait in memory for the document's admission, want %d, every one but the lock's waiter", state.inMemory, storm-1)
 	}
 	if inUse := service.store.Pool.Stat().AcquiredConns(); inUse != 1 {
 		t.Fatalf("%d admissions hold a shared connection, want 1", inUse)
@@ -205,28 +267,20 @@ func TestConditionalEditAdmissionsOfADocumentWaitOnItsQueueLockThroughOneConnect
 		left <- err
 	}()
 	leave()
-	select {
-	case err := <-left:
-		if !errors.Is(err, context.Canceled) {
-			t.Fatalf("an admission whose context ended while it waited = %v, want its context's cancellation", err)
-		}
-	case <-time.After(roomWait(t)):
-		t.Fatal("an admission whose context ended stayed queued behind the document's queue lock")
+	if err := testwait.Receive(t, "an admission whose context ended while it waited to leave the document's queue", left); !errors.Is(err, context.Canceled) {
+		t.Fatalf("an admission whose context ended while it waited = %v, want its context's cancellation", err)
 	}
 
 	if err := holder.Commit(context.Background()); err != nil {
 		t.Fatalf("release the document's conditional edit queue lock: %v", err)
 	}
 	for range storm {
-		select {
-		case result := <-results:
-			if result.err != nil {
-				t.Fatalf("a conditional edit within the cap: %v", result.err)
-			}
-			result.release()
-		case <-time.After(roomWait(t)):
-			t.Fatal("an admission did not complete once the document's queue lock was released")
+		result := testwait.Receive(t, "an admission to complete once the document's queue lock was released", results)
+		owed--
+		if result.err != nil {
+			t.Fatalf("a conditional edit within the cap: %v", result.err)
 		}
+		result.release()
 	}
 	if queued, rows := queuedAcrossProcesses(t, database, artifactID); queued != 0 || rows != 0 {
 		t.Fatalf("after every edit left, the queue holds %d edits in %d rows, want none", queued, rows)
