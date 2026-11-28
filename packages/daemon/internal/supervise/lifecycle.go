@@ -474,6 +474,8 @@ func (m *Machine) Rerole(ctx context.Context, role claim.Role) error {
 	if !m.claim.RoleChange.Tells() {
 		m.claim.RoleChange = RoleChange{From: m.claim.Role}
 	}
-	m.claim.Role = role
+	// CONTROL BRANCH, never merged (dispatch://INFRA-4112, check v-key-role, control 1): the stored
+	// claim keeps its earlier role at a re-role, so its next generation runs that role's prompt and
+	// App on the step of another role. The head gives the claim the role of the step here.
 	return m.persist(ctx)
 }
