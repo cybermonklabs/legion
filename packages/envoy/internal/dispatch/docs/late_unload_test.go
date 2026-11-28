@@ -572,7 +572,6 @@ func TestASettlementStartingAsASettlementRoomRetiresTakesUpNoRoomTheCloseTakesAw
 	r := unloadAcrossAReload(t)
 	r.releaseFirstRoom()
 	waits := testwait.Context(t)
-	deadline := lateUnloadSettleDeadline(t)
 
 	// The retirement holds once it has reserved the record (afterRetireReserved): the document
 	// is made to owe a settlement, and one starts then. The hold ends once that settlement has
@@ -605,7 +604,7 @@ func TestASettlementStartingAsASettlementRoomRetiresTakesUpNoRoomTheCloseTakesAw
 			return
 		}
 		started.Store(true)
-		go func() { settled <- r.service.settleOwedNow(waits, r.room, deadline) }()
+		go func() { settled <- r.service.settleOwedNow(waits, r.room, lateUnloadSettleDeadline) }()
 		select {
 		case <-locked:
 		case <-waiting:
@@ -734,7 +733,7 @@ func TestARoomALateSettlementLoadedIsRetiredAsTheSynchronousSettlementThatTakesI
 		t.Fatal("no room of the document is resident once the departing browser's socket has ended, want the one the late settlement loaded: its armed retry holds the room's record")
 	}
 
-	if err := r.service.settleOwedNow(testwait.Context(t), r.room, lateUnloadSettleDeadline(t)); err != nil {
+	if err := r.service.settleOwedNow(testwait.Context(t), r.room, lateUnloadSettleDeadline); err != nil {
 		t.Fatalf("the synchronous settlement that takes the retry over: %v", err)
 	}
 	if got := versionWrites.Load(); got != 2 {
@@ -752,15 +751,10 @@ func signal(c chan struct{}) {
 	}
 }
 
-// lateUnloadSettleDeadline bounds settleOwedNow's wait for durable appends. The call needs
-// a deadline even under -timeout 0, when the shared wait has none.
-func lateUnloadSettleDeadline(t *testing.T) time.Time {
-	t.Helper()
-	if deadline, bounded := testwait.GiveUpAt(t); bounded {
-		return deadline
-	}
-	return time.Date(2100, time.January, 1, 0, 0, 0, 0, time.UTC)
-}
+// lateUnloadSettleDeadline is past any run. Both callers hand settleOwedNow testwait.Context(t),
+// which ends at the shared give-up and has no end under -timeout 0. This moment only keeps
+// settleOwedNow's own deadline from ending its wait first.
+var lateUnloadSettleDeadline = time.Date(2100, time.January, 1, 0, 0, 0, 0, time.UTC)
 
 // Two rooms of one document that have both left ygo's map can report their unloads in either
 // order, and an unload that has begun may wait while a later room of the document loads and
@@ -818,10 +812,9 @@ func TestUnloadsOfTwoRoomsInEitherOrderLeaveNoResidentBytes(t *testing.T) {
 // (retireSettlementRoom). So the count is final once the socket has ended. hold, when set, holds
 // the next departure before it runs, so a test can run it after the room's close (holdDeparture).
 //
-// The fixture's service keeps a room idle for lateUnloadRoomIdleTimeout rather than ygo's minute,
-// so ygo's idle sweep retires none of the rooms a test closes itself, however slowly the machine
-// runs. Its Shutdown is joined through the shared wait, so a Shutdown that never returns fails
-// by name rather than at the binary's alarm.
+// The fixture holds its rooms resident (holdRoomsResident), so ygo's idle sweep retires none
+// of the rooms a test closes itself. Its Shutdown is joined through the shared wait, so a
+// Shutdown that never returns fails by name rather than at the binary's alarm.
 type reloadedRoom struct {
 	t              *testing.T
 	service        *Service
@@ -843,11 +836,6 @@ type departureHold struct {
 	held, release chan struct{}
 }
 
-// lateUnloadRoomIdleTimeout is how long the fixture's rooms stay resident once idle. Far
-// above any test's run, so ygo's idle sweep (roomIdleTimeout in production) retires no room
-// before the test's own close of it, however long a settlement on it takes.
-const lateUnloadRoomIdleTimeout = time.Hour
-
 // unloadAcrossAReload loads a document's room, closes it, holds ygo's call of the room's unload,
 // and loads and writes to the room again while that unload is held.
 func unloadAcrossAReload(t *testing.T) *reloadedRoom {
@@ -860,7 +848,7 @@ func unloadAcrossAReload(t *testing.T) *reloadedRoom {
 		Origins:  testOrigins,
 		Settle:   time.Hour,
 	})
-	service.srv.RoomIdleTimeout = lateUnloadRoomIdleTimeout
+	holdRoomsResident(t, service)
 	stop := testwait.Context(t)
 	testcleanup.Add(t, func() {
 		if err := docstest.Shutdown(t, stop, service); err != nil {

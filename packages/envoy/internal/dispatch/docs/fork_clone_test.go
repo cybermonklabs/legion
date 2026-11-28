@@ -264,10 +264,8 @@ func TestAClonedForkAndItsReplicaAreIndependent(t *testing.T) {
 func TestEveryForkLeavesTheWriteAuthoringUnderItsForksClientID(t *testing.T) {
 	t.Parallel()
 	server := websocket.NewServer()
-	// No clock seam reaches ygo's real-clock idle sweep. Keep it from retiring the room
-	// during the test; this window ends no wait.
-	server.RoomIdleTimeout = heldRoomIdleTimeout
 	service := &Service{srv: newRoomServer(server)}
+	holdRoomsResident(t, service)
 	// Register shutdown after the context's cleanup so shutdown runs before cancellation.
 	shutdownCtx := testwait.Context(t)
 	testcleanup.Add(t, func() {

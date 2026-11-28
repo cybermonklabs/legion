@@ -779,12 +779,12 @@ func TestShutdownReturnsAtItsDeadlineWithAnEditorConnectedAndAnAppendLocked(t *t
 	t.Parallel()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before")
-	callerClock := clocktest.New(time.Now())
+	fake := clocktest.New(time.Now())
 	service := New(Deps{
 		Store: database, Events: events.NewBroker(),
 		Identity: headerIdentity(database),
 		Settle:   time.Hour,
-		Clock:    callerClock,
+		Clock:    fake,
 	})
 	stop := testwait.Context(t)
 	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, stop, service) })
@@ -811,7 +811,8 @@ func TestShutdownReturnsAtItsDeadlineWithAnEditorConnectedAndAnAppendLocked(t *t
 	if !service.hasDurableAppend(artifactID) {
 		t.Fatal("durable append finished while its advisory lock was held")
 	}
-	ctx, cancel := callerClock.WithTimeout(context.Background(), 400*time.Millisecond)
+	const shutdownTimeout = 400 * time.Millisecond
+	ctx, cancel := fake.WithTimeout(context.Background(), shutdownTimeout)
 	defer cancel()
 	shutdown := make(chan error, 1)
 	go func() { shutdown <- service.Shutdown(ctx) }()
@@ -819,7 +820,7 @@ func TestShutdownReturnsAtItsDeadlineWithAnEditorConnectedAndAnAppendLocked(t *t
 		scanned := service.shuttingDown(artifactID)
 		return fmt.Sprintf("room marked for shutdown: %t", scanned), scanned
 	})
-	callerClock.Advance(400 * time.Millisecond)
+	fake.Advance(shutdownTimeout)
 	if err := testwait.Receive(t, "Shutdown to return at its caller's deadline", shutdown); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("shutdown with an editor connected and an append locked = %v, want deadline exceeded", err)
 	}

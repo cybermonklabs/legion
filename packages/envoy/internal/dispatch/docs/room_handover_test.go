@@ -162,30 +162,18 @@ func awaitCatchUpClose(t *testing.T, service *Service, artifactID string, live *
 	return closed, err
 }
 
-// Like editAsPeer, this syncs a fresh browser document and applies its edit as a peer update.
-// It returns setup and edit errors so the room-close hook can report them on any goroutine.
+// editHandoverRoomAsPeer makes editAsPeer's edit but returns its error so a hook can report it
+// off the test goroutine.
 func editHandoverRoomAsPeer(service *Service, artifactID string, edit func(*pmdoc.Node) *pmdoc.Node) error {
 	room := service.srv.GetDoc(artifactID)
 	if room == nil {
 		return errors.New("document room is not resident")
 	}
-	peer := crdt.New()
-	if err := crdt.ApplyUpdateV1(peer, crdt.EncodeStateAsUpdateV1(room, nil), nil); err != nil {
-		return fmt.Errorf("sync peer from the room: %w", err)
-	}
-	synced := peer.StateVector()
-	tree, err := treeOf(peer)
+	_, update, err := peerEditUpdate(room, edit)
 	if err != nil {
-		return fmt.Errorf("read peer document: %w", err)
+		return err
 	}
-	fragment := peer.GetXmlFragment(fragmentName)
-	peer.Transact(func(txn *crdt.Transaction) {
-		err = pmdoc.Update(txn, fragment, edit(tree))
-	})
-	if err != nil {
-		return fmt.Errorf("edit peer document: %w", err)
-	}
-	if err := crdt.ApplyUpdateV1(room, crdt.EncodeStateAsUpdateV1(peer, synced), "peer"); err != nil {
+	if err := crdt.ApplyUpdateV1(room, update, "peer"); err != nil {
 		return fmt.Errorf("apply the peer's edit to the room: %w", err)
 	}
 	return nil

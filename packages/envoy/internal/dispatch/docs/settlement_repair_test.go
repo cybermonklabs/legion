@@ -849,20 +849,35 @@ func editAsPeer(t *testing.T, service *Service, artifactID string, edit func(*pm
 // from room, and returns that document with the update the browser sends room for the change.
 func peerEdit(t *testing.T, room *crdt.Doc, edit func(*pmdoc.Node) *pmdoc.Node) (*crdt.Doc, []byte) {
 	t.Helper()
+	peer, update, err := peerEditUpdate(room, edit)
+	if peer == nil {
+		t.Fatal(err)
+	}
+	if err != nil {
+		t.Error(err)
+	}
+	return peer, update
+}
+
+// peerEditUpdate syncs a fresh peer from room and returns the peer and the update its edit leaves.
+// A sync or read error returns neither. An edit error returns both with the error.
+func peerEditUpdate(room *crdt.Doc, edit func(*pmdoc.Node) *pmdoc.Node) (*crdt.Doc, []byte, error) {
 	peer := crdt.New()
 	if err := crdt.ApplyUpdateV1(peer, crdt.EncodeStateAsUpdateV1(room, nil), nil); err != nil {
-		t.Fatalf("sync peer from the room: %v", err)
+		return nil, nil, fmt.Errorf("sync peer from the room: %w", err)
 	}
 	synced := peer.StateVector()
 	tree, err := treeOf(peer)
 	if err != nil {
-		t.Fatalf("read peer document: %v", err)
+		return nil, nil, fmt.Errorf("read peer document: %w", err)
 	}
 	fragment := peer.GetXmlFragment(fragmentName)
 	peer.Transact(func(txn *crdt.Transaction) {
-		if err := pmdoc.Update(txn, fragment, edit(tree)); err != nil {
-			t.Errorf("edit peer document: %v", err)
-		}
+		err = pmdoc.Update(txn, fragment, edit(tree))
 	})
-	return peer, crdt.EncodeStateAsUpdateV1(peer, synced)
+	update := crdt.EncodeStateAsUpdateV1(peer, synced)
+	if err != nil {
+		return peer, update, fmt.Errorf("edit peer document: %w", err)
+	}
+	return peer, update, nil
 }
