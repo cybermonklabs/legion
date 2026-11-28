@@ -15,6 +15,7 @@ import (
 
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -365,6 +366,13 @@ func (s *timeoutLoadStore) LoadDocument(ctx context.Context, room string) (Loade
 
 func newReadCacheService(t *testing.T, database *store.Store, persistence VersionedStore) *Service {
 	t.Helper()
+	return newReadCacheServiceOn(t, database, persistence, nil)
+}
+
+// newReadCacheServiceOn is newReadCacheService on serviceClock (Deps.Clock), which the service's
+// timers run on - VerifyMark's MarkWait among them (markTimerOn); the real clock when nil.
+func newReadCacheServiceOn(t *testing.T, database *store.Store, persistence VersionedStore, serviceClock clock.Clock) *Service {
+	t.Helper()
 	service := New(Deps{
 		Store:       database,
 		Persistence: persistence,
@@ -372,6 +380,7 @@ func newReadCacheService(t *testing.T, database *store.Store, persistence Versio
 		Identity:    headerIdentity(database),
 		Origins:     testOrigins,
 		Settle:      time.Hour,
+		Clock:       serviceClock,
 	})
 	testcleanup.Add(t, func() {
 		if err := service.Shutdown(context.Background()); err != nil {
