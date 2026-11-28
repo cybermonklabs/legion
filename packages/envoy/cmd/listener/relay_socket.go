@@ -959,8 +959,6 @@ func (socket *relaySocket) end(code int, reason string) {
 			_ = socket.conn.Close()
 			return
 		}
-		socket.sockets.logger.Info("listener: relay socket closed",
-			slog.String("session_id", socket.session), slog.Int("code", code), slog.String("reason", reason))
 		// No data writer's lock is taken, since a data frame blocked on a client that reads
 		// nothing holds it for up to relaySocketWriteWait. gorilla/websocket writes the close frame
 		// once the fragment being written has ended (a data frame goes out in fragments of
@@ -983,11 +981,21 @@ func (socket *relaySocket) end(code int, reason string) {
 		} else {
 			err = socket.conn.WriteControl(websocket.CloseMessage, data, deadline)
 		}
+		writtenAt := time.Now()
 		if err != nil {
 			_ = socket.conn.Close()
-			return
+		} else {
+			socket.sockets.clock.AfterFunc(began.Add(socket.sockets.closeGrace).Sub(socket.sockets.clock.Now()), func() { _ = socket.conn.Close() })
 		}
-		socket.sockets.clock.AfterFunc(began.Add(socket.sockets.closeGrace).Sub(socket.sockets.clock.Now()), func() { _ = socket.conn.Close() })
+		// The line is the listener's own record of the close, written once the close frame's
+		// write has returned: written is whether the frame was written (false when the write
+		// failed and the connection was dropped), began the moment end began the close on the
+		// sockets' clock (the real clock in the binary), before it took the close's deadline,
+		// and written_at the wall-clock moment the write returned, read at once, so a listener
+		// descheduled before it logs moves neither. The line's own time is the log record's.
+		socket.sockets.logger.Info("listener: relay socket closed",
+			slog.String("session_id", socket.session), slog.Int("code", code), slog.String("reason", reason),
+			slog.Bool("written", err == nil), slog.Time("began", began.UTC()), slog.Time("written_at", writtenAt.UTC()))
 	})
 }
 

@@ -123,6 +123,11 @@ var (
 // when the token is revoked may take up to introspectTimeout to complete. So a revoked token
 // stops resolving within this window of the last introspection that called it live, which is up
 // to introspectTimeout later than the revocation itself.
+//
+// Every deployed binary, and every verifier a test builds in its own process, reuses an answer
+// for this window. Only a test build of a binary that a test starts as a process shortens it,
+// through affirmativeCacheTTLBuild (cache.go), so its rows wait less for a changed answer; no
+// verdict of such a row reads the shortened value.
 const AffirmativeCacheTTL = 5 * time.Second
 
 // AffirmativeCacheSize bounds how many answers are remembered at once, so a flood of distinct

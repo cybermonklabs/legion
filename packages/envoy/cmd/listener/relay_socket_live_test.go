@@ -14,17 +14,27 @@ package main
 //     session's registration, so its consumer and its relay, and replica B serves its relay socket;
 //   - broker tokens from the real broker (internal/cipher/ciphertest, BROKER_TEST_DATABASE_URL)
 //     whose access tokens live 30 s, traded from a device login a person approved, with the
-//     broker's project check answered by projectaccesstest. Rows 7, 9 and 10 alone need an answer
-//     the test changes, and take it from ciphertokentest's stand-in.
+//     broker's project check answered by projectaccesstest, whose client reads a clock the row
+//     moves (relayLiveRig.accessClock). Rows 7, 9 and 10 alone need an answer the test changes,
+//     and take it from ciphertokentest's stand-in.
 //
-// The binary is built with its sockets' check every second (relaySocketCheckBuild), so a row waits
-// for one tick and the broker's live answer, which is reused for at most
-// ciphertoken.AffirmativeCacheTTL.
+// The binary is built with its sockets' check every relayLiveCheck (relaySocketCheckBuild) and its
+// verifier's reuse of a live answer cut to relayLiveCacheTTL (ciphertoken's
+// affirmativeCacheTTLBuild), so a row whose close waits on a changed answer waits for one answer to
+// age out and one check, not the deployed five seconds. No verdict reads either value: a row waits
+// for each close through internal/testwait and reads the close's code and reason, and where it
+// holds the close to the token's exp, the listener's own record of the close (relayCloseLine). The
+// promise that a socket closes at its first check after the cached answer ends is held in process,
+// on the sockets' fake clock, by TestAnOpenSocketClosesByTheBrokersAnswer, and the promise that it
+// closes at its token's exp and no sooner by TestAnOpenSocketClosesAtItsTokensExpiry
+// (relay_socket_test.go).
 
 import (
+	"bytes"
 	"crypto/ecdsa"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -32,6 +42,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -68,12 +79,12 @@ const (
 	relayLiveOtherPerson = "bob@example.com"
 	// relayLiveTokenLife is BROKER_ACCESS_TOKEN_SECONDS for every row.
 	relayLiveTokenLife = 30 * time.Second
-	// relayLiveCheck is the sockets' check interval the binary is built with.
-	relayLiveCheck = time.Second
-	// relayLiveCloseBound is how long after the broker's answer changes an open socket may take to
-	// close: one check, the broker's live answer reused for at most AffirmativeCacheTTL, and a
-	// second for the close to reach the client.
-	relayLiveCloseBound = relayLiveCheck + ciphertoken.AffirmativeCacheTTL + time.Second
+	// relayLiveCheck is the sockets' check interval the binary is built with
+	// (relaySocketCheckBuild), and relayLiveCacheTTL how long its verifier reuses a live answer
+	// (ciphertoken's affirmativeCacheTTLBuild): short, so a changed answer reaches a socket's
+	// check soon. No verdict reads either.
+	relayLiveCheck    = 250 * time.Millisecond
+	relayLiveCacheTTL = 500 * time.Millisecond
 )
 
 // relayLiveRig is one row's deployment: the server and Dispatch's client on it (edgeLiveHub), the
@@ -82,12 +93,16 @@ type relayLiveRig struct {
 	edgeLiveHub
 	binary string
 	// broker is the real broker, nil on a rig whose replicas ask stub. access is its project
-	// check's Dispatch stand-in, and proxy the address the replicas call the broker at, which a
-	// row closes to stop the broker for them.
-	broker *ciphertest.Rig
-	access *projectaccesstest.Server
-	proxy  *httptest.Server
-	stub   *ciphertokentest.StubBroker
+	// check's Dispatch stand-in, and accessClock the clock the broker's client of it reads, which
+	// stands still until a row moves it past projectaccess.CacheTTL.
+	broker      *ciphertest.Rig
+	access      *projectaccesstest.Server
+	accessClock *listenerClock
+	stub        *ciphertokentest.StubBroker
+	// proxy is the address the replicas call the broker at, the real one or stub, which a row
+	// closes to stop the broker for them; asks counts the introspections it carried, by token.
+	proxy *httptest.Server
+	asks  *brokerAsks
 	// a and b are the two replicas: a holds the sessions' registrations, b serves their sockets.
 	a, b *listenerProcess
 }
@@ -106,9 +121,10 @@ func newRelayLiveRig(t *testing.T, options relayLiveOptions) *relayLiveRig {
 		options.edgeProjects = relayLiveProject
 	}
 	rig := &relayLiveRig{binary: cmdtest.BuildCommand(t, cmdtest.Command{
-		Name:  "envoy-listener",
-		Flags: []string{"-ldflags", "-X main.relaySocketCheckBuild=" + relayLiveCheck.String()},
-	})}
+		Name: "envoy-listener",
+		Flags: []string{"-ldflags", "-X main.relaySocketCheckBuild=" + relayLiveCheck.String() +
+			" -X github.com/sjawhar/envoy/internal/ciphertoken.affirmativeCacheTTLBuild=" + relayLiveCacheTTL.String()},
+	}), asks: &brokerAsks{answered: map[string]int{}}}
 
 	grants := map[string]natsgrant.Permissions{relayLiveDispatch: natsgrant.Dispatch(relayLiveDispatch)}
 	for _, machineID := range []string{relayLiveA, relayLiveB} {
@@ -120,24 +136,27 @@ func newRelayLiveRig(t *testing.T, options relayLiveOptions) *relayLiveRig {
 	}
 	rig.edgeLiveHub = startEdgeLiveHub(t, grants, relayLiveDispatch, bus.ListenerBuckets())
 
-	var brokerURL, accountToken string
+	var target, accountToken string
 	if options.stub {
 		rig.stub = ciphertokentest.NewStubBroker(t)
-		brokerURL, accountToken = rig.stub.Server.URL, edgeAccountToken
+		target, accountToken = rig.stub.Server.URL, edgeAccountToken
 	} else {
 		rig.access = projectaccesstest.NewServer(t,
 			map[string]projectaccesstest.Row{relayLiveProject: {Visibility: "private", Owner: "owner@example.com", Listed: []string{relayLivePerson, relayLiveOtherPerson}}},
 			map[string]string{relayLivePerson: "restricted", relayLiveOtherPerson: "restricted"})
-		rig.broker = ciphertest.NewRig(t, ciphertest.WithAccessLifetime(relayLiveTokenLife),
-			ciphertest.WithProjectAccess(projectaccess.New(rig.access.URL, rig.access.Account, nil)))
-		target, err := url.Parse(rig.broker.URL)
-		if err != nil {
-			t.Fatalf("read the broker's URL: %v", err)
-		}
-		rig.proxy = httptest.NewServer(httputil.NewSingleHostReverseProxy(target))
-		t.Cleanup(rig.proxy.Close)
-		brokerURL, accountToken = rig.proxy.URL, rig.broker.ListenerToken
+		rig.accessClock = &listenerClock{now: time.Now()}
+		access := projectaccess.New(rig.access.URL, rig.access.Account, nil)
+		access.UseClock(rig.accessClock.Now)
+		rig.broker = ciphertest.NewRig(t, ciphertest.WithAccessLifetime(relayLiveTokenLife), ciphertest.WithProjectAccess(access))
+		target, accountToken = rig.broker.URL, rig.broker.ListenerToken
 	}
+	address, err := url.Parse(target)
+	if err != nil {
+		t.Fatalf("read the broker's URL: %v", err)
+	}
+	rig.proxy = httptest.NewServer(rig.asks.count(httputil.NewSingleHostReverseProxy(address)))
+	t.Cleanup(rig.proxy.Close)
+	brokerURL := rig.proxy.URL
 
 	start := func(machineID string) *listenerProcess {
 		return startEdgeListenerProcess(t, rig.binary, rig.uri, machineID, options.edgeProjects, brokerURL, accountToken, bus.NkeySeedEnvVar+"="+rig.seeds[machineID])
@@ -221,11 +240,12 @@ func (r *relayLiveRig) login(t *testing.T, id, person string) *relayLiveSession 
 	return session
 }
 
-// tradeAnswer is what the broker answered a trade: the token and its expiry, or the refusal.
+// tradeAnswer is what the broker answered a trade: the token, or the refusal. exp is the exp the
+// broker issued for the token, which mustTrade reads from the broker's introspection answer.
 type tradeAnswer struct {
 	status      int
 	token       string
-	expires     time.Time
+	exp         time.Time
 	description string
 }
 
@@ -253,7 +273,6 @@ func (r *relayLiveRig) trade(t *testing.T, s *relayLiveSession) tradeAnswer {
 		t.Fatalf("build the trade: %v", err)
 	}
 	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	asked := time.Now()
 	response, err := s.signer.Do(request)
 	if err != nil {
 		t.Fatalf("trade %s's device login: %v", s.id, err)
@@ -261,23 +280,28 @@ func (r *relayLiveRig) trade(t *testing.T, s *relayLiveSession) tradeAnswer {
 	defer response.Body.Close()
 	var answer struct {
 		AccessToken string `json:"access_token"`
-		ExpiresIn   int64  `json:"expires_in"`
 		Description string `json:"error_description"`
 	}
 	if err := json.NewDecoder(response.Body).Decode(&answer); err != nil {
 		t.Fatalf("decode the trade's answer (%d): %v", response.StatusCode, err)
 	}
-	return tradeAnswer{status: response.StatusCode, token: answer.AccessToken,
-		expires: asked.Add(time.Duration(answer.ExpiresIn) * time.Second), description: answer.Description}
+	return tradeAnswer{status: response.StatusCode, token: answer.AccessToken, description: answer.Description}
 }
 
-// mustTrade is trade, failing the row unless the broker minted the token.
+// mustTrade is trade, failing the row unless the broker minted the token, and reads the token's
+// exp from the broker's introspection answer. It asks the broker itself, not through the
+// replicas' proxy, so asks counts only the replicas' checks.
 func (r *relayLiveRig) mustTrade(t *testing.T, s *relayLiveSession) tradeAnswer {
 	t.Helper()
 	answer := r.trade(t, s)
 	if answer.status != http.StatusOK || answer.token == "" {
 		t.Fatalf("the trade of %s was answered %d %q", s.id, answer.status, answer.description)
 	}
+	read := r.broker.Introspect(t, answer.token)
+	if !read.Active || read.ExpiresAt == 0 {
+		t.Fatalf("the broker's introspection of the token traded for %s answers active %t, exp %d; want it live with an exp", s.id, read.Active, read.ExpiresAt)
+	}
+	answer.exp = time.Unix(read.ExpiresAt, 0)
 	return answer
 }
 
@@ -385,7 +409,8 @@ func (r *relayLiveRig) dial(t *testing.T, s *relayLiveSession, edge *listenerPro
 }
 
 // open opens s's socket on replica B with token and subscribes its relay subject, as the client
-// does, returning once a ping sent after the sub has its pong: once the subscription is held.
+// does, returning once a ping sent after the sub has its pong: once the subscription is held. It
+// waits through testwait, with no bound of its own, and fails the row at once on a close first.
 func (r *relayLiveRig) open(t *testing.T, s *relayLiveSession, token string) *relaySocketClient {
 	t.Helper()
 	client, response, err := r.dial(t, s, r.b, token)
@@ -394,13 +419,16 @@ func (r *relayLiveRig) open(t *testing.T, s *relayLiveSession, token string) *re
 	}
 	client.sub(1, bus.DeliverSubject(s.id))
 	client.ping()
-	select {
-	case <-client.pongs:
-	case err := <-client.closed:
-		t.Fatalf("the socket of %s closed before its first pong: %v", s.id, err)
-	case <-time.After(listenerWaitBound(t)):
-		t.Fatalf("the socket of %s answered no ping in time", s.id)
-	}
+	testwait.Until(t, "the pong of a ping sent after the sub of "+bus.DeliverSubject(s.id), func() (string, bool) {
+		select {
+		case <-client.pongs:
+			return "a pong", true
+		case err := <-client.closed:
+			t.Fatalf("the socket of %s closed before its first pong: %v", s.id, err)
+		default:
+		}
+		return "no pong yet", false
+	})
 	return client
 }
 
@@ -434,28 +462,203 @@ func answer(client *relaySocketClient, frame relayFrameRead) {
 	client.pub(frame.Reply, relayReplyDone)
 }
 
-// requireClosed waits up to within for the server to close client with code and reason, passing
-// over the frames it sends meanwhile, and answers when the close arrived; what names the change
-// the close follows, which a failure repeats.
-func requireClosed(t *testing.T, client *relaySocketClient, within time.Duration, code int, reason, what string) time.Time {
+// requireClosed waits for the server to close client with code and reason, passing over the data
+// frames it sends meanwhile (closeAfterFrames); what names the change the close follows, which a
+// failure repeats. It waits through testwait, with no bound of its own.
+func requireClosed(t *testing.T, client *relaySocketClient, code int, reason, what string) {
 	t.Helper()
-	deadline := time.After(within)
-	for {
-		select {
-		case err := <-client.closed:
-			var closed *websocket.CloseError
-			if !errors.As(err, &closed) {
-				t.Fatalf("%s: the socket ended with %v, not a close frame", what, err)
-			}
-			if closed.Code != code || closed.Text != reason {
-				t.Fatalf("%s: the socket closed %d %q, want %d %q", what, closed.Code, closed.Text, code, reason)
-			}
-			return time.Now()
-		case <-client.frames:
-		case <-deadline:
-			t.Fatalf("%s: the socket was still open %s later, want it closed %d %q", what, within, code, reason)
-			return time.Time{}
+	if gotCode, gotReason := client.closeAfterFrames(what); gotCode != code || gotReason != reason {
+		t.Fatalf("%s: the socket closed %d %q, want %d %q", what, gotCode, gotReason, code, reason)
+	}
+}
+
+// brokerAsks counts the introspections the broker answered the replicas, by the token each asked
+// about (the token of the request's form, ciphertoken.IntrospectPath), each once the broker's
+// answer has been handed back through the rig's proxy. A row reads it to prove that a socket's own
+// token was checked afresh (awaitTwoChecks): ciphertokentest.StubBroker.Count counts every token's
+// introspections, and the real broker counts none a row can read.
+type brokerAsks struct {
+	mu       sync.Mutex
+	answered map[string]int
+}
+
+// count is next, counting each introspection it answers.
+func (a *brokerAsks) count(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != ciphertoken.IntrospectPath {
+			next.ServeHTTP(w, r)
+			return
 		}
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			http.Error(w, "unreadable introspection", http.StatusBadRequest)
+			return
+		}
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		form, _ := url.ParseQuery(string(body))
+		next.ServeHTTP(w, r)
+		a.mu.Lock()
+		a.answered[form.Get("token")]++
+		a.mu.Unlock()
+	})
+}
+
+// of is how many introspections of token the broker has answered the replicas.
+func (a *brokerAsks) of(token string) int {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.answered[token]
+}
+
+// awaitTwoChecks waits, through testwait, for the broker to answer the replicas an introspection of
+// token past from (a count of asks the row took once the change it holds client's socket through
+// was seen), then for a second one past that first, and then for the pong of a ping client sends
+// after them. A socket's watch checks its token one check at a time and returns on a closing
+// verdict before it starts another (relaySocket.watch), so the second answer shows that the
+// verdict on the first, an answer the broker gave after the change, kept the socket; and a close
+// frame the server wrote before it answered the ping reaches client ahead of the pong. It returns
+// nil once that pong came, or the close client read first, which the row judges.
+func (r *relayLiveRig) awaitTwoChecks(t *testing.T, client *relaySocketClient, token string, from int, what string) error {
+	t.Helper()
+	var closed error
+	fresh := func(past int, which string) int {
+		t.Helper()
+		return testwait.Until(t, what+": the broker to answer "+which+" introspection of its token", func() (int, bool) {
+			select {
+			case closed = <-client.closed:
+				return 0, true
+			default:
+			}
+			answered := r.asks.of(token)
+			return answered, answered > past
+		})
+	}
+	first := fresh(from, "a fresh")
+	if closed != nil {
+		return closed
+	}
+	fresh(first, "a second fresh")
+	if closed != nil {
+		return closed
+	}
+	if !client.pingUnlessClosing() {
+		return testwait.Receive(t, what+": the close the client answered before its ping", client.closed)
+	}
+	testwait.Until(t, what+": the pong of a ping sent after the second answer", func() (string, bool) {
+		select {
+		case <-client.pongs:
+			return "a pong", true
+		case closed = <-client.closed:
+			return "a close", true
+		default:
+		}
+		return "no pong and no close yet", false
+	})
+	return closed
+}
+
+// relayCloseMessage is the listener's own record of a relay socket's close (relaySocket.end), which
+// it logs once the close frame's write has returned.
+const relayCloseMessage = "listener: relay socket closed"
+
+// relayCloseLine is one line relayCloseMessage of a replica's output, as a row reads it: the
+// close's code and reason, whether the listener wrote its close frame (written), the moment the
+// listener began the close (began) and the wall-clock moment the frame's write returned
+// (writtenAt). The line's own time is the log record's, and no reading looks at it. unread names
+// each time the line does not carry as RFC 3339, which every reading refuses.
+type relayCloseLine struct {
+	code             int
+	reason           string
+	written          bool
+	began, writtenAt time.Time
+	unread           []string
+	record           map[string]any
+}
+
+// readRelayCloseLine reads record, a decoded line relayCloseMessage (edgeLogLines).
+func readRelayCloseLine(record map[string]any) relayCloseLine {
+	line := relayCloseLine{record: record}
+	code, _ := record["code"].(float64)
+	line.code = int(code)
+	line.reason, _ = record["reason"].(string)
+	line.written, _ = record["written"].(bool)
+	read := func(key string) time.Time {
+		text, _ := record[key].(string)
+		at, err := time.Parse(time.RFC3339Nano, text)
+		if err != nil {
+			line.unread = append(line.unread, fmt.Sprintf("%s %q is no time", key, text))
+		}
+		return at
+	}
+	line.began, line.writtenAt = read("began"), read("written_at")
+	return line
+}
+
+// closeLine waits, through testwait, for the nth line relayCloseMessage (0 for the first) that p
+// logs for session, and fails the row at once when p exits before it.
+func (p *listenerProcess) closeLine(t *testing.T, session string, n int) relayCloseLine {
+	t.Helper()
+	var record map[string]any
+	testwait.Until(t, fmt.Sprintf("the listener's line %q number %d for %s", relayCloseMessage, n+1, session), func() (string, bool) {
+		lines := edgeSessionLogLines(p.Output.String(), "INFO", relayCloseMessage, session)
+		if len(lines) > n {
+			record = lines[n]
+			return "logged", true
+		}
+		select {
+		case <-p.Exited:
+			t.Fatalf("the replica exited after %d lines %q for %s, before the one the row waits for:\n%s", len(lines), relayCloseMessage, session, p.Output.String())
+		default:
+		}
+		return fmt.Sprintf("%d such lines", len(lines)), false
+	})
+	return readRelayCloseLine(record)
+}
+
+// closeFaults is what keeps line from recording a close of code and reason whose frame the
+// listener wrote: the close's code and reason, written, and a time the line does not carry.
+func (line relayCloseLine) closeFaults(code int, reason string) []string {
+	var faults []string
+	if line.code != code || line.reason != reason {
+		faults = append(faults, fmt.Sprintf("closed %d %q, want %d %q", line.code, line.reason, code, reason))
+	}
+	if !line.written {
+		faults = append(faults, "its close frame was not written, so it never reached the client")
+	}
+	return append(faults, line.unread...)
+}
+
+// requireExpired fails the row, naming what, unless line records the close of a token at its exp:
+// 4401 credential_expired, its frame written, and begun not before exp, compared to the
+// nanosecond. It reads when the close began, never when it was logged, so a close begun before
+// the exp and logged after it is refused.
+func (line relayCloseLine) requireExpired(t *testing.T, exp time.Time, what string) {
+	t.Helper()
+	faults := line.closeFaults(relaySocketCloseExpired, relaySocketReasonExpired)
+	if line.began.Before(exp) {
+		faults = append(faults, fmt.Sprintf("began at %s, before the token's exp %s", line.began.UTC().Format(time.RFC3339Nano), exp.UTC().Format(time.RFC3339Nano)))
+	}
+	line.require(t, faults, what)
+}
+
+// requireRevoked fails the row, naming what, unless line records the close of a token the broker
+// stopped holding live before its exp: 4403 credential_refused, its frame written, and the frame's
+// write returned not after exp, compared to the nanosecond. A close decided before the exp but
+// written after it is refused.
+func (line relayCloseLine) requireRevoked(t *testing.T, exp time.Time, what string) {
+	t.Helper()
+	faults := line.closeFaults(relaySocketCloseRefused, relaySocketReasonRefused)
+	if line.writtenAt.After(exp) {
+		faults = append(faults, fmt.Sprintf("its close frame's write returned at %s, after the token's exp %s", line.writtenAt.UTC().Format(time.RFC3339Nano), exp.UTC().Format(time.RFC3339Nano)))
+	}
+	line.require(t, faults, what)
+}
+
+// require fails the row, naming what and the line, when faults names any.
+func (line relayCloseLine) require(t *testing.T, faults []string, what string) {
+	t.Helper()
+	if len(faults) > 0 {
+		t.Fatalf("%s: the listener's line %q %v: %s", what, relayCloseMessage, line.record, strings.Join(faults, "; "))
 	}
 }
 
@@ -608,11 +811,14 @@ func TestAProbeOfASocketSessionReadsConnected(t *testing.T) {
 	rig.requireNoViolation(t)
 }
 
-// Row 4: with the 30 s tokens and the check every second, the open socket closes 4401 within
-// relayLiveCloseBound after its token's expiry and no sooner; a message stored after the close
-// reaches S only once it opens again with a fresh token, and the message it held unanswered at the
-// close is sent again, so no frame is lost. Control: the check loop removed; the socket stays open
-// past the expiry, and the row fails naming how long it waited.
+// Row 4: with the 30 s tokens, the open socket closes 4401 credential_expired at its token's
+// expiry, and the listener's own record of that close says it wrote the close frame and began the
+// close not before the exp the broker issued for the token (relayCloseLine.requireExpired); a
+// message stored after the close reaches S only once it opens again with a fresh token, and the
+// message it held unanswered at the close is sent again, so no frame is lost. That the close comes
+// at the exp, and no sooner, on the listener's clock is held in process by
+// TestAnOpenSocketClosesAtItsTokensExpiry. Control: the check loop removed; the socket stays open
+// past the expiry, and the row's wait for the close gives up naming it.
 func TestAnOpenSocketClosesWhenItsTokenExpires(t *testing.T) {
 	t.Parallel()
 	rig := newRelayLiveRig(t, relayLiveOptions{})
@@ -625,32 +831,31 @@ func TestAnOpenSocketClosesWhenItsTokenExpires(t *testing.T) {
 	if got := envelopeOf(t, client.frame("the message "+held.EventID+" while the token is live")); got.EventID != held.EventID {
 		t.Fatalf("the socket sent %s, want %s", got.EventID, held.EventID)
 	}
-	closed := requireClosed(t, client, time.Until(token.expires)+relayLiveCloseBound, relaySocketCloseExpired, relaySocketReasonExpired,
-		"its token expiring at "+token.expires.UTC().Format(time.RFC3339))
-	if late := closed.Sub(token.expires); late > relayLiveCloseBound || late < -time.Second {
-		t.Fatalf("the socket closed %s after its token's expiry, want within %s of it and not before", late.Round(time.Millisecond), relayLiveCloseBound)
-	}
+	expiring := "its token expiring at " + token.exp.UTC().Format(time.RFC3339)
+	requireClosed(t, client, relaySocketCloseExpired, relaySocketReasonExpired, expiring)
+	rig.b.closeLine(t, s.id, 0).requireExpired(t, token.exp, expiring)
 	after := rig.publish(t, s.id)
 
 	fresh := rig.mustTrade(t, s)
 	reopened := rig.open(t, s, fresh.token)
 	rig.register(t, s, fresh.token, "epoch-2")
 	seen := map[string]bool{}
-	deadline := time.Now().Add(listenerWaitBound(t))
-	for !seen[held.EventID] || !seen[after.EventID] {
-		if time.Now().After(deadline) {
-			t.Fatalf("after the reopen the socket was sent %v, want both %s (unanswered at the close) and %s (stored after it)", seen, held.EventID, after.EventID)
+	testwait.Until(t, "after the reopen, both "+held.EventID+" (unanswered at the close) and "+after.EventID+" (stored after it)", func() (string, bool) {
+		var frame relayFrameRead
+		if _, ok := reopened.nextFrame("a frame after the reopen", &frame)(); ok {
+			seen[envelopeOf(t, frame).EventID] = true
+			answer(reopened, frame)
 		}
-		frame := reopened.frame("a frame after the reopen")
-		seen[envelopeOf(t, frame).EventID] = true
-		answer(reopened, frame)
-	}
+		return fmt.Sprintf("the socket was sent %v", seen), seen[held.EventID] && seen[after.EventID]
+	})
 	rig.requireNoViolation(t)
 }
 
-// Row 5: the broker revokes S's token (POST /v1/oauth/revoke); the open socket closes 4403 within
-// relayLiveCloseBound of the revoke, long before its expiry, and the revoked token opens no
-// socket again. Control: the check loop removed, as row 4's.
+// Row 5: the broker revokes S's token (POST /v1/oauth/revoke); the open socket closes 4403
+// credential_refused long before its expiry: the listener's own record of that close says it
+// wrote the close frame, and that the write returned not after the exp the broker issued for the
+// token (relayCloseLine.requireRevoked). The revoked token opens no socket again. Control: the
+// check loop removed; the socket stays open, and the row's wait for the close gives up naming it.
 func TestAnOpenSocketClosesWhenItsTokenIsRevoked(t *testing.T) {
 	t.Parallel()
 	rig := newRelayLiveRig(t, relayLiveOptions{})
@@ -660,12 +865,8 @@ func TestAnOpenSocketClosesWhenItsTokenIsRevoked(t *testing.T) {
 	rig.register(t, s, token.token, "epoch-1")
 
 	rig.revoke(t, token.token)
-	revoked := time.Now()
-	closed := requireClosed(t, client, relayLiveCloseBound, relaySocketCloseRefused, relaySocketReasonRefused, "its token's revoke")
-	if closed.After(token.expires) {
-		t.Fatalf("the socket closed at %s, after its token's expiry %s: the revoke closed nothing", closed, token.expires)
-	}
-	t.Logf("the socket closed %s after the revoke", closed.Sub(revoked).Round(time.Millisecond))
+	requireClosed(t, client, relaySocketCloseRefused, relaySocketReasonRefused, "its token's revoke")
+	rig.b.closeLine(t, s.id, 0).requireRevoked(t, token.exp, "its token's revoke")
 	if _, response, err := rig.dial(t, s, rig.b, token.token); err == nil || response == nil || response.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("an upgrade with the revoked token = %v (%s), want 401", err, describeUpgrade(response))
 	}
@@ -674,11 +875,18 @@ func TestAnOpenSocketClosesWhenItsTokenIsRevoked(t *testing.T) {
 
 // Row 5b: an owner's Reset, as a removal does, makes Dispatch relay the broker's revoke of each
 // device login the person approved (POST /v1/launcher-credentials/{id}/revoke-by-approver), which
-// ends every token traded from it. The open socket closes 4403 within relayLiveCloseBound of the
-// revoke, long before its token's expiry; the traded token opens no socket again, and the login's
-// refresh is refused, so the machine trades for no other token. Control, in the same row: the other
-// person's socket, whose login stands, stays open; and the check loop removed, the socket stays
-// open past the revoke and the row fails naming how long it waited, as row 4's.
+// ends every token traded from it. The open socket closes 4403 credential_refused long before its
+// token's expiry, as the listener's own record of the close says (relayCloseLine.requireRevoked,
+// as row 5's); the traded token opens no socket again, and the login's refresh is refused, so the
+// machine trades for no other token.
+//
+// Control, in the same row: the other person's socket, whose login stands, stays open through two
+// checks of its own token after the close (awaitTwoChecks). Its token lives 30 s, so a 4401
+// credential_expired close of it is its own expiry where the listener's line for it says the
+// close began not before that token's exp (relayCloseLine.requireExpired), and the row then
+// trades the person a fresh token, opens again and waits again; any other close fails the row at
+// once. And the check loop removed, the socket stays open past the revoke, and the row's wait for
+// the close gives up naming it.
 func TestAnOpenSocketClosesAfterAResetRevokesItsLogin(t *testing.T) {
 	t.Parallel()
 	rig := newRelayLiveRig(t, relayLiveOptions{})
@@ -689,29 +897,48 @@ func TestAnOpenSocketClosesAfterAResetRevokesItsLogin(t *testing.T) {
 	rig.register(t, reset, resetToken.token, "epoch-1")
 
 	rig.revokeLogin(t, reset, relayLivePerson)
-	revoked := time.Now()
-	closed := requireClosed(t, resetClient, relayLiveCloseBound, relaySocketCloseRefused, relaySocketReasonRefused, relayLivePerson+"'s device login's revoke")
-	if closed.After(resetToken.expires) {
-		t.Fatalf("the socket closed at %s, after its token's expiry %s: the revoke closed nothing", closed, resetToken.expires)
-	}
-	t.Logf("the socket closed %s after the revoke of the device login", closed.Sub(revoked).Round(time.Millisecond))
+	revoke := relayLivePerson + "'s device login's revoke"
+	requireClosed(t, resetClient, relaySocketCloseRefused, relaySocketReasonRefused, revoke)
+	// Taken only once the close is seen, so a check of the kept token that the broker answered
+	// before it counts for nothing.
+	from := rig.asks.of(keptToken.token)
+	rig.b.closeLine(t, reset.id, 0).requireRevoked(t, resetToken.exp, revoke)
 	if _, response, err := rig.dial(t, reset, rig.b, resetToken.token); err == nil || response == nil || response.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("an upgrade with the token traded from the revoked login = %v (%s), want 401", err, describeUpgrade(response))
 	}
 	if _, err := reset.login.Refresh(t, reset.key, reset.machine); err == nil {
 		t.Fatal("the revoked device login's refresh was answered with a token, want it refused")
 	}
-	if window := min(relayLiveCloseBound, time.Until(keptToken.expires)-time.Second); window > 0 {
-		keptClient.stillOpen(window, relayLiveOtherPerson+"'s socket, whose login stands")
+
+	standing := relayLiveOtherPerson + "'s socket, whose login stands"
+	for expiries := 0; ; expiries++ {
+		err := rig.awaitTwoChecks(t, keptClient, keptToken.token, from, standing)
+		if err == nil {
+			break
+		}
+		var closed *websocket.CloseError
+		if !errors.As(err, &closed) || closed.Code != relaySocketCloseExpired || closed.Text != relaySocketReasonExpired {
+			t.Fatalf("%s: the socket closed (%v) before two checks of its token after the revoke, want it open", standing, err)
+		}
+		rig.b.closeLine(t, kept.id, expiries).requireExpired(t, keptToken.exp, standing+", closed 4401 before two checks of its token")
+		keptToken = rig.mustTrade(t, kept)
+		keptClient = rig.open(t, kept, keptToken.token)
+		from = rig.asks.of(keptToken.token)
 	}
 	rig.requireNoViolation(t)
 }
 
 // Row 6: the project-access stand-in stops listing PRIV for S's person. The open socket stays open
-// until its token's expiry, since the token stays live until then, and closes 4401, and the reopen's
-// trade is refused naming the project once the broker's answer about the person ages out
-// (projectaccess.CacheTTL from the removal, the bound the broker gives a removal). Control, in the
-// same row: the other person, kept on the list, is traded a fresh token and opens the socket again.
+// until its token's expiry, since the token stays live until then, and closes 4401
+// credential_expired, never the 4403 of a changed answer: the listener's own record of the close
+// says it began not before the token's exp (relayCloseLine.requireExpired), and the other person's
+// socket closes 4401 at its own token's exp the same way. The broker's client of the stand-in
+// reads a clock the row moves past projectaccess.CacheTTL from the removal, the bound the broker
+// gives a removal, so the reopen's trade is refused naming the project when it is asked. That the
+// close comes at the exp, and no sooner, on the listener's clock is held in process by
+// TestAnOpenSocketClosesAtItsTokensExpiry, whose broker answer still lists the project, as a
+// removal leaves a live token's answer. Control, in the same row: the other person, kept on the
+// list, is traded a fresh token and opens the socket again.
 func TestAnOpenSocketClosesWhenItsPersonLosesTheProject(t *testing.T) {
 	t.Parallel()
 	rig := newRelayLiveRig(t, relayLiveOptions{})
@@ -723,32 +950,28 @@ func TestAnOpenSocketClosesWhenItsPersonLosesTheProject(t *testing.T) {
 	rig.register(t, kept, keptToken.token, "epoch-1")
 
 	rig.access.SetRow(relayLiveProject, projectaccesstest.Row{Visibility: "private", Owner: "owner@example.com", Listed: []string{relayLiveOtherPerson}})
-	removedAt := time.Now()
-	closed := requireClosed(t, removedClient, time.Until(removedToken.expires)+relayLiveCloseBound, relaySocketCloseExpired, relaySocketReasonExpired,
-		relayLivePerson+"'s token, after the person left "+relayLiveProject)
-	if early := removedToken.expires.Sub(closed); early > time.Second {
-		t.Fatalf("the socket closed %s before its token's expiry, want it open until then", early.Round(time.Millisecond))
-	}
-	requireClosed(t, keptClient, time.Until(keptToken.expires)+relayLiveCloseBound, relaySocketCloseExpired, relaySocketReasonExpired, relayLiveOtherPerson+"'s token")
+	rig.accessClock.Advance(projectaccess.CacheTTL + time.Second)
+	left := relayLivePerson + "'s token, after the person left " + relayLiveProject
+	requireClosed(t, removedClient, relaySocketCloseExpired, relaySocketReasonExpired, left)
+	rig.b.closeLine(t, removed.id, 0).requireExpired(t, removedToken.exp, left)
+	stays := relayLiveOtherPerson + "'s token"
+	requireClosed(t, keptClient, relaySocketCloseExpired, relaySocketReasonExpired, stays)
+	rig.b.closeLine(t, kept.id, 0).requireExpired(t, keptToken.exp, stays)
 
-	refused := rig.trade(t, removed)
-	for deadline := removedAt.Add(projectaccess.CacheTTL + 5*time.Second); refused.status != http.StatusBadRequest || !strings.Contains(refused.description, relayLiveProject); refused = rig.trade(t, removed) {
-		if time.Now().After(deadline) {
-			t.Fatalf("the reopen's trade for %s was answered %d %q %s after the removal, want 400 naming %s within %s", relayLivePerson, refused.status, refused.description, time.Since(removedAt).Round(time.Second), relayLiveProject, projectaccess.CacheTTL)
-		}
-		time.Sleep(time.Second)
+	if refused := rig.trade(t, removed); refused.status != http.StatusBadRequest || !strings.Contains(refused.description, relayLiveProject) {
+		t.Fatalf("the reopen's trade for %s, past projectaccess.CacheTTL from the removal on the broker's clock, was answered %d %q, want 400 naming %s",
+			relayLivePerson, refused.status, refused.description, relayLiveProject)
 	}
-	t.Logf("the reopen's trade was refused %s after the removal", time.Since(removedAt).Round(time.Millisecond))
 	rig.open(t, kept, rig.mustTrade(t, kept).token)
 	rig.requireNoViolation(t)
 }
 
 // Row 7, on ciphertokentest's stand-in: the broker answers S's token first with [PRIV], then with
 // [INFRA PRIV], and a second token first with [PRIV], then with [INFRA]; each change closes the
-// socket 4403 within relayLiveCloseBound. The replicas serve INFRA and PRIV both, so every answer
-// passes the edge's admission and only the comparison with the caller the socket was opened as
-// closes it. Control: the comparison removed; the socket stays open, and the row fails naming the
-// answer.
+// socket 4403 credential_refused. The replicas serve INFRA and PRIV both, so every answer passes
+// the edge's admission and only the comparison with the caller the socket was opened as closes it.
+// Control: the comparison removed; the socket stays open, and the row's wait for the close gives
+// up naming the answer.
 func TestAnOpenSocketClosesWhenTheAnswersProjectsChange(t *testing.T) {
 	t.Parallel()
 	rig := newRelayLiveRig(t, relayLiveOptions{stub: true, edgeProjects: "INFRA,PRIV"})
@@ -761,19 +984,19 @@ func TestAnOpenSocketClosesWhenTheAnswersProjectsChange(t *testing.T) {
 	client := rig.open(t, s, first)
 	rig.register(t, s, first, "epoch-1")
 	says(first, "INFRA", relayLiveProject)
-	requireClosed(t, client, relayLiveCloseBound, relaySocketCloseRefused, relaySocketReasonRefused, "the answer [INFRA PRIV]")
+	requireClosed(t, client, relaySocketCloseRefused, relaySocketReasonRefused, "the answer [INFRA PRIV]")
 
 	says(second, relayLiveProject)
 	client = rig.open(t, s, second)
 	says(second, "INFRA")
-	requireClosed(t, client, relayLiveCloseBound, relaySocketCloseRefused, relaySocketReasonRefused, "the answer [INFRA]")
+	requireClosed(t, client, relaySocketCloseRefused, relaySocketReasonRefused, "the answer [INFRA]")
 	rig.requireNoViolation(t)
 }
 
-// Row 8: the broker stops answering the replicas; the open socket closes 1013 within
-// relayLiveCloseBound, and a new upgrade is refused 503, so the client comes back rather than
-// discards its token. Control: Live's error read as a live answer; the socket stays open, and the
-// row fails naming how long it waited.
+// Row 8: the broker stops answering the replicas; the open socket closes 1013 broker_unavailable,
+// and a new upgrade is refused 503, so the client comes back rather than discards its token.
+// Control: Live's error read as a live answer; the socket stays open, and the row's wait for the
+// close gives up naming it.
 func TestAnOpenSocketClosesWhileTheBrokerCannotBeAsked(t *testing.T) {
 	t.Parallel()
 	rig := newRelayLiveRig(t, relayLiveOptions{})
@@ -783,7 +1006,7 @@ func TestAnOpenSocketClosesWhileTheBrokerCannotBeAsked(t *testing.T) {
 	rig.register(t, s, token.token, "epoch-1")
 
 	rig.proxy.Close()
-	requireClosed(t, client, relayLiveCloseBound, websocket.CloseTryAgainLater, relaySocketReasonBrokerUnavailable, "the broker stopped")
+	requireClosed(t, client, websocket.CloseTryAgainLater, relaySocketReasonBrokerUnavailable, "the broker stopped")
 	if _, response, err := rig.dial(t, s, rig.b, token.token); err == nil || response == nil || response.StatusCode != http.StatusServiceUnavailable {
 		t.Fatalf("an upgrade while the broker cannot be asked = %v (%s), want 503", err, describeUpgrade(response))
 	}
@@ -792,11 +1015,12 @@ func TestAnOpenSocketClosesWhileTheBrokerCannotBeAsked(t *testing.T) {
 
 // Row 9, on ciphertokentest's stand-in: the broker answers S's token live, then answers its person
 // held (ciphertoken.Caller.Held), as it does once Dispatch holds that person. The open socket,
-// which carried S's frames until then, closes 4403 membership_held within relayLiveCloseBound,
-// long before the token's hour, and an upgrade with the same token is refused 401, as apiAuth
-// refuses a held person's token. Controls: in the same row, another person's socket, whose answer
-// names no hold, stays open through as long; and the held check removed from verdict, the socket
-// stays open and the row fails naming how long it waited.
+// which carried S's frames until then, closes 4403 membership_held long before the token's hour,
+// and an upgrade with the same token is refused 401, as apiAuth refuses a held person's token.
+// Controls: in the same row, another person's socket, whose answer names no hold, stays open
+// through two checks of its own token after the close (awaitTwoChecks), and its token lives an
+// hour, so any close of it fails the row; and the held check removed from verdict, the socket
+// stays open and the row's wait for the close gives up naming it.
 func TestAnOpenSocketClosesWhenItsPersonIsHeld(t *testing.T) {
 	t.Parallel()
 	rig := newRelayLiveRig(t, relayLiveOptions{stub: true})
@@ -814,8 +1038,14 @@ func TestAnOpenSocketClosesWhenItsPersonIsHeld(t *testing.T) {
 	answer := stubAnswer(t, held, relayLivePerson, relayLiveProject)
 	answer.Held = true
 	rig.stub.Says(heldToken, answer)
-	requireClosed(t, heldClient, relayLiveCloseBound, relaySocketCloseRefused, relaySocketReasonMembershipHeld, "the answer that "+relayLivePerson+" is held")
-	keptClient.stillOpen(relayLiveCloseBound, relayLiveOtherPerson+"'s socket, whose answer names no hold")
+	requireClosed(t, heldClient, relaySocketCloseRefused, relaySocketReasonMembershipHeld, "the answer that "+relayLivePerson+" is held")
+	// Taken only once the close is seen, so a check of the kept token that the broker answered
+	// before it counts for nothing.
+	from := rig.asks.of(keptToken)
+	notHeld := relayLiveOtherPerson + "'s socket, whose answer names no hold"
+	if err := rig.awaitTwoChecks(t, keptClient, keptToken, from, notHeld); err != nil {
+		t.Fatalf("%s: the socket closed (%v) before two checks of its token after the hold, want it open: its token lives an hour", notHeld, err)
+	}
 	if _, response, err := rig.dial(t, held, rig.b, heldToken); err == nil || response == nil || response.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("an upgrade with the held person's token = %v (%s), want 401", err, describeUpgrade(response))
 	}
@@ -826,11 +1056,12 @@ func TestAnOpenSocketClosesWhenItsPersonIsHeld(t *testing.T) {
 // held until an hour ahead, then not held only until a deadline that has passed
 // (oauthwire.NotHeldUntilPassed, what its hold gate writes once an IAP deployment's Dispatch has
 // had no active Workspace Directory answer for the person in 24 hours: ciphertoken.Verifier.Lapsed).
-// The open socket, which carried S's frames until then, closes 1013 deadline_passed within
-// relayLiveCloseBound, and an upgrade with the same token is refused 503, so the client comes back
-// rather than discards its token. Controls: in the same row, another person's socket, whose
-// deadline stays an hour ahead, stays open through as long; and the deadline check removed from
-// verdict, the socket stays open and the row fails naming how long it waited.
+// The open socket, which carried S's frames until then, closes 1013 deadline_passed, and an upgrade
+// with the same token is refused 503, so the client comes back rather than discards its token.
+// Controls: in the same row, another person's socket, whose deadline stays an hour ahead, stays
+// open through two checks of its own token after the close (awaitTwoChecks), and its token lives
+// an hour, so any close of it fails the row; and the deadline check removed from verdict, the
+// socket stays open and the row's wait for the close gives up naming it.
 func TestAnOpenSocketClosesWhenItsPersonsDeadlinePasses(t *testing.T) {
 	t.Parallel()
 	rig := newRelayLiveRig(t, relayLiveOptions{stub: true})
@@ -852,8 +1083,14 @@ func TestAnOpenSocketClosesWhenItsPersonsDeadlinePasses(t *testing.T) {
 	}
 
 	until(lapsedToken, lapsed, relayLivePerson, oauthwire.NotHeldUntilPassed)
-	requireClosed(t, lapsedClient, relayLiveCloseBound, websocket.CloseTryAgainLater, relaySocketReasonDeadlinePassed, "the answer that "+relayLivePerson+"'s deadline passed")
-	keptClient.stillOpen(relayLiveCloseBound, relayLiveOtherPerson+"'s socket, whose deadline is an hour ahead")
+	requireClosed(t, lapsedClient, websocket.CloseTryAgainLater, relaySocketReasonDeadlinePassed, "the answer that "+relayLivePerson+"'s deadline passed")
+	// Taken only once the close is seen, so a check of the kept token that the broker answered
+	// before it counts for nothing.
+	from := rig.asks.of(keptToken)
+	stillAhead := relayLiveOtherPerson + "'s socket, whose deadline is an hour ahead"
+	if err := rig.awaitTwoChecks(t, keptClient, keptToken, from, stillAhead); err != nil {
+		t.Fatalf("%s: the socket closed (%v) before two checks of its token after the other's deadline passed, want it open: its token lives an hour", stillAhead, err)
+	}
 	if _, response, err := rig.dial(t, lapsed, rig.b, lapsedToken); err == nil || response == nil || response.StatusCode != http.StatusServiceUnavailable {
 		t.Fatalf("an upgrade with the token past its person's deadline = %v (%s), want 503", err, describeUpgrade(response))
 	}

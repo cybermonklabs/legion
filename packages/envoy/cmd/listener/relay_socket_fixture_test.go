@@ -564,6 +564,23 @@ func (c *relaySocketClient) ping() {
 	}
 }
 
+// pingUnlessClosing sends a ping, as ping does, and reports false, failing nothing, when the
+// connection refuses it because the client has already answered the server's close
+// (websocket.ErrCloseSent): the reader then hands that close over on closed.
+func (c *relaySocketClient) pingUnlessClosing() bool {
+	c.t.Helper()
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	err := c.conn.WriteControl(websocket.PingMessage, nil, time.Now().Add(time.Second))
+	if errors.Is(err, websocket.ErrCloseSent) {
+		return false
+	}
+	if err != nil {
+		c.t.Fatalf("send a ping: %v", err)
+	}
+	return true
+}
+
 // frame waits for the next frame the server sends, failing the test, naming what it waited for,
 // when the socket closes before one arrives (nextFrame). It waits through testwait, with no bound
 // of its own.
@@ -701,16 +718,6 @@ func (c *relaySocketClient) requireNothingYet(what string) {
 	case err := <-c.closed:
 		c.t.Fatalf("%s: the socket closed (%v), want it open", what, err)
 	default:
-	}
-}
-
-// open fails the test when the socket closes within the window.
-func (c *relaySocketClient) stillOpen(window time.Duration, what string) {
-	c.t.Helper()
-	select {
-	case err := <-c.closed:
-		c.t.Fatalf("%s: the socket closed within %s (%v), want it open", what, window, err)
-	case <-time.After(window):
 	}
 }
 
