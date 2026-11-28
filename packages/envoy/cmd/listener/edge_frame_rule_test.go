@@ -16,12 +16,14 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/gorilla/websocket"
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
@@ -58,7 +60,8 @@ func newScopeRig(t *testing.T) *scopeRig {
 // newScopeRigSocketReader is newScopeRig whose socket route, when cold is set, judges GitHub
 // frames by a repository reader of its own that has read no answer yet: the other replica of a
 // deployment, before its first read. It returns that reader, the relay's own when cold is unset.
-func newScopeRigSocketReader(t *testing.T, cold bool) (*scopeRig, *edgeRepositories) {
+// Each of configureRelay sets the relay up before its first run starts, as newEdgeRigServing's do.
+func newScopeRigSocketReader(t *testing.T, cold bool, configureRelay ...func(*sessionRelays)) (*scopeRig, *edgeRepositories) {
 	t.Helper()
 	projects := []string{scopeProject}
 	met := metrics.New()
@@ -67,6 +70,9 @@ func newScopeRigSocketReader(t *testing.T, cold bool) (*scopeRig, *edgeRepositor
 		t.Fatalf("the edge's grant: %v", err)
 	}
 	rig := newRelayRigUnownedAs(t, relayPauseFirst, relayPauseMax, grant)
+	for _, configure := range configureRelay {
+		configure(rig.relays)
+	}
 	withPublishRoute(t, rig.deps)
 	stand := newRepositoryStandIn(t, []string{scopeProject}, edgeRepositoryFixture())
 	clock := &edgeClock{}
@@ -126,12 +132,14 @@ func (r *scopeRig) openSocket(t *testing.T, session, token string) *relaySocketC
 	return client
 }
 
-// scopeFrame is one msg frame a socket received: the stored subject its relay header names and
-// the envelope it carries.
+// scopeFrame is one msg frame a socket received: the stored subject its relay header names, the
+// delivery count its relayHeaderDelivered header carries, as the frame spells it, and the envelope
+// it carries.
 type scopeFrame struct {
-	subject string
-	item    contracts.Envelope
-	raw     string
+	subject   string
+	delivered string
+	item      contracts.Envelope
+	raw       string
 }
 
 // takeScopeFrames reads the socket's next n msg frames, answering each received and done as a
@@ -148,6 +156,9 @@ func takeScopeFrames(t *testing.T, client *relaySocketClient, n int) []scopeFram
 		read := scopeFrame{raw: frame.raw}
 		if subjects := frame.Headers[relayHeaderSubject]; len(subjects) > 0 {
 			read.subject = subjects[0]
+		}
+		if counts := frame.Headers[relayHeaderDelivered]; len(counts) > 0 {
+			read.delivered = counts[0]
 		}
 		_ = json.Unmarshal(frame.data(t), &read.item)
 		if strings.HasPrefix(frame.Reply, bus.RelayReplyPrefix) {
@@ -171,15 +182,24 @@ func scopeFrameTopics(frames []scopeFrame) []string {
 // returns it.
 func storeScopeEvent(t *testing.T, rig *scopeRig, subject, payload string) contracts.Envelope {
 	t.Helper()
+	item, _ := storeScopeEventAt(t, rig, subject, payload)
+	return item
+}
+
+// storeScopeEventAt is storeScopeEvent that also returns the stream sequence the envelope was
+// stored at.
+func storeScopeEventAt(t *testing.T, rig *scopeRig, subject, payload string) (contracts.Envelope, uint64) {
+	t.Helper()
 	item := listenerTestEnvelope(subject, "edge-scope-"+id.New())
 	if payload != "" {
 		item.Source = "github"
 		item.Payload = payload
 	}
-	if _, err := rig.harness.client.JS().Publish(subject, marshalListenerEnvelope(t, item)); err != nil {
+	ack, err := rig.harness.client.JS().Publish(subject, marshalListenerEnvelope(t, item))
+	if err != nil {
 		t.Fatalf("store a message on %s: %v", subject, err)
 	}
-	return item
+	return item, ack.Sequence
 }
 
 // registerScopeSession registers session at the edge under a token of scopeProject, following
@@ -744,36 +764,339 @@ func TestAnEdgeRelaysOnlyItsTokensProjects(t *testing.T) {
 // socket's replica reads the answer, the event reaches the session. Acking it away instead, as a
 // done answer does, loses it with no gap mark. The control is the socket whose replica has the
 // answer from the start: the event reaches it at once, ahead of the event stored after it.
+//
+// The event comes back by the relay's negative acknowledgement and by nothing else. The row puts
+// the consumer's other way of sending it again, its ack wait, past the test binary's deadline
+// (nakWatch.raiseAckWait), and requires the delivery the socket receives to be the one the last
+// -NAK the server took asked for: a -NAK on the wire for every delivery before it, the server's
+// MSG_NAKED advisory of each, and each asking the delay the relay's ladder gives its delivery
+// (nakRedeliveryFaults). So the row needs no refresh to land before any given moment, whatever
+// rung of the ladder the redelivery comes on. The relay's first rung is short
+// (shortenEdgeNakLadder) so that the row takes little time; no verdict waits on it.
 func TestARelaySocketWithNoFreshAnswerHoldsAGitHubEventForItsSession(t *testing.T) {
 	t.Parallel()
 	const ownIssue = "notifications.dispatch.issue." + scopeProject + ".PRIV-1.comment.created"
+	const githubSubject, githubPayload = "notifications.github.acme.pub.pr.1", `{"kind":"pr","action":"opened","repo":"acme/pub"}`
 	for _, cold := range []bool{false, true} {
 		name := "the socket's replica has the answer (control)"
 		if cold {
 			name = "the socket's replica has read no answer yet"
 		}
 		t.Run(name, func(t *testing.T) {
-			rig, socketReader := newScopeRigSocketReader(t, cold)
+			rig, socketReader := newScopeRigSocketReader(t, cold, shortenEdgeNakLadder)
 			const session = "ses_scope_cold_socket"
 			client, _ := registerScopeSession(t, rig, session, "notifications.github.acme.pub.>", "notifications.dispatch.issue."+scopeProject+".>")
-			github := storeScopeEvent(t, rig, "notifications.github.acme.pub.pr.1", `{"kind":"pr","action":"opened","repo":"acme/pub"}`)
-			issue := storeScopeEvent(t, rig, ownIssue, "")
 			if !cold {
+				github := storeScopeEvent(t, rig, githubSubject, githubPayload)
+				issue := storeScopeEvent(t, rig, ownIssue, "")
 				requireFrames := takeScopeFrames(t, client, 2)
 				if requireFrames[0].item.EventID != github.EventID || requireFrames[1].item.EventID != issue.EventID {
 					t.Fatalf("the socket received %v, want the GitHub event %s and then the issue event %s", scopeFrameTopics(requireFrames), github.EventID, issue.EventID)
 				}
 				return
 			}
-			first := takeScopeFrames(t, client, 1)
-			if first[0].item.EventID != issue.EventID {
-				t.Fatalf("the cold socket's first frame is %s, want the issue event %s: it judged the GitHub event with no answer", first[0].raw, issue.EventID)
+			// The watch starts before the GitHub event's first delivery, which the socket refuses.
+			// The relay's run restarts the session's consumer as it starts, which sets the
+			// consumer's ack wait again (bus.SessionConsumers.RestartAtFloor), so the ack wait is
+			// raised once a frame of that run has reached the socket, with the restart behind it.
+			naks := watchNaks(t, rig, session)
+			restarted := storeScopeEvent(t, rig, ownIssue, "")
+			if frame := takeScopeFrames(t, client, 1)[0]; frame.item.EventID != restarted.EventID {
+				t.Fatalf("the cold socket's first frame is %s, want the issue event %s, stored first", frame.raw, restarted.EventID)
 			}
+			naks.raiseAckWait(t)
+			github, seq := storeScopeEventAt(t, rig, githubSubject, githubPayload)
+			issue := storeScopeEvent(t, rig, ownIssue, "")
+			next := takeScopeFrames(t, client, 1)
+			if next[0].item.EventID != issue.EventID {
+				t.Fatalf("the cold socket's frame after %s is %s, want the issue event %s: it judged the GitHub event with no answer", restarted.EventID, next[0].raw, issue.EventID)
+			}
+			refused := nakDelivery{seq: seq, delivered: 1}
+			naks.await(t, fmt.Sprintf("the relay's -NAK of the GitHub event's first delivery (stream sequence %d) and the server's MSG_NAKED advisory of it", seq), func(ledger nakLedger) bool {
+				_, naked := ledger.naks[refused]
+				return naked && ledger.advised[refused]
+			})
 			socketReader.refresh(context.Background())
 			again := takeScopeFrames(t, client, 1)
 			if again[0].item.EventID != github.EventID {
 				t.Fatalf("after the socket's replica read the answer, the socket received %s, want the GitHub event %s sent again", again[0].raw, github.EventID)
 			}
+			delivered, err := strconv.ParseUint(again[0].delivered, 10, 64)
+			if err != nil {
+				t.Fatalf("the GitHub event's frame carries %s %q, want its delivery count: %v", relayHeaderDelivered, again[0].delivered, err)
+			}
+			if faults := nakRedeliveryFaults(naks.settled(t, rig), seq, delivered, rig.relays.nakDelay); len(faults) > 0 {
+				t.Fatalf("the GitHub event %s came back as delivery %d of stream sequence %d, not the delivery the last -NAK the server took asked for: %s",
+					github.EventID, delivered, seq, strings.Join(faults, "; "))
+			}
+			if got := naks.ackWait(t); got != nakRowAckWait {
+				t.Fatalf("the session's consumer carries an ack wait of %s once the event came back, want the row's %s: the consumer was made again during the row, which put a redelivery by its ack wait back in reach",
+					got, nakRowAckWait)
+			}
 		})
 	}
+}
+
+// nakRowAckWait is the ack wait the cold socket's row gives the session's consumer on the server
+// (nakWatch.raiseAckWait): a day, past the deadline of the test binary the row runs in, so no
+// redelivery inside the row comes by the ack wait.
+const nakRowAckWait = 24 * time.Hour
+
+// nakRecord is one message a nakWatch read: the server's MSG_NAKED advisory of the watched
+// consumer (kind nakAdvisory), or a message on the consumer's acknowledgement subjects (kind
+// nakAckWire), with its subject and its payload as nats-server v2.15.1 and nats.go v1.55.0 put
+// them on the wire. The fixtures of dispatch://INFRA-6345/artifact/nak-fixtures-md, captured from
+// those versions, are records of the same three fields, and its rows K1 to K8 judge them with the
+// reader nakRedeliveryFaults follows.
+type nakRecord struct{ kind, subject, data string }
+
+// The kinds of a nakRecord.
+const (
+	nakAdvisory = "advisory"
+	nakAckWire  = "ack-wire"
+)
+
+// nakAdvisoryPrefix begins the subject of the server's advisory of a -NAK it took, the stream and
+// the consumer after it (nats-server v2.15.1 JSAdvisoryConsumerMsgNakPre).
+const nakAdvisoryPrefix = "$JS.EVENT.ADVISORY.CONSUMER.MSG_NAKED."
+
+// nakWatch reads, on a NATS connection of the row's own, what the server shows of the negative
+// acknowledgements of one session's consumer (watchNaks): its MSG_NAKED advisories and every
+// message on its acknowledgement subjects, in the order the connection received them. Only the
+// test goroutine reads or adds records.
+type nakWatch struct {
+	js       jetstream.JetStream
+	consumer string
+	// marker is the inbox the relay's connection publishes to after its -NAKs (settled).
+	marker  string
+	msgs    chan *natsgo.Msg
+	subs    []*natsgo.Subscription
+	records []nakRecord
+}
+
+// watchNaks subscribes, on a connection of the row's own, the MSG_NAKED advisories of session's
+// consumer ($JS.EVENT.ADVISORY.CONSUMER.MSG_NAKED.<stream>.<consumer>), its acknowledgement
+// subjects ($JS.ACK.<stream>.<consumer>.>), where nats.go sends a negative acknowledgement as
+// -NAK {"delay": <nanoseconds>} (nats.go v1.55.0 Msg.NakWithDelay), and the inbox of settled's
+// marker, and returns once the server holds the subscriptions: the server writes an advisory only
+// while a subscription wants it (nats-server v2.15.1 consumer.sendAdvisory). The shared server
+// (testnats.URL) declares each account's user with no permissions of its own, so the user may use
+// every subject of its account, these among them.
+func watchNaks(t *testing.T, rig *scopeRig, session string) *nakWatch {
+	t.Helper()
+	name, ok := bus.SessionConsumerName(session)
+	if !ok {
+		t.Fatalf("no consumer name for %s", session)
+	}
+	conn := testnats.Connect(t, rig.url)
+	t.Cleanup(conn.Close)
+	js, err := jetstream.New(conn, testnats.RequestTimeout(t))
+	if err != nil {
+		t.Fatalf("open JetStream on the row's connection: %v", err)
+	}
+	watch := &nakWatch{js: js, consumer: name, marker: conn.NewInbox(), msgs: make(chan *natsgo.Msg, 1024)}
+	for _, subject := range []string{nakAdvisoryPrefix + bus.Stream + "." + name, "$JS.ACK." + bus.Stream + "." + name + ".>", watch.marker} {
+		sub, err := conn.ChanSubscribe(subject, watch.msgs)
+		if err != nil {
+			t.Fatalf("watch %s: %v", subject, err)
+		}
+		watch.subs = append(watch.subs, sub)
+	}
+	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
+		t.Fatalf("flush the watch of %s's consumer: %v", session, err)
+	}
+	return watch
+}
+
+// raiseAckWait raises the ack wait of the watched consumer on the server to nakRowAckWait, by an
+// update of the durable through JetStream's API on the row's connection, and reads it back from the
+// consumer's info. The bus's own setting of it (bus.SessionConsumers.ackWait) is unexported.
+func (w *nakWatch) raiseAckWait(t *testing.T) {
+	t.Helper()
+	if deadline, bounded := t.Deadline(); bounded && !time.Now().Add(nakRowAckWait).After(deadline) {
+		t.Fatalf("an ack wait of %s ends before the test binary's deadline (%s); the row needs one past it", nakRowAckWait, deadline)
+	}
+	ctx := testnats.Context(t)
+	consumer, err := w.js.Consumer(ctx, bus.Stream, w.consumer)
+	if err != nil {
+		t.Fatalf("read the consumer %s: %v", w.consumer, err)
+	}
+	config := consumer.CachedInfo().Config
+	config.AckWait = nakRowAckWait
+	if _, err := w.js.UpdateConsumer(ctx, bus.Stream, config); err != nil {
+		t.Fatalf("raise the ack wait of the consumer %s to %s: %v", w.consumer, nakRowAckWait, err)
+	}
+	if got := w.ackWait(t); got != nakRowAckWait {
+		t.Fatalf("the consumer %s carries an ack wait of %s after the update, want %s", w.consumer, got, nakRowAckWait)
+	}
+}
+
+// ackWait reads the watched consumer's ack wait from its info on the server.
+func (w *nakWatch) ackWait(t *testing.T) time.Duration {
+	t.Helper()
+	consumer, err := w.js.Consumer(testnats.Context(t), bus.Stream, w.consumer)
+	if err != nil {
+		t.Fatalf("read the consumer %s: %v", w.consumer, err)
+	}
+	return consumer.CachedInfo().Config.AckWait
+}
+
+// take adds msg to the watch's records: an advisory when its subject is an advisory's, else a
+// message of the acknowledgement subjects.
+func (w *nakWatch) take(msg *natsgo.Msg) {
+	kind := nakAckWire
+	if strings.HasPrefix(msg.Subject, nakAdvisoryPrefix) {
+		kind = nakAdvisory
+	}
+	w.records = append(w.records, nakRecord{kind: kind, subject: msg.Subject, data: string(msg.Data)})
+}
+
+// await takes the records the connection receives until holds reports true of what they show,
+// waiting for each through testwait (Receive), with no bound of its own. what names what the row
+// waits for.
+func (w *nakWatch) await(t *testing.T, what string, holds func(nakLedger) bool) {
+	t.Helper()
+	for !holds(readNakRecords(w.records)) {
+		w.take(testwait.Receive(t, what, w.msgs))
+	}
+}
+
+// settled returns every record the server sent the connection before the relay published the
+// frame the row last took. The relay's connection publishes a marker to the watch's inbox, and the
+// records ahead of the marker are taken. That connection carried every -NAK the relay sent before
+// the marker, and the server routes the messages of one connection in the order they came, so
+// each -NAK is ahead of the marker here. The server routed each MSG_NAKED advisory before the
+// delivery its -NAK let it make, since both leave on the stream's one outbound queue (nats-server
+// v2.15.1 consumer.sendAdvisory, consumer.deliverMsg), so before the relay published that
+// delivery's frame, and ahead of the marker too. It fails the row when the connection dropped a
+// message.
+func (w *nakWatch) settled(t *testing.T, rig *scopeRig) []nakRecord {
+	t.Helper()
+	if err := rig.deps.consumers.consumers.Publish(testnats.Context(t), &natsgo.Msg{Subject: w.marker}); err != nil {
+		t.Fatalf("publish a marker on the relay's connection after its -NAKs: %v", err)
+	}
+	for {
+		msg := testwait.Receive(t, "the marker the relay's connection published after its -NAKs", w.msgs)
+		if msg.Subject == w.marker {
+			break
+		}
+		w.take(msg)
+	}
+	for _, sub := range w.subs {
+		if dropped, err := sub.Dropped(); err != nil || dropped > 0 {
+			t.Fatalf("the watch of %s dropped %d messages (%v): its records are not whole", sub.Subject, dropped, err)
+		}
+	}
+	return w.records
+}
+
+// nakDelivery is one delivery of a stored message: its stream sequence and its delivery count.
+type nakDelivery struct{ seq, delivered uint64 }
+
+// nakLedger is what records show of a consumer's negative acknowledgements (readNakRecords): the
+// delay each -NAK on the wire asked, by the delivery its acknowledgement subject names; the
+// deliveries the server advised a -NAK of (MSG_NAKED); and a fault for each record that does not
+// read.
+type nakLedger struct {
+	naks    map[nakDelivery]time.Duration
+	advised map[nakDelivery]bool
+	unread  []string
+}
+
+// readNakRecords reads records into a ledger. A record of any other kind, and a message on the
+// acknowledgement subjects that is no -NAK, shows nothing of a -NAK and is passed over.
+func readNakRecords(records []nakRecord) nakLedger {
+	ledger := nakLedger{naks: map[nakDelivery]time.Duration{}, advised: map[nakDelivery]bool{}}
+	for _, record := range records {
+		switch record.kind {
+		case nakAdvisory:
+			var advisory struct {
+				StreamSeq  uint64 `json:"stream_seq"`
+				Deliveries uint64 `json:"deliveries"`
+			}
+			if err := json.Unmarshal([]byte(record.data), &advisory); err != nil {
+				ledger.unread = append(ledger.unread, fmt.Sprintf("the advisory on %s does not decode (%v): %s", record.subject, err, record.data))
+				continue
+			}
+			ledger.advised[nakDelivery{seq: advisory.StreamSeq, delivered: advisory.Deliveries}] = true
+		case nakAckWire:
+			body, nak := strings.CutPrefix(record.data, "-NAK")
+			if !nak {
+				continue
+			}
+			delivery, ok := nakAckDelivery(record.subject)
+			if !ok {
+				ledger.unread = append(ledger.unread, fmt.Sprintf("the -NAK on %s names no delivery in its subject", record.subject))
+				continue
+			}
+			var delay time.Duration
+			if body = strings.TrimSpace(body); body != "" {
+				var options struct {
+					Delay *time.Duration `json:"delay"`
+				}
+				if err := json.Unmarshal([]byte(body), &options); err != nil || options.Delay == nil {
+					ledger.unread = append(ledger.unread, fmt.Sprintf("the -NAK on %s asks no delay that reads (%v): %s", record.subject, err, record.data))
+					continue
+				}
+				delay = *options.Delay
+			}
+			ledger.naks[delivery] = delay
+		}
+	}
+	return ledger
+}
+
+// nakAckDelivery is the delivery an acknowledgement subject answers, as nats-server v2.15.1 writes
+// it: $JS.ACK.<stream>.<consumer>.<delivered>.<stream seq>.<consumer seq>.<timestamp>.<pending>.
+func nakAckDelivery(subject string) (nakDelivery, bool) {
+	tokens := strings.Split(subject, ".")
+	if len(tokens) != 9 || tokens[0] != "$JS" || tokens[1] != "ACK" {
+		return nakDelivery{}, false
+	}
+	delivered, err := strconv.ParseUint(tokens[4], 10, 64)
+	if err != nil {
+		return nakDelivery{}, false
+	}
+	seq, err := strconv.ParseUint(tokens[5], 10, 64)
+	if err != nil {
+		return nakDelivery{}, false
+	}
+	return nakDelivery{seq: seq, delivered: delivered}, true
+}
+
+// nakRedeliveryFaults judges, by records, the delivery of the message at stream sequence seq whose
+// count is received, the count its frame's relayHeaderDelivered header carries, as nak-fixtures-md's
+// reader does, and returns each fault: none when it is the delivery the last -NAK the server took
+// asked for. The count is one more than that of the last delivery of the message a -NAK on the
+// wire names, and every earlier delivery k of the message has a -NAK on the wire whose subject
+// names k and seq, the server's MSG_NAKED advisory of seq and k (the server refuses some -NAKs
+// before it advises them, nats-server v2.15.1 consumer.processNak, so only the advisory shows it
+// took one), and the delay the relay's ladder gives k with first as its first rung
+// (relayNakDelayFor). A record that does not read is a fault too.
+func nakRedeliveryFaults(records []nakRecord, seq, received uint64, first time.Duration) []string {
+	ledger := readNakRecords(records)
+	faults := ledger.unread
+	var last uint64
+	seen := false
+	for naked := range ledger.naks {
+		if naked.seq == seq && (!seen || naked.delivered > last) {
+			last, seen = naked.delivered, true
+		}
+	}
+	if seen && received != last+1 {
+		faults = append(faults, fmt.Sprintf("delivery %d of sequence %d: want delivery %d, one more than the last -NAK seen (delivery %d)", received, seq, last+1, last))
+	}
+	for k := uint64(1); k < received; k++ {
+		delivery := nakDelivery{seq: seq, delivered: k}
+		delay, naked := ledger.naks[delivery]
+		switch want := relayNakDelayFor(first, k); {
+		case !naked:
+			faults = append(faults, fmt.Sprintf("delivery %d of sequence %d: no -NAK on the wire before delivery %d", k, seq, received))
+		case !ledger.advised[delivery]:
+			faults = append(faults, fmt.Sprintf("delivery %d of sequence %d: a -NAK on the wire but no MSG_NAKED advisory of it, so the server did not take it", k, seq))
+		case delay != want:
+			faults = append(faults, fmt.Sprintf("delivery %d of sequence %d: -NAK asked %s, want %s", k, seq, delay, want))
+		}
+	}
+	return faults
 }
