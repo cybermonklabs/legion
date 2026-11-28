@@ -51,6 +51,101 @@ const token: AgentToken = {
   scopes: ["person", "approve"],
 };
 
+/** Answers the project picker with the projects visible in this browser. */
+function answerProjects(): void {
+  answerRequests(
+    http.get("/api/v1/projects", () =>
+      Response.json([
+        { key: "CORE", name: "Core" },
+        { key: "OPS", name: "Operations" },
+      ])
+    )
+  );
+}
+
+test("mints a token with the selected private projects", async () => {
+  answerProjects();
+  const user = userEvent.setup();
+  const create = answerMints();
+  const restore = renderMintForm();
+  try {
+    const picker = screen.getByRole("button", { name: /Private projects for new token/ });
+    await waitFor(() => expect(picker).toBeEnabled());
+    await user.click(picker);
+    await user.click(screen.getByRole("option", { name: "CORE" }));
+    await user.click(screen.getByRole("option", { name: "OPS" }));
+    await user.keyboard("{Escape}");
+    await pressNewToken(user, "reviewer");
+    await waitFor(() =>
+      expect(create).toHaveBeenCalledWith(
+        { name: "reviewer", projects: ["CORE", "OPS"], scopes: ["person", "approve"] },
+        keyedAttempt
+      )
+    );
+  } finally {
+    restore();
+    create.mockRestore();
+  }
+});
+
+test("warns about hidden projects and replaces a read-only token's projects without changing scopes", async () => {
+  answerProjects();
+  const user = userEvent.setup();
+  const original = { ...token, projects: ["CORE"], projects_hidden: true, scopes: ["read"] };
+  const patch = spyOn(api, "setAgentTokenProjects").mockResolvedValue({
+    ...original,
+    projects: ["OPS"],
+    projects_hidden: false,
+  });
+  const restore = renderMintForm([original]);
+  try {
+    expect(await screen.findByText("Some listed projects are hidden.")).toBeInTheDocument();
+    const edit = screen.getByRole("button", { name: "Edit projects for architect" });
+    await waitFor(() => expect(edit).toBeEnabled());
+    await user.click(edit);
+    expect(screen.getByText(/Saving replaces the whole list/)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: /Private projects for architect/ }));
+    await user.click(screen.getByRole("option", { name: "CORE" }));
+    await user.click(screen.getByRole("option", { name: "OPS" }));
+    await user.keyboard("{Escape}");
+    expect(patch).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "Save projects" }));
+    await waitFor(() => expect(patch).toHaveBeenCalledWith(token.id, ["OPS"], keyedAttempt));
+    expect(await screen.findByText("OPS")).toBeInTheDocument();
+    expect(screen.queryByText("Some listed projects are hidden.")).not.toBeInTheDocument();
+  } finally {
+    restore();
+    patch.mockRestore();
+  }
+});
+
+test("shows the server's project-list refusal on mint and edit", async () => {
+  answerProjects();
+  const error = "You cannot list a project you cannot see.";
+  const refusal = new ApiError(400, { code: "TOKEN_PROJECTS_INPUT", error });
+  const create = spyOn(api, "createAgentToken").mockRejectedValue(refusal);
+  const patch = spyOn(api, "setAgentTokenProjects").mockRejectedValue(refusal);
+  const user = userEvent.setup();
+  const restore = renderMintForm([{ ...token, projects: ["CORE"] }]);
+  try {
+    await pressNewToken(user, "reviewer");
+    expect(await screen.findByRole("alert")).toHaveTextContent(error);
+    const edit = screen.getByRole("button", { name: "Edit projects for architect" });
+    await waitFor(() => expect(edit).toBeEnabled());
+    await user.click(edit);
+    await user.click(screen.getByRole("button", { name: /Private projects for architect/ }));
+    await user.click(screen.getByRole("option", { name: "CORE" }));
+    await user.keyboard("{Escape}");
+    await user.click(screen.getByRole("button", { name: "Save projects" }));
+    await waitFor(() => expect(patch).toHaveBeenCalledWith(token.id, [], keyedAttempt));
+    expect(await screen.findAllByText(error)).toHaveLength(2);
+    expect(screen.getByText("CORE")).toBeInTheDocument();
+  } finally {
+    restore();
+    patch.mockRestore();
+    create.mockRestore();
+  }
+});
 test("Settings exposes a new personal token once, copies it, and revokes an existing token", async () => {
   const user = userEvent.setup();
   const listAgentTokens = spyOn(api, "listAgentTokens").mockResolvedValue([token]);

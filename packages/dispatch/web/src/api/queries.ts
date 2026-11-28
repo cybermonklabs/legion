@@ -351,6 +351,13 @@ export const accessGroupsQuery = () =>
     queryFn: () => api.listAccessGroups(),
   });
 
+/** Every member, including those who have not signed in. Only administrators read this. */
+export const membersQuery = () =>
+  queryOptions({
+    queryKey: ["members"],
+    queryFn: () => api.listMembers(),
+  });
+
 /** The two settings the bar reads before it offers a person's typed words as a new issue: the
  *  label that issue carries and the session it is routed to. One read for the session: the
  *  deployment changes it only by restarting. */

@@ -220,6 +220,7 @@ export type {
   LiveUnsubscribe,
   LiveView,
   MarkInboxReadPriority,
+  Member,
   Message,
   MessageDelivery,
   MessageDeliveryEventPayload,

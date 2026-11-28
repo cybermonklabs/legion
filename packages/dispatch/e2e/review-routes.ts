@@ -450,13 +450,12 @@ export const reviewRoutes: readonly ReviewRoute[] = [
     name: "settings",
     path: () => "/settings",
     pattern: "/settings",
-    // The mint form's Set P0 box, which Settings draws only once `GET /api/v1/whoami` has
-    // answered that the person holds `p0` (`web/src/features/settings/AgentTokensSection.tsx`).
-    // The page's heading is drawn while that read is still out, so without this a run can shoot
-    // the page before the box and another after it, against the same baseline.
+    // Set P0 proves the caller's identity read has answered. Alice is a full member,
+    // so Groups also renders. Its empty row proves the separate group read has settled.
     ready: (page) => [
       page.getByRole("heading", { level: 1, name: "Settings" }),
       page.getByRole("checkbox", { name: "Set P0 (new token)" }),
+      page.getByRole("region", { name: "Groups" }).getByRole("cell", { name: "No groups yet." }),
     ],
   },
   {

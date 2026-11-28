@@ -2,7 +2,8 @@ import { DISPATCH_SCOPES, DISPATCH_TOKEN_SCOPES } from "@legion/contracts";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, type ReactNode, useState } from "react";
 
-import { api } from "../../api/client";
+import { api, apiErrorMessage } from "../../api/client";
+import { projectsQuery, whoAmIDetailsQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
 import type {
   AgentToken,
@@ -10,6 +11,7 @@ import type {
   DispatchScope,
   DispatchTokenScope,
 } from "../../api/types";
+import { MultiSelect } from "../../components/MultiSelect";
 import { QueryError } from "../../components/QueryError";
 import { useCopyFeedback } from "../../hooks/useCopyFeedback";
 import { compareTimestamps } from "../../lib/timestamps";
@@ -22,6 +24,7 @@ import {
   inputClasses,
   primaryButtonBg,
   primaryButtonHoverBg,
+  secondaryButtonCompact,
   successText,
   surfaceMutedBg,
   textMutedOnCanvas,
@@ -50,8 +53,6 @@ import {
 } from "./dispatch-scope-choices";
 
 const agentTokensQueryKey = ["agent-tokens"] as const;
-
-const whoAmIScopesQueryKey = ["whoami-scopes"] as const;
 
 /** A mint Dispatch made and lost the answer to: the label it was pressed with, the tokens already
  *  listed under any label when it was pressed (`before`), and whether the token list has been read
@@ -217,6 +218,111 @@ function ReadOnlyScopes({
   );
 }
 
+/** Selects projects from the existing project list. The caller decides when to save the draft. */
+function TokenProjectPicker({
+  disabled,
+  options,
+  selected,
+  subject,
+  onChange,
+}: {
+  disabled: boolean;
+  options: readonly string[];
+  selected: readonly string[];
+  subject: string;
+  onChange: (projects: string[]) => void;
+}): ReactNode {
+  const [open, setOpen] = useState(false);
+  return (
+    <MultiSelect
+      disabled={disabled}
+      emptyMessage="No visible project matches."
+      label="Private projects"
+      onChange={onChange}
+      onOpenChange={setOpen}
+      open={open}
+      options={options}
+      searchLabel="Search projects"
+      selected={selected}
+      triggerAriaLabel={`Private projects for ${subject} (${selected.length} selected)`}
+    />
+  );
+}
+
+/** Displays the current list, then the editor for replacing it. */
+function TokenProjects({
+  disabled,
+  options,
+  onSave,
+  token,
+}: {
+  disabled: boolean;
+  options: readonly string[];
+  onSave: (projects: string[]) => void;
+  token: AgentToken;
+}): ReactNode {
+  const [draft, setDraft] = useState<string[]>();
+  const projects = token.projects ?? [];
+  return (
+    <div className={`min-w-36 space-y-2 [overflow-wrap:anywhere] ${textSecondaryOnSurface}`}>
+      <p>
+        {projects.length > 0
+          ? projects.join(", ")
+          : token.projects_hidden
+            ? "None visible"
+            : "None listed"}
+      </p>
+      {token.projects_hidden ? <p className="text-xs">Some listed projects are hidden.</p> : null}
+      {token.revoked_at !== null ? null : draft === undefined ? (
+        <button
+          aria-label={`Edit projects for ${token.name}`}
+          className={secondaryButtonCompact}
+          disabled={disabled}
+          onClick={() => setDraft([...projects])}
+          type="button"
+        >
+          Edit projects
+        </button>
+      ) : (
+        <>
+          <TokenProjectPicker
+            disabled={disabled}
+            options={options}
+            selected={draft}
+            subject={token.name}
+            onChange={setDraft}
+          />
+          {token.projects_hidden ? (
+            <p className="text-xs">
+              Saving replaces the whole list and removes the hidden projects.
+            </p>
+          ) : null}
+          <div className="flex flex-wrap gap-2">
+            <button
+              className={secondaryButtonCompact}
+              disabled={disabled}
+              onClick={() => {
+                onSave(draft);
+                setDraft(undefined);
+              }}
+              type="button"
+            >
+              Save projects
+            </button>
+            <button
+              className={secondaryButtonCompact}
+              onClick={() => setDraft(undefined)}
+              type="button"
+            >
+              Cancel
+            </button>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
 export function AgentTokensSection(): ReactNode {
   const queryClient = useQueryClient();
   // The sign-in guidance shows only where the deployment serves Dispatch sign-ins.
@@ -224,21 +330,21 @@ export function AgentTokensSection(): ReactNode {
   const [name, setName] = useState("");
   /** What the mint form's boxes hold: Act as you and Approve until the reader changes them. */
   const [newScopes, setNewScopes] = useState<readonly DispatchTokenScope[]>(NEW_TOKEN_SCOPES);
+  const [newProjects, setNewProjects] = useState<string[]>([]);
   const [shownToken, setShownToken] = useState<CreatedAgentToken>();
   /** When the token list was last read again after a mint whose answer was lost. */
   const [rereadAt, setRereadAt] = useState<number | undefined>(undefined);
   const { copy, reset: resetCopyStatus, status: copyStatus } = useCopyFeedback();
   const tokens = useQuery({ queryKey: agentTokensQueryKey, queryFn: () => api.listAgentTokens() });
+  const projects = useQuery(projectsQuery());
+  const projectKeys = projects.data?.map(({ key }) => key) ?? [];
   // The scopes Dispatch says the person at this browser holds (`GET /api/v1/whoami`). Set P0 is
   // drawn, on the mint form and on each row of a token that writes, only once they name `p0`:
   // while the read has not answered, where it failed, and where a build before p0 answered it, no
   // box is drawn and the form mints as it did before p0. A failed read says nothing on the page,
   // since the rest of the section does not need it.
-  const callerScopes = useQuery({
-    queryKey: whoAmIScopesQueryKey,
-    queryFn: () => api.whoAmIScopes(),
-  });
-  const offersP0 = callerScopes.data?.includes("p0") === true;
+  const caller = useQuery(whoAmIDetailsQuery());
+  const offersP0 = caller.isSuccess && caller.data.scopes?.includes("p0") === true;
   const mintScopes = offersP0 ? MINT_SCOPES : MINT_SCOPES_WITHOUT_P0;
   // The form shows a refused mint beside the name it was refused over.
   const createToken = useKeyedWrite({
@@ -247,14 +353,19 @@ export function AgentTokensSection(): ReactNode {
       name: string;
       before: readonly string[];
       scopes: readonly DispatchTokenScope[];
+      projects: string[];
     }) => `New agent token ${input.name}`,
     method: "POST",
     // The whole set the boxes hold, `read` among them for a read-only token.
-    write: ({ name: label, scopes }, bounds) =>
-      api.createAgentToken({ name: label, scopes: [...scopes] }, bounds),
+    write: ({ name: label, scopes, projects }, bounds) =>
+      api.createAgentToken(
+        { name: label, scopes: [...scopes], ...(projects.length === 0 ? {} : { projects }) },
+        bounds
+      ),
     onSuccess: (created) => {
       setName("");
       setNewScopes(NEW_TOKEN_SCOPES);
+      setNewProjects([]);
       if (created === null) {
         // Minted, and its value - shown once only - is gone with the answer
         // (`createToken.unanswered`): the token is listed once the list is read again, and the
@@ -305,6 +416,22 @@ export function AgentTokensSection(): ReactNode {
       );
     },
   });
+  const setTokenProjects = useKeyedWrite({
+    inline: true,
+    label: (input: { id: string; name: string; projects: string[] }) =>
+      `Private projects for agent token ${input.name}`,
+    method: "PATCH",
+    write: (input, bounds) => api.setAgentTokenProjects(input.id, input.projects, bounds),
+    onSuccess: (updated, input) => {
+      if (updated === null) {
+        void queryClient.invalidateQueries({ queryKey: agentTokensQueryKey });
+        return;
+      }
+      replaceQueryData<AgentToken[]>(queryClient, agentTokensQueryKey, (current = []) =>
+        current.map((token) => (token.id === input.id ? updated : token))
+      );
+    },
+  });
   /** Every token the page lists now, read at a press. */
   const listedIds = () => (tokens.data ?? []).map((token) => token.id);
   const submit = (event: FormEvent<HTMLFormElement>) => {
@@ -314,7 +441,7 @@ export function AgentTokensSection(): ReactNode {
     // The boxes the form draws now, and no word it does not: a Set P0 ticked before a later read
     // of whoami named no p0 is no longer drawn, so the reader no longer sees it, and it is not sent.
     const drawn = newScopes.filter((scope) => mintScopes.some(({ id }) => id === scope));
-    createToken.mutate({ before: listedIds(), name, scopes: drawn });
+    createToken.mutate({ before: listedIds(), name, projects: newProjects, scopes: drawn });
   };
   /** A mint whose value was lost with its answer, until the next mint or the reader writes
    *  another label: the press's label and listed tokens, and whether the list has been read
@@ -330,8 +457,9 @@ export function AgentTokensSection(): ReactNode {
         };
   const candidates = lost === null ? [] : lostTokens(tokens.data, lost);
   /** Revokes `token` - once the reader confirms it, by its label and when it was made - and then
-   *  mints another under its label, holding the scopes the lost one held. */
+   *  mints another under its label, holding the scopes and projects the lost one held. */
   const replaceLost = (token: AgentToken) => {
+    if (token.projects_hidden) return;
     const made = new Date(token.created_at).toLocaleString();
     if (
       !window.confirm(
@@ -345,11 +473,14 @@ export function AgentTokensSection(): ReactNode {
         createToken.mutate({
           before: listedIds(),
           name: token.name,
+          projects: token.projects ?? [],
           scopes: heldScopes(token.scopes),
         }),
     });
   };
-  const replacing = revokeToken.isPending || createToken.isPending;
+  const tokenWritePending =
+    revokeToken.isPending || setTokenProjects.isPending || setTokenScopes.isPending;
+  const replacing = tokenWritePending || createToken.isPending;
   const copyToken = () => {
     if (shownToken === undefined) {
       return;
@@ -405,6 +536,9 @@ export function AgentTokensSection(): ReactNode {
                 <th className="px-4 py-3 font-semibold" scope="col">
                   What it may do
                 </th>
+                <th className="px-4 py-3 font-semibold" scope="col">
+                  Private projects
+                </th>
                 <th className="px-4 py-3" scope="col">
                   <span className="sr-only">Actions</span>
                 </th>
@@ -413,7 +547,7 @@ export function AgentTokensSection(): ReactNode {
             <tbody>
               {tokens.data.length === 0 ? (
                 <tr>
-                  <td className={`px-4 py-5 ${textMutedOnSurface}`} colSpan={6}>
+                  <td className={`px-4 py-5 ${textMutedOnSurface}`} colSpan={7}>
                     No agent tokens yet.
                   </td>
                 </tr>
@@ -444,7 +578,7 @@ export function AgentTokensSection(): ReactNode {
                         ) : (
                           <TokenScopeChoices
                             chosen={DISPATCH_SCOPES.filter((scope) => held.includes(scope))}
-                            disabled={token.revoked_at !== null || setTokenScopes.isPending}
+                            disabled={token.revoked_at !== null || tokenWritePending}
                             offered={offersP0 ? WRITING_SCOPES : WRITING_SCOPES_WITHOUT_P0}
                             onChoose={(scopes) =>
                               setTokenScopes.mutate({ id: token.id, name: token.name, scopes })
@@ -453,12 +587,22 @@ export function AgentTokensSection(): ReactNode {
                           />
                         )}
                       </td>
+                      <td className="px-4 py-3">
+                        <TokenProjects
+                          disabled={!projects.isSuccess || tokenWritePending}
+                          options={projectKeys}
+                          onSave={(projects) =>
+                            setTokenProjects.mutate({ id: token.id, name: token.name, projects })
+                          }
+                          token={token}
+                        />
+                      </td>
                       <td className="px-4 py-3 text-right">
                         {token.revoked_at === null ? (
                           <button
                             aria-label={`Revoke ${token.name}`}
                             className={`min-h-11 px-2 font-medium disabled:cursor-not-allowed disabled:opacity-50 ${dangerText} ${dangerHoverText}`}
-                            disabled={revokeToken.isPending}
+                            disabled={tokenWritePending}
                             onClick={() => revoke(token)}
                             type="button"
                           >
@@ -474,6 +618,19 @@ export function AgentTokensSection(): ReactNode {
               )}
             </tbody>
           </table>
+        </div>
+      ) : null}
+
+      {setTokenProjects.isError ? (
+        <div className="mt-4">
+          <QueryError
+            message={
+              stoppedNote(setTokenProjects, "the token's project list", "saved") ??
+              apiErrorMessage(setTokenProjects.error, "Couldn't save the token's private projects.")
+            }
+            onRetry={setTokenProjects.retry}
+            retrying={setTokenProjects.isPending}
+          />
         </div>
       ) : null}
 
@@ -535,6 +692,26 @@ export function AgentTokensSection(): ReactNode {
           onChoose={setNewScopes}
           subject="new token"
         />
+        <div>
+          <TokenProjectPicker
+            disabled={!projects.isSuccess || createToken.isPending}
+            options={projectKeys}
+            selected={newProjects}
+            subject="new token"
+            onChange={setNewProjects}
+          />
+          <p className={`mt-1 text-xs ${textSecondaryOnCanvas}`}>
+            Only listed private projects can be used with this token. Your access to public projects
+            is unchanged.
+          </p>
+          {projects.isError ? (
+            <QueryError
+              message="Couldn't load projects."
+              onRetry={() => void projects.refetch()}
+              retrying={projects.isFetching}
+            />
+          ) : null}
+        </div>
       </form>
       {lost === null ? null : (
         <div className="mt-4 space-y-2">
@@ -542,6 +719,12 @@ export function AgentTokensSection(): ReactNode {
             Its value is shown only once and was lost with the answer, so revoke it and mint
             another.
           </LandedWithoutAnswer>
+          {candidates.some((token) => token.projects_hidden) ? (
+            <p className={`text-sm ${textSecondaryOnCanvas}`}>
+              Dispatch cannot copy hidden projects to a replacement. Revoke that token in the list
+              and create a new one.
+            </p>
+          ) : null}
           {!lost.listed ? (
             <p className={`text-sm ${textMutedOnCanvas}`} role="status">
               Looking for it…
@@ -554,7 +737,7 @@ export function AgentTokensSection(): ReactNode {
           ) : candidates.length === 1 ? (
             <button
               className={settingsSubmitButton}
-              disabled={replacing}
+              disabled={replacing || candidates[0]?.projects_hidden === true}
               onClick={() => candidates[0] !== undefined && replaceLost(candidates[0])}
               type="button"
             >
@@ -571,7 +754,7 @@ export function AgentTokensSection(): ReactNode {
                   <li key={token.id}>
                     <button
                       className={settingsSubmitButton}
-                      disabled={replacing}
+                      disabled={replacing || token.projects_hidden === true}
                       onClick={() => replaceLost(token)}
                       type="button"
                     >
@@ -589,7 +772,7 @@ export function AgentTokensSection(): ReactNode {
           <QueryError
             message={
               stoppedNote(createToken, "the new agent token", "made") ??
-              "Couldn't create the agent token."
+              apiErrorMessage(createToken.error, "Couldn't create the agent token.")
             }
             onRetry={createToken.retry}
             retrying={createToken.isPending}

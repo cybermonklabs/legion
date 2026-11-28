@@ -53,6 +53,7 @@ import type {
   IssueAskRow,
   IssueAskThreadRow,
   IssueReferencesAnswer,
+  Member,
   MessageRead,
   NewIssueSettings,
   ParentStatusConflictIssue,
@@ -1224,6 +1225,37 @@ export class DispatchApiClient {
     return groups;
   }
 
+  /** Creates an access group or replaces its members, optionally transferring ownership. */
+  putAccessGroup(
+    name: string,
+    input: Body<"/api/v1/access-groups/{name}", "put">,
+    bounds: WriteBounds
+  ) {
+    return this.put("/api/v1/access-groups/{name}", { name }, input, bounds);
+  }
+
+  /** Deletes a group and removes it from every project access list that names it. */
+  deleteAccessGroup(name: string, bounds: WriteBounds) {
+    return this.remove("/api/v1/access-groups/{name}", { name }, bounds);
+  }
+
+  /** Reads every member in email order, including those who have not signed in. */
+  async listMembers(): Promise<Member[]> {
+    const members: Member[] = [];
+    let after: string | undefined;
+    do {
+      const page = await this.read("/api/v1/members", {}, { after });
+      for (const member of page.members ?? []) members.push(member);
+      after = page.next;
+    } while (after !== undefined);
+    return members;
+  }
+
+  /** Sets the member kind, registering the email if Dispatch does not yet know it. */
+  putMember(email: string, input: Body<"/api/v1/members/{email}", "put">, bounds: WriteBounds) {
+    return this.put("/api/v1/members/{email}", { email }, input, bounds);
+  }
+
   /** Every project with the person it defaults to: each one names somebody, so none is left out.
    *  Needs the `person` scope. */
   listProjectDefaultAssignees() {
@@ -1326,6 +1358,11 @@ export class DispatchApiClient {
     bounds: WriteBounds
   ) {
     return this.patch("/api/v1/me/agent-tokens/{id}", { id }, { scopes }, bounds);
+  }
+
+  /** Replaces the token's complete project list without changing its scopes. */
+  setAgentTokenProjects(id: string, projects: string[], bounds: WriteBounds) {
+    return this.patch("/api/v1/me/agent-tokens/{id}", { id }, { projects }, bounds);
   }
 
   async revokeAgentToken(id: string, bounds: WriteBounds): Promise<void> {
@@ -2152,15 +2189,6 @@ export class DispatchApiClient {
   /** The caller's membership and credential details, as the API identifies them. */
   whoAmIDetails() {
     return this.read("/api/v1/whoami", {});
-  }
-
-  /** The scopes the caller's own credential holds, as `GET /api/v1/whoami` names them: for a
-   *  person at a browser, every scope of a person's own credential. `/auth/whoami` names none.
-   *  Settings offers Set P0 only where they name `p0`, which a build before it never does. A
-   *  list the answer leaves null holds none. */
-  async whoAmIScopes(): Promise<string[]> {
-    const whoami = await this.whoAmIDetails();
-    return whoami.scopes ?? [];
   }
 
   /** Ends this browser's session. `/auth/logout` sits outside Dispatch's keyed layer and is the

@@ -261,7 +261,7 @@ export const REFUSAL_FAMILIES: Readonly<Record<string, RefusalWrite>> = {
 export const NO_POST_FAMILIES: Readonly<Record<string, string>> = {
   "access-groups": "access group names, owners and member emails",
   "agent-artifacts": "a session's files and their names",
-  "agent-tokens": "the reader's agent tokens: names, scopes and times",
+  "agent-tokens": "the reader's agent tokens: names, scopes, projects and times",
   "agents issue-picker": "the issues the Agents page's picker offers: keys and titles",
   architecture: "a project's architecture components",
   "architecture-sources": "the repositories a project's architecture is read from",
@@ -299,6 +299,7 @@ export const NO_POST_FAMILIES: Readonly<Record<string, string>> = {
   "legion-issue":
     "an issue's Legion state: its phase, its roles' claims and the daemon's last read",
   "machine-logins": "the reader's machine logins",
+  members: "the members' emails, kinds and sign-in status",
   "new-issue-settings": "the label and session a new issue from the bar takes",
   priorities: "the priorities and the work under them",
   "priorities full": "the priorities and the work under them",
@@ -318,7 +319,6 @@ export const NO_POST_FAMILIES: Readonly<Record<string, string>> = {
   users: "everyone who has signed in",
   whoami: "the signed-in principal",
   "whoami-details": "the caller's membership and credential details",
-  "whoami-scopes": "the scopes the signed-in person's own credential holds (GET /api/v1/whoami)",
 };
 
 /**
