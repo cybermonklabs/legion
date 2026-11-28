@@ -803,6 +803,16 @@ func (r *rig) resolve(ctx context.Context, host string) ([]netip.Addr, error) {
 // requests is what the stand-in service has been sent.
 func (r *rig) requests() []seenRequest { return r.service.Requests() }
 
+// awaitSent waits until the stand-in service has been sent at least one request; what names that
+// request in the wait's failure.
+func (r *rig) awaitSent(t *testing.T, what string) {
+	t.Helper()
+	testwait.Until(t, what, func() (int, bool) {
+		sent := len(r.requests())
+		return sent, sent > 0
+	})
+}
+
 // answerWith is what the stand-in service answers from here on, in place of its one line: a row
 // whose point is what the service received - the signature it verifies, the token it is given,
 // the upgrade it answers - writes that answer here.

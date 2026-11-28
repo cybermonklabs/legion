@@ -338,16 +338,17 @@ func withPlaceholder(t *testing.T) context.Context {
 	return metadata.AppendToOutgoingContext(testwait.Context(t), "authorization", "Bearer "+workerPlaceholder)
 }
 
-// readDeadline is the read deadline of a connection a row speaks HTTP/2 on itself: the bound
-// every wait of these tests has (testwait.Context), and none under -timeout 0.
+// readDeadline is the deadline of a socket a row reads or writes itself - an HTTP/2 connection it
+// speaks frame by frame, a decrypted connection, a raw request to the proxy port: the moment every
+// wait of these tests gives up (testwait.GiveUpAt), and none, the zero time, under -timeout 0.
 func readDeadline(t *testing.T) time.Time {
-	deadline, _ := testwait.Context(t).Deadline()
+	deadline, _ := testwait.GiveUpAt(t)
 	return deadline
 }
 
-// cutClock is the proxy's clock in the rows about a call its grant stops carrying: the watch of a
-// carried call runs on it, and a row moves it one watch interval on once the grant has ended
-// (watchTick), rather than waiting for a short interval of its own to pass.
+// cutClock is the proxy's clock in the rows about the watch of a carried call: the watch runs on
+// it, and a row moves it on (watchTick, or to a grant's expiry) rather than waiting for a short
+// interval of its own to pass.
 func cutClock() *clocktest.Fake {
 	return clocktest.New(time.Date(2026, 11, 4, 9, 0, 0, 0, time.UTC))
 }
@@ -602,10 +603,7 @@ func TestACallWaitingForItsAnswerIsRefusedWhenItsGrantEnds(t *testing.T) {
 		body, err := io.ReadAll(response.Body)
 		done <- result{answer: response, body: string(body), err: err}
 	}()
-	testwait.Until(t, "the call to reach the service", func() (int, bool) {
-		reached := len(r.requests())
-		return reached, reached > 0
-	})
+	r.awaitSent(t, "the call to reach the service")
 
 	r.grants.refuseConnection(workerPlaceholder, requests.ErrGrantNotLive)
 	watchTick(t, fake)

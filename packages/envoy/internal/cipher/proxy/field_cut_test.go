@@ -63,12 +63,13 @@ import (
 //     the line holds it past the peer bytes it hides (logmask.HidePeerBytes).
 //
 // The cut is for the caller's text, never for the server's own. One row more panics a handler of
-// the inner server (serveBound, through the policy version the rig's grant reads answer), which
-// net/http recovers and logs with the stack of the goroutine that panicked. That line is the one
-// record of where the panic happened, so it holds the first line of net/http's text as its error,
-// cut as every other error is, and the stack after it whole in its stack field, which must name
-// the handler that panicked; net/http bounds the stack it writes, so the line still fits the
-// entry. No other row's line holds a stack.
+// the inner server (serveBound, whose read of the grant's values asks the rig's fake grant source
+// for the policy version, which panics: panicReadingVersion), which net/http recovers and logs
+// with the stack of the goroutine that panicked. That line is the one record of where the panic
+// happened, so it holds the first line of net/http's text as its error, cut as every other error
+// is, and the stack after it whole in its stack field, which must name the handler that panicked;
+// net/http bounds the stack it writes, so the line still fits the entry. No other row's line
+// holds a stack.
 //
 // Each row writes its line through the broker's own JSON handler (logging.NewCloudHandler), reads
 // its length, and reads the field back as the first answer.FieldBytes bytes of the text it held,
@@ -133,9 +134,7 @@ func TestEveryLineOfTheAirlockCutsEachFieldTheCallerWrote(t *testing.T) {
 	}
 	// methodJoin and pathJoin are the clocks of the two join rows, and methodCut and pathCut those
 	// of the two cut rows.
-	methodJoin := clocktest.New(time.Date(2026, 11, 4, 9, 0, 0, 0, time.UTC))
-	pathJoin := clocktest.New(time.Date(2026, 11, 4, 9, 0, 0, 0, time.UTC))
-	methodCut, pathCut := cutClock(), cutClock()
+	methodJoin, pathJoin, methodCut, pathCut := cutClock(), cutClock(), cutClock(), cutClock()
 	// cut streams the service's answer to a call at that method and path, and then ends the grant
 	// behind it and moves fake, the rig's clock, one watch on, which is what makes the watcher
 	// write the cut's own line (TestACarriedStreamEndsWhenItsGrantStopsCarryingIt drives the same
@@ -325,8 +324,8 @@ func TestEveryLineOfTheAirlockCutsEachFieldTheCallerWrote(t *testing.T) {
 				panicError = fmt.Sprintf("http: panic serving %s: %s", conn.LocalAddr(), panicked)
 				client := tls.Client(conn, &tls.Config{ServerName: boundHost, RootCAs: r.trust})
 				// A call to the bound host: serveBound reads the grant, chooses the name the call is
-				// for (choosePair) and asks for the grant's values, whose first read, the live
-				// policy version, panics.
+				// for (choosePair) and asks for the grant's values (valuesFor), whose read of the
+				// live policy version panics.
 				call := "GET /v1/things HTTP/1.1\r\nHost: " + boundHost + "\r\nAuthorization: Bearer " + workerPlaceholder + "\r\n\r\n"
 				if _, err := client.Write([]byte(call)); err != nil {
 					t.Fatalf("write the call on the bound connection: %v", err)

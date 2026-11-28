@@ -862,8 +862,11 @@ func (c *cutCall) Error() string { return c.why }
 // again, and the idle limit bounds nothing on a call whose service keeps sending. So the read
 // every request makes for itself runs here instead, on the watch interval of the server's clock,
 // until the call's own context ends, which ServeHTTP's return does. A call shorter than one
-// interval is read no second time. message is the line the end logs and end is how the call is
-// ended: the cancel of its context, or the cut of a joined connection.
+// interval is read no second time. The timer is armed again as soon as the watcher wakes from it,
+// before the read, so the reads keep the interval's pace as a ticker's would, and an interval
+// that ends while a read runs is held in the timer and starts the next read once that one
+// returns. message is the line the end logs and end is how the call is ended: the cancel of its
+// context, or the cut of a joined connection.
 func (s *Server) watchCarried(ctx context.Context, info connInfo, r *http.Request, chosen pair, id, message string, end func(*cutCall)) {
 	timer := s.clock.NewTimer(s.watch)
 	defer timer.Stop()

@@ -83,8 +83,9 @@ func (c *prefixConn) Read(b []byte) (int, error) {
 // byte of a decrypted connection passes in both directions, so one wrapper bounds both: a read
 // is a byte from the command and a write is a byte on its way back to it.
 //
-// The clock is an atomic store per read and per write - no syscall, no lock, no deadline reset -
-// read by one timer that re-arms itself for what is left of the window. So a connection moving
+// The last byte's time is an atomic store per read and per write, taken from the server's clock
+// (Options.Clock) - on the real clock no syscall and no lock, and no deadline reset - read by one
+// timer on that clock that re-arms itself for what is left of the window. So a connection moving
 // bytes costs two atomic stores per buffer and at most two timer wakeups per idle window.
 type idleConn struct {
 	net.Conn

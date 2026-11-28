@@ -504,10 +504,7 @@ func TestAnAnswerAfterTheWriteMayHaveLeftSaysItsOutcomeIsUnknown(t *testing.T) {
 			answer, body := r.postMinted("Authorization", "DPoP "+mintedPlaceholder)
 			done <- result{answer, body}
 		}()
-		testwait.Until(t, "the write to reach the service", func() (int, bool) {
-			reached := len(r.requests())
-			return reached, reached > 0
-		})
+		r.awaitSent(t, "the write to reach the service")
 		r.grants.refuseConnection(mintedPlaceholder, requests.ErrGrantNotLive)
 		watchTick(t, fake)
 		got := testwait.Receive(t, "the write to be answered once the watcher read its ended grant", done)

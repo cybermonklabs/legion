@@ -381,10 +381,7 @@ func TestEveryRefusalOfTheAirlockWritesOneRecord(t *testing.T) {
 				}()
 				// The grant ends once the call has reached the service, which is when the
 				// call is waiting on its answer, and the watcher reads it at its next interval.
-				testwait.Until(t, "the long poll to reach the service", func() (int, bool) {
-					reached := len(r.requests())
-					return reached, reached > 0
-				})
+				r.awaitSent(t, "the long poll to reach the service")
 				r.grants.refuseConnection(workerPlaceholder, requests.ErrGrantNotLive)
 				watchTick(t, longPoll)
 				got := testwait.Receive(t, "the long poll to be answered once the watcher read its ended grant", done)

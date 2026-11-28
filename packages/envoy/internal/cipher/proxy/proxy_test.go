@@ -1757,14 +1757,15 @@ func TestATunnelToAServiceThatNeverClosesIsGoneWithinTheIdleLimit(t *testing.T) 
 	// clock.
 	fake.AwaitArmed(t, "the idle limit on both ends of the tunnel", 2)
 	testwait.Until(t, "the proxy to hold no connection and no tunnel goroutine of the quiet tunnel, the fake moved to each idle window its timers arm", func() (string, bool) {
-		if openTunnels(r.proxy) == 0 && !goroutinesIn(t, "connectTunnel") {
+		open, running := openTunnels(r.proxy), goroutinesIn(t, "connectTunnel")
+		if open == 0 && !running {
 			return "", true
 		}
 		armed := fake.Armed()
 		if len(armed) > 0 {
 			fake.Set(armed[0])
 		}
-		return fmt.Sprintf("%d connection(s) open, tunnel goroutines %v, timers armed at %v", openTunnels(r.proxy), goroutinesIn(t, "connectTunnel"), armed), false
+		return fmt.Sprintf("%d connection(s) open, tunnel goroutines %v, timers armed at %v", open, running, armed), false
 	})
 	upstream.SetReadDeadline(time.Now().Add(5 * time.Second))
 	// What the command wrote is still in this socket's buffer, unread by a service that reads
