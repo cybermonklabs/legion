@@ -6274,7 +6274,6 @@ done
 # this check does not know, and as the value of a -v. So is a word that can become more words than
 # one, or words this reader cannot see: bare, "$@", a ${ } that holds an @, a command
 # substitution and a GitHub expression, inside the quotes too.
-tick='`'
 for row in '-race "$pattern"|$pattern' '-tags -run "$pattern"|$pattern' "./mod/... -args -test.run \"\$pattern\"|\$pattern" \
   '-v="$verbose"|-v=$verbose' '-run $pattern|$pattern' '-run "$@"|$@' '-run "${patterns[@]}"|${patterns\[@\]}' \
   '-run "$(cat pattern)"|$(cat pattern)' "-run \"${tick}cat pattern${tick}\"|${tick}cat pattern${tick}" \
@@ -6324,9 +6323,12 @@ replace "$root/.github/workflows/results.yaml" "go test -json -v -count=1 -vet=o
 run_check "$root"
 check "fails with -test.v after -args on a continued line of go -C" "$(contains "$out" "which passes \`-test.v=true\`")"
 # go takes its -C off the command line in each of four spellings, before test or after it, so the
-# command after it is read the same; go written as a path is go too.
+# command after it is read the same; go written as a path is go too. After test, go test reads -C
+# as a flag that takes a value. The two rows there write the directory as a word bash fills in
+# inside double quotes, which passes only as such a value, so either row fails where -C takes none:
+# a plain directory there reads as a package whether -C takes it or not.
 for spelling in 'go -C=mod test' 'go --C mod test' 'go --C=mod test' 'go -C "$module" test' \
-  '/usr/local/go/bin/go -C mod test' 'go test -C mod' 'go test --C=mod'; do
+  '/usr/local/go/bin/go -C mod test' 'go test -C "$module"' 'go test --C="$module"'; do
   replace "$root/.github/workflows/results.yaml" "go -C mod test -json" "$spelling -json"
   run_check "$root"
   check "fails with -test.v after -args of $spelling" "$(contains "$out" "which passes \`-test.v=true\`")"
