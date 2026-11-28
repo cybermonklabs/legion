@@ -2253,7 +2253,11 @@ const (
 // conclusion), one sentence naming that case, and the line the pull-request body carries for the
 // check. Dispatch reads it at the head of each open pull request of the issue, or, where none is
 // open, at the final head of the newest merged one. A check's own `ci` is the read of the open
-// pull request of the highest number; each subject of the check carries the read at its head.
+// pull request of the highest number; each subject of the check carries the read at its head. A
+// read that names a commit (`?at=`) heading an open or merged pull request of the issue reads that
+// commit alone, once in each repository whose pull request has it, and has no subjects: its own
+// `ci` is the first of those reads that did not answer, else the read of the pull request of the
+// highest number.
 //
 // Commit and Repo name the head the read is of: its commit, and the repository of the pull
 // request whose head it is, where the check runs were read. Two repositories may hold one commit,

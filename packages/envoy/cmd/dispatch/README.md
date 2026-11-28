@@ -6963,7 +6963,8 @@ Each item below names a path with its method and identity, then its purpose.
   Of the runs named exactly as `ci_check` says, the one of the highest id decides at each head.
   An issue holding no such check makes no read of check runs at all.
 
-  - Such a check carries `ci`, `{run, state, case, detail, line}`, the read of one required head: that of its `open` pull request of the highest number, or the merged head where none is open.
+  - Such a check carries `ci`, `{run, state, case, detail, line, commit, repo, result}`, the read of one required head: that of its `open` pull request of the highest number, or the merged head where none is open.
+    `commit` and `repo` are the head read, and `result` is the id of the result the read derived, for a pass or a fail; `commit` and `repo` are left out where Dispatch read no head (`no_head`, and `read_failed` where it cannot tell which merged pull request is the newest).
     It describes that head alone, not all head verdicts: each required head keeps its own CI reading among the check's `pass_stands.subjects`.
     A read with `?at=` naming such a head has no subjects: its heads are that commit's, one in each repository whose pull request has it, and `ci` is the first of their reads that did not answer, which leaves `pass_stands` `unknown` with `read_failed`, else the read of the pull request of the highest number.
     `state` is `pass`, `fail`, `no_result` or `unread`.
