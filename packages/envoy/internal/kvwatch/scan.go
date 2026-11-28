@@ -19,12 +19,12 @@ import (
 // watcher held a scan to before kvwatch moved to the jetstream watcher, which has none.
 const ScanIdleTimeout = 10 * time.Second
 
-// KeyScan counts what one pass over a bucket's existing keys delivered, as disjoint fields: Puts is
-// the live keys handed to visitLive (entries whose operation is a PUT, from the scan's watch or read
-// from the stream's leader for a listed key the watch left out), Markers the delete markers the
-// watch streamed past to find them. A listed key the leader answers as holding no value counts as
-// neither. They must not be reported as one total of "keys": a few claims beside many subjects would
-// read as claims left unrestored (LEGION-360).
+// KeyScan counts what one pass over a bucket's existing keys delivered. Puts counts live entries
+// handed to visitLive, from the watch or from the stream's leader. Markers counts the delete
+// markers the watch delivered. A key counts in both when the watch delivers a marker written
+// after the list and the leader read returns a put. A leader read that finds no value adds to
+// neither count. Do not report the counts as one total of "keys": a few claims beside many
+// subjects would read as claims left unrestored (LEGION-360).
 type KeyScan struct {
 	Puts    int
 	Markers int
@@ -60,7 +60,7 @@ type scanOptions struct {
 // ScanMetaOnly has the scan's watch deliver each entry without its value (jetstream.MetaOnly), the
 // watch nats.go's Keys runs, for a caller that needs only keys and revisions. Unlike Keys, the scan
 // keeps each entry's revision, so a caller reads a revision without a round trip per key. A listed
-// key the watch left out is still read whole from the stream's leader.
+// key the scan reads from the stream's leader is still read whole.
 func ScanMetaOnly() ScanOption {
 	return func(opts *scanOptions) { opts.metaOnly = true }
 }
@@ -74,18 +74,19 @@ func ScanMetaOnly() ScanOption {
 // too. The watch's nil entry ends only its first delivery, and that delivery can end before a key
 // another client writes again while it runs, whose new message then comes after the nil entry
 // (dispatch://INFRA-6356 found 1,438 such first deliveries in 14,231). So the scan ends only once it
-// has handed over each listed key the bucket still holds: a listed key the first delivery left out
-// is read from the stream's leader (bus.KeyValue.GetFromLeader), handed over where it holds a value,
-// and skipped where the leader answers that it holds none. A key the watch delivers that the list
-// does not name, one written after the list, is handed over too, and a key it delivers twice is
-// handed over twice. visitLive never sees a marker, and an error it returns ends the scan with that
-// error.
+// has handed over each listed key the bucket still holds. After the nil entry, the scan reads a
+// listed key from the stream's leader (bus.KeyValue.GetFromLeader) if the first delivery left it
+// out or its newest entry for the key is a marker written after the list. The scan hands over a
+// value from that read and skips the key if the leader finds none. The scan hands over each put
+// the watch delivers, even for a key the list does not name or one it has already handed over.
+// visitLive never sees a marker, and an error it returns ends the scan with that error.
 //
 // Beside the watch, a scan sends one STREAM.INFO for the state, one for each page of the list, and
-// one stream message get for each listed key the watch left out: none for a key whose newest message
-// is a marker, however many the bucket holds. A key this build cannot read (bus.ErrRefused: too
-// long, or outside nats.go's key alphabet) is delivered by the watch like any other, since a watch
-// of a pattern names no key; one the watch left out cannot be read from the leader, and its refusal
+// one stream message get per listed key it reads from the leader. It sends no such read for a key
+// whose newest message is a marker when the scan lists the bucket, however many the bucket holds.
+// A key another client deletes during the scan costs at most one such read. The watch can deliver
+// keys this build cannot read (bus.ErrRefused: too long, or outside nats.go's key alphabet), since
+// a watch of a pattern names no key. If the scan needs a leader read of such a key, the refusal
 // fails the scan.
 //
 // A snapshot short of the bucket is not a reading of it, so a scan that did not hand over every
@@ -94,9 +95,9 @@ func ScanMetaOnly() ScanOption {
 // closing its updates with no nil at all when its subscription ends first, an ordered consumer it
 // could not recreate or a closed connection. It has no idle timer, so the scan holds its own: a
 // watch that delivers no entry for idle gives up as timed out. Only the nil entry is a whole first
-// delivery. A failed read of the stream's state, of the list or of a left-out key fails the scan
-// too. what names the caller at the head of each of those errors; a watch that cannot be made is
-// the error nats.go gave.
+// delivery. A failed read of the stream's state, of the list or of a key from the leader fails the
+// scan too. what names the caller at the head of each of those errors; a watch that cannot be made
+// is the error nats.go gave.
 //
 // ctx is the caller's: the whole scan ends with it, the consumer the watch creates included, so a
 // read answering a request waits no longer than that request's own bound. A caller that answers
@@ -128,8 +129,8 @@ func ScanFilteredKeys(kv bus.KeyValue, keys []string, what string, idle time.Dur
 // (WatchFilteredKeys where filtered, else WatchKeys of the one pattern), opened even when the list
 // names no key, so a scan makes exactly one; its first delivery up to the nil entry, the one place
 // the watcher's two endings, ctx's end and the scan's own idle bound are told apart; and then each
-// listed key for which that delivery carried neither a put nor a marker, read from the leader in
-// the list's order.
+// listed key that the first delivery left out or whose newest entry in it was a marker written
+// after the list, read from the leader in the list's order.
 func drainScan(ctx context.Context, kv bus.KeyValue, patterns []string, filtered bool, what string, idle time.Duration, log *slog.Logger, visitLive func(Entry) error, opts []ScanOption) (KeyScan, error) {
 	state, err := kv.ReadStreamState(ctx)
 	if err != nil {
@@ -207,7 +208,7 @@ firstDelivery:
 			}
 			timer.Reset(idle)
 			live := JetStreamEntry(entry)
-			delivered[live.Key] = true
+			delivered[live.Key] = live.Op == OpPut || live.Revision <= state.LastSeq
 			if !scan.count(live) {
 				continue
 			}
