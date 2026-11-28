@@ -265,10 +265,10 @@ type outboxNotices interface {
 // for a stored claim's machine, a workflow tree close's cleanup, a delivery wake and the open
 // resume that refuses one, a project pause's stop of a role and which pause stopped a role, and
 // the end of a pause's hold of a pod a deletion took. The delivery wake's take waits for any
-// release of the issue that still stands, not only for one that recorded the role
+// release of the issue that still stands, not only for one that recorded the claim
 // (store.Store.TakeDeliveryWake): the delivery wake resumes its claim in process, and that resume
 // does not wait for the release's teardown, as a workflow wake's `start` does. It takes nothing
-// either while a start that brings the role back is queued, such as a cancel's resume.
+// either while a start that brings the claim back is queued, such as a cancel's resume.
 type outboxTrees interface {
 	Pool() *store.Pool
 	IssueSuspension(ctx context.Context, project string, closing store.IssueClose, outOfWorkflow func(status string) bool) (bool, error)
@@ -1840,12 +1840,22 @@ func (r *outbox) publishStepExperiment(ctx context.Context, row record.OutboxRow
 }
 
 // stepWriteOf is the step write of payload's fields, the rating and the experiment aside: the
-// identity of the run, and each field of its start or its end that payload carries.
+// identity of the run, and each field of its start or its end that payload carries. Answers stay
+// nil where payload's are, and an empty list stays an empty list, which Dispatch keeps as a step
+// with no call.
 func stepWriteOf(payload record.StepRecord) dispatch.StepWrite {
+	var answers *[]dispatch.ModelCalls
+	if payload.Answers != nil {
+		converted := make([]dispatch.ModelCalls, len(*payload.Answers))
+		for i, answer := range *payload.Answers {
+			converted[i] = dispatch.ModelCalls(answer)
+		}
+		answers = &converted
+	}
 	return dispatch.StepWrite{Task: payload.Task, Step: payload.Step, Kind: payload.Kind, Role: payload.Role,
 		Type: payload.Type, Agent: payload.Agent, Generation: payload.Generation, Session: payload.Session,
-		Model: payload.Model, StartedAt: payload.StartedAt, EndedAt: payload.EndedAt, Result: payload.Result,
-		ReturnedTo: payload.ReturnedTo, Report: payload.Report}
+		Model: payload.Model, SetModel: payload.SetModel, Answers: answers, StartedAt: payload.StartedAt,
+		EndedAt: payload.EndedAt, Result: payload.Result, ReturnedTo: payload.ReturnedTo, Report: payload.Report}
 }
 
 // publishPlanRecord writes the plan one run of an issue carries out onto Dispatch, under the row's

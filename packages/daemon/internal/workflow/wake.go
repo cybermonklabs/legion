@@ -475,7 +475,7 @@ func (e *Engine) markMessage(ctx context.Context, tx pgx.Tx, token claim.Token, 
 
 // listenerWakeReleased wakes the released claim a listener's report names. It reads the issue and
 // hands it to wakeReleased, so the wake reads the issue once, and wakeReleased reads every gate,
-// the start the outbox already holds for the role among them (Pods.StartQueued). The report's own
+// the start the outbox already holds for the claim among them (Pods.StartQueued). The report's own
 // time (fact.At) is not the resume's time: wakeReleased records the take's.
 func (e *Engine) listenerWakeReleased(ctx context.Context, tx pgx.Tx, released supervise.Claim, kind, detail string) error {
 	issue, err := e.store.Issue(ctx, tx, released.Issue)
@@ -522,14 +522,33 @@ func (e *Engine) listenerWakeInRelease(ctx context.Context, tx pgx.Tx, held supe
 // has not arrived), and checks' drop line names it (logUnappliedSettlement); and a redelivery of a
 // settlement already applied wakes nobody either, since it applies nothing (dispatch://INFRA-4135
 // R4; dispatch://INFRA-945 R3 item 2 wakes on a settlement the daemon records for the head of the
-// issue's pull request).
+// issue's pull request). Nor does a settlement that applies and whose only change is runs of
+// checks it names skipped, each new to the head or a newer run of its name, beside newer runs of
+// checks that keep the word success (settledView.changesOnlySkippedRuns,
+// dispatch://INFRA-6293 R6): every review, each reply to a review thread among them, starts a
+// Large PR lanes run whose jobs skip on all but a trusted approval of a large pull request, and
+// every title or body edit runs pr-title again, a newer run that stays success, beside the
+// skipped run of the Large PR label job; checks tells no role of such a settlement (tellChecks),
+// and a wake whose task named it would be that CI message by another road, bringing a pod back
+// for a settlement that says nothing new of the head's CI: its skipped checks ran nothing, and
+// each other check it ran again stayed success. A newer settlement in which no run changed still
+// wakes, and so does one whose only change is newer runs that keep their word, with no skipped
+// run among them. So does one in which a check told failed or cancelled, or by any word but
+// success, has a newer run, whatever skipped runs stand beside it: a re-run that fails again
+// settles so, beside newer runs of the jobs that depend on it, which `gh run rerun --failed` runs
+// again and which skip again, and beside the skipped runs of a review or an edit that landed
+// while it ran; the worker that re-ran the red check is woken by that result, as
+// skills/legion-worker/references/results.md says, even where its line is the one told already
+// and checks tells no role of it.
 //
 // Only the worker of the pod's open phase is woken: the settlement is that worker's business and
 // no one else's, and an architect reads it from its own notices. That worker is the claim of the
 // agent that works the phase's step (Engine.workerClaim), and it is woken only where it stands
 // released: another released claim of the same role, an earlier version's agent, does not work
 // the step. A head that settles again as each of its checks finishes wakes the pod no second time,
-// because the role's resume is still open.
+// because the role's resume is still open. It answers the claim it woke, "" where it woke none:
+// that claim's task names the settlement, so the settlement's role messages leave it out, whichever
+// of its roles they name (tellChecks).
 //
 // Asking the apply step also keeps a settlement delivered late, or replayed from a message the
 // intake gave up on, however late, from waking anyone where the record will not take it for the
@@ -539,7 +558,7 @@ func (e *Engine) listenerWakeInRelease(ctx context.Context, tx pgx.Tx, held supe
 // remembers for the head when its fence was reset, so it is stale exactly where it is with the
 // fence standing, and the woken worker's task would otherwise name a verdict that is no longer
 // the head's.
-func (e *Engine) wakeOnSettlement(ctx context.Context, tx pgx.Tx, fact intake.PullRequestChecks) (claim.Role, error) {
+func (e *Engine) wakeOnSettlement(ctx context.Context, tx pgx.Tx, fact intake.PullRequestChecks) (claim.Token, error) {
 	if e.cfg.Pods == nil || fact.HeadSHA == "" {
 		return "", nil
 	}
@@ -548,7 +567,8 @@ func (e *Engine) wakeOnSettlement(ctx context.Context, tx pgx.Tx, fact intake.Pu
 		return "", err
 	}
 	if settled, applied := classify.ApplyCheckSettlement(*pr, settlementCandidate(fact)); !applied ||
-		settled.CheckedHead != fact.HeadSHA || settled.HeadSHA != fact.HeadSHA {
+		settled.CheckedHead != fact.HeadSHA || settled.HeadSHA != fact.HeadSHA ||
+		settledViewOf(settled).changesOnlySkippedRuns(settledViewOf(*pr)) {
 		return "", nil
 	}
 	issue, err := e.store.Issue(ctx, tx, pr.Issue)
@@ -582,7 +602,7 @@ func (e *Engine) wakeOnSettlement(ctx context.Context, tx pgx.Tx, fact intake.Pu
 	if err != nil || !woken {
 		return "", err
 	}
-	return role, nil
+	return worker, nil
 }
 
 // settlementDetail names the head and what its settlement came to, which is what the woken role's
@@ -727,15 +747,16 @@ func (e *Engine) podBackstopDue(ctx context.Context, tx pgx.Tx, fact intake.PodB
 // which the caller read and hands in. It reads every gate of a wake, on that one issue: the claim
 // the caller read is released, its issue is one this daemon records (the caller reads no record of
 // another project's issue, and then does not call this), its tree is live — neither the issue nor
-// its root has left the workflow and neither lingers (pods.InWorkflowNotLingering) — and the role
-// is not already coming back on a start the outbox holds (Pods.StartQueued). A pod in any other
-// state is a close's to stop or an operator's to resume, never a wake's.
+// its root has left the workflow and neither lingers (pods.InWorkflowNotLingering) — and the claim
+// is not already coming back on a start the outbox holds for it (Pods.StartQueued, which reads a
+// start by the claim it names, and by its role for one an earlier daemon queued naming none). A
+// pod in any other state is a close's to stop or an operator's to resume, never a wake's.
 //
 // The start the outbox holds is read for every kind of wake: a listener's report, a CI settlement
 // and a backstop. A cancelled release queues a start for each claim it suspended, and the claim
 // reads `released` until that start runs (store.CancelIssueRelease). The pod never went away, so a
 // wake taken then would record a resume of a pod no release took and queue a second start for a
-// role that needs neither. A start a wake already queued is such a start too, and so is an
+// claim that needs neither. A start a wake already queued is such a start too, and so is an
 // architect's start, but not an architect's start queued for news alone, which can finish without
 // acting (Pods.StartQueued). Such a wake takes nothing and answers false, and what each kind owes
 // the role still reaches it. A listener's report is of a message Envoy keeps or stores for the
