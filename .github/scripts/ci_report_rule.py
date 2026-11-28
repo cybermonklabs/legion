@@ -27,8 +27,9 @@ from ci_filter_coverage import error, script_lines, step_label
 # see. One such word passes: a word that bash fills in only inside double quotes, which it neither
 # splits nor matches to file names, as the value of a flag that takes one (-run "$pattern",
 # -run="$pattern"). go test gives that flag the word as its value whatever it holds, so the word is
-# never a flag of go test, a -v or -args among them. A go test that xargs runs is refused too:
-# xargs puts words of its input after the command's own, and no reading of the line sees them. So
+# never a flag of go test, a -v or -args among them. A go test that xargs or GNU parallel runs is
+# refused too: each puts words of its input after the command's own, and no reading of the line
+# sees them. So
 # is one after a word this check cannot read in its simple command, a word bash fills in or a
 # substitution, which can be that xargs ("$RUNNER" go test, $(command -v xargs) go test).
 RESULTS_ACTION = "./.github/actions/dispatch-results"
@@ -284,7 +285,7 @@ def shell_tokens(line: str) -> list[Token] | None:
 class Reason(Enum):
     """Why rule 26 refuses a go test command without reading its flags."""
     UNSPLIT = "its line is one shell_tokens cannot split into words"
-    XARGS = "xargs runs it"
+    APPENDS = "a program of APPENDERS, which puts words of its input after the command's own, runs it"
     RUNNER = "a word before its go that this check cannot read can make xargs the program that runs it"
     UNREAD = "it holds a word or an operator this check cannot read past"
 
@@ -345,7 +346,10 @@ def go_test_head(tokens: list[Token], i: int) -> Head | None:
 # The programs that run the rest of their command as a program of its own, past the options,
 # numbers and NAME=value words they take: those the repository writes before a go (env, xargs) and
 # their kin.
-WRAPPERS = {"command", "env", "exec", "nice", "nohup", "stdbuf", "time", "timeout", "xargs"}
+WRAPPERS = {"command", "env", "exec", "nice", "nohup", "parallel", "stdbuf", "time", "timeout", "xargs"}
+# The programs of WRAPPERS that put words of their input after the command's own, whatever they
+# are, a -v among them: xargs, and GNU parallel, from its input or its ::: lists.
+APPENDERS = {"parallel", "xargs"}
 # A NAME=value word: one that leads a simple command, or one of env's, sets a variable and names no
 # program.
 ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\+?=")
@@ -395,12 +399,12 @@ def program_at(tokens: list[Token], start: int) -> int:
 
 def runner_of(tokens: list[Token], start: int, go: int) -> Token | None:
     """What, before the go of tokens[go] in the simple command from tokens[start], can run that go
-    with words after its own: the first word named xargs; the first word bash fills in, which can
-    be xargs or name the program that runs go, as the "$RUNNER" of `"$RUNNER" go test` and the
-    "$tool" of `env "$tool" go test`; and the first subshell or substitution, whose output can be,
-    as `$(command -v xargs) go test`. The NAME=value words that lead the command name no program,
-    and a redirection's target names none either, so each passes unless it splits. None for none of
-    these."""
+    with words after its own: the first word that names a program of APPENDERS; the first word bash
+    fills in, which can be xargs or name the program that runs go, as the "$RUNNER" of `"$RUNNER" go
+    test` and the "$tool" of `env "$tool" go test`; and the first subshell or substitution, whose
+    output can be, as `$(command -v xargs) go test`. The NAME=value words that lead the command name
+    no program, and a redirection's target names none either, so each passes unless it splits. None
+    for none of these."""
     k, leading = start, True
     while k < go:
         token = tokens[k]
@@ -416,7 +420,7 @@ def runner_of(tokens: list[Token], start: int, go: int) -> Token | None:
         if leading and not token.splits and ASSIGNMENT.match(token.text):
             continue
         leading = False
-        if token.expands or token.text.rsplit("/", 1)[-1] == "xargs":
+        if token.expands or token.text.rsplit("/", 1)[-1] in APPENDERS:
             return token
     return None
 
@@ -540,11 +544,11 @@ def go_test_commands(script: str) -> list[GoTest]:
     """Each `go test` command of a run: script, as a GoTest, read over command_lines: one
     go_test_head reads at a go, and read_arguments to the end of the command. A head whose go or
     test bash fills in ("$GO" test, go "$verb") counts only where the program of its simple command
-    stands (program_at): elsewhere such a word is an argument of another program, as the "$dir"
-    test of `make -C "$dir" test` or the go "$GOVERSION" of `echo go "$GOVERSION"`. A head of a
-    plain go and test counts anywhere on the line. Its refusal is XARGS for one that xargs runs,
-    naming that xargs, and RUNNER for one that a word before its go can make xargs run, naming that
-    word (runner_of): xargs puts words of its input after the command's own, whatever they are, a -v
+    stands (program_at): elsewhere such a word is an argument of another program, as the "$dir" test
+    of `make -C "$dir" test` or the go "$GOVERSION" of `echo go "$GOVERSION"`. A head of a plain go
+    and test counts anywhere on the line. Its refusal is APPENDS for one that xargs or parallel
+    runs, naming it, and RUNNER for one that a word before its go can make xargs run, naming that
+    word (runner_of): each puts words of its input after the command's own, whatever they are, a -v
     among them, and no reading of the line sees them; else UNREAD for one whose head or arguments
     hold what this check could not read past, naming it; and UNSPLIT for a line that shell_tokens
     cannot split and that holds a go test head in any form go_test_head reads (UNSPLIT_GO_TEST)."""
@@ -572,8 +576,8 @@ def go_test_commands(script: str) -> list[GoTest]:
             runner = runner_of(tokens, start, i)
             unread = head.unread if head.unread is not None else read.unread
             if runner is not None:
-                xargs = not runner.operator and not runner.expands and runner.text.rsplit("/", 1)[-1] == "xargs"
-                refusal = Refusal(Reason.XARGS if xargs else Reason.RUNNER, runner.text)
+                appends = not runner.operator and not runner.expands and runner.text.rsplit("/", 1)[-1] in APPENDERS
+                refusal = Refusal(Reason.APPENDS if appends else Reason.RUNNER, runner.text)
             else:
                 refusal = Refusal(Reason.UNREAD, unread) if unread is not None else None
             commands.append(GoTest(line, read.words, refusal))
@@ -587,8 +591,9 @@ def refusal_words(refusal: Refusal) -> str:
         case Reason.UNSPLIT:
             return (f"which this check cannot split into words, so it cannot read whether its go test "
                     f"passes -v: the job runs {RESULTS_ACTION}, which reads the job's go test -json report")
-        case Reason.XARGS:
-            return (f"whose go test {json.dumps(refusal.word)} runs: xargs puts words of its input after the "
+        case Reason.APPENDS:
+            return (f"whose go test {json.dumps(refusal.word)} runs: {refusal.word.rsplit('/', 1)[-1]} puts words "
+                    f"of its input after the "
                     f"command's own, which this check cannot read and which can be a -v, and the job runs "
                     f"{RESULTS_ACTION}, which reads the job's go test -json report. Write each flag of the go "
                     f"test command as a word of the line")
@@ -608,21 +613,20 @@ def refusal_words(refusal: Refusal) -> str:
 
 def check_report_steps(workflows: dict, problems: list) -> list:
     """A job of any of workflows ({a repository-relative path: its parsed document}) that runs
-    RESULTS_ACTION makes its report with no -v but -json's own
-    test2json. Each `go test` command in a run: script of the job is held to no flag that
-    verbose_flags names (a -v or -test.v of go test before -args, and a -test.v of the test binary
-    after it, one dash or two, bare or with any value but test2json), since the report the action
-    reads is one of them; a command whose flags it cannot read to the command's end - a line it
-    cannot split, a word bash or GitHub expands but one that bash fills in inside double quotes as
-    the value of a flag that takes one, a subshell or a substitution - is refused, since any of
-    them can carry such a flag; so is a go test that xargs runs, which puts words of its input
-    after the command's own, or that a word before its go which this check cannot read can make
-    xargs run. A job with no `go test -json` command where this rule reads it is
-    refused too. The rule does not tie a command to the report path the action is given: a
-    job that makes its report in a script or another job's artifact, and holds an unrelated
-    `go test -json` of its own, passes, so the report is made in a run: step of the job. Returns
-    its one report line, which says how many jobs and commands it read, so a run that read none
-    says so."""
+    RESULTS_ACTION makes its report with no -v but -json's own test2json. Each `go test` command in
+    a run: script of the job is held to no flag that verbose_flags names (a -v or -test.v of go test
+    before -args, and a -test.v of the test binary after it, one dash or two, bare or with any value
+    but test2json), since the report the action reads is one of them; a command whose flags it
+    cannot read to the command's end - a line it cannot split, a word bash or GitHub expands but one
+    that bash fills in inside double quotes as the value of a flag that takes one, a subshell or a
+    substitution - is refused, since any of them can carry such a flag; so is a go test that xargs
+    or parallel runs, which puts words of its input after the command's own, or that a word before
+    its go which this check cannot read can make xargs run. A job with no `go test -json` command
+    where this rule reads it is refused too. The rule does not tie a command to the report path the
+    action is given: a job that makes its report in a script or another job's artifact, and holds an
+    unrelated `go test -json` of its own, passes, so the report is made in a run: step of the job.
+    Returns its one report line, which says how many jobs and commands it read, so a run that read
+    none says so."""
     jobs = commands = 0
     for path, document in workflows.items():
         for job_id, job in ((document or {}).get("jobs") or {}).items():

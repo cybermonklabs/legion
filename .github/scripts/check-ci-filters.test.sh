@@ -6297,6 +6297,22 @@ for runner in "printf '%s\\n' -v | xargs" "printf '%s\\n' ./mod/... | xargs -r e
     "$(contains "$out" "::error file=.github/workflows/results.yaml::.*, whose go test \"[^\"]*xargs\" runs: xargs puts words of its input after the command's own")"
   replace "$root/.github/workflows/results.yaml" "          $runner go test -json -count=1" "          go test -json -count=1"
 done
+# GNU parallel, as xargs, puts the words of its input, or of its ::: lists, after the command's own,
+# so a go test that parallel runs is refused the same way, naming it, a go bash fills in after it
+# among them.
+for runner in "printf '%s\\n' -v | parallel" "printf '%s\\n' ./mod/... | parallel -j4 --halt now,fail=1" \
+  'find mod -name go.mod | /usr/bin/parallel -n1 env GOFLAGS=-mod=mod'; do
+  replace "$root/.github/workflows/results.yaml" "          go test -json -count=1" "          $runner go test -json -count=1"
+  run_check "$root"
+  check "fails with $runner go test -json, naming the parallel" \
+    "$(contains "$out" "::error file=.github/workflows/results.yaml::.*, whose go test \"[^\"]*parallel\" runs: parallel puts words of its input after the command's own")"
+  replace "$root/.github/workflows/results.yaml" "          $runner go test -json -count=1" "          go test -json -count=1"
+done
+replace "$root/.github/workflows/results.yaml" "          go test -json -count=1" "          printf '%s\\n' -v | parallel \"\$GO\" test -json -count=1"
+run_check "$root"
+check "fails with parallel \"\$GO\" test -json, naming the parallel" \
+  "$(contains "$out" "::error file=.github/workflows/results.yaml::.*, whose go test \"parallel\" runs: parallel puts words of its input after the command's own")"
+replace "$root/.github/workflows/results.yaml" "          printf '%s\\n' -v | parallel \"\$GO\" test -json -count=1" "          go test -json -count=1"
 # A word bash fills in, or a substitution, before the go of its simple command can be that xargs,
 # or make xargs the program that runs it: the rule cannot read which, so it refuses the go test,
 # naming the word, as it refuses a word whose value it cannot see. The NAME=value words that lead a
