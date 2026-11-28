@@ -92,13 +92,13 @@ fake() {
   chmod +x "$1"
 }
 
-# read_fixture <file> <variable>: reads the file to its end into the variable, keeping every byte
-# (trailing newlines included) in any locale. It fails when the file cannot be read or holds a NUL,
-# so the caller uses the original command for it.
+# read_fixture <file> <variable>: uses LC_ALL=C because Bash read can drop a byte from invalid
+# UTF-8 in a UTF-8 locale. At EOF it keeps every byte, including trailing newlines. A NUL or
+# read error makes it fail, so print_fixture uses the real cat.
 read_fixture() {
   local read_status=0
   [[ -f $1 && -r $1 ]] || return 1
-  { IFS= read -r -d '' "$2" <"$1"; } 2>/dev/null || read_status=$?
+  { LC_ALL=C IFS= read -r -d '' "$2" <"$1"; } 2>/dev/null || read_status=$?
   [ "$read_status" -eq 1 ]
 }
 print_fixture() {

@@ -229,11 +229,12 @@ if [ "$1" = run ]; then
   case "$entrypoint $*" in
     "cat "*)
       [ -f "$dir/fs$1" ] || { echo "cat: $1: No such file or directory" >&2; exit 1; }
-      # The entrypoint serves raw fixture files, including any trailing newlines: a read to the
-      # file's end keeps every byte in any locale, and a NUL or a read error goes to the real cat.
+      # Use LC_ALL=C because Bash read can drop a byte from invalid UTF-8 in a UTF-8 locale.
+      # At EOF it keeps every byte, including trailing newlines. A NUL or read error goes
+      # to the real cat.
       bytes=
       read_status=0
-      { IFS= read -r -d '' bytes <"$dir/fs$1"; } 2>/dev/null || read_status=$?
+      { LC_ALL=C IFS= read -r -d '' bytes <"$dir/fs$1"; } 2>/dev/null || read_status=$?
       if [ "$read_status" -eq 1 ] && [ -r "$dir/fs$1" ]; then
         printf '%s' "$bytes"
       else
@@ -246,9 +247,17 @@ if [ "$1" = run ]; then
         printf '\nRun '"'"'docker run --help'"'"' for more information\n' >&2
         exit 127
       fi
-      # Read to EOF to preserve the exact line endings of the version fixture.
-      IFS= read -r -d '' version <"$dir/legion-version"
-      printf '%s' "$version"
+      # Use LC_ALL=C because Bash read can drop a byte from invalid UTF-8 in a UTF-8 locale.
+      # At EOF it keeps every byte, including trailing newlines. A NUL or read error goes
+      # to the real cat.
+      version=
+      read_status=0
+      { LC_ALL=C IFS= read -r -d '' version <"$dir/legion-version"; } 2>/dev/null || read_status=$?
+      if [ "$read_status" -eq 1 ] && [ -r "$dir/legion-version" ]; then
+        printf '%s' "$version"
+      else
+        cat "$dir/legion-version"
+      fi
       ;;
     *) echo "fake docker: unexpected run: $entrypoint $*" >&2; exit 2 ;;
   esac
