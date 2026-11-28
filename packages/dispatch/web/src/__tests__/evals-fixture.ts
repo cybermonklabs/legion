@@ -182,3 +182,30 @@ export function drawnValues(root: Element): DrawnValue[] {
     return values.map((value, index) => named(places[index] ?? null, value));
   });
 }
+
+/**
+ * What `root` lays out, as markup: each element's tag, its classes, its inline style and its
+ * text, which set its size, and no other attribute, which sets none. A chart's marks are left
+ * out, since its frame (`svg`) is sized by its classes; so is what an element of an inline
+ * height holds, which that height sizes; and a wrapper that lays out no box of its own
+ * (`contents`) stands as its children. A section's box and its drawing lay out alike where this
+ * reads alike (`features/evals/sectionBoxes.tsx`).
+ */
+export function laidOut(root: Element): string {
+  const copy = root.cloneNode(true) as Element;
+  const strip = (element: Element): void => {
+    for (const name of element.getAttributeNames()) {
+      if (name !== "class" && name !== "style") element.removeAttribute(name);
+    }
+    if (element.tagName.toLowerCase() === "svg" || (element as HTMLElement).style?.height) {
+      element.replaceChildren();
+      return;
+    }
+    for (const child of [...element.children]) strip(child);
+    if (element !== copy && element.getAttribute("class") === "contents") {
+      element.replaceWith(...element.childNodes);
+    }
+  };
+  strip(copy);
+  return copy.outerHTML;
+}

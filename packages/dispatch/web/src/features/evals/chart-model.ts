@@ -82,8 +82,12 @@ export interface ChartSeries {
   readonly headline: readonly string[];
   /** The window's own figures. */
   readonly window: ChartPoint;
-  /** Every day of the window, oldest first, a day with no row of the series included. */
+  /** Every day of the window, oldest first, a day with no row of the series included; none for a
+   *  series read without its days (`chartSeries`'s `days`). */
   readonly points: readonly ChartPoint[];
+  /** Whether the compare range holds no value of the series at any day the chart draws, for a
+   *  series read without its days, whose `points` cannot say it; absent, its points say it. */
+  readonly compareEmpty?: boolean;
   /** "no data before <day>" for a window that starts before the series' first input day, and
    *  "its input has not begun" for a series with none (spec R18); null otherwise. */
   readonly dataNote: string | null;
@@ -251,11 +255,16 @@ export interface SeriesContext {
 /** A series of an eval read as a chart draws it. Each day of the window is a point, a day with no
  *  row of the series reading "no data"; the compare range's days are drawn at the same offset from
  *  the window's first day (plan D6), its days past the window's length left out; a day the window
- *  ends inside is judged by no target, as the measures panel judged it. */
+ *  ends inside is judged by no target, as the measures panel judged it. With `days` off, the
+ *  series is read without its days: its window's figures and its notes as with them, no point,
+ *  and whether its compare range holds a value at any day (`compareEmpty`), which is all a chart
+ *  holding its marks back draws of it (an Evals tab section's box, `sectionBoxes.tsx`), at a
+ *  fraction of the work. */
 export function chartSeries(
   values: EvalSeriesValues,
   spec: SeriesSpec,
-  context: SeriesContext
+  context: SeriesContext,
+  days = true
 ): ChartSeries {
   const ids = spec.statistics.map((statistic) => statistic.id);
   const write = (id: string) => writerOf(values.unit, id);
@@ -301,33 +310,42 @@ export function chartSeries(
     note: string | null
   ) => Object.fromEntries(ids.map((id) => [id, drawn(stats, id, judge, note)]));
 
-  const days = daysOf(context.window);
-  const byDay = new Map((values.days ?? []).map((point) => [point.day, point.statistics]));
+  const windowDays = daysOf(context.window);
   const comparing = context.compare !== null && values.compare_days !== null;
   const compareDays = context.compare === null ? [] : daysOf(context.compare);
   const compareByDay = new Map(
     (values.compare_days ?? []).map((point) => [point.day, point.statistics])
   );
-  const points = days.map((day, index): ChartPoint => {
-    const partial = Date.parse(`${day}T00:00:00Z`) + DAY_MS > context.nowMs;
-    const own = statisticsOf(
-      byDay.get(day),
-      partial ? null : { span: "day", target: context.target },
-      partial ? "so far" : null
-    );
-    const compareDay = compareDays[index];
-    const compare = comparing
-      ? statisticsOf(compareDay === undefined ? null : compareByDay.get(compareDay), null, null)
-      : null;
-    return {
-      x: day,
-      label: day,
-      partial,
-      values: own,
-      compare,
-      change: compare === null ? null : changes(own, compare),
-    };
-  });
+  const byDay = days
+    ? new Map((values.days ?? []).map((point) => [point.day, point.statistics]))
+    : null;
+  const points =
+    byDay === null
+      ? []
+      : windowDays.map((day, index): ChartPoint => {
+          const partial = Date.parse(`${day}T00:00:00Z`) + DAY_MS > context.nowMs;
+          const own = statisticsOf(
+            byDay.get(day),
+            partial ? null : { span: "day", target: context.target },
+            partial ? "so far" : null
+          );
+          const compareDay = compareDays[index];
+          const compare = comparing
+            ? statisticsOf(
+                compareDay === undefined ? null : compareByDay.get(compareDay),
+                null,
+                null
+              )
+            : null;
+          return {
+            x: day,
+            label: day,
+            partial,
+            values: own,
+            compare,
+            change: compare === null ? null : changes(own, compare),
+          };
+        });
 
   const windowValues = statisticsOf(
     values.window,
@@ -370,6 +388,19 @@ export function chartSeries(
       change: windowChange,
     },
     points,
+    // What the points would say of the compare range: no value of any statistic at any of the
+    // window's days, each the compare range's day at the same offset.
+    ...(byDay === null
+      ? {
+          compareEmpty:
+            !comparing ||
+            windowDays.every((_, index) => {
+              const compareDay = compareDays[index];
+              const stats = compareDay === undefined ? undefined : compareByDay.get(compareDay);
+              return ids.every((id) => (stats?.[id] ?? null) === null);
+            }),
+        }
+      : {}),
     dataNote: dataNoteOf(values.data_since, context.window),
     repositoryNote:
       values.via_repository > 0 ? `${values.via_repository} by default repository` : null,
@@ -393,13 +424,14 @@ export interface ChartHead {
 
 /** A section's chart of `item`, one eval of `answer`, a day at a time: each of `series` the eval
  *  holds, judged by its verdict, over the answer's window and compare range; null where it holds
- *  none of them. */
+ *  none of them. With `days` off, each series is read without its days (`chartSeries`). */
 export function dayChartModel(
   answer: EvalRanges,
   item: EvalListItem,
   head: ChartHead,
   series: readonly ChartSeriesSpec[],
-  nowMs: number
+  nowMs: number,
+  days = true
 ): ChartModel | null {
   const context = {
     compare: answer.compare,
@@ -409,7 +441,7 @@ export function dayChartModel(
   };
   const drawn = series.flatMap(({ name, spec }) => {
     const values = item.series?.find((candidate) => candidate.series === name);
-    return values === undefined ? [] : [chartSeries(values, spec, context)];
+    return values === undefined ? [] : [chartSeries(values, spec, context, days)];
   });
   if (drawn.length === 0) return null;
   return {
@@ -482,11 +514,13 @@ function everySeriesSpec(values: EvalSeriesValues, judged: readonly string[]): S
 /** A chart of `item`, an eval no section draws by name (a logged eval, or a computed one a later
  *  catalogue adds; plan D7), a day at a time: each listed series in the order the read answers
  *  them, the primary first, as a line of its leading statistic, judged by the eval's verdict, over
- *  the answer's window and compare range; null where it lists none. */
+ *  the answer's window and compare range; null where it lists none. With `days` off, each series
+ *  is read without its days (`chartSeries`). */
 export function everyEvalModel(
   answer: EvalRanges,
   item: EvalListItem,
-  nowMs: number
+  nowMs: number,
+  days = true
 ): ChartModel | null {
   const judges = (item.verdict?.judges ?? []).map(({ judge }) => judge);
   const series = (item.series ?? [])
@@ -503,7 +537,8 @@ export function everyEvalModel(
     item,
     { kind: "line", name: item.definition.slug, title: evalName(item) },
     series,
-    nowMs
+    nowMs,
+    days
   );
 }
 
@@ -516,10 +551,11 @@ export interface Category {
 /**
  * A section's chart of `item` with one place per category over the whole window, each category one
  * series of the eval (a Legion role's bar), its window figures, compare values and changes as that
- * series states them (`chartSeries`'s window point), each statistic of `spec`. The chart draws them
- * as one series named `series`, whose places are named by the eval's series (`data-x`); what the
- * categories' series say of their input and of the rows counted by default repository is the
- * first's they share. Null where the eval holds none of the categories.
+ * series states them (`chartSeries`'s window point), each statistic of `spec`, which each series
+ * is read for without its days. The chart draws them as one series named `series`, whose places
+ * are named by the eval's series (`data-x`); what the categories' series say of their input and of
+ * the rows counted by default repository is the first's they share. Null where the eval holds
+ * none of the categories.
  */
 export function categoryChartModel(
   answer: EvalRanges,
@@ -533,7 +569,7 @@ export function categoryChartModel(
   const drawn = categories.flatMap(({ name, label }) => {
     const values = item.series?.find((candidate) => candidate.series === name);
     if (values === undefined) return [];
-    const one = chartSeries(values, spec, context);
+    const one = chartSeries(values, spec, context, false);
     return [{ one, point: { ...one.window, x: name, label } }];
   });
   const first = drawn[0]?.one;
@@ -546,11 +582,16 @@ export function categoryChartModel(
     name: head.name,
     series: [
       {
-        ...first,
+        dataNote: first.dataNote,
         headline: [],
         label: head.title,
         name: head.series,
+        noun: first.noun,
         points: drawn.map(({ point }) => point),
+        repositoryNote: first.repositoryNote,
+        statistics: first.statistics,
+        target: first.target,
+        unit: first.unit,
         window: {
           change: null,
           compare: null,

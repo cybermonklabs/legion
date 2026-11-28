@@ -6,8 +6,9 @@ import userEvent from "@testing-library/user-event";
 import { evalItem, evalSeries, evalsView, WINDOW } from "../../__tests__/evals-fixture";
 import { api } from "../../api/client";
 import type { EvalListItem } from "../../api/types";
-import { DEPLOY_CHARTS, DeploysSection } from "./DeploysSection";
+import { DeploysSection } from "./DeploysSection";
 import { NARROWED_EVALS } from "./narrowing";
+import { DEPLOY_CHARTS } from "./sectionCharts";
 import type { EvalsViewState } from "./useEvalsViews";
 
 // The Deploys and lead time section's rows (dispatch://INFRA-2918/artifact/plan-md, T12), over a

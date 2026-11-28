@@ -3,26 +3,16 @@ import { lazy, memo, type ReactNode, Suspense, useMemo, useState } from "react";
 
 import { type EvalKind, evalDetailQuery } from "../../api/queries";
 import type { EvalListItem, EvalListResponse } from "../../api/types";
-import { DisclosureToggle } from "../../components/DisclosureToggle";
 import { QueryError } from "../../components/QueryError";
-import {
-  borderDefault,
-  surfaceBg,
-  textMutedOnCanvas,
-  textMutedOnSurface,
-} from "../../theme/classes";
-import { targetLabel } from "../delivery/lib/target";
-import { CI_CHARTS } from "./CiHealth";
-import { evalName, everyEvalModel, targetOf } from "./chart-model";
+import { evalName, everyEvalModel } from "./chart-model";
 import { PerDayLine } from "./chart-renderers";
 import { declaredCharts } from "./charts/kind";
-import { DEPLOY_CHARTS } from "./DeploysSection";
 import { EvalChart } from "./EvalChart";
 import { EvalTitle } from "./EvalPanel";
-import { LEGION_CHARTS } from "./LegionSection";
 import { isLogged } from "./logged";
+import { EvalFacts, NoData, RowsToggle, SectionNoData, TILE, TileGrid } from "./sectionBoxes";
+import { type HeldEval, loggedEvals, unnamedEvals } from "./sectionCharts";
 import { useChartsDrawn } from "./sectionDraw";
-import { TARGET_CARDS } from "./TargetCards";
 import type { EvalsScope, EvalsViewState } from "./useEvalsViews";
 
 // What a box draws only once its eval declares charts and its section draws them, or once the
@@ -35,23 +25,6 @@ const EvalRows = lazy(() => import("./EvalRows").then((module) => ({ default: mo
 
 /** How many of a logged eval's rows its box lists a page. */
 const LOGGED_ROWS = 10;
-
-/** The evals each kind's section draws by name: its own charts, and the target cards of its kind.
- *  No section draws an experiment by name; the Logged section draws every one. */
-const NAMED: Readonly<Record<EvalKind, ReadonlySet<string>>> = {
-  ci: new Set(CI_CHARTS.map((chart) => chart.slug)),
-  delivery: new Set(
-    [...TARGET_CARDS.filter((card) => card.kind === "delivery"), ...DEPLOY_CHARTS].map(
-      (chart) => chart.slug
-    )
-  ),
-  experiment: new Set(),
-  legion: new Set(
-    [...TARGET_CARDS.filter((card) => card.kind === "legion"), ...LEGION_CHARTS].map(
-      (chart) => chart.slug
-    )
-  ),
-};
 
 /** What draws one eval's box. */
 interface EvalBoxProps {
@@ -76,7 +49,7 @@ interface EvalBoxProps {
  * lands. Of its view's answer it reads the window and the compare range alone (`EvalBox`).
  */
 function EvalBoxOf({ answer, item, landed, rows, scope }: EvalBoxProps): ReactNode {
-  const { slug, unit, version } = item.definition;
+  const { slug, version } = item.definition;
   const declares = item.declared_charts > 0;
   const drawn = useChartsDrawn();
   const detail = useQuery({
@@ -90,26 +63,16 @@ function EvalBoxOf({ answer, item, landed, rows, scope }: EvalBoxProps): ReactNo
     () => everyEvalModel({ compare, window }, item, Date.now()),
     [compare, item, window]
   );
-  const target = useMemo(() => targetOf(item.verdict), [item.verdict]);
   const name = evalName(item);
   // The eval's per-day line, or "no data" where it lists no series.
   const line =
     model === null ? (
-      <>
-        <span className={`text-xs ${textMutedOnSurface}`}>
-          <EvalTitle slug={slug} title={name} />
-        </span>
-        <p className={`text-sm ${textMutedOnSurface}`}>no data</p>
-      </>
+      <NoData title={<EvalTitle slug={slug} title={name} />} />
     ) : (
       <EvalChart model={model} opensPanel={slug} renderer={PerDayLine} />
     );
   return (
-    <article
-      aria-label={name}
-      className={`flex min-w-0 flex-col gap-1 rounded border px-2.5 py-2 ${surfaceBg} ${borderDefault}`}
-      data-eval={slug}
-    >
+    <article aria-label={name} className={TILE} data-eval={slug}>
       {declares && declaredCharts(detail.data).length > 0 ? (
         // The line stands while the declared charts' code loads.
         <Suspense fallback={line}>
@@ -125,17 +88,9 @@ function EvalBoxOf({ answer, item, landed, rows, scope }: EvalBoxProps): ReactNo
           onRetry={() => void detail.refetch()}
         />
       ) : null}
-      <div className={`text-[11px] ${textMutedOnSurface}`} data-eval-facts>
-        {`${unit === "" ? "" : `in ${unit} \u00b7 `}${target === null ? "no target" : `target ${targetLabel(target)}`}`}
-      </div>
+      <EvalFacts item={item} />
       {rows ? (
-        <div className="flex min-w-0 flex-col gap-1" data-eval-rows={slug}>
-          <DisclosureToggle
-            expanded={rowsOpen}
-            label="Rows"
-            onToggle={() => setRowsOpen(!rowsOpen)}
-            textClassName={textMutedOnSurface}
-          />
+        <RowsToggle expanded={rowsOpen} onToggle={() => setRowsOpen(!rowsOpen)} slug={slug}>
           {rowsOpen ? (
             <Suspense fallback={null}>
               <EvalRows
@@ -147,7 +102,7 @@ function EvalBoxOf({ answer, item, landed, rows, scope }: EvalBoxProps): ReactNo
               />
             </Suspense>
           ) : null}
-        </div>
+        </RowsToggle>
       ) : null}
     </article>
   );
@@ -177,33 +132,31 @@ function EvalBoxes({
   rows,
   scope,
 }: {
-  drawn: readonly { answer: EvalListResponse; item: EvalListItem }[];
+  drawn: readonly HeldEval[];
   landed: boolean;
   rows: boolean;
   scope: EvalsScope;
 }): ReactNode {
   return (
-    <div className="@container">
-      <div className="grid grid-cols-1 gap-2 @min-[42rem]:grid-cols-2">
-        {drawn.map(({ answer, item }) => (
-          <EvalBox
-            answer={answer}
-            item={item}
-            key={item.id}
-            landed={landed && item.declared_charts > 0}
-            rows={rows}
-            scope={scope}
-          />
-        ))}
-      </div>
-    </div>
+    <TileGrid>
+      {drawn.map(({ answer, item }) => (
+        <EvalBox
+          answer={answer}
+          item={item}
+          key={item.id}
+          landed={landed && item.declared_charts > 0}
+          rows={rows}
+          scope={scope}
+        />
+      ))}
+    </TileGrid>
   );
 }
 
 /**
  * The computed evals of `kind`'s view that no section draws by name, such as one a later
- * catalogue adds (plan D7, spec R19), drawn at the end of that kind's section, each as the Logged
- * section draws an eval but for its rows, which its panel holds.
+ * catalogue adds (plan D7, spec R19), drawn at the end of that kind's section (`unnamedEvals`),
+ * each as the Logged section draws an eval but for its rows, which its panel holds.
  */
 export function UnnamedEvals({
   kind,
@@ -214,12 +167,7 @@ export function UnnamedEvals({
   scope: EvalsScope;
   views: readonly EvalsViewState[];
 }): ReactNode {
-  const view = views.find((candidate) => candidate.kind === kind);
-  const answer = view?.answer;
-  if (view === undefined || answer === undefined) return null;
-  const drawn = view.items.flatMap((item) =>
-    isLogged(item) || NAMED[kind].has(item.definition.slug) ? [] : [{ answer, item }]
-  );
+  const drawn = unnamedEvals(kind, views);
   // The kind's view has landed its first page, so its boxes read their declared charts now.
   return drawn.length === 0 ? null : <EvalBoxes drawn={drawn} landed rows={false} scope={scope} />;
 }
@@ -227,11 +175,11 @@ export function UnnamedEvals({
 /**
  * The Logged section, last on the tab, after the merge timeline (plan D7; spec R2, R19): every
  * eval its views keep (`keepLogged`), whatever its kind, in the order the list read answers them,
- * by slug, each with its per-day line, its table and its rows, the rows closed until the reader
- * opens them, so an eval an agent or a job logs shows with no code of its own. Each view's evals
- * draw as that view lands, and an eval that declares charts reads them once every view has landed
- * or been refused: the first paint reads no eval's detail. "no data" once every view has answered
- * and none holds such an eval.
+ * by slug (`loggedEvals`), each with its per-day line, its table and its rows, the rows closed
+ * until the reader opens them, so an eval an agent or a job logs shows with no code of its own.
+ * Each view's evals draw as that view lands, and an eval that declares charts reads them once
+ * every view has landed or been refused: the first paint reads no eval's detail. "no data" once
+ * every view has answered and none holds such an eval.
  */
 export function LoggedEvals({
   scope,
@@ -240,21 +188,8 @@ export function LoggedEvals({
   scope: EvalsScope;
   views: readonly EvalsViewState[];
 }): ReactNode {
-  const drawn = views
-    .flatMap(({ answer, items }) =>
-      answer === undefined ? [] : items.map((item) => ({ answer, item }))
-    )
-    // The list read orders a project's evals by slug, byte by byte (collate "C").
-    .sort((a, b) =>
-      a.item.definition.slug < b.item.definition.slug
-        ? -1
-        : a.item.definition.slug > b.item.definition.slug
-          ? 1
-          : 0
-    );
+  const drawn = loggedEvals(views);
   const landed = views.every((view) => view.status !== "subscribed");
   if (drawn.length > 0) return <EvalBoxes drawn={drawn} landed={landed} rows scope={scope} />;
-  return views.every((view) => view.status === "painted") ? (
-    <p className={`text-sm ${textMutedOnCanvas}`}>no data</p>
-  ) : null;
+  return views.every((view) => view.status === "painted") ? <SectionNoData /> : null;
 }

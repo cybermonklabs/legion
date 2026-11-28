@@ -306,10 +306,12 @@ export function EvalChart({
   const compare = compareRange !== null && !hidden;
   const compareEmpty =
     compare &&
-    model.series.every((series) =>
-      series.points.every((point) =>
-        Object.values(point.compare ?? {}).every((value) => value.value === null)
-      )
+    model.series.every(
+      (series) =>
+        series.compareEmpty ??
+        series.points.every((point) =>
+          Object.values(point.compare ?? {}).every((value) => value.value === null)
+        )
     );
   return (
     <figure

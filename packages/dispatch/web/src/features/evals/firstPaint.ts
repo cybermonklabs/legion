@@ -16,8 +16,9 @@ function firstPaintQueries(project: string, search: URLSearchParams, now: number
 }
 
 /** A route's hold of the views it opened for the tab: the observers of the views the tab's first
- *  render opens (`views`), until the tab has mounted, and each job list's (`jobLists`), until that
- *  list observes its view, which it does only once the CI evals view has answered. */
+ *  render opens (`views`), until the tab has mounted, and each job list's (`jobLists`), until the
+ *  list the CI section draws observes its view, which it does only once the section draws: the
+ *  section's box (`SectionBox`) observes the view too, but gives way to the list it draws. */
 interface Hold {
   readonly views: (() => void)[];
   readonly jobLists: Map<JobListId, () => void>;
@@ -38,8 +39,9 @@ function letGo(stops: (() => void)[]): void {
  * navigation, and the job lists' after the CI evals view's frame was drawn). Each is held by an
  * observer of its own: the views of the tab's first render until the tab has mounted
  * (`releaseFirstPaint`), whose own observers then hold the views it opened, so a view the tab
- * does not open after all is unsubscribed with the hold; each job list's until that list has
- * mounted (`releaseJobList`), or until the tab draws no CI section (`releaseJobLists`); and every
+ * does not open after all is unsubscribed with the hold; each job list's until the list the CI
+ * section draws has mounted (`releaseJobList`), so no view is dropped as the section's box gives
+ * way to it, or until the tab draws no CI section (`releaseJobLists`); and every
  * one until the returned release, which the route calls as it leaves. Where one of the views of the
  * tab's first render is observed already, the tab is mounted, and nothing is held.
  *

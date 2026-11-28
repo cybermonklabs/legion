@@ -1,17 +1,16 @@
 // What the Evals tab's sections but the target cards draw of their views, in a module of its own:
 // the tab loads it only once it has committed its first render (`LaterSection`, EvalsTab.tsx), so
-// the code the route loads and runs before the target cards draw is the cards' and the tab's frame
-// alone (dispatch://INFRA-2918, T33).
+// the code the route loads and runs before the target cards draw is the cards', the tab's frame
+// and each other section's box (`sectionBoxes.tsx`), which this module's sections draw into at
+// the same size (dispatch://INFRA-2918, T33).
 import type { ReactNode } from "react";
 
 import { CiHealth } from "./CiHealth";
 import { DeploysSection } from "./DeploysSection";
 import { LoggedEvals, UnnamedEvals } from "./EveryEval";
 import { LegionSection } from "./LegionSection";
+import type { LaterSectionId } from "./sectionCharts";
 import type { EvalsScope, EvalsViewState } from "./useEvalsViews";
-
-/** The sections this module draws. */
-export type LaterSectionId = "legion" | "ci" | "deploys" | "logged";
 
 /** What section `id` draws of its views: its own charts and lists, then, for a kind's section,
  *  the computed evals of that kind it does not draw by name; the Logged section, every logged

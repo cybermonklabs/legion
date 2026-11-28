@@ -5,6 +5,7 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
 import { deliverySettings } from "../../__tests__/delivery-settings";
+import { laidOut } from "../../__tests__/evals-fixture";
 import { installIntersectionObserver } from "../../__tests__/intersection-observer";
 import {
   errorFrame,
@@ -843,8 +844,12 @@ const stateRows: [string, () => Promise<void>][] = [
       });
       const socket = await openSocket();
       const sub = await answerView(socket, "delivery", answer([deploys(1)]));
+      // The cards above answer too, so the section draws, and its chart's title opens the panel.
+      await answerView(socket, "legion");
       await user.click(
-        within(region("Deploys and lead time")).getByRole("button", { name: "Deploy frequency" })
+        await within(region("Deploys and lead time")).findByRole("button", {
+          name: "Deploy frequency",
+        })
       );
       // The panel's code loads as it first opens (`EvalPanelDialog`).
       const panel = await screen.findByRole("dialog", { name: "deploy-frequency" });
@@ -1549,15 +1554,6 @@ async function answerCharted(socket: FakeLiveSocket, kinds: readonly EvalKind[])
   for (const kind of kinds) await answerView(socket, kind, bodies[kind]);
 }
 
-/** A section's markup with its charts' marks taken out and whether it has drawn them: what it
- *  lays out, which its box and its drawing share. */
-function laidOut(section: Element): string {
-  const copy = section.cloneNode(true) as Element;
-  copy.removeAttribute("data-drawn");
-  for (const chart of copy.querySelectorAll("svg")) chart.replaceChildren();
-  return copy.outerHTML;
-}
-
 /** Whether every chart of a section draws its marks, none does, or some do. */
 function charts(section: Element): "drawn" | "frames" | "some" {
   const all = [...section.querySelectorAll("svg")];
@@ -1568,7 +1564,7 @@ function charts(section: Element): "drawn" | "frames" | "some" {
 
 const marked = (name: string) => performance.getEntriesByName(name, "mark").length;
 
-test("a section below the first screen shows its box at its drawn size, then draws its charts in the page's idle time in page order; one in it draws at once", async () => {
+test("a section below the first screen shows its box at its drawn size, then draws its charts in the page's idle time in page order; one in it draws at once, once its code is in", async () => {
   placeSections({ cards: 0, ci: 1000, deploys: 1400, legion: 400, logged: 2200, timeline: 1800 });
   const idle = holdIdleCallbacks();
   renderTab();
@@ -1578,36 +1574,47 @@ test("a section below the first screen shows its box at its drawn size, then dra
   const ci = region("CI health");
   await waitFor(() => expect(marked("dispatch:evals-section-box:ci")).toBe(1));
 
-  // The first screen: the cards and the Legion measures draw their charts at once.
+  // The first screen: the cards draw their charts at once, and the Legion measures as soon as
+  // their code is in.
+  await waitFor(() => expect(region("Legion measures")).toHaveAttribute("data-drawn", "true"));
   for (const name of ["Target cards", "Legion measures"]) {
     expect(region(name)).toHaveAttribute("data-drawn", "true");
     expect(charts(region(name))).toBe("drawn");
   }
   expect(marked("dispatch:evals-section:cards")).toBe(1);
   expect(marked("dispatch:evals-section:legion")).toBe(1);
-  // Below it: the CI section's header, its numbers and its job lists, each chart's frame empty.
+  // Below it, the CI section's box: its header, its numbers and its job lists' headings and
+  // words, each chart's frame empty, and no job list drawn yet.
   expect(ci).toHaveAttribute("data-state", "painted");
   expect(ci).toHaveAttribute("data-drawn", "false");
   expect(charts(ci)).toBe("frames");
   expect(ci.querySelector('[data-window-statistic="median"]')?.textContent).toBe("12m");
-  expect(ci.querySelectorAll("[data-job-list]")).toHaveLength(2);
+  expect(ci.querySelectorAll("h3")).toHaveLength(2);
+  expect(ci.querySelectorAll("[data-job-list]")).toHaveLength(0);
   expect(marked("dispatch:evals-section:ci")).toBe(0);
   const box = laidOut(ci);
   const deploys = region("Deploys and lead time");
   expect(deploys).toHaveAttribute("data-drawn", "false");
 
-  // The page's idle time draws one section a callback, in the order of the page.
+  // The page's idle time draws one section a callback, in the order of the page, each into its
+  // box at its size.
+  await waitFor(() => expect(idle.held()).toBe(1));
   idle.run();
   expect(ci).toHaveAttribute("data-drawn", "true");
   expect(charts(ci)).toBe("drawn");
+  expect(ci.querySelectorAll("[data-job-list]")).toHaveLength(2);
   expect(marked("dispatch:evals-section:ci")).toBe(1);
   expect(laidOut(ci)).toBe(box);
   expect(deploys).toHaveAttribute("data-drawn", "false");
+  const deploysBox = laidOut(deploys);
   idle.run();
   expect(deploys).toHaveAttribute("data-drawn", "true");
   expect(charts(deploys)).toBe("drawn");
+  expect(laidOut(deploys)).toBe(deploysBox);
+  const loggedBox = laidOut(region("Logged"));
   idle.run();
   expect(region("Logged")).toHaveAttribute("data-drawn", "true");
+  expect(laidOut(region("Logged"))).toBe(loggedBox);
   expect(idle.held()).toBe(0);
 });
 

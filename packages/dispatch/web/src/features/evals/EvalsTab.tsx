@@ -17,7 +17,9 @@ import { type EvalsUrlState, useEvalsUrlState } from "./evals-url";
 import { releaseFirstPaint, releaseJobLists } from "./firstPaint";
 import type * as Later from "./laterSections";
 import { keepLogged } from "./logged";
-import { SectionDrawing, useHoldBox } from "./sectionDraw";
+import { SectionBox } from "./sectionBoxes";
+import type { LaterSectionId } from "./sectionCharts";
+import { SectionDrawing, useChartsDrawn, useHoldDraw } from "./sectionDraw";
 import { TargetCards } from "./TargetCards";
 import { TimelineSection } from "./TimelineSection";
 import { narrowingQuery, useSettledSearch, useTimelineUrlState } from "./timeline-url";
@@ -174,26 +176,35 @@ function LiveHeader({
 /** The code of every section but the target cards (`laterSections.tsx`). */
 type LaterSections = typeof Later;
 let loadingLaterSections: Promise<LaterSections> | undefined;
+/** That code, once it has loaded, so a section mounted after draws from it at once. */
+let loadedLaterSections: LaterSections | undefined;
 
 /** Loads the code of every section but the target cards, once: a load that fails is tried again
  *  by the next section that asks. */
 function loadLaterSections(): Promise<LaterSections> {
-  loadingLaterSections ??= import("./laterSections").catch((error: unknown) => {
-    loadingLaterSections = undefined;
-    throw error;
-  });
+  loadingLaterSections ??= import("./laterSections").then(
+    (loaded) => {
+      loadedLaterSections = loaded;
+      return loaded;
+    },
+    (error: unknown) => {
+      loadingLaterSections = undefined;
+      throw error;
+    }
+  );
   return loadingLaterSections;
 }
 
 /**
- * What a section but the target cards draws of its views (`LaterSectionContent`), from code the
- * tab loads only once it has committed its first render, the target cards' among it: before the
- * cards draw, the route loads and runs the cards' code and the tab's frame alone
- * (dispatch://INFRA-2918, T33). Until its code is in, the section holds its box back
- * (`useHoldBox`), so it shows its header and its box only at the size it draws at. The code comes
- * in through a state update, not `lazy()`: React commits a Suspense boundary's retry no sooner
- * than 300 ms after the last fallback it showed, which would hold each of these boxes back that
- * long. A load that fails is thrown from here, as `lazy()` throws it.
+ * What a section but the target cards draws of its views: its box (`SectionBox`), from the tab's
+ * own code, until both its code, which the tab loads only once it has committed its first render,
+ * the target cards' among it, and the plan have drawn it; then what that code draws
+ * (`LaterSectionContent`), into the box at its size (dispatch://INFRA-2918, T33). So each such
+ * section shows its header and its box as soon as its views answer, whether its code has loaded
+ * or not, and draws its charts, and runs that code, only when the plan draws it: the plan draws
+ * it only once its code is in (`useHoldDraw`). The code comes in through a state update, not
+ * `lazy()`: React commits a Suspense boundary's retry no sooner than 300 ms after the last
+ * fallback it showed. A load that fails is thrown from here, as `lazy()` throws it.
  */
 function LaterSection({
   id,
@@ -201,15 +212,17 @@ function LaterSection({
   scope,
   views,
 }: {
-  id: Later.LaterSectionId;
+  id: LaterSectionId;
   project: string;
   scope: EvalsScope;
   views: readonly EvalsViewState[];
 }): ReactNode {
-  const [code, setCode] = useState<LaterSections>();
+  const [code, setCode] = useState(loadedLaterSections);
   const [failure, setFailure] = useState<{ error: unknown }>();
-  useHoldBox(code === undefined);
+  const drawn = useChartsDrawn();
+  useHoldDraw(code === undefined);
   useEffect(() => {
+    if (code !== undefined) return;
     let mounted = true;
     void loadLaterSections().then(
       (loaded) => {
@@ -222,15 +235,18 @@ function LaterSection({
     return () => {
       mounted = false;
     };
-  }, []);
+  }, [code]);
   if (failure !== undefined) throw failure.error;
-  if (code === undefined) return null;
-  return <code.LaterSectionContent id={id} project={project} scope={scope} views={views} />;
+  return code !== undefined && drawn ? (
+    <code.LaterSectionContent id={id} project={project} scope={scope} views={views} />
+  ) : (
+    <SectionBox id={id} project={project} scope={scope} views={views} />
+  );
 }
 
 /** What a section draws of its views: the target cards their cards, naming the brushed days they
- *  read while the merge timeline's brush is set (`days`); every other section what its code,
- *  loaded after the cards', draws (`LaterSection`). */
+ *  read while the merge timeline's brush is set (`days`); every other section its box, then what
+ *  its code, loaded after the cards', draws (`LaterSection`). */
 function drawSection(
   id: Exclude<Section["id"], "timeline">,
   project: string,
@@ -270,9 +286,9 @@ function drawSection(
  * server of the release before (`useUnservedViews`), each section says so, and the rest of the
  * app works. Its sections draw by one plan (`SectionDrawing`): those in the first screen draw
  * their charts in the first paint, each other one its header and a box of its drawn size, and
- * its charts after (INFRA-979's ruling (A) on where the first paint ends). The code of every
- * section but the target cards loads once the tab has committed its first render
- * (`LaterSection`).
+ * its charts after (INFRA-979's ruling (A) on where the first paint ends). Each section but the
+ * target cards shows that box from the tab's own code (`SectionBox`); its own code loads once the
+ * tab has committed its first render, and draws it when the plan does (`LaterSection`).
  *
  * The compare range a preset's default names moves at each UTC midnight the tab stays open past,
  * with the window the server moves (`useEvalsScope`).

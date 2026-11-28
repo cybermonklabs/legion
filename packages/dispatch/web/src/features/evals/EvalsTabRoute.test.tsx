@@ -186,11 +186,12 @@ test("the tab takes the route's views over once its code loads, and the route's 
   expect(socket.subscribes()).toHaveLength(7);
   expect(socket.unsubscribes()).toHaveLength(0);
 
-  // The CI evals view answers: the job lists take their views over, and the route's hold of them
-  // goes, with no subscribe and no unsubscribe.
+  // The CI evals view answers: the CI section's box reads its job lists' views, which the route
+  // opened and holds until the lists the section draws take them over, with no subscribe and no
+  // unsubscribe.
   const ci = evalsSubscribe(socket, "ci");
   act(() => socket.receive(snapshotFrame(ci?.sub ?? "none", evalsAnswer([]))));
-  await waitFor(() => expect(document.querySelectorAll("[data-job-list]")).toHaveLength(2));
+  await waitFor(() => expect(document.querySelectorAll('[data-section="ci"] h3')).toHaveLength(2));
   expect(socket.subscribes()).toHaveLength(7);
   expect(socket.unsubscribes()).toHaveLength(0);
 
@@ -279,13 +280,13 @@ test("the route's views take the head's subscriptions over: nothing is subscribe
   await waitFor(() =>
     expect(document.querySelector('[data-section="ci"]')).toHaveAttribute("data-state", "painted")
   );
-  await waitFor(() => expect(document.querySelectorAll("[data-job-list]")).toHaveLength(2));
+  await waitFor(() => expect(document.querySelectorAll('[data-section="ci"] h3')).toHaveLength(2));
   expect(sockets.sockets).toHaveLength(1);
   expect(head.subscribes()).toHaveLength(7);
   expect(head.unsubscribes()).toHaveLength(0);
 });
 
-test("with the first paint's views answered before the tab's code loads, the target cards draw in the tab's first commit, and each other section's code loads, and its box shows, only after", async () => {
+test("with the first paint's views answered before the tab's code loads, the target cards and every other section's box show in the tab's first commit, and each other section draws only after", async () => {
   stubReads(
     Promise.withResolvers<LegionSetting | null>().promise,
     Promise.resolve(deliverySettings("ACME"))
@@ -298,11 +299,19 @@ test("with the first paint's views answered before the tab's code loads, the tar
     act(() => socket.receive(snapshotFrame(frame.sub, emptyAnswer(frame))));
   }
 
-  const marks: string[] = [];
+  // Each mark the page sets, with whether each section below the cards had drawn then.
+  const later = ["legion", "ci", "deploys", "logged"];
+  const marks: { name: string; drawn: (string | null)[] }[] = [];
   const mark = performance.mark.bind(performance);
   spies.push(
     spyOn(performance, "mark").mockImplementation((name, options) => {
-      marks.push(name);
+      marks.push({
+        drawn: later.map(
+          (id) =>
+            document.querySelector(`[data-section="${id}"]`)?.getAttribute("data-drawn") ?? null
+        ),
+        name,
+      });
       return mark(name, options);
     })
   );
@@ -310,11 +319,22 @@ test("with the first paint's views answered before the tab's code loads, the tar
     page.resolve({ default: () => <EvalsTab project="ACME" /> });
     await page.promise;
   });
-  const later = ["legion", "ci", "deploys", "logged"].map(
-    (id) => `dispatch:evals-section-box:${id}`
+  const at = (name: string) => marks.findIndex((one) => one.name === name);
+  await waitFor(() =>
+    expect(marks.map((one) => one.name)).toEqual(
+      expect.arrayContaining(later.map((id) => `dispatch:evals-section:${id}`))
+    )
   );
-  await waitFor(() => expect(marks).toEqual(expect.arrayContaining(later)));
-  const cards = marks.indexOf("dispatch:evals-section:cards");
+  const cards = at("dispatch:evals-section:cards");
   expect(cards).toBeGreaterThan(-1);
-  for (const box of later) expect(marks.indexOf(box), box).toBeGreaterThan(cards);
+  for (const id of later) {
+    // Its box shows in the commit the cards' box shows in, before the cards draw, from the tab's
+    // own code: no section below the cards has drawn then.
+    const box = at(`dispatch:evals-section-box:${id}`);
+    expect(box, id).toBeGreaterThan(-1);
+    expect(box, id).toBeLessThan(cards);
+    expect(marks[box]?.drawn, id).toEqual(later.map(() => "false"));
+    // It draws once its code has loaded, after its box.
+    expect(at(`dispatch:evals-section:${id}`), id).toBeGreaterThan(cards);
+  }
 });

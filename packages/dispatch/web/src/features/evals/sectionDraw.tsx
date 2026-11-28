@@ -2,7 +2,6 @@ import {
   createContext,
   type ReactNode,
   type RefObject,
-  useCallback,
   useContext,
   useLayoutEffect,
   useRef,
@@ -33,11 +32,13 @@ export function useChartsDrawn(): boolean {
   return useContext(ChartsDrawn);
 }
 
-/** Holds a section's box back while something in it still waits for an answer that will change
- *  its size (a CI job list's items view): the hold, given back by the function it returns. */
-type HoldBox = () => () => void;
+/** Holds something of the section around back while a part of it waits: the hold, given back by
+ *  the function it returns. */
+type Hold = () => () => void;
 
-const SectionBoxHold = createContext<HoldBox | null>(null);
+/** The holds on the box of the section around (a CI job list's items view, whose answer sets its
+ *  size) and on its drawing (its code, while it has not loaded). */
+const SectionHolds = createContext<{ readonly box: Hold; readonly draw: Hold } | null>(null);
 
 /**
  * Holds the box of the section around back while `waiting`: the section shows its box, and is
@@ -45,8 +46,19 @@ const SectionBoxHold = createContext<HoldBox | null>(null);
  * (INFRA-979's ruling (A), item 4). Outside a section it holds nothing.
  */
 export function useHoldBox(waiting: boolean): void {
-  const hold = useContext(SectionBoxHold);
-  useLayoutEffect(() => (waiting && hold !== null ? hold() : undefined), [hold, waiting]);
+  const holds = useContext(SectionHolds);
+  useLayoutEffect(() => (waiting && holds !== null ? holds.box() : undefined), [holds, waiting]);
+}
+
+/**
+ * Holds the drawing of the section around back while `waiting`: the section shows its box, at the
+ * size it draws at, but the plan draws its charts only once nothing holds it, as with a section
+ * whose code has not loaded yet (`LaterSection`, EvalsTab.tsx), wherever it lies. Outside a
+ * section it holds nothing.
+ */
+export function useHoldDraw(waiting: boolean): void {
+  const holds = useContext(SectionHolds);
+  useLayoutEffect(() => (waiting && holds !== null ? holds.draw() : undefined), [holds, waiting]);
 }
 
 /** One section of the plan: its element, where it stands, and what draws it. */
@@ -56,7 +68,8 @@ interface PlannedSection {
    *  refused, or none is served. A part that still holds its box back (`useHoldBox`) only grows
    *  it, which moves a section below that lies out of the viewport further out. */
   settled: boolean;
-  /** Whether it shows its box and has not drawn its charts yet. */
+  /** Whether it shows its box, has not drawn its charts yet, and nothing holds its drawing back
+   *  (`useHoldDraw`). */
   waiting: boolean;
   /** Draws its charts. */
   readonly draw: () => void;
@@ -198,15 +211,15 @@ export function SectionDrawing({ children }: { children: ReactNode }): ReactNode
   return <SectionDrawPlan.Provider value={plan}>{children}</SectionDrawPlan.Provider>;
 }
 
-/** What `useSectionDraw` gives a section: whether it draws its charts, and the hold its parts
- *  take on its box (`SectionCharts`). */
+/** What `useSectionDraw` gives a section: whether it draws its charts, and the holds its parts
+ *  take on its box and on its drawing (`SectionCharts`). */
 interface SectionDraw {
   readonly drawn: boolean;
-  readonly hold: HoldBox;
+  readonly holds: { readonly box: Hold; readonly draw: Hold };
 }
 
-/** What a section's parts read of it: whether its charts draw (`useChartsDrawn`), and the hold
- *  they take on its box (`useHoldBox`). */
+/** What a section's parts read of it: whether its charts draw (`useChartsDrawn`), and the holds
+ *  they take on its box (`useHoldBox`) and on its drawing (`useHoldDraw`). */
 export function SectionCharts({
   children,
   draw,
@@ -215,9 +228,9 @@ export function SectionCharts({
   draw: SectionDraw;
 }): ReactNode {
   return (
-    <SectionBoxHold.Provider value={draw.hold}>
+    <SectionHolds.Provider value={draw.holds}>
       <ChartsDrawn.Provider value={draw.drawn}>{children}</ChartsDrawn.Provider>
-    </SectionBoxHold.Provider>
+    </SectionHolds.Provider>
   );
 }
 
@@ -226,9 +239,10 @@ export function SectionCharts({
  * its charts yet (`drawn`, at once outside a plan). Its element (`element`) is `settled` once its
  * views have answered or been refused, or none is served, and it shows its `box` once it is
  * settled and drawn (not hidden) and nothing in it holds the box back (`useHoldBox`); the plan
- * draws its charts from then on. The commit in which it first shows its box is marked `boxMark` on
- * the page's performance timeline, from its layout effect, as `useDrawnMark` marks a drawing; the
- * mark goes once it stops showing it or unmounts.
+ * draws its charts from then on, once nothing in it holds its drawing back (`useHoldDraw`). The
+ * commit in which it first shows its box is marked `boxMark` on the page's performance timeline,
+ * from its layout effect, as `useDrawnMark` marks a drawing; the mark goes once it stops showing
+ * it or unmounts.
  */
 export function useSectionDraw(
   element: RefObject<HTMLElement | null>,
@@ -236,22 +250,27 @@ export function useSectionDraw(
 ): SectionDraw {
   const plan = useContext(SectionDrawPlan);
   const [drawn, setDrawn] = useState(plan === null);
-  const holds = useRef(0);
+  const boxHolds = useRef(0);
+  const drawHolds = useRef(0);
   const [, setReleased] = useState(0);
-  const hold = useCallback<HoldBox>(() => {
-    holds.current += 1;
-    return () => {
-      holds.current -= 1;
-      // The section plans again: a part's own commit runs none of the section's effects.
-      setReleased((released) => released + 1);
-    };
-  }, []);
+  const [holds] = useState(() => {
+    const holding =
+      (count: { current: number }): Hold =>
+      () => {
+        count.current += 1;
+        return () => {
+          count.current -= 1;
+          // The section plans again: a part's own commit runs none of the section's effects.
+          setReleased((released) => released + 1);
+        };
+      };
+    return { box: holding(boxHolds), draw: holding(drawHolds) };
+  });
   const planned = useRef<PlannedSection | null>(null);
   const marked = useRef(false);
   // Every commit: a part's hold, taken in its own layout effect, runs before this one.
   useLayoutEffect(() => {
-    const free = holds.current === 0;
-    const shown = box && free;
+    const shown = box && boxHolds.current === 0;
     if (shown !== marked.current) {
       if (shown) performance.mark(boxMark);
       else performance.clearMarks(boxMark);
@@ -264,7 +283,7 @@ export function useSectionDraw(
       if (entry !== null) plan.remove(entry);
       return;
     }
-    const now = { settled, waiting: shown && !drawn };
+    const now = { settled, waiting: shown && !drawn && drawHolds.current === 0 };
     if (
       entry !== null &&
       entry.element === node &&
@@ -284,5 +303,5 @@ export function useSectionDraw(
     },
     [boxMark, plan]
   );
-  return { drawn, hold };
+  return { drawn, holds };
 }
