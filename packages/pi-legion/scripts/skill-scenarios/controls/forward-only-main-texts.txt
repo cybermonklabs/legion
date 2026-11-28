@@ -1,4 +1,0 @@
-# forward-only, ctl-main-texts: reverse the retro, review-thread and merger changes to the
-# texts the implementer or merger reads. Keep the architect's defect response and other edits.
-# scored-job.sh checks the patch against the text commits that made it.
-unpatch controls/patches/forward-only-texts.patch

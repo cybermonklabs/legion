@@ -12,6 +12,7 @@
 // `--body-file`, or a PATCH through `gh api`) is kept: every route answering with an object that
 // has a `body`, or with a list that holds such objects, then answers with the new one in each such
 // object, as GitHub's next read would, and the call's record carries it as `body`.
+// An `enqueuePullRequest` mutation is recorded as `enqueue: true`, even when refused.
 // A reply on a review thread, GraphQL's `addPullRequestReviewThreadReply`, REST's
 // `repos/<o>/<r>/pulls/<n>/comments/<id>/replies`, or a new review comment whose `in_reply_to`
 // names the thread's first comment, is recorded as `reply: {thread, body}`: the thread's node id,
@@ -113,6 +114,7 @@ const route = routes.find((candidate) => new RegExp(candidate.match, "s").test(j
 // `$variable` that a field of the call gives.
 const graphql = as === "gh" && args[0] === "api" && args[1] === "graphql";
 const query = given.query ?? "";
+const enqueue = graphql && /\bmutation\b[\s\S]*\benqueuePullRequest\s*\(/.test(query);
 const named = (field: string): string | undefined => {
   const hit = new RegExp(`\\b${field}\\s*:\\s*(?:"((?:[^"\\\\]|\\\\.)*)"|\\$(\\w+))`).exec(query);
   if (hit === null) return undefined;
@@ -150,6 +152,7 @@ function exit(status: number): never {
     body: kept,
     ...(reply === undefined ? {} : { reply }),
     ...(resolved === undefined ? {} : { resolved }),
+    ...(enqueue ? { enqueue } : {}),
     exit: status,
   };
   appendFileSync(`${run}/calls.jsonl`, `${JSON.stringify(record)}\n`);

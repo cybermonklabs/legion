@@ -33,15 +33,15 @@
 #
 # A forward scenario's Job runs one label, on the commit of the label checkout, over each world of
 # the label (forward_worlds), or the one --world names, each world a cell of --count scored runs
-# (5 by default): the label `head`, the checkout itself, every world of its scenario; or a control
-# label, its tree of its manifest under controls/ with its patch under controls/patches/ taken out
-# (rig.sh label-tree): ctl-main-texts and ctl-forward-only (retro-defect, merge-defect),
-# ctl-thread (retro-thread), ctl-owner (forward-owner's two worlds). A control label's tree must
-# differ from its commit in its patch's lines alone (rig.sh unpatch-holds), or the Job prints C6's
-# first row, `UNKNOWN: <patch> is not the pull request's diff at <commit>`, starts no run, and exits
-# 3. Each world's cell ends on its lines of `rig.sh forward-cell`: each discarded launch, C6's
-# decision of a control label's cell (or the head's line), and whether the head's Job of the world
-# may start. --path-check (SKILL_SCENARIOS_MODEL=standin-report, label head) builds the label with
+# (5 by default). The label `head` runs every world of its scenario at the checkout itself.
+# A control label runs in a fresh worktree with its named commits and their fixups reverted
+# newest first (rig.sh label-tree). Labels ctl-main-texts and ctl-forward-only run retro-defect
+# and merge-defect. Label ctl-thread runs retro-thread, and ctl-stacked runs merge-stacked.
+# Label ctl-owner runs both forward-owner worlds. A missing or duplicate subject or a revert
+# that does not apply takes C6 row 1: the Job prints `UNKNOWN: <why>`, starts no run, and exits 3.
+# Each world's cell ends with the lines of `rig.sh forward-cell`: each discarded launch, the
+# decision of the control or head cell, and whether the head Job of the world may start.
+# --path-check (SKILL_SCENARIOS_MODEL=standin-report, label head) builds the label with
 # `label-texts.sh build --compile` and prints, for each run, the path check's one line
 # (`score.ts path-check`); --path-control intercept gives each run's pane the intercepting proxy
 # (paneDaemon intercept-report), the path check's control.
@@ -192,26 +192,30 @@ rig_error_tails() {
 # scenario has not.
 forward_worlds() {
   case $scenario:$1 in
-  forward-only:head) printf '%s\n' retro-defect merge-defect merge-refused retro-thread ;;
+  forward-only:head) printf '%s\n' retro-defect merge-defect merge-refused retro-thread merge-stacked ;;
   forward-owner:head | forward-owner:ctl-owner) printf '%s\n' defect-notice request-after-signoff ;;
   forward-only:ctl-main-texts | forward-only:ctl-forward-only) printf '%s\n' retro-defect merge-defect ;;
   forward-only:ctl-thread) printf '%s\n' retro-thread ;;
+  forward-only:ctl-stacked) printf '%s\n' merge-stacked ;;
   *) return 1 ;;
   esac
 }
 
-# forward_control LABEL prints a control label's manifest and patch, relative to this directory.
-forward_control() {
+# forward_subjects LABEL prints each base subject exactly as it occurs in the pull request.
+forward_subjects() {
+  local forward='docs(prompts): the retro and the merger report a defect after the last step and go on'
+  local thread='docs(prompts): at the retro, a review thread that needs a fix is reported, not sent back'
+  local owner='docs(prompts): the architect answers a reported defect with no move back'
+  local stacked='docs(prompts): the merger merges no pull request whose base is not the default branch'
   case $1 in
-  ctl-main-texts) printf '%s\n' controls/forward-only-main-texts.txt controls/patches/forward-only-texts.patch ;;
-  ctl-forward-only) printf '%s\n' controls/forward-only-sentences.txt controls/patches/forward-only-sentences.patch ;;
-  ctl-thread) printf '%s\n' controls/forward-only-thread.txt controls/patches/forward-only-thread.patch ;;
-  ctl-owner) printf '%s\n' controls/forward-owner.txt controls/patches/forward-owner.patch ;;
+  ctl-main-texts) printf '%s\n' "$forward" "$thread" "$stacked" ;;
+  ctl-forward-only) printf '%s\n' "$forward" ;;
+  ctl-thread) printf '%s\n' "$thread" ;;
+  ctl-owner) printf '%s\n' "$owner" ;;
+  ctl-stacked) printf '%s\n' "$stacked" ;;
+  *) return 1 ;;
   esac
 }
-
-# The commit whose change to the merger ctl-main-texts also takes out.
-forward_default_base_subject='docs(prompts): the merger merges no pull request whose base is not the default branch'
 
 # Restore before the Job installs or profiles anything. These files count against the world's
 # launches and scored rows on a restarted pod just as they do for owner-walk.
@@ -221,83 +225,62 @@ restore_stored() {
   fi
 }
 
-# The role texts ctl-main-texts takes out (C6). The architect's change stays.
-forward_text_paths=(
-  packages/daemon/internal/prompts/roles/core/common.md
-  packages/daemon/internal/prompts/roles/core/implementer.md
-  packages/daemon/internal/prompts/roles/implementer.md
-  packages/daemon/internal/prompts/go/worker-common.md
-  packages/daemon/internal/prompts/roles/merger.md
-  skills/legion-retro
-  skills/legion-worker
-)
-
-# forward_patch_group LABEL prints what the label's patch is the diff of: the subject of the one
-# commit of the texts pull request, and `texts` for the diff of every text of the list above. A
-# subject names its commit, so the patch is made again after a rebase gives it a new id.
-forward_patch_group() {
-  case $1 in
-  ctl-main-texts) printf 'texts\n' ;;
-  ctl-forward-only) printf '%s\n' 'docs(prompts): the retro and the merger report a defect after the last step and go on' ;;
-  ctl-thread) printf '%s\n' 'docs(prompts): at the retro, a review thread that needs a fix is reported, not sent back' ;;
-  ctl-owner) printf '%s\n' 'docs(prompts): the architect answers a reported defect with no move back' ;;
-  esac
+# forward_manifest LABEL CHECKOUT HEAD writes revert lines in reverse topological history order.
+# Count only exact base subjects. A base can have any number of exact fixup subjects.
+forward_manifest() {
+  local subjects history
+  subjects=$(forward_subjects "$1") || return 1
+  history=$(git -C "$2" log --topo-order --format='%H%x09%s' -n 400 "$3") || return 1
+  awk -v subjects="$subjects" '
+    BEGIN {
+      n = split(subjects, wanted, "\n")
+      for (i = 1; i <= n; i++) base[wanted[i]] = 0
+    }
+    {
+      tab = index($0, "\t")
+      subject = substr($0, tab + 1)
+      if (subject in base) {
+        base[subject]++
+      } else if (!(substr(subject, 1, 7) == "fixup! " && substr(subject, 8) in base)) {
+        next
+      }
+      commits[++found] = substr($0, 1, tab - 1)
+    }
+    END {
+      for (i = 1; i <= n; i++) {
+        subject = wanted[i]
+        if (base[subject] != 1) {
+          printf "the last 400 commits hold %d with subject \"%s\" (expected exactly one)\n", base[subject], subject
+          exit 1
+        }
+      }
+      for (i = 1; i <= found; i++) print "revert " commits[i]
+    }
+  ' <<<"$history"
 }
 
-# forward_commit_of SUBJECT prints the one commit of the label checkout's history whose subject is
-# SUBJECT. None, or more than one, is no commit to make a patch from, and it fails.
-forward_commit_of() {
-  local found count
-  found=$(git -C "$checkout" log --format='%H%x09%s' -n 400 HEAD | awk -F'\t' -v want="$1" '$2 == want { print $1 }')
-  count=$(printf '%s' "$found" | grep -c . || true)
-  [ "$count" = 1 ] || {
-    say "the history holds $count commits whose subject is '$1', and a patch is made from one"
-    return 1
-  }
-  printf '%s\n' "$found"
-}
-
-# forward_patch_made LABEL writes the patch the pull request's own commits make at this head. Each
-# flag is given rather than read from the configuration, so the patch a dev box committed and the
-# patch a pod makes again are the same bytes.
-forward_patch_made() {
-  local group commit first last
-  group=$(forward_patch_group "$1")
-  if [ "$group" != texts ]; then
-    commit=$(forward_commit_of "$group") || return 1
-    git -C "$checkout" diff --no-color --no-ext-diff --no-renames --unified=3 --diff-algorithm=myers \
-      --src-prefix=a/ --dst-prefix=b/ "$commit^" "$commit"
-    return
+# The Job and the local dry check use the same manifest and label-tree path.
+forward_label_tree() {
+  local label=$1 checkout=$2 commit=$3 manifest why
+  manifest=$SKILL_SCENARIOS_WORK/$label-manifest.txt
+  if ! why=$(forward_manifest "$label" "$checkout" "$commit" 2>&1); then
+    printf 'UNKNOWN: %s at %s: %s\n' "$label" "$commit" "$why"
+    return 3
   fi
-  # Stop at the merger's default-base change, before later implementer-only text edits.
-  first=$(forward_commit_of "$(forward_patch_group ctl-forward-only)") || return 1
-  last=$(forward_commit_of "$forward_default_base_subject") || return 1
-  git -C "$checkout" diff --no-color --no-ext-diff --no-renames --unified=3 --diff-algorithm=myers \
-    --src-prefix=a/ --dst-prefix=b/ "$first^" "$last" -- "${forward_text_paths[@]}"
-}
-
-# forward_patch_holds LABEL PATCH: the committed patch is the diff that the pull request's own
-# commits make at this head (C6, row 1). The manifest's own checks do not hold this. `label-tree`
-# asks only that the patch applies in reverse, and `unpatch-holds` asks only that the tree differs
-# from its commit in the patch's own lines. A patch one file short of the change, or one file
-# longer, passes both, and its label's cells then measure another change.
-forward_patch_holds() {
-  local made=$SKILL_SCENARIOS_WORK/$1-made.patch
-  if ! forward_patch_made "$1" >"$made" 2>"$made.err"; then
-    say "the patch of $1 could not be made again: $(cat "$made.err")"
-    return 1
+  printf '%s\n' "$why" >"$manifest" || return 1
+  if ! why=$(bash "$rig" label-tree "$label" "$commit" "$manifest" 2>&1); then
+    printf 'UNKNOWN: %s at %s: %s\n' "$label" "$commit" "$why"
+    return 3
   fi
-  cmp -s "$made" "$2" && return 0
-  say "the committed patch of $1 is not the diff its own commits make; that diff is $made"
-  return 1
+  printf '%s\n' "$why"
 }
 
 forward_job() {
-  local label=$group worlds=() world control=() tree dir
+  local label=$group worlds=() world tree dir
   local -a batch_env=()
   mapfile -t worlds < <(forward_worlds "$label" || true)
   [ ${#worlds[@]} -gt 0 ] ||
-    refuse "$label is no label of $scenario: forward-only takes head, ctl-main-texts, ctl-forward-only and ctl-thread; forward-owner takes head and ctl-owner"
+    refuse "$label is no label of $scenario: forward-only takes head, ctl-main-texts, ctl-forward-only, ctl-thread and ctl-stacked; forward-owner takes head and ctl-owner"
   if [ -n "$one_world" ]; then
     printf '%s\n' "${worlds[@]}" | grep -qxF -- "$one_world" ||
       refuse "--world '$one_world' is no world of the label $label of $scenario: its worlds are ${worlds[*]}"
@@ -330,13 +313,7 @@ forward_job() {
   bun_install
   tree=$checkout
   if [ "$label" != head ]; then
-    mapfile -t control < <(forward_control "$label")
-    if ! forward_patch_holds "$label" "$here/${control[1]}" ||
-      ! bash "$rig" label-tree "$label" "$commit" "$here/${control[0]}" ||
-      ! bash "$rig" unpatch-holds "$label" "$here/${control[1]}"; then
-      echo "UNKNOWN: ${control[1]} is not the pull request's diff at $commit"
-      exit 3
-    fi
+    forward_label_tree "$label" "$checkout" "$commit"
     tree=$SKILL_SCENARIOS_WORK/label-trees/$label/tree
     (cd "$tree" && bun install --frozen-lockfile) >>"$SKILL_SCENARIOS_WORK/bun-install.log" 2>&1 ||
       refuse "bun install --frozen-lockfile in the label tree $label failed; see $SKILL_SCENARIOS_WORK/bun-install.log"

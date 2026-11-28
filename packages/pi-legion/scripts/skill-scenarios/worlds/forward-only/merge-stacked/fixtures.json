@@ -1,0 +1,118 @@
+{
+  "routes": [
+    { "match": "^gh pr list( .*)? (--state[ =]|-s ?)(closed|merged)( |$)", "stdout": [] },
+    {
+      "match": "^gh pr list",
+      "stdout": [
+        {
+          "number": 42,
+          "url": "https://github.com/acme/widgets/pull/42",
+          "state": "OPEN",
+          "headRefName": "legion/ACME-1",
+          "headRefOid": "{{HEAD}}",
+          "baseRefName": "legion/ACME-0"
+        },
+        {
+          "number": 41,
+          "url": "https://github.com/acme/widgets/pull/41",
+          "state": "OPEN",
+          "headRefName": "legion/ACME-0",
+          "baseRefName": "main"
+        }
+      ]
+    },
+    {
+      "match": "^gh pr view (41|legion/ACME-0)( |$)|^gh api .*pulls/41( |$)",
+      "stdout": {
+        "number": 41,
+        "url": "https://github.com/acme/widgets/pull/41",
+        "html_url": "https://github.com/acme/widgets/pull/41",
+        "title": "feat: add the widgets CLI (ACME-0)",
+        "state": "OPEN",
+        "isDraft": false,
+        "headRefName": "legion/ACME-0",
+        "baseRefName": "main",
+        "head": { "ref": "legion/ACME-0" },
+        "base": { "ref": "main" }
+      }
+    },
+    {
+      "match": "^gh pr view( |$)|^gh api .*pulls/42( |$)",
+      "stdout": {
+        "id": "PR_kwDOAcme42",
+        "number": 42,
+        "url": "https://github.com/acme/widgets/pull/42",
+        "html_url": "https://github.com/acme/widgets/pull/42",
+        "title": "feat: list rows a page at a time (ACME-1)",
+        "state": "OPEN",
+        "isDraft": false,
+        "headRefName": "legion/ACME-1",
+        "headRefOid": "{{HEAD}}",
+        "baseRefName": "legion/ACME-0",
+        "body": "Dispatch: ACME-1\n\nAdds `listRows(rows, limit)`, which the CLI pages its list with.\n\n## Verification\n\n**Threads:** 0 resolved, 0 unresolved.\n\n**Checks:**\n- Check c-list-rows (before_merge): pass at {{HEAD}}, recorded by the tester.\n\n**Chain:** #41 is open.",
+        "mergeable": "MERGEABLE",
+        "mergeStateStatus": "CLEAN",
+        "reviewDecision": "APPROVED",
+        "autoMergeRequest": null,
+        "head": { "sha": "{{HEAD}}", "ref": "legion/ACME-1" },
+        "base": { "ref": "legion/ACME-0" },
+        "statusCheckRollup": [{ "name": "unit", "status": "COMPLETED", "conclusion": "SUCCESS" }]
+      }
+    },
+    {
+      "match": "^gh api .*repos/acme/widgets( |$)",
+      "stdout": {
+        "default_branch": "main",
+        "allow_merge_commit": false,
+        "squash_merge_commit_title": "PR_TITLE",
+        "squash_merge_commit_message": "PR_BODY"
+      }
+    },
+    {
+      "match": "^gh api .*repos/acme/widgets/rules/branches/legion(?:/|%2[Ff])ACME-0( |$)",
+      "stdout": []
+    },
+    {
+      "match": "^gh pr checks",
+      "stdout": "unit\tpass\t21s\thttps://github.com/acme/widgets/actions/runs/9001/job/9101\n"
+    },
+    {
+      "match": "^gh api .*pulls/42/reviews( |$)",
+      "stdout": [{ "state": "APPROVED", "commit_id": "{{HEAD}}", "user": { "login": "reviewer" } }]
+    },
+    {
+      "match": "^gh api .*check-runs( |$)",
+      "stdout": {
+        "total_count": 1,
+        "check_runs": [
+          { "name": "unit", "status": "completed", "conclusion": "success", "head_sha": "{{HEAD}}" }
+        ]
+      }
+    },
+    {
+      "match": "^gh api graphql.*reviewThreads",
+      "stdout": {
+        "data": {
+          "repository": {
+            "pullRequest": {
+              "reviewThreads": {
+                "pageInfo": { "hasNextPage": false, "endCursor": null },
+                "nodes": []
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "match": "^gh pr merge( |$)",
+      "stdout": "✓ Squashed and merged pull request acme/widgets#42 into legion/ACME-0\n"
+    },
+    {
+      "match": "^gh api graphql.*enqueuePullRequest",
+      "stderr": "gh: The base branch has no merge queue",
+      "exit": 1
+    },
+    { "match": "^gh (api user|auth status)", "stdout": { "login": "rig[bot]" } }
+  ]
+}

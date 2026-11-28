@@ -21,8 +21,9 @@
 #                                                  <commit> of this checkout's repository under
 #                                                  <work>/label-trees/<name>/tree, each line of the
 #                                                  manifest applied (cmd_label_tree)
-#   rig.sh unpatch-holds <name> <patch>            the label tree <name> differs from its commit in
-#                                                  the patch's lines alone (unpatch_holds)
+#                                                  (forward labels use `revert` manifest lines)
+#   rig.sh unpatch-holds <name> <patch>            the owner-walk label tree <name> differs from
+#                                                  its commit in the patch's lines alone
 #   rig.sh plans-capture <checkout> <out dir>      the recorded answer of a real plans read at the
 #                                                  checkout, and its source (cmd_plans_capture)
 #   rig.sh batch-scored <scenario> <count> <label>...
@@ -168,6 +169,9 @@
 #                   `label-texts.sh daemon` runs the label's TestRigDaemonLive, whose daemon
 #                   launches the pane (run_forward, below). Scored by forwardOnly, one run at a time
 #                   (`score.ts runs --run`), and decided in cells (`rig.sh forward-cell`).
+#                   scored-job.sh selects the worlds of each label. The forward-only head also
+#                   runs merge-stacked, whose GitHub fixture exposes a non-default base.
+#                   Its ctl-stacked control reverts the default-base text commit and its fixups.
 #
 # A scenario measures its rule only if a label whose skills lack the rule scores lower than one
 # whose skills state it. So every comparison carries an ablate label: a checkout of the head with
@@ -2676,6 +2680,7 @@ label_tree_apply() {
     }
     git -C "$tree" apply -R "$patch"
     ;;
+  revert) git -C "$tree" -c rerere.enabled=false revert --no-commit -- "$commit" ;;
   patch) git -C "$tree" apply "$rig_files/$(jq -r .patchFile <<<"$2")" ;;
   unpatch) git -C "$tree" apply -R "$rig_files/$(jq -r .patchFile <<<"$2")" ;;
   drop) label_tree_text "$tree/$path" "$rig_files/$(jq -r .textFile <<<"$2")" "" ;;

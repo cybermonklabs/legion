@@ -337,6 +337,7 @@ export const ManifestLine = z.discriminatedUnion("kind", [
     path: nonEmpty,
     ...manifestPlace,
   }),
+  z.strictObject({ kind: z.literal("revert"), commit: nonEmpty, ...manifestPlace }),
   z.strictObject({ kind: z.literal("patch"), patchFile: nonEmpty, ...manifestPlace }),
   z.strictObject({ kind: z.literal("unpatch"), patchFile: nonEmpty, ...manifestPlace }),
   z.strictObject({
@@ -365,6 +366,7 @@ const MANIFEST_VERBS: Record<ManifestLine["kind"], readonly (readonly [string, s
     ["commit", "<commit>"],
     ["path", "<path>"],
   ],
+  revert: [["commit", "<commit>"]],
   patch: [["patchFile", "<patch file>"]],
   unpatch: [["patchFile", "<patch file>"]],
   drop: [

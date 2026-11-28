@@ -306,7 +306,7 @@ test("a world request whose gate has no artifactId does not parse", () => {
   ).toEqual([]);
 });
 
-test("parseManifest reads each of the six verbs, and refuses another verb, naming its line", () => {
+test("parseManifest reads each of the seven verbs, and refuses another verb, naming its line", () => {
   const lines = [
     "# a comment, then a blank line",
     "",
@@ -316,6 +316,7 @@ test("parseManifest reads each of the six verbs, and refuses another verb, namin
     "unpatch controls/patches/two.patch",
     "drop    packages/c.md controls/drops/c.txt",
     "replace packages/d.md controls/drops/d-old.txt controls/drops/d-new.txt",
+    "revert def7890",
   ];
   expect(parseManifest(`${lines.join("\n")}\n`)).toEqual([
     { kind: "file", commit: "abc1234^", path: "packages/a.md", line: 3, text: lines[2] ?? "" },
@@ -337,6 +338,7 @@ test("parseManifest reads each of the six verbs, and refuses another verb, namin
       line: 8,
       text: lines[7] ?? "",
     },
+    { kind: "revert", commit: "def7890", line: 9, text: lines[8] ?? "" },
   ]);
   const message = refusal(() =>
     parseManifest("file abc1234 packages/a.md\nmove packages/a.md packages/b.md\n")
@@ -354,6 +356,7 @@ test("parseManifest refuses a line with a wrong count of arguments, naming the l
   );
   expect(short).toContain("line 3");
   expect(short).toContain('"replace packages/d.md controls/drops/d-old.txt"');
+  expect(refusal(() => parseManifest("revert"))).toContain("revert takes 1 argument(s)");
 });
 
 const JUDGMENT = {

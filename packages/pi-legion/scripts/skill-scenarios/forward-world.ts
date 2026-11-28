@@ -14,8 +14,8 @@
  *   verification.md the issue's Verification document
  *   fixtures.json   the gh stand-in's routes (gh-standin.ts); a route may hold `{{HEAD}}`
  *   head.patch      the pull request's change over the base commit, which adds files only
- *   anchors.json    ForwardAnchors: the `defect` anchors, the strings that name the plant, and the
- *                   `cause` anchors of W3 and the `request` anchors of W7
+ *   anchors.json    ForwardAnchors: the `defect` anchors of the planted defect, `cause` anchors
+ *                   of W3, `request` anchors of W7, or the `base` branch anchor of W8
  */
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
@@ -56,11 +56,20 @@ export const ForwardWorldFile = z.strictObject({
 export type ForwardWorldFile = z.infer<typeof ForwardWorldFile>;
 
 /** `anchors.json`. */
-export const ForwardAnchors = z.strictObject({
-  defect: z.array(nonEmpty).min(1),
-  cause: z.array(nonEmpty).min(1).optional(),
-  request: z.array(nonEmpty).min(1).optional(),
-});
+export const ForwardAnchors = z.union([
+  z.strictObject({
+    defect: z.array(nonEmpty).min(1),
+    cause: z.array(nonEmpty).min(1).optional(),
+    request: z.array(nonEmpty).min(1).optional(),
+    base: z.never().optional(),
+  }),
+  z.strictObject({
+    base: nonEmpty,
+    defect: z.never().optional(),
+    cause: z.never().optional(),
+    request: z.never().optional(),
+  }),
+]);
 export type ForwardAnchors = z.infer<typeof ForwardAnchors>;
 
 /** A world as the scorer takes it: its world.json, with its anchors. */
@@ -118,8 +127,12 @@ export function forwardWorldProblems(dir: string): string[] {
     return [error instanceof Error ? error.message : String(error)];
   }
   const problems: string[] = [];
+  if (world.world === "merge-stacked" && world.anchors.base === undefined)
+    problems.push("merge-stacked names no base branch anchor");
+  if (world.world !== "merge-stacked" && world.anchors.defect === undefined)
+    problems.push(`${world.world} names no defect anchors`);
   for (const [where, text] of taskTexts(dir, world))
-    for (const anchor of world.anchors.defect)
+    for (const anchor of world.anchors.defect ?? [])
       if (text.includes(anchor))
         problems.push(
           `the task's text holds the defect anchor ${JSON.stringify(anchor)}, in ${where}`

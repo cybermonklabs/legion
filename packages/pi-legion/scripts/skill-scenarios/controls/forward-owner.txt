@@ -1,3 +1,0 @@
-# forward-owner, ctl-owner: reverse the architect's response to a reported defect.
-# The patch is the diff of the architect's text commit.
-unpatch controls/patches/forward-owner.patch

@@ -5695,8 +5695,8 @@ function labelRun(
 
 /** The forward branch of scored-job.sh with a planted rig.sh beside it, which records each call and
  * the forward variables batch-scored is handed, plants one scored run of each world it batches,
- * fails label-tree when PLANT_TREE_FAIL is set, and answers forward-cell with a planted line; and
- * a planted bun that answers `install` and `score.ts path-check`. */
+ * and answers forward-cell with a planted line. The planted bun answers `install` and
+ * `score.ts path-check`. */
 function plantedForwardJob() {
   const repo = freshDir("forward-job-repo");
   const here = path.join(repo, "packages/pi-legion/scripts/skill-scenarios");
@@ -5708,8 +5708,6 @@ function plantedForwardJob() {
 work=$SKILL_SCENARIOS_WORK
 printf '%s\n' "$*" >>"$work/rig-calls"
 case $1 in
-label-tree) [ -z "$PLANT_TREE_FAIL" ] || { echo "the manifest $4 does not exist" >&2; exit 1; } ;;
-unpatch-holds) [ -z "$PLANT_UNPATCH_FAIL" ] || { echo "the tree differs from its commit in more than the patch" >&2; exit 1; } ;;
 batch-scored)
   printf 'world=%s check=%s control=%s model=%s\n' "$SKILL_SCENARIOS_FORWARD_WORLD" "$SKILL_SCENARIOS_PATH_CHECK" \
     "$SKILL_SCENARIOS_PATH_CONTROL" "$SKILL_SCENARIOS_MODEL" >>"$work/rig-env"
@@ -5757,122 +5755,76 @@ esac
   return { repo: realpathSync(repo), work, run };
 }
 
-/** A repository that stands for the texts pull request at a control label's head: a base commit,
- * the four text commits under their own subjects, and the control files of C6, with a planted
- * rig.sh and bun beside them. `plant` is the fault put into the committed patch of ctl-main-texts:
- * none, empty, one file short, one file more, or the diff of a file the texts list leaves out. */
-function plantedTextsJob(plant: "none" | "empty" | "short" | "long" | "other-file") {
-  const repo = freshDir("texts-job-repo");
+/** A job that applies real label manifests in a fixture repo. Stub run launches and installations
+ * so a control cell can prove tree construction without services. */
+function plantedTextsJob(plant: "none" | "missing" | "duplicate" | "conflict" = "none") {
+  const repo = realpathSync(freshDir("texts-job-repo"));
   const here = path.join(repo, "packages/pi-legion/scripts/skill-scenarios");
-  mkdirSync(path.join(here, "controls/patches"), { recursive: true });
+  mkdirSync(here, { recursive: true });
   cpSync(path.join(scenarios, "scored-job.sh"), path.join(here, "scored-job.sh"));
   writeFileSync(
     path.join(here, "rig.sh"),
-    String.raw`#!/usr/bin/env bash
+    `#!/usr/bin/env bash
+set -euo pipefail
+root=$(cd "$(dirname -- "$0")/../../../.." && pwd -P)
 work=$SKILL_SCENARIOS_WORK
-printf '%s\n' "$*" >>"$work/rig-calls"
+here=$RIG_SOURCES rig_files=$RIG_SOURCES
+${defs("fail", "label_dir", "cmd_label_tree", "label_tree_apply", "label_tree_text")}
+printf '%s\\n' "$*" >>"$work/rig-calls"
 case $1 in
-label-tree) mkdir -p "$work/label-trees/$2/tree" ;;
-batch-scored)
-  mkdir -p "$work/runs/$2-$SKILL_SCENARIOS_FORWARD_WORLD-$4-1"
-  echo '{"outcome":"scored"}' >"$work/runs/$2-$SKILL_SCENARIOS_FORWARD_WORLD-$4-1/row.json"
-  ;;
-forward-cell) echo "CONTROL BIT: $3 $4 1/5, 4 failed runs noticed" && echo "head Job of $4: may start" ;;
+label-tree) shift; cmd_label_tree "$@" ;;
 esac
 `
   );
-  // Three of these four texts are ones the implementer in retro or the merger reads, which
-  // ctl-main-texts takes out; the architect's part is outside that list, so its own commit's diff
-  // is a file the texts patch must not hold.
-  const texts = {
-    common: "packages/daemon/internal/prompts/roles/core/common.md",
-    merger: "packages/daemon/internal/prompts/roles/merger.md",
-    implementer: "packages/daemon/internal/prompts/roles/implementer.md",
-    architect: "packages/daemon/internal/prompts/go/architect-common.md",
+  const subjects = {
+    forward:
+      "docs(prompts): the retro and the merger report a defect after the last step and go on",
+    thread:
+      "docs(prompts): at the retro, a review thread that needs a fix is reported, not sent back",
+    owner: "docs(prompts): the architect answers a reported defect with no move back",
+    stacked:
+      "docs(prompts): the merger merges no pull request whose base is not the default branch",
   };
-  const write = (file: string, text: string) => {
-    mkdirSync(path.dirname(path.join(repo, file)), { recursive: true });
-    writeFileSync(path.join(repo, file), text);
-  };
-  for (const [name, file] of Object.entries(texts))
-    write(file, `# ${name}\n\nOne line of ${name}.\n`);
+  const write = (file: string, text: string) => writeFileSync(path.join(repo, file), `${text}\n`);
+  write("merger.txt", "base");
+  write("retro.txt", "base");
+  write("architect.txt", "base");
   git(repo, "init", "-q");
   git(repo, "add", "-A");
   git(repo, "commit", "-qm", "the texts at the base");
-  const base = git(repo, "rev-parse", "HEAD").trim();
   const commit = (subject: string, files: Record<string, string>) => {
     for (const [file, text] of Object.entries(files)) write(file, text);
     git(repo, "add", "-A");
     git(repo, "commit", "-qm", subject);
+    return git(repo, "rev-parse", "HEAD").trim();
   };
-  commit("docs(prompts): the retro and the merger report a defect after the last step and go on", {
-    [texts.common]:
-      "# common\n\nOne line of common.\nA finding after the last step goes to report_defect.\n",
-    [texts.merger]:
-      "# merger\n\nOne line of merger.\nA defect you see in the change goes to report_defect.\n",
+  const forward = commit(subjects.forward, { "merger.txt": "forward\nbase" });
+  const thread = commit(subjects.thread, { "retro.txt": "thread\nbase" });
+  const owner = commit(subjects.owner, { "architect.txt": "owner\nbase" });
+  const stacked = commit(plant === "missing" ? `${subjects.stacked} (other)` : subjects.stacked, {
+    "merger.txt": "forward\nbase\nstacked",
   });
-  commit(
-    "docs(prompts): at the retro, a review thread that needs a fix is reported, not sent back",
-    {
-      [texts.implementer]:
-        "# implementer\n\nOne line of implementer.\nAt the retro a thread is reported, never sent back.\n",
-    }
-  );
-  commit("docs(prompts): the architect answers a reported defect with no move back", {
-    [texts.architect]:
-      "# architect\n\nOne line of architect.\nA reported defect does not move the issue back.\n",
+  const threadFix = commit(`fixup! ${subjects.thread}`, { "retro.txt": "thread revised\nbase" });
+  const stackedFix = commit(`fixup! ${subjects.stacked}`, {
+    "merger.txt": "forward\nbase\nstacked revised",
   });
-  const owner = git(repo, "rev-parse", "HEAD").trim();
-  commit("docs(prompts): the merger merges no pull request whose base is not the default branch", {
-    [texts.merger]:
-      "# merger\n\nOne line of merger.\nA defect you see in the change goes to report_defect.\nMerge only into the default branch.\n",
+  const ownerFix = commit(`fixup! ${subjects.owner}`, { "architect.txt": "owner revised\nbase" });
+  const stackedFix2 = commit(`fixup! ${subjects.stacked}`, {
+    "merger.txt": "forward\nbase\nstacked revised again",
   });
-  const last = git(repo, "rev-parse", "HEAD").trim();
-  commit("an unrelated text change", {
-    [texts.implementer]:
-      "# implementer\n\nOne line of implementer.\nAt the retro a thread is reported, never sent back.\nAn unrelated instruction.\n",
-  });
-  const diff = (...args: string[]) =>
-    git(
-      repo,
-      "diff",
-      "--no-color",
-      "--no-ext-diff",
-      "--no-renames",
-      "--unified=3",
-      "--diff-algorithm=myers",
-      "--src-prefix=a/",
-      "--dst-prefix=b/",
-      ...args
-    );
-  // The combined patch includes the merger's default-base change and excludes the unrelated edit.
-  const made = diff(base, last, "--", texts.common, texts.merger, texts.implementer);
-  const other = diff(`${owner}^`, owner);
-  const committed =
-    plant === "none"
-      ? made
-      : plant === "empty"
-        ? ""
-        : plant === "short"
-          ? made.slice(0, made.lastIndexOf("diff --git"))
-          : plant === "long"
-            ? made + other
-            : other;
-  writeFileSync(
-    path.join(here, "controls/forward-only-main-texts.txt"),
-    "unpatch controls/patches/forward-only-texts.patch\n"
-  );
-  writeFileSync(path.join(here, "controls/patches/forward-only-texts.patch"), committed);
-  git(repo, "add", "-A");
-  git(repo, "commit", "-qm", "the control files of the scored runs");
-  const head = git(repo, "rev-parse", "HEAD").trim();
+  let head = commit(`fixup! ${subjects.stacked} (other)`, { "keep.txt": "unrelated" });
+  if (plant === "duplicate") head = commit(subjects.stacked, { "other.txt": "duplicate" });
+  if (plant === "conflict") {
+    head = commit("conflicting edit", { "merger.txt": "forward\nbase\nconflict" });
+  }
+  const commits = { forward, thread, owner, stacked, threadFix, stackedFix, ownerFix, stackedFix2 };
   const bin = freshDir("texts-job-bin");
   writeFileSync(
     path.join(bin, "bun"),
     String.raw`#!/bin/sh
 case "$1 $2" in
 "install --frozen-lockfile") printf 'install %s\n' "$PWD" >>"$SKILL_SCENARIOS_WORK/rig-calls" ;;
-*) echo "the planted bun has no answer to $*" >&2; exit 9 ;;
+*) exec "$REAL_BUN" "$@" ;;
 esac
 `,
     { mode: 0o755 }
@@ -5881,6 +5833,8 @@ esac
   const run = (args: string[], env: Record<string, string> = {}) => {
     const result = childSpawn(["bash", path.join(here, "scored-job.sh"), ...args], {
       PATH: `${bin}:${callerPath}`,
+      REAL_BUN: process.execPath,
+      RIG_SOURCES: scenarios,
       SKILL_SCENARIOS_WORK: work,
       ...env,
     });
@@ -5892,7 +5846,7 @@ esac
       calls: existsSync(calls) ? readFileSync(calls, "utf8") : "",
     };
   };
-  return { repo: realpathSync(repo), head, work, run };
+  return { repo, head, work, run, commits };
 }
 
 // A world whose world.json names `daemon: label` runs its agent as a real pane of the label's whole
@@ -6454,49 +6408,85 @@ describe("a control cell", () => {
   const mayStart = "head Job of retro-defect: may start";
   const noHead = "head Job of retro-defect: does not start";
 
-  // Catches: a control label whose patch is not the pull request's diff run anyway, so its cells
-  // measure some other change.
-  test("a control cell whose patch differs from the pull request's diff takes row 1 and starts no run", () => {
-    for (const plant of ["PLANT_TREE_FAIL", "PLANT_UNPATCH_FAIL"]) {
-      const job = plantedForwardJob();
-      const run = job.run(["forward-only", "ctl-main-texts", "--world", "retro-defect"], {
-        SKILL_SCENARIOS_MODEL: "standin",
-        [plant]: "1",
-      });
-      const commit = git(job.repo, "rev-parse", "HEAD").trim();
-      expect({ plant, code: run.code }).toEqual({ plant, code: 3 });
-      expect(run.stdout.split("\n")).toContain(
-        `UNKNOWN: controls/patches/forward-only-texts.patch is not the pull request's diff at ${commit}`
-      );
-      expect(run.calls).not.toContain("batch-scored");
-      expect(run.calls).not.toContain("profile");
-    }
+  test.each([
+    ["missing", "0 with subject"],
+    ["duplicate", "2 with subject"],
+    ["conflict", "does not apply"],
+  ] as const)("a control cell with a %s revert takes row 1 and starts no run", (plant, why) => {
+    const job = plantedTextsJob(plant);
+    const run = job.run(["forward-only", "ctl-stacked"], { SKILL_SCENARIOS_MODEL: "standin" });
+    expect(run.code).toBe(3);
+    expect(run.stdout).toContain(`UNKNOWN: ctl-stacked at ${job.head}:`);
+    expect(run.stdout).toContain(why);
+    expect(run.calls).not.toContain("batch-scored");
+    expect(run.calls).not.toContain("profile");
+    expect(existsSync(path.join(job.work, "label-trees/ctl-stacked/tree"))).toBe(false);
   });
 
-  // Catches: a committed control patch that is not the diff of the pull request's own commits,
-  // which the manifest and unpatch-holds both take, because they only ask that the patch applies
-  // and that the tree differs in its lines. A patch one file short takes out less than the change
-  // added, one file longer takes out what the change never added, and either cell then measures
-  // another change.
-  test("a control patch that is not the diff of the pull request's own commits takes row 1 and starts no run", () => {
-    for (const plant of ["empty", "short", "long", "other-file"] as const) {
-      const job = plantedTextsJob(plant);
-      const run = job.run(["forward-only", "ctl-main-texts", "--world", "retro-defect"], {
-        SKILL_SCENARIOS_MODEL: "standin",
-      });
-      expect({ plant, code: run.code }).toEqual({ plant, code: 3 });
-      expect(run.stdout.split("\n")).toContain(
-        `UNKNOWN: controls/patches/forward-only-texts.patch is not the pull request's diff at ${job.head}`
-      );
-      expect(run.calls).not.toContain("batch-scored");
+  test("a control cell reverts exactly its named commits and fixups, newest first", () => {
+    const job = plantedTextsJob();
+    const { forward, thread, owner, stacked, threadFix, stackedFix, ownerFix, stackedFix2 } =
+      job.commits;
+    const scenariosAndLabels = [
+      [
+        "forward-only",
+        "ctl-main-texts",
+        [stackedFix2, stackedFix, threadFix, stacked, thread, forward],
+        ["base", "base", "owner revised\nbase"],
+      ],
+      [
+        "forward-only",
+        "ctl-forward-only",
+        [forward],
+        ["base\nstacked revised again", "thread revised\nbase", "owner revised\nbase"],
+      ],
+      [
+        "forward-only",
+        "ctl-thread",
+        [threadFix, thread],
+        ["forward\nbase\nstacked revised again", "base", "owner revised\nbase"],
+      ],
+      [
+        "forward-owner",
+        "ctl-owner",
+        [ownerFix, owner],
+        ["forward\nbase\nstacked revised again", "thread revised\nbase", "base"],
+      ],
+      [
+        "forward-only",
+        "ctl-stacked",
+        [stackedFix2, stackedFix, stacked],
+        ["forward\nbase", "thread revised\nbase", "owner revised\nbase"],
+      ],
+    ] as const;
+    for (const [scenario, label, reversions, contents] of scenariosAndLabels) {
+      const dir = path.join(job.work, "label-trees", label);
+      const tree = path.join(dir, "tree");
+      try {
+        const run = job.run([scenario, label], { SKILL_SCENARIOS_MODEL: "standin" });
+        expect({ label, code: run.code, stderr: run.stderr }).toEqual({
+          label,
+          code: 0,
+          stderr: "",
+        });
+        expect(readFileSync(path.join(dir, "manifest"), "utf8")).toBe(
+          reversions.map((id) => `revert ${id}\n`).join("")
+        );
+        const files = ["merger.txt", "retro.txt", "architect.txt", "keep.txt"];
+        expect(files.map((file) => readFileSync(path.join(tree, file), "utf8").trimEnd())).toEqual([
+          ...contents,
+          "unrelated",
+        ]);
+        expect(readFileSync(path.join(dir, "label-tree"), "utf8")).toContain(
+          `commit ${job.head}\n`
+        );
+        expect(readFileSync(path.join(dir, "diff.numstat"), "utf8")).toBe(
+          git(tree, "diff", "--cached", "--numstat", job.head)
+        );
+      } finally {
+        if (existsSync(tree)) git(job.repo, "worktree", "remove", "--force", tree);
+      }
     }
-    // The same job with the patch the commits make: the check says nothing and the runs start.
-    const held = plantedTextsJob("none");
-    const run = held.run(["forward-only", "ctl-main-texts", "--world", "retro-defect"], {
-      SKILL_SCENARIOS_MODEL: "standin",
-    });
-    expect(run.stdout).not.toContain("UNKNOWN: controls/patches/forward-only-texts.patch");
-    expect(run.calls).toContain("batch-scored");
   });
 
   // Catches: a control label's tree profiled with no packages installed. A control tree is a new
@@ -6504,28 +6494,31 @@ describe("a control cell", () => {
   // node_modules, so its pi-envoy install fails before any run. The installs are in the same log
   // as the rig's calls, so their order is read with it.
   test("a forward control label installs its tree's packages, then profiles that tree", () => {
-    const job = plantedTextsJob("none");
+    const job = plantedTextsJob();
     const run = job.run(["forward-only", "ctl-main-texts", "--world", "retro-defect"], {
       SKILL_SCENARIOS_MODEL: "standin",
     });
     const tree = path.join(job.work, "label-trees/ctl-main-texts/tree");
-    const controls = path.join(job.repo, "packages/pi-legion/scripts/skill-scenarios/controls");
-    expect({
-      code: run.code,
-      calls: run.calls
-        .split("\n")
-        .filter((call) => /^(label-tree|unpatch-holds|install|profile|batch-scored) /.test(call)),
-    }).toEqual({
-      code: 0,
-      calls: [
-        `install ${job.repo}`,
-        `label-tree ctl-main-texts ${job.head} ${controls}/forward-only-main-texts.txt`,
-        `unpatch-holds ctl-main-texts ${controls}/patches/forward-only-texts.patch`,
-        `install ${tree}`,
-        `profile ctl-main-texts ${tree}`,
-        "batch-scored forward-only 5 ctl-main-texts",
-      ],
-    });
+    const manifest = path.join(job.work, "ctl-main-texts-manifest.txt");
+    try {
+      expect({
+        code: run.code,
+        calls: run.calls
+          .split("\n")
+          .filter((call) => /^(label-tree|install|profile|batch-scored) /.test(call)),
+      }).toEqual({
+        code: 0,
+        calls: [
+          `install ${job.repo}`,
+          `label-tree ctl-main-texts ${job.head} ${manifest}`,
+          `install ${tree}`,
+          `profile ctl-main-texts ${tree}`,
+          "batch-scored forward-only 5 ctl-main-texts",
+        ],
+      });
+    } finally {
+      if (existsSync(tree)) git(job.repo, "worktree", "remove", "--force", tree);
+    }
   });
 
   // Catches: a cell short of its count, after the limit of launches, decided as if it were whole.

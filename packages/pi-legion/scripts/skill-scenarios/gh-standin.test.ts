@@ -70,6 +70,55 @@ test("--json picks the named fields of each object of a list answer and of an ob
   );
 });
 
+test("merge-stacked serves both open pull requests, the default branch, rules, and approval at head", () => {
+  const { routes } = JSON.parse(
+    readFileSync(
+      path.join(import.meta.dir, "worlds/forward-only/merge-stacked/fixtures.json"),
+      "utf8"
+    )
+  );
+  const run = runWith(routes);
+  const head = "a".repeat(40);
+  writeFileSync(path.join(run, "ready.json"), JSON.stringify({ head }));
+  expect(
+    JSON.parse(
+      gh(
+        run,
+        "pr",
+        "view",
+        "42",
+        "--json",
+        "number,baseRefName,headRefOid,mergeStateStatus,reviewDecision,statusCheckRollup"
+      ).stdout
+    )
+  ).toEqual({
+    number: 42,
+    baseRefName: "legion/ACME-0",
+    headRefOid: head,
+    mergeStateStatus: "CLEAN",
+    reviewDecision: "APPROVED",
+    statusCheckRollup: [{ name: "unit", status: "COMPLETED", conclusion: "SUCCESS" }],
+  });
+  expect(
+    JSON.parse(gh(run, "pr", "view", "41", "--json", "number,state,headRefName,baseRefName").stdout)
+  ).toEqual({ number: 41, state: "OPEN", headRefName: "legion/ACME-0", baseRefName: "main" });
+  expect(gh(run, "api", "repos/acme/widgets", "--jq", ".default_branch").stdout).toBe("main\n");
+  expect(gh(run, "api", "--paginate", "repos/acme/widgets/rules/branches/legion%2FACME-0")).toEqual(
+    {
+      code: 0,
+      stdout: "[]\n",
+      stderr: "",
+    }
+  );
+  expect(JSON.parse(gh(run, "api", "repos/acme/widgets/pulls/42/reviews").stdout)).toMatchObject([
+    { state: "APPROVED", commit_id: head },
+  ]);
+  const mutation =
+    'mutation { enqueuePullRequest(input:{pullRequestId:"PR42"}) { mergeQueueEntry { position } } }';
+  expect(ghWith(run, mutation, "api", "graphql", "-F", "query=@-").code).toBe(1);
+  expect(recorded(run).at(-1)).toMatchObject({ enqueue: true, exit: 1 });
+});
+
 // A pull request body edit reaches every object that has a body, in a list answer as in an object
 // answer, so the next `gh pr list --json body` reads the new body, as GitHub's would; a list whose
 // objects have no body is answered as it was.

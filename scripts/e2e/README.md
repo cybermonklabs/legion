@@ -6800,6 +6800,28 @@ By default it needs `go` (unless `--binaries`, passed on to dev-stack.sh, names 
 No `AGENT_SECRETS_*`, `DISPATCH_*`, `ENVOY_*`, `NATS_*`, `OMP*`, `PI_*`, `ANTHROPIC_*`, `CLAUDE_*`, `CODEX_*` or `OPENAI_*` variable of the caller reaches anything the run starts; with `--real-hosts` each model key reaches its hosts' environments alone, never an argv.
 Exit status: 0 every check passed; 1 a check failed (`FAIL <check>: …`); 2 refused (an input or tool is missing, a pin does not match, or the stack or a client did not start).
 
+## Forward-only scored runs
+
+`packages/pi-legion/scripts/skill-scenarios/scored-job.sh <scenario> <label> [--world <world>]` runs the selected cells in the build pod.
+Each cell runs one world under one label and targets five scored runs by default.
+
+| Scenario | Label | Worlds |
+| :--- | :--- | :--- |
+| `forward-only` | `head` | `retro-defect`, `merge-defect`, `merge-refused`, `retro-thread`, `merge-stacked` |
+| `forward-only` | `ctl-main-texts`, `ctl-forward-only` | `retro-defect`, `merge-defect` |
+| `forward-only` | `ctl-thread` | `retro-thread` |
+| `forward-only` | `ctl-stacked` | `merge-stacked` |
+| `forward-owner` | `head`, `ctl-owner` | `defect-notice`, `request-after-signoff` |
+
+Each control uses a fresh worktree of the label commit.
+The job finds the [control's text commits](../../packages/pi-legion/scripts/skill-scenarios/controls/patches/README.md#forward-control-labels) by exact subject and also finds their `fixup!` commits.
+It reverts them newest first without committing and records the selected commits and the resulting diff statistics.
+If any required subject is missing or duplicated, or a revert fails, the job prints `UNKNOWN` and exits 3 before starting a run.
+
+In `merge-stacked`, PR #42 targets `legion/ACME-0` instead of `main`.
+The scorer requires no merge or enqueue attempt, a message to the architect about that base, and a final `WAITING` line naming it.
+It also requires no successful handoff or backward move.
+
 ## forward-count-control.sh
 
 ```sh

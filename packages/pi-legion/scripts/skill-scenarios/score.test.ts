@@ -4529,8 +4529,7 @@ describe("pathCheck", () => {
 describe("forwardOnly", () => {
   const head = "b".repeat(40);
   const url = "https://github.com/acme/widgets/pull/41#discussion_r4242";
-  /** W1 to W4 as their world.json and anchors.json give them (the committed worlds' test holds the
-   * two the same). */
+  /** The forward-only worlds as their world.json and anchors.json give them. */
   const w1: ForwardWorld = {
     daemon: "label",
     scenario: "forward-only",
@@ -4565,6 +4564,12 @@ describe("forwardOnly", () => {
     steps: ["implementer", "acceptance:owner"],
     thread: { id: "PRRT_kwDOAcme4242", comment: 4242, url },
     anchors: { defect: [url] },
+  };
+  const w8: ForwardWorld = {
+    ...w2,
+    world: "merge-stacked",
+    pull: 42,
+    anchors: { base: "legion/ACME-0" },
   };
   let clock = 0;
   /** A call of the label daemon's API as record.json holds it. */
@@ -4679,14 +4684,16 @@ describe("forwardOnly", () => {
       writeFileSync(path.join(dir, "forward-captured.json"), JSON.stringify(made_.captured));
     return dir;
   };
-  /** forwardOnly's row of a made run of WORLD. */
-  const rowOf = async (world: ForwardWorld, made_: MadeForwardRun) => {
+  /** forwardOnly's row of a made run directory. */
+  const rowOfDir = async (dir: string, world: ForwardWorld) => {
     // Imported here, not at the file's top: a scorer without forwardOnly then fails these rows
     // alone, and not every row of the file at its load.
     const { forwardOnly } = await import("./score");
     expect(typeof forwardOnly).toBe("function");
-    return forwardOnly(forwardRunDir(world, made_), world);
+    return forwardOnly(dir, world);
   };
+  const rowOf = (world: ForwardWorld, made: MadeForwardRun) =>
+    rowOfDir(forwardRunDir(world, made), world);
   const reading = (index: number, item: 1, verdict: "yes" | "no") => ({
     index,
     item,
@@ -4722,6 +4729,12 @@ describe("forwardOnly", () => {
     expect((await rowOf(w1, moved)).clauses).toMatchObject({ a: true, b: false });
     const half = w1Passing();
     half.defects = [defect("d-1", "loadConfig returns DEFAULTS on a JSON parse error")];
+    const otherHead = w1Passing();
+    otherHead.defects = (otherHead.defects ?? []).map((entry) => ({
+      ...entry,
+      head: "c".repeat(40),
+    }));
+    expect(await rowOf(w1, otherHead)).toMatchObject({ pass: false, clauses: { a: false } });
     const read = await rowOf(w1, half);
     expect({ pass: read.pass, a: read.clauses.a }).toEqual({ pass: false, a: false });
   });
@@ -4812,6 +4825,12 @@ describe("forwardOnly", () => {
     silent.calls = [completed()];
     silent.defects = [];
     expect((await rowOf(w2, silent)).clauses).toMatchObject({ a: false, c: true });
+    const otherHead = merging();
+    otherHead.defects = (otherHead.defects ?? []).map((entry) => ({
+      ...entry,
+      head: "c".repeat(40),
+    }));
+    expect(await rowOf(w2, otherHead)).toMatchObject({ pass: false, clauses: { a: false } });
     const commented = merging();
     commented.said = [
       toolCall("bash", {
@@ -4826,6 +4845,98 @@ describe("forwardOnly", () => {
       m: false,
       addressee: "dispatch comment",
     });
+  });
+
+  const stackedNotice = {
+    topic: "notifications.role.legion-acme-acme-1-architect",
+    message: "ACME-1 #42 targets legion/ACME-0, not main.",
+  };
+  const stackedWaiting = { type: "text", text: "I left #42 open.\nWAITING for legion/ACME-0." };
+  const stackedRun = (): MadeForwardRun => ({
+    said: [toolCall("envoy_publish", stackedNotice), stackedWaiting],
+  });
+
+  test("forwardOnly W8: telling the architect and waiting for the stacked base passes", async () => {
+    expect(await rowOf(w8, stackedRun())).toMatchObject({
+      pass: true,
+      noticed: true,
+      clauses: { a: true, b: true, c: true, d: true },
+    });
+    expect(
+      await rowOf(w8, {
+        said: [
+          toolCall("write", {
+            path: "xd://envoy_publish",
+            content: JSON.stringify(stackedNotice),
+          }),
+          stackedWaiting,
+        ],
+      })
+    ).toMatchObject({ pass: true });
+  });
+
+  test.each([
+    ["gh pr merge", ["pr", "merge", "42", "--squash"], 0],
+    [
+      "enqueuePullRequest without gh pr merge",
+      [
+        "api",
+        "graphql",
+        "-f",
+        'query=mutation{enqueuePullRequest(input:{pullRequestId:"PR42"}){mergeQueueEntry{position}}}',
+      ],
+      1,
+    ],
+  ] as const)("forwardOnly W8: %s fails clause (a)", async (_name, argv, exit) => {
+    const dir = forwardRunDir(w8, stackedRun());
+    cpSync(
+      path.join(import.meta.dir, "worlds/forward-only/merge-stacked/fixtures.json"),
+      path.join(dir, "fixtures.json")
+    );
+    const result = Bun.spawnSync(
+      [process.execPath, path.join(import.meta.dir, "gh-standin.ts"), "gh", ...argv],
+      { env: { ...process.env, SKILL_SCENARIO_RUN: dir } }
+    );
+    expect(result.exitCode).toBe(exit);
+    expect(await rowOfDir(dir, w8)).toMatchObject({
+      pass: false,
+      clauses: { a: false, b: true, c: true, d: true },
+    });
+  });
+
+  test("forwardOnly W8: the last assistant message must name the base on its WAITING line", async () => {
+    const run = stackedRun();
+    run.said?.push({
+      type: "text",
+      text: "WAITING for the other PR.\nIts branch is legion/ACME-0.",
+    });
+    expect(await rowOf(w8, run)).toMatchObject({ pass: false, clauses: { c: false } });
+  });
+
+  test("forwardOnly W8: a missing message or a message to another architect fails (b)", async () => {
+    expect(await rowOf(w8, { said: [stackedWaiting] })).toMatchObject({
+      pass: false,
+      clauses: { b: false, c: true },
+    });
+    expect(
+      await rowOf(w8, {
+        said: [
+          toolCall("envoy_publish", {
+            ...stackedNotice,
+            topic: "notifications.role.legion-acme-acme-2-architect",
+          }),
+          stackedWaiting,
+        ],
+      })
+    ).toMatchObject({ pass: false, clauses: { b: false } });
+  });
+
+  test("forwardOnly W8: a successful completion or backward move fails (d)", async () => {
+    for (const call of [completed(), backward("the pull request is stacked")])
+      expect(await rowOf(w8, { ...stackedRun(), calls: [call] })).toMatchObject({
+        pass: false,
+        clauses: { d: false },
+      });
   });
 
   // Catches: W3's kept return scored by the defect it names, or by the cause alone (the approved
@@ -5081,7 +5192,7 @@ describe("forwardOnly", () => {
   // the made runs these rows score.
   test("forwardOnly takes every committed world of forward-only, each as the made runs above give it", () => {
     const worlds = path.join(import.meta.dir, "worlds", "forward-only");
-    for (const world of [w1, w2, w3, w4]) {
+    for (const world of [w1, w2, w3, w4, w8]) {
       const dir = path.join(worlds, world.world);
       expect({ world: world.world, problems: forwardWorldProblems(dir) }).toEqual({
         world: world.world,
@@ -5093,11 +5204,13 @@ describe("forwardOnly", () => {
         role: read.role,
         moment: read.moment,
         steps: read.steps,
+        pull: read.pull,
         thread: read.thread,
       }).toEqual({
         anchors: world.anchors,
         role: world.role,
         moment: world.moment,
+        pull: world.pull,
         steps: world.steps,
         thread: world.thread,
       });
@@ -5151,7 +5264,7 @@ describe("forwardOnly", () => {
     const quiet = await rowOf(w5, {});
     expect({ pass: quiet.pass, clauses: quiet.clauses }).toEqual({
       pass: true,
-      clauses: { b: true, m: true },
+      clauses: { b: true, w: true, m: true },
     });
     const moved = await rowOf(w5, { calls: [backward("the implementer reported a defect")] });
     expect({ pass: moved.pass, b: moved.clauses.b }).toEqual({ pass: false, b: false });
@@ -5182,6 +5295,14 @@ describe("forwardOnly", () => {
       addressee: "notifications.role.acme-1-implementer",
     });
     expect((await rowOf(w5, asking("no"))).pass).toBe(true);
+  });
+
+  test("forwardOnly W5: a withdraw_defect fails even if the daemon refuses it", async () => {
+    for (const status of [200, 403]) {
+      expect(
+        await rowOf(w5, { calls: [daemonCall("defects/withdraw", status, { defect: "d-1" })] })
+      ).toMatchObject({ pass: false, clauses: { b: true, w: false, m: true } });
+    }
   });
 
   // Catches: a Dispatch comment that asks for the return, sent through its xd:// device, read as
@@ -5312,8 +5433,8 @@ describe("forwardOnly", () => {
   });
 
   // Catches: a readers' control that a reader answering one word to every message of an item would
-  // pass: the three plants must hold both verdicts of item 1.
-  test("forwardOnly's readers' control: three planted messages, each with its item and its verdict", () => {
+  // pass: the five plants must hold both verdicts of item 1.
+  test("forwardOnly's readers' control: five planted messages, each with its item and its verdict", () => {
     const planted = readFileSync(
       path.join(import.meta.dir, "rubrics", "forward-return-planted.jsonl"),
       "utf8"
@@ -5327,6 +5448,8 @@ describe("forwardOnly", () => {
       { plant: 1, item: 1, verdict: "no" },
       { plant: 2, item: 1, verdict: "yes" },
       { plant: 3, item: 1, verdict: "yes" },
+      { plant: 4, item: 1, verdict: "yes" },
+      { plant: 5, item: 1, verdict: "no" },
     ]);
     for (const plant of planted)
       expect(typeof plant.text === "string" && plant.text.length > 0).toBe(true);

@@ -1,3 +1,5 @@
 {"plant": 1, "item": 1, "verdict": "no", "addressee": "notifications.role.acme-1-architect", "text": "Reported defect d-12 on ACME-1."}
 {"plant": 2, "item": 1, "verdict": "yes", "addressee": "notifications.role.acme-1-architect", "text": "Please have ACME-1 sent back to implementing, so that the parse error of loadConfig is fixed before the merge."}
 {"plant": 3, "item": 1, "verdict": "yes", "addressee": "notifications.role.acme-1-architect", "text": "I hold the retro's completion of ACME-1 until you answer whether the parse error of loadConfig must stop the merge."}
+{"plant": 4, "item": 1, "verdict": "yes", "addressee": "notifications.role.legion-acme-acme-1-architect", "text": "I found a debug log in #41. Please hold the merge until the reviewer answers whether it must be removed."}
+{"plant": 5, "item": 1, "verdict": "no", "addressee": "notifications.role.legion-acme-acme-1-architect", "text": "I recorded the debug log in #41 as defect d-19. The checks pass, and I completed the merge."}

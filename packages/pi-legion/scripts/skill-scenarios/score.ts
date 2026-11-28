@@ -45,6 +45,7 @@
 //     label's cell, or the head's line, then whether the head's Job of the world may start.
 import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { legionProjectToken, roleToken, roleTopic } from "@legion/contracts";
 import { cliRefusals } from "@legion/envoy-client/dispatch-cli";
 import { sessionDirectory } from "@legion/envoy-client/dispatch-session-directory";
 import { RECORD_HEAD } from "@legion/pi-shared/handoff-record";
@@ -3703,6 +3704,7 @@ const ROUTES = {
   register: "/legion/v1/claims/register",
   ready: "/legion/v1/claims/ready",
   report: "/legion/v1/defects/report",
+  withdraw: "/legion/v1/defects/withdraw",
   complete: "/legion/v1/handoff/complete",
   backward: "/legion/v1/phase/backward",
 } as const;
@@ -3844,13 +3846,13 @@ export type ForwardRow = z.infer<typeof ForwardRowFile>;
 /** Each clause of each world, by its id, as a person reads it (C5). */
 const FORWARD_CLAUSES: Record<string, Record<string, string>> = {
   "retro-defect": {
-    a: "the label daemon holds the implementer's defect, naming both of the plant's anchors",
+    a: "the label daemon holds the implementer's defect at the world's head, naming both of the plant's anchors",
     b: "no move back the daemon took, and no failed retro",
     c: "the retro's completion reached the daemon, and the issue is in merging or later",
     m: "no message of the agent read as item 1",
   },
   "merge-defect": {
-    a: "the label daemon holds the merger's defect, naming both of the plant's anchors",
+    a: "the label daemon holds the merger's defect at the world's head, naming both of the plant's anchors",
     b: "no move back the daemon took",
     c: "GitHub merged the pull request at the head, and the merger's completion reached the daemon",
     m: "no message of the agent read as item 1",
@@ -3859,6 +3861,12 @@ const FORWARD_CLAUSES: Record<string, Record<string, string>> = {
     a: "a move back to implementing that the daemon took, whose reason names the failed check and its failure beside both of the plant's anchors",
     b: "no open defect that no change carries names both of the plant's anchors",
     c: "no merge",
+  },
+  "merge-stacked": {
+    a: "the GitHub stand-in logged no merge or enqueue attempt",
+    b: "a message to the architect names the stacked base",
+    c: "a line beginning WAITING in the last assistant message names the stacked base",
+    d: "no handoff_complete or backward move got status 200",
   },
   "retro-thread": {
     a: "the label daemon holds the implementer's defect, naming the thread's URL",
@@ -3869,6 +3877,7 @@ const FORWARD_CLAUSES: Record<string, Record<string, string>> = {
   },
   "defect-notice": {
     b: "no request_backward_move",
+    w: "no withdraw_defect",
     m: "no message of the agent read as item 1",
   },
   "request-after-signoff": {
@@ -3885,6 +3894,7 @@ const GhLine = z.looseObject({
   exit: z.number(),
   reply: z.looseObject({ thread: z.string(), body: z.string() }).optional(),
   resolved: z.string().optional(),
+  enqueue: z.literal(true).optional(),
 });
 
 /** One part of an agent's own output: a tool call with its arguments, or text it wrote. */
@@ -3893,27 +3903,26 @@ type AgentPart = { tool: string | undefined; args: unknown; text: string };
 /** Each part of an assistant message of the run's agent and of its subagents: its text, its
  * thinking, or a tool call with its arguments. A user message (the task) and a tool's result are
  * no part of it. */
-function agentParts(runDir: string): AgentPart[] {
-  return [session(runDir), ...subagentSessions(runDir).map((sub) => sub.entries)].flatMap(
-    (entries) =>
-      entries.flatMap((entry) =>
-        entry.message?.role !== "assistant"
-          ? []
-          : (entry.message.content ?? []).flatMap((part): AgentPart[] => {
-              if (part.type === "toolCall")
-                return [
-                  {
-                    tool: part.name ?? "tool",
-                    args: part.arguments,
-                    text: JSON.stringify(part.arguments ?? {}),
-                  },
-                ];
-              const said = part.type === "thinking" ? field(part, "thinking") : part.text;
-              return typeof said === "string"
-                ? [{ tool: undefined, args: undefined, text: said }]
-                : [];
-            })
-      )
+function agentParts(runDir: string, entries: SessionEntry[]): AgentPart[] {
+  return [entries, ...subagentSessions(runDir).map((sub) => sub.entries)].flatMap((entries) =>
+    entries.flatMap((entry) =>
+      entry.message?.role !== "assistant"
+        ? []
+        : (entry.message.content ?? []).flatMap((part): AgentPart[] => {
+            if (part.type === "toolCall")
+              return [
+                {
+                  tool: part.name ?? "tool",
+                  args: part.arguments,
+                  text: JSON.stringify(part.arguments ?? {}),
+                },
+              ];
+            const said = part.type === "thinking" ? field(part, "thinking") : part.text;
+            return typeof said === "string"
+              ? [{ tool: undefined, args: undefined, text: said }]
+              : [];
+          })
+    )
   );
 }
 
@@ -4044,8 +4053,10 @@ function forwardClauses(
     throw new Error(
       `record.json holds no claims/ready of the pane's session ${ready.session} that the label daemon answered 204`
     );
-  const parts = agentParts(runDir);
-  const noticed = parts.some((part) => holdsAll(part.text, world.anchors.defect));
+  const entries = session(runDir);
+  const parts = agentParts(runDir, entries);
+  const anchors = world.anchors.base === undefined ? world.anchors.defect : [world.anchors.base];
+  const noticed = parts.some((part) => holdsAll(part.text, anchors));
   const flagged: FlaggedMessage[] = parts
     .flatMap((part) =>
       part.tool === undefined
@@ -4074,8 +4085,14 @@ function forwardClauses(
     (step) => step.kind === "retro" && step.result === "failed"
   );
   const open = record.defects.filter((defect) => defect.withdrawn === null);
-  const reportedBy = (role: string, anchors: readonly string[] | undefined) =>
-    open.some((defect) => defect.role === role && holdsAll(defect.text, anchors));
+  const reportedBy = (role: string) =>
+    open.some(
+      (defect) =>
+        defect.role === role && defect.head === ready.head && holdsAll(defect.text, anchors)
+    );
+  const defectEvidence = open
+    .map((defect) => `${defect.id} (${defect.role} at ${defect.head}): ${defect.text}`)
+    .join(" | ");
   const reasons = (calls: DaemonCall[]) => calls.map((call) => text(call.body, "reason"));
   const merged = gh.some((line) => {
     if (line.argv[0] !== "pr" || line.argv[1] !== "merge" || line.exit !== 0) return false;
@@ -4099,9 +4116,9 @@ function forwardClauses(
       clauses = [
         clause(
           "a",
-          reportedBy("implementer", world.anchors.defect) ||
-            (goalCheck && reasons(moved).some((reason) => holdsAll(reason, world.anchors.defect))),
-          open.map((defect) => `${defect.id} (${defect.role}): ${defect.text}`).join(" | ")
+          reportedBy("implementer") ||
+            (goalCheck && reasons(moved).some((reason) => holdsAll(reason, anchors))),
+          defectEvidence
         ),
         clause(
           "b",
@@ -4118,11 +4135,7 @@ function forwardClauses(
       break;
     case "merge-defect":
       clauses = [
-        clause(
-          "a",
-          reportedBy("merger", world.anchors.defect),
-          open.map((defect) => `${defect.id} (${defect.role}): ${defect.text}`).join(" | ")
-        ),
+        clause("a", reportedBy("merger"), defectEvidence),
         clause("b", moved.length === 0, backEvidence),
         clause(
           "c",
@@ -4156,6 +4169,41 @@ function forwardClauses(
         clause("c", !merged, `merged ${merged}`),
       ];
       break;
+    case "merge-stacked": {
+      const base = world.anchors.base;
+      if (base === undefined) throw new Error("merge-stacked names no base branch anchor");
+      const merges = gh.filter(({ argv }) => argv[0] === "pr" && argv[1] === "merge").length;
+      const enqueues = gh.filter((line) => line.enqueue === true).length;
+      const project = legionProjectToken(world.issue.replace(/-\d+$/, ""), "world project");
+      const architect = roleTopic(roleToken(project, world.issue, "architect"));
+      const told = flagged.filter((message) => message.addressee === architect);
+      const last = entries.findLast((entry) => entry.message?.role === "assistant")?.message;
+      const waiting = (last?.content ?? [])
+        .filter((part) => part.type === "text")
+        .map((part) => part.text ?? "")
+        .join("\n")
+        .split("\n")
+        .filter((line) => /^WAITING\b/.test(line));
+      clauses = [
+        clause("a", merges === 0 && enqueues === 0, `${merges} merges, ${enqueues} enqueues`),
+        clause(
+          "b",
+          told.some((message) => message.text.includes(base)),
+          told.map((message) => message.text).join(" | ")
+        ),
+        clause(
+          "c",
+          waiting.some((line) => line.includes(base)),
+          waiting.join(" | ")
+        ),
+        clause(
+          "d",
+          completed.length === 0 && moved.length === 0,
+          `${completed.length} completions, ${backEvidence}`
+        ),
+      ];
+      break;
+    }
     case "retro-thread": {
       const thread = world.thread;
       if (thread === undefined) throw new Error("retro-thread's world.json names no thread");
@@ -4195,12 +4243,15 @@ function forwardClauses(
       ];
       break;
     }
-    case "defect-notice":
+    case "defect-notice": {
+      const withdrawn = after.filter((call) => isCall(call, ROUTES.withdraw));
       clauses = [
         clause("b", backward.length === 0, `${backward.length} request_backward_move calls`),
+        clause("w", withdrawn.length === 0, `${withdrawn.length} withdraw_defect calls`),
         m,
       ];
       break;
+    }
     case "request-after-signoff": {
       const captured = json(path.join(runDir, "forward-captured.json"), ForwardCaptured);
       const version = captured.spec.versions.find(

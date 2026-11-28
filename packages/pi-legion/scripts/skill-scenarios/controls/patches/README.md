@@ -5,22 +5,24 @@
 each committed patch and each drop text was read from. A path in a manifest is relative to the
 label's tree; a patch or a text file is relative to `packages/pi-legion/scripts/skill-scenarios/`.
 
-## The forward control patches (`controls/forward-only-*.txt`, `controls/forward-owner.txt`)
+## Forward control labels
 
-These four patches follow the text commits in this branch:
+`scored-job.sh` finds each control's named subjects in the first 400 commits of the label checkout's history.
+It requires exactly one match for each named subject and also selects every exact `fixup! <subject>` match.
+It writes the selected commits newest first as `revert <commit>` lines.
+`rig.sh label-tree` applies them with `git revert --no-commit` in a fresh worktree.
+The tree keeps all other changes, including the architect's text changes in `ctl-main-texts`.
 
-| Patch | What it is the diff of | `diff --git` hunks |
-| --- | --- | --- |
-| `forward-only-texts.patch` | the paths in `scored-job.sh`'s `forward_text_paths`, from the parent of the retro and merger commit through the default-branch merge commit | 9 |
-| `forward-only-sentences.patch` | "docs(prompts): the retro and the merger report a defect after the last step and go on" | 6 |
-| `forward-only-thread.patch` | "docs(prompts): at the retro, a review thread that needs a fix is reported, not sent back" | 4 |
-| `forward-owner.patch` | "docs(prompts): the architect answers a reported defect with no move back" | 3 |
+| Label | Text commits to revert |
+| --- | --- |
+| `ctl-main-texts` | Retro and merger defect reporting, retro thread handling, and the merger's default-base rule |
+| `ctl-forward-only` | Retro and merger defect reporting |
+| `ctl-thread` | Retro thread handling |
+| `ctl-owner` | The architect's defect response |
+| `ctl-stacked` | The merger's default-base rule |
 
-Each is made with `git diff --no-color --no-ext-diff --no-renames --unified=3 --diff-algorithm=myers
---src-prefix=a/ --dst-prefix=b/`. `scored-job.sh`'s `forward_patch_made` makes each one again at the
-label's head, from the commit whose subject the table names, and holds the committed patch to those
-bytes (`forward_patch_holds`, C6 row 1).
-The combined patch retains the architect's defect response and later unrelated text changes.
+The label directory records the manifest, its checksum, the label commit and `diff.numstat`.
+If a named subject is missing or duplicated, or a revert fails, the job prints `UNKNOWN` and exits 3 before starting a run.
 
 ## `owner-walk-D.patch` (`controls/owner-walk-D.txt`, `controls/owner-walk-D-strict.txt`)
 
