@@ -38,7 +38,9 @@ var tupleIndexesNeedsSeed = `insert into graph_tuples (from_kind, from_id, kind,
 // the plan is the reader's own and no copy of it; and the needs walks' answers over the seed are
 // held to the tuples the seed wrote, so the statement planned is a walk that reads them. The seed
 // holds no issues row, so the neighbourhood read answers no candidate; its plan is still the one
-// the planner takes for the statement, each probe into a target among it.
+// the planner takes for the statement, each probe into a target among it. The outbound needs walk
+// reads the current set, so its needs tuples are read through graph_tuples_current alone, the
+// index R20 names for it (tupleIndexesRequireTheNeedsWalkIndex).
 func tupleIndexesWalkReads(t *testing.T, database *store.Store) []asOfRead {
 	t.Helper()
 	ctx := context.Background()
@@ -68,8 +70,9 @@ func tupleIndexesWalkReads(t *testing.T, database *store.Store) []asOfRead {
 		t.Errorf("the needs walk out of SEED-2 answers %v, want the issue SEED-1", got)
 	}
 	walked := recorded.Holding(t, "t.kind = '"+graphstore.TupleNeeds+"'")
-	reads = append(reads, asOfRead{"the needs walk out of every issue and plan node of a tree (planTree.readNeeds)", walked.SQL, walked.Args,
-		[]string{"graph_tuples_current", "graph_tuples_as_of_out"}})
+	outbound := "the needs walk out of every issue and plan node of a tree (planTree.readNeeds)"
+	tupleIndexesRequireTheNeedsWalkIndex(t, asOfPlan(t, database, walked.SQL, walked.Args), outbound)
+	reads = append(reads, asOfRead{outbound, walked.SQL, walked.Args, []string{tupleIndexesNeedsWalkIndex}})
 
 	recorded = &explaintest.RecordedTx{Tx: tx}
 	into, err := graphstore.CurrentIn(ctx, recorded, BlockNodeKind, "SEED-1/spec#b1", []string{graphstore.TupleNeeds})
@@ -107,6 +110,43 @@ func tupleIndexesWalkReads(t *testing.T, database *store.Store) []asOfRead {
 	reads = append(reads, asOfRead{"the backlink count of an issue, as the issue read counts its own (BacklinkCounts)", recorded.Sent[0].SQL, recorded.Sent[0].Args,
 		[]string{"graph_tuples_as_of_in"}})
 	return reads
+}
+
+// tupleIndexesNeedsWalkIndex is the index R20 names for the outbound needs walk: the walk reads
+// the current set of needs tuples out of each node (graphstore.CurrentTupleRead), which
+// graph_tuples_current keys by the node, the kind and the far end, newest seq first.
+const tupleIndexesNeedsWalkIndex = "graph_tuples_current"
+
+// tupleIndexesRequireTheNeedsWalkIndex fails unless plan, the outbound needs walk's, named name,
+// reads its needs tuples through tupleIndexesNeedsWalkIndex alone: each scan of graph_tuples whose
+// condition binds the kind needs - an index scan, an index-only scan or a bitmap index scan - is a
+// scan of that index, and there is at least one. The plan holds other scans of graph_tuples, which
+// the visibility of a far end reads through graph_tuples_current too, so a plan that merely holds
+// the index somewhere would pass with the needs tuples read through another index; the scan that
+// reads the needs tuples is the one held to it. A Seq Scan of them is the Seq Scan check's to name,
+// and is named here too, as a scan through no index.
+func tupleIndexesRequireTheNeedsWalkIndex(t *testing.T, plan json.RawMessage, name string) {
+	t.Helper()
+	needs := "'" + graphstore.TupleNeeds + "'"
+	var scans []string
+	for _, node := range explaintest.Nodes(t, plan) {
+		if node.Type == "Bitmap Heap Scan" || node.Relation != "graph_tuples" && !strings.HasPrefix(node.Index, "graph_tuples") {
+			continue
+		}
+		if !strings.Contains(node.IndexCond+" "+node.Filter+" "+node.RecheckCond, needs) {
+			continue
+		}
+		scans = append(scans, node.String())
+		if node.Index != tupleIndexesNeedsWalkIndex {
+			t.Errorf("%s reads its needs tuples by %s, want %s alone: R20 names that index for the outbound needs walk, which reads the current set of needs tuples out of each node:\n%s",
+				name, node, tupleIndexesNeedsWalkIndex, explaintest.Outline(t, plan))
+		}
+	}
+	if len(scans) == 0 {
+		t.Errorf("%s reads no needs tuple through %s, the index R20 names for it: no scan of graph_tuples in its plan binds the kind needs:\n%s",
+			name, tupleIndexesNeedsWalkIndex, explaintest.Outline(t, plan))
+	}
+	t.Logf("%s reads its needs tuples by %v", name, scans)
 }
 
 // tupleIndexesUnkeyedScans names each scan of plan that reads graph_tuples or graph_nodes
