@@ -538,6 +538,12 @@ def is_number(value: object) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
+# The classes of a row, in the order row_class tests a row against them, and those whose rows the
+# job line's sums hold, as the header gives both. go_cpu_record.py takes both from here.
+ROW_CLASSES = ("nested", "outside", "list", "run", "test")
+IN_TOTAL = ("test", "list", "outside")
+
+
 def row_class(row: object) -> str | None:
     """The class of a row, as the header gives them, or None when it is no row this can read."""
     if not isinstance(row, dict):
@@ -594,21 +600,18 @@ def read_rows(directory: str) -> tuple[list[tuple[str, dict]], int]:
 def job_line(directory: str) -> str:
     """The `go-cpu job:` line of the rows in D."""
     rows, bad = read_rows(directory)
-    counted = nested = runs = 0
+    counts = Counter(kind for kind, _ in rows)
     user = system = wall = 0.0
     for kind, row in rows:
-        if kind == "nested":
-            nested += 1
-        elif kind == "run":
-            runs += 1
-        else:
-            counted += 1
+        if kind in IN_TOTAL:
             user += row["user_s"]
             system += row["sys_s"]
             wall += row["wall_s"]
+    binaries = sum(counts[kind] for kind in IN_TOTAL)
     line = (
-        f"go-cpu job: {os.environ.get('GITHUB_JOB') or UNKNOWN} binaries={counted} nested={nested}"
-        f" runs={runs} user={user:.2f} sys={system:.2f} cpu={user + system:.2f} wall={wall:.2f}"
+        f"go-cpu job: {os.environ.get('GITHUB_JOB') or UNKNOWN} binaries={binaries}"
+        f" nested={counts['nested']} runs={counts['run']} user={user:.2f} sys={system:.2f}"
+        f" cpu={user + system:.2f} wall={wall:.2f}"
     )
     return line + (f" bad={bad}" if bad else "")
 
