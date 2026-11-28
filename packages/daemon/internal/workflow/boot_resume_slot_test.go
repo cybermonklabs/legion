@@ -38,7 +38,7 @@ func seedRuleSuspendedOwner(t *testing.T, pool *pgxpool.Pool, project string, is
 // and accepting, retro and merging keep none, so the resume of a worker in one of those phases
 // waits for nothing: the row is runnable the moment the boot writes it, and the merger is
 // reached. What the mark buys is the other issue: one at work whose tree runs but which holds no
-// slot — a member of a re-admitted tree still waiting in the line while the cap is full — whose
+// slot — a member back in Legion's work that still waits in the line while the cap is full — whose
 // row waits for the slot instead of putting a worker to work on an issue admission has not
 // admitted, and runs when the slot comes.
 //

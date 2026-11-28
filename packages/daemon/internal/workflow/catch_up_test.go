@@ -75,14 +75,14 @@ func TestARootArchitectIsToldItsTreeAtEachLaunchsReady(t *testing.T) {
 				t.Fatalf("after the boot's replay of that ready, catch-ups %v; want still the one", got)
 			}
 
-			// That catch-up is delivered, and the tree is re-admitted.
+			// That catch-up is delivered, and the tree opens a new run.
 			if _, err := pool.Exec(t.Context(), "delete from outbox"); err != nil {
 				t.Fatalf("deliver the queued notices: %v", err)
 			}
 			seedAdmittedTree(t, pool, 2)
 			claimReady(t, pool, engine, "LEGION-1", claim.RoleArchitect, 3)
 			if got, want := catchUps(t, pool), []string{told(2, 3)}; fmt.Sprint(got) != fmt.Sprint(want) {
-				t.Fatalf("after the re-admitted tree's ready, catch-ups %v; want %v", got, want)
+				t.Fatalf("after the new run's ready, catch-ups %v; want %v", got, want)
 			}
 		})
 	}

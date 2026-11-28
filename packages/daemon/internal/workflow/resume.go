@@ -28,38 +28,37 @@ import (
 //
 // Third, the resume by rule: every claim of this project that owns its issue's current phase and
 // that the daemon or its own exit suspended (supervise's ByRule) is started again. Nothing else
-// would start it: the phase's start ran before the restart, a re-admission's starts are queued
-// only when a tree is re-admitted, and the next start is the next phase's. This is the one trigger
-// main did not have, so it acts on no other source: a suspension that holds stays until a resume
-// lifts it, and a suspension recorded before the source existed (unknown) may be
-// a drain made before the upgrade, so both are left as they are. A released claim is the one ByRule
-// source the boot leaves too: the daemon released its idle pod, which held no unpushed work, and
-// what brings the pod back is the next wake for its role, not a daemon restart, so a boot that
-// started it would raise a pod nothing asked for. Two other boot steps can start a released claim.
-// Admission's pass at the boot sends the work of an entry to a released claim that stands behind
-// the entry its phases row names (admit's owedEntryRoles), as each of its passes does. And the
-// cutover's repair (cutoverMergerRepair), a fact of its own that the boot applies once per project,
-// before its consumers start, owes a start to each merger the `awaiting_merge` cutover left
-// released with no wake to come.
+// would start it: the phase's start ran before the restart, a return to work's starts are queued
+// only when an issue comes back into Legion's work (ReturnToWork), and the next start is the next
+// phase's. This is the one trigger main did not have, so it acts on no other source: a suspension
+// that holds stays until a resume lifts it, and a suspension recorded before the source existed
+// (unknown) may be a drain made before the upgrade, so both are left as they are. A released claim
+// is the one ByRule source the boot leaves too: the daemon released its idle pod, which held no
+// unpushed work, and what brings the pod back is the next wake for its role, not a daemon restart,
+// so a boot that started it would raise a pod nothing asked for. Two other boot steps can start a
+// released claim. Admission's pass at the boot sends the work of an entry to a released claim that
+// stands behind the entry its phases row names (admit's owedEntryRoles), as each of its passes
+// does. And the cutover's repair (cutoverMergerRepair), a fact of its own that the boot applies
+// once per project, before its consumers start, owes a start to each merger the `awaiting_merge`
+// cutover left released with no wake to come.
 //
 // The claims it weighs are the suspended owners of the project's unfinished phases in running
 // trees (suspendedPhaseOwners), the read the cutover's repair picks its mergers from too, and it
-// starts each of them whose claim a ByRule source suspended. Each is given the start
-// admission gives a re-admitted tree's mid-phase child, built where every start of a phase worker
-// is built (Engine.started) and so written through the outbox's start like every other
-// (StartOrOwe), and what that start carries is decided by the entry the role's phases row names,
-// read here as the ready of such a claim reads it (catch_up.go's readyWorkerTask) and admission
-// reads it for the same decision (admit's owedEntryRoles). A claim behind that entry is sent the
-// work of that entry at that entry (startSuspendedOwner: OwedEntry, sendOwedEntry), which is the
-// task the transition wrote when it raised the number: the resume says to carry the existing phase
-// work on, and the work of an entry this claim was never given is work it does not have, so the
-// resume would spend the claim's first turn after the boot on the wrong prompt and the completion
-// it answered with would be refused as behind that entry. A claim level with that entry is sent
-// the task that takes its phase on (ResumeTask), which the outbox does not deliver to a claim
-// still holding its phase's task. Either start resumes the claim by rule and takes the slot mark
-// the slot rule gives its phase (StartOrOwe), as every start of a phase worker does, so it waits
-// for the issue's admission slot in a phase that keeps one and for none in accepting, retro or merging. A role a start
-// already covers (StartFor) gets no second.
+// starts each of them whose claim a ByRule source suspended. Each is given a start built where
+// every start of a phase worker is built (Engine.started) and so written through the outbox's
+// start like every other (StartOrOwe), and what that start carries is decided by the entry the
+// role's phases row names, read here as the ready of such a claim reads it (catch_up.go's
+// readyWorkerTask) and admission reads it for the same decision (admit's owedEntryRoles). A claim
+// behind that entry is sent the work of that entry at that entry (startSuspendedOwner: OwedEntry,
+// sendOwedEntry), which is the task the transition wrote when it raised the number: the resume
+// says to carry the existing phase work on, and the work of an entry this claim was never given is
+// work it does not have, so the resume would spend the claim's first turn after the boot on the
+// wrong prompt and the completion it answered with would be refused as behind that entry. A claim
+// level with that entry is sent the task that takes its phase on (ResumeTask), which the outbox
+// does not deliver to a claim still holding its phase's task. Either start resumes the claim by
+// rule and takes the slot mark the slot rule gives its phase (StartOrOwe), as every start of a
+// phase worker does, so it waits for the issue's admission slot in a phase that keeps one and for
+// none in accepting, retro or merging. A role a start already covers (StartFor) gets no second.
 //
 // The sweep runs first, so the resume reads the closes it queued on the records. The owners' read
 // (suspendedPhaseOwners) comes next, and the status repair runs on the issues, the chains and the

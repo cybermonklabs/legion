@@ -48,7 +48,8 @@ type Resolution struct {
 const resolvesToNone = "its repository resolves to none"
 
 // ResolveRepository is the repository an issue resolving to resolved is recorded on, or why it is
-// not recorded. Admission records roots and orphans with it, as the engine records children.
+// not recorded. Admission records roots with it, as the engine records children
+// (ResolveIssueRepository).
 func (e *Engine) ResolveRepository(resolved string) (Resolution, error) {
 	if resolved == "" {
 		return Resolution{Refusal: resolvesToNone, RefusalKind: intake.RefusedName}, nil
@@ -65,7 +66,7 @@ func (e *Engine) ResolveRepository(resolved string) (Resolution, error) {
 // (ResolveRepository). A preparation carries its refusal on the fact because nothing of it is
 // kept: an issue on a repository GitHub refused is read from GitHub again at each preparation, so
 // a role App installed since is taken at the next one, with no wait and no restart. It is the one
-// resolution that records an issue: admission's roots and orphans (putNewRoot) and the engine's
+// resolution that records an issue: admission's roots (putNewRoot) and the engine's
 // children (recordChild). A recorded issue's record following Dispatch onto another repository
 // reads the refusal the same way and nothing the daemon holds (correctionResolution).
 func (e *Engine) ResolveIssueRepository(fact intake.DispatchIssue) (Resolution, error) {

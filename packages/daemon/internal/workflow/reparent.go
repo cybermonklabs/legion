@@ -62,17 +62,13 @@ func (e *Engine) tellParentChange(ctx context.Context, tx pgx.Tx, issue *record.
 	if fact.Parent != "" && fact.Parent == issue.ToldParent {
 		return nil
 	}
-	seed, err := e.reparentSeed(ctx, tx, *issue, old, fact.Parent)
+	seed, err := e.queueReparentSeed(ctx, tx, issue, old, fact.Parent)
 	if err != nil {
-		return err
-	}
-	issue.ToldParent = fact.Parent
-	if err := e.store.PutIssue(ctx, tx, *issue); err != nil {
 		return err
 	}
 	e.logOnCommit(ctx, "workflow: the Dispatch parent of an issue in Legion's work changed; the new parent is read before the architects are told",
 		"issue", issue.Key, "old_parent", old, "new_parent", fact.Parent, "gate_root", seed.Tree, "phase", issue.Phase)
-	return e.enqueue(ctx, tx, issue.Key, seed)
+	return nil
 }
 
 // forgetToldAcrossGateRoots forgets what issue's holder took of the approved design
@@ -130,17 +126,30 @@ func (e *Engine) TellParentAtFirstBoot(ctx context.Context, tx pgx.Tx, issue rec
 	if parent == "" || !record.InLegionsWork(issue) {
 		return false, nil
 	}
-	seed, err := e.reparentSeed(ctx, tx, issue, "", parent)
+	seed, err := e.queueReparentSeed(ctx, tx, &issue, "", parent)
 	if err != nil {
-		return false, err
-	}
-	issue.ToldParent = parent
-	if err := e.store.PutIssue(ctx, tx, issue); err != nil {
 		return false, err
 	}
 	e.logOnCommit(ctx, "workflow: the first boot tells the architects of a root the release before ran under a parent in Legion's work",
 		"issue", issue.Key, "parent", parent, "gate_root", seed.Tree, "phase", issue.Phase)
-	return true, e.enqueue(ctx, tx, issue.Key, seed)
+	return true, nil
+}
+
+// queueReparentSeed queues the re-parent seed of issue's move from oldParent to newParent
+// (reparentSeed) and writes newParent into told_parent (record.Issue.ToldParent) in this same
+// transaction, the once-mark a later listing or event that repeats the parent reads
+// (tellParentChange). issue is updated in place, so the caller's copy stays the row. It answers
+// the seed it queued.
+func (e *Engine) queueReparentSeed(ctx context.Context, tx pgx.Tx, issue *record.Issue, oldParent, newParent string) (record.ReparentSeed, error) {
+	seed, err := e.reparentSeed(ctx, tx, *issue, oldParent, newParent)
+	if err != nil {
+		return record.ReparentSeed{}, err
+	}
+	issue.ToldParent = newParent
+	if err := e.store.PutIssue(ctx, tx, *issue); err != nil {
+		return record.ReparentSeed{}, err
+	}
+	return seed, e.enqueue(ctx, tx, issue.Key, seed)
 }
 
 // reparentSeed is the seed of issue's move from oldParent to newParent as the record holds the

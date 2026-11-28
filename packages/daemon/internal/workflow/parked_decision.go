@@ -204,7 +204,7 @@ func ForgetSuperseded(ctx context.Context, tx pgx.Tx, store record.Store, steps 
 // on the document of that step (record.DesignStep.Document), which is the document the person
 // reviewed and the one whose approval the architect requests again. It is asked through the one
 // ask the news makes of an approval it tells (StepApprovalStands, SupersedingApproval), as a
-// person's approval: of the document the re-admission kept it of (record.KeptApproval's Artifact;
+// person's approval: of the document the new run kept it of (record.KeptApproval's Artifact;
 // a pair kept before that field is asked of whichever document the gate holds), at the version the
 // person approved, with no mark. It stands while the step has no gate, which records nothing
 // later, or while the gate holds that version of that document approved by a person. It is not
@@ -213,16 +213,16 @@ func ForgetSuperseded(ctx context.Context, tx pgx.Tx, store record.Store, steps 
 // a later changes request cleared it, which is the person's word against that version; nor once
 // the step's gate holds another document.
 //
-// Before the new generation registers the step there is no gate row, since the re-admission's
-// clear deleted it, so the kept approval stands and is named. Once it registers, the gate holds no
-// approval below the latest: a registration records only an approval of the latest version
-// (dispatch.Approval.ApprovedLatest, which the api's gateRegister reads), and carries an older one
-// only from a stored gate of the same document (gateRegistered), which the clear deleted. The kept
-// approval is below the latest, so it is no longer named unless a person approves that same
-// version of that document again.
+// Before the new generation registers the step there is no gate row, since the new run's clear
+// deleted it (Engine.ClearGeneration), so the kept approval stands and is named. Once it
+// registers, the gate holds no approval below the latest: a registration records only an approval
+// of the latest version (dispatch.Approval.ApprovedLatest, which the api's gateRegister reads),
+// and carries an older one only from a stored gate of the same document (gateRegistered), which
+// the clear deleted. The kept approval is below the latest, so it is no longer named unless a
+// person approves that same version of that document again.
 //
 // The approval kept is a person's approval of an earlier version of the root's own document,
-// never the version an ancestor's approval opened a step at (Admission.keepStaleApproval reads
+// never the version an ancestor's approval opened a step at (Engine.keepStaleApproval reads
 // record.DesignGate.ApprovedByPerson), and it is asked as a person's (StepApprovalStands with no
 // basis), so the task names no approval of the root's document that a basis gave
 // (dispatch://INFRA-3320, R2 and R3). Beside the request of the latest version it names R1's path:
@@ -468,7 +468,8 @@ func ArchitectHearsSlotted(root record.Issue, holdsGate bool) bool {
 }
 
 // GatedSteps is the design-gate steps the deployment gates, in the order it names them, which
-// admission reads to decide a re-admitted root's kept approval (Admission.keepStaleApproval).
+// admission reads for its line facts (record.ReadLineFacts) and a new run reads to decide the
+// approval it keeps (Engine.keepStaleApproval).
 func (e *Engine) GatedSteps() []record.DesignStep { return e.cfg.Steps }
 
 // stepRef is the Dispatch reference of the document a design-gate step reviews on issue key: the

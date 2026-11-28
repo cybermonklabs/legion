@@ -393,12 +393,11 @@ func TestThePhaseFinishedNoticeOutOfAdmittedCarriesNoRole(t *testing.T) {
 }
 
 // An issue's run earns its mark (record.Issue.TakenBack) as it moves into a phase of its own, and
-// the mark belongs to that run: a child's re-entry into its next generation in its own tree opens a
-// new run, which starts without it — held there by a blocker, it is checked like any child that
-// never ran — while the root's leave into a linger opens no run, and its record keeps it. So the record
-// a tree that ran leaves for its taken-back root is already one promotion exempts
-// (blockers.Exempt), whatever re-admission later writes of its phase and generation, which keeps
-// the mark of a root whose own tree comes back — while a member that never started carries none.
+// the mark belongs to that run: a new run (NewRun) starts without it — held there by a blocker, it
+// is checked like any child that never ran — while the root's leave of Legion's work opens no run,
+// and its record keeps it. So the record a root that ran keeps when it leaves is already one
+// promotion exempts (blockers.Exempt), whatever is later written of its phase and status, which
+// keeps the mark of a root that comes back — while a member that never started carries none.
 func TestTheRunMarkIsWrittenAsAPhaseStartsAndBelongsToThatRun(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

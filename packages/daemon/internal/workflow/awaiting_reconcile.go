@@ -105,7 +105,7 @@ func (e *Engine) ReconcileAwaiting(ctx context.Context, tx pgx.Tx, project strin
 		_, holds := slotted[root.Key]
 		// Every root here holds its own gate (the filter above), and every issue under it on the
 		// chain is one the read records (record.Chains.Under).
-		view := awaitView{Root: root, HoldsGate: true, Slotted: holds, Unresumable: unresumable, Run: runs[tokens[i]], Asks: asks[root.Key],
+		view := awaitView{Root: root, Slotted: holds, Unresumable: unresumable, Run: runs[tokens[i]], Asks: asks[root.Key],
 			Steps: e.cfg.Steps, Gates: gates}
 		for _, under := range chains.Under(root.Key) {
 			member, _ := chains.Record(under)
@@ -300,17 +300,16 @@ const (
 	actTakeIn
 )
 
-// awaitView is what decideAwait reads of one root: its record, whether it holds its own design
-// gate (HoldsGate, the chain's answer, record.Chains.HoldsOwnGate), whether it holds an admission
-// slot (Slotted, read from the slot rows by ReconcileAwaiting), the other members of its tree, why
-// it could not resume (Unresumable, "" when it could), its architect's run at the root's
+// awaitView is what decideAwait reads of one root, an issue that holds its own design gate
+// (ReconcileAwaiting's filter, record.Chains.HoldsOwnGate): its record, whether it holds an
+// admission slot (Slotted, read from the slot rows by ReconcileAwaiting), the other members of its
+// tree, why it could not resume (Unresumable, "" when it could), its architect's run at the root's
 // generation, its asks' mirror rows, the design-gate steps the deployment gates (Steps) and the
 // gates the root holds by step (Gates). A gate's document names its approval requests — every
 // approval row of that document — and their answer is a review rather than a person's act on an
 // ask (RootAsk.PersonActSeq).
 type awaitView struct {
 	Root        record.Issue
-	HoldsGate   bool
 	Slotted     bool
 	Members     []record.Issue
 	Unresumable string
@@ -382,8 +381,8 @@ func decideAwait(v awaitView) awaitDecision {
 	// row it gave back, and an owed start is a start its worker still waits to be given, not a
 	// standing. A root at admitted that owes one and holds neither reads the never-started reason;
 	// the decision is actStay either way, so only the reason could differ.
-	// Whether the root holds its own gate is the chain's answer the view carries (HoldsGate).
-	case !record.CanWaitOnPerson(root, v.HoldsGate, record.TreeGate{Steps: v.Steps, Rows: v.Gates}, v.Slotted):
+	// The root holds its own gate (ReconcileAwaiting's filter).
+	case !record.CanWaitOnPerson(root, true, record.TreeGate{Steps: v.Steps, Rows: v.Gates}, v.Slotted):
 		if !v.Slotted && root.ReleasedForWaitAt == nil {
 			return awaitDecision{Why: "the daemon has not started it, so it holds no admission slot"}
 		}

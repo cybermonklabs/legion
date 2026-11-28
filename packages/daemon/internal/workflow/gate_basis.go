@@ -210,7 +210,7 @@ func (e *Engine) tellRegisteredBasis(ctx context.Context, tx pgx.Tx, root record
 		} else {
 			what := fmt.Sprintf("%s registered its %s step again with no basis on %s. The step no longer waits on approval request %s of version %d of the %s of %s.",
 				root.Key, step, ended.Issue, ended.Pending.Ask, ended.Version, step.Document(), ended.Issue)
-			if err := e.queueRestingRoot(ctx, tx, root, step, ended, restingEnded(ended.Pending.Ask), what); err != nil {
+			if err := e.queueRestingRoot(ctx, tx, root, step, ended, restingEnded(ended.Pending.Ask), reachesRecord, what); err != nil {
 				return err
 			}
 		}
@@ -225,7 +225,7 @@ func (e *Engine) tellRegisteredBasis(ctx context.Context, tx pgx.Tx, root record
 			"version", gate.LatestVersion, "ancestor", basis.Issue, "basis", basis.ArtifactID, "basis_version", basis.Version, "ask", basis.Pending.Ask)
 		what := fmt.Sprintf("%s registered its %s step on version %d of %s. The step stays closed until a person answers approval request %s of that version. %s rests on %s while the step waits.",
 			root.Key, step, basis.Version, documentOf(basis.Issue, step), basis.Pending.Ask, root.Key, basis.Issue)
-		return e.queueRestingRoot(ctx, tx, root, step, basis, restingPending(basis.Pending.Ask), what)
+		return e.queueRestingRoot(ctx, tx, root, step, basis, restingPending(basis.Pending.Ask), reachesArchitect, what)
 	case gate.OnBasis():
 		basis := *gate.Basis
 		if !stood {
@@ -237,7 +237,7 @@ func (e *Engine) tellRegisteredBasis(ctx context.Context, tx pgx.Tx, root record
 			"version", gate.LatestVersion, "ancestor", basis.Issue, "basis", basis.ArtifactID, "basis_version", basis.Version, "recorded_before", stood)
 		what := fmt.Sprintf(ancestorOpenedStep+" A person approved version %d of %s. %s rests on this approval.",
 			step, root.Key, basis.Version, documentOf(basis.Issue, step), root.Key)
-		return e.queueRestingRoot(ctx, tx, root, step, basis, restingOpened, what)
+		return e.queueRestingRoot(ctx, tx, root, step, basis, restingOpened, reachesArchitect, what)
 	}
 	return nil
 }
@@ -308,9 +308,6 @@ func restingPending(ask string) restingRootEvent { return "pending:" + restingRo
 // restingEnded is the end, with no opening, of a step's wait on the ancestor's request ask.
 func restingEnded(ask string) restingRootEvent { return "ended:" + restingRootEvent(ask) }
 
-// endsPendingWait says whether event is the end of a pending wait (restingEnded).
-func (e restingRootEvent) endsPendingWait() bool { return strings.HasPrefix(string(e), "ended:") }
-
 // restingClosed is a resting root's close as done, and restingLeft its leave of the workflow any
 // other way: a move to backlog, icebox or triage, or admission's leave of a root it found with
 // neither a slot nor a place in the line (tellRestingLeft). Either ends the wait of the ancestor's
@@ -334,18 +331,19 @@ const restingBasisEnded restingRootEvent = "basis-ended"
 // way the notice is queued: a registration (tellRegisteredBasis), the end of a pending wait, and a
 // resting root's close or its leaving the workflow each call it with the event it tells.
 //
-// Where no architect of the ancestor is in Legion's work on its Dispatch chain (ancestorReached)
-// it queues nothing and records nothing as told: no architect of the ancestor would hear it, and
-// the ancestor's start task at its admission names the roots that rest on it. Otherwise each
-// event is told once (restingRootEvent), marked in the notice's own transaction. The end of a
-// pending wait is the one event told wherever the daemon records the ancestor on a known chain
-// (ancestorRecorded), whether or not it is still in Legion's work: the pending-basis seed that
-// ends a wait on a closed ancestor runs after that ancestor's own leave, and the end is the last
-// the ancestor's architect hears of the root. It goes by the owner walk as any notice keyed by an
-// issue does, so it reaches an architect that still holds its role, and finishes undelivered
+// Where the ancestor is not heard at reach (ancestorHeard) it queues nothing and records nothing
+// as told. Every event but the end of a pending wait reaches only an architect of the ancestor in
+// Legion's work on its Dispatch chain (reachesArchitect): no other architect of the ancestor would
+// hear it, and the ancestor's start task at its admission names the roots that rest on it.
+// Otherwise each event is told once (restingRootEvent), marked in the notice's own transaction.
+// The end of a pending wait is the one event told wherever the daemon records the ancestor on a
+// known chain (reachesRecord), whether or not it is still in Legion's work: the pending-basis seed
+// that ends a wait on a closed ancestor runs after that ancestor's own leave, and the end is the
+// last the ancestor's architect hears of the root. It goes by the owner walk as any notice keyed by
+// an issue does, so it reaches an architect that still holds its role, and finishes undelivered
 // where none does: nothing wakes or starts an architect that has ended for it.
-func (e *Engine) queueRestingRoot(ctx context.Context, tx pgx.Tx, root record.Issue, step record.DesignStep, basis record.GateBasis, event restingRootEvent, what string) error {
-	reached, err := e.restingRootHeard(ctx, tx, basis.Issue, event)
+func (e *Engine) queueRestingRoot(ctx context.Context, tx pgx.Tx, root record.Issue, step record.DesignStep, basis record.GateBasis, event restingRootEvent, reach ancestorReach, what string) error {
+	reached, err := e.ancestorHeard(ctx, tx, basis.Issue, reach)
 	if err != nil {
 		return err
 	}
@@ -382,11 +380,23 @@ func servesOpening(root, ancestor string) string {
 	return fmt.Sprintf("The checks of %s serve these requirements of %s", root, ancestor)
 }
 
-// ancestorReached says whether a notice keyed by key reaches an architect: the daemon records key,
-// and its Dispatch chain has a gate root at or above it in Legion's work (record.Chains.GateRoot),
-// where the owner walk of a notice on key ends (R18 of dispatch://INFRA-3320). An unknown chain
-// has none, and the notice is not queued.
-func (e *Engine) ancestorReached(ctx context.Context, tx pgx.Tx, key string) (bool, error) {
+// ancestorReach is who must hear a notice keyed by an ancestor for it to be queued (ancestorHeard).
+type ancestorReach int
+
+const (
+	// reachesArchitect is an architect: the ancestor's Dispatch chain has a gate root at or above
+	// it in Legion's work (record.Chains.GateRoot), where the owner walk of a notice on it ends
+	// (R18 of dispatch://INFRA-3320). An unknown chain has none.
+	reachesArchitect ancestorReach = iota
+	// reachesRecord is the ancestor's record on a known Dispatch chain: the owner walk of a notice
+	// keyed by it then names an architect, which the outbox delivers to or, where that architect
+	// has ended, finishes the notice without.
+	reachesRecord
+)
+
+// ancestorHeard says whether a notice keyed by key is heard at reach: the daemon records key, and
+// key's own chain, read once, answers reach.
+func (e *Engine) ancestorHeard(ctx context.Context, tx pgx.Tx, key string, reach ancestorReach) (bool, error) {
 	ancestor, err := e.store.Issue(ctx, tx, key)
 	if err != nil || ancestor == nil {
 		return false, err
@@ -394,32 +404,11 @@ func (e *Engine) ancestorReached(ctx context.Context, tx pgx.Tx, key string) (bo
 	chains, err := record.ReadChainsOf(ctx, tx, e.store, ancestor.Project, []string{key})
 	if err != nil {
 		return false, err
+	}
+	if reach == reachesRecord {
+		return chains.Chain(key).Known(), nil
 	}
 	return chains.GateRoot(key) != "", nil
-}
-
-// restingRootHeard says whether a resting-root notice of event, keyed by the ancestor, is queued:
-// ancestorRecorded for the end of a pending wait, ancestorReached for every other event.
-func (e *Engine) restingRootHeard(ctx context.Context, tx pgx.Tx, ancestor string, event restingRootEvent) (bool, error) {
-	if event.endsPendingWait() {
-		return e.ancestorRecorded(ctx, tx, ancestor)
-	}
-	return e.ancestorReached(ctx, tx, ancestor)
-}
-
-// ancestorRecorded says whether the daemon records key and its Dispatch chain is known: the owner
-// walk of a notice keyed by it then names an architect, which the outbox delivers to or, where
-// that architect has ended, finishes the notice without.
-func (e *Engine) ancestorRecorded(ctx context.Context, tx pgx.Tx, key string) (bool, error) {
-	ancestor, err := e.store.Issue(ctx, tx, key)
-	if err != nil || ancestor == nil {
-		return false, err
-	}
-	chains, err := record.ReadChainsOf(ctx, tx, e.store, ancestor.Project, []string{key})
-	if err != nil {
-		return false, err
-	}
-	return chains.Chain(key).Known(), nil
 }
 
 // leaveBases is what root's leave of the workflow for status (leave) does to its steps that rest
@@ -430,12 +419,13 @@ func (e *Engine) ancestorRecorded(ctx context.Context, tx pgx.Tx, key string) (b
 // person's approval of the ancestor's version, by the pending-basis seed's read of it, which its
 // live event queues and the boot queues for every step still waiting: the ancestor's architect
 // would hear that root rests on it again, root's issue would get the message of the basis, and
-// root's architect design-approved, though a re-admission keeps nothing of the basis (R3). Any
-// other act that ends a wait would tell both architects of a step nobody runs, but for the check
-// each end makes of the root (openPendingBasis, tellPendingEnded), which ends a wait a release
-// that ended none at the leave left standing on such a root with nobody told. A row of a step the
-// deployment does not gate holds nothing and takes no event, as basisArtifact rules, so it is left
-// as it is. The root's steps are read once for both.
+// root's architect design-approved, though root runs nothing while it is out of Legion's work and
+// a new run of it keeps nothing of the basis (Engine.ClearGeneration). Any other act that ends a
+// wait would tell both architects of a step nobody runs, but for the check each end makes of the
+// root (openPendingBasis, tellPendingEnded), which ends a wait a release that ended none at the
+// leave left standing on such a root with nobody told. A row of a step the deployment does not
+// gate holds nothing and takes no event, as basisArtifact rules, so it is left as it is. The
+// root's steps are read once for both.
 func (e *Engine) leaveBases(ctx context.Context, tx pgx.Tx, root record.Issue, status string) error {
 	gates, err := e.store.GatesOf(ctx, tx, root.Key)
 	if err != nil || len(gates) == 0 {
@@ -529,7 +519,7 @@ func (e *Engine) tellRestingLeft(ctx context.Context, tx pgx.Tx, root record.Iss
 		}
 		what += fmt.Sprintf(" Its %s %s on the approval of %s. The sign-off and the close of %s, and its retro where its task has no acceptance step, no longer wait for %s.",
 			stepsPhrase(at.steps), verb, ancestor, ancestor, root.Key)
-		if err := e.queueRestingRoot(ctx, tx, root, at.step, at.basis, event, what); err != nil {
+		if err := e.queueRestingRoot(ctx, tx, root, at.step, at.basis, event, reachesArchitect, what); err != nil {
 			return err
 		}
 	}
@@ -984,7 +974,7 @@ func (e *Engine) logEndedUntold(ctx context.Context, key string, step record.Des
 // ended it, naming the act, the ancestor's document and its version, and by how it ended. The
 // ancestor's architect is told as a resting-root notice, once per request, however the wait
 // ended, wherever the daemon records the ancestor on a known chain (queueRestingRoot,
-// ancestorRecorded). A root waiting on a person keeps that wait beside its step's, so the end
+// reachesRecord). A root waiting on a person keeps that wait beside its step's, so the end
 // answers it, as a changes request does, with no notice beside it: the answer's detail says what
 // ended the step's wait (basisEndedAnswer). An act on the root's own document (endedByOwnDocument)
 // that meets a wait already answered is named by the resume as well: what is joined to the
@@ -1008,7 +998,7 @@ func (e *Engine) tellPendingEnded(ctx context.Context, tx pgx.Tx, key string, st
 		return nil
 	}
 	e.restEnded(ctx, basis.Issue)
-	if err := e.queueRestingRoot(ctx, tx, *root, step, basis, restingEnded(basis.Pending.Ask), what); err != nil {
+	if err := e.queueRestingRoot(ctx, tx, *root, step, basis, restingEnded(basis.Pending.Ask), reachesRecord, what); err != nil {
 		return err
 	}
 	switch {
@@ -1032,13 +1022,12 @@ func (e *Engine) tellPendingEnded(ctx context.Context, tx pgx.Tx, key string, st
 // document that gate, a step of root, stands open on, made after the approval the step opened on
 // (R3): basis-changes-requested to the root's architect, naming the ancestor's document, the
 // version, the person and their reason, and, where an architect of the ancestor is in Legion's
-// work on its Dispatch chain (ancestorReached), the same keyed by the ancestor, so it reaches the
-// architect that owns the ancestor (the outbox's owningArchitect), naming the root and the
-// requirements it serves. The step
-// stays open. Each review is told once, whatever carries it (the live event, a seed's read) and in
-// whatever order: the told-once mark is keyed by the review's place in the ancestor's event log
-// (reviewPlace), as tellChanges marks a changes request on the root's own document, so a second
-// changes request on the same version is told as well.
+// work on its Dispatch chain (ancestorHeard, reachesArchitect), the same keyed by the ancestor, so
+// it reaches the architect that owns the ancestor (the outbox's owningArchitect), naming the root
+// and the requirements it serves. The step stays open. Each review is told once, whatever carries
+// it (the live event, a seed's read) and in whatever order: the told-once mark is keyed by the
+// review's place in the ancestor's event log (reviewPlace), as tellChanges marks a changes request
+// on the root's own document, so a second changes request on the same version is told as well.
 //
 // Each copy carries Dispatch's mark of the review and the document reviewed (record.Notice.Review
 // and Artifact), so the one predicate orders it against a person's approval by Dispatch's order
@@ -1077,7 +1066,7 @@ func (e *Engine) tellBasisChanges(ctx context.Context, tx pgx.Tx, root record.Is
 	if err := e.notice(ctx, tx, root.Key, told); err != nil {
 		return err
 	}
-	reached, err := e.ancestorReached(ctx, tx, basis.Issue)
+	reached, err := e.ancestorHeard(ctx, tx, basis.Issue, reachesArchitect)
 	if err != nil || !reached {
 		if err == nil {
 			e.logOnCommit(ctx, "workflow: no architect of the ancestor is in Legion's work on its Dispatch chain, so it is not told the changes request", "issue", root.Key,
@@ -1237,7 +1226,7 @@ func (e *Engine) endOpenOn(ctx context.Context, tx pgx.Tx, gates []record.Design
 			"step", step, "ancestor", ancestor, "basis", basis.ArtifactID, "basis_version", basis.Version, "act", act)
 		what := fmt.Sprintf("%s The %s step of %s stood open on the approval of version %d of %s, so its basis ends, and the step is unregistered: register it again.",
 			act, step, root.Key, basis.Version, documentOf(basis.Issue, step))
-		if err := e.queueRestingRoot(ctx, tx, *root, step, basis, restingBasisEnded, what); err != nil {
+		if err := e.queueRestingRoot(ctx, tx, *root, step, basis, restingBasisEnded, reachesArchitect, what); err != nil {
 			return err
 		}
 		if err := e.notice(ctx, tx, root.Key, record.Notice{Kind: "basis-ended", Role: claim.RoleArchitect, Version: basis.Version,

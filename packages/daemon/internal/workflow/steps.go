@@ -378,10 +378,10 @@ func (e *Engine) acceptingAgent(ctx context.Context, tx pgx.Tx, issue record.Iss
 // start the outbox will act on, which the owner walk does not see: the walk reads a claim as the
 // store records it, and a claim whose start is only queued does not hold its role yet
 // (supervise.HoldsRole). Two moves queue such a start in the transaction that starts accepting: the
-// move into accepting, which starts a failed child architect again (reviveArchitect), and a
-// re-admission's promotion, which brings back a member's suspended architect (admit's
-// promotion). Once that start runs, the child's own architect owns the child, and it
-// signs it off. The start is one of no phase or of accepting (architectStartQueued).
+// move into accepting, which starts a failed child architect again (reviveArchitect), and the
+// return to work of a child that stood in accepting, which brings back its suspended architect
+// (ReturnToWork's reviveClaims). Once that start runs, the child's own architect owns the child,
+// and it signs it off. The start is one of no phase or of accepting (architectStartQueued).
 //
 // Two such starts do not count. One queued for a claim a suspension that holds is over (the
 // operator's or the controller's): that claim is woken by no start, queued or not,

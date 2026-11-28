@@ -19,7 +19,7 @@ const freshLead = "LEGION-208 is yours and its tree is open at generation 2, hol
 
 // The lead of a tree that ran at an earlier generation, shared the same way.
 const readmittedLead = "LEGION-208 is yours and its tree ran at an earlier generation and is open again at generation 2, " +
-	"holding an admission slot. Re-admission cleared the old generation and its design gate with it. " +
+	"holding an admission slot. Its new run cleared the old generation and its design gate with it. " +
 	"Take it up in this turn, as your role says: claim it in Dispatch, then"
 
 // The closing sentence of each shape: what starts the tree's next work, and whether more is coming
@@ -93,8 +93,8 @@ func childDecision() record.KeptDecisions {
 // are all pinned. Each ends in a closing sentence of its own, and every clause of it holds of the
 // root it is sent to: no root but a fresh tree's is told that nothing else starts it and no
 // message is coming, since a carried root's phase worker, an open gate's first phase, a person's
-// review of a registered step and the re-admitted members of a tree that ran each start something
-// or bring a message.
+// review of a registered step and the members of a tree that ran, each going on by its own status,
+// each start something or bring a message.
 func TestTheArchitectTaskOfEachShape(t *testing.T) {
 	t.Parallel()
 	two := []record.DesignStep{record.DesignStepDecisions, record.DesignStepCriteria}
@@ -235,7 +235,7 @@ func TestTheArchitectTaskOfEachShape(t *testing.T) {
 			want:  readmittedLead + " register that spec again at its current version, which opens the design gate with no approval. Decompose nothing anew." + readmittedClosing,
 		},
 		{
-			name:  "a tree re-admitted while a member of it runs, whose architect claim served nothing",
+			name:  "a tree at a new run while a member of it runs, whose architect claim served nothing",
 			start: ArchitectStart{Root: admittedRoot(), Gate: record.TreeGate{Steps: specGated}, MembersRun: true},
 			want:  readmittedLead + " request approval of its primary document and register that step of its design gate again. Decompose nothing anew." + readmittedClosing,
 		},
@@ -374,9 +374,9 @@ func TestTheArchitectTaskLabelsOfEachShape(t *testing.T) {
 // root at admitted whose architect claim served the root's own generation and no phase entry, and
 // whose run never stood in a phase of its own, is a tree nobody has architected, since a task of
 // this run and of no entry, a wake's, says nothing of an earlier run; a claim that served a phase
-// entry ran the tree before whatever run it served, which is the claim the upgrade leaves a
-// re-admitted tree of the release before (served entry 1, no run) and a claim that served a wake's
-// task of the root's own generation after an entry of an earlier one; a root re-admitted while a
+// entry ran the tree before whatever run it served, which is the claim the upgrade leaves a tree
+// of the release before at its new run (served entry 1, no run) and a claim that served a wake's
+// task of the root's own generation after an entry of an earlier one; a root at a new run while a
 // member of its tree runs ran at an earlier generation though its claim served nothing, and the
 // same member at generation 1 leaves the tree one nobody has architected, told nothing that
 // member makes false; a root a hand-over carried in past admitted takes the carried shape
@@ -424,7 +424,7 @@ func TestTheArchitectTaskShapeRule(t *testing.T) {
 			label: ArchitectReadmittedLabel,
 		},
 		{
-			name:  "a root re-admitted while a member of its tree runs, whose architect claim served nothing",
+			name:  "a root at a new run while a member of its tree runs, whose architect claim served nothing",
 			start: ArchitectStart{Root: admittedRoot(), Gate: record.TreeGate{Steps: specGated}, MembersRun: true},
 			label: ArchitectReadmittedLabel,
 			never: []string{ArchitectFreshTreeLabel, ArchitectDecompositionLabel, "while nothing in it runs", freshClosing},
@@ -513,8 +513,8 @@ func TestTheArchitectTaskShapeRule(t *testing.T) {
 // The fourth rule reads what the tree's architect claim served, never the claim's launch count.
 // The claim is kept from one run to the next, and its generation (claims.generation) counts its
 // launches, so it can stand above the root's generation after relaunches in an earlier run, or
-// below it where the claim was never relaunched, whatever the tree has run. Each case is a root
-// re-admitted at generation 3, at admitted with no design gate row and no run of its own phase,
+// below it where the claim was never relaunched, whatever the tree has run. Each case is a root at
+// a new run at generation 3, at admitted with no design gate row and no run of its own phase,
 // read from the record through ArchitectStartOf, which reads the claim's serving_generation and
 // served_entry (record.Store.ArchitectServedOf):
 //   - a claim that launched five times and last served generation 2 ran the tree at an earlier

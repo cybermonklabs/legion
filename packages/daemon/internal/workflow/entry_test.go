@@ -299,9 +299,9 @@ func TestTheEntryCarriesWhetherTheMoveThatRaisedItMovedBack(t *testing.T) {
 
 // A claim behind its role's entry is sent the work that entry names, at that entry and with no
 // entry raised: the task the record holds for it where it holds one, and the phase's resume task
-// where it holds none, which is the row the upgrade to the entry left and the row a re-admission
-// reset. The merger reads both halves, and no task of either names a head: the merger reads the
-// head it merges on GitHub itself.
+// where it holds none, which is the row the upgrade to the entry left and the row a new run's
+// clear reset. The merger reads both halves, and no task of either names a head: the merger reads
+// the head it merges on GitHub itself.
 func TestTheWorkAnEntryNamesIsSentOnce(t *testing.T) {
 	t.Parallel()
 	issue := record.Issue{Key: entryIssue, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: entryIssue,
@@ -314,7 +314,7 @@ func TestTheWorkAnEntryNamesIsSentOnce(t *testing.T) {
 		holds bool
 	}{
 		{name: "a row that names the work of its entry", holds: true},
-		{name: "a row an upgrade or a re-admission left with none"},
+		{name: "a row an upgrade or a new run left with none"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)

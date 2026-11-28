@@ -12,8 +12,8 @@ import (
 
 // The boot's resume by rule, the one trigger main did not have, starts only a phase owner the daemon
 // or its own exit suspended. One whose suspension predates migration 0038 (unknown) is left as it
-// was, so a boot never overrides a drain made before the upgrade; the start its phase or its tree's
-// re-admission writes later resumes it, as on main.
+// was, so a boot never overrides a drain made before the upgrade; the start its phase or its
+// return to work writes later resumes it, as on main.
 func TestTheBootStartsNoClaimSuspendedBeforeItsSourceWasRecorded(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

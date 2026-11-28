@@ -160,10 +160,10 @@ func closedRoot(status string) record.Issue {
 }
 
 // A parked labelled root the daemon recorded — one that ran and was parked —
-// is queued by a person's approval of its spec as an unrecorded one is: the write re-admits it as a
-// new generation, as a person's todo does. The gate its earlier run registered records the approved
+// is queued by a person's approval of its spec as an unrecorded one is: the todo opens a new run
+// of it (NewRun), as a person's todo does. The gate its earlier run registered records the approved
 // version and nothing else: no design-approved notice is written for a tree with no architect, and
-// the re-admission then keeps no stale approval pair before it clears the gate, while the new
+// the new run then keeps no stale approval pair before it clears the gate, while the new
 // architect's register_gate reads the approval from Dispatch.
 func TestAPersonsApprovalOfARecordedParkedRootsSpecQueuesItAndRecordsItQuietly(t *testing.T) {
 	t.Parallel()
@@ -231,7 +231,7 @@ func TestTheEchoOfAPersonsHandoverTakesTheRootWhileItsRowIsStillQueued(t *testin
 // what applyArtifact would record: an approval of a version older than the gate's latest, one the
 // gate has already seen superseded by a later changes request of that version, and any approval
 // under gates.design off leave the gate as it was, while the root is still queued. Recording any
-// of them would set an approved version the spec has moved past, which the re-admission's
+// of them would set an approved version the spec has moved past, which the new run's
 // keepStaleApproval would then hand the new architect as a stale pair.
 func TestAHandoverApprovalTheGateWouldNotTakeLeavesItAsItWas(t *testing.T) {
 	t.Parallel()

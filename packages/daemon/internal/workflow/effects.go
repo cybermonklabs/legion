@@ -501,12 +501,11 @@ const testerVerdictLabel = "Tester's verdict"
 // Every phase start of a child, the move into accepting among them, first starts the child's own
 // architect again when its claim has failed (reviveArchitect). The phase starts are the one place
 // in the workflow that does this, since the transitions and the return out of awaiting_children
-// (ReturnFromChildren) are the only phase starts. Outside the
-// workflow, a re-admission brings a mid-phase child's failed architect back with the member's
-// other roles (admit's promotion), and so does an operator's retry. A restart of a held
-// phase (restart), a promoted start (StartPromotedWorker), an owed entry (SendOwedEntry) and a
-// resume task each hand a role the work of a phase the issue already stands in, and the owed-entry
-// sweep runs every minute, so none of them revives the architect.
+// (ReturnFromChildren) are the only phase starts. Beside them, a child's return to work starts its
+// architect again with its other roles (ReturnToWork's reviveClaims), and so does an operator's
+// retry. A restart of a held phase (restart), a promoted start (StartPromotedWorker), an owed
+// entry (SendOwedEntry) and a resume task each hand a role the work of a phase the issue already
+// stands in, and the owed-entry sweep runs every minute, so none of them revives the architect.
 //
 // told composes the start's task from where the work stands (standingPart), which start reads only
 // for a worker it starts: a phase that starts nobody is told no task, and done, which holds no
@@ -608,8 +607,8 @@ func (e *Engine) ownArchitectRun(ctx context.Context, tx pgx.Tx, issue record.Is
 
 // architectStartQueued is whether run, a child's own architect's, holds a queued start the outbox
 // will act on for the child standing in current: one of no phase, as a phase start queues
-// (childArchitectStart), or of current, as a re-admission brings a mid-phase child's architect
-// back (admit's promotion). The outbox finishes, without acting, a start of a phase the
+// (childArchitectStart), or of current, as a return to work brings a child's architect back
+// (ReturnToWork's reviveClaims). The outbox finishes, without acting, a start of a phase the
 // issue has left, so a start of another phase does not count. It is queuedStartActs with no stop
 // weighed against it (a stop of 0, which every row's id is above): every such start counts,
 // whatever stop is queued beside it.
@@ -712,8 +711,8 @@ func (e *Engine) restart(ctx context.Context, tx pgx.Tx, issue record.Issue, rol
 //
 // A row carrying no task is sent the phase's resume task instead (ResumeTask), which says to
 // carry the work on rather than beginning it. Two rows are in that state: one the upgrade to the
-// entry left with no task, since the release before it recorded none, and one a re-admission
-// reset (Engine.ClearGeneration).
+// entry left with no task, since the release before it recorded none, and one a new run's clear of
+// its generation reset (Engine.ClearGeneration).
 //
 // It is exported for admission, which repairs a slot whose worker has no task with it
 // (resumeSlottedWorkers) and sweeps the claims left behind their role's entry: every other way
@@ -998,9 +997,9 @@ const (
 // need not: the mark is read from the phase, so two such rows never name the same phase, the
 // issue stands in the newer one's, and the phase fence ends the older. What keeping them apart
 // keeps is the waiting line, whose place belongs to the row that waits and is not a past-review
-// row's to hand over, and the lane's own order behind a row that waits, a close's suspend among
-// it (admit's promotion of a re-admitted tree queues its start behind that suspend, so the
-// worker comes back after the stop rather than before it).
+// row's to hand over, and the lane's own order behind a row that waits, a stop's suspend among it
+// (a return to work after a stop queues its starts behind that suspend, so the worker comes back
+// after the stop rather than before it).
 //
 // A start with no task or no phase is refused here, before the mark. The two guards that would
 // otherwise catch it both read the mark or the phase: record.validateOutboxPayload asks a task
@@ -1106,14 +1105,14 @@ func startOrOwe(ctx context.Context, tx pgx.Tx, store record.Store, issue string
 // delivery while one is pending), and the row already names this one.
 //
 // Three starts raise one, each handing its role work it was not already on: a transition's start
-// of the phase the issue has moved into (start), the promotion's start of a mid-phase worker a
-// re-admitted tree brings back (StartPromotedWorker), and a root architect's start of work it was
-// not on (EnterArchitect: StartArchitect and ResumeAwaitedRoot). Every other start carries the
-// entry its role's phases row already names — the send of an owed entry (SendOwedEntry), the
-// sweep's start of a root architect behind its entry (SendArchitectStart), the held phase's retry
-// (restart) — or is a start of no entry (record.SuperviseRequest.Entry), so none of them moves
-// the row's entry and a worker's in-flight completion is never refused for an entry it was never
-// given.
+// of the phase the issue has moved into (start), the promotion's start of the phase worker of a
+// root a hand-over of the release before carried in (StartPromotedWorker), and a root architect's
+// start of work it was not on (EnterArchitect: StartArchitect and ResumeAwaitedRoot). Every other
+// start carries the entry its role's phases row already names — the send of an owed entry
+// (SendOwedEntry), the sweep's start of a root architect behind its entry (SendArchitectStart),
+// the held phase's retry (restart) — or is a start of no entry (record.SuperviseRequest.Entry), so
+// none of them moves the row's entry and a worker's in-flight completion is never refused for an
+// entry it was never given.
 //
 // The number counts the entries this role has been handed on this issue, which is why it is raised
 // here: this is the one place a role is handed work it was not on. It needs to be unique among
@@ -1462,9 +1461,9 @@ func resumeText(issue record.Issue, at Standing) string {
 // once.
 //
 // It is exported for the tests of other packages that hold a start's task to the resume task
-// (internal/admit's re-admission cases, internal/daemon's resume, silence and upgrade cases), as
-// StartOrOwe is for the rows they queue, so that what those cases expect is the text production
-// composes. Production code outside this package adds no caller.
+// (internal/admit's moved-issue, parent-wait and waiting-slot cases, internal/daemon's resume,
+// silence and upgrade cases), as StartOrOwe is for the rows they queue, so that what those cases
+// expect is the text production composes. Production code outside this package adds no caller.
 func (e *Engine) ResumeTask(ctx context.Context, tx pgx.Tx, issue record.Issue) (string, error) {
 	w, err := e.walk(ctx, tx, issue)
 	if err != nil {

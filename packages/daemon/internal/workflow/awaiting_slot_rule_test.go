@@ -39,7 +39,7 @@ func TestARootWhoseGateHasOpenedEntersNoWaitOnAPerson(t *testing.T) {
 	opened := record.DesignGate{Issue: root.Key, Step: record.DesignStepSpec, ArtifactID: "spec", LatestVersion: 1, ApprovedVersion: &approved, EverOpened: true}
 	rows := map[record.DesignStep]record.DesignGate{record.DesignStepSpec: opened}
 
-	decision := decideAwait(awaitView{Root: root, HoldsGate: true, Slotted: true, Gates: rows})
+	decision := decideAwait(awaitView{Root: root, Slotted: true, Gates: rows})
 	if decision.Act != actStay {
 		t.Fatalf("the decision for a root whose gate has opened = %+v, want it left where it stands: its architect has no work of its own to hand over, and its children are waiting for their rows", decision)
 	}
@@ -49,7 +49,7 @@ func TestARootWhoseGateHasOpenedEntersNoWaitOnAPerson(t *testing.T) {
 	// not what answers it.
 	writing := opened
 	writing.ApprovedVersion, writing.EverOpened = nil, false
-	if decision := decideAwait(awaitView{Root: root, HoldsGate: true, Slotted: true, Gates: map[record.DesignStep]record.DesignGate{record.DesignStepSpec: writing}}); decision.Why == neverStarted {
+	if decision := decideAwait(awaitView{Root: root, Slotted: true, Gates: map[record.DesignStep]record.DesignGate{record.DesignStepSpec: writing}}); decision.Why == neverStarted {
 		t.Fatalf("a root whose gate has never opened and holds its row is stopped by the row rule: that root is the one the wait is for")
 	}
 }
@@ -80,10 +80,11 @@ func TestARootReleasedForAWaitIsNotReadAsNeverStarted(t *testing.T) {
 	}
 }
 
-// A root re-admitted and still waiting in line for its row holds none, so it enters no wait on
-// a person however its hand-back stands. Re-admission clears the mark (record.Store.StartHandout),
-// but the architect of the generation before is live until the linger's queued suspend runs, and
-// a declaration of its makes the mark non-zero again, so rule 1 does not keep such a root out.
+// A root at a new run and still waiting in line for its row holds none, so it enters no wait on a
+// person however its hand-back stands. A new run clears the mark (record.Store.StartHandout), but
+// the architect of the generation before is live until the close's queued retirement of its claim
+// runs (leave), and a declaration of its makes the mark non-zero again, so rule 1 does not keep
+// such a root out.
 // Rule 0 does, and only because it reads the root's own row: the row says the daemon started
 // this root, and one that was never promoted holds none. Were it to enter the wait, the next
 // pass would promote it as an answered root rather than through its admission — no lifecycle
@@ -96,7 +97,7 @@ func TestAQueuedRootWithAHandBackEntersNoWaitOnAPerson(t *testing.T) {
 	view.Root.Generation, view.Root.Status, view.Root.DispatchStatus = 2, "todo", "todo"
 	view.Slotted = false
 	if decision := decideAwait(view); decision.Act != actStay || decision.Why != neverStarted {
-		t.Fatalf("the decision for a re-admitted root still waiting in line = %+v, want it left where it stands: the daemon never started it", decision)
+		t.Fatalf("the decision for a root at a new run still waiting in line = %+v, want it left where it stands: the daemon never started it", decision)
 	}
 
 	// The control: the same root once admission promoted it and gave it its row enters the wait.
@@ -119,18 +120,10 @@ func TestReconcileAwaitingMovesOnlyTheRootHoldingItsSlot(t *testing.T) {
 	queued := record.Issue{Key: queuedKey, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: queuedKey,
 		Project: "LEGION", Title: "a root waiting in line", Phase: phase.Admitted, Generation: 2, Status: "todo", DispatchStatus: "todo",
 		Rank: "V", HandedOver: true, LastDispatchSeq: 1}
-	handedBack := record.EventMark{Seq: 5, At: time.Date(2026, 9, 22, 23, 0, 0, 0, time.UTC)}
 	for _, root := range []record.Issue{slotted, queued} {
 		seedIssue(t, pool, root)
 		seedArchitectWorking(t, pool, root)
-		seedRecord(t, pool, func(tx pgx.Tx) error {
-			store := record.NewStore()
-			if err := store.PutRootAsk(context.Background(), tx, record.RootAsk{Issue: root.Key, Ask: "ask-" + root.Key,
-				Kind: record.AskQuestion, Open: true, Seq: 5, WaitingOn: "human", WaitingOnSeq: 5, ByTree: true}); err != nil {
-				return err
-			}
-			return store.Declare(context.Background(), tx, root.Key, handedBack)
-		})
+		seedQuestionHandedBack(t, pool, root.Key)
 	}
 	seedSlot(t, pool, record.Slot{Issue: slottedKey, Index: 0, AdmittedAt: time.Date(2026, 9, 22, 22, 0, 0, 0, time.UTC)})
 
@@ -144,6 +137,58 @@ func TestReconcileAwaitingMovesOnlyTheRootHoldingItsSlot(t *testing.T) {
 	if got := phaseOf(t, pool, slottedKey); got != phase.AwaitingPerson {
 		t.Fatalf("the root holding its row = %s, want it waiting on its person", got)
 	}
+}
+
+// ReconcileAwaiting takes up only an issue that holds its own design gate on the Dispatch chain
+// (record.Chains.HoldsOwnGate), which decideAwait's view then never asks again: an issue under a
+// parent in Legion's work that has handed a question to a person and holds its row enters no wait
+// on that person, and the same issue marked as holding its own gate there (record.Issue.HoldsGate)
+// does.
+func TestReconcileAwaitingMovesNoIssueThatHoldsNoGateOfItsOwn(t *testing.T) {
+	t.Parallel()
+	const parentKey, childKey = "LEGION-208", "LEGION-209"
+	for _, tc := range []struct {
+		name  string
+		holds bool
+		want  phase.Phase
+	}{
+		{"an issue under a parent that holds no gate of its own", false, phase.Admitted},
+		{"a gate holder under a parent at work", true, phase.AwaitingPerson},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			parent := askRoot()
+			parent.Phase, parent.HandedOver, parent.HoldsGate = phase.Implementing, true, true
+			seedIssue(t, pool, parent)
+			child := record.Issue{Key: childKey, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: parentKey,
+				Parent: new(parentKey), Project: "LEGION", Title: "a child", Phase: phase.Admitted, Generation: 1, Status: "in_progress",
+				Rank: "V", HandedOver: true, HoldsGate: tc.holds, LastDispatchSeq: 1}
+			seedIssue(t, pool, child)
+			seedArchitectWorking(t, pool, child)
+			seedQuestionHandedBack(t, pool, childKey)
+			seedSlot(t, pool, record.Slot{Issue: childKey, Index: 0, AdmittedAt: time.Date(2026, 9, 22, 22, 0, 0, 0, time.UTC)})
+
+			entered := reconcileRoots(t, pool, parentKey, childKey)
+			if got := phaseOf(t, pool, childKey); got != tc.want || (len(entered) == 1) != tc.holds {
+				t.Fatalf("%s after the pass = %s, entered %v; want %s", childKey, got, entered, tc.want)
+			}
+		})
+	}
+}
+
+// seedQuestionHandedBack records that key's tree opened a question still with the person at 5,
+// and that its architect handed it back then (record.Store.Declare).
+func seedQuestionHandedBack(t *testing.T, pool *pgxpool.Pool, key string) {
+	t.Helper()
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		store := record.NewStore()
+		if err := store.PutRootAsk(context.Background(), tx, record.RootAsk{Issue: key, Ask: "ask-" + key,
+			Kind: record.AskQuestion, Open: true, Seq: 5, WaitingOn: "human", WaitingOnSeq: 5, ByTree: true}); err != nil {
+			return err
+		}
+		return store.Declare(context.Background(), tx, key, record.EventMark{Seq: 5, At: time.Date(2026, 9, 22, 23, 0, 0, 0, time.UTC)})
+	})
 }
 
 // reconcileRoots runs one ReconcileAwaiting pass over keys, read from the record as they stand,

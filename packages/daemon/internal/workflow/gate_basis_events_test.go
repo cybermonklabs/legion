@@ -215,7 +215,7 @@ func TestAPendingBasisOpensOnThePersonsApprovalOfTheAncestorsVersion(t *testing.
 // basis-ended notice that names the act and who made it, and the ancestor's architect a
 // resting-root notice of the end: also where the ancestor, set done, has left Legion's work by
 // the time the seed reads, as a root or as a child of another issue, since the daemon still
-// records it on a known chain (ancestorRecorded). An ancestor the daemon does not record is told
+// records it on a known chain (reachesRecord). An ancestor the daemon does not record is told
 // nothing, of the registration or of the end.
 func TestEachActOnAPendingBasisEndsItWithABasisEndedNotice(t *testing.T) {
 	t.Parallel()
@@ -588,7 +588,7 @@ func TestTheRootsOwnDocumentMovesAnOpenBasisStepAsAnApprovedStep(t *testing.T) {
 // the backlog, is that person's handover of the ancestor, and its event queues the waiting step's
 // pending-basis seed as well, whose read of that approval opens the step: the ancestor's steps are
 // read apart from the handover's branch.
-func TestAPendingBasisOpensOnTheApprovalThatReadmitsAnAncestorOnTheBacklog(t *testing.T) {
+func TestAPendingBasisOpensOnTheApprovalThatHandsOverAnAncestorOnTheBacklog(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine := testEngine(config.DesignGateRootIssues, nil)

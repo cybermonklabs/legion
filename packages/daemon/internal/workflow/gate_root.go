@@ -33,7 +33,7 @@ func (e *Engine) gateRootOf(ctx context.Context, tx pgx.Tx, issue record.Issue) 
 // (record.Chains.HoldsOwnGate), with the chains that read it, and nil otherwise: the issue a reader
 // of a root's own affairs (its asks, its gate, its architect's start) acts for. The chains are the
 // whole project's (record.ReadChains), since a caller asks of them who stands in that root's tree
-// (sessionOfGateTree).
+// (sessionOfGateTree); a caller that asks nothing of the tree reads ownGateHolder.
 func (e *Engine) gateHolder(ctx context.Context, tx pgx.Tx, key string) (*record.Issue, *record.Chains, error) {
 	issue, err := e.store.Issue(ctx, tx, key)
 	if err != nil || issue == nil {
@@ -44,6 +44,21 @@ func (e *Engine) gateHolder(ctx context.Context, tx pgx.Tx, key string) (*record
 		return nil, nil, err
 	}
 	return issue, chains, nil
+}
+
+// ownGateHolder is gateHolder for a caller that asks nothing of the root's tree: the record of key
+// where it holds its own design gate (holdsOwnGate, which reads key's own chain alone), and nil
+// otherwise.
+func (e *Engine) ownGateHolder(ctx context.Context, tx pgx.Tx, key string) (*record.Issue, error) {
+	issue, err := e.store.Issue(ctx, tx, key)
+	if err != nil || issue == nil {
+		return nil, err
+	}
+	holds, err := e.holdsOwnGate(ctx, tx, *issue)
+	if err != nil || !holds {
+		return nil, err
+	}
+	return issue, nil
 }
 
 // holdsOwnGate says whether issue holds its own design gate on the Dispatch chain this transaction

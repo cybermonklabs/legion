@@ -18,10 +18,9 @@ func awaitRootView() awaitView {
 	root := askRoot()
 	root.DeclaredSeq, root.DeclaredAt = 5, time.Date(2026, 9, 22, 23, 0, 0, 0, time.UTC)
 	return awaitView{
-		Root:      root,
-		HoldsGate: true,
-		Slotted:   true,
-		Run:       record.RoleRun{Claim: &record.RoleClaim{State: supervise.StateWorking}},
+		Root:    root,
+		Slotted: true,
+		Run:     record.RoleRun{Claim: &record.RoleClaim{State: supervise.StateWorking}},
 		Asks: []record.RootAsk{
 			{Issue: "LEGION-208", Ask: "ask-q", Kind: record.AskQuestion, Open: true, Seq: 5, WaitingOn: "human", WaitingOnSeq: 5, ByTree: true},
 		},
@@ -59,7 +58,6 @@ func TestDecideAwaitsTable(t *testing.T) {
 	}{
 		{"a root in a phase of its own", func(v *awaitView) { v.Root.Phase = phase.Planning }, actStay, "not an admitted root"},
 		{"a root that left the workflow", func(v *awaitView) { v.Root.Status = "backlog" }, actStay, "not an admitted root"},
-		{"an issue under a parent that holds no gate of its own", func(v *awaitView) { v.HoldsGate = false }, actStay, "not an admitted root"},
 		{"an architect that handed nothing back", func(v *awaitView) { v.Root.DeclaredSeq = 0 }, actStay, "handed nothing"},
 		{"nothing left with the person", func(v *awaitView) { v.Asks[0].WaitingOn = "agent" }, actTakeIn, "still with the person"},
 		{"a question the root's tree did not open", func(v *awaitView) { v.Asks[0].ByTree = false }, actTakeIn, "still with the person"},

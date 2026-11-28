@@ -131,8 +131,8 @@ func ArchitectCarried(root record.Issue) (carried, gate bool) {
 // the root's own record has superseded is no start on its way either: one that carries a run and
 // an entry, of a run earlier than the root's generation, or of the root's run at an entry below
 // the entry its architect's phases row names (entry, record.PhaseRow.Entry, 0 for a row that names
-// none). That task is the work of a run re-admission ended or of an entry the row has moved past,
-// and the start of the row's entry takes its place in the claim's hands (supervise's
+// none). That task is the work of a run a new run ended (NewRun) or of an entry the row has moved
+// past, and the start of the row's entry takes its place in the claim's hands (supervise's
 // Delivery.SupersededBy, the comparison the claim's machine makes when that start's task arrives).
 // Held back by it, the sweep would write nothing on every pass while a lost start of the row's
 // entry left the claim with only that task, and the relaunch of the claim would send it first

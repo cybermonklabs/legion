@@ -195,8 +195,8 @@ func ArchitectStartOf(ctx context.Context, tx pgx.Tx, store record.Store, steps 
 //     (record.Issue.TakenBack), the tree's architect claim served a run below the root's
 //     generation (Served) or served a phase entry (ServedEntry), or the root stands at a
 //     generation after its first while a member of its tree runs (MembersRun). The tree ran at an
-//     earlier generation, and re-admission cleared that generation and its design gate with it,
-//     so the spec is registered again and nothing is decomposed anew.
+//     earlier generation, and the root's new run (NewRun) cleared that generation and its design
+//     gate with it, so the spec is registered again and nothing is decomposed anew.
 //  5. Otherwise nobody has architected this tree, and the task asks for the whole first act. A
 //     member of the tree can run here only at generation 1 (rule 4 takes it after), and the task
 //     then says nothing that member makes false (writeFreshTree).
@@ -223,9 +223,10 @@ func ArchitectStartOf(ctx context.Context, tx pgx.Tx, store record.Store, steps 
 // keeps it), so a served entry is one of an earlier generation, or the 1 that the upgrade to this
 // release gives every architect claim of the release before it
 // (20261113182000_architect_entry_upgrade), whose tasks carried no entry. That is the reading
-// that tells a re-admitted tree of the release before: its claim served entry 1 and, where that
-// release's start carried no task, no run at all. A confirmed task of no entry, such as a wake's,
-// leaves the served entry where it stood (supervise's retirePending, Claim.ServingEntry).
+// that tells, at its new run, a tree whose architect claim the release before made: its claim
+// served entry 1 and, where that release's start carried no task, no run at all. A confirmed task
+// of no entry, such as a wake's, leaves the served entry where it stood (supervise's
+// retirePending, Claim.ServingEntry).
 //
 // A served run says the tree ran before only where it is below the root's generation. A claim can
 // serve the root's own run before any task of its first entry: a wake's task carries the root's
@@ -241,8 +242,9 @@ func ArchitectStartOf(ctx context.Context, tx pgx.Tx, store record.Store, steps 
 // so whatever the claim served. A tree's members are started by its own run: a child released
 // under its architect's decomposition, or a child a person set todo, which waits at admitted for
 // its slot and its tree's gate (workflow's enterChild) and runs once admission starts its first
-// phase. A member still running when the root comes back at a later generation therefore ran in
-// an earlier one, and the re-admission's promotion starts it again (admit's promotion).
+// phase. A member still running when the root opens a new run at a later generation therefore ran
+// in an earlier one: the root's new run clears nothing of another issue's (NewRun), and each
+// member goes on, or returns to work, by its own status (R20 of dispatch://INFRA-3320).
 // That holds where the architect's claim served nothing: an architect that never confirmed its
 // first task, whose tree's children ran all the same. At generation 1 there is no earlier run to
 // carry on from, so a member that runs there leaves the root at rule 5.
@@ -258,11 +260,12 @@ func ArchitectStartOf(ctx context.Context, tx pgx.Tx, store record.Store, steps 
 // any phase after): it does, except where the phase is the architect's own, no role
 // works it, or its merge has ended it. A root whose gate stands part way hears a person's review
 // of a registered step as a notice. A root whose gate is open has its first phase started by the
-// daemon. A tree that ran at an earlier generation has its members that stood mid-phase started
-// again by its re-admission, whose notices reach the architect. The text is for the architect
-// alone, and no reader of a task reads it back: what wrote an entry's task is a fact of the record
-// (record.PhaseRow.EntryAwaiting, which SendArchitectStart reads), and whether a held task carries
-// the first-task instruction is the entry it is of (NarrowRootTask).
+// daemon. A tree that ran at an earlier generation is told what its own first phase waits for and
+// nothing of its members, each of which goes on, or returns to work, by its own status, and whose
+// notices reach the architect. The text is for the architect alone, and no reader of a task reads
+// it back: what wrote an entry's task is a fact of the record (record.PhaseRow.EntryAwaiting,
+// which SendArchitectStart reads), and whether a held task carries the first-task instruction is
+// the entry it is of (NarrowRootTask).
 //
 // Decided leads every shape rather than replacing it, since a person's decision is read first and
 // a tree that owes one still has to be taken up. Resting comes after it in every shape, the second
@@ -398,14 +401,15 @@ func writeGateOpen(task *strings.Builder, start ArchitectStart) {
 		start.Root.Key, ArchitectGateOpenLabel, gateStanding(start.Gate))
 }
 
-// writeEarlierGeneration writes the task of a tree that ran at an earlier generation. Re-admission
-// cleared that generation and its design gate with it, so the spec is registered again; the
-// children of the old decomposition are not filed again. The task says nothing of what runs in
-// the tree, since the re-admission starts again each member that stood mid-phase (admit's
-// promotion), and says only what the root's own first phase waits for.
+// writeEarlierGeneration writes the task of a tree that ran at an earlier generation. The root's
+// new run (NewRun) cleared that generation and its design gate with it (Engine.ClearGeneration),
+// so the spec is registered again; the children of the old decomposition are not filed again.
+// The task says nothing of what runs in the tree, since each member goes on, or returns to work,
+// by its own status (R20 of dispatch://INFRA-3320), and says only what the root's own first phase
+// waits for.
 func writeEarlierGeneration(task *strings.Builder, start ArchitectStart) {
 	fmt.Fprintf(task, "%s is yours and its tree %s and is open again at generation %d, holding an admission slot. "+
-		"Re-admission cleared the old generation and its design gate with it. "+
+		"Its new run cleared the old generation and its design gate with it. "+
 		"Take it up in this turn, as your role says: claim it in Dispatch, then",
 		start.Root.Key, ArchitectReadmittedLabel, start.Root.Generation)
 	writeGateAsk(task, start.Gate.Steps, " again")
@@ -416,9 +420,8 @@ func writeEarlierGeneration(task *strings.Builder, start ArchitectStart) {
 // request for approval of each document the deployment gates and a registration of each of their
 // steps, or, where it gates none, the one registration that opens the gate with no approval
 // (skills/legion-architect/references/design-gate.md, "Which steps are gated" and "The armed
-// gate"). again is " again" for a tree
-// whose earlier generation's gate re-admission cleared, and empty for a tree registering a first
-// time.
+// gate"). again is " again" for a tree whose earlier generation's gate its new run cleared, and
+// empty for a tree registering a first time.
 func writeGateAsk(task *strings.Builder, steps []record.DesignStep, again string) {
 	switch {
 	case len(steps) == 1:

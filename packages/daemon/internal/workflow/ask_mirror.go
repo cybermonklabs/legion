@@ -206,7 +206,7 @@ func (e *Engine) dispatchAskOpened(ctx context.Context, tx pgx.Tx, fact intake.D
 // person's act and declares nothing; a close that takes an ask of the root's wait away from the
 // person moves the wait (itemLeft).
 func (e *Engine) dispatchAskRestored(ctx context.Context, tx pgx.Tx, fact intake.DispatchAskRestored) (intake.Result, error) {
-	root, _, err := e.gateHolder(ctx, tx, fact.Key)
+	root, err := e.ownGateHolder(ctx, tx, fact.Key)
 	if err != nil || root == nil {
 		return intake.Result{}, err
 	}
@@ -413,7 +413,7 @@ func (e *Engine) replyToAsk(ctx context.Context, tx pgx.Tx, fact intake.Dispatch
 // version's own artifact.version event answers a root waiting on its gate (answerAwaitedGate), and
 // a root at admitted finds the request no longer with the person at the next pass (withHuman).
 func (e *Engine) dispatchApprovalMoved(ctx context.Context, tx pgx.Tx, fact intake.DispatchApprovalMoved) (intake.Result, error) {
-	root, _, err := e.gateHolder(ctx, tx, fact.Key)
+	root, err := e.ownGateHolder(ctx, tx, fact.Key)
 	if err != nil || root == nil {
 		return intake.Result{}, err
 	}

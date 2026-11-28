@@ -355,7 +355,7 @@ func TestStopActsFencesAnIssueCloseLikeASuspend(t *testing.T) {
 }
 
 // The record keeps whether its pull request merged or closed, whatever phase the issue is in, so a
-// re-admitted generation drops a finished pull request and keeps an open one. A merge in merging
+// new run drops a finished pull request and keeps an open one. A merge in merging
 // queues the close and leaves the issue in merging until Dispatch shows it done (closeMerged).
 func TestTheRecordKeepsWhetherItsPullRequestMergedOrClosed(t *testing.T) {
 	t.Parallel()

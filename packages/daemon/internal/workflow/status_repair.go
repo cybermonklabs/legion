@@ -6,27 +6,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
-
-// legionOnChain says whether an issue on key's Dispatch chain as chains hold it carries the
-// legion label: key itself or one of its links, as the daemon's copy of Dispatch's issues holds
-// their labels. The status of an issue on whose chain none does is anyone's to write (R26 of
-// dispatch://INFRA-3320), so the daemon neither repairs it (correctStatuses) nor re-asserts its
-// own over a session's write of it (sessionStatusWrite).
-func legionOnChain(chains *record.Chains, key string) bool {
-	if dispatch.CarriesLegionLabel(chains.Labels(key)) {
-		return true
-	}
-	for _, link := range chains.Chain(key).Links {
-		if dispatch.CarriesLegionLabel(chains.Labels(link)) {
-			return true
-		}
-	}
-	return false
-}
 
 // correctStatuses queues the Dispatch status write for every issue of the project whose recorded
 // Dispatch status is not the status of the phase it stands in (PhaseStatus). A status write the

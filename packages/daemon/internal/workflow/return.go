@@ -52,7 +52,7 @@ func (e *Engine) backInWork(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 		return nil
 	}
 	if issue.Phase == phase.Held && issue.Hold != nil {
-		if err := e.releaseHeldRoot(ctx, tx, issue, fact, false); err != nil {
+		if err := e.releaseHeldRoot(ctx, tx, issue, fact, retryInSession); err != nil {
 			return err
 		}
 		updated, err := e.store.Issue(ctx, tx, issue.Key)
@@ -145,7 +145,7 @@ func (e *Engine) ReturnToWork(ctx context.Context, tx pgx.Tx, issue record.Issue
 		if fact.Status != "todo" {
 			return nil
 		}
-		return e.releaseHeldRoot(ctx, tx, back, fact, true)
+		return e.releaseHeldRoot(ctx, tx, back, fact, retryAtNewEntry)
 	}
 	queued, err := e.queuedRoot(ctx, tx, back)
 	if err != nil || queued {
@@ -221,7 +221,11 @@ func (e *Engine) takeBack(ctx context.Context, tx pgx.Tx, issue record.Issue, fa
 	}
 	e.logOnCommit(ctx, "workflow: an issue a stop left came back into Legion's work", "issue", back.Key, "phase", back.Phase,
 		"generation", back.Generation, "status", back.Status)
-	return back, e.tellAbove(ctx, tx, back, told)
+	chains, err := record.ReadChainsOf(ctx, tx, e.store, back.Project, []string{back.Key})
+	if err != nil {
+		return record.Issue{}, err
+	}
+	return back, e.tellAbove(ctx, tx, chains, back.Key, "child-status", told)
 }
 
 // resumeStoppedTask sets running again, at the place it stood, the task its leave stopped
@@ -447,28 +451,25 @@ func (e *Engine) reviveClaims(ctx context.Context, tx pgx.Tx, issue record.Issue
 	return nil
 }
 
-// tellAbove tells the architect above issue reason as a child-status notice: the owner walk starts
-// at the parent (record.NoticeStartsAtParent). An issue whose chain the copy of Dispatch reads to
-// its top with nothing above it in Legion's work (record.Chains.IsRoot) has no architect above to
-// tell. One on a chain the copy cannot read to its top is told all the same, whatever the copy
-// shows above it: the delivery holds the notice until R16's re-read makes the chain known (the
+// tellAbove tells the architect above key reason as a notice of kind (child-status, or
+// child-closed at a close): the owner walk starts at the parent (record.NoticeStartsAtParent).
+// chains is the caller's reading of key's own chain. An issue whose chain the copy of Dispatch
+// reads to its top with nothing above it in Legion's work (record.Chains.IsRoot) has no architect
+// above to tell. One on a chain the copy cannot read to its top is told all the same, whatever the
+// copy shows above it: the delivery holds the notice until R16's re-read makes the chain known (the
 // daemon's noticeArchitect, record.ErrChainUnknown), so the daemon decides the recipient when it
 // delivers the notice, not when it queues it, by the owner walk over the chain known then.
-func (e *Engine) tellAbove(ctx context.Context, tx pgx.Tx, issue record.Issue, reason string) error {
-	chains, err := record.ReadChainsOf(ctx, tx, e.store, issue.Project, []string{issue.Key})
-	if err != nil {
-		return err
-	}
-	if chains.IsRoot(issue.Key) {
+func (e *Engine) tellAbove(ctx context.Context, tx pgx.Tx, chains *record.Chains, key string, kind record.NoticeKind, reason string) error {
+	if chains.IsRoot(key) {
 		return nil
 	}
-	return e.notice(ctx, tx, issue.Key, record.Notice{Kind: "child-status", Role: claim.RoleArchitect, Reason: reason})
+	return e.notice(ctx, tx, key, record.Notice{Kind: kind, Role: claim.RoleArchitect, Reason: reason})
 }
 
 // NewRun opens a new run of issue: a new generation from its first phase, for decision 8's three
 // cases (backInWork's two, and rerun_child's in its own fact). The run waits at admitted for its
 // first start, at the status Dispatch shows, whichever status in work brought it. An issue that
-// holds its own gate starts it as a re-admitted root does (R20 of dispatch://INFRA-3320,
+// holds its own gate starts it as a root starts its first run (R20 of dispatch://INFRA-3320,
 // record.Chains.StartsAsRoot), whether it is a root or stands under a parent in Legion's work: on
 // a todo it waits in the line for the promotion that starts its architect (record.LineFacts.Queued),
 // and its first phase waits for its own design gate, which that architect designs again. Any other
@@ -538,7 +539,12 @@ func (e *Engine) NewRun(ctx context.Context, tx pgx.Tx, issue record.Issue, fact
 		return err
 	}
 	e.logOnCommit(ctx, "workflow: a new run of an issue opens", "issue", run.Key, "generation", run.Generation, "status", fact.Status)
-	return e.tellAbove(ctx, tx, run, fmt.Sprintf("%s is %s; it opens a new run, generation %d, from its first phase", run.Key, fact.Status, run.Generation))
+	chains, err := record.ReadChainsOf(ctx, tx, e.store, run.Project, []string{run.Key})
+	if err != nil {
+		return err
+	}
+	return e.tellAbove(ctx, tx, chains, run.Key, "child-status",
+		fmt.Sprintf("%s is %s; it opens a new run, generation %d, from its first phase", run.Key, fact.Status, run.Generation))
 }
 
 // keepStaleApproval keeps, for the architect start of the issue key a new run is clearing, the

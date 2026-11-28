@@ -3,7 +3,6 @@ package workflow
 import (
 	"context"
 	"fmt"
-	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -43,11 +42,11 @@ import (
 //
 // The architect above it is told (child-status, or child-closed at a close): the owner walk starts
 // at the parent (record.NoticeStartsAtParent). The notice names what the departure leaves for that
-// architect to act on (leftNotice). It is queued, or skipped on a root, by the rule tellAbove
-// states. A root whose step rests on an ancestor's approval ends here the wait that ancestor's
-// sign-off and close hold for it (dispatch://INFRA-3320, R8), whichever way it leaves, so that
-// ancestor's architect is told, and a step of it that waits on an ancestor's approval request ends
-// that wait with nobody told, so no approval opens it later (leaveBases).
+// architect to act on (leftNotice), and tellAbove queues it, or skips it on a root. A root whose
+// step rests on an ancestor's approval ends here the wait that ancestor's sign-off and close hold
+// for it (dispatch://INFRA-3320, R8), whichever way it leaves, so that ancestor's architect is
+// told, and a step of it that waits on an ancestor's approval request ends that wait with nobody
+// told, so no approval opens it later (leaveBases).
 //
 // The departure may be the last one a merged issue above it waited for: an issue whose pull
 // request merged stands in merging while a Dispatch child of it is not done (closeMerged), and
@@ -134,14 +133,12 @@ func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, statu
 	if err != nil {
 		return err
 	}
-	if !chains.IsRoot(issue.Key) {
-		kind := record.NoticeKind("child-status")
-		if status == "done" {
-			kind = "child-closed"
-		}
-		if err := e.notice(ctx, tx, issue.Key, record.Notice{Kind: kind, Role: claim.RoleArchitect, Reason: leftNotice(issue, status, pr, chains.Children(issue.Key))}); err != nil {
-			return err
-		}
+	kind := record.NoticeKind("child-status")
+	if status == "done" {
+		kind = "child-closed"
+	}
+	if err := e.tellAbove(ctx, tx, chains, issue.Key, kind, leftNotice(issue, status, pr, childrenNotDone(chains, issue.Key))); err != nil {
+		return err
 	}
 	for _, key := range chains.Above(issue.Key) {
 		current, err := e.store.Issue(ctx, tx, key)
@@ -166,25 +163,17 @@ func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, statu
 // and it names after that what the departure leaves for that architect to act on
 // (dispatch://INFRA-3178/spec R4). The first is the child's pull request while it is open: the
 // daemon closes no pull request, and a merge of it later closes nothing (merged). The second is
-// each Dispatch child of child that is not done, with the status Dispatch shows it at, in key
-// order (children, the copy's rows, record.Chains.Children): the departure ends the child alone
-// (R20 of dispatch://INFRA-3320), so an issue under it in Legion's work goes on, and one out of it
-// stays out, and Dispatch closes child only once each of them is done (R24). A child with nothing
-// to name gets the first sentence alone, so every reader of that bare reason stays valid. The
-// record holds no state that says a pull request is in the merge queue (the daemon hears only
-// GitHub's removal from it, intake.PullRequestDequeued), so the notice cannot say so.
-func leftNotice(child record.Issue, status string, pr *record.PullRequest, children []record.DispatchIssueRow) string {
+// open, each Dispatch child of child that is not done, with the status Dispatch shows it at, in key
+// order (childrenNotDone): the departure ends the child alone (R20 of dispatch://INFRA-3320), so an
+// issue under it in Legion's work goes on, and one out of it stays out, and Dispatch closes child
+// only once each of them is done (R24). A child with nothing to name gets the first sentence alone,
+// so every reader of that bare reason stays valid. The record holds no state that says a pull
+// request is in the merge queue (the daemon hears only GitHub's removal from it,
+// intake.PullRequestDequeued), so the notice cannot say so.
+func leftNotice(child record.Issue, status string, pr *record.PullRequest, open []string) string {
 	reason := fmt.Sprintf("%s is %s", child.Key, status)
 	if pr != nil && pr.State == record.PullRequestOpen {
 		reason += fmt.Sprintf(". Its pull request #%d is open", pr.Number)
-	}
-	under := slices.Clone(children)
-	slices.SortFunc(under, func(a, b record.DispatchIssueRow) int { return strings.Compare(a.Key, b.Key) })
-	var open []string
-	for _, row := range under {
-		if row.Status != record.DoneStatus {
-			open = append(open, fmt.Sprintf("%s (%s)", row.Key, row.Status))
-		}
 	}
 	if len(open) > 0 {
 		reason += ". Under it, not done: " + strings.Join(open, ", ")

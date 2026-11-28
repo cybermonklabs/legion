@@ -116,8 +116,8 @@ func TestACarriedReviewersReviewMovesTheCommitOnlyWhenItNamesThePromotionsEntry(
 			if before.ReviewedHead != headOne {
 				t.Fatalf("round 2's reviewer row reads the reviewed commit %q, want %s", before.ReviewedHead, headOne)
 			}
-			// The carried orphan's re-admission raises its generation and keeps its phase and its
-			// rows, as the subtest "a carried hand-over's promotion" of
+			// The carried hand-over raises its generation and keeps its phase and its rows, as the
+			// subtest "a carried hand-over's promotion" of
 			// TestTheReviewedCommitSurvivesEachWayBackIntoReviewing stands it in.
 			carried := issueRecord(t, pool, "LEGION-208")
 			carried.Generation++

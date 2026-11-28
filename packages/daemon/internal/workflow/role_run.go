@@ -165,7 +165,7 @@ func startsWork(request record.SuperviseRequest) bool {
 // admit's owedEntryRoles answers both from the records it has already read for the whole pass,
 // and asking them here would mean reading the issue again per role.
 //
-// Where StartFor asks what a re-admitted tree's promotion must start, and so weighs whether the
+// Where StartFor asks whether a start of a role is owed, and so weighs whether the
 // claim may already have a process, this reads nothing of the claim's state: a registered, ready
 // or idle claim holding none of entry's work is the very claim this exists to close the
 // difference for. The states no start may reach — a suspension that holds, a retirement — are

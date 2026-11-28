@@ -76,9 +76,9 @@ type Supersession struct {
 //
 //   - a decision that is no changes request or approval (an answer on an ask, a carried gate's
 //     opening);
-//   - no gate of the issue for d.Step's document: the daemon cleared the gate (a re-admission's
-//     clear deletes the root's gates, and the approval it kept is asked after that), so nothing
-//     in the record can be the person's later word;
+//   - no gate of the issue for d.Step's document: the daemon cleared the gate (a new run's clear
+//     deletes the issue's gates, Engine.ClearGeneration, and the approval it kept is asked after
+//     that), so nothing in the record can be the person's later word;
 //   - a gate of another step (a step and a gate naming none are the spec step's,
 //     record.DesignStep.OrSpec);
 //   - a step no person approves (its approval is its registration's: record.TakesStep).
@@ -163,7 +163,7 @@ func personApproval(gate record.DesignGate) *Approval {
 // that version. It is the one ask of the two senders that hold such an approval by its step, not
 // by a Dispatch reference: the news of an approved version, of each item a send of the task that
 // carries it tells, from the gates of the item's tree (the daemon's itemStands), and the approval
-// a re-admission kept, from the gates of the root it was kept for, at each start or catch-up that
+// a new run kept, from the gates of the root it was kept for, at each start or catch-up that
 // may name it (KeptDecisionsTask; artifact is "" for a pair kept before record.KeptApproval named
 // its document, and such a pair is asked of whichever document the gate holds). Each is asked as
 // an approval of step, and as gated: the gate recorded the approval a news item tells, so a person
@@ -171,7 +171,7 @@ func personApproval(gate record.DesignGate) *Approval {
 // (record.TakesStep). basis says the approval may be the one an ancestor's approval opened the
 // step on (Decision.Basis): a news item's may, since the news tells a version a basis opened as it
 // tells one a person approved (the workflow's basisWords), and the kept approval is a person's
-// (admit's keepStaleApproval). It reads no fact of the tree beside that word: whether the tree
+// (Engine.keepStaleApproval). It reads no fact of the tree beside that word: whether the tree
 // still holds a gate row for step to tell an audience of is the news's to read, beside what the
 // audience's told row holds.
 func StepApprovalStands(gates map[record.DesignStep]record.DesignGate, step record.DesignStep,

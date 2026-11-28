@@ -228,7 +228,7 @@ func TestArchitectSweepStartPendingHoldsTheRowBackWhileOneIsOnItsWay(t *testing.
 		{
 			name: "a claim that has not confirmed the task of the run before", entry: rowEntry,
 			run: record.RoleRun{Claim: holding(supervise.StateSuspended, supervise.Delivery{Task: "take the tree up", Generation: 1, Entry: 1})},
-			why: "re-admission ended that run, so its task is no start on its way: the start of the row's entry takes its place in the claim's hands",
+			why: "a new run ended that run, so its task is no start on its way: the start of the row's entry takes its place in the claim's hands",
 		},
 		{
 			name: "a claim that has not confirmed the task of an entry below the row's", entry: rowEntry,

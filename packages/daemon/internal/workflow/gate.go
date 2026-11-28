@@ -733,7 +733,7 @@ func (e *Engine) declareRegistration(ctx context.Context, tx pgx.Tx, root record
 // waiting, keeping its slot, rather than standing at admitted until its architect registers again. A request the mirror already holds
 // is the mirror's; a gate of another generation or document is left as it is.
 func (e *Engine) gateRequestFound(ctx context.Context, tx pgx.Tx, fact intake.GateRequestFound) (intake.Result, error) {
-	root, _, err := e.gateHolder(ctx, tx, fact.Issue)
+	root, err := e.ownGateHolder(ctx, tx, fact.Issue)
 	if err != nil || root == nil || root.Generation != fact.Generation || fact.RequestAsk == "" {
 		return intake.Result{}, err
 	}
@@ -767,9 +767,9 @@ func (e *Engine) gateRequestFound(ctx context.Context, tx pgx.Tx, fact intake.Ga
 //
 // The steps of other roots that name the document as their basis, an ancestor's approval
 // (dispatch://INFRA-3320), take the event first, apart from everything below (basisArtifact):
-// the ancestor may be in a live tree, on the backlog, re-admitted by this very approval, or
-// recorded nowhere, and a step of a root waiting on that ancestor's request opens or ends on it
-// whichever it is.
+// the ancestor may be in a live tree, on the backlog, brought back into Legion's work by this very
+// approval, or recorded nowhere, and a step of a root waiting on that ancestor's request opens or
+// ends on it whichever it is.
 //
 // An artifact event comes to one of three outcomes as the handover of its root (personHandover).
 // A person's approval of the primary document of a labelled root parked on the backlog or the
@@ -783,13 +783,15 @@ func (e *Engine) gateRequestFound(ctx context.Context, tx pgx.Tx, fact intake.Ga
 // (record.Store.PersonHandoverPending) — a redelivery of the event, or a second approval while the
 // row waits, queues nothing, since the pending row carries the same write, and the issue's other
 // status rows suppress nothing. The root's own gate takes the approval quietly (recordHandover): it
-// records the version approved, so the re-admission the todo brings keeps no stale approval pair
-// for the new architect's start (admit's keepStaleApproval), and it writes no notice and answers no
-// wait, since the tree has no architect. The re-admission then clears the gate, and the new
-// architect's register_gate reads the approval from Dispatch, as it does for any approval Dispatch
-// already shows. Every carried copy of the gate is applied as today, since the carried tree is its
-// own. The queue is logged once it commits, under admission's message for a person's handover with
-// source approval, so the proof reads which path queued a root from that field.
+// records the version approved, and it writes no notice and answers no wait, since the tree has no
+// architect at work. Where the todo opens a new run of the root (NewRun), that run keeps no stale
+// approval pair for the new architect's start (Engine.keepStaleApproval) and then clears the gate,
+// and the new architect's register_gate reads the approval from Dispatch, as it does for any
+// approval Dispatch already shows; a root a stop left in its phase returns to work with the
+// approval on its gate (ReturnToWork). Every carried copy of the gate is applied as today, since
+// the carried tree is its own. The queue is logged once it commits, under admission's message for
+// a person's handover with source approval, so the proof reads which path queued a root from that
+// field.
 //
 // A refused handover is an approval that would be a queued one but for a change of the root's
 // status after it, which the issue's Dispatch event log showed when the fact was prepared
@@ -901,7 +903,7 @@ func (e *Engine) relayRefusedHandover(ctx context.Context, tx pgx.Tx, fact intak
 // the root's status refuses it (handoverRefused), with nothing else applyArtifact does: no notice,
 // no answered wait, no log of a gate opened, since the tree has no architect to hear any of it.
 // What reads the gate before the new architect registers is everything that reads a gate: among
-// them the re-admission the queued todo brings, whose keepStaleApproval would otherwise find the
+// them the new run the queued todo opens (NewRun), whose keepStaleApproval would otherwise find the
 // approval the gate held before the spec's last revision and have the new architect told to
 // request approval of the version the person has just approved, and a later review of the same
 // document, whose artifactIgnored reads the approval's mark. An event artifactIgnored ignores

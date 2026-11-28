@@ -15,7 +15,7 @@ import (
 // The texts that turn an approval into words never say that a person approved the root's own
 // document for a step an ancestor's approval opened (dispatch://INFRA-3320, R2): the messages a
 // gate's opening sends the roles of the tree (tellGateMoved), the resume task of a root waiting on
-// a person (resumeTask), and the start task of a re-admission (KeptDecisionsTask).
+// a person (resumeTask), and the start task of a new run (KeptDecisionsTask).
 
 // basisOpening is the part of an opening of LEGION-208's gate that names its spec step, at
 // version 4 of artifact-208, standing open on the person's approval of version 3 of LEGION-100's
@@ -170,9 +170,9 @@ func TestTheResumeOfARootWaitingOnAPersonNamesWhatItsBasisDid(t *testing.T) {
 	}
 }
 
-// The start task of a re-admission names the person's approval of an earlier version of the
-// root's own document, never the version an ancestor's approval opened (admission keeps the
-// person's approval alone, Admission.keepStaleApproval). Beside its request of the latest version
+// The start task of a new run names the person's approval of an earlier version of the root's own
+// document, never the version an ancestor's approval opened (the new run keeps the person's
+// approval alone, Engine.keepStaleApproval). Beside its request of the latest version
 // it names R1's path: a registration on an approved ancestor's approval, where the root is a view
 // on that ancestor (dispatch://INFRA-3320, R2). A task with no approval kept names neither.
 func TestTheKeptDecisionsTaskNamesThePersonsApprovalAndR1sPath(t *testing.T) {

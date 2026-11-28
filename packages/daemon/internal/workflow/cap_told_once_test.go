@@ -36,9 +36,9 @@ func capNotices(t *testing.T, pool *pgxpool.Pool, kind record.NoticeKind) int {
 	return count
 }
 
-// clearsGeneration empties the issue's generation-scoped facts as a re-admission of its tree
-// does (Engine.ClearGeneration): its rounds, its counts by move and the cap value its row last
-// told go with them.
+// clearsGeneration empties the issue's generation-scoped facts as a new run of it does
+// (Engine.ClearGeneration): its rounds, its counts by move and the cap value its row last told go
+// with them.
 func clearsGeneration(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	seedRecord(t, pool, func(tx pgx.Tx) error {

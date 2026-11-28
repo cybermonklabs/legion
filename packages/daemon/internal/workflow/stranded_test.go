@@ -208,7 +208,7 @@ func TestStrandedNamesTheClaimsNothingWillWake(t *testing.T) {
 	retiredHeld.Hold = &record.Hold{From: phase.Reviewing}
 	// A closed root: it is out of Legion's work, so its tree runs nothing.
 	closed := strandedIssue("LEGION-7", "LEGION-7", phase.Done)
-	// A root re-admitted while every slot is taken: it waits in the line at a new generation, and
+	// A root at a new run while every slot is taken: it waits in the line at its new generation, and
 	// the architect suspended at its earlier run stays suspended with no start queued. Admission
 	// starts it once a slot frees; resumed now, it would run outside the cap.
 	waiting := strandedIssue("LEGION-10", "LEGION-10", phase.Admitted)

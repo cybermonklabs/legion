@@ -15,9 +15,9 @@ import (
 )
 
 // A start already queued for a failed child architect stands in for the revive only when the
-// outbox will act on it. A tree's re-admission brings back each role of a mid-phase child that has
-// a claim, a failed architect among them, with a start that names the phase the child stood in
-// (admit's promotion), and the outbox finishes, without acting, a start that serves a
+// outbox will act on it. A child's return to work brings back each role of it that has a claim, a
+// failed architect among them, with a start that names the phase the child stood in
+// (ReturnToWork's reviveClaims), and the outbox finishes, without acting, a start that serves a
 // phase the issue has left. So when the child's next phase start comes while that start still
 // waits (behind its branch row, say), the start it would count is one the outbox will drop, and
 // the child's next phase start must queue the plain start of its failed architect all the same:
@@ -30,7 +30,7 @@ func TestAChildsNextPhaseStartRevivesItsFailedArchitectPastAStartOfAPhaseItLeft(
 	seedIssue(t, pool, reviveIssue(reviveChild, phase.Planning, PhaseStatus(phase.Planning)))
 	plannerCompletes.seed(t, pool, reviveChild)
 	seedIssuesArchitect(t, pool, reviveChild, supervise.StateFailed, "")
-	// The start re-admission queued while the child stood in planning, still waiting.
+	// The start a return to work queued while the child stood in planning, still waiting.
 	left := record.SuperviseRequest{Op: "start", Tree: reviveRoot, Role: claim.RoleArchitect, Generation: 1, Phase: phase.Planning}
 	row, err := record.NewOutboxRow(reviveChild, left, time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC))
 	if err != nil {
