@@ -230,7 +230,7 @@ func assertKeptLaneInOrder(t *testing.T, url, role string, seeded []model.Event,
 		if err := json.Unmarshal(message.Data, &envelope); err != nil {
 			t.Fatalf("decode the copy kept at %d: %v", message.Sequence, err)
 		}
-		if got, want := message.Header.Get(natsgo.MsgIdHdr), bus.KeptMsgID(envelope.DedupeKey, role); got != want {
+		if got, want := message.Header.Get(natsgo.MsgIdHdr), bus.KeptMsgID(envelope.DedupeKey, bus.KeptRoleSubject(role)); got != want {
 			t.Fatalf("the copy kept at %d is stored under %q, want %q", message.Sequence, got, want)
 		}
 		id := sourceEventID(t, envelope)

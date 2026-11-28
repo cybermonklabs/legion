@@ -562,7 +562,7 @@ func keepRoleMessage(cfg listenerDeliveryHandlerConfig, role string, item contra
 // never promises more than the walk keeps.
 func storeKeptRoleCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, item contracts.Envelope, publish keptRolePublish) (keptRoleCopy, error) {
 	subject := bus.KeptRoleSubject(role)
-	first := bus.KeptMsgID(item.DedupeKey, role)
+	first := bus.KeptMsgID(item.DedupeKey, subject)
 	msgID := first
 	for {
 		published := cfg.now()
@@ -2191,7 +2191,7 @@ func keptCopyExpiry(role string, stored bus.StoredMessage, item contracts.Envelo
 		EventID:            item.EventID,
 		SourceEventID:      item.SourceEventID,
 		Role:               role,
-		Attempt:            bus.KeptCopyAttempt(stored.MsgID, item.DedupeKey, role),
+		Attempt:            bus.KeptCopyAttempt(stored.MsgID, item.DedupeKey, bus.KeptRoleSubject(role)),
 		DedupeKey:          item.DedupeKey,
 		Sequence:           stored.Sequence,
 		KeptAt:             stored.Time.UnixMilli(),

@@ -421,8 +421,18 @@ type subscriptionTransport uint8
 const (
 	jetStreamSubscription subscriptionTransport = iota
 	coreSubscription
+	// privateRoleLaneSubscription is the role lane's second core subscription, to the private
+	// form of every role lane (privateRoleLane, ConnectRoleLane). Only a role lane's client holds
+	// one. It is marked refused, and sent again, as the core subscription is (onAsyncError,
+	// ResendRefusedCore), and CoreSubOK reads the core subscription alone, so a refusal of it
+	// leaves the public lane reading as serving.
+	privateRoleLaneSubscription
 	subscriptionCount
 )
+
+// coreTransports are the core subscriptions a client may hold, each marked refused and sent again
+// on its own (onAsyncError, onReconnect, ResendRefusedCore).
+var coreTransports = [...]subscriptionTransport{coreSubscription, privateRoleLaneSubscription}
 
 // clientStopMode is how the client was stopped, which decides what a bind that ends after the stop
 // does with what it bound (endBind).
@@ -463,7 +473,8 @@ type recoverableSubscription struct {
 	// again: by the bind of a registration or of a restore, and by nats.go itself on a reconnect in
 	// place (onReconnect). ResendRefusedCore clears it only once the server has accepted what it
 	// sent. nats.go keeps a refused subscription valid, so without it a lane the server will not
-	// deliver to would read as subscribed. Only the core registration is ever marked.
+	// deliver to would read as subscribed. Only the core registrations (coreTransports) are ever
+	// marked.
 	refused bool
 	// sentOn and sentReconnects name the connection session the subscription was last sent on: the
 	// connection and its reconnect count (nats.Conn.Stats) at that send. Each bind records them, and
@@ -481,7 +492,8 @@ type recoverableSubscription struct {
 }
 
 // Client is a NATS connection that publishes notifications and holds at most one JetStream
-// subscription and one core subscription, which it keeps across a reconnect and binds again on a
+// subscription and one core subscription (a role lane's client one more, its private role lanes,
+// ConnectRoleLane), which it keeps across a reconnect and binds again on a
 // connection it dials to replace a closed one. Subscribe and SubscribeCore enforce that: a call on
 // the subject (and queue group) the transport already holds replaces its subscription, and any
 // other is refused with ErrSubscriptionHeld, so a caller that needs two durables takes one Client
@@ -1692,6 +1704,8 @@ func (c *Client) SubOK() bool {
 // stays valid in nats.go, which only records the refusal, and one it re-sends on a reconnect in
 // place is refused again by a server that took the grant away during the outage, so the refusal
 // is read from the server's own report of it (onAsyncError) until the subscription is sent again.
+// A role lane's subscription to the private role lanes (privateRoleLaneSubscription) is not read:
+// a hub that refuses it holds no private project, and the public lane serves.
 func (c *Client) CoreSubOK() bool {
 	return c.subscriptionOK(coreSubscription)
 }
@@ -1725,7 +1739,22 @@ func (c *Client) CoreSubOK() bool {
 // them first. On a connection that is not connected, the reconnect sends every subscription again.
 // And when the refusal is of an earlier session of the connection (sentOn, sentReconnects):
 // nats.go has reconnected and sent the subscription again, and onReconnect has not run yet.
+//
+// A role lane's client holds a second core subscription, to the private role lanes
+// (privateRoleLaneSubscription, ConnectRoleLane), which it sends again by the same rules and in the
+// same queue groups, after the core one and on its own (resendRefused): a refusal of one leaves
+// the other as it is. The errors of the two sends are joined.
 func (c *Client) ResendRefusedCore() error {
+	var errs [len(coreTransports)]error
+	for i, transport := range coreTransports {
+		errs[i] = c.resendRefused(transport)
+	}
+	return errors.Join(errs[:]...)
+}
+
+// resendRefused is ResendRefusedCore's send of the core subscription transport names, one of
+// coreTransports.
+func (c *Client) resendRefused(transport subscriptionTransport) error {
 	c.mu.Lock()
 	conn, js := c.Conn, c.js
 	// The status is read before the reconnect count: nats.go counts a reconnect before it reads
@@ -1734,7 +1763,7 @@ func (c *Client) ResendRefusedCore() error {
 	connected := conn != nil && conn.Status() == nats.CONNECTED
 	reconnects := reconnectsOf(conn)
 	c.subscriptionsMu.Lock()
-	subscription := &c.subscriptions[coreSubscription]
+	subscription := &c.subscriptions[transport]
 	refused := subscription.active
 	send := !c.stopped() && connected && subscription.refused &&
 		subscription.binding == nil && refused != nil && refused.IsValid() &&
@@ -1965,10 +1994,10 @@ var subscriptionRefusal = regexp.MustCompile(`Subscription to ("(?:[^"\\]|\\.)*"
 
 // onAsyncError is wired as the connection's async error callback, after the error is logged. A
 // slow-consumer error is counted (SlowConsumers). A server's refusal of a publish is recorded under
-// the subject it refused, for that publish to read (recordPublishDenial); its refusal of the
-// client's core subscription marks it refused for CoreSubOK. Any other error, a refusal of another
-// subscription among them, changes nothing, and so does one a connection the client has since
-// replaced reports late.
+// the subject it refused, for that publish to read (recordPublishDenial); its refusal of one of
+// the client's core subscriptions (coreTransports) marks that one refused, the core one for
+// CoreSubOK. Any other error, a refusal of another subscription among them, changes nothing, and
+// so does one a connection the client has since replaced reports late.
 //
 // The publish case is here because the connection is where the server reports it: a denied publish
 // is acknowledged by nothing, and nats.go keeps one last error per connection, so a publish window
@@ -1979,8 +2008,9 @@ var subscriptionRefusal = regexp.MustCompile(`Subscription to ("(?:[^"\\]|\\.)*"
 // A refusal of a subscription the client sent names its subject and, when it has one, its queue
 // group, and both must be the core registration's. A reload's revocation names the subject and the
 // sid but never the queue group, so its subject alone identifies the core registration: the client
-// holds one core subscription, and nats.go itself leaves that refusal unrecorded on a queue
-// subscription and the subscription valid, though the server has removed it.
+// holds one core subscription on each subject (a role lane's two are on two subjects), and nats.go
+// itself leaves that refusal unrecorded on a queue subscription and the subscription valid, though
+// the server has removed it.
 //
 // The mark cannot outlive the refusal: nats.go queues the reconnect callback, which clears it
 // (onReconnect), before any refusal of the subscriptions it re-sent, since it holds the
@@ -2006,9 +2036,11 @@ func (c *Client) onAsyncError(nc *nats.Conn, err error) {
 	}
 	c.subscriptionsMu.Lock()
 	defer c.subscriptionsMu.Unlock()
-	core := &c.subscriptions[coreSubscription]
-	if core.handler != nil && core.subject == refusal.subject && (refusal.revoked || core.queue == refusal.queue) {
-		core.refused = true
+	for _, transport := range coreTransports {
+		core := &c.subscriptions[transport]
+		if core.handler != nil && core.subject == refusal.subject && (refusal.revoked || core.queue == refusal.queue) {
+			core.refused = true
+		}
 	}
 }
 
@@ -2459,23 +2491,29 @@ func (c *Client) UndeployedRefusal(topic string) error {
 // PublishRetained read. publishJetStream reads it not at all: its one caller,
 // PublishAckWithin, has decided the path by it already. Its answers, in order:
 //
-//  1. A subject outside NotificationTopicPrefix takes JetStream.
-//  2. A role lane or its exception lane (RoleLane) takes core NATS.
+//  1. A subject outside NotificationTopicPrefix takes JetStream, unless it is a name in a private
+//     project's form, private.<P>.<S> (contracts.SplitPrivate), which every step below judges by
+//     its S as the public form is judged; a name that begins private. in no such form (a project
+//     token that is no project key) is a subject outside NotificationTopicPrefix.
+//  2. A role lane or its exception lane, in either form (RoleLane), takes core NATS.
 //  3. A topic the deployed stream captures (DeployedStreamCaptures) takes JetStream, also one only
 //     a newer build's subject captures: two builds on one stream both store it. A client that has
-//     not read the deployed subjects judges by the subjects this build compiles.
-//  4. A topic this build stores (StreamCaptures) that the deployed stream does not capture is
-//     refused (refusedUndeployed): nothing is sent, neither over JetStream, where no stream would
-//     answer, nor over core NATS, where nothing stores it.
-//  5. Any other topic takes core NATS: an ad-hoc topic no stream stores.
+//     not read the deployed subjects judges by the subjects this build compiles. A private name is
+//     captured only by a deployed stream that carries the private form of its S's family, so one
+//     before generation 6 captures none.
+//  4. A topic this build stores (StreamCaptures, which judges a private name by its S) that the
+//     deployed stream does not capture is refused (refusedUndeployed): nothing is sent, neither
+//     over JetStream, where no stream would answer, nor over core NATS, where nothing stores it.
+//  5. Any other topic takes core NATS: an ad-hoc topic no stream stores, in either form.
 //
 // The verdict reads the client's last read of the deployed subjects, which it makes every
 // streamSubjectsRefresh and keeps when a read fails. So after a narrowing, until the client's next
 // read, a publish takes JetStream and no stream answers it ("no responders"); and after the stream
 // captures the topic again, until the client's next read that succeeds, step 4 still refuses it.
 func (c *Client) publishPathOf(topic string) publishPath {
+	_, _, private := contracts.SplitPrivate(topic)
 	switch {
-	case !strings.HasPrefix(topic, NotificationTopicPrefix):
+	case !private && !strings.HasPrefix(topic, NotificationTopicPrefix):
 		return overJetStream
 	case RoleLane(topic):
 		return overCoreNATS
@@ -2489,8 +2527,11 @@ func (c *Client) publishPathOf(topic string) publishPath {
 }
 
 // DeployedStreamCaptures reports whether the deployed stream retains a publish to topic: some
-// subject of the stream matches it, and it is no role lane or exception lane of one, which the
-// stream must never retain even where it still captures them.
+// subject of the stream matches it, and it is no role lane or exception lane of one in either form
+// (RoleLane), which the stream must never retain even where it still captures them. A name in a
+// private project's form (private.<P>.<S>) is captured by the deployed stream's private form of
+// S's family; a stream that carries the public form alone captures no private name, which
+// publishPathOf then refuses as undeployed where this build stores S.
 //
 // The capture is judged on the subjects of the deployed stream as the client last read them (at
 // each ensure of an owning client, at connect for any other, and every streamSubjectsRefresh), and
@@ -2521,7 +2562,8 @@ func (c *Client) DeployedStreamCaptures(topic string) bool {
 
 // ReachesNoSession reports whether a topic a caller names would deliver to no session at all: a
 // notification topic that neither the deployed stream nor this build captures, which takes core
-// NATS (UsesCoreTransport), and that is not a role lane. A session receives what its own consumer
+// NATS (UsesCoreTransport), and that is not a role lane in either form (a private name is judged
+// by the subject it wraps, contracts.SplitPrivate). A session receives what its own consumer
 // delivers, which is what the stream stored, so a publish to such a topic reaches nobody, now or
 // later, and an interest in it would be stored and deliver nothing. POST /v1/messages/publish
 // refuses such a publish by name, since its sender is there to read the answer, and POST
@@ -2540,7 +2582,7 @@ func (c *Client) DeployedStreamCaptures(topic string) bool {
 // (ErrSubjectNotDeployed), not as a topic that reaches nobody, and its interest is kept, since the
 // stream stores it again once a narrowing ends.
 func (c *Client) ReachesNoSession(topic string) bool {
-	return c.UsesCoreTransport(topic) && !strings.HasPrefix(topic, contracts.RoleTopicPrefix)
+	return c.UsesCoreTransport(topic) && !strings.HasPrefix(publicForm(topic), contracts.RoleTopicPrefix)
 }
 
 // ErrRefused is returned for an envelope that is refused the same way however often it is
@@ -3184,14 +3226,17 @@ func ForwardMsgID(dedupeKey, subject string) string {
 	return dedupeKey + ":" + subject
 }
 
-// KeptMsgID is the Nats-Msg-Id of the kept copy of a role message whose dedupe key is dedupeKey:
-// its forward id on that role's kept subject (ForwardMsgID, KeptRoleSubject). Every
-// listener of the deployment takes the same raw role publish on its own role-lane subscription,
-// so each of them may find the role undeliverable and write a kept copy of that one message.
-// Under one id the stream's duplicate window collapses those copies into the single stored copy
-// the next holder of the role is handed.
-func KeptMsgID(dedupeKey, role string) string {
-	return ForwardMsgID(dedupeKey, KeptRoleSubject(role))
+// KeptMsgID is the Nats-Msg-Id of the kept copy of a role message whose dedupe key is dedupeKey,
+// kept on keptSubject: its forward id there (ForwardMsgID). keptSubject is the role's kept subject
+// in the form of the message's project (D8 of dispatch://INFRA-6179): KeptRoleSubject for a public
+// one, and its private form (contracts.PrivateSubject) for a private project's, so a private
+// copy's id covers its private subject. Every listener of the deployment takes the same raw role
+// publish on its own role-lane subscription, so each of them may find the role undeliverable and
+// write a kept copy of that one message, and Dispatch's outbox keeps the same message under the
+// same subject. Under one id the stream's duplicate window collapses those copies into the single
+// stored copy the next holder of the role is handed.
+func KeptMsgID(dedupeKey, keptSubject string) string {
+	return ForwardMsgID(dedupeKey, keptSubject)
 }
 
 // ErrNoForwardMsgID is the ErrRefused of a forward sent with no Nats-Msg-Id. A forward's one

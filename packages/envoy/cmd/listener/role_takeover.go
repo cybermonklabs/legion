@@ -166,7 +166,7 @@ const keptFrameMark = ":frame:"
 // the sequence keeps the id apart from every earlier kept copy of the same message, so no copy is
 // dropped as a repeat of one that went to another holder.
 func takenFrameMsgID(dedupeKey, role string, seq uint64) string {
-	return bus.KeptMsgID(dedupeKey, role) + keptFrameMark + strconv.FormatUint(seq, 10)
+	return bus.KeptMsgID(dedupeKey, bus.KeptRoleSubject(role)) + keptFrameMark + strconv.FormatUint(seq, 10)
 }
 
 // takenFrameOf is the frame msgID names when it is a takeover copy's message id on role's kept

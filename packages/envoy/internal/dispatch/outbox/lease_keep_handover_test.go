@@ -104,7 +104,7 @@ func startKeepHandoverRow(t *testing.T, name string, kept int) *keepHandoverRow 
 	if made := row.keeps.keeps.Load(); made != 1 {
 		t.Fatalf("held made %d kept publishes when the first keep's handover was reached, want that keep alone", made)
 	}
-	keptMsgID := bus.KeptMsgID(fmt.Sprintf("dispatch-%d", routed[0].ID), keepHandoverRole)
+	keptMsgID := bus.KeptMsgID(fmt.Sprintf("dispatch-%d", routed[0].ID), bus.KeptRoleSubject(keepHandoverRole))
 	if lane := keptLane(t, direct, keepHandoverRole); len(lane) != 1 || lane[0].MsgID != keptMsgID {
 		t.Fatalf("role %s's kept lane holds %d copies (first id %q) while the handover's read is held, want the first keep's one under %q",
 			keepHandoverRole, len(lane), msgIDOf(lane), keptMsgID)

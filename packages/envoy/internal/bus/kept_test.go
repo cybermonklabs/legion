@@ -100,7 +100,7 @@ func TestPublishStoredAsKeepsTheEnvelopesOwnTopicAndCollapsesRepeats(t *testing.
 	const role = "kept-writer"
 	subject := bus.KeptRoleSubject(role)
 	item := keptEnvelope(role, "kept-1")
-	msgID := bus.KeptMsgID(item.DedupeKey, role)
+	msgID := bus.KeptMsgID(item.DedupeKey, subject)
 
 	if err := client.PublishStoredAs(ctx, subject, item, msgID); err != nil {
 		t.Fatalf("first kept publish: %v", err)
@@ -176,11 +176,13 @@ func TestPublishCursorAtRefusesAWriteWhoseCursorMoved(t *testing.T) {
 	}
 }
 
-// The sweep over the kept lanes nobody is draining reads every role that has one in a single call,
-// and reads nothing of a role whose cursor subject alone is on the stream: a cursor is the
-// listener's own bookkeeping, not a copy waiting for a holder. A role whose lane the stream holds
-// no copy on is not on the list either, which is what makes a deployment with no kept copy cost
-// one round trip a pass.
+// The sweep over the kept lanes nobody is draining reads every role that has one in a single call
+// per form, and reads nothing of a role whose cursor subject alone is on the stream: a cursor is
+// the listener's own bookkeeping, not a copy waiting for a holder. A role whose lane the stream
+// holds no copy on is not on the list either, which is what makes a deployment with no kept copy
+// cost one round trip per form a pass. A role whose copies are kept in a private project's form
+// (private.<P>.<kept subject>, D13) is on it as its own role, and once however many forms hold a
+// copy of it.
 func TestKeptRoleLanesAnswersEveryRoleWithACopyOnItsLane(t *testing.T) {
 	t.Parallel()
 	client := keptClient(t)
@@ -195,22 +197,30 @@ func TestKeptRoleLanesAnswersEveryRoleWithACopyOnItsLane(t *testing.T) {
 		t.Fatalf("the kept lanes of a stream that holds none = %v, want none", lanes)
 	}
 
-	roles := []string{"lane-reader-second", "lane-reader-first"}
-	for _, role := range roles {
-		item := keptEnvelope(role, "kept-"+role)
-		if err := client.PublishStoredAs(ctx, bus.KeptRoleSubject(role), item, bus.KeptMsgID(item.DedupeKey, role)); err != nil {
-			t.Fatalf("keep a copy for %s: %v", role, err)
+	keep := func(subject, role string) {
+		t.Helper()
+		item := keptEnvelope(role, "kept-"+subject)
+		if err := client.PublishStoredAs(ctx, subject, item, bus.KeptMsgID(item.DedupeKey, subject)); err != nil {
+			t.Fatalf("keep a copy for %s on %s: %v", role, subject, err)
 		}
 	}
+	for _, role := range []string{"lane-reader-second", "lane-reader-first"} {
+		keep(bus.KeptRoleSubject(role), role)
+	}
+	keep(contracts.PrivateSubject("PRIV", bus.KeptRoleSubject("legion-priv-lane-reader")), "legion-priv-lane-reader")
+	keep(contracts.PrivateSubject("PRIV", bus.KeptRoleSubject("lane-reader-first")), "lane-reader-first")
 	if _, err := client.PublishCursorAt(ctx, bus.KeptRoleCursorSubject("lane-reader-cursor-only"), []byte(`{"kept":7}`), 0); err != nil {
 		t.Fatalf("write a cursor of a role with no kept copy: %v", err)
+	}
+	if _, err := client.PublishCursorAt(ctx, contracts.PrivateSubject("PRIV", bus.KeptRoleCursorSubject("legion-priv-cursor-only")), []byte(`{"kept":7}`), 0); err != nil {
+		t.Fatalf("write a private cursor of a role with no kept copy: %v", err)
 	}
 
 	lanes, err = client.KeptRoleLanes(ctx)
 	if err != nil {
 		t.Fatalf("read the kept lanes: %v", err)
 	}
-	if want := []string{"lane-reader-first", "lane-reader-second"}; !slices.Equal(lanes, want) {
-		t.Fatalf("the kept lanes = %v, want every role with a copy on its lane, sorted: %v", lanes, want)
+	if want := []string{"lane-reader-first", "lane-reader-second", "legion-priv-lane-reader"}; !slices.Equal(lanes, want) {
+		t.Fatalf("the kept lanes = %v, want every role with a copy on its lane in either form, sorted and each once: %v", lanes, want)
 	}
 }

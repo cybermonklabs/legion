@@ -830,9 +830,9 @@ func (f *roleForward) forward(deps Deps, sender bus.Sender, item contracts.Envel
 
 // keep stores item on the role's kept lane (bus.KeptRoleSubject) with one JetStream publish,
 // under the id every writer of that lane keeps this message under (bus.KeptMsgID, the dedupe key
-// and the role) for its first keep, or that id with the keep's attempt for a keep the expiry pass
-// makes again (bus.KeptAttemptMsgID, keepAttempt), so the stream holds one copy of each keep
-// however often the outbox retries it and whether the listener kept a copy of it too. The
+// and the kept subject) for its first keep, or that id with the keep's attempt for a keep the
+// expiry pass makes again (bus.KeptAttemptMsgID, keepAttempt), so the stream holds one copy of
+// each keep however often the outbox retries it and whether the listener kept a copy of it too. The
 // listener reads the attempt back from that id when the copy's hour ends and names it in the
 // expiry notice it sends (cmd/listener/role_keep.go, keptCopyExpiry). The envelope is stored with
 // its topic the role's and its dedupe key the original's, which is what the listener's own keep
@@ -866,7 +866,8 @@ func (f *roleForward) forward(deps Deps, sender bus.Sender, item contracts.Envel
 func (f *roleForward) keep(ctx context.Context, deps Deps, sender bus.Sender, item contracts.Envelope, handed *keptHandovers) <-chan error {
 	keptAt := time.Now()
 	item.MentionDedupeKeys = f.settledKeys
-	stored := sender.PublishStoredAsync(bus.KeptRoleSubject(f.keptFor), item, bus.KeptAttemptMsgID(item.DedupeKey, f.keptFor, f.keepAttempt))
+	subject := bus.KeptRoleSubject(f.keptFor)
+	stored := sender.PublishStoredAsync(subject, item, bus.KeptAttemptMsgID(item.DedupeKey, subject, f.keepAttempt))
 	answer := make(chan error, 1)
 	go func() {
 		err := <-stored

@@ -1817,6 +1817,40 @@ func TestAResumeRecordOfAnotherStreamWithNothingStoredStartsAtTheStreamsEnd(t *t
 	}
 }
 
+// A consumer created with no resume record starts at the first message the stream holds for its
+// session in any form: the old form, the new one under any project, and a private project's form
+// of either (private.<P>.<subject>, D13), which a session stored for before it could register is
+// handed as a public one is. Each row's first message is stored in a private form, after another
+// session's message and before a public one of its own, so a start that read the public forms
+// alone would start at that later message.
+func TestASessionConsumerStartsAtItsFirstOwnMessageInAnyForm(t *testing.T) {
+	t.Parallel()
+	owner, consumers := sessionConsumersOnStream(t)
+	for _, tc := range []struct {
+		name    string
+		session string
+		first   func(session string) string
+	}{
+		{"the private form of the old form", "ses_first_private_old", func(session string) string {
+			return contracts.PrivateSubject("PRIV", contracts.LegacyAgentSubject(session))
+		}},
+		{"the private form of the project form", "ses_first_private_project", func(session string) string {
+			return contracts.PrivateSubject("PRIV", contracts.AgentSubject("PRIV", session))
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			agent := contracts.LegacyAgentSubject(tc.session)
+			publishStored(t, owner, contracts.PrivateSubject("PRIV", contracts.LegacyAgentSubject("ses_another_"+tc.session)), "another session's message")
+			first := publishStored(t, owner, tc.first(tc.session), "stored in a private form before the registration")
+			publishStored(t, owner, agent, "stored in the public form after it")
+			start, err := consumers.Ensure(context.Background(), tc.session, []string{agent}, 0)
+			if err != nil || !start.Created || start.StartSeq != first {
+				t.Fatalf("Ensure of a session first stored for on %s = %+v, %v; want the consumer created at %d, its first own message", tc.first(tc.session), start, err, first)
+			}
+		})
+	}
+}
+
 // The resume lane is the listener's own: no session may register a topic reaching it, by name or
 // through a wildcard, so no replay hands out another session's resume floor; the stream carries
 // the lane where the consumer list every filter takes does not, so no consumer delivers a record.

@@ -4,8 +4,9 @@
 // that session's unread messages go to the claimant as well (cmd/listener/role_takeover.go).
 //
 // The lane is the listener's own, as the session resume lane is (session_resume.go): the stream
-// carries its prefix (listenerOwnStreamLanes, streamCarriedSubjects) where no consumer filter takes
-// it (StreamSubjects), no session may register a topic reaching it (ReachesPrivateStreamSubject,
+// carries its prefix in both forms, the public one and a private project's
+// (listenerOwnStreamLanes, streamCarriedSubjects), where no consumer filter takes it
+// (StreamSubjects), no session may register a topic reaching it (ReachesPrivateStreamSubject,
 // privateStreamSubjects) and the publish route refuses a topic under it, and a record is no
 // envelope at all. The listener alone writes it and reads it.
 
@@ -16,6 +17,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -74,9 +76,11 @@ func TakeoverSuccessor(subject string) (string, bool) {
 // handoverOf is the role, the previous session and the successor a handover record's subject names
 // (HandoverSubject), and whether subject is one: the successor after handoverAttemptPrefix in its
 // last token, the previous session the token before it, and the role every token between the
-// lane's prefix and those two, one token or two (<project>.<role>).
+// lane's prefix and those two, one token or two (<project>.<role>). A subject in a private
+// project's form (private.<P>.<record subject>, D8 of dispatch://INFRA-6179) is read by the record
+// subject it wraps.
 func handoverOf(subject string) (role, previous, successor string, ok bool) {
-	rest, found := strings.CutPrefix(subject, TakeoverSubjectPrefix)
+	rest, found := strings.CutPrefix(publicForm(subject), TakeoverSubjectPrefix)
 	last := strings.LastIndexByte(rest, '.')
 	if !found || last < 0 {
 		return "", "", "", false
@@ -93,7 +97,8 @@ func handoverOf(subject string) (role, previous, successor string, ok bool) {
 // HandoverSuccessors is every session a handover record the stream holds names as the successor of
 // previous (HandoverSubject), sorted and each once: the sessions that replaced previous, which its
 // unread messages are copied to. It reads subjects alone and no record's body, in one STREAM.INFO
-// for each form a role takes in a record's subject - one token, and two (<project>.<role>) - with
+// for each shape a role takes in a record's subject - one token, and two (<project>.<role>) - in
+// each form a record is stored in (InEitherForm: the public one, and a private project's), with
 // previous in the place before the record's last token as its filter, and keeps each subject
 // handoverOf reads as a handover record whose previous session is previous: a takeover record of
 // a claim that named no session it replaces names no successor. A finished record still names its
@@ -109,7 +114,7 @@ func (c *Client) HandoverSuccessors(ctx context.Context, previous string) ([]str
 		return nil, err
 	}
 	var successors []string
-	for _, filter := range []string{TakeoverSubjectPrefix + "*." + previous + ".*", TakeoverSubjectPrefix + "*.*." + previous + ".*"} {
+	for _, filter := range InEitherForm(TakeoverSubjectPrefix+"*."+previous+".*", TakeoverSubjectPrefix+"*.*."+previous+".*") {
 		info, err := c.JS().StreamInfo(Stream, &nats.StreamInfoRequest{SubjectsFilter: filter}, nats.Context(ctx))
 		if err != nil {
 			return nil, fmt.Errorf("bus: read %s's handover records of %s: %w", Stream, previous, err)
@@ -256,10 +261,12 @@ func (c *Client) WriteTakeoverRecordAt(ctx context.Context, stored StoredTakeove
 }
 
 // TakeoverRecords reads every takeover record the stream holds for role, or for every role when
-// role is empty, sorted by subject: one STREAM.INFO with the lane as its filter, as KeptRoleLanes
-// reads the kept lanes, and one read of the newest message on each subject it names, except a
-// subject whose finished record this client holds (finishedTakeovers). A record no read can decode
-// is left out, since no pass can act on it. Its errors are the stream's own, named with the lane.
+// role is empty, in either form (InEitherForm: the public one, and a private project's,
+// private.<P>.<record subject>), sorted by subject: one STREAM.INFO for each form with that form of
+// the lane as its filter, as KeptRoleLanes reads the kept lanes, and one read of the newest message
+// on each subject they name, except a subject whose finished record this client holds
+// (finishedTakeovers). A record no read can decode is left out, since no pass can act on it. Its
+// errors are the stream's own, named with the lane.
 //
 // The rule of finishedTakeovers, which ErrTakeoverRecordFinished and WriteTakeoverRecordAt point
 // to: this client reads a finished record's subject again only when the STREAM.INFO count of its
@@ -277,24 +284,30 @@ func (c *Client) TakeoverRecords(ctx context.Context, role string) ([]StoredTake
 	if role != "" {
 		filter = TakeoverSubjectPrefix + role + ".>"
 	}
-	info, err := c.JS().StreamInfo(Stream, &nats.StreamInfoRequest{SubjectsFilter: filter}, nats.Context(ctx))
-	if err != nil {
-		return nil, fmt.Errorf("bus: read %s's takeover records: %w", Stream, err)
+	listed := map[string]uint64{}
+	var maxPerSubject int64
+	for _, form := range InEitherForm(filter) {
+		info, err := c.JS().StreamInfo(Stream, &nats.StreamInfoRequest{SubjectsFilter: form}, nats.Context(ctx))
+		if err != nil {
+			return nil, fmt.Errorf("bus: read %s's takeover records: %w", Stream, err)
+		}
+		maps.Copy(listed, info.State.Subjects)
+		maxPerSubject = info.Config.MaxMsgsPerSubject
 	}
-	subjects := make([]string, 0, len(info.State.Subjects))
-	for subject, held := range info.State.Subjects {
-		if held > 0 && strings.HasPrefix(subject, TakeoverSubjectPrefix) {
+	subjects := make([]string, 0, len(listed))
+	for subject, held := range listed {
+		if held > 0 && strings.HasPrefix(publicForm(subject), TakeoverSubjectPrefix) {
 			subjects = append(subjects, subject)
 		}
 	}
 	slices.Sort(subjects)
-	caches := info.Config.MaxMsgsPerSubject <= 0
+	caches := maxPerSubject <= 0
 	if role == "" {
-		c.finishedTakeovers.keepListed(info.State.Subjects)
+		c.finishedTakeovers.keepListed(listed)
 	}
 	records := make([]StoredTakeoverRecord, 0, len(subjects))
 	for _, subject := range subjects {
-		held := info.State.Subjects[subject]
+		held := listed[subject]
 		if stored, ok := c.finishedTakeovers.read(subject, held); ok && caches {
 			records = append(records, stored)
 			continue

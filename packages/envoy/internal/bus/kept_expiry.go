@@ -182,7 +182,8 @@ func KeptExpiryMsgID(role string, seq uint64) string {
 const keptAttemptSeparator = ":attempt:"
 
 // KeptAttemptMsgID is the Nats-Msg-Id Dispatch's outbox keeps the attempt'th copy of a role-routed
-// event under, whose dedupe key is dedupeKey, on role's kept lane. The first keep is KeptMsgID,
+// event under, whose dedupe key is dedupeKey, on keptSubject: the role's kept subject in the form
+// of the event's project (KeptMsgID, D8 of dispatch://INFRA-6179). The first keep is KeptMsgID,
 // the id the listener keeps the same message under, so the two writers of the lane still store one
 // copy of it. A later keep - the outbox keeping the event again after its copy's hour ended with
 // no session taking it (internal/dispatch/outbox, keepExpiredCopiesAgain) - adds the attempt,
@@ -191,20 +192,21 @@ const keptAttemptSeparator = ":attempt:"
 // store nothing. The copy's envelope keeps its own dedupe key, so a holder that already took an
 // earlier copy drops the later one. The listener reads the attempt back from the stored copy's id
 // (KeptCopyAttempt).
-func KeptAttemptMsgID(dedupeKey, role string, attempt int) string {
-	id := KeptMsgID(dedupeKey, role)
+func KeptAttemptMsgID(dedupeKey, keptSubject string, attempt int) string {
+	id := KeptMsgID(dedupeKey, keptSubject)
 	if attempt <= 1 {
 		return id
 	}
 	return id + keptAttemptSeparator + strconv.Itoa(attempt)
 }
 
-// KeptCopyAttempt is the attempt a copy stored on role's kept lane under msgID was kept for, whose
-// envelope's dedupe key is dedupeKey: the one KeptAttemptMsgID wrote into the id, and 1 for every
-// other id - the first keep, the listener's own keep, a takeover's copy under a key of its own, and
-// a copy an earlier outbox kept before it named attempts.
-func KeptCopyAttempt(msgID, dedupeKey, role string) int {
-	rest, ok := strings.CutPrefix(msgID, KeptMsgID(dedupeKey, role))
+// KeptCopyAttempt is the attempt a copy stored on keptSubject, a role's kept subject in either
+// form, under msgID was kept for, whose envelope's dedupe key is dedupeKey: the one
+// KeptAttemptMsgID wrote into the id, and 1 for every other id - the first keep, the listener's
+// own keep, a takeover's copy under a key of its own, a copy of another form's subject, and a copy
+// an earlier outbox kept before it named attempts.
+func KeptCopyAttempt(msgID, dedupeKey, keptSubject string) int {
+	rest, ok := strings.CutPrefix(msgID, KeptMsgID(dedupeKey, keptSubject))
 	if !ok {
 		return 1
 	}
