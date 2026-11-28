@@ -32,24 +32,25 @@ import (
 // in its wait (the room's appendWaiters), the clock holds nothing beyond what it held before
 // Shutdown but the drain's budget (ShutdownDrainBudget), so the wait arms no poll, and once
 // Shutdown has returned nothing beyond it at all, so no wait left a timer behind. The wakes are
-// read off the order of the events, in process: the append's commit (afterAppendCommit), each
-// wake of the drain's wait (settlementWoke) and the settlement's start (beforeSettleStart), each
-// numbered from one counter as it happens. The settlement starts after the commit, with exactly
-// one wake between the two: the landing's, on which the drain settles, where a wait woken before
-// the append landed would sleep again and wake a second time. Neither reading sees a timer the
-// drain took on the wall clock instead of the service's: it arms nothing on the fake, and its one
-// wake after the commit counts as the landing's.
+// read in process: each wake of the drain's wait is counted (settlementWoke), and the count is
+// read at the append's commit (afterAppendCommit) and at the settlement's start
+// (beforeSettleStart), a start counted only once the commit was seen. Exactly one wake falls
+// between the two: the landing's, on which the drain settles, where a wait woken before the
+// append landed would sleep again and wake a second time. Neither reading sees a timer the drain
+// took on the wall clock instead of the service's: it arms nothing on the fake, and its one wake
+// after the commit counts as the landing's.
 func TestShutdownsDrainWakesOnceWhenARoomsHeldAppendLands(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before")
 	persist := NewPgVersioned(database)
 	var counting atomic.Bool
-	// order numbers each event of the drain this row reads, as it happens; committed, started
-	// and the two wake counts are read at the commit and at the start.
-	var order, committed, started, wakes, wakesAtCommit, wakesAtStart atomic.Int64
+	// wakes counts the drain's wakes, and wakesAtCommit and wakesAtStart hold the count at the
+	// append's commit and at the settlement's start, which counts only once the commit was seen.
+	var committed, started atomic.Bool
+	var wakes, wakesAtCommit, wakesAtStart atomic.Int64
 	persist.afterAppendCommit = func(room string, _ persistence.Version) {
-		if room == artifactID && counting.Load() && committed.CompareAndSwap(0, order.Add(1)) {
+		if room == artifactID && counting.Load() && committed.CompareAndSwap(false, true) {
 			wakesAtCommit.Store(wakes.Load())
 		}
 	}
@@ -61,12 +62,11 @@ func TestShutdownsDrainWakesOnceWhenARoomsHeldAppendLands(t *testing.T) {
 	testcleanup.Add(t, appends.let)
 	service.settlementWoke = func(room string) {
 		if room == artifactID && counting.Load() {
-			order.Add(1)
 			wakes.Add(1)
 		}
 	}
 	service.beforeSettleStart = func(room string) {
-		if room == artifactID && counting.Load() && committed.Load() != 0 && started.CompareAndSwap(0, order.Add(1)) {
+		if room == artifactID && counting.Load() && committed.Load() && started.CompareAndSwap(false, true) {
 			wakesAtStart.Store(wakes.Load())
 		}
 	}
@@ -85,10 +85,6 @@ func TestShutdownsDrainWakesOnceWhenARoomsHeldAppendLands(t *testing.T) {
 	before := serviceClock.Armed()
 	shutdown := make(chan error, 1)
 	go func() { shutdown <- service.Shutdown(testwait.Context(t)) }()
-	testwait.Until(t, "Shutdown's drain budget armed on the service's clock", func() ([]time.Time, bool) {
-		armed := serviceClock.Armed()
-		return armed, len(armedBeyond(before, armed)) > 0
-	})
 	testwait.Until(t, "the drain parked in its wait for the room's held append", func() (int, bool) {
 		waiters := appendWaiters(service, artifactID)
 		return waiters, waiters == 1
@@ -109,12 +105,10 @@ func TestShutdownsDrainWakesOnceWhenARoomsHeldAppendLands(t *testing.T) {
 		t.Errorf("the drain woke %d times while its room's append was held, want at most 3", got)
 	}
 	switch {
-	case committed.Load() == 0:
+	case !committed.Load():
 		t.Errorf("the held append's commit was never seen")
-	case started.Load() == 0:
+	case !started.Load():
 		t.Errorf("no settlement started after the held append committed")
-	case started.Load() < committed.Load():
-		t.Errorf("the drain's settlement started (event %d) before its room's append committed (event %d)", started.Load(), committed.Load())
 	default:
 		if between := wakesAtStart.Load() - wakesAtCommit.Load(); between != 1 {
 			t.Errorf("the drain woke %d times between its room's append committing and its settlement starting, want once: the landing's wake, on which it settles", between)
@@ -131,7 +125,7 @@ func TestShutdownsDrainWakesOnceWhenARoomsHeldAppendLands(t *testing.T) {
 // costs is the question: one lock statement with a bounded wait, not a try-lock every millisecond.
 // The bound is Postgres's lock_timeout, read off the statements the settlement sends: the lock
 // statement goes out in a pipeline that first sets lock_timeout to 100 ms, so the database ends
-// the wait, and no span of the test's own, read on the wall clock, stands for it.
+// the wait.
 func TestShutdownsSettlementLockWaitIsOneStatement(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -162,9 +156,6 @@ func TestShutdownsSettlementLockWaitIsOneStatement(t *testing.T) {
 	if tries := tracer.statements(artifactID, "pg_try_advisory_xact_lock(hashtext(", since); tries != 0 {
 		t.Errorf("the shutdown's settlement sent %d try-locks for the document, want none: a try-lock waits for nothing", tries)
 	}
-	// The wait's bound is Postgres's own: the lock statement goes out in the pipeline that first
-	// sets lock_timeout to 100 ms, so the database ends the wait there - not a try-lock that waits
-	// for nothing, and not a wait for the shutdown's whole budget.
 	if !tracer.lockWaitsUnder(artifactID, "100ms", since) {
 		t.Errorf("the shutdown's settlement took the document's lock outside a pipeline that sets lock_timeout to 100ms first")
 	}
@@ -182,10 +173,11 @@ func TestShutdownsSettlementLockWaitIsOneStatement(t *testing.T) {
 func (t *statementTracer) lockWaitsUnder(room, timeout string, since int) bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	setTimeout := "set_config('lock_timeout', '" + timeout + "'"
 	for _, trip := range t.trips[since:] {
 		set := false
 		for _, statement := range trip.statements {
-			if strings.Contains(statement.sql, "set_config('lock_timeout', '"+timeout+"'") {
+			if strings.Contains(statement.sql, setTimeout) {
 				set = true
 			}
 			if set && strings.Contains(statement.sql, "pg_advisory_xact_lock(hashtext(") && statement.names(room) {

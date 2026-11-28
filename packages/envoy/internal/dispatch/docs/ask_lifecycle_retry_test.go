@@ -9,11 +9,9 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -29,31 +27,26 @@ func stopSettlementShort(service *Service, room string, stop func() bool) {
 	}
 }
 
-// newSettleRetryService is newTestService on fake: a document service on a store of its own that
-// holds one document of the issue DOC-1 (createDocument), whose form gate finds no break
-// (formKept), shut down when the test ends through the shared wait (docstest.Shutdown). Its clock
-// (Deps.Clock) is fake and its settle delay an hour, so no settle timer runs a settlement of its
-// own: the one a write arms is pending until SettleIssueDocuments takes it (settleOwedNow).
-// SettleIssueDocuments' budget and its pause between attempts run on that clock, a fake that moves
-// only as the test moves it; so does the compaction queue, which arms its worker's timer on it for
-// a room's first check, compactTail after a commit or a load notes the room (noteStoredUpdates),
-// as the test's writes do. The queue is paused here, as Quiesce pauses it, before the test writes
-// anything: paused, it takes no note and arms nothing, so what is armed on fake is the settlements'
-// alone. It stays paused: Shutdown stops a paused queue as it stops a running one, since shutDown
-// wakes the worker, which waits on no timer while paused and returns once it finds the queue shut.
+// newSettleRetryService is newTestService on fake: a document service (newSeamService) on a store
+// of its own that holds one document of the issue DOC-1 (createDocument), whose form gate finds no
+// break (formKept). Its clock (Deps.Clock) is fake and its settle delay an hour, so no settle timer
+// runs a settlement of its own: the one a write arms is pending until SettleIssueDocuments takes it
+// (settleOwedNow). SettleIssueDocuments' budget and its pause between attempts run on that clock, a
+// fake that moves only as the test moves it; so does the compaction queue, which arms its worker's
+// timer on it for a room's first check, compactTail after a commit or a load notes the room
+// (noteStoredUpdates), as the test's writes do. The queue is paused here, as Quiesce pauses it,
+// before the test writes anything: paused, it takes no note and arms nothing, so what is armed on
+// fake is the settlements' alone. It stays paused: Shutdown stops a paused queue as it stops a
+// running one, since shutDown wakes the worker, which waits on no timer while paused and returns
+// once it finds the queue shut.
 func newSettleRetryService(t *testing.T, fake *clocktest.Fake) (*Service, string) {
 	t.Helper()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "# First")
 	deps := testServiceDeps(database)
 	deps.Settle, deps.Clock = time.Hour, fake
-	service := New(deps)
+	service := newSeamService(t, deps)
 	service.SetFormGate(formKept)
-	testcleanup.Add(t, func() {
-		if err := docstest.Shutdown(t, testwait.Context(t), service); err != nil {
-			t.Errorf("shutdown document service: %v", err)
-		}
-	})
 	service.compactions.pause(context.Background())
 	return service, artifactID
 }

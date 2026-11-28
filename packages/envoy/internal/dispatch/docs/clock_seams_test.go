@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -25,12 +26,13 @@ import (
 // clock and bound unless a test hands it one: the rows of this file read one seam each, the way
 // the package's later rows lean on it.
 
-// newSeamService is a document service on database built from deps, shut down when the test ends.
+// newSeamService is a document service on database built from deps, shut down when the test ends
+// through the shared wait (docstest.Shutdown), so a shutdown that never returns fails by name.
 func newSeamService(t *testing.T, deps Deps) *Service {
 	t.Helper()
 	service := New(deps)
 	testcleanup.Add(t, func() {
-		if err := service.Shutdown(context.Background()); err != nil {
+		if err := docstest.Shutdown(t, testwait.Context(t), service); err != nil {
 			t.Errorf("shutdown document service: %v", err)
 		}
 	})

@@ -3,11 +3,10 @@ package docs
 import (
 	"bufio"
 	"bytes"
-	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
-	"os"
 	"strings"
 	"testing"
 
@@ -58,23 +57,8 @@ func TestADocumentSocketWhoseFirstMessageNamesNoDocumentIsClosedThroughARealUpgr
 			if err := socket.WriteMessage(gws.BinaryMessage, message.first); err != nil {
 				t.Fatalf("send a first message that names no document: %v", err)
 			}
-			// The filter decides on the frame itself, so the close follows the frame by a round
-			// trip: the read meets the close, and a socket left open fails at the shared wait's
-			// give-up, by name, rather than holding the test to the binary's alarm.
-			if err := socket.SetReadDeadline(socketDeadline(t)); err != nil {
-				t.Fatalf("set the socket's read deadline: %v", err)
-			}
-			for {
-				_, _, err := socket.ReadMessage()
-				if err == nil {
-					continue // the document the room sends every socket, or its awareness
-				}
-				if errors.Is(err, os.ErrDeadlineExceeded) {
-					t.Fatalf("the socket is still open at the shared wait's give-up after a %d-byte first message that names neither a document nor a type: want it closed",
-						len(message.first))
-				}
-				return
-			}
+			// The filter decides on the frame itself, so the close follows the frame by a round trip.
+			awaitServerClose(t, socket, fmt.Sprintf("a %d-byte first message that names neither a document nor a type", len(message.first)))
 		})
 	}
 }
