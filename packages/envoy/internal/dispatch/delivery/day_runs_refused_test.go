@@ -73,7 +73,7 @@ func TestADayPastTheRunBoundIsRefusedByNameAndTheNextDayAnswered(t *testing.T) {
 	t.Run("at the bound", func(t *testing.T) {
 		// Only ReadCIDays and ReadDaysDeploys without applies count exactly MaxRunsPerWindow
 		// in each first-day list. The apply part would also count the second day's shipping run.
-		ci, err := ReadCIDays(ctx, pool, settings.DeployRepo, days, names)
+		ci, err := ReadCIDays(ctx, pool, settings.DeployRepo, days, names, true)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -128,7 +128,7 @@ func TestADayPastTheRunBoundIsRefusedByNameAndTheNextDayAnswered(t *testing.T) {
 			}
 		}
 
-		ci, err := ReadCIDays(ctx, pool, settings.DeployRepo, days, names)
+		ci, err := ReadCIDays(ctx, pool, settings.DeployRepo, days, names, true)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -145,6 +145,21 @@ func TestADayPastTheRunBoundIsRefusedByNameAndTheNextDayAnswered(t *testing.T) {
 		}
 		if ci[1].Refused != nil || !reflect.DeepEqual(ci[1].CIRows, wantCI) {
 			t.Errorf("ReadCIDays did not match the second day's ReadCIRows (refusal: %v)", ci[1].Refused)
+		}
+		// A read without the PR-checks runs' jobs refuses the same day, and answers the other's
+		// runs with no check job.
+		runsAlone, err := ReadCIDays(ctx, pool, settings.DeployRepo, days, names, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		checkRefusal(t, runsAlone[0].Refused, RefusedPRChecksRuns)
+		if !reflect.DeepEqual(runsAlone[0].CIRows, CIRows{}) {
+			t.Error("ReadCIDays without the checks' jobs returned rows for the refused first day")
+		}
+		if alone := runsAlone[1]; alone.Refused != nil || !reflect.DeepEqual(alone.Checks.Runs, wantCI.Checks.Runs) || len(alone.Checks.Jobs) != 0 ||
+			!reflect.DeepEqual(alone.Deploys, wantCI.Deploys) {
+			t.Errorf("ReadCIDays without the checks' jobs answered the second day %+v (refusal: %v), want ReadCIRows' runs with no check job",
+				alone.CIRows, alone.Refused)
 		}
 
 		wantDeploys, err := ReadDeploys(ctx, pool, settings, days[1], end)

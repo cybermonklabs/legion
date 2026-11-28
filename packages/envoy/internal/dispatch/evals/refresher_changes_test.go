@@ -1,12 +1,16 @@
 package evals
 
 import (
+	"context"
 	"fmt"
 	"maps"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
@@ -34,7 +38,7 @@ func (r *refresherRig) deliveryDays(t *testing.T) []DeliveryDay {
 	}
 	var days []DeliveryDay
 	for day := refresherToday.AddDate(0, 0, -5); day.Before(refresherToday); day = day.AddDate(0, 0, 1) {
-		reads, err := r.registry.readDeliveryDays(t.Context(), []keptRepo{{name: rules[0].DeployRepo, deploys: true, rule: rules[0]}}, []time.Time{measures.Midnight(day)}, nil, nil)
+		reads, err := r.registry.readDeliveryDays(t.Context(), []keptRepo{{name: rules[0].DeployRepo, deploys: true, rule: rules[0]}}, []time.Time{measures.Midnight(day)}, nil, nil, true)
 		if err != nil {
 			t.Fatalf("read the delivery rows of %s: %v", day.Format(time.DateOnly), err)
 		}
@@ -852,6 +856,110 @@ func TestAPullRequestsIssueMoveMovesItsPRChecksRunsWithinOnePass(t *testing.T) {
 		t.Errorf("the pass after the write of repo_projects rewrote %d days, want none", len(report.days))
 	}
 	t.Logf("%s's %d PR-checks runs moved from %s to %s in one pass", PullRequestMember(moved.Repo, moved.Number), len(checks), main, other)
+}
+
+// prChecksJobReads is a tracer (storetest.Traced) of delivery's read of every job of a set of runs,
+// the read of a day's PR-checks runs' jobs (delivery.ReadCIDays): how many such statements were
+// sent and how many rows they answered.
+type prChecksJobReads struct {
+	mu         sync.Mutex
+	statements int
+	rows       int64
+}
+
+// prChecksJobRead marks the context of a statement prChecksJobReads counts.
+type prChecksJobRead struct{}
+
+func (p *prChecksJobReads) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if !strings.HasSuffix(strings.TrimSpace(data.SQL), "from delivery_run_jobs where repo = $1 and run_id = any($2)") {
+		return ctx
+	}
+	return context.WithValue(ctx, prChecksJobRead{}, true)
+}
+
+func (p *prChecksJobReads) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
+	if ctx.Value(prChecksJobRead{}) == nil {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.statements++
+	p.rows += data.CommandTag.RowsAffected()
+}
+
+// take answers the statements and rows counted since the last take, and forgets them.
+func (p *prChecksJobReads) take() (int, int64) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	statements, rows := p.statements, p.rows
+	p.statements, p.rows = 0, 0
+	return statements, rows
+}
+
+// TestADeployJobsWriteReadsNoJobOfAPRChecksRun (dispatch://INFRA-2918, T33): a write of a job of a
+// deploy run moves no row of pr-ci, which a day's PR-checks runs and every job of them build, so
+// the pass that writes its days reads no job of a PR-checks run (pageWork.checks,
+// refresh.skipCheckJobs), the most rows a read of a day reads, about 2,400 a day at INFRA's stated
+// rate, and writes every eval of those days but pr-ci, whose rows stand. Over the delivery
+// history, once every day is walked, the production job of a deploy run that succeeded fails: the
+// pass rewrites the run's day, its reads of every job of a set of runs (prChecksJobReads) answer no
+// row, and the database then holds the rows, members and figures a second database holds that made
+// the same write before its first walk. A PR-checks job's write, which moves pr-ci, then reads the
+// jobs of its day's PR-checks runs. Red where the pass read every job of each of its days'
+// PR-checks runs.
+func TestADeployJobsWriteReadsNoJobOfAPRChecksRun(t *testing.T) {
+	t.Parallel()
+	r := newRefresherRig(t)
+	deliveries, _ := r.seedHistories(t)
+	r.leaveInputsUnread(t)
+	r.settle(t)
+	r.pass(t)
+	var run delivery.DeliveryRun
+	var job delivery.DeliveryRunJob
+	for _, candidate := range deliveries.Runs {
+		for _, one := range deliveries.Jobs[candidate.RunID] {
+			if run.RunID == 0 && candidate.Kind == delivery.DeliveryRunKindDeploy && slices.Contains(deliveries.Settings.ProductionJobNames, one.Name) &&
+				one.Conclusion != nil && *one.Conclusion == delivery.DeliveryJobConclusionSuccess {
+				run, job = candidate, one
+			}
+		}
+	}
+	if run.RunID == 0 {
+		t.Fatal("the history holds no deploy run whose production job succeeded")
+	}
+	day := measures.Midnight(run.StartedAt)
+	fail := func(rig *refresherRig) {
+		rig.exec(t, "fail the production job of run "+fmt.Sprint(run.RunID), `update delivery_run_jobs set conclusion = 'failure' where repo = $1 and run_id = $2 and name = $3`,
+			run.Repo, run.RunID, job.Name)
+	}
+	reads := &prChecksJobReads{}
+	r.registry = r.tracedStore(t, reads)
+	before := r.dayRows(t)
+	fail(r)
+	r.pass(t)
+	lines, _ := rewritten(before, r.dayRows(t))
+	if !slices.ContainsFunc(lines, func(line string) bool { return strings.HasSuffix(line, " "+day.Format(time.DateOnly)) }) {
+		t.Fatalf("the pass after the production job of run %d failed rewrote the days %v, none of them %s, and the check needs the run's day moved",
+			run.RunID, lines, day.Format(time.DateOnly))
+	}
+	if statements, rows := reads.take(); statements != 0 || rows != 0 {
+		t.Errorf("the pass after the production job of run %d failed read every job of a set of runs in %d statements, %d rows, want none: no PR-checks job's row moved",
+			run.RunID, statements, rows)
+	}
+	walk := newRefresherRig(t)
+	walk.seedHistories(t)
+	walk.leaveInputsUnread(t)
+	fail(walk)
+	walk.settle(t)
+	r.expectSameAsWalk(t, "after the production job of run "+fmt.Sprint(run.RunID)+" failed", walk)
+
+	check, checkDay := prChecksJob(t, deliveries.Runs, deliveries.Jobs, "build / unit", delivery.DeliveryJobConclusionSuccess, 0)
+	r.exec(t, "fail a PR-checks job", `update delivery_run_jobs set conclusion = 'failure' where repo = $1 and run_id = $2 and name = 'build / unit'`, check.Repo, check.RunID)
+	r.pass(t)
+	if statements, rows := reads.take(); statements == 0 || rows == 0 {
+		t.Errorf("the pass after a PR-checks job of %s failed read every job of a set of runs in %d statements, %d rows, want the jobs of the day's PR-checks runs",
+			checkDay.Format(time.DateOnly), statements, rows)
+	}
 }
 
 // mergeDayEarlier merges every pull request of repo merged on day again a day earlier, as

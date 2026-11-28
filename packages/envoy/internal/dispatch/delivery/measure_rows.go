@@ -1169,8 +1169,11 @@ type CIDay struct {
 // and deploy pushes separately, each bounded on its own for each day. A day past either bound is
 // refused alone by name, with no runs or jobs; the PR-checks refusal wins if both exceed the
 // bound. For every other day it reads all PR-checks jobs (daysSideBySide days at once) and the
-// named deploy jobs (one statement for the answered days).
-func ReadCIDays(ctx context.Context, pool *store.Pool, deployRepo string, days []time.Time, deployJobNames []string) ([]CIDay, error) {
+// named deploy jobs (one statement for the answered days). Where checkJobs is false it reads no
+// job of a PR-checks run, and each answered day's Checks holds its runs with no job: the read of a
+// reader whose rows those jobs cannot move (the evals refresher's page of deploy jobs' changes),
+// whose runs and refusals are the ones a read with them answers.
+func ReadCIDays(ctx context.Context, pool *store.Pool, deployRepo string, days []time.Time, deployJobNames []string, checkJobs bool) ([]CIDay, error) {
 	from, to, err := dayWindows(days)
 	if err != nil {
 		return nil, err
@@ -1201,6 +1204,14 @@ func ReadCIDays(ctx context.Context, pool *store.Pool, deployRepo string, days [
 	}
 	err = store.ReadSideBySide(ctx,
 		func(ctx context.Context) error {
+			if !checkJobs {
+				for day := range days {
+					if read[day].Refused == nil {
+						read[day].Checks = RunsWithJobs{Runs: checks[day], Jobs: map[int64][]DeliveryRunJob{}}
+					}
+				}
+				return nil
+			}
 			return readEachDay(ctx, len(days), func(ctx context.Context, day int) error {
 				if read[day].Refused != nil {
 					return nil

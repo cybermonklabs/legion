@@ -44,7 +44,9 @@ import (
 //     have been the first deploy of its repository to complete, the start day of the deploy
 //     that is the first to complete without it, which ships the pull requests merged before the
 //     repository's history began when the run does not (shippedNeighbours: no item records the
-//     deploy of such a pull request).
+//     deploy of such a pull request). A job's change of a deploy run moves no row of pr-ci, and a
+//     page of such changes alone writes those days' rows of every other eval, from reads of no job
+//     of a PR-checks run (applyDelivery).
 //   - settings: a change of a project's delivery settings rewrites the days of the delivery and CI
 //     evals it moves of each repository whose rule it moved, and of no other repository, from
 //     their first input day on, staged aside in short transactions and published in one with the
@@ -182,6 +184,10 @@ type refresh struct {
 	done        map[builtDay]bool
 	unowned     map[string]bool
 	deployRepos []keptRepo
+	// skipCheckJobs is set while applyDelivery names and writes the days of a page whose changes
+	// move no row of pr-ci (pageWork.checks): its reads read no job of a PR-checks run
+	// (readDeliveryDays), and any other reader reads a day so read again (readDays).
+	skipCheckJobs bool
 	// serving is the page's one read of the serving records (servingNext): what tells a day the
 	// stored rows are whole through from one they are not.
 	serving map[walkKey]servingState
@@ -394,6 +400,14 @@ type pageWork struct {
 	// (shippedNeighbours).
 	left map[string][]time.Time
 	ran  map[string]time.Time
+	// checks is set where a change of the page can move a row of pr-ci, which a day's PR-checks
+	// runs and every job of them build: a pull request's, whose PR-checks runs count where it
+	// counts (attribution.check); a run's, of a PR-checks run, or of a deploy run, whose start or
+	// row can move a day's push runs past the bound of a window's read, which then drops the day's
+	// pr-ci rows (delivery.CIDay.Refused, DeliveryDay.refuseCI); and a job's of a PR-checks run. A
+	// job's of a deploy run moves none, and a page of such changes alone, a deploy's production and
+	// staging jobs as they land, reads no job of a PR-checks run (refresh.applyDelivery).
+	checks bool
 	// prodEvents is, for each project, the ids of the rows of its record (production_events) the
 	// page's changes name, posted deploys, GitHub deploys and failures alike, each with the UTC
 	// midnights of the time it counts on before and after the change (a deploy's finished_at, a
@@ -478,6 +492,7 @@ func (w *pageWork) addChange(change delivery.Change) {
 		if parsed, err := strconv.ParseInt(change.Ref, 10, 32); err == nil {
 			number := int(parsed)
 			w.prs[PullRequestMember(change.Repo, number)] = pullRequestRef{repo: change.Repo, number: number}
+			w.checks = true
 			if change.TOld != nil && (change.TNew == nil || !change.TNew.Equal(*change.TOld)) {
 				w.left[change.Repo] = append(w.left[change.Repo], *change.TOld)
 			}
@@ -485,6 +500,9 @@ func (w *pageWork) addChange(change delivery.Change) {
 	case delivery.ChangeKindRun, delivery.ChangeKindRunJob:
 		if id, err := strconv.ParseInt(change.Ref, 10, 64); err == nil {
 			w.runs[RunMember(change.Repo, id)] = runRef{repo: change.Repo, id: id}
+			if change.Kind == delivery.ChangeKindRun || change.RunKind != string(delivery.DeliveryRunKindDeploy) {
+				w.checks = true
+			}
 			if change.RunKind == string(delivery.DeliveryRunKindDeploy) {
 				for _, at := range []*time.Time{change.TOld, change.TNew} {
 					if earliest, known := w.ran[change.Repo]; at != nil && (!known || at.Before(earliest)) {
@@ -816,6 +834,14 @@ type deliveryItem struct {
 // of naming in one read (readDeliveries), and then writes them as writeNamed says, which answers
 // the span write the page's commit holds, nil where the days were written in a transaction of
 // their own.
+//
+// A page whose changes move no row of pr-ci (pageWork.checks: a deploy's jobs as they land), that
+// writes no owed day, reads no other set of kept repositories and no change of the settings, reads
+// no job of a PR-checks run (skipCheckJobs), and writes every eval of its days but pr-ci
+// (deliveryBesideChecks): the same days, named by the same reads but for those jobs, and the same
+// rows. Every job of a day's PR-checks runs is the most rows a read of the day reads, about 2,400
+// at INFRA's stated rate, and a burst of a deploy's production jobs over 28 days read them all
+// (dispatch://INFRA-2918, T33).
 func (r *refresh) applyDelivery(ctx context.Context, w *pageWork, owed []owedDay) (*spanWrite, error) {
 	if !r.delivers() && w.kept == nil {
 		return nil, nil
@@ -824,7 +850,13 @@ func (r *refresh) applyDelivery(ctx context.Context, w *pageWork, owed []owedDay
 	if err != nil {
 		return nil, err
 	}
-	days := newPageDays(deliveryFamily)
+	family := deliveryFamily
+	owesDelivery := slices.ContainsFunc(owed, func(day owedDay) bool { return slices.Contains(deliveryDayFamilies, day.family) })
+	if r.skipCheckJobs = !w.checks && !owesDelivery && w.kept == nil && !w.settings; r.skipCheckJobs {
+		family = deliveryBesideChecks
+	}
+	defer func() { r.skipCheckJobs = false }()
+	days := newPageDays(family)
 	// On a day the delivery walk has not made whole yet, no other owner key holds rows of it in
 	// eval_days: naming every owner key the day's read builds rows of ensures the page writes all
 	// of the day's keys in one commit, never half of a day while a later page holds its other runs.
@@ -1352,7 +1384,7 @@ func (r *refresh) keptRepos(ctx context.Context) ([]keptRepo, error) {
 func (r *refresh) readDelivery(ctx context.Context, day time.Time, applies map[string]*delivery.ApplyRows,
 	posted map[string]postedRecord) (deliveryRead, error) {
 	day = measures.Midnight(day)
-	if read, ok := r.reads[day]; ok {
+	if read, ok := r.readOf(day); ok {
 		return read, nil
 	}
 	if err := r.readDays(ctx, []time.Time{day}, applies, posted); err != nil {
@@ -1370,6 +1402,15 @@ func (r *refresh) readDeliveries(ctx context.Context, days []time.Time) error {
 	return r.readDays(ctx, days, nil, nil)
 }
 
+// readOf is the page's read of day (refresh.reads) where it holds one its reader takes: any read
+// while the page skips the jobs of the PR-checks runs (skipCheckJobs), and otherwise one that read
+// them, so a reader that writes pr-ci's rows (the write of owed days, a walk, a rebuild) reads again
+// a day a page of a deploy's jobs read without them (deliveryRead.checkJobsUnread).
+func (r *refresh) readOf(day time.Time) (deliveryRead, bool) {
+	read, ok := r.reads[day]
+	return read, ok && (r.skipCheckJobs || !read.checkJobsUnread)
+}
+
 // readDays reads, in one read (readDeliveryDays), each of days the page has not read yet, each
 // kept repository's deploy runs taken from applies and each events repository's posted deploys
 // from posted, where they hold them, and keeps each read for the page (refresh.reads) and its
@@ -1381,13 +1422,15 @@ func (r *refresh) readDeliveries(ctx context.Context, days []time.Time) error {
 // named it, so it stands so until a change names it again, or a walk or a rebuild reaches it,
 // whose read refuses it again while the window holds more than the bound, and builds it whole once
 // it holds no more; a settings rewrite or a span, which read the whole history with no such bound
-// (delivery.HistoryRows), build it from every row.
+// (delivery.HistoryRows), build it from every row. While the page skips the jobs of the PR-checks
+// runs (skipCheckJobs) it reads none of them, and otherwise it reads again each day of days whose
+// read did not read them (readOf).
 func (r *refresh) readDays(ctx context.Context, days []time.Time, applies map[string]*delivery.ApplyRows,
 	posted map[string]postedRecord) error {
 	unread := make([]time.Time, 0, len(days))
 	for _, day := range days {
 		day = measures.Midnight(day)
-		if _, ok := r.reads[day]; !ok {
+		if _, ok := r.readOf(day); !ok {
 			unread = append(unread, day)
 		}
 	}
@@ -1400,7 +1443,7 @@ func (r *refresh) readDays(ctx context.Context, days []time.Time, applies map[st
 	if err != nil {
 		return err
 	}
-	reads, err := r.store.readDeliveryDays(ctx, kept, unread, applies, posted)
+	reads, err := r.store.readDeliveryDays(ctx, kept, unread, applies, posted, !r.skipCheckJobs)
 	if err != nil {
 		return err
 	}

@@ -104,11 +104,11 @@ func TestAReadOfSeveralDaysAnswersEachDaysOwnReads(t *testing.T) {
 				t.Fatalf("%s: the read of %d days refused the day (%v, %v), whose windows hold far fewer pull requests than the bound", day.Format(time.DateOnly), len(days), refused[i], deploys.Refused[i])
 			}
 		}
-		ci, err := delivery.ReadCIDays(ctx, pool, settings.DeployRepo, days, cards)
+		ci, err := delivery.ReadCIDays(ctx, pool, settings.DeployRepo, days, cards, true)
 		if err != nil {
 			t.Fatalf("read the CI runs of %d days: %v", len(days), err)
 		}
-		reads, err := r.registry.readDeliveryDays(ctx, repos, days, nil, nil)
+		reads, err := r.registry.readDeliveryDays(ctx, repos, days, nil, nil, true)
 		if err != nil {
 			t.Fatalf("read the delivery rows of %d days: %v", len(days), err)
 		}
@@ -147,7 +147,7 @@ func TestAReadOfSeveralDaysAnswersEachDaysOwnReads(t *testing.T) {
 				}
 				walked[repo.name] = &applies
 			}
-			own, err := r.registry.readDeliveryDays(ctx, repos, []time.Time{day}, walked, nil)
+			own, err := r.registry.readDeliveryDays(ctx, repos, []time.Time{day}, walked, nil, true)
 			if err != nil {
 				t.Fatalf("%s: read the delivery rows with every deploy run from the day on: %v", what, err)
 			}

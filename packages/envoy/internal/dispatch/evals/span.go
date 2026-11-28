@@ -73,7 +73,24 @@ type dayFamily struct {
 var (
 	deliveryFamily = dayFamily{walk: walkDelivery, what: "delivery", slugs: deliveryDaySlugs, families: deliveryDayFamilies}
 	legionFamily   = dayFamily{walk: walkLegion, what: "Legion", slugs: legionDaySlugs, families: legionDayFamilies}
+	// deliveryBesideChecks is the delivery family less pr-ci: what a page whose changes move no row
+	// of pr-ci writes of its days (refresh.applyDelivery), whose reads read no job of a PR-checks
+	// run (deliveryRead.checkJobsUnread), and its pr-ci rows of the days stand as they are. Its
+	// days' items are the delivery family's, the PR-checks runs among them, which the reads still
+	// read and attribute.
+	deliveryBesideChecks = dayFamily{walk: walkDelivery, what: "delivery", families: deliveryDayFamilies,
+		slugs: slices.DeleteFunc(slices.Clone(deliveryDaySlugs), func(slug string) bool { return slug == SlugPRCI })}
 )
+
+// writes reports whether f's writes hold project's eval evalID: whether its slug is one of f's.
+func (f dayFamily) writes(project, evalID string) bool {
+	return slices.Contains(f.slugs, slugOf(project, evalID))
+}
+
+// rowsOf is rows, of one project's day, less those of an eval f's writes do not hold (writes).
+func (f dayFamily) rowsOf(project string, rows []DayRow) []DayRow {
+	return slices.DeleteFunc(rows, func(row DayRow) bool { return !f.writes(project, row.EvalID) })
+}
 
 // namedDay is one project's day a page writes whole: the rows and the members its input builds
 // (raw), before any rule of a first input day, and the zero rows of the day's series. A page writes
@@ -123,15 +140,15 @@ func (p *pageDays) projects() []string {
 
 // nameDelivery adds project's delivery and CI day of read to days, where days holds it not yet, as
 // the day's reads build it, with the zero rows of its series but those of the evals a refused
-// window of the day's read drops (deliveryRead.zeros).
+// window of the day's read drops (deliveryRead.zeros), each of an eval days' family writes
+// (dayFamily.rowsOf: a page whose changes move no row of pr-ci writes none of it).
 func (r *refresh) nameDelivery(days *pageDays, read deliveryRead, project string) {
 	if _, found := days.days[projectDay{project: project, day: read.Day}]; found {
 		return
 	}
-	days.add(&namedDay{
-		project: project, day: read.Day, raw: read.Rows(project),
-		zeros: read.zeros(project),
-	})
+	raw := read.Rows(project)
+	raw.Rows = days.family.rowsOf(project, raw.Rows)
+	days.add(&namedDay{project: project, day: read.Day, raw: raw, zeros: days.family.rowsOf(project, read.zeros(project))})
 }
 
 // nameLegion reads project's Legion day and adds it to days, where days holds it not yet.
@@ -235,8 +252,9 @@ func (t *trackedKey) active(day time.Time) bool {
 
 // trackMoves is each key of each project whose first input day the named days move, with the
 // stored first input days firsts (by project): a key a named day holds input of before its first
-// input day, or that had none (B), tracked from that day; and a key whose first input day is a
-// named day that holds no input of it (E), tracked from it.
+// input day, or that had none (B), tracked from that day; and a key of an eval days' family writes
+// (dayFamily.writes) whose first input day is a named day that holds no input of it (E), tracked
+// from it. A key of an eval the family does not write is no move of its days: its rows stand.
 func trackMoves(days *pageDays, firsts map[string]map[evalKey]time.Time) map[string]map[evalKey]*trackedKey {
 	inputs, named := map[string]map[evalKey][]time.Time{}, map[projectDay]map[evalKey]bool{}
 	for key, day := range days.days {
@@ -269,7 +287,7 @@ func trackMoves(days *pageDays, firsts map[string]map[evalKey]time.Time) map[str
 			}
 		}
 		for key, since := range first {
-			if _, moved := tracked[project][key]; moved {
+			if _, moved := tracked[project][key]; moved || !days.family.writes(project, key.eval) {
 				continue
 			}
 			if input, written := named[projectDay{project: project, day: since}]; written && !input[key] {

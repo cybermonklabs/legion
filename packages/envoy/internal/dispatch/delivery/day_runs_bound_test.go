@@ -67,7 +67,7 @@ func TestOneDaysRunsPastTheBoundLeaveEveryOtherDayAnswered(t *testing.T) {
 	day := days[1]
 
 	t.Run("ReadCIDays", func(t *testing.T) {
-		got, err := ReadCIDays(ctx, pool, settings.DeployRepo, days, names)
+		got, err := ReadCIDays(ctx, pool, settings.DeployRepo, days, names, true)
 		if err != nil {
 			t.Fatalf("ReadCIDays: %v", err)
 		}

@@ -372,6 +372,12 @@ type deliveryRead struct {
 	// their earlier rows, or the day's own deploy runs or apply runs) and of its CI runs' read;
 	// none where every window was answered.
 	refused []dayRefusal
+	// checkJobsUnread is set where the read read no job of the day's PR-checks runs
+	// (readDeliveryDays' checkJobs false): its rows of pr-ci hold the runs' series alone, no job's,
+	// which a page whose changes move no row of pr-ci names its days by and writes none of
+	// (refresh.applyDelivery), and which a reader that writes pr-ci's rows reads again
+	// (refresh.readDays).
+	checkJobsUnread bool
 }
 
 // zeros is project's zero rows of the day (ZeroDeliveryDay) less those of the evals a refused
@@ -467,9 +473,12 @@ func newReadShipping(applied delivery.ApplyRows, settings delivery.DeliverySetti
 // as before. A read of several days takes no part of the apply runs it read for a day it refused
 // (delivery.DaysDeploys.Applies), so a day whose earlier rows' window alone was refused, whose own
 // runs the read answered, reads its apply runs as the routes bound a window's
-// (delivery.ReadWindowRuns), and its pull requests keep their lead times.
+// (delivery.ReadWindowRuns), and its pull requests keep their lead times. Where checkJobs is false
+// it reads no job of a PR-checks run (delivery.ReadCIDays), and each day's read says so
+// (deliveryRead.checkJobsUnread): its PR-checks runs, their refusals and what attributes them are
+// read as before, and its rows of pr-ci hold the runs' series alone.
 func (s *Store) readDeliveryDays(ctx context.Context, repos []keptRepo, days []time.Time, applyRows map[string]*delivery.ApplyRows,
-	postedRows map[string]postedRecord) ([]deliveryRead, error) {
+	postedRows map[string]postedRecord, checkJobs bool) ([]deliveryRead, error) {
 	if len(days) == 0 {
 		return nil, nil
 	}
@@ -517,7 +526,7 @@ func (s *Store) readDeliveryDays(ctx context.Context, repos []keptRepo, days []t
 				return nil
 			},
 			func(ctx context.Context) (err error) {
-				if one.ci, err = delivery.ReadCIDays(ctx, pool, repo, days, cardNames); err != nil {
+				if one.ci, err = delivery.ReadCIDays(ctx, pool, repo, days, cardNames, checkJobs); err != nil {
 					return fmt.Errorf("read the CI runs of %s on %s: %w", repo, daysOf(days), err)
 				}
 				return nil
@@ -571,6 +580,7 @@ func (s *Store) readDeliveryDays(ctx context.Context, repos []keptRepo, days []t
 			dayReads[i].refused, dayReads[i].ciRefused = refusal, one.ci[d].Refused
 		}
 		built[d] = deliveryReadOf(day, repos, prs[d], refused[d], dayReads, attribute)
+		built[d].checkJobsUnread = !checkJobs
 	}
 	return built, nil
 }
