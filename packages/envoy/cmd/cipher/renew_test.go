@@ -280,7 +280,7 @@ func TestRenewRetriesEveryOtherRefusal(t *testing.T) {
 // bodyless renewal, at startup or after a successful renewal, and the refusal is an ERROR naming
 // the enrollment, since the broker hears nothing and the lease lapses.
 func TestRenewRefusesAnUnreadableOrBlankPodTokenFile(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at renew_test.go:293); it signals the test process or changes its signal handling (main.cmdRenew, signal.NotifyContext at main.go:882).
+	// Not parallel: it sets environment variables of the whole process (t.Setenv at renew_test.go:293); it signals the test process or changes its signal handling (main.cmdRenew, signal.NotifyContext at main.go:908).
 	var requests int
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests++

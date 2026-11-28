@@ -23,6 +23,7 @@ import (
 // Control: the same retag over a value the type's minter refuses is refused before any write, so
 // the value was read.
 func TestAGCPRetagOfADeletedSecretChecksItsValueAsMainDid(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process (main.startSecretBrokerWith, t.Setenv at secret_test.go:311).
 	rig := storeRigs["gcp"](t)
 	startSecretBrokerWith(t, rig.settings, rig.answer)
 	store := rig.store.(gcpTypeStore)

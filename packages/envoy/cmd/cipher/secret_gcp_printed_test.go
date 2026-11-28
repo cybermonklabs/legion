@@ -80,7 +80,7 @@ func googleAnswer(r *http.Request, status int, body string) *http.Response {
 // keeps, not a transport error's own words. A userinfo answer that names a person still makes
 // that person the owner (the control: the stand-in is the endpoint the form reached).
 func TestGCPUserinfoPrintsItsStatusAndCodeNeverItsBody(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at secret_gcp_printed_test.go:93); it replaces a value of the whole process (main.useGoogleAPIsStandIn, http.DefaultTransport set at secret_gcp_printed_test.go:56); it sets a package variable the package's other tests read (main.refuseValueReads, secretStdin set at secret_gcp_test.go:109).
+	// Not parallel: it sets environment variables of the whole process (t.Setenv at secret_gcp_printed_test.go:93); it replaces a value of the whole process (main.useGoogleAPIsStandIn, http.DefaultTransport set at secret_gcp_printed_test.go:56); it sets a package variable the package's other tests read (main.refuseValueReads, secretStdin set at secret_gcp_test.go:110).
 	const secret = "hunter2pw-userinfo-4b7e19"
 	real := gcp.CurrentHooks().Userinfo
 	for _, row := range []struct {
@@ -600,7 +600,7 @@ func TestTheWellKnownCredentialsFileIsNamedByItsSettingNeverItsPath(t *testing.T
 // fixed words. Control: a service account's email still prints in both places, so the check sees
 // the answer.
 func TestAnAccountGooglesAnswerNamesPrintsOnlyWhereItIsAServiceAccounts(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at secret_gcp_printed_test.go:622); it sets a package variable the package's other tests read (main.refuseValueReads, secretStdin set at secret_gcp_test.go:109).
+	// Not parallel: it sets environment variables of the whole process (t.Setenv at secret_gcp_printed_test.go:622); it sets a package variable the package's other tests read (main.refuseValueReads, secretStdin set at secret_gcp_test.go:110).
 	planted := "hunter2pw-" + "accountanswer-" + "c71d"
 	for _, row := range []struct {
 		name, email, want string
