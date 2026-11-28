@@ -266,6 +266,10 @@ type takeoverFaultSet struct {
 	// the publish.
 	beforeWithdraw  func(role string, frameSeq uint64)
 	withdrawPublish func(role string) error
+	// withdrawalRead, when it returns an error, is the answer of the publish route's read of
+	// whether a withdrawal mark stands for a forward it met as a duplicate (lateForwardWithdrawn)
+	// in place of the read, with the role and the forward's stream sequence.
+	withdrawalRead func(role string, frameSeq uint64) error
 }
 
 // takeoverFaultHooks is one listener's takeover-copy seam set (listenerDeliveryHandlerConfig's
@@ -958,10 +962,11 @@ func isWithdrawnFrame(item contracts.Envelope, msgID, role string) bool {
 //   - A mark stored first leaves no copy of the frame to store while the stream remembers the id
 //     (contracts.DeliveryDuplicateWindow, 72 hours, longer than any takeover record's life,
 //     takeoverRecordLife): withdrawn. The sender's retry resolves the holder afresh and is the
-//     message's delivery, unless the role is back with holder by then: that retry's forward
-//     takes the withdrawn frame's Nats-Msg-Id, the stream answers it as a duplicate of that
-//     frame, and the send is answered 200 for a frame no takeover will copy, which no session
-//     reads if holder's relay acknowledged it while another session held the role.
+//     message's delivery. A retry that resolves holder again, the role back with it by then,
+//     meets the withdrawn frame as a duplicate of its forward, which no session may ever read:
+//     holder's relay acknowledges a frame it copied while another session, or none, held the
+//     role, and the copy meets the mark. So that retry reads the mark (lateForwardWithdrawn) and
+//     forwards the frame again under an id of its own (sendToRole, withdrawnForwardMsgID).
 //   - A copy stored first answers the mark as a duplicate. The copy is already on the kept lane,
 //     which the walk hands the role's holder: not withdrawn.
 //
@@ -1046,6 +1051,43 @@ func keptMarkAt(ctx context.Context, cfg listenerDeliveryHandlerConfig, role str
 	}
 	frame, err := readRoleFrame(stored.Data)
 	return err != nil || isWithdrawnFrame(frame.envelope(), stored.MsgID, role)
+}
+
+// lateForwardWithdrawn reports whether a withdrawal mark (withdrawLateForward) stands for
+// forwarded, the role message the stream holds at seq on its holder's own subject. The frame's
+// mark and every takeover copy of it go to role's kept lane under one message id
+// (takenFrameMsgID), and the stream stores whichever comes first and answers each later one a
+// duplicate, so the first message on the lane under that id decides: the mark is a withdrawal, a
+// copy is not, and none means neither has landed. Each is published once the frame's sequence is
+// known, so it is stored after the frame: the read walks the lane from seq to its end, one
+// stored-message read (bus.Client.NextStoredMessage) for each message on it, which needs no
+// bucket and no grant beyond the stream's stored-message get that listenerGrant holds. The
+// lane's cursor and each copy's hour change what the walk forwards and nothing the stream holds,
+// and the stream keeps the mark and its id for 72 hours (contracts.DeliveryDuplicateWindow), so
+// every listener, a restarted one too, reads the same answer for that long. A message under the
+// id that does not decode is taken for the mark, as keptMarkAt takes one, since answering it
+// delivered would lose the message. A read that fails is the error.
+func lateForwardWithdrawn(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, forwarded contracts.Envelope, seq uint64) (bool, error) {
+	if refuse := cfg.takeoverFaults.faults().withdrawalRead; refuse != nil {
+		if err := refuse(role, seq); err != nil {
+			return false, err
+		}
+	}
+	msgID := takenFrameMsgID(strings.TrimPrefix(forwarded.DedupeKey, contracts.RoleForwardDedupePrefix), role, seq)
+	subject := bus.KeptRoleSubject(role)
+	for next := seq; ; {
+		stored, err := cfg.client.NextStoredMessage(ctx, subject, next)
+		switch {
+		case errors.Is(err, nats.ErrMsgNotFound):
+			return false, nil
+		case err != nil:
+			return false, fmt.Errorf("read role %s's kept lane from sequence %d: %w", role, next, err)
+		case stored.MsgID == msgID:
+			frame, err := readRoleFrame(stored.Data)
+			return err != nil || isWithdrawnFrame(frame.envelope(), stored.MsgID, role), nil
+		}
+		next = stored.Sequence + 1
+	}
 }
 
 // takeOverFrame judges a frame of session sessionID's consumer before the relay sends it, and

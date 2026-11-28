@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -273,14 +274,18 @@ func (s *roleSend) delivered(outcome sendOutcome) {
 
 // deliveredHeld answers a forward the stream already held on recipient's agent subject, as
 // delivered does: 200 with the answer of the forward the stream holds at seq, read back
-// (storedCopy) with the forward mark taken off its dedupe key, so the request's record line and
-// the delivery line name the copy the stream holds; the forward whole for its own sender, and for
-// anyone else the key-taken answer or the envelope this send built (requestSender.answer).
-// recipient is the holder this send forwards to, or, for an echo's repeat, the earlier holder the
-// route stored this key's forward for (settledBeforeForward); the answer still names the holder
-// this send resolved. duplicate is whether the copy is another request's, which is when its
-// event_id is not this send's: a forward this very send made on an earlier attempt, whose
-// acknowledgement was lost, carries this send's own. A copy that cannot be read, a sequence of 0
+// (heldCopy, deliveredCopy). recipient is the holder this send forwards to, or, for an echo's
+// repeat, the earlier holder the route stored this key's forward for (settledBeforeForward); the
+// answer still names the holder this send resolved. A copy that cannot be read is answered as
+// heldCopy answers it.
+func (s *roleSend) deliveredHeld(ctx context.Context, recipient string, seq uint64, outcome sendOutcome) {
+	if held, read := s.heldCopy(ctx, recipient, seq); read {
+		s.deliveredCopy(held, outcome)
+	}
+}
+
+// heldCopy reads back the forward the stream holds at seq on recipient's agent subject
+// (storedCopy), and reports whether it read it. A copy that cannot be read, a sequence of 0
 // among them, is answered as a refused forward is (refused): the 503 refuseBusUnavailable writes
 // for errStoredCopyUnread, marking the charge with nothing more than the forward already did.
 // After a forward of this send that failed with no refusal (unanswered), the copy may be that
@@ -291,24 +296,35 @@ func (s *roleSend) delivered(outcome sendOutcome) {
 // record is a writer's registration the scope shows (edgeScope.namesHolderConfirmed), and
 // otherwise answered in the listener's own words (hideHolder); a confirmation read that does not
 // answer fails closed to naming no holder, as shownHolder does.
-func (s *roleSend) deliveredHeld(ctx context.Context, recipient string, seq uint64, outcome sendOutcome) {
+func (s *roleSend) heldCopy(ctx context.Context, recipient string, seq uint64) (contracts.Envelope, bool) {
 	held, err := storedCopy(ctx, s.d.client, contracts.LegacyAgentSubject(recipient), s.forwarded(), seq)
-	if err != nil {
-		if s.unanswered {
-			err = mayBeOwnUnread{err}
-		}
-		if recipient != s.holder {
-			readCtx, cancel := context.WithTimeout(ctx, roleHolderReadTimeout)
-			named, namedErr := s.scope.namesHolderConfirmed(readCtx, s.d.sessions, recipient)
-			cancel()
-			if namedErr != nil || !named {
-				err = hideHolder(s.d.delivery.logger, "edge listener read no stored copy of a role forward to an earlier holder; its answer names no holder",
-					s.role, recipient, "read role "+s.role+"'s forward to its earlier holder", err)
-			}
-		}
-		s.refused(err)
-		return
+	if err == nil {
+		return held, true
 	}
+	if s.unanswered {
+		err = mayBeOwnUnread{err}
+	}
+	if recipient != s.holder {
+		readCtx, cancel := context.WithTimeout(ctx, roleHolderReadTimeout)
+		named, namedErr := s.scope.namesHolderConfirmed(readCtx, s.d.sessions, recipient)
+		cancel()
+		if namedErr != nil || !named {
+			err = hideHolder(s.d.delivery.logger, "edge listener read no stored copy of a role forward to an earlier holder; its answer names no holder",
+				s.role, recipient, "read role "+s.role+"'s forward to its earlier holder", err)
+		}
+	}
+	s.refused(err)
+	return contracts.Envelope{}, false
+}
+
+// deliveredCopy answers held, a forward the stream holds for this send's key as heldCopy read it
+// back, as delivered does: with the forward mark taken off its dedupe key, so the request's
+// record line and the delivery line name the copy the stream holds; the forward whole for its
+// own sender, and for anyone else the key-taken answer or the envelope this send built
+// (requestSender.answer). duplicate is whether the copy is another request's, which is when its
+// event_id is not this send's: a forward this very send made on an earlier attempt, whose
+// acknowledgement was lost, carries this send's own.
+func (s *roleSend) deliveredCopy(held contracts.Envelope, outcome sendOutcome) {
 	held.DedupeKey = strings.TrimPrefix(held.DedupeKey, roleForwardDedupePrefix)
 	s.duplicate = s.record.answerStored(&s.item, held, s.sender)
 	s.delivered(outcome)
@@ -667,7 +683,9 @@ func (s *roleSend) timedOut() {
 // holder still holds the role for, or that a takeover's copy already carries, answers nothing
 // here, and the send is answered as delivered. The forward stored a copy, which marked the charge
 // (sendToRole), and the route's record holds no forward for an answered one (confirm), so its
-// retry is judged as a first send.
+// retry is judged as a first send. A retry that resolves the same holder meets the withdrawn
+// frame as a duplicate of its forward, finds the mark and forwards the frame again past it
+// (sendToRole, lateForwardWithdrawn).
 func (s *roleSend) answeredLateForward(ctx context.Context, resolvedAt time.Time, forwarded contracts.Envelope, seq uint64) bool {
 	stored := s.d.delivery.now()
 	if !roles.ForwardStoredTooLate(resolvedAt, stored, sendRequestBudget) {
@@ -817,14 +835,24 @@ func (s *roleSend) settledBeforeForward(ctx context.Context, entry session.Sessi
 // therefore keeps one copy of the forward however many attempts there are. Every read takes ctx,
 // the send's window, so none outlasts it: a send whose window ends is answered 504, unless its
 // last forward ended while an earlier forward under its Nats-Msg-Id was still in process, which
-// is the 503 maybe_stored (windowEnded). The request's own expects_reply bytes are what each
-// answer writes back for the envelope it answers (expectsReplyAnswer, api.go); the envelope this
-// send forwards and keeps carries the envelope's own value. scope is the edge's scope of the
-// request, nil on every other listener: an answer names only a holder it shows
-// (edgeScope.holderConfirmed), and the send forwards to the holder whatever it names. sender is
-// who the request speaks for (senderOf), which decides how much of a copy the stream or the kept
-// lane already held an answer carries. warnings is what its 200 and 202 name of the topic's old
-// form.
+// is the 503 maybe_stored (windowEnded).
+// A duplicate acknowledgement names a forward the stream already held for the holder under this
+// message's key and Nats-Msg-Id: an earlier attempt's, or an earlier send's of the same key. It is
+// answered as the forward the stream holds (deliveredHeld) only once the route has read that no
+// late forward's withdrawal ended that frame (lateForwardWithdrawn): a withdrawn frame may reach
+// no session, since the holder's relay acknowledges a frame it copied while another session, or
+// none, held the role, and that copy meets the mark. A withdrawn frame is read back and
+// forwarded again to the same holder under the id past it (pastWithdrawn), and the next pass
+// answers that forward. So a retry under the same key reaches the holder however many retries,
+// restarts and listeners meet the frame, while the stream keeps the mark, 72 hours. A read of the
+// mark or of the frame that fails is answered with the stored-copy 503 (refused), never 200. The
+// request's own expects_reply bytes are what each answer writes back for the envelope it answers
+// (expectsReplyAnswer, api.go); the envelope this send forwards and keeps carries the envelope's
+// own value. scope is the edge's scope of the request, nil on every other listener: an answer
+// names only a holder it shows (edgeScope.holderConfirmed), and the send forwards to the holder
+// whatever it names. sender is who the request speaks for (senderOf), which decides how much of a
+// copy the stream or the kept lane already held an answer carries. warnings is what its 200 and
+// 202 name of the topic's old form.
 func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, record *requestRecord, d *listenerDeps, item contracts.Envelope, sender requestSender, request listenerwire.PublishRequest, role string, arrived time.Time, warnings []string) {
 	send := &roleSend{w: w, record: record, d: d, ctx: ctx, scope: scope, item: item, sender: sender,
 		expectsReply: request.ExpectsReply, role: role, keep: request.Keep == nil || *request.Keep,
@@ -856,6 +884,10 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, re
 	// inProcess is the error of the send's last forward when that forward ended while an earlier
 	// forward under its Nats-Msg-Id was still in process, and nil otherwise (windowEnded).
 	var inProcess error
+	// past is the forward past the withdrawn frames this send met on its holder's subject, which
+	// a pass to that holder makes in place of forwarded; a pass to another holder starts from
+	// forwarded and that holder's own id.
+	var past pastWithdrawn
 	for pass := 0; ; pass++ {
 		if pass > 0 || !sessionIsLive(first.HolderState) || roles.ResolutionTooOld(resolvedAt, d.delivery.now()) {
 			resolvedAt = d.delivery.now()
@@ -890,16 +922,40 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, re
 			subject := contracts.LegacyAgentSubject(send.holder)
 			// The forward carries the same Nats-Msg-Id on every attempt, so the stream, which
 			// captures agent subjects, keeps one copy of it per message and recipient however
-			// many attempts this send makes.
-			ack, err := d.delivery.forwardAndWait(subject, forwarded, bus.ForwardMsgID(forwarded.DedupeKey, subject), window)
+			// many attempts this send makes; past a withdrawn frame it is that frame again, under
+			// the id past it, which every send that meets the frame derives alike.
+			attempt, msgID := forwarded, bus.ForwardMsgID(forwarded.DedupeKey, subject)
+			if past.holder == send.holder {
+				attempt, msgID = past.frame, past.msgID
+			}
+			ack, err := d.delivery.forwardAndWait(subject, attempt, msgID, window)
 			if err == nil {
 				send.record.charge.stored()
-				if send.answeredLateForward(ctx, resolvedAt, forwarded, ack.Sequence) {
+				if send.answeredLateForward(ctx, resolvedAt, attempt, ack.Sequence) {
+					return
+				}
+				if ack.Duplicate {
+					withdrawn, readErr := lateForwardWithdrawn(ctx, *d.delivery, send.role, attempt, ack.Sequence)
+					if readErr != nil {
+						send.refused(mayBeOwnUnread{fmt.Errorf("%w: whether the forward the stream holds at sequence %d still stands for its holder could not be read: %v",
+							errStoredCopyUnread, ack.Sequence, readErr)})
+						return
+					}
+					if withdrawn {
+						frame, read := send.heldCopy(ctx, send.holder, ack.Sequence)
+						if !read {
+							return
+						}
+						past = pastWithdrawn{holder: send.holder, frame: frame, msgID: withdrawnForwardMsgID(msgID, ack.Sequence)}
+						continue
+					}
+					d.confirm(item, send.holder, ack.Sequence)
+					send.deliveredHeld(ctx, send.holder, ack.Sequence, sendDelivered)
 					return
 				}
 				d.confirm(item, send.holder, ack.Sequence)
-				if ack.Duplicate {
-					send.deliveredHeld(ctx, send.holder, ack.Sequence, sendDelivered)
+				if past.holder == send.holder {
+					send.deliveredCopy(past.frame, sendDelivered)
 					return
 				}
 				send.delivered(sendDelivered)
@@ -945,4 +1001,36 @@ func (s *roleSend) forwarded() contracts.Envelope {
 	forwarded := s.item
 	forwarded.DedupeKey = roleForwardDedupePrefix + s.item.DedupeKey
 	return forwarded
+}
+
+// pastWithdrawn is the forward a send makes past a withdrawn frame on its holder's agent subject
+// (sendToRole, lateForwardWithdrawn): the holder, the frame the stream held for it, read back
+// with its forward mark (heldCopy), and the Nats-Msg-Id past it (withdrawnForwardMsgID). It
+// forwards the frame as the stream held it, with its first sender's event id, rather than this
+// send's own envelope: a holder that did read the withdrawn frame - its relay sent it before the
+// role moved, or sends it now, the role back with it before its relay read it - is handed one
+// event twice, which its host shows once (packages/envoy-client delivery.ts,
+// createDeliveryDedupe), as it shows a takeover's copy of a frame it read once.
+type pastWithdrawn struct {
+	holder string
+	frame  contracts.Envelope
+	msgID  string
+}
+
+// withdrawnFrameMark separates, in the Nats-Msg-Id of a forward past a withdrawn frame
+// (withdrawnForwardMsgID), the id that frame was stored under from its stream sequence.
+const withdrawnFrameMark = ":past-withdrawn:"
+
+// withdrawnForwardMsgID is the Nats-Msg-Id of a forward past the frame the stream holds at seq
+// under msgID, a frame a withdrawal mark stands for (lateForwardWithdrawn): msgID, then
+// withdrawnFrameMark and seq. Every send of the key that meets that frame - a retry, on any
+// listener, after a restart - derives the same id from it, so the stream stores the forward past
+// it once and answers each later one a duplicate of it: the holder is handed the message once
+// however many retries meet the frame, where an id of each send's own would store a copy for each.
+// A frame stored under this id and withdrawn in turn gives the next id from its own sequence, so
+// the ids of one message to one holder follow one chain. The id names an agent subject's frame,
+// whose id no reader parses: a takeover's copy and a withdrawal mark take theirs from the frame's
+// dedupe key and sequence (takenFrameMsgID).
+func withdrawnForwardMsgID(msgID string, seq uint64) string {
+	return msgID + withdrawnFrameMark + strconv.FormatUint(seq, 10)
 }

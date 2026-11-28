@@ -1,0 +1,18 @@
+kind: Fixed
+body: |-
+  A retry of a role publish through `POST /v1/messages/publish` whose late forward the listener
+  withdrew is no longer answered `200` while no session receives the message. When the role was
+  back with the withdrawn forward's holder at the retry, the retry's forward met the withdrawn
+  frame as a duplicate and was answered `200`, and if that holder's relay had acknowledged the
+  frame while another session, or none, held the role, no session ever read it. Now, on every
+  duplicate, the listener reads the role's kept lane from the frame's sequence for the frame's
+  withdrawal mark, with the stored-message get its NATS user already holds: no new bucket and no
+  new grant. A withdrawn frame is forwarded again to the holder, under its own event id and a
+  `Nats-Msg-Id` every listener derives from the frame (`<forward id>:past-withdrawn:<sequence>`),
+  so the holder is sent the message once however many retries, restarts and listeners meet the
+  frame, while the stream keeps the mark, 72 hours. A read that fails is answered `503` with
+  `code: "maybe_stored"` and `Retry-After: 1`. A holder whose own consumer still held the
+  withdrawn frame unread is sent both frames under that one event id, which its host shows once.
+time: 2026-11-28T23:12:19Z
+custom:
+    Issue: late-forward-retry

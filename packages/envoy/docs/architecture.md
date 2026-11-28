@@ -595,9 +595,19 @@ kept lane under the `Nats-Msg-Id` that a takeover pass's or the session relay's 
 takes, and the stream's own duplicate window (72 hours, longer than any takeover record's life)
 decides which landed first. When the mark landed first, no copy of the frame can store, and the
 send is answered `504 delivery_failed` with an error that wraps `roles.ErrForwardStoredTooLate`;
-the sender's retry resolves the holder again and is the message's delivery, unless the role is
-back with the forward's holder by then, when the retry meets the withdrawn frame as a duplicate
-and is answered `200` for a frame no takeover copies. When a copy landed first, the mark comes
+the sender's retry resolves the holder again and is the message's delivery. A retry that resolves
+the forward's holder again, the role back with it by then, meets the withdrawn frame as a
+duplicate of its forward, a frame that may reach no session: the holder's relay acknowledges a
+frame it copied while another session, or none, held the role, and that copy meets the mark. So
+on every duplicate the route reads the role's kept lane from the frame's sequence for the first
+message under the frame's takeover-copy id (`lateForwardWithdrawn`), with the stored-message get
+it already holds. A mark there means the frame was withdrawn: the route reads the frame back and
+forwards it again, under the frame's own event id and the id
+`<forward id>:past-withdrawn:<sequence>`, which every listener derives alike, so the holder is sent
+it once however many retries meet the frame, and answers `200` for that forward. A copy there, or
+no message under that id, is answered
+`200` as the frame the stream holds. A read that fails is answered `503` with
+`code: "maybe_stored"` and `Retry-After: 1`, never `200`. When a copy landed first, the mark comes
 back a duplicate, the copy is already on the kept lane, and the send is answered `200`. When the
 claim cannot be read, or no mark can be published at all, the send is answered `503` with
 `code: "maybe_stored"` and `Retry-After: 1`. That branch can give the role's holder a second copy

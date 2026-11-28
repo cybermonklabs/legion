@@ -45,7 +45,9 @@ const crashTakeoverLane = "notifications.envoy.takeover."
 // listener relays it, so nothing reads its own subject but a takeover's pass. A row about a pass
 // uses such a previous holder, so the copy it sees is the pass's and not the session relay's.
 type crashRig struct {
-	t         *testing.T
+	t *testing.T
+	// url is the server as the user of the row's own connections: its sessions' stand-ins among
+	// them (relayed).
 	url       string
 	clock     *stateClock
 	harness   listenerDeliveryHarness
@@ -66,12 +68,21 @@ func newCrashRig(t *testing.T) *crashRig {
 // newCrashRigOn is newCrashRig over the server url names, as the NATS user it carries.
 func newCrashRigOn(t *testing.T, url string) *crashRig {
 	t.Helper()
-	client, err := bus.ConnectOwningStream([]string{url}, bus.WithReplicas(1))
+	return newCrashRigAs(t, url, url)
+}
+
+// newCrashRigAs is newCrashRig over one server as two of its users: the listener's connections as
+// the user listenerURL carries, and the row's own - its sessions' stand-ins, its session's
+// connection and its view of the session consumers - as the user sessionsURL carries, so a row can
+// hold the listener to a grant its sessions and its reads do not share.
+func newCrashRigAs(t *testing.T, listenerURL, sessionsURL string) *crashRig {
+	t.Helper()
+	client, err := bus.ConnectOwningStream([]string{listenerURL}, bus.WithReplicas(1))
 	if err != nil {
 		t.Fatalf("connect the listener: %v", err)
 	}
 	t.Cleanup(client.Close)
-	rig := &crashRig{t: t, url: url, clock: &stateClock{}}
+	rig := &crashRig{t: t, url: sessionsURL, clock: &stateClock{}}
 	rig.harness = newListenerDeliveryHarnessOn(t, client)
 	cfg := &rig.harness.config
 	cfg.now = rig.clock.Now
@@ -83,7 +94,7 @@ func newCrashRigOn(t *testing.T, url string) *crashRig {
 		return forward(subject, item, msgID, timeout)
 	}
 	*cfg = wireTestRoleForwarder(t, *cfg)
-	delivery, err := connectSessionDelivery([]string{url},
+	delivery, err := connectSessionDelivery([]string{listenerURL},
 		inactiveThresholdFor(rig.harness.sessions, defaultSessionReapInterval, defaultSessionConsumerSweepInterval),
 		client, cfg.logger)
 	if err != nil {
@@ -92,7 +103,7 @@ func newCrashRigOn(t *testing.T, url string) *crashRig {
 	t.Cleanup(delivery.close)
 	// The takeover grant's answer is the session delivery's, as main.go wires it.
 	cfg.consumerGrant.set(delivery.holdsConsumerGrant)
-	observer, err := bus.ConnectSessionConsumers([]string{url}, 0, nil)
+	observer, err := bus.ConnectSessionConsumers([]string{sessionsURL}, 0, nil)
 	if err != nil {
 		t.Fatalf("connect the test's view of the session consumers: %v", err)
 	}
@@ -120,12 +131,12 @@ func newCrashRigOn(t *testing.T, url string) *crashRig {
 		relays.stop(ctx)
 	})
 	relays.setOwned(true)
-	roleLane, _, err := bus.ConnectRoleLane([]string{url}, cfg.machineID, coreNATSDeliveryHandler(*cfg))
+	roleLane, _, err := bus.ConnectRoleLane([]string{listenerURL}, cfg.machineID, coreNATSDeliveryHandler(*cfg))
 	if err != nil {
 		t.Fatalf("open the role lane: %v", err)
 	}
 	t.Cleanup(roleLane.Close)
-	rig.lane = testnats.Connect(t, url)
+	rig.lane = testnats.Connect(t, sessionsURL)
 	t.Cleanup(rig.lane.Close)
 	return rig
 }

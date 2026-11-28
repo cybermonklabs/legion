@@ -180,9 +180,10 @@ func (rec *requestRecord) answerStored(item *contracts.Envelope, held contracts.
 
 // mayBeOwnUnread is a stored copy that could not be read when it may be the request's own: after a
 // resend's duplicate verdict (publishHeld), and after a role forward of the same send that failed
-// with no refusal (roleSend.deliveredHeld). It is the read's own error, whose text it keeps, and
+// with no refusal (roleSend.heldCopy). It is the read's own error, whose text it keeps, and
 // bus.ErrUnacknowledged, since an earlier send went unanswered and may have stored the copy the
-// verdict names.
+// verdict names. A role forward's duplicate whose withdrawal could not be read (sendToRole) is one
+// too: the frame the verdict names may still reach its holder.
 type mayBeOwnUnread struct{ error }
 
 func (e mayBeOwnUnread) Unwrap() []error { return []error{e.error, bus.ErrUnacknowledged} }
