@@ -11,6 +11,7 @@ import { formatMinutes, pct } from "../delivery/lib/format";
 import {
   type Judge,
   judgeFigure,
+  ownVerdict,
   type Span,
   type Target,
   type WriteFigure,
@@ -191,6 +192,30 @@ function changeLabel(write: (value: number) => WriteFigure, change: number): str
   return `${change > 0 ? "+" : "\u2212"}${write(Math.abs(change))(0)}`;
 }
 
+/** Every value with nothing to measure: one object, read by every chart. */
+const ABSENT: ChartValue = { value: null, label: NO_DATA, state: "absent", note: null };
+
+/** A value whose label is written the first time it is read (by a chart's table, its figures or a
+ *  title), not as its chart is built: a chart of 84 days builds three values a day of each of its
+ *  statistics, and its graph reads none of their labels (dispatch://INFRA-2918, T33). */
+function writtenWhenRead(
+  value: number,
+  state: ValueState,
+  note: string | null,
+  write: () => string
+): ChartValue {
+  let label: string | undefined;
+  return {
+    get label() {
+      label ??= write();
+      return label;
+    },
+    note,
+    state,
+    value,
+  };
+}
+
 /** A statistic of a series as a target names what it judges, `<series>.<stat>`. A delivery
  *  target's judges are an enum in the contract; an eval's verdict may judge any statistic of its
  *  series, which is judged the same way, by its name. */
@@ -218,12 +243,24 @@ export function primarySeries(item: EvalListItem): EvalSeriesValues | undefined 
   return listed.find((series) => series.is_primary) ?? listed[0];
 }
 
+/** The days of the ranges read last (`daysOf`), by range, at most DAYS_KEPT of them: every series
+ *  of a view is drawn over the view's one window and one compare range, so a page draws its few
+ *  ranges' days once rather than once a series (dispatch://INFRA-2918, T33). */
+const DAYS_KEPT = 8;
+const keptDays = new Map<string, readonly string[]>();
+
 /** Every UTC day of a range, oldest first, as YYYY-MM-DD. */
-export function daysOf(range: EvalRange): string[] {
+export function daysOf(range: EvalRange): readonly string[] {
+  const key = `${range.from} ${range.to}`;
+  const kept = keptDays.get(key);
+  if (kept !== undefined) return kept;
   const days: string[] = [];
   for (let at = Date.parse(range.from); at < Date.parse(range.to); at += DAY_MS) {
     days.push(new Date(at).toISOString().slice(0, 10));
   }
+  const oldest = keptDays.size >= DAYS_KEPT ? keptDays.keys().next() : undefined;
+  if (oldest !== undefined && oldest.done !== true) keptDays.delete(oldest.value);
+  keptDays.set(key, days);
   return days;
 }
 
@@ -267,7 +304,8 @@ export function chartSeries(
   days = true
 ): ChartSeries {
   const ids = spec.statistics.map((statistic) => statistic.id);
-  const write = (id: string) => writerOf(values.unit, id);
+  const writers = new Map(ids.map((id) => [id, writerOf(values.unit, id)]));
+  const write = (id: string) => writers.get(id) ?? writerOf(values.unit, id);
   const drawn = (
     stats: Statistics | null | undefined,
     id: string,
@@ -275,15 +313,14 @@ export function chartSeries(
     note: string | null
   ): ChartValue => {
     const value = stats?.[id] ?? null;
-    if (value === null) return { value: null, label: NO_DATA, state: "absent", note: null };
-    const { met, text } = judgeFigure(
-      judge?.target ?? null,
-      judgeOf(values.series, id),
-      judge?.span ?? "day",
-      value,
-      write(id)(value)
-    );
-    return { value, label: text, state: met === null ? "plain" : met ? "met" : "missed", note };
+    if (value === null) return ABSENT;
+    const target = judge?.target ?? null;
+    const span = judge?.span ?? "day";
+    const judged = judgeOf(values.series, id);
+    const met = ownVerdict(target, judged, span, value);
+    return writtenWhenRead(value, met === null ? "plain" : met ? "met" : "missed", note, () => {
+      return judgeFigure(target, judged, span, value, write(id)(value)).text;
+    });
   };
   const changes = (
     now: Readonly<Record<string, ChartValue>>,
@@ -293,14 +330,9 @@ export function chartSeries(
       ids.map((id) => {
         const value = now[id]?.value ?? null;
         const before = then[id]?.value ?? null;
-        if (value === null || before === null) {
-          return [id, { value: null, label: NO_DATA, state: "absent", note: null }];
-        }
+        if (value === null || before === null) return [id, ABSENT];
         const change = value - before;
-        return [
-          id,
-          { value: change, label: changeLabel(write(id), change), state: "plain", note: null },
-        ];
+        return [id, writtenWhenRead(change, "plain", null, () => changeLabel(write(id), change))];
       })
     );
 
@@ -360,13 +392,8 @@ export function chartSeries(
           return [
             id,
             change === null
-              ? { value: null, label: NO_DATA, state: "absent" as const, note: null }
-              : {
-                  value: change,
-                  label: changeLabel(write(id), change),
-                  state: "plain" as const,
-                  note: null,
-                },
+              ? ABSENT
+              : writtenWhenRead(change, "plain", null, () => changeLabel(write(id), change)),
           ];
         })
       )

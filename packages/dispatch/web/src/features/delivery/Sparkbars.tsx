@@ -19,7 +19,14 @@ import { type PointerEvent, useState } from "react";
 
 import { chartBar } from "../../theme/classes";
 import { barScale } from "./lib/barScale";
-import { type Judge, judgeFigure, type Target, targetLine, type WriteFigure } from "./lib/target";
+import {
+  type Judge,
+  judgeFigure,
+  ownVerdict,
+  type Target,
+  targetLine,
+  type WriteFigure,
+} from "./lib/target";
 
 export interface SparkbarPoint {
   label: string; // tooltip prefix, e.g. "2026-09-27"
@@ -194,11 +201,15 @@ export function Sparkbars({ points, judged, max, write, marks, compare, drawn = 
         : `; compare ${compared === null ? "no data" : write(compared)(0)}`;
     return `${p.label}${p.partial ? " (partial day)" : ""}: ${text}${versus}`;
   };
-  // The window's bars by fill and fade, each set one path.
+  // The window's bars by fill and fade, each set one path. A bar's fill is its own verdict
+  // (`ownVerdict`, which `judgeFigure` reads too); only its title, read on hover, writes its value.
   const paths = new Map<string, { fill: Fill; partial: boolean; d: string }>();
   if (drawn)
     points.forEach((p, i) => {
-      const { met } = figure(p);
+      const met =
+        p.value === null
+          ? null
+          : ownVerdict(judged?.target ?? null, judged?.statistic ?? "", "day", p.value);
       const fill: Fill =
         p.value === null ? "empty" : met === null ? "neutral" : met ? "met" : "missed";
       const d =

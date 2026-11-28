@@ -14,7 +14,7 @@ import { EvalPanelHost } from "./EvalPanel";
 import { EvalsHeader } from "./EvalsHeader";
 import { EvalsSection } from "./EvalsSection";
 import { type EvalsUrlState, useEvalsUrlState } from "./evals-url";
-import { releaseFirstPaint, releaseJobLists } from "./firstPaint";
+import { bootWorkMayRun, releaseFirstPaint, releaseJobLists } from "./firstPaint";
 import type * as Later from "./laterSections";
 import { keepLogged } from "./logged";
 import { SectionBox } from "./sectionBoxes";
@@ -297,7 +297,9 @@ function drawSection(
  * (`EvalsTabRoute`, `holdFirstPaint`); once it has mounted, its own views hold those it opened, and
  * it lets go of the route's hold of them (`releaseFirstPaint`), from an effect, which runs after
  * its sections' own. The CI section's job lists let go of their own views' hold once they draw;
- * while the tab draws no CI section, it lets go of those too (`releaseJobLists`).
+ * while the tab draws no CI section, it lets go of those too (`releaseJobLists`). Once every
+ * section has drawn, the page's boot work, which the page held for the tab, may run
+ * (`bootWorkMayRun`).
  */
 export function EvalsTab({ project }: { project: string }): ReactNode {
   const queryClient = useQueryClient();
@@ -334,7 +336,7 @@ export function EvalsTab({ project }: { project: string }): ReactNode {
         ) : null}
       </div>
       <EvalPanelHost kinds={kinds} scope={scope}>
-        <SectionDrawing>
+        <SectionDrawing onEverySectionDrawn={bootWorkMayRun}>
           {sections.map((section) =>
             section.id === "timeline" ? (
               <TimelineSection

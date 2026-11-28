@@ -2,6 +2,7 @@ import { type QueryClient, QueryObserver } from "@tanstack/react-query";
 
 import { releaseLiveBoot } from "../../api/live-socket";
 import { evalsViewQuery, itemsViewQuery, legionReadViewQuery } from "../../api/queries";
+import { holdBootWork, releaseBootWork } from "../shell/boot-work";
 import { firstPaintViews } from "./firstPaintViews";
 import { JOB_LISTS, type JobListId } from "./jobLists";
 
@@ -109,4 +110,23 @@ export function releaseJobList(queryClient: QueryClient, id: JobListId): void {
  *  section, so no list takes them over. */
 export function releaseJobLists(queryClient: QueryClient): void {
   for (const id of JOB_LISTS) releaseJobList(queryClient, id);
+}
+
+/** The Evals tab's name for its hold on the page's boot work (`features/shell/boot-work.ts`). */
+const BOOT_WORK_HOLDER = "evals-tab";
+
+/**
+ * Holds the page's boot work, the headless Markdown renderer's chunks, which nothing on the Evals
+ * tab's first screen reads, until the tab has drawn every section (`bootWorkMayRun`), so that
+ * their evaluation on the main thread does not delay the tab's first paint (dispatch://INFRA-2918,
+ * T33). The page calls it before its first render, on an address of the tab (main.tsx), since the
+ * shell asks for the boot work as it first commits, long before the tab's route renders.
+ */
+export function holdBootWorkForTab(): void {
+  holdBootWork(BOOT_WORK_HOLDER);
+}
+
+/** Lets the page's boot work run: the tab has drawn every section, or its route has gone. */
+export function bootWorkMayRun(): void {
+  releaseBootWork(BOOT_WORK_HOLDER);
 }

@@ -37,10 +37,12 @@ import type {
 } from "../../api/types";
 import { applyRevs } from "../delivery/lib/applyDelta";
 import * as timeline from "../delivery/Timeline";
+import { deferBootWork } from "../shell/boot-work";
 import bandReadings from "./charts/__fixtures__/band-readings.json";
 import xyReadings from "./charts/__fixtures__/xy-readings.json";
 import * as sections from "./EvalsSection";
 import { EvalsTab } from "./EvalsTab";
+import { holdBootWorkForTab } from "./firstPaint";
 
 // The state table of a section (dispatch://INFRA-2918/artifact/plan-md, "The state table of a
 // section"): each row a test driven by a fake live socket that sends the frames in the order the
@@ -1665,4 +1667,38 @@ test("a view that never answers keeps no section from drawing: a second after th
   idle.run();
   expect(deploys).toHaveAttribute("data-drawn", "true");
   expect(charts(deploys)).toBe("drawn");
+});
+
+test("the page's boot work, held for the tab, runs once every section has drawn, not before", async () => {
+  placeSections({ cards: 0, ci: 1000, deploys: 1400, legion: 400, logged: 2200, timeline: 1800 });
+  const idle = holdIdleCallbacks();
+  renderTab();
+  const socket = await openSocket();
+  await answerCharted(socket, ["delivery", "legion", "ci", "experiment"]);
+  await answerJobLists(socket);
+  await waitFor(() => expect(region("Legion measures")).toHaveAttribute("data-drawn", "true"));
+  await waitFor(() => expect(idle.held()).toBe(1));
+
+  // The page held its boot work on the tab's address (main.tsx), and asked for it.
+  holdBootWorkForTab();
+  const ran: string[] = [];
+  deferBootWork(() => ran.push("boot"));
+  // A timer set after the work's own fires after it: once it has, the work found the hold.
+  let after = false;
+  setTimeout(() => {
+    after = true;
+  }, 0);
+  await waitFor(() => expect(after).toBe(true));
+  expect(ran).toEqual([]);
+  await waitFor(() => expect(region("CI health")).toHaveAttribute("data-drawn", "false"));
+  // Each section below the first screen draws in an idle callback; the work waits for the last.
+  idle.run();
+  idle.run();
+  expect(region("Deploys and lead time")).toHaveAttribute("data-drawn", "true");
+  expect(region("Logged")).toHaveAttribute("data-drawn", "false");
+  await Promise.resolve();
+  expect(ran).toEqual([]);
+  idle.run();
+  expect(region("Logged")).toHaveAttribute("data-drawn", "true");
+  await waitFor(() => expect(ran).toEqual(["boot"]));
 });

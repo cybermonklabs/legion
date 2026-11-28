@@ -64,7 +64,8 @@ export const lazyPieces = {
     "loads once a reader opens a card's or a chart's title (features/evals/EvalPanel.tsx)",
   "headless-markdown":
     "the headless Markdown renderer, @legion/proof-editor/headless, which every page warms at " +
-    "boot (features/refs/markdown-engine.ts)",
+    "boot, except the Evals tab, which warms it once it has drawn every section " +
+    "(features/refs/markdown-engine.ts, features/shell/boot-work.ts)",
   "issue-board":
     "a project's issue board (features/project/IssueBoard.tsx), which its Issues tab loads once " +
     "the reader picks Board over the list (features/project/ProjectPage.tsx)",

@@ -14,7 +14,14 @@
 // (dispatch://INFRA-2918, T33).
 import { chartBar } from "../../theme/classes";
 import { barScale } from "./lib/barScale";
-import { type Judge, judgeFigure, type Target, targetLine, type WriteFigure } from "./lib/target";
+import {
+  type Judge,
+  judgeFigure,
+  ownVerdict,
+  type Target,
+  targetLine,
+  type WriteFigure,
+} from "./lib/target";
 import { barPath, usePlaceUnderPointer, type ValueMarks, valueList } from "./Sparkbars";
 
 export interface SpreadBarDay {
@@ -123,7 +130,8 @@ export function SpreadBars({ days, judged, noun, write, marks, compare, drawn = 
     }${versus}`;
   };
   // The window's bars by statistic, verdict and fade, each set one path; the p90 sets come first,
-  // so the median bars are drawn in front of them.
+  // so the median bars are drawn in front of them. A bar's tone is its own verdict (`ownVerdict`,
+  // which `judgeFigure` reads too); only a day's title, read on hover, writes its values.
   const sets = new Map<string, BarSet>();
   // The stubs of days with nothing to measure, by whether the day is partial.
   const empty = { false: "", true: "" };
@@ -133,10 +141,14 @@ export function SpreadBars({ days, judged, noun, write, marks, compare, drawn = 
     if (held === undefined) sets.set(key, { ...set, d });
     else held.d += d;
   };
+  const verdict = (statistic: Judge, minutes: number | null) =>
+    minutes === null
+      ? null
+      : { met: ownVerdict(judged?.target ?? null, statistic, "day", minutes), minutes };
   if (drawn)
     days.forEach((d, i) => {
-      const median = figure(MEDIAN, d.median_minutes);
-      const p90 = figure(P90, d.p90_minutes);
+      const median = verdict(MEDIAN, d.median_minutes);
+      const p90 = verdict(P90, d.p90_minutes);
       if (median === null || p90 === null) {
         empty[`${d.partial}`] += barPath(i * BAR + 1, HEIGHT - 1, BAR - 2, 1);
         return;

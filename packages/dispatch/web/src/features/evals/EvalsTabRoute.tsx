@@ -2,7 +2,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, Suspense, useEffect } from "react";
 import { Outlet, useLocation, useMatch } from "react-router-dom";
 
-import { holdFirstPaint } from "./firstPaint";
+import { bootWorkMayRun, holdFirstPaint } from "./firstPaint";
 
 /**
  * The layout route, with no path, over a project's Evals tab's route (`/projects/:key/evals`):
@@ -14,7 +14,9 @@ import { holdFirstPaint } from "./firstPaint";
  * once that code had loaded; this route draws its boundary below itself, so the page's load
  * suspends that boundary and not this route. Being a layout route keeps the tab's route one
  * `<Route>` of the page alone in app.tsx's router, as every other page's is. A route with no path
- * sees none of its child's params, so this one reads the project's key from the address.
+ * sees none of its child's params, so this one reads the project's key from the address. As it
+ * goes, the page's boot work, which the page holds on the tab's address until the tab has drawn
+ * every section (`holdBootWorkForTab`), may run (`bootWorkMayRun`).
  */
 export function EvalsTabRoute({ fallback }: { fallback: ReactNode }): ReactNode {
   const queryClient = useQueryClient();
@@ -24,6 +26,7 @@ export function EvalsTabRoute({ fallback }: { fallback: ReactNode }): ReactNode 
     () => holdFirstPaint(queryClient, key, new URLSearchParams(search), Date.now()),
     [queryClient, key, search]
   );
+  useEffect(() => bootWorkMayRun, []);
   return (
     <Suspense fallback={fallback}>
       <Outlet />

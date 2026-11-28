@@ -71,6 +71,8 @@ interface PlannedSection {
   /** Whether it shows its box, has not drawn its charts yet, and nothing holds its drawing back
    *  (`useHoldDraw`). */
   waiting: boolean;
+  /** Whether it has drawn its charts. */
+  drawn: boolean;
   /** Draws its charts. */
   readonly draw: () => void;
 }
@@ -117,9 +119,10 @@ function whenIdle(run: () => void): () => void {
  * paints. Every other one waits: once every section is settled, or SETTLE_WAIT_MS after the first
  * box was shown while one still is not, the waiting ones draw one at a time in the page's idle
  * time, in the order of the page, each in an idle callback of its own; and one the reader scrolls
- * into view before then draws as it comes into view.
+ * into view before then draws as it comes into view. Once every section it plans has drawn, the
+ * plan says so, once (`everySectionDrawn`), after the task that drew the last of them.
  */
-function createDrawPlan(): DrawPlan {
+function createDrawPlan(everySectionDrawn: () => void): DrawPlan {
   const sections = new Set<PlannedSection>();
   let cancelIdle: (() => void) | null = null;
   let observer: IntersectionObserver | null = null;
@@ -127,14 +130,32 @@ function createDrawPlan(): DrawPlan {
   // ones, and the timer that ends that wait.
   let patient = true;
   let patience: ReturnType<typeof setTimeout> | null = null;
+  // Whether the plan has said every section drawn, or is about to see whether it has.
+  let told = false;
+  let telling = false;
   const inOrder = () =>
     [...sections].sort((a, b) =>
       a.element.compareDocumentPosition(b.element) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1
     );
+  /** Says every section drawn where it is, once the code under way has run: a commit plans each
+   *  of its sections in a layout effect of its own, so a section drawn in its own effect is seen
+   *  with every section that commit planned. */
+  const tellOnceDrawn = () => {
+    if (told || telling) return;
+    telling = true;
+    queueMicrotask(() => {
+      telling = false;
+      if (told || sections.size === 0 || ![...sections].every((one) => one.drawn)) return;
+      told = true;
+      everySectionDrawn();
+    });
+  };
   const drawNow = (section: PlannedSection, draw: (run: () => void) => void) => {
     section.waiting = false;
+    section.drawn = true;
     observer?.unobserve(section.element);
     draw(section.draw);
+    tellOnceDrawn();
   };
   /** Whether every section above `section` is settled, or the plan waits for that no more. */
   const settledAbove = (section: PlannedSection) => {
@@ -185,6 +206,7 @@ function createDrawPlan(): DrawPlan {
       if (!sections.delete(section)) return;
       observer?.unobserve(section.element);
       replan();
+      tellOnceDrawn();
     },
     stop: () => {
       cancelIdle?.();
@@ -194,6 +216,7 @@ function createDrawPlan(): DrawPlan {
       observer?.disconnect();
       observer = null;
       sections.clear();
+      told = true;
     },
     update: (section) => {
       sections.add(section);
@@ -204,9 +227,17 @@ function createDrawPlan(): DrawPlan {
 
 /** Draws the Evals tab's sections inside by one plan (`createDrawPlan`), as INFRA-979's ruling
  *  (A) on where the tab's first paint ends says
- *  (dispatch://INFRA-2918/comment/75af800e-9db9-47d9-9c4d-427b0cff36c0). */
-export function SectionDrawing({ children }: { children: ReactNode }): ReactNode {
-  const [plan] = useState(createDrawPlan);
+ *  (dispatch://INFRA-2918/comment/75af800e-9db9-47d9-9c4d-427b0cff36c0), and calls
+ *  `onEverySectionDrawn`, as it was when the plan was made, once each section it plans has drawn
+ *  its charts. */
+export function SectionDrawing({
+  children,
+  onEverySectionDrawn,
+}: {
+  children: ReactNode;
+  onEverySectionDrawn?: () => void;
+}): ReactNode {
+  const [plan] = useState(() => createDrawPlan(() => onEverySectionDrawn?.()));
   useLayoutEffect(() => () => plan.stop(), [plan]);
   return <SectionDrawPlan.Provider value={plan}>{children}</SectionDrawPlan.Provider>;
 }
@@ -291,7 +322,8 @@ export function useSectionDraw(
       entry.waiting === now.waiting
     )
       return;
-    if (entry === null) planned.current = { ...now, draw: () => setDrawn(true), element: node };
+    if (entry === null)
+      planned.current = { ...now, draw: () => setDrawn(true), drawn, element: node };
     else Object.assign(entry, now, { element: node });
     if (planned.current !== null) plan.update(planned.current);
   });

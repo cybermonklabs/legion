@@ -7,6 +7,8 @@ import { keepPageSession } from "./api/agent-session";
 import { adoptLiveBoot } from "./api/live-socket";
 import { DispatchQueryClient, queryRetry, queryRetryDelay } from "./api/query-client";
 import { App } from "./app";
+import { holdBootWorkForTab } from "./features/evals/firstPaint";
+import { evalsTabProject } from "./features/evals/firstPaintViews";
 import { KeepNewIssuePage } from "./features/issue-page/new-page-parameter";
 import {
   DeploymentResilience,
@@ -48,6 +50,10 @@ keepPageSession(window.location.search);
 // (`api/live-boot.ts`), is the page's from here on, with every frame that has arrived on it, before
 // anything subscribes: the tab's queries take the head's subscriptions over.
 adoptLiveBoot(queryClient);
+// On an address of the Evals tab, the boot work the shell asks for as it first commits (the
+// headless Markdown renderer's chunks) waits until the tab has drawn every section: nothing on its
+// first screen reads it, and its evaluation would hold the tab's first paint back.
+if (evalsTabProject(window.location.pathname) !== null) holdBootWorkForTab();
 
 createRoot(root).render(
   <StrictMode>
