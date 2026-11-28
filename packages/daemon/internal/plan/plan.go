@@ -77,9 +77,9 @@ type Task struct {
 	// (record.PlanTask.ParentRef) so sameParent can detect changes to a running task's parent.
 	ParentRef string
 	// MissingParent is the id of a written parent that the plan read did not hold. FromBlocks
-	// checks typed blocks of the plan document, so a heading there counts as missing. FromTree
-	// checks blocks of the issue's own documents at that version, including headings. Validate
-	// refuses a task that names a missing parent.
+	// checks typed blocks of the plan document. FromTree checks the plan blocks and the nodes
+	// they stand under. Neither read holds headings. Validate refuses a task that names a
+	// missing parent.
 	MissingParent string
 	// Merges is `merges`: true unless the block leaves the attribute out or writes `false`.
 	Merges bool

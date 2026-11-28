@@ -329,7 +329,8 @@ func (s *server) readGivenPlan(ctx context.Context, issue string, generation uin
 		var refusal *dispatch.Error
 		if errors.As(err, &refusal) {
 			if refusal.Code == dispatch.QueryVersionNotRecorded {
-				reason := fmt.Sprintf("Dispatch answered %d %s for %s: %q. Give version %d again once Dispatch has recorded it.",
+				reason := fmt.Sprintf("Dispatch answered %d %s for %s: %q. Give version %d again once Dispatch records it, or write and give a later version. "+
+					"Dispatch never records a version written before it converted the issue.",
 					refusal.Status, refusal.Code, what, redact.URLCredentials(refusal.Message), version)
 				read.refusal = intake.PlanRefused([]plan.Refusal{{Reason: reason}})
 				return plan.Plan{}, read

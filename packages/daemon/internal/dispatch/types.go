@@ -401,6 +401,11 @@ func DocumentRef(issue string, primary bool, slug string) string {
 	return "dispatch://" + issue + "/artifact/" + slug
 }
 
+// RoomRef is the key the daemon gives an issue's room. No document reference names it.
+func RoomRef(issue string) string {
+	return "dispatch://" + issue + "/tree"
+}
+
 func (a Approval) ApprovedLatest() int {
 	if a.State == "approved" && a.Version != nil && *a.Version == a.LatestVersion {
 		return *a.Version
@@ -506,6 +511,7 @@ type PlanTree struct {
 	Issue  string      // Issue is the key of the issue read.
 	Nodes  []TreeNode  // Nodes are the nodes from every page, in Dispatch's order.
 	Tuples []TreeTuple // Tuples are the relations from every page, in Dispatch's order.
+	Room   []string    // Room is the references to the documents that share the issue's room.
 }
 
 // TreeNode is a node Dispatch returns in the plan view, including nodes that are not plan blocks.
@@ -514,7 +520,7 @@ type TreeNode struct {
 	ID       string         // ID is the store id, which identifies the node across documents.
 	BlockID  string         // BlockID is the wire block_id, the block's id within its document.
 	Parent   *TreeEnd       // Parent is the node it stands under, nil where it stands under none.
-	Document string         // Document is the reference to a document of the issue read, empty for any other node.
+	Document string         // Document is the room key or document reference, empty for other nodes.
 	Block    *DocumentBlock // Block is the typed block at this version for an own plan task or role in the query, nil otherwise.
 }
 
@@ -522,8 +528,8 @@ type TreeNode struct {
 type TreeEnd struct {
 	Kind     string // Kind is the store kind of the node.
 	ID       string // ID is the store id of the node.
-	Document string // Document is the reference to a document of the issue read, empty for any other node.
-	BlockID  string // BlockID is the id within Document, empty when Document is empty.
+	Document string // Document is the room key or document reference, empty for other nodes.
+	BlockID  string // BlockID is the id within that room or document, empty when Document is empty.
 }
 
 // TreeTuple is a relation Dispatch returns between two nodes of the plan view.

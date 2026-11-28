@@ -59,6 +59,18 @@ func quoted(word string) string {
 	return fmt.Sprintf("%s… (cut from %d bytes)", kept, len(redact.URLCredentials(word)))
 }
 
+// quotedParent keeps a Dispatch block's version pin on a short reference. The URL redactor
+// would otherwise mistake the pin for credentials. It still checks the entire unpinned
+// reference. If the reference embeds another URL, redact the original word as usual.
+func quotedParent(ref string) string {
+	path, dispatchRef := strings.CutPrefix(ref, "dispatch://")
+	if dispatchRef && len(ref) <= MostQuotedBytes && !strings.Contains(path, "://") {
+		base := unpinned(ref)
+		return quoted(base) + ref[len(base):]
+	}
+	return quoted(ref)
+}
+
 // listed is ids as a reason lists them: the first MostReasons, joined by ", ", and past them a
 // count of the rest.
 func listed(ids []string) string {
@@ -207,8 +219,9 @@ func Validate(p Plan, d Deployment) []Refusal {
 		if task.MissingParent != "" {
 			found.add(missingParent, task.ID, func() string {
 				if p.Tree {
-					return fmt.Sprintf("task block %s names %s as its parent, which the tree of the issue does not hold at version %d of the plan. "+
-						"Name a block of the issue's tree at this version in parent, or leave parent out.", task.ID, quoted(task.ParentRef), p.Version)
+					return fmt.Sprintf("task block %s names %s as its parent. The tree of the issue does not hold that parent at version %d of the plan "+
+						"as a plan block or a node a plan block stands under. A heading is never such a node. Name one of those nodes in parent, or omit parent.",
+						task.ID, quotedParent(task.ParentRef), p.Version)
 				}
 				return fmt.Sprintf("task block %s names %s as its parent, which no typed block of version %d of the plan holds. "+
 					"Name a typed block of this version in parent, or leave parent out.", task.ID, quoted(task.MissingParent), p.Version)

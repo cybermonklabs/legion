@@ -704,10 +704,14 @@ func (c *HTTPClient) PlanTree(ctx context.Context, issue, artifactID string, ver
 		return PlanTree{}, fmt.Errorf("%w: Dispatch answers no queries for issue %s, so it serves no tree", ErrNoPlanTree, issue)
 	}
 	var artifact string
+	var roomArtifacts []string
 	for _, query := range *details.Queries {
-		if query.Query == "plan" {
+		switch query.Query {
+		case "plan":
 			artifact = query.ArtifactID
-			break
+			roomArtifacts = append(roomArtifacts, query.ArtifactID)
+		case "spec", "verification":
+			roomArtifacts = append(roomArtifacts, query.ArtifactID)
 		}
 	}
 	switch {
@@ -716,12 +720,21 @@ func (c *HTTPClient) PlanTree(ctx context.Context, issue, artifactID string, ver
 	case !strings.EqualFold(artifact, artifactID):
 		return PlanTree{}, fmt.Errorf("%w: the plan query of issue %s names artifact %q, not %q", ErrNoPlanTree, issue, artifact, artifactID)
 	}
+	tree := PlanTree{Issue: issue}
 	documents := make(map[string]string, len(details.Artifacts))
 	for _, document := range details.Artifacts {
-		documents[document.Slug] = DocumentRef(issue, document.Primary, document.Slug)
+		reference := DocumentRef(issue, document.Primary, document.Slug)
+		documents[document.Slug] = reference
+		for _, id := range roomArtifacts {
+			if id != "" && strings.EqualFold(document.ID, id) {
+				tree.Room = append(tree.Room, reference)
+				break
+			}
+		}
 	}
 
-	tree := PlanTree{Issue: issue}
+	var nodes []treeNodeResponse
+	var tuples []treeTupleResponse
 	query := url.Values{"view": {"plan"}, "v": {strconv.Itoa(version)}}
 	seen := map[string]bool{}
 	for {
@@ -747,41 +760,84 @@ func (c *HTTPClient) PlanTree(ctx context.Context, issue, artifactID string, ver
 			return PlanTree{}, fmt.Errorf("read Dispatch plan tree of %s at version %d: Dispatch answered issue %q, view %q, version %s",
 				issue, version, page.Issue, page.View, answeredVersion)
 		}
-		if page.Cursor != nil {
-			cursor := *page.Cursor
-			if seen[cursor] {
-				return PlanTree{}, fmt.Errorf("read Dispatch plan tree of %s at version %d: Dispatch repeated cursor %q", issue, version, cursor)
-			}
-			seen[cursor] = true
-			query.Set("cursor", cursor)
-		}
-		for _, node := range page.Nodes {
-			read, err := node.planNode(issue, documents)
-			if err != nil {
-				return PlanTree{}, err
-			}
-			tree.Nodes = append(tree.Nodes, read)
-		}
-		for _, tuple := range page.Tuples {
-			tree.Tuples = append(tree.Tuples, TreeTuple{Kind: tuple.Kind,
-				From: tuple.From.planEnd(issue, "", documents), To: tuple.To.planEnd(issue, "", documents)})
-		}
+		nodes = append(nodes, page.Nodes...)
+		tuples = append(tuples, page.Tuples...)
 		if page.Cursor == nil {
-			return tree, nil
+			break
 		}
+		cursor := *page.Cursor
+		if seen[cursor] {
+			return PlanTree{}, fmt.Errorf("read Dispatch plan tree of %s at version %d: Dispatch repeated cursor %q", issue, version, cursor)
+		}
+		seen[cursor] = true
+		query.Set("cursor", cursor)
 	}
+	roomSlug, err := planRoomSlug(issue, nodes)
+	if err != nil {
+		return PlanTree{}, err
+	}
+	if roomSlug != "" {
+		documents[roomSlug] = RoomRef(issue)
+	}
+	if len(nodes) != 0 {
+		tree.Nodes = make([]TreeNode, 0, len(nodes))
+	}
+	for _, node := range nodes {
+		read, err := node.planNode(issue, documents)
+		if err != nil {
+			return PlanTree{}, err
+		}
+		tree.Nodes = append(tree.Nodes, read)
+	}
+	if len(tuples) != 0 {
+		tree.Tuples = make([]TreeTuple, 0, len(tuples))
+	}
+	for _, tuple := range tuples {
+		tree.Tuples = append(tree.Tuples, TreeTuple{Kind: tuple.Kind,
+			From: tuple.From.planEnd(issue, "", documents), To: tuple.To.planEnd(issue, "", documents)})
+	}
+	return tree, nil
 }
 
-// planEnd resolves a store address to a document block of the issue read where it names one.
-func (r treeEndResponse) planEnd(issue, owner string, documents map[string]string) TreeEnd {
-	end := TreeEnd{Kind: r.Kind, ID: r.ID}
+// planRoomSlug learns the room's store key from role documents' block nodes. Its tree artifact
+// is not listed in the issue read, and the slug can differ from "tree".
+func planRoomSlug(issue string, nodes []treeNodeResponse) (string, error) {
+	var roomSlug, witness string
+	for _, node := range nodes {
+		if node.Document == nil || node.Document.Slug == "" {
+			continue
+		}
+		slug, _, ok := node.blockKey(issue, node.Issue)
+		if !ok || slug == node.Document.Slug {
+			continue
+		}
+		if roomSlug != "" && roomSlug != slug {
+			return "", fmt.Errorf("Dispatch tree nodes %q and %q give different room slugs %q and %q for issue %s", witness, node.ID, roomSlug, slug, issue)
+		}
+		if roomSlug == "" {
+			roomSlug, witness = slug, node.ID
+		}
+	}
+	return roomSlug, nil
+}
+
+// blockKey cuts a block's store address into its slug and id if it belongs to this issue.
+func (r treeEndResponse) blockKey(issue, owner string) (slug, id string, ok bool) {
 	if r.Kind != "block" || (owner != "" && owner != issue) {
-		return end
+		return "", "", false
 	}
 	address, own := strings.CutPrefix(r.ID, issue+"/")
 	slug, id, hasID := strings.Cut(address, "#")
-	if document := documents[slug]; own && hasID && id != "" && document != "" {
-		end.Document, end.BlockID = document, id
+	return slug, id, own && hasID && slug != "" && id != ""
+}
+
+// planEnd resolves a store address to a block of the issue's room or one of its other documents.
+func (r treeEndResponse) planEnd(issue, owner string, documents map[string]string) TreeEnd {
+	end := TreeEnd{Kind: r.Kind, ID: r.ID}
+	if slug, id, ok := r.blockKey(issue, owner); ok {
+		if document := documents[slug]; document != "" {
+			end.Document, end.BlockID = document, id
+		}
 	}
 	return end
 }

@@ -60,8 +60,14 @@ func servePlanTree(t *testing.T, issue string, details planTreeJSON, page func(u
 
 // planQueryDetails names the plan query's artifact and the documents that give block addresses.
 func planQueryDetails(artifactID string, artifacts ...planTreeJSON) planTreeJSON {
+	queries := []planTreeJSON{{"query": "plan", "artifact_id": artifactID}}
+	for _, artifact := range artifacts {
+		if artifact["primary"] == true {
+			queries = append(queries, planTreeJSON{"query": "spec", "artifact_id": artifact["id"]})
+		}
+	}
 	return planTreeJSON{
-		"queries":   []planTreeJSON{{"query": "plan", "artifact_id": artifactID}},
+		"queries":   queries,
 		"artifacts": append([]planTreeJSON{{"id": artifactID, "slug": "plan-md", "primary": false}}, artifacts...),
 	}
 }
@@ -71,11 +77,18 @@ func planTreeEnd(kind, id, supertag string) planTreeJSON {
 	return planTreeJSON{"kind": kind, "id": id, "supertag": supertag, "first_line": ""}
 }
 
-// planTreeTask renders a plan task as Dispatch's tree gives it, including the fences.
-func planTreeTask(issue, slug, id, attrs, body string, parent planTreeJSON) planTreeJSON {
-	return planTreeJSON{"kind": "block", "id": issue + "/" + slug + "#" + id,
+// planTreeTask renders a task with its store key and fences. The caller adds document metadata
+// for a role document. Other documents use their own slug as keySlug and omit that metadata.
+func planTreeTask(issue, keySlug, id, attrs, body string, parent planTreeJSON) planTreeJSON {
+	return planTreeJSON{"kind": "block", "id": issue + "/" + keySlug + "#" + id,
 		"block_id": id, "supertag": "plan_task", "role": "query", "parent": parent,
 		"text": ":::plan_task{#" + id + attrs + "}\n" + body + "\n:::"}
+}
+
+func planQueryTask(issue, artifactID, id string, position int, attrs, body string, parent planTreeJSON) planTreeJSON {
+	task := planTreeTask(issue, "tree", id, attrs, body, parent)
+	task["document"] = planTreeJSON{"artifact_id": artifactID, "slug": "plan-md", "position": position}
+	return task
 }
 
 // planTreePage serves the plan view at a recorded version, with a cursor when another page follows.
@@ -107,32 +120,32 @@ func TestRegisterPlanTakesTheVersionOfTheTree(t *testing.T) {
 	statuses.givePlan(childDoc, 3, a, b)
 
 	root := planTreeEnd("issue", issue, "issue")
-	aEnd := planTreeEnd("block", issue+"/plan-md#a", "plan_task")
-	bEnd := planTreeEnd("block", issue+"/plan-md#b", "plan_task")
+	aEnd := planTreeEnd("block", issue+"/tree#a", "plan_task")
+	bEnd := planTreeEnd("block", issue+"/tree#b", "plan_task")
 	details := planQueryDetails(childDoc, planTreeJSON{"id": planDoc, "slug": "spec-md", "primary": true})
 	tree := servePlanTree(t, issue, details, func(q url.Values) (int, planTreeJSON) {
 		if q.Get("view") != "plan" {
 			t.Errorf("view = %q, want plan", q.Get("view"))
 		}
-		child := planTreeTask(issue, "plan-md", "a1", ` parent="`+ref+`#b-a"`, a1.Text, aEnd)
+		child := planQueryTask(issue, childDoc, "a1", 2, ` parent="`+ref+`#b-a"`, a1.Text, aEnd)
 		switch q.Get("v") {
 		case "1":
 			switch q.Get("cursor") {
 			case "":
-				contextTask := planTreeTask("LEGION-210", "plan-md", "child", steps, "A child's task.", root)
+				contextTask := planQueryTask("LEGION-210", "child-plan", "child", 0, steps, "A child's task.", root)
 				contextTask["issue"], contextTask["role"] = "LEGION-210", "context"
-				return 200, planTreePage(issue, 1, cursor, planTreeTask(issue, "plan-md", "a", steps, treeText, root), contextTask)
+				return 200, planTreePage(issue, 1, cursor, planQueryTask(issue, childDoc, "a", 0, steps, treeText, root), contextTask)
 			case cursor:
 				return 200, planTreePage(issue, 1, nil, child)
 			}
 		case "2":
-			requirementEnd := planTreeEnd("block", issue+"/spec-md#r1", "requirement")
+			requirementEnd := planTreeEnd("block", issue+"/tree#r1", "requirement")
 			return 200, planTreePage(issue, 2, nil,
-				planTreeTask(issue, "plan-md", "a", steps+` parent="`+requirement+`"`, a.Text, requirementEnd), child)
+				planQueryTask(issue, childDoc, "a", 0, steps+` parent="`+requirement+`"`, a.Text, requirementEnd), child)
 		case "3":
-			task := planTreeTask(issue, "plan-md", "b", steps+` needs="`+b.Attributes["needs"]+`"`, b.Text, root)
-			task["plan"] = planTreeJSON{"needs": []planTreeJSON{planTreeEnd("block", issue+"/plan-md#c", "plan_task")}}
-			page := planTreePage(issue, 3, nil, planTreeTask(issue, "plan-md", "a", steps, a.Text, root), task)
+			task := planQueryTask(issue, childDoc, "b", 2, steps+` needs="`+b.Attributes["needs"]+`"`, b.Text, root)
+			task["plan"] = planTreeJSON{"needs": []planTreeJSON{planTreeEnd("block", issue+"/tree#c", "plan_task")}}
+			page := planTreePage(issue, 3, nil, planQueryTask(issue, childDoc, "a", 0, steps, a.Text, root), task)
 			page["tuples"] = []planTreeJSON{{"kind": "needs", "from": bEnd, "to": aEnd}}
 			return 200, page
 		}
@@ -188,8 +201,13 @@ func TestRegisterPlanTakesTheVersionOfTheTree(t *testing.T) {
 	}
 	delete(answer.Nodes[1].Block.Attributes, "needs")
 	tupleOnly := planTreeOf(answer)
-	if got := tupleOnly.Blocks[1].Attributes["needs"]; got != ref+"#b-a" {
-		t.Errorf("version 3 tuple without a written needs word = %q, want %s#b-a", got, ref)
+	wantWord := dispatch.RoomRef(issue) + "#b-a"
+	if got := tupleOnly.Blocks[1].Attributes["needs"]; got != wantWord {
+		t.Errorf("version 3 tuple without a written needs word = %q, want %q", got, wantWord)
+	}
+	fromTuple, err := plan.FromTree(childDoc, 3, tupleOnly)
+	if err != nil || len(fromTuple.Tasks) != 2 || !slices.Equal(fromTuple.Tasks[1].Needs, []string{"a"}) || len(fromTuple.Tasks[1].Unresolved) != 0 {
+		t.Errorf("version 3 from the tuple alone = %+v, error %v, want b needing a", fromTuple, err)
 	}
 	if got := answer.Nodes[1].Block.Attributes["needs"]; got != "" {
 		t.Errorf("adding a tuple changed Dispatch's block attributes: needs = %q", got)
@@ -209,6 +227,8 @@ func TestRegisterPlanRefusesWhatTheTreeCannotGive(t *testing.T) {
 	const issue = "LEGION-208"
 	const steps = ` steps="implementer reviewer"`
 	const parent = "dispatch://" + issue + "/artifact/plan-md#b-missing"
+	const heading = "dispatch://" + issue + "/artifact/plan-md#b-h-why"
+	const unrelated = "dispatch://" + issue + "/artifact/plan-md#b-r1"
 	h, facts, statuses := planHarness(t)
 	statuses.approvals[planDoc] = dispatch.Approval{State: "none", LatestVersion: 9, Slug: "plan-md"}
 	architect := newLiveClaim(t, h, issue, claim.RoleArchitect)
@@ -219,24 +239,37 @@ func TestRegisterPlanRefusesWhatTheTreeCannotGive(t *testing.T) {
 		case "1":
 			return 404, planTreeJSON{"code": "QUERY_VERSION_NOT_RECORDED", "error": "This query version has not been recorded."}
 		case "2":
-			return 200, planTreePage(issue, 2, nil, planTreeTask(issue, "plan-md", "a", steps+` parent="`+parent+`"`, "Do it.", root))
+			return 200, planTreePage(issue, 2, nil, planQueryTask(issue, planDoc, "a", 0, steps+` parent="`+parent+`"`, "Do it.", root))
 		case "3":
-			return 200, planTreePage(issue, 3, nil, planTreeTask(issue, "plan-md", "a", steps+` needs="absent"`, "Do it.", root))
+			return 200, planTreePage(issue, 3, nil, planQueryTask(issue, planDoc, "a", 0, steps+` needs="absent"`, "Do it.", root))
 		case "4":
 			return 200, planTreePage(issue, 4, nil,
-				planTreeTask(issue, "plan-md", "a", steps, "Do it.", root),
+				planQueryTask(issue, planDoc, "a", 0, steps, "Do it.", root),
 				planTreeTask(issue, "legion-plan-md", "a", steps, "Do another thing.", root))
 		case "5":
 			return 403, planTreeJSON{"code": "TEST_TREE_DENIED", "error": "You cannot read this tree."}
 		case "6":
-			a := planTreeTask(issue, "plan-md", "a", steps, "Do it.", root)
-			aEnd := planTreeEnd("block", issue+"/plan-md#a", "plan_task")
-			outside := planTreeEnd("block", issue+"/plan-md#b-a", "requirement")
+			a := planQueryTask(issue, planDoc, "a", 0, steps, "Do it.", root)
+			aEnd := planTreeEnd("block", issue+"/tree#a", "plan_task")
+			outside := planTreeEnd("block", issue+"/tree#b-a", "requirement")
 			outsideNode := planTreeJSON{"kind": "block", "id": outside["id"], "block_id": "b-a",
-				"supertag": "requirement", "role": "context", "parent": root, "text": "A requirement."}
+				"supertag": "requirement", "role": "context", "parent": root, "text": ":::requirement{#b-a}\nA requirement.\n:::",
+				"document": planTreeJSON{"artifact_id": planDoc, "slug": "plan-md", "position": 2}}
 			page := planTreePage(issue, 6, nil, a, outsideNode)
 			page["tuples"] = []planTreeJSON{{"kind": "needs", "from": aEnd, "to": outside}}
 			return 200, page
+		case "7":
+			// The plan view does not return the heading.
+			return 200, planTreePage(issue, 7, nil, planQueryTask(issue, planDoc, "a", 1, steps+` parent="`+heading+`"`, "Do it.", root))
+		case "8":
+			r1 := planTreeEnd("block", issue+"/tree#r1", "requirement")
+			requirement := planTreeJSON{"kind": "block", "id": r1["id"], "block_id": "r1",
+				"supertag": "requirement", "role": "context", "parent": root, "text": ":::requirement{#r1}\nA requirement.\n:::",
+				"document": planTreeJSON{"artifact_id": planDoc, "slug": "plan-md", "position": 0}}
+			contextTask := planQueryTask("LEGION-210", "child-plan", "child", 0, steps, "A child's task.", r1)
+			contextTask["issue"], contextTask["role"] = "LEGION-210", "context"
+			return 200, planTreePage(issue, 8, nil, requirement, contextTask,
+				planQueryTask(issue, planDoc, "a", 2, steps+` parent="`+unrelated+`"`, "Do it.", root))
 		}
 		t.Errorf("unexpected tree query %v", q)
 		return 400, planTreeJSON{"code": "TEST_BAD_QUERY", "error": "unexpected tree query"}
@@ -247,11 +280,13 @@ func TestRegisterPlanRefusesWhatTheTreeCannotGive(t *testing.T) {
 		task    string
 		phrases []string
 	}{
-		{"not recorded", 1, "", []string{"version 1", "404 QUERY_VERSION_NOT_RECORDED", "This query version has not been recorded", "Give version 1 again once Dispatch has recorded it"}},
-		{"missing written parent", 2, "a", []string{"task block a", parent, "the tree of the issue does not hold at version 2"}},
+		{"not recorded", 1, "", []string{"version 1", "404 QUERY_VERSION_NOT_RECORDED", "This query version has not been recorded", "Give version 1 again once Dispatch records it, or write and give a later version", "Dispatch never records a version written before it converted the issue"}},
+		{"missing written parent", 2, "a", []string{"task block a", parent, "does not hold that parent at version 2"}},
 		{"missing written need", 3, "a", []string{"task a needs absent", "no task"}},
 		{"same id across documents", 4, "", []string{"the id a", "names no one block"}},
-		{"need tuple names a non-plan block", 6, "a", []string{"block:" + issue + "/plan-md#b-a", "no task"}},
+		{"need tuple names a non-plan block", 6, "a", []string{"block:" + issue + "/tree#b-a", "no task"}},
+		{"parent is a heading", 7, "a", []string{"task block a", heading, "does not hold that parent at version 7", "A heading is never such a node"}},
+		{"parent belongs only to context", 8, "a", []string{"task block a", unrelated, "does not hold that parent at version 8"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			response := registerPlan(h, architect.grant(t), issue, planDoc, tc.version)
@@ -315,7 +350,8 @@ func TestRegisterPlanReadsTheDocumentWhereDispatchServesNoTree(t *testing.T) {
 				case q.Get("v") == "":
 					return 200, planTreeJSON{"issue": issue, "view": "plan", "converted": tc.converted, "version": nil, "nodes": []planTreeJSON{}, "tuples": []planTreeJSON{}, "cursor": nil}
 				case tc.artifact != planDoc:
-					return 200, planTreePage(issue, tc.version, nil, planTreeTask(issue, "plan-md", "other", ` steps="implementer reviewer"`, "Do other work.", root))
+					return 200, planTreePage(issue, tc.version, nil,
+						planQueryTask(issue, planDoc, "other", 0, ` steps="implementer reviewer"`, "Do other work.", root))
 				default:
 					return 404, planTreeJSON{"code": "QUERY_VERSION_NOT_FOUND", "error": "There is no plan query at this version."}
 				}
@@ -365,11 +401,11 @@ func TestAGiveAfterConversionKeepsTheTaskAtItsRunningStep(t *testing.T) {
 			versionOneReads.Add(1)
 			return 404, planTreeJSON{"code": "QUERY_VERSION_NOT_RECORDED", "error": "This query version predates conversion."}
 		case "2":
-			requirementEnd := planTreeEnd("block", issue+"/spec-md#r1", "requirement")
-			taskEnd := planTreeEnd("block", issue+"/plan-md#a", "plan_task")
+			requirementEnd := planTreeEnd("block", issue+"/tree#r1", "requirement")
+			taskEnd := planTreeEnd("block", issue+"/tree#a", "plan_task")
 			return 200, planTreePage(issue, 2, nil,
-				planTreeTask(issue, "plan-md", "a", ` steps="implementer reviewer" serves="`+requirement+`"`, a.Text, requirementEnd),
-				planTreeTask(issue, "plan-md", "a1", ` parent="`+task+`"`, "The element now says something else.", taskEnd))
+				planQueryTask(issue, childDoc, "a", 0, ` steps="implementer reviewer" serves="`+requirement+`"`, a.Text, requirementEnd),
+				planQueryTask(issue, childDoc, "a1", 2, ` parent="`+task+`"`, "The element now says something else.", taskEnd))
 		}
 		t.Errorf("unexpected tree query %v", q)
 		return 400, planTreeJSON{"code": "TEST_BAD_QUERY", "error": "unexpected tree query"}

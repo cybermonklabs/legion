@@ -2,18 +2,24 @@ kind: Changed
 body: |-
     `register_plan` reads the plan an owner gives from Dispatch's tree of the issue where the
     given document is the issue's plan query node: a converted issue's `plan.md`. It reads
-    `GET /api/v1/issues/{key}/tree?view=plan&v=<version>`, every page. The tree places each task
-    block, the block's `parent` is kept as it is written, and a `parent` that names a block of
-    the issue that the tree does not hold at that version is refused. A task's needs are the
-    `needs` its block writes at that version and the `needs` relations the tree holds there; a
-    relation to a node that is no task of the plan is refused. A version that Dispatch has
-    not recorded yet (`404 QUERY_VERSION_NOT_RECORDED`) is refused with a reason that says the
-    owner can give it again. Every other given plan, such as a `legion-plan.md`, a plan of an
-    issue Dispatch has not converted, or any plan on a Dispatch with no tree read, is read from
-    the document version as before. The version in force, given again, is answered from the
-    daemon's store, and reads neither the tree nor the document version from Dispatch. One Info
-    line, `api: register_plan read a given plan`, names the issue, the document, the version and
-    the read: `tree`, `document` or `in force`.
+    `GET /api/v1/issues/{key}/tree?view=plan&v=<version>`, every page, and reads a block of the
+    issue's room (its spec, Verification document and plan, which Dispatch keys
+    `<KEY>/tree#<id>`) and a block of any other document (`<KEY>/<slug>#<id>`); a reference to a
+    block of any document of the room names that block of the room. The tree places each task
+    block, and the block's `parent` is kept as it is written. A `parent` is refused where it
+    names a node that the tree read at that version answers neither as a block of the plan nor
+    as the node a block of the plan stands under, so a `parent` that names a heading is refused,
+    as the document read refuses it. A task's needs are the `needs` its block writes at that
+    version and the `needs` relations the tree holds there; a relation to a node that is no task
+    of the plan is refused. A version that Dispatch has not recorded (`404
+    QUERY_VERSION_NOT_RECORDED`) is refused with a reason that says the owner can give it again
+    once Dispatch records it, or write and give a later version, since Dispatch never records a
+    version written before it converted the issue. Every other given plan, such as a
+    `legion-plan.md`, a plan of an issue Dispatch has not converted, or any plan on a Dispatch
+    with no tree read, is read from the document version as before. The version in force, given
+    again, is answered from the daemon's store, and reads neither the tree nor the document
+    version from Dispatch. One Info line, `api: register_plan read a given plan`, names the
+    issue, the document, the version and the read: `tree`, `document` or `in force`.
 time: 2026-11-28T21:36:54Z
 custom:
     Issue: INFRA-6513

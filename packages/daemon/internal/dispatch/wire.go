@@ -179,6 +179,7 @@ type planTreeIssueResponse struct {
 		ArtifactID string `json:"artifact_id"`
 	} `json:"queries"`
 	Artifacts []struct {
+		ID      string `json:"id"`
 		Slug    string `json:"slug"`
 		Primary bool   `json:"primary"`
 	} `json:"artifacts"`
@@ -216,6 +217,9 @@ type treeNodeResponse struct {
 	Role     string              `json:"role"`
 	Parent   *treeParentResponse `json:"parent"`
 	Text     string              `json:"text"`
+	Document *struct {
+		Slug string `json:"slug"`
+	} `json:"document"`
 }
 
 // treeTupleResponse is one relation as a page answers it, with no issue field on either end.

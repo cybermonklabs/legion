@@ -41,8 +41,8 @@ type Place struct {
 //
 // FromBlocks reads each parent from the block's `parent` (ParentOf). Its version holds only typed
 // blocks, so a reference to a heading of its document is missing, just like a deleted block.
-// FromTree uses the node each block stands under in the tree. A task under a heading is at the
-// top, and the written reference is not missing when the tree holds the heading.
+// FromTree uses the node each block stands under in the tree. The plan view omits headings,
+// so a written reference to a heading of the plan is missing in that read too.
 func Places(blocks []Block, parents map[string]string) (map[string]Place, error) {
 	tasks := make(map[string]Block, len(blocks))
 	order := make(map[string]int, len(blocks))

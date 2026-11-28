@@ -116,7 +116,7 @@ type statusRecorder struct {
 	// planErr, when set, every such read's answer instead.
 	plans   map[string]dispatch.DocumentVersion
 	planErr error
-	// tree reads the wire answers where the case serves a tree. Nil keeps the document read.
+	// tree uses the real Dispatch client to decode the fake's wire answers. Nil keeps the document read.
 	tree *dispatch.HTTPClient
 	// reads is every issue and document read, in order: `issue:<key>`, `approval:<id>` and
 	// `plan:<id>@<version>`.

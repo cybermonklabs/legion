@@ -59,13 +59,13 @@ func FromBlocks(artifactID, document string, version int, blocks []Block) (Plan,
 	}, func(word string) string { return idInDocument(word, document) })
 }
 
-// BlockAt identifies a block by its document reference before the `#b-` and its id within it.
+// BlockAt identifies a block by its document reference or room key and its id within it.
 type BlockAt struct{ Document, ID string }
 
 // TreeBlock is one task or role block of the plan of an issue's tree at a version.
 type TreeBlock struct {
 	Block
-	// Document is the block's document reference before the `#b-`.
+	// Document is the block's document reference or room key before the `#b-`.
 	Document string
 	// Under is the id of the block it stands directly under in Tree.Blocks, or empty when none.
 	Under string
@@ -73,18 +73,17 @@ type TreeBlock struct {
 
 // Tree is the plan of an issue's tree at one version.
 type Tree struct {
-	Issue  string           // Issue is the key of the issue whose plan is read.
-	Blocks []TreeBlock      // Blocks are its plan task and role blocks in the tree's order.
-	Held   map[BlockAt]bool // Held names every block of the issue's documents in the tree at this version.
+	Issue  string            // Issue is the key of the issue whose plan is read.
+	Blocks []TreeBlock       // Blocks are its plan task and role blocks in the tree's order.
+	Held   map[BlockAt]bool  // Held names the plan blocks and the block nodes they stand under.
+	Room   map[string]string // Room maps references to room documents to the room key.
 }
 
 // FromTree reads a version of the plan from Dispatch's tree. It places blocks by their tree
-// parents, checks each written parent reference against the blocks held at that version, and
-// resolves needs across the documents the tree holds: a `dispatch://` word names the block of
-// its document with its id, and any other word names the block whose id is the whole word, never
-// read for a `#b-` fragment, so a word that names a node outside the plan (the route's word for a
-// need the answer's tuples hold of such a node) stays unresolved whatever it holds. It otherwise
-// reads blocks as FromBlocks does, without changing the input.
+// parents and checks each written parent against the plan blocks and the nodes they stand under.
+// Room documents share one block namespace for written parents and needs. NeedAt reads needs
+// of plan blocks. A node outside the plan stays unresolved. FromTree otherwise reads blocks as
+// FromBlocks does, without changing the input.
 func FromTree(artifactID string, version int, tree Tree) (Plan, error) {
 	blocks := make([]Block, len(tree.Blocks))
 	documents := make(map[string]string, len(tree.Blocks))
@@ -108,13 +107,13 @@ func FromTree(artifactID string, version int, tree Tree) (Plan, error) {
 			path, own := strings.CutPrefix(document, issueRef)
 			slug, artifact := strings.CutPrefix(path, "artifact/")
 			if own && (path == "spec" || (artifact && slug != "" && !strings.Contains(slug, "/"))) &&
-				!tree.Held[BlockAt{Document: document, ID: id}] {
+				!tree.Held[BlockAt{Document: tree.roomDocument(document), ID: id}] {
 				missing = id
 			}
 		}
 		return block.Under, missing, nil
 	}, func(word string) string {
-		at := NeedAt(word, documents)
+		at := tree.NeedAt(word, documents)
 		if documents[at.ID] != at.Document {
 			return ""
 		}
@@ -333,9 +332,10 @@ func neededID(word string) string {
 	return fragmentID(word[at+len("#b-"):])
 }
 
-// NeedAt reads the document and block id a needs word names. FromTree and the route's tuple
-// merge share this read so a written word and a tuple can name the same block.
-func NeedAt(word string, documents map[string]string) BlockAt {
+// NeedAt reads the block a needs word names. FromTree and the route's tuple merge use the same
+// reader. A Dispatch reference can name a document or room block. Any other word is a block id
+// as written, never read for a fragment. documents gives the document or room key for each id.
+func (tree Tree) NeedAt(word string, documents map[string]string) BlockAt {
 	if !strings.HasPrefix(word, "dispatch://") {
 		return BlockAt{Document: documents[word], ID: word}
 	}
@@ -343,7 +343,14 @@ func NeedAt(word string, documents map[string]string) BlockAt {
 	if at < 0 {
 		return BlockAt{}
 	}
-	return BlockAt{Document: word[:at], ID: fragmentID(word[at+len("#b-"):])}
+	return BlockAt{Document: tree.roomDocument(word[:at]), ID: fragmentID(word[at+len("#b-"):])}
+}
+
+func (tree Tree) roomDocument(document string) string {
+	if room := tree.Room[document]; room != "" {
+		return room
+	}
+	return document
 }
 
 // fragmentID decodes the id following a reference's `#b-` and checks any version pin.
