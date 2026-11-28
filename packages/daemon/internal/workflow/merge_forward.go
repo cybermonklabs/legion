@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -64,9 +65,24 @@ import (
 // a pull request that is not open, an issue where no merge forward stands on line, the phases its
 // task walks (classify.MergeForwardStands: implementing or a phase after it), and a tree that
 // lingers (record.TreeLingers, where every role is suspended) are asked nothing.
-func (e *Engine) mergeForward(ctx context.Context, tx pgx.Tx, issue record.Issue, line []phase.Phase, pr *record.PullRequest, why record.ConflictWhy) error {
+//
+// While a fix of the task holds the task's branch (fixHoldsBranch) nothing else pushes there, so
+// the conflict waits: the record keeps the conflicting head, as it keeps one that needs no merge
+// yet, one line says why, and nobody is asked or told; the way after the fix reads the conflict
+// again (mergeForwardAfterFix). An ask of the head that a fix took as its own (record.MergeForward.Fix)
+// is no ask once that fix no longer holds the branch, so a read of the same head asks again.
+func (e *Engine) mergeForward(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, pr *record.PullRequest, why record.ConflictWhy) error {
 	at := record.StandsAt(issue)
-	if pr.State != record.PullRequestOpen || !classify.MergeForwardStands(issue, line) {
+	if pr.State != record.PullRequestOpen || !classify.MergeForwardStands(issue, w.Line) {
+		return nil
+	}
+	holds, err := e.fixHoldsBranch(ctx, tx, issue, w)
+	if err != nil {
+		return err
+	}
+	if holds {
+		e.logOnCommit(ctx, "workflow: a confirmed conflict waits for the fix that holds the task's branch", "issue", issue.Key, "task", w.Task,
+			"phase", at, "pullRequest", pr.Number, "head", pr.HeadSHA, "base", pr.Base, "why", why)
 		return nil
 	}
 	asker := record.MergeForwardAsker(at)
@@ -115,7 +131,7 @@ func (e *Engine) mergeForward(ctx context.Context, tx pgx.Tx, issue record.Issue
 		next.Earlier = before.Earlier
 		if before.Landed != "" {
 			// Clipped, so the append writes a new array: a copy of the pull request shares the old one.
-			next.Earlier = append(slices.Clip(before.Earlier), record.LandedMergeForward{Head: before.Head, Landed: before.Landed})
+			next.Earlier = append(slices.Clip(before.Earlier), record.LandedMergeForward{Head: before.Head, Landed: before.Landed, Fix: before.Fix})
 		}
 	}
 	pr.MergeForward = next
@@ -125,6 +141,89 @@ func (e *Engine) mergeForward(ctx context.Context, tx pgx.Tx, issue record.Issue
 	e.logOnCommit(ctx, "workflow: merge forward asked", "issue", issue.Key, "tree", issue.Tree, "phase", at,
 		"pullRequest", pr.Number, "head", pr.HeadSHA, "base", pr.Base, "why", why)
 	return nil
+}
+
+// fixHoldsBranch says whether a fix of the task of w holds the task's branch: from its opening
+// until its way is taken, that is while the task's latest fix reads its job, runs, or has ended
+// with its way pending (record.TaskFix.Way 0). While a fix holds it, nothing pushes to the branch
+// but the fix's one end push (mergeForward). A fix that a stop, a leave or a new generation ended
+// takes no way (Way 4) and holds nothing.
+func (e *Engine) fixHoldsBranch(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk) (bool, error) {
+	if !w.Stored {
+		return false, nil
+	}
+	fix, err := e.store.LatestFix(ctx, tx, issue.Key, issue.Generation, w.Task)
+	if err != nil || fix == nil {
+		return false, err
+	}
+	return fix.Way == 0, nil
+}
+
+// mergeForwardAfterFix reads the record's conflict again once the way after a fix is taken
+// (afterFix), in that way's transaction and after its act: the fix no longer holds the task's
+// branch, so a conflict that waited for it is judged now. It asks nobody and writes no reason.
+// Where the record holds the task's head in a confirmed conflict (classify.ConflictRound), it asks
+// for a fresh read of GitHub's merge state once the transaction commits (Config.ReadMergeState),
+// whose answer is judged at that head as every confirmed conflict is (mergeability, R0 of
+// dispatch://INFRA-4374): a conflict R0 leaves alone stays recorded, and one it acts on is asked
+// then, once. Where the conflicting head is no longer the task's head, it reads nothing: the reads
+// the head's move owes decide.
+func (e *Engine) mergeForwardAfterFix(ctx context.Context, tx pgx.Tx, key string) error {
+	pr, err := e.store.PullRequest(ctx, tx, key)
+	if err != nil || pr == nil || pr.State != record.PullRequestOpen || !classify.ConflictRound(*pr) {
+		return err
+	}
+	if e.cfg.ReadMergeState == nil {
+		return nil
+	}
+	e.logOnCommit(ctx, "workflow: the way after a fix reads the conflict that waited for it", "issue", key, "pullRequest", pr.Number,
+		"head", pr.HeadSHA, "base", pr.Base)
+	store.OnCommit(ctx, func() { e.cfg.ReadMergeState(key) })
+	return nil
+}
+
+// takeOwedMerge makes the implementer's owed merge forward of the head the fix of pass opens at the
+// fix's own work, in the transaction that opens it (openFix), before its job is read or its task
+// is delivered: an ask of that head to the implementer that has not landed (owedMerge) takes the
+// fix's name (record.MergeForward.Fix). The fix's task tells it to make that merge first, in its
+// own working copy, and push it with its one end push (fixTask), so the fix stays the one writer
+// of the task's branch: the ask's own messages end undelivered (leftMergeForwardAt), its landing
+// is the fix's (mergeForwardLanded), and no completion fence is made of it (mergedForwardRefusal).
+func (e *Engine) takeOwedMerge(ctx context.Context, tx pgx.Tx, pass *fixPass, number int) error {
+	if owedMerge(pass.pr, pass.head) == nil {
+		return nil
+	}
+	taken := *pass.pr.MergeForward
+	taken.Fix = &record.MergeForwardFix{Generation: pass.issue.Generation, Task: pass.w.Task, Number: number}
+	pr := *pass.pr
+	pr.MergeForward = &taken
+	if err := e.putPullRequest(ctx, tx, pr); err != nil {
+		return err
+	}
+	pass.pr = &pr
+	e.logOnCommit(ctx, "workflow: a fix takes the merge forward its implementer owes", "issue", pass.issue.Key, "task", pass.w.Task,
+		"fix", number, "pullRequest", pr.Number, "head", taken.Head, "base", taken.Base, "askedIn", taken.Phase)
+	return nil
+}
+
+// owedMerge is the merge forward the implementer owes at head on pr: the record's ask of head to
+// the implementer that has not landed, which a fix of the task may take as its own (takeOwedMerge)
+// or holds already; nil for none.
+func owedMerge(pr *record.PullRequest, head string) *record.MergeForward {
+	if pr == nil || pr.State != record.PullRequestOpen {
+		return nil
+	}
+	asked := pr.MergeForward
+	if asked == nil || asked.Landed != "" || asked.Head != head || asked.Asked() != claim.RoleImplementer {
+		return nil
+	}
+	return asked
+}
+
+// fixOwns says whether owner names fix of task in issue's generation: the fix that took a merge
+// forward (record.MergeForward.Fix) is of the task a completion reports on.
+func fixOwns(owner *record.MergeForwardFix, issue record.Issue, task string) bool {
+	return owner != nil && owner.Generation == issue.Generation && owner.Task == task
 }
 
 // mergeForwardOnEntry is what a move does with the merge forward of the issue's pull request once
@@ -206,7 +305,7 @@ func (e *Engine) mergeForwardOnEntry(ctx context.Context, tx pgx.Tx, issue recor
 	if classify.ConflictRound(*pr) {
 		switch {
 		case record.StandsIn(issue, phase.Merging):
-			if err := e.mergeForward(ctx, tx, issue, w.Line, pr, record.ConflictMergeNext); err != nil {
+			if err := e.mergeForward(ctx, tx, issue, w, pr, record.ConflictMergeNext); err != nil {
 				return err
 			}
 		case open && !classify.MergeComesNext(issue, w.Line):
@@ -217,7 +316,7 @@ func (e *Engine) mergeForwardOnEntry(ctx context.Context, tx pgx.Tx, issue recor
 			if why == record.ConflictMergeNext {
 				why = record.ConflictRulesUnread
 			}
-			if err := e.mergeForward(ctx, tx, issue, w.Line, pr, why); err != nil {
+			if err := e.mergeForward(ctx, tx, issue, w, pr, why); err != nil {
 				return err
 			}
 		}
@@ -226,17 +325,20 @@ func (e *Engine) mergeForwardOnEntry(ctx context.Context, tx pgx.Tx, issue recor
 }
 
 // openAsk is the merge forward pr's record holds while it is the open ask of the head pr stands
-// at - an ask of that head that has not landed, on a pull request that is open - and whether it is.
-// A close keeps the record's ask (closed), but a closed pull request gets no push and no landing,
-// so nothing it holds is owed and no worker waits for it; a reopen drops the ask
-// (pullRequestOpened). Every reader of the record's ask reads this one rule, awaitChildren's drop
+// at - an ask of that head that has not landed, on a pull request that is open, that no fix took
+// as its own - and whether it is. A close keeps the record's ask (closed), but a closed pull
+// request gets no push and no landing, so nothing it holds is owed and no worker waits for it; a
+// reopen drops the ask (pullRequestOpened). An ask a fix of the task took (record.MergeForward.Fix,
+// takeOwedMerge) is the fix's own work, which its one end push makes: no role owes it, no worker
+// waits for it, and once the fix no longer holds the task's branch a read of the same head asks
+// again (mergeForward). Every reader of the record's ask reads this one rule, awaitChildren's drop
 // of it among them. Two checks of the state stand apart, on purpose, since neither reads the
 // record's ask: mergeForward's guards the writing of a new ask, so a closed pull request is asked
 // nothing, and leftMergeForwardAt's ends every queued row of a pull request that is not open, the
 // landed and the review among them.
 func openAsk(pr record.PullRequest) (record.MergeForward, bool) {
 	asked := pr.MergeForward
-	if pr.State != record.PullRequestOpen || asked == nil || asked.Head != pr.HeadSHA || asked.Landed != "" {
+	if pr.State != record.PullRequestOpen || asked == nil || asked.Head != pr.HeadSHA || asked.Landed != "" || asked.Fix != nil {
 		return record.MergeForward{}, false
 	}
 	return *asked, true
@@ -687,6 +789,11 @@ func (e *Engine) clearMergeForward(ctx context.Context, tx pgx.Tx, issue string)
 // merge the new head only once the reviewer's approval of it is on the pull request, where the
 // task has a reviewer step, and to go on at the new head where it has none. A tree that
 // lingers (record.TreeLingers, where every role is suspended) records and tells nothing.
+//
+// A merge forward a fix took as its own (record.MergeForward.Fix, takeOwedMerge) lands with the
+// fix's one end push: the record keeps the new head as the one it left, asks no review, and tells
+// nobody, since the fix's own end decides what runs after it (afterFix) and no step beside the fix
+// was held for this merge.
 func (e *Engine) mergeForwardLanded(ctx context.Context, tx pgx.Tx, issue record.Issue, pr *record.PullRequest) error {
 	asked := pr.MergeForward
 	if asked == nil || asked.Landed != "" || asked.Head == pr.HeadSHA {
@@ -694,6 +801,17 @@ func (e *Engine) mergeForwardLanded(ctx context.Context, tx pgx.Tx, issue record
 	}
 	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
 		return err
+	}
+	if asked.Fix != nil {
+		landed := *asked
+		landed.Landed, landed.ReviewAsked = pr.HeadSHA, false
+		pr.MergeForward = &landed
+		if err := e.putPullRequest(ctx, tx, *pr); err != nil {
+			return err
+		}
+		e.logOnCommit(ctx, "workflow: the merge forward a fix took landed with its end push", "issue", issue.Key, "tree", issue.Tree,
+			"task", asked.Fix.Task, "fix", asked.Fix.Number, "pullRequest", pr.Number, "head", asked.Head, "landed", pr.HeadSHA)
+		return nil
 	}
 	at := record.StandsAt(issue)
 	w, err := e.walk(ctx, tx, issue)
@@ -804,6 +922,8 @@ func leftMergeForwardAt(issue record.Issue, lingers bool, pr *record.PullRequest
 		return "the record holds no merge forward"
 	case pr.MergeForward.Head != head:
 		return fmt.Sprintf("the merge forward the record holds is of head %s", pr.MergeForward.Head)
+	case pr.MergeForward.Fix != nil:
+		return fmt.Sprintf("the merge forward of head %s is fix %d of task %s's own work", head, pr.MergeForward.Fix.Number, pr.MergeForward.Fix.Task)
 	case (step == record.MergeForwardAsk || step == record.MergeForwardHold) && pr.MergeForward.Landed != "":
 		return fmt.Sprintf("the merge forward landed at head %s", pr.MergeForward.Landed)
 	case step == record.MergeForwardAsk && role != pr.MergeForward.Asked():
@@ -875,7 +995,13 @@ func mergeForwardReviewOwed(pr record.PullRequest) bool {
 // move, at the head it reviewed, and the review a landed merge forward then asks of it is made
 // with no completion (record.MergeForwardReview), so a refusal would lose that report for good.
 // It answers false where it does not refuse.
-func mergedForwardRefusal(issue record.Issue, role claim.Role, reported phase.Phase, commit string, pr *record.PullRequest) (mergedForwardFence, bool) {
+//
+// A merge forward a fix of task took as its own (record.MergeForward.Fix, fixOwns) makes no fence:
+// the fix pushed it with its one end push, and the steps beside the fix judged the head the fix
+// started at, which the fix's way reads (afterFix). The fence still stands for every merge no fix
+// took, among the earlier landings too, so a completion at a head such a merge replaced is
+// refused as before.
+func mergedForwardRefusal(issue record.Issue, task string, role claim.Role, reported phase.Phase, commit string, pr *record.PullRequest) (mergedForwardFence, bool) {
 	switch reported {
 	case phase.Planning, phase.Testing, phase.Reviewing, phase.Retro:
 	default:
@@ -887,15 +1013,19 @@ func mergedForwardRefusal(issue record.Issue, role claim.Role, reported phase.Ph
 	asked := pr.MergeForward
 	fence := mergedForwardFence{Issue: issue.Key, Role: role, Reported: reported, Number: pr.Number, Head: pr.HeadSHA, Base: asked.Base}
 	if commit == "" {
-		fence.Landed = asked.Landed
-		if fence.Landed == "" && len(asked.Earlier) > 0 {
-			fence.Landed = asked.Earlier[len(asked.Earlier)-1].Landed
+		if asked.Landed != "" && !fixOwns(asked.Fix, issue, task) {
+			fence.Landed = asked.Landed
+		}
+		for i := len(asked.Earlier) - 1; fence.Landed == "" && i >= 0; i-- {
+			if !fixOwns(asked.Earlier[i].Fix, issue, task) {
+				fence.Landed = asked.Earlier[i].Landed
+			}
 		}
 		if fence.Landed == "" {
 			return mergedForwardFence{}, false
 		}
 	} else {
-		replaced, ok := mergedForwardOf(asked, commit)
+		replaced, ok := mergedForwardOf(asked, commit, func(owner *record.MergeForwardFix) bool { return fixOwns(owner, issue, task) })
 		if !ok {
 			return mergedForwardFence{}, false
 		}
@@ -963,14 +1093,15 @@ func (f mergedForwardFence) Result() intake.Result {
 
 // mergedForwardOf is the merge forward of the record's stretch of work that replaced commit: the
 // ask the record holds, when it landed and commit is its head, or else the newest of the merge
-// forwards that landed before it (record.MergeForward.Earlier) whose head commit is. It answers
-// false where no merge forward the record keeps replaced commit.
-func mergedForwardOf(asked *record.MergeForward, commit string) (record.LandedMergeForward, bool) {
-	if asked.Landed != "" && asked.Head == commit {
-		return record.LandedMergeForward{Head: asked.Head, Landed: asked.Landed}, true
+// forwards that landed before it (record.MergeForward.Earlier) whose head commit is, leaving out
+// each that a fix of the completion's task took as its own (owned). It answers false where no
+// other merge forward the record keeps replaced commit.
+func mergedForwardOf(asked *record.MergeForward, commit string, owned func(*record.MergeForwardFix) bool) (record.LandedMergeForward, bool) {
+	if asked.Landed != "" && asked.Head == commit && !owned(asked.Fix) {
+		return record.LandedMergeForward{Head: asked.Head, Landed: asked.Landed, Fix: asked.Fix}, true
 	}
 	for i := len(asked.Earlier) - 1; i >= 0; i-- {
-		if asked.Earlier[i].Head == commit {
+		if asked.Earlier[i].Head == commit && !owned(asked.Earlier[i].Fix) {
 			return asked.Earlier[i], true
 		}
 	}

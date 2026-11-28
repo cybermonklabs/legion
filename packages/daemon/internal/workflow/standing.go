@@ -105,7 +105,20 @@ const workingCopyEnd = "\n"
 // line is answered as it is: a task a release before that line composed holds none, and so is a
 // task whose line is already the one repo gives.
 func (e *Engine) WorkingCopyAtSend(task, key string, repo ghrepo.Repository) string {
-	line := workingCopyAt(key, repo, e.cfg.WorkspaceDir)
+	return workingCopyAtSend(task, key, repo, e.cfg.WorkspaceDir)
+}
+
+// FixWorkingCopyAtSend is WorkingCopyAtSend for the task of a fix (supervise.Delivery.Fix), whose
+// working copy line names the fix's own working copy beside the issue's (fixTask, fixDirAt): the
+// line written again names that copy beside the workspace the process the task goes to works.
+func (e *Engine) FixWorkingCopyAtSend(task, key string, repo ghrepo.Repository) string {
+	return workingCopyAtSend(task, key, repo, fixDirAt(e.cfg.WorkspaceDir))
+}
+
+// workingCopyAtSend is task with the working copy line of the issue key written again under the
+// directory dir gives that key on repo (WorkingCopyAtSend, FixWorkingCopyAtSend).
+func workingCopyAtSend(task, key string, repo ghrepo.Repository, dir func(key string, repo ghrepo.Repository) string) string {
+	line := workingCopyAt(key, repo, dir)
 	start, end, ok := workingCopyLine(task, key, line)
 	if !ok || task[start:end] == line {
 		return task

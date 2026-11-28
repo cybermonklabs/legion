@@ -378,7 +378,7 @@ func TestARefusalTellsATesterHeldAtItsStartToWaitForTheOpenMerge(t *testing.T) {
 	t.Parallel()
 	pool := testerStartedWhileTheSecondMergeIsAsked(t)
 	issue, pr := storedIssue(t, pool, "LEGION-208"), recordedPR(t, pool, "LEGION-208")
-	fence, fenced := mergedForwardRefusal(issue, claim.RoleTester, phase.Testing, conflictHead, &pr)
+	fence, fenced := mergedForwardRefusal(issue, "", claim.RoleTester, phase.Testing, conflictHead, &pr)
 	if !fenced || fence.Role != claim.RoleTester || !fence.Wait || fence.Head != forwardHead || fence.Base != "main" ||
 		fence.Replaced != conflictHead || fence.Landed != forwardHead {
 		t.Errorf("the fence of the tester's completion at %s is %+v (fenced %t), want the tester told to wait for the open merge of main onto %s, the head that replaced %s",
@@ -445,7 +445,7 @@ func TestARefusalOnAClosedPullRequestTellsNoWorkerToWait(t *testing.T) {
 	if worker, held := heldWorker(issue, pr); held {
 		t.Errorf("on the closed pull request the held rule names the %s, want nobody: no landing can come", worker)
 	}
-	fence, fenced := mergedForwardRefusal(issue, claim.RoleTester, phase.Testing, conflictHead, &pr)
+	fence, fenced := mergedForwardRefusal(issue, "", claim.RoleTester, phase.Testing, conflictHead, &pr)
 	if !fenced || fence.Wait || fence.Replaced != conflictHead || fence.Landed != forwardHead {
 		t.Errorf("the fence of the tester's completion at %s on the closed pull request is %+v (fenced %t), want it refused and told to work at %s, not to wait",
 			conflictHead, fence, fenced, forwardHead)
@@ -462,10 +462,12 @@ func TestARefusalOnAClosedPullRequestTellsNoWorkerToWait(t *testing.T) {
 // launch the daemon makes of the merger by itself while the merge is open: the merger is held
 // again (holdSentWorker), where main sends no message at a ready. Its checks use t.Errorf, so the
 // landing is still read on main, and after that ready too the checks-red notice is still the one
-// and no move back is counted.
+// and no move back is counted. Dispatch holds no check of the issue at the conflicting head
+// (noChecksAt), so the sign-off's move into the retro waits for no CI (retroHold).
 func TestTheDefaultStepsSendWhatTheySentWhenAReviewedHeadConflicts(t *testing.T) {
 	t.Parallel()
 	pool := seedConflictIssue(t, phase.Reviewing, "needs_review", waitingOnTheMergeState())
+	noChecksAt(t, pool, "LEGION-208", "sjawhar/legion", conflictHead)
 	approvesConflictHead(t, pool)
 	confirmsConflict(t, pool, requiresCurrent)
 	why := record.ConflictRequiresCurrent

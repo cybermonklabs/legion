@@ -308,6 +308,27 @@ func TestClaimOwedIsThePhaseOnceTheCheckHasLeftTheLookItsTesterServed(t *testing
 	}
 }
 
+// A fix runs the task's first implementation step again beside the step the issue stands at, so
+// while one runs its implementer owes it, whatever phase the issue stands in, and the answer names
+// the fix. The control is the same implementer of the same issue in reviewing with no running fix,
+// which owes nothing: reviewing is the reviewer's phase. The position is the one handoffPosition
+// reads for the implementer, its fix as RunningFixOf answers it.
+func TestClaimOwedIsTheRunningFixOfItsImplementerWhateverThePhase(t *testing.T) {
+	implementer := supervise.Claim{Role: claim.RoleImplementer, GivenEntry: 4}
+	reviewing := func(fix *record.TaskFix) completionPosition {
+		return completionPosition{issue: &record.Issue{Key: "LEGION-208", Phase: phase.Reviewing, Generation: 1, RunningFix: 1},
+			task: "a", entry: 4, fix: fix}
+	}
+	running := &record.TaskFix{Issue: "LEGION-208", Generation: 1, Task: "a", Fix: 1, State: record.FixRunning,
+		Check: "unit", Head: "c0ffee", Entry: 4}
+	if got, want := owedBy(implementer, reviewing(running), "", workflow.RoleFor), (OwedResponse{Owes: true, Work: "fix 1 of task a of LEGION-208"}); got != want {
+		t.Errorf("the implementer of an issue in reviewing with fix 1 of task a running owes %+v, want %+v", got, want)
+	}
+	if got := owedBy(implementer, reviewing(nil), "", workflow.RoleFor); got != (OwedResponse{}) {
+		t.Errorf("the implementer of an issue in reviewing with no running fix owes %+v, want nothing", got)
+	}
+}
+
 // The route never answers another claim's work, and it refuses exactly as claims/activity does:
 // another claim's token, a wrong secret and a claim the daemon does not hold are each
 // claim.InvalidSecret, and a body naming no claim is a 400 naming the field. It holds the session

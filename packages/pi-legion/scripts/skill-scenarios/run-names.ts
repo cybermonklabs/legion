@@ -22,6 +22,7 @@ export const BATCH_SCENARIOS = [
   "reviewer-pass-and-fail",
   "architect-pass-and-fail",
   "ci-pass-and-fail",
+  "fix-judge",
   "tester-reads-no-ci",
 ] as const;
 export type BatchScenario = (typeof BATCH_SCENARIOS)[number];

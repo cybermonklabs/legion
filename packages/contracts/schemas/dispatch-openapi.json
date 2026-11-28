@@ -8540,7 +8540,7 @@
     },
     "/api/v1/issues/{key}/steps": {
       "get": {
-        "description": "The tasks of the issue's workflow and every run of their steps: {issue, tasks: [{task, needs, planned?, steps}]}. The tasks of the issue's newest plan come first, in the plan's order, whether a step of them ran or not: needs is the ids of the tasks of that plan the task needs, as the plan's node records them ([] for a task that needs none), and null where the node recorded none: a daemon of the release before wrote that plan, or a Dispatch of the release before took the write and dropped its needs, which no later write at the same version puts back; planned is each step the plan gives it, {step, name, state}: its place from 1, its role or role:key, and where it stands among the records of the plan's own run of the issue (its generation) - not started where none of them is a run of it, running while its newest run there has no end, and that run's result once it has one. Then each other task with a run, in the order of its first run, with null needs and no planned. The read takes the plan node and the runs alone, and reads no document. Each task's runs come in the order they ran, each step {id, issue, task, step, kind, role, type, agent, session, model, set_model, answers, generation, attempt, started_at, ended_at, result, returned_to, report, rating, rating_reason, experiment, variant}, its attempt its place among the issue's runs of the same task, step and kind from 1, rating and rating_reason a retro's alone, and experiment and variant the experiment a draw put the issue in and the variant it drew there, each null where the run holds none. model is the model that answered the agent last, and set_model the model its role set, \"\" for none. answers lists each model that answered, each {model, calls}, null where the record does not know them, and [] for a run with no call. A closed issue's read too, an issue with no plan and no run reads with tasks [], and a key no issue carries is 404 NOT_FOUND, as the issue's own read answers it. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
+        "description": "The tasks of the issue's workflow and every run of their steps: {issue, tasks: [{task, needs, planned?, steps}]}. The tasks of the issue's newest plan come first, in the plan's order, whether a step of them ran or not: needs is the ids of the tasks of that plan the task needs, as the plan's node records them ([] for a task that needs none), and null where the node recorded none: a daemon of the release before wrote that plan, or a Dispatch of the release before took the write and dropped its needs, which no later write at the same version puts back; planned is each step the plan gives it, {step, name, state}: its place from 1, its role or role:key, and where it stands among the records of the plan's own run of the issue (its generation) - not started where none of them is a run of it, running while its newest run there has no end, and that run's result once it has one. Then each other task with a run, in the order of its first run, with null needs and no planned. The read takes the plan node and the runs alone, and reads no document. Each task's runs come in the order they ran, each step {id, issue, task, step, kind, role, type, agent, session, model, set_model, answers, generation, attempt, started_at, ended_at, result, returned_to, report, rating, rating_reason, experiment, variant, start_commit, end_commit, fix_check}, its attempt its place among the issue's runs of the same task, step and kind from 1, rating and rating_reason a retro's alone, experiment and variant the experiment a draw put the issue in and the variant it drew there, start_commit and end_commit the commits the task's head was at when the run started and when it ended, and fix_check, a step's alone, the block id of the CI check a fix run fixes, each null where the record holds none. model is the model that answered the agent last, and set_model the model its role set, \"\" for none. answers lists each model that answered, each {model, calls}, null where the record does not know them, and [] for a run with no call. A closed issue's read too, an issue with no plan and no run reads with tasks [], and a key no issue carries is 404 NOT_FOUND, as the issue's own read answers it. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
         "operationId": "getApiV1IssuesByKeySteps",
         "parameters": [
           {
@@ -8620,6 +8620,72 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/StepRecordInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StepRecord"
+                }
+              }
+            }
+          }
+        },
+        "x-auth": "any",
+        "x-write-scope": "project"
+      }
+    },
+    "/api/v1/issues/{key}/steps/{id}/commits": {
+      "put": {
+        "description": "Write the commits of one run of one step {actor, start_commit?, end_commit?, fix_check?, task?, step?, kind?, role?, type?, agent?, generation?}: start_commit and end_commit are the commits the run's task's head was at when the run started and when it ended, each 40 lowercase hexadecimal digits, and fix_check is the block id of the CI check a fix run fixes, which only a run of kind step names. The Legion daemon writes them under the id of the run, with the fields of its identity PUT /api/v1/issues/{key}/steps/{id} takes, which make the record where the run's start and end have not landed yet; each field the record does not hold yet is set and every field it holds is left, so each is written once and lands before or after the run's start and end, and a field left out, null or empty states nothing. The actor must be session legion-daemon:\u003cPROJECT\u003e of the issue's project, or session legion-daemon:\u003cP\u003e of another project's daemon whose broker token names P and proves that session (403 STEP_WRITER otherwise). A bearer caller names its own session, so any caller whose credential proves no session can name the session of the issue's project's daemon. A closed issue takes it, and no write appends an issue event. Answers 200 with the record as it stands after the write and its attempt. A commit outside its form and a fix_check of a record of kind retro or merge, by the kind the body names or the kind the record holds, are 400 STEP_INPUT naming the field, and a fix_check holding U+0000 is 400 NUL_CHARACTER; an id whose record is a run of another issue is 409 STEP_OTHER_ISSUE, and an issue Dispatch does not know 404 ISSUE_NOT_FOUND.",
+        "operationId": "putApiV1IssuesByKeyStepsByIdCommits",
+        "parameters": [
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StepCommitsInput"
               }
             }
           },
@@ -12733,7 +12799,7 @@
     },
     "/api/v1/projects/{key}/plans": {
       "get": {
-        "description": "Each finished issue of the project, one whose status is done and whose closed_at is set, newest close first, its close within [since, until) where ?since= and ?until= (RFC 3339) name either bound: {project, issues: [{issue, title, closed_at, plan, ratings, started_at, ended_at, duration_seconds, failed_steps, experiment, variant, set_model_steps}]}. plan is the plan of the issue's newest run as the Legion daemon wrote it {id, issue, generation, source, artifact_id, version, tasks: [{id, steps, needs}]}, each task's needs null where the write recorded none, and plan null for an issue with none; ratings is the rating of each of its retros, in the order they ran, {rating, reason, step_id, ended_at}; started_at is the earliest start of its step records, ended_at the latest end and duration_seconds the whole seconds between them, each null where no record holds one, and duration_seconds null too where that end is before that start, a time Dispatch cannot count; failed_steps counts its step records of kind step that failed; experiment and variant are the experiment a draw put the issue in and the variant it drew there, as the step records of its newest run name them, each null where they name none. set_model_steps {on, off, unknown} counts its step records that name an agent, each record in one count. on counts those that name a set model, know their counts and name no other model. off counts those that name a set model, know their counts and name another model. unknown counts every other one. It writes nothing. 404 PROJECT_NOT_FOUND for a project Dispatch does not hold, 400 INVALID_QUERY for a bound that is no RFC 3339 time or a since not before its until. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
+        "description": "Each finished issue of the project, one whose status is done and whose closed_at is set, newest close first, its close within [since, until) where ?since= and ?until= (RFC 3339) name either bound: {project, issues: [{issue, title, closed_at, plan, ratings, started_at, ended_at, duration_seconds, failed_steps, experiment, variant, set_model_steps, fixes}]}. plan is the plan of the issue's newest run as the Legion daemon wrote it {id, issue, generation, source, artifact_id, version, tasks: [{id, steps, needs}]}, each task's needs null where the write recorded none, and plan null for an issue with none; ratings is the rating of each of its retros, in the order they ran, {rating, reason, step_id, ended_at}; started_at is the earliest start of its step records, ended_at the latest end and duration_seconds the whole seconds between them, each null where no record holds one, and duration_seconds null too where that end is before that start, a time Dispatch cannot count; failed_steps counts its step records of kind step that failed, and fixes its step records that name a fix_check, the runs that fixed a failed CI check; experiment and variant are the experiment a draw put the issue in and the variant it drew there, as the step records of its newest run name them, each null where they name none. set_model_steps {on, off, unknown} counts its step records that name an agent, each record in one count. on counts those that name a set model, know their counts and name no other model. off counts those that name a set model, know their counts and name another model. unknown counts every other one. It writes nothing. 404 PROJECT_NOT_FOUND for a project Dispatch does not hold, 400 INVALID_QUERY for a bound that is no RFC 3339 time or a since not before its until. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
         "operationId": "getApiV1ProjectsByKeyPlans",
         "parameters": [
           {
@@ -23092,6 +23158,9 @@
           "failed_steps": {
             "type": "integer"
           },
+          "fixes": {
+            "type": "integer"
+          },
           "issue": {
             "type": "string"
           },
@@ -23146,7 +23215,8 @@
           "failed_steps",
           "experiment",
           "variant",
-          "set_model_steps"
+          "set_model_steps",
+          "fixes"
         ],
         "type": "object"
       },
@@ -31870,6 +31940,87 @@
         ],
         "type": "object"
       },
+      "StepCommitsInput": {
+        "properties": {
+          "actor": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Actor"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "agent": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "end_commit": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "fix_check": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "generation": {
+            "type": [
+              "null",
+              "integer"
+            ]
+          },
+          "kind": {
+            "enum": [
+              "step",
+              "retro",
+              "merge",
+              null
+            ],
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "role": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "start_commit": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "step": {
+            "type": [
+              "null",
+              "integer"
+            ]
+          },
+          "task": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "type": {
+            "type": [
+              "null",
+              "string"
+            ]
+          }
+        },
+        "type": "object"
+      },
       "StepExperimentInput": {
         "properties": {
           "actor": {
@@ -32175,6 +32326,12 @@
           "attempt": {
             "type": "integer"
           },
+          "end_commit": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
           "ended_at": {
             "format": "date-time",
             "type": [
@@ -32183,6 +32340,12 @@
             ]
           },
           "experiment": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "fix_check": {
             "type": [
               "null",
               "string"
@@ -32251,6 +32414,12 @@
           "set_model": {
             "type": "string"
           },
+          "start_commit": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
           "started_at": {
             "format": "date-time",
             "type": [
@@ -32297,7 +32466,10 @@
           "rating",
           "rating_reason",
           "experiment",
-          "variant"
+          "variant",
+          "start_commit",
+          "end_commit",
+          "fix_check"
         ],
         "type": "object"
       },

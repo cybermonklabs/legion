@@ -126,6 +126,7 @@ packages/daemon:
       - internal/testgolden
       - internal/apifixture
       - internal/capabilities/capabilitiestest
+      - internal/checkstatetest
       - internal/clock
       - internal/fixturegit
       - internal/githubtest

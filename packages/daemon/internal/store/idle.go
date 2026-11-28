@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
+	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
@@ -25,22 +26,30 @@ import (
 // (record.MergeQueueRemoval) and that the project's merge holds changed
 // (record.MergeHoldsChanged), and each message of a merge forward, the ask to the implementer or,
 // in merging, the merger, and the word to the worker of the phase the issue stays in
-// (record.MergeForwardMessage). Two reads of GitHub reach no session themselves, but their answers
-// are what write a message, so each holds the pod as its message does: the read that comes before
-// a merge-queue removal's message (record.MergeQueueRead), and the second read of a head a first
-// read found conflicting, whose confirmation writes a merge forward's messages
-// (record.ConflictConfirm). The issue's board writes — its Dispatch status, its messages on the
-// Dispatch issue — reach no session and hold no pod. The same set is what the release's boundary
-// is read over (IssueRelease), so the rule that holds a pod and the rule that cancels its release
-// never disagree about which row speaks to a role. Every kind of the role-message lane belongs
-// here: one left out lets the daemon release the issue's pod out from under the row that was just
-// written for one of its roles, and that role never reads it. An update ask holds the pod only
-// while its row is pending, which is one attempt where the publish goes through or finds no
+// (record.MergeForwardMessage). Three reads reach no session themselves, but their answers are
+// what write a message or a start, so each holds the pod as its message or its start does: the
+// read of GitHub that comes before a merge-queue removal's message (record.MergeQueueRead), the
+// second read of a head a first read found conflicting, whose confirmation writes a merge
+// forward's messages (record.ConflictConfirm), and the read from Dispatch of the CI job a fix
+// starts for, whose answer starts the fix (record.FixJobRead). The issue's board writes — its
+// Dispatch status, its messages on the Dispatch issue — reach no session and hold no pod. The same
+// set is what the release's boundary is read over (IssueRelease), so the rule that holds a pod and
+// the rule that cancels its release never disagree about which row speaks to a role. Every kind of
+// the role-message lane that speaks to a role belongs here, a task's CI news (record.CINews) among
+// them: one left out lets the daemon release the issue's pod out from under the row that was just
+// written for one of its roles, and that role never reads it. The deletion of the branches beside
+// a fix (record.BesideBranchesDelete) runs on that lane and speaks to no role: the daemon deletes
+// them on GitHub itself, so it holds no pod (idleFreeRoleMessageKinds). An update ask holds the pod
+// only while its row is pending, which is one attempt where the publish goes through or finds no
 // holder. A hook prompt's or a phase-ended message's row waits up to an hour for a session to hold
 // its role (the daemon's keptRoleMessageEnded and keptRoleMessageHoldBound), and holds the pod for
 // that wait only while its role has a claim this pod answers (idleWaitingRow).
-var idleWaitingKinds = []string{"supervise", "notice", "phase_ended", "hook_prompt", "update_ask", "merge_queue_read",
-	"merge_queue_removal", "merge_holds_changed", "conflict_confirm", "merge_forward"}
+var idleWaitingKinds = []string{"supervise", "notice", "phase_ended", "hook_prompt", "ci_news", "update_ask", "merge_queue_read",
+	"merge_queue_removal", "merge_holds_changed", "conflict_confirm", "merge_forward", "fix_job_read"}
+
+// idleFreeRoleMessageKinds is each kind of the role-message lane that speaks to no role of the
+// pod, and so is in no idleWaitingKinds.
+var idleFreeRoleMessageKinds = []string{"beside_branches_delete"}
 
 // idleWaitingRow is the predicate, over the outbox with idleWaitingKinds as $2, of a row that
 // waits for a role of the pod, and so holds the pod and cancels its release at the boundary
@@ -549,12 +558,15 @@ func (s *Store) declinePodDelete(ctx context.Context, project, issue string, dec
 
 // PodKeep is what an update round reads of an issue's pod before it opens a round over it (R7 of
 // #5285, internal/daemon's podKeptForWork): the decline on record, read as the
-// idle view reads it (the zero decline where none stands), and the issue's phase, whose open
-// phase's worker is the role an update round's keep tells where it runs in the pod ("" where the
-// store holds no such issue).
+// idle view reads it (the zero decline where none stands), and the issue's phase and whether a fix
+// runs beside its step, whose open roles' workers (workflow.OpenRolesOf) are the roles an update
+// round's keep tells where one runs in the pod ("" and false where the store holds no such issue).
+// Whether a fix runs is read by the expression every read of the issue record reads it by
+// (migrations.RunningFixSQL), over the issue's own row.
 type PodKeep struct {
-	Decline pods.IdleDecline
-	Phase   phase.Phase
+	Decline    pods.IdleDecline
+	Phase      phase.Phase
+	FixRunning bool
 }
 
 // PodKeepOf reads issue's PodKeep.
@@ -565,11 +577,13 @@ func (s *Store) PodKeepOf(ctx context.Context, project, issue string) (PodKeep, 
 			return err
 		}
 		var issuePhase string
-		err = tx.QueryRow(ctx, `select phase from issues where key = $1 and lower(project) = $2`, issue, project).Scan(&issuePhase)
+		var fix int
+		err = tx.QueryRow(ctx, `select issues.phase, `+migrations.RunningFixSQL+` from issues
+			where issues.key = $1 and lower(issues.project) = $2`, issue, project).Scan(&issuePhase, &fix)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
-		keep.Phase = phase.Phase(issuePhase)
+		keep.Phase, keep.FixRunning = phase.Phase(issuePhase), fix > 0
 		return nil
 	})
 	if err != nil {
@@ -802,18 +816,20 @@ func deleteIssueRelease(ctx context.Context, tx pgx.Tx, project, issue string) e
 // which this project's outbox never runs (record's DueRows), under a mark that would never
 // clear. The root is read through the issue's own tree and needs no check of its own: a record
 // takes its root's project when the workflow writes it, so the root of a record of this project
-// is this project's too.
+// is this project's too. Whether a fix runs beside the issue's step is read by the expression
+// every read of the issue record reads it by (migrations.RunningFixSQL), over the issue's own row.
 func readIdleView(ctx context.Context, tx pgx.Tx, project, issue string) (pods.IdleView, error) {
 	view := pods.IdleView{Issue: issue}
 	var issueGeneration, rootGeneration int64
 	var issuePhase, rootPhase string
-	err := tx.QueryRow(ctx, `select i.tree, i.phase, i.status, i.generation, i.linger_until,
+	var fix int
+	err := tx.QueryRow(ctx, `select issues.tree, issues.phase, issues.status, issues.generation, issues.linger_until,
 		root.phase, root.status, root.generation, root.linger_until,
-		root.phase = 'awaiting_person', root.awaiting_answered_at is not null
-		from issues i join issues root on root.key = i.tree where i.key = $1 and lower(i.project) = $2`, issue, project).Scan(
+		root.phase = 'awaiting_person', root.awaiting_answered_at is not null, `+migrations.RunningFixSQL+`
+		from issues join issues root on root.key = issues.tree where issues.key = $1 and lower(issues.project) = $2`, issue, project).Scan(
 		&view.Tree, &issuePhase, &view.Status, &issueGeneration, &view.LingerUntil,
 		&rootPhase, &view.Root.Status, &rootGeneration, &view.Root.LingerUntil,
-		&view.Root.AwaitingPerson, &view.Root.Answered)
+		&view.Root.AwaitingPerson, &view.Root.Answered, &fix)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return view, nil
@@ -823,6 +839,7 @@ func readIdleView(ctx context.Context, tx pgx.Tx, project, issue string) (pods.I
 	view.Found = true
 	view.Phase, view.Root.Phase = phase.Phase(issuePhase), phase.Phase(rootPhase)
 	view.Generation, view.Root.Generation = uint64(issueGeneration), uint64(rootGeneration)
+	view.FixRunning = fix > 0
 
 	claims, err := tx.Query(ctx, `select c.role, c.state, c.plugin_contract, c.serving_generation,
 		c.last_start_row, c.activity_at, c.activity_background, c.activity_kinds, c.activity_next_reminder_at,

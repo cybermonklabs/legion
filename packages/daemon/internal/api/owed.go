@@ -25,8 +25,9 @@ type OwedRequest struct {
 
 // OwedResponse is the body POST /legion/v1/claims/owed answers: whether the claim owes work now,
 // and what that work is called, as a person reads it in a reminder — "the testing phase of
-// LEGION-208", "the production check of LEGION-208". Work is empty exactly when Owes is false, so
-// a reminder renders the phrase it is given and never one of its own.
+// LEGION-208", "the production check of LEGION-208", "fix 1 of task a of LEGION-208". Work is
+// empty exactly when Owes is false, so a reminder renders the phrase it is given and never one of
+// its own.
 //
 // Architect is the architect claim that owns the claim now (owningArchitect): the issue's own
 // architect while its claim holds its role, else the nearest one above it whose claim does, else
@@ -196,6 +197,13 @@ func (s *server) owningArchitect(ctx context.Context, issue record.Issue) (claim
 // owed yet: a report sent from that turn is refused as no report on production
 // (CHECK_LOOK_NOT_SERVED), and the look's task comes as the next prompt.
 //
+// A running fix comes next, and only for the implementer: a fix runs the task's first
+// implementation step again beside the step the issue stands at (RunningFixOf, which
+// handoffPosition reads for the implementer alone), so while one runs the implementer owes it,
+// whatever phase the issue stands in, and the answer names the fix. The fix ends by its own
+// completion or its own move back, and RunningFixOf then reads none, so the implementer owes its
+// phase or nothing again by the rule above.
+//
 // Neither the claim's prompts nor the daemon's own delivery of a relaunch's record change that
 // reading. A prompt of the task Oh My Pi acknowledged and has not answered (supervise's
 // Machine.outstanding) makes a late turn the task's, so the confirmation it gives is what
@@ -213,6 +221,9 @@ func owedBy(c supervise.Claim, position completionPosition, owner claim.Token, r
 			check.NamedBy(look.OpenedAt) && check.Role == c.Role {
 			return OwedResponse{Owes: true, Work: "the production check of " + issue.Key, Architect: owner}
 		}
+	}
+	if fix := position.fix; fix != nil && c.Role == claim.RoleImplementer {
+		return OwedResponse{Owes: true, Work: fmt.Sprintf("fix %d of task %s of %s", fix.Fix, fix.Task, issue.Key), Architect: owner}
 	}
 	if position.lingers || roleFor(issue.Phase) != c.Role || position.merged() {
 		return nothing

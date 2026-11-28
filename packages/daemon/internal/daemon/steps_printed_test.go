@@ -7,6 +7,7 @@
 package daemon
 
 import (
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strconv"
@@ -24,14 +25,35 @@ type stepsPrinted struct {
 
 // stepLine is one run as `dispatch steps` prints it: `<task> <step> <kind> <role> <type|->
 // attempt <a> <agent|-> <model|-> <started_at|-> <ended_at|running> <result|running> set
-// <set model|-> answered <answers>`. The model is the one that answered last, and the answers
-// are `running`, `unknown`, `none`, or each model that answered as `<model>=<calls>(<share>%)`.
+// <set model|-> answered <answers>`, then, where the record holds a commit, ` at <start|->..<end|->`,
+// and for a fix ` fix of <check>` (runFields). The model is the one that answered last, and the
+// answers are `running`, `unknown`, `none`, or each model that answered as
+// `<model>=<calls>(<share>%)`. startCommit and endCommit are the commits as printed, ten characters
+// or `-` each, and "" on a line with no ` at`; fixOf is the check id the column names, read back
+// from either spelling the command prints (stepCheckOf), and "" for a run that fixes none.
 type stepLine struct {
 	text                                 string
 	task, kind, role, typ                string
 	step, attempt                        int
 	agent, model, started, ended, result string
 	setModel, answered                   string
+	startCommit, endCommit, fixOf        string
+}
+
+// stepCheckOf is the check id the `fix of` column names, from the two spellings the command
+// prints: a plain word as it stands, and an id that is no plain word as one JSON string, which
+// reads back as the id. A value that opens on a quotation mark and is no JSON string is an
+// error, never an id taken as it stands: a column that read a broken quotation as a check of its
+// own is how text forged inside an id would pass for one.
+func stepCheckOf(printed string) (string, error) {
+	if !strings.HasPrefix(printed, `"`) {
+		return printed, nil
+	}
+	var check string
+	if err := json.Unmarshal([]byte(printed), &check); err != nil {
+		return "", fmt.Errorf("the check %s is no JSON string: %v", printed, err)
+	}
+	return check, nil
 }
 
 // parseSteps reads the output of `dispatch steps --issue key` for an issue in no experiment's
@@ -53,7 +75,7 @@ func parseSteps(key, out string) (stepsPrinted, error) {
 		if fields := strings.Fields(text); len(fields) > 2 && fields[0] == "task" && fields[2] == "needs" {
 			continue
 		}
-		fields, ok := runFields(text)
+		fields, tail, ok := runFields(text)
 		if !ok {
 			return printed, fmt.Errorf("the line %q is no run", text)
 		}
@@ -65,10 +87,14 @@ func parseSteps(key, out string) (stepsPrinted, error) {
 		if err != nil {
 			return printed, fmt.Errorf("the line %q: attempt %v", text, err)
 		}
+		check, err := stepCheckOf(tail.check)
+		if err != nil {
+			return printed, fmt.Errorf("the line %q: %v", text, err)
+		}
 		printed.lines = append(printed.lines, stepLine{
 			text: text, task: fields[0], step: step, kind: fields[2], role: fields[3], typ: fields[4], attempt: attempt,
 			agent: fields[7], model: fields[8], started: fields[9], ended: fields[10], result: fields[11],
-			setModel: fields[13], answered: fields[15],
+			setModel: fields[13], answered: fields[15], startCommit: tail.startCommit, endCommit: tail.endCommit, fixOf: check,
 		})
 	}
 	if len(printed.lines) != printed.steps {
@@ -338,5 +364,58 @@ func TestVariantPlacePassesOverTheLineOfAPlansTask(t *testing.T) {
 				t.Fatalf("variantPlace of\n%s= %v, want it to hold: %v", row.printed, err, row.ok)
 			}
 		})
+	}
+}
+
+// The driver reads the words steps.ts prints after a run's answers: ` at <start>..<end>`, the
+// commits the run's task's head was at when it started and when it ended, each cut to ten
+// characters or `-` where the record holds none yet, and then, for a fix, ` fix of <check>`, the
+// CI check it fixes, which is the rest of the line. The command prints that id in two spellings,
+// and the driver reads the id back from either: as it stands where it is a plain word, which is
+// what every live check id is, and otherwise as one JSON string. A run with neither prints its
+// sixteen words alone. The control is a line with another word after its answers, a range with
+// one commit, a `fix of` with no check, and a check that opens on a quotation mark and is no
+// JSON string: each is no run of the command's.
+func TestTheDriverReadsARunsCommitsAndTheCheckItFixes(t *testing.T) {
+	t.Parallel()
+	const key = "SR-1"
+	run := func(attempt int, tail string) string {
+		return fmt.Sprintf("default 2 step implementer implementation attempt %d agent-implementer %[2]s 2026-11-20T09:00:00Z 2026-11-20T09:40:00Z passed set %[2]s answered %[2]s=1(100%%)%[3]s",
+			attempt, stepRecordsModel, tail)
+	}
+	printed := func(tails ...string) string {
+		lines := []string{fmt.Sprintf("%s: %d steps in 1 tasks", key, len(tails))}
+		for at, tail := range tails {
+			lines = append(lines, run(at+1, tail))
+		}
+		return strings.Join(lines, "\n") + "\n"
+	}
+	out := printed("", " at a1b2c3d4e5..b2c3d4e5f6 fix of k-ci", " at b2c3d4e5f6..-",
+		` fix of "k ci: two"`, ` fix of "k-ci\nforged"`)
+	parsed, err := parseSteps(key, out)
+	if err != nil {
+		t.Fatalf("parse %q: %v", out, err)
+	}
+	var got [][3]string
+	for _, line := range parsed.lines {
+		got = append(got, [3]string{line.startCommit, line.endCommit, line.fixOf})
+	}
+	want := [][3]string{{"", "", ""}, {"a1b2c3d4e5", "b2c3d4e5f6", "k-ci"}, {"b2c3d4e5f6", "-", ""},
+		{"", "", "k ci: two"}, {"", "", "k-ci\nforged"}}
+	if !slices.Equal(got, want) {
+		t.Errorf("the commits and checks of %q read as %q, want %q", out, got, want)
+	}
+	if fix := parsed.lines[1]; fix.result != "passed" || !printedMoment(fix.ended) || fix.answered != stepRecordsModel+"=1(100%)" {
+		t.Errorf("the fix's line read its end %q, result %q and answers %q, want a moment, passed and its one call", fix.ended, fix.result, fix.answered)
+	}
+	for _, tail := range []string{" again", " at a1b2c3d4e5", " at a1b2c3d4e5..b2c3d4e5f6 again", " fix of"} {
+		if _, err := parseSteps(key, printed(tail)); err == nil || !strings.Contains(err.Error(), "is no run") {
+			t.Errorf("a run ending %q read as %v, want an error saying the line is no run", tail, err)
+		}
+	}
+	// A value that opens on a quotation mark and is no JSON string is no check: the line fails,
+	// and nothing of it is read as an id of its own.
+	if _, err := parseSteps(key, printed(` fix of "k ci`)); err == nil || !strings.Contains(err.Error(), "is no JSON string") {
+		t.Errorf(`a run ending ' fix of "k ci' read as %v, want an error saying the check is no JSON string`, err)
 	}
 }

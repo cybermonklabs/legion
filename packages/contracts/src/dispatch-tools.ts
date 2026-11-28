@@ -3535,6 +3535,12 @@ export const dispatchToolSpecs = [
       "answered and each model with its calls and its share of the step's calls in whole " +
       "percent, as anthropic/claude-opus-5-5=41(93%). It prints running for a run not yet " +
       "ended, unknown where Legion does not know the counts, and none for a step with no call. " +
+      "A run whose record holds a commit then prints `at <start>..<end>`: the commits its " +
+      "task's head was at when it started and when it ended, each its first 10 characters, or - " +
+      "for one not recorded yet. A fix of a failed CI check then prints `fix of <check>`, the " +
+      "check's id, which is the rest of the line: as it stands where it is a plain word, and " +
+      "otherwise as one JSON string, so that an id holding a space or a line break neither " +
+      "hides where it begins nor prints a line of a run nobody ran. " +
       "A field with no value prints -, and a run that has not ended prints running for its end " +
       "and its result. A closed issue's steps read too. An issue that no step ran on and that " +
       "has no plan prints 0 steps in 0 tasks, and a key Dispatch does not hold fails as dispatch " +
@@ -3550,19 +3556,23 @@ export const dispatchToolSpecs = [
     description:
       "Print each finished issue of a project, newest close first, with the plan Legion ran it " +
       "from, the rating each retro gave that plan with its reason, its time, its count of " +
-      "failed steps, and the experiment and the variant it was drawn into, where its records " +
-      "name one. An issue is finished when its status is done and Dispatch closed it. The " +
-      "first line is `<PROJECT>: <n> finished issues`. Then each issue prints one line: `<KEY> " +
-      "closed <closed_at> plan <source> (<n> tasks: <steps of the first task>) ratings " +
-      `<rating>/${LEGION_PLAN_RATING_MOST} "<reason>"[, <rating>/${LEGION_PLAN_RATING_MOST} "<reason>" ...] time <h>h<m>m failed steps <n> on set model <n> off <n> unknown <n>[ variant <experiment>/<variant>]\`. ` +
+      "failed steps, its count of fixes, and the experiment and the variant it was drawn into, " +
+      "where its records name one. An issue is finished when its status is done and Dispatch " +
+      "closed it. The first line is `<PROJECT>: <n> finished issues`. Then each issue prints one " +
+      "line: `<KEY> closed <closed_at> plan <source> (<n> tasks: <steps of the first task>) " +
+      "ratings " +
+      `<rating>/${LEGION_PLAN_RATING_MOST} "<reason>"[, <rating>/${LEGION_PLAN_RATING_MOST} "<reason>" ...] time <h>h<m>m failed steps <n> on set model <n> off <n> unknown <n> fixes <n>[ variant <experiment>/<variant>]\`. ` +
       "The line ends with variant <experiment>/<variant> where the records of the issue's " +
-      "newest run name an experiment, and at unknown <n> where they name none. " +
+      "newest run name an experiment, and at fixes <n> where they name none. A Dispatch " +
+      "server older than the count of fixes sends no fixes, and the line then leaves fixes " +
+      "<n> out, so it ends at unknown <n> where the records name no experiment. " +
       "source is default (Legion's default steps) or owner (the plan the issue's owner wrote), " +
       `and the plan is the one of the issue's newest run. A rating is ${LEGION_PLAN_RATING_LEAST} (the plan cost the ` +
       `work) to ${LEGION_PLAN_RATING_MOST} (the plan fit the work), one for each retro in the order the retros ran, and ` +
       "its reason prints as a JSON string. time runs from the first start of the issue's steps " +
       "to the last end, in whole hours and minutes rounded down. failed steps counts the runs " +
-      "of a step that failed, retros and merges left out. on set model counts the issue's step " +
+      "of a step that failed, retros and merges left out, and fixes counts the runs of a step " +
+      "that ran as a fix of a failed CI check. on set model counts the issue's step " +
       "records that name an agent and a set model, know their counts and name no other model. " +
       "off counts the records with an agent that name a set model, know their counts and name " +
       "another model. unknown counts every other step record that names an agent. Each of the " +

@@ -14,6 +14,7 @@ A pass that the session that made the head recorded at that head counts for noth
 For such a check, run its command yourself at that head, and record the result before you approve.
 A run you do not record with `dispatch result` is no pass of yours: the line still shows only the maker's pass, and your approval needs your own recorded pass.
 Or send the issue to testing with the `legion` tool's `request_backward_move`, `to` `testing`, and a `reason` that names the check.
+A check that your task, or a message of a fix, names as a running fix's check is the fix's, and so is the run its `ci_check` names: you may approve the head you reviewed while that check reads no or that run is red, but that red still holds the merge, since Legion holds the task before its retro until the check reads yes at its head, and the run must be green before the merge, like any other required check.
 
 The command prints excluded results too.
 Passes at another commit, under older check words, or retracted passes do not count.
@@ -22,6 +23,7 @@ A pass and a fail at one required head, from any role, read not known, and a lat
 A check carrying `ci_check` is CI's, and its state comes from its results from CI: the one `dispatch results` derives from its CI run, and each one its CI job recorded, which the command prints under the check.
 Its `A pass stands:` line decides the check.
 Until the named run concludes, wait for it by its name, unless that head's line reads not known because a pass and a fail count there.
+On a task that takes a fix, the daemon sends you a prompt to read Dispatch again when a check's state changes at the head: it names no verdict, so you may wait for it, then read `dispatch results` yourself.
 Each result names a production-like surface, command or run id, observation, the commit it ran at, and a negative control. The gate is this issue's own checks at its globally required heads.
 A result a child records against one of them proves nothing here.
 A child carrying part of this issue's requirement proves it with its own check whose `serves` names that requirement. An issue with no Verification document, or with one that holds no `before_merge` check, is a gap you name in your review, never a review that asks for changes: say which of the two it is, and tell the architect, which writes the checks, while your own findings and the checks that do exist decide the review. Run the thermonuclear pair once at the head the round reviews, over the diff that round reads, when that diff touches runtime code, and name that diff in each agent's task: the branch's whole diff on your first review of the pull request, and on a later head only what the rule for a new head below has you review. Submit one review per round carrying every inline comment.

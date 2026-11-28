@@ -3741,6 +3741,22 @@ func TestLegionStatePrintsTheHeldIssues(t *testing.T) {
 				issue("LEGION-218", "LEGION-215", "admitted", "todo")),
 			want: "admission.held: 4 issues — accepted_ancestor 1, children_before_retro 1, task_stopped 1, unclassified 1\n",
 		},
+		{
+			// The two holds of a task's end stand after task_stopped and before at_work in the
+			// ladder, so they are counted there, whatever order the rows come in. LEGION-219, a root
+			// in merging that nothing holds, is at work; LEGION-220, LEGION-221 and LEGION-222 are
+			// roots held from their retro, for their CI, for their fix and by the stop of their task.
+			name:   "the two holds of a task's end, in the ladder's order",
+			active: `[]`,
+			trees:  `["LEGION-219","LEGION-220","LEGION-221","LEGION-222"]`,
+			held: `[{"issue":"LEGION-219","reason":"at_work"},` +
+				`{"issue":"LEGION-220","reason":"ci_at_head","heldBy":["ci / build"]},` +
+				`{"issue":"LEGION-221","reason":"fix_running","heldBy":["ci / test","c0de0000000000000000000000000000000000ff"]},` +
+				`{"issue":"LEGION-222","reason":"task_stopped"}]`,
+			issues: records(issue("LEGION-219", "LEGION-219", "merging", "needs_review"), heldFromRetro("LEGION-220"),
+				heldFromRetro("LEGION-221"), heldFromRetro("LEGION-222")),
+			want: "admission.held: 4 issues — task_stopped 1, fix_running 1, ci_at_head 1, at_work 1\n",
+		},
 		{name: "none", active: `[]`, trees: `[]`, held: `[]`, issues: `{}`, want: "admission.held: none\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

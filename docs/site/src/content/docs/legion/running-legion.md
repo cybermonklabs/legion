@@ -472,9 +472,10 @@ Dispatch read them, delete the files, then install every App from
   raised from 20Gi with the shared scratch) comes from `storage_class`, which is required. That
   disk is the pod's own: Kubernetes creates its claim with the pod, names it `<pod>-issue`, and
   deletes it when the pod goes, so an issue's clone, workspace and caches live as long as its pod
-  and no longer. What outlives a pod is what was pushed to the issue's branch and each agent's
-  conversation, which the session database holds. The daemon releases an idle pod only when a read
-  of its workspace finds no unpushed work, and saves and restores nothing. The daemon-launched
+  and no longer. What outlives a pod is what was pushed to the issue's branch, or, beside a running
+  fix, to the branches of the fix and of the steps beside it, and each agent's conversation, which
+  the session database holds. The daemon releases an idle pod only when a read of its workspace
+  finds no unpushed work, and saves and restores nothing. The daemon-launched
   controller's pod has a volume of its own, which its Sandbox owns and which does outlive its pods.
   A microVM issue pod under `runtime.kubernetes.sandbox.microvm.keep_volume: true` is the
   exception: its volume is a claim that the issue's Sandbox owns, so it outlives the pod, and it
@@ -1943,7 +1944,9 @@ legion issue status WIDGETS-12 backlog --config legion.yaml --operator-token-fil
 ```
 
 A root on the backlog or in icebox stops its tree: its agents are suspended and the slots
-its issues held go to the next issues in line. `todo` admits a labelled root again, as a new generation that starts from its
+its issues held go to the next issues in line. That leave, and the new generation a later `todo`
+starts, also has Legion delete the branches beside a fix of the tree's tasks, so a fix's work that
+was never pushed to its issue's branch goes with them. `todo` admits a labelled root again, as a new generation that starts from its
 architect.
 
 ## Replay or discard a message the intake gave up

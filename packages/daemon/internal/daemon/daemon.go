@@ -318,6 +318,11 @@ type overrides struct {
 	// the decision would hold the machine's lock, which an agent's request waits on at its grant
 	// check (supervise.Machine.Claim).
 	beforeDecision func(claim.Token, supervise.Event)
+	// outbox runs on the workflow's outbox once the boot has built it (workflowRuntime.attach)
+	// and before its lanes run (workflowRuntime.run). It is a test's way to hold the outbox of a
+	// whole daemon, so the test wakes a lane once it has written a row in the store itself, as the
+	// commit of a row the workflow writes wakes it. nil, in production, is nothing.
+	outbox func(*outbox)
 	// experimentSource is the random source admission and the workflow draw every `random`
 	// experiment with: admission's draw of each tree and issue it records, and the workflow's of
 	// each child it records (experiment.Draw). nil, in production, is experiment.CryptoSource; a
@@ -841,6 +846,9 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		}
 		log.Info("legion workflow boot stage", "stage", "admission")
 		workflow.attach(s)
+		if o.outbox != nil {
+			o.outbox(workflow.outbox)
+		}
 		if o.supervising != nil {
 			o.supervising(s.supervisor, func(ctx context.Context, source, eventID string, fact intake.Fact) (intake.Result, error) {
 				return intake.ApplyFact(ctx, workflow.pool, source, eventID, fact, workflow.handlers...)
@@ -1324,7 +1332,7 @@ type plan struct {
 	// phaseHolds, rootHears, rootTask, designNews, workingCopy and treeClosable are the workflow's
 	// answers to the supervisor's predicates; nil without a workflow, where every delivery is sent
 	// as it was queued and every tree closes.
-	phaseHolds   func(ctx context.Context, issue string, p phase.Phase, generation uint64) (bool, error)
+	phaseHolds   func(ctx context.Context, issue string, p phase.Phase, generation uint64, fix int) (bool, error)
 	rootHears    func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error)
 	rootTask     func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, []byte, []byte, error)
 	designNews   func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, []byte, error)
@@ -2087,6 +2095,15 @@ type supervision struct {
 	// transaction each. The workflow sets it where it attaches, before supervision restores or
 	// launches any claim, as it sets the supervisor's durable-state callback there.
 	applySweepFacts func(ctx context.Context, facts []sweptFact) error
+	// updatePushes answers, for each role of issue, where it pushes at an update round's ask
+	// (supervise.UpdatePush): a step beside a running fix to its own branch, the fix to its own, the
+	// implementer while a fix reads its job nowhere, and every other role, the zero push, to the
+	// issue's branch (workflow.(*Engine).UpdatePushes, in one read transaction). askRound reads it
+	// once for each issue it asks, and the outbox reads the same function again before it publishes
+	// each ask (the outbox's updateAsk), so an ask goes only while the role's push is the one it
+	// names. nil in a deployment with no workflow, whose rounds ask every role with the zero push.
+	// The workflow sets it where it attaches, as it sets enqueue above.
+	updatePushes func(ctx context.Context, issue string) (map[claim.Role]supervise.UpdatePush, error)
 	// backstopMu guards backstopOwed: the owner notices of turns the stall backstop ended that
 	// the store has refused, by claim, waiting for the next sweep to write them
 	// (stallBackstopped, tellStallsOwed). A mutex, because the machine's own goroutine records
@@ -3527,6 +3544,11 @@ type source struct {
 	// (workflowRuntime.stateRun), which State serves as `daemon.stateRun`; empty for a daemon with
 	// no workflow, which publishes no state event and serves no run.
 	stateRun string
+	// workspaceDir is the directory this daemon's runtime places an issue's workspace in
+	// (engineWorkspaceDir, the directory every task the engine composes names), beside which a
+	// running fix's working copy is made: State serves an issue's `fix` naming that directory
+	// (projection.Inputs.WorkspaceDir). Nil, in a source a test builds by hand, names none.
+	workspaceDir func(record.Issue) string
 }
 
 // stateSource is the state route's source of this daemon (api.Options.State), as serve builds it
@@ -3536,12 +3558,13 @@ type source struct {
 // wakes and repository caches (s); p's repository state; the session the daemon's own Dispatch
 // calls run under and the Sandbox runtime's Dispatch token counts, under dispatch_token_broker
 // alone (dispatchTokensOf); architectStalls, nil without a workflow; catchUps, the workflow's
-// place of each held catch-up in the wake pacing, nil without a workflow (pacedCatchUps); and
+// place of each held catch-up in the wake pacing, nil without a workflow (pacedCatchUps);
 // stateRun, the id of this daemon run that every state message it publishes carries, empty without
-// a workflow (workflowRuntime.stateRun). It is the one place a source of a running daemon is
-// built, so the state fixtures, which build theirs with it
-// (TestTheStateFixturesAreTheDaemonsCompositionOfTheirSeeds), are what a daemon of the same
-// configuration and memory serves.
+// a workflow (workflowRuntime.stateRun); and the directory the configuration's runtime places an
+// issue's workspace in (engineWorkspaceDir), beside which a running fix's working copy is made. It
+// is the one place a source of a running daemon is built, so the state fixtures, which build
+// theirs with it (TestTheStateFixturesAreTheDaemonsCompositionOfTheirSeeds), are what a daemon of
+// the same configuration and memory serves.
 func stateSource(cfg config.Config, st *store.Store, records record.Store, startedAt time.Time, s *supervision, p plan,
 	architectStalls func(context.Context, pgx.Tx) (map[string][]record.ArchitectStallArm, error), catchUps *catchUpPacing,
 	stateRun string,
@@ -3572,6 +3595,9 @@ func stateSource(cfg config.Config, st *store.Store, records record.Store, start
 		noPluginInstall: func(c supervise.Claim) bool { return noPluginInstall(cfg, c) },
 		architectStalls: architectStalls,
 		stateRun:        stateRun,
+		// The directory the runtime places an issue's roles in, as the engine names it in every
+		// task, beside which a fix's working copy is made: the state's `fix` names it.
+		workspaceDir: issueWorkspaceDir(engineWorkspaceDir(cfg)),
 		// Under dispatch_token_broker alone: without it the state carries no
 		// `dispatchCredential` (dispatchTokensOf).
 		dispatchSession: dispatch.DaemonSession(cfg.Project),
@@ -3609,12 +3635,12 @@ func stateSource(cfg config.Config, st *store.Store, records record.Store, start
 // Its writes take the same rule from the other side: no row is written into the outbox keyed by
 // another project's issue (ownsKey, claim.KeyOfProject). Every write of record.Store that inserts,
 // upserts, expedites or deletes outbox rows by a key — Enqueue, EnqueueID, EnqueueStart,
-// NameUndeliveredHookPrompt, ExpediteOutbox, EnqueueDesignGates, EnqueueGatedSteps, DropCatchUps
-// and DropStatusWrites — refuses a key of another project, and EnqueueID refuses it with
-// claim.ErrKeyOfAnotherProject. ClearGeneration and ClearTreeGeneration refuse one too: they write
-// no outbox row, since their caller queues the publication of the gates they empty (workflow's
-// Engine.ClearGeneration, through EnqueueDesignGates), but the facts they delete are that
-// project's daemon's, and so are the changes requests their forget deletes by id
+// EnqueueFixStart, EnqueueReadPrompt, NameUndeliveredHookPrompt, ExpediteOutbox, EnqueueDesignGates,
+// EnqueueGatedSteps, DropCatchUps and DropStatusWrites — refuses a key of another project, and
+// EnqueueID refuses it with claim.ErrKeyOfAnotherProject. ClearGeneration and ClearTreeGeneration
+// refuse one too: they write no outbox row, since their caller queues the publication of the gates
+// they empty (workflow's Engine.ClearGeneration, through EnqueueDesignGates), but the facts they
+// delete are that project's daemon's, and so are the changes requests their forget deletes by id
 // (DropQueuedChanges), which only the clear's own read hands it. The state rows that
 // internal/record and internal/store queue inside their own writes (package stateevent's comment
 // names them) are not among those writes: each is keyed by the bare Dispatch project key of what
@@ -3624,6 +3650,7 @@ func stateSource(cfg config.Config, st *store.Store, records record.Store, start
 // RetryOutbox), and need no rule here.
 //
 // It is also where the outbox learns of its rows: every write that makes a row due — Enqueue,
+// EnqueueID, EnqueueStart, EnqueueFixStart, EnqueueReadPrompt, EnqueueDesignGates,
 // NameUndeliveredHookPrompt where it opens a message, and ExpediteOutbox — wakes the row's lane
 // (outbox.wake) once the transaction has committed, through the transaction's commit hooks
 // (store.OnCommit), so no lane runs a row it cannot yet read, and no lane polls for one. A state
@@ -3833,6 +3860,39 @@ func (s projectRecords) NameUndeliveredHookPrompt(ctx context.Context, tx pgx.Tx
 		s.wakeOnCommit(ctx, record.OutboxRow{Kind: record.OutboxKindDispatchMessage, Issue: issue})
 	}
 	return posts, opened, nil
+}
+
+// EnqueueFixStart wakes the row's lane as EnqueueStart does: the workflow writes a fix's start
+// through this statement, beside the line of starts that wait for a slot
+// (record.Store.EnqueueFixStart), so without the wake here the fix whose failed job was just read
+// would wait for the lane's next sweep, up to one outbox lease after the read committed.
+func (s projectRecords) EnqueueFixStart(ctx context.Context, tx pgx.Tx, row record.OutboxRow) error {
+	if !s.ownsKey(row.Kind, row.Issue) {
+		return nil
+	}
+	if err := s.Store.EnqueueFixStart(ctx, tx, row); err != nil {
+		return err
+	}
+	s.wakeOnCommit(ctx, row)
+	return nil
+}
+
+// EnqueueReadPrompt wakes the lane of a prompt to read Dispatch that it queued as a row of its
+// own, as Enqueue does: the record writes that row with its own Enqueue
+// (record.Postgres.EnqueueReadPrompt), past this store, so without the wake here the prompt would
+// wait for the lane's next sweep or for another row of its lane. A prompt joined to a pending one
+// wakes nothing: the pending row's own write woke its lane, and the join leaves it as due as it
+// was.
+func (s projectRecords) EnqueueReadPrompt(ctx context.Context, tx pgx.Tx, issue string, n record.CINews, now time.Time) (bool, error) {
+	if !s.ownsKey(record.OutboxKindCINews, issue) {
+		return false, nil
+	}
+	joined, err := s.Store.EnqueueReadPrompt(ctx, tx, issue, n, now)
+	if err != nil || joined {
+		return joined, err
+	}
+	s.wakeOnCommit(ctx, record.OutboxRow{Issue: issue, Kind: record.OutboxKindCINews})
+	return false, nil
 }
 
 // EnqueueID wakes the row's lane as Enqueue does: a start or catch-up naming kept decisions is
@@ -4061,7 +4121,7 @@ func (s *source) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.C
 	state, err := projection.Project(ctx, projection.Inputs{
 		Tx: tx, Store: records, Project: s.project, Cap: s.admissionCap, Steps: s.gatedSteps,
 		Experiments: s.experiments, Claims: claims, Stranded: stranded, Reports: s.reports(),
-		Wakes: api.WakesWaitingOf(held, paced), Now: now,
+		Wakes: api.WakesWaitingOf(held, paced), Now: now, WorkspaceDir: s.workspaceDir,
 	})
 	if err != nil {
 		return api.State{}, nil, err
