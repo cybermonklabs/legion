@@ -2,6 +2,9 @@ package admit
 
 import (
 	"context"
+	"maps"
+	"slices"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -15,7 +18,9 @@ import (
 // was taken (record.Store.JudgedWrites), with counted false where Postgres kept no such count. The
 // count is taken before the read, so a write anywhere in the transaction after it, by any code,
 // makes a later count differ; and a count is the transaction's own, so a read of another
-// transaction never stands in this one.
+// transaction never stands in this one. viewed is the View this read is, where the pass took the
+// View's read for its own (readPass), whose mirror rows a judgement of it starts from (judgeLine),
+// and nil for a read the pass took itself.
 type passRead struct {
 	tx      pgx.Tx
 	writes  int64
@@ -23,6 +28,7 @@ type passRead struct {
 	issues  []record.Issue
 	slots   []record.Slot
 	facts   record.LineFacts
+	viewed  *passJudgement
 }
 
 // passJudgement is a pass's read (passRead) and, when judged is set, the judgement of the line the
@@ -40,17 +46,74 @@ type passJudgement struct {
 
 // readPass is reread with the transaction's count of the rows a judgement reads taken first
 // (record.Store.JudgedWrites), and it is what every pass reads its records through, so the pass's
-// end can tell whether that read still stands (finalJudgement).
+// end can tell whether that read still stands (finalJudgement). Where the last View (View) was
+// taken in tx and the count has not moved since its read, that read is this one, by the rule
+// finalJudgement keeps (viewRead): a replay takes a View in each fact's transaction right before
+// the fact's pass, and the pass then reads the project's records no second time. Each call takes
+// the View once, whatever it answers.
 func (a *Admission) readPass(ctx context.Context, tx pgx.Tx) (passRead, error) {
+	viewed := a.viewed
+	a.viewed = nil
 	writes, counted, err := a.store.JudgedWrites(ctx, tx)
 	if err != nil {
 		return passRead{}, err
+	}
+	if viewed != nil && viewed.tx == tx && viewed.counted && counted && writes == viewed.writes {
+		return a.viewRead(ctx, tx, viewed)
 	}
 	issues, slots, facts, err := a.reread(ctx, tx)
 	if err != nil {
 		return passRead{}, err
 	}
 	return passRead{tx: tx, writes: writes, counted: counted, issues: issues, slots: slots, facts: facts}, nil
+}
+
+// viewRead is the read readPass takes where the View's read (viewed) still stands by the count of
+// the rows written: the same records, slots and facts, asked again for nothing but the one input
+// of a read that moves with the clock and not with a write, the starts the project owes, which
+// leave out a start whose lease has not lapsed at the store's clock (record.Store.OwedStarts).
+// That read is the one statement of reread that takes the clock, and nothing before it in reread
+// takes it, so asking it first, where reread would ask it, keeps the clock's calls as they were.
+// Where it answers the starts the View read, no lease lapsed between the two moments and the
+// View's read is this one. Where a lease lapsed, the facts are read again over the View's records
+// and slots, which no write has moved, with the starts this read answered (owedRead), so the clock
+// is not taken twice.
+func (a *Admission) viewRead(ctx context.Context, tx pgx.Tx, viewed *passJudgement) (passRead, error) {
+	owed, err := a.store.OwedStarts(ctx, tx, a.project)
+	if err != nil {
+		return passRead{}, err
+	}
+	read := viewed.passRead
+	if slices.EqualFunc(owed, read.facts.OwedRows, sameOwedStart) {
+		read.viewed = viewed
+		return read, nil
+	}
+	if read.facts, err = a.lineFacts(ctx, tx, owedRead{Store: a.store, owed: owed}, read.issues); err != nil {
+		return passRead{}, err
+	}
+	return read, nil
+}
+
+// sameOwedStart says whether two reads of an owed start answered the same row alike: every field
+// equal, the creation time as the same instant.
+func sameOwedStart(now, then record.OwedStart) bool {
+	if !now.CreatedAt.Equal(then.CreatedAt) {
+		return false
+	}
+	now.CreatedAt = then.CreatedAt
+	return now == then
+}
+
+// owedRead is a store whose OwedStarts answers owed, the starts a read has already asked for at its
+// clock (viewRead), so a read of the facts through it asks for them, and takes the clock, no second
+// time. Every other read is the store's it holds.
+type owedRead struct {
+	record.Store
+	owed []record.OwedStart
+}
+
+func (s owedRead) OwedStarts(context.Context, pgx.Tx, string) ([]record.OwedStart, error) {
+	return s.owed, nil
 }
 
 // judged records, as this pass's last judgement, the judgement of the line JudgeLine answered over
@@ -60,14 +123,44 @@ func (a *Admission) judged(read passRead, rows map[string]blockers.Row, facts re
 	return a.last
 }
 
-// judge judges the line over read (blockers.JudgeLine, under this pass's clock) and records the
-// judgement as this pass's last (judged).
+// judge judges the line over read (judgeLine, under this pass's clock) and records the judgement
+// as this pass's last (judged).
 func (a *Admission) judge(ctx context.Context, tx pgx.Tx, read passRead) (*passJudgement, error) {
-	rows, facts, line, dropped, err := blockers.JudgeLine(ctx, tx, a.store, a.project, read.issues, record.OwnSlots(read.issues, read.slots), read.facts, nil, a.now())
+	rows, facts, line, dropped, err := a.judgeLine(ctx, tx, read, read.slots, a.now())
 	if err != nil {
 		return nil, err
 	}
 	return a.judged(read, rows, facts, line, dropped), nil
+}
+
+// judgeLine is blockers.JudgeLine over read's records and facts with slots, at now: the first
+// judgement of a read (View, judge, promoteHolds). Where read is the View's (readPass) and slots
+// are its own very slice, the judgement starts from the mirror rows the View's judgement read
+// (viewed.rows): the count of the rows written has not moved since, so neither has the mirror, and
+// a judgement of the same records, slots and facts asks for the rows of the same issues before it
+// builds its line, so it reads none of them again. It is still made at now and not at the View's
+// moment, so what a judgement reads against its clock reads the pass's own moment: the end of a
+// root's linger, which gives a member the tree_closed word (record.HeldReasonOf), and the end of a
+// holder's grace (record.LineFacts.InWaitGrace), which moves the line. After the line it asks for
+// the rows of the issues the line names (blockers.Judged over record.WaitingIssues): where those
+// are the issues the View's line named, the rows it answers are the View's, as a judgement from
+// no rows would answer them; where they are not, as a grace that ran out between the two moments
+// can make them, the View's rows are not the ones this judgement would have read, and it judges
+// again from none at the same moment.
+func (a *Admission) judgeLine(ctx context.Context, tx pgx.Tx, read passRead, slots []record.Slot, now time.Time) (map[string]blockers.Row, record.LineFacts, []record.LineEntry, []record.HeldIssue, error) {
+	own := record.OwnSlots(read.issues, slots)
+	if viewed := read.viewed; viewed != nil && len(slots) == len(read.slots) && (len(slots) == 0 || &slots[0] == &read.slots[0]) {
+		rows, facts, line, dropped, err := blockers.JudgeLine(ctx, tx, a.store, a.project, read.issues, own, read.facts, maps.Clone(viewed.rows), now)
+		if err != nil || sameKeys(blockers.Judged(read.issues, record.WaitingIssues(line)), blockers.Judged(read.issues, record.WaitingIssues(viewed.line))) {
+			return rows, facts, line, dropped, err
+		}
+	}
+	return blockers.JudgeLine(ctx, tx, a.store, a.project, read.issues, own, read.facts, nil, now)
+}
+
+// sameKeys says whether two lists of keys name the same keys, each read as a set.
+func sameKeys(a, b []string) bool {
+	return slices.Equal(slices.Compact(slices.Sorted(slices.Values(a))), slices.Compact(slices.Sorted(slices.Values(b))))
 }
 
 // finalJudgement is the judgement of the project's admission over the transaction's records as

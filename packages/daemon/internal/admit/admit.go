@@ -129,6 +129,12 @@ type Admission struct {
 	// unclassifiedLogged is written.
 	last *passJudgement
 
+	// viewed is the read and the judgement of the last View (View), which the next read of a pass
+	// takes for its own where it is taken in the same transaction and no row a judgement reads was
+	// written since (readPass); each read of a pass takes it once, whatever it answers. Only a
+	// replay takes Views, so in the daemon it is always nil.
+	viewed *passJudgement
+
 	// workerSilence is how long a phase worker's last recorded step may be in the past before
 	// the tick notice names its issue silent (config.Config.WorkerSilence,
 	// `worker_silence_minutes`), the one bound the sweep, the silence handler, this list and
@@ -1317,7 +1323,7 @@ func (a *Admission) Reconcile(ctx context.Context, tx pgx.Tx, summaries []intake
 	if err != nil {
 		return nil, fmt.Errorf("list admission issues: %w", err)
 	}
-	facts, err := a.lineFacts(ctx, tx, issues)
+	facts, err := a.lineFacts(ctx, tx, a.store, issues)
 	if err != nil {
 		return nil, err
 	}
@@ -2829,7 +2835,7 @@ func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 	// (judged), over the read it was made from and that read's count of the rows written: where a
 	// release above wrote after the read, the count the pass's end takes differs, and the end
 	// judges again (finalJudgement).
-	rows, facts, line, dropped, err := blockers.JudgeLine(ctx, tx, a.store, a.project, issues, record.OwnSlots(issues, slots), facts, nil, a.now())
+	rows, facts, line, dropped, err := a.judgeLine(ctx, tx, read, slots, a.now())
 	if err != nil {
 		return 0, released, err
 	}
@@ -3330,21 +3336,22 @@ func (a *Admission) reread(ctx context.Context, tx pgx.Tx) ([]record.Issue, []re
 	if err != nil {
 		return nil, nil, record.LineFacts{}, fmt.Errorf("list admission slots: %w", err)
 	}
-	facts, err := a.lineFacts(ctx, tx, issues)
+	facts, err := a.lineFacts(ctx, tx, a.store, issues)
 	return issues, slots, facts, err
 }
 
-// lineFacts is the facts of this admission's pass for issues (record.ReadLineFacts), read under
-// the pass's own slot rule, its engine's (record.ReadLineFactsUnder, workflow.Engine.SlotRule):
-// every read of the facts the pass judges comes through here, so the release, the line, the
-// waits, the held words, the grant and the repair all answer under the one rule the engine runs,
-// and none of them reads the daemon's own in its place. Where the admission was given tables of a
-// rule the daemon does not run (UseRuleTables), what that rule records there is read in beside
-// them: the merger's ready marks, the covers that stand, the first slots and the arrivals
-// (RuleTables.ReadRuleFacts).
-func (a *Admission) lineFacts(ctx context.Context, tx pgx.Tx, issues []record.Issue) (record.LineFacts, error) {
+// lineFacts is the facts of this admission's pass for issues (record.ReadLineFacts), read through
+// records, the admission's own store but where a read of the pass has already asked for the
+// starts the project owes (viewRead), under the pass's own slot rule, its engine's
+// (record.ReadLineFactsUnder, workflow.Engine.SlotRule): every read of the facts the pass judges
+// comes through here, so the release, the line, the waits, the held words, the grant and the
+// repair all answer under the one rule the engine runs, and none of them reads the daemon's own in
+// its place. Where the admission was given tables of a rule the daemon does not run
+// (UseRuleTables), what that rule records there is read in beside them: the merger's ready marks,
+// the covers that stand, the first slots and the arrivals (RuleTables.ReadRuleFacts).
+func (a *Admission) lineFacts(ctx context.Context, tx pgx.Tx, records record.Store, issues []record.Issue) (record.LineFacts, error) {
 	rule := a.engine.SlotRule()
-	facts, err := record.ReadLineFactsUnder(ctx, tx, a.store, a.project, issues, a.engine.GatedSteps(), rule)
+	facts, err := record.ReadLineFactsUnder(ctx, tx, records, a.project, issues, a.engine.GatedSteps(), rule)
 	if err != nil || a.tables == nil {
 		return facts, err
 	}
@@ -3775,7 +3782,7 @@ func (a *Admission) release(ctx context.Context, tx pgx.Tx, position intake.Disp
 		if err != nil {
 			return nil, fmt.Errorf("list admission issues: %w", err)
 		}
-		facts, err := a.lineFacts(ctx, tx, issues)
+		facts, err := a.lineFacts(ctx, tx, a.store, issues)
 		if err != nil {
 			return nil, err
 		}
