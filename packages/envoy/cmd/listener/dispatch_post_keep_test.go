@@ -512,20 +512,21 @@ func TestADeliverysNoticeKeepsWhatItsClaimSaidWhenAnotherWalkTakesTheClaimOver(t
 			}
 			seam := failingOnce(role, nil)
 			seam.installExpiryNotices(t, rig)
-			// Moving the clock makes every claim read older than bus.KeptRoleClaimWindow to the
-			// listeners the moment it is written, which lets a walk take the claims over. It would
-			// let the first listener's sweep take over the notice's claim while the second
-			// listener's walk publishes, so the first listener's guard is held for the whole row:
-			// both walks are the second listener's.
+			// Holding the clock at the copy's stored time plus 30 minutes, or plus an hour and a
+			// minute, makes every claim read older than bus.KeptRoleClaimWindow to the listeners the
+			// moment it is written, which lets a walk take the claims over. It would let the first
+			// listener's sweep take over the notice's claim while the second listener's walk
+			// publishes, so the first listener's guard is held for the whole row: both walks are the
+			// second listener's.
 			release, taken := rig.listeners[0].cfg.roleKeepDrains.hold(context.Background(), role)
 			if !taken {
 				t.Fatalf("take role %s's handover guard on the first listener", role)
 			}
 			defer release()
 			if tc.refused {
-				rig.moveClock(30 * time.Minute)
+				rig.holdClock(held.stored.Add(30 * time.Minute))
 			} else {
-				rig.moveClock(time.Hour + time.Minute)
+				rig.holdClock(held.stored.Add(time.Hour + time.Minute))
 			}
 			rig.sweep()
 			if tc.refused {
