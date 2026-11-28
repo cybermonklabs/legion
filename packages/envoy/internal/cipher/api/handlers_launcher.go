@@ -45,18 +45,18 @@ type tokenLoginResponse struct {
 // the token is verified (refuseAddress), so no flood of tokens, forged or real, costs the broker a
 // verification (and a fetch of the issuer's keys) past that bucket; a verified account then spends a
 // bucket of its own too (refuseAccount). The pair is the device-code route's, address then login.
-// A login the broker could not complete (5xx) gives back what it spent: one whose token verified
-// and that the broker then could not complete (such as one the database was away for) gives back
-// both buckets, and one whose token check reached no verdict, because the issuer's key set could
-// not be read (503 ISSUER_UNAVAILABLE, with Retry-After), gives back its address's request, the one
-// it had spent. The Legion daemon retries such a login through the outage, and the broker decided
-// nothing about its request, so there is nothing to slow, and spent, those retries would leave the
-// daemon's first login after the outage refused 429. A key set that cannot be read is read at most
-// once per its FailureSpacing however many tokens arrive (oidc.Keys), so the request given back
-// costs the issuer no fetch the bucket would have spared it. A refused credential (any 4xx) keeps
-// what it spent, since the limits exist to slow guessing, and a token the check refuses keeps its
-// address's request whatever else is down, the database included, since that bucket is what guards
-// the verifier's fetches of the issuer's keys.
+// A login whose token verified and that the broker then could not complete (5xx, such as one the
+// database was away for) gives back both buckets. A login whose token check reached no verdict
+// because the issuer's key set could not be read (503 ISSUER_UNAVAILABLE, with Retry-After) gives
+// back its address's request, the one bucket it reached. The Legion daemon retries such logins
+// through the outage, and the broker decided nothing about their requests, so there is nothing to
+// slow, and spent, those retries would leave the daemon's first login after the outage refused
+// 429. A key set that cannot be read is read at most once per its FailureSpacing however many
+// tokens arrive (oidc.Keys), so the request given back costs the issuer no extra read. Every other
+// answer keeps what its login spent: a refused credential (any 4xx), since the limits exist to
+// slow guessing, and any other 5xx before the token verified, since the address's bucket is what
+// guards the verifier's fetches of the issuer's keys. So a token the check refuses keeps its
+// address's request whatever else is down, the database included.
 // A token that has expired is 401 TOKEN_EXPIRED, one that does not verify 401 TOKEN_INVALID, one
 // that lives longer than an hour from its issue 401 TOKEN_TOO_LONG_LIVED, one whose account
 // BROKER_SERVICE_LOGINS does not name for the requested service 403 ACCOUNT_NOT_LISTED, a request
@@ -81,7 +81,8 @@ func (s *server) tokenLogin(w http.ResponseWriter, r *http.Request) {
 	login := s.deps.MachineLogin
 	account, err := login.VerifyServiceToken(r.Context(), body.Token)
 	if err != nil {
-		if writeTokenLoginRefusal(w, err) {
+		writeTokenLoginRefusal(w, err)
+		if errors.Is(err, oidc.ErrIssuerUnavailable) {
 			giveBackAddress()
 		}
 		return
@@ -103,11 +104,12 @@ func (s *server) tokenLogin(w http.ResponseWriter, r *http.Request) {
 }
 
 // writeTokenLoginRefusal answers a token login's refusal with the code tokenLogin documents, and
-// reports couldNotComplete when it answered 5xx, which decided nothing about the token: 503
+// reports couldNotComplete when it answered 5xx, which decided nothing about the login: 503
 // ISSUER_UNAVAILABLE for a token whose check reached no verdict because the issuer's key set could
 // not be read (refuseIssuerUnavailable), and 500 for a refusal that is none of the documented
-// ones, such as the database being away. tokenLogin gives back what the login spent of its
-// buckets on that report.
+// ones, such as the database being away. tokenLogin gives back both of the login's buckets on
+// that report only once the token has verified. Before then it reads no report: it gives back the
+// address's request for oidc.ErrIssuerUnavailable alone, and any other 5xx keeps it.
 func writeTokenLoginRefusal(w http.ResponseWriter, err error) (couldNotComplete bool) {
 	switch {
 	case errors.Is(err, oidc.ErrIssuerUnavailable):

@@ -209,15 +209,14 @@ func TestATokenLoginTheBrokerCouldNotCompleteSpendsNoAddressBucket(t *testing.T)
 	}
 }
 
-// TestATokenThatDoesNotVerifySpendsItsAddressBucketWhileTheDatabaseIsAway: the give-back a login
-// the broker could not complete earns applies only once its token has verified. A token that does
-// not verify keeps its address's request spent whatever it is answered, even while the database
-// is away and verified logins are refunded, since that bucket is what guards the verifier's
-// fetches of the issuer's keys: a key-fetch or other failure answered 5xx after a failed
-// verification must never refund a forged token's attempt, or a flood of forged tokens would
-// cost the broker a fetch each without limit. Here tokens claiming the daemon's account, signed
-// by a key the issuer never published, are refused 401 until the address's bucket of 2 is empty,
-// then 429.
+// TestATokenThatDoesNotVerifySpendsItsAddressBucketWhileTheDatabaseIsAway: a token the check
+// refuses keeps the address's request it spent, even while the database is away and verified
+// logins the broker could not complete give back both buckets, since that bucket is what guards
+// the verifier's fetches of the issuer's keys. Only a check that reached no verdict, because the
+// issuer's key set could not be read, gives its request back
+// (TestTokenLoginsThroughAnUnreadableKeySetSpendNoAddressRequest); any other failure before the
+// token verified keeps it. Here tokens claiming the daemon's account, signed by a key the issuer
+// never published, are refused 401 until the address's bucket of 2 is empty, then 429.
 func TestATokenThatDoesNotVerifySpendsItsAddressBucketWhileTheDatabaseIsAway(t *testing.T) {
 	ts := newTestServerWith(t, func(d *api.Deps) {
 		d.LauncherLimits = &api.LauncherLimits{
