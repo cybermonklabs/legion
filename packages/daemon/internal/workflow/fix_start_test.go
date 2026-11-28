@@ -69,6 +69,7 @@ func (r *fixRig) latestFix() record.TaskFix {
 // head, the job, how it ended and its page. The implementer's place starts a second run of its
 // step, whose record names the fix's check.
 func TestTheFixStartsInItsOwnCopyWithItsJob(t *testing.T) {
+	t.Parallel()
 	r := startedFix(t, intake.FixJobRead{Name: "unit", URL: fixPage})
 
 	assertPhase(t, r.pool, phase.Reviewing)
@@ -113,6 +114,7 @@ func TestTheFixStartsInItsOwnCopyWithItsJob(t *testing.T) {
 // line of starts that wait for a slot. Its red is the fix's start written as a start of that line
 // (started), which takes the reviewer's owed start out.
 func TestAFixStartAndTheReviewersStartBothStand(t *testing.T) {
+	t.Parallel()
 	r := reviewing(t)
 	if reviewers := roleStartsOf(t, r.pool, "LEGION-208", claim.RoleReviewer); len(reviewers) != 1 {
 		t.Fatalf("the reviewer's starts before the fix = %+v, want the one the move into reviewing queued", reviewers)
@@ -139,6 +141,7 @@ func (r *fixRig) runs() []string {
 // is not over while the fix runs. The control is the tester's run, which the move into reviewing
 // ended.
 func TestTheFixsRunStaysOpenBesideTheReview(t *testing.T) {
+	t.Parallel()
 	r := startedFix(t, intake.FixJobRead{Name: "unit", URL: fixPage})
 	r.fails(fixHead, "k-ci2")
 	assertStrings(t, "the runs", r.runs(), []string{"a/step/1 open", "a/step/2 ended", "a/step/3 open"})
@@ -219,6 +222,7 @@ func (r *fixRig) testerCompletesBeforeItsStates() {
 // start gives the reviewer and the owner told by their starts a second notice, a row at the fix's
 // start.
 func TestTheReviewerIsToldOfTheFix(t *testing.T) {
+	t.Parallel()
 	t.Run("the steps that ran, at the fix's start", func(t *testing.T) {
 		r := startedFix(t, intake.FixJobRead{Name: "unit", URL: fixPage})
 		assertStrings(t, "the fix-started rows", r.fixStartedRows(), []string{
@@ -327,6 +331,7 @@ func TestTheReviewerIsToldOfTheFix(t *testing.T) {
 // run: a job with no address of its page, and a read that failed, with the read's error. Its
 // row keeps what the read answered.
 func TestAFixWhoseJobReadFailedNamesTheHeadAndTheRead(t *testing.T) {
+	t.Parallel()
 	t.Run("a read that failed", func(t *testing.T) {
 		r := startedFix(t, intake.FixJobRead{ReadFailed: "Dispatch answered 503"})
 		if fix := r.latestFix(); fix.State != record.FixRunning || fix.ReadFailed != "Dispatch answered 503" || fix.JobName != "" {
@@ -355,6 +360,7 @@ func TestAFixWhoseJobReadFailedNamesTheHeadAndTheRead(t *testing.T) {
 // A read of the job of a fix that no longer reads it changes nothing: the fix ended before the
 // answer came, so no start is queued, the fix stays as it ended, and nobody is told.
 func TestALateJobReadOfAnEndedFixChangesNothing(t *testing.T) {
+	t.Parallel()
 	r := reviewing(t)
 	r.fails(fixHead, "k-ci")
 	onStored(t, r.pool, r.engine, "LEGION-208", func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
@@ -382,6 +388,7 @@ func TestALateJobReadOfAnEndedFixChangesNothing(t *testing.T) {
 // The line of starts that wait for a slot takes no fix's start: a start of a fix is written
 // beside the phase's own start, never in its place.
 func TestTheStartLineRefusesAFixsStart(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	engine := returnEngine()
 	root := stepRoot(t, pool, phase.Reviewing)

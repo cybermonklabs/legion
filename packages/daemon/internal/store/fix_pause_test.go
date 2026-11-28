@@ -37,6 +37,7 @@ func cancelPauseOf(at time.Time, backstop time.Duration, roles func(phase.Phase,
 // role's backstop as the reviewer's stop arms the reviewer's. The control, kept: a fix that still
 // reads its failed job runs at no entry, and the reviewer's backstop is armed alone.
 func TestAPauseBackstopArmsForTheFix(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name        string
 		state       string

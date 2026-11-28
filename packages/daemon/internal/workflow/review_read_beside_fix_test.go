@@ -87,6 +87,7 @@ func (r *fixRig) fixWay(n int) int {
 // waits, fix 2 reads its job and has not started, so the latest fix ran beside no review, the
 // commit beside the fix is "", and the approval of X is refused at Y.
 func TestAListedReviewOfXDecidesAfterAFailureAtTheFixsHead(t *testing.T) {
+	t.Parallel()
 	// beside is LEGION-208 with its review step open at X beside fix 1, which pushed Y and ended
 	// while the review ran, its way pending, and the listed approval of X, which the read's
 	// judgement takes then.

@@ -221,6 +221,7 @@ var rawSuccess = settledRunsAt(fixHead, 1, []record.AttemptRun{{Name: "k-ci", ID
 // starts no fix, and assigns nothing: only Dispatch's state of the check decides. Its red is a
 // state written from the settlement (reportRuns): the held state then reads yes.
 func TestARawSuccessAuthorizesNothing(t *testing.T) {
+	t.Parallel()
 	t.Run("the held state stands", func(t *testing.T) {
 		r := heldAtTheEnd(t)
 		before := r.heldState("k-ci")
@@ -245,6 +246,7 @@ func sameHeld(a, b record.CheckState) bool {
 // failure starts, or for CI while the read waits). Its red is a state written from the settlement
 // (reportRuns): the held state then reads yes in each case.
 func TestDispatchsStateDecidesAgainstARawSuccess(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		state intake.DispatchCheckState
@@ -273,6 +275,7 @@ func TestDispatchsStateDecidesAgainstARawSuccess(t *testing.T) {
 // one report carrying run 2 alone. Its red is the text compared first (tellChecks): run 2 is then
 // reported to nobody.
 func TestARerunThatFailsAgainIsReportedWithNoStateEvent(t *testing.T) {
+	t.Parallel()
 	rerun := settledRunsAt(fixHead, 2, []record.AttemptRun{{Name: "build", ID: 1}, {Name: "unit", ID: 2}}, "unit")
 	t.Run("run 2 is reported", func(t *testing.T) {
 		r := reviewing(t)
@@ -289,6 +292,7 @@ func TestARerunThatFailsAgainIsReportedWithNoStateEvent(t *testing.T) {
 // main's settlement message kept beside the report (tellChecks): the reviewer then gets two rows of
 // one settlement.
 func TestOneSettlementGivesOneRowToEachReceiver(t *testing.T) {
+	t.Parallel()
 	t.Run("a passing rerun", func(t *testing.T) {
 		r := reviewing(t)
 		r.settles(settledAt(fixHead, 1, "unit"))
@@ -320,6 +324,7 @@ var mixedSettlement = settledRunsAt(fixHead, 1, []record.AttemptRun{{Name: "unit
 // back. Its reds are the settlement dropped while a fix is open, and the report waiting for the
 // fix's job (reportRuns): nobody then gets it.
 func TestAMixedSettlementReachesEachReceiverWhole(t *testing.T) {
+	t.Parallel()
 	whole := []string{"architect [1 2 3]", "implementer [1 2 3]", "reviewer [1 2 3]"}
 	t.Run("beside a running fix", func(t *testing.T) {
 		r := startedFix(t, intake.FixJobRead{Name: "unit", URL: fixPage})
@@ -353,6 +358,7 @@ func TestAMixedSettlementReachesEachReceiverWhole(t *testing.T) {
 // Its red is the runs the record held before the settlement thrown away (reportRuns): the
 // settlement afresh is then reported a second time.
 func TestTheSameRunsAreReportedOnce(t *testing.T) {
+	t.Parallel()
 	afresh := settledRunsAt(fixHead, 2, []record.AttemptRun{{Name: "build", ID: 1}, {Name: "unit", ID: 1}}, "unit")
 	reported := []string{"architect [1 1]", "implementer [1 1]", "reviewer [1 1]"}
 	t.Run("once", func(t *testing.T) {
@@ -376,6 +382,7 @@ func TestTheSameRunsAreReportedOnce(t *testing.T) {
 // red is the guard taken out of tellChecks: the second settlement is then reported to each
 // receiver.
 func TestASettlementOfSkippedRunsAloneIsReportedToNobody(t *testing.T) {
+	t.Parallel()
 	r := reviewing(t)
 	r.settles(settledRunsAt(fixHead, 1, []record.AttemptRun{wordedRun("build", 1, "success"), wordedRun("pr-title", 2, "success")}))
 	assertStrings(t, "the reports of the first settlement", r.reportedRuns(), []string{"architect [1 2]", "implementer [1 2]", "reviewer [1 2]"})
@@ -499,6 +506,7 @@ var acceptedChangeCases = []struct {
 // engine, each event of that table gives the reviewer one prompt where it is a change and none
 // where it is not.
 func TestOnlyAnAcceptedChangeOfStatePrompts(t *testing.T) {
+	t.Parallel()
 	type rule func(written, held bool, before, after record.CheckState) bool
 	misses := func(change rule) []string {
 		var missed []string
@@ -558,6 +566,7 @@ func TestOnlyAnAcceptedChangeOfStatePrompts(t *testing.T) {
 // the reviewer. Its red is the head fence taken out of promptReaders: the former head's state then
 // prompts the reviewer.
 func TestAStateAtAFormerHeadPromptsNobody(t *testing.T) {
+	t.Parallel()
 	t.Run("nobody at a former head", func(t *testing.T) {
 		r := reviewing(t)
 		r.at(formerHead, ciPassing("k-ci"))
@@ -573,6 +582,7 @@ func TestAStateAtAFormerHeadPromptsNobody(t *testing.T) {
 // settlement only (reportRuns, promptReaders): the prompt then goes to the implementer and the
 // reviewer misses it.
 func TestAStepThatStartsBetweenTheSourcesMissesNothing(t *testing.T) {
+	t.Parallel()
 	between := func(t *testing.T) *fixRig {
 		r := newFixRig(t, returnEngine(), []string{"implementer", "reviewer"})
 		r.settles(settledAt(fixHead, 1))
@@ -593,6 +603,7 @@ func TestAStepThatStartsBetweenTheSourcesMissesNothing(t *testing.T) {
 // decides. Its red is the readers chosen as the report's receivers (ciReaders): the retro's
 // implementer is then prompted.
 func TestAnEndHoldPromptsNoRetroThatWasNeverMade(t *testing.T) {
+	t.Parallel()
 	absent := inCI(stateOf("k-ci", "no", reasonNoResult, "ci"), "absent")
 	t.Run("nobody is prompted", func(t *testing.T) {
 		r := heldAtTheEnd(t)
@@ -607,6 +618,7 @@ func TestAnEndHoldPromptsNoRetroThatWasNeverMade(t *testing.T) {
 // with an implementation step and on one with none. Its red is a fix started in merging
 // (fixFailure): the same failure then opens a fix.
 func TestAFailureAtTheMergeReachesTheMergerAndStartsNoFix(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		words []string
@@ -632,6 +644,7 @@ func TestAFailureAtTheMergeReachesTheMergerAndStartsNoFix(t *testing.T) {
 // names its work. Its red is the implementer told in merging too (ciReceivers): the implementer then
 // gets a report there.
 func TestTheReportGoesToMainsReceivers(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		rig  func(t *testing.T) *fixRig
@@ -739,6 +752,7 @@ var actsNextCases = []actsNext{
 // with the act read from a hold for the fix alone the fix's own row and the rows beside the hold
 // from the review name end-hold-fix; and with no tested head read the row names none.
 func TestASettlementWhileLegionActsNextNamesItsActAndNoOther(t *testing.T) {
+	t.Parallel()
 	settle := func(r *fixRig, fixesCI bool) {
 		if !fixesCI {
 			r.releaseBefore()
@@ -774,6 +788,7 @@ func TestASettlementWhileLegionActsNextNamesItsActAndNoOther(t *testing.T) {
 // holding each check's state and the head's set. Its red is the join taken out of promptReaders:
 // they then give ten.
 func TestTenChecksOfOneRunGiveOneWaitingPrompt(t *testing.T) {
+	t.Parallel()
 	checks := make([]string, 10)
 	for i := range checks {
 		checks[i] = fmt.Sprintf("k-ci-%d", i)
@@ -801,6 +816,7 @@ func TestTenChecksOfOneRunGiveOneWaitingPrompt(t *testing.T) {
 // wake then stands and the tester gets no report naming testing-move, since main tells no role this
 // settlement woke.
 func TestTheSettlementWakeNamesWhatLegionDoesNext(t *testing.T) {
+	t.Parallel()
 	woken := func(t *testing.T) *fixRig {
 		r := newFixRig(t, returnEngine(), []string{"implementer", "tester", "reviewer"}, TriggerImplementationReady)
 		r.releaseBefore()
@@ -828,6 +844,7 @@ func TestTheSettlementWakeNamesWhatLegionDoesNext(t *testing.T) {
 // owner reads only as the reader of its own acceptance. The control: the same issue in accepting
 // has the owner as its one reader, of the acceptance, with no entry.
 func TestAnIssueAtAdmittedHasNoReaderOfItsCINews(t *testing.T) {
+	t.Parallel()
 	readersAt := func(t *testing.T, at phase.Phase) []string {
 		t.Helper()
 		pool := migratedPool(t)

@@ -109,6 +109,7 @@ func (r *fixRig) fixEnds(end string) {
 // for its fix at its end, and the fix's end returns it from there to the step after the fix, the
 // tester, at the new head. One return, under retro-testing.
 func TestRow1ApprovalWhileTheFixRunsWithNewCommits(t *testing.T) {
+	t.Parallel()
 	r := fixAtTheEnd(t, returnEngine())
 	r.fixEnds(headTwo)
 	r.assertWay(2, phase.Testing, claim.RoleTester, headTwo, 1, retroTesting)
@@ -120,6 +121,7 @@ func TestRow1ApprovalWhileTheFixRunsWithNewCommits(t *testing.T) {
 // arrives, and that synchronize returns nothing more and starts no step. Its red is the head read
 // from the record (afterFix): the tester then starts at X.
 func TestAFixCompletionBeforeItsSynchronizeMovesTheNextStepToItsEnd(t *testing.T) {
+	t.Parallel()
 	r := fixAtTheEnd(t, returnEngine())
 	if result := r.apply("fix-done", fixCompletion(headTwo)); result.Refusal != nil {
 		t.Fatalf("the fix's completion was refused: %+v", result.Refusal)
@@ -143,6 +145,7 @@ func TestAFixCompletionBeforeItsSynchronizeMovesTheNextStepToItsEnd(t *testing.T
 // record holds taken wherever it moved from the fix's start (afterFix): the tester then started at
 // P without the fix's commits, and its start carried the move, so no later start brought them.
 func TestAPushWhileTheFixRunsLeavesTheNextStepAtTheFixsEnd(t *testing.T) {
+	t.Parallel()
 	r := newFixRig(t, returnEngine(), []string{"implementer", "tester", "reviewer"}, TriggerImplementationReady, TriggerTesterPassed)
 	r.fails(fixHead, "k-ci")
 	r.readJob(intake.FixJobRead{Name: "unit", URL: fixPage})
@@ -164,6 +167,7 @@ func TestAPushWhileTheFixRunsLeavesTheNextStepAtTheFixsEnd(t *testing.T) {
 // E, and the reviewer approves P: way 2 starts the tester with its copy moved to P. Its control is
 // the fix's end taken whatever the record's moves say: the tester then started at E, without P.
 func TestAHeadPushedOverTheFixsEndIsWhereTheNextStepStarts(t *testing.T) {
+	t.Parallel()
 	r := besideTheFix(t)
 	r.fixPushes(headTwo)
 	if result := r.apply("fix-done", fixCompletion(headTwo)); result.Refusal != nil {
@@ -197,6 +201,7 @@ func TestAHeadPushedOverTheFixsEndIsWhereTheNextStepStarts(t *testing.T) {
 // starts. No return. The control, kept: the same fix ending at another commit returns the task
 // once, which the subtest asserts.
 func TestRow2ApprovalWhileTheFixRunsWithNoCommit(t *testing.T) {
+	t.Parallel()
 	r := fixAtTheEnd(t, returnEngine())
 	r.fixEnds(fixHead)
 
@@ -237,6 +242,7 @@ func TestRow2ApprovalWhileTheFixRunsWithNoCommit(t *testing.T) {
 // for CI at the new head, where Dispatch has published nothing yet. Its red is the way's write
 // taken out of afterFix: the tester's pass then returns the task a second time.
 func TestRow1RunPastItsReturn(t *testing.T) {
+	t.Parallel()
 	r := fixAtTheEnd(t, returnEngine())
 	r.fixEnds(headTwo)
 	r.move(TriggerTesterPassed, "", record.PhaseRow{})
@@ -258,6 +264,7 @@ func TestRow1RunPastItsReturn(t *testing.T) {
 // Row 3: changes while the fix runs, and the fix made new commits: the fix got the report, so the
 // steps after it run again at the new head. One return.
 func TestRow3ChangesWhileTheFixRunsWithNewCommits(t *testing.T) {
+	t.Parallel()
 	r := fixAfterReview(t, returnEngine(), TriggerReviewRejected, false, headTwo)
 	r.assertWay(2, phase.Testing, claim.RoleTester, headTwo, 1, reviewingTesting)
 }
@@ -265,6 +272,7 @@ func TestRow3ChangesWhileTheFixRunsWithNewCommits(t *testing.T) {
 // Row 4: changes while the fix runs, and the fix made no commit: the fix got the report, so the
 // steps after it run again at X. One return.
 func TestRow4ChangesWhileTheFixRunsWithNoCommit(t *testing.T) {
+	t.Parallel()
 	r := fixAfterReview(t, returnEngine(), TriggerReviewRejected, false, fixHead)
 	r.assertWay(2, phase.Testing, claim.RoleTester, fixHead, 1, reviewingTesting)
 }
@@ -272,6 +280,7 @@ func TestRow4ChangesWhileTheFixRunsWithNoCommit(t *testing.T) {
 // Row 5: an approval after the fix ended with new commits: no step starts at X, and once the
 // review ended the steps after the fix run again at the new head. One return.
 func TestRow5ApprovalAfterTheFixEndedWithNewCommits(t *testing.T) {
+	t.Parallel()
 	r := fixAfterReview(t, returnEngine(), TriggerReviewApproved, true, headTwo)
 	r.assertWay(2, phase.Testing, claim.RoleTester, headTwo, 1, reviewingTesting)
 }
@@ -279,6 +288,7 @@ func TestRow5ApprovalAfterTheFixEndedWithNewCommits(t *testing.T) {
 // Row 6: changes after the fix ended with new commits: a return of the review's own, to the
 // implementation step with the report, at the new head. One return.
 func TestRow6ChangesAfterTheFixEndedWithNewCommits(t *testing.T) {
+	t.Parallel()
 	r := fixAfterReview(t, returnEngine(), TriggerReviewRejected, true, headTwo)
 	r.assertWay(1, phase.Implementing, claim.RoleImplementer, headTwo, 1, reviewingImplementing)
 	if counts := r.counts(); counts.Rounds != 1 {
@@ -289,6 +299,7 @@ func TestRow6ChangesAfterTheFixEndedWithNewCommits(t *testing.T) {
 // Row 7: an approval after the fix ended with no commit: the review keeps its pass, and the task
 // goes on to its end at X. No return.
 func TestRow7ApprovalAfterTheFixEndedWithNoCommit(t *testing.T) {
+	t.Parallel()
 	r := fixAfterReview(t, returnEngine(), TriggerReviewApproved, true, fixHead)
 	if fix := r.latestFix(); fix.Way != 3 {
 		t.Fatalf("the fix took way %d, want 3: %+v", fix.Way, fix)
@@ -304,6 +315,7 @@ func TestRow7ApprovalAfterTheFixEndedWithNoCommit(t *testing.T) {
 // Row 8: changes after the fix ended with no commit: a return of the review's own, at X. One
 // return.
 func TestRow8ChangesAfterTheFixEndedWithNoCommit(t *testing.T) {
+	t.Parallel()
 	r := fixAfterReview(t, returnEngine(), TriggerReviewRejected, true, fixHead)
 	r.assertWay(1, phase.Implementing, claim.RoleImplementer, fixHead, 1, reviewingImplementing)
 }
@@ -312,6 +324,7 @@ func TestRow8ChangesAfterTheFixEndedWithNoCommit(t *testing.T) {
 // reviewer starts again at its own place, a second run of its step, at the new head for row 3 and
 // at X for row 4: one return, counted under implementing-reviewing, and the review's one round.
 func TestRows3And4ForAnImplementerReviewerTask(t *testing.T) {
+	t.Parallel()
 	for _, end := range []string{headTwo, fixHead} {
 		t.Run("the fix ends at "+end[:4], func(t *testing.T) {
 			r := newFixRig(t, returnEngine(), []string{"implementer", "reviewer"}, TriggerImplementationReady)
@@ -337,6 +350,7 @@ func TestRows3And4ForAnImplementerReviewerTask(t *testing.T) {
 // while the review runs, and once the review ended the tester starts a second time, at the new
 // head.
 func TestATesterThatPassedBesideTheFixRunsAgainAfterIt(t *testing.T) {
+	t.Parallel()
 	r := newFixRig(t, returnEngine(), []string{"implementer", "tester", "reviewer"}, TriggerImplementationReady)
 	r.fails(fixHead, "k-ci")
 	r.readJob(intake.FixJobRead{Name: "unit", URL: fixPage})
@@ -380,6 +394,7 @@ func (r *fixRig) firings(hook string) []string {
 // return from a hold for the fix at the task's end, the return to the step after the fix. The
 // control, kept: the same hook on a way-3 end, which is no return, does not fire.
 func TestAHookFiresOnAFixsReturn(t *testing.T) {
+	t.Parallel()
 	r := fixAfterReview(t, hookEngine(), TriggerReviewRejected, false, headTwo)
 	assertStrings(t, "the hook's firings", r.firings(everyReturn.Name), []string{reviewingTesting})
 
@@ -399,6 +414,7 @@ func TestAHookFiresOnAFixsReturn(t *testing.T) {
 // no second return. Its red is the way's write taken out of afterFix: row 3 then returns the task
 // a second time at the tester's next end.
 func TestAWayIsTakenOnce(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		trigger TriggerKind

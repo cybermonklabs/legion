@@ -21,6 +21,7 @@ import (
 // one, and the row reads the clone afterwards: no directory of either, no registered workspace of
 // the copy's name, and no git worktree of the clone's.
 func TestRemoveTakesTheFixsCopyWithTheWorkspace(t *testing.T) {
+	t.Parallel()
 	run := newLocalRunner(t)
 	workspace, err := Provision(context.Background(), run, provisionRequest(t))
 	if err != nil {

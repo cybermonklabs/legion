@@ -93,6 +93,7 @@ func (r *fixRig) assertRunEnded(place int, starts int64, result StepResult, retu
 // retro's run is written, and no phase-finished of the review is sent; the way the fix takes then
 // returns the task to the tester at the new head.
 func TestAnApprovalAfterTheFixEndedStartsNoRetroBeforeTheWay(t *testing.T) {
+	t.Parallel()
 	r := startedFix(t, intake.FixJobRead{Name: "unit", URL: fixPage})
 	r.pushed(headTwo)
 	r.apply("fix-done", fixCompletion(headTwo))
@@ -121,6 +122,7 @@ func TestAnApprovalAfterTheFixEndedStartsNoRetroBeforeTheWay(t *testing.T) {
 // A step that passes beside the fix moves the task on as it does today: the tester's pass starts
 // the review, and the fix runs on.
 func TestAnApprovalBesideTheFixStartsTheNextStep(t *testing.T) {
+	t.Parallel()
 	r := newFixRig(t, returnEngine(), []string{"implementer", "tester", "reviewer"}, TriggerImplementationReady)
 	r.fails(fixHead, "k-ci")
 	r.readJob(intake.FixJobRead{Name: "unit", URL: fixPage})
@@ -144,6 +146,7 @@ func TestAnApprovalBesideTheFixStartsTheNextStep(t *testing.T) {
 // counts it. The control, kept: the same request after the fix ended returns the task at once,
 // counting its round and its return.
 func TestAChangesRequestBesideTheFixGoesToItAndCountsItsRound(t *testing.T) {
+	t.Parallel()
 	engine := returnEngine()
 	engine.cfg.ReviewRoundCap = 1
 	r := newFixRig(t, engine, []string{"implementer", "tester", "reviewer"}, TriggerImplementationReady, TriggerTesterPassed)
@@ -206,6 +209,7 @@ func (r *fixRig) stepReports() []string {
 // keeps the step the task returns to, the task is held for its fix from reviewing, no planner
 // starts, and no return is counted yet.
 func TestAReturnToThePlannerWaitsForTheFix(t *testing.T) {
+	t.Parallel()
 	r := planningFix(t)
 
 	r.move(TriggerBackward, phase.Planning, reviewReport("the plan is wrong"))
@@ -226,6 +230,7 @@ func TestAReturnToThePlannerWaitsForTheFix(t *testing.T) {
 // A review that returns the task to the tester while the fix runs waits for the fix: the fix keeps
 // the step, the task is held for its fix, and no tester starts.
 func TestAReturnToTheTesterWaitsForTheFix(t *testing.T) {
+	t.Parallel()
 	r := startedFix(t, intake.FixJobRead{Name: "unit", URL: fixPage})
 
 	r.move(TriggerBackward, phase.Testing, reviewReport("test the widget again"))
@@ -245,6 +250,7 @@ func TestAReturnToTheTesterWaitsForTheFix(t *testing.T) {
 // The hold for the fix stops no claim: it writes no suspend and no stop of a step, and the fix
 // runs on, named by the issue's record.
 func TestTheHoldForTheFixStopsNoClaim(t *testing.T) {
+	t.Parallel()
 	r := startedFix(t, intake.FixJobRead{Name: "unit", URL: fixPage})
 
 	r.move(TriggerReviewRejected, "", reviewReport("the widget renders twice"))

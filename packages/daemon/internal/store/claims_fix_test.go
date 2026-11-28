@@ -92,6 +92,7 @@ func adoptionAfterARestart(t *testing.T, store *Store) runtime.Adoption {
 // their defaults, as a write that names none of them leaves them: it reads back with no fix, and
 // the restarted send names none, which is the copy a restart would lose.
 func TestAFixDeliveryKeepsItsCopyThroughARead(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	t.Run("the read delivery holds the fix, and the restarted send adopts its copy", func(t *testing.T) {
 		store := migratedStore(t)

@@ -53,6 +53,7 @@ func queueKind(store *Store, kind, issue string) error {
 // named no kind added since: on such a database the migration failed with SQLSTATE 23514 on the
 // waiting row, and the daemon could not start.
 func TestTheFixMigrationKeepsEveryKindAnotherMigrationAdded(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	store := emptyStore(t)
 	migrateThrough(t, store, fixBesideStepsVersion-1)

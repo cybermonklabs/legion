@@ -37,6 +37,7 @@ func (r *fixRig) moveToOf(role claim.Role) string {
 // it no more: a move then could take it back from a commit pushed since. The controls, kept: a fix
 // that made no commits, and a task that had no fix, move nothing at the restart.
 func TestTheFirstStartAfterAFixWithCommitsMovesTheCopy(t *testing.T) {
+	t.Parallel()
 	r := startedFix(t, intake.FixJobRead{Name: "unit", URL: fixPage})
 	tickingClock(r.engine)
 	r.pushed(headTwo)
@@ -79,6 +80,7 @@ func TestTheFirstStartAfterAFixWithCommitsMovesTheCopy(t *testing.T) {
 // retro starts with its copy moved there. The control, kept: the same fix ending at the head it
 // started at moves nothing.
 func TestTheRetroAfterAFixAtTheEndMovesTheCopy(t *testing.T) {
+	t.Parallel()
 	retroAfterFix := func(t *testing.T, end string) record.SuperviseRequest {
 		t.Helper()
 		r := newFixRig(t, returnEngine(), []string{"implementer"})
@@ -115,6 +117,7 @@ func TestTheRetroAfterAFixAtTheEndMovesTheCopy(t *testing.T) {
 // the retro starts with its copy moved to P. Its red is the fix's end taken whatever the record's
 // moves say (copyMoveAfterFix): the retro then started at Y, without P.
 func TestTheRetroAfterAPushOverTheFixsEndStartsAtThatPush(t *testing.T) {
+	t.Parallel()
 	r := newFixRig(t, returnEngine(), []string{"implementer"})
 	tickingClock(r.engine)
 	r.at(fixHead, jobRunning("k-ci"))
@@ -142,6 +145,7 @@ func TestTheRetroAfterAPushOverTheFixsEndStartsAtThatPush(t *testing.T) {
 // P the retro starts with its copy moved to E, which holds both. Its red is copyMoveAfterFix taking
 // the record's head whatever its moves say: the retro then started at P, without the fix's commits.
 func TestTheRetroAfterAPushWhileTheFixRunsStartsAtTheFixsEnd(t *testing.T) {
+	t.Parallel()
 	r := newFixRig(t, returnEngine(), []string{"implementer"})
 	tickingClock(r.engine)
 	r.at(fixHead, jobRunning("k-ci"))

@@ -58,6 +58,7 @@ func assertLacks(t *testing.T, what, task string, facts ...string) {
 // page, and each other check whose failure the fix holds. The control: the implementer's first
 // task, of the same step with no fix, names neither the fix's directory nor a check.
 func TestTheFixTextNamesItsCopyAndItsFailures(t *testing.T) {
+	t.Parallel()
 	r := newFixRig(t, withWorkspace(returnEngine()), []string{"implementer", "tester", "reviewer"})
 	assertLacks(t, "the implementer's first task", r.lastStart(claim.RoleImplementer), fixWorkspace+"-fix", "k-ci")
 	move(t, r.pool, r.engine, "LEGION-208", TriggerImplementationReady, "", record.PhaseRow{})
@@ -76,6 +77,7 @@ func TestTheFixTextNamesItsCopyAndItsFailures(t *testing.T) {
 // head, and its start gives each to the implementer (ci_failures). The control: the same start
 // with no failure at the head names no check.
 func TestAnImplementationStepsTaskTextNamesTheFailedChecks(t *testing.T) {
+	t.Parallel()
 	t.Run("the failures held at its start", func(t *testing.T) {
 		r := newFixRig(t, returnEngine(), []string{"planner", "implementer", "reviewer"})
 		r.fails(fixHead, "k-ci", "k-ci2")
@@ -95,6 +97,7 @@ func TestAnImplementationStepsTaskTextNamesTheFailedChecks(t *testing.T) {
 // A step that starts while a fix of its task reads its job or runs names the fix's check and
 // head. The control: the same step's start with no fix names neither.
 func TestAStepThatStartsBesideAFixTaskTextNamesTheFix(t *testing.T) {
+	t.Parallel()
 	t.Run("a fix reading its job", func(t *testing.T) {
 		r := newFixRig(t, returnEngine(), []string{"implementer", "tester", "reviewer"}, TriggerImplementationReady)
 		r.fails(fixHead, "k-ci")
@@ -126,6 +129,7 @@ func (r *fixRig) recordsPush(role claim.Role, head string) {
 // that branch, then that head. The reviewer, which creates no commit, holds the fix and no branch.
 // The control: the same starts with no fix hold none of it.
 func TestEachStartBesideAFixHoldsItsFixAndItsBranch(t *testing.T) {
+	t.Parallel()
 	const pushed = "2222222222222222222222222222222222222222"
 	t.Run("beside fix 1", func(t *testing.T) {
 		r := startedFix(t, intake.FixJobRead{Name: "unit", URL: fixPage})

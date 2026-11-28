@@ -18,6 +18,7 @@ import (
 // lets the boundary act: the reads tell a row that waits for a role of the pod from one that does
 // not.
 func TestAPendingFixJobReadKeepsThePod(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name     string
 		attempts int

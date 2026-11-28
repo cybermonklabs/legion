@@ -54,6 +54,7 @@ func (r *fixRig) assertWayDropped(result, endHead string) {
 // step starts. The control, kept: the stop of a task with no fix sends the one step_stop of its
 // running step, as the base does.
 func TestAStopEndsTheFixAndTheReview(t *testing.T) {
+	t.Parallel()
 	r := startedFix(t, intake.FixJobRead{Name: "unit", URL: fixPage})
 
 	r.stop()
@@ -81,6 +82,7 @@ func TestAStopEndsTheFixAndTheReview(t *testing.T) {
 // and was stopped, and the restarted implementer's end makes its row's move, to the tester, which
 // starts once more.
 func TestARestartAfterAStopBesideAReviewMovesOn(t *testing.T) {
+	t.Parallel()
 	r := startedFix(t, intake.FixJobRead{Name: "unit", URL: fixPage})
 	r.pushed(headTwo)
 	r.stop()
@@ -101,6 +103,7 @@ func TestARestartAfterAStopBesideAReviewMovesOn(t *testing.T) {
 // TestAStopWhileTheFixReadsItsJob share one red: the way's mark written only for a running fix
 // (dropFixWay), which leaves an ended fix and a fix that reads its job unmarked.
 func TestAStopAfterTheFixEndedBesideAReviewTakesNoWay(t *testing.T) {
+	t.Parallel()
 	r := startedFix(t, intake.FixJobRead{Name: "unit", URL: fixPage})
 	r.pushed(headTwo)
 	r.apply("fix-done", fixCompletion(headTwo))
@@ -120,6 +123,7 @@ func TestAStopAfterTheFixEndedBesideAReviewTakesNoWay(t *testing.T) {
 // ran, its way pending; after the stop and a todo the task walks on from its first step, and no
 // return is counted for the fix's report.
 func TestAStopDropsAStoredReturnToThePlanner(t *testing.T) {
+	t.Parallel()
 	r := planningFix(t)
 	r.apply("fix-back", fixMoveBack(phase.Planning))
 	r.stop()
@@ -141,6 +145,7 @@ func TestAStopDropsAStoredReturnToThePlanner(t *testing.T) {
 // changes nothing and starts no implementer; after a todo, a failure at a new head starts a new
 // fix, which no open fix refuses.
 func TestAStopWhileTheFixReadsItsJob(t *testing.T) {
+	t.Parallel()
 	r := reviewing(t)
 	r.fails(fixHead, "k-ci")
 	r.stop()
@@ -164,6 +169,7 @@ func TestAStopWhileTheFixReadsItsJob(t *testing.T) {
 
 // An issue that leaves the workflow ends its fix: the fix ends stopped and takes no way.
 func TestAnIssueThatLeavesEndsItsFix(t *testing.T) {
+	t.Parallel()
 	r := startedFix(t, intake.FixJobRead{Name: "unit", URL: fixPage})
 	parked := personsTodo("LEGION-208")
 	parked.Status = "backlog"
@@ -190,6 +196,7 @@ func (r *fixRig) workerDied() []string {
 // failing while the issue is in implementing holds nothing and is told as a role that does not
 // work the phase, as the base does.
 func TestAFailedFixClaimEndsTheFixAndTellsTheOwner(t *testing.T) {
+	t.Parallel()
 	r := startedFix(t, intake.FixJobRead{Name: "unit", URL: fixPage})
 	r.pushed(headTwo)
 
@@ -217,6 +224,7 @@ func TestAFailedFixClaimEndsTheFixAndTellsTheOwner(t *testing.T) {
 // way. No failure of the earlier generation carries into the next one, whose rule judges the head
 // again.
 func TestANewGenerationEndsTheOldFixAndJudgesTheHeadAgain(t *testing.T) {
+	t.Parallel()
 	r := startedFix(t, intake.FixJobRead{Name: "unit", URL: fixPage})
 
 	onStored(t, r.pool, r.engine, "LEGION-208", func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
@@ -239,6 +247,7 @@ func TestANewGenerationEndsTheOldFixAndJudgesTheHeadAgain(t *testing.T) {
 // ends the fix stopped, taking no way, so no return is counted and no hook fires, and the task
 // is held from the retro for its stop.
 func TestAStopAtAnEndHoldForAFixCountsNoReturn(t *testing.T) {
+	t.Parallel()
 	r := newFixRig(t, hookEngine(), []string{"implementer", "tester", "reviewer"}, TriggerImplementationReady, TriggerTesterPassed)
 	r.fails(fixHead, "k-ci")
 	r.readJob(intake.FixJobRead{Name: "unit", URL: fixPage})
@@ -263,6 +272,7 @@ func TestAStopAtAnEndHoldForAFixCountsNoReturn(t *testing.T) {
 // task to its end, where the check still fails at the head: no second fix starts for it, the task
 // is held for its CI, and the owner's move back starts the implementer again, one return.
 func TestAFailedFixClaimLeavesTheEndToTheOwnersMoveBack(t *testing.T) {
+	t.Parallel()
 	r := besideTheFix(t)
 	r.apply("fix-claim-failed", intake.ClaimFailed{Issue: "LEGION-208", Role: claim.RoleImplementer, Reason: "the process died"})
 

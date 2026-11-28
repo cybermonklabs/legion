@@ -44,6 +44,7 @@ func (r *fixRig) applyTaken(id string, fact intake.Fact) {
 // fails here, and the first row is asserted to be the only one before the re-add, so a test that
 // read no row reports UNKNOWN.
 func TestADeletionOfARemovedTaskNamesTheNewestFixItHeld(t *testing.T) {
+	t.Parallel()
 	r := startedFix(t, intake.FixJobRead{Name: "unit", URL: fixPage})
 	r.stop()
 	other := givenTask(t, "Build the other widget.", "implementer", "reviewer")

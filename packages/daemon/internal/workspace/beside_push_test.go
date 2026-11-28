@@ -174,6 +174,7 @@ func besideBranchFiles(t *testing.T, origin, branch string) []string {
 // after which origin's branch holds both steps' files. Every assertion reads files, never commit
 // ids.
 func TestAStepBesideAFixPushesItsBranchAgainFromAReplacementPod(t *testing.T) {
+	t.Parallel()
 	jj := fixturegit.CompiledJJ(t)
 	branch, err := claim.BesideBranch(besideIssue, 1, "a", 1, claim.RoleTester)
 	if err != nil {

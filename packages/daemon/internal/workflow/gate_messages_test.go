@@ -114,6 +114,7 @@ func TestAnOpeningGoesAsNewsToAnOwedReviewerAndAsTheMessageWithTheClauseToAnUnow
 // and the reviewer's news carries the reviewer's opening as before. The control, kept: the same
 // member with no fix tells the reviewer and the architect alone.
 func TestAGateMoveReachesTheFixBesideTheReview(t *testing.T) {
+	t.Parallel()
 	for _, fixRuns := range []bool{true, false} {
 		name := "a fix runs beside the review"
 		if !fixRuns {

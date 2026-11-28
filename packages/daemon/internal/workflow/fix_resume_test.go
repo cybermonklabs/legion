@@ -93,6 +93,7 @@ func (r *fixRig) assertFixResumed(start record.SuperviseRequest, entry int64) {
 // behind the entry its row names is sent that entry; one level with it is sent the stored task as
 // its resume. The control, kept: once the fix ended, the same boot resumes the reviewer alone.
 func TestABootResumesTheFixBesideTheReview(t *testing.T) {
+	t.Parallel()
 	t.Run("a claim behind its entry is sent the fix's entry", func(t *testing.T) {
 		r := startedFix(t, intake.FixJobRead{Name: "unit", URL: fixPage})
 		entry := r.latestFix().Entry
@@ -137,6 +138,7 @@ func TestABootResumesTheFixBesideTheReview(t *testing.T) {
 // A fix that still reads its failed job has raised no entry, so the boot resumes the reviewer
 // alone: no path resumes such a fix.
 func TestABootWhileTheFixReadsItsJobResumesTheReviewerAlone(t *testing.T) {
+	t.Parallel()
 	r := reviewing(t)
 	r.fails(fixHead, "k-ci")
 	assertStrings(t, "the fixes", r.fixes(), []string{fixOf(1, "reading", "k-ci")})
@@ -182,6 +184,7 @@ func (r *fixRig) settledWakes() []string {
 // control, kept: on a task that takes no fix the same settlement wakes the worker of the issue's
 // phase, the reviewer, as main wakes it.
 func TestACISettlementWakesTheFixAndTheReviewer(t *testing.T) {
+	t.Parallel()
 	settle := func(r *fixRig) {
 		r.engine.cfg.Pods = wakePods(t, r.pool)
 		r.releasedBesideTheFix(claim.RoleReviewer)
@@ -244,6 +247,7 @@ func (r *fixRig) silence() {
 // its architect is told. The control, kept: once the fix ended, the implementer works no open
 // phase, and its silence is passed over.
 func TestASilenceTickRemindsTheFix(t *testing.T) {
+	t.Parallel()
 	t.Run("the fix's implementer is reminded", func(t *testing.T) {
 		r := startedFix(t, intake.FixJobRead{Name: "unit", URL: fixPage})
 		r.silentImplementer()

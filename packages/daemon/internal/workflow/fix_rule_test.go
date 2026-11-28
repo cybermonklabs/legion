@@ -160,6 +160,7 @@ func assertToldOnceNaming(t *testing.T, what string, messages []string, facts ..
 // to the implementer yet: the fix's task tells it. Its red is the rule taken out of the tail of
 // every fact (applyAndFix): the same failure then starts nothing.
 func TestAFailureWhileTheReviewRunsStartsAFix(t *testing.T) {
+	t.Parallel()
 	r := reviewing(t)
 	r.fails(fixHead, "k-ci")
 	assertPhase(t, r.pool, phase.Reviewing)
@@ -181,6 +182,7 @@ func TestAFailureWhileTheReviewRunsStartsAFix(t *testing.T) {
 // the failed CI job told to a task that takes a fix as to any other (tellCIFailure), which gives
 // the implementer that message beside the fix.
 func TestAFixesCITaskGetsOneRepairAssignmentInBothOrders(t *testing.T) {
+	t.Parallel()
 	settle := func(r *fixRig) { applyRefusingNothing(r.t, r.pool, r.engine, settledAt(fixHead, 1, "unit")) }
 	fail := func(r *fixRig) { r.fails(fixHead, "k-ci") }
 	for _, order := range []struct {
@@ -214,6 +216,7 @@ func TestAFixesCITaskGetsOneRepairAssignmentInBothOrders(t *testing.T) {
 // step, and those take a fix: a failure while its review runs starts one, at the implementer's
 // place.
 func TestAnIssueOnTheDefaultStepsGetsAFix(t *testing.T) {
+	t.Parallel()
 	r := newFixRig(t, engineRunningByDefault(t, "implementer", "reviewer"), nil, TriggerImplementationReady)
 	assertPhase(t, r.pool, phase.Reviewing)
 	r.fails(fixHead, "k-ci")
@@ -228,6 +231,7 @@ func TestAnIssueOnTheDefaultStepsGetsAFix(t *testing.T) {
 // the head and how its job ended, and no role message of it; no fix starts. The same failure in a
 // later event assigns nothing more, since its row says the implementer was given it.
 func TestAFailureWhileTheImplementerRunsGoesToIt(t *testing.T) {
+	t.Parallel()
 	r := newFixRig(t, returnEngine(), []string{"implementer", "tester", "reviewer"})
 	assertPhase(t, r.pool, phase.Implementing)
 	r.fails(fixHead, "k-ci")
@@ -245,6 +249,7 @@ func TestAFailureWhileTheImplementerRunsGoesToIt(t *testing.T) {
 // publishing states at a former head, and the fix is of the task's head alone. The control: the
 // same failure at the head starts a fix.
 func TestAFailureAtAFormerHeadStartsNothing(t *testing.T) {
+	t.Parallel()
 	r := reviewing(t)
 	r.fails(formerHead, "k-ci")
 	assertStrings(t, "the fixes after a failure at a former head", r.fixes(), nil)
@@ -261,6 +266,7 @@ func TestAFailureAtAFormerHeadStartsNothing(t *testing.T) {
 // holding both: their states are written to the store before any fact's rule reads them, and the
 // next fact's rule finds both.
 func TestASecondFailureAtTheHeadJoinsTheFixThatIsStarting(t *testing.T) {
+	t.Parallel()
 	t.Run("in a later event", func(t *testing.T) {
 		r := reviewing(t)
 		r.fails(fixHead, "k-ci")
@@ -323,6 +329,7 @@ func runningAtTheEnd(t *testing.T) *fixRig {
 // fix rule (fixFailure): the end's branch then starts a second fix, which the store refuses
 // (record.ErrFixOpen), and the fact fails.
 func TestASecondFailureAtTheEndJoinsTheRunningFix(t *testing.T) {
+	t.Parallel()
 	r := runningAtTheEnd(t)
 
 	r.fails(fixHead, "k-ci2")
@@ -340,6 +347,7 @@ func TestASecondFailureAtTheEndJoinsTheRunningFix(t *testing.T) {
 // there in two events, its owner is told once, by one ci-failed notice naming the check and the
 // head, and the failure is the owner's.
 func TestATaskWithNoImplementationStepTellsItsOwnerOnce(t *testing.T) {
+	t.Parallel()
 	r := newFixRig(t, returnEngine(), []string{"tester", "reviewer"}, TriggerTesterPassed)
 	r.ciRunsAtTheEnd()
 	r.approves()
@@ -381,6 +389,7 @@ func keptByTheImplementer(t *testing.T, fixesCI bool) *fixRig {
 // fix, reaches its end with the check failing at the head, and in the same fact a fix starts for
 // it and the failure's row takes its number, the hold for CI becoming the hold for the fix.
 func TestAFailureTheImplementerKeptStartsAFixAtTheEnd(t *testing.T) {
+	t.Parallel()
 	r := keptByTheImplementer(t, true)
 
 	assertStrings(t, "the fixes", r.fixes(), []string{fixOf(1, "reading", "k-ci")})
@@ -394,6 +403,7 @@ func TestAFailureTheImplementerKeptStartsAFixAtTheEnd(t *testing.T) {
 // The twin task, which takes no fix, with the same row of the implementer's: at its end no fix
 // starts, and its owner is told once.
 func TestAFailureTheImplementerKeptTellsTheOwnerWithoutTheFlag(t *testing.T) {
+	t.Parallel()
 	r := keptByTheImplementer(t, false)
 
 	assertStrings(t, "the fixes", r.fixes(), nil)
@@ -404,6 +414,7 @@ func TestAFailureTheImplementerKeptTellsTheOwnerWithoutTheFlag(t *testing.T) {
 // A failure while the planner runs, before the task's first implementation step, starts no fix
 // and writes no failure: the implementation step's start names it.
 func TestAFailureWhileThePlannerRunsStartsNoFix(t *testing.T) {
+	t.Parallel()
 	r := newFixRig(t, returnEngine(), []string{"planner", "implementer", "reviewer"})
 	assertPhase(t, r.pool, phase.Planning)
 	r.fails(fixHead, "k-ci")
@@ -416,6 +427,7 @@ func TestAFailureWhileThePlannerRunsStartsNoFix(t *testing.T) {
 // failure names the merger, and nothing else happens. Each CI check passed at the head before the
 // review's approval, so the task entered its retro; k-ci fails there afterwards.
 func TestAFailureInTheRetroGoesToTheMerger(t *testing.T) {
+	t.Parallel()
 	r := newFixRig(t, returnEngine(), []string{"implementer", "reviewer"}, TriggerImplementationReady)
 	r.at(fixHead, noCIJob("k-unit"), ciPassing("k-ci2"), ciPassing("k-ci"))
 	r.move(TriggerReviewApproved, "", record.PhaseRow{})
@@ -432,6 +444,7 @@ func TestAFailureInTheRetroGoesToTheMerger(t *testing.T) {
 // reviewer and the implementer, as before. The implementer also hears of the failed CI job from
 // tellCIFailure, which tells a task that takes no fix.
 func TestATaskOfTheReleaseBeforeStartsNoFix(t *testing.T) {
+	t.Parallel()
 	r := reviewing(t)
 	if _, err := r.pool.Exec(t.Context(), `update plan_tasks set fixes_ci = false where issue = 'LEGION-208'`); err != nil {
 		t.Fatalf("write the task as the upgrade found it: %v", err)
@@ -459,6 +472,7 @@ func TestATaskOfTheReleaseBeforeStartsNoFix(t *testing.T) {
 // control is the state before the review: the failure alone, at a task in reviewing that takes no
 // fix, tells the owner nothing and starts no fix.
 func TestAReviewThatHoldsATaskForItsCITellsTheOwnerAtOnce(t *testing.T) {
+	t.Parallel()
 	r := reviewing(t)
 	seedClaimSession(t, r.pool, reviewClaim, "ses-reviewer")
 	r.releaseBefore()

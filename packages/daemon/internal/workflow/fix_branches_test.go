@@ -70,6 +70,7 @@ func (r *fixRig) assertPushes(what string, want map[claim.Role]supervise.UpdateP
 // reads its job, and to its own branch while the fix runs. Before a step is bound, while the fix
 // reads its job, that step gets the zero push, main's ask.
 func TestAnUpdateRoundNamesEachBoundStepByTheRoleOfItsPhase(t *testing.T) {
+	t.Parallel()
 	own := besideFix1(t, claim.RoleImplementer)
 	t.Run("the tester in testing", func(t *testing.T) {
 		r := newFixRig(t, returnEngine(), []string{"implementer", "tester", "reviewer"}, TriggerImplementationReady)
@@ -119,6 +120,7 @@ func (r *fixRig) beside() map[claim.Role]string {
 // under the architect, in both its notice and the ask. The control: an issue with no fix finds no
 // branch beside a fix in any row, start or answer.
 func TestAStepBesideAFixIsToldToPushToItsOwnBranch(t *testing.T) {
+	t.Parallel()
 	own := besideFix1(t, claim.RoleImplementer)
 	t.Run("a tester that runs beside fix 1", func(t *testing.T) {
 		r := newFixRig(t, returnEngine(), []string{"implementer", "tester", "reviewer"}, TriggerImplementationReady)
@@ -178,6 +180,7 @@ func TestAStepBesideAFixIsToldToPushToItsOwnBranch(t *testing.T) {
 // then told no fix and no branch), and boundBranch reading a start whose run has ended (the binding
 // then outlives its step).
 func TestAContinuingStepKeepsItsBoundBranchUntilItEnds(t *testing.T) {
+	t.Parallel()
 	r := newFixRig(t, returnEngine(), []string{"implementer", "tester", "reviewer"}, TriggerImplementationReady)
 	r.fails(fixHead, "k-ci")
 	r.readJob(intake.FixJobRead{Name: "unit", URL: fixPage})
@@ -307,6 +310,7 @@ func (r *fixRig) parks() {
 // deletes at the failed claim's way 2 and at the stop; and the deletion after every way 2 or 3 of
 // the fix's own completion (afterFix) deletes at the no-commit way 2 and at the way 3.
 func TestBesideBranchesAreDeletedAtTheirEnds(t *testing.T) {
+	t.Parallel()
 	task := []string{"1 a through 1"}
 	t.Run("a new-commit way 2 deletes none", func(t *testing.T) {
 		r := fixAtTheEnd(t, returnEngine())
@@ -468,6 +472,7 @@ func (r *fixRig) assertDeletionAfterOldEnds(since int64) {
 // then queues one deletion of every branch through fix 1, after each end, and the push stays
 // recorded. Its red is the deletion queued by dropFixWay, before the settle ends the old starts.
 func TestANewGenerationQueuesDeletionAfterItsLastOldStartEnds(t *testing.T) {
+	t.Parallel()
 	r := newFixRig(t, returnEngine(), []string{"implementer", "tester", "reviewer"}, TriggerImplementationReady)
 	r.fails(fixHead, "k-ci")
 	r.readJob(intake.FixJobRead{Name: "unit", URL: fixPage})
@@ -500,6 +505,7 @@ func TestANewGenerationQueuesDeletionAfterItsLastOldStartEnds(t *testing.T) {
 // queues one deletion through fix 1, after each end. Its red is the deletion queued by dropFixWay,
 // before the settle ends the old starts.
 func TestALeaveQueuesDeletionAfterItsLastOldStartEnds(t *testing.T) {
+	t.Parallel()
 	r := newFixRig(t, returnEngine(), []string{"implementer", "tester", "reviewer"}, TriggerImplementationReady)
 	r.fails(fixHead, "k-ci")
 	r.readJob(intake.FixJobRead{Name: "unit", URL: fixPage})
@@ -534,6 +540,7 @@ func TestALeaveQueuesDeletionAfterItsLastOldStartEnds(t *testing.T) {
 // branch's log line is printed 0 times over the whole package, where the deletion's own line is
 // printed 21 times in the same run. Its header says so and claims nothing of what the skip leaves.
 func TestALeaveOfATaskInItsMergeQueuesItsDeletionAgain(t *testing.T) {
+	t.Parallel()
 	r := newFixRig(t, returnEngine(), []string{"implementer"})
 	r.at(fixHead, jobRunning("k-ci"))
 	r.move(TriggerImplementationReady, "", record.PhaseRow{})
@@ -577,6 +584,7 @@ func (r *fixRig) testerWaitReasons() []string {
 // head, whose set Dispatch has not published yet, keeps the plain wait for its states, and the two
 // reasons differ, so a reason that names every wait alike fails here.
 func TestATestingMoveAtAHeadOfNoPullRequestSaysWhy(t *testing.T) {
+	t.Parallel()
 	const besideHead = "3333333333333333333333333333333333333333"
 	t.Run("a completion at a head of no pull request", func(t *testing.T) {
 		r := newFixRig(t, returnEngine(), []string{"implementer", "tester", "reviewer"}, TriggerImplementationReady)
@@ -603,6 +611,7 @@ func TestATestingMoveAtAHeadOfNoPullRequestSaysWhy(t *testing.T) {
 // fix 2 for k-ci2. The tester's start kept B1 to its end, and no deletion of fix 1's branches is
 // queued. Its red is openFix's wait taken out: fix 2 then opens while fix 1's way is pending.
 func TestNoFixOpensWhileTheWayOfTheLastIsPending(t *testing.T) {
+	t.Parallel()
 	pending := func(t *testing.T) *fixRig {
 		r := newFixRig(t, returnEngine(), []string{"implementer", "tester", "reviewer"}, TriggerImplementationReady)
 		r.fails(fixHead, "k-ci")
@@ -661,6 +670,7 @@ func TestNoFixOpensWhileTheWayOfTheLastIsPending(t *testing.T) {
 // Branch, Pushed), from which its task tells it to take c2. Its red is the deletion the rule before
 // queued at every way 2 or 3 (afterFix): the way 2 then queues the deletion of fix 1's branches.
 func TestAWay2KeepsTheBranchesAndTheRerunTakesItsOwn(t *testing.T) {
+	t.Parallel()
 	const pushed = "4444444444444444444444444444444444444444"
 	pendingWay2 := func(t *testing.T) *fixRig {
 		r := newFixRig(t, returnEngine(), []string{"implementer", "tester", "reviewer"}, TriggerImplementationReady)
@@ -692,6 +702,7 @@ func TestAWay2KeepsTheBranchesAndTheRerunTakesItsOwn(t *testing.T) {
 // told once, by one ci-failed notice naming the check and the head. Its red is the refusal taken
 // out of openFix, where the same failure opens fix 1.
 func TestAFixWhoseBranchCannotBeNamedIsRefused(t *testing.T) {
+	t.Parallel()
 	key := "LEGION-" + strings.Repeat("2", 140)
 	if _, err := claim.BesideBranch(key, 1, "a", 1, claim.RoleImplementer); err == nil {
 		t.Fatalf("a branch beside fix 1 of %s can be named, want none: the test would reach no refusal", key)
@@ -728,6 +739,7 @@ func TestAFixWhoseBranchCannotBeNamedIsRefused(t *testing.T) {
 // beside it (claim.BesideFixPrefix) and the fix's own branch F (claim.BesideBranch). Its red is the
 // sentence taken out of the notice.
 func TestAFailedClaimOfAFixNamesWhereItsWorkStands(t *testing.T) {
+	t.Parallel()
 	prefix, err := claim.BesideFixPrefix("LEGION-208", 1, "a", 1)
 	if err != nil {
 		t.Fatalf("name the prefix beside fix 1: %v", err)

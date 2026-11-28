@@ -14,6 +14,7 @@ import (
 // each ask it, can never name a fix's directory for an issue that has none. Its red is the rule
 // before, kept by each caller: FixDir answered "-fix" for no directory at all.
 func TestAFixsWorkingCopyStandsBesideTheIssuesAndNowhereElse(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct{ dir, want string }{
 		{"/work/acme/widgets/acme-42", "/work/acme/widgets/acme-42-fix"},
 		{"", ""},
@@ -29,6 +30,7 @@ func TestAFixsWorkingCopyStandsBesideTheIssuesAndNowhereElse(t *testing.T) {
 // is named for the issue, a dot and the task's part, and the fix's name holds no dot; and it is no
 // issue's own, since its name is no issue key.
 func TestTheFixDirIsNoWorkingCopyLocationNames(t *testing.T) {
+	t.Parallel()
 	for _, issue := range []string{"WIDGETS-42", "INFRA-7", "A-1"} {
 		located, err := Location("/s", ghrepo.MustParse("acme/widgets"), issue)
 		if err != nil {

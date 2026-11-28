@@ -103,6 +103,7 @@ func (r *fixRig) testerCompletesAt(commit, handoff string) intake.Result {
 // conflicting head. Its red is the rule before, a conflict asked whether or not a fix holds the
 // branch (mergeForward): the implementer is then asked at X.
 func TestAConflictBesideAFixAsksNoMergeForward(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		given func(r *fixRig)
@@ -172,6 +173,7 @@ func leavingCIEngine() *Engine {
 // out of the fix's start facts (fixFacts), under which those facts hold no merge; and the ask left
 // untaken by the fix (takeOwedMerge), under which the record's ask names no fix.
 func TestAFixTakesTheMergeItsAgentOwes(t *testing.T) {
+	t.Parallel()
 	t.Run("the takeover, in reviewing", func(t *testing.T) {
 		r := askedOfImplementer(t, returnEngine(), TriggerImplementationReady, TriggerTesterPassed)
 		queued := len(mergeForwardMessages(t, r.pool))
@@ -326,6 +328,7 @@ func TestAFixTakesTheMergeItsAgentOwes(t *testing.T) {
 // Its reds are the conflict asked at the way with no rules read (mergeForwardAfterFix), which asks
 // the implementer in case one, and the read taken out of the way, which asks nothing in case two.
 func TestAConflictBesideAFixIsAskedAtItsWay(t *testing.T) {
+	t.Parallel()
 	ciRequired := &record.BaseRules{Required: []string{"ci"}}
 	beside := func(t *testing.T, engine *Engine, green bool, end string) (*fixRig, *[]string) {
 		t.Helper()

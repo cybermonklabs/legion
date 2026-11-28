@@ -220,6 +220,7 @@ func queuedRows(t *testing.T, store *Store) []fixBesideStepsRow {
 // leaves notices the frozen notice decoder refuses, so the decoders can see the rows the way back
 // exists for.
 func TestMigrationFixBesideStepsKeepsEachRowAndItsWayBack(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	t.Run("the way back leaves only what the release before reads", func(t *testing.T) {
 		store := fixBesideStepsStore(t)

@@ -196,6 +196,7 @@ func (r *fixRig) assertToldOwnerOnce(check string) {
 // Its red is the hold for CI taken out of retroHold: the same approval then starts the retro while
 // the job runs.
 func TestATaskIsNotDoneWhileItsJobRuns(t *testing.T) {
+	t.Parallel()
 	r := reviewing(t)
 	r.ciRunsAtTheEnd()
 
@@ -216,6 +217,7 @@ func TestATaskIsNotDoneWhileItsJobRuns(t *testing.T) {
 // A check of the head's set that holds no state at the head is not known to pass: the end waits
 // for it, naming it, and its pass starts the retro.
 func TestATaskWaitsForAStateItDoesNotHold(t *testing.T) {
+	t.Parallel()
 	r := reviewing(t)
 	r.at(fixHead, noCIJob("k-unit"), ciPassing("k-ci"))
 
@@ -233,6 +235,7 @@ func TestATaskWaitsForAStateItDoesNotHold(t *testing.T) {
 // request has left changes nothing, and the pass at the head starts the retro, its Dispatch status
 // written retro and its task naming the review's report.
 func TestTheRetroStartsWhenTheJobPassesAtTheHead(t *testing.T) {
+	t.Parallel()
 	r := reviewing(t)
 	r.ciRunsAtTheEnd()
 	r.approves()
@@ -253,6 +256,7 @@ func TestTheRetroStartsWhenTheJobPassesAtTheHead(t *testing.T) {
 // retro for the fix, its owner told once naming the fix's check and head, and CI passing at the
 // head starts no retro while the fix runs.
 func TestTheRetroWaitsForTheFix(t *testing.T) {
+	t.Parallel()
 	r := startedFix(t, intake.FixJobRead{Name: "unit", URL: fixPage})
 
 	r.approves()
@@ -270,6 +274,7 @@ func TestTheRetroWaitsForTheFix(t *testing.T) {
 // A check that no CI job runs holds nothing at the end, whatever its state: the end waits for the
 // CI job of k-ci alone, and once it passes the retro starts while k-unit reads fail.
 func TestACheckOfNoCIJobDoesNotHoldTheEnd(t *testing.T) {
+	t.Parallel()
 	r := reviewing(t)
 	r.ciRunsAtTheEnd()
 	r.approves()
@@ -286,6 +291,7 @@ func TestACheckOfNoCIJobDoesNotHoldTheEnd(t *testing.T) {
 // A task with no implementation step is held for its CI as every task is, and a failure there
 // starts no fix, since no step of it can run as one.
 func TestATaskWithNoImplementationStepIsHeldForCI(t *testing.T) {
+	t.Parallel()
 	r := newFixRig(t, returnEngine(), []string{"tester", "reviewer"}, TriggerTesterPassed)
 	assertPhase(t, r.pool, phase.Reviewing)
 	r.ciRunsAtTheEnd()
@@ -301,6 +307,7 @@ func TestATaskWithNoImplementationStepIsHeldForCI(t *testing.T) {
 // A task of a run that started before this release takes no fix, and its end is held for CI as
 // every task's is: held for its CI, and a failure there starts no fix.
 func TestATaskOfTheReleaseBeforeIsHeldForCI(t *testing.T) {
+	t.Parallel()
 	r := reviewing(t)
 	r.releaseBefore()
 	r.ciRunsAtTheEnd()
@@ -316,6 +323,7 @@ func TestATaskOfTheReleaseBeforeIsHeldForCI(t *testing.T) {
 // The same task held for CI at its end, its check failing there in two events: no fix starts, and
 // its owner is told once, by one ci-failed notice naming the check and the head.
 func TestATaskOfTheReleaseBeforeHeldForCITellsItsOwnerOnce(t *testing.T) {
+	t.Parallel()
 	r := reviewing(t)
 	r.releaseBefore()
 	r.ciRunsAtTheEnd()
@@ -345,6 +353,7 @@ func noPlanRows(t *testing.T, engine *Engine) *fixRig {
 // An issue with no plan rows takes no fix: held for CI after its owner's sign-off, its check
 // failing there in two events, its owner is told once.
 func TestAnIssueWithNoPlanRowsHeldForCITellsItsOwnerOnce(t *testing.T) {
+	t.Parallel()
 	r := noPlanRows(t, returnEngine())
 	r.ciRunsAtTheEnd()
 	r.signsOff()
@@ -364,6 +373,7 @@ func TestAnIssueWithNoPlanRowsHeldForCITellsItsOwnerOnce(t *testing.T) {
 // When CI passes the retro starts, its task naming the review's report, which the sign-off
 // accepted.
 func TestAnIssueWithNoPlanRowsIsHeldForCIAfterItsSignOff(t *testing.T) {
+	t.Parallel()
 	r := noPlanRows(t, returnEngine())
 	r.ciRunsAtTheEnd()
 	before := issueOf(t, r.pool, r.engine, "LEGION-208")
@@ -396,6 +406,7 @@ func TestAnIssueWithNoPlanRowsIsHeldForCIAfterItsSignOff(t *testing.T) {
 // report. The control, kept: a parent held for its children is told its last step's report at its
 // release, as before.
 func TestTheDefaultStepsRetroIsToldTheReviewsReport(t *testing.T) {
+	t.Parallel()
 	t.Run("the sign-off's retro after CI", func(t *testing.T) {
 		r := newFixRig(t, engineRunningByDefault(t, "implementer", "reviewer", "acceptance:owner"), nil, TriggerImplementationReady)
 		r.ciRunsAtTheEnd()
@@ -464,6 +475,7 @@ func (r *fixRig) assertBackFromTheRetro(result intake.Result) {
 // kept: the owner's move back from an issue held escalated, not for CI, is refused with the words
 // a move from held gets.
 func TestTheOwnersMoveBackEndsACIHold(t *testing.T) {
+	t.Parallel()
 	t.Run("an issue with no plan rows", func(t *testing.T) {
 		r := noPlanRows(t, retroReturnEngine())
 		r.ciRunsAtTheEnd()
@@ -513,6 +525,7 @@ func TestTheOwnersMoveBackEndsACIHold(t *testing.T) {
 // there yet, and the notice names the head. The set's event, here a head with no check, starts the
 // retro.
 func TestAHeadWithNoCheckSetHoldsTheEnd(t *testing.T) {
+	t.Parallel()
 	r := reviewing(t)
 
 	r.approves()
@@ -527,6 +540,7 @@ func TestAHeadWithNoCheckSetHoldsTheEnd(t *testing.T) {
 
 // A head whose set is held and empty holds nothing: the approval starts the retro.
 func TestAHeadWithAnEmptySetHoldsNothing(t *testing.T) {
+	t.Parallel()
 	r := reviewing(t)
 	r.noChecksAt(fixHead)
 
@@ -552,6 +566,7 @@ var endShapes = []struct {
 // An end hold stands from the retro, which keeps no slot: a task ending in its review and one
 // ending in its acceptance, each held for CI, hold none.
 func TestAnEndHoldKeepsNoSlot(t *testing.T) {
+	t.Parallel()
 	for _, shape := range endShapes {
 		t.Run(shape.name, func(t *testing.T) {
 			r := newFixRig(t, returnEngine(), shape.words, TriggerImplementationReady)
@@ -570,6 +585,7 @@ func TestAnEndHoldKeepsNoSlot(t *testing.T) {
 // turns the hold into one for the fix, and the fix's start is written waiting for no slot, while
 // the issue's pending start of its review waits for one.
 func TestAFixAtAnyEndHoldRunsWithNoSlot(t *testing.T) {
+	t.Parallel()
 	for _, shape := range endShapes {
 		t.Run(shape.name, func(t *testing.T) {
 			r := newFixRig(t, returnEngine(), shape.words, TriggerImplementationReady)
@@ -595,6 +611,7 @@ func TestAFixAtAnyEndHoldRunsWithNoSlot(t *testing.T) {
 // A fix beside a review, before the end, runs on the slot the issue holds for its review: the
 // issue keeps its one slot while the fix starts, and the fix's start takes none of its own.
 func TestAFixBesideAReviewRunsOnTheIssuesSlot(t *testing.T) {
+	t.Parallel()
 	r := reviewing(t)
 	seedRecord(t, r.pool, func(tx pgx.Tx) error {
 		return record.NewStore().PutSlot(t.Context(), tx, record.Slot{Issue: "LEGION-208", Index: 0})
@@ -640,6 +657,7 @@ func assertRefused(t *testing.T, result intake.Result, code string, named ...str
 // reason, so each is refused CI_PENDING, naming the head and the check it waits for, and the hold
 // keeps its reason. The control, kept: a retry of a plain hold, an escalated one, is taken.
 func TestARetryOfTheCIHoldIsRefused(t *testing.T) {
+	t.Parallel()
 	for _, decision := range []intake.RetryOrEscalateDecision{intake.RetryDecision, intake.EscalateDecision} {
 		t.Run(string(decision), func(t *testing.T) {
 			r := reviewing(t)
@@ -671,6 +689,7 @@ func TestARetryOfTheCIHoldIsRefused(t *testing.T) {
 // FIX_RUNNING, naming the fix's task, check and head: the fix's end moves the task on. The hold
 // keeps its reason.
 func TestAnEscalationOfTheFixHoldIsRefused(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		from phase.Phase
@@ -700,6 +719,7 @@ func TestAnEscalationOfTheFixHoldIsRefused(t *testing.T) {
 // refusal of a release gives, and no step starts again. The control, kept: a todo on a root held
 // for its stopped task starts the task again, as before.
 func TestATodoOnARootHeldForCIKeepsTheTaskWhereItStands(t *testing.T) {
+	t.Parallel()
 	t.Run("the hold stays", func(t *testing.T) {
 		r := reviewing(t)
 		r.ciRunsAtTheEnd()
@@ -755,6 +775,7 @@ func TestATodoOnARootHeldForCIKeepsTheTaskWhereItStands(t *testing.T) {
 // passes its last step held for its children; the child's leave turns the hold into one for CI,
 // its owner told, and the job's pass starts the retro.
 func TestAChildrensHoldComesFirst(t *testing.T) {
+	t.Parallel()
 	r := newFixRig(t, returnEngine(), []string{"implementer", "reviewer"}, TriggerImplementationReady)
 	stepChild(t, r.pool, heldParentChild, phase.Implementing, nil)
 	r.ciRunsAtTheEnd()

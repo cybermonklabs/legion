@@ -18,6 +18,7 @@ import (
 // the release before stored does, so the flag is the first step's. Its red is the first step's
 // mark left out of takeFirstPlan: the carried plan's task then reads false after the first step.
 func TestARunThatStartsUnderThisReleaseTakesTheFlag(t *testing.T) {
+	t.Parallel()
 	t.Run("the default rows", func(t *testing.T) {
 		pool := migratedPool(t)
 		engine := returnEngine()
@@ -73,6 +74,7 @@ func TestARunThatStartsUnderThisReleaseTakesTheFlag(t *testing.T) {
 // adds reads false too. The twin: a run of this release, its task marked at its first step, gives
 // the task the version adds the flag.
 func TestARunningRunOfTheReleaseBeforeKeepsNoFlag(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		mark func(ctx context.Context, tx pgx.Tx, engine *Engine, issue record.Issue) error
@@ -117,6 +119,7 @@ func TestARunningRunOfTheReleaseBeforeKeepsNoFlag(t *testing.T) {
 // last step, and its end holds the failed check for CI, from the retro; the check's pass at the
 // head releases the hold, and the retro starts.
 func TestTheJoinsTestingMoveLeavesCIToTheFix(t *testing.T) {
+	t.Parallel()
 	r := newStatesRig(t, phase.Testing)
 	// The tree runs, as its root's admission opens it, so the release of the end hold starts the
 	// retro (StartHeldRetro reads record.TreeRunning).

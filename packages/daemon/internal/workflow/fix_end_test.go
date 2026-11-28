@@ -67,6 +67,7 @@ func (r *fixRig) assertFixEnded(result string, endHead string, failed bool, retu
 // after the fix is not taken yet. The fix made new commits: its end is not the head it started at.
 // The control, kept: a fix that ends at its own head reads no new commits.
 func TestAFixEndsWithNewCommits(t *testing.T) {
+	t.Parallel()
 	r := startedFix(t, intake.FixJobRead{Name: "unit", URL: fixPage})
 	if result := r.apply("fix-done", fixCompletion(headTwo)); result.Refusal != nil {
 		t.Fatalf("the fix's completion was refused: %+v", result.Refusal)
@@ -98,6 +99,7 @@ func TestAFixEndsWithNewCommits(t *testing.T) {
 // A fix's completion that names no commit ends the fix at the task's head as it stands: only the
 // fix pushes while it runs, so the head is where the fix left it.
 func TestAFixEndsWithNoCommit(t *testing.T) {
+	t.Parallel()
 	r := startedFix(t, intake.FixJobRead{Name: "unit", URL: fixPage})
 	seedPR(t, r.pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: statesRepo, Number: 42,
 		Branch: "legion/LEGION-208", HeadSHA: headTwo, Failing: []string{}})
@@ -128,6 +130,7 @@ func planningFix(t *testing.T) *fixRig {
 // fix ends failed, returning to the step its move names, before the fix's own step, and the end of
 // its run names that step too. Nothing moves yet: the review beside the fix goes on.
 func TestAFixThatReportsFailedNamesItsReturn(t *testing.T) {
+	t.Parallel()
 	r := planningFix(t)
 
 	if result := r.apply("fix-back", fixMoveBack(phase.Planning)); result.Refusal != nil {
@@ -148,6 +151,7 @@ func TestAFixThatReportsFailedNamesItsReturn(t *testing.T) {
 // refused, and leaves the fix running. The control, kept: the implementer's move back with no fix
 // running in reviewing is refused with the base's words.
 func TestTheFixsBackwardMoveIsTakenWhileTheIssueIsInReviewing(t *testing.T) {
+	t.Parallel()
 	r := planningFix(t)
 
 	result := r.apply("fix-back-testing", fixMoveBack(phase.Testing))
@@ -182,6 +186,7 @@ func TestTheFixsBackwardMoveIsTakenWhileTheIssueIsInReviewing(t *testing.T) {
 // the task never ran each meet the fence of the fix's entry. The fix stays as it ended, and the
 // implementer's row keeps the first completion.
 func TestAStaleCompletionOfAnEndedFixIsRefused(t *testing.T) {
+	t.Parallel()
 	r := startedFix(t, intake.FixJobRead{Name: "unit", URL: fixPage})
 	r.apply("fix-done", fixCompletion(headTwo))
 	ended := r.latestFix()
@@ -208,6 +213,7 @@ func TestAStaleCompletionOfAnEndedFixIsRefused(t *testing.T) {
 // fix reports the head it started at, so the fix ends at that head and reads no new commits,
 // whatever head the pull request stands at.
 func TestATesterPushBesideAFixDoesNotReadAsTheFixs(t *testing.T) {
+	t.Parallel()
 	r := startedFix(t, intake.FixJobRead{Name: "unit", URL: fixPage})
 	seedPR(t, r.pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: statesRepo, Number: 42,
 		Branch: "legion/LEGION-208", HeadSHA: headTwo, Failing: []string{}})

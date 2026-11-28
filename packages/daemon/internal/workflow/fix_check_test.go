@@ -338,6 +338,7 @@ func runRow(t *testing.T, row vfixRow) {
 // Its red is the fix rule taken out of the tail of every fact (applyAndFix): case 1's check then
 // fails, since its implementer starts only after the review ended.
 func TestVFix(t *testing.T) {
+	t.Parallel()
 	for _, row := range vfixRows {
 		t.Run(fmt.Sprintf("case %d: %s", row.n, row.name), func(t *testing.T) { runRow(t, row) })
 	}

@@ -15,6 +15,7 @@ import (
 // before this rule, "Push the work that you keep to legion/<KEY>", which the role beside a fix
 // would follow onto the task's branch.
 func TestEveryKeptWorkTextNamesTheBranchEachWorkGoesTo(t *testing.T) {
+	t.Parallel()
 	const issue = "LEGION-208"
 	work := runtime.WorkspaceWork{Head: strings.Repeat("a", 40), Changed: true}
 	for name, text := range map[string]string{

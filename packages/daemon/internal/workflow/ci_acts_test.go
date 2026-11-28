@@ -21,6 +21,7 @@ import (
 // offered the stop. The check against the refusal itself: each case's stop_task is applied, and it
 // is refused PLAN_NOT_TAKEN exactly where the stop is not offered.
 func TestTheStopIsOfferedOnlyWhereItIsTaken(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, arm, plan string
 		want            ciActs

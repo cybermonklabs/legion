@@ -40,6 +40,7 @@ func commitOf(commit *string) string {
 // ran, and the reviewer's completion reports X, the head its review read, so the record of the
 // review's run names X at both ends.
 func TestAReviewBesideAFixStartsAndEndsAtX(t *testing.T) {
+	t.Parallel()
 	r := startedFix(t, intake.FixJobRead{Name: "unit", URL: fixPage})
 	r.pushed(headTwo)
 	r.apply("fix-done", fixCompletion(headTwo))
@@ -58,6 +59,7 @@ func TestAReviewBesideAFixStartsAndEndsAtX(t *testing.T) {
 // The fix's run records X to Y: it starts at the head its check failed at and ends at the commit
 // its completion reports, and its start names its check.
 func TestTheFixRecordsXToY(t *testing.T) {
+	t.Parallel()
 	r := startedFix(t, intake.FixJobRead{Name: "unit", URL: fixPage})
 	r.pushed(headTwo)
 	r.apply("fix-done", fixCompletion(headTwo))
@@ -76,6 +78,7 @@ func TestTheFixRecordsXToY(t *testing.T) {
 // control, kept: a step that starts while the pull request is open names its start commit, the
 // pull request's head.
 func TestAPlannerBeforeAnyPullRequestNamesNoStartCommit(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	engine := returnEngine()
 	seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
@@ -117,6 +120,7 @@ func (r *fixRig) reviewEndCommit() string {
 // an approval of its own head ends keeps that head; and a stop of the review step beside the fix,
 // which no review decided and no completion reported, ends it at the task's head, Y.
 func TestAReviewDecisionEndsItsStepAtTheReviewedCommit(t *testing.T) {
+	t.Parallel()
 	for _, state := range []string{"approved", "changes_requested"} {
 		t.Run(state+" beside a fix that pushed Y", func(t *testing.T) {
 			r := besideTheFix(t)

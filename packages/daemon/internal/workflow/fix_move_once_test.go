@@ -56,6 +56,7 @@ func (r *fixRig) nextStart(trigger TriggerKind, role claim.Role, at phase.Phase)
 // to Y again wherever the way's start was not later than the fix's end by the clock, as with a clock
 // that does not advance, or one that steps back.
 func TestNoStartAfterTheWaysStartMovesTheCopyAgain(t *testing.T) {
+	t.Parallel()
 	for _, clock := range engineClocks {
 		t.Run(clock.name, func(t *testing.T) {
 			t.Run("way 2", func(t *testing.T) {
@@ -92,6 +93,7 @@ func TestNoStartAfterTheWaysStartMovesTheCopyAgain(t *testing.T) {
 // implementer's start was not later than the fix's end by the clock, as with a clock that does not
 // advance, or one that steps back.
 func TestNoStartAfterARestartsStartMovesTheCopyAgain(t *testing.T) {
+	t.Parallel()
 	for _, clock := range engineClocks {
 		t.Run(clock.name, func(t *testing.T) {
 			r := startedFix(t, intake.FixJobRead{Name: "unit", URL: fixPage})
@@ -120,6 +122,7 @@ func TestNoStartAfterARestartsStartMovesTheCopyAgain(t *testing.T) {
 // it: it counted only the starts of the task's steps, never the retro's, so the merger's start moved
 // the copy to Y again on every clock.
 func TestNoStartAfterTheRetrosStartMovesTheCopyAgain(t *testing.T) {
+	t.Parallel()
 	for _, clock := range engineClocks {
 		t.Run(clock.name, func(t *testing.T) {
 			r := newFixRig(t, returnEngine(), []string{"implementer"})
@@ -154,6 +157,7 @@ func TestNoStartAfterTheRetrosStartMovesTheCopyAgain(t *testing.T) {
 // fix. Its red is the clock deciding it: a clock that advances puts that start before the fix's end,
 // and the task then named neither B1 nor P.
 func TestTheStartAWay2RunsAgainNamesItsKeptBranchWhateverTheClock(t *testing.T) {
+	t.Parallel()
 	const pushed = "4444444444444444444444444444444444444444"
 	for _, clock := range engineClocks {
 		t.Run(clock.name, func(t *testing.T) {
