@@ -77,13 +77,8 @@ func TestAChunkedRecordKeepsNoTopicTheFilterLeavesOut(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			request := httptest.NewRequestWithContext(testwait.Context(t), http.MethodPost, "/v1/interests/subscribe", bytes.NewReader(encoded))
-			answered := make(chan *httptest.ResponseRecorder, 1)
-			go func() {
-				recorder := httptest.NewRecorder()
-				rig.mux.ServeHTTP(recorder, request)
-				answered <- recorder
-			}()
+			request := httptest.NewRequest(http.MethodPost, "/v1/interests/subscribe", bytes.NewReader(encoded))
+			answered := routeAnswer(t, rig.mux.ServeHTTP, request)
 			recorder := testwait.Receive(t, "the registration of "+tc.sessionID+" to answer with the routes' clock unmoved", answered)
 			if recorder.Code != http.StatusOK {
 				t.Fatalf("the registration of %s was answered %d, want 200: %s", tc.sessionID, recorder.Code, recorder.Body.String())

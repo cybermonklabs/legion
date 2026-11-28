@@ -23,7 +23,7 @@ func TestARegistrationThroughANATSReconnectFailsByName(t *testing.T) {
 	server, listener := startShortBudgetReconnectFixture(t, machineID, consumerRegistration(sessionID, "epoch-1"))
 	stopReconnectServer(t, server, listener)
 
-	from := len(listener.Output.String())
+	from := listener.Output.Len()
 	answer := callReconnectRoute(t, listener, "/v1/interests/subscribe", consumerRegistration(sessionID, "epoch-2"))
 	t.Logf("the registration during the outage answered %s", answer)
 	if answer.err != nil || answer.status != http.StatusServiceUnavailable ||

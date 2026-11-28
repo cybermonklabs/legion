@@ -994,7 +994,7 @@ func (c *Client) jetStreamMaxWait() nats.JSOpt {
 	if c.jetStreamWait > 0 {
 		return nats.MaxWait(c.jetStreamWait)
 	}
-	return nats.MaxWait(10 * time.Second)
+	return nats.MaxWait(RequestTimeout)
 }
 
 // install makes nc the client's connection, with the JetStream context taken from it, once it has

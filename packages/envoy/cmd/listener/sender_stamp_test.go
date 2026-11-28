@@ -124,7 +124,7 @@ func TestSenderStampNamesTheCurrentRegistration(t *testing.T) {
 		fake := clocktest.New(time.Unix(0, 0))
 		deadline := fake.Now().Add(senderStampReadTimeout)
 		answered := rig.startStamp(t, fake, frozen)
-		expireStampRead(t, fake, deadline, relay.swallowed)
+		expireFrozenRoute(t, fake, relay, "the sender stamp read", deadline)
 		stamp := testwait.Receive(t, "the sender stamp to use the cached entry after one read window", answered)
 		requireStamp(t, frozen, stamp, current, "the session entry's, the current registration")
 	})
@@ -342,21 +342,7 @@ type stampRig struct {
 // role claim view, which refuses until it is complete.
 func openStampRig(t *testing.T, client *bus.Client, options ...store.OpenOption) stampRig {
 	t.Helper()
-	ctx := testwait.Context(t)
-	registry, err := store.Open(ctx, client.Conn, append([]store.OpenOption{store.WithReplicas(1)}, options...)...)
-	if err != nil {
-		t.Fatalf("open the interest registry: %v", err)
-	}
-	if err := registry.WaitForCacheReady(ctx); err != nil {
-		t.Fatalf("warm the interest and role claim caches: %v", err)
-	}
-	sessions, err := session.OpenSessionRegistry(ctx, client.Conn, session.WithSessionReplicas(1))
-	if err != nil {
-		t.Fatalf("open the session registry: %v", err)
-	}
-	if err := sessions.WaitForCacheReady(ctx); err != nil {
-		t.Fatalf("warm the session cache: %v", err)
-	}
+	registry, sessions := openRouteTestRegistries(t, client, append([]store.OpenOption{store.WithReplicas(1)}, options...)...)
 	interests, err := client.JS().KeyValue(bus.InterestBucket)
 	if err != nil {
 		t.Fatalf("open the interest bucket: %v", err)
@@ -376,13 +362,6 @@ func (r stampRig) stampOnStillClock(t *testing.T, sender string) *contracts.Enve
 	t.Helper()
 	return testwait.Receive(t, "the sender stamp to return without advancing the clock",
 		r.startStamp(t, clocktest.New(time.Unix(0, 0)), sender))
-}
-
-func expireStampRead(t *testing.T, fake *clocktest.Fake, deadline time.Time, swallowed <-chan struct{}) {
-	t.Helper()
-	fake.AwaitArmedAt(t, "the sender stamp read window", deadline)
-	testwait.Receive(t, "the relay to swallow the sender stamp's bucket read", swallowed)
-	fake.Set(deadline)
 }
 
 // observedStalledSessionRead marks entry into Get before waiting for test cleanup.

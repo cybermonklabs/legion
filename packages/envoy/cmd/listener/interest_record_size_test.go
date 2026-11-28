@@ -58,8 +58,9 @@ func recordSizeBus(t *testing.T, maxValue int32) (*bus.Client, string) {
 	return client, url
 }
 
-// openRouteTestRegistries waits for the initial reads against the test command's
-// deadline. Both the record size and body limit tests use real, ready caches.
+// openRouteTestRegistries opens real interest and session registries and waits for their caches.
+// The record size and body limit tests use them to serve requests. The sender stamp, socket
+// read error, and publish refusal tests use them to set up cache hits and misses.
 func openRouteTestRegistries(t *testing.T, client *bus.Client, options ...store.OpenOption) (*store.Registry, *session.SessionRegistry) {
 	t.Helper()
 	ctx := testwait.Context(t)

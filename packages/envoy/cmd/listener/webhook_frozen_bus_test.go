@@ -242,6 +242,8 @@ func TestTheWebhookPublishesAnswerAFrozenBusInsideTheirCallersWait(t *testing.T)
 		client          *bus.Client
 		handler         func(webhook.Publisher, ...webhook.HandlerOption) http.Handler
 		control, frozen *http.Request
+		frozenOpts      []webhook.HandlerOption
+		cancelRequest   bool
 	}
 	routes := []route{
 		{
@@ -249,24 +251,27 @@ func TestTheWebhookPublishesAnswerAFrozenBusInsideTheirCallersWait(t *testing.T)
 			handler: func(pub webhook.Publisher, opts ...webhook.HandlerOption) http.Handler {
 				return webhook.SlackHandler(webhookSecret, pub, webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil), opts...)
 			},
-			control: slackDelivery(slackEvent("Ev_control", "hello world")),
-			frozen:  slackDelivery(slackEvent("Ev_frozen", "hello world")),
+			control:    slackDelivery(slackEvent("Ev_control", "hello world")),
+			frozen:     slackDelivery(slackEvent("Ev_frozen", "hello world")),
+			frozenOpts: []webhook.HandlerOption{webhook.WithSlackAnswerBudget(25 * time.Millisecond)},
 		},
 		{
 			name: "a Ghost Wispr event", delivery: "a Ghost Wispr event", client: connectWebhookBus(t, frozen.server.URL(), ackClock),
 			handler: func(pub webhook.Publisher, opts ...webhook.HandlerOption) http.Handler {
 				return webhook.GhostWisprHandler(webhookSecret, pub, webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil), opts...)
 			},
-			control: ghostWisprDelivery("gw-control", summary),
-			frozen:  ghostWisprDelivery("gw-frozen", summary),
+			control:       ghostWisprDelivery("gw-control", summary),
+			frozen:        ghostWisprDelivery("gw-frozen", summary),
+			cancelRequest: true,
 		},
 		{
 			name: "a GitHub issue_comment", delivery: "a GitHub issue_comment", client: connectWebhookBus(t, frozen.server.URL(), ackClock),
 			handler: func(pub webhook.Publisher, _ ...webhook.HandlerOption) http.Handler {
 				return webhook.GitHubHandler(webhookSecret, "@legion", "", "", pub, noCI{}, webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil))
 			},
-			control: githubDelivery("issue_comment", "delivery-comment-control", comment("101")),
-			frozen:  githubDelivery("issue_comment", "delivery-comment-frozen", comment("102")),
+			control:       githubDelivery("issue_comment", "delivery-comment-control", comment("101")),
+			frozen:        githubDelivery("issue_comment", "delivery-comment-frozen", comment("102")),
+			cancelRequest: true,
 		},
 	}
 	for _, route := range routes {
@@ -281,16 +286,12 @@ func TestTheWebhookPublishesAnswerAFrozenBusInsideTheirCallersWait(t *testing.T)
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			pub := observedWebhookPublish{route.client, make(chan context.Context, 1), make(chan error, 1)}
-			var opts []webhook.HandlerOption
-			if route.name == "slack" {
-				opts = append(opts, webhook.WithSlackAnswerBudget(25*time.Millisecond))
-			}
 			sentBefore := route.client.Conn.Stats().OutMsgs
-			answered := startWebhookDelivery(route.handler(pub, opts...), route.frozen.WithContext(ctx))
+			answered := startWebhookDelivery(route.handler(pub, route.frozenOpts...), route.frozen.WithContext(ctx))
 
 			publishCtx := testwait.Receive(t, route.delivery+" to reach the frozen publisher", pub.started)
 			wantErr := context.DeadlineExceeded
-			if route.name == "slack" {
+			if !route.cancelRequest {
 				if _, ok := publishCtx.Deadline(); !ok {
 					t.Fatal("Slack publish context has no answer-budget deadline")
 				}

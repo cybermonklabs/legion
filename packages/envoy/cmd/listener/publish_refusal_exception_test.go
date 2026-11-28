@@ -169,9 +169,9 @@ func subscribeRefusalFrames(t *testing.T, conn *natsgo.Conn, subject string) (*n
 	return probe, frames
 }
 
-// requireNoRouteException keeps the existing observation span. A flush or a later request can
-// overtake a detached publisher that has not run yet. The route exposes no completion state for
-// that goroutine, and the live NATS transport cannot run under synctest.
+// requireNoRouteException waits 250 ms for a frame that must not come. A flush or a later request
+// can overtake a detached publisher that has not run yet. The route exposes no completion state
+// for that goroutine, and the live NATS transport cannot run under synctest.
 func requireNoRouteException(t *testing.T, conn *natsgo.Conn, probe *natsgo.Subscription, frames <-chan *natsgo.Msg, what string) {
 	t.Helper()
 	testwait.Quiet(t, what, frames, 250*time.Millisecond,

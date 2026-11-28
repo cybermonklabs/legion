@@ -168,8 +168,9 @@ func marshalled(t *testing.T, value any) string {
 // registration an unsubscribe removes. real returns the largest real request a caller sends the
 // route, as its comment measures it.
 type bodyLimitRow struct {
-	name, path string
-	limit      int
+	name, path         string
+	limit              int
+	registerSendTarget bool
 	// webhook is set for a webhook route, which answers an error as text, where a /v1 route
 	// answers {"error": …}.
 	webhook bool
@@ -194,11 +195,12 @@ type bodyLimitRow struct {
 // Content-Length and without one (chunked), is answered 413 as well, and not 400.
 func TestARequestBodyOverTheLimitIsRefused(t *testing.T) {
 	t.Parallel()
+	const unpadded = 0
 	// One immutable source for both the padding and the malformed bodies.
 	padding := strings.Repeat("x", githubBodyLimit+1)
 	padded := func(t *testing.T, object string, size int) string {
 		t.Helper()
-		if size == 0 { // notJSON needs the request metadata, not a padded body
+		if size == unpadded { // notJSON needs the request metadata, not a padded body
 			return object
 		}
 		open, closed := strings.CutSuffix(object, "}")
@@ -288,6 +290,7 @@ func TestARequestBodyOverTheLimitIsRefused(t *testing.T) {
 	rows := []bodyLimitRow{
 		{
 			name: "send", path: "/v1/messages/send", limit: v1BodyLimit, record: "listener send",
+			registerSendTarget: true,
 			build: func(t *testing.T, _ *bodyLimitRig, size int) *http.Request {
 				return v1Request(http.MethodPost, "/v1/messages/send", padded(t, marshalled(t, map[string]any{
 					"target_session": sendTarget, "source": "agent", "message": "a send of its size",
@@ -459,7 +462,7 @@ func TestARequestBodyOverTheLimitIsRefused(t *testing.T) {
 	// Content-Length, so the route learns the body's size only by reading it.
 	notJSON := func(t *testing.T, rig *bodyLimitRig, row bodyLimitRow, chunked bool) *http.Request {
 		t.Helper()
-		request := row.build(t, rig, 0)
+		request := row.build(t, rig, unpadded)
 		body := padding[:row.limit+1]
 		request.Body = io.NopCloser(strings.NewReader(body))
 		request.ContentLength = int64(len(body))
@@ -474,7 +477,7 @@ func TestARequestBodyOverTheLimitIsRefused(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			rig := newBodyLimitRig(t)
-			if row.name == "send" {
+			if row.registerSendTarget {
 				rig.register(t, sendTarget)
 			}
 			// The five cases share setup, not concurrent writes. The assertions

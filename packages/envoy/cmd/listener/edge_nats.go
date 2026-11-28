@@ -46,7 +46,10 @@ import (
 // at fewer copies than ENVOY_NATS_REPLICAS, ends the open naming the create or raise the server
 // refused; no keeper raises a bucket after.
 func connectListenerBus(cfg config.Service, edge *edgeGrant, start *natsStart) (*bus.Client, error) {
-	options := listenerJetStreamWait(start.options())
+	options := start.options()
+	if listenerJetStreamWait > 0 {
+		options = append(options, bus.WithJetStreamWait(listenerJetStreamWait))
+	}
 	if edge == nil {
 		return bus.ConnectOwningStream(cfg.NATSURLs, append(listenerStreamOptions(cfg), options...)...)
 	}

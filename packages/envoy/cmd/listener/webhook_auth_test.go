@@ -2,11 +2,11 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -65,9 +65,9 @@ type webhookAnswer struct {
 }
 
 // postWebhook sends body to path with headers and returns the answer.
-func postWebhook(t *testing.T, addr, path string, headers map[string]string, body []byte) webhookAnswer {
+func postWebhook(t *testing.T, ctx context.Context, addr, path string, headers map[string]string, body []byte) webhookAnswer {
 	t.Helper()
-	req, err := http.NewRequestWithContext(testwait.Context(t), http.MethodPost, "http://"+addr+path, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+addr+path, bytes.NewReader(body))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -156,7 +156,7 @@ func TestAnUnsignedWebhookBodyIsRefusedBeforeItIsParsed(t *testing.T) {
 		{name: "control: ghostwispr, signed", path: "/webhook/ghostwispr", want: http.StatusBadRequest, headers: ghostWisprHeaders(webhookTestSecret, "d-signed", notJSON)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			answer := postWebhook(t, addr, tc.path, tc.headers, notJSON)
+			answer := postWebhook(t, testwait.Context(t), addr, tc.path, tc.headers, notJSON)
 			t.Logf("%s answered %d %q", tc.path, answer.status, strings.TrimSpace(answer.body))
 			if answer.status != tc.want {
 				t.Errorf("status = %d %q, want %d", answer.status, strings.TrimSpace(answer.body), tc.want)
@@ -192,7 +192,7 @@ func TestSlackURLVerificationIsAnsweredOnlyOnceItsSignatureChecks(t *testing.T) 
 		{name: "control: signed", headers: slackHeaders(webhookTestSecret, now, handshake), want: http.StatusOK},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			answer := postWebhook(t, addr, "/webhook/slack", tc.headers, handshake)
+			answer := postWebhook(t, testwait.Context(t), addr, "/webhook/slack", tc.headers, handshake)
 			t.Logf("answered %d %q", answer.status, strings.TrimSpace(answer.body))
 			if answer.status != tc.want {
 				t.Fatalf("status = %d %q, want %d", answer.status, strings.TrimSpace(answer.body), tc.want)
@@ -218,20 +218,12 @@ func TestSlackURLVerificationIsAnsweredOnlyOnceItsSignatureChecks(t *testing.T) 
 // test closes the connection to end the delivery.
 func holdGitHubBody(t *testing.T, addr string, sent int) net.Conn {
 	t.Helper()
-	var dialer net.Dialer
-	conn, err := dialer.DialContext(testwait.Context(t), "tcp", addr)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = conn.Close() })
-	head := fmt.Sprintf("POST /webhook/github HTTP/1.1\r\nHost: listener\r\nContent-Type: application/json\r\n"+
-		"Content-Length: %d\r\nX-GitHub-Delivery: d-holder\r\nX-GitHub-Event: push\r\nX-Hub-Signature-256: sha256=00\r\n\r\n", 1<<20)
-	testwait.Returns(t, "the stalled GitHub delivery's headers and partial body to be sent", func() {
-		_, err = io.WriteString(conn, head+strings.Repeat("x", sent))
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	conn, _ := startWebhookPOST(t, addr, "/webhook/github", map[string]string{
+		"Content-Type":        "application/json",
+		"X-GitHub-Delivery":   "d-holder",
+		"X-GitHub-Event":      "push",
+		"X-Hub-Signature-256": "sha256=00",
+	}, 1<<20, bytes.Repeat([]byte("x"), sent))
 	return conn
 }
 
@@ -252,18 +244,19 @@ func TestEveryWebhookRouteReadsAgainstTheListenersOneBodyBudget(t *testing.T) {
 	// The sender's bytes reach the budget a moment after they are written, so a signed Slack
 	// request that publishes nothing (an app_rate_limited notice) is sent until one is refused.
 	notice := []byte(`{"type":"app_rate_limited","team_id":"T01234567","minute_rate_limited":1518467820}`)
+	ctx := testwait.Context(t)
 	probe := testwait.Until(t, "a Slack probe to be refused while a GitHub delivery holds the shared body budget", func() (webhookAnswer, bool) {
-		answer := postWebhook(t, addr, "/webhook/slack", slackHeaders(webhookTestSecret, time.Now(), notice), notice)
+		answer := postWebhook(t, ctx, addr, "/webhook/slack", slackHeaders(webhookTestSecret, time.Now(), notice), notice)
 		return answer, answer.status != http.StatusOK
 	})
 	wantWebhookBodyRefusal(t, "Slack probe", probe)
 
 	event := []byte(slackEvent("Ev-behind-a-full-budget", "hello"))
-	refused := postWebhook(t, addr, "/webhook/slack", slackHeaders(webhookTestSecret, time.Now(), event), event)
+	refused := postWebhook(t, ctx, addr, "/webhook/slack", slackHeaders(webhookTestSecret, time.Now(), event), event)
 	wantWebhookBodyRefusal(t, "Slack event", refused)
 
 	summary := []byte(`{"event_type":"summary_ready","payload":{"session_id":"20261122060000","type":"summary_ready"}}`)
-	ghost := postWebhook(t, addr, "/webhook/ghostwispr", ghostWisprHeaders(webhookTestSecret, "d-behind-a-full-budget", summary), summary)
+	ghost := postWebhook(t, ctx, addr, "/webhook/ghostwispr", ghostWisprHeaders(webhookTestSecret, "d-behind-a-full-budget", summary), summary)
 	wantWebhookBodyRefusal(t, "Ghost Wispr event", ghost)
 	scrape := httptest.NewRecorder()
 	refusals.Handler().ServeHTTP(scrape, httptest.NewRequest(http.MethodGet, "/metrics", nil))
@@ -284,7 +277,7 @@ func TestEveryWebhookRouteReadsAgainstTheListenersOneBodyBudget(t *testing.T) {
 
 	_ = holder.Close()
 	testwait.Until(t, "Slack to answer 200 after the stalled GitHub delivery releases its room", func() (webhookAnswer, bool) {
-		served := postWebhook(t, addr, "/webhook/slack", slackHeaders(webhookTestSecret, time.Now(), event), event)
+		served := postWebhook(t, ctx, addr, "/webhook/slack", slackHeaders(webhookTestSecret, time.Now(), event), event)
 		return served, served.status == http.StatusOK
 	})
 	publisher.mu.Lock()

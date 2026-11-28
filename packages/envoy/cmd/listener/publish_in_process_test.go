@@ -85,7 +85,6 @@ type inProcessRig struct {
 
 func newInProcessRig(t *testing.T) *inProcessRig {
 	t.Helper()
-	started := time.Now()
 	cluster := testnats.StartCluster(t, 3)
 	owner, err := bus.ConnectOwningStream(cluster.URLs(), bus.WithReplicas(3))
 	if err != nil {
@@ -98,7 +97,6 @@ func newInProcessRig(t *testing.T) *inProcessRig {
 	if leader < 0 {
 		t.Fatalf("the stream's leader %q is no member of the cluster", leaderName)
 	}
-	t.Logf("three-member cluster and stream ready in %s", time.Since(started))
 	client, err := bus.ConnectOwningStream([]string{cluster.Servers[leader].URL()}, bus.WithReplicas(3),
 		bus.WithPublishAcknowledgementClock(heldSendClock{}))
 	if err != nil {
@@ -251,10 +249,8 @@ func (rig *inProcessRig) attempt(ctx context.Context, route, body string) <-chan
 
 // copies is how many copies the stream holds on subject, failing the test on a read that did not
 // answer.
-func (rig *inProcessRig) copies(t *testing.T, subject string) uint64 {
+func (rig *inProcessRig) copies(t *testing.T, ctx context.Context, subject string) uint64 {
 	t.Helper()
-	ctx, cancel := clock.WithShownDeadline(testwait.Context(t))
-	defer cancel()
 	info, err := rig.js.StreamInfo(bus.Stream, &natsgo.StreamInfoRequest{SubjectsFilter: subject}, natsgo.Context(ctx))
 	if err != nil {
 		t.Fatalf("read the stream's copies on %s: %v", subject, err)
@@ -264,13 +260,13 @@ func (rig *inProcessRig) copies(t *testing.T, subject string) uint64 {
 
 // requireOneCopy waits until the stream holds one copy on subject more than before, the count
 // the row read before it sent anything, and fails on any other count.
-func (rig *inProcessRig) requireOneCopy(t *testing.T, subject string, before uint64) {
+func (rig *inProcessRig) requireOneCopy(t *testing.T, ctx context.Context, subject string, before uint64) {
 	t.Helper()
 	testwait.Until(t, "the stream to store the message on "+subject, func() (uint64, bool) {
-		got := rig.copies(t, subject)
+		got := rig.copies(t, ctx, subject)
 		return got, got > before
 	})
-	if got := rig.copies(t, subject) - before; got != 1 {
+	if got := rig.copies(t, ctx, subject) - before; got != 1 {
 		t.Fatalf("the stream stored %d copies on %s, want 1: both attempts carry one message id", got, subject)
 	}
 }
@@ -345,7 +341,9 @@ func TestAResendWhoseEarlierAttemptIsStillInProcessIsAnsweredOnceThatAttemptIsSt
 	for _, path := range append(inProcessPaths(target), roleInProcessPath(role, holder)) {
 		t.Run(path.name, func(t *testing.T) {
 			rig.requireLeader(t)
-			heard, before := rig.hear(t, path.subject), rig.copies(t, path.subject)
+			ctx, cancel := clock.WithShownDeadline(testwait.Context(t))
+			defer cancel()
+			heard, before := rig.hear(t, path.subject), rig.copies(t, ctx, path.subject)
 			sender, key := "ses_in_process_"+id.New()[:8], id.New()
 			body := messageJSON(t, path.body(sender, key), nil)
 			thaw := rig.cluster.FreezeRoutes(t)
@@ -364,7 +362,7 @@ func TestAResendWhoseEarlierAttemptIsStillInProcessIsAnsweredOnceThatAttemptIsSt
 					t.Errorf("an attempt was answered %d %s; want 200: its earlier attempt was still in process, and is stored", answer.Code, strings.TrimSpace(answer.Body.String()))
 				}
 			}
-			rig.requireOneCopy(t, path.subject, before)
+			rig.requireOneCopy(t, ctx, path.subject, before)
 			if !path.role {
 				rig.requireOutcomes(t, path, sender, "accepted charged", "accepted free")
 				return
@@ -418,7 +416,9 @@ func TestARoleResendWhoseFirstForwardEndsInProcessIsAnsweredByItsNextForward(t *
 		}, nil
 	}
 	rig.requireLeader(t)
-	heard, before := rig.hear(t, path.subject), rig.copies(t, path.subject)
+	ctx, cancel := clock.WithShownDeadline(testwait.Context(t))
+	defer cancel()
+	heard, before := rig.hear(t, path.subject), rig.copies(t, ctx, path.subject)
 	sender, key := "ses_in_process_next_"+id.New()[:8], id.New()
 	body := messageJSON(t, path.body(sender, key), nil)
 	thaw := rig.cluster.FreezeRoutes(t)
@@ -440,7 +440,7 @@ func TestARoleResendWhoseFirstForwardEndsInProcessIsAnsweredByItsNextForward(t *
 	if n := forwards.Load(); n != 3 {
 		t.Errorf("the two sends made %d forwards, want 3: the earlier send's, and the resend's first and next", n)
 	}
-	rig.requireOneCopy(t, path.subject, before)
+	rig.requireOneCopy(t, ctx, path.subject, before)
 	rig.requireOutcomes(t, path, sender, "accepted charged", "accepted charged")
 	if got := rig.forwardAttempts(key); !slices.Contains(got, 2) {
 		t.Errorf("the role sends' delivery lines name attempts %v, want the resend's 2", got)
@@ -492,7 +492,9 @@ func TestAResendWhoseEarlierAttemptIsStillInProcessWhenItsBudgetEndsIsAnsweredMa
 	for _, row := range rows {
 		t.Run(row.path.name+"/"+row.mode, func(t *testing.T) {
 			rig.requireLeader(t)
-			heard, before := rig.hear(t, row.path.subject), rig.copies(t, row.path.subject)
+			ctx, cancel := clock.WithShownDeadline(testwait.Context(t))
+			defer cancel()
+			heard, before := rig.hear(t, row.path.subject), rig.copies(t, ctx, row.path.subject)
 			sender := "ses_in_process_budget_" + id.New()[:8]
 			body := messageJSON(t, row.path.body(sender, id.New()), nil)
 			var relay *listenerRelay
@@ -570,7 +572,7 @@ func TestAResendWhoseEarlierAttemptIsStillInProcessWhenItsBudgetEndsIsAnsweredMa
 			if !strings.HasPrefix(body503.Error, earlierAttemptInProcessPrefix+": ") {
 				t.Errorf("the resend's error is %q, want it to open with %q", body503.Error, earlierAttemptInProcessPrefix)
 			}
-			rig.requireOneCopy(t, row.path.subject, before)
+			rig.requireOneCopy(t, ctx, row.path.subject, before)
 			rig.requireOutcomes(t, row.path, sender, string(earlierOutcome)+" charged", string(outcomeEarlierAttemptInProcess)+" "+row.cost)
 		})
 	}
@@ -640,7 +642,9 @@ func TestAHandoffResendWhoseEarlierAttemptIsStillInProcessIsAnsweredDuplicate(t 
 		return answer
 	}
 	rig.requireLeader(t)
-	heard, before := rig.hear(t, subject), rig.copies(t, subject)
+	ctx, cancel := clock.WithShownDeadline(testwait.Context(t))
+	defer cancel()
+	heard, before := rig.hear(t, subject), rig.copies(t, ctx, subject)
 	thaw := rig.cluster.FreezeRoutes(t)
 	t.Cleanup(thaw)
 	earlier := attempt()
@@ -655,7 +659,7 @@ func TestAHandoffResendWhoseEarlierAttemptIsStillInProcessIsAnsweredDuplicate(t 
 		t.Errorf("the resend's hand-off = %+v, %v; want the earlier attempt's copy, answered duplicate: its first publish was refused as in process, and that attempt is stored",
 			got.handed, got.err)
 	}
-	rig.requireOneCopy(t, subject, before)
+	rig.requireOneCopy(t, ctx, subject, before)
 }
 
 // stoppedAgentHandoff is a hand-off over the rig's listener for handoffAgent, a stopped
@@ -699,7 +703,7 @@ func TestTheAgentSubjectGiveUpStopsAtItsWindowWhileItsHandoffIsStillInProcess(t 
 	cfg := rig.harness.config
 	cfg.handoff = rig.stoppedAgentHandoff(t)
 	fake := clocktest.New(time.Unix(0, 0))
-	cfg.handoff.giveUpClock = fake
+	cfg.handoffGiveUpClock = fake
 	subject := listenerwire.LegionHandoffSubject("infra", handoffAgent)
 	item := envelopeFor(contracts.LegacyAgentSubject(handoffAgent), "agent."+handoffAgent+"."+id.New(), "agent")
 
@@ -833,7 +837,9 @@ func TestADeliveryExceptionIsNeverRefusedAsInProcessAndItsFailureIsLoggedOnce(t 
 				return
 			}
 			rig.requireLeader(t)
-			heard, before := rig.hear(t, lane), rig.copies(t, lane)
+			ctx, cancel := clock.WithShownDeadline(testwait.Context(t))
+			defer cancel()
+			heard, before := rig.hear(t, lane), rig.copies(t, ctx, lane)
 			thaw := rig.cluster.FreezeRoutes(t)
 			t.Cleanup(thaw)
 			other := make(chan error, 1)
@@ -854,10 +860,10 @@ func TestADeliveryExceptionIsNeverRefusedAsInProcessAndItsFailureIsLoggedOnce(t 
 			}
 			testwait.Receive(t, "the delivery outcome to finish applying", applied)
 			testwait.Until(t, "the stream to store both exceptions on "+lane, func() (uint64, bool) {
-				got := rig.copies(t, lane)
+				got := rig.copies(t, ctx, lane)
 				return got, got >= before+2
 			})
-			if got := rig.copies(t, lane) - before; got != 2 {
+			if got := rig.copies(t, ctx, lane) - before; got != 2 {
 				t.Fatalf("the stream stored %d copies on %s, want 2: each exception is an event of its own", got, lane)
 			}
 			if text := strings.TrimSpace(logs.String()); text != "" {

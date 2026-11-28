@@ -1042,14 +1042,8 @@ func listenerDialOptions(options ...bus.ConnectOption) []bus.ConnectOption {
 // other build writes these lines.
 func reportsPublishBusCalls() bool { return promptReconnectBuild == "1" }
 
-// listenerJetStreamWait is the main client's options with bus.WithJetStreamWait added where
-// jetStreamWaitBuild is set; a build that set it to no positive duration stops.
-func listenerJetStreamWait(options []bus.ConnectOption) []bus.ConnectOption {
-	if wait := listenerBuildDuration("jetStreamWaitBuild", jetStreamWaitBuild, 0); wait > 0 {
-		return append(options, bus.WithJetStreamWait(wait))
-	}
-	return options
-}
+// listenerJetStreamWait is the main client's test-build wait, or zero to keep the bus default.
+var listenerJetStreamWait = listenerBuildDuration("jetStreamWaitBuild", jetStreamWaitBuild, 0)
 
 // listenerBuildDuration is value, a build variable named name, as time.ParseDuration reads it, or
 // fallback when the build left it empty. A value that is no positive duration stops the binary.
@@ -1165,12 +1159,9 @@ func main() { runListener(listenerCredentialWait) }
 // (TestTheListenerStartEndsAtTheCredentialBound). Every end of the run ends the process, as main's
 // did.
 func runListener(credentialWait time.Duration) {
-	// A test build's switches (promptReconnectBuild, durableBindIntervalBuild, jetStreamWaitBuild)
-	// are read before anything starts, so a build that set one wrongly stops at once;
-	// sendRequestBudgetBuild is read as the package starts (listenerSendRequestBudget).
+	// Validate promptReconnectBuild before loading configuration. The duration overrides
+	// are already parsed at package initialization.
 	dialOptions := listenerDialOptions()
-	bindInterval := listenerDurableBindInterval()
-	_ = listenerJetStreamWait(nil)
 
 	// Phase 1: Load config (synchronous, fast). With ENVOY_LISTEN_FD, Load inspects the inherited
 	// socket and takes its address as cfg's, so the API auth fence below judges the address that
@@ -1860,7 +1851,7 @@ func runListener(credentialWait time.Duration) {
 	var sockets *relaySockets
 	if edge != nil {
 		options := append(edge.connectOptions(), bus.WithName("envoy-relay-sockets"), bus.WithSilentCutDetection())
-		socketsClient, err := bus.Connect(cfg.NATSURLs, listenerDialOptions(options...)...)
+		socketsClient, err := bus.Connect(cfg.NATSURLs, append(options, dialOptions...)...)
 		if err != nil {
 			logger.Error("relay socket connection failed: an edge listener serves its sessions' sockets on it", slog.String("error", err.Error()))
 			relays.stop(context.Background())
@@ -1945,7 +1936,7 @@ func runListener(credentialWait time.Duration) {
 	// A durable refused here is not retried either. The bind is the only refusal when the check
 	// after the connect could not read the durable (logged at WARN above), and it also catches a
 	// durable made refusable since that check.
-	bind, err := bindListenerDurable(stopping, client, consumer, jetStreamDeliveryHandler(deliveryConfig), logger, bindInterval, durableBindDeadline)
+	bind, err := bindListenerDurable(stopping, client, consumer, jetStreamDeliveryHandler(deliveryConfig), logger, listenerDurableBindInterval, durableBindDeadline)
 	// A start the bind ends shuts down in order: /v1 and the role lane already serve, and no
 	// background loop has started yet. shutdownListener exits, so nothing below runs on an error.
 	if err != nil {

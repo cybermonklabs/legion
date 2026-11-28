@@ -43,7 +43,7 @@ func TestTheListenersNATSClientReportsASilentCutWithinSeconds(t *testing.T) {
 	listener := startListenerProcess(t, cmdtest.Build(t, "envoy-listener"), uri, "silent-cut", "TZ=UTC")
 	listener.waitHealthy(t)
 
-	// Sample the child's clock immediately before closing the relay gate. Its HTTP Date and the
+	// Sample the child's clock immediately before freezing the hub. Its HTTP Date and the
 	// default slog text timestamp both have second precision. Reject the boundary second too:
 	// rounding must not make a disconnect at or after five seconds pass.
 	beforeCut := silentCutProbeDate(t, listener)

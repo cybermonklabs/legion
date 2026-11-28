@@ -216,10 +216,8 @@ const (
 var durableBindIntervalBuild string
 
 // listenerDurableBindInterval is durableBindIntervalBuild when a build set it, and
-// durableBindInterval otherwise; a build that set it to no positive duration stops at the start.
-func listenerDurableBindInterval() time.Duration {
-	return listenerBuildDuration("durableBindIntervalBuild", durableBindIntervalBuild, durableBindInterval)
-}
+// durableBindInterval otherwise. A build that set it to no positive duration stops at package init.
+var listenerDurableBindInterval = listenerBuildDuration("durableBindIntervalBuild", durableBindIntervalBuild, durableBindInterval)
 
 // durableBind is how many attempts a bind took and how long it waited.
 type durableBind struct {

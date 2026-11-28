@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -123,14 +122,13 @@ func waitChildLine(t *testing.T, listener *listenerProcess, from int, text strin
 func waitChildRecord(t *testing.T, listener *listenerProcess, from int, message, key, value string) string {
 	t.Helper()
 	return waitReconnectOutput(t, listener, from, fmt.Sprintf("the child to log %q with %s=%q", message, key, value), func(line string) bool {
-		var record map[string]any
-		return json.Unmarshal([]byte(line), &record) == nil && record["msg"] == message && record[key] == value
+		return len(linesIn(line, message, map[string]any{key: value})) > 0
 	})
 }
 
 func stopReconnectServer(t *testing.T, server *testnats.Server, listener *listenerProcess) {
 	t.Helper()
-	from := len(listener.Output.String())
+	from := listener.Output.Len()
 	server.Stop(t)
 	waitChildLine(t, listener, from, childDisconnect)
 }
@@ -150,7 +148,7 @@ func replaceWithShortBudgetListener(t *testing.T, setup *listenerProcess, binary
 
 func startShortBudgetReconnectFixture(t *testing.T, machineID, registration string) (*testnats.Server, *listenerProcess) {
 	t.Helper()
-	prompt, short := promptListenerBinary(t), shortBudgetListenerBinary(t)
+	short, prompt := shortBudgetListenerBinary(t), promptListenerBinary(t)
 	server, uri := testnats.Start(t)
 	setup := startListenerProcess(t, prompt, uri, machineID)
 	setup.waitHealthy(t)
@@ -302,7 +300,7 @@ func TestAWriteThroughANATSReconnectWaitsOrFailsByName(t *testing.T) {
 		if err := probe.Conn.Publish("reconnect-writes.control", []byte("{}")); err == nil || !strings.Contains(err.Error(), reconnectBufferRefusal) {
 			t.Fatalf("control: a send on the test's own bus connection in the outage answered %v, want nats.go's %q", err, reconnectBufferRefusal)
 		}
-		from := len(listener.Output.String())
+		from := listener.Output.Len()
 		ctx := testwait.Context(t)
 		claimed := startCall(ctx, listener, "/v1/roles/set", claim(role), nil)
 		published := startCall(ctx, listener, "/v1/messages/publish", publishBody(topic), nil)
@@ -326,7 +324,7 @@ func TestAWriteThroughANATSReconnectWaitsOrFailsByName(t *testing.T) {
 			t.Fatalf("the child's publish log before reconnect = %s, want bus-unavailable 503", line)
 		}
 		t.Log(line)
-		from = len(listener.Output.String())
+		from = listener.Output.Len()
 		server.Start(t)
 		waitChildLine(t, listener, from, childReconnect)
 		listener.waitHealthy(t)
@@ -347,7 +345,7 @@ func TestAWriteThroughANATSReconnectWaitsOrFailsByName(t *testing.T) {
 		const topic = "notifications.team.reconnect-writes-given-up"
 		listener.waitHealthy(t)
 		stopReconnectServer(t, server, listener)
-		from := len(listener.Output.String())
+		from := listener.Output.Len()
 		ctx, cancel := context.WithCancel(testwait.Context(t))
 		defer cancel()
 		answered := startCall(ctx, listener, "/v1/messages/publish", publishBody(topic), nil)
@@ -365,7 +363,7 @@ func TestAWriteThroughANATSReconnectWaitsOrFailsByName(t *testing.T) {
 		if !strings.Contains(line, `"status":503`) {
 			t.Fatalf("the child's cancelled publish log = %s, want 503", line)
 		}
-		from = len(listener.Output.String())
+		from = listener.Output.Len()
 		server.Start(t)
 		waitChildLine(t, listener, from, childReconnect)
 		js := observe(t, uri)
@@ -463,7 +461,7 @@ func TestAWriteThroughANATSReconnectWaitsOrFailsByNameInASessionRelay(t *testing
 	}
 
 	if !t.Run("an answer and a hand-over while the listener's connections are cut fail by name", func(t *testing.T) {
-		from := len(rig.harness.logs.String())
+		from := rig.harness.logs.Len()
 		proxy.Cut()
 		waitConsumerConnectionEvent(t, rig, from, "envoy nats disconnected")
 		// The session's done for the first frame, handed to the relay as its reply subscription

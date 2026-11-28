@@ -44,7 +44,7 @@ func TestAnUnsubscribeThroughANATSReconnectFailsByName(t *testing.T) {
 	server, listener := startShortBudgetReconnectFixture(t, machineID, consumerRegistration(sessionID, "epoch-1", topic))
 	stopReconnectServer(t, server, listener)
 
-	from := len(listener.Output.String())
+	from := listener.Output.Len()
 	answer := callReconnectRoute(t, listener, "/v1/interests/unsubscribe", unsubscribeBody(t, sessionID, topic))
 	t.Logf("the unsubscribe during the outage answered %s", answer)
 	if answer.err != nil || answer.status != http.StatusServiceUnavailable ||
@@ -196,7 +196,7 @@ func (rig *consumerCallCutRig) unsubscribeInOutage(t *testing.T, body string) *h
 		return nil
 	})
 	defer rig.deps.consumers.consumers.SetInfoFault(nil)
-	from := len(rig.harness.logs.String())
+	from := rig.harness.logs.Len()
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
 		answered <- serveReconnectRequest(ctx, rig.sessionConsumerRig, http.MethodPost, "/v1/interests/unsubscribe", body)
@@ -215,7 +215,7 @@ func (rig *consumerCallCutRig) unsubscribeInOutage(t *testing.T, body string) *h
 // restore waits for a new call over the restored session-consumer connection.
 func (rig *consumerCallCutRig) restore(t *testing.T, sessionID string) {
 	t.Helper()
-	from := len(rig.harness.logs.String())
+	from := rig.harness.logs.Len()
 	rig.proxy.Restore()
 	waitConsumerConnectionEvent(t, rig.sessionConsumerRig, from, "envoy nats reconnected")
 	if _, err := rig.deps.consumers.consumers.Info(testwait.Context(t), sessionID); err != nil {

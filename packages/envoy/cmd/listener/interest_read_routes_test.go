@@ -54,10 +54,25 @@ func TestTheInterestReadRoutesAnswerABusThatStoppedAnsweringInsideTheBudget(t *t
 		name, path string
 		missStatus int
 		budget     time.Duration
+		handler    func(*listenerDeps) http.HandlerFunc
+		list, info bool
 	}{
-		{"sessions", "/v1/sessions", http.StatusOK, 0},
-		{"registry", "/v1/registry/", http.StatusOK, sessionInterestReadTimeout},
-		{"interests", "/v1/interests/", http.StatusNotFound, sendRequestBudget},
+		{
+			name: "sessions", path: "/v1/sessions", missStatus: http.StatusOK, list: true,
+			handler: func(state *listenerDeps) http.HandlerFunc {
+				return sessionsHandler(state.registry, state.sessions, nil)
+			},
+		},
+		{
+			name: "registry", path: "/v1/registry/", missStatus: http.StatusOK,
+			budget: sessionInterestReadTimeout, handler: sessionEntryHandler, info: true,
+		},
+		{
+			name: "interests", path: "/v1/interests/", missStatus: http.StatusNotFound, budget: sendRequestBudget,
+			handler: func(state *listenerDeps) http.HandlerFunc {
+				return adminInterestsHandler(state.clk(), state.registry, state.sessions, nil, nil, logging.New("test"))
+			},
+		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -83,15 +98,7 @@ func TestTheInterestReadRoutesAnswerABusThatStoppedAnsweringInsideTheBudget(t *t
 			}
 
 			state := &listenerDeps{client: client, registry: stores.registry, sessions: stores.sessions, clock: fake}
-			var handler http.HandlerFunc
-			switch row.name {
-			case "sessions":
-				handler = sessionsHandler(state.registry, state.sessions, nil)
-			case "registry":
-				handler = sessionEntryHandler(state)
-			case "interests":
-				handler = adminInterestsHandler(state.clk(), state.registry, state.sessions, nil, nil, logging.New("test"))
-			}
+			handler := row.handler(state)
 			get := func(path string) <-chan *httptest.ResponseRecorder {
 				return routeAnswer(t, handler, httptest.NewRequest(http.MethodGet, path, nil))
 			}
@@ -102,7 +109,7 @@ func TestTheInterestReadRoutesAnswerABusThatStoppedAnsweringInsideTheBudget(t *t
 				}
 			}
 
-			if row.name == "sessions" {
+			if row.list {
 				wantList := func(rec *httptest.ResponseRecorder, what string) {
 					t.Helper()
 					wantStatus(rec, what, http.StatusOK)
@@ -139,14 +146,14 @@ func TestTheInterestReadRoutesAnswerABusThatStoppedAnsweringInsideTheBudget(t *t
 			missPath, hitPath := row.path+missed, row.path+cached
 			control := testwait.Receive(t, "the cache miss with the bus answering", get(missPath))
 			wantStatus(control, "GET "+missPath+" with the bus answering", row.missStatus)
-			if row.name == "registry" {
+			if row.info {
 				wantTopics(t, decodeSessionInfo(t, control), nil)
 			}
 			wantHit := func(what string) {
 				t.Helper()
 				hit := testwait.Receive(t, what, get(hitPath))
 				wantStatus(hit, what, http.StatusOK)
-				if row.name == "registry" {
+				if row.info {
 					wantTopics(t, decodeSessionInfo(t, hit), cachedTopics)
 				}
 			}
@@ -156,7 +163,7 @@ func TestTheInterestReadRoutesAnswerABusThatStoppedAnsweringInsideTheBudget(t *t
 			started := fake.Now()
 			deadline := started.Add(row.budget)
 			pending := get(missPath)
-			if row.name == "registry" {
+			if row.info {
 				routeEnd := started.Add(sendRequestBudget)
 				fake.AwaitArmedAt(t, "the registry request budget", routeEnd)
 				if !deadline.Before(routeEnd) {

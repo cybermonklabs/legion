@@ -46,14 +46,7 @@ func postJSON(path, body string) *http.Request {
 
 func routeAnswer(t *testing.T, handler http.HandlerFunc, req *http.Request) <-chan *httptest.ResponseRecorder {
 	t.Helper()
-	req = req.WithContext(testwait.Context(t))
-	answered := make(chan *httptest.ResponseRecorder, 1)
-	go func() {
-		recorder := httptest.NewRecorder()
-		handler.ServeHTTP(recorder, req)
-		answered <- recorder
-	}()
-	return answered
+	return startWebhookDelivery(handler, req.WithContext(testwait.Context(t)))
 }
 
 // finishUnansweredPublish expires the sender stamp and waits for the bus client
@@ -150,9 +143,18 @@ func TestSendReadsTheSessionStoreWhileTheCacheIsCold(t *testing.T) {
 	const target = "ses_cold_cache_target"
 	client := setupPublishTestClient(t)
 	fake := clocktest.New(time.Unix(0, 0))
-	registrar, cold := budgetRouteDeps(t, client, fake), budgetRouteDeps(t, client, fake)
+	ctx := testwait.Context(t)
+	registrar, err := session.OpenSessionRegistry(ctx, client.Conn, session.WithSessionReplicas(1))
+	if err != nil {
+		t.Fatalf("open the registering listener's session registry: %v", err)
+	}
+	t.Cleanup(registrar.StopWatch)
+	if err := registrar.WaitForCacheReady(ctx); err != nil {
+		t.Fatalf("warm the registering listener's session cache: %v", err)
+	}
+	cold := budgetRouteDeps(t, client, fake)
 	cold.sessions.EndWatch(testwait.Context(t))
-	if err := registrar.sessions.Put(target, session.SessionEntry{
+	if err := registrar.Put(target, session.SessionEntry{
 		SelfSubscribed: true, MachineID: "test-machine", Dir: "/test/" + target, Title: "cold target",
 	}); err != nil {
 		t.Fatalf("register %s through the other listener: %v", target, err)
@@ -162,7 +164,7 @@ func TestSendReadsTheSessionStoreWhileTheCacheIsCold(t *testing.T) {
 		t.Fatalf("subscribe to %s: %v", contracts.LegacyAgentSubject(target), err)
 	}
 	t.Cleanup(func() { _ = received.Unsubscribe() })
-	ctx, cancel := clock.WithShownDeadline(testwait.Context(t))
+	ctx, cancel := clock.WithShownDeadline(ctx)
 	defer cancel()
 	if err := cold.client.Conn.FlushWithContext(ctx); err != nil {
 		t.Fatalf("flush the subscription: %v", err)
@@ -418,7 +420,7 @@ func TestTheSenderStampSpendsOneReadWindowOnAFrozenBus(t *testing.T) {
 			deadline := fake.Now().Add(senderStampReadTimeout)
 			answered := rig.startStamp(t, fake, sender)
 			if !row.session {
-				expireStampRead(t, fake.Fake, deadline, relay.swallowed)
+				expireFrozenRoute(t, fake.Fake, relay, "the sender stamp read", deadline)
 			}
 			var stamp *contracts.EnvelopeSender
 			testwait.Until(t, "the sender stamp to return without another read window", func() (string, bool) {
@@ -839,7 +841,7 @@ func TestSendRefusesTheBusRatherThanTheSessionWhenTheStoreReadDoesNotAnswer(t *t
 	if !readEnd.Before(budgetEnd) {
 		t.Fatalf("the session read ends at %s, want it to end before the request budget at %s", readEnd, budgetEnd)
 	}
-	logged := len(log.String())
+	logged := log.Len()
 	pending := routeAnswer(t, handler, request())
 	fake.AwaitArmedAt(t, "the send request budget", budgetEnd)
 	fake.AwaitArmedAt(t, "the target session read deadline", readEnd)
