@@ -10,16 +10,19 @@ import {
   MODEL_REQUEST_DUE_AFTER_MS,
   MODEL_REQUEST_REPORT_BOUND_MS,
   MODEL_REQUEST_REPORT_TIMEOUT_MS,
+  MODEL_REQUEST_SHUTDOWN_WAIT_MS,
 } from "./model-requests";
 import {
   answered,
   CONTROLLER_SESSION,
   type FakeClock,
   fakeClock,
+  GOES_AGAIN,
+  LOST_AT_SHUTDOWN,
   reporterOn,
-  rig,
   role,
   START,
+  type TestReporter,
   turn,
 } from "./model-requests-test-support";
 
@@ -30,6 +33,48 @@ function moveOn(clock: FakeClock, ms: number): Promise<void> {
     fire();
     await turn();
   });
+}
+
+/** A call the stalled daemon took: the ids it carries, when it left and when its abort ended it,
+ * on the clock, and how many calls were open once it left. */
+interface StalledCall {
+  readonly ids: string[];
+  readonly sent: number;
+  readonly open: number;
+  aborted?: number;
+}
+
+/** A reporter (`reporterOn`) on `clock` over a daemon that takes each report's connection and
+ * never answers, as a stalled or restarting one does: only the call's abort ends the daemon's
+ * hold, and rejects it. `calls` holds each call the daemon took, and `warned` each warning the
+ * reporter wrote. */
+function stalled(
+  clock: FakeClock
+): TestReporter & { readonly calls: StalledCall[]; readonly warned: string[] } {
+  const calls: StalledCall[] = [];
+  const warned: string[] = [];
+  let open = 0;
+  const fetch = (async (_input, init): Promise<Response> => {
+    open += 1;
+    const call: StalledCall = {
+      ids: (JSON.parse(String(init?.body)).requests as { id: string }[]).map(({ id }) => id),
+      sent: clock.now(),
+      open,
+    };
+    calls.push(call);
+    await clock.hold(Number.POSITIVE_INFINITY, init?.signal, () => {
+      open -= 1;
+      call.aborted = clock.now();
+    });
+    throw new Error("a daemon that never answers answered");
+  }) as typeof globalThis.fetch;
+  const log = {
+    debug: () => undefined,
+    warn: (message: string) => {
+      warned.push(message);
+    },
+  };
+  return { ...reporterOn(clock, { fetch }, { log }), calls, warned };
 }
 
 // S1 against a daemon that takes each report's connection and never answers, as a stalled or
@@ -45,28 +90,8 @@ function moveOn(clock: FakeClock, ms: number): Promise<void> {
 // arrive, the put-back requests wait a full bound after their abort before going again: a stalled
 // daemon is never called in a loop, and open calls do not grow with the stall.
 test("a report the daemon never answers is aborted at its timeout and goes again after the hold", async () => {
-  /** Each call: the ids it carries, when it left and was aborted on the rig's clock, and how many
-   * calls were open once it left. */
-  const calls: { ids: string[]; sent: number; aborted?: number; open: number }[] = [];
-  let open = 0;
-  const { reporter, advance, now, warned } = rig({
-    answer: async (body, _attempt, hold) => {
-      open += 1;
-      const call: (typeof calls)[number] = {
-        ids: (body.requests as { id: string }[]).map(({ id }) => id),
-        sent: now(),
-        open,
-      };
-      calls.push(call);
-      // The daemon never answers: only the request's abort ends the hold, and rejects it.
-      await hold(Number.POSITIVE_INFINITY).catch((reason: unknown) => {
-        open -= 1;
-        call.aborted = now();
-        throw reason;
-      });
-      throw new Error("a daemon that never answers answered");
-    },
-  });
+  const clock = fakeClock();
+  const { reporter, calls, warned } = stalled(clock);
 
   // The request that sets each deadline (at 0, 15 s, ..., 105 s) falls due a period after the one
   // before; a run ends halfway through the last deadline's call, after a 25th request at 120 s;
@@ -89,11 +114,11 @@ test("a report the daemon never answers is aborted at its timeout and goes again
     { at: whileOpen, happen: () => reporter.turnEnded() },
   ].sort((a, b) => a.at - b.at);
   for (const { at, happen } of events) {
-    await advance(at - now());
+    await moveOn(clock, at - clock.now());
     happen(at);
   }
   // Wait through the abort of the open calls, the put-back hold, and the retry's abort.
-  await advance(retryAfterAbort + MODEL_REQUEST_REPORT_TIMEOUT_MS - now());
+  await moveOn(clock, retryAfterAbort + MODEL_REQUEST_REPORT_TIMEOUT_MS - clock.now());
 
   // Each call left as the schedule says, two at each deadline after the first, one at the run's end
   // while the last deadline's calls were open, and one again only once the put-back hold ended.
@@ -110,9 +135,7 @@ test("a report the daemon never answers is aborted at its timeout and goes again
   expect(calls.map(({ sent, aborted }) => (aborted ?? Number.NaN) - sent)).toEqual(
     calls.map(() => MODEL_REQUEST_REPORT_TIMEOUT_MS)
   );
-  expect(warned).toEqual(
-    calls.map(() => "legion: a report of model requests did not reach the daemon; it goes again")
-  );
+  expect(warned).toEqual(calls.map(() => GOES_AGAIN));
   // At each deadline, the first report carries the requests that ended since the deadline before,
   // which no call carried, and from the second deadline on the other carries every id the deadline
   // before carried; the run-end call carries only the request that ended while the last deadline's
@@ -143,22 +166,7 @@ test("a report the daemon never answers is aborted at its timeout and goes again
 // takes every put-back request, the open calls grow with the backlog.
 test("the open calls of a long stall do not grow with the requests calls put back", async () => {
   const clock = fakeClock();
-  /** Each call: when it left, the ids it carries, and how many calls were open once it left. */
-  const calls: { readonly sent: number; readonly ids: readonly string[]; readonly open: number }[] =
-    [];
-  let open = 0;
-  const { reporter, ids: given } = reporterOn(clock, {
-    fetch: (async (_input, init): Promise<Response> => {
-      open += 1;
-      const ids = (JSON.parse(String(init?.body)).requests as { id: string }[]).map(({ id }) => id);
-      calls.push({ sent: clock.now(), ids, open });
-      // The daemon never answers: only the call's abort ends the hold, and rejects it.
-      await clock.hold(Number.POSITIVE_INFINITY, init?.signal, () => {
-        open -= 1;
-      });
-      throw new Error("a daemon that never answers answered");
-    }) as typeof fetch,
-  });
+  const { reporter, ids: given, calls } = stalled(clock);
   const controllerPane = { session: CONTROLLER_SESSION, subagent: false } as const;
   const stall = 90 * 60_000;
   const window = 5 * 60_000;
@@ -244,10 +252,13 @@ test("a put-back report due while another of its owner's is on its way waits for
   reporter.messageEnded(role, answered(clock.now()));
   reporter.turnEnded();
   await turn();
+  // The run's end makes the two reports at once, the earliest deadline's first: req-2's, due
+  // MODEL_REQUEST_DUE_AFTER_MS after its end at 1 s, before req-1's, put back at 0 s and due at 15 s.
+  expect(1_000 + MODEL_REQUEST_DUE_AFTER_MS).toBeLessThan(MODEL_REQUEST_REPORT_BOUND_MS);
   expect(sent).toEqual([
     { ids: ["req-1"], at: START },
-    { ids: ["req-1"], at: START + 1_000 },
     { ids: ["req-2"], at: START + 1_000 },
+    { ids: ["req-1"], at: START + 1_000 },
   ]);
 
   // Through 19 s nothing goes, and the one timer that fires is the put-back report's own abort at
@@ -266,7 +277,7 @@ test("a put-back report due while another of its owner's is on its way waits for
 
 // A session's shutdown during a stall (`shutdown`, "When it is sent" in `./model-requests.ts`): no
 // later send comes, so it sends every request pending at once, put-back requests included, in
-// reports of at most 200, each a call of its own, and waits for no report on its way. The daemon
+// reports of at most 200, each a call of its own, none waiting for a report on its way. The daemon
 // takes each report's connection and never answers. 450 requests of the role's claim go at a
 // run's end in three reports, which their limit aborts at 10 s, so all 450 are put back; a run's
 // end at 11 s sends the oldest 200 of them in the one report of put-back requests a send may make,
@@ -275,17 +286,7 @@ test("a put-back report due while another of its owner's is on its way waits for
 // end's send, the 250 wait for the report on its way, and are lost when the process exits.
 test("a shutdown during a stall sends every request pending, put-back requests included", async () => {
   const clock = fakeClock();
-  /** Each call: when it left, and the ids it carries. */
-  const calls: { readonly sent: number; readonly ids: readonly string[] }[] = [];
-  const { reporter } = reporterOn(clock, {
-    fetch: (async (_input, init): Promise<Response> => {
-      const ids = (JSON.parse(String(init?.body)).requests as { id: string }[]).map(({ id }) => id);
-      calls.push({ sent: clock.now(), ids });
-      // The daemon never answers: only the call's abort ends the hold, and rejects it.
-      await clock.hold(Number.POSITIVE_INFINITY, init?.signal);
-      throw new Error("a daemon that never answers answered");
-    }) as typeof fetch,
-  });
+  const { reporter, calls } = stalled(clock);
   /** The ids `req-${from}` to `req-${to}`. */
   const idsOf = (from: number, to: number): string[] =>
     Array.from({ length: to - from + 1 }, (_, index) => `req-${from + index}`);
@@ -305,7 +306,7 @@ test("a shutdown during a stall sends every request pending, put-back requests i
   await moveOn(clock, 1_000);
   reporter.turnEnded();
   await turn();
-  expect(calls.slice(3)).toEqual([{ sent: START + 11_000, ids: idsOf(1, 200) }]);
+  expect(calls.slice(3)).toMatchObject([{ sent: START + 11_000, ids: idsOf(1, 200) }]);
   await moveOn(clock, 500);
   reporter.messageEnded(role, answered(clock.now()));
   await moveOn(clock, 500);
@@ -313,11 +314,38 @@ test("a shutdown during a stall sends every request pending, put-back requests i
 
   // The shutdown at 12 s: the 250 put-back requests and the fresh one, at once, in reports of at
   // most 200, while the report of put-back requests made at 11 s is on its way.
-  reporter.shutdown();
+  void reporter.shutdown();
   await turn();
   const atShutdown = calls.slice(4);
   expect(atShutdown.map(({ sent }) => sent - START)).toEqual([12_000, 12_000, 12_000]);
   expect(atShutdown.map(({ ids }) => ids.length).sort((a, b) => a - b)).toEqual([1, 50, 200]);
   expect(atShutdown.flatMap(({ ids }) => ids).sort()).toEqual(idsOf(201, backlog + 1).sort());
   expect(clock.holding()).toBe(4);
+});
+
+// A session's shutdown while the daemon takes the report's connection and never answers: the
+// shutdown returns at its bound (`MODEL_REQUEST_SHUTDOWN_WAIT_MS`), not later, with its call still
+// open. That call is aborted at its limit, a failed call, and no send follows the shutdown: its
+// request goes unreported, and no timer sends it again.
+test("a shutdown whose call the daemon never answers returns at its bound, and nothing goes after it", async () => {
+  const clock = fakeClock();
+  const { reporter, calls, warned } = stalled(clock);
+  reporter.messageEnded(role, answered(clock.now()));
+  let returned = false;
+  const shutDown = reporter.shutdown().then(() => {
+    returned = true;
+  });
+  await moveOn(clock, MODEL_REQUEST_SHUTDOWN_WAIT_MS - 1);
+  expect(calls.map(({ ids }) => ids)).toEqual([["req-1"]]);
+  expect(returned).toBe(false);
+  await moveOn(clock, 1);
+  expect(returned).toBe(true);
+  await shutDown;
+  expect(clock.holding()).toBe(1);
+
+  await moveOn(clock, MODEL_REQUEST_REPORT_TIMEOUT_MS + 3 * MODEL_REQUEST_REPORT_BOUND_MS);
+  expect(calls.map(({ sent, aborted }) => (aborted ?? Number.NaN) - sent)).toEqual([
+    MODEL_REQUEST_REPORT_TIMEOUT_MS,
+  ]);
+  expect(warned).toEqual([LOST_AT_SHUTDOWN]);
 });

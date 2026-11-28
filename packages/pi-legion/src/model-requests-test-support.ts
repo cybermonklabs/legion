@@ -3,9 +3,10 @@
  * hand-written rows, `./model-requests-stall.test.ts`, the rows of a daemon that never answers,
  * and `./model-requests-property.test.ts`, the seeded runs. The claims and the sessions a request
  * is reported under, the moment every clock starts at, an answered request as the host carries
- * it, the fake clock every reporter runs on, the one builder of the reporter (`reporterOn`), a turn
- * of the event loop (`turn`), and the rig of the hand-written rows (`rig`). It holds no test, so
- * `bun test` runs none of it.
+ * it, the reporter's warnings and the two refusals a report can be answered with, the fake clock
+ * every reporter runs on, the one builder of the reporter (`reporterOn`), a turn of the event
+ * loop (`turn`), and the rig of the hand-written rows (`rig`). It holds no test, so `bun test`
+ * runs none of it.
  */
 import { createLegionDaemonClient, type LegionDaemonClient } from "@legion/pi-shared/daemon-client";
 import type { ClaimCapability } from "@legion/pi-shared/legion-phase-ops";
@@ -71,6 +72,40 @@ export function answered(
     usage,
     completedAt: at,
   };
+}
+
+/** The reporter's warning of a failed call, whose requests go again. */
+export const GOES_AGAIN =
+  "legion: a report of model requests did not reach the daemon; it goes again";
+
+/** The reporter's warning of a call that failed after the session shut down, whose requests go
+ * unreported. */
+export const LOST_AT_SHUTDOWN =
+  "legion: a report of model requests did not reach the daemon after the session shut down; they go unreported";
+
+/** The reporter's warning of a report refused with `status`, a 4xx other than 408 or 429. */
+export function unreported(status: number): string {
+  return `legion: a report of model requests was refused with ${status}; they go unreported`;
+}
+
+/** The reporter's warning of a request it dropped past the daemon's keep window. */
+export const EXPIRED = "legion: dropped a model request past the daemon's keep window";
+
+/** The reporter's warning of a request the contract's per-request schema refuses. */
+export const DROPPED_INVALID = "legion: dropped a model request the contract refuses";
+
+/** A refusal of `status` in the daemon's own refusal shape. */
+export function daemonRefusal(status: number): Response {
+  return Response.json({ error: `the daemon answers ${status}` }, { status });
+}
+
+/** A refusal of `status` as a proxy in front of the daemon writes it: a page, not the daemon's
+ * refusal shape. */
+export function proxyPage(status: number): Response {
+  return new Response(`<html><body><h1>${status}</h1></body></html>`, {
+    status,
+    headers: { "Content-Type": "text/html" },
+  });
 }
 
 /** What fires on the fake clock: a timer the reporter armed (`schedule`), or the end of an answer

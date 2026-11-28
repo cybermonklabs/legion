@@ -12,14 +12,20 @@ import {
   type ClockFiring,
   CONTROLLER_SESSION,
   controller,
+  DROPPED_INVALID,
   daemonOver,
+  daemonRefusal,
+  EXPIRED,
   fakeClock,
+  GOES_AGAIN,
   implementer,
+  proxyPage,
   reporterOn,
   role,
   START,
   SUBAGENT_SESSION,
   turn,
+  unreported,
 } from "./model-requests-test-support";
 
 /** How long the reporter keeps a request for a retry, an hour (`MODEL_REQUEST_KEEP_MS` in
@@ -28,13 +34,6 @@ const KEEP_MS = 60 * 60_000;
 
 /** How many seeded runs the case draws. */
 const SEEDS = 200;
-
-const GOES_AGAIN = "legion: a report of model requests did not reach the daemon; it goes again";
-/** The warning of a report refused with `status`, a 4xx other than 408 or 429. */
-const unreported = (status: number): string =>
-  `legion: a report of model requests was refused with ${status}; they go unreported`;
-const EXPIRED = "legion: dropped a model request past the daemon's keep window";
-const DROPPED_INVALID = "legion: dropped a model request the contract refuses";
 
 /** The statuses a random run's call refused for good is answered with: a 4xx other than 408 or
  * 429. */
@@ -316,15 +315,7 @@ async function randomRun(seed: number): Promise<RunRecord> {
           // them back, in the daemon's refusal shape or a proxy's page alike.
           if (fate.kind === "4xx refused") done(ids, "refused");
           else putBack(ids);
-          return fate.shaped
-            ? Response.json(
-                { error: "the daemon did not take this report" },
-                { status: fate.status }
-              )
-            : new Response(`<html><body><h1>${fate.status}</h1></body></html>`, {
-                status: fate.status,
-                headers: { "Content-Type": "text/html" },
-              });
+          return fate.shaped ? daemonRefusal(fate.status) : proxyPage(fate.status);
         case "answer": {
           const kept = fate.keepsAll ? ids : ids.filter(() => random() < 0.5);
           call.kept = new Set(kept);

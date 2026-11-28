@@ -36,7 +36,7 @@ import type { AgentEndMessage } from "@legion/pi-shared/pi-types";
  * of its answer.
  *
  * **When it is sent.** The rules of both hosts' reporters
- * (dispatch://INFRA-5899/artifact/reporter-rules-md@v9), as this reporter keeps them, stated here
+ * (dispatch://INFRA-5899/artifact/reporter-rules-md@v12), as this reporter keeps them, stated here
  * once; the Claude Code bridge's header states them as the bridge keeps them. Every other comment
  * of this reporter's code that names when a request is sent, put back, dropped or due points here
  * and restates none of it, or defines a constant: it names what the constant is and points here.
@@ -48,18 +48,23 @@ import type { AgentEndMessage } from "@legion/pi-shared/pi-types";
  *   client throws before the call leaves (`deps.daemon()` among it), the connection is refused or
  *   drops, the call reaches its limit, `MODEL_REQUEST_REPORT_TIMEOUT_MS` (10 s), and is aborted,
  *   the answer cannot be read, or the answer is a 5xx, a 408 or a 429, from the daemon or a proxy,
- *   whatever its body. A report is one call, with at most `LEGION_MAX_MODEL_REQUESTS` (200)
- *   requests, all of one owner, and either all put-back requests or none; a report on its way is a
- *   call that has not ended yet.
+ *   whatever its body. A 4xx is read by its status alone: one other than 408 or 429 is no failed
+ *   call even where its body cannot be read, since the client reads this route's refusal by its
+ *   status (`modelRequests` in `@legion/pi-shared/daemon-client`). A report is one call, with at
+ *   most `LEGION_MAX_MODEL_REQUESTS` (200) requests, all of one owner, and either all put-back
+ *   requests or none; a report on its way is a call that has not ended yet.
  * - *A fresh request* is due at its end plus `MODEL_REQUEST_DUE_AFTER_MS`, which is
- *   `MODEL_REQUEST_SEND_MARGIN_MS` (250 ms) short of `MODEL_REQUEST_REPORT_BOUND_MS` (15 s), on the
- *   reporter's clock: a timer fires late, never early, and the call starts only once it has fired,
- *   so a timer armed for the bound itself would send the report after it. One timer is armed for
- *   the earliest moment due: a request that joins moves no other request's moment, and moves the
- *   timer only where its own comes first, as a request read late does; one read after its moment
- *   leaves at once. Its report leaves at its moment whatever report is on its way, in a call of
- *   its own that waits for no answer, and more than 200 of one owner due at once leave in as many
- *   reports as they need, all at once.
+ *   `MODEL_REQUEST_SEND_MARGIN_MS` (2 s) short of `MODEL_REQUEST_REPORT_BOUND_MS` (15 s), on the
+ *   reporter's clock. The margin has one reason: a timer fires late, never early, and on a loaded
+ *   machine (a production pod runs several roles on 2 CPUs, and roles compile there) it fires late
+ *   by as much as the machine delays the process; the tester measured this reporter's timers up to
+ *   0.75 s late under a Go compile (dispatch://INFRA-5899/artifact/tester-round12-fa6edafe-log).
+ *   The margin covers that delay and the call's start. One timer is armed for the earliest moment
+ *   due: a request that joins moves no other request's moment, and moves the timer only where its
+ *   own comes first, as a request read late does; one read after its moment leaves at once. Its
+ *   report leaves at its moment whatever report is on its way, in a call of its own that waits for
+ *   no answer, and more than 200 of one owner due at once leave in as many reports as they need,
+ *   all at once.
  * - *A put-back request.* S1 (dispatch://INFRA-5899/spec) does not bound it: the retry rule that
  *   follows does. It is due `MODEL_REQUEST_REPORT_BOUND_MS` after the end of the call that put it
  *   back, and only a due put-back request starts a send. Before it is due, it may ride in its
@@ -85,17 +90,23 @@ import type { AgentEndMessage } from "@legion/pi-shared/pi-types";
  * - *A run's end* (`turnEnded`, at `agent_end`) sends every pending fresh request at once, whatever
  *   failed before, and drops the timer; put-back requests follow their rule.
  * - *A shutdown* (`shutdown`, at `session_shutdown`) sends every pending request at once, put-back
- *   requests included, in reports of at most 200, each a call of its own with its limit, and waits
- *   for no report on its way. The host ends its process after `session_shutdown`, so the reporter
- *   cannot wait there: a call still open then is lost, and so is a shutdown call that fails, since
- *   no later send comes and there is no retry at the end. For the same reason the stall's bound on
- *   open calls (next) does not apply at a shutdown.
+ *   requests included, in reports of at most 200, each a call of its own with its limit, none
+ *   waiting for a report on its way. Then it waits for every call open, its own and every report
+ *   already on its way, to end, within one bound, `MODEL_REQUEST_SHUTDOWN_WAIT_MS` (1.5 s) on the
+ *   reporter's clock, and returns: the host waits at most 2 s for the handler and then ends its
+ *   process. No send follows the shutdown: what a call that ends after it puts back is dropped,
+ *   and the timer is armed for none of it; since no later send comes, the stall's bound on open
+ *   calls (next) does not apply at a shutdown. So a request is lost at the end whose call is still
+ *   open when that wait ends or the host ends its process, or whose call, made at the shutdown or
+ *   already on its way then, fails; beside what *Dropped* drops, that is the one loss the rules'
+ *   check allows.
  * - *A stall or an outage of the daemon.* Fresh requests still leave by their moments and each call
  *   ends by its limit, so while the host runs, until a shutdown, the calls open at once are no more
  *   than the fresh reports of the last 10 s and one report of put-back requests per owner, whatever
  *   the length of the stall.
  *
- * Nothing of the session waits on any of it: the hooks return at once.
+ * Nothing of the session waits on any of it but its shutdown, as that bullet says: the other hooks
+ * return at once.
  *
  * The turn's outcome report (`./turn-outcome`) is a separate route and is unchanged by this one.
  * Claude Code's half is `packages/daemon/internal/claudebridge/modelrequests.go`.
@@ -103,14 +114,15 @@ import type { AgentEndMessage } from "@legion/pi-shared/pi-types";
 
 /** How long after a request's end its report may wait, and after the end of the call that put a
  * request back it is due again ("When it is sent", above): a quarter of the minute the headroom
- * reads, so the timer sends about four times a minute (spec, "The model requests"). */
+ * reads (spec, "The model requests"). The timer, due `MODEL_REQUEST_SEND_MARGIN_MS` sooner after a
+ * fresh request's end, sends at most about five times a minute. */
 export const MODEL_REQUEST_REPORT_BOUND_MS = 15_000;
 
 /** How much sooner than `MODEL_REQUEST_REPORT_BOUND_MS` after a request's end its report falls
- * due, for the reason "When it is sent" (above) gives. The Claude Code bridge leaves the same
- * room, `requestSendMargin` in `packages/daemon/internal/claudebridge/modelrequests.go`, so both
- * hosts state one rule. */
-export const MODEL_REQUEST_SEND_MARGIN_MS = 250;
+ * due, for the one reason "When it is sent" (above) gives (a fresh request). The Claude Code
+ * bridge leaves the same room, `requestSendMargin` in
+ * `packages/daemon/internal/claudebridge/modelrequests.go`, so both hosts state one rule. */
+export const MODEL_REQUEST_SEND_MARGIN_MS = 2_000;
 
 /** How long after a request's end its report falls due ("When it is sent", above), the value the
  * Claude Code bridge names `requestDueAfter`. */
@@ -130,6 +142,14 @@ export const MODEL_REQUEST_REPORT_TIMEOUT_MS = 10_000;
  * `packages/daemon/internal/claudebridge/modelrequests.go`. */
 export const MODEL_REQUEST_LEFT_DUE_AFTER_MS =
   MODEL_REQUEST_REPORT_TIMEOUT_MS + MODEL_REQUEST_REPORT_BOUND_MS;
+
+/** How long a shutdown waits for the calls open at it to end ("When it is sent", above). Oh My Pi
+ * waits at most 2 s for a `session_shutdown` handler (`SESSION_SHUTDOWN_HANDLER_TIMEOUT_MS`), then
+ * abandons it and goes on to end its process. The half second this leaves is room for the rest of
+ * the handler, for this wait's timer to fire late on a loaded machine and for the host's own work,
+ * so the handler returns before the host abandons it, as pi-envoy's stop does
+ * (`packages/pi-envoy/extensions/envoy.ts`). */
+export const MODEL_REQUEST_SHUTDOWN_WAIT_MS = 1_500;
 
 /** How long after its end the reporter keeps a request ("When it is sent", above): the daemon's
  * hour of history, past which a request is of no use on a retry. */
@@ -169,8 +189,10 @@ export interface ModelRequestsReporter {
   ) => void;
   /** A run ended (`agent_end`); "When it is sent" (above) says what it sends. */
   readonly turnEnded: () => void;
-  /** The session shuts down (`session_shutdown`); "When it is sent" (above) says what it sends. */
-  readonly shutdown: () => void;
+  /** The session shuts down (`session_shutdown`); "When it is sent" (above) says what it sends and
+   * how long it waits. Resolves once every call open at it has ended, or once
+   * `MODEL_REQUEST_SHUTDOWN_WAIT_MS` has passed, whichever comes first. */
+  readonly shutdown: () => Promise<void>;
   /** Resolves once no report is on its way. */
   readonly settled: () => Promise<void>;
 }
@@ -210,6 +232,9 @@ export function createModelRequestsReporter(
   let cancelTimer: (() => void) | undefined;
   /** When the armed timer fires, while `cancelTimer` is set. */
   let armedAt = 0;
+  /** Whether the session has shut down (`shutdown`): no send follows it ("When it is sent",
+   * above). */
+  let shutDown = false;
 
   /** Arms the timer for the earliest due of the requests pending but those that wait (`waits`):
    * again, where a timer is armed for later. */
@@ -254,9 +279,10 @@ export function createModelRequestsReporter(
 
   /** Makes a send, as "When it is sent" (above) says: drops each request past
    * `MODEL_REQUEST_KEEP_MS`, takes every request pending at a shutdown (`everything`) and else what
-   * `take` takes, and puts each report of them on its way (`report`), the earliest due's first. It
-   * takes every batch out of `pending` before it reports any: a call that fails before it leaves
-   * puts its batch back at once, and this send must not take that batch again. */
+   * `take` takes, leaves the rest pending, and puts each report of what it took on its way
+   * (`report`), the earliest due's first. It takes every batch out of `pending` before it reports
+   * any: a call that fails before it leaves puts its batch back at once, and this send must not
+   * take that batch again. */
   const send = (everything: boolean): void => {
     const now = deps.now();
     disarm();
@@ -270,9 +296,9 @@ export function createModelRequestsReporter(
       });
       return false;
     });
-    let going = pending;
-    pending = [];
-    if (!everything) going = take(going, now);
+    const taken = everything ? { going: pending, left: [] } : take(pending, now);
+    pending = taken.left;
+    let going = taken.going;
     const batches: {
       readonly owner: ModelRequestCredential;
       readonly retry: boolean;
@@ -299,18 +325,23 @@ export function createModelRequestsReporter(
     for (const { owner, retry, batch } of batches) report(owner, retry, batch);
   };
 
-  /** What a send at a moment due or a run's end takes of `entries`, by the put-back rule of "When
-   * it is sent" (above): it answers those, and puts the rest back in `pending`, due as that rule
-   * says. */
-  const take = (entries: readonly Pending[], now: number): Pending[] => {
+  /** What a send at a moment due or a run's end takes of `entries` (`going`) and leaves pending
+   * (`left`), by the put-back rule of "When it is sent" (above): a put-back request it leaves past
+   * its owner's one report of them is left due as that rule says, in a copy, and nothing it is
+   * given changes. */
+  const take = (
+    entries: readonly Pending[],
+    now: number
+  ): { readonly going: Pending[]; readonly left: Pending[] } => {
     const retries: Pending[][] = [];
+    const left: Pending[] = [];
     const leftDue = now + MODEL_REQUEST_LEFT_DUE_AFTER_MS;
     const putBack = entries
       .filter((entry) => entry.putBack)
       .sort((a, b) => Date.parse(a.request.endedAt) - Date.parse(b.request.endedAt));
     for (const entry of putBack) {
       if (waits(entry)) {
-        pending.push(entry);
+        left.push(entry);
         continue;
       }
       const retry = retries.find(
@@ -321,11 +352,10 @@ export function createModelRequestsReporter(
       } else if (retry.length < LEGION_MAX_MODEL_REQUESTS) {
         retry.push(entry);
       } else {
-        entry.due = Math.max(entry.due, leftDue);
-        pending.push(entry);
+        left.push({ ...entry, due: Math.max(entry.due, leftDue) });
       }
     }
-    return [...entries.filter((entry) => !entry.putBack), ...retries.flat()];
+    return { going: [...entries.filter((entry) => !entry.putBack), ...retries.flat()], left };
   };
 
   /** Puts `batch`, which no other report carries, on its way (`post`). Where it is a report of
@@ -347,7 +377,8 @@ export function createModelRequestsReporter(
 
   /** Makes one report of `batch`, in a call aborted at `MODEL_REQUEST_REPORT_TIMEOUT_MS` on the
    * reporter's clock, and puts back under the same id each of its requests that "When it is sent"
-   * (above) makes a put-back request, due as that section says. */
+   * (above) makes a put-back request, due as that section says, but once the session has shut
+   * down (`shutDown`), when no send follows. */
   const post = async (owner: ModelRequestCredential, batch: readonly Pending[]): Promise<void> => {
     const call = new AbortController();
     const cancelTimeout = deps.schedule(() => {
@@ -394,14 +425,20 @@ export function createModelRequestsReporter(
         );
         return;
       }
-      deps.log.warn("legion: a report of model requests did not reach the daemon; it goes again", {
-        claimToken: owner.claimToken,
-        requests: batch.length,
-        error: messageFor(error),
-      });
+      deps.log.warn(
+        shutDown
+          ? "legion: a report of model requests did not reach the daemon after the session shut down; they go unreported"
+          : "legion: a report of model requests did not reach the daemon; it goes again",
+        {
+          claimToken: owner.claimToken,
+          requests: batch.length,
+          error: messageFor(error),
+        }
+      );
     } finally {
       cancelTimeout();
     }
+    if (shutDown) return;
     const again = deps.now() + MODEL_REQUEST_REPORT_BOUND_MS;
     const unheld = batch.filter((entry) => kept?.has(entry.request.id) !== true);
     for (const entry of unheld) {
@@ -457,8 +494,16 @@ export function createModelRequestsReporter(
     turnEnded: () => {
       send(false);
     },
-    shutdown: () => {
+    shutdown: async () => {
+      // Before the send, so a call of it that fails before it leaves puts nothing back either.
+      shutDown = true;
       send(true);
+      const open = [...onTheWay];
+      if (open.length === 0) return;
+      const bound = Promise.withResolvers<void>();
+      const cancelBound = deps.schedule(() => bound.resolve(), MODEL_REQUEST_SHUTDOWN_WAIT_MS);
+      await Promise.race([Promise.all(open), bound.promise]);
+      cancelBound();
     },
     settled: async () => {
       while (onTheWay.size > 0) await Promise.all(onTheWay);

@@ -861,8 +861,9 @@ export default function legionExtension(pi: PiApi): void {
     clearStartupTurn(context.sessionManager.getSessionId());
     // Whatever this session had open is not this watch's business any more.
     stallWatch?.sessionChanged();
-    // The reporter's send at a shutdown (`src/model-requests.ts`, "When it is sent").
-    modelRequests.shutdown();
+    // The reporter's send at a shutdown, and its wait for the calls open then, within its bound
+    // (`src/model-requests.ts`, "When it is sent").
+    await modelRequests.shutdown();
   });
   // Every provider request of this session passes here, which makes it one of the triggers of the
   // model fallback's return; `ModelFallback.maybeRestore` (src/model-fallback.ts) states the rule.

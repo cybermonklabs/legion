@@ -15,9 +15,12 @@ body: |-
   daemon's answer did not keep, goes again under the same id, in one report of each claim's at a
   time: it falls due 15 seconds after that call ended, and before then it may ride in its claim's
   one report of put-back requests in a send that something else started, such as another request
-  falling due or a run's end; any other 4xx drops its report with a warning. A session's shutdown
-  sends every pending request at once, put-back requests included.
-  Nothing of a turn waits on a report, and the turn-outcome report is unchanged.
+  falling due or a run's end; any other 4xx drops its report with a warning, even where its body
+  cannot be read. A session's shutdown sends every pending request at once, put-back requests
+  included, and waits up to 1.5 seconds for the calls open then to end. Nothing is sent after the
+  shutdown, so a request is lost whose call is still open when that wait ends or the host ends its
+  process, or whose call, made at the shutdown or already on its way then, fails. Nothing of a turn
+  waits on a report, and the turn-outcome report is unchanged.
 
   The controller's `legion` tool gains `signals_on`, `signals_off`, `set_signal_limit` (`signal`,
   `part` for the provider, `limit`) and `clear_signal_limit` (`signal`, `part`), which change

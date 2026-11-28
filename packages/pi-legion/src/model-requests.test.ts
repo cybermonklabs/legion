@@ -1,25 +1,31 @@
 import { expect, test } from "bun:test";
-import { createLegionDaemonClient } from "@legion/pi-shared/daemon-client";
 import type { AgentEndEvent, AgentEndMessage } from "@legion/pi-shared/pi-types";
 import {
   MODEL_REQUEST_DUE_AFTER_MS,
   MODEL_REQUEST_REPORT_BOUND_MS,
   MODEL_REQUEST_REPORT_TIMEOUT_MS,
   MODEL_REQUEST_SEND_MARGIN_MS,
+  MODEL_REQUEST_SHUTDOWN_WAIT_MS,
   type ModelRequestCredential,
 } from "./model-requests";
 import {
   answered,
-  CONTRACT,
   CONTROLLER_SESSION,
   controller,
   credentialOf,
+  DROPPED_INVALID,
+  daemonOver,
+  daemonRefusal,
+  EXPIRED,
+  GOES_AGAIN,
   implementer,
+  proxyPage,
   ROLE_SESSION,
   rig,
   role,
   START,
   SUBAGENT_SESSION,
+  unreported,
 } from "./model-requests-test-support";
 import { createTurnOutcomeReporter } from "./turn-outcome";
 
@@ -126,21 +132,21 @@ test("batch across minutes", async () => {
   expect(batches()).toHaveLength(1);
 });
 
-// A request read late, its `message_end` 13 s after the end the host stamped, joins a batch whose
-// timer is armed for a later deadline: the timer is armed again for the late request's deadline,
-// the batch goes then, within the bound of that request's end, and the timer armed before sends
-// nothing.
+// A request read late, its `message_end` read 2 s short of its moment after the end the host
+// stamped, joins a batch whose timer is armed for a later deadline: the timer is armed again for
+// the late request's deadline, the batch goes then, within the bound of that request's end, and
+// the timer armed before sends nothing.
 test("a request read late goes by its own deadline, before the armed timer", async () => {
   const { reporter, batches, advance, now } = rig();
 
   reporter.messageEnded(role, answered(now()));
   await advance(5_000);
-  const late = now() - 13_000;
+  const late = now() - (MODEL_REQUEST_DUE_AFTER_MS - 2_000);
   reporter.messageEnded(role, answered(late));
 
-  // The late request falls due 2 s less the margin from now; the first, 10 s less the margin from
-  // now.
-  await advance(2_000 - MODEL_REQUEST_SEND_MARGIN_MS - 1);
+  // The late request falls due 2 s from now, before the first, which falls due at its own end
+  // plus `MODEL_REQUEST_DUE_AFTER_MS`, 5 s of which are gone.
+  await advance(2_000 - 1);
   expect(batches()).toEqual([]);
   await advance(1);
   expect(
@@ -263,11 +269,11 @@ test("a report that falls due while another is on its way goes at once", async (
   // is held.
   expect(reports).toEqual([{ ids: ["req-1"], sent: first + MODEL_REQUEST_DUE_AFTER_MS }]);
 
-  // The second request ended 12 s ago and is read only now: it falls due 3 s less the margin
-  // from now.
+  // The second request ended 12 s ago and is read only now: it falls due at its end plus
+  // `MODEL_REQUEST_DUE_AFTER_MS`, inside the 6 s the daemon holds the first answer.
   const second = now() - 12_000;
   reporter.messageEnded(role, answered(second));
-  await advance(3_000 - MODEL_REQUEST_SEND_MARGIN_MS);
+  await advance(second + MODEL_REQUEST_DUE_AFTER_MS - now());
   // Its report reached the daemon then, alone, while the first is still unanswered.
   expect(reports.map(({ ids }) => ids)).toEqual([["req-1"], ["req-2"]]);
   expect(reports.map(({ answered }) => answered)).toEqual([undefined, undefined]);
@@ -356,7 +362,8 @@ test("a request no call carried goes by its own deadline even while a failed cal
   });
 
   // Call 1 carries req-1 at 0 s and stalls until its 10 s abort, putting req-1 back due at 25 s.
-  // Req-2 ends at 1 s and no call carried it: it is due at 15.75 s and must not wait until 25 s.
+  // Req-2 ends at 1 s and no call carried it: it is due at its end plus
+  // `MODEL_REQUEST_DUE_AFTER_MS`, and must not wait until 25 s.
   reporter.messageEnded(role, answered(now()));
   reporter.turnEnded();
   await advance(1_000);
@@ -364,7 +371,7 @@ test("a request no call carried goes by its own deadline even while a failed cal
   reporter.messageEnded(role, answered(req2End));
 
   await advance(MODEL_REQUEST_REPORT_TIMEOUT_MS - 1_000);
-  // Call 1 has aborted at 10 s; req-1 is held until 25 s, req-2 is due at 15.75 s.
+  // Call 1 has aborted at 10 s; req-1 is held until 25 s, and req-2 is due at its own deadline.
   expect(sentAt).toEqual([{ ids: ["req-1"], at: START }]);
   await advance(req2End + MODEL_REQUEST_DUE_AFTER_MS - now() - 1);
   expect(sentAt).toHaveLength(1);
@@ -374,8 +381,9 @@ test("a request no call carried goes by its own deadline even while a failed cal
     { ids: ["req-1"], at: req2End + MODEL_REQUEST_DUE_AFTER_MS },
   ]);
 
-  // Req-3 fails immediately with 503 (put back due +15 s); req-4 ends 100 ms later (less than the
-  // 250 ms margin) and still keeps its own deadline with full margin, not the put-back's +15 s.
+  // Req-3 fails immediately with 503 (put back due +15 s); req-4 ends 100 ms later, less than
+  // `MODEL_REQUEST_SEND_MARGIN_MS`, so its own deadline comes first: it keeps it, with full margin,
+  // and does not wait for the put-back's +15 s.
   reporter.messageEnded(role, answered(now()));
   reporter.turnEnded();
   await reporter.settled();
@@ -409,14 +417,15 @@ test("a run's end sends what is pending at once even while a failed call's reque
     },
   });
 
-  // Call 1 fails with 503 at 0 s; req-1 is put back due at 15 s. Req-2 ends at 1 s and the run
-  // ends at 2 s: both leave at 2 s, and the armed timer is dropped.
+  // Call 1 fails with 503 at 0 s; req-1 is put back due at 15 s. Req-2 ends 1 s past the margin,
+  // so its deadline comes 1 s after req-1's, and the run ends 1 s later: both leave then, req-1
+  // first, and the armed timer is dropped.
   reporter.messageEnded(role, answered(now()));
   reporter.turnEnded();
   await reporter.settled();
   expect(sentAt).toEqual([{ ids: ["req-1"], at: START }]);
 
-  await advance(1_000);
+  await advance(MODEL_REQUEST_SEND_MARGIN_MS + 1_000);
   reporter.messageEnded(role, answered(now()));
   await advance(1_000);
   const firstTurnEnd = now();
@@ -444,6 +453,34 @@ test("a run's end sends what is pending at once even while a failed call's reque
   expect(sentAt).toHaveLength(5);
 });
 
+// A session's shutdown sends the request pending at once and waits for the daemon's answer, which
+// comes 1 ms inside the shutdown's bound (`MODEL_REQUEST_SHUTDOWN_WAIT_MS`): the shutdown returns
+// only once the daemon has kept the request, and nothing goes after it.
+test("a shutdown waits for its call's answer within its bound, and the daemon keeps the request", async () => {
+  const order: string[] = [];
+  const { reporter, batches, warned, advance, now } = rig({
+    answer: async (body, _attempt, hold) => {
+      await hold(MODEL_REQUEST_SHUTDOWN_WAIT_MS - 1);
+      order.push("the daemon kept the request");
+      return Response.json({ kept: (body.requests as { id: string }[]).map(({ id }) => id) });
+    },
+  });
+  reporter.messageEnded(role, answered(now()));
+  const shutDown = reporter.shutdown().then(() => {
+    order.push("the shutdown returned");
+  });
+  await advance(MODEL_REQUEST_SHUTDOWN_WAIT_MS - 2);
+  expect(batches()).toHaveLength(1);
+  expect(order).toEqual([]);
+
+  await advance(1);
+  await shutDown;
+  expect(order).toEqual(["the daemon kept the request", "the shutdown returned"]);
+  await advance(MODEL_REQUEST_REPORT_BOUND_MS * 2);
+  expect(batches()).toHaveLength(1);
+  expect(warned).toEqual([]);
+});
+
 // A call that fails before anything leaves (`deps.daemon()` throws) is a failed call whose batch
 // goes back under its ids, held for a bound. The run's end that sends it returns without looping,
 // nothing reaches the daemon, the send warns once, and nothing goes again before the hold ends.
@@ -457,9 +494,7 @@ test("a call that fails before it leaves is a failed call, and the run's end ret
   reporter.turnEnded();
   await reporter.settled();
   expect(posted).toEqual([]);
-  expect(warned).toEqual([
-    "legion: a report of model requests did not reach the daemon; it goes again",
-  ]);
+  expect(warned).toEqual([GOES_AGAIN]);
 
   // Nothing goes again before the hold ends; then the request goes again, and fails again.
   await advance(MODEL_REQUEST_REPORT_BOUND_MS - 1);
@@ -503,9 +538,7 @@ test("a request the contract refuses is dropped at messageEnded with a warning, 
           `${text}; id ${String(context?.id)}; reason names ${field}: ${String(context?.reason).startsWith(`${field}: `)}`
       ),
       name
-    ).toEqual([
-      `legion: dropped a model request the contract refuses; id req-2; reason names ${field}: true`,
-    ]);
+    ).toEqual([`${DROPPED_INVALID}; id req-2; reason names ${field}: true`]);
 
     await advance(MODEL_REQUEST_DUE_AFTER_MS - 1);
     expect(batches(), name).toEqual([]);
@@ -526,24 +559,27 @@ test("a request the contract refuses is dropped at messageEnded with a warning, 
 // failed call whoever sent it and whatever its body, the daemon's refusal shape or a proxy's page:
 // its request goes again after the hold. Any other 4xx will not pass on a retry, the daemon's own
 // (a 409 in its refusal shape) or a proxy's (a 403 page): its request goes once and is dropped
-// with a warning.
-test("a 408 or a 429 goes again after the hold whoever sent it, and any other 4xx is dropped", async () => {
-  const goesAgain = "legion: a report of model requests did not reach the daemon; it goes again";
-  const unreported = (status: number) =>
-    `legion: a report of model requests was refused with ${status}; they go unreported`;
-  const daemonRefusal = (status: number) =>
-    Response.json({ error: `the daemon answers ${status}` }, { status });
-  const proxyPage = (status: number) =>
-    new Response(`<html><body><h1>${status}</h1></body></html>`, {
-      status,
-      headers: { "Content-Type": "text/html" },
-    });
+// with a warning. A 4xx is read by its status alone: one whose body cannot be read, as a
+// connection that drops in the middle of it leaves it, goes as its status says, and a 5xx whose
+// body cannot be read is a failed call too.
+test("a 408, a 429 or a 5xx goes again after the hold whoever sent it, and any other 4xx is dropped, its body read or not", async () => {
+  const unreadable = (status: number) =>
+    new Response(
+      new ReadableStream({
+        pull: (controller) => controller.error(new Error("the connection dropped in the body")),
+      }),
+      { status }
+    );
   for (const { name, status, first, again } of [
     { name: "the daemon's 408", status: 408, first: daemonRefusal, again: true },
     { name: "the daemon's 429", status: 429, first: daemonRefusal, again: true },
     { name: "a proxy's 429", status: 429, first: proxyPage, again: true },
     { name: "the daemon's 409", status: 409, first: daemonRefusal, again: false },
     { name: "a proxy's 403", status: 403, first: proxyPage, again: false },
+    { name: "a 403 whose body cannot be read", status: 403, first: unreadable, again: false },
+    { name: "a 408 whose body cannot be read", status: 408, first: unreadable, again: true },
+    { name: "a 429 whose body cannot be read", status: 429, first: unreadable, again: true },
+    { name: "a 503 whose body cannot be read", status: 503, first: unreadable, again: true },
   ]) {
     const { reporter, batches, warned, advance, now } = rig({
       answer: (body, attempt) =>
@@ -554,7 +590,7 @@ test("a 408 or a 429 goes again after the hold whoever sent it, and any other 4x
     reporter.messageEnded(role, answered(now()));
     reporter.turnEnded();
     await reporter.settled();
-    expect(warned, name).toEqual([again ? goesAgain : unreported(status)]);
+    expect(warned, name).toEqual([again ? GOES_AGAIN : unreported(status)]);
     await advance(MODEL_REQUEST_REPORT_BOUND_MS - 1);
     expect(batches(), name).toHaveLength(1);
     await advance(1);
@@ -581,7 +617,7 @@ test("an unanswered request expires without blocking fresh requests", async () =
   expect(
     batches().map((batch) => (batch.requests as { id: string }[]).map(({ id }) => id))
   ).toEqual([["req-1"], ["req-2"]]);
-  expect(warned).toEqual(["legion: dropped a model request past the daemon's keep window"]);
+  expect(warned).toEqual([EXPIRED]);
 });
 
 // Each kind of request the pinned host ends: an answered one, one that read the cache, and one on
@@ -731,16 +767,13 @@ test("the turn-outcome report is unchanged beside the model requests", async () 
   const { reporter, posted, now } = rig();
   const turnOutcomes = createTurnOutcomeReporter({
     daemon: () =>
-      createLegionDaemonClient("http://daemon.test", {
-        pluginContract: CONTRACT,
-        fetch: (async (input, init) => {
-          posted.push({
-            route: new URL(input.toString()).pathname,
-            body: JSON.parse(String(init?.body)),
-          });
-          return Response.json({ refusedRun: 1, failed: false });
-        }) as typeof fetch,
-      }),
+      daemonOver((async (input, init) => {
+        posted.push({
+          route: new URL(input.toString()).pathname,
+          body: JSON.parse(String(init?.body)),
+        });
+        return Response.json({ refusedRun: 1, failed: false });
+      }) as typeof fetch),
     claim: (sessionID) => (sessionID === ROLE_SESSION ? implementer : undefined),
     log: { debug: () => undefined, warn: () => undefined },
     cyberPolicyRefusal: async () => false,
