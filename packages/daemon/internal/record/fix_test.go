@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/lockwaittest"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -760,12 +761,13 @@ func besidePushRace(t *testing.T) besidePushes {
 		other <- tx.Commit(ctx)
 	}()
 	// The barrier at the push's commit: the tester's write waits on fix 1's row, which the
-	// uncommitted push holds.
+	// uncommitted push holds, read from pg_locks (lockwaittest.Waiting, whose package comment says
+	// why not from the wait event).
 	deadline := time.Now().Add(10 * time.Second)
 	for {
 		var waiting int
 		must(t, st.Pool().QueryRow(ctx, `select count(*) from pg_stat_activity
-			where datname = current_database() and wait_event_type = 'Lock' and query like '%task_fixes%'`).Scan(&waiting))
+			where datname = current_database() and `+lockwaittest.Waiting+` and query like '%task_fixes%'`).Scan(&waiting))
 		if waiting > 0 {
 			break
 		}
