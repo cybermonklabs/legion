@@ -2,17 +2,19 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"reflect"
 	"strings"
 	"testing"
-	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -51,6 +53,30 @@ func TestThePublishRouteRefusesDispatchAndGitHubLanes(t *testing.T) {
 		t.Fatalf("flush the subscriptions: %v", err)
 	}
 	d := harness.publishDeps(t)
+	// noLaneMessage fails when what reached either lane. what is one or more publishes the route
+	// has answered, so the route has published all it publishes for them, on harness.client, the
+	// connection both lane subscriptions are on. A marker published on that connection to each
+	// lane reaches its subscription after anything published there before it, so the probe must
+	// be handed the two markers, in either order, before any other message: the proof is a later
+	// action's effect rather than a window.
+	noLaneMessage := func(t *testing.T, what string) {
+		t.Helper()
+		markers := map[string]bool{}
+		for _, lane := range []string{bus.DispatchTopicPrefix, contracts.GithubTopicPrefix} {
+			subject := lane + "test-marker." + id.New()
+			if err := harness.client.Conn.Publish(subject, []byte("marker")); err != nil {
+				t.Fatalf("publish the marker to %s: %v", subject, err)
+			}
+			markers[subject] = true
+		}
+		for len(markers) > 0 {
+			msg := testwait.Receive(t, fmt.Sprintf("the %d markers still to come of those published to the lanes after %s", len(markers), what), onLanes)
+			if !markers[msg.Subject] {
+				t.Fatalf("%s reached NATS on %s", what, msg.Subject)
+			}
+			delete(markers, msg.Subject)
+		}
+	}
 
 	// Each lane row poses as the lane's own publisher, with that publisher's source on the
 	// envelope. The rows are subtests on the parent's bus, so a row that fails leaves the next
@@ -74,28 +100,15 @@ func TestThePublishRouteRefusesDispatchAndGitHubLanes(t *testing.T) {
 		})
 	}
 	t.Run("publishes nothing on either lane", func(t *testing.T) {
-		deadline := time.After(500 * time.Millisecond)
-		for {
-			select {
-			case msg := <-onLanes:
-				t.Errorf("a refused publish reached NATS on %s", msg.Subject)
-			case <-deadline:
-				return
-			}
-		}
+		noLaneMessage(t, "a refused publish")
 	})
 
 	t.Run("still publishes a team topic", func(t *testing.T) {
 		if recorder, _ := publishThrough(d, `{"topic":"`+team+`","source":"agent","message":"a team message"}`); recorder.Code != http.StatusOK {
 			t.Fatalf("publish to %s: status %d, want 200; body %s", team, recorder.Code, recorder.Body.String())
 		}
-		select {
-		case msg := <-onTeam:
-			if msg.Subject != team {
-				t.Fatalf("the team publish reached %s, want %s", msg.Subject, team)
-			}
-		case <-time.After(5 * time.Second):
-			t.Fatalf("the publish to %s reached nobody", team)
+		if msg := testwait.Receive(t, "the publish to "+team, onTeam); msg.Subject != team {
+			t.Fatalf("the team publish reached %s, want %s", msg.Subject, team)
 		}
 	})
 
@@ -112,13 +125,11 @@ func TestThePublishRouteRefusesDispatchAndGitHubLanes(t *testing.T) {
 		if answer.Holder != holder {
 			t.Fatalf("the role publish answered holder %q, want %s; body %s", answer.Holder, holder, recorder.Body.String())
 		}
-		if frame := expectFrames(t, frames, 1, 300*time.Millisecond)[0]; frame.EventID != answer.EventID || frame.Topic != roleTopic {
+		if frame := expectFrames(t, frames, 1, 0)[0]; frame.EventID != answer.EventID || frame.Topic != roleTopic {
 			t.Fatalf("the holder received event %s on %s, want the answered event %s on %s", frame.EventID, frame.Topic, answer.EventID, roleTopic)
 		}
-		select {
-		case msg := <-onLanes:
-			t.Fatalf("the team or role publish reached NATS on %s", msg.Subject)
-		default:
-		}
+		// The route has answered, so it has made every forward it makes.
+		noFurtherFrame(t, harness.client.Conn, holder, frames)
+		noLaneMessage(t, "the team or role publish")
 	})
 }

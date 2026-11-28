@@ -1,12 +1,13 @@
 package main
 
 import (
-	"context"
 	"testing"
 	"time"
 
+	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A kept copy that carries an expects_reply word this build does not know is one the kept lane's
@@ -28,12 +29,13 @@ func TestAKeptCopyWithAnExpectsReplyWordThisBuildDoesNotKnowIsReadAlikeByTheWalk
 	if frame.data == nil {
 		t.Fatal("roleFramesOfEveryShape holds no frame with an expects_reply word this build does not know")
 	}
-	ack, err := harness.client.JS().Publish(bus.KeptRoleSubject(role), frame.data)
+	// The test's reads, and the code's reads it hands this context, are bounded by the shared
+	// wait alone.
+	ctx := testwait.Context(t)
+	ack, err := harness.client.JS().Publish(bus.KeptRoleSubject(role), frame.data, natsgo.Context(ctx))
 	if err != nil {
 		t.Fatalf("store the copy on role %s's kept lane: %v", role, err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
 	stored, err := harness.client.NextStoredMessage(ctx, bus.KeptRoleSubject(role), ack.Sequence)
 	if err != nil || stored.Sequence != ack.Sequence {
 		t.Fatalf("read the copy back at sequence %d: %v (read sequence %d)", ack.Sequence, err, stored.Sequence)

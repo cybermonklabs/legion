@@ -237,11 +237,13 @@ const relaysFirstReadAllocsSlack = 100
 // whole package counted 27 and 103 for these reads. So the test runs the test binary again, for
 // this test alone (alonetest), and the measurement is that run's, held to
 // relaysFirstReadAllocsSlack above the count for 8 keys; it fails unless that run reports both
-// measurements.
+// measurements. The run that starts it is parallel: it measures nothing and only waits. The run
+// alone is not, because testing.AllocsPerRun refuses to measure in a parallel test.
 func TestTheRelaysFirstReadOfAFrameMakesNoAllocationForEachKey(t *testing.T) {
 	// Not parallel: its run alone counts allocations with testing.AllocsPerRun, which panics
-	// during a parallel test.
+	// during a parallel test; only the run that starts it (alonetest.Run) calls t.Parallel.
 	if !alonetest.Child(relaysFirstReadAllocsChildEnv) {
+		t.Parallel()
 		alonetest.Run(t, relaysFirstReadAllocsChildEnv, 2)
 		return
 	}

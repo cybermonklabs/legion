@@ -1,8 +1,8 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // windowRig is a relayRig - the listener's /v1 routes, its session consumers relayed to the
@@ -50,11 +51,8 @@ func newWindowRig(t *testing.T) *windowRig {
 	if err != nil {
 		t.Fatalf("start the session relays: %v", err)
 	}
-	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		relays.stop(ctx)
-	})
+	// The relays' stop waits for every run to return under the shared wait's bound alone.
+	t.Cleanup(func() { relays.stop(testwait.Context(t)) })
 	// Set before the first relay starts, which gaining the binding is what does.
 	relays.pauseFirst, relays.pauseMax, relays.receiptWait = relayPauseFirst, relayPauseMax, relayReceiptWait
 	relays.setOwned(true)
@@ -146,24 +144,22 @@ func heldEventIDs(held []contracts.Envelope) []string {
 	return ids
 }
 
-// awaitHeldForSession waits until the stream holds a message of eventID on sessionID's own subject
-// and returns it, and fails the row when it holds none within 10 s: a forward off the route's own
-// goroutine (the role lane's forwarder, a claim's handover) is stored after the call that started
-// it has returned.
+// awaitHeldForSession waits, through the shared wait, until the stream holds a message of eventID
+// on sessionID's own subject, and returns it: a forward off the route's own goroutine (the role
+// lane's forwarder, a claim's handover) is stored after the call that started it has returned. A
+// wait that gives up prints the event ids the stream held on that subject at its last read.
 func (rig *windowRig) awaitHeldForSession(t *testing.T, sessionID, eventID, what string) contracts.Envelope {
 	t.Helper()
-	deadline := time.Now().Add(listenerWaitBound(t))
-	for {
+	var found contracts.Envelope
+	testwait.Until(t, fmt.Sprintf("%s: event %s on %s's own subject", what, eventID, sessionID), func() ([]string, bool) {
 		held := rig.heldForSession(t, sessionID)
-		if index := slices.IndexFunc(held, func(item contracts.Envelope) bool { return item.EventID == eventID }); index >= 0 {
-			return held[index]
+		index := slices.IndexFunc(held, func(item contracts.Envelope) bool { return item.EventID == eventID })
+		if index >= 0 {
+			found = held[index]
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("%s: the stream holds %v on %s's own subject in the time it was given, want event %s among them",
-				what, heldEventIDs(held), sessionID, eventID)
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
+		return heldEventIDs(held), index >= 0
+	})
+	return found
 }
 
 // A role's holder is judged by the age of its last registration alone, on every role route: a
