@@ -12,7 +12,14 @@ import {
   type TreeAnswer,
   type TreeAnswerNode,
 } from "../tree-read/tree-read";
-import { heldRead, type NewEntry, parentRefOf, placeNode, readOutlinesAgain } from "./node-writes";
+import {
+  heldRead,
+  type NewEntry,
+  parentRefOf,
+  placeNode,
+  readOutlinesAgain,
+  subscribeTaken,
+} from "./node-writes";
 import { type NewPlace, type Place, type PlaceLine, placingOf, standsAt } from "./placement";
 import { ownPathTo } from "./row-reveal";
 
@@ -34,9 +41,10 @@ import { ownPathTo } from "./row-reveal";
  * end of the issue's own blocks and a re-read reads only the pages loaded. The first read within
  * those 2 minutes that holds the node so sends the one `PATCH` to the row's place (`placingOf`)
  * on the node's chain (`node-writes.ts`' `placeNode`), the row `placing` from then on; a taken one
- * leaves the node where its answer puts it in the held read, where that read holds the node. The
- * row stays `placing` until the held read holds the node where the taken `PATCH` put it: at once
- * where the answer was written into it, else at the first read after that which holds it so.
+ * is drawn where its answer puts the node over Graph's read (`node-writes.ts`' `heldRead`), where
+ * that read holds the node. The row stays `placing` until the held read holds the node where the
+ * taken `PATCH` put it: at once where the answer is drawn over the read, else at the first read
+ * after that which holds it so.
  * That place (`placement.ts`' `standsAt`) is, once an answer came, under the `parent` the answer
  * names, ranked, and nothing more: its `after` can name a sibling no read holds, a gone block the
  * server answers a null `after` with, or a named one gone since the body named it; and of two
@@ -49,11 +57,11 @@ import { ownPathTo } from "./row-reveal";
  * first page before the move puts the node under its new parent and its last page after the move
  * takes it from the end of the issue's own blocks, and so hold the node on no page: Graph's own
  * read is given up as the `PATCH` goes (`node-writes.ts`' `giveUpGraphRead`), so its answer never
- * lands over the answer written into the held read. Where the held read holds the node on no page
- * all the same, until a read holds it, the row is drawn from the words the reader left in it, its
- * editing and its caret kept. It then leaves this store in the flush after the outline has been
- * told of that read, its node drawn there by the read itself. A refused `PATCH` leaves the node
- * where the server keeps it, with the row's line, and tells the outline
+ * takes the place of the read the answer is drawn over. Where the held read holds the node on no
+ * page all the same, until a read holds it, the row is drawn from the words the reader left in it,
+ * its editing and its caret kept. It then leaves this store in the flush after the outline has
+ * been told of that read, its node drawn there by the read itself. A refused `PATCH` leaves the
+ * node where the server keeps it, with the row's line, and tells the outline
  * (`subscribeRefusedPlacings`), which keeps the focus on it. Past the 2 minutes the row is
  * `waited`: no read and no `PATCH` goes for it, then or later, and it says that the block is saved
  * and not yet placed, drawn where it was until a read holds the node, and then where the server
@@ -244,13 +252,15 @@ export function typeNewRow(
   queueMicrotask(() => placeHeld(client, issue));
 }
 
-/** Watches Graph's read of `issue` in the cache where nothing watches it yet: each answer written
- *  into it lets go each placed row whose node it holds placed (`letPlacedGo`), and sends the
- *  `PATCH` of each typed row whose node it holds (`placeHeld`). */
+/** Watches Graph's read of `issue` where nothing watches it yet: each answer of it in the cache,
+ *  and each move or placing the server took that is drawn over it (`node-writes.ts`'
+ *  `subscribeTaken`), lets go each placed row whose node the held read holds placed
+ *  (`letPlacedGo`); each answer in the cache also sends the `PATCH` of each typed row whose node
+ *  it holds (`placeHeld`). */
 function watchHeld(client: QueryClient, issue: string, held: IssueRows): void {
   if (held.unwatch !== undefined) return;
   const hash = hashKey(outlineQuery(issue, "graph").queryKey);
-  held.unwatch = client.getQueryCache().subscribe((event) => {
+  const unwatchCache = client.getQueryCache().subscribe((event) => {
     if (
       event.type === "updated" &&
       event.action.type === "success" &&
@@ -264,6 +274,13 @@ function watchHeld(client: QueryClient, issue: string, held: IssueRows): void {
       });
     }
   });
+  const unwatchTaken = subscribeTaken(client, () =>
+    queueMicrotask(() => letPlacedGo(client, issue))
+  );
+  held.unwatch = () => {
+    unwatchCache();
+    unwatchTaken();
+  };
 }
 
 /** Ends the watch of Graph's read of `issue` where no row waits for its node or is placed. */
@@ -426,18 +443,20 @@ function placeHeld(client: QueryClient, issue: string): void {
 
 /**
  * Lets go each placed row of `issue` (`IssueRows.placed`) whose node Graph's held read holds where
- * its taken `PATCH` put it (`placement.ts`' `standsAt`): the answer written into it
- * (`node-writes.ts`' `movedIn`), or a read since that holds the node there. A held read that
- * holds no such node there - the answer found no node to write into, or no parent it names on
- * the pages loaded, its read replaced by one that holds the node on no page, or no answer
- * was given - keeps the row, drawn from the words the reader left in it, until one does: let go
- * then, no row would draw the node where the row stands, which ends the editing in the row
- * (`IssueTree.tsx`), and the letters the reader types on go nowhere.
+ * its taken `PATCH` put it (`placement.ts`' `standsAt`): the answer drawn over the server's read
+ * (`node-writes.ts`' `heldRead`), or a read since that holds the node there. A held read that
+ * holds no such node there - the answer found no node to draw, or no parent it names on the pages
+ * loaded, its read replaced by one that holds the node on no page, or no answer was given - keeps
+ * the row, drawn from the words the reader left in it, until one does: let go then, no row would
+ * draw the node where the row stands, which ends the editing in the row (`IssueTree.tsx`), and the
+ * letters the reader types on go nowhere.
  *
- * TanStack Query tells the outline of the read in its notify manager's next flush, a timer on in
- * a browser, where this store tells it at once: so the row leaves in the flush after that one.
- * Left at once, the outline would draw the read before, for one render - the node where it held
- * it, under another row's key or on no page it holds - with the same end.
+ * TanStack Query tells the outline of a read in its notify manager's next flush, a timer on in a
+ * browser, and the moves drawn over that read reach the outline at once (`node-writes.ts`'
+ * `useTakenTree`), where this store tells it at once: so the row leaves in a flush of the notify
+ * manager (`notifyManager.schedule`), after the outline has drawn the node. Left at once, the
+ * outline would draw the read before, for one render - the node where it held it, under another
+ * row's key or on no page it holds - with the same end.
  */
 function letPlacedGo(client: QueryClient, issue: string): void {
   const held = stateOf(client).issues.get(issue);

@@ -80,6 +80,11 @@ export interface PlacementInput {
    *  the server places it, so there is no node to move, to count for a delete or to place a row
    *  beside or under. */
   readonly unplaced: boolean;
+  /** The nodes whose children may go on past the loaded pages, as the server's walk of the read
+   *  the cache holds stands them (`openOf`), where `held` is another read made of it - one with
+   *  a node moved, or one added - whose last node says nothing of where the server's walk
+   *  stopped; `held`'s own (`Walk.open`) where none is given. */
+  readonly open?: ReadonlySet<string>;
 }
 
 /** The body of the `PATCH` that moves a node, or places a new one. A node is named by its route
@@ -184,7 +189,9 @@ interface Walk {
    *  are no ranks of another, so the walk's order is the one order of siblings. */
   readonly ranked: ReadonlyMap<string, readonly TreeAnswerNode[]>;
   /** The nodes whose children may continue on a page not loaded: the last node the loaded pages
-   *  hold and each of its ancestors, while the answer names a next page. Empty otherwise. */
+   *  hold that is no context, a copy of a node an earlier page held too among them, and each of
+   *  its ancestors by the newest copy of each, while the answer names a next page. Empty
+   *  otherwise. */
   readonly open: ReadonlySet<string>;
 }
 
@@ -199,8 +206,8 @@ type Parent = NonNullable<TreeAnswerNode["parent"]>;
 
 const NONE: readonly TreeAnswerNode[] = [];
 
-/** No node at a guessed place (`siblingPlace`'s `guessed`). */
-const NONE_GUESSED: ReadonlySet<string> = new Set();
+/** No node another taken move moved (`siblingPlace`'s `moved`). */
+const NO_IDS: ReadonlySet<string> = new Set();
 
 /** The bands of INFRA-1253 R7, in the order the server stands them under one parent. The band of
  *  other documents is last and never appears: the tree read leaves their blocks out. */
@@ -263,10 +270,13 @@ export const NOT_ADMITTED: Readonly<Partial<Record<GreyReason, true>>> = {
 } satisfies Readonly<Record<Refusal, true>>;
 
 /** The entries of the menu with their verdicts for `input.node`, as the page asks them for the
- *  node's own row or its second row. A node the held read lacks is a bug of the caller. */
+ *  node's own row or its second row, with the nodes whose children may go on past the loaded
+ *  pages that `input.open` gives where it gives them. A node the held read lacks is a bug of the
+ *  caller. */
 export function placementOf(input: PlacementInput): Placement {
-  const { held } = input;
-  const walk = walkOf(held);
+  const { held, open } = input;
+  const read = walkOf(held);
+  const walk = open === undefined ? read : { ...read, open };
   const node = walk.byId.get(input.node);
   if (node === undefined) throw new Error(`the held read holds no node ${input.node}`);
   const focus: Focus = { held, node, walk };
@@ -351,7 +361,7 @@ export function standsAt(
   const at = children.indexOf(node);
   if (at < 0) return false;
   if (answer !== null) return true;
-  const place = placeAmong(held.issue, walk, under.id, node, { answer: null, body }, NONE_GUESSED);
+  const place = placeAmong(held.issue, walk, under.id, node, { answer: null, body }, NO_IDS);
   const { memo } = place;
   if (memo !== undefined && !memo.first) return children[at + 1] === memo.node;
   if (place.kind === "after") return children[at - 1] === place.child;
@@ -364,6 +374,9 @@ function walkOf(held: TreeAnswer): Walk {
   const byId = new Map<string, TreeAnswerNode>();
   const children = new Map<string, TreeAnswerNode[]>();
   const ranked = new Map<string, TreeAnswerNode[]>();
+  // The newest copy of each node: a page read after a move holds the node again where the
+  // server's walk stands it then, which `open` follows.
+  const newest = new Map<string, TreeAnswerNode>();
   const add = (under: Map<string, TreeAnswerNode[]>, parent: string, node: TreeAnswerNode) => {
     const siblings = under.get(parent);
     if (siblings === undefined) under.set(parent, [node]);
@@ -371,12 +384,12 @@ function walkOf(held: TreeAnswer): Walk {
   };
   let last: TreeAnswerNode | undefined;
   for (const node of held.nodes ?? []) {
+    newest.set(node.id, node);
+    // The context the read carries stands in no issue's tree.
+    if (node.role !== "context") last = node;
     if (byId.has(node.id)) continue;
     byId.set(node.id, node);
-    // The context the read carries stands in no issue's tree.
-    if (node.role === "context") continue;
-    last = node;
-    if (node.state === "gone" || node.parent === null) continue;
+    if (node.role === "context" || node.state === "gone" || node.parent === null) continue;
     add(children, node.parent.id, node);
     if (hasRank(node)) add(ranked, node.parent.id, node);
   }
@@ -385,10 +398,16 @@ function walkOf(held: TreeAnswer): Walk {
     let id = last?.id;
     while (id !== undefined && !open.has(id)) {
       open.add(id);
-      id = byId.get(id)?.parent?.id;
+      id = newest.get(id)?.parent?.id;
     }
   }
   return { byId, children, open, ranked };
+}
+
+/** The nodes of `held` whose children may go on past the pages loaded (`Walk.open`), which a
+ *  verdict read on another read made of it takes (`PlacementInput.open`). */
+export function openOf(held: TreeAnswer): ReadonlySet<string> {
+  return walkOf(held).open;
 }
 
 function hasRank(node: TreeAnswerNode): boolean {
@@ -453,17 +472,20 @@ export function memoIn(held: TreeAnswer, node: string): TreeAnswerNode | undefin
 /** A place among a parent's children that a held read holds, in the walk's order: right after the
  *  subtree of `child` (`after`), or right before `child` (`before`), which is undefined where the
  *  place stands past every child the read holds. `shown` says whether the read shows the place,
- *  with no node at a guessed place as evidence (`siblingPlace`'s `guessed`): the parent's children
- *  cannot go on past the loaded pages (`Walk.open`); or it holds the child the place stands after,
- *  or a child at or past the place's band, other than the node and the memo, since a read holds
- *  every child that stands before a child it holds; or it holds the node itself, under the parent
- *  at or past the place's band; or the place is the first child past the issue's conversation -
- *  before the memo by rank, or right after it - and the read holds the memo at its rank rather
- *  than first: the conversation is then all held, and nothing ranks between the memo and either
- *  place. That memo shows no later place past it, since children of that place's band may go on
- *  past the loaded pages. `memo` is the issue's memo among the parent's children (`memoOf`), and
- *  whether it stands before the place by rank, so that the walk stands it `first` among the
- *  issue's children, or past it, so that the walk stands it right after the node's subtree. */
+ *  with no node of `moved` as evidence (`siblingPlace`): each node another taken move moved, which
+ *  the read holds where the server's walk stood it before that move. A place right after a child
+ *  is shown where that child is no such node, or where the parent's children cannot go on past
+ *  the loaded pages (`Walk.open`). A place right before a child, or past every child, is shown
+ *  where the parent's children cannot go on; or where the read holds a child at or past the
+ *  place's band other than the node and the memo, since a read holds every child that stands
+ *  before a child it holds; or where it holds the node itself, under the parent at or past the
+ *  place's band; or where the place is the first child past the issue's conversation - before the
+ *  memo by rank, or right after it - and the read holds the memo at its rank rather than first:
+ *  the conversation is then all held, and nothing ranks between the memo and either place. That
+ *  memo shows no later place past it, since children of that place's band may go on past the
+ *  loaded pages. `memo` is the issue's memo among the parent's children (`memoOf`), and whether it
+ *  stands before the place by rank, so that the walk stands it `first` among the issue's
+ *  children, or past it, so that the walk stands it right after the node's subtree. */
 export type SiblingPlace = (
   | { readonly kind: "after"; readonly child: TreeAnswerNode }
   | { readonly kind: "before"; readonly child: TreeAnswerNode | undefined }
@@ -489,19 +511,15 @@ export type SiblingPlace = (
  * both of the spec's band, a null `after` or a gone one means a gone block of the spec stood before
  * the memo - and makes the node the first child past the conversation, so the walk then stands the
  * memo right after it, not first.
- *
- * `guessed` holds the read ids of the nodes `held` holds at a place a write guessed, not where the
- * server's walk stood them: such a node is no evidence that the place is shown (`SiblingPlace`'s
- * `shown`), as the child the place stands by, as the node, or as the memo.
  */
 export function siblingPlace(
   held: TreeAnswer,
   parent: string,
   node: TreeAnswerNode,
   taken: TakenPlace,
-  guessed: ReadonlySet<string>
+  moved: ReadonlySet<string> = NO_IDS
 ): SiblingPlace {
-  return placeAmong(held.issue, walkOf(held), parent, node, taken, guessed);
+  return placeAmong(held.issue, walkOf(held), parent, node, taken, moved);
 }
 
 /** `siblingPlace` over `walk`, the index of a held read of the issue `issue`, for a taken place,
@@ -514,22 +532,22 @@ function placeAmong(
   parent: string,
   node: TreeAnswerNode,
   { answer, body }: TakenPlace | { readonly answer: null; readonly body: Place },
-  guessed: ReadonlySet<string>
+  moved: ReadonlySet<string>
 ): SiblingPlace {
   const band = bandOf(node);
   const children = childrenIn(walk, parent);
   const memo = memoOf(issue, parent, children, node.id);
   const memoAt = (first: boolean) => (memo === undefined ? undefined : { first, node: memo });
   // The memo held at its rank, not first, shows each child of the conversation before it.
-  const atRank = memo !== undefined && children[0] !== memo && !guessed.has(memo.id);
+  const atRank = memo !== undefined && children[0] !== memo && !moved.has(memo.id);
   // `memoShows`: the place is the first child past the conversation, which such a memo shows.
   const beforeBand = (start: number, memoFirst: boolean, memoShows: boolean): SiblingPlace => {
     const past = (each: TreeAnswerNode) =>
       each.id !== node.id && each !== memo && atOrPastBand(each, start);
     const child = children.find(past);
-    // A child, or the node, held where the walk stands it, shows every child before it.
-    const childShows = children.some((each) => past(each) && !guessed.has(each.id));
-    const ownShows = !guessed.has(node.id) && children.includes(node) && atOrPastBand(node, start);
+    // A child, or the node, held where the server's walk stood it, shows every child before it.
+    const childShows = children.some((each) => past(each) && !moved.has(each.id));
+    const ownShows = children.some((each) => each.id === node.id) && atOrPastBand(node, start);
     const shown = childShows || ownShows || (atRank && memoShows) || !walk.open.has(parent);
     return { child, kind: "before", memo: memoAt(memoFirst), shown };
   };
@@ -548,7 +566,8 @@ function placeAmong(
   const named = children.find((child) => names(child, after));
   if (named === undefined) return before(body.after === null ? band : band + 1);
   if (named === memo) return pastMemo();
-  const shown = !guessed.has(named.id) || !walk.open.has(parent);
+  // Only the named child and a closed parent show a place right after that child.
+  const shown = !moved.has(named.id) || !walk.open.has(parent);
   return { child: named, kind: "after", memo: memoAt(true), shown };
 }
 

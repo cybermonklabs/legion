@@ -191,18 +191,18 @@ function holdsEditing(client: QueryClient, outline: OutlineEdits, node: TreeNode
 /**
  * Keeps the row of a node an act moves in view and focused (R4, R8). Made as the act is pressed,
  * with whether the act moves the node (`moves`): once a move is taken - whose answer
- * `node-writes.ts` writes into the held read, under the node's old parent or a new one alike, so
- * Move up and Move down, which keep the parent and its `placement_seq`, are taken moves too - and
- * the reader has not acted since, the outline unfolds every branch above the node's own row under
- * its parent, a folded new parent among them, and draws the rows up to it where its place is past
- * the rows its parent draws, and gives that row the focus once it is drawn (`RowReveal.moved`):
- * under the row of the parent, which can be read as another node that row draws with it
- * (`placement.ts`' `rowReadIds`). A taken delete moves no focus here: the outline's drop rule
- * moves it once a read draws the tree without the node. An act refused with a refusal that reads
- * the tree again (a 412, a gone node), and an act dropped unsent - a move queued behind a refused
- * one, whose own pick ended the earlier act's hold on the reader's acts - keeps the focus on the
- * node's row where that read draws it (`RowReveal.kept`), so a `412 PRECONDITION_FAILED` whose
- * read draws the node under the parent the server holds leaves the reader on its row.
+ * `node-writes.ts` draws over the held read (`heldRead`), under the node's old parent or a new one
+ * alike, so Move up and Move down, which keep the parent and its `placement_seq`, are taken moves
+ * too - and the reader has not acted since, the outline unfolds every branch above the node's own
+ * row under its parent, a folded new parent among them, and draws the rows up to it where its
+ * place is past the rows its parent draws, and gives that row the focus once it is drawn
+ * (`RowReveal.moved`): under the row of the parent, which can be read as another node that row
+ * draws with it (`placement.ts`' `rowReadIds`). A taken delete moves no focus here: the outline's
+ * drop rule moves it once a read draws the tree without the node. An act refused with a refusal
+ * that reads the tree again (a 412, a gone node), and an act dropped unsent - a move queued behind
+ * a refused one, whose own pick ended the earlier act's hold on the reader's acts - keeps the focus
+ * on the node's row where that read draws it (`RowReveal.kept`), so a `412 PRECONDITION_FAILED`
+ * whose read draws the node under the parent the server holds leaves the reader on its row.
  */
 function keepInView(
   client: QueryClient,

@@ -77,7 +77,7 @@ import {
   signedIn,
 } from "./graph-edit-fixtures";
 import { newRowsOf } from "./new-rows";
-import { readOutlinesAgain } from "./node-writes";
+import { heldRead, readOutlinesAgain, useTakenTree } from "./node-writes";
 import { ROW_MENU_ATTRIBUTE } from "./RowMenu";
 import { GRAPH_EDIT_META } from "./room-writes";
 
@@ -1367,7 +1367,7 @@ const HEADING = nodeOf(converted, "<tree/heading>");
 const TREE_ID = converted.tree ?? "";
 
 /** Holds every read of the tree out, answering none, so the outline stays as the held read and
- *  the answers written into it draw it. */
+ *  the answers drawn over it draw it. */
 function holdTreeReads(): void {
   spyOn(api, "getIssueTree").mockImplementation(() => NEVER);
 }
@@ -1461,10 +1461,11 @@ const OUTLINE_HASH = hashKey(outlineQuery(KEY, "graph").queryKey);
 const handsNothing: OnEditor = () => {};
 
 /** The outline at the address the router holds, drawn from the outline read the page's client
- *  holds, as the page's body draws it from its read (a write written into that read draws the tree
- *  again), told of each write of it as the body's own observer of the read is (`useQuery`), in
- *  TanStack Query's flush after the write, which a browser runs a timer on (`holdNotifications`);
- *  with the editor of the document a row is edited in drawn on that document's stage. */
+ *  holds with each taken move drawn over it, as the page's body draws Graph's read
+ *  (`useTakenTree`), told of each write of the read as the body's own observer of the read is
+ *  (`useQuery`), in TanStack Query's flush after the write, which a browser runs a timer on
+ *  (`holdNotifications`), and of each taken move at once; with the editor of the document a row is
+ *  edited in drawn on that document's stage. */
 function HeldOutline({
   asks,
   edited,
@@ -1475,7 +1476,7 @@ function HeldOutline({
   rooms: ReadonlyMap<string, LiveRoom>;
 }): ReactNode {
   const client = useQueryClient();
-  const tree = useSyncExternalStore(
+  const read = useSyncExternalStore(
     (changed) => {
       const tell = notifyManager.batchCalls(changed);
       return client.getQueryCache().subscribe((event) => {
@@ -1484,6 +1485,7 @@ function HeldOutline({
     },
     () => client.getQueryData<TreeAnswer>(outlineQuery(KEY, "graph").queryKey) ?? converted
   );
+  const tree = useTakenTree(KEY, read) ?? converted;
   const root = useMemo(
     () => buildIssueTree({ ...(asks === undefined ? {} : { asks }), issue: issueDetails(), tree }),
     [asks, tree]
@@ -2056,6 +2058,7 @@ test("a move key pressed before the answer of the key before it is judged on tha
   await waitFor(() =>
     expect(heldSeq(live, STATEMENT_3.id), "Alt+Shift+Down's answer was not taken").toBe(down)
   );
+  expect(cached(live), "a move was written into the cache").toEqual(converted);
   await waitFor(() => expect(caretPlace(), "the caret moved").toEqual(before));
   await waitInAct(50);
   expect(caretPlace(), "the caret moved once the moves settled").toEqual(before);
@@ -2165,10 +2168,15 @@ function indexedWith(blockId: string): TreeAnswer {
 /** The `placement_seq` the placing PATCH of a new row answers, the one after the indexed read's. */
 const PLACED_SEQ = "<seq:owed-paragraph>@2";
 
-/** The node `id` as Graph's held read gives it. */
+/** The node `id` as Graph's held read gives it as the page draws it (`heldRead`): the server's
+ *  read with each taken move drawn over it. */
 function heldNode(live: LiveOutline, id: string): TreeAnswerNode | undefined {
-  const held = live.client.getQueryData<TreeAnswer>(outlineQuery(KEY, "graph").queryKey);
-  return held?.nodes?.find((node) => node.id === id);
+  return heldRead(live.client, KEY)?.nodes?.find((node) => node.id === id);
+}
+
+/** Graph's read as the cache holds it: the server's answers alone, which no move writes into. */
+function cached(live: LiveOutline): TreeAnswer | undefined {
+  return live.client.getQueryData<TreeAnswer>(outlineQuery(KEY, "graph").queryKey);
 }
 
 /** The `placement_seq` Graph's held read gives the node `id`. */
@@ -2358,6 +2366,7 @@ test("the placed node keeps its row and its caret", async () => {
   await waitFor(() =>
     expect(heldSeq(live, id), "the PATCH's answer was not taken").toBe(PLACED_SEQ)
   );
+  expect(cached(live), "the placing was written into the cache").toEqual(indexedWith(id));
   await waitInAct(50);
   expect(row.isConnected, "the placed node is drawn in another row").toBe(true);
   expect(row.dataset.nodeReadId, "the row is not the placed node's").toBe(id);
@@ -2405,6 +2414,7 @@ test("a menu open while its new row is placed asks Delete's count", async () => 
   await waitFor(() =>
     expect(heldSeq(live, id), "the PATCH's answer was not taken").toBe(PLACED_SEQ)
   );
+  expect(cached(live), "the placing was written into the cache").toEqual(indexedWith(id));
   expect(menuOf(live.view), "the placing closed the menu").not.toBeNull();
   await waitFor(() =>
     expect(
@@ -2512,6 +2522,7 @@ test("a new row below a criterion under a question stands in the question's row,
   );
   await waitInAct(50);
   expect(heldNode(live, id)?.parent?.id).toBe(QUESTION.id);
+  expect(cached(live), "the placing was written into the cache").toEqual(indexedWith(id));
   expect(fresh.row.isConnected, "the placed node is drawn in another row").toBe(true);
   expect(fresh.row.dataset.rowKey, "the placed node's row moved").toBe(`${questionKey}>${id}`);
   expect(document.activeElement, "the row lost the caret").toBe(fresh.editable);
@@ -2580,6 +2591,7 @@ test("a node indented under the question's block takes the focus in the question
   expect(heldNode(live, PARAGRAPH.id)?.parent?.id, "the read gives another parent").toBe(
     QUESTION_BLOCK.id
   );
+  expect(cached(live), "the move was written into the cache").toEqual(questionLastInSpec());
   await waitFor(() =>
     expect(document.activeElement, "the moved row does not hold the focus").toBe(under)
   );
@@ -2643,6 +2655,7 @@ test("typing across the placing PATCH loses no character", async () => {
   await waitFor(() =>
     expect(heldSeq(live, id), "the PATCH's answer was not taken").toBe(PLACED_SEQ)
   );
+  expect(cached(live), "the placing was written into the cache").toEqual(indexedWith(id));
   typeInEditor(view, "ck");
   await waitInAct(50);
   expect(fragmentOf(tree).filter((block) => block.includes(id))).toEqual([
@@ -2714,6 +2727,7 @@ test("typing in a new row under a node while its placing settles keeps the row a
     await waitFor(() =>
       expect(heldSeq(live, id), "the PATCH's answer was not taken").toBe(PLACED_SEQ)
     );
+    expect(cached(live), "the placing was written into the cache").toEqual(indexedWith(id));
     await waitInAct(50);
     kept("the PATCH's answer landed");
     typeInEditor(view, "c");
@@ -2781,6 +2795,7 @@ async function placedUnder(
   await waitFor(() =>
     expect(heldSeq(live, id), "the PATCH's answer was not taken").toBe(PLACED_SEQ)
   );
+  expect(cached(live), "the placing was written into the cache").toEqual(indexedWith(id));
   await waitInAct(50);
   return {
     before,
@@ -3083,7 +3098,7 @@ test("a new row under a comment keeps its row and its caret until a read holds i
 // pages again too, its first page answered before the move put the node under the comment and its
 // third after the move took the node from there, so it answers with the node on no page, here only
 // once the PATCH's answer is taken and the new row let go. The page gives that read up before the
-// PATCH goes, so it never takes the place of the read the answer was written into: every render
+// PATCH goes, so it never takes the place of the read the answer is drawn over: every render
 // from the answer on draws a row of the node with the caret in it, and the letter the reader types
 // goes into its block.
 test("a new row under a comment keeps its row and its caret when a read out as its PATCH went answers after it", async () => {

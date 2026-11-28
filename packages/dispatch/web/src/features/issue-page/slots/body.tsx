@@ -29,6 +29,7 @@ import {
 } from "../address-target";
 import { useCurrentPoint } from "../current-point";
 import { useLastHeldAddress, useUnqualifiedLastHeld } from "../graph-edit/last-held-address";
+import { useTakenTree } from "../graph-edit/node-writes";
 import { useOutlineEditing } from "../IssuePresetPanels";
 import { IssueTree } from "../IssueTree";
 import { type IssueAddress, issueAddress, presetPath } from "../issue-address";
@@ -141,7 +142,8 @@ export function BodySlot({ acts: given, issue, route }: BodySlotProps): ReactNod
   // next page of it, is refused. Until then the body draws what it draws while its own reads are
   // out for an address, and the outline takes no first focus. It is the read Graph's slot reads,
   // under the same key, which going there reads from the cache; a page that holds it already
-  // sends nothing.
+  // sends nothing. It is read as Graph draws it, with each move the server took drawn over it
+  // (`useTakenTree`).
   const unheldId =
     address.preset === "conversation" &&
     fallback?.kind === "absent" &&
@@ -153,17 +155,18 @@ export function BodySlot({ acts: given, issue, route }: BodySlotProps): ReactNod
     ...outlineQuery(key, "graph"),
     enabled: (query) => unheldNode && query.state.status === "pending",
   });
-  const graphHolds = graph.data?.nodes?.some((node) => node.id === unheldId) === true;
+  const graphRead = useTakenTree(key, graph.data);
+  const graphHolds = graphRead?.nodes?.some((node) => node.id === unheldId) === true;
   const graphPages = useReadUntilHeld(
     issue,
-    unheldNode && graph.data !== undefined && !graphHolds,
+    unheldNode && graphRead !== undefined && !graphHolds,
     "graph"
   );
   const graphOut = unheldNode && (graph.status === "pending" || graphPages.reading);
   const zoomUnheld = address.zoom !== undefined && readsHeld && pagesHeld && zoomed === undefined;
   const undrawn: AddressView | undefined = graphOut
     ? undefined
-    : (addressView(address, addressed.reveal, root, fallback, graph.data) ??
+    : (addressView(address, addressed.reveal, root, fallback, graphRead) ??
       (zoomUnheld ? { keepsNode: true, preset: "graph" } : undefined));
   const keptZoom = zoomed === undefined ? undefined : address.zoom;
   const artifacts = useMemo(() => artifactsBySlug(issue), [issue]);
@@ -196,7 +199,8 @@ export function BodySlot({ acts: given, issue, route }: BodySlotProps): ReactNod
   // INFRA-5705, `useLastHeldAddress`), by one read of its own where the tree cites the block
   // nowhere, since the names read then names it not. The Spec view's own address is its slot's
   // (`view-spec.tsx`), and an address naming no document is `useUnqualifiedLastHeld`'s (below).
-  const outlineAnswer = useTreeRead(issue).answer;
+  // Graph's read is read as Graph draws it (`useTakenTree`).
+  const outlineAnswer = useTakenTree(key, useTreeRead(issue).answer);
   // Whether the page's names read asks for a reference (`published.asked`), which it then names:
   // one function while that set stands, so the address's answer is worked out again only for a
   // new set or a new address (`useLastHeldAddress`).
@@ -224,7 +228,7 @@ export function BodySlot({ acts: given, issue, route }: BodySlotProps): ReactNod
       undrawn === undefined && fallback?.kind === "absent" && fallback.target.kind === "block",
     address,
     issue,
-    others: [root.views?.spec, root.views?.verification, root.views?.plan, graph.data],
+    others: [root.views?.spec, root.views?.verification, root.views?.plan, graphRead],
     outline: outlineAnswer,
     route,
   });

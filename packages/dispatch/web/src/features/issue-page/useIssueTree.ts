@@ -24,6 +24,7 @@ import {
   usePublishLastHeldOpening,
   usePublishLastHeldReferences,
 } from "./graph-edit/last-held-store";
+import { useTakenTree } from "./graph-edit/node-writes";
 import { issueAddress, pathToTarget } from "./issue-address";
 import {
   buildIssueTree,
@@ -269,6 +270,8 @@ function builtTree(reads: IssueTreeReads): TreeNode {
  * in Graph, as the view of the address the router is at chooses it (`tree-read/tree-read.ts`'
  * `outlineOf`), the pages of it read so far - the first on load, each next on the reader's press
  * or an address (R15) - which place, order and word every node; no document's blocks are read.
+ * Graph's read is drawn with each move and placing the server took since it began written over
+ * it (`graph-edit/node-writes.ts`' `useTakenTree`), the cache keeping the server's answer.
  * `IssueTreeReads.tree` is that read's whole answer as loaded (R7), so
  * `presetView`, `filterSignals` and `blocksOf` read the one tree the page holds. Beside it stand
  * the reads that tell what the answer does not: the coverage, decisions, results, comments,
@@ -298,6 +301,7 @@ function builtTree(reads: IssueTreeReads): TreeNode {
 export function useIssueTree(issue: IssueDetails): IssueTreeView {
   const key = issue.key;
   const read = useTreeRead(issue);
+  const outline = useTakenTree(key, read.answer);
   // Every read here takes `EVENT_FRESH`: events refresh it, and a slot mounted again reads
   // nothing.
   // The page's stage mounts the tree's slot again on every press of a view, so under the app's
@@ -379,7 +383,7 @@ export function useIssueTree(issue: IssueDetails): IssueTreeView {
       issue,
       messages: messages.data,
       results: results.data,
-      tree: read.answer,
+      tree: outline,
       viewer,
     }),
     [
@@ -390,7 +394,7 @@ export function useIssueTree(issue: IssueDetails): IssueTreeView {
       issue,
       messages.data,
       planTaskHeld,
-      read.answer,
+      outline,
       results.data,
       viewer,
     ]
@@ -448,7 +452,7 @@ export function useIssueTree(issue: IssueDetails): IssueTreeView {
         : pathToTarget(unnamed, { document: blockDocument, id: blockId, kind: "block" }),
     [addressed, blockDocument, blockId, unnamed]
   );
-  const viewHeld = spec ?? read.answer;
+  const viewHeld = spec ?? outline;
   const missing =
     route === undefined || address === undefined
       ? undefined
@@ -563,8 +567,8 @@ export function useIssueTree(issue: IssueDetails): IssueTreeView {
     () =>
       named === undefined
         ? NO_TARGET_NAMING
-        : targetNaming({ issue, targets: named, tree: read.answer }),
-    [issue, named, read.answer]
+        : targetNaming({ issue, targets: named, tree: outline }),
+    [issue, named, outline]
   );
   // The tree is read anew whenever any of its reads answers, and so is each set of references
   // published from it; the store hands readers the set it already holds where a new one holds
