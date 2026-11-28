@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -340,8 +342,7 @@ func Census(ctx context.Context, conn *pgx.Conn, migrations []Migration, version
 		statements, parsed := parseStatements(migration.SQL)
 		pending = append(pending, pendingMigration{migration: migration, statements: statements, parsed: parsed})
 		for _, s := range statements {
-			tree, _ := treeNamesOf(s.body)
-			for _, relation := range tree.relations {
+			for _, relation := range s.names.relations {
 				if relation.Schemaname != "pg_catalog" {
 					names[relation.Relname] = struct{}{}
 				}
@@ -350,17 +351,14 @@ func Census(ctx context.Context, conn *pgx.Conn, migrations []Migration, version
 	}
 	// catalogRelations holds this call's answers of Catalog read 7 that answered, by relation name,
 	// for the classifiers this call builds. The names the pending migrations' statements give are
-	// read ahead of the loop, in one read, through treeNamesOf, the walk takesLaterExemptions
-	// reads them with. The read takes the name alone and resolves no name, and the census reads
-	// in one repeatable-read, read-only snapshot, so reading a name ahead changes no answer. A
-	// batch Postgres refuses leaves nothing kept, and catalogRelation reads each name alone, as it
-	// reads any name the read-ahead did not cover, through the same query.
+	// read ahead of the loop, in one read, from the names parseStatements found. The read takes
+	// each unqualified name without resolving it, and the census reads in one repeatable-read,
+	// read-only snapshot, so reading a name ahead changes no answer. A batch Postgres refuses
+	// leaves nothing kept, and catalogRelation reads each name alone, as it reads any name the
+	// read-ahead did not cover, through the same query.
 	catalogRelations := make(map[string]catalogRelationAnswer, len(names))
 	if len(names) > 0 {
-		batch := make([]string, 0, len(names))
-		for name := range names {
-			batch = append(batch, name)
-		}
+		batch := slices.Collect(maps.Keys(names))
 		classify := &classifier{ctx: ctx, census: tx}
 		found, err := classify.readCatalogRelations(batch, func(name string, answer catalogRelationAnswer) {
 			catalogRelations[name] = answer

@@ -8,9 +8,11 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // startDispatchEarlyBuilds starts, before the tests run, the builds of the two tests that build a
@@ -21,6 +23,10 @@ import (
 // binary from cmdtest's memo, or waits there for a build still in flight, or builds it itself where
 // it asks first. The returned function waits until every started build has ended.
 func startDispatchEarlyBuilds() func() {
+	// Without a database URL, both tests skip at storetest.Open before they ask for a binary.
+	if os.Getenv(storetest.DatabaseURLEnv) == "" {
+		return func() {}
+	}
 	waitNewer := func() {}
 	if selectedTopLevel("TestAnOlderBuildServesOverANewerStoreSchema") {
 		command, err := newerBuildCommand(pmdoc.BuiltSchemaVersion() + 1)
@@ -124,9 +130,10 @@ func splitTestPattern(pattern string) [][]string {
 }
 
 // rewriteTestPattern rewrites one regexp element as testing does before it compiles it: a space
-// becomes _ and a character that does not print becomes its Go escape.
+// becomes _, a character that does not print becomes its Go escape, and an invalid UTF-8 byte
+// becomes U+FFFD.
 func rewriteTestPattern(pattern string) string {
-	first := strings.IndexFunc(pattern, func(r rune) bool { return unicode.IsSpace(r) || !strconv.IsPrint(r) })
+	first := strings.IndexFunc(pattern, func(r rune) bool { return unicode.IsSpace(r) || !strconv.IsPrint(r) || r == utf8.RuneError })
 	if first == -1 {
 		return pattern
 	}

@@ -997,9 +997,8 @@ func (c *classifier) takesLaterExemptions(s statement) (reason exemptionsOff, se
 	case "CreateEventTrigStmt", "AlterEventTrigStmt":
 		return exemptionsOff{does: "creates or alters an event trigger"}, false, nil
 	}
-	names, ok := treeNamesOf(s.body)
-	setConfig = names.setConfig
-	for _, relation := range names.relations {
+	setConfig = s.names.setConfig
+	for _, relation := range s.names.relations {
 		catalog, calls, err := c.catalogRelation(relation)
 		if err != nil {
 			return exemptionsOff{}, false, err
@@ -1016,7 +1015,7 @@ func (c *classifier) takesLaterExemptions(s statement) (reason exemptionsOff, se
 		return exemptionsOff{does: "calls a procedure", unseen: true}, false, nil
 	case s.node == "CreateExtensionStmt" || s.node == "AlterExtensionStmt" || s.node == "AlterExtensionContentsStmt":
 		return exemptionsOff{does: "creates or alters an extension", unseen: true}, false, nil
-	case !ok || !c.listedKind(s):
+	case !s.namesOK || !c.listedKind(s):
 		return exemptionsOff{does: "holds a statement that is off the list of statements that keep the catalog reads on", unseen: true}, false, nil
 	}
 	return exemptionsOff{}, setConfig, nil
@@ -1145,8 +1144,9 @@ func (c *classifier) catalogRelation(relation rangeVar) (catalog, setConfig bool
 	return answer.catalog, answer.setConfig, nil
 }
 
-// readCatalogRelations runs Catalog read 7 in one savepoint and passes each answer to take.
-// If it returns false or an error, the caller must discard all answers, including partial results.
+// readCatalogRelations runs Catalog read 7 in one savepoint and passes one answer per name to take.
+// If Postgres rejects the read or an error is returned, the caller must discard all answers,
+// including partial results.
 func (c *classifier) readCatalogRelations(names []string, take func(string, catalogRelationAnswer)) (bool, error) {
 	return c.readInSavepoint(c.census, func(tx pgx.Tx) error {
 		rows, err := tx.Query(c.ctx, catalogRelationQuery, names)
@@ -1155,13 +1155,10 @@ func (c *classifier) readCatalogRelations(names []string, take func(string, cata
 		}
 		var name string
 		var answer catalogRelationAnswer
-		tag, err := pgx.ForEachRow(rows, []any{&name, &answer.catalog, &answer.setConfig}, func() error {
+		_, err = pgx.ForEachRow(rows, []any{&name, &answer.catalog, &answer.setConfig}, func() error {
 			take(name, answer)
 			return nil
 		})
-		if err == nil && tag.RowsAffected() == 0 {
-			return pgx.ErrNoRows
-		}
 		return err
 	})
 }
@@ -1238,7 +1235,8 @@ const (
 	// pg_catalog or has a rule (pg_rewrite) that reads one, through views over views to any depth:
 	// a view over pg_proc, a view of information_schema, a table with a rule. The second says
 	// whether a rule of a relation it reaches calls pg_catalog.set_config. The recursion keeps
-	// each input name with the OIDs it reaches. unnest returns false twice for a name no relation has.
+	// each input name with the OIDs it reaches. unnest gives each name in $1 its row; a name
+	// no relation has reads false twice.
 	//
 	// The read takes every schema, whatever the census's search_path is and whatever schema
 	// the statement gives the name. A pending SET of search_path, DROP TABLE, DROP VIEW, rename or
@@ -1252,7 +1250,7 @@ const (
 	// pg_proc or its call of set_config. A column name that holds the text ":relid <oid>" or
 	// ":funcid <oid>" is read as a relation or a call too, which only refuses more.
 	catalogRelationQuery = `with recursive reached(name, oid) as (
-			select relname::text, oid from pg_class where relname::text = any($1::text[])
+			select relname::text, oid from pg_class where relname = any($1::text[])
 			union
 			select r.name, m[1]::oid from reached r join pg_rewrite w on w.ev_class = r.oid
 				cross join lateral regexp_matches(w.ev_action::text, ':relid ([0-9]+)', 'g') m
@@ -1306,10 +1304,14 @@ func (c *classifier) readInSavepoint(tx pgx.Tx, query func(pgx.Tx) error) (bool,
 // statement is one statement of a migration: the type of its parse node, the node's fields, and
 // the statement's own text, where the parser places it in the migration (boundedWrites reads the
 // tables each statement touches from it).
+// names and namesOK are treeNamesOf's answer for the node's fields, which parseStatements reads
+// once, for Census's read-ahead and for takesLaterExemptions.
 type statement struct {
-	node string
-	body json.RawMessage
-	text string
+	node    string
+	body    json.RawMessage
+	text    string
+	names   treeNames
+	namesOK bool
 }
 
 // parseStatements reads sql with Postgres's own parser into its statements, ok false where the
@@ -1347,7 +1349,8 @@ func parseStatements(sql string) (statements []statement, ok bool) {
 		if !ok || s.Location < 0 || s.Location > end || end > len(sql) {
 			return nil, false
 		}
-		statements[i] = statement{node: node, body: body, text: sql[s.Location:end]}
+		names, namesOK := treeNamesOf(body)
+		statements[i] = statement{node: node, body: body, text: sql[s.Location:end], names: names, namesOK: namesOK}
 	}
 	return statements, true
 }

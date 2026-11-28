@@ -158,8 +158,7 @@ func StartBuild(c Command) (wait func()) {
 	copyEnv := c.Env != nil
 	c, overlay, binary, err := buildEntry(c)
 	if err != nil {
-		line, _, _ := strings.Cut(err.Error(), "\n")
-		fmt.Fprintf(os.Stderr, "cmdtest: early build %s not started: %s\n", c.Name, line)
+		fmt.Fprintf(os.Stderr, "cmdtest: early build %s not started: %v\n", c.Name, err)
 		return func() {}
 	}
 	if binary.started.CompareAndSwap(false, true) {
@@ -243,10 +242,13 @@ func runBuild(c Command, overlay string, niced bool) (string, string) {
 		target = "."
 	}
 	args = append(args, target)
-	cmd := exec.Command("go", args...)
-	if nice, err := exec.LookPath("nice"); niced && err == nil {
-		cmd = exec.Command(nice, append([]string{"-n", "19", "go"}, args...)...)
+	name := "go"
+	if niced {
+		if nice, err := exec.LookPath("nice"); err == nil {
+			name, args = nice, append([]string{"-n", "19", "go"}, args...)
+		}
 	}
+	cmd := exec.Command(name, args...)
 	cmd.Dir, cmd.Env = c.Dir, c.Env
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return "", fmt.Sprintf("%v\n%s", err, out)

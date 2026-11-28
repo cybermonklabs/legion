@@ -738,11 +738,11 @@ func TestCensusStillRefusesEveryFormThatReadsOrRewritesRows(t *testing.T) {
 
 // TestCensusReadsTheCatalogOfEachRelationNameByItself checks that the census's one catalog read
 // of every relation name of the pending migrations (Catalog read 7) gives each name its own
-// answers. The first two migrations add columns to big and are exempt, and the later ones name
-// proc_view_nested, which reaches pg_proc through proc_view, and sp_ruled, whose rule calls
-// set_config, so the one read holds both true answers beside big's false ones. Either answer
-// given to big holds both of the first two migrations to the limit. The last migration is held
-// to the limit, which shows that the read held the two true answers.
+// answers. The first two added columns are exempt on a table above the limit, so neither true
+// answer is given to big. The insert into sp_ruled turns off catalog reads through its rule's
+// set_config call, so the next added column is refused on size. The read of proc_view_nested,
+// which reaches pg_proc through proc_view, takes the exemption from the final DROP DEFAULT.
+// That form needs no catalog read, and its size refusal names proc_view_nested.
 func TestCensusReadsTheCatalogOfEachRelationNameByItself(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -750,17 +750,22 @@ func TestCensusReadsTheCatalogOfEachRelationNameByItself(t *testing.T) {
 	pending := censusOf(t, ctx, conn, []string{
 		addColumn,
 		"alter table big add column d mood",
-		"select count(*) from proc_view_nested",
 		"insert into sp_ruled values (1)",
 		"alter table big add column e bigint",
+		"select count(*) from proc_view_nested",
+		"alter table big alter column flag drop default",
 	})
 	for _, entry := range pending[:2] {
 		if entry.TableSizeExemption != "alter table" || len(entry.Refusals) != 0 || !sizesATableAboveTheLimit(entry) {
 			t.Errorf("%s: exemption %q, refusals %q, tables %+v; want exempt as %q, no refusal and a table sized above the limit", entry.Migration.Name, entry.TableSizeExemption, entry.Refusals, entry.Tables, "alter table")
 		}
 	}
-	if last := pending[len(pending)-1]; last.TableSizeExemption != "" || !refusalSays(last, aboveTheLimit) {
-		t.Errorf("%s: exemption %q, refusals %q; want no exemption and a refusal on size", last.Migration.Name, last.TableSizeExemption, last.Refusals)
+	if afterRule := pending[3]; afterRule.TableSizeExemption != "" || !refusalSays(afterRule, aboveTheLimit) {
+		t.Errorf("%s: exemption %q, refusals %q; want no exemption and a size refusal after the set_config rule", afterRule.Migration.Name, afterRule.TableSizeExemption, afterRule.Refusals)
+	}
+	const catalogReason = `names "proc_view_nested", which can resolve to a relation of pg_catalog or to a relation whose rules read one`
+	if afterView := pending[5]; afterView.TableSizeExemption != "" || !refusalSays(afterView, aboveTheLimit, catalogReason) {
+		t.Errorf("%s: exemption %q, refusals %q; want no exemption and a size refusal that says %q", afterView.Migration.Name, afterView.TableSizeExemption, afterView.Refusals, catalogReason)
 	}
 }
 
