@@ -223,8 +223,265 @@
     },
     { "subject": "notifications.envoy.deliver.ses_a", "project": "_", "repo": "", "ok": true },
     { "subject": "notifications.somethingnew.PRIV.x", "project": "_", "repo": "", "ok": true },
+    {
+      "subject": "private.PRIV.notifications.dispatch.issue.PRIV.PRIV-1.comment.created",
+      "project": "PRIV",
+      "repo": "",
+      "ok": true
+    },
+    {
+      "subject": "private.PRIV.notifications.dispatch.issue.*.PRIV-1.>",
+      "project": "PRIV",
+      "repo": "",
+      "ok": true
+    },
+    {
+      "subject": "private.PRIV.notifications.dispatch.document.PRIV.spec.version.created",
+      "project": "PRIV",
+      "repo": "",
+      "ok": true
+    },
+    {
+      "subject": "private.PRIV.notifications.agent._.ses_a",
+      "project": "PRIV",
+      "repo": "",
+      "ok": true
+    },
+    {
+      "subject": "private.PRIV.notifications.agent.INFRA.ses_a",
+      "project": "PRIV",
+      "repo": "",
+      "ok": true
+    },
+    {
+      "subject": "private.PRIV.notifications.role.PRIV.lead-reviewer",
+      "project": "PRIV",
+      "repo": "",
+      "ok": true
+    },
+    {
+      "subject": "private.PRIV.notifications.legion.priv.state",
+      "project": "PRIV",
+      "repo": "",
+      "ok": true
+    },
+    {
+      "subject": "private.PRIV.notifications.slack.T1.C1.message",
+      "project": "PRIV",
+      "repo": "",
+      "ok": true
+    },
+    {
+      "subject": "private.PRIV.notifications.github.acme.widgets.pull_request.4.opened",
+      "project": "PRIV",
+      "repo": "acme/widgets",
+      "ok": true
+    },
+    {
+      "subject": "private.PRIV.notifications.team.deploy-squad",
+      "project": "PRIV",
+      "repo": "",
+      "ok": true
+    },
+    {
+      "subject": "private.PRIV.notifications.envoy.exceptions.notifications.agent.PRIV.ses_a",
+      "project": "PRIV",
+      "repo": "",
+      "ok": true
+    },
+    {
+      "subject": "private.PRIV.notifications.envoy.kept.cursor.PRIV.lead-reviewer",
+      "project": "PRIV",
+      "repo": "",
+      "ok": true
+    },
+    {
+      "subject": "private.PRIV.notifications.envoy.resume.ses_a",
+      "project": "PRIV",
+      "repo": "",
+      "ok": true
+    },
+    {
+      "subject": "private.priv.notifications.agent.PRIV.ses_a",
+      "project": "",
+      "repo": "",
+      "ok": false
+    },
+    { "subject": "private.*.notifications.agent.>", "project": "", "repo": "", "ok": false },
+    {
+      "subject": "private.PRIV.github.acme.widgets.push.branch.main",
+      "project": "",
+      "repo": "",
+      "ok": false
+    },
     { "subject": "agent.stream.ses_a.frames", "project": "", "repo": "", "ok": false },
     { "subject": "", "project": "", "repo": "", "ok": false }
+  ],
+  "privateSubject": [
+    {
+      "project": "PRIV",
+      "subject": "notifications.dispatch.issue.PRIV.PRIV-1.comment.created",
+      "private": "private.PRIV.notifications.dispatch.issue.PRIV.PRIV-1.comment.created"
+    },
+    {
+      "project": "PRIV",
+      "subject": "notifications.dispatch.document.PRIV.spec.version.created",
+      "private": "private.PRIV.notifications.dispatch.document.PRIV.spec.version.created"
+    },
+    {
+      "project": "PRIV",
+      "subject": "notifications.dispatch.project.PRIV.project.updated",
+      "private": "private.PRIV.notifications.dispatch.project.PRIV.project.updated"
+    },
+    {
+      "project": "PRIV",
+      "subject": "notifications.dispatch.server.started",
+      "private": "private.PRIV.notifications.dispatch.server.started"
+    },
+    {
+      "project": "PRIV",
+      "subject": "notifications.agent.PRIV.ses_a",
+      "private": "private.PRIV.notifications.agent.PRIV.ses_a"
+    },
+    {
+      "project": "INFRA",
+      "subject": "notifications.agent._.ses_a",
+      "private": "private.INFRA.notifications.agent._.ses_a"
+    },
+    {
+      "project": "PRIV",
+      "subject": "notifications.role.PRIV.lead-reviewer",
+      "private": "private.PRIV.notifications.role.PRIV.lead-reviewer"
+    },
+    {
+      "project": "PRIV",
+      "subject": "notifications.legion.priv.state",
+      "private": "private.PRIV.notifications.legion.priv.state"
+    },
+    {
+      "project": "PRIV",
+      "subject": "notifications.github.acme.widgets.pull_request.4.opened",
+      "private": "private.PRIV.notifications.github.acme.widgets.pull_request.4.opened"
+    },
+    {
+      "project": "PRIV",
+      "subject": "notifications.slack.T1.C1.message",
+      "private": "private.PRIV.notifications.slack.T1.C1.message"
+    },
+    {
+      "project": "PRIV",
+      "subject": "notifications.ghostwispr.rec1.ended",
+      "private": "private.PRIV.notifications.ghostwispr.rec1.ended"
+    },
+    {
+      "project": "PRIV",
+      "subject": "notifications.whatsapp.15551234567.jid.message",
+      "private": "private.PRIV.notifications.whatsapp.15551234567.jid.message"
+    },
+    {
+      "project": "PRIV",
+      "subject": "notifications.team.deploy-squad",
+      "private": "private.PRIV.notifications.team.deploy-squad"
+    },
+    {
+      "project": "PRIV",
+      "subject": "notifications.envoy.exceptions.notifications.agent.PRIV.ses_a",
+      "private": "private.PRIV.notifications.envoy.exceptions.notifications.agent.PRIV.ses_a"
+    },
+    {
+      "project": "PRIV",
+      "subject": "notifications.envoy.exceptions.notifications.team.deploy-squad",
+      "private": "private.PRIV.notifications.envoy.exceptions.notifications.team.deploy-squad"
+    },
+    {
+      "project": "PRIV",
+      "subject": "notifications.envoy.exceptions.notifications.role.PRIV.lead-reviewer",
+      "private": "private.PRIV.notifications.envoy.exceptions.notifications.role.PRIV.lead-reviewer"
+    },
+    {
+      "project": "PRIV",
+      "subject": "notifications.envoy.kept.role.PRIV.lead-reviewer",
+      "private": "private.PRIV.notifications.envoy.kept.role.PRIV.lead-reviewer"
+    },
+    {
+      "project": "PRIV",
+      "subject": "notifications.envoy.kept.cursor.PRIV.lead-reviewer",
+      "private": "private.PRIV.notifications.envoy.kept.cursor.PRIV.lead-reviewer"
+    },
+    {
+      "project": "PRIV",
+      "subject": "notifications.envoy.resume.ses_a",
+      "private": "private.PRIV.notifications.envoy.resume.ses_a"
+    },
+    {
+      "project": "PRIV",
+      "subject": "notifications.envoy.takeover.PRIV.lead-reviewer.ses_a.0123",
+      "private": "private.PRIV.notifications.envoy.takeover.PRIV.lead-reviewer.ses_a.0123"
+    }
+  ],
+  "splitPrivate": [
+    {
+      "name": "private.PRIV.notifications.dispatch.issue.PRIV.PRIV-1.comment.created",
+      "project": "PRIV",
+      "subject": "notifications.dispatch.issue.PRIV.PRIV-1.comment.created",
+      "ok": true
+    },
+    {
+      "name": "private.PRIV.notifications.dispatch.issue.*.PRIV-1.>",
+      "project": "PRIV",
+      "subject": "notifications.dispatch.issue.*.PRIV-1.>",
+      "ok": true
+    },
+    {
+      "name": "private.INFRA.notifications.agent._.ses_a",
+      "project": "INFRA",
+      "subject": "notifications.agent._.ses_a",
+      "ok": true
+    },
+    {
+      "name": "private.PRIV.notifications.agent.INFRA.ses_a",
+      "project": "PRIV",
+      "subject": "notifications.agent.INFRA.ses_a",
+      "ok": true
+    },
+    {
+      "name": "private.PRIV.notifications.role.legion-priv-priv-1-architect",
+      "project": "PRIV",
+      "subject": "notifications.role.legion-priv-priv-1-architect",
+      "ok": true
+    },
+    {
+      "name": "private.A1.notifications.team.deploy-squad",
+      "project": "A1",
+      "subject": "notifications.team.deploy-squad",
+      "ok": true
+    },
+    {
+      "name": "private.ABCDEFGHIJ.notifications.team.deploy-squad",
+      "project": "ABCDEFGHIJ",
+      "subject": "notifications.team.deploy-squad",
+      "ok": true
+    },
+    { "name": "private.priv.notifications.x", "project": "", "subject": "", "ok": false },
+    { "name": "private.PRIV", "project": "", "subject": "", "ok": false },
+    { "name": "private.PRIV.", "project": "", "subject": "", "ok": false },
+    { "name": "private.PRIV.github.x", "project": "", "subject": "", "ok": false },
+    { "name": "private.PRIV.notificationsx", "project": "", "subject": "", "ok": false },
+    {
+      "name": "private.PRIV.private.PRIV.notifications.x",
+      "project": "",
+      "subject": "",
+      "ok": false
+    },
+    { "name": "private.*.notifications.agent.>", "project": "", "subject": "", "ok": false },
+    { "name": "private.>", "project": "", "subject": "", "ok": false },
+    { "name": "private._.notifications.agent._.ses_a", "project": "", "subject": "", "ok": false },
+    { "name": "private..notifications.x", "project": "", "subject": "", "ok": false },
+    { "name": "private.P.notifications.x", "project": "", "subject": "", "ok": false },
+    { "name": "private.ABCDEFGHIJK.notifications.x", "project": "", "subject": "", "ok": false },
+    { "name": "private.1PRIV.notifications.x", "project": "", "subject": "", "ok": false },
+    { "name": "notifications.agent.x", "project": "", "subject": "", "ok": false },
+    { "name": "", "project": "", "subject": "", "ok": false }
   ],
   "canonicalTopic": [
     {

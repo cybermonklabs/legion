@@ -15,8 +15,10 @@ import (
 // twin there.
 
 const (
-	exceptionPrefix = "notifications.envoy.exceptions."
-	keptPrefix      = "notifications.envoy.kept."
+	notificationsPrefix = "notifications."
+	privatePrefix       = "private."
+	exceptionPrefix     = "notifications.envoy.exceptions."
+	keptPrefix          = "notifications.envoy.kept."
 )
 
 var projectKey = regexp.MustCompile(ProjectKeyPattern)
@@ -180,6 +182,32 @@ func SubjectProjectFamilies() []string {
 	return families
 }
 
+// PrivateSubject is the private form of a notification subject, private.<project>.<subject>: the
+// one name a message of a private project travels under, project a project key as Dispatch writes
+// it (ProjectKeyPattern) and subject the whole notification subject the message has while the
+// project is public.
+func PrivateSubject(project, subject string) string {
+	return privatePrefix + project + "." + subject
+}
+
+// SplitPrivate reads a name in the private form (PrivateSubject) back to its project and the
+// notification subject it wraps. ok is false for a name in no private form: one that does not
+// begin private., one whose project is no project key (ProjectKeyPattern; a lower-case key or a
+// wildcard is none), and one whose rest is no notification subject (it does not begin
+// notifications.). Every other reader here (IssueEventKey, CanonicalTopic, LegacyTwin,
+// TopicForms) reads the subject it wraps, never the private name.
+func SplitPrivate(name string) (project, subject string, ok bool) {
+	rest, found := strings.CutPrefix(name, privatePrefix)
+	if !found {
+		return "", "", false
+	}
+	project, subject, found = strings.Cut(rest, ".")
+	if !found || !projectKey.MatchString(project) || !strings.HasPrefix(subject, notificationsPrefix) {
+		return "", "", false
+	}
+	return project, subject, true
+}
+
 // SubjectProject reads the project a message name belongs to. It has one row for every family the
 // stream carries (bus.StreamCarriedSubjects) and for the role lanes, which the stream does not:
 // the issue, document, project and server families of notifications.dispatch (the document and
@@ -189,10 +217,16 @@ func SubjectProjectFamilies() []string {
 // resolved against the private-projects bucket. Every other family the stream carries - slack,
 // whatsapp, ghostwispr, team - and any subject this build does not know answer NoProject, never
 // "unknown": a reader that cannot name a family must not be free to guess. A wildcard where a
-// project would be answers NoProject too. ok is false only for a subject that is no notification
-// topic at all (it does not begin notifications.), which no delivery carries.
+// project would be answers NoProject too. A name in the private form (SplitPrivate) is its
+// project's, whatever the subject it wraps reads as, with that subject's repo. ok is false only
+// for a subject that is no notification topic at all (it neither begins notifications. nor is in
+// the private form), which no delivery carries.
 func SubjectProject(subject string) (project, repo string, ok bool) {
-	if !strings.HasPrefix(subject, "notifications.") {
+	if private, wrapped, isPrivate := SplitPrivate(subject); isPrivate {
+		_, repo, _ = SubjectProject(wrapped)
+		return private, repo, true
+	}
+	if !strings.HasPrefix(subject, notificationsPrefix) {
 		return "", "", false
 	}
 	for _, row := range subjectProjectRows {
