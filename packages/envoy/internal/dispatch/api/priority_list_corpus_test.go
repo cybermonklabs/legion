@@ -14,7 +14,7 @@ import (
 
 // How the corpus a priority's issue list is measured and compared over is built
 // (TestAPriorityListAnswersWithinItsBoundOnEveryPlan, TestAPriorityListAnswersAsTheMergeBaseAnswers,
-// TestNoListingRequestReadsMoreOnTheGenericPlan).
+// TestNoListingRequestReadsMoreOnTheGenericPlan, TestNoListingShapeReadsMoreThanMainsText).
 // It is a file of its own for the reason priority_speed_seed_test.go is: none of it is a reading.
 //
 // The corpus holds production's counts as dispatch://INFRA-5609 gives them: 13,298 issues, 13

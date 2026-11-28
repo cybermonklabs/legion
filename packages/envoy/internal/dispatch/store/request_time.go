@@ -17,7 +17,9 @@ import (
 // db_ms and db_calls, and each wait for a pooled connection as db_wait_ms. pgx hands it the
 // context its caller passed, so a statement run on a request's context adds to that request's
 // line, and one run on another context (the server's lifetime, a background worker's) adds
-// nothing and costs one read of that context's values.
+// nothing, allocates nothing and reads no clock, but costs two reads of its context's values for
+// each statement, batch or copy (accesslog.TimingOf at its start, timedSpanOf at its end), and two
+// more for each acquire, which the pool now traces.
 //
 // pgx ends a statement where its caller is done with it: an Exec when it answers, a Query when its
 // rows close, so the caller's reading and scanning of the rows is inside its time, a batch when its
@@ -25,8 +27,8 @@ import (
 // prepared inside that span, so a prepare is never counted on its own, while a transaction's begin
 // and commit are statements of their own. A batch counts each of its queries. A wait for a
 // connection runs from the start of the pool's Acquire to the connection it hands over, so it
-// takes in the time to open one when the pool opens one for it. The overwrite argumentReleaser
-// runs at a release runs on a context of its own and is counted nowhere.
+// takes in the time to open one when the pool opens one for it. The overwrite that
+// argumentReleaser runs at a release runs on a context of its own and is counted nowhere.
 //
 // Open installs it on the shared pool's configuration (withRequestTime), and every pool opened from
 // a copy of that configuration has it too (Pool.separate, processes.Register). A test pool that

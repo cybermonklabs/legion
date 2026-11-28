@@ -119,14 +119,25 @@ const (
 
 // speedGenericBuffersRatio is the most buffer accesses the page with the relation may make under
 // the generic plan, against the reference the other bounds use: the page without the relation
-// under the plan made for its arguments. The issue's 2.00x cannot hold that plan: it reads each
-// step of every walk through a probe of issues_pkey, the repository walk's as much as the
-// relation's, so correct code accesses 2.94 times the reference (8662 against 2946). The bound
-// stands between correct code and the cheapest listing the row exists to fail, as measured on
-// PostgreSQL 18.6 (2026-11-20 and 21): a listing that walks each row's chain on its own accesses
-// 3.62 times the reference, one that reads each chain row's tuples through the log's index 3.77,
-// one that walks from every issue the filters match 12.90.
+// under the plan made for its arguments. It stands above the issue's 2.00x because the generic
+// plan once read each step of every walk through a probe of issues_pkey, and the relation had a
+// walk of its own beside the repository's and the others: before dispatch://INFRA-5609 shared one
+// walk among them, correct code accessed 2.94 times the reference (8662 against 2946). The
+// relation now reads the walk the reference reads too (issueSummaryQuery), so correct code
+// accesses about the reference's buffers under either plan. The bound still stands below the
+// cheapest listing the row exists to fail, as measured before that change on PostgreSQL 18.6
+// (2026-11-20 and 21): a listing that walks each row's chain on its own accessed 3.62 times the
+// reference, one that reads each chain row's tuples through the log's index 3.77, one that walks
+// from every issue the filters match 12.90.
 const speedGenericBuffersRatio = 3.25
+
+// speedPageWalks is how many parent walks (Recursive Union nodes) the page's plan holds with the
+// relation read and without it, which measureSpeedCorpus holds both to, as
+// TestAPagedListingResolvesItsPageAlone holds the paged text: speedPageWalksAre names them.
+const (
+	speedPageWalks    = 4
+	speedPageWalksAre = "the walk up every page row's chain (subjects_chain), the advances filter's walk down (advances_spread) and its walk up (advances_above), and the priority filter's walk (priority_inherited_chain)"
+)
 
 // speedWork is the work Postgres did to answer one statement under one plan, by its own count.
 // EXPLAIN (ANALYZE, BUFFERS) runs the statement and reports, for each node of the plan it ran, how
@@ -136,9 +147,10 @@ const speedGenericBuffersRatio = 3.25
 // rows is the first summed over every node and every run of it, and buffers the second; neither
 // is a time. Postgres writes a node's rows as the average of one of its runs, so each is
 // multiplied by the node's runs, and a node's buffer accesses cover the nodes below it, so only the
-// top node's are read. answered is the rows the statement answered and walks the inheritance
-// walks (Recursive Union nodes) its plan holds, which countSpeedPage and measureSpeedCorpus read
-// to tell a plan read whole from one this read could not see into.
+// top node's are read. answered is the rows the statement answered, which countSpeedPage holds to
+// the page, and walks the parent walks (Recursive Union nodes) its plan holds, which
+// measureSpeedCorpus holds to speedPageWalks on the page with the relation and without it: a plan
+// this read could not see into whole holds fewer.
 type speedWork struct {
 	name     string
 	nodes    int
@@ -242,9 +254,11 @@ func speedCorpusReadings(t *testing.T) speedReadings {
 // the fewest rows and buffer accesses it takes. Under the plan made for the page's arguments the
 // relation read is held to twice the reference in rows and in buffer accesses. Under the generic
 // plan it is held to twice the reference in rows, and in buffer accesses to
-// speedGenericBuffersRatio, which says why that plan's buffer accesses cannot be held to twice.
-// Against the page without the relation under its own generic plan (5344) no bound separates:
-// the listing that walks each row's chain on its own accesses 1.99 times it, correct code 1.62.
+// speedGenericBuffersRatio, which says why that bound stands above twice.
+// The reference is the custom plan's page because, before dispatch://INFRA-5609 shared one walk
+// among the page's values, no bound separated against the page without the relation under its
+// own generic plan (5344): the listing that walked each row's chain on its own accessed 1.99 times
+// it, correct code 1.62.
 // The Go side of the read, the scan of the three columns and the merge of each row's ids, is held
 // in allocations (speedScanAllocs).
 //
@@ -412,6 +426,10 @@ func measureSpeedCorpus(t *testing.T) speedReadings {
 		pagedIssues:     countSpeedRequest(t, corpus, "the paged listing of every open issue", speedPagedListingTarget),
 		prioritiesFull:  countSpeedRequest(t, corpus, speedPriorityFullName, "/api/v1/priorities"),
 		prioritiesLite:  countSpeedRequest(t, corpus, "the priorities summary", "/api/v1/priorities?summary=true"),
+	}
+	if unread := readings.advancesUnread; unread.walks != speedPageWalks {
+		t.Fatalf("%s holds %d walks, want %d: %s; the plan was not read whole, so nothing was measured",
+			unread.name, unread.walks, speedPageWalks, speedPageWalksAre)
 	}
 	for _, read := range []speedWork{readings.advancesCustom, readings.advancesGeneric} {
 		if read.walks != readings.advancesUnread.walks {

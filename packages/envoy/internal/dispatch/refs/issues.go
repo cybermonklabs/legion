@@ -255,6 +255,22 @@ func readIssueDescendantRows(ctx context.Context, q Queryer, key, statement, wha
 	return descendants, nil
 }
 
+// The step conditions of the walks up an issue's parent chain, each a test of the row c a walk
+// stands on and the parent p it would step to, where c carries its subject's project as
+// project_key. Each walk splices its own, and IssueChainTerm's flags splice the same constants,
+// so a flag keeps the rows its walk makes by the walk's own text:
+//
+//   - IssueParentInProject, the parent is of the subject's project: the one step of api's
+//     components walk (issueComponentsWalk), and one of the repository walk's (IssueRepoTerms);
+//   - issueRowNoRepo, the row names no repository: the repository walk's other step;
+//   - issueRowNoPriority, the row has no priority of its own: the priority walk's step
+//     (IssuePriorityTermsOver).
+const (
+	IssueParentInProject = `p.project_key = c.project_key`
+	issueRowNoRepo       = `c.repo is null`
+	issueRowNoPriority   = `c.priority is null`
+)
+
 // IssueRepoTerms resolve the repository of every issue of `subjects`, the one-column term of
 // issue keys each statement that splices these defines before them (api's issueComponentsTerms
 // reads the same one): the nearest issue of its own project on its parent chain (itself first)
@@ -278,17 +294,18 @@ func readIssueDescendantRows(ctx context.Context, q Queryer, key, statement, wha
 //
 // This is the server's one repository-resolution rule. The issue page resolves a page of issues
 // through these terms (api's issue reads), the listing through IssueRepoTermsOn, the same answer
-// read from the one walk its other values share, IssueRepository resolves one key through them,
-// and delivery's attribution splices them over the candidate keys of a pull request to hold its
-// issue to the repository it is in, so the results read and the pull-request head attribution
-// can never disagree with the issue page.
+// read from the one walk its other values share, whose repo_open flag takes this walk's steps
+// (IssueParentInProject, issueRowNoRepo), IssueRepository resolves one key through them, and
+// delivery's attribution splices them over the candidate keys of a pull request to hold its issue
+// to the repository it is in, so the results read and the pull-request head attribution can never
+// disagree with the issue page.
 var IssueRepoTerms = `repo_chain as (
 		select s.key as start, i.project_key, i.parent_key, i.repo, 0 as depth
 		from subjects s join issues i on i.key = s.key
 		union all
 		select c.start, c.project_key, p.parent_key, p.repo, c.depth + 1
-		from repo_chain c join issues p on p.key = c.parent_key and p.project_key = c.project_key
-		where c.repo is null and c.depth < ` + issueDepthCapSQL + `
+		from repo_chain c join issues p on p.key = c.parent_key and ` + IssueParentInProject + `
+		where ` + issueRowNoRepo + ` and c.depth < ` + issueDepthCapSQL + `
 	), ` + issueRepoAnswer
 
 // IssueRepoTermsOn are IssueRepoTerms over chain, an IssueChainTerm the statement defines before
@@ -333,13 +350,14 @@ var issueRepoAnswer = `repo as (
 //   - priority_open: no issue below this one on the chain has a priority of its own, the rows of
 //     IssuePriorityTerms' walk (IssuePriorityTermsOn).
 //
-// Each flag is its walk's step condition carried one link up, so a reader that keeps the rows a
-// flag holds reads exactly the rows that walk makes, with the same columns and depths. The walk
-// itself stops at no flag: it climbs into a parent of any project and stops only IssueDepthCap
-// links up, as far as a reader of every issue above climbs (api's issueAdvancesTerms), and is
-// bounded by IssueDepthCap like every walk of the chain, so it terminates even if a raced reparent
-// ever commits a cycle. A row carries its depth, so no two rows of one chain are equal and the
-// walk is a `union all`.
+// Each flag is its walk's step condition carried one link up, spliced from the constants that
+// walk splices (IssueParentInProject, issueRowNoRepo, issueRowNoPriority), so a reader that keeps
+// the rows a flag holds reads exactly the rows that walk makes, with the same columns and depths,
+// and a change to a walk's step changes its flag with it. The walk itself stops at no flag: it
+// climbs into a parent of any project and stops only IssueDepthCap links up, as far as a reader
+// of every issue above climbs (api's issueAdvancesTerms), and is bounded by IssueDepthCap like
+// every walk of the chain, so it terminates even if a raced reparent ever commits a cycle. A row
+// carries its depth, so no two rows of one chain are equal and the walk is a `union all`.
 func IssueChainTerm(chain, from string) string {
 	return chain + ` as (
 		select i.key as start, i.key, i.parent_key, i.project_key, i.priority, i.repo,
@@ -347,9 +365,9 @@ func IssueChainTerm(chain, from string) string {
 		from ` + from + `
 		union all
 		select c.start, p.key, p.parent_key, c.project_key, p.priority, p.repo,
-		       c.in_project and p.project_key = c.project_key,
-		       c.repo_open and c.repo is null and p.project_key = c.project_key,
-		       c.priority_open and c.priority is null,
+		       c.in_project and ` + IssueParentInProject + `,
+		       c.repo_open and ` + issueRowNoRepo + ` and ` + IssueParentInProject + `,
+		       c.priority_open and ` + issueRowNoPriority + `,
 		       c.depth + 1
 		from ` + chain + ` c join issues p on p.key = c.parent_key
 		where c.depth < ` + issueDepthCapSQL + `
@@ -439,15 +457,15 @@ func IssueRepository(ctx context.Context, q Queryer, key string) (*string, error
 // one of two ways. The reads that climb, from an issue up to the priority it takes, splice these
 // terms: the issue read resolves one issue through them (api's issueRowStatement), the listing
 // its page through IssuePriorityTermsOn, the same answer read from the one walk its other values
-// share (api's issueSummaryQuery), the p0 checks of a write one issue (api's
-// issuePriorityStandingQuery), and every other read of issue rows the rows it reads
-// (IssuePriorityJoin, IssuePriorityJoinOn); and the listing's priority filter climbs from its own
-// candidates through the same walk (IssuePriorityTermsOver), so the rows a filter keeps and what
-// they read can never disagree. The reads that descend, from the issues a priority comes from down
-// to the issues that take it, go through IssueInheritingDescent, whose stop is this walk's, an own
-// priority, and whose bound is this walk's cap: IssueInheritingDescendantRows, the issues whose
-// resolved priority a write moves, and delivery's openP0Descent, the open P0 issues. No read
-// writes the rule a third way.
+// share, whose priority_open flag takes this walk's step (issueRowNoPriority; api's
+// issueSummaryQuery), the p0 checks of a write one issue (api's issuePriorityStandingQuery), and
+// every other read of issue rows the rows it reads (IssuePriorityJoin, IssuePriorityJoinOn); and
+// the listing's priority filter climbs from its own candidates through the same walk
+// (IssuePriorityTermsOver), so the rows a filter keeps and what they read can never disagree. The
+// reads that descend, from the issues a priority comes from down to the issues that take it, go
+// through IssueInheritingDescent, whose stop is this walk's, an own priority, and whose bound is
+// this walk's cap: IssueInheritingDescendantRows, the issues whose resolved priority a write
+// moves, and delivery's openP0Descent, the open P0 issues. No read writes the rule a third way.
 //
 // It binds no visibility predicate, as IssueRepoTerms binds none. No issue read of this release
 // holds its reader to the projects it may see, so the priority of an issue above another is
@@ -471,7 +489,7 @@ func IssuePriorityTermsOver(subjects, resolved string) string {
 		union all
 		select c.start, p.key, p.parent_key, p.priority, c.depth + 1
 		from ` + resolved + `_chain c join issues p on p.key = c.parent_key
-		where c.priority is null and c.depth < ` + issueDepthCapSQL + `
+		where ` + issueRowNoPriority + ` and c.depth < ` + issueDepthCapSQL + `
 	), ` + issuePriorityAnswer(resolved)
 }
 

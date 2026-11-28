@@ -233,12 +233,12 @@ var mainF04675bePagedListing string
 
 // listingBuffersTolerance is how far over main's shared buffers a shape of the listing may read
 // before TestNoListingShapeReadsMoreThanMainsText fails. Each count is the fewest of six reads of
-// one plan (countSpeedStatement), so it repeats exactly while the plan does. What can move between
-// runs is the plan, which the planner chooses from statistics ANALYZE samples (the corpus's 678,943
-// events are more rows than it reads), and a different join for one of a statement's small terms
-// moves a few hundred of its thousands of buffers. A tenth holds that, and nothing like the fault
-// the test exists for: reading each matched issue back by its address cost a buffer for each one,
-// which put production's unfiltered page of 50 at 3.3 times main's buffers (17,754 against 5,421).
+// one plan (countSpeedStatement), so it repeats exactly while the plan does, and the test holds
+// each shape to main's text. 1.10 leaves room for small changes of plan, such as another join for
+// one of a statement's small terms, which moves a few hundred of its thousands of buffers, and
+// none for the fault the test was written against: a variant of INFRA-5609 that read each matched
+// issue back by its address, a buffer for each, and did not land, read production's unfiltered
+// page of 50 at 3.3 times main's buffers (17,754 against 5,421).
 const listingBuffersTolerance = 1.10
 
 // No shape of the listing reads more than main's text of the same request: R4 of

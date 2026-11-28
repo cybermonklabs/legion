@@ -5,8 +5,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"regexp"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -20,10 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-// requestTimings is the run of an access-log line's fields from status on: status, elapsed_ms and
-// bytes next to each other, then the four timings requestTimer and the route roster's read add to.
-var requestTimings = regexp.MustCompile(` status=\d+ elapsed_ms=\d+ bytes=\d+ db_ms=(\d+) db_calls=(\d+) db_wait_ms=(\d+) roster_wait_ms=(\d+)(?: |$)`)
 
 // captureRequestLines sends the default logger's lines to a buffer for the test's lifetime, as
 // cmd/dispatch's text handler writes them.
@@ -52,15 +46,7 @@ func requestTimingsOf(t *testing.T, logged *logtest.Buffer) [4]int64 {
 	if len(lines) != 1 {
 		t.Fatalf("want one access-log line, got %d:\n%s", len(lines), strings.Join(lines, "\n"))
 	}
-	match := requestTimings.FindStringSubmatch(lines[0])
-	if match == nil {
-		t.Fatalf("access-log line %q does not carry status, elapsed_ms, bytes, db_ms, db_calls, db_wait_ms and roster_wait_ms in one run", lines[0])
-	}
-	var read [4]int64
-	for index := range read {
-		read[index], _ = strconv.ParseInt(match[index+1], 10, 64)
-	}
-	return read
+	return logtest.AccessTimings(t, lines[0])
 }
 
 // A request's line counts every statement the request ran on its own context, each from its send

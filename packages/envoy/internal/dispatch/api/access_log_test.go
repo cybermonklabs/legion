@@ -13,7 +13,6 @@ import (
 	"net/url"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -196,25 +195,6 @@ func TestASocketsHeartbeatLeavesTheSessionItWasAdmittedAs(t *testing.T) {
 	}
 }
 
-// accessTimings is the run of an access-log line's fields from status on: status, elapsed_ms and
-// bytes next to each other, then the four timings.
-var accessTimings = regexp.MustCompile(` status=\d+ elapsed_ms=\d+ bytes=\d+ db_ms=(\d+) db_calls=(\d+) db_wait_ms=(\d+) roster_wait_ms=(\d+)(?: |$)`)
-
-// lineTimings is the four timings line carries where it writes them, in their order: db_ms,
-// db_calls, db_wait_ms and roster_wait_ms.
-func lineTimings(t *testing.T, line string) [4]int64 {
-	t.Helper()
-	match := accessTimings.FindStringSubmatch(line)
-	if match == nil {
-		t.Fatalf("access-log line %q does not carry status, elapsed_ms, bytes, db_ms, db_calls, db_wait_ms and roster_wait_ms in one run", line)
-	}
-	var read [4]int64
-	for index := range read {
-		read[index], _ = strconv.ParseInt(match[index+1], 10, 64)
-	}
-	return read
-}
-
 // A list read with a routed issue reads the listener's session list, and its line says how long
 // that took as roster_wait_ms. The stored copy is stale at every read (a TTL of zero), so the read
 // waits on a fetch from a listener that answers 40 ms late, and its roster_wait_ms is at least
@@ -256,10 +236,10 @@ func TestAListReadsLineNamesItsWaitForTheListenersSessions(t *testing.T) {
 	if len(lines) != 2 {
 		t.Fatalf("two requests wrote %d access-log lines:\n%s", len(lines), strings.Join(lines, "\n"))
 	}
-	if read := lineTimings(t, lines[0]); read[3] < late.Milliseconds() || read[1] == 0 {
+	if read := logtest.AccessTimings(t, lines[0]); read[3] < late.Milliseconds() || read[1] == 0 {
 		t.Errorf("the routed list's db_ms, db_calls, db_wait_ms and roster_wait_ms = %v, want a roster_wait_ms of at least the listener's %d ms and statements counted", read, late.Milliseconds())
 	}
-	if read := lineTimings(t, lines[1]); read[3] != 0 || read[1] == 0 {
+	if read := logtest.AccessTimings(t, lines[1]); read[3] != 0 || read[1] == 0 {
 		t.Errorf("the unrouted list's db_ms, db_calls, db_wait_ms and roster_wait_ms = %v, want a roster_wait_ms of 0 and statements counted", read)
 	}
 }

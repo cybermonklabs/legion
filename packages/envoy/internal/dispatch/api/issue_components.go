@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -160,13 +161,13 @@ func writeIssueComponents(ctx context.Context, tx pgx.Tx, key, project string, i
 // refs.IssueRepoTerms, so it terminates even if a raced reparent ever commits a cycle: a row carries
 // its depth, so no two rows of one chain are equal and `union`'s distinct step would remove
 // nothing. These terms walk on their own (issueComponentsWalk); the listing reads the same rows
-// from the one walk its other values share instead (issueComponentsTermsOver,
+// from the one walk its other values share instead (issueComponentsTermsWith,
 // issueComponentsChainOf).
-var issueComponentsTerms = issueComponentsTermsOver(issueComponentsWalk)
+var issueComponentsTerms = issueComponentsTermsWith(issueComponentsWalk)
 
-// issueComponentsTermsOver are issueComponentsTerms with chain as their walk, the term comp_chain:
+// issueComponentsTermsWith are issueComponentsTerms with chain as their walk, the term comp_chain:
 // issueComponentsWalk, or issueComponentsChainOf a walk the statement shares.
-func issueComponentsTermsOver(chain string) string {
+func issueComponentsTermsWith(chain string) string {
 	return issueComponentsOwnerTerms(chain) + `, comp as (
 		select o.key, o.owner_key, o.mode, o.reason,
 		       coalesce(array_agg(m.component_id order by m.component_id) filter (where x.id is not null), '{}'::text[]) as ids,
@@ -191,12 +192,14 @@ func issueComponentsOwnerTerms(chain string) string {
 
 // issueComponentsWalk is comp_chain as a walk of its own: each subject and each issue above it
 // of the subject's project, up to the first parent of another project or parentDepthCap links.
+// Its step is refs.IssueParentInProject, which refs.IssueChainTerm's in_project flag splices too,
+// so issueComponentsChainOf keeps the rows this walk makes.
 var issueComponentsWalk = `comp_chain as (
 		select s.key as start, i.project_key, i.key, i.parent_key, 0 as depth
 		from subjects s join issues i on i.key = s.key
 		union all
 		select c.start, c.project_key, p.key, p.parent_key, c.depth + 1
-		from comp_chain c join issues p on p.key = c.parent_key and p.project_key = c.project_key
+		from comp_chain c join issues p on p.key = c.parent_key and ` + refs.IssueParentInProject + `
 		where c.depth < ` + parentDepthCapSQL + `
 	)`
 
@@ -218,11 +221,11 @@ func issueComponentsChainOf(chain string) string {
 // components) keep no history, so the read at a cut does not read them. An explicit attachment
 // leaves out its ids and its unknown ids (issueAtTheCut, issueSummariesAtTheCut), and an
 // attachment of another mode holds no member.
-var issueComponentsTermsAtCut = issueComponentsTermsAtCutOver(issueComponentsWalk)
+var issueComponentsTermsAtCut = issueComponentsTermsAtCutWith(issueComponentsWalk)
 
-// issueComponentsTermsAtCutOver are issueComponentsTermsAtCut with chain as their walk, as
-// issueComponentsTermsOver are issueComponentsTerms with it.
-func issueComponentsTermsAtCutOver(chain string) string {
+// issueComponentsTermsAtCutWith are issueComponentsTermsAtCut with chain as their walk, as
+// issueComponentsTermsWith are issueComponentsTerms with it.
+func issueComponentsTermsAtCutWith(chain string) string {
 	return issueComponentsOwnerTerms(chain) + `, comp as (
 		select o.key, o.owner_key, o.mode, o.reason, '{}'::text[] as ids, '{}'::text[] as unknown
 		from comp_owner o
