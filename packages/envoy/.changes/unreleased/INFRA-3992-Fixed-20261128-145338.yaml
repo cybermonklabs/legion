@@ -22,9 +22,13 @@ body: |-
     time, so the reconcile reads it again, a merged row too: a long body edited before its merge
     no longer keeps the issue an earlier read credited for good. Migration
     `20261128191029_pull_request_heads_merged_unread_any_issue` rebuilds the index of the
-    reconcile's merged rows to match. An edit of a merged pull request's title or body now moves
-    the delivery timeline's credit as well as the head's: the reconcile reads that pull request's
-    attribution inputs from GitHub again, where they were read once, at the merge.
+    reconcile's merged rows to match, and builds the new index before it drops the old one. A
+    `pull_request` webhook whose commit-message read GitHub rate-limits now writes the head it
+    reports, unread, where it wrote nothing, so the reconcile reads that pull request at its next
+    pass. An edit of a merged pull request's title or body now moves the delivery timeline's
+    credit as well as the head's: the reconcile reads that pull request's attribution inputs from
+    GitHub again, where they were read once, at the merge, and a read already under way when the
+    edit arrives does not count as that read.
 time: 2026-11-28T14:53:38.000000000Z
 custom:
     Issue: INFRA-3992

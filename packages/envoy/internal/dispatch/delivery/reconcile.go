@@ -578,9 +578,9 @@ func (r *Reconcile) reconcilePartialPullRequests(ctx context.Context) error {
 // last checked over PullRequestHeadStaleAfter ago, every merged row no read has reached since a
 // write left it unread, whatever its issue (UpsertPullRequestHead says which writes do), and
 // every merged row a rule older than this build's judged, once per rule version
-// (AttributionRuleVersion). A row this pass moves from one issue to
-// another records that move on both issues, through the broker handed to the refresh
-// (UpsertPullRequestHead). GitHub's `pull_request` events carry every head move, so this is
+// (AttributionRuleVersion). A row this pass moves from one issue to another records that move on
+// both issues, through the broker handed to the refresh (UpsertPullRequestHead). GitHub's
+// `pull_request` events carry every head move, so this is
 // the backstop for an event that never arrived — a delivery Dispatch was down for, a
 // repository whose webhook was installed late — and the one way a merge that happened while
 // Dispatch was not listening reaches the head row at all. The
