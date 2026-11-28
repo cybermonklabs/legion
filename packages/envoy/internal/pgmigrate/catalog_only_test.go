@@ -28,6 +28,7 @@ import (
 // row type, for the row that renames foo to mood under a search_path that lists early before
 // public; foo_of is plpgsql for the same reason, and names no type in its body, which still runs
 // after the rename. proc_view is a view over pg_proc, for the row that writes pg_proc through it.
+// proc_view_nested reaches pg_proc only through proc_view.
 // The schema late holds evt_shadow, a view over pg_event_trigger, under the name of the table
 // public.evt_shadow, for the row that drops that table under a search_path that lists public
 // before late. The schema sp_1792 holds mood, a domain with a constraint under the name of the
@@ -76,6 +77,7 @@ create function big_noop() returns trigger language plpgsql as $$ begin return n
 create trigger big_noop after insert on big for each row execute function big_noop();
 create view big_view as select id, kind from big;
 create view proc_view as select * from pg_proc;
+create view proc_view_nested as select * from proc_view;
 create schema late;
 create view late.evt_shadow as select * from pg_event_trigger;
 create table public.evt_shadow (id int);
@@ -509,6 +511,8 @@ var refusedRows = []refusedRow{
 	// REFERENCES are, and the census reads it there too.
 	{name: "after a select from pg_catalog.pg_proc", migrations: []string{"select count(*) from pg_catalog.pg_proc", addColumn}},
 	{name: "after an update through a view over pg_proc", migrations: []string{"update proc_view set provolatile = 'v' where false", addColumn}},
+	// Unlike proc_view, proc_view_nested names no catalog relation in its own rule.
+	{name: "after a select through two views over pg_proc", migrations: []string{"select count(*) from proc_view_nested", addColumn}},
 	{name: "after a select from an information_schema view", migrations: []string{"select count(*) from information_schema.columns", addColumn}},
 	{name: "after a create index on a pg_catalog relation", migrations: []string{"create index on pg_catalog.pg_class (oid)", addColumn}},
 	{name: "after a reference to a pg_catalog relation", migrations: []string{"alter table big2 add column r oid references pg_catalog.pg_class (oid)", addColumn}},
@@ -729,6 +733,34 @@ func TestCensusStillRefusesEveryFormThatReadsOrRewritesRows(t *testing.T) {
 				t.Fatalf("%s: exemption %q, concurrent index %v, refusals %q; want no exemption and a refusal on size that says %q", entry.Migration.Name, entry.TableSizeExemption, entry.ConcurrentIndex, entry.Refusals, row.says)
 			}
 		})
+	}
+}
+
+// TestCensusReadsTheCatalogOfEachRelationNameByItself checks that the census's one catalog read
+// of every relation name of the pending migrations (Catalog read 7) gives each name its own
+// answers. The first two migrations add columns to big and are exempt, and the later ones name
+// proc_view_nested, which reaches pg_proc through proc_view, and sp_ruled, whose rule calls
+// set_config, so the one read holds both true answers beside big's false ones. Either answer
+// given to big holds both of the first two migrations to the limit. The last migration is held
+// to the limit, which shows that the read held the two true answers.
+func TestCensusReadsTheCatalogOfEachRelationNameByItself(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	conn := catalogOnlyDatabase(t, ctx, 1)
+	pending := censusOf(t, ctx, conn, []string{
+		addColumn,
+		"alter table big add column d mood",
+		"select count(*) from proc_view_nested",
+		"insert into sp_ruled values (1)",
+		"alter table big add column e bigint",
+	})
+	for _, entry := range pending[:2] {
+		if entry.TableSizeExemption != "alter table" || len(entry.Refusals) != 0 || !sizesATableAboveTheLimit(entry) {
+			t.Errorf("%s: exemption %q, refusals %q, tables %+v; want exempt as %q, no refusal and a table sized above the limit", entry.Migration.Name, entry.TableSizeExemption, entry.Refusals, entry.Tables, "alter table")
+		}
+	}
+	if last := pending[len(pending)-1]; last.TableSizeExemption != "" || !refusalSays(last, aboveTheLimit) {
+		t.Errorf("%s: exemption %q, refusals %q; want no exemption and a refusal on size", last.Migration.Name, last.TableSizeExemption, last.Refusals)
 	}
 }
 

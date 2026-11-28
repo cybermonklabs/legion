@@ -323,10 +323,55 @@ func Census(ctx context.Context, conn *pgx.Conn, migrations []Migration, version
 	// statement names is of pg_catalog or reads one, since that read resolves no name
 	// (catalogRelation). A recorded migration, which the loop skips, changes nothing.
 	catalogTrusted := true
-	// catalogRelations holds successful catalogRelation answers by relation name. This read
-	// takes the name alone, resolves no name, and sees one repeatable-read, read-only snapshot
-	// throughout Census. A read Postgres refuses is not kept.
-	catalogRelations := make(map[string]catalogRelationAnswer)
+	// pendingMigration is a pending migration with its statements as parseStatements read them,
+	// parsed false where they do not parse, so the loop below classifies it without parsing again.
+	type pendingMigration struct {
+		migration  *Migration
+		statements []statement
+		parsed     bool
+	}
+	var pending []pendingMigration
+	names := make(map[string]struct{})
+	for i := range migrations {
+		migration := &migrations[i]
+		if recorded[migration.Version] {
+			continue
+		}
+		statements, parsed := parseStatements(migration.SQL)
+		pending = append(pending, pendingMigration{migration: migration, statements: statements, parsed: parsed})
+		for _, s := range statements {
+			tree, _ := treeNamesOf(s.body)
+			for _, relation := range tree.relations {
+				if relation.Schemaname != "pg_catalog" {
+					names[relation.Relname] = struct{}{}
+				}
+			}
+		}
+	}
+	// catalogRelations holds this call's answers of Catalog read 7 that answered, by relation name,
+	// for the classifiers this call builds. The names the pending migrations' statements give are
+	// read ahead of the loop, in one read, through treeNamesOf, the walk takesLaterExemptions
+	// reads them with. The read takes the name alone and resolves no name, and the census reads
+	// in one repeatable-read, read-only snapshot, so reading a name ahead changes no answer. A
+	// batch Postgres refuses leaves nothing kept, and catalogRelation reads each name alone, as it
+	// reads any name the read-ahead did not cover, through the same query.
+	catalogRelations := make(map[string]catalogRelationAnswer, len(names))
+	if len(names) > 0 {
+		batch := make([]string, 0, len(names))
+		for name := range names {
+			batch = append(batch, name)
+		}
+		classify := &classifier{ctx: ctx, census: tx}
+		found, err := classify.readCatalogRelations(batch, func(name string, answer catalogRelationAnswer) {
+			catalogRelations[name] = answer
+		})
+		if err != nil {
+			return nil, fmt.Errorf("census: read the catalog for the pending migrations' relation names: %w", err)
+		}
+		if !found {
+			clear(catalogRelations)
+		}
+	}
 	// laterEventTrigger is why the first pending migration that can create or enable an event
 	// trigger that the census does not see, or that does not parse, stops the exemptions
 	// (laterExemptionsOff), with its words naming that migration; the zero value until one does.
@@ -343,17 +388,15 @@ func Census(ctx context.Context, conn *pgx.Conn, migrations []Migration, version
 	// (boundedTableQuery): its primary key and the key's types, the columns foreign keys
 	// reference, its rules, its row-level security, its child tables and its enabled triggers.
 	changedBy := map[string]string{}
-	for _, migration := range migrations {
-		if recorded[migration.Version] {
-			continue
-		}
-		entry := MigrationCensus{Migration: migration}
+	for _, p := range pending {
+		migration := p.migration
+		entry := MigrationCensus{Migration: *migration}
 		var catalog pgx.Tx
 		if catalogTrusted {
 			catalog = tx
 		}
 		classify := &classifier{ctx: ctx, census: tx, catalog: catalog, catalogRelations: catalogRelations}
-		classified, err := classify.tableSizeExemption(migration.SQL)
+		classified, err := classify.classifyStatements(p.statements, p.parsed)
 		if err != nil {
 			return nil, fmt.Errorf("census: %s: classify: %w", migration.Name, err)
 		}
