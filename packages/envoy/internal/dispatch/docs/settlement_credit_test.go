@@ -813,7 +813,7 @@ func newTestServiceInstance(t *testing.T, database *store.Store) (*Service, *htt
 		Settle:   time.Hour,
 	})
 	testcleanup.Add(t, func() {
-		if err := service.Shutdown(testwait.Context(t)); err != nil {
+		if err := docstest.Shutdown(t, context.Background(), service); err != nil {
 			t.Errorf("shutdown document service: %v", err)
 		}
 	})

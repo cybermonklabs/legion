@@ -54,16 +54,11 @@ func startRoomSync(t *testing.T, hub *pglisten.Hub, rs *roomSync) (listening <-c
 		defer running.Done()
 		run(ctx)
 	}()
-	done := make(chan struct{})
-	go func() {
-		running.Wait()
-		close(done)
-	}()
 	var once sync.Once
 	stop = func() {
 		once.Do(func() {
 			cancel()
-			testwait.Receive(t, "the room sync and its listener hub to return once their context ended", done)
+			testwait.Returns(t, "the room sync and its listener hub to return once their context ended", running.Wait)
 		})
 	}
 	testcleanup.Add(t, stop)

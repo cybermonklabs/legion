@@ -92,14 +92,12 @@ func (p *roomPeer) sync() {
 
 // room is the room's document. The service no longer holding the room fails the test by name:
 // a nil document would panic in ygo and end the test binary, every other test's result with it.
-// The failure reads the server's RoomIdleTimeout, which shows whether the rooms were held
-// (holdRoomsResident).
 func (p *roomPeer) room() *crdt.Doc {
 	p.t.Helper()
 	room := p.service.srv.GetDoc(p.artifactID)
 	if room == nil {
-		p.t.Fatalf("the room of %s is not resident (RoomIdleTimeout %v), so the peer has no room to sync from or send to",
-			p.artifactID, p.service.srv.RoomIdleTimeout)
+		p.t.Fatalf("the room of %s is not resident although its service holds its rooms (holdRoomsResident), "+
+			"so the peer has no room to sync from or send to", p.artifactID)
 	}
 	return room
 }
