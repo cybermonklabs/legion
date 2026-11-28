@@ -2392,7 +2392,8 @@
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
-            "Content-Type": "application/json"
+            "Content-Type": "application/json",
+            "User-Agent": "dispatch-client/0.1.0"
           },
           "body": {
             "actor": {
