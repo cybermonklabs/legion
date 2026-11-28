@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -39,12 +40,13 @@ type refWriter struct {
 	mutant  string
 	entries []*refEntry
 	serial  int
-	lose    map[string]bool
-	deny    map[string]string
+	// lose is the loss armed for each call kind, which the call it fires on sets.
+	lose map[string]*atomic.Bool
+	deny map[string]string
 }
 
 func newRefWriter(mutant string) *refWriter {
-	return &refWriter{mutant: mutant, lose: map[string]bool{}, deny: map[string]string{}}
+	return &refWriter{mutant: mutant, lose: map[string]*atomic.Bool{}, deny: map[string]string{}}
 }
 
 // live is the first entry of id that is not deleted, or with deleted, any.
@@ -57,14 +59,16 @@ func (w *refWriter) entry(id string, deleted bool) *refEntry {
 	return nil
 }
 
-func (w *refWriter) start(call string) (lost bool, err error) {
+// start answers the denial armed for call, else the loss armed for it (nil for none), which the
+// call sets once it has applied and lost its answer.
+func (w *refWriter) start(call string) (lost *atomic.Bool, err error) {
 	if message, denied := w.deny[call]; denied {
 		delete(w.deny, call)
 		failure := secretstore.Failure{Call: call, Words: "refused", Err: fmt.Errorf("%w: %s", errRefDenied, message)}
 		if w.mutant == "prints-service-text" {
-			return false, fmt.Errorf("%s: %w", message, failure)
+			return nil, fmt.Errorf("%s: %w", message, failure)
 		}
-		return false, failure
+		return nil, failure
 	}
 	lost = w.lose[call]
 	delete(w.lose, call)
@@ -158,11 +162,12 @@ func (c *refCreate) Store(_ context.Context, value string) error {
 	}
 	w.serial++
 	w.entries = append(w.entries, &refEntry{name: c.id, tags: c.tags, value: value, version: w.serial})
-	if lost {
+	if lost != nil {
 		if w.mutant == "lost-create-twice" {
 			w.serial++
 			w.entries = append(w.entries, &refEntry{name: c.id, tags: c.tags, value: value, version: w.serial})
 		}
+		lost.Store(true)
 		c.lost = true
 		return errors.New("answer lost")
 	}
@@ -195,7 +200,8 @@ func (w *refWriter) Set(_ context.Context, id, value string) error {
 	}
 	w.serial++
 	e.value, e.version = value, w.serial
-	if lost {
+	if lost != nil {
+		lost.Store(true)
 		return errors.New("answer lost")
 	}
 	return nil
@@ -230,7 +236,8 @@ func (w *refWriter) writeTags(id string, held secretstore.HeldTags, change func(
 		return secretstore.ErrTagsChanged
 	}
 	change(e.tags)
-	if lost {
+	if lost != nil {
+		lost.Store(true)
 		return secretstore.TagsUnknown{Err: errors.New("answer lost")}
 	}
 	return nil
@@ -290,8 +297,16 @@ func TestWriterContractOnMutant(t *testing.T) {
 		w := newRefWriter(mutant)
 		return secretstoretest.WriterRig{
 			Writer: w, Prefix: refPrefix,
-			LoseNextAnswer: func(call string) { w.mu.Lock(); w.lose[call] = true; w.mu.Unlock() },
-			DenyNext:       func(call, message string) { w.mu.Lock(); w.deny[call] = message; w.mu.Unlock() },
+			LoseNextAnswer: func(call string) func() bool {
+				fired := &atomic.Bool{}
+				if mutant != "loss-never-fires" {
+					w.mu.Lock()
+					w.lose[call] = fired
+					w.mu.Unlock()
+				}
+				return fired.Load
+			},
+			DenyNext: func(call, message string) { w.mu.Lock(); w.deny[call] = message; w.mu.Unlock() },
 			Retag: func(t *testing.T, id string, tags map[string]string) {
 				w.mu.Lock()
 				defer w.mu.Unlock()
@@ -308,6 +323,7 @@ func TestWriterContractOnMutants(t *testing.T) {
 		"none":                "",
 		"create-twice":        "a create of a held name is refused and changes nothing",
 		"lost-create-twice":   "a create whose answer is lost makes no second secret",
+		"loss-never-fires":    "a create whose answer is lost makes no second secret",
 		"race-silent":         "a raced tag write says so",
 		"prints-service-text": "an access denial prints no service text",
 		"restore-noop":        "a delete hides the secret and a restore brings it back",

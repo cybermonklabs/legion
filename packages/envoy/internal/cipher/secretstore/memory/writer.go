@@ -44,7 +44,7 @@ type Writer struct {
 	prefix string
 	// mu guards lose and hang, the test hooks of the next calls.
 	mu   sync.Mutex
-	lose map[string]bool
+	lose map[string]*atomic.Bool
 	hang map[string]bool
 	// applied is Hooks.Applied as the writer was opened with it.
 	applied func(call string)
@@ -129,7 +129,7 @@ func (Backend) OpenWriter(_ context.Context, s secretstore.Settings, _ secretsto
 	if err != nil {
 		return nil, err
 	}
-	w := &Writer{Store: store, prefix: s.Prefix, lose: map[string]bool{}, hang: map[string]bool{}}
+	w := &Writer{Store: store, prefix: s.Prefix, lose: map[string]*atomic.Bool{}, hang: map[string]bool{}}
 	hooksMu.Lock()
 	opened := hooks.Opened
 	w.applied = hooks.Applied
@@ -140,11 +140,14 @@ func (Backend) OpenWriter(_ context.Context, s secretstore.Settings, _ secretsto
 	return w, nil
 }
 
-// LoseNext makes the next call of kind call apply and then answer that its answer was lost.
-func (w *Writer) LoseNext(call string) {
+// LoseNext makes the next call of kind call apply and then answer that its answer was lost, and
+// answers fired, which reports whether that call came and lost its answer.
+func (w *Writer) LoseNext(call string) (fired func() bool) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	w.lose[call] = true
+	f := &atomic.Bool{}
+	w.lose[call] = f
+	return f.Load
 }
 
 // DenyNext makes the next call of kind call refused as access denied, the service's own text
@@ -162,9 +165,9 @@ func (w *Writer) HangNext(call string) {
 	w.hang[call] = true
 }
 
-// takeHooks answers whether the next call of kind call is to have its answer lost and whether it
+// takeHooks answers the loss armed for the next call of kind call (nil for none) and whether it
 // hangs, clearing both.
-func (w *Writer) takeHooks(call string) (lost, hang bool) {
+func (w *Writer) takeHooks(call string) (lost *atomic.Bool, hang bool) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	lost = w.lose[call]
@@ -175,19 +178,19 @@ func (w *Writer) takeHooks(call string) (lost, hang bool) {
 }
 
 // start counts one call of kind call as the store counts its reads, answers the error a test set
-// for it (FailNext, Fail, DenyNext), and waits for ctx to end when HangNext asked; lost reports
-// whether its answer is to be lost.
-func (w *Writer) start(ctx context.Context, call string) (lost bool, err error) {
+// for it (FailNext, Fail, DenyNext), and waits for ctx to end when HangNext asked; lost is the
+// loss armed for it, nil for none, which the call sets once it applied and lost its answer.
+func (w *Writer) start(ctx context.Context, call string) (lost *atomic.Bool, err error) {
 	w.Store.mu.Lock()
 	err = w.Store.begin(call)
 	w.Store.mu.Unlock()
 	if err != nil {
-		return false, err
+		return nil, err
 	}
 	lost, hang := w.takeHooks(call)
 	if hang {
 		<-ctx.Done()
-		return false, ctx.Err()
+		return nil, ctx.Err()
 	}
 	return lost, nil
 }
@@ -447,7 +450,8 @@ func (c *create) Store(ctx context.Context, value string) error {
 		return fmt.Errorf("%w; %s", err, c.Unsettled())
 	}
 	c.w.didApply("create")
-	if lost {
+	if lost != nil {
+		lost.Store(true)
 		return lostAnswer("create")
 	}
 	c.state.Store(createSettled)
@@ -495,7 +499,8 @@ func (w *Writer) write(ctx context.Context, call string, change func(secrets []S
 		return err
 	}
 	w.didApply(call)
-	if lost {
+	if lost != nil {
+		lost.Store(true)
 		return lostAnswer(call)
 	}
 	return nil

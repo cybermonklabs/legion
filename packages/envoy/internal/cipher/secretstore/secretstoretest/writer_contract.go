@@ -18,7 +18,10 @@ type WriterRig struct {
 	Prefix string
 	// LoseNextAnswer makes the next call of kind call ("create", "set", "tags", "delete" or
 	// "restore") apply and then lose its answer, as a connection that drops after the store acted.
-	LoseNextAnswer func(call string)
+	// fired reports whether that call came and its answer was lost: a case that arms a loss checks
+	// it before it judges the outcome, so a rig whose loss never fires fails the case rather than
+	// passing it as a call whose answer came.
+	LoseNextAnswer func(call string) (fired func() bool)
 	// DenyNext makes the next call of kind call refused as access denied, the service's own text
 	// being message.
 	DenyNext func(call, message string)
@@ -181,11 +184,14 @@ var writerCases = []writerCase{
 	{"a create whose answer is lost makes no second secret", func(t *testing.T, r WriterRig) {
 		ctx := context.Background()
 		id := r.Prefix + "deel-api-key"
-		r.LoseNextAnswer("create")
+		fired := r.LoseNextAnswer("create")
 		c := r.Writer.PrepareCreate(id, agentTags())
 		_, err := c.Begin(ctx)
 		if err == nil {
 			err = c.Store(ctx, "first-value")
+		}
+		if !fired() {
+			t.Fatalf("the rig's loss of the create's answer never fired (the create answered %v), so this case would judge a create whose answer came", err)
 		}
 		n := held(t, r.Writer, r.Prefix, id)
 		switch {
@@ -300,9 +306,12 @@ var writerCases = []writerCase{
 		if err != nil {
 			t.Fatal(err)
 		}
-		r.LoseNextAnswer("tags")
+		fired := r.LoseNextAnswer("tags")
 		set := map[string]string{"judge": "600"}
 		err = r.Writer.SetTags(ctx, id, heldTags, set, refuseUnheld(heldTags.Tags, set))
+		if !fired() {
+			t.Fatalf("the rig's loss of the tag write's answer never fired (it answered %v), so this case would judge a tag write whose answer came", err)
+		}
 		if err == nil || !secretstore.Unknown(err) || r.Writer.DefiniteRefusal(err) {
 			t.Errorf("SetTags whose answer was lost = %v; want an Unknown error that is no definite refusal", err)
 		}

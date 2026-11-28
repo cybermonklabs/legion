@@ -80,6 +80,9 @@ type FakeSecretManager struct {
 	// (DeadlineExceeded, Unavailable) reaches the caller. beforeCall, when set, runs with each
 	// call's method before the fake answers it, outside f.mu.
 	AnswerAfter map[string]codes.Code
+	// LostAnswers is the method of each call the fake applied and then answered with its
+	// AnswerAfter code, in order: a test that arms a lost answer reads here that it fired.
+	LostAnswers []string
 	BeforeCall  func(method string)
 	AfterCall   func(method string)
 	// Authorizations is the authorization metadata each call carried, in order: the sign-in it
@@ -132,6 +135,9 @@ func (f *FakeSecretManager) Intercept(ctx context.Context, req any, info *grpc.U
 		f.AfterCall(method)
 	}
 	if err == nil && after != codes.OK {
+		f.Mu.Lock()
+		f.LostAnswers = append(f.LostAnswers, method)
+		f.Mu.Unlock()
 		return nil, status.Errorf(after, "the fake applied %s and answers it failed", info.FullMethod)
 	}
 	return resp, err

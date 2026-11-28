@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -286,10 +287,11 @@ func liveRun(cmd *exec.Cmd) error {
 
 // liveArm is the one-shot failure a live writer contract case arms on the next Secret Manager call
 // of one method (liveArms): lose, the call applies and its answer is lost, as a connection that
-// drops after the store acted; else denied, the call is refused PERMISSION_DENIED with message as
-// the service's own text, before it reaches the service.
+// drops after the store acted, which sets fired; else denied, the call is refused
+// PERMISSION_DENIED with message as the service's own text, before it reaches the service.
 type liveArm struct {
 	lose    bool
+	fired   *atomic.Bool
 	message string
 }
 
@@ -320,6 +322,7 @@ func (a *liveArms) intercept(ctx context.Context, method string, req, reply any,
 		if err := invoker(ctx, method, req, reply, cc, opts...); err != nil {
 			return err
 		}
+		arm.fired.Store(true)
 		return status.Error(codes.Unavailable, "the live test lost this call's answer")
 	default:
 		return status.Error(codes.PermissionDenied, "Permission denied"+arm.message)
@@ -377,8 +380,12 @@ func TestGCPLiveRunsTheWriterContract(t *testing.T) {
 		methods := map[string]string{"create": "CreateSecret", "set": "AddSecretVersion", "tags": "UpdateSecret", "delete": "UpdateSecret", "restore": "UpdateSecret"}
 		return secretstoretest.WriterRig{
 			Writer: w, Prefix: prefix,
-			LoseNextAnswer: func(call string) { arms.set(methods[call], liveArm{lose: true}) },
-			DenyNext:       func(call, message string) { arms.set(methods[call], liveArm{message: ": " + message}) },
+			LoseNextAnswer: func(call string) func() bool {
+				fired := &atomic.Bool{}
+				arms.set(methods[call], liveArm{lose: true, fired: fired})
+				return fired.Load
+			},
+			DenyNext: func(call, message string) { arms.set(methods[call], liveArm{message: ": " + message}) },
 			Retag: func(t *testing.T, id string, tags map[string]string) {
 				t.Helper()
 				secret, err := client.GetSecret(ctx, &secretmanagerpb.GetSecretRequest{Name: id})

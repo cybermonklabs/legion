@@ -8,7 +8,9 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	sdkaws "github.com/aws/aws-sdk-go-v2/aws"
@@ -62,7 +64,7 @@ func awsWriterRig(t *testing.T) secretstoretest.WriterRig {
 		account = "111122223333"
 		prefix  = "dev/agent-secrets/"
 	)
-	sm := &awsHooked{Local: awstest.NewLocal(), lose: map[string]bool{}, deny: map[string]string{}}
+	sm := &awsHooked{Local: awstest.NewLocal(), lose: map[string]*atomic.Bool{}, deny: map[string]string{}}
 	awstest.Use(t, sm, account, "arn:aws:sts::"+account+":assumed-role/AWSReservedSSO_User_abc/ada@example.com")
 	settings := secretstore.Settings{Store: aws.Name, Prefix: prefix, Fields: map[string]string{
 		"kms_key_arn": awstest.KeyARN, "aws_account_id": account, "aws_region": "us-east-1",
@@ -76,8 +78,14 @@ func awsWriterRig(t *testing.T) secretstoretest.WriterRig {
 	}
 	return secretstoretest.WriterRig{
 		Writer: w, Prefix: prefix,
-		LoseNextAnswer: func(call string) { sm.mu.Lock(); sm.lose[call] = true; sm.mu.Unlock() },
-		DenyNext:       func(call, message string) { sm.mu.Lock(); sm.deny[call] = message; sm.mu.Unlock() },
+		LoseNextAnswer: func(call string) func() bool {
+			fired := &atomic.Bool{}
+			sm.mu.Lock()
+			sm.lose[call] = fired
+			sm.mu.Unlock()
+			return fired.Load
+		},
+		DenyNext: func(call, message string) { sm.mu.Lock(); sm.deny[call] = message; sm.mu.Unlock() },
 		Retag: func(t *testing.T, id string, tags map[string]string) {
 			if _, err := sm.Local.TagResource(context.Background(), &secretsmanager.TagResourceInput{SecretId: sdkaws.String(id), Tags: aws.TagList(tags)}); err != nil {
 				t.Fatal(err)
@@ -86,11 +94,12 @@ func awsWriterRig(t *testing.T) secretstoretest.WriterRig {
 	}
 }
 
-// awsHooked is awstest.Local with one-shot losses and denials of the writer's calls.
+// awsHooked is awstest.Local with one-shot losses and denials of the writer's calls; each armed
+// loss is set once its call applied and its answer was lost.
 type awsHooked struct {
 	*awstest.Local
 	mu   sync.Mutex
-	lose map[string]bool
+	lose map[string]*atomic.Bool
 	deny map[string]string
 }
 
@@ -126,7 +135,8 @@ func around[T any](a *awsHooked, op string, apply func() (T, error)) (T, error) 
 		return zero, &smithy.GenericAPIError{Code: "AccessDeniedException", Message: message}
 	}
 	out, err := apply()
-	if err == nil && lost {
+	if err == nil && lost != nil {
+		lost.Store(true)
 		return zero, &net.OpError{Op: "read", Net: "tcp", Err: errors.New("connection reset after the call was applied")}
 	}
 	return out, err
@@ -179,13 +189,20 @@ func gcpWriterRig(t *testing.T) secretstoretest.WriterRig {
 	}
 	return secretstoretest.WriterRig{
 		Writer: w, Prefix: gcptest.SettingsPrefix,
-		LoseNextAnswer: func(call string) {
+		LoseNextAnswer: func(call string) func() bool {
+			method := methods[call]
 			fake.Mu.Lock()
 			if fake.AnswerAfter == nil {
 				fake.AnswerAfter = map[string]codes.Code{}
 			}
-			fake.AnswerAfter[methods[call]] = codes.Unavailable
+			fake.AnswerAfter[method] = codes.Unavailable
+			lostBefore := len(fake.LostAnswers)
 			fake.Mu.Unlock()
+			return func() bool {
+				fake.Mu.Lock()
+				defer fake.Mu.Unlock()
+				return slices.Contains(fake.LostAnswers[lostBefore:], method)
+			}
 		},
 		DenyNext: func(call, message string) {
 			fake.Mu.Lock()
