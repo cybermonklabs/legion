@@ -196,19 +196,18 @@ func TestAttributionTakesTheHeadBranch(t *testing.T) {
 	}
 }
 
-// TestAttributionFallsBackToCommitMessages: source 5, a key in the commit messages, which is read
-// only where the four sources above name nobody. A key counts where it names an issue Dispatch
-// holds, so ATTR-999, which names none, is passed over for ATTR-131.
+// TestAttributionFallsBackToCommitMessages: source 5, the first known key across the commit
+// messages in commit order, which is read only where the four sources above name nobody.
 func TestAttributionFallsBackToCommitMessages(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	seedAttributionIssues(t, ctx, pool, []string{"ATTR-131", "ATTR-132"}, nil)
 	key, source := resolvedKey(t, ctx, pool, ruleFacts{
 		Repo: "acme/widgets", URL: "https://github.com/acme/widgets/pull/130",
-		CommitMessages: []string{"wip", "refs ATTR-999", "closes ATTR-131"},
+		CommitMessages: []string{"wip", "refs ATTR-999 and ATTR-132", "closes ATTR-131"},
 	})
-	if key != "ATTR-131" || source != sourceCommitMessage {
-		t.Fatalf("resolved %q from %q, want ATTR-131, the messages' one key, from %q", key, source, sourceCommitMessage)
+	if key != "ATTR-132" || source != sourceCommitMessage {
+		t.Fatalf("resolved %q from %q, want ATTR-132 from %q", key, source, sourceCommitMessage)
 	}
 }
 
