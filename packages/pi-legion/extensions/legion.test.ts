@@ -990,6 +990,9 @@ async function claimPane(options: {
   readonly title?: { readonly name: string; readonly source: "auto" | "user" };
   readonly bindEnvoy?: boolean;
   readonly envoyEntry?: typeof envoyExtension;
+  /** Which extension handles a session event first: the manifest's `envoy.ts` unless a test
+   * binds `legion.ts` first. */
+  readonly order?: "envoy.ts" | "legion.ts";
   /** What `ctx.getAsyncJobSnapshot()` answers; absent leaves the host without the member, as a
    * build that predates it is. */
   readonly asyncJobs?: () => AsyncJobSnapshot | null;
@@ -1086,7 +1089,7 @@ async function claimPane(options: {
   const intervals: (() => void)[] = [];
   const timers: { readonly callback: () => void | Promise<void>; readonly delayMs: number }[] = [];
   const fixture = await createPi({
-    bindEnvoy: options.bindEnvoy,
+    bindEnvoy: options.order === "legion.ts" ? false : options.bindEnvoy,
     agentsExposed: options.agentsExposed,
     envoyEntry: options.envoyEntry,
   });
@@ -1095,6 +1098,8 @@ async function claimPane(options: {
     fixture.title.source = options.title.source;
   }
   legionExtension(fixture.pi);
+  if (options.order === "legion.ts")
+    await (options.envoyEntry ?? envoyExtension)(fixture.pi as never);
   const sessionStart = fixture.handlers.get("session_start");
   if (sessionStart === undefined) throw new Error("the pane's session_start was not registered");
   const base = sessionContext(
@@ -2059,6 +2064,8 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       readonly activity?: (init: RequestInit | undefined) => Response | Promise<Response>;
       /** What `ctx.getAsyncJobSnapshot()` answers this pane. */
       readonly asyncJobs?: () => AsyncJobSnapshot | null;
+      /** Which extension handles a session event first: the manifest's `envoy.ts` unless given. */
+      readonly order?: "envoy.ts" | "legion.ts";
     }) => {
       let owed = options.owed ?? owesWork;
       // Nothing in these panes reaches the architect: the notice a run of reminders earns is the
@@ -2109,6 +2116,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
         workspace,
         branch: options.branch,
         asyncJobs: options.asyncJobs,
+        order: options.order,
         extraRoutes: (url, _body, init) => {
           if (url.pathname === "/legion/v1/issues/REPO-43/record") {
             return Response.json(state.issues["REPO-43"]);
@@ -2401,6 +2409,33 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       expect(activityReports(worker)).toEqual([reportOf(worker, null)]);
     });
 
+    // The host takes the message it holds for its next turn without waiting on this entry's
+    // `agent_end` handlers, which the runner awaits one after another, so the message can be gone
+    // by the time any handler after the first runs: here the host takes it as soon as the first
+    // one yields. The pane binds this entry ahead of envoy.ts, so that its first handler is the
+    // pane's first; in the manifest's order envoy.ts's handlers come first, and the runner awaits
+    // them before it reaches this entry at all. Red when the report's handler reads
+    // `ctx.hasPendingMessages()` itself, after the stall watch's and the model fallback's
+    // handlers: it then takes this end for a turn closed with no pass, settles the phase worker at
+    // no turn's end, warns that the reminder it earned is not sent, and reports.
+    test("an end whose held message the host takes once the entry's first agent_end handler yields sends no activity report", async () => {
+      const worker = await bootStalling({ order: "legion.ts" });
+      await worker.starts();
+      await worker.arrives(assignment);
+
+      const { warnings } = await loggedWarnings(async () => {
+        let held = true;
+        const ending = hook(worker.handlers, "agent_end")(endedOn("Reading the steer."), {
+          ...worker.context,
+          hasPendingMessages: () => held,
+        });
+        held = false;
+        await ending;
+      });
+      expect(warnings).toEqual([]);
+      expect(activityReports(worker)).toEqual([]);
+    });
+
     // A phase worker's turn closed with no pass settles its reminder at its `agent_end`, so the
     // report carries the wake that settle armed, as the pass's report would: here the quiet wait
     // a WAITING reply buys. Red when `agent_end` settles nothing, or reports before it settles.
@@ -2448,6 +2483,46 @@ describe.skipIf(skip)("Legion OMP extension", () => {
         { message: expect.stringContaining("no session_stop pass"), context: { issue: "REPO-43" } },
       ]);
       expect(activityReports(worker)).toEqual([reportOf(worker, null)]);
+    });
+
+    // The reminder that such an end does not send leaves no mark on the next run: the worker
+    // never saw it, so it is not counted, and the host was given no continuation, so the next
+    // run's first settle is still answered by that run's own continuation. Red when the settle at
+    // an end with no pass counts the reminder and marks the run as continued, as the pass's settle
+    // does once it hands the reminder to the host: the record then holds a count the worker never
+    // saw, and the next run's first settle arms a timer in place of its continuation.
+    test("the reminder a phase worker's turn closed with no session_stop pass did not send is not counted, and the next run's first settle is answered by its continuation", async () => {
+      const worker = await bootStalling({});
+      await worker.starts();
+      await worker.arrives(assignment);
+
+      const { warnings } = await loggedWarnings(async () => {
+        await worker.ends(endedOn("Pushed."));
+      });
+      // The reminder was due, and was not sent.
+      expect(warnings).toEqual([
+        { message: expect.stringContaining("no session_stop pass"), context: { issue: "REPO-43" } },
+      ]);
+      // The settle records what the worker said, and no record counts the reminder.
+      expect(recorded(worker)).toEqual([
+        { state: "active", count: 0, reported: false, lastMessage: "Pushed." },
+      ]);
+
+      // A new run, started by a message from outside the session.
+      await worker.starts();
+      await worker.arrives(envoyEvent);
+      const said = "Read the CI notice.";
+      expect(await worker.settles(said)).toEqual(followUp("handoff_complete"));
+
+      // The continuation is that run's first reminder, so no timer is armed for it: the one timer
+      // is still the boot's resume reminder. Its count is the first the record holds.
+      expect(worker.timers.map((timer) => timer.delayMs)).toEqual([DEFAULT_STALL_LIMITS.resumeMs]);
+      expect(recorded(worker).at(-1)).toEqual({
+        state: "active",
+        count: 1,
+        reported: false,
+        lastMessage: said,
+      });
     });
 
     test("the first settle after the assignment is answered by the run's own continuation: name the work the daemon gave, run the legion tool's handoff_complete, or reply WAITING", async () => {

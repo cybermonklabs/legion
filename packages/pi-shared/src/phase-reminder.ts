@@ -138,6 +138,15 @@ export interface PhaseReminder {
    * whose `backgroundWork` is set is a turn ending with the session's own background job still
    * running, which buys the same quiet wait a WAITING line does. */
   readonly settle: (turn: TurnEnd) => Promise<string | undefined>;
+  /** The `agent_end` of a turn the host closed with no `session_stop` pass (`endClosedTurn` in
+   * `packages/pi-legion/extensions/legion.ts`): `settle`'s every outcome but one, and whether
+   * that one, the run's first reminder, was due. No pass can hand that reminder to the host as
+   * the run's continuation, so it is not given: it is not counted, since the count moves only on
+   * a reminder put in front of the worker (`stepPhaseStall`); the run is not marked as continued,
+   * so the next run's first settle still continues that run; and nothing is armed for it, no
+   * timer either, so the activity report that follows says no reminder is due, and the daemon's
+   * silence repair is what wakes the worker. */
+  readonly settleClosed: (turn: TurnEnd) => Promise<boolean>;
   /** `session_switch`, `session_branch`, `session_tree`. */
   readonly sessionChanged: () => void;
   /** The phase half of the session's activity report (`src/session-activity.ts`): when the
@@ -557,6 +566,75 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
     }, delayMs);
   };
 
+  /**
+   * The settle `settle` and `settleClosed` share: every outcome of a turn's end but the run's
+   * first reminder is decided here in full, and that one is answered, as the text the owed check
+   * found due, for the caller to give or to drop. Nothing here counts it, marks the run as
+   * continued or arms a timer for it: `settle` does the first two once it hands the reminder to
+   * the host, and `settleClosed`, which cannot hand it to anyone, does none of them.
+   */
+  const settleTurn = async (turn: TurnEnd): Promise<string | undefined> => {
+    turnRunning = false;
+    generation += 1;
+    if (turn.kind === "refused") {
+      // The provider refused this turn, so the worker read nothing and said nothing: the state
+      // stands, and this settle returns no continuation, because the host would turn it into
+      // one more turn at once and the provider would refuse that one too. One timer is armed
+      // all the same: the task the refused turn carried ended with it, and nothing else would
+      // wake this worker, so a single transient refusal would leave its issue idle. What ends
+      // the reminders is the daemon failing the claim, after which the owed check the timer
+      // runs reads that the claim owes nothing and drops the reminder: the daemon judges a
+      // reminder's own turn, which no prompt of its ran, from its turn-outcome report, as it
+      // judges a prompt's turn from that prompt's result (dispatch://INFRA-4508), so a refusal
+      // whose status cannot clear (a 4xx other than 401, 403, 408 and 429), or whose report
+      // carries `code: "cyber_policy"` (Oh My Pi's own class for OpenAI's cyber-policy refusal,
+      // whatever the status), fails the claim at once and holds the issue for its architect,
+      // and the next reminder is dropped. Any other refusal, or one whose report carries no
+      // status and no code, fails nothing, so the reminders keep this pace for as long as the
+      // provider refuses — the whole of dispatch://INFRA-264 — and the daemon sends the
+      // `provider-errors` notice once when the worker's turns that ended in a provider error,
+      // reminders' and prompts' alike, reach six in a row (`providerErrorRunReached` in the
+      // daemon says to whom).
+      advance(turn);
+      continued = false;
+      armReminder("", deps.limits.reminderMs);
+      return undefined;
+    }
+    const text = turn.lastAssistantText;
+    lastMessage = text.slice(0, LAST_MESSAGE_LIMIT);
+    const before = stall.count;
+    const remind = advance(turn);
+    // Every outcome but the continuation ends the run here, so the next one may continue again.
+
+    // Neither wait earns a reminder now. The wait a `ready_for_update` answer created is the
+    // daemon's to end, so nothing is armed in it: the round replaces the pod, and the task it
+    // held behind the round reaches the worker in the process that comes back on the new pod,
+    // while a reminder steered in meanwhile starts a turn of work the replacement throws away,
+    // and before the round's bound a running turn holds that replacement back (`awaiting-update`
+    // in `./phase-stall`). The machine sends no reminder into a quiet wait either, so the timer
+    // carries the one this settling message earned, for when the wait has been long enough.
+    if (!remind) {
+      continued = false;
+      if (stall.state === "waiting") armReminder(text, deps.limits.waitingMs);
+      return undefined;
+    }
+    // The continuation is the first reminder of a run and the only one of it: the worker has
+    // been reminded already (`before`) or has had this run's continuation (`continued`), and
+    // the reminder comes from a timer instead. The run then settles, the daemon sees the turn
+    // end, and the next reminder comes with its delay.
+    if (before !== 0 || continued) {
+      continued = false;
+      armReminder(text, deps.limits.reminderMs);
+      return undefined;
+    }
+    const check = await owedCheck();
+    if (!check.reminds) {
+      continued = false;
+      return undefined;
+    }
+    return reminderText(text, check.work);
+  };
+
   return {
     restore: (entry) => {
       stall =
@@ -584,69 +662,14 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
       advance(input);
     },
     settle: async (turn) => {
-      turnRunning = false;
-      generation += 1;
-      if (turn.kind === "refused") {
-        // The provider refused this turn, so the worker read nothing and said nothing: the state
-        // stands, and this settle returns no continuation, because the host would turn it into
-        // one more turn at once and the provider would refuse that one too. One timer is armed
-        // all the same: the task the refused turn carried ended with it, and nothing else would
-        // wake this worker, so a single transient refusal would leave its issue idle. What ends
-        // the reminders is the daemon failing the claim, after which the owed check the timer
-        // runs reads that the claim owes nothing and drops the reminder: the daemon judges a
-        // reminder's own turn, which no prompt of its ran, from its turn-outcome report, as it
-        // judges a prompt's turn from that prompt's result (dispatch://INFRA-4508), so a refusal
-        // whose status cannot clear (a 4xx other than 401, 403, 408 and 429), or whose report
-        // carries `code: "cyber_policy"` (Oh My Pi's own class for OpenAI's cyber-policy refusal,
-        // whatever the status), fails the claim at once and holds the issue for its architect,
-        // and the next reminder is dropped. Any other refusal, or one whose report carries no
-        // status and no code, fails nothing, so the reminders keep this pace for as long as the
-        // provider refuses — the whole of dispatch://INFRA-264 — and the daemon sends the
-        // `provider-errors` notice once when the worker's turns that ended in a provider error,
-        // reminders' and prompts' alike, reach six in a row (`providerErrorRunReached` in the
-        // daemon says to whom).
-        advance(turn);
-        continued = false;
-        armReminder("", deps.limits.reminderMs);
-        return undefined;
-      }
-      const text = turn.lastAssistantText;
-      lastMessage = text.slice(0, LAST_MESSAGE_LIMIT);
-      const before = stall.count;
-      const remind = advance(turn);
-      // Every outcome but the continuation ends the run here, so the next one may continue again.
-
-      // Neither wait earns a reminder now. The wait a `ready_for_update` answer created is the
-      // daemon's to end, so nothing is armed in it: the round replaces the pod, and the task it
-      // held behind the round reaches the worker in the process that comes back on the new pod,
-      // while a reminder steered in meanwhile starts a turn of work the replacement throws away,
-      // and before the round's bound a running turn holds that replacement back (`awaiting-update`
-      // in `./phase-stall`). The machine sends no reminder into a quiet wait either, so the timer
-      // carries the one this settling message earned, for when the wait has been long enough.
-      if (!remind) {
-        continued = false;
-        if (stall.state === "waiting") armReminder(text, deps.limits.waitingMs);
-        return undefined;
-      }
-      // The continuation is the first reminder of a run and the only one of it: the worker has
-      // been reminded already (`before`) or has had this run's continuation (`continued`), and
-      // the reminder comes from a timer instead. The run then settles, the daemon sees the turn
-      // end, and the next reminder comes with its delay.
-      if (before !== 0 || continued) {
-        continued = false;
-        armReminder(text, deps.limits.reminderMs);
-        return undefined;
-      }
-      const check = await owedCheck();
-      if (!check.reminds) {
-        continued = false;
-        return undefined;
-      }
+      const reminder = await settleTurn(turn);
+      if (reminder === undefined) return undefined;
       advance({ kind: "reminded" });
       generation += 1;
       continued = true;
-      return reminderText(text, check.work);
+      return reminder;
     },
+    settleClosed: async (turn) => (await settleTurn(turn)) !== undefined,
     sessionChanged: () => {
       generation += 1;
     },

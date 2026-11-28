@@ -676,6 +676,21 @@ export default function legionExtension(pi: PiApi): void {
     // (src/cyber-policy-ladder.ts): its stop reason says which.
     cyberPolicyLadder.turnEnded(event.message);
   });
+  // Whether the host holds a message to go on with at a run's end, read for the activity report's
+  // `agent_end` handler below and kept by the event: the runner hands every handler of one emit
+  // the same event object but a context of its own (`createHandlerContext`,
+  // `extensibility/extensions/runner.ts:2000-2004` at the pinned tag). The host takes that message
+  // for its next turn without waiting on this emit (`agent-session.ts:7091`), and the runner
+  // awaits each of this entry's handlers before it calls the next (`runner.ts:2109-2110`), so a
+  // read made once one of them has been awaited can find the message gone and take the end for a
+  // turn closed with no pass. This handler reads it before anything else, so it must stay the
+  // first `agent_end` handler this entry registers: one registered above it is awaited before
+  // the read. The case "an end whose held message the host takes once the entry's first
+  // agent_end handler yields sends no activity report" holds this line.
+  const pendingAtEnd = new WeakMap<AgentEndEvent, boolean>();
+  pi.on("agent_end", async (event, context) => {
+    pendingAtEnd.set(event, context.hasPendingMessages?.() === true);
+  });
   // The run settled, or ended with the host going on: `turn_end` fires 3 ms before this for an
   // aborted run (measured), so this closes nothing that run left open; it is what closes a run
   // that ends with no turn end of its own. A run the host has something to continue with — a
@@ -1019,17 +1034,17 @@ export default function legionExtension(pi: PiApi): void {
   // carries the wake that settle armed; an architect has no phase of its own to settle, and its
   // pod is released on the same rule as a worker's, so its turn ends with a report of its own. The
   // report goes whatever it says: the daemon releases no claim whose last report is older than its
-  // last turn. The answer is the reminder the settle gives as the run's continuation, which only a
-  // `session_stop` pass can hand back to the host.
-  const endTurn = async (
+  // last turn. The answer is the settle's own, undefined for a session that settles nothing: at a
+  // `session_stop` pass, the reminder `settle` gives as the run's continuation, which only that
+  // pass can hand back to the host; at an end with no pass, whether `settleClosed` found that
+  // reminder due, which such an end hands to no one.
+  const endTurn = async <Settled>(
     context: SessionContext,
-    lastReply: unknown
-  ): Promise<string | undefined> => {
-    const reminder = phaseWorkerSession(context)
-      ? await phaseReminder.settle(turnEndOf(lastReply))
-      : undefined;
+    settle: () => Promise<Settled>
+  ): Promise<Settled | undefined> => {
+    const settled = phaseWorkerSession(context) ? await settle() : undefined;
     await reportActivity(context, { turnEnd: true });
-    return reminder;
+    return settled;
   };
 
   // The sessions whose ending turn a `session_stop` pass reports: marked as the pass starts, and
@@ -1053,20 +1068,25 @@ export default function legionExtension(pi: PiApi): void {
    *   last rung's outcome (src/cyber-policy-ladder.ts). Here that prompt's result is already
    *   written, so no rung is climbed, and the refusal reaches the daemon as the turn's outcome, as
    *   the ladder's own header says of every turn with no `session_stop`.
-   * - **The phase reminder's continuation.** A phase worker's settle runs here and arms what it
-   *   arms at `session_stop`: the timer after a refused turn, after a WAITING reply, or for a
-   *   reminder after the run's first, whose wake the report then carries. The run's first
-   *   reminder, which the pass would return as the host's continuation, is lost: this entry starts
-   *   no turn of its own in its place, since each road by which the host closes a turn with no
-   *   pass is one where it declined to go on with the run, and a reminder steered in now would
-   *   start the very turn it declined, or land in a newer prompt's run. The settle has counted
-   *   that reminder and armed no timer for it, so the report says no reminder is due, which is
-   *   so: the daemon then does not read the worker's quiet as explained (`ReportExplainsQuiet`),
-   *   and its silence repair is what wakes a worker nothing else does.
+   * - **The phase reminder's continuation.** A phase worker's settle runs here (`settleClosed`)
+   *   and arms what `settle` arms at `session_stop`: the timer after a refused turn, after a
+   *   WAITING reply, or for a reminder after the run's first, whose wake the report then carries.
+   *   The run's first reminder, which the pass would return as the host's continuation, is lost:
+   *   this entry starts no turn of its own in its place, since each road by which the host closes
+   *   a turn with no pass is one where it declined to go on with the run, and a reminder steered
+   *   in now would start the very turn it declined, or land in a newer prompt's run. The settle
+   *   answers only whether that reminder was due, for the warning below: it does not count it,
+   *   since the worker never saw it, and does not mark the run as continued, so the next run's
+   *   first settle still continues that run; and it arms nothing for it, no timer either, so the
+   *   report says no reminder is due, which is so: the daemon then does not read the worker's
+   *   quiet as explained (`ReportExplainsQuiet`), and its silence repair is what wakes a worker
+   *   nothing else does.
    */
   const endClosedTurn = async (event: AgentEndEvent, context: SessionContext): Promise<void> => {
-    const reminder = await endTurn(context, lastAssistantMessage(event));
-    if (reminder === undefined) return;
+    const reminderDue = await endTurn(context, () =>
+      phaseReminder.settleClosed(turnEndOf(lastAssistantMessage(event)))
+    );
+    if (reminderDue !== true) return;
     logger.warn(
       "legion: the host ended this turn with no session_stop pass, so the phase reminder it earned cannot continue the turn and is not sent",
       { issue: claimSession.capability(context.sessionManager.getSessionId())?.issue }
@@ -1086,12 +1106,18 @@ export default function legionExtension(pi: PiApi): void {
     return undefined;
   });
   pi.on("agent_end", async (event, context) => {
-    // Whether the host holds a message to go on with, read at once, before any await, as the
-    // host answers it at this end: a steered run's non-terminal end sets no `willContinue` and
-    // reads as this instead (`AgentEndEvent` in `@legion/pi-shared/pi-types`), and the host takes
-    // the message for its next turn without waiting on this handler, so a later read can find
-    // the message gone and this end taken for a closed turn.
-    const pendingMessages = context.hasPendingMessages?.() === true;
+    // Whether the host held a message to go on with at this end: a steered run's non-terminal end
+    // sets no `willContinue` and reads as this instead (`AgentEndEvent` in
+    // `@legion/pi-shared/pi-types`). It is not read here, after the stall watch's and the model
+    // fallback's `agent_end` handlers have been awaited, since the host takes the message for its
+    // next turn without waiting on this emit, and a read here could find it gone and take this
+    // end for a closed turn. This entry's first `agent_end` handler reads it (`pendingAtEnd`,
+    // above), before any handler of this entry has been awaited; absent, it reads as no message.
+    // That read still comes after what the runner does before it reaches this entry: a handler
+    // of another extension the runner reaches first runs before it and can await, and so can the
+    // runner's own wait for this entry's delivery turn while an earlier event of this entry is
+    // still being handled (`extensibility/extensions/runner.ts:2099-2106` at the pinned tag).
+    const pendingMessages = pendingAtEnd.get(event) === true;
     const sessionID = context.sessionManager.getSessionId();
     // A subagent's run is no turn of this session's: it takes no mark off and sends no activity
     // report.
@@ -1152,7 +1178,9 @@ export default function legionExtension(pi: PiApi): void {
         return rung;
       }
     }
-    const reminder = await endTurn(context, event.last_assistant_message);
+    const reminder = await endTurn(context, () =>
+      phaseReminder.settle(turnEndOf(event.last_assistant_message))
+    );
     return reminder === undefined ? undefined : { continue: true, additionalContext: reminder };
   });
 
