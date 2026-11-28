@@ -140,7 +140,7 @@ dm_row() {
       want_status 0 "the holder of roles/deploymentmanager.editor, read by a copy without the step"
       ;;
     misspelt)
-      edit "$world/roles.json" '.["roles/deploymentmanager.editor"] -= ["deploymentmanager.deployments.update"]'
+      edit_roles '.["roles/deploymentmanager.editor"] -= ["deploymentmanager.deployments.update"]'
       run
       want_status 2 "a role list without deploymentmanager.deployments.update"
       want_line "UNKNOWN permission names: deploymentmanager.deployments.update is not in roles/deploymentmanager.editor's includedPermissions, so no check that names it can find a holder" \

@@ -53,7 +53,7 @@ fi
 # --- (h) A permission name roles/container.admin's list does not hold. ---
 if row h; then
   base_world
-  edit "$world/roles.json" '.["roles/container.admin"] -= ["container.pods.exec"]'
+  edit_roles '.["roles/container.admin"] -= ["container.pods.exec"]'
   run
   want_status 2 "roles/container.admin without container.pods.exec"
   want_line "UNKNOWN permission names: container.pods.exec is not in roles/container.admin's includedPermissions, so no check that names it can find a holder" \

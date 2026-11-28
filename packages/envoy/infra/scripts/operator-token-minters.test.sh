@@ -13,15 +13,15 @@
 #     cluster-wide, and a resource name or none), with the built-in cluster-admin binding of the
 #     group system:masters allowed everything; it lists ServiceAccounts, a namespace's pods and the
 #     cluster's admission policies and their bindings, and reads a namespace;
-#   - gcloud describes roles from the world's role table (roles/container.admin's list is the
-#     real role's, read with `gcloud iam roles describe roles/container.admin` on 2026-11-20, cut
-#     to the permissions the check names and a few beside them), lists the project's clusters (and
-#     says on stderr, as gcloud 593.0.0 does, which zones did not respond), writes a kubeconfig for
-#     a GKE cluster's get-credentials and for a fleet membership's, prints an access token, and
-#     answers Policy Analyzer as the API does: a binding on the resource itself or on its project is
-#     seen from any scope, one on the organization only from the organization's scope, a group is
-#     expanded only with --expand-groups and --output-group-edges, and a role is given as its
-#     permissions only with --expand-roles;
+#   - gcloud describes a role from the answer the test wrote for it beside the world's role table
+#     (edit_roles; roles/container.admin's list is the real role's, read with `gcloud iam roles
+#     describe roles/container.admin` on 2026-11-20, cut to the permissions the check names and a
+#     few beside them), lists the project's clusters (and says on stderr, as gcloud 593.0.0 does,
+#     which zones did not respond), writes a kubeconfig for a GKE cluster's get-credentials and for
+#     a fleet membership's, prints an access token, and answers Policy Analyzer as the API does: a
+#     binding on the resource itself or on its project is seen from any scope, one on the
+#     organization only from the organization's scope, a group is expanded only with --expand-groups
+#     and --output-group-edges, and a role is given as its permissions only with --expand-roles;
 #   - curl answers the GKE Hub API's list of the fleet's memberships, one membership a page, the
 #     locations it could not reach on the first page, so a reader that stops at one page, or reads
 #     `unreachable` from another, misses what the world holds;
@@ -224,7 +224,45 @@ iam() {
 }
 # unbind ATTACHED ROLE: removes the world's bindings of that role on that resource.
 unbind() { edit "$world/iam.json" 'map(select((.attached == $a and .role == $r) | not))' --arg a "$1" --arg r "$2"; }
-role() { edit "$world/roles.json" '. + {($r): $ARGS.positional}' --arg r "$1" --args "${@:2}"; }
+# edit_roles PROGRAM [ARGS...]: rewrites the world's role table, roles.json, through a jq program as
+# edit does (its input is the table, or null where the world holds none yet; it yields one table:
+# role names, each holding its permissions), and with it, for each role the table holds, the fake
+# gcloud's answer to `iam roles describe ROLE`: describe/role-<ROLE, each % made %25, each / %2F
+# and each line break %0A> (two roles never share a file, and an empty name, . or .. is a file name
+# too), holding what the fake printed when it read the table with a jq of its own. A role the write
+# takes out of the table loses its file, by rm (no write of the test's takes one out). Every write
+# of roles.json is this one, so each answer is its table's, and the fake answers with no process.
+# The one jq that edits the table prints the answers after it, each after a line `+<file>` (a role
+# taken out: `-<file>` alone), which no line of a pretty-printed object starts with, so the shell
+# splits them by those lines.
+edit_roles() {
+  local program="$1" input=(-n) out entry name gone=()
+  shift
+  [ ! -e "$world/roles.json" ] || input=("$world/roles.json")
+  out="$(jq -r 'def answer_file: "role-" + (gsub("%"; "%25") | gsub("/"; "%2F") | gsub("\n"; "%0A"));
+    (. // {} | keys) as $before | ('"$program"') as $t
+    | $t,
+      ($t | to_entries[] | "+\(.key | answer_file)", {name: .key, title: .key, stage: "GA", etag: "AA==", includedPermissions: .value}),
+      ($before - ($t | keys) | .[] | "-\(answer_file)")' "${input[@]}" "$@")"
+  entry="${out%%$'\n'[-+]*}"
+  printf '%s' "${entry:+$entry$'\n'}" >"$world/roles.json"
+  out="${out:${#entry}}"
+  while [ -n "$out" ]; do
+    out="${out:1}"
+    entry="${out%%$'\n'[-+]*}"
+    out="${out:${#entry}}"
+    name="${entry%%$'\n'*}"
+    if [ "${name:0:1}" = + ]; then
+      printf '%s\n' "${entry#*$'\n'}" >"$world/describe/${name:1}"
+    else
+      gone+=("$world/describe/${name:1}")
+    fi
+  done
+  [ "${#gone[@]}" -eq 0 ] || rm -f -- "${gone[@]}"
+}
+# role ROLE PERMISSION...: ROLE in the world's role table, holding the PERMISSIONs alone, over any
+# role of that name.
+role() { edit_roles '. + {($r): $ARGS.positional}' --arg r "$1" --args "${@:2}"; }
 # add_sa CLUSTER NAMESPACE NAME: one more ServiceAccount, and its namespace, on a cluster's world.
 add_sa() {
   edit "$world/clusters/$1/serviceaccounts.json" '. + [{namespace: $ns, name: $n}]' --arg ns "$2" --arg n "$3"
@@ -504,7 +542,7 @@ readonly container_admin=(
 )
 
 build_world() {
-  mkdir -p "$world/clusters/operator-cluster" "$world/secrets"
+  mkdir -p "$world/clusters/operator-cluster" "$world/secrets" "$world/describe"
   printf '%s\n' "$project" >"$world/project"
   printf '%s\n' "$number" >"$world/number"
   jq -n '[{name: "operator-cluster", location: "us-central1", status: "RUNNING", autopilot: {enabled: true}}]' >"$world/clusters.json"
@@ -533,7 +571,7 @@ build_world() {
     gkehub.memberships.create gkehub.memberships.update resourcemanager.projects.setIamPolicy resourcemanager.folders.setIamPolicy
     resourcemanager.organizations.setIamPolicy iam.serviceAccounts.setIamPolicy secretmanager.secrets.setIamPolicy iam.roles.update
     deploymentmanager.deployments.create deploymentmanager.deployments.update)
-  echo '{}' >"$world/roles.json"
+  edit_roles '{}'
   role roles/container.admin "${container_admin[@]}"
   role roles/owner "${owner_perms[@]}"
   role roles/iam.serviceAccountTokenCreator iam.serviceAccounts.get iam.serviceAccounts.getAccessToken iam.serviceAccounts.getOpenIdToken \
@@ -636,7 +674,8 @@ build_world() {
        oldState: {type: "gcp:projects/iAMMember:IAMMember", inputs: {project: $p, role: "roles/owner", member: "serviceAccount:\($ci)"}}}
     ]}' >"$world/preview.json"
 }
-# The world (a) runs against, built once; base_world gives each row a fresh copy of it.
+# The world (a) runs against, built once; base_world gives each row a fresh copy of it, whole, so
+# the role answers under describe/ stay with their table.
 readonly base="$temporary_dir/base"
 build_world
 mv "$world" "$base"
@@ -760,16 +799,16 @@ plant_rights() {
 }
 # plant_permissions ATTACHED MEMBER PERMISSION...: each PERMISSION held by MEMBER on ATTACHED through
 # a role of its own that grants nothing else, projects/<project>/roles/only.<permission>; adds to
-# OWN_FINDINGS the finding each must print. The jq that writes each role refuses a name roles.json
-# already holds, so a row that plants a role its world (or another of its items) wrote stops there,
-# under set -e, naming the role, rather than replace it; role writes over a name, for the rows that
-# change an existing role on purpose.
+# OWN_FINDINGS the finding each must print. Its write of each role (edit_roles) refuses a name
+# roles.json already holds, so a row that plants a role its world (or another of its items) wrote
+# stops there, under set -e, naming the role, rather than replace it; role writes over a name, for
+# the rows that change an existing role on purpose.
 plant_permissions() {
   local attached="$1" member="$2" permission only
   shift 2
   for permission in "$@"; do
     only="projects/$project/roles/only.$permission"
-    edit "$world/roles.json" 'if has($r) then error("the role \($r) is already in roles.json") else . + {($r): $ARGS.positional} end' \
+    edit_roles 'if has($r) then error("the role \($r) is already in roles.json") else . + {($r): $ARGS.positional} end' \
       --arg r "$only" --args "$permission"
     iam "$attached" "$only" "$member"
     OWN_FINDINGS+=("$member"$'\t'"$permission on $attached through $only, granted at $attached")
