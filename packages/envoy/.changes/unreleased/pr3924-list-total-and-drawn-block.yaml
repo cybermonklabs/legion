@@ -6,3 +6,6 @@ body: |-
   The system prompt says a second link to the same item adds its words and draws no chip. The
   server also takes out of a stored answer each code block that holds a block the run drew, or
   whose info string is `draw`, since the bar already draws that block beside the answer.
+  The system prompt now lets an answer say a chart, a table or a block is beside it or shown only
+  where its turn drew one with `draw_block`, after a preview's answer said "The chart is beside
+  this answer." where none was drawn.
