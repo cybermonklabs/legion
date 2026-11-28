@@ -99,8 +99,8 @@ export const issueQuery = (key: string | undefined) =>
 
 /** The issue page's tree read's key (`GET /api/v1/issues/{key}/tree`), each view of the tree
  *  under it (`["issue-tree", key, view]`). It is not under `["issue", key]`, so a write that
- *  refreshes the issue's key by prefix does not reach it; every event of the issue names it
- *  (`event-refresh.ts`). */
+ *  refreshes the issue's key by prefix does not reach it; every event of the issue but a person's
+ *  edit notice and a record digest names it (`event-refresh.ts`' `ownerTargets`). */
 export function issueTreeKey(key: string): readonly ["issue-tree", string] {
   return ["issue-tree", key];
 }
@@ -129,8 +129,9 @@ export const CONVERSATION_KINDS = [
 ] as const;
 
 /** Conversation's read's key: the tree read with `kind` repeated for `CONVERSATION_KINDS`, under
- *  the tree's key (`issueTreeKey`), so every event of the issue reaches it as it reaches the tree
- *  read and each view (`event-refresh.ts`). The kinds it reads are its last member, in their one
+ *  the tree's key (`issueTreeKey`), so every event of the issue that reaches the tree read and
+ *  each view - each one but a person's edit notice and a record digest (`event-refresh.ts`'
+ *  `ownerTargets`) - reaches it too. The kinds it reads are its last member, in their one
  *  order, so no view's name (`["issue-tree", key, view]`) is it. */
 export function conversationTreeKey(
   key: string

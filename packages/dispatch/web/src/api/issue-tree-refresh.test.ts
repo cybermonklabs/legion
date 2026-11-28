@@ -15,8 +15,8 @@ import { refreshQueries, trackQueryFetches } from "./query-refresh";
 import type { DispatchEvent, IssueTreeParent } from "./types";
 
 /**
- * The issue page's tree read is told of every event of its issue but a person's edit notice: each
- * one names the tree's key (`issueTreeKey`), by prefix, so the views under it
+ * The issue page's tree read is told of every event of its issue but a person's edit notice and a
+ * record digest: each one names the tree's key (`issueTreeKey`), by prefix, so the views under it
  * (`["issue-tree", key, view]`) are reached too. An event of another issue reaches a tree or a
  * view where its answer holds a node of that issue, or a node standing under one, of a kind the
  * event can move - for an ask's event, one the ask is on - and an issue write that may have moved
@@ -56,7 +56,7 @@ const ISSUE_EVENTS: readonly DispatchEvent[] = [
   eventOf("child.status", {}, "CORE-1"),
 ];
 
-test("every event of an issue names its tree read, by prefix", () => {
+test("every event of an issue but an edit notice and a record digest names its tree read, by prefix", () => {
   for (const event of ISSUE_EVENTS) {
     expect(eventRefreshTargets(event, "alice"), event.type).toContainEqual({
       queryKey: issueTreeKey("CORE-1"),
@@ -105,6 +105,45 @@ test("a person's edit notice marks no tree or view of its issue, and marks its d
     plan: client.getQueryState(plan)?.isInvalidated,
     tree: client.getQueryState(tree)?.isInvalidated,
   }).toEqual({ detail: true, log: true, plan: false, tree: false });
+});
+
+/** Dispatch's record digest of version 2 of `artifact`, a query document of `issue`, with its
+ *  verdict that the document's newest approval stands there. */
+function digestOf(artifact: string, issue: string): DispatchEvent {
+  return eventOf(
+    "artifact.digest",
+    {
+      approval_current: true,
+      artifact_id: artifact,
+      content_sha256: "0".repeat(64),
+      name: "spec.md",
+      version: 2,
+    },
+    issue
+  );
+}
+
+// Dispatch's record digest of a query document's version moves the document's approval alone,
+// which the document's own read and the issue's document list draw, and no node of a tree read:
+// it reads no tree, no Conversation read and no view of its issue.
+test("a record digest marks no tree, Conversation read or view of its issue, and marks the document's own read and the issue's document list", () => {
+  const client = new QueryClient();
+  const tree = issueTreeKey("CORE-1");
+  const conversation = conversationTreeKey("CORE-1");
+  const spec = viewKey("CORE-1", "spec");
+  for (const queryKey of [tree, conversation, spec]) {
+    client.setQueryData(queryKey, treeAnswer([treeNode("CORE-1", "issue", null)]));
+  }
+  client.setQueryData(["artifact", "artifact-1"], { id: "artifact-1" });
+  client.setQueryData(["artifacts", "CORE-1"], [{ id: "artifact-1" }]);
+  refreshQueries(client, eventRefreshTargets(digestOf("artifact-1", "CORE-1"), "alice"));
+  expect({
+    conversation: client.getQueryState(conversation)?.isInvalidated,
+    document: client.getQueryState(["artifact", "artifact-1"])?.isInvalidated,
+    documents: client.getQueryState(["artifacts", "CORE-1"])?.isInvalidated,
+    spec: client.getQueryState(spec)?.isInvalidated,
+    tree: client.getQueryState(tree)?.isInvalidated,
+  }).toEqual({ conversation: false, document: true, documents: true, spec: false, tree: false });
 });
 
 /** The child CORE-2's Verification view, which carries its parent CORE-1's requirement as
@@ -1207,17 +1246,16 @@ test("a burst of a grandchild's block index passes reads its grandparent's open 
   }
 });
 
-// A parent's block index pass reaches its child's Verification view, which carries the parent's
-// requirement as context (`viewHoldingParent`), and holds that view alone, by its key exactly, for
-// the child's index read. A reader on the child with the Verification filter on holds the child's
-// Conversation read beside the view (`tree-read.ts`' `outlineOf`), which holds nothing of the
-// parent, and the child's Spec view, idle, holds nothing of it either: the burst's end reads the
-// view once and neither of the others, where a read of every query under the child's key would
-// read the Conversation read again and mark the Spec view stale.
-test("a burst of a parent's block index passes reads its child's view that holds the parent's node once, at the end of the burst, and neither the child's Conversation read nor a view of the child that holds nothing of the parent", async () => {
-  jest.useFakeTimers();
-  const client = new QueryClient();
-  trackQueryFetches(client);
+/** What a reader on the child CORE-2 with the Verification filter on holds: the child's view,
+ *  which carries its parent CORE-1's requirement as context (`viewHoldingParent`), and the child's
+ *  Conversation read beside it (`tree-read.ts`' `outlineOf`), which holds nothing of the parent,
+ *  each observed, with when each of its reads began; and the child's Spec view, idle, which holds
+ *  nothing of the parent either. */
+function childWithVerificationOn(client: QueryClient): {
+  readonly begun: { readonly conversation: readonly number[]; readonly view: readonly number[] };
+  readonly spec: readonly unknown[];
+  readonly stop: () => void;
+} {
   const view = viewHoldingParent(client);
   const conversation = conversationTreeKey("CORE-2");
   client.setQueryData(
@@ -1250,6 +1288,27 @@ test("a burst of a parent's block index passes reads its child's view that holds
     }).subscribe(() => undefined);
   };
   const stops = [observe(view, begun.view), observe(conversation, begun.conversation)];
+  return {
+    begun,
+    spec,
+    stop: () => {
+      for (const stop of stops) stop();
+    },
+  };
+}
+
+// A parent's block index pass reaches its child's Verification view, which carries the parent's
+// requirement as context (`viewHoldingParent`), and holds that view alone, by its key exactly, for
+// the child's index read. A reader on the child with the Verification filter on holds the child's
+// Conversation read beside the view (`tree-read.ts`' `outlineOf`), which holds nothing of the
+// parent, and the child's Spec view, idle, holds nothing of it either: the burst's end reads the
+// view once and neither of the others, where a read of every query under the child's key would
+// read the Conversation read again and mark the Spec view stale.
+test("a burst of a parent's block index passes reads its child's view that holds the parent's node once, at the end of the burst, and neither the child's Conversation read nor a view of the child that holds nothing of the parent", async () => {
+  jest.useFakeTimers();
+  const client = new QueryClient();
+  trackQueryFetches(client);
+  const { begun, spec, stop } = childWithVerificationOn(client);
   // Moves the clock `ms` on and lets a read begun then answer.
   const step = async (ms: number) => {
     jest.advanceTimersByTime(ms);
@@ -1274,7 +1333,110 @@ test("a burst of a parent's block index passes reads its child's view that holds
       view: begun.view.map((at) => at - last),
     }).toEqual({ before: 0, conversation: [], spec: false, view: [INDEX_REFRESH_QUIET_MS] });
   } finally {
-    for (const stop of stops) stop();
+    stop();
+    client.clear();
+    realClock();
+  }
+});
+
+// The server sends the `artifact.digest` of a version a block index pass states first right after
+// the pass's `artifact.indexed` (`version_render.go`'s `commitPass`), and the feed refreshes the
+// two in one refresh. The digest names no tree, so the pass's burst alone decides when the issue's
+// outline is read: three passes a second apart, each with its digest, read the open outline once,
+// `INDEX_REFRESH_QUIET_MS` after the last pass, where a digest that named the tree would read it
+// at each pass.
+test("a catch-up of an issue's block index passes, each with its record digest in one refresh, reads the issue's open outline once, at the end of the burst, not once for each pass", async () => {
+  jest.useFakeTimers();
+  const client = new QueryClient();
+  trackQueryFetches(client);
+  const outline = issueTreeKey("CORE-1");
+  const answer = treeAnswer([treeNode("CORE-1", "issue", null)]);
+  client.setQueryData(outline, answer);
+  // When each read of the issue's outline began.
+  const begun: number[] = [];
+  const stop = new QueryObserver(client, {
+    queryFn: async () => {
+      begun.push(Date.now());
+      return answer;
+    },
+    queryKey: outline,
+    staleTime: Number.POSITIVE_INFINITY,
+  }).subscribe(() => undefined);
+  // Moves the clock `ms` on and lets a read begun then answer.
+  const step = async (ms: number) => {
+    jest.advanceTimersByTime(ms);
+    await settle();
+  };
+  try {
+    for (let pass = 1; pass <= 3; pass += 1) {
+      if (pass > 1) await step(1_000);
+      const artifact = `artifact-${pass}`;
+      const indexed = eventOf("artifact.indexed", { artifact_ids: [artifact] }, "CORE-1");
+      // The pass's two events in one refresh, as the feed's batch hands them (`event-feed.ts`).
+      refreshQueries(client, [
+        ...eventRefreshTargets(indexed, "alice"),
+        ...eventRefreshTargets(digestOf(artifact, "CORE-1"), "alice"),
+      ]);
+      await settle();
+    }
+    // The last pass came at this instant.
+    const last = Date.now();
+    await step(INDEX_REFRESH_QUIET_MS - 1);
+    const before = begun.length;
+    await step(1);
+    expect({ before, reads: begun.map((at) => at - last) }).toEqual({
+      before: 0,
+      reads: [INDEX_REFRESH_QUIET_MS],
+    });
+  } finally {
+    stop();
+    client.clear();
+    realClock();
+  }
+});
+
+// A burst of the child's index read that the child's own pass reached reads the child's tree and
+// every view under its key, by prefix (`indexedTreeTarget`), which covers each query a pass of
+// another issue held by its key exactly. The parent's passes on either side of the child's own
+// reach the child's Verification view alone: the burst's end reads that view once and the child's
+// Conversation read beside it, which only the child's own pass reached, and marks the child's idle
+// Spec view stale, where a read of the exact keys alone would leave both.
+test("a burst that both a child's own block index pass and its parent's passes reached reads every query under the child's tree key once, at the end of the burst, the child's Conversation read among them", async () => {
+  jest.useFakeTimers();
+  const client = new QueryClient();
+  trackQueryFetches(client);
+  const { begun, spec, stop } = childWithVerificationOn(client);
+  // Moves the clock `ms` on and lets a read begun then answer.
+  const step = async (ms: number) => {
+    jest.advanceTimersByTime(ms);
+    await settle();
+  };
+  try {
+    // The parent's pass, the child's own and the parent's again, a second apart: one burst.
+    for (const [index, issue] of ["CORE-1", "CORE-2", "CORE-1"].entries()) {
+      if (index > 0) await step(1_000);
+      const indexed = eventOf("artifact.indexed", { artifact_ids: [`artifact-${index}`] }, issue);
+      refreshQueries(client, eventRefreshTargets(indexed, "alice"));
+      await settle();
+    }
+    // The last pass came at this instant.
+    const last = Date.now();
+    await step(INDEX_REFRESH_QUIET_MS - 1);
+    const before = begun.view.length + begun.conversation.length;
+    await step(1);
+    expect({
+      before,
+      conversation: begun.conversation.map((at) => at - last),
+      spec: client.getQueryState(spec)?.isInvalidated,
+      view: begun.view.map((at) => at - last),
+    }).toEqual({
+      before: 0,
+      conversation: [INDEX_REFRESH_QUIET_MS],
+      spec: true,
+      view: [INDEX_REFRESH_QUIET_MS],
+    });
+  } finally {
+    stop();
     client.clear();
     realClock();
   }

@@ -56,14 +56,13 @@ export const INDEX_REFRESH_QUIET_MS = 2_500;
 export const INDEX_REFRESH_SPACING_MS = 10_000;
 
 /** The open burst of `artifact.indexed` events that reach one issue's trees: when its first event
- *  came, the timer that reads them at its end, and what that read asks for: the issue's tree and
- *  every view under its key, by prefix, once an event of the issue itself reached them (`every`),
- *  and each tree or view of the issue that an event of another issue reached, by its key exactly
- *  (`queries`, by the query's hash). */
+ *  came, the timer that reads them at its end, and what that read asks for (`reached`): the
+ *  issue's tree and every view under its key, by prefix, once an event of the issue itself reached
+ *  them (`"every"`), which covers the rest; until then each tree or view of the issue that an event
+ *  of another issue reached, by its key exactly (by the query's hash). */
 interface IndexBurst {
-  every: boolean;
   readonly first: number;
-  readonly queries: Map<string, QueryKey>;
+  reached: "every" | Map<string, QueryKey>;
   timer: number | undefined;
 }
 
@@ -103,16 +102,15 @@ export function indexedMarksNow(
   indexReads.set(client, reads);
   const now = Date.now();
   const burst: IndexBurst = reads.bursts.get(key) ?? {
-    every: false,
     first: now,
-    queries: new Map(),
+    reached: new Map(),
     timer: undefined,
   };
   reads.bursts.set(key, burst);
   if (reached === "every") {
-    burst.every = true;
-  } else {
-    for (const query of reached) burst.queries.set(query.queryHash, query.queryKey);
+    burst.reached = "every";
+  } else if (burst.reached !== "every") {
+    for (const query of reached) burst.reached.set(query.queryHash, query.queryKey);
   }
   window.clearTimeout(burst.timer);
   const ends = Math.min(INDEX_REFRESH_QUIET_MS, burst.first + INDEX_REFRESH_SPACING_MS - now);
@@ -123,9 +121,9 @@ export function indexedMarksNow(
       reads.last.set(key, Date.now());
       refreshQueries(
         client,
-        burst.every
+        burst.reached === "every"
           ? [{ queryKey: issueTreeKey(key) }]
-          : [...burst.queries.values()].map((queryKey) => ({ exact: true, queryKey }))
+          : [...burst.reached.values()].map((queryKey) => ({ exact: true, queryKey }))
       );
     },
     Math.min(INDEX_REFRESH_SPACING_MS, Math.max(ends, spaced - now))
@@ -135,7 +133,8 @@ export function indexedMarksNow(
 
 /**
  * The target an `artifact.indexed` event of issue `key` names its tree by (`event-refresh.ts`):
- * the tree's key, by prefix, as every event of the issue names it, with a check that reads nothing
+ * the tree's key, by prefix, as every event of the issue but a person's edit notice and a record
+ * digest names it (`ownerTargets`), with a check that reads nothing
  * now and holds the tree and every view under its key for the issue's index read
  * (`indexedMarksNow`), which reads them all once at the burst's end. Any other event of the issue
  * refreshes them as it did. A query whose read is out as the event comes is judged as that read

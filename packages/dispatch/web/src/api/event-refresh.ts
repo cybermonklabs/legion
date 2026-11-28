@@ -511,9 +511,12 @@ const TREE_NODES_MOVED: Readonly<
   "artifact.human_edited": [],
   // Dispatch's record digest of a query document's version and its verdict on whether the
   // document's newest review stands as an approval there, which the document's own read and the
-  // issue's document list answer: the fill writes the version's digest and repins the reviews its
-  // write carried, none of which a tree read carries, and a request it retracts sends its own
-  // `ask.resolved`.
+  // issue's document list answer and no tree read carries. Three writers send it, as `model.go`
+  // names them: the fill of a digest a write left owed, which writes the version's digest and
+  // repins the reviews its write carried, and whose retraction of a request sends its own
+  // `ask.resolved`; the first pass that states a deferred or repaired version, whose carry of an
+  // approval sends its own `artifact.approved`; and the drain of the issue's queries after the
+  // version it writes, which sends its own `artifact.version`.
   "artifact.digest": [],
   // The block index catching up on documents a write left owing it, whose versions sent their
   // own `artifact.version`, and a document's retirement, which states the document gone and, for
@@ -1985,9 +1988,12 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
   ];
   // The issue page's tree read, and each view of it under its key: the tree answers what an event
   // of its issue may have moved, so it is told of each one, read once by the scheduler where
-  // something draws it and marked stale where nothing does. A person's edit notice is not one of
-  // them: it moves no node the tree or a view draws (its branch below).
-  if (event.type !== "artifact.human_edited") {
+  // something draws it and marked stale where nothing does. A person's edit notice and a record
+  // digest are not among them: neither moves a node the tree or a view draws (their branches
+  // below), and a digest, which an index pass sends right after its `artifact.indexed` and the
+  // feed refreshes with it, would read the tree at once, past that event's burst
+  // (`indexedTreeTarget`).
+  if (event.type !== "artifact.human_edited" && event.type !== "artifact.digest") {
     targets.push(
       event.type === "artifact.indexed" ? indexedTreeTarget(key) : { queryKey: issueTreeKey(key) }
     );
