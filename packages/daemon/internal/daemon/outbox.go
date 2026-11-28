@@ -69,11 +69,11 @@ const (
 	// operator should look. A wait that ends on its own (routineWait) stays debug at every
 	// attempt.
 	waitWarnAttempts = 7
-	// issueBranchTimeout bounds one issue_branch row's GitHub calls, its token's mint with them:
-	// the row runs on its issue's lifecycle lane, one row at a time, so a call GitHub never
-	// answers would hold the lane and every later lifecycle row of the issue behind it — the
-	// starts that wait for the branch first of all.
-	issueBranchTimeout = 30 * time.Second
+	// branchRowTimeout bounds the GitHub calls of one issue_branch or task_branch row, its
+	// token's mint with them: the row runs on its issue's lifecycle lane, one row at a time, so a
+	// call GitHub never answers would hold the lane and every later lifecycle row of the issue
+	// behind it — the starts that wait for the branch first of all.
+	branchRowTimeout = 30 * time.Second
 )
 
 // outbox runs each effect that the workflow transaction committed, one lane per issue and kind of
@@ -188,10 +188,11 @@ type outbox struct {
 	// served under its own name.
 	repositories *repositories
 	// privateNameRules is the deployment's private-name rule file as boot compiled it
-	// (plan.privateNameRules), which every issue branch's create runs over the ref name before it
-	// writes (ghbranch.Create), set by attach after newOutbox. Nil where the deployment names no
-	// rule file, and in a test that builds the outbox by hand: the create then runs no
-	// private-name rule.
+	// (plan.privateNameRules), which every branch write of the outbox runs before it writes: an
+	// issue branch's or a task branch's create over its ref name (ghbranch.Create), and each merge
+	// of a task branch's join over its commit message (ghbranch.Merge). Set by attach after
+	// newOutbox. Nil where the deployment names no rule file, and in a test that builds the outbox
+	// by hand: the write then runs no private-name rule.
 	privateNameRules *leakguard.RuleSet
 	// limits is every GitHub rate limit a row met, by the budget it exhausted, held until its
 	// deadline: a row that spends one of those budgets waits for the latest deadline among them
@@ -897,18 +898,19 @@ type rateLimit struct {
 }
 
 // githubBudgets is the GitHub budgets a row of each kind spends, as the implement App: its REST
-// calls (an issue branch's create) the REST core's, and every call GitHub's secondary limit. A
-// row of a kind it does not name is never deferred for a limit another row met, and every such
-// kind but two calls no GitHub API. The two are the rows that read one pull request, the
-// merge-queue read (record.MergeQueueRead, mergeQueueRead) and the second read of a conflicting
-// head (record.ConflictConfirm, conflictConfirm), which stay out of this map on purpose: a
-// deferral is a retry, which spends one of the read's mergeStateLadderReads attempts with no read
-// made. A read GitHub refuses for its rate limit is a failed read instead, and the next read
-// waits for the longer of the runtime's wait and GitHub's Retry-After. The read of the base's
-// rules either makes on a conflicting answer (readBaseRules) is no exception: a rate limit there
-// reads as rules the daemon could not read.
+// calls (an issue branch's create, a task branch's create and merges) the REST core's, and every
+// call GitHub's secondary limit. A row of a kind it does not name is never deferred for a limit
+// another row met, and every such kind but two calls no GitHub API. The two are the rows that
+// read one pull request, the merge-queue read (record.MergeQueueRead, mergeQueueRead) and the
+// second read of a conflicting head (record.ConflictConfirm, conflictConfirm), which stay out of
+// this map on purpose: a deferral is a retry, which spends one of the read's
+// mergeStateLadderReads attempts with no read made. A read GitHub refuses for its rate limit is a
+// failed read instead, and the next read waits for the longer of the runtime's wait and GitHub's
+// Retry-After. The read of the base's rules either makes on a conflicting answer (readBaseRules)
+// is no exception: a rate limit there reads as rules the daemon could not read.
 var githubBudgets = map[record.OutboxKind][]githubrest.Budget{
 	record.OutboxKindIssueBranch: {githubrest.BudgetCore, githubrest.BudgetSecondary},
+	record.OutboxKindTaskBranch:  {githubrest.BudgetCore, githubrest.BudgetSecondary},
 }
 
 // standingLimit is the limit in limits, among the budgets a row of kind spends, that still stands
@@ -1110,6 +1112,8 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 		return r.publishPlanRecord(ctx, row, value)
 	case record.IssueBranch:
 		return r.issueBranch(ctx, row, value)
+	case record.TaskBranch:
+		return r.taskBranch(ctx, row, value)
 	case record.CheckWakeDue:
 		return r.checkWake(ctx, row, value)
 	case record.CheckLook:
@@ -5364,25 +5368,16 @@ func (r *outbox) issueBranch(ctx context.Context, row record.OutboxRow, payload 
 	return nil
 }
 
-// createBranch creates issue's branch on GitHub, in the repository GitHub holds the one its
-// record names under now (serving), at the default branch the record names, unless GitHub
-// already has it, as the implement App for that repository's owner: the App of the roles that
-// write an issue branch (appauth.AppRoleFor), and the one workspace provisioning clones with.
-// The create is a REST write, so a tree recorded before a transfer gets its branch on the
-// repository as GitHub holds it today rather than a write to an owner whose installation has
-// lost it. The ref name passes the deployment's private-name rules first, the ones boot compiled
-// (privateNameRules), so the create runs the same file every role runs.
+// createBranch creates issue's branch on GitHub, at the default branch the record names, unless
+// GitHub already has it, as branchClient makes each write of a branch. The ref name passes the
+// deployment's private-name rules first, the ones boot compiled (privateNameRules), so the create
+// runs the same file every role runs.
 func (r *outbox) createBranch(ctx context.Context, issue record.Issue) error {
-	ctx, cancel := context.WithTimeout(ctx, issueBranchTimeout)
+	ctx, cancel := context.WithTimeout(ctx, branchRowTimeout)
 	defer cancel()
-	recorded, err := issue.Repository()
+	github, repo, err := r.branchClient(ctx, issue)
 	if err != nil {
 		return err
-	}
-	repo := r.repositories.serving(recorded)
-	github, err := implementClient(ctx, r.tokens, r.githubAPI, repo)
-	if err != nil {
-		return fmt.Errorf("mint the implement App token for %s: %w", repo, err)
 	}
 	return ghbranch.Create(ctx, github, repo, workspace.Bookmark(issue.Key), issue.DefaultBranch, r.privateNameRules)
 }
