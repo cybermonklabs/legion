@@ -852,10 +852,18 @@ func TestARelaySocketCarriesFramesAndReceiptsUnderTheEdgeGrant(t *testing.T) {
 }
 
 // Row 2: a sub to another session's relay subject and to the session's own agent-stream control
-// subject are each answered subject_not_granted, so a frame published to the other session never
-// reaches the socket, and a pub to a receipt subject the socket never forwarded is
-// publish_not_granted. Control: the subject check removed; B subscribes the other session's relay
-// subject, and the row fails naming the frame that reached the socket.
+// subject are each answered subject_not_granted, and a pub to a receipt subject the socket never
+// forwarded is publish_not_granted. Each sub is followed by a ping, and its refusal is the frame
+// the client holds once that ping's pong is in: the socket's reader handles each frame whole before
+// it reads the next (relaySocket.read), so a sub answered nothing by then is one B took. That the
+// refused subscription was never made, which a window here once watched for a frame of the other
+// session's, is read from the socket's own state in one process
+// (TestARelaySocketTakesNoSubscriptionOfASubItRefuses, relay_socket_test.go). No marker on this row
+// could hold it: B forwards each subscription on a goroutine of its own, so a frame of the
+// session's own published after the other session's orders nothing between the two, and the
+// window's frame named a receipt subject that B's receipt check refuses whatever it subscribed.
+// Control: the subject check removed; B takes the sub, which is answered nothing ahead of the
+// pong, and the row fails naming it.
 func TestARelaySocketRefusesAnotherSessionsSubjects(t *testing.T) {
 	t.Parallel()
 	rig := newRelayLiveRig(t, relayLiveOptions{})
@@ -865,28 +873,17 @@ func TestARelaySocketRefusesAnotherSessionsSubjects(t *testing.T) {
 
 	for sid, subject := range map[int]string{2: bus.DeliverSubject(other), 3: "agentstream." + s.id + ".control"} {
 		client.sub(sid, subject)
+		client.ping()
+		testwait.Receive(t, "the pong of a ping sent after the sub of "+subject, client.pongs)
 		select {
 		case frame := <-client.frames:
 			if frame.Op != "err" || frame.Code != relayErrSubjectNotGranted || frame.sid(t) != int64(sid) {
 				t.Fatalf("a sub to %s was answered %s, want err %s for sid %d", subject, frame.raw, relayErrSubjectNotGranted, sid)
 			}
-		case <-time.After(listenerWaitBound(t)):
-			t.Errorf("a sub to %s was answered nothing in time, want err %s", subject, relayErrSubjectNotGranted)
+		default:
+			t.Fatalf("a sub to %s was answered nothing ahead of the pong of a ping sent after it, want err %s for sid %d: B took it", subject, relayErrSubjectNotGranted, sid)
 		}
 	}
-	// The frame names an event of the token's project, which the edge's rule passes to this
-	// socket (edgeFrameVerdict), so only the socket's subscriptions keep it away.
-	stray := &natsgo.Msg{Subject: bus.DeliverSubject(other), Reply: bus.RelayReplyPrefix + "stray.1", Data: []byte(`{"stray":true}`),
-		Header: natsgo.Header{relayHeaderSubject: {"notifications.dispatch.issue." + relayLiveProject + "." + relayLiveProject + "-1.comment.created"}}}
-	if err := rig.dispatch.Connection().PublishMsg(stray); err != nil {
-		t.Fatalf("publish a frame of %s: %v", other, err)
-	}
-	select {
-	case frame := <-client.frames:
-		t.Fatalf("B subscribed %s for this socket: the other session's frame reached it as %s", bus.DeliverSubject(other), frame.raw)
-	case <-time.After(2 * time.Second):
-	}
-
 	client.pub(bus.RelayReplyPrefix+"never.forwarded", relayReplyDone)
 	if frame := client.frame("the answer to a pub to a receipt subject never forwarded"); frame.Op != "err" || frame.Code != relayErrPublishNotGranted {
 		t.Fatalf("a pub to a receipt subject never forwarded was answered %s, want err %s", frame.raw, relayErrPublishNotGranted)

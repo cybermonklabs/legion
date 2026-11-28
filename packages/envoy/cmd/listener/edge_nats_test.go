@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
@@ -75,6 +76,22 @@ func TestTheEdgeRefusesToStartWithoutTheStream(t *testing.T) {
 	started.waitHealthy(t)
 	if output := started.Output.String(); strings.Contains(output, "role lane subscribed") || !strings.Contains(output, "role lane not subscribed") {
 		t.Fatalf("the edge listener opened a role lane, or did not say it opened none:\n%s", output)
+	}
+}
+
+// In a build that sets no edgeStreamReadBuild, as every deployed binary is, an edge listener's start
+// reads the stream within ten seconds: the bound connectListenerBus hands edgeStreamPresent, which
+// edgeStreamRead selects. It holds the default that the natslive build of edge_live_test.go
+// shortens, so its row whose start can draw no answer ends sooner.
+//
+// Control: a build that sets edgeStreamReadBuild (go test -ldflags "-X
+// github.com/sjawhar/envoy/cmd/listener.edgeStreamReadBuild=2s": a test binary links this package
+// under its import path, where the listener's own binary links it as main), or a default that
+// moved; the row fails naming the bound it read.
+func TestAnEdgeListenersStartReadsTheStreamWithinTenSeconds(t *testing.T) {
+	t.Parallel()
+	if bound := edgeStreamRead(); bound != 10*time.Second {
+		t.Fatalf("an edge listener's start reads the stream within %s, want 10s in a build that sets no edgeStreamReadBuild (it is %q)", bound, edgeStreamReadBuild)
 	}
 }
 

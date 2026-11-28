@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -49,12 +50,34 @@ func connectListenerBus(cfg config.Service, edge *edgeGrant, start *natsStart) (
 	if edge == nil {
 		return bus.ConnectOwningStream(cfg.NATSURLs, append(listenerStreamOptions(cfg), start.options()...)...)
 	}
-	readStream := bus.WithStartCheck(func(client *bus.Client) error { return edgeStreamPresent(client, edgeStreamRead) })
+	bound := edgeStreamRead()
+	readStream := bus.WithStartCheck(func(client *bus.Client) error { return edgeStreamPresent(client, bound) })
 	return bus.Connect(cfg.NATSURLs, append(append(edge.connectOptions(), bus.WithSilentCutDetection(), readStream), start.options()...)...)
 }
 
-// edgeStreamRead bounds an edge listener's read of the stream at its start.
-const edgeStreamRead = 10 * time.Second
+// edgeStreamReadDefault bounds an edge listener's read of the stream at its start, in every build
+// that sets no edgeStreamReadBuild.
+const edgeStreamReadDefault = 10 * time.Second
+
+// edgeStreamReadBuild is a test build's bound on that read, as time.ParseDuration reads it, which a
+// test that runs the listener's binary sets with -ldflags "-X main.edgeStreamReadBuild=2s" so a
+// start whose read draws no answer ends within it (edge_live_test.go). It is empty in every other
+// build, whose start reads within edgeStreamReadDefault.
+var edgeStreamReadBuild string
+
+// edgeStreamRead is the bound connectListenerBus hands edgeStreamPresent: edgeStreamReadBuild when
+// a build set it, and edgeStreamReadDefault otherwise. A build that set it to anything but a
+// positive duration is a broken build, and stops.
+func edgeStreamRead() time.Duration {
+	if edgeStreamReadBuild == "" {
+		return edgeStreamReadDefault
+	}
+	bound, err := time.ParseDuration(edgeStreamReadBuild)
+	if err != nil || bound <= 0 {
+		panic("main.edgeStreamReadBuild is " + strconv.Quote(edgeStreamReadBuild) + ", which is no positive duration")
+	}
+	return bound
+}
 
 // edgeStreamPresent reads the stream's info within timeout and answers nil when the server holds
 // it. A stream the server does not hold is refused naming it: an edge listener may not create one

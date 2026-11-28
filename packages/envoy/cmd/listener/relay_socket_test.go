@@ -369,6 +369,48 @@ func TestARelaySocketRefusesASubjectAndAReplyItWasNotGranted(t *testing.T) {
 	}
 }
 
+// Row 2's refused subscriptions, read from the replica's state, in one process: a sub to another
+// session's relay subject, and one to the session's own agent-stream control subject, is answered
+// subject_not_granted under its sid, and then the socket holds no subscription under that sid (its
+// subs, read under its lock) and the replica's NATS connection holds no more subscriptions than it
+// held before the sub. The socket's reader handles each frame whole before it reads the next
+// (relaySocket.read), so once the pong of a ping sent after the sub is in, the socket has done all
+// it does for the sub, and the state read then is what the sub left. It holds what
+// TestARelaySocketRefusesAnotherSessionsSubjects (relay_socket_live_test.go) once held with a
+// window that no frame of the other session's reached the socket: that the refused subscription
+// was never made.
+//
+// Control: a build whose subscribe makes the subscription and records it under the sid before it
+// answers the refusal; the row fails naming the subscription the socket holds.
+func TestARelaySocketTakesNoSubscriptionOfASubItRefuses(t *testing.T) {
+	t.Parallel()
+	rig := newRelaySocketRig(t)
+	const session, other = "ses_edge_refused_state", "ses_someone_else_state"
+	client, _ := rig.open(t, session)
+	socket := rig.openSocket(t, session)
+	for _, refused := range []struct {
+		sid     int64
+		subject string
+	}{{2, bus.DeliverSubject(other)}, {3, "agentstream." + session + ".control"}} {
+		held := rig.client.Connection().NumSubscriptions()
+		client.sub(int(refused.sid), refused.subject)
+		if frame := client.frame("the answer to the sub of " + refused.subject); frame.Op != "err" || frame.Code != relayErrSubjectNotGranted || frame.sid(t) != refused.sid {
+			t.Fatalf("a sub to %s was answered %s, want err %s for sid %d", refused.subject, frame.raw, relayErrSubjectNotGranted, refused.sid)
+		}
+		client.ping()
+		testwait.Receive(t, "the pong of a ping sent after the sub of "+refused.subject, client.pongs)
+		socket.subsMu.Lock()
+		sub, subscribed := socket.subs[refused.sid]
+		socket.subsMu.Unlock()
+		if subscribed {
+			t.Errorf("the socket holds a subscription of %s under sid %d, whose sub of %s it answered %s", sub.Subject, refused.sid, refused.subject, relayErrSubjectNotGranted)
+		}
+		if now := rig.client.Connection().NumSubscriptions(); now > held {
+			t.Errorf("the replica's NATS connection holds %d subscriptions after the refused sub of %s, more than the %d it held before it", now, refused.subject, held)
+		}
+	}
+}
+
 // Row 3, in one process: a send to S probes S's relay subject (probeSessionConnection) while the
 // socket's replica subscribes it; the probe reads connected, since a subscriber that answers
 // nothing reads connected, and the session's client receives no probe frame. The probe's reply is

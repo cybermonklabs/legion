@@ -250,10 +250,11 @@ func requireOwnAnswer(t *testing.T, recorder *httptest.ResponseRecorder, session
 // key, so the registration replaces it with S_priv's own row and S_pub's row is not touched. Then
 // the server writes a stream info answer over another PRIV session's row (A2): read plainly that
 // row named the session id "", and every later registration was refused naming key "". The next
-// registration replaces it.
+// registration replaces it. After S_priv's PRIV event, a marker stored on its own agent subject is
+// the next frame it receives (relayRig.noneThroughMarker): its relay sends frames in stream order,
+// so a PUB frame, or a frame sent again, would come before the marker.
 func TestAnEdgeRegistrationTakesNoForgedInterestRow(t *testing.T) {
-	// Not parallel: it holds a quiet window: no second frame reaches S_priv's stand-in within 1 s
-	// of its PRIV event (sessionStandIn.none).
+	t.Parallel()
 	rig := newEdgeRig(t)
 	conn := rig.harness.client.Conn
 	ctx := context.Background()
@@ -281,11 +282,11 @@ func TestAnEdgeRegistrationTakesNoForgedInterestRow(t *testing.T) {
 
 		rig.storeEvent(t, forgePubEvent)
 		privEvent, _ := rig.storeEvent(t, forgePrivEvent)
-		frames := standIn.collect(t, 1, 10*time.Second)
+		frames := standIn.receive(t, 1)
 		if frames[0].item.EventID != privEvent.EventID {
 			t.Fatalf("S_priv's first frame is %s on %s, want the PRIV event: the PUB event reached it", frames[0].item.EventID, frames[0].item.Topic)
 		}
-		standIn.none(t, time.Second)
+		rig.noneThroughMarker(t, standIn, priv)
 	})
 
 	t.Run("A2 a stream info answer onto S_priv's row", func(t *testing.T) {
@@ -301,6 +302,6 @@ func TestAnEdgeRegistrationTakesNoForgedInterestRow(t *testing.T) {
 			t.Errorf("S_priv's row is %+v at revision %d (%v), want its own, written after the answer stored at %d", own, revision, err, stored)
 		}
 		event, _ := rig.storeEvent(t, forgePrivEvent)
-		requireFrames(t, standIn.collect(t, 1, 10*time.Second), event)
+		requireFrames(t, standIn.receive(t, 1), event)
 	})
 }
