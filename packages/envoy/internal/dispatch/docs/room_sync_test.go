@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // newListenerHub is service's process listener as cmd/dispatch builds it: a pglisten.Hub on a
@@ -62,11 +63,7 @@ func startRoomSync(t *testing.T, hub *pglisten.Hub, rs *roomSync) (listening <-c
 	stop = func() {
 		once.Do(func() {
 			cancel()
-			select {
-			case <-done:
-			case <-time.After(10 * time.Second):
-				t.Error("the room sync and its listener hub did not return within 10s of their context ending")
-			}
+			testwait.Receive(t, "the room sync and its listener hub to stop after cancellation", done)
 		})
 	}
 	testcleanup.Add(t, stop)
@@ -79,11 +76,7 @@ func startRoomSync(t *testing.T, hub *pglisten.Hub, rs *roomSync) (listening <-c
 func runRoomSync(t *testing.T, rs *roomSync) (stop func()) {
 	t.Helper()
 	listening, stop := startRoomSync(t, newListenerHub(rs.service), rs)
-	select {
-	case <-listening:
-	case <-time.After(roomWait(t)):
-		t.Fatal("the room sync's listener hub never listened")
-	}
+	testwait.Receive(t, "the room sync's listener to complete LISTEN and its catch-up sweep", listening)
 	return stop
 }
 

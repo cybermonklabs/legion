@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // pendingAuthorRows is the document's durable pending authors (doc_pending_authors): every author
@@ -108,13 +109,11 @@ func editAsBrowserPeer(t *testing.T, service *Service, artifactID string, connec
 // recovery and sends peer's state to the room that replaced it, as actor on connection.
 func resendUntilStored(t *testing.T, service *Service, artifactID string, connection uint64, actor model.Actor, peer *crdt.Doc) {
 	t.Helper()
-	ctx := context.Background()
+	ctx := testwait.Context(t)
 	state := crdt.EncodeStateAsUpdateV1(peer, nil)
 	for range 5 {
-		quiet, cancel := context.WithTimeout(ctx, roomWait(t))
-		_ = service.waitForPendingUpdates(quiet, artifactID)
-		_ = service.waitForDurableAppends(quiet, artifactID)
-		cancel()
+		_ = service.waitForPendingUpdates(ctx, artifactID)
+		_ = service.waitForDurableAppends(ctx, artifactID)
 		if storedHoldsPeerEdit(t, service.store, artifactID, peer) {
 			return
 		}
