@@ -98,15 +98,26 @@ func (t Task) NamesSteps() bool { return len(t.Steps) > 0 }
 // Sinks is the ids of the tasks of tasks that no task needs, in id order: the tasks whose work
 // ends the plan, where it merges. A need is a task id (FromBlocks).
 func Sinks(tasks []Task) []string {
-	needed := map[string]bool{}
+	return sinksOf(tasks, firstNeeders(tasks))
+}
+
+// firstNeeders maps each needed task's id to the first task in plan order that needs it.
+func firstNeeders(tasks []Task) map[string]string {
+	needed := map[string]string{}
 	for _, task := range tasks {
 		for _, id := range task.Needs {
-			needed[id] = true
+			if _, seen := needed[id]; !seen {
+				needed[id] = task.ID
+			}
 		}
 	}
+	return needed
+}
+
+func sinksOf(tasks []Task, needed map[string]string) []string {
 	var sinks []string
 	for _, task := range tasks {
-		if !needed[task.ID] {
+		if _, needs := needed[task.ID]; !needs {
 			sinks = append(sinks, task.ID)
 		}
 	}

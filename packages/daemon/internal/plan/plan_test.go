@@ -131,6 +131,7 @@ func TestATaskWithNoStepsRunsTheDefaultSteps(t *testing.T) {
 // `plan_role` block is a role the plan defines, named by its id. Every other block is the
 // document's prose and no part of the plan.
 func TestFromBlocksReadsTaskAndRoleBlocks(t *testing.T) {
+	t.Parallel()
 	p, err := FromBlocks("plan-md", planDocument, 3, []Block{
 		{ID: "intro", Type: "paragraph", Text: "Why the issue is split so."},
 		{ID: "d", Type: "plan_task", Attributes: map[string]string{
@@ -159,15 +160,6 @@ func TestFromBlocksReadsTaskAndRoleBlocks(t *testing.T) {
 		t.Fatalf("FromBlocks =\n%+v\nwant\n%+v", p, want)
 	}
 
-	// `merges` is read by its presence: only the word false says the task does not merge, so a
-	// bare attribute is never read as a task that keeps its work back.
-	for value, want := range map[string]bool{"false": false, "": true, "true": true} {
-		p, err := FromBlocks("plan-md", planDocument, 1, []Block{{ID: "a", Type: "plan_task", Attributes: map[string]string{"merges": value, "steps": "implementer"}}})
-		if err != nil || p.Tasks[0].Merges != want {
-			t.Fatalf("FromBlocks(merges=%q) = %+v, %v, want Merges %v", value, p.Tasks, err, want)
-		}
-	}
-
 	// The blocks FromBlocks cannot read at all: steps outside the grammar, a task or a role with
 	// no id, and one id on two blocks of the plan.
 	if _, err := FromBlocks("plan-md", planDocument, 1, []Block{{ID: "a", Type: "plan_task", Attributes: map[string]string{"steps": "implementer Reviewer"}}}); err == nil ||
@@ -187,6 +179,30 @@ func TestFromBlocksReadsTaskAndRoleBlocks(t *testing.T) {
 	// A document with no task block is read, as a plan with no task, which Validate refuses.
 	if p, err := FromBlocks("plan-md", planDocument, 1, []Block{{ID: "intro", Type: "paragraph", Text: "No task here."}}); err != nil || len(p.Tasks) != 0 {
 		t.Fatalf("FromBlocks(no task block) = %+v, %v, want a plan with no task and no error", p, err)
+	}
+}
+
+// A task block's `merges` is read as taskOf reads it, by its presence, and only the word false says
+// the task does not merge: "true" and a bare attribute merge, "false" does not, and a block that
+// leaves `merges` out does not.
+func TestTheBlockReadsMergesByItsValue(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		attrs map[string]string
+		want  bool
+	}{
+		{name: "true", attrs: map[string]string{"merges": "true"}, want: true},
+		{name: "false", attrs: map[string]string{"merges": "false"}, want: false},
+		{name: "absent", want: false},
+		{name: "bare", attrs: map[string]string{"merges": ""}, want: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := planOf(t, 1, Block{ID: "a", Type: TaskBlockType, Attributes: tc.attrs})
+			if len(p.Tasks) != 1 || p.Tasks[0].Merges != tc.want {
+				t.Fatalf("FromBlocks with attributes %v returned %+v; want one task with Merges=%v", tc.attrs, p.Tasks, tc.want)
+			}
+		})
 	}
 }
 
