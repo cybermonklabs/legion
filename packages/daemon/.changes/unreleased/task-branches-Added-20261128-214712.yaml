@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  The groundwork for the tasks of one plan to work at one time: each task records its own branch, `legion/<KEY>` for the first task of a generation to start and `legion/<KEY>.<slug>` for each other, and a task that does not hold `legion/<KEY>` queues a `task_branch` outbox row that makes its branch on GitHub from the work of the tasks it needs (at the default branch, at its one need's head, or at its first need with a merge of each other need), recording each need whose merge conflicted.
+  The worker frame `adopt-working-copy` takes an optional `branch` (contract entry `20261128211104` adoption-branch), and the shim makes a task's working copy as a jj workspace of the issue's clone, beside the issue's, and runs the step there; the task text names the working copy and branch of the step's task.
+  All of it stays unused while a plan has one task: `register_plan` still refuses a plan of several tasks, the one task keeps `legion/<KEY>` and the issue's working copy, and the daemon sends no `branch`.
+  Migration `20261128210914_task_copies` adds `plan_tasks.branch`, `plan_tasks.join_conflicts` and `plan_branches`, and adds `task_branch` to the outbox kinds; `docs/kubernetes.md` holds its way back.
+time: 2026-11-28T21:47:12Z
+custom:
+    Issue: task-branches
