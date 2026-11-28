@@ -10,6 +10,7 @@ import (
 	"golang.org/x/oauth2"
 	"golang.org/x/oauth2/google"
 
+	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp/gcptest"
@@ -56,10 +57,17 @@ func TestCheckSettingsKMSKeyName(t *testing.T) {
 	}
 	mismatched := gcptest.Settings()
 	mismatched.Fields["gcp_project"] = "999999999999"
+	// Beside an address that prints its answer, the refusal names both projects; settings no
+	// address answered (no Words) print neither (secretstore.Settings.Print).
+	mismatched.Words = func(text string) string { return text }
 	if err := gcp.CheckSettingsForTest(mismatched); err == nil {
 		t.Fatal("a gcp_project not matching secrets_prefix's project number was accepted")
 	} else if !strings.Contains(err.Error(), "999999999999") || !strings.Contains(err.Error(), gcptest.SettingsProject) {
 		t.Fatalf("error does not name both projects: %v", err)
+	}
+	mismatched.Words = nil
+	if err := gcp.CheckSettingsForTest(mismatched); err == nil || strings.Contains(err.Error(), "999999999999") || !strings.Contains(err.Error(), cipheraddr.WordsNotPrinted) {
+		t.Fatalf("with no address to print by, the refusal = %v; want it to name neither project", err)
 	}
 	badKey := gcptest.Settings()
 	badKey.Fields["kms_key_name"] = "bad"

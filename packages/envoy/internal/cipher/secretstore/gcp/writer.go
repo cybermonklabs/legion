@@ -64,17 +64,12 @@ type writerSettings struct {
 
 // settingsOf is s as the writer reads it, each field by its SettingsFields JSON name.
 func settingsOf(s secretstore.Settings) writerSettings {
-	return writerSettings{SecretsPrefix: s.Prefix, GCPProject: s.Fields["gcp_project"], KMSKeyName: s.Fields["kms_key_name"], answer: s.Words}
+	return writerSettings{SecretsPrefix: s.Prefix, GCPProject: s.Fields["gcp_project"], KMSKeyName: s.Fields["kms_key_name"], answer: s.Print}
 }
 
-// words is text, a field the broker's settings named, as the broker's address lets its answer
-// print; text itself where the settings say nothing of how.
-func (s writerSettings) words(text string) string {
-	if s.answer == nil {
-		return text
-	}
-	return s.answer(text)
-}
+// words is text, a field the broker's settings named, as a message prints it
+// (secretstore.Settings.Print).
+func (s writerSettings) words(text string) string { return s.answer(text) }
 
 // checkSettingsKMSKeyName refuses, before any GCP call, settings whose secrets_prefix is not a
 // Secret Manager prefix, whose gcp_project does not match the project number secrets_prefix

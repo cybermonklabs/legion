@@ -63,18 +63,13 @@ type writerSettings struct {
 func settingsOf(s secretstore.Settings) writerSettings {
 	return writerSettings{
 		SecretsPrefix: s.Prefix, KMSKeyARN: s.Fields["kms_key_arn"], AWSAccountID: s.Fields["aws_account_id"],
-		AWSRegion: s.Fields["aws_region"], answer: s.Words,
+		AWSRegion: s.Fields["aws_region"], answer: s.Print,
 	}
 }
 
-// words is text, a field the broker's settings named, as the broker's address lets its answer
-// print; text itself where the settings say nothing of how.
-func (s writerSettings) words(text string) string {
-	if s.answer == nil {
-		return text
-	}
-	return s.answer(text)
-}
+// words is text, a field the broker's settings named, as a message prints it
+// (secretstore.Settings.Print).
+func (s writerSettings) words(text string) string { return s.answer(text) }
 
 // checkSettingsKeyARN refuses, before any AWS call, settings whose aws_account_id or aws_region does
 // not match the account and region in kms_key_arn. The broker derives both from the key ARN the same

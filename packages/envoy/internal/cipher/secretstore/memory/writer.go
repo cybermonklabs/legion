@@ -85,23 +85,12 @@ func SwapHooks(h Hooks) (restore func()) {
 func (Backend) Kind() string { return "memory" }
 
 // Place is "file <path>", the memory secrets file the settings name, as their address lets it
-// print (shownFile), "" for none.
+// print (secretstore.Settings.Print), "" for none.
 func (Backend) Place(s secretstore.Settings) string {
 	if path := s.Fields[settingsFile]; path != "" {
-		return "file " + shownFile(s, path)
+		return "file " + s.Print(path)
 	}
 	return ""
-}
-
-// shownFile is path, a field of the broker's settings, as a message prints it: what the broker's
-// address lets its answer print (Settings.Words), since whoever answers at an address that is not
-// clean can repeat its credential in any field. Settings no address answered (no Words) print it
-// as not printed.
-func shownFile(s secretstore.Settings, path string) string {
-	if s.Words == nil {
-		return "(the file the broker's settings name, not printed)"
-	}
-	return s.Words(path)
 }
 
 // HelpRows is none: the memory store reads no environment variable of the CLI's.
@@ -117,7 +106,7 @@ const settingsFile = "memory_secrets_file"
 // OpenWriter opens the writer over the file the broker's settings name (memory_secrets_file). On a
 // system without a file lock between processes it refuses before any write (fileLockMissing). The
 // writer reads and writes the file at its path, and every line and error it makes names the file
-// as shownFile prints it.
+// as secretstore.Settings.Print prints it.
 func (Backend) OpenWriter(_ context.Context, s secretstore.Settings, _ secretstore.WriterOptions) (secretstore.Writer, error) {
 	if err := fileLockMissing(); err != nil {
 		return nil, err
@@ -126,7 +115,7 @@ func (Backend) OpenWriter(_ context.Context, s secretstore.Settings, _ secretsto
 	if path == "" {
 		return nil, errors.New("the broker's settings name no memory_secrets_file, so there is no memory store to write")
 	}
-	store, err := openShown(path, shownFile(s, path))
+	store, err := openShown(path, s.Print(path))
 	if err != nil {
 		return nil, err
 	}

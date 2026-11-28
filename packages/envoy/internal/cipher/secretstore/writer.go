@@ -5,6 +5,8 @@ import (
 	"errors"
 	"os/exec"
 	"time"
+
+	"github.com/sjawhar/envoy/cipheraddr"
 )
 
 // SignIn is how a store's writer signed in, as the agent-secrets CLI says it.
@@ -170,6 +172,17 @@ type Settings struct {
 	Store, Prefix string
 	Fields        map[string]string
 	Words         func(string) string
+}
+
+// Print is text, a field of these settings or text quoting one, as a message prints it (Words).
+// Settings no address answered carry no Words, and print none of it
+// (cipheraddr.WordsNotPrinted), as the CLI prints settings no client read: every store prints a
+// field through this one rule.
+func (s Settings) Print(text string) string {
+	if s.Words == nil {
+		return cipheraddr.WordsNotPrinted
+	}
+	return s.Words(text)
 }
 
 // WriterOptions are what the CLI hands every writer it opens.
