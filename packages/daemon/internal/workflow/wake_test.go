@@ -161,7 +161,13 @@ func wakeStarts(t *testing.T, pool *pgxpool.Pool) []wakeStart {
 // wakeResumes is every pod_resumes row of LEGION-208, oldest first, as (role, kind) pairs.
 func wakeResumes(t *testing.T, pool *pgxpool.Pool) [][2]string {
 	t.Helper()
-	rows, err := pool.Query(context.Background(), `select role, kind from pod_resumes where issue = 'LEGION-208' order by id`)
+	return podResumesOf(t, pool, "LEGION-208")
+}
+
+// podResumesOf is every pod_resumes row of issue, oldest first, as (role, kind) pairs.
+func podResumesOf(t *testing.T, pool *pgxpool.Pool, issue string) [][2]string {
+	t.Helper()
+	rows, err := pool.Query(context.Background(), `select role, kind from pod_resumes where issue = $1 order by id`, issue)
 	if err != nil {
 		t.Fatalf("read the pod resumes: %v", err)
 	}
@@ -691,10 +697,11 @@ func TestSilentPhaseWorkerOfAnIssueWaitingOnAnotherGetsNoBackstopWakeUnderADay(t
 }
 
 // R5: an architect gets no backstop. OpenPhaseRole is the one statement of "the worker of the
-// open phase" — which role a release arms a backstop for, which role a CI settlement wakes, and
+// open phase" — which role a release arms a backstop for, which worker a CI settlement wakes, and
 // which live claim has a phase reminder armed in it — and it answers none for a phase the
 // architect works and none for a phase no role works. Admitted and accepting are the two the
-// architect works (phase.RoleFor).
+// architect works (phase.RoleFor); a settlement of an issue in accepting wakes the architect that
+// owns its acceptance (TestAnAcceptingIssuesSettlementWakesTheReleasedArchitectThatOwnsIt).
 func TestAnArchitectGetsNoBackstop(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -922,7 +929,8 @@ func TestAWakeOfARoleThePauseStoppedLastIsToldThePauseStoppedIt(t *testing.T) {
 // message of the settlement that woke it, and a release takes one resume whatever else reaches it
 // — so the record names the cause that brought the pod back, `checks`, rather than describing the
 // daemon's own settlement to the worker as a message somebody published to its topic. The
-// architect is told as before, since no settlement wakes it.
+// architect is told as before: a settlement wakes an architect only where the issue stands in
+// accepting (TestAnAcceptingIssuesSettlementWakesTheReleasedArchitectThatOwnsIt).
 func TestASettlementTellsTheRoleItWokeNoMessageOfItself(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -964,6 +972,187 @@ func TestASettlementTellsTheRoleItWokeNoMessageOfItself(t *testing.T) {
 			oneWake(t, rig.pool, tc.woken, pods.WakeChecks, "head1", "build")
 		})
 	}
+}
+
+// The tree of the accepting tests: the rig's root LEGION-208 and a child of it, at a generation
+// of its own and with a pull request of its own, so a wake at the wrong issue or the wrong
+// generation shows.
+const (
+	acceptingChild           = "LEGION-209"
+	acceptingChildGeneration = 3
+)
+
+// setAccepting moves issue to accepting, with the status that phase has, as the reviewer's
+// approval leaves it.
+func setAccepting(t *testing.T, pool *pgxpool.Pool, issue string) {
+	t.Helper()
+	if _, err := pool.Exec(context.Background(), `update issues set phase = $2, status = $3 where key = $1`,
+		issue, string(phase.Accepting), PhaseStatus(phase.Accepting)); err != nil {
+		t.Fatalf("move %s to accepting: %v", issue, err)
+	}
+}
+
+// seedWakeAcceptingChild records acceptingChild under the rig's root, standing in accepting at
+// acceptingChildGeneration, with its pull request sjawhar/legion#43 open at child1.
+func seedWakeAcceptingChild(t *testing.T, pool *pgxpool.Pool) {
+	t.Helper()
+	seedIssue(t, pool, record.Issue{Key: acceptingChild, Parent: new("LEGION-208"), Repo: "sjawhar/legion", DefaultBranch: "main",
+		GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "child", Phase: phase.Accepting,
+		Generation: acceptingChildGeneration, Status: PhaseStatus(phase.Accepting), Rank: "V", LastDispatchSeq: 1})
+	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: acceptingChild, Repo: "sjawhar/legion",
+		Number: 43, Branch: "legion/" + acceptingChild, HeadSHA: "child1", Failing: []string{}})
+}
+
+// seedReleasedChildArchitect records acceptingChild's own architect claim as an idle release
+// leaves it. It serves no run (serving_generation 0), as a child's own architect does: the
+// daemon launches it with no task (childArchitectStart) and tells it its catch-up and its notices
+// as notices, so it confirms no task of a run whose generation the claim would record.
+func seedReleasedChildArchitect(t *testing.T, pool *pgxpool.Pool) {
+	t.Helper()
+	token, err := claim.NewToken(wakeProjectToken(t), acceptingChild, claim.RoleArchitect)
+	if err != nil {
+		t.Fatalf("derive the architect token of %s: %v", acceptingChild, err)
+	}
+	if _, err := pool.Exec(context.Background(), `insert into claims (token, project, tree, issue, role, generation,
+		session, session_file, state, suspended_by, serving_generation, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+		values ($1, $2, 'LEGION-208', $3, 'architect', 1, 'session-sub-architect', '', 'suspended', 'released', 0, 0, 0, 0, 0)`,
+		string(token), wakeProjectToken(t), acceptingChild); err != nil {
+		t.Fatalf("seed the released architect of %s: %v", acceptingChild, err)
+	}
+}
+
+// No phase worker holds accepting: the issue waits on the acceptance of the architect that owns
+// it (owningArchitect), its own architect while that claim holds its role, else the nearest one
+// above it whose claim does, else the tree root's. So a CI settlement of the head of its pull
+// request, green or red, wakes that architect where its claim is released, at the generation of
+// the owner's own issue, and the wake's task names what the settlement came to, the pull request
+// and the acceptance the architect owes. The woken architect is told no role message of it
+// (tellChecks): the outbox ends one to a released role undelivered (outbox.roleMessage), which is
+// how INFRA-5570 waited in accepting on 2026-11-28 from 21:22Z, its checks green at 22:07Z, until
+// another agent woke its released sub-architect at 23:05Z.
+//
+// Each owner is its own row: the root's own acceptance; a child's acceptance owned by its own
+// released architect, whose claim serves no run (seedReleasedChildArchitect), so a wake gated on
+// the generation a claim serves wakes it never; and a child with no architect of its own, owned by
+// the root's architect at the root's generation, not the child's.
+//
+// Negative control: at main 89873dee, where wakeOnSettlement wakes only OpenPhaseRole's worker,
+// every row fails on its first check: the settlement queues no start row at all.
+func TestAnAcceptingIssuesSettlementWakesTheReleasedArchitectThatOwnsIt(t *testing.T) {
+	t.Parallel()
+	for _, owner := range []struct {
+		name string
+		seed func(t *testing.T, pool *pgxpool.Pool)
+		// issue is the issue in accepting, and pr and head its pull request and the head that
+		// settles.
+		issue string
+		pr    int
+		head  string
+		// woken is the issue whose architect the settlement wakes, at generation.
+		woken      string
+		generation uint64
+	}{
+		{name: "the root's own acceptance", seed: func(t *testing.T, pool *pgxpool.Pool) { setAccepting(t, pool, "LEGION-208") },
+			issue: "LEGION-208", pr: 42, head: "head1", woken: "LEGION-208", generation: wakeIssueGeneration},
+		{name: "a child's acceptance, owned by its own released architect", seed: func(t *testing.T, pool *pgxpool.Pool) {
+			seedWakeAcceptingChild(t, pool)
+			seedReleasedChildArchitect(t, pool)
+		}, issue: acceptingChild, pr: 43, head: "child1", woken: acceptingChild, generation: acceptingChildGeneration},
+		{name: "a child's acceptance with no architect of its own, owned by the root's", seed: seedWakeAcceptingChild,
+			issue: acceptingChild, pr: 43, head: "child1", woken: "LEGION-208", generation: wakeIssueGeneration},
+	} {
+		for _, verdict := range []struct {
+			name    string
+			failing []string
+			says    string
+		}{
+			{name: "green", says: "passed every check"},
+			{name: "red", failing: []string{"build"}, says: "failed build"},
+		} {
+			t.Run(owner.name+", "+verdict.name, func(t *testing.T) {
+				t.Parallel()
+				rig := newWakeRig(t)
+				owner.seed(t, rig.pool)
+				fact := settlement(owner.head, verdict.failing...)
+				fact.Number = owner.pr
+				rig.apply("settled", fact)
+
+				if all := wakeStarts(t, rig.pool); len(all) != 1 {
+					t.Fatalf("supervise start rows = %+v, want the one wake of %s's architect", all, owner.woken)
+				}
+				starts := superviseRowsOf(t, rig.pool, owner.woken, "start")
+				if len(starts) != 1 {
+					t.Fatalf("start rows of %s = %+v, want the one wake of its architect", owner.woken, starts)
+				}
+				start := starts[0]
+				if start.Role != claim.RoleArchitect || start.WakeKind != pods.WakeChecks || start.Generation != owner.generation {
+					t.Fatalf("the wake starts %s of %s at generation %d with kind %q, want the architect at generation %d with kind %q",
+						start.Role, owner.woken, start.Generation, start.WakeKind, owner.generation, pods.WakeChecks)
+				}
+				for _, name := range []string{owner.head, verdict.says, fmt.Sprintf("pull request #%d of %s", owner.pr, owner.issue),
+					"sign_off or request_backward_move"} {
+					if !strings.Contains(start.Task, name) {
+						t.Fatalf("the woken architect's task = %q, want it to name %q", start.Task, name)
+					}
+				}
+				if resumes := podResumesOf(t, rig.pool, owner.woken); !slices.Equal(resumes, [][2]string{{string(claim.RoleArchitect), pods.WakeChecks}}) {
+					t.Fatalf("pod resumes of %s = %v, want the one checks wake of its architect", owner.woken, resumes)
+				}
+				architect, err := claim.NewToken(wakeProjectToken(t), owner.woken, claim.RoleArchitect)
+				if err != nil {
+					t.Fatalf("derive the architect token of %s: %v", owner.woken, err)
+				}
+				if told := roleMessageTokens(t, rig.pool); slices.Contains(told, string(architect)) {
+					t.Fatalf("role messages = %v, want none to %s: the settlement woke it, and its wake task names the settlement", told, architect)
+				}
+			})
+		}
+	}
+}
+
+// A settlement wakes the architect of an issue in accepting only where it is the settlement checks
+// applies for the pull request's head (wakeOnSettlement): one of a head the pull request has left
+// wakes nobody. The settlement of the head it stands at then wakes the architect, so the row can
+// see a wake.
+func TestASettlementOfAnOldHeadWakesNoAcceptingArchitect(t *testing.T) {
+	t.Parallel()
+	rig := newWakeRig(t)
+	rig.apply("pushed", latePush("head1", "head2", "legion-implementer[bot]"))
+	rig.apply("moved", lateSync("head2", wakeAt))
+	if pr := latePullRequest(t, rig.pool); pr.HeadSHA != "head2" {
+		t.Fatalf("after the push the pull request is at %s, want head2", pr.HeadSHA)
+	}
+	setAccepting(t, rig.pool, "LEGION-208")
+
+	rig.apply("late-settled", settlement("head1"))
+	if starts := wakeStarts(t, rig.pool); len(starts) != 0 {
+		t.Fatalf("supervise start rows after a settlement of the old head = %+v, want none", starts)
+	}
+	if resumes := wakeResumes(t, rig.pool); len(resumes) != 0 {
+		t.Fatalf("pod resumes after a settlement of the old head = %v, want none", resumes)
+	}
+
+	rig.apply("settled", settlement("head2"))
+	oneWake(t, rig.pool, claim.RoleArchitect, pods.WakeChecks, "head2", "passed every check")
+}
+
+// One head of an issue in accepting settles again as its checks finish, and a settlement can be
+// delivered twice: the released architect is woken once. The redelivery applies nothing, and the
+// later settlement, which turns the head red and is applied, finds the architect's start already
+// queued (wakeReleased). This holds the wake once while it is queued; it does not run the launch.
+func TestADuplicateSettlementWakesTheAcceptingArchitectOnce(t *testing.T) {
+	t.Parallel()
+	rig := newWakeRig(t)
+	setAccepting(t, rig.pool, "LEGION-208")
+	rig.apply("settled", settlement("head1"))
+	oneWake(t, rig.pool, claim.RoleArchitect, pods.WakeChecks, "head1", "passed every check")
+	rig.apply("settled-redelivered", settlement("head1"))
+	oneWake(t, rig.pool, claim.RoleArchitect, pods.WakeChecks, "head1", "passed every check")
+	rig.apply("settled-again", laterSettlement("head1", 2, "build"))
+	if pr := latePullRequest(t, rig.pool); !slices.Equal(pr.Failing, []string{"build"}) {
+		t.Fatalf("after the later settlement the pull request fails %v, want [build]: the later settlement must apply", pr.Failing)
+	}
+	oneWake(t, rig.pool, claim.RoleArchitect, pods.WakeChecks, "head1", "passed every check")
 }
 
 // setWakeIssuePhase moves the rig's issue to the phase whose worker the settlement wakes.
