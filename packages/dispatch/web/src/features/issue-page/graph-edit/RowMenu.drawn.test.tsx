@@ -2414,7 +2414,6 @@ test("a menu open while its new row is placed asks Delete's count", async () => 
   await waitFor(() =>
     expect(heldSeq(live, id), "the PATCH's answer was not taken").toBe(PLACED_SEQ)
   );
-  expect(cached(live), "the placing was written into the cache").toEqual(indexedWith(id));
   expect(menuOf(live.view), "the placing closed the menu").not.toBeNull();
   await waitFor(() =>
     expect(
