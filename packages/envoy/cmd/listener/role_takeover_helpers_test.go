@@ -5,9 +5,9 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -74,9 +74,7 @@ func releaseRoleThrough(t testing.TB, handler http.Handler, registry *store.Regi
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("%s releases %s: status %d %s; want 200", sessionID, role, recorder.Code, recorder.Body.String())
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	claim, err := registry.RoleClaim(ctx, role)
+	claim, err := registry.RoleClaim(testwait.Context(t), role)
 	if err != nil {
 		t.Fatalf("read role %s's claim after %s released it: %v", role, sessionID, err)
 	}
@@ -97,9 +95,7 @@ type storedEnvelope struct {
 // its envelope. A read that fails, and a message no envelope decodes, fail t.
 func storedEnvelopes(t testing.TB, client *bus.Client, subject string) []storedEnvelope {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
-	messages, err := readStored(ctx, client, subject)
+	messages, err := readStored(testwait.Context(t), client, subject)
 	if err != nil {
 		t.Fatalf("read what the stream holds on %s: %v", subject, err)
 	}
@@ -463,16 +459,22 @@ func (h *heardFrames) requireIssuedAt(t *testing.T, who string, frame markedFram
 	}
 }
 
-// awaitMarks waits up to within for the session to have received a frame of each of frames, by
-// its mark, and reports whether it did.
-func (h *heardFrames) awaitMarks(within time.Duration, frames ...markedFrame) bool {
-	return testwait.Holds(within, 20*time.Millisecond, func() bool {
+// awaitEachMark waits until the session has received a frame of each of frames, by its mark, with
+// the test binary's deadline as its only bound (testwait.Until); its failure names what it waited
+// for (what), the frames it still missed and the start of every frame it received.
+func (h *heardFrames) awaitEachMark(t testing.TB, what string, frames ...markedFrame) {
+	t.Helper()
+	testwait.Until(t, what, func() (string, bool) {
+		var missing []string
 		for _, frame := range frames {
 			if h.countMark(frame.mark) == 0 {
-				return false
+				missing = append(missing, frame.String())
 			}
 		}
-		return true
+		if len(missing) == 0 {
+			return "", true
+		}
+		return fmt.Sprintf("missing %v; received %v", missing, h.allMarks()), false
 	})
 }
 
@@ -501,7 +503,10 @@ func (h *heardFrames) all() []string {
 }
 
 // await waits up to within for the session to have received a frame of each of eventIDs, and
-// reports whether it did.
+// reports whether it did. It is the old form, whose bound is its caller's, kept for its callers in
+// role_claim_copy_behind_test.go and role_handoff_copy_behind_test.go, which another issue's change
+// owns; awaitEach is the form with no bound of its own, and the change that moves the last of those
+// callers to it deletes this one.
 func (h *heardFrames) await(within time.Duration, eventIDs ...string) bool {
 	return testwait.Holds(within, 20*time.Millisecond, func() bool {
 		for _, eventID := range eventIDs {
@@ -510,6 +515,25 @@ func (h *heardFrames) await(within time.Duration, eventIDs ...string) bool {
 			}
 		}
 		return true
+	})
+}
+
+// awaitEach waits until the session has received a frame of each of eventIDs, with the test
+// binary's deadline as its only bound (testwait.Until); its failure names what it waited for
+// (what), the events it still missed and every event it received.
+func (h *heardFrames) awaitEach(t testing.TB, what string, eventIDs ...string) {
+	t.Helper()
+	testwait.Until(t, what, func() (string, bool) {
+		var missing []string
+		for _, eventID := range eventIDs {
+			if h.count(eventID) == 0 {
+				missing = append(missing, eventID)
+			}
+		}
+		if len(missing) == 0 {
+			return "", true
+		}
+		return fmt.Sprintf("missing %v; received %v", missing, h.all()), false
 	})
 }
 
@@ -557,7 +581,7 @@ func hearMarks(t testing.TB, url, sessionID string) *heardFrames {
 	t.Cleanup(func() {
 		silent.Store(true)
 		if err := conn.Drain(); err == nil {
-			testwait.Holds(5*time.Second, testwait.Poll, conn.IsClosed)
+			testwait.Eventually(t, "the connection of "+sessionID+"'s process to close once drained", conn.IsClosed)
 		}
 	})
 	return heard
@@ -583,9 +607,7 @@ func (rig *relayRig) storeFrames(t *testing.T, sessionID string, frames []marked
 // and how many it holds in all.
 func keptMarks(t testing.TB, client *bus.Client, role, mark string) (int, int) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
-	messages, err := readStored(ctx, client, bus.KeptRoleSubject(role))
+	messages, err := readStored(testwait.Context(t), client, bus.KeptRoleSubject(role))
 	if err != nil {
 		t.Fatalf("read role %s's kept lane: %v", role, err)
 	}

@@ -35,7 +35,6 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -49,6 +48,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -85,10 +85,11 @@ const (
 )
 
 // sweepRouteRoleKV is the role bucket's legacy handle with every Get and Delete counted, per key
-// and in total, and each delayed by sweepRouteCallDelay. It is how these cases read what a
-// request cost the bucket: the delay is what turns the old sweep's cost into the route's 503, and
-// the counts say exactly which keys the request touched, so a sweep that read another session's
-// claim is a failure here rather than a slow route.
+// and in total, and each delayed by sweepRouteCallDelay, the latency of a stand-in that answers
+// late on purpose (testwait.Pause). It is how these cases read what a request cost the bucket:
+// the delay is what turns the old sweep's cost into the route's 503, and the counts say exactly
+// which keys the request touched, so a sweep that read another session's claim is a failure here
+// rather than a slow route.
 //
 // The counters are the only state a call writes and they are guarded, because the calls run on
 // the goroutines bus.Bounded makes while the test reads the counts on its own, which -race would
@@ -108,7 +109,7 @@ func (kv *sweepRouteRoleKV) Get(key string) (natsgo.KeyValueEntry, error) {
 	kv.gets[key]++
 	kv.getTotal++
 	kv.mu.Unlock()
-	time.Sleep(sweepRouteCallDelay)
+	testwait.Pause(sweepRouteCallDelay)
 	return kv.KeyValue.Get(key)
 }
 
@@ -117,7 +118,7 @@ func (kv *sweepRouteRoleKV) Delete(key string, opts ...natsgo.DeleteOpt) error {
 	kv.deletes[key]++
 	kv.deleteTotal++
 	kv.mu.Unlock()
-	time.Sleep(sweepRouteCallDelay)
+	testwait.Pause(sweepRouteCallDelay)
 	return kv.KeyValue.Delete(key, opts...)
 }
 
@@ -152,7 +153,8 @@ func delayRoleBucketCalls(t *testing.T, registry *store.Registry) *sweepRouteRol
 // putSweepRouteRoleClaim stores role's claim naming holder, and instance as the process holding it
 // (none where instance is empty), as a claim POST /v1/roles/set wrote reads from the bucket. It
 // returns its error rather than failing the test, because the pool below calls it from goroutines
-// of its own.
+// of its own. Its ClaimedAt is read from the wall clock, the clock the registry these cases open
+// stamps and weighs a claim by (store.Open's default: setupSessionsTest gives it none).
 func putSweepRouteRoleClaim(kv natsgo.KeyValue, role, holder, instance string) error {
 	value, err := json.Marshal(store.RoleClaim{HolderSessionID: holder, ClaimedAt: time.Now().UnixMilli(), ClientInstanceID: instance})
 	if err != nil {
@@ -274,12 +276,10 @@ func TestBothDeregistrationRoutesAnswerInsideTheRouteBudgetOverARoleBucketOfFive
 
 	roleKV := registryRoleKV(t, registry)
 	for _, testCase := range cases {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		claim := store.RoleClaimRequest{SessionID: testCase.sessionID, MachineID: "test-machine", ClientInstanceID: holdingProcess, Role: testCase.onRecordRole}
-		if _, err := registry.SetRoleWithPrevious(ctx, claim); err != nil {
+		if _, err := registry.SetRoleWithPrevious(testwait.Context(t), claim); err != nil {
 			t.Fatalf("claim %s for %s: %v", testCase.onRecordRole, testCase.sessionID, err)
 		}
-		cancel()
 		// The view-only claim is written straight to the bucket, so the session's interest record
 		// never names this role and the pass over that record cannot release it: the claim view is
 		// the only place the deregistration can learn the session holds it.
@@ -287,13 +287,15 @@ func TestBothDeregistrationRoutesAnswerInsideTheRouteBudgetOverARoleBucketOfFive
 			t.Fatalf("seed %s's claim on %s: %v", testCase.sessionID, testCase.viewOnlyRole, err)
 		}
 	}
+	// The clock readings of the seeding and of the view's fill are for the log lines alone: no
+	// verdict reads them.
 	seedingStarted := time.Now()
 	seedOtherSessionsRoleClaims(t, roleKV, sweepRouteOtherClaims)
 	t.Logf("seeded %d claims held by other sessions in %s", sweepRouteOtherClaims, time.Since(seedingStarted))
 
 	wantClaims := sweepRouteOtherClaims + sweepRouteClaimsHeld*len(cases)
 	viewStarted := time.Now()
-	waitFor(t, "the role claim view to name every claim in the bucket", func() bool {
+	testwait.Eventually(t, "the role claim view to name every claim in the bucket", func() bool {
 		held, err := registry.RolesBySession()
 		if err != nil {
 			return false
@@ -315,12 +317,16 @@ func TestBothDeregistrationRoutesAnswerInsideTheRouteBudgetOverARoleBucketOfFive
 	t.Logf("the role claim view names all %d claims, %d of them held by a session under test, %s after the seeding finished",
 		wantClaims, sweepRouteClaimsHeld*len(cases), time.Since(viewStarted))
 
+	// Not parallel: each case installs a counting handle over the one role bucket both use
+	// (delayRoleBucketCalls), so each counts only its own request's calls.
 	for _, testCase := range cases {
 		t.Run(testCase.name, func(t *testing.T) {
 			handle := delayRoleBucketCalls(t, registry)
 
 			recorder := httptest.NewRecorder()
 			request := httptest.NewRequest(testCase.method, testCase.path, strings.NewReader(testCase.body))
+			// The elapsed time is the verdict below on the route's production budget
+			// (sendRequestBudget), dispatch://INFRA-985's to move, kept as it is.
 			started := time.Now()
 			mux.ServeHTTP(recorder, request)
 			elapsed := time.Since(started)
@@ -437,13 +443,15 @@ func TestADeregistrationOnARoleClaimViewThatCannotBeServedCostsOneScanAndNotARea
 	if err := putSweepRouteRoleClaim(roleKV, scanOnlyRole, sessionID, ""); err != nil {
 		t.Fatalf("seed %s's claim on %s: %v", sessionID, scanOnlyRole, err)
 	}
+	// The clock readings of the seeding and of the view's fill are for the log lines alone: no
+	// verdict reads them.
 	seedingStarted := time.Now()
 	seedOtherSessionsRoleClaims(t, roleKV, sweepRouteDegradedOtherClaims)
 	t.Logf("seeded %d claims held by other sessions in %s", sweepRouteDegradedOtherClaims, time.Since(seedingStarted))
 
 	wantClaims := sweepRouteDegradedOtherClaims + sweepRouteClaimsHeld
 	viewStarted := time.Now()
-	waitFor(t, "the role claim view to name every claim in the bucket", func() bool {
+	testwait.Eventually(t, "the role claim view to name every claim in the bucket", func() bool {
 		held, err := registry.RolesBySession()
 		if err != nil {
 			return false
@@ -473,6 +481,7 @@ func TestADeregistrationOnARoleClaimViewThatCannotBeServedCostsOneScanAndNotARea
 	handle := delayRoleBucketCalls(t, registry)
 	recorder := httptest.NewRecorder()
 	request := httptest.NewRequest(http.MethodDelete, "/v1/interests/"+sessionID, nil)
+	// The request's elapsed time is read for the log line alone (see below).
 	started := time.Now()
 	mux.ServeHTTP(recorder, request)
 	elapsed := time.Since(started)

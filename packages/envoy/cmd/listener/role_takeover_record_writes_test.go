@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -29,9 +28,7 @@ func TestATakeoverRecordThatNothingMovesIsWrittenOncePerRefresh(t *testing.T) {
 	rig.claim(rig.mux, b, role)
 	crashAwaitEvents(t, next, first, nil, "the new holder, from the claim's own pass")
 	rig.idle(rig.cfg(), role)
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-	defer cancel()
-	records, err := rig.harness.client.TakeoverRecords(ctx, role)
+	records, err := rig.harness.client.TakeoverRecords(rig.ctx, role)
 	if err != nil || len(records) != 1 {
 		t.Fatalf("the takeover records of %s: %d, %v; want one", role, len(records), err)
 	}
@@ -46,7 +43,7 @@ func TestATakeoverRecordThatNothingMovesIsWrittenOncePerRefresh(t *testing.T) {
 	listeners := []listenerDeliveryHandlerConfig{rig.cfg(), rig.anotherListener()}
 	pass := func(cfg listenerDeliveryHandlerConfig) {
 		t.Helper()
-		stored, _, err := runTakeoverPass(ctx, cfg, latest)
+		stored, _, err := runTakeoverPass(rig.ctx, cfg, latest)
 		if err != nil {
 			t.Fatalf("a pass of %s's record: %v", role, err)
 		}

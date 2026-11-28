@@ -77,6 +77,8 @@ func TestTheTakeoverWarningForgetsRolesItHasNotWarnedOfLately(t *testing.T) {
 	// Not parallel: it writes and asserts on entries of the package variable
 	// takeoverUnrecordedWarnings (warn-old, warn-recent, warn-now).
 	w := &takeoverUnrecordedWarnings
+	// Each line's moment is read from the wall clock, the clock warnTakeoverUnrecorded reads its
+	// own now from and judges a line's age by (time.Now), so the two ages are the ones it weighs.
 	w.mu.Lock()
 	w.last["warn-old"], w.held["warn-old"] = time.Now().Add(-takeoverWarningForget-time.Second), 3
 	w.last["warn-recent"], w.held["warn-recent"] = time.Now().Add(-time.Minute), 2
