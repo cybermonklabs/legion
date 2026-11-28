@@ -47,8 +47,8 @@ const stepHead = "0123456789abcdef0123456789abcdef01234567"
 // route's grant carries (the step's worker), or fallback where the row names no agent of its own
 // (record.NamesItsAgent): a completion from any other claim of the role is refused,
 // HANDOFF_NOT_THE_STEPS_WORKER, or HANDOFF_NOT_CURRENT_PHASE where it is of an entry that claim
-// served on a step the task has left (intake.AnotherAgentsStep). The row now is the role's row with
-// the highest entry (record.PhaseRowOf), since a role that stands at two steps keeps a row for
+// served on a step the task has left (intake's anotherAgentsStep). The row now is the role's row
+// with the highest entry (record.PhaseRowOf), since a role that stands at two steps keeps a row for
 // each. It is record.WorkerClaim's rule, with fallback in place of the role's own token.
 func workerOr(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role, fallback claim.Token) claim.Token {
 	t.Helper()

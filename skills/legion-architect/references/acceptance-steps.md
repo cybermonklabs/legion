@@ -15,7 +15,7 @@ The controller lifts a hold by deleting its line; send it no message about a hol
 ## Two steps of one role
 
 `dispatch handoff-read --issue <issue> --phase test` reads the newest tester handoff, and `--version <n>` an earlier step's: read the handoff of each tester step before yours.
-No reviewer step approved the commits of an implementer step between that step and your acceptance, as in `implementer:a reviewer implementer:a acceptance:owner`.
+No reviewer step approved the commits of an implementer step that stands after the task's last reviewer step and before your acceptance, as step 3 of `implementer:a reviewer implementer:a acceptance:owner` does.
 
 ## The last round's close
 

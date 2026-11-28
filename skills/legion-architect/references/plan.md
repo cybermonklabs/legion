@@ -35,10 +35,12 @@ writes it for them. For each step, a fresh agent or the agent of an earlier step
 
 Name the steps in `steps` in the order they run.
 A step names one of Legion's roles in the table below, or a role this deployment defines: your `Legion addressing` line lists both ("The roles of this deployment"), each with the type of its step.
-A `planner` step may stand at any place. The task's first `implementer` step stands before each `tester`, `reviewer` and `acceptance:owner` step, and a later one may follow them, as in `implementer:a reviewer implementer:a`: a plan with no `implementer` step before one of them is refused with a reason that ends `This release of Legion does not carry it out yet.`
+A `planner` step may stand at any place.
+The first `implementer` step stands before each `tester`, `reviewer` and `acceptance:owner` step, which read the pull request it opens: a plan with none before one of them is refused with a reason that ends `This release of Legion does not carry it out yet.`
+A later one may follow them, as in `implementer:a reviewer implementer:a`.
 A role this deployment defines runs where its step stands, at the phase `step`, and reports pass or fail.
 It reads no pull request, so it may stand at any place too.
-A role of the type implementation is the one exception: it stands before the task's first `implementer` step.
+A role of the type implementation is the one exception: it stands before every `implementer` step.
 The table lists Legion's steps in the default steps' order:
 
 | Step | Type | Phase | What leaving it out means |
@@ -93,4 +95,4 @@ Plan no code for the root, and create no child only to give it a commit.
 
 `dispatch steps --issue <KEY>` lists each run of each step of an issue and how it ended.
 `dispatch plans --project <KEY>` lists each finished issue of a project with its plan and how that plan went.
-Read it before you choose the steps of an issue like one that finished.
+Read it before you plan an issue like one that finished.

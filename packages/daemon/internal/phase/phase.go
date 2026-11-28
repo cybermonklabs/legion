@@ -163,7 +163,7 @@ var movePairs = buildMovePairs()
 // every line's steps. A role may stand at two steps of one task, so a task's line can hold one of
 // these phases two times and move back from the later to the earlier; retro and merging stand
 // once each, at the end, so neither can.
-var stepPhases = []Phase{Planning, Implementing, Testing, Reviewing, Accepting}
+var stepPhases = slices.DeleteFunc(slices.Clone(Order), func(p Phase) bool { return p == Retro || p == Merging })
 
 // movePairSet is movePairs keyed for the lookups ParsePair and IsMovePair make.
 var movePairSet = buildMovePairSet()

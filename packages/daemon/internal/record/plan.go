@@ -170,7 +170,7 @@ func (p TaskPlace) Rank() int {
 // NearestPlace is the place of places, in line order, nearest at: the latest at or before at
 // (Rank), else the first after it; ok false where places is empty. A role can stand at two places
 // of a task, and the one a reader with no run to go by means is the one the task stands at or left
-// last, or, before the first, the first: where a role's row is read and written (RolePlace) and
+// last, or, before the first, the first: where a role's row is read and written (rolePlace) and
 // which acceptance the task stands at (workflow's acceptedRoleOn).
 func NearestPlace(places []TaskPlace, at TaskPlace) (TaskPlace, bool) {
 	if len(places) == 0 {

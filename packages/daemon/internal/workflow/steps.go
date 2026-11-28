@@ -352,13 +352,17 @@ func (e *Engine) upgradedStart(ctx context.Context, tx pgx.Tx, issue record.Issu
 		agent, err := e.startAgent(ctx, tx, issue, at)
 		return agent, time.Time{}, err
 	}
-	row, err := e.phaseRow(ctx, tx, issue, worker)
+	w, err := e.walk(ctx, tx, issue)
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	row, err := e.phaseRowOn(ctx, tx, issue, w, worker)
 	if err != nil {
 		return "", time.Time{}, err
 	}
 	if at == phase.Merging {
 		// The retro's completion is recorded on the row of the role that works the retro.
-		retro, err := e.phaseRow(ctx, tx, issue, phase.RoleFor(phase.Retro))
+		retro, err := e.phaseRowOn(ctx, tx, issue, w, phase.RoleFor(phase.Retro))
 		if err != nil {
 			return "", time.Time{}, err
 		}
@@ -366,7 +370,7 @@ func (e *Engine) upgradedStart(ctx context.Context, tx pgx.Tx, issue record.Issu
 			return "", time.Time{}, nil
 		}
 	}
-	agent, err := e.placeToken(ctx, tx, issue, at, worker)
+	agent, _, _, err := e.walkToken(issue, w, at, worker)
 	return agent, row.EntryRaisedAt.UTC(), err
 }
 
@@ -402,7 +406,7 @@ func (e *Engine) placeToken(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 // walkToken is the claim token of the agent of the work issue stands in at, read on w, issue's
 // walk (stepToken), and role's own token where w holds no place for at; and place, the place w's
 // task holds while issue stands in at (Walk.placeIn), with held false where w holds none. It is the
-// one rule of that token, which placeToken and stepReach read.
+// one rule of that token, which placeToken, upgradedStart and stepReach read.
 func (e *Engine) walkToken(issue record.Issue, w Walk, at phase.Phase, role claim.Role) (token claim.Token, place record.TaskPlace, held bool, err error) {
 	place, held = w.placeIn(at)
 	if !held {

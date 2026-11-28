@@ -537,6 +537,7 @@ func TestAMoveBackToAPhaseThatRunsTwiceReachesTheNearest(t *testing.T) {
 // of that move (record's validateOutboxPayload), the fact's transaction rolled back whole, the
 // task stayed at step 3, and the route answered 500 FACT_APPLY_FAILED on every retry.
 func TestAMoveBackBetweenTwoStepsOfOnePhaseFiresTheHookThatWatchesIt(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	engine := textEngine()
 	engine.cfg.Hooks = []Hook{{Name: "work-back", On: HookEventWorkBack, Every: 1,

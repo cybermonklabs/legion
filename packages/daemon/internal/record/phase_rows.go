@@ -20,14 +20,18 @@ import (
 // now, or worked last, which is the row PhaseRowAt gives where the task stands; an issue with no
 // plan rows has one row for each role. Rows level on one entry, which only a release before that
 // rule wrote, are told apart by their step, the later first (rowAbove). Every reader of one role's
-// row among an issue's that holds no walk picks it here — the state the projection writes
+// row among an issue's that holds no walk picks it here: the state the projection writes
 // (projection.Project), the entry the admission pass weighs a claim against (admit's
 // resumeSlottedWorkers), the outbox's fence on a start whose entry its role has left
-// (internal/daemon's outbox), the claim of a role's worker (WorkerClaim) — and the statements that
-// pick it among many issues' rows (Store.PhaseEntries, the implementer's commit of
-// Store.HandedOffWithoutOpenOrMergedPullRequest), the fold of a new generation
-// (Store.ClearGeneration) and the way back of the step key keep the same order, so that rule is
-// stated once and read the same way by all of them.
+// (internal/daemon's outbox), the claim of a role's worker (WorkerClaim), and the facts the idle
+// release's reminder hold and a backstop's writer read of a claim's role (FillIdleClaims). The
+// statements that pick it among many issues' rows, the fold of a new generation and the way back of
+// the step key keep the same order, each stating it again, so a change of the rule changes each of
+// them: rowAbove here; phaseRowNowOrder, which Store.PhaseEntries and the implementer's commit of
+// Store.HandedOffWithoutOpenOrMergedPullRequest are built from; the fold's comparison of (entry,
+// step_task, step_place) in Store.ClearGeneration (clearGeneration); internal/store's two idle
+// statements (heldMessageForNoClaimThisPodAnswers' subquery, and phasesOf, which reads the order
+// ascending); and the step key's way back (migration 20261128180707's header).
 func PhaseRowOf(rows []PhaseRow, role claim.Role) PhaseRow {
 	var now PhaseRow
 	found := false
@@ -168,15 +172,14 @@ func AgentsRowOf(rows []PhaseRow, role claim.Role, agent claim.Token) PhaseRow {
 }
 
 // StartLeft says whether a start of role's phase entry entry is of work the role has left, read
-// from an issue's phases rows, and answers the entry of the row it weighed the start against: the
-// role's row now (PhaseRowOf), the row of the step the task stands at, or stood at last. A role's
-// entries rise together, each step's above every row of its role (workflow's enter), so the row
-// now holds the role's highest entry and a start of another step of the role, another agent's
-// included, or of an earlier run of this one, is below it. The outbox asks this before it runs a
-// phase worker's start, and again under the claim's lock before the start suspends or re-roles it.
-func StartLeft(rows []PhaseRow, role claim.Role, entry int64) (int64, bool) {
-	now := PhaseRowOf(rows, role)
-	return now.Entry, entry < now.Entry
+// from an issue's phases rows: an entry below the entry of the role's row now (PhaseRowOf), the row
+// of the step the task stands at, or stood at last. A role's entries rise together, each step's
+// above every row of its role (workflow's enter), so the row now holds the role's highest entry and
+// a start of another step of the role, another agent's included, or of an earlier run of this one,
+// is below it. The outbox asks this before it runs a phase worker's start, and again under the
+// claim's lock before the start suspends or re-roles it.
+func StartLeft(rows []PhaseRow, role claim.Role, entry int64) bool {
+	return entry < PhaseRowOf(rows, role).Entry
 }
 
 // PhaseRowAt is role's row among rows where the task of an issue with plan rows stands: task, at
@@ -203,7 +206,7 @@ func PhaseRowAt(rows []PhaseRow, role claim.Role, task string, at TaskPlace, ste
 	if task == "" {
 		return PhaseRowOf(rows, role)
 	}
-	row, _ := StepRowOf(rows, role, task, RolePlace(role, at, steps))
+	row, _ := StepRowOf(rows, role, task, rolePlace(role, at, steps))
 	return row
 }
 
@@ -269,12 +272,12 @@ func CompletionRow(rows []PhaseRow, role claim.Role, entry int64, works bool, ta
 	return PhaseRowAt(rows, role, task, at, steps)
 }
 
-// RolePlace is the place (PhaseRow.StepPlace) of the row of role PhaseRowAt reads at at, on a
+// rolePlace is the place (PhaseRow.StepPlace) of the row of role PhaseRowAt reads at at, on a
 // task whose steps are steps: role's place nearest at (NearestPlace) among its steps, the retro,
 // the implementer's (phase.RoleFor), and the merge, the merger's; from 1 for a step, 0 for the
 // retro, the merge and a role the task gives no place. It is also the place of a row of no step
 // (RunPlace).
-func RolePlace(role claim.Role, at TaskPlace, steps []PlanStep) int {
+func rolePlace(role claim.Role, at TaskPlace, steps []PlanStep) int {
 	var places []TaskPlace
 	for _, step := range steps {
 		if claim.Role(step.Role) == role {
@@ -294,11 +297,11 @@ func RolePlace(role claim.Role, at TaskPlace, steps []PlanStep) int {
 // RunPlace is the place of the step whose run row holds, on a task whose steps are steps standing
 // at at: the step row ran (PhaseRow.StepPlace), and for a row of no step, one a new generation
 // cleared or the release before wrote, which is its role's one row, its role's place nearest at
-// (RolePlace). The completion route keys a completion of a role at two steps by it (StandsTwice;
+// (rolePlace). The completion route keys a completion of a role at two steps by it (StandsTwice;
 // api's completion route), and the workflow reads the run a report is of by it (Walk.runPlace).
 func RunPlace(row PhaseRow, at TaskPlace, steps []PlanStep) int {
 	if row.StepTask == "" {
-		return RolePlace(row.Role, at, steps)
+		return rolePlace(row.Role, at, steps)
 	}
 	return row.StepPlace
 }

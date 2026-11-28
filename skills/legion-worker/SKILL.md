@@ -10,7 +10,7 @@ Your role prompt gives the workspace, push, handoff, `handoff_complete`, waits a
 ## Every phase
 
 1. Read the issue, then your task, then the report each `Step <j> (<step>) reported: <word> version <v>.` line of it names (`dispatch handoff-read --issue <issue> --phase <word> --version <v>`), or, for a deployment's role, which writes none, its runs (below).
-   Where your task has no such line, `dispatch steps --issue <issue>` lists the step runs; without `--version` the command reads a phase's newest report.
+   Where your task has no such line, `dispatch steps --issue <issue>` lists the step runs, and `dispatch handoff-read` without `--version` reads a phase's newest report.
    Your architect's decisions for you come in your task, and in a reply in the thread of the plan task they concern, which its message links.
    Read no list for your work, even one naming you.
    A record beats your memory.

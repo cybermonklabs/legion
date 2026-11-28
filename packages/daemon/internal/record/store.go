@@ -588,7 +588,7 @@ func (s *Postgres) HandedOffWithoutOpenOrMergedPullRequest(ctx context.Context, 
 	const what = "in implementing with a recorded handoff and no open or merged pull request"
 	rows, err := tx.Query(ctx, "select "+issueColumns+", implementer.handoff_commit from issues"+
 		" join (select distinct on (issue) issue, handoff_commit from phases where role = '"+string(claim.RoleImplementer)+"'"+
-		" order by issue, entry desc, step_task desc, step_place desc)"+
+		" order by issue, "+phaseRowNowOrder+")"+
 		" implementer (implementer_issue, handoff_commit) on implementer.implementer_issue = issues.key and implementer.handoff_commit <> ''"+
 		" where project = $1 and github_repo <> '' and phase = '"+string(phase.Implementing)+"'"+
 		" and key not in (select issue from pull_requests where state = any($2))"+
@@ -857,6 +857,11 @@ func scanIssue(row scanner) (*Issue, error) {
 // phaseColumns is the columns of a phases row as scanPhase reads them, in its order.
 const phaseColumns = `issue, role, claim, handoff_commit, pass, handoff_record, handoff_version, rounds, conflict_rounds, backward_moves, cap_told, verdict, summary, last_handoff, decision, completed_at, entry, entry_task, entry_awaiting, entry_raised_at, entry_moved_back, coalesce(entry_from, ''), entry_given_task, entry_given_entry, entry_given_generation, reviewed_head, step_task, step_place`
 
+// phaseRowNowOrder is the order that puts first a role's row now among its phases rows, as
+// PhaseRowOf picks it (rowAbove): the highest entry, then the later step, by task and then place.
+// The statements that pick that row among many issues' rows order each issue's rows of a role by it.
+const phaseRowNowOrder = "entry desc, step_task desc, step_place desc"
+
 // Phases is every phases row of issue: one row for each step a role ran of the issue's plan, and
 // for an issue with no plan rows one row for each role, in the order of role, task and place.
 func (s *Postgres) Phases(ctx context.Context, tx pgx.Tx, issue string) ([]PhaseRow, error) {
@@ -938,7 +943,7 @@ func (s *Postgres) PhaseEntries(ctx context.Context, tx pgx.Tx, issues []string)
 		return entries, nil
 	}
 	rows, err := tx.Query(ctx, `select distinct on (issue, role) issue, role, entry, entry_raised_at, entry_awaiting is not null, claim, step_task from phases
-		where issue = any($1) order by issue, role, entry desc, step_task desc, step_place desc`, issues)
+		where issue = any($1) order by issue, role, `+phaseRowNowOrder, issues)
 	if err != nil {
 		return nil, fmt.Errorf("list the phase entries of %d issues: %w", len(issues), err)
 	}
