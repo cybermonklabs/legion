@@ -438,7 +438,7 @@ function askOptionRows(ask: SentRequest["ask"] | undefined): AskOptionDraft[] {
 }
 
 /**
- * The colours of a reply's quote, of the body's box with its label and the line under it, and of
+ * The colours of a reply's quote, of the body's box with its label, and of
  * the composer's muted lines (`foot`: the line under Send, the paste line, the status lines,
  * Cancel reply's ×), by the palette the host hands (`MentionComposerProps.palette`), as
  * `issue-page/DecisionActions.tsx` keeps its own: `main`'s are the classes every surface of
@@ -766,7 +766,7 @@ interface MentionComposerProps {
    *  that comes without a count is the host's move - another row, another thread, a Reply on a
    *  message - and what the composer holds stays with the address it was made for. */
   readonly ownMoves?: number;
-  /** The palette the reply's quote, the body's box with its label and the line under it, and the
+  /** The palette the reply's quote, the body's box with its label, and the
    *  composer's muted lines draw in (`TONES`): `main`'s, unless the host hands the new issue
    *  page's, as Dashboard's thread items there do (dispatch://INFRA-3940 R13). */
   readonly palette?: keyof typeof TONES;
