@@ -156,8 +156,9 @@ test("a deployed row's 'deployed' opens its deploy run, the row's own click open
 // dispatch://INFRA-2918/spec#b-r7: on 2026-11-17 the list cut three headers even unsorted, drawn
 // at 60, 68 and 20 px against their natural 92, 71 and 55. Here the reader's stored widths are
 // those cut ones (Rework's at 36, the narrowest a layout stores), and each header still draws its
-// label and its sort mark's slot whole, sorted or not. happy-dom lays nothing out: each label is
-// given its natural width where the header reads it, a range over what it holds.
+// label whole unsorted, and its label and its sort mark's slot whole while the list is sorted by
+// it. happy-dom lays nothing out: each label is given its natural width where the header reads
+// it, a range over what it holds.
 test("its Parent agent, Lead time and Rework headers draw at their natural width, sorted and unsorted", async () => {
   const user = userEvent.setup();
   const natural: Readonly<Record<string, number>> = {
@@ -185,12 +186,16 @@ test("its Parent agent, Lead time and Rework headers draw at their natural width
     Object.keys(natural).map(
       (label) => screen.getByRole("columnheader", { name: new RegExp(`^${label}`) }).style.width
     );
-  const whole = Object.values(natural).map((width) => `${width + SORT_MARK_WIDTH}px`);
-  expect(widths()).toEqual(whole);
+  // Each header's natural width, with the mark's slot where the list is sorted by its column.
+  const whole = (sortedBy?: string) =>
+    Object.entries(natural).map(
+      ([label, width]) => `${width + (label === sortedBy ? SORT_MARK_WIDTH : 0)}px`
+    );
+  expect(widths()).toEqual(whole());
   for (const label of Object.keys(natural)) {
     const header = screen.getByRole("columnheader", { name: new RegExp(`^${label}`) });
     await user.click(within(header).getByRole("button"));
     expect(header).toHaveAttribute("aria-sort");
-    expect(widths()).toEqual(whole);
+    expect(widths()).toEqual(whole(label));
   }
 });

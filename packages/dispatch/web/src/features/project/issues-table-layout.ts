@@ -114,9 +114,11 @@ export interface TableLayoutModel {
    *  last took it. */
   readonly headerWidths: Readonly<Record<string, number>>;
   /** Takes the width column `columnId`'s header draws at with nothing cut, which `DataTable`'s
-   *  header cells measure once per layout. A column the layout gives a width is never narrower
-   *  than it, and the layout reads it before it pins, so a header wider than the width the pins
-   *  would leave its column unpins that column rather than cover more than the pins' share. */
+   *  header cells measure once per layout and whenever a sort of the column starts or ends, since
+   *  a sorted column's header draws its sort mark (`SORT_MARK_WIDTH`) and an unsorted one keeps
+   *  no room for it. A column the layout gives a width is never narrower than it, and the layout
+   *  reads it before it pins, so a header wider than the width the pins would leave its column
+   *  unpins that column rather than cover more than the pins' share. */
   readonly measureHeader: (columnId: string, width: number) => void;
   readonly order: ColumnOrderState;
   readonly pagerRef: RefObject<HTMLDivElement | null>;

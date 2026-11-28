@@ -339,6 +339,26 @@ export const natsSpecNames: readonly string[] = ["evals-admission"];
  *  not selected with it. */
 export const natsSpecPattern = new RegExp(`(^|/)(${natsSpecNames.join("|")})\\.e2e\\.ts$`);
 
+/** The project whose rows read the documents of check k21 that a build-farm Job stages in
+ *  `EVALS_K21_DIR`: four evals' chart declarations and readings, which are private, so this public
+ *  repository never holds them and no CI run has them. Its rows are a project of their own, as
+ *  `chromium-nats`'s are, so that every other row of their check stays in `chromium`: no CI leg
+ *  names it (the shard legs of `.github/scripts/dispatch-browser-shard-suite.sh` and the alone
+ *  job's legs of `.github/workflows/dispatch-browser.yaml` each name their projects), and a farm
+ *  Job that stages the documents runs it by name. */
+export const k21ProjectName = "chromium-k21";
+
+/** The specs that project runs, each by the part of its file name that is its own: every spec
+ *  that reads `EVALS_K21_DIR`, and no other, which `e2e/__tests__/k21-specs.test.ts` holds.
+ *  Spelled once here and read by the pattern below, as `natsSpecNames` is. */
+export const k21SpecNames: readonly string[] = ["evals-declared-k21"];
+
+/** The files the k21 project selects, which is its `testMatch` in `e2e/playwright.config.ts` and
+ *  the `testIgnore` of the four parallel projects that would otherwise see them - `chromium`,
+ *  `iphone`, `webkit` and `firefox` - built from `k21SpecNames` as `natsSpecPattern` is built
+ *  from its list, and anchored at a path separator as that one is. */
+export const k21SpecPattern = new RegExp(`(^|/)(${k21SpecNames.join("|")})\\.e2e\\.ts$`);
+
 /** The wall-clock spec file a Playwright command names as a positional filter while naming no
  *  project, or `undefined` for every other command line. The configuration throws on an answer:
  *  the three wall-clock projects are out of the default selection, so no run that names no

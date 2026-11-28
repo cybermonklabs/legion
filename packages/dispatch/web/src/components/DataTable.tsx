@@ -49,10 +49,10 @@ const EMPTY_COUNTS: ReadonlyMap<string, number> = new Map();
 const NO_SELECTION: RowSelectionState = {};
 const NONE_UNLOADED: readonly string[] = [];
 
-/** The width of the slot a sortable column's header draws its sort mark in, ▲ or ▼, beside its
- *  label. Each such column's minimum counts it whether or not the table is sorted by the column
- *  now, so a sort never takes room from the label (`TableLayoutModel.measureHeader`); a header that
- *  wraps (`wrap`) draws the slot only while its column is sorted. */
+/** The width of the slot a sorted column's header draws its sort mark in, ▲ or ▼, beside its
+ *  label. The column's minimum counts it while the table is sorted by the column
+ *  (`TableLayoutModel.measureHeader`), so a sort never takes room from the label; an unsorted
+ *  header draws no slot and its column keeps no room for a mark it does not draw. */
 export const SORT_MARK_WIDTH = 10;
 
 /** How a grouped table orders its group headings. */
@@ -596,7 +596,8 @@ export function DataTable<Row>({
 
 /** One header cell: its sort control, which doubles as the handle that drags the column
  *  elsewhere, its filter, and the edge that resizes it. It measures the width it draws its
- *  header at with nothing cut once per layout, which its column is never drawn narrower than. */
+ *  header at with nothing cut once per layout and whenever a sort of its column starts or ends,
+ *  which its column is never drawn narrower than. */
 function TableHeaderCell<TData>({
   boxWidth,
   compact,
@@ -653,11 +654,17 @@ function TableHeaderCell<TData>({
   // every other header: the column scrolls inside the box, as wide as its header needs there.
   const { numeric = false, wrap = numeric } = (compact ? undefined : column.columnDef.meta) ?? {};
   const sorted = column.getIsSorted();
-  // Every other header draws its sort mark in a slot `SORT_MARK_WIDTH` wide whether or not the
-  // table is sorted by this column now, so a sort neither moves the label nor cuts it.
+  // A header draws its sort mark in a slot `SORT_MARK_WIDTH` wide while the table is sorted by its
+  // column, and an empty place no wider than nothing while it is not; a header that wraps (`wrap`)
+  // draws no place at all then. So an unsorted column is as wide as its label and filter need, and
+  // a sort widens it by the slot rather than move or cut the label (`headerWidth`).
+  const isSorted = sorted !== false;
   const mark =
-    wrap && sorted === false ? null : (
-      <span className={`shrink-0 ${textMutedOnCanvas}`} style={{ width: SORT_MARK_WIDTH }}>
+    wrap && !isSorted ? null : (
+      <span
+        className={`shrink-0 ${textMutedOnCanvas}`}
+        style={isSorted ? { width: SORT_MARK_WIDTH } : undefined}
+      >
         {{ asc: "▲", desc: "▼" }[sorted as string] ?? ""}
       </span>
     );
@@ -670,10 +677,11 @@ function TableHeaderCell<TData>({
   const labelRef = useRef<HTMLSpanElement>(null);
   const filterRef = useRef<HTMLSpanElement>(null);
   // What the header draws whole changes with the layout (its breakpoint's padding, gaps and
-  // filter button), its label, and whether it sorts, filters and wraps; not with its column's
-  // width, which the measure does not read, nor with a sort, whose mark's slot it counts sorted
-  // or not. A header that wraps takes more lines rather than be cut, so its words on one line are
-  // no minimum of its column: the layout reads what it needs (`LayoutColumns.wrappedHeaders`).
+  // filter button), its label, whether it sorts, filters and wraps, and whether the table is
+  // sorted by its column now, which draws the mark's slot; not with its column's width, which the
+  // measure does not read. A header that wraps takes more lines rather than be cut, so its words
+  // on one line are no minimum of its column: the layout reads what it needs
+  // (`LayoutColumns.wrappedHeaders`).
   // biome-ignore lint/correctness/useExhaustiveDependencies: `boxWidth`, `filterable`, `label` and `sortable` are the triggers, not reads
   useLayoutEffect(() => {
     const cell = cellRef.current;
@@ -686,8 +694,11 @@ function TableHeaderCell<TData>({
     }
     const filter = filterRef.current;
     const sort = sortRef.current;
-    measure(column.id, headerWidth({ cell, filter, label: text, parts, sort, stacked }));
-  }, [boxWidth, column.id, filterable, label, measure, sortable, stacked, wrap]);
+    measure(
+      column.id,
+      headerWidth({ cell, filter, label: text, parts, sort, sorted: isSorted, stacked })
+    );
+  }, [boxWidth, column.id, filterable, isSorted, label, measure, sortable, stacked, wrap]);
   return (
     <th
       aria-sort={sorted === "asc" ? "ascending" : sorted === "desc" ? "descending" : undefined}
@@ -735,7 +746,10 @@ function TableHeaderCell<TData>({
             {numeric ? null : mark}
           </button>
         ) : (
-          <span className={wrap ? undefined : "whitespace-nowrap"} ref={labelRef}>
+          // `contents`, so what the header draws - its words, or a control such as the select
+          // column's checkbox - is the row's own flex item, centred in it, while the measure still
+          // reads it through this span (`headerWidth`).
+          <span className={wrap ? "contents" : "contents whitespace-nowrap"} ref={labelRef}>
             {flexRender(label, header.getContext())}
           </span>
         )}
@@ -768,11 +782,11 @@ function TableHeaderCell<TData>({
 /**
  * The width a header cell draws its header at with nothing cut, whatever width its column has
  * now: the cell's padding and border; its label; where the column sorts, the sort button's gap
- * and the sort mark's slot beside the label (`SORT_MARK_WIDTH`), whether or not the table is
- * sorted by it now; and its filter button, beside the label across the row's gap or, in a header
- * that stacks them, under it. The label and the filter button are read by a range over what each
- * holds, since the sort button clips its label once the column is narrower while the label's
- * text keeps its width.
+ * and, while the table is sorted by the column, the sort mark's slot beside the label
+ * (`SORT_MARK_WIDTH`); and its filter button, beside the label across the row's gap or, in a
+ * header that stacks them, under it. The label and the filter button are read by a range over
+ * what each holds, since the sort button clips its label once the column is narrower while the
+ * label's text keeps its width.
  */
 function headerWidth({
   cell,
@@ -780,6 +794,7 @@ function headerWidth({
   label,
   parts,
   sort,
+  sorted,
   stacked,
 }: {
   cell: HTMLElement;
@@ -788,8 +803,10 @@ function headerWidth({
   label: HTMLElement;
   /** The row that holds the sort button, or the label, and the filter. */
   parts: HTMLElement;
-  /** The sort button, where the column sorts: the label and the mark's slot. */
+  /** The sort button, where the column sorts: the label and the mark's place. */
   sort: HTMLElement | null;
+  /** Whether the table is sorted by the column now, so its header draws the mark's slot. */
+  sorted: boolean;
   stacked: boolean;
 }): number {
   const px = (value: string) => Number.parseFloat(value) || 0;
@@ -799,7 +816,8 @@ function headerWidth({
     return range.getBoundingClientRect().width;
   };
   const named =
-    drawn(label) + (sort === null ? 0 : px(getComputedStyle(sort).columnGap) + SORT_MARK_WIDTH);
+    drawn(label) +
+    (sort === null ? 0 : px(getComputedStyle(sort).columnGap) + (sorted ? SORT_MARK_WIDTH : 0));
   const content =
     filter === null
       ? named

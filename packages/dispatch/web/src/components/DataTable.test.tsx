@@ -451,8 +451,9 @@ test("a view change scrolls the box to its top and a data change keeps it where 
 
 // dispatch://INFRA-2918/spec#b-r7: every header holds its label, its filter button and, while
 // its column is sorted, its sort mark, with nothing cut. A column is never narrower than the
-// larger of its declared minimum and what its header draws, the mark's slot counted sorted or
-// not, so a sort neither widens a column nor takes room from a label. happy-dom lays nothing out:
+// larger of its declared minimum and what its header draws: the mark's slot counts while the
+// table is sorted by the column, so a sort widens it by the slot and takes no room from its label,
+// and an unsorted column keeps no room for a mark it does not draw. happy-dom lays nothing out:
 // each label and the filter button are given a width where the header cell reads them, a range
 // over what each holds.
 test("a column's minimum width is at least its header's label, filter and sort mark", async () => {
@@ -496,31 +497,37 @@ test("a column's minimum width is at least its header's label, filter and sort m
       .map((header) => header.style.width);
   const minutes = () => within(table).getByRole("columnheader", { name: /^Minutes/ });
   const mark = () => minutes().querySelector("button")?.lastElementChild;
-  const drawn = [
-    `${60 + SORT_MARK_WIDTH}px`,
-    `${70 + SORT_MARK_WIDTH + filter}px`,
-    "200px",
-    `${120 + SORT_MARK_WIDTH}px`,
-    "90px",
-  ];
-  expect(widths()).toEqual(drawn);
+  // Deploy, Service, State, Minutes and Region, unsorted: each header's label and filter, or the
+  // starting width or minimum where that is wider.
+  const unsorted = ["60px", `${70 + filter}px`, "200px", "120px", "90px"];
+  expect(widths()).toEqual(unsorted);
   expect(mark()?.textContent).toBe("");
-  expect(mark()).toHaveStyle({ width: `${SORT_MARK_WIDTH}px` });
+  expect(mark()?.getAttribute("style")).toBeNull();
 
+  // Sorted by Minutes, either way: Minutes draws its mark in the slot and is that much wider.
+  const byMinutes = ["60px", `${70 + filter}px`, "200px", `${120 + SORT_MARK_WIDTH}px`, "90px"];
   await user.click(within(table).getByRole("button", { name: /^Minutes/ }));
   expect(minutes()).toHaveAttribute("aria-sort", "ascending");
   expect(mark()?.textContent).toBe("▲");
   expect(mark()).toHaveStyle({ width: `${SORT_MARK_WIDTH}px` });
-  expect(widths()).toEqual(drawn);
+  expect(widths()).toEqual(byMinutes);
 
   await user.click(within(table).getByRole("button", { name: /^Minutes/ }));
   expect(minutes()).toHaveAttribute("aria-sort", "descending");
-  expect(widths()).toEqual(drawn);
+  expect(widths()).toEqual(byMinutes);
 
+  // Sorted by Service instead: Service takes the slot, and Minutes gives it back.
   await user.click(within(table).getByRole("button", { name: /^Service/ }));
   expect(within(table).getByRole("columnheader", { name: /^Service/ })).toHaveAttribute(
     "aria-sort",
     "ascending"
   );
-  expect(widths()).toEqual(drawn);
+  expect(mark()?.getAttribute("style")).toBeNull();
+  expect(widths()).toEqual([
+    "60px",
+    `${70 + SORT_MARK_WIDTH + filter}px`,
+    "200px",
+    "120px",
+    "90px",
+  ]);
 });

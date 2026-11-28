@@ -5,6 +5,8 @@ import {
   clockFileOnCommandLine,
   clockProjectNames,
   clockSpecPattern,
+  k21ProjectName,
+  k21SpecPattern,
   natsProjectName,
   natsSpecPattern,
   stubProjectNames,
@@ -304,6 +306,7 @@ const parallelProjects = [
       multiprocessSpecs,
       clockSpecPattern,
       natsSpecPattern,
+      k21SpecPattern,
       visualSpecs,
       stubSpecs,
     ],
@@ -317,6 +320,7 @@ const parallelProjects = [
       multiprocessSpecs,
       clockSpecPattern,
       natsSpecPattern,
+      k21SpecPattern,
       visualSpecs,
       stubSpecs,
     ],
@@ -368,10 +372,11 @@ const parallelProjects = [
   // one drag row, which drags a row of the priorities table by its grip and reads the order back.
   // Without a `testMatch` the project would see every spec in this directory, so it names the
   // same `testIgnore` as `chromium`: no tagged row may sit in a plain-HTTP, multiprocess,
-  // clock-read or NATS spec, and `heavy-bodies.e2e.ts` belongs to `webkit-alone` alone. That
+  // clock-read, NATS or k21 spec, and `heavy-bodies.e2e.ts` belongs to `webkit-alone` alone. That
   // ignore is what keeps the three clock-read files to the `-alone` projects at the end of this
-  // list and out of every project above them (sjawhar/legion#2612), and the NATS specs to
-  // `chromium-nats`, here and in the three other projects that name it.
+  // list and out of every project above them (sjawhar/legion#2612), the NATS specs to
+  // `chromium-nats` and the k21 specs to `chromium-k21`, here and in the three other projects
+  // that name them.
   {
     name: "webkit",
     testIgnore: [
@@ -379,6 +384,7 @@ const parallelProjects = [
       multiprocessSpecs,
       clockSpecPattern,
       natsSpecPattern,
+      k21SpecPattern,
       visualSpecs,
       stubSpecs,
     ],
@@ -456,6 +462,7 @@ const parallelProjects = [
       multiprocessSpecs,
       clockSpecPattern,
       natsSpecPattern,
+      k21SpecPattern,
       visualSpecs,
       stubSpecs,
     ],
@@ -508,6 +515,18 @@ const parallelProjects = [
   {
     name: natsProjectName,
     testMatch: natsSpecPattern,
+    use: { ...devices["Desktop Chrome"] },
+  },
+  // The rows that read the private documents of check k21 a build-farm Job stages in
+  // `EVALS_K21_DIR` (`k21SpecNames`, e2e/configurations.ts, which says why they are a project of
+  // their own): every row of those files, in Chromium, as `chromium` ran them before they moved
+  // here, and in no other project, since the four above that name a `testIgnore` ignore them. It
+  // stays in the default selection, as `chromium-nats` does, where its rows fail by naming the
+  // unset variable; no CI leg names it, since no CI run holds the documents, and a Job that
+  // stages them runs it by name (`--project=chromium-k21`).
+  {
+    name: k21ProjectName,
+    testMatch: k21SpecPattern,
     use: { ...devices["Desktop Chrome"] },
   },
 ] satisfies Project[];

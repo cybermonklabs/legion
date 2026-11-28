@@ -17,11 +17,13 @@ import {
   patchIssue,
   publishAgentStreamFrame,
   putArchitectureSource,
+  registerEval,
   syncArchitectureSource,
   uploadAgentPicture,
 } from "./api";
 import { seedDeliveryFixture } from "./delivery-seed";
 import { connectedDot, documentEditor } from "./editor";
+import { logReadings, type ReadingInput, windowQuery } from "./evals-seed";
 import { seedFakeGithub } from "./fake-github-helpers";
 import {
   type DispatchProcess,
@@ -127,6 +129,7 @@ const session: FakeSession = {
 
 /** The text each seeded thing shows, which its route's landmark finds. */
 const shown = {
+  advancing: "Pin assets to one process",
   agentReply: "The release notes are read.",
   child: "Split the rollout",
   comment: "The rollout waits on the canary.",
@@ -168,6 +171,24 @@ const messageAuthor = {
   as: "agent" as const,
 };
 
+/** A logged eval of CORE that declares one chart, which CORE's Evals tab draws from the eval's
+ *  readings over `window` in a section below the target cards, and whose name opens the number's
+ *  panel: three readings of one series, a day apart. */
+const declaredEval = {
+  chart: { id: "rollout-wait", kind: "xy", title: "Wait per day", y: { series: "wait" } },
+  name: "Rollout wait",
+  readings: [3, 5, 4].map(
+    (value, day): ReadingInput => ({
+      measured_at: `2026-11-0${day + 1}T12:00:00Z`,
+      row_kind: "point",
+      series: "wait",
+      value,
+    })
+  ),
+  slug: "e2e-two-builds-wait",
+  window: { from: "2026-11-01T00:00:00Z", to: "2026-11-04T00:00:00Z" },
+};
+
 interface Seeded {
   readonly agentArtifact: string;
   readonly broadcast: string;
@@ -178,10 +199,11 @@ interface Seeded {
 }
 
 /** What every route needs to show its own content rather than an empty or missing state: a
- *  project with an architecture source, an issue with a spec, a child, a comment, a message
- *  holding a Mermaid diagram and a document artifact, a project document, a live session with a
- *  broadcast, a replayed conversation and a picture, a priority with a description and an issue
- *  in flight that advances it, and the delivery timeline's runs. */
+ *  project with an architecture source and a logged eval that declares a chart, an issue with a
+ *  spec, a child, a comment, a message holding a Mermaid diagram and a document artifact, a
+ *  project document, a live session with a broadcast, a replayed conversation and a picture, a
+ *  priority with a description and an issue in flight that advances it, and the delivery
+ *  timeline's runs. */
 async function seedEveryRoute(): Promise<Seeded> {
   await setLiveSessions([session]);
   await createProject({ key: "CORE", name: "Core" });
@@ -194,6 +216,12 @@ async function seedEveryRoute(): Promise<Seeded> {
   });
   await putArchitectureSource("CORE", { branch: "main", repo: "acme/architecture" });
   expect((await syncArchitectureSource("CORE", "acme/architecture")).last_error).toBeNull();
+  await logReadings("CORE", declaredEval.slug, declaredEval.readings);
+  await registerEval("CORE", {
+    charts: [declaredEval.chart],
+    name: declaredEval.name,
+    slug: declaredEval.slug,
+  });
   const issue = await createIssue({
     project: "CORE",
     spec: `# Rollout\n\n${shown.spec}`,
@@ -222,7 +250,7 @@ async function seedEveryRoute(): Promise<Seeded> {
     owner: "alice",
     title: "Serve every page from both builds",
   });
-  const advancing = await createIssue({ project: "CORE", title: "Pin assets to one process" });
+  const advancing = await createIssue({ project: "CORE", title: shown.advancing });
   await patchIssue(advancing.key, { advances: [priority.id], status: "in_progress" });
   const broadcast = await createBroadcast({
     body: "Report **status**.",
@@ -284,6 +312,9 @@ interface Visit {
   readonly loads?: readonly LazyPiece[];
   /** Runs before the visit's `goto`, and what it sets stays on the walk's one context. */
   readonly prepare?: (page: Page) => Promise<void>;
+  /** Runs once the visit's `goto` has returned: the reader's presses that draw what the visit's
+   *  lazy pieces draw, each waiting for what it presses. */
+  readonly act?: (page: Page) => Promise<void>;
 }
 
 function heading(page: Page, name: string): Locator {
@@ -294,6 +325,17 @@ function heading(page: Page, name: string): Locator {
  *  `/pipeline` land on. */
 function evalsTab(page: Page): Locator {
   return page.getByRole("tab", { name: "Evals", selected: true });
+}
+
+/** The Evals tab's merge timeline section, open or closed. */
+function mergeTimeline(page: Page): Locator {
+  return page.locator('[data-section="timeline"]');
+}
+
+/** CORE's declared eval as its Evals tab's Logged section draws it, once its declared charts'
+ *  code has drawn them (`DeclaredEval`). */
+function declaredBox(page: Page): Locator {
+  return page.locator(`[data-section="logged"] [data-declared="${declaredEval.slug}"]`);
 }
 
 /** An issue's own title. The title is not the only `h1` an issue page can hold: the shell shows a
@@ -502,6 +544,24 @@ function visits(seed: Seeded): readonly Visit[] {
       url: "/projects/CORE/issues",
     },
     {
+      // The Issues tab draws its list until the reader picks Board, whose code loads then. The
+      // pick is kept for the reader, and no visit after this one opens the Issues tab.
+      act: (page) =>
+        page
+          .getByRole("group", { name: "Issue view" })
+          .getByRole("button", { exact: true, name: "Board" })
+          .click(),
+      loads: ["issue-board"],
+      route: "/projects/:key/issues",
+      shows: (page) => [
+        page
+          .getByRole("region", { name: "Project board" })
+          .getByText(shown.advancing, { exact: true })
+          .first(),
+      ],
+      url: "/projects/CORE/issues",
+    },
+    {
       route: "/projects/:key/documents",
       shows: (page) => [
         page.locator("#project-documents-panel").getByRole("listitem", { name: "handbook.md" }),
@@ -509,9 +569,27 @@ function visits(seed: Seeded): readonly Visit[] {
       url: "/projects/CORE/documents",
     },
     {
+      // The eval's declared chart stands in the Logged section, below the target cards, so its
+      // code and the section's load after the tab's first render; the eval's name opens the
+      // number's panel, whose code loads as it opens, and the panel lists the rows behind it.
+      act: async (page) => {
+        await declaredBox(page).locator("figure[data-chart]").first().waitFor();
+        await declaredBox(page)
+          .getByRole("button", { exact: true, name: declaredEval.name })
+          .click();
+      },
+      loads: ["later-sections", "declared-charts", "eval-panel"],
       route: "/projects/:key/evals",
-      shows: (page) => [evalsTab(page)],
-      url: "/projects/CORE/evals",
+      shows: (page) => [
+        evalsTab(page),
+        declaredBox(page)
+          .locator(`section[data-declared-chart="${declaredEval.chart.id}"] figure[data-chart]`)
+          .first(),
+        page
+          .locator(`[data-eval-panel="${declaredEval.slug}"]`)
+          .getByRole("heading", { exact: true, name: "Rows" }),
+      ],
+      url: `/projects/CORE/evals?${windowQuery(declaredEval.window)}&compare=off`,
     },
     { route: "/evals", shows: (page) => [heading(page, "Evals")], url: "/evals" },
     {
@@ -540,8 +618,22 @@ function visits(seed: Seeded): readonly Visit[] {
     },
     { route: "/settings", shows: (page) => [heading(page, "Settings")], url: "/settings" },
     // The Delivery and Pipeline pages are each project's Evals tab now: both addresses land on
-    // the default project's, the window and filters kept.
-    { route: "/delivery", shows: (page) => [evalsTab(page)], url: `/delivery?${deliveryWindow}` },
+    // the default project's, the window and filters kept. There the merge timeline is closed until
+    // the reader shows it, which loads its code; open, it draws the timeline fixture's day with
+    // ECharts on a canvas it creates inside the chart's host.
+    {
+      act: (page) =>
+        mergeTimeline(page)
+          .getByRole("button", { exact: true, name: "Show the merge timeline" })
+          .click(),
+      loads: ["merge-timeline"],
+      route: "/delivery",
+      shows: (page) => [
+        evalsTab(page),
+        mergeTimeline(page).getByTestId("delivery-chart").locator("canvas").first(),
+      ],
+      url: `/delivery?${deliveryWindow}`,
+    },
     { route: "/pipeline", shows: (page) => [evalsTab(page)], url: "/pipeline" },
     {
       // The walk is signed in as alice (`signIn` below), and alice is who `seedEveryRoute`
@@ -660,6 +752,9 @@ async function walk(
         await visit.prepare?.(page);
         awaitingCommit = true;
         await page.goto(visit.url);
+        // A press waits for what it presses, so a failed asset that keeps that from drawing ends
+        // the visit at the press's own timeout.
+        await visit.act?.(page);
         // A failed asset ends the visit at once: the landmark it keeps from rendering would
         // only add a timeout.
         await expect

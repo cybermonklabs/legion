@@ -1235,9 +1235,9 @@ every recording no row writes any more.
 
 ## Projects
 
-The suite has sixteen projects. `chromium` runs every spec except the two plain-HTTP specs, the
+The suite has seventeen projects. `chromium` runs every spec except the two plain-HTTP specs, the
 three the `-alone` projects below take (`aloneProjects` in `e2e/playwright.config.ts`), the one
-`chromium-nats` takes and the
+`chromium-nats` takes, the one `chromium-k21` takes and the
 stubbed layer's own ("The stubbed layer" above), which the last two projects of the list run.
 `iphone` runs, from those same specs, only the tests tagged `@phone` (written at the end of the
 test's or its `test.describe`'s title). A phone width is one under 768 px. A test takes the tag
@@ -1298,6 +1298,16 @@ disabled, so these rows are a project of their own. A run of it names a nats-ser
 `DISPATCH_E2E_NATS_BIN=<path> bun run e2e -- --project=chromium-nats`. It is in the default
 selection, where its rows fail by `requireNats`'s message without that variable. CI runs it on the
 full lane, on a leg of the alone job of its own.
+`chromium-k21` runs every row of the specs that read the documents of check k21 from the
+directory `EVALS_K21_DIR` names, `e2e/evals-declared-k21.e2e.ts` today (`k21SpecNames` in
+`e2e/configurations.ts`, which `e2e/__tests__/k21-specs.test.ts` holds to the specs that read
+that variable), in Chromium. The documents are four evals' chart declarations and readings,
+which are private: this repository never holds them and no CI run has them, so these rows are a
+project of their own, which no CI leg names, and the rest of k21's rows, in
+`e2e/evals-declared.e2e.ts`, stay in `chromium`. A run of it names the directory a build-farm
+Job staged the documents in: `EVALS_K21_DIR=<directory> bun run e2e -- --project=chromium-k21`.
+It is in the default selection, as `chromium-nats` is, where its rows fail naming the unset
+variable.
 The last three projects run the rows whose claim is a wall-clock time, with the machine to
 themselves: `chromium-alone` runs `e2e/heavy-bodies.e2e.ts` and `e2e/nested-directive.e2e.ts`
 (a card draws without holding the main thread for a second)

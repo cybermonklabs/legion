@@ -1778,12 +1778,13 @@ test("the List keeps its pins within 60% of the room inside a 912 px box's borde
 // header's width before it pins (ledger item 5): a Title header wider than the 254 px the pins'
 // share leaves Title in a 912 px box unpins Title rather than widen the pins past 546 px once
 // drawn, and one no wider leaves Title pinned at 254. The unit DOM draws no text, so the Title
-// header's words are drawn at the width each case names, and its sort mark's slot adds 10 px.
+// header's words are drawn at the width each case names; the List is not sorted by Title, so its
+// header draws no sort mark's slot (`SORT_MARK_WIDTH`).
 test("a Title header wider than the pins' share leaves it unpins Title rather than cover more", async () => {
   for (const [words, cells] of [
     [200, ["Title 254px 292px", "Queue 124px -"]],
-    [250, ["Queue 124px -", "Title 260px -"]],
-    [400, ["Queue 124px -", "Title 410px -"]],
+    [260, ["Queue 124px -", "Title 260px -"]],
+    [400, ["Queue 124px -", "Title 400px -"]],
   ] as const) {
     const drawn = spyOn(Range.prototype, "getBoundingClientRect").mockImplementation(function (
       this: Range

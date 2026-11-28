@@ -20,16 +20,11 @@ import { natsProjectName, natsSpecNames, natsSpecPattern } from "../configuratio
 import { harnessProcessCount } from "../harness-processes";
 import { specFiles } from "../no-browser-rows";
 import realConfig from "../playwright.config";
+import { aloneLegProjects, selectingProjects, shardLaneProjects } from "./project-selection";
 
 const e2eDirectory = fileURLToPath(new URL("..", import.meta.url));
 const feedModule = "./legion-state-feed";
 const feedPath = join(e2eDirectory, "legion-state-feed.ts");
-const browserWorkflowPath = fileURLToPath(
-  new URL("../../../../.github/workflows/dispatch-browser.yaml", import.meta.url)
-);
-const shardSuitePath = fileURLToPath(
-  new URL("../../../../.github/scripts/dispatch-browser-shard-suite.sh", import.meta.url)
-);
 
 /** Whether `node` or anything below it calls one of `callees` by name, or one of `members` as a
  *  member of one of `namespaces`. */
@@ -118,25 +113,6 @@ function needsTheBus(path: string): boolean {
   return calls(source, locals, namespaces, busFunctions);
 }
 
-/** A project's `testMatch` or `testIgnore` as the RegExps it holds. Every one of the config is a
- *  RegExp at this head; a glob cannot be read from its text, so it is refused by name, as
- *  e2e/__tests__/row-configurations.test.ts refuses one. */
-function patterns(
-  given: string | RegExp | (string | RegExp)[] | undefined,
-  what: string
-): RegExp[] {
-  if (given === undefined) return [];
-  return (Array.isArray(given) ? given : [given]).map((pattern: string | RegExp) => {
-    if (typeof pattern === "string") {
-      throw new Error(
-        `${what} is the glob ${JSON.stringify(pattern)}, which this file cannot read; write it ` +
-          "as a RegExp, as every pattern of e2e/playwright.config.ts is."
-      );
-    }
-    return pattern;
-  });
-}
-
 test("the specs that call requireNats are natsSpecNames, each once", () => {
   expect(busFunctions.has("openStateFeed")).toBe(true);
   const needing = specFiles(e2eDirectory)
@@ -159,42 +135,20 @@ test("the pattern selects each listed spec and no other spec", () => {
   expect(selected).toEqual(natsSpecNames.map((name) => `${name}.e2e.ts`).sort());
 });
 
-// A project's `testMatch` and `testIgnore` replace the config's own, as Playwright reads them, and
-// each is matched against the file's absolute path. Two-process mode declares the multiprocess
-// project alone, which selects none of these files.
+// Two-process mode declares the multiprocess project alone, which selects none of these files.
 test("chromium-nats alone selects the NATS specs", () => {
   for (const name of natsSpecNames) {
-    const path = join(e2eDirectory, `${name}.e2e.ts`);
-    const selecting = (realConfig.projects ?? []).flatMap((project) => {
-      const named = project.name ?? "a project with no name";
-      const match = patterns(project.testMatch ?? realConfig.testMatch, `${named}'s testMatch`);
-      const ignore = patterns(project.testIgnore ?? realConfig.testIgnore, `${named}'s testIgnore`);
-      return match.some((pattern) => pattern.test(path)) &&
-        !ignore.some((pattern) => pattern.test(path))
-        ? [named]
-        : [];
-    });
     expect(
-      selecting,
+      selectingProjects(realConfig, join(e2eDirectory, `${name}.e2e.ts`)),
       `the projects of e2e/playwright.config.ts that select ${name}.e2e.ts: every project but ` +
         `${natsProjectName} that would see the file names natsSpecPattern in its testIgnore`
     ).toEqual(harnessProcessCount === 1 ? [natsProjectName] : []);
   }
 });
 
-// The alone job of .github/workflows/dispatch-browser.yaml runs a leg for each `project` of its
-// matrix's `include`, and the shard script names each lane's projects as `--project=<name>`.
 test("CI runs chromium-nats on a leg of the alone job and on no shard leg", () => {
-  const workflow = Bun.YAML.parse(readFileSync(browserWorkflowPath, "utf8")) as {
-    jobs?: { alone?: { strategy?: { matrix?: { include?: { project?: unknown }[] } } } };
-  } | null;
-  const aloneLegs = (workflow?.jobs?.alone?.strategy?.matrix?.include ?? []).map((leg) =>
-    String(leg.project)
-  );
-  expect(aloneLegs).toContain(natsProjectName);
-  const laneProjects = [
-    ...readFileSync(shardSuitePath, "utf8").matchAll(/--project=([\w-]+)/g),
-  ].map((found) => found[1]);
+  expect(aloneLegProjects()).toContain(natsProjectName);
+  const laneProjects = shardLaneProjects();
   expect(laneProjects.length).toBeGreaterThan(0);
   expect(laneProjects).not.toContain(natsProjectName);
 });
