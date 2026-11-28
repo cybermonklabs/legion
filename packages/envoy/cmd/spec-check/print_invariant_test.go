@@ -182,13 +182,17 @@ func refusedForLock(stderr string) bool {
 }
 
 // noFlushFS is the file system of the process with a sync that does not flush: it answers nil and
-// puts nothing on the disk. Print's tests in the test process whose assertions cannot see a flush
-// pass it in place of osFileSystem, so they do not wait on the disk: a flush matters only after a
-// power loss, and a run that ends or a run that stops loses no page cache, so each such test checks
-// what it checked with osFileSystem (dispatch://INFRA-6355/comment/ae7b2e86-59d3-4f3b-99a2-d59050ea6136).
-// The binary passes osFileSystem, which syncs each file that print writes, and so do the tests that
-// run the built binary and the tests of osFileSystem's own calls. print_stop_test.go, which builds
-// on linux and darwin alone, reads it too, so it lives in this file, which builds everywhere.
+// puts nothing on the disk. Three users pass it in place of osFileSystem, so they do not wait on
+// the disk: printSeed, which runs print for TestPrintKeepsTheInvariant, and in print_stop_test.go
+// stopTree, which prints the directory that a row of
+// TestAStopAfterEachCallOfPrintLeavesTheFilesBeforeOrAfter starts from, and stopFS, the file
+// system of each run of that test. No assertion of theirs can see a flush: a flush matters only
+// after a power loss, and a run that ends or a run that stops loses no page cache, so each checks
+// what it checked with osFileSystem
+// (dispatch://INFRA-6355/comment/ae7b2e86-59d3-4f3b-99a2-d59050ea6136). The binary passes
+// osFileSystem, which syncs each file that print writes, and every other test of print keeps the
+// sync of osFileSystem. print_stop_test.go, which builds on linux and darwin alone, reads it too,
+// so it lives in this file, which builds everywhere.
 type noFlushFS struct{ osFileSystem }
 
 func (noFlushFS) sync(*os.File) error { return nil }

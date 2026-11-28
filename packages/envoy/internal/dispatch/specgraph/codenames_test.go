@@ -300,11 +300,13 @@ func jsonStrings(texts []string, value any) []string {
 }
 
 // codeNamesWithNoByteCheck is CodeNames with no byte check before an expression: the body of
-// CodeNames before the byte checks, as it stands at the merge base of INFRA-6355's pull request,
-// commit 467dfdcae9cbb5d9d1c9b2eb34c48a5daac0c527, over the expressions of the package as they
-// stand. The pull request changes no expression, so at the pull request it is the form of
-// CodeNames at the merge base; and since it reads the expressions as they stand, a later change
-// to an expression is held to that expression's byte check too.
+// CodeNames before the byte checks, as it stands at commit 467dfdcae9cbb5d9d1c9b2eb34c48a5daac0c527,
+// where INFRA-6355's pull request started, over the expressions of the package as they stand.
+// codenames.go and selector.go are the same there and at the pull request's merge base, commit
+// f25c200d272dbbde47095e6ad3109b64720eacc2, and the pull request changes no expression of either
+// file, so at the pull request it is the form of CodeNames at the merge base; and since it reads
+// the expressions as they stand, a later change to an expression is held to that expression's byte
+// check too.
 func codeNamesWithNoByteCheck(text string) []string {
 	found := backtickSpan.FindAllString(text, -1)
 	for _, token := range strings.Fields(backtickSpan.ReplaceAllString(text, " ")) {

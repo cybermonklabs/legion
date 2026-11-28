@@ -94,9 +94,11 @@ func bashShapeList() []bashShape {
 // the files of each shape from that shape, so a group holds the files of its shape alone, whatever
 // the order of the shapes and the commands. Each shape runs as three parallel subtests beside
 // controls, each with a third of the files of that shape, so that a part of the slowest shapes,
-// those inside two shells, is short too. Each part runs its scripts through the same
-// firstArguments as controls, whose batches give each script the same recorder. So the one check
-// of the controls covers every part, and no part's subtest proves the recorder by itself.
+// those inside two shells, is short too. The controls run over every batch the machine allows
+// (everyBatch), so they check the driver, the recorder and the join of several batches' records to
+// their scripts, and each part runs its scripts through the same firstArguments over no more
+// batches, one for each scriptsPerBatch of them (batchesOf). So the one check of the controls
+// covers every part, and no part's subtest proves the recorder by itself.
 func TestCIFilesThatCompareNamesEachComparisonThatBashRuns(t *testing.T) {
 	t.Parallel()
 	bash, err := exec.LookPath("bash")
@@ -134,12 +136,12 @@ func TestCIFilesThatCompareNamesEachComparisonThatBashRuns(t *testing.T) {
 	}
 	t.Run("controls", func(t *testing.T) {
 		t.Parallel()
-		expectEachComparisonNamed(t, bash, nil, controls)
+		expectEachComparisonNamed(t, bash, nil, controls, everyBatch)
 	})
 	for _, g := range parts {
 		t.Run(g.name, func(t *testing.T) {
 			t.Parallel()
-			expectEachComparisonNamed(t, bash, g.files, nil)
+			expectEachComparisonNamed(t, bash, g.files, nil, batchesOf)
 		})
 	}
 }
@@ -220,12 +222,14 @@ func bashEarlierScripts() []string {
 // a parallel subtest of their own, controls, as they ran once when the test ran its whole corpus in
 // one call. For each word, the three-part scripts after each first part, the forms with the
 // two-part scripts, and those again inside each of bashWrappings are each a group of parallel
-// subtests beside controls. Each part runs its scripts through the same firstArguments as
-// controls, whose batches give each script the same recorder. So the one check of the controls
-// covers every part, and no part's subtest proves the recorder by itself. A group is one subtest,
-// but for a tree group of the forms and the two-part scripts: the guard names few of those, so Bash
-// runs most, and each shell of the wrapping adds to each one's time, so such a group runs in three
-// parts and three more for each shell.
+// subtests beside controls. The controls run over every batch the machine allows (everyBatch), so
+// they check the driver, the recorder and the join of several batches' records to their scripts,
+// and each part runs its scripts through the same firstArguments over no more batches, one for
+// each scriptsPerBatch of them (batchesOf). So the one check of the controls covers every part,
+// and no part's subtest proves the recorder by itself. A group is one subtest, but for a tree
+// group of the forms and the two-part scripts: the guard names few of those, so Bash runs most,
+// and each shell of the wrapping adds to each one's time, so such a group runs in three parts and
+// three more for each shell.
 func TestCIFilesThatCompareNamesEachComparisonOfTheEarlierBashCorpus(t *testing.T) {
 	t.Parallel()
 	bash, err := exec.LookPath("bash")
@@ -290,12 +294,12 @@ func TestCIFilesThatCompareNamesEachComparisonOfTheEarlierBashCorpus(t *testing.
 	}
 	t.Run("controls", func(t *testing.T) {
 		t.Parallel()
-		expectEachComparisonNamed(t, bash, nil, controls)
+		expectEachComparisonNamed(t, bash, nil, controls, everyBatch)
 	})
 	for _, g := range groups {
 		t.Run(g.name, func(t *testing.T) {
 			t.Parallel()
-			expectEachComparisonNamed(t, bash, g.files, nil)
+			expectEachComparisonNamed(t, bash, g.files, nil, batchesOf)
 		})
 	}
 }
@@ -349,11 +353,14 @@ func inRuns[T any](t *testing.T, list []T, n int) [][]T {
 // line of, and of each of controls; the guard reads every file. The test fails as UNKNOWN unless
 // Bash, as firstArguments asks it, runs the comparison in each control that runs compare and in no
 // other control, so that an answer of no comparison comes from an instrument that sees one in each
-// shape of the files, and tells it from another subcommand. A test may pass its controls alone in
-// one call and its files in others: each call asks Bash through firstArguments, whose batches give
-// each script the same recorder, so the controls of one call stand for the files of the others. It
-// logs how many files the guard names.
-func expectEachComparisonNamed(t *testing.T, bash string, files []bashFile, controls []bashControl) {
+// shape of the files, and tells it from another subcommand. firstArguments runs the scripts in
+// batches(n) batches, n the number of scripts: a Bash test passes everyBatch with its controls and
+// batchesOf with its files. A test may pass its controls alone in one call and its files in
+// others: the call of the controls runs over every batch the machine allows, so it checks the
+// driver, the recorder and the join of several batches' records to their scripts, which each call
+// of files uses with no more batches, and so the controls of one call stand for the files of the
+// others. It logs how many files the guard names.
+func expectEachComparisonNamed(t *testing.T, bash string, files []bashFile, controls []bashControl, batches func(scripts int) int) {
 	t.Helper()
 	var unnamed []bashFile
 	for _, f := range files {
@@ -368,7 +375,7 @@ func expectEachComparisonNamed(t *testing.T, bash string, files []bashFile, cont
 	for _, f := range unnamed {
 		scripts = append(scripts, f.script)
 	}
-	calls := firstArguments(t, bash, scripts)
+	calls := firstArguments(t, bash, scripts, batches(len(scripts)))
 	for n, c := range controls {
 		if slices.Contains(calls[n], "compare") != c.compares {
 			t.Fatalf("UNKNOWN: in the control %q bash makes the calls %q, and runs the comparison there: %t; want %t, so bash as the test asks it cannot show a miss", c.script, calls[n], !c.compares, c.compares)
@@ -386,11 +393,24 @@ func expectEachComparisonNamed(t *testing.T, bash string, files []bashFile, cont
 		len(files), len(files)-len(unnamed), len(unnamed), len(controls), missed)
 }
 
-// scriptsPerBatch is how many scripts firstArguments gives one bash before it starts another. A
-// bash process costs more than the scripts of a small batch, and the subtests that call
-// firstArguments with fewer scripts run in parallel already, so a second bash for them adds work
-// and saves no time.
+// scriptsPerBatch is how many scripts a part's call of firstArguments gives one bash before it
+// starts another (batchesOf). A bash process costs more than the scripts of a small batch, and the
+// parts run in parallel already, so a second bash for a small part adds work and saves no time.
 const scriptsPerBatch = 100
+
+// everyBatch is the number of batches of a call of firstArguments whose answers the test knows:
+// every batch the machine allows, one for each CPU and at most 16, whatever the number of scripts.
+// The controls of each Bash test and the three tests of firstArguments run over it, so together
+// they check the driver, the recorder and the join of several batches' records to their scripts,
+// which every part's call uses with no more batches.
+func everyBatch(int) int { return min(runtime.NumCPU(), 16) }
+
+// batchesOf is the number of batches of a part's call of firstArguments with scripts scripts: one
+// for each scriptsPerBatch scripts, and one more for the scripts left over, but no more than
+// everyBatch.
+func batchesOf(scripts int) int {
+	return min(everyBatch(scripts), (scripts+scriptsPerBatch-1)/scriptsPerBatch)
+}
 
 // firstArguments runs each of scripts in bash and answers, for each, the first argument of each
 // call of spec-check that it makes. A bash that defines spec-check as a function, and exports it to
@@ -409,11 +429,12 @@ const scriptsPerBatch = 100
 // TestFirstArgumentsLetsAFileAndABackgroundProcessOutliveTheirScript, and a third the standard
 // input, TestFirstArgumentsGivesEachScriptEmptyStandardInput. A spec-check on PATH and in ./bin
 // records the calls of a nested sh and of a path. The scripts run in batches, one bash for each, so
-// that no script is a file to write and remove: a batch for each scriptsPerBatch scripts, and one
-// more for the scripts left over, but no more batches than CPUs, and at most 16. Before each
-// script's calls the driver writes a byte 1, the script's number and a byte 1, and each call's
-// first argument with a NUL after it.
-func firstArguments(t *testing.T, bash string, scripts []string) [][]string {
+// that no script is a file to write and remove: the caller gives their number, batches, which is
+// everyBatch or batchesOf of the number of scripts, and script n runs in batch n modulo batches.
+// Before each script's calls the driver writes a byte 1, the script's number and a byte 1, and
+// each call's first argument with a NUL after it; firstArguments gives each record to the script
+// of that number, whichever batch ran it.
+func firstArguments(t *testing.T, bash string, scripts []string, batches int) [][]string {
 	t.Helper()
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "bin")
@@ -425,17 +446,17 @@ func firstArguments(t *testing.T, bash string, scripts []string) [][]string {
 	}
 	driver := filepath.Join(dir, "driver.sh")
 	writeFile(t, driver, []byte("spec-check() { printf '%s\\0' \"$1\" >&3; }\nexport -f spec-check\nwhile IFS= read -r -d '' n && IFS= read -r -d '' s; do printf '\\001%s\\001' \"$n\"; (eval -- \"$s\") 3>&1 </dev/null >/dev/null 2>&1; done\nexit 0\n"))
-	batches := make([][]byte, min(runtime.NumCPU(), 16, (len(scripts)+scriptsPerBatch-1)/scriptsPerBatch))
+	inputs := make([][]byte, batches)
 	for n, s := range scripts {
 		if strings.Contains(s, "\x00") {
 			t.Fatalf("the script %q holds a NUL, which ends a script on bash's standard input", s)
 		}
-		batches[n%len(batches)] = fmt.Appendf(batches[n%len(batches)], "%d\x00%s\x00", n, s)
+		inputs[n%batches] = fmt.Appendf(inputs[n%batches], "%d\x00%s\x00", n, s)
 	}
-	outputs := make([][]byte, len(batches))
-	failures := make([]error, len(batches))
+	outputs := make([][]byte, batches)
+	failures := make([]error, batches)
 	var wg sync.WaitGroup
-	for b, batch := range batches {
+	for b, batch := range inputs {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -478,13 +499,15 @@ func firstArguments(t *testing.T, bash string, scripts []string) [][]string {
 // Each script of a batch runs in its own subshell. A script at the start of the batch sets a
 // variable, an exported variable, a function, an alias, an option, a trap and the working
 // directory, and each of the next sixteen scripts calls spec-check with the name of each of them
-// that it sees: whatever the number of batches, one of them is in the first script's batch, after
-// it. So a driver that runs the scripts in one shell fails here: the script that exits ends its
-// batch, and with that script taken out, the later script names each state that it sees. The same
-// batch keeps the other cases that the driver's doc names: $0 and BASH_SOURCE are the driver, a
-// script's line 3 reads LINENO 5, there is no positional parameter, standard input is empty, an
-// unclosed quote and an unfinished here-document make no call, a top-level return goes on, and an
-// exit ends only its script.
+// that it sees. The test runs over every batch the machine allows (everyBatch), at most sixteen,
+// so one of the sixteen is in the first script's batch, after it. So a driver that runs the
+// scripts in one shell fails here: the script that exits ends its batch, and with that script
+// taken out, the later script names each state that it sees. The same batch keeps the other cases
+// that the driver's doc names: $0 and BASH_SOURCE are the driver, a script's line 3 reads LINENO
+// 5, there is no positional parameter, standard input is empty, an unclosed quote and an
+// unfinished here-document make no call, a top-level return goes on, and an exit ends only its
+// script. Over several batches, a join that gives a batch's records to other scripts than the ones
+// whose numbers the driver wrote fails here too.
 func TestFirstArgumentsRunsEachScriptInItsOwnShell(t *testing.T) {
 	t.Parallel()
 	bash, err := exec.LookPath("bash")
@@ -522,7 +545,7 @@ spec-check tree`)
 		scripts = append(scripts, c.script)
 		want = append(want, c.want)
 	}
-	for i, got := range firstArguments(t, bash, scripts) {
+	for i, got := range firstArguments(t, bash, scripts, everyBatch(len(scripts))) {
 		if !slices.Equal(got, want[i]) {
 			t.Errorf("script %d %q calls %q, want %q", i, scripts[i], got, want[i])
 		}
@@ -535,11 +558,14 @@ spec-check tree`)
 // process that waits until a later script of its batch has begun. The scripts of one batch share
 // the batch's $$, so of the next sixteen scripts, the first of the first script's batch finds the
 // file, calls spec-check file, lets the process call spec-check background, and waits for that
-// call: whatever the number of batches, one of the sixteen is in that batch, after the first
-// script. So that script records file, background and tree, each other one tree alone, and the first
-// script nothing. A driver that took the file away, or waited for a script's background processes,
-// fails here; the bound of each wait, 6,000 rounds of 10 ms, only turns such a driver's wait, which
-// never ends, into a failure, where an honest one ends as soon as the next script of the batch starts.
+// call: the test runs over every batch the machine allows (everyBatch), at most sixteen, so one of
+// the sixteen is in that batch, after the first script. So that script records file, background
+// and tree, each other one tree alone, and the first script nothing. A driver that took the file
+// away, or waited for a script's background processes, fails here; the bound of each wait, 6,000
+// rounds of 10 ms, only turns such a driver's wait, which never ends, into a failure, where an
+// honest one ends as soon as the next script of the batch starts. Over several batches, a join
+// that gives a batch's records to other scripts than the ones whose numbers the driver wrote fails
+// here too.
 func TestFirstArgumentsLetsAFileAndABackgroundProcessOutliveTheirScript(t *testing.T) {
 	t.Parallel()
 	bash, err := exec.LookPath("bash")
@@ -556,7 +582,7 @@ func TestFirstArgumentsLetsAFileAndABackgroundProcessOutliveTheirScript(t *testi
 fi
 spec-check tree`)
 	}
-	calls := firstArguments(t, bash, scripts)
+	calls := firstArguments(t, bash, scripts, everyBatch(len(scripts)))
 	if calls[0] != nil {
 		t.Errorf("script 0 %q calls %q, want none", scripts[0], calls[0])
 	}
@@ -575,9 +601,10 @@ spec-check tree`)
 }
 
 // A script must not read the records of later scripts from the batch's standard input. The first
-// script reads one line and reports compare if it got one. For every possible batch count from one
-// to sixteen, a later script in that batch starts with a newline, so a driver that drops </dev/null>
-// gives the first script a line. The head gives it EOF and it reports tree.
+// script reads one line and reports compare if it got one. Each of the next sixteen scripts starts
+// with a newline, and the test runs over every batch the machine allows (everyBatch), at most
+// sixteen, so one of them is in the first script's batch, after it, and a driver that drops
+// </dev/null> gives the first script a line. The head gives it EOF and it reports tree.
 func TestFirstArgumentsGivesEachScriptEmptyStandardInput(t *testing.T) {
 	t.Parallel()
 	bash, err := exec.LookPath("bash")
@@ -590,7 +617,7 @@ func TestFirstArgumentsGivesEachScriptEmptyStandardInput(t *testing.T) {
 		scripts = append(scripts, "\n:")
 		want = append(want, nil)
 	}
-	for i, got := range firstArguments(t, bash, scripts) {
+	for i, got := range firstArguments(t, bash, scripts, everyBatch(len(scripts))) {
 		if !slices.Equal(got, want[i]) {
 			t.Errorf("script %d %q calls %q, want %q", i, scripts[i], got, want[i])
 		}
