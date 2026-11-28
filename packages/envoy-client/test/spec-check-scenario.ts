@@ -129,7 +129,13 @@ export function probeStatesOf({
       )
     );
     json("uncited.json", {});
-    const now = new Date().toISOString();
+    // The present the states are derived at: the time of the newest result the scenario holds,
+    // compared to the millisecond, and not the clock, so two runs over the same rows write the
+    // same scenario. specgraph refuses a subject with no now, and reads now only against a check's
+    // time limit (checkstate.go); PROBE has none, so the states do not depend on its value.
+    const now = [...runs, ...faults].reduce((newest, result) =>
+      Date.parse(result.at) > Date.parse(newest.at) ? result : newest
+    ).at;
     json(
       "subjects.json",
       subjects.map(({ checkout }) => ({ commit: checkout.sha, branch: "topic/fixture-job", now }))
