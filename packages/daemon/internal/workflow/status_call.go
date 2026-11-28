@@ -295,7 +295,7 @@ func (e *Engine) applyCallWrite(ctx context.Context, tx pgx.Tx, call intake.Stat
 // view (intake.StatusCallIssue.View): it is recorded under its parent at work as a child of a todo
 // is (recordChildUnderParentAtWork). Any other, the controller's todo on an issue the daemon has
 // not recorded among them, is recorded when the write lands, from Dispatch's answer to it (the
-// daemon's outbox, through api.ApplyOwnStatusWrite).
+// daemon's outbox, through intake.ApplyOwnStatusWrite).
 func (e *Engine) countCallWrite(ctx context.Context, tx pgx.Tx, write callWrite) error {
 	key := write.issue.Key
 	if write.record == nil {

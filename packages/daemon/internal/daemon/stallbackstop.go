@@ -223,7 +223,7 @@ func (s *supervision) tellStallBackstopped(ctx context.Context, c supervise.Clai
 func (s *supervision) enqueueStallNotice(ctx context.Context, c supervise.Claim, stop supervise.StallBackstopStop, found string) (bool, error) {
 	notice := record.Notice{Kind: stallBackstopNotice, Role: c.Role, Reason: found}
 	rows := []record.OutboxPayload{notice}
-	if c.Role == claim.RoleArchitect && c.HoldsGate && stop.End == supervise.EndFailed && stop.StopUnconfirmed {
+	if c.TreeRoot() && stop.End == supervise.EndFailed && stop.StopUnconfirmed {
 		rows = append(rows, record.ControllerNotice(notice))
 	}
 	return s.plan.enqueue(ctx, c.Issue, rows...)

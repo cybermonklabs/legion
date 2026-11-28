@@ -348,6 +348,49 @@ func TestPutDispatchIssueWritesNothingWithoutASequence(t *testing.T) {
 	})
 }
 
+// PutDispatchReading answers whether the reading changed the copy's row, as the statement wrote
+// it: a reading of a key the copy holds no row of, a newer reading, one at the row's sequence that
+// fills a value no reading wrote, and an applied reading that raises the applied sequence change
+// it; a reading whose every value the row holds at that sequence, an older one and one at sequence
+// 0 change nothing, and the row stands as it was.
+func TestPutDispatchReadingAnswersWhetherItChangedTheRow(t *testing.T) {
+	st := migratedStore(t)
+	records := NewStore()
+	whole := func(seq int64, status string) DispatchReading {
+		return DispatchReading{Key: "LEGION-900", Project: "LEGION", Seq: seq, Status: Carry(status), Parent: Carry(""),
+			Blockers: Carry[[]string](nil), Labels: Carry([]string{"legion"}), Rank: Carry("a0")}
+	}
+	statusOnly := DispatchReading{Key: "LEGION-901", Project: "LEGION", Seq: 5, Status: Carry("todo")}
+	labelsOnly := DispatchReading{Key: "LEGION-901", Project: "LEGION", Seq: 5, Labels: Carry([]string{"legion"})}
+	applied := whole(71, "done")
+	applied.Applied = true
+	inTx(t, st, func(tx pgx.Tx) {
+		for _, step := range []struct {
+			name    string
+			reading DispatchReading
+			changed bool
+		}{
+			{"a reading of a key the copy holds no row of", whole(70, "in_progress"), true},
+			{"a reading at the row's sequence of every value", whole(70, "done"), false},
+			{"an older reading", whole(65, "done"), false},
+			{"a reading at sequence 0", whole(0, "done"), false},
+			{"a newer reading", whole(71, "done"), true},
+			{"an applied reading at the row's sequence", applied, true},
+			{"the same applied reading again", applied, false},
+			{"a reading of another key carrying its status alone", statusOnly, true},
+			{"a reading at that row's sequence carrying the labels no reading wrote", labelsOnly, true},
+			{"that reading again", labelsOnly, false},
+		} {
+			changed, err := records.PutDispatchReading(t.Context(), tx, step.reading)
+			must(t, err)
+			if changed != step.changed {
+				t.Fatalf("%s: PutDispatchReading answered %t, want %t", step.name, changed, step.changed)
+			}
+		}
+		holdsValues(t, tx, "LEGION-900", "the readings above", map[string]copied{"status": {"done", 71}})
+	})
+}
+
 // The database is shared by every project's daemon, and each judges what its own issues wait on:
 // the listing is one project's rows, by key.
 func TestDispatchIssuesListsOneProject(t *testing.T) {

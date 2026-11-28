@@ -2184,11 +2184,12 @@ func (w *workflowRuntime) dispatchPositions(ctx context.Context) (int64, intake.
 	return target, position, nil
 }
 
-// listingTx runs write in a transaction of the listing's own. It owns the commit hooks its
-// admission and workflow changes register (store.OnCommit), as ApplyFact does for a fact, and it
-// records issues, so it takes the lock every fact applies under: a read of the live records for
-// the repository caches (refreshLive) never publishes over an issue it is recording. It settles
-// the runs its writes end as a fact does (intake.OpenSettlers), before it commits.
+// listingTx runs write in a transaction of its own: a listing's, or a step of the first boot's
+// conversion (runConversionStep). It owns the commit hooks its admission and workflow changes
+// register (store.OnCommit), as ApplyFact does for a fact, and it records issues, so it takes the
+// lock every fact applies under: a read of the live records for the repository caches
+// (refreshLive) never publishes over an issue it is recording. It settles the runs its writes end
+// as a fact does (intake.OpenSettlers), before it commits.
 func (w *workflowRuntime) listingTx(ctx context.Context, write func(ctx context.Context, tx pgx.Tx) error) error {
 	return store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
 		ctx, settle := intake.OpenSettlers(ctx, w.handlers...)
@@ -3470,7 +3471,7 @@ func (w *workflowRuntime) providerErrorRunReached(c supervise.Claim, reason stri
 	// narrow that child's work. The gate is the claim's own mark, set at its launch from the
 	// Dispatch chain (supervise.Claim.HoldsGate, R15 of dispatch://INFRA-3320), never the tree the
 	// claim stores.
-	tellsArchitect := !(c.Role == claim.RoleArchitect && c.HoldsGate)
+	tellsArchitect := !c.TreeRoot()
 	go func() {
 		// This goroutine runs beside the machine that started it and every other, so it takes a
 		// hold mark of its own (store.ForConcurrentWorker). The notices are their own transaction,

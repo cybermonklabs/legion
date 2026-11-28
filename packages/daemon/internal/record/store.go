@@ -4576,20 +4576,20 @@ func (s *Postgres) RetryOutboxAfterCheck(ctx context.Context, tx pgx.Tx, id int6
 }
 
 // OutboxAttempt reads the attempt status row id last sent on Dispatch's status-change route
-// (outbox.attempt_key, attempt_body): the zero attempt for a row that sent none, and false when
+// (outbox.attempt_number, attempt_body): the zero attempt for a row that sent none, and false when
 // the row is gone.
 func (s *Postgres) OutboxAttempt(ctx context.Context, tx pgx.Tx, id int64) (OutboxAttempt, bool, error) {
 	var attempt OutboxAttempt
-	var key *string
-	err := tx.QueryRow(ctx, "select attempt_key, attempt_body from outbox where id = $1", id).Scan(&key, &attempt.Body)
+	var number *int
+	err := tx.QueryRow(ctx, "select attempt_number, attempt_body from outbox where id = $1", id).Scan(&number, &attempt.Body)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return OutboxAttempt{}, false, nil
 	}
 	if err != nil {
 		return OutboxAttempt{}, false, fmt.Errorf("read the attempt of outbox row %d: %w", id, err)
 	}
-	if key != nil {
-		attempt.Key = *key
+	if number != nil {
+		attempt.Number = *number
 	}
 	return attempt, true, nil
 }
@@ -4603,13 +4603,13 @@ func (s *Postgres) PutOutboxAttempt(ctx context.Context, tx pgx.Tx, id int64, le
 		body = attempt.Body
 	}
 	var put int64
-	err := tx.QueryRow(ctx, "update outbox set attempt_key = $3, attempt_body = $4 where id = $1 and lease_token = $2 returning id",
-		id, leaseToken, attempt.Key, body).Scan(&put)
+	err := tx.QueryRow(ctx, "update outbox set attempt_number = $3, attempt_body = $4 where id = $1 and lease_token = $2 returning id",
+		id, leaseToken, attempt.Number, body).Scan(&put)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return fmt.Errorf("record the attempt %s of outbox row %d: %w", attempt.Key, id, ErrOutboxLeaseLost)
+		return fmt.Errorf("record the attempt %d of outbox row %d: %w", attempt.Number, id, ErrOutboxLeaseLost)
 	}
 	if err != nil {
-		return fmt.Errorf("record the attempt %s of outbox row %d: %w", attempt.Key, id, err)
+		return fmt.Errorf("record the attempt %d of outbox row %d: %w", attempt.Number, id, err)
 	}
 	return nil
 }

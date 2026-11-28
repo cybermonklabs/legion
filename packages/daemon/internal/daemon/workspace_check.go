@@ -81,7 +81,7 @@ func (r *outbox) checkIssueWorkspace(ctx context.Context, row record.OutboxRow, 
 	if stands, err := r.podStands(ctx, row, payload); err != nil {
 		return err
 	} else if !stands {
-		return r.cancelRelease(ctx, row.Issue, payload.Tree, workflow.IdleHoldOvertaken, "the issue was handed a later phase entry, run or pod after its release was marked")
+		return r.cancelOvertakenRelease(ctx, row, payload.Tree, releasePodOvertaken)
 	}
 	// The read's moment is taken before it starts, so a turn that starts while it runs is a turn
 	// after the decline it may record (pods.IdleDecline.Stands).

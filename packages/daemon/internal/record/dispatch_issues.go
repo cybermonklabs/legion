@@ -13,9 +13,14 @@ import (
 )
 
 func (s *Postgres) PutDispatchIssue(ctx context.Context, tx pgx.Tx, reading DispatchReading) error {
+	_, err := s.PutDispatchReading(ctx, tx, reading)
+	return err
+}
+
+func (s *Postgres) PutDispatchReading(ctx context.Context, tx pgx.Tx, reading DispatchReading) (bool, error) {
 	if !reading.Status.Carried && !reading.Parent.Carried && !reading.Blockers.Carried &&
 		!reading.Labels.Carried && !reading.Rank.Carried {
-		return fmt.Errorf("put the Dispatch copy of %s: the reading at %d carries no value", reading.Key, reading.Seq)
+		return false, fmt.Errorf("put the Dispatch copy of %s: the reading at %d carries no value", reading.Key, reading.Seq)
 	}
 	// A zero sequence is no reading of Dispatch's at all: it is a fact the daemon minted from its
 	// own record. Written, it would put a value the daemon means into the copy as Dispatch's, on a
@@ -23,7 +28,7 @@ func (s *Postgres) PutDispatchIssue(ctx context.Context, tx pgx.Tx, reading Disp
 	// Such a fact writes nothing, and the next event, the periodic turn or the next boot writes
 	// what Dispatch says.
 	if reading.Seq == 0 {
-		return nil
+		return false, nil
 	}
 	// A row the copy does not hold yet, and a parent the reading moves, can move the trees of the
 	// project (watchTrees), which are read before the write. The row is probed for that
@@ -33,11 +38,11 @@ func (s *Postgres) PutDispatchIssue(ctx context.Context, tx pgx.Tx, reading Disp
 		if scoped, registered := precommit.Scoped(ctx, treeWatch{store: s, project: reading.Project}); scoped && !registered {
 			moves, err := copyRowMovesTrees(ctx, tx, reading)
 			if err != nil {
-				return fmt.Errorf("put the Dispatch copy of %s: %w", reading.Key, err)
+				return false, fmt.Errorf("put the Dispatch copy of %s: %w", reading.Key, err)
 			}
 			if moves {
 				if err := s.watchTrees(ctx, tx, reading.Project); err != nil {
-					return fmt.Errorf("put the Dispatch copy of %s: %w", reading.Key, err)
+					return false, fmt.Errorf("put the Dispatch copy of %s: %w", reading.Key, err)
 				}
 			}
 		}
@@ -98,11 +103,14 @@ func (s *Postgres) PutDispatchIssue(ctx context.Context, tx pgx.Tx, reading Disp
 		rank, reading.Rank.Carried,
 		reading.Applied)
 	if err != nil {
-		return fmt.Errorf("put the Dispatch copy of %s: %w", reading.Key, err)
+		return false, fmt.Errorf("put the Dispatch copy of %s: %w", reading.Key, err)
 	}
 	// A reading the fences refuse whole writes no row, so it changes nothing a pass reads.
 	noteRowsWritten(ctx, tag)
-	return s.PutDispatchClaim(ctx, tx, reading.Key, reading.ClaimedBy, reading.ClaimSeq)
+	if err := s.PutDispatchClaim(ctx, tx, reading.Key, reading.ClaimedBy, reading.ClaimSeq); err != nil {
+		return false, err
+	}
+	return tag.RowsAffected() > 0, nil
 }
 
 // carriedOr is the value a reading carries, or none when it does not carry one.

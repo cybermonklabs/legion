@@ -257,12 +257,13 @@ func newHarnessDeps(t *testing.T, relaunchable bool) *harness {
 			PluginContract:     DaemonAPIVersion(),
 			PluginRelaunchable: relaunchable,
 			RefreshGate:        supervise.NewRefreshGate(0),
-			// The daemon's own wiring: a tree a workflow issue backs does not close here.
+			// The daemon's own wiring (workflowRuntime.treeClosable): a claim whose own issue a
+			// workflow record backs does not close here, whatever tree the claim stores.
 			TreeClosable: func(ctx context.Context, c supervise.Claim) (bool, error) {
 				var issue *record.Issue
 				if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 					var err error
-					issue, err = record.NewStore().Issue(ctx, tx, c.Tree)
+					issue, err = record.NewStore().Issue(ctx, tx, c.Issue)
 					return err
 				}); err != nil {
 					return false, err

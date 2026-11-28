@@ -1290,12 +1290,12 @@ func releaseOrder(children []releasedChild) []releasedChild {
 //
 // A child is started when this request started its first phase (startedByRelease): the request
 // records every child it releases, one it writes todo — out of backlog, or parked at done — by its
-// own write (ApplyOwnStatusWrite), and one Dispatch already shows todo by Dispatch's view of it
-// (enterTodoChild). Otherwise it is held when it waits on an issue that is not done, unless it is
-// running a phase it was already in: what it waits on is judged from the blockers Dispatch showed
-// the request (blockers.UnfinishedOf), which the workflow's enterChild held a recorded child at
-// phase.Admitted on, and which still answers for a written child the workflow could not record yet
-// (a parent outside the wave that the daemon does not record), whose write's event, when the
+// own write (intake.ApplyOwnStatusWrite), and one Dispatch already shows todo by Dispatch's view
+// of it (enterTodoChild). Otherwise it is held when it waits on an issue that is not done, unless
+// it is running a phase it was already in: what it waits on is judged from the blockers Dispatch
+// showed the request (blockers.UnfinishedOf), which the workflow's enterChild held a recorded child
+// at phase.Admitted on, and which still answers for a written child the workflow could not record
+// yet (a parent outside the wave that the daemon does not record), whose write's event, when the
 // consumer delivers it, enters it on that same wait.
 //
 // A child in neither list is one this request started nothing for and that waits on nothing — its

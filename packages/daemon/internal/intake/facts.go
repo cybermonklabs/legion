@@ -147,7 +147,7 @@ type DispatchIssue struct {
 	// view shows never reaches a record without the actor of the event that wrote it.
 	Observed bool
 	// Delivered is the event an Observed fact was prepared in place of, as it was delivered, or the
-	// event a route's own status write made (api's ApplyOwnStatusWrite); nil for a view prepared in
+	// event a route's own status write made (ApplyOwnStatusWrite); nil for a view prepared in
 	// place of no event (release_children's view of a child Dispatch already showed todo).
 	Delivered *DispatchIssue
 	// StatusMove is a status Dispatch confirmed the daemon wrote: the fact an API route applies for
@@ -2094,6 +2094,13 @@ type IssueCleanedUp struct {
 
 func (f IssueCleanedUp) namedIssue() (string, bool) { return f.Issue, true }
 
+// EventID is the id each door applies the confirmation under (the outbox's cleanup of a closed
+// issue, the operator's close): one for each issue and epoch, so a door that applies it again
+// changes nothing more.
+func (f IssueCleanedUp) EventID() string {
+	return fmt.Sprintf("issue-cleaned-up:%s:%d", f.Issue, f.Epoch)
+}
+
 // WorkerSilent is one claim the daemon's minute sweep read as a silent phase worker: up and
 // between turns, in no update round, its last step older than Bound (config.Config.WorkerSilence),
 // and its session's report explaining none of that quiet. The sweep applies it from the live
@@ -2152,11 +2159,16 @@ type Handler interface {
 //
 // Queued is each status write a status call queued (StatusCall, the workflow's statusCall), in the
 // order it queued them, which the route that applied the call names in its answer.
+//
+// CopyChanged is the key of each reading a ControllerTick carried that changed its row of the copy
+// of Dispatch's issues (blockers.Mirror, record.Store.PutDispatchReading), which the turn's line of
+// a read of another project's key names (the daemon's logForeignRead).
 type Result struct {
-	Refusal   *Refusal
-	Duplicate bool
-	Unspent   bool
-	Queued    []QueuedWrite
+	Refusal     *Refusal
+	Duplicate   bool
+	Unspent     bool
+	Queued      []QueuedWrite
+	CopyChanged []string
 }
 
 // QueuedWrite is one status write a status call queued: its issue, the status it writes and the
@@ -2634,6 +2646,7 @@ func ApplyHandlers(ctx context.Context, tx pgx.Tx, fact Fact, handlers []Handler
 		}
 		result.Unspent = result.Unspent || applied.Unspent
 		result.Queued = append(result.Queued, applied.Queued...)
+		result.CopyChanged = append(result.CopyChanged, applied.CopyChanged...)
 	}
 	return result, nil
 }

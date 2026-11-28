@@ -231,22 +231,17 @@ func (w *workflowRuntime) runConversionSteps(ctx context.Context, done int, step
 	return nil
 }
 
-// runConversionStep runs step in a transaction of its own (store.Transact), under the lock every
-// fact applies under, which records the step and settles what its writes end as a fact does
-// (intake.OpenSettlers); the last step writes when the conversion ended. The line that says a step
-// ran is a hook of the step's commit (store.OnCommit), as each step's own lines are
-// (logConverted).
+// runConversionStep runs step in a transaction of its own under the lock every fact applies under,
+// which settles what its writes end as a fact does (listingTx), and records the step there; the
+// last step writes when the conversion ended. The line that says a step ran is a hook of the
+// step's commit (store.OnCommit), as each step's own lines are (logConverted).
 func (w *workflowRuntime) runConversionStep(ctx context.Context, step conversionStep) error {
 	var convertedAt *time.Time
 	if step.n == convertRecord {
 		now := w.clockNow().UTC()
 		convertedAt = &now
 	}
-	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
-		ctx, settle := intake.OpenSettlers(ctx, w.handlers...)
-		if err := intake.SerializeFacts(ctx, tx); err != nil {
-			return fmt.Errorf("serialize the step with every fact: %w", err)
-		}
+	if err := w.listingTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		if err := step.run(ctx, tx); err != nil {
 			return err
 		}
@@ -256,7 +251,7 @@ func (w *workflowRuntime) runConversionStep(ctx context.Context, step conversion
 		store.OnCommit(ctx, func() {
 			w.log.Info("the first boot's conversion ran a step", "project", w.dispatchProject, "step", step.n, "what", step.name)
 		})
-		return settle(ctx, tx)
+		return nil
 	}); err != nil {
 		return fmt.Errorf("step %d of the first boot's conversion of %s (%s): %w", step.n, w.dispatchProject, step.name, err)
 	}

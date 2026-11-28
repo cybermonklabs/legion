@@ -1037,14 +1037,16 @@ type ClaimView struct {
 	WakeWaiting *WakeWaiting
 }
 
-// treeRoot is whether the claim is the architect of an issue that holds its own design gate (R15
+// TreeRoot is whether the claim is the architect of an issue that holds its own design gate (R15
 // of dispatch://INFRA-3320): a root's, or one that ran as a root and keeps its gate under a parent
 // in Legion's work. It is the claim the stop refusal, the exit suspension, the superseding of an
 // unconfirmed task and the root's hearing guard (asksRoot) treat as the gate holder's own, which
-// ends only at its issue's close. supervise holds no store, so it reads the mark the outbox writes
-// on the claim at each launch from the Dispatch chain (Claim.HoldsGate, record.Chains.HoldsOwnGate):
-// where the mark says the claim's issue holds its own gate, that issue is the gate root, so the
-// claim is its architect exactly when its role is the architect's.
+// ends only at its issue's close, and the one the daemon gives the design gate's fragment, tells
+// the controller of a failed stall and tells no architect of a provider-error run. supervise holds
+// no store, so it reads the mark the outbox writes on the claim at each launch from the Dispatch
+// chain (Claim.HoldsGate, record.Chains.HoldsOwnGate): where the mark says the claim's issue holds
+// its own gate, that issue is the gate root, so the claim is its architect exactly when its role is
+// the architect's.
 func (c Claim) TreeRoot() bool {
 	return c.HoldsGate && c.Role == claim.RoleArchitect
 }

@@ -2634,7 +2634,7 @@ func TestRecordMigrationCreatesTheRequiredColumns(t *testing.T) {
 		"dispatch_claims":        {"key", "claimed_by", "claim_seq"},
 		"slots":                  {"issue", "index", "admitted_at"},
 		"processed_events":       {"source", "event_id", "processed_at"},
-		"outbox":                 {"id", "kind", "issue", "payload", "attempts", "next_at", "last_error", "created_at", "lease_token", "lease_until", "write_mark", "held_by_pause", "attempt_key", "attempt_body", "state_seq", "state_at", "state_tx"},
+		"outbox":                 {"id", "kind", "issue", "payload", "attempts", "next_at", "last_error", "created_at", "lease_token", "lease_until", "write_mark", "held_by_pause", "attempt_number", "attempt_body", "state_seq", "state_at", "state_tx"},
 		"issue_lifecycles":       {"project", "issue", "epoch", "authority", "cleanup_started", "cleanup_confirmed_at", "updated_at"},
 		"tree_conversions":       {"project", "step", "converted_at"},
 		"intake_failures": {"id", "project", "consumer", "subject", "stream_seq", "stored_at", "headers", "payload", "event_source", "event_id",

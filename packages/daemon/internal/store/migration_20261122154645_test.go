@@ -178,7 +178,7 @@ func TestTheIssueFactsMigrationOpensEachLiveClaimsIssueAndTakesTheRetentionEnd(t
 		t.Fatalf("queueing a row of a kind that is none = %v, want the constraint to refuse it", err)
 	}
 	var unattempted int
-	if err := store.Pool().QueryRow(ctx, `select count(*) from outbox where attempt_key is null and attempt_body is null`).Scan(&unattempted); err != nil || unattempted != 32 {
+	if err := store.Pool().QueryRow(ctx, `select count(*) from outbox where attempt_number is null and attempt_body is null`).Scan(&unattempted); err != nil || unattempted != 32 {
 		t.Fatalf("outbox rows with no attempt after the migration = %d, %v; want every one of the 32 queued", unattempted, err)
 	}
 

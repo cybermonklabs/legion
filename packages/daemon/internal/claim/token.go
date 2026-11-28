@@ -73,6 +73,16 @@ func KeyOfProject(project, key string) bool {
 	return strings.EqualFold(KeyProject(key), project)
 }
 
+// KeyOfOwnProject reports whether key is an issue of a daemon's own Dispatch project, project: the
+// key's project (KeyProject) is project exactly, the Dispatch key as the consumer reads it, and a
+// daemon given no Dispatch project, as a test's is, takes every key as its own. It is the check of
+// the API routes that serve only the daemon's own issues (api's ownDispatchIssue) and of
+// Dispatch's answer to the daemon's own status write (intake.ApplyOwnStatusWrite), since the
+// Dispatch consumer drops every event of another project.
+func KeyOfOwnProject(project, key string) bool {
+	return project == "" || KeyProject(key) == project
+}
+
 // ErrKeyOfAnotherProject is the refusal of a write of an outbox row whose key is not of the
 // writer's project (KeyOfProject), by a write whose caller names the row by the id it answers:
 // internal/daemon's projectRecords.EnqueueID and internal/store's insertOutboxRow. An id of no row

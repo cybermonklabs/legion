@@ -198,9 +198,9 @@ func (s *server) issuePodUpdate(w http.ResponseWriter, r *http.Request) {
 	s.writeAnswer(w, r, AnswerPodUpdate, http.StatusOK, answer)
 }
 
-// ownDispatchIssue says whether key is an issue of the daemon's own Dispatch project, by its key's
-// project as intake's decodeDispatchFact reads it (claim.KeyProject). A server given no Dispatch
-// project (a test's) takes every key as its own.
+// ownDispatchIssue says whether key is an issue of the daemon's own Dispatch project
+// (claim.KeyOfOwnProject). A server given no Dispatch project (a test's) takes every key as its
+// own.
 func (s *server) ownDispatchIssue(key string) bool {
-	return s.dispatchProject == "" || claim.KeyProject(key) == s.dispatchProject
+	return claim.KeyOfOwnProject(s.dispatchProject, key)
 }

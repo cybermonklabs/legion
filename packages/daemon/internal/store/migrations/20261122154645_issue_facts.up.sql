@@ -56,9 +56,10 @@
 -- last numbered step of the conversion that committed, and when the last step ran (converted_at,
 -- written by that step alone), so a boot after a crash starts at the next step.
 --
--- The outbox. attempt_key and attempt_body are the request key and the body of the attempt a
--- status row with an option sent on Dispatch's status-change route, which no payload carries
--- (decision 6 of dispatch://INFRA-4730). retention_end is the kind that does for one issue, at its
+-- The outbox. attempt_number and attempt_body are the number and the body of the attempt a status
+-- row with an option sent on Dispatch's status-change route, which no payload carries; the
+-- attempt's request key is made of the row's id and that number (decision 6 of
+-- dispatch://INFRA-4730). retention_end is the kind that does for one issue, at its
 -- retained_until, what the linger's expiry did for a tree (record.RetentionEnd). The check is one
 -- list, so this migration names every kind, as 20261122154643 did: its thirty-two kinds, the design
 -- news's design_changes and the basis seeds' pending_basis_seed and reparent_seed among them, with
@@ -284,7 +285,7 @@ create table tree_conversions (
 );
 
 alter table outbox
-    add column attempt_key text,
+    add column attempt_number integer,
     add column attempt_body jsonb;
 
 alter table outbox drop constraint if exists outbox_kind_check;

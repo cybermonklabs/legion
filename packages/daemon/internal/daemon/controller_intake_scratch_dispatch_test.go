@@ -16,7 +16,7 @@ import (
 // The controller's set_status of todo on an issue the daemon has not recorded, which carries the
 // legion label, is the controller's intake (R19's handover, R26 of dispatch://INFRA-3320): the
 // call queues the todo (decision 5 of dispatch://INFRA-4730), the outbox writes it, and the
-// outbox applies Dispatch's answer to it as the daemon's own write (api.ApplyOwnStatusWrite), so
+// outbox applies Dispatch's answer to it as the daemon's own write (intake.ApplyOwnStatusWrite), so
 // admission records the issue, stands it in the waiting line and starts it at a free slot before
 // the issue's own event is delivered. On the scratch rig (the real Dispatch, Postgres and NATS)
 // every event of the issue is dropped as the consumer delivers it (dropConsumedEvent), the todo's

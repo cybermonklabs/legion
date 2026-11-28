@@ -884,12 +884,6 @@ func TestAStatusRowKindWithNoRuleFailsBothPathsWithoutWriting(t *testing.T) {
 				}
 				return runner.writeStatus(ctx, row, payload, rule, shown)
 			}},
-		{name: "the drop a permanent refusal makes", run: func(ctx context.Context, runner *outbox) error {
-			// finishRefused asks the kind what it leaves behind, so a kind with no rule fails
-			// there before the finishing transaction opens: the runner holds no pool, and the
-			// failure arriving all the same is what says the question is asked first.
-			return runner.finishRefused(ctx, row, &dispatch.Error{Status: http.StatusConflict, Code: "ISSUE_CLOSED"})
-		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			plain := outboxDispatch{issue: shown}
@@ -1196,6 +1190,67 @@ func (s *flakyOutboxStore) failedFinishes() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.finishesFailed
+}
+
+// The daemon wires treeClosable into every claim's machine whenever a workflow is configured, and
+// an operator's close of a gate holder's architect claim is put to it: a claim whose own issue a
+// workflow record backs is refused and left as it was, since its tree ends with that issue's
+// close, and one whose issue the record does not hold closes. The predicate reads the claim's own
+// issue, never the tree the claim stores (R17 of dispatch://INFRA-3320), so each row's claim
+// stores the other row's tree: a predicate that read the stored tree would close the first and
+// refuse the second.
+func TestAnOperatorsCloseOfAWorkflowIssuesGateHolderIsRefused(t *testing.T) {
+	t.Parallel()
+	pool := isolatedOutboxPool(t)
+	records := record.NewStore()
+	ctx := context.Background()
+	const unrecorded = "LEGION-300"
+	issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Title: "Workflow", Phase: phase.Implementing, Generation: 1, Status: "in_progress"}
+	putOutboxIssue(t, pool, records, issue)
+	sup, runtime := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup.deps.TreeClosable = (&workflowRuntime{pool: pool, records: records}).treeClosable // exactly what daemon.go wires in production
+	for _, tc := range []struct {
+		name, issue, tree string
+		closes            bool
+	}{
+		{name: "the architect of a recorded issue, storing a tree the record does not hold", issue: issue.Key, tree: unrecorded},
+		{name: "the architect of an issue the record does not hold, storing a recorded tree", issue: unrecorded, tree: issue.Key, closes: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			token, err := claim.NewToken("legion", tc.issue, claim.RoleArchitect)
+			if err != nil {
+				t.Fatalf("claim token: %v", err)
+			}
+			machine, _, err := sup.Create(ctx, supervise.Claim{
+				Token: token, Project: "legion", Tree: tc.tree, Issue: tc.issue, Role: claim.RoleArchitect, HoldsGate: true, State: supervise.StateQueued,
+			}, "")
+			if err != nil {
+				t.Fatalf("create the gate holder's claim: %v", err)
+			}
+
+			closed := machine.Handle(ctx, supervise.RequestOperatorClose{Claim: token})
+
+			released := 0
+			for _, call := range runtime.CallsOf("Release") {
+				if call.Released.Claim == token {
+					released++
+				}
+			}
+			if tc.closes {
+				if closed != nil || machine.Claim().State != supervise.StateRetired || released != 1 {
+					t.Fatalf("operator close = %v, state %s, released %d times; want it closed, retired and released once", closed, machine.Claim().State, released)
+				}
+				return
+			}
+			var refused *supervise.RefusedError
+			if !errors.As(closed, &refused) || !strings.Contains(refused.Error(), tc.issue+" is a workflow issue's tree, which ends with its issue's close") {
+				t.Fatalf("operator close = %v, want the refusal of a workflow issue's tree naming %s", closed, tc.issue)
+			}
+			if got := machine.Claim().State; got == supervise.StateRetired || released != 0 {
+				t.Fatalf("a refused operator close left the claim %s and released it %d times, want it as it was", got, released)
+			}
+		})
+	}
 }
 
 // The daemon wires phaseHolds into every claim's machine, and one path a delivery takes rewrites

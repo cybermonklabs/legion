@@ -707,7 +707,7 @@ func (r *outbox) owedToClaim(ctx context.Context, tx pgx.Tx, facts record.NewsFa
 		if role != claim.RoleArchitect && news.Issue != issue.Key {
 			continue
 		}
-		member, err := claims.member(ctx, tx, r.records, news.Issue)
+		member, err := claims.member(news.Issue)
 		if err != nil {
 			return nil, nil, err
 		}

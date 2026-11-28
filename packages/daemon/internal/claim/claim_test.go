@@ -246,6 +246,27 @@ func TestKeyOfProjectAnswersNoForAKeyOfAnotherProject(t *testing.T) {
 	}
 }
 
+// A daemon's own Dispatch project takes exactly the keys whose project (KeyProject) is that project,
+// compared as written, unlike KeyOfProject, and a daemon given no project takes every key
+// (KeyOfOwnProject).
+func TestKeyOfOwnProjectTakesEveryKeyOnlyWithNoProject(t *testing.T) {
+	for _, c := range []struct {
+		project, key string
+		want         bool
+	}{
+		{"LEGION", "LEGION-208", true},
+		{"LEGION", "OTHER-12", false},
+		{"LEGION", "LEGIONX-1", false},
+		{"legion", "LEGION-208", false},
+		{"", "LEGION-208", true},
+		{"", "OTHER-12", true},
+	} {
+		if got := KeyOfOwnProject(c.project, c.key); got != c.want {
+			t.Errorf("KeyOfOwnProject(%q, %q) = %t, want %t", c.project, c.key, got, c.want)
+		}
+	}
+}
+
 // A claim token is the Envoy role the agent claims and the name every file of its pane is filed
 // under, so it is the shipped roleToken byte for byte (legion-roles.ts:48-55) — a token Envoy
 // would refuse, or one the TypeScript plugin would spell differently, is a role nobody reaches.

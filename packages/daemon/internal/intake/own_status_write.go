@@ -1,0 +1,71 @@
+package intake
+
+import (
+	"context"
+	"fmt"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/store"
+)
+
+// OwnWriteFact is the fact Dispatch's answer to the daemon's own status write applies: Dispatch's
+// view of written (ObservedIssue), carrying the event the write made (OwnStatusWrite) as the one it
+// stands for. ApplyFact applies the view to an issue the workflow does not record, as the consumer
+// prepares an unrecorded issue's event, and the event itself, with the daemon's own actor, to one
+// it records.
+func OwnWriteFact(written dispatch.Issue) DispatchIssue {
+	event := OwnStatusWrite(written)
+	fact := ObservedIssue(written)
+	fact.Delivered = &event
+	return fact
+}
+
+// ApplyOwnStatusWrite applies the daemon's own status write to the record once Dispatch has
+// answered it, as the write's event applies it when the Dispatch consumer delivers it. Every status
+// write of the daemon's is queued as a status row (decision 5 of dispatch://INFRA-4730), and the
+// outbox's status executor applies Dispatch's answer to a write of an issue the daemon does not
+// record through this one function: an issue the controller's set_status took to todo, carrying
+// the legion label, is recorded and stands in the waiting line before its event arrives (R19's
+// handover), and an issue a status call wrote todo under a parent at work is recorded under it.
+// The status a write of a recorded issue gives was counted on its record when the write was queued
+// (R16 of dispatch://INFRA-3320), and its echo moves only the record's view of Dispatch, the
+// workflow keeping the counted status over an earlier write's echo while a later one is queued.
+//
+// written is the issue as Dispatch answered the write, the state the write's event carries, at that
+// event's sequence (OwnStatusWrite). It applies through the fact path every event takes, under the
+// fact lock and with handlers, as Dispatch's view of the issue that settles under the lock
+// (OwnWriteFact, DispatchIssue.Observed), first readied by prepare as the consumer readies an
+// issue's event (nil readies nothing): an issue the workflow still does not record takes the view,
+// admission among the handlers; one it records takes the event itself, with the daemon's own actor.
+// Either way the record stands at the write's sequence, so the event, when the consumer delivers
+// it, is at or below the record's sequence and changes nothing, in the workflow, in admission and
+// in the Dispatch mirror alike. A Dispatch that answered no sequence gives the event no fence to
+// find, so nothing applies here and the event applies the write. Nor does an issue of another
+// Dispatch project than project (claim.KeyOfOwnProject), which the controller's set_status can
+// name: the consumer drops every event of another project (decodeDispatchFact), so the record never
+// takes one, and neither does this.
+//
+// It answers the refusal a handler gave, or the error that kept the record from taking the write:
+// prepare's, a RetryLater among them, or the application's. Both are nil where the record took it
+// or where there was nothing to apply. The write has landed either way, so a record that did not
+// take it is left to the write's event.
+func ApplyOwnStatusWrite(ctx context.Context, pool store.TxPool, source, eventID, project string, written dispatch.Issue,
+	prepare func(context.Context, DispatchIssue) (DispatchIssue, error), handlers ...Handler) (*Refusal, error) {
+	if written.LastSeq <= 0 || !claim.KeyOfOwnProject(project, written.Key) {
+		return nil, nil
+	}
+	fact := OwnWriteFact(written)
+	if prepare != nil {
+		prepared, err := prepare(ctx, fact)
+		if err != nil {
+			return nil, fmt.Errorf("ready Dispatch's answer to the daemon's write of %s %s: %w", written.Key, written.Status, err)
+		}
+		fact = prepared
+	}
+	result, err := ApplyFact(ctx, pool, source, eventID, fact, handlers...)
+	if err != nil {
+		return nil, fmt.Errorf("apply Dispatch's answer to the daemon's write of %s %s: %w", written.Key, written.Status, err)
+	}
+	return result.Refusal, nil
+}

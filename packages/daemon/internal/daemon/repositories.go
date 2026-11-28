@@ -2652,7 +2652,7 @@ func (w *workflowRuntime) prepareRepository(ctx context.Context, issue intake.Di
 // prepareObserved readies a view whose writer the daemon knows, already observed as Dispatch's
 // issue detail shows it now (intake.ObservedIssue), as prepareRepository readies an event's, and
 // reads no transition: release_children's todo child, which the architect's release starts, and
-// Dispatch's answer to the daemon's own status write (the outbox's applyOwnWrite).
+// Dispatch's answer to the daemon's own status write (the outbox's applyUnrecordedWrite).
 func (w *workflowRuntime) prepareObserved(ctx context.Context, issue intake.DispatchIssue) (intake.DispatchIssue, error) {
 	return w.prepareIssue(ctx, issue, writerKnownView)
 }

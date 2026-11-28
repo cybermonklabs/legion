@@ -674,7 +674,7 @@ func (s *server) closeTree(w http.ResponseWriter, r *http.Request) {
 		}
 		if s.pool != nil {
 			fact := intake.IssueCleanedUp{Issue: issue, Epoch: epoch}
-			if _, err := s.apply(ctx, "api", fmt.Sprintf("issue-cleaned-up:%s:%d", issue, epoch), fact); err != nil {
+			if _, err := s.apply(ctx, "api", fact.EventID(), fact); err != nil {
 				s.log.Warn("api: apply the confirmation of an issue's cleanup failed", "tree", c.Tree, "issue", issue, "epoch", epoch, "error", err)
 			}
 		}

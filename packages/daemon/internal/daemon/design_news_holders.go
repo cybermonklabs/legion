@@ -75,7 +75,7 @@ func newNewsClaims(root record.Issue, chains *record.Chains) *newsClaims {
 // c's tree, or an architect's issue the owner walk reached above it. A key the reading holds no
 // record of is an error: the zero issue stands in no phase, names no holder, and would read as told
 // at its next start.
-func (c *newsClaims) member(_ context.Context, _ pgx.Tx, _ record.Store, key string) (record.Issue, error) {
+func (c *newsClaims) member(key string) (record.Issue, error) {
 	issue, recorded := c.chains.Record(key)
 	if !recorded {
 		return record.Issue{}, fmt.Errorf("the record holds no issue %s on the Dispatch chains of the tree of %s", key, c.root.Key)
@@ -111,7 +111,7 @@ func (c *newsClaims) holderOf(ctx context.Context, tx pgx.Tx, records record.Sto
 	if err != nil || key == "" {
 		return newsHolder{}, false, err
 	}
-	owner, err := c.member(ctx, tx, records, key)
+	owner, err := c.member(key)
 	if err != nil {
 		return newsHolder{}, false, err
 	}
@@ -198,7 +198,7 @@ func readOwedHolders(ctx context.Context, tx pgx.Tx, records record.Store, claim
 			}
 			continue
 		}
-		member, err := claims.member(ctx, tx, records, key.issue)
+		member, err := claims.member(key.issue)
 		if err != nil {
 			return nil, err
 		}

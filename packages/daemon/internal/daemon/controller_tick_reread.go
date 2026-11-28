@@ -33,12 +33,12 @@ func (w *workflowRuntime) applyControllerTick(ctx context.Context, at time.Time)
 	eventID := fmt.Sprintf("controller-tick:%s:%s:%d", w.dispatchProject, w.bootID, at.UnixNano())
 	observed, foreign := w.observeWaitedOn(ctx)
 	fact := intake.ControllerTick{Observed: observed}
-	_, err := intake.ApplyFact(ctx, w.pool, "controller", eventID, fact, w.handlers...)
+	result, err := intake.ApplyFact(ctx, w.pool, "controller", eventID, fact, w.handlers...)
 	if err != nil {
 		w.log.Warn("apply the controller wake tick failed", "error", err)
 	}
 	for _, read := range foreign {
-		w.logForeignRead(read, err == nil)
+		w.logForeignRead(read, err == nil, slices.Contains(result.CopyChanged, read.key))
 	}
 }
 
@@ -59,15 +59,12 @@ type foreignRead struct {
 // logForeignRead writes, at info, the one line of a turn's read of a key of another project, once
 // the tick carrying the reading is applied (written) or its apply failed: the key, the issues
 // waiting on it, what Dispatch served (the reading's status and sequence, the issue's own
-// last_seq) or why the read failed, and copy, what the copy did with the reading. That is applied
-// where the copy held no row of the key or one at a lower sequence before the turn, the fence of
-// record.Store.PutDispatchIssue; kept where the copy's sequence was not lower, since the fence
-// keeps the copy's value at an equal sequence; read failed; or not written where the apply
-// failed. Every reading the copy takes carries all five values (blockers.readingOf, the one
-// production path into PutDispatchIssue), so the row's sequence, dispatch_seq, is each value's and
-// decides the fence for all of them. With kept and read failed the line names the row the copy
-// held, left out where it held no row.
-func (w *workflowRuntime) logForeignRead(read foreignRead, written bool) {
+// last_seq) or why the read failed, and copy, what the copy did with the reading as the mirror
+// reported it (changed, intake.Result.CopyChanged): applied where the reading changed the copy's
+// row, kept where it changed nothing of it, read failed, or not written where the apply failed.
+// With kept and read failed the line names the row the copy held before the turn, left out where
+// it held no row.
+func (w *workflowRuntime) logForeignRead(read foreignRead, written, changed bool) {
 	attrs := []any{"blocker", read.key, "waiting", read.waiting}
 	if read.err != nil {
 		attrs = append(attrs, "error", read.err, "copy", "read failed")
@@ -79,8 +76,11 @@ func (w *workflowRuntime) logForeignRead(read foreignRead, written bool) {
 		switch {
 		case !written:
 			attrs = append(attrs, "copy", "not written")
-		case read.copied != nil && read.copied.Seq >= read.reading.Seq:
-			attrs = append(attrs, "copy", "kept", "copy_status", read.copied.Status, "copy_seq", read.copied.Seq)
+		case !changed:
+			attrs = append(attrs, "copy", "kept")
+			if read.copied != nil {
+				attrs = append(attrs, "copy_status", read.copied.Status, "copy_seq", read.copied.Seq)
+			}
 		default:
 			attrs = append(attrs, "copy", "applied")
 		}

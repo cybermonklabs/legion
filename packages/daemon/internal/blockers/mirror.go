@@ -50,7 +50,10 @@ func NewMirror(store record.Store, project string) *Mirror {
 // Apply writes the row of a Dispatch issue fact, an event's or a view's, of every row the periodic
 // turn's re-read observed and of every row an API route's status call read (intake.StatusCall),
 // the claim of a claim event, and does nothing for every other kind of fact — a tick that
-// observed nothing, which is almost every turn, included.
+// observed nothing, which is almost every turn, included. For the turn's re-read it answers the
+// key of each reading that changed its row (intake.Result.CopyChanged), as the store wrote it
+// (record.Store.PutDispatchReading), so what the turn says the copy did with a reading is what the
+// copy did.
 func (m *Mirror) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake.Result, error) {
 	switch fact := fact.(type) {
 	case intake.DispatchIssue:
@@ -66,11 +69,17 @@ func (m *Mirror) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 			return intake.Result{}, err
 		}
 	case intake.ControllerTick:
+		var result intake.Result
 		for _, observed := range fact.Observed {
-			if err := m.put(ctx, tx, readingOf(observed)); err != nil {
+			changed, err := m.store.PutDispatchReading(ctx, tx, readingOf(observed))
+			if err != nil {
 				return intake.Result{}, fmt.Errorf("mirror the turn's re-read of %s: %w", observed.Key, err)
 			}
+			if changed {
+				result.CopyChanged = append(result.CopyChanged, observed.Key)
+			}
 		}
+		return result, nil
 	case intake.StatusCall:
 		for _, observed := range fact.Readings {
 			if err := m.put(ctx, tx, readingOf(observed)); err != nil {

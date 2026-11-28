@@ -281,7 +281,8 @@ func seedForeignMirror(t *testing.T, pool *store.Pool, key, status string, seq i
 	t.Helper()
 	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
 		return record.NewStore().PutDispatchIssue(context.Background(), tx, record.DispatchReading{Key: key, Project: foreignProject, Seq: seq,
-			Status: record.Carry(status), Parent: record.Carry(""), Blockers: record.Carry[[]string](nil)})
+			Status: record.Carry(status), Parent: record.Carry(""), Blockers: record.Carry[[]string](nil), Labels: record.Carry[[]string](nil),
+			Rank: record.Carry("")})
 	}); err != nil {
 		t.Fatalf("seed the mirror row of %s: %v", key, err)
 	}

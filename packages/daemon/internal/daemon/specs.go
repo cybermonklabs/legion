@@ -274,7 +274,7 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 		}
 	}
 	addressing := addressingFragment(s.project, c, architect, spec.Repository, spec.DefaultBranch, s.ownersOf(c.Role), corrected)
-	if c.Role == claim.RoleArchitect && c.HoldsGate {
+	if c.TreeRoot() {
 		addressing += " " + DesignGateFragment(s.designSteps)
 	}
 	if c.Role == claim.RoleArchitect {

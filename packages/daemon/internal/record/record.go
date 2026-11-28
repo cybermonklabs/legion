@@ -2452,20 +2452,20 @@ type StatePublication struct {
 }
 
 // OutboxAttempt is the attempt a status row with an option of Dispatch's status-change route last
-// sent (StatusWrite.HasOption; decision 6 of dispatch://INFRA-4730): Key, the request key that
-// attempt went under, made of the row's id and the attempt's number, and Body, the body it sent,
-// expected_sequence included. Dispatch's request-key layer holds a key to its first body, so the
-// row sends the same key with the same body again, and with no read of Dispatch first, while the
-// attempt is open (Body set); once Dispatch's stored answer ends the attempt, Body is nil and the
-// row's next send is a new attempt under the next number. A row that sent none has neither. No
-// payload carries it (outbox.attempt_key, attempt_body).
+// sent (StatusWrite.HasOption; decision 6 of dispatch://INFRA-4730): Number, the attempt's number,
+// counted from 1 for the row, which the request key it went under is made of with the row's id,
+// and Body, the body it sent, expected_sequence included. Dispatch's request-key layer holds a key
+// to its first body, so the row sends the same key with the same body again, and with no read of
+// Dispatch first, while the attempt is open (Body set); once Dispatch's stored answer ends the
+// attempt, Body is nil and the row's next send is a new attempt under the next number. A row that
+// sent none has neither. No payload carries it (outbox.attempt_number, attempt_body).
 type OutboxAttempt struct {
-	Key  string
-	Body json.RawMessage
+	Number int
+	Body   json.RawMessage
 }
 
 // Open says whether the attempt is one the row sends again as it is.
-func (a OutboxAttempt) Open() bool { return a.Key != "" && a.Body != nil }
+func (a OutboxAttempt) Open() bool { return a.Number > 0 && a.Body != nil }
 
 // ReleaseRetry is the bounded wait for a released todo child whose parent event has not reached the
 // daemon yet. A changed Dispatch sequence begins a fresh bounded attempt.
@@ -2656,6 +2656,13 @@ type Store interface {
 	// Seq is zero — a fact the daemon minted from its own record, which Dispatch never said — writes
 	// nothing at all, and one that carries no value is refused, as a fault of its caller.
 	PutDispatchIssue(ctx context.Context, tx pgx.Tx, reading DispatchReading) error
+	// PutDispatchReading is PutDispatchIssue answering whether reading changed the copy's row:
+	// true where it wrote a row the copy did not hold, or wrote a value of the row it holds, with the
+	// reading's sequence, an equal value included, or raised the row's applied sequence; false where
+	// it wrote nothing of the row, as for an older reading, one whose every value the row holds at
+	// that value's sequence or a later one, and one whose Seq is zero. The claim, fenced apart, is
+	// no part of the answer.
+	PutDispatchReading(ctx context.Context, tx pgx.Tx, reading DispatchReading) (bool, error)
 	// TakeDispatchRefill takes project's refill mark (a dispatch_issue_refills row whose
 	// refilled_at is null): it stamps refilled_at, deletes every dispatch_issues row of project, and
 	// answers the keys it deleted and true. With no mark it changes nothing and answers false.
