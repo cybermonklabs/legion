@@ -1686,6 +1686,27 @@ expect_line "GATE SHUT: (a2) the running clients: 1 connection(s) run @sjawhar/p
 [ "$(jq -r .facts.a2 "$FAKE/record.json")" = false ] || fail "the record's (a2) is $(jq -r .facts.a2 "$FAKE/record.json")"
 done_case
 
+# A compare answer with no JSON document or more than one leaves the build UNKNOWN.
+for answer in "no JSON document" "two JSON documents"; do
+new_case "(a2) GitHub's compare answered with ${answer}, so the build is UNKNOWN and the reading writes its record"
+first_reading_secs 200 reading
+if [ "$answer" = "no JSON document" ]; then
+  : >"$FAKE/compare/pi-envoy-v21.0.0"
+else
+  printf '%s\n' '{"status":"ahead","behind_by":0}' '{"status":"behind","behind_by":12}' >"$FAKE/compare/pi-envoy-v21.0.0"
+fi
+reading --since "$FAKE/earlier.json"
+expect_status 3
+expect_line "UNKNOWN: (a2) the running clients: 1 connection(s) run @sjawhar/pi-envoy@21.0.0, which could not be judged against $new_form: GitHub's compare answered no status"
+expect_last "UNKNOWN"
+if [ -f "$FAKE/record.json" ]; then
+  jq -e '.facts.a2 == "unknown"' "$FAKE/record.json" >/dev/null || fail "the record's (a2) is not unknown"
+else
+  fail "the reading wrote no record"
+fi
+done_case
+done
+
 new_case "(a2) a connection that names no build is UNKNOWN"
 first_reading_secs 200 reading
 replace_row census 0 "$(line census 0 0 "$(clean_census | sed '3d'; census_reply envoy-nats-2 "$(conn 31 "claude-envoy-channel-ses_b @sjawhar/claude-envoy@6.0.0")" "$(conn 33 "omp-ses_custom" UCUSTOM)")" "")"

@@ -830,20 +830,19 @@ if [ -n "$census_name" ] && [ -s "$work/census-lines.jsonl" ]; then
     elif ! command -v gh >/dev/null 2>&1; then
       verdict='{"verdict": "unknown", "detail": "gh is not on PATH, so GitHub was not asked"}'
     elif gh api "repos/cybermonklabs/legion/compare/$new_form_commit...$head" --jq '{status, behind_by}' >"$work/compare" 2>"$work/compare.err"; then
-      verdict=$(jq -c --arg head "$head" --arg commit "$new_form_commit" '
-        if (.status == "ahead" or .status == "identical") and .behind_by == 0 then {verdict: "pass", detail: "\($head) is \(.status) of \($commit)"}
+      verdict=$(jq -c -s --arg head "$head" --arg commit "$new_form_commit" '
+        if length == 1 then .[0] else error("not one document") end
+        | if (.status == "ahead" or .status == "identical") and .behind_by == 0 then {verdict: "pass", detail: "\($head) is \(.status) of \($commit)"}
         elif .status == "behind" or .status == "diverged" then {verdict: "shut", detail: "\($head) is \(.status) \(if .status == "behind" then "" else "from " end)\($commit) (behind by \(.behind_by))"}
         else {verdict: "unknown", detail: "GitHub compared \($head) with \($commit) as \(.status // "nothing")"} end' "$work/compare" 2>/dev/null) ||
         verdict='{"verdict": "unknown", "detail": "GitHub'"'"'s compare answered no status"}'
     else
       verdict=$(jq -cn --arg head "$head" --arg error "$(first_line "$work/compare.err")" '{verdict: "unknown", detail: "GitHub could not compare \($head): \($error)"}')
     fi
-    # Each verdict is one line of JSON that the jq below reads with --slurpfile. A build name of
-    # these plain characters needs no escape in JSON, and a verdict of one line is one JSON value
-    # here (a jq printed it, or it is one of the literals above), so printf writes a line of the
-    # same value jq would build. Anything else (an empty or a second line, as a compare file of none
-    # or two documents gives, or a value too long to pass as an argument) still goes to jq, whose
-    # error stops the gate as it did.
+    # Each verdict is one line of JSON that the jq below reads with --slurpfile: one value a jq
+    # printed, or one of the literals above. A build name of these plain characters needs no
+    # escape in JSON, so printf writes a line of the same value jq would build. Any other name, and
+    # a line too long to pass as one argument, still goes to jq as before.
     if [[ $build != *[!@/._0123456789abcdefghijklmnopqrstuvwxyz-]* && -n $verdict && $verdict != *$'\n'* ]] &&
       (( ${#build} + ${#verdict} <= 4096 )); then
       printf '{"key":"%s","value":%s}\n' "$build" "$verdict" >>"$work/build-verdicts.jsonl"
