@@ -69,14 +69,15 @@ const (
 // answer for one prompt; Oh My Pi's result of the prompt of the task the claim is in a turn of,
 // that turn having run nothing to its end, a provider error's or one not invoked (promptResult),
 // at any step where the claim records the ended launch working in a turn of its pending task,
-// confirmed, after a restart too; the steps of a process a running verdict found running (live):
-// the end of its turn with an activity report that says nothing runs, the turn start of the task
-// sent again, a suspension held for that turn, and an end of the process; and, once in a walk, an
-// operator's suspension, held for the turn where the claim is in one over a process the daemon
-// does not hold gone (holdSuspension), and landing where it arrives otherwise. An event the
-// machine answers with an error is allowed. The walk closes with the faults cleared, the replay
-// still owed, one report read neither way, the relaunch's turn, the operator's resume where the
-// claim is suspended, and the relaunch's ready.
+// confirmed, where its process can still be running (promptResult says why), after a restart
+// too; the steps of a process a running verdict found running (live): the end of its turn with an
+// activity report that says nothing runs, the turn start of the task sent again, a suspension held
+// for that turn, and an end of the process; and, once in a walk, an operator's suspension, held
+// for the turn where the claim is in one over a process the daemon does not hold gone
+// (holdSuspension), and landing where it arrives otherwise. An event the machine answers with an
+// error is allowed. The walk closes with the faults cleared, the replay still owed, one report
+// read neither way, the relaunch's turn, the operator's resume where the claim is suspended, and
+// the relaunch's ready.
 //
 // After every step, with the seed and the steps walked in each failure:
 //

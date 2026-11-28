@@ -309,29 +309,35 @@ type sentences struct{ abandoned, ended bool }
 //     session's, and the abandoned session's sentence stands in its place (the first item). A
 //     false death a read found running names no cause here: where its record replaced the told
 //     record of the end that took the task back, it kept that record (EndedWork.Earlier) and the
-//     read put it back (reportedProcess), so a later send of the task, a retry after a provider
-//     error or an uninvoked result among them, names that end's cause and reads that end's death
-//     kind for the out-of-memory note, as with no false death.
+//     read put it back (reportedProcess), told by the confirmation that told it. Where the
+//     death's take-back was refused, the result of that confirmation's prompt that takes the
+//     task back, a provider error or one that ran no turn, takes that telling back too
+//     (takeBackPending, moveTelling), so the retry tells that end in its own sentence, with its
+//     background work and its death kind's out-of-memory note (the item above), as with no false
+//     death.
 //   - A task a death the daemon judged of its process took back, sent again to that same process
 //     after a read found it running (EndedWork.SentAgain), says in one sentence that it is sent
 //     again because the daemon read the process wrongly as ended, and nothing of that death, its
 //     cause or a turn it cut off (sentAgainTask): the process never ended, and the record of that
 //     death is told already, by no delivery, or gone (reportedProcess). Where the read put back
-//     an earlier launch's end (EndedWork.Earlier), every end the same steps tell with no false
-//     death leads, in its own words, and the sentence of the task sent again follows, since both
-//     are true: the earlier process ended, and this one did not. That end's sentence and its
-//     out-of-memory note lead where no turn has yet confirmed a prompt carrying it (Tells), and
-//     where the task carries that end's marks, which the read put back (Interrupted,
-//     EndedWork.TookBackEarlierTask): that end took the task back, so with no false death its
-//     next send tells it, in the sentence of its record rather than interruptedTask's. The result
-//     of the prompt the death's take-back replaced is stale (fence), so the task sent again
-//     carries no provider-error note and no retry for that prompt. The sentence of a task sent
-//     again is that task's alone, and only while the process it went to again lives: a task of
-//     another id never carries it, a prompt of the task that comes to nothing, or a send that
-//     rewrites it for its news, moves the mark to the id the task takes (takeBackPending,
-//     rewritePending), a turn that runs the task's prompt to its result and the task's retirement
-//     end the mark (promptResulted, retirePending), and so does the let-go of the process
-//     (letGo), so the next process's prompt carries none.
+//     an earlier launch's end that still tells (EndedWork.Earlier, Tells), that end's sentence
+//     leads, with the out-of-memory note of the marks the read put back on the task
+//     (Interrupted, EndedWork.TookBackEarlierTask), and the sentence of the task sent again
+//     follows, since both are true: the earlier process ended, and this one did not. The death's
+//     take-back stores that end untold where the confirmation it takes back told it and that
+//     prompt has no clean result (interrupted), as untellInFlight does while the result is still
+//     awaited, so the task sent again carries it and the turn that confirms that prompt tells it.
+//     An earlier end put back told tells nothing in front of the task sent again, which goes
+//     behind its own sentence alone. Where the prompt that told it ran to its clean result, that
+//     turn was not interrupted, and the take-back saves no marks of that end for the read to put
+//     back (interrupted). The result of the prompt the death's take-back replaced is stale
+//     (fence), so the task sent again carries no provider-error note and no retry for that
+//     prompt. The sentence of a task sent again is that task's alone, and only while the process
+//     it went to again lives: a task of another id never carries it, a prompt of the task that
+//     comes to nothing, or a send that rewrites it for its news, moves the mark to the id the
+//     task takes (takeBackPending, rewritePending), a turn that runs the task's prompt to its
+//     result and the task's retirement end the mark (promptResulted, retirePending), and so does
+//     the let-go of the process (letGo), so the next process's prompt carries none.
 //
 // Composing a prompt tells nothing (confirmCarrying).
 //
@@ -388,24 +394,15 @@ func (d Delivery) message(c Claim) (string, sentences) {
 	// sentence stands in place of the notes of that turn: an abandoned session still tells, and
 	// no record of the fresh process says the task was in a turn of its own.
 	oldTurn := c.Abandoned.Tells() && !(c.EndedWork.Tells() && c.EndedWork.TaskTurn)
-	// earlier is whether d, a task sent again, carries the marks of an earlier launch's end that
-	// the read put back in place of the false death's record (reportedProcess): after a read, a
-	// task sent again carries no mark of the false death, so its marks are that end's.
-	earlier := again && d.Interrupted && c.EndedWork.Cause != "" && c.EndedWork.Generation != c.Generation
 	switch {
 	case relaunch:
 		// Its text is the record's sentence already.
 	case c.EndedWork.Tells():
 		prefix, carried.ended = prefix+relaunchSentence(c.EndedWork.inFrontOf(d), true)+"\n\n", true
-	case earlier && !oldTurn:
-		// That end is told already. The task it took back tells it again in its record's words,
-		// as a send of that task after a result that ran no turn does with no false death, and
-		// the telling stands as it is.
-		prefix += relaunchSentence(c.EndedWork.inFrontOf(d), true) + "\n\n"
 	case d.Interrupted && !oldTurn && !again:
 		prefix += interruptedTask(c.EndedWork.Cause)
 	}
-	if d.Interrupted && d.OutOfMemory && !oldTurn && (!again || carried.ended || earlier) {
+	if d.Interrupted && d.OutOfMemory && !oldTurn && (!again || carried.ended) {
 		prefix += outOfMemoryNote(c.EndedWork)
 	}
 	if again {
@@ -2161,7 +2158,7 @@ func interruptedTask(cause string) string {
 // back, sent again to that same process after a read found it running (Claim.sentAgain): it says
 // why the task comes again and that the process did not end, and nothing of a cause or a turn. It
 // need not open the prompt: the sentence and the out-of-memory note of an earlier end the read
-// put back go in front of it (Delivery.message).
+// put back untold go in front of it (Delivery.message).
 const sentAgainTask = "This task is sent to you again because the daemon wrongly read your process as ended; " +
 	"your process did not end, so carry on from where your conversation stands.\n\n"
 
@@ -2335,6 +2332,19 @@ func outOfMemoryNote(ended EndedWork) string {
 // way round, and the claim's next write carries it. The record of the let-go that cut the turn off
 // is new words, and is told by a prompt of its own.
 //
+// The record of a death died judged keeps the told record of an earlier launch's end
+// (EndedWork.Earlier) as it stood when the death's record was written (recordEnd), before this
+// take-back. Where the confirmation this clears told that record and no clean result of the
+// confirmed prompt has come (Machine.ranTask), this stores that record untold, and memory takes
+// it once the write lands, as it takes TookBack. That is the untelling untellInFlight makes while
+// the prompt's result is awaited, for the case it cannot see: after a restart this machine waits
+// on no prompt of the task, and a read that finds the process running would otherwise put back a
+// record told by an id that no prompt carries any more. The marks the earlier end's take-back left
+// on the task are saved for that read (EndedWork.TookBackEarlierTask, TookBackEarlierOutOfMemory)
+// where the task carries them and the prompt this replaces has no clean result: a turn that ran
+// that prompt to its result was not interrupted, so the task sent again after the read says
+// nothing of an interruption.
+//
 // The claim's handshake gives back the same confirmation by the same reading (Claim.Handshake,
 // EntryHandshake.unconfirmed), where it was this task's: a turn that may be another input's is no
 // proof that the worker took the task, and a handshake that kept it would give the state an
@@ -2362,13 +2372,21 @@ func (m *Machine) interrupted(ctx context.Context, why string, outOfMemory bool)
 	stored := m.stored()
 	// Store the new id and the earlier task's marks with the new delivery so a restart
 	// can undo the take-back: the death's record keeps an earlier launch's (EndedWork.Earlier),
-	// told or not, whose take-back may have marked this task.
+	// told or not, whose take-back may have marked this task. A prompt run to its clean result
+	// (ran) was no interrupted turn, and a telling by the confirmation this clears with no such
+	// result goes back to untold, in a copy that memory takes once the write lands.
 	e := &stored.EndedWork
 	keptEarlier := e.Died && e.Generation == m.claim.Generation && e.Earlier != nil
 	if keptEarlier {
+		ran := m.ranTask == p.ID
 		e.TookBack = next.ID
-		e.TookBackEarlierTask = e.Earlier.TaskTurn && p.Interrupted
+		e.TookBackEarlierTask = e.Earlier.TaskTurn && p.Interrupted && !ran
 		e.TookBackEarlierOutOfMemory = e.TookBackEarlierTask && p.OutOfMemory
+		if e.Earlier.Told && e.Earlier.ToldBy == p.ID && !ran {
+			earlier := *e.Earlier
+			earlier.Told, earlier.ToldBy = false, ""
+			e.Earlier = &earlier
+		}
 	}
 	var handshakeMoved bool
 	if doubt {
@@ -2387,6 +2405,7 @@ func (m *Machine) interrupted(ctx context.Context, why string, outOfMemory bool)
 	m.claim.Handshake, m.claim.EndedWork.TookBack = stored.Handshake, stored.EndedWork.TookBack
 	m.claim.EndedWork.TookBackEarlierTask = stored.EndedWork.TookBackEarlierTask
 	m.claim.EndedWork.TookBackEarlierOutOfMemory = stored.EndedWork.TookBackEarlierOutOfMemory
+	m.claim.EndedWork.Earlier = stored.EndedWork.Earlier
 	m.forgetOutstanding()
 	m.cutTurnOf = next.ID
 	return nil

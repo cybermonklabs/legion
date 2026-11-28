@@ -3336,9 +3336,10 @@ func (m *Machine) fence(ctx context.Context, ev Event) (bool, error) {
 		// (Machine.outstanding). A death's take-back replaces the prompt the agent was running and
 		// ends the wait for its result (interrupted), so that prompt's result is stale even where a
 		// read later finds the process running over the death: the task goes again to that process
-		// behind the sentence of a task sent again and every end the same steps tell with no false
-		// death, and with no provider-error note or retry for the replaced prompt
-		// (Delivery.message, EndedWork.SentAgain).
+		// behind the sentence of a task sent again, with no provider-error note or retry for the
+		// replaced prompt, and behind an earlier launch's end that still tells, one whose telling
+		// by the replaced prompt's confirmation the take-back undid among them (Delivery.message,
+		// EndedWork.SentAgain, interrupted).
 		if pending == nil || (pending.ID != ev.DeliveryID && !m.outstandingPrompt(ev.DeliveryID)) {
 			m.dropStale("StreamPromptResult", "delivery", ev.DeliveryID, pendingID(pending))
 			return false, nil
@@ -5449,24 +5450,29 @@ func (m *Machine) judge(ctx context.Context, observation runtime.Observation, al
 // erases nothing: where its record joined or replaced an earlier launch's (EndedWork.Earlier),
 // the verdict puts that record back as it stood, in place of the death's. One that no turn had
 // yet confirmed a prompt carrying (Tells) goes back untold, so the next prompt tells the earlier
-// end in its own words and nothing of the death. One told already goes back told, and a later
-// send of a task that end took back, a retry after a provider error or an uninvoked result among
-// them, begins with that end's interruption under its cause and reads that end's death kind for
-// its out-of-memory note (interruptedTask, outOfMemoryNote), as with no false death. Where the
-// take-back landed, the task goes to the process again behind every end the same steps tell with
-// no false death, the earlier end whose marks the read puts back on it in that end's own words
-// and memory guidance, and then the one sentence that says the daemon read the process wrongly
-// as ended (EndedWork.SentAgain, Delivery.message). A record that keeps an earlier one tells that
-// the take-back landed by the id it gave the task (EndedWork.TookBack), and a record that keeps
-// none by the task's turn, the task's mark and the task unconfirmed: a take-back that lands
-// clears the task's confirmation (interrupted), and one the store refused leaves it. Where the
-// false death overwrote the earlier task's marks, the read restores the saved marks
-// (EndedWork.TookBackEarlierTask and TookBackEarlierOutOfMemory). Where the take-back did not
-// land, the task keeps its id, its confirmation and the marks it held, an earlier end's
-// take-back's among them, and a task an earlier false death took back keeps the mark of a task
-// sent again, which the death's record carried (recordEnd), so it still goes behind that
-// sentence. The read writes the marks with the claim: otherwise the next send could describe the
-// false death as an interruption, and a restart could read the stale marks.
+// end in its own words and nothing of the death, and so does a told one the death's take-back
+// stored untold, where it cleared the confirmation that told it before a clean result of that
+// prompt (interrupted). One told otherwise goes back told, by the confirmation that told it:
+// where the take-back was refused, that prompt's result that takes the task back, a provider
+// error or one that ran no turn, takes the telling back too (takeBackPending, moveTelling), so
+// the retry tells that end again in its own sentence, with its background work and the
+// out-of-memory note its death kind gives, as with no false death. Where the take-back landed,
+// the task goes to the process again behind the earlier end where it still tells, in that end's
+// own words, with the memory guidance of the marks the read puts back on it, and then the one
+// sentence that says the daemon read the process wrongly as ended (EndedWork.SentAgain,
+// Delivery.message). A record that keeps an earlier one tells that the take-back landed by the
+// id it gave the task (EndedWork.TookBack), and a record that keeps none by the task's turn, the
+// task's mark and the task unconfirmed: a take-back that lands clears the task's confirmation
+// (interrupted), and one the store refused leaves it. Where the false death overwrote the
+// earlier task's marks, the read restores the marks the take-back saved
+// (EndedWork.TookBackEarlierTask and TookBackEarlierOutOfMemory), which it saves only where the
+// prompt it replaced came to no clean result: a turn that ran that prompt to its result was not
+// interrupted. Where the take-back did not land, the task keeps its id, its confirmation and the
+// marks it held, an earlier end's take-back's among them, and a task an earlier false death took
+// back keeps the mark of a task sent again, which the death's record carried (recordEnd), so it
+// still goes behind that sentence. The read writes the marks with the claim: otherwise the next
+// send could describe the false death as an interruption, and a restart could read the stale
+// marks.
 //
 // A later report judges the end afresh under its own cause and type: a death where it is read
 // neither way, an end from outside the pod where it is read so, and a displacement where the
