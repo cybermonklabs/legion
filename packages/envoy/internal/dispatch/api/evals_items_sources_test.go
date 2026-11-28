@@ -433,6 +433,58 @@ func TestALeadTimesItemsListNoPullRequestThatOnlyAPostShips(t *testing.T) {
 	}
 }
 
+// TestTwoPullRequestsOfOneNumberInTwoRepositoriesCountAsTwo
+// (dispatch://INFRA-978/comment/12bfbbaa-e8df-4c08-9e63-4135fc9dedca): OMEGA's two GitHub sources
+// read acme/omega-app, its default repository, and acme/omega-api, beside an events source. #5 of
+// each, of OMEGA's issue, first committed at 07:30, opened at 08:00 and merged at 09:00, is shipped
+// by its own repository's run at 10:29 (101 and 201), and one deploy posted to OMEGA at 09:30 names
+// both. So OMEGA's all-repositories rows of the day time each #5 twice, in its repository's GitHub
+// row and in the events repository's row, whose keys name both, and the read compares their keys
+// across the two GitHub repositories and the events one (shippedOnce): two pull requests of one
+// number, each counted once, from its first deploy. merge-to-production counts two, each from the
+// post (max 30), and first-commit-to-production and open-to-production, which the runs time alone,
+// count two; each lists both. Red where a key names a number alone in a row of several
+// repositories, or a read takes it for one of another repository: the two count once.
+func TestTwoPullRequestsOfOneNumberInTwoRepositoriesCountAsTwo(t *testing.T) {
+	t.Parallel()
+	const app, api = "acme/omega-app", "acme/omega-api"
+	handler, database, deps := newTestServer(t, testServerOptions{})
+	issue := createTestIssue(t, handler, "OMEGA", "One change in two repositories")
+	setDefaultRepository(t, handler, "OMEGA", app)
+	saveProjectDelivery(t, database.Pool, delivery.ProjectSettingsInput{
+		Project: "OMEGA", Delivery: true,
+		Sources: []delivery.SourceInput{
+			deliveryseed.SourceOf(deployRule(app, "release"), nil), deliveryseed.SourceOf(deployRule(api, "release"), new(api)),
+			{Kind: delivery.SourceKindEvents},
+		},
+		PopulationAuthors: []string{"octocat"}, ExcludedRepos: []string{},
+	})
+	for _, repo := range []string{app, api} {
+		upsertPR(t, database, delivery.DeliveryPullRequest{
+			Repo: repo, Number: 5, Title: "feat: " + issue, Author: "octocat", IssueKey: &issue, URL: "https://github.com/" + repo + "/pull/5",
+			FirstCommitAt: new(sourcesDayAt(7, 30)), CreatedAt: new(sourcesDayAt(8, 0)), MergedAt: new(sourcesDayAt(9, 0)),
+		})
+	}
+	seedSourceRun(t, database, app, 101, 10, "release")
+	seedSourceRun(t, database, api, 201, 10, "release")
+	writeProductionEvent(t, database.Pool, prodevents.Event{
+		ProjectKey: "OMEGA", Kind: prodevents.KindDeploy, Source: prodevents.SourceAPI, SourceRef: "release-5",
+		FinishedAt: new(sourcesDayAt(9, 30)), PullRequests: []string{app + "#5", api + "#5"},
+	})
+	leaveAttributionInputsUnread(t, database.Pool)
+	refreshEvalDays(t, evals.New(database, deps.Docs, deps.Events, deps.Attributor), database, sourcesDay.AddDate(0, 0, 1).Add(-time.Minute))
+
+	both := []string{api + "#5", app + "#5"}
+	for _, slug := range []string{evals.SlugMergeToProduction, evals.SlugFirstCommitToProduction, evals.SlugOpenToProduction} {
+		if listed, n := pullRequestItemsAndN(t, handler, "OMEGA", slug); !slices.Equal(listed, both) || n != len(both) {
+			t.Errorf("OMEGA's %s items list %v against n %d, want %v and n %d", slug, listed, n, both, len(both))
+		}
+	}
+	if most := leadTimeRead(t, handler, "OMEGA", evals.SlugMergeToProduction).Window["max"]; most == nil || *most != 30 {
+		t.Errorf("OMEGA's merge-to-production states max %s, want 30: each #5 from the post, its first deploy", showFloat(most))
+	}
+}
+
 // pullRequestItemsAndN is project's pull request items of slug over sourcesDay, by row key in
 // order, and the n its eval's minutes series states over the same day, 0 where it states none.
 func pullRequestItemsAndN(t *testing.T, handler http.Handler, project, slug string) ([]string, int) {
@@ -542,12 +594,18 @@ func expectOnceThroughARename(t *testing.T, issued bool, via int) {
 	if pass := store.RewriteRenamedRepositories(ctx, pool, pairs); pass.Err() != nil || pass.Failures != 0 {
 		t.Fatalf("the boot's rename pass = %+v (%v), want no failure and nothing left", pass, pass.Err())
 	}
-	// keyed is how many merge-to-production rows of the day name pr among their samples' keys.
+	// keyed is how many merge-to-production rows of the day name pr among their samples' keys, each
+	// read back whole: a key the row stores as its number alone is of the repository of the key
+	// before it (evals' sampleKeysArray).
 	keyed := func(pr string) int {
 		t.Helper()
 		var n int
 		if err := pool.QueryRow(ctx, `
-			select count(*) from eval_days where eval_id like '%/' || $1 and day = $2 and repo = '' and $3 = any(sample_keys)
+			select count(*) from eval_days d where d.eval_id like '%/' || $1 and d.day = $2 and d.repo = '' and $3 in (
+				select case when strpos(k.key, '#') > 0 then k.key else (
+					select split_part(p.key, '#', 1) from unnest(d.sample_keys) with ordinality as p(key, at)
+					where p.at < k.at and strpos(p.key, '#') > 0 order by p.at desc limit 1) || '#' || k.key end
+				from unnest(d.sample_keys) with ordinality as k(key, at))
 		`, evals.SlugMergeToProduction, sourcesDay, pr).Scan(&n); err != nil {
 			t.Fatalf("read the rows that time %s: %v", pr, err)
 		}

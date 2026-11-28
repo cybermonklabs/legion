@@ -135,8 +135,8 @@ func TestAStatementOfDayRowsHoldsAtMostItsBoundAsPgxEncodesIt(t *testing.T) {
 	for index := range 16 {
 		counts[long(index, 40)] = -math.MaxFloat64
 	}
-	// keyed is a sample key of each of 64 samples, each with a quote and a backslash, which the
-	// array literal escapes (textArray).
+	// keyed is a sample key of each of 64 samples, each of a repository of its own, so each is sent
+	// whole, with a quote and a backslash, which the array literal escapes (sampleKeysArray).
 	keyed := make([]string, 64)
 	for index := range keyed {
 		keyed[index] = long(index, 200) + `"\#1`
@@ -236,6 +236,49 @@ func (s *sentExecs) Exec(_ context.Context, _ string, args ...any) (pgconn.Comma
 	return pgconn.CommandTag{}, nil
 }
 
+// TestASampleKeyOfTheRepositoryBeforeItIsStoredAsItsNumber
+// (dispatch://INFRA-978/comment/12bfbbaa-e8df-4c08-9e63-4135fc9dedca): a row's sample keys are
+// stored with each key of the repository of the key before it as its number alone
+// (sampleKeysArray), and read back whole (sampleKeysOf): a GitHub repository's row of three pull
+// requests spells its repository once; an events repository's row of #5 of two repositories, and
+// of the first again, each time its repository changes, so #5 of each is a key of its own; a key
+// with a quote and a backslash reads back as written; a key an earlier write stored whole reads
+// back as it was; and a stored list whose first key is a number alone names no pull request.
+func TestASampleKeyOfTheRepositoryBeforeItIsStoredAsItsNumber(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		keys []string
+		// literal is the array sampleKeysArray sends, and stored the elements Postgres keeps of it.
+		literal string
+		stored  []string
+	}{
+		{[]string{"acme/app#1", "acme/app#2", "acme/app#13"}, `{"acme/app#1","2","13"}`, []string{"acme/app#1", "2", "13"}},
+		{[]string{"acme/app#5", "acme/api#5", "acme/api#7", "acme/app#9"}, `{"acme/app#5","acme/api#5","7","acme/app#9"}`,
+			[]string{"acme/app#5", "acme/api#5", "7", "acme/app#9"}},
+		{[]string{`acme/"we\b#1`, `acme/"we\b#2`}, `{"acme/\"we\\b#1","2"}`, []string{`acme/"we\b#1`, "2"}},
+	} {
+		literal, sent := sampleKeysArray(test.keys), "nil"
+		if literal != nil {
+			sent = *literal
+		}
+		if sent != test.literal {
+			t.Errorf("the keys %v are sent as %s, want %s", test.keys, sent, test.literal)
+		}
+		if got := sampleKeysOf(slices.Clone(test.stored)); !slices.Equal(got, test.keys) {
+			t.Errorf("the stored keys %v read back as %v, want %v", test.stored, got, test.keys)
+		}
+	}
+	if whole := []string{"acme/app#1", "acme/app#2"}; !slices.Equal(sampleKeysOf(slices.Clone(whole)), whole) {
+		t.Errorf("the keys an earlier write stored whole read back as %v, want them as they were", sampleKeysOf(slices.Clone(whole)))
+	}
+	if got := sampleKeysOf([]string{"5", "acme/app#6"}); got != nil {
+		t.Errorf("stored keys whose first is a number alone read back as %v, want none", got)
+	}
+	if sampleKeysArray(nil) != nil || sampleKeysOf(nil) != nil {
+		t.Error("no keys are sent or read back as some")
+	}
+}
+
 // TestTwoDayRowsOfOneKeyAreRefusedByAnUpsertBeforeAnyStatement: two day rows of one key (project,
 // eval, deploy repository, series and repository, on one UTC day at two instants), given apart
 // among rows of other keys, are refused by upsertDays before it sends any statement, the refusal
@@ -305,17 +348,17 @@ func (c dayChange) String() string {
 
 // TestAWriteOfDayRowsPastTheBoundIsCutIntoStatementsInKeyOrder: a write of 1,440 day rows of three
 // evals, two deploy repositories, two series and three repositories over 40 days, most with a
-// sample list of 40 values and the key of each, one with a quote and a backslash (textArray), given
-// out of order (upsertDays, its statements recorded on a traced pool), sends at least three
-// statements, none whose parameters pass statementBytes as dayRowStatements estimates them, nor
-// that estimate as pgx encodes them as the types the server describes; they take the rows in the
-// byte order of their keys across the statements, each once, the order Postgres's `collate "C"`
-// gives the keys they send (dayRowKeyOrder), which the statement takes them in as sent; store
-// every row as it was given, and log one eval_days change per eval spanning the days written, as
-// one statement does (migration 20261117100014). A second write, which rewrites the later 20 days
-// with other values and other keys and adds 20 days after them, so each statement holds rows the
-// upsert updates and rows it inserts, does the same, the keys it sends kept beside the samples it
-// moves (markSampleKeys), and leaves the earlier 20 days as they were.
+// sample list of 40 values and the key of each, one with a quote and a backslash
+// (sampleKeysArray), given out of order (upsertDays, its statements recorded on a traced pool),
+// sends at least three statements, none whose parameters pass statementBytes as dayRowStatements
+// estimates them, nor that estimate as pgx encodes them as the types the server describes; they
+// take the rows in the byte order of their keys across the statements, each once, the order
+// Postgres's `collate "C"` gives the keys they send (dayRowKeyOrder), which the statement takes
+// them in as sent; store every row as it was given, and log one eval_days change per eval spanning
+// the days written, as one statement does (migration 20261117100014). A second write, which
+// rewrites the later 20 days with other values and other keys and adds 20 days after them, so each
+// statement holds rows the upsert updates and rows it inserts, does the same, the keys it sends
+// kept beside the samples it moves (markSampleKeys), and leaves the earlier 20 days as they were.
 func TestAWriteOfDayRowsPastTheBoundIsCutIntoStatementsInKeyOrder(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)

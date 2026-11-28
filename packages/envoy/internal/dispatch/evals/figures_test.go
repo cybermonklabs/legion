@@ -342,7 +342,7 @@ func (r *refresherRig) cutRows(t *testing.T, project string, cut figureCut, depl
 			if !entry.Definition.Computed() && !slices.ContainsFunc(entry.Series, func(series Series) bool { return series.Series == part.Series && series.Agg == AggQuantile }) {
 				part.Samples, row.sampleKeys = nil, nil
 			}
-			row.Range, row.UpdatedAt, row.deployRepo = RangeWindow, row.UpdatedAt.UTC(), deployRepo
+			row.Range, row.UpdatedAt, row.deployRepo, row.sampleKeys = RangeWindow, row.UpdatedAt.UTC(), deployRepo, sampleKeysOf(row.sampleKeys)
 			utcPart(part)
 			byEval[row.EvalID] = append(byEval[row.EvalID], row)
 		}

@@ -1691,7 +1691,7 @@ func readOverlayGroups(ctx context.Context, q delivery.Querier, rb int64, scope 
 		part := &row.Part
 		if _, err := pgx.ForEachRow(rows, []any{&owner, &repo, &deployRepo, &op, &listed, &row.EvalID, &part.Series, &part.Day, &part.N, &part.Sum, &part.Num, &part.Den,
 			&part.Max, &part.Samples, &row.sampleKeys, &part.LastValue, &part.LastAt, &part.Counts, &part.ViaRepository, &row.UpdatedAt}, func() error {
-			row.Range, row.UpdatedAt, row.owner, row.repo = RangeWindow, row.UpdatedAt.UTC(), owner, repo
+			row.Range, row.UpdatedAt, row.owner, row.repo, row.sampleKeys = RangeWindow, row.UpdatedAt.UTC(), owner, repo, sampleKeysOf(row.sampleKeys)
 			if multiDeploy {
 				row.deployRepo = deployRepo
 			}

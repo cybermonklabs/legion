@@ -1290,8 +1290,7 @@ func TestAPullRequestAnOwnerKeyAndAPostBothTimeCountsOnceInTheProject(t *testing
 	r.post(t, "OMEGA", "release-22", at(11, 0), omegaApp+"#22")
 	r.settle(t)
 	for _, pr := range []string{omegaApp + "#21", omegaApp + "#22"} {
-		if n := r.count(t, `select count(*) from eval_days where eval_id like '%/' || $1 and day = $2 and repo = '' and $3 = any(sample_keys)`,
-			SlugMergeToProduction, sourcesDay, pr); n != 2 {
+		if n := r.keyedRows(t, SlugMergeToProduction, sourcesDay, pr); n != 2 {
 			t.Errorf("%d merge-to-production rows of %s time %s, want the owner key's and OMEGA's events repository's", n, sourcesDay.Format(time.DateOnly), pr)
 		}
 	}
@@ -1323,6 +1322,28 @@ func TestAPullRequestAnOwnerKeyAndAPostBothTimeCountsOnceInTheProject(t *testing
 		t.Errorf("the move of OMEGA's default repository wrote rows of its events repository again, first ones:\n\t%s", strings.Join(differ, "\n\t"))
 	}
 	expectTruth(t, "after OMEGA's default repository moved", r.storedFigures(t), r.truthFigures(t))
+}
+
+// keyedRows is how many of slug's all-repositories rows of day name pr among their samples' keys,
+// as a read gives the stored keys back (sampleKeysOf).
+func (r *refresherRig) keyedRows(t *testing.T, slug string, day time.Time, pr string) int {
+	t.Helper()
+	rows, err := r.database.Pool.Query(t.Context(), `
+		select sample_keys from eval_days where eval_id like '%/' || $1 and day = $2 and repo = '' and sample_keys is not null`, slug, day)
+	if err != nil {
+		t.Fatalf("read the sample keys of %s on %s: %v", slug, day.Format(time.DateOnly), err)
+	}
+	keys, err := pgx.CollectRows(rows, pgx.RowTo[[]string])
+	if err != nil {
+		t.Fatalf("read the sample keys of %s on %s: %v", slug, day.Format(time.DateOnly), err)
+	}
+	n := 0
+	for _, stored := range keys {
+		if slices.Contains(sampleKeysOf(stored), pr) {
+			n++
+		}
+	}
+	return n
 }
 
 // TestAPostedDeployNamingAnotherProjectsPullRequestCountsInItsRoutesProjectAlone (dispatch://INFRA-978,

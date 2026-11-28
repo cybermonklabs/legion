@@ -1009,7 +1009,7 @@ func dayRowRuns(rows []DayRow, builtBy string, updates bool, base int) (iter.Seq
 		ns[i], via[i] = int32(row.N), int32(row.ViaRepository)
 		sums[i], nums[i], dens[i], maxes[i], lastValues[i], lastAts[i] = row.Sum, row.Num, row.Den, row.Max, row.LastValue, row.LastAt
 		lastRecordedAts[i], lastReadings[i] = row.LastRecordedAt, row.LastReading
-		samples[i], keys[i] = floatArray(row.Samples), textArray(row.sampleKeys)
+		samples[i], keys[i] = floatArray(row.Samples), sampleKeysArray(row.sampleKeys)
 		encoded, err := json.Marshal(NonNilCounts(row.Counts))
 		if err != nil {
 			return nil, fmt.Errorf("encode the counts of a day row of %s: %w", row.EvalID, err)
@@ -1034,9 +1034,9 @@ func dayRowRuns(rows []DayRow, builtBy string, updates bool, base int) (iter.Seq
 
 // dayRowBytes is the most bytes row adds to the parameters of writeDayRows' statement, as pgx
 // encodes them in binary, samples, keys and counts being the literals of its samples (floatArray)
-// and its sample keys (textArray) and its counts' JSON: in each of the statement's arrays 4 bytes
-// of length and the element, each string its bytes, the listing 1, and each of its ten numbers,
-// dates and times at most 8 (a null none).
+// and its sample keys (sampleKeysArray) and its counts' JSON: in each of the statement's arrays 4
+// bytes of length and the element, each string its bytes, the listing 1, and each of its ten
+// numbers, dates and times at most 8 (a null none).
 func dayRowBytes(row *DayRow, samples, keys *string, counts string) int {
 	bytes := dayRowArrays*4 + len(row.ProjectKey) + len(row.EvalID) + len(row.DeployRepo) + len(row.Series) + len(row.Repo) +
 		len(counts) + len(row.LastReading) + 1 + 10*8
@@ -1077,30 +1077,69 @@ func floatArray(values []float64) *string {
 	return &encoded
 }
 
-// textArray is values as a Postgres array literal of text, each element quoted and its quotes and
-// backslashes escaped, so it reads back as written whatever it holds; nil for none.
-func textArray(values []string) *string {
-	if values == nil {
+// sampleKeysArray is keys, a row's sample keys (DayRow.sampleKeys, each `owner/repo#n` as
+// measures.MergeToProductionKeys and the other two lead times' keys write it), as a Postgres array
+// literal of text in the form eval_days.sample_keys keeps them: a key whose repository is the one
+// of the key before it as its number alone, and every other key, the first among them, whole
+// (dispatch://INFRA-978/comment/12bfbbaa-e8df-4c08-9e63-4135fc9dedca); each element quoted and its
+// quotes and backslashes escaped, so it reads back as written whatever it holds (sampleKeysOf);
+// nil for none. A row of one repository's pull requests (a GitHub repository's own rows, and the
+// rows of every repository's cut) spells its repository once, and a row of several (an events
+// repository's all-repositories row, whose posted deploys name pull requests of any repository)
+// each time its samples' repository changes, so each key read back names its pull request's
+// repository and two pull requests of one number in two repositories are two keys in every read
+// that compares them (shippedOnce).
+func sampleKeysArray(keys []string) *string {
+	if keys == nil {
 		return nil
 	}
 	var text strings.Builder
 	text.WriteByte('{')
-	for i, value := range values {
+	previous := ""
+	for i, key := range keys {
 		if i > 0 {
 			text.WriteByte(',')
 		}
+		if at := strings.LastIndexByte(key, '#'); at > 0 {
+			if repo := key[:at]; repo == previous {
+				key = key[at+1:]
+			} else {
+				previous = repo
+			}
+		}
 		text.WriteByte('"')
-		for j := range len(value) {
-			if value[j] == '"' || value[j] == '\\' {
+		for j := range len(key) {
+			if key[j] == '"' || key[j] == '\\' {
 				text.WriteByte('\\')
 			}
-			text.WriteByte(value[j])
+			text.WriteByte(key[j])
 		}
 		text.WriteByte('"')
 	}
 	text.WriteByte('}')
 	encoded := text.String()
 	return &encoded
+}
+
+// sampleKeysOf is stored, a row's eval_days.sample_keys as sampleKeysArray writes them, read back in
+// place: each key written as its number alone is the key of that number in the repository of the
+// key before it. It is nil where stored is, and where a key written as a number has no key before
+// it to name its repository, which no write makes: the row is then one whose keys name no pull
+// request, which a read takes as it stands (shippedOnce). A key an earlier write stored whole reads
+// back as it was.
+func sampleKeysOf(stored []string) []string {
+	repo := ""
+	for i, key := range stored {
+		if at := strings.LastIndexByte(key, '#'); at > 0 {
+			repo = key[:at]
+			continue
+		}
+		if repo == "" {
+			return nil
+		}
+		stored[i] = repo + "#" + key
+	}
+	return stored
 }
 
 // NonNilCounts is a day row's counts as it is stored and answered: {} where it holds none, never

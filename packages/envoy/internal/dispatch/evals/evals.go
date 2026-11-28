@@ -279,11 +279,12 @@ type DayRow struct {
 	measures.DayPart
 	BuiltBy   string    `json:"built_by"`
 	UpdatedAt time.Time `json:"updated_at"`
-	// sampleKeys is the pull request each of the part's samples times (eval_days.sample_keys,
-	// measures.MergeToProductionKeys and the other two lead times' keys), in their order: on every
+	// sampleKeys is the pull request each of the part's samples times, each `owner/repo#n`
+	// (measures.MergeToProductionKeys and the other two lead times' keys), in their order: on every
 	// row of the three lead times to production, whose samples of one pull request a read that
 	// reads several of its rows counts once (shippedOnce); nil on every other row, on a row that
-	// times no pull request, and on a row an earlier release wrote.
+	// times no pull request, and on a row an earlier release wrote. eval_days.sample_keys keeps
+	// them compact (sampleKeysArray), and each read gives them back whole (sampleKeysOf).
 	sampleKeys []string
 }
 

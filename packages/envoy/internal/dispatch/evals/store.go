@@ -322,7 +322,7 @@ func scanDay(row pgx.Row) (DayRow, error) {
 	if err := json.Unmarshal(counts, &day.Counts); err != nil {
 		return DayRow{}, fmt.Errorf("decode the counts of a day row of %s: %w", day.EvalID, err)
 	}
-	day.UpdatedAt = day.UpdatedAt.UTC()
+	day.UpdatedAt, day.sampleKeys = day.UpdatedAt.UTC(), sampleKeysOf(day.sampleKeys)
 	utcPart(&day.DayPart)
 	return day, nil
 }
@@ -349,7 +349,7 @@ func scanWindowRowOf(row pgx.CollectableRow, repo, deployRepo bool) (WindowRow, 
 	if inWindow {
 		day.Range = RangeWindow
 	}
-	day.UpdatedAt = day.UpdatedAt.UTC()
+	day.UpdatedAt, day.sampleKeys = day.UpdatedAt.UTC(), sampleKeysOf(day.sampleKeys)
 	utcPart(part)
 	return day, nil
 }

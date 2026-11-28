@@ -1267,7 +1267,7 @@ func readFoldGroups(ctx context.Context, q delivery.Querier, scope figureScope, 
 		if _, err := pgx.ForEachRow(rows, []any{&key.eval, &key.deployRepo, &key.repo, &part.Series, &part.Day, &part.N, &part.Sum, &part.Num,
 			&part.Den, &part.Max, &part.Samples, &row.sampleKeys, &part.LastValue, &part.LastAt, &part.Counts, &part.ViaRepository, &row.UpdatedAt,
 			&row.owner, &row.repo}, func() error {
-			row.Range, row.EvalID, row.UpdatedAt = RangeWindow, key.eval, row.UpdatedAt.UTC()
+			row.Range, row.EvalID, row.UpdatedAt, row.sampleKeys = RangeWindow, key.eval, row.UpdatedAt.UTC(), sampleKeysOf(row.sampleKeys)
 			utcPart(part)
 			byGroup[key] = append(byGroup[key], row)
 			row, read = WindowRow{}, read+1

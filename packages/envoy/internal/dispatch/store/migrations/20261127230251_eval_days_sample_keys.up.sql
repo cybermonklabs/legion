@@ -16,9 +16,19 @@
 --   eval_days.sample_keys           the pull request of each of the row's samples, in their order,
 --                                   each `owner/repo#n` as delivery_pull_requests spells the
 --                                   repository (measures.MergeToProductionKeys and the other two
---                                   lead times' keys). The refresher writes it on every row of the
---                                   three lead times to production (merge, first commit and open
---                                   to production), and null on every other row.
+--                                   lead times' keys), stored compact: a key whose repository is
+--                                   the one of the key before it as its number alone `n`, every
+--                                   other key, the first among them, whole (evals.sampleKeysArray;
+--                                   evals.sampleKeysOf reads them back whole). A row of one
+--                                   repository's pull requests (a GitHub repository's own, or any
+--                                   repository's cut) spells its repository once; an events
+--                                   repository's all-repositories row, whose posts name pull
+--                                   requests of any repository, each time its samples' repository
+--                                   changes; so each key names its pull request in every read that
+--                                   compares keys (dispatch://INFRA-978/comment/12bfbbaa-e8df-4c08-9e63-4135fc9dedca).
+--                                   The refresher writes it on every row of the three lead times to
+--                                   production (merge, first commit and open to production), and
+--                                   null on every other row.
 --   eval_rebuild_days.sample_keys   the same of a row a rebuild stages, which its flip writes.
 --
 -- A row whose keys are null, or are not one for each of its samples, is read as it stands: every
