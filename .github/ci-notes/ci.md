@@ -3246,6 +3246,20 @@ step rather than have each of them run twice. The -run lists are derived in
 and raceEnabled, so a test added to either and missing from the step fails the ci-filters job naming
 it. 10 minutes each is ample.
 
+## Why envoy-go-race-impossible starts a second Postgres
+
+The priorities read's four tests over its corpus of production's counts run on a Postgres that
+preloads pg_stat_statements (PG_STAT_STATEMENTS_TESTS in .github/scripts/ci_job_reads.py): the
+bound's test reads each statement's database time from it, and INFRA-5791's checks run the four
+on such a server. A server loads that module only at its start, and the job's Postgres service
+starts on the one command line .github/scripts/postgres-service-settings.sh --command prints,
+which check-workflow-files.sh's rule 7 holds every Postgres service to and which preloads
+nothing. So envoy-go-race-impossible's step "Start a Postgres that preloads pg_stat_statements"
+(.github/workflows/ci-job-envoy-go.yaml) starts one more Postgres, from the service's own image,
+which the runner already holds, on port 5433, with the settings those checks name, and holds it
+to preloading the module before the step "Test what the race build cannot run at all or at full
+size" runs the four on it. Its 3 minutes bound the seconds a server takes to start.
+
 ## The CPU time of each envoy-go test binary
 
 Each Go job of `.github/workflows/ci-job-envoy-go.yaml` records, for each test binary its go tests
@@ -3291,14 +3305,17 @@ Two steps around each job's tests print what the rows add up to:
   appending /proc/stat's cpu line there every 2 s. envoy-go-alone starts no sampler
   (`sampler: "false"`): its rows measure time on a runner nothing else loads, and the sampler would
   be one more process there.
-- "Report the CPU time of each test binary" (`.github/actions/go-cpu-report`), the step before the
+- "Report the CPU time of each test binary" (`.github/actions/go-cpu-report`), two steps before the
   job's "Upload the go test events", runs `go-cpu-runner.py report`. It stops the sampler, keeps
   /proc/stat as the job's end, and prints the `go-cpu job:` line, the rows summed by class, and the
   `go-cpu usage:` line, the CPU the whole machine used between the two steps, with the build cache
   entries the job added and the CPU of the job's Postgres containers (the service, and
-  pg-stat-statements in envoy-go-race-impossible). The upload after it then carries the rows and
-  the runner's files in `cpu/` of the artifact `go-test-events-<job id>`, beside the `*.jsonl`
-  events, so a reader of the events reads only `*.jsonl` and a reader of the record only `cpu/`.
+  pg-stat-statements in envoy-go-race-impossible). The upload then carries the rows and the
+  runner's files in `cpu/` of the artifact `go-test-events-<job id>`, beside the `*.jsonl` events,
+  so a reader of the events reads only `*.jsonl` and a reader of the record only `cpu/`. Since
+  `cpu/` always holds a file, the upload, which fails only on a directory with no file, would pass
+  a job that kept no `*.jsonl`, so the step between the report and the upload, "Check the job kept
+  go test events", fails such a job (docs/testing.md#which-tests-a-ci-job-ran).
 
 The report only measures: it runs under `if: always()`, so a failed or cancelled job is measured
 too, with `continue-on-error: true`, so it fails neither the job nor its ci-ok report, and with

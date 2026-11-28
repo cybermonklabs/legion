@@ -1606,6 +1606,8 @@ gotestsum makes the file new, so `<name>` is a name that no other go test run of
 The scripts that run go test themselves (`packages/envoy/scripts/database-skips.sh`, `backend-count.sh` and `forced-order.sh`, `packages/envoy/infra/scripts/race-unit.sh` and `natslive.sh`, and `.github/scripts/race_memory.py`) write each run's events to a file of their own in the same directory when `RUNNER_TEMP` is set, and to a temporary file that they delete when it is not.
 The job's step "Upload the go test events" (`.github/actions/go-test-events-upload`) runs after its last go test step, under `if: always()`, or under `always() &&` the conditions of its go test steps where each of them has one, so a failed, timed-out or cancelled job keeps the events written before it ended.
 A job whose go test ran and that kept no file, or whose upload failed, fails at that step, so a run whose record was lost never reads as green.
+The Go jobs of `envoy-go` (`.github/workflows/ci-job-envoy-go.yaml`) also keep their CPU record in the artifact's directory `cpu/` (the next section), so their upload always finds a file.
+In those jobs the step "Check the job kept go test events", right before the upload and under the upload's own `if:`, is the one that fails a job that kept no `*.jsonl` file.
 
 A new `go test` step of ci.yaml's run keeps its events in the same way: its job has the install step (`.github/actions/install-gotestsum`) before it and the upload step after it.
 No check refuses a step that does not; the reviewer of the pull request holds that line.
@@ -1625,7 +1627,7 @@ The wrapper runs the binary unchanged and exits as it did, and then writes one J
 The job keeps the rows in its artifact `go-test-events-<job id>`, in the directory `cpu/`, and the runner's facts in `cpu/runner/`.
 So a reader of the test events reads only the artifact's top-level `*.jsonl` files, and a reader of the CPU record reads only `cpu/`.
 
-A row holds the binary's directory (`cwd`, relative to the workspace), its base name and arguments, its wall seconds, and its user and system CPU seconds (`user_s`, `sys_s`).
+A row holds the job's id (`job`) and the step's (`step`), the binary's directory (`cwd`, relative to the workspace), its base name and arguments (`binary`, `args`), its wall seconds, and its user and system CPU seconds (`user_s`, `sys_s`).
 Those CPU seconds are the binary's own and those of every process it started and waited for: the `go build` that a test runs, a database it starts, a `go run` it makes.
 `self_user_s` and `self_sys_s` hold the binary's own CPU alone, and `children_user_s` and `children_sys_s` that of its children.
 `go_pid` names the `go` process that started the wrapper, so the rows of one `go test` call share it.
@@ -1659,7 +1661,11 @@ python3 .github/scripts/go_cpu_record.py coverage --run <run id>
 `coverage` fails, naming the job and the package, when the events show a package that ran a test binary and the rows hold none for it.
 `python3 .github/scripts/go_cpu_record.py spread --runs <id> <id> <id> <id> <id>` gives each job's minimum, median and maximum wall time over five or more runs of one commit, and `factors --runs` gives the factors weighed against it.
 
-The rows hold each binary's arguments, directory, times and exit status, and neither its output nor any value of its environment.
+The rows hold each binary's arguments, directory, times and exit status, and not its output.
+Of the environment, a row holds three values: `job` from `GITHUB_JOB`, `step` from `GITHUB_ACTION` (the step's `id`, or a name such as `__run_2` for a step with none) and `parent` from `GO_CPU_PARENT`.
+The artifact keeps each binary's whole argument list, anyone can download it for 90 days, and GitHub's log masking does not reach it, so a secret given to a binary as an argument would be published.
+So no binary of these jobs takes a secret in its arguments.
+`.github/workflows/ci-job-envoy-go.yaml` uses no `secrets.` context.
 
 ## A test asserts no count of work a broker may repeat
 

@@ -204,8 +204,11 @@ jobs:
         uses: ./.github/actions/go-cpu-report
         with:
           postgres: ${{ job.services.postgres.id }}
-      # Keep each Go run's test2json events, including on failure.
+      # Keep each Go run's test2json events, including on failure, and fail a job that kept none.
       # why: docs/testing.md#which-tests-a-ci-job-ran
+      - name: Check the job kept go test events
+        if: always()
+        run: compgen -G "$RUNNER_TEMP/go-test-events/*.jsonl" >/dev/null || { echo "::error::this job kept no test2json events, as $RUNNER_TEMP/go-test-events holds no *.jsonl file"; exit 1; }
       - name: Upload the go test events
         if: always()
         uses: ./.github/actions/go-test-events-upload
@@ -359,8 +362,11 @@ jobs:
         uses: ./.github/actions/go-cpu-report
         with:
           postgres: ${{ job.services.postgres.id }}
-      # Keep each Go run's test2json events, including on failure.
+      # Keep each Go run's test2json events, including on failure, and fail a job that kept none.
       # why: docs/testing.md#which-tests-a-ci-job-ran
+      - name: Check the job kept go test events
+        if: always()
+        run: compgen -G "$RUNNER_TEMP/go-test-events/*.jsonl" >/dev/null || { echo "::error::this job kept no test2json events, as $RUNNER_TEMP/go-test-events holds no *.jsonl file"; exit 1; }
       - name: Upload the go test events
         if: always()
         uses: ./.github/actions/go-test-events-upload
@@ -444,17 +450,7 @@ jobs:
       - name: Postgres service version
         run: |
           docker exec "${{ job.services.postgres.id }}" psql -U postgres -Atc "select current_setting('server_version_num'), coalesce((select default_version from pg_available_extensions where name = 'vector'), 'no vector')"
-      # The priorities read's four tests over its corpus of production's counts run on a Postgres
-      # that preloads pg_stat_statements (PG_STAT_STATEMENTS_TESTS in
-      # .github/scripts/ci_job_reads.py): the bound's test reads each statement's database time from
-      # it, and INFRA-5791's checks run the four on such a server. A server loads that module only
-      # at its start, and the service above starts on the one command line
-      # .github/scripts/postgres-service-settings.sh --command prints, which check-workflow-files.sh's
-      # rule 7 holds every Postgres service to and which preloads nothing, so this step starts one
-      # more Postgres, from the service's own image, which the runner already holds, on port 5433,
-      # with the settings those checks name, and holds it to preloading the module before the step
-      # below, "Test what the race build cannot run at all or at full size", runs the four on it.
-      # Its 3 minutes bound the seconds a server takes to start.
+      # why: .github/ci-notes/ci.md#why-envoy-go-race-impossible-starts-a-second-postgres
       - name: Start a Postgres that preloads pg_stat_statements
         timeout-minutes: 3
         run: |
@@ -479,8 +475,11 @@ jobs:
         with:
           postgres: ${{ job.services.postgres.id }}
           containers: pg-stat-statements
-      # Keep each Go run's test2json events, including on failure.
+      # Keep each Go run's test2json events, including on failure, and fail a job that kept none.
       # why: docs/testing.md#which-tests-a-ci-job-ran
+      - name: Check the job kept go test events
+        if: always()
+        run: compgen -G "$RUNNER_TEMP/go-test-events/*.jsonl" >/dev/null || { echo "::error::this job kept no test2json events, as $RUNNER_TEMP/go-test-events holds no *.jsonl file"; exit 1; }
       - name: Upload the go test events
         if: always()
         uses: ./.github/actions/go-test-events-upload
@@ -624,8 +623,11 @@ jobs:
         uses: ./.github/actions/go-cpu-report
         with:
           postgres: ${{ job.services.postgres.id }}
-      # Keep each Go run's test2json events, including on failure.
+      # Keep each Go run's test2json events, including on failure, and fail a job that kept none.
       # why: docs/testing.md#which-tests-a-ci-job-ran
+      - name: Check the job kept go test events
+        if: always()
+        run: compgen -G "$RUNNER_TEMP/go-test-events/*.jsonl" >/dev/null || { echo "::error::this job kept no test2json events, as $RUNNER_TEMP/go-test-events holds no *.jsonl file"; exit 1; }
       - name: Upload the go test events
         if: always()
         uses: ./.github/actions/go-test-events-upload
@@ -793,8 +795,11 @@ jobs:
         uses: ./.github/actions/go-cpu-report
         with:
           postgres: ${{ job.services.postgres.id }}
-      # Keep each Go run's test2json events, including on failure.
+      # Keep each Go run's test2json events, including on failure, and fail a job that kept none.
       # why: docs/testing.md#which-tests-a-ci-job-ran
+      - name: Check the job kept go test events
+        if: always()
+        run: compgen -G "$RUNNER_TEMP/go-test-events/*.jsonl" >/dev/null || { echo "::error::this job kept no test2json events, as $RUNNER_TEMP/go-test-events holds no *.jsonl file"; exit 1; }
       - name: Upload the go test events
         if: always()
         uses: ./.github/actions/go-test-events-upload
