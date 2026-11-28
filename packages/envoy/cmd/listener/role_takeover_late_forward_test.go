@@ -4,15 +4,14 @@ package main
 // pass that was held since it read a record cannot write that older state back.
 
 import (
-	"context"
 	"errors"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/roles"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A role-lane forward checks its resolution's age before it publishes (roles.ResolutionTooOld),
@@ -22,7 +21,9 @@ import (
 // it to the new holder: the message was lost in silence.
 //
 // Now such a forward is reported failed (roles.ErrForwardStoredTooLate), which clears its attempt,
-// and the sender's next send resolves the holder again and reaches the new holder exactly once.
+// and the sender's next send resolves the holder again and reaches the new holder exactly once,
+// and the previous holder not at all, each counted up to a marker on the session's own subject
+// once no handover runs (crashRig.heardThroughHandover).
 //
 // The control is the same rig with no hold: the forward is stored inside its wait and delivered.
 func TestAForwardStoredAfterItsFenceIsNoDeliveryAndTheResendReachesTheNewHolderOnce(t *testing.T) {
@@ -40,7 +41,7 @@ func TestAForwardStoredAfterItsFenceIsNoDeliveryAndTheResendReachesTheNewHolderO
 	// this row is about. The publish route's own forward is #5412's to fix and Dispatch's outbox
 	// #5402's; each asks the same helper of its own acknowledgement.
 	item := rig.onLane(role, "the forward held past its fence")
-	crashAwait(t, held, crashWatch, "the forward to reach the hold")
+	testwait.Receive(t, "the forward to reach the hold", held)
 	rig.claim(rig.mux, b, role)
 	rig.clock.advance(roleKeepWindow + roleWakeInterval)
 	// A pass that found neither the previous holder's consumer nor a resume record of its floor
@@ -59,8 +60,8 @@ func TestAForwardStoredAfterItsFenceIsNoDeliveryAndTheResendReachesTheNewHolderO
 	release()
 	answer := crashPublished{EventID: item.EventID}
 	// The released forward reporting its late store is a fact that must happen, and nothing here
-	// measures how long it takes, so it takes the package's bound like the rest of its kind.
-	waitFor(t, "the held forward reported", func() bool {
+	// measures how long it takes, so the shared wait's bound is its only one.
+	testwait.Eventually(t, "the held forward reported", func() bool {
 		return strings.Contains(rig.harness.logs.String(), roles.ErrForwardStoredTooLate.Error())
 	})
 	if logs := rig.harness.logs.String(); strings.Contains(logs, `"listener role forwarded"`) &&
@@ -72,9 +73,10 @@ func TestAForwardStoredAfterItsFenceIsNoDeliveryAndTheResendReachesTheNewHolderO
 	if resent.status != 200 || resent.Holder != b {
 		t.Fatalf("the send again answered %d %s; want 200 for %s", resent.status, resent.raw, b)
 	}
-	if !heardB.await(crashWatch, resent.EventID) {
-		t.Fatalf("the new holder never received the message sent again; it received %v", heardB.all())
-	}
+	crashHeard(t, heardB, "the new holder to receive the message sent again", resent.EventID)
+	// A first: its relay judges the held forward, stored late on its subject, before its marker.
+	rig.heardThroughHandover(heardA, a, role)
+	rig.heardThroughHandover(heardB, b, role)
 	if n := heardB.count(resent.EventID); n != 1 {
 		t.Fatalf("the new holder received the message sent again %d times, want exactly once", n)
 	}
@@ -91,9 +93,7 @@ func TestAForwardStoredAfterItsFenceIsNoDeliveryAndTheResendReachesTheNewHolderO
 		if sent.status != 200 || sent.Holder != c {
 			t.Fatalf("the control publish answered %d %s; want 200 for %s", sent.status, sent.raw, c)
 		}
-		if !heard.await(crashWatch, sent.EventID) {
-			t.Fatalf("the control holder never received its message; it received %v", heard.all())
-		}
+		crashHeard(t, heard, "the control holder to receive its message", sent.EventID)
 	})
 }
 
@@ -115,8 +115,7 @@ func TestAPassCannotWriteOverARecordAnotherPassMoved(t *testing.T) {
 	_ = next
 	rig.claim(rig.mux, b, role)
 	rig.idle(rig.cfg(), role)
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-	defer cancel()
+	ctx := testwait.Context(t)
 	records, err := rig.harness.client.TakeoverRecords(ctx, role)
 	if err != nil || len(records) != 1 {
 		t.Fatalf("the takeover records of %s: %d, %v; want one", role, len(records), err)
@@ -167,9 +166,9 @@ func TestTheHoldSeamIsOnThePathARolePublishTakes(t *testing.T) {
 	rig.claim(rig.mux, holder, role)
 	held, release := rig.holdForward("the seam's own message")
 	go rig.publish(role, "the seam's own message")
-	crashAwait(t, held, crashWatch, "the publish route's forward to reach the hold")
+	testwait.Receive(t, "the publish route's forward to reach the hold", held)
 	release()
-	waitFor(t, "the forward delivered", func() bool { return len(heard.all()) > 0 })
+	testwait.Eventually(t, "the forward delivered", func() bool { return len(heard.all()) > 0 })
 	if subject := contracts.LegacyAgentSubject(holder); len(rig.stored(subject)) == 0 {
 		t.Fatalf("nothing is stored on %s after the forward", subject)
 	}

@@ -17,6 +17,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
@@ -118,8 +119,7 @@ func TestAListenerWithoutTheSessionConsumerGrantRunsNoTakeoverPass(t *testing.T)
 	names := rig.burstRecords("nogrant", records, roles, 10*time.Minute, false)
 	dispatch := rig.dispatchListener(dispatchURL)
 	wire := watchTakeoverWire(t, listenerURL)
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-	defer cancel()
+	ctx := testwait.Context(t)
 
 	sweepOnce(ctx, dispatch)
 	if reads := wire.count(dispatch.client); reads.records != 0 || reads.previous != 0 {
@@ -143,7 +143,8 @@ func TestAListenerWithoutTheSessionConsumerGrantRunsNoTakeoverPass(t *testing.T)
 // from the pass of the listener whose user holds the session consumers' calls, while the claim's own
 // handover and the sweep of Dispatch's listener, which holds none of them, copy nothing and read no
 // record. The claim here starts no handover of its own (skipClaimHandover), as a claim through
-// Dispatch's listener runs no pass, so the copy is the sweep's.
+// Dispatch's listener runs no pass, so the copy is the sweep's. The holder receives it once,
+// counted up to a marker on its own subject once no handover runs (crashRig.heardThroughHandover).
 func TestATakeoverCopyCompletesOnTheListenerThatHoldsTheGrant(t *testing.T) {
 	t.Parallel()
 	_, listenerURL, dispatchURL := grantHub(t)
@@ -173,9 +174,8 @@ func TestATakeoverCopyCompletesOnTheListenerThatHoldsTheGrant(t *testing.T) {
 	requireNoneHeard(t, heard, b, unread...)
 
 	rig.sweep(rig.cfg(), role)
-	if !heard.await(crashWatch, unread...) {
-		t.Fatalf("the new holder never received the message the previous holder did not read; it received %v", heard.all())
-	}
+	crashHeard(t, heard, "the new holder to receive the message the previous holder did not read", unread...)
+	rig.heardThroughHandover(heard, b, role)
 	if n := heard.count(unread[0]); n != 1 {
 		t.Fatalf("the new holder received the unread message %d times, want once", n)
 	}
@@ -205,8 +205,7 @@ func TestTheTakeoverGrantIsAskedOncePerEpisode(t *testing.T) {
 		m.now = clock.Now
 		return m
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-	defer cancel()
+	ctx := testwait.Context(t)
 
 	dispatch := delivery(dispatchURL)
 	for range 3 {

@@ -36,6 +36,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -62,9 +63,10 @@ import (
 // subject.
 const takeoverRecordLife = roleKeepWindow
 
-// takeoverRecordWindow bounds the write of a takeover record before a try of a claim's write. The
-// claim route writes it inside its own request budget (sendRequestBudget), and a record the stream
-// did not store is a claim that writes nothing (errTakeoverUnrecorded).
+// takeoverRecordWindow bounds the write of a takeover record before a try of a claim's write, and
+// each write of a record a pass makes (writeTakeoverRecord), timed on the listener's clock
+// (cfg.clk()). The claim route writes it inside its own request budget (sendRequestBudget), and a
+// record the stream did not store is a claim that writes nothing (errTakeoverUnrecorded).
 const takeoverRecordWindow = time.Second
 
 // errTakeoverUnrecorded wraps the failure of a claim whose takeover record the stream did not
@@ -384,7 +386,7 @@ func publishTakeover(ctx context.Context, cfg listenerDeliveryHandlerConfig, rol
 			return fmt.Errorf("record role %s's takeover from %s: %w", role, previous, err)
 		}
 	}
-	writeCtx, cancel := context.WithTimeout(ctx, takeoverRecordWindow)
+	writeCtx, cancel := clock.WithShownTimeout(cfg.clk(), ctx, takeoverRecordWindow)
 	defer cancel()
 	record := bus.TakeoverRecord{Role: role, Previous: previous, ClaimedAt: cfg.now().UnixMilli()}
 	if err := cfg.client.WriteTakeoverRecord(writeCtx, bus.TakeoverSubject(role, previous, id.New()), record); err != nil {
@@ -822,15 +824,15 @@ func takeoverStart(ctx context.Context, cfg listenerDeliveryHandlerConfig, recor
 
 // writeTakeoverRecord writes record on stored's subject while that subject's newest message is
 // still the one stored was read at, and returns the sequence it stored
-// (bus.Client.WriteTakeoverRecordAt), within takeoverRecordWindow of ctx. A write another pass
-// moved under it is bus.ErrTakeoverRecordMoved: this pass writes nothing and the next one reads
-// the record again, so a pass held since its read cannot write an older state over a later
-// pass's, the finish among it.
+// (bus.Client.WriteTakeoverRecordAt), within takeoverRecordWindow of ctx on the listener's clock
+// (cfg.clk()). A write another pass moved under it is bus.ErrTakeoverRecordMoved: this pass
+// writes nothing and the next one reads the record again, so a pass held since its read cannot
+// write an older state over a later pass's, the finish among it.
 func writeTakeoverRecord(ctx context.Context, cfg listenerDeliveryHandlerConfig, stored bus.StoredTakeoverRecord, record bus.TakeoverRecord) (uint64, error) {
 	if hook := cfg.takeoverFaults.faults().beforeRecordWrite; hook != nil {
 		hook(record.Role, record.Previous, record.Next, record.Finished)
 	}
-	writeCtx, cancel := context.WithTimeout(ctx, takeoverRecordWindow)
+	writeCtx, cancel := clock.WithShownTimeout(cfg.clk(), ctx, takeoverRecordWindow)
 	defer cancel()
 	return cfg.client.WriteTakeoverRecordAt(writeCtx, stored, record)
 }

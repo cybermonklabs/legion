@@ -195,7 +195,8 @@ type listenerDeliveryHandlerConfig struct {
 	// clock is what the delivery paths' own bounds and pauses are measured on: the role
 	// holder's read bound (roleHolderReadTimeout) of each claim and session read the role lane,
 	// the kept lane and the takeover passes make, the agent delivery's session read
-	// (deliverySessionReadTimeout), and the pauses a kept-lane handover waits between its walks
+	// (deliverySessionReadTimeout), the write window of each takeover and handover record
+	// (takeoverRecordWindow), and the pauses a kept-lane handover waits between its walks
 	// (roleKeepDrainBackoff, bus.KeptRoleClaimWindow). It is nil in main.go and in every test
 	// that does not drive time, and clk reads it as clock.Real then. A test that asserts one of
 	// those bounds or pauses sets a clocktest.Fake here before it wires the role forwarder

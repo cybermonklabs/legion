@@ -39,6 +39,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
@@ -65,10 +66,10 @@ const handoverRecordLife = contracts.DeliveryDuplicateWindow
 
 // errHandoverUnrecorded wraps the failure of the handover record of a claim that landed and named
 // the session it replaces (publishHandover): a full stream, a write that went unanswered within
-// takeoverRecordWindow, a leader election. The claim stands, but nothing would copy the replaced
-// session's messages, so the claim route answers 503 with Retry-After: 1 and the client claims
-// again, which writes the record: the claim it makes again lands, as the claimant already holds
-// the role.
+// takeoverRecordWindow on the listener's clock (cfg.clk()), a leader election. The claim stands,
+// but nothing would copy the replaced session's messages, so the claim route answers 503 with
+// Retry-After: 1 and the client claims again, which writes the record: the claim it makes again
+// lands, as the claimant already holds the role.
 var errHandoverUnrecorded = errors.New("the claim landed, but the handover record of the session it replaces did not store, so claim again")
 
 // publishHandover writes the handover record of a claim of role that landed for successor and
@@ -92,7 +93,7 @@ func publishHandover(ctx context.Context, cfg listenerDeliveryHandlerConfig, rol
 			return fmt.Errorf("%w: record the handover of %s's messages to %s for role %s: %w", errHandoverUnrecorded, previous, successor, role, err)
 		}
 	}
-	writeCtx, cancel := context.WithTimeout(ctx, takeoverRecordWindow)
+	writeCtx, cancel := clock.WithShownTimeout(cfg.clk(), ctx, takeoverRecordWindow)
 	defer cancel()
 	record := bus.TakeoverRecord{Role: role, Previous: previous, ClaimedAt: cfg.now().UnixMilli()}
 	if err := cfg.client.WriteHandoverRecord(writeCtx, bus.HandoverSubject(role, previous, successor), record); err != nil {

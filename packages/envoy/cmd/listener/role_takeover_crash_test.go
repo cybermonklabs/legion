@@ -16,8 +16,10 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A takeover's copy of the previous holder's unread role messages keeps Envoy's at-least-once
@@ -63,8 +65,9 @@ func TestATakeoverCopyThatStopsOrRunsAgainLosesNothing(t *testing.T) {
 }
 
 // (1) The listener stops after the claim write and before the claim's handover runs a pass
-// (skipClaimHandover): nothing is copied, and the sweep's next pass copies the three from the
-// takeover record the claim wrote before its write.
+// (skipClaimHandover): nothing is copied, so the new holder receives nothing before a marker on
+// its own subject once no handover runs (throughHandover), and the sweep's next pass copies the
+// three from the takeover record the claim wrote before its write.
 func crashStoppedAfterTheClaimWrite(t *testing.T) {
 	rig := newCrashRig(t)
 	const a, b, role = "ses_cr1_a", "ses_cr1_b", "cr1"
@@ -77,7 +80,9 @@ func crashStoppedAfterTheClaimWrite(t *testing.T) {
 	if kept := rig.kept(role); len(kept) != 0 {
 		t.Fatalf("role %s's kept lane holds %v after a claim whose listener stopped before its pass; want nothing copied yet", role, kept)
 	}
-	next.none(t, time.Second)
+	if frames := rig.throughHandover(next, b, role); len(frames) != 0 {
+		t.Fatalf("the new holder %s received %v before the sweep, after a claim whose listener stopped before its pass; want nothing", b, frameEvents(frames))
+	}
 	rig.sweep(rig.cfg(), role)
 	crashAwaitEvents(t, next, sent, nil, "the new holder, from the sweep's pass of the takeover record")
 }
@@ -178,24 +183,19 @@ func crashOlderPassPausedBeforeItsLastWrite(t *testing.T) {
 	olderDone := make(chan struct{})
 	go func() {
 		defer close(olderDone)
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-		defer cancel()
-		sweepOnce(ctx, rig.cfg())
+		sweepOnce(rig.ctx, rig.cfg())
 	}()
 	t.Cleanup(func() {
 		resumeOlder()
-		select {
-		case <-olderDone:
-		case <-time.After(2 * time.Minute):
-		}
+		testwait.Receive(t, "the older pass's sweep ending at the row's end", olderDone)
 	})
-	crashAwait(t, paused, 30*time.Second, "the older takeover's pass reaching the write that marks its record finished")
+	testwait.Receive(t, "the older takeover's pass reaching the write that marks its record finished", paused)
 	rig.claim(rig.away, a, role)
 	after := rig.sendTo(a, role, 3, "after the older pass stopped")
 	next := rig.relayed(c, answerDone)
 	rig.claim(rig.mux, c, role)
 	resumeOlder()
-	crashAwait(t, olderDone, 2*time.Minute, "the older pass's sweep ending once its write went on")
+	testwait.Receive(t, "the older pass's sweep ending once its write went on", olderDone)
 	records := rig.records(role, a)
 	finished, open := 0, 0
 	for _, record := range records {
@@ -256,13 +256,21 @@ func crashTwoListenersCopyAtOnce(t *testing.T) {
 	first := rig.seqOn(contracts.LegacyAgentSubject(a), sent[0])
 	next := rig.relayed(b, answerDone)
 	var arrived, written atomic.Int32
+	// The sweeps' context: each pass waits at the first copy for the other's, or for the row's end.
+	ctx, cancel := context.WithCancel(rig.ctx)
+	t.Cleanup(cancel)
+	both := make(chan struct{})
+	var bothOnce sync.Once
 	setTakeoverFaults(t, rig.harness.config, takeoverFaultSet{
 		skipClaimHandover: func(r string) bool { return r == role },
 		beforeCopy: func(r, _ string, frameSeq uint64) error {
 			if r == role && frameSeq == first {
-				arrived.Add(1)
-				for deadline := time.Now().Add(listenerWaitBound(t)); arrived.Load() < 2 && time.Now().Before(deadline); {
-					time.Sleep(5 * time.Millisecond)
+				if arrived.Add(1) >= 2 {
+					bothOnce.Do(func() { close(both) })
+				}
+				select {
+				case <-both:
+				case <-ctx.Done():
 				}
 			}
 			return nil
@@ -275,16 +283,15 @@ func crashTwoListenersCopyAtOnce(t *testing.T) {
 	})
 	rig.claim(rig.mux, b, role)
 	other := rig.anotherListener()
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	var sweeps sync.WaitGroup
 	for _, cfg := range []listenerDeliveryHandlerConfig{rig.cfg(), other} {
 		sweeps.Go(func() { sweepOnce(ctx, cfg) })
 	}
 	t.Cleanup(func() {
 		cancel()
-		sweeps.Wait()
+		testwait.Returns(t, "the two listeners' sweeps returning once the row ended them", sweeps.Wait)
 	})
-	waitFor(t, "both listeners' passes writing the record", func() bool { return written.Load() >= 2 })
+	testwait.Eventually(t, "both listeners' passes writing the record", func() bool { return written.Load() >= 2 })
 	if got := arrived.Load(); got != 2 {
 		t.Fatalf("the two listeners' passes reached the first copy %d times; want 2, together", got)
 	}
@@ -335,7 +342,7 @@ func crashReapedBeforeAnyPass(t *testing.T) {
 		if recorder := rig.send(rig.mux, http.MethodDelete, "/v1/sessions/"+holder, ""); recorder.Code != http.StatusOK {
 			rig.t.Fatalf("DELETE /v1/sessions/%s: status %d %s", holder, recorder.Code, recorder.Body.String())
 		}
-		waitFor(rig.t, holder+" read as not live", func() bool {
+		testwait.Eventually(rig.t, holder+" read as not live", func() bool {
 			_, state := rig.harness.sessions.Lookup(holder)
 			return state != session.Live
 		})
@@ -346,9 +353,7 @@ func crashReapedBeforeAnyPass(t *testing.T) {
 		isAlive := func(sessionID string) bool {
 			return roleHolderMayBeLive(rig.harness.config.logger, clock.Real(), rig.harness.sessions, sessionID)
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		if sweep, err := rig.harness.registry.ReapRoleClaims(ctx, isAlive, rig.harness.sessions.TTL(), session.LiveWindow); err != nil || sweep.Reaped != 1 {
+		if sweep, err := rig.harness.registry.ReapRoleClaims(rig.ctx, isAlive, rig.harness.sessions.TTL(), session.LiveWindow); err != nil || sweep.Reaped != 1 {
 			rig.t.Fatalf("reap the role claims = %+v, %v; want role %s's claim deleted", sweep, err, role)
 		}
 	})
@@ -402,14 +407,11 @@ func crashRoleTakenBack(t *testing.T) {
 	awaitNoRelaySubscriber(t, rig.url, a)
 	rig.gone(b)
 	rig.claim(rig.away, b, role)
-	// Where the build copies at a takeover, the walk forwards the copies to B, which reads none of
-	// them: the row waits a while for them, and goes on without them at a build that makes none.
-	toB := contracts.LegacyAgentSubject(b)
-	deadline := time.Now().Add(listenerWaitBound(t))
-	for len(rig.events(toB)) < len(sent) && time.Now().Before(deadline) {
-		time.Sleep(100 * time.Millisecond)
-	}
-	t.Logf("%s's own subject holds %v", b, rig.events(toB))
+	// Where the build copies at a takeover, the claim's handover forwards the copies to B, which
+	// reads none of them: once no handover of the role runs, the row goes on with what B's own
+	// subject then holds, the three copies at such a build and nothing at a build that makes none.
+	rig.idle(rig.cfg(), role)
+	t.Logf("%s's own subject holds %v", b, rig.events(contracts.LegacyAgentSubject(b)))
 	// A's new epoch restarts its relay at its floor, which deletes the consumer holding the three
 	// frames A received and creates it again (awaitSessionConsumerStored).
 	awaitSessionConsumerStored(t, rig.lane, a)
@@ -442,35 +444,26 @@ func crashConcurrentClaims(t *testing.T) {
 	next := rig.relayed(c, answerDone)
 	var reads atomic.Int32
 	cRead, bLanded := make(chan struct{}), make(chan struct{})
+	landed := sync.OnceFunc(func() { close(bLanded) })
 	setTakeoverFaults(t, rig.harness.config, takeoverFaultSet{beforeClaimTry: func(r, previous string) error {
 		if r == role && previous == a && reads.Add(1) == 1 {
 			close(cRead)
-			select {
-			case <-bLanded:
-			case <-time.After(3 * time.Second):
-			}
+			<-bLanded
 		}
 		return nil
 	}})
 	cAnswer := make(chan *httptest.ResponseRecorder, 1)
 	go func() { cAnswer <- rig.claimThrough(rig.mux, c, role, "") }()
 	t.Cleanup(func() {
-		select {
-		case <-cAnswer:
-		case <-time.After(10 * time.Second):
-		}
+		landed()
+		testwait.Receive(t, c+"'s claim answering at the row's end", cAnswer)
 	})
-	crashAwait(t, cRead, 10*time.Second, c+"'s claim reaching its write, having read "+a)
+	testwait.Receive(t, c+"'s claim reaching its write, having read "+a, cRead)
 	rig.claim(rig.away, b, role)
 	fromB := rig.sendTo(b, role, 1, "for the holder between")
-	close(bLanded)
-	var answer *httptest.ResponseRecorder
-	select {
-	case answer = <-cAnswer:
-		cAnswer <- answer
-	case <-time.After(listenerWaitBound(t)):
-		t.Fatalf("%s's claim did not answer in time", c)
-	}
+	landed()
+	answer := testwait.Receive(t, c+"'s claim answering once "+b+"'s write landed", cAnswer)
+	cAnswer <- answer
 	if answer.Code != http.StatusOK {
 		t.Fatalf("%s's claim: status %d %s; want 200", c, answer.Code, answer.Body.String())
 	}
@@ -484,16 +477,18 @@ func crashConcurrentClaims(t *testing.T) {
 }
 
 // (7b) A renewal of the claim is written before every try of B's claim (beforeClaimTry), so each
-// try's write meets a conflict until the request's deadline: the claim answers 503 with
+// try's write meets a conflict until the request's deadline, which the row ends by moving the
+// routes' clock past the claim's budget (claimPastItsBudget): the claim answers 503 with
 // Retry-After: 1, the claim still names A, and B's record carries no topic of the role.
 func crashConflictAtEveryTry(t *testing.T) {
-	rig := newCrashRig(t)
+	routeClock := clocktest.New(time.Now())
+	rig := newCrashRig(t, crashRouteClock(routeClock))
 	const a, b, role = "ses_cr7b_a", "ses_cr7b_b", "cr7b"
 	rig.gone(a)
 	rig.claim(rig.away, a, role)
 	rig.relayed(b, answerDone)
-	tries, failed := rig.renewEveryTry(role)
-	recorder := rig.claimThrough(rig.mux, b, role, "")
+	tries, failed, held, release := rig.renewEveryTry(role)
+	recorder := rig.claimPastItsBudget(routeClock, b, role, held, release)
 	t.Logf("the claim made %d tries and answered %d (Retry-After %q): %s", tries.Load(), recorder.Code, recorder.Header().Get("Retry-After"), strings.TrimSpace(recorder.Body.String()))
 	if recorder.Code != http.StatusServiceUnavailable || recorder.Header().Get("Retry-After") != "1" {
 		t.Fatalf("%s's claim: status %d, Retry-After %q, body %s; want 503 with Retry-After: 1", b, recorder.Code, recorder.Header().Get("Retry-After"), recorder.Body.String())
@@ -507,9 +502,7 @@ func crashConflictAtEveryTry(t *testing.T) {
 	if holder := rig.holder(role); holder != a {
 		t.Fatalf("role %s's claim names %q; want %s, since the claim wrote nothing", role, holder, a)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	interest, err := rig.harness.registry.Get(ctx, b)
+	interest, err := rig.harness.registry.Get(rig.ctx, b)
 	if err != nil {
 		t.Fatalf("read %s's record: %v", b, err)
 	}
@@ -546,24 +539,26 @@ func crashCopiedForwardHasOnePrefix(t *testing.T) {
 	}
 }
 
-// (9) A's subject holds more than two passes' worth (roleKeepScanMax) of messages to A itself,
-// and three role messages behind them. The claim's handover writes its record after the first
-// pass and stops before its second pass's write (beforeRecordWrite), as a listener that stops
-// there; the listener started again goes on from the sequence in the record, and the three reach B.
+// (9) A's subject holds more than two passes' worth (the scan bound, set to a few on every listener
+// of the row: crashKeptScanMax) of messages to A itself, and three role messages behind them. The
+// claim's handover writes its record after the first pass and stops before its second pass's write
+// (beforeRecordWrite), as a listener that stops there; the listener started again goes on from the
+// sequence in the record, and the three reach B.
 func crashPassesAcrossARestart(t *testing.T) {
-	rig := newCrashRig(t)
+	const scanMax = 5
+	rig := newCrashRig(t, crashKeptScanMax(scanMax))
 	const a, b, role = "ses_cr9_a", "ses_cr9_b", "cr9"
 	rig.gone(a)
 	rig.claim(rig.away, a, role)
-	const toSession = 2*roleKeepScanMax + 50
+	const toSession = 2*scanMax + 3
 	rig.storeToSession(a, toSession)
 	sent := rig.sendTo(a, role, 3, "behind the session's own messages")
 	held := rig.stored(contracts.LegacyAgentSubject(a))
 	if len(held) != toSession+len(sent) {
 		t.Fatalf("%s's own subject holds %d messages; want %d", a, len(held), toSession+len(sent))
 	}
-	// A read none of them, so the first pass reads from the first, roleKeepScanMax of them.
-	wantNext := held[roleKeepScanMax-1].seq + 1
+	// A read none of them, so the first pass reads from the first, scanMax of them.
+	wantNext := held[scanMax-1].seq + 1
 	next := rig.relayed(b, answerDone)
 	var writes atomic.Int32
 	var firstNext atomic.Uint64
@@ -583,15 +578,15 @@ func crashPassesAcrossARestart(t *testing.T) {
 		}
 	}})
 	rig.claim(rig.mux, b, role)
-	crashAwait(t, stopped, 30*time.Second, "the claim's handover reaching its second pass's record write, where its listener stops")
+	testwait.Receive(t, "the claim's handover reaching its second pass's record write, where its listener stops", stopped)
 	if got := firstNext.Load(); got != wantNext {
-		t.Errorf("the first pass wrote its record at sequence %d; want %d, past the %d messages it read", got, wantNext, roleKeepScanMax)
+		t.Errorf("the first pass wrote its record at sequence %d; want %d, past the %d messages it read", got, wantNext, scanMax)
 	}
 	if record := rig.onlyRecord(role, a); record.Next != wantNext {
 		t.Errorf("the takeover record on the stream names sequence %d; want %d, where the first pass stopped", record.Next, wantNext)
 	}
 	restarted := rig.anotherListener()
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(rig.ctx)
 	swept := make(chan struct{})
 	go func() {
 		defer close(swept)
@@ -599,7 +594,7 @@ func crashPassesAcrossARestart(t *testing.T) {
 	}()
 	t.Cleanup(func() {
 		cancel()
-		<-swept
+		testwait.Receive(t, "the restarted listener's sweep returning once the row ended it", swept)
 	})
 	crashAwaitEvents(t, next, sent, nil, "the new holder, from the restarted listener's passes")
 }
@@ -628,7 +623,7 @@ func crashReleaseWhileUnfinished(t *testing.T) {
 	if recorder := rig.claimThrough(rig.mux, b, role, instance); recorder.Code != http.StatusOK {
 		t.Fatalf("%s claims %s: status %d %s; want 200", b, role, recorder.Code, recorder.Body.String())
 	}
-	waitFor(t, "the claim's pass meeting the failed read", func() bool { return refused.Load() > 0 })
+	testwait.Eventually(t, "the claim's pass meeting the failed read", func() bool { return refused.Load() > 0 })
 	rig.release(b, role, instance)
 	late := rig.lateForward(a, role, "stored after the release")
 	failing.Store(false)
@@ -652,9 +647,9 @@ func crashForwardPastTheFence(t *testing.T) {
 	const blocker = "holds the previous holder's queue"
 	held, release := rig.holdForward(blocker)
 	rig.onLane(role, blocker)
-	crashAwait(t, held, 10*time.Second, "the first forward to "+a+" starting")
+	testwait.Receive(t, "the first forward to "+a+" starting", held)
 	target := rig.onLane(role, "waits in the previous holder's queue")
-	waitFor(t, "the second forward queued behind the first", func() bool {
+	testwait.Eventually(t, "the second forward queued behind the first", func() bool {
 		return rig.cfg().roleForwards.outstanding() == 2
 	})
 	rig.clock.advance(roleKeepWindow - roleWakeInterval + time.Minute)
@@ -679,7 +674,7 @@ func crashForwardStoredAfterTheFirstPass(t *testing.T) {
 	const waiting = "waits in the previous holder's queue"
 	held, release := rig.holdForward(waiting)
 	target := rig.onLane(role, waiting)
-	crashAwait(t, held, 10*time.Second, "the forward to "+a+" starting and waiting")
+	testwait.Receive(t, "the forward to "+a+" starting and waiting", held)
 	rig.claim(rig.mux, b, role)
 	crashAwaitEvents(t, next, first, nil, "the new holder, from the claim's first pass")
 	release()
@@ -706,7 +701,7 @@ func crashListenersDownPastTheHour(t *testing.T) {
 	if kept := rig.kept(role); len(kept) != 0 {
 		t.Fatalf("role %s's kept lane holds %v while no listener ran a pass; want nothing", role, kept)
 	}
-	if records := rig.records(role, a); len(records) != 1 || time.Since(time.UnixMilli(records[0].ClaimedAt)) <= roleKeepWindow {
+	if records := rig.records(role, a); len(records) != 1 || rig.clock.Now().Sub(time.UnixMilli(records[0].ClaimedAt)) <= roleKeepWindow {
 		t.Errorf("the takeover records of %s from %s are %+v; want one whose claim is more than %s ago", role, a, records, roleKeepWindow)
 	}
 	up := rig.anotherListener()
@@ -761,10 +756,12 @@ type crashRecordWrite struct {
 // unfinished, once that write is older; a forward stored 55 minutes after the takeover, inside the
 // fence, is copied; and only once the clock is past the record's hour (takeoverRecordLife, the keep
 // window) does a pass mark the record finished, and only the pass that reads to the end: with more
-// than one pass's worth of messages behind the floor, the pass before it writes the record
-// unfinished. So a copy that stops and runs again copies every forward stored within the hour.
+// than one pass's worth of messages behind the floor (the scan bound, set to a few:
+// crashKeptScanMax), the pass before it writes the record unfinished. So a copy that stops and runs
+// again copies every forward stored within the hour.
 func crashRecordHeldToItsLastHour(t *testing.T) {
-	rig := newCrashRig(t)
+	const scanMax = 5
+	rig := newCrashRig(t, crashKeptScanMax(scanMax))
 	const a, b, role = "ses_cr12d_a", "ses_cr12d_b", "cr12d"
 	rig.gone(a)
 	rig.claim(rig.away, a, role)
@@ -815,7 +812,7 @@ func crashRecordHeldToItsLastHour(t *testing.T) {
 		t.Fatalf("the record %+v is finished inside its hour", record)
 	}
 	rig.clock.advance(10 * time.Minute)
-	rig.storeToSession(a, roleKeepScanMax+50)
+	rig.storeToSession(a, scanMax+3)
 	held := rig.stored(contracts.LegacyAgentSubject(a))
 	end := held[len(held)-1].seq + 1
 	mu.Lock()
@@ -841,20 +838,22 @@ func crashRecordHeldToItsLastHour(t *testing.T) {
 	}
 }
 
-// (12c) A renewal of A's claim is written before every try of B's claim (beforeClaimTry): the
-// claim answers 503, A keeps the role, each try has written a takeover record of A, and the
-// records' passes copy nothing while the claim names A, which receives each of its role messages
-// from its own consumer (crashKeptByItsHolder).
+// (12c) A renewal of A's claim is written before every try of B's claim (beforeClaimTry), until
+// the row moves the routes' clock past the claim's budget (claimPastItsBudget): the claim answers
+// 503, A keeps the role, each try has written a takeover record of A, and the records' passes copy
+// nothing while the claim names A, which receives each of its role messages from its own consumer
+// (crashKeptByItsHolder).
 func crashRenewalAtEveryTry(t *testing.T) {
-	rig := newCrashRig(t)
+	routeClock := clocktest.New(time.Now())
+	rig := newCrashRig(t, crashRouteClock(routeClock))
 	const a, b, role = "ses_cr12c_a", "ses_cr12c_b", "cr12c"
 	keeper := rig.relayed(a, crashAnswerReceived)
 	rig.claim(rig.mux, a, role)
 	sent := rig.sendTo(a, role, 3, "for the holder that renews")
 	crashAwaitEvents(t, keeper, sent, nil, "the holder's own frames, each answered received alone")
 	rig.relayed(b, answerDone)
-	tries, failed := rig.renewEveryTry(role)
-	recorder := rig.claimThrough(rig.mux, b, role, "")
+	tries, failed, held, release := rig.renewEveryTry(role)
+	recorder := rig.claimPastItsBudget(routeClock, b, role, held, release)
 	t.Logf("the claim made %d tries and answered %d (Retry-After %q): %s", tries.Load(), recorder.Code, recorder.Header().Get("Retry-After"), strings.TrimSpace(recorder.Body.String()))
 	if recorder.Code != http.StatusServiceUnavailable || recorder.Header().Get("Retry-After") != "1" {
 		t.Fatalf("%s's claim: status %d, Retry-After %q, body %s; want 503 with Retry-After: 1", b, recorder.Code, recorder.Header().Get("Retry-After"), recorder.Body.String())
@@ -894,9 +893,7 @@ func crashRecordAheadOfAKeptCopy(t *testing.T) {
 	}
 	rig.release(b, role, instance)
 	t.Logf("the takeover records ahead of the kept lane: %+v", rig.records(role, a))
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	if wakes, err := keptLaneWakesItsRole(ctx, rig.harness.client, role, 1, time.Now(), roleKeepScanMax); err != nil || wakes {
+	if wakes, err := keptLaneWakesItsRole(rig.ctx, rig.harness.client, role, 1, rig.cfg().now(), rig.cfg().keptScanBound()); err != nil || wakes {
 		t.Fatalf("the wake scan of role %s's kept lane, which holds no copy: %v, %v; want no wake", role, wakes, err)
 	}
 	kept := rig.publish(role, "kept behind a takeover record")
@@ -904,14 +901,14 @@ func crashRecordAheadOfAKeptCopy(t *testing.T) {
 		t.Fatalf("publish to the unclaimed role %s: status %d %s; want 202 kept", role, kept.status, kept.raw)
 	}
 	waitForKeptRoleMessage(t, rig.harness.client, role, kept.EventID)
-	if wakes, err := keptLaneWakesItsRole(ctx, rig.harness.client, role, 1, time.Now(), roleKeepScanMax); err != nil || !wakes {
+	if wakes, err := keptLaneWakesItsRole(rig.ctx, rig.harness.client, role, 1, rig.cfg().now(), rig.cfg().keptScanBound()); err != nil || !wakes {
 		t.Fatalf("the wake scan of role %s's kept lane, which holds the kept copy: %v, %v; want a wake", role, wakes, err)
 	}
-	cursor, err := rig.harness.client.ReadKeptRoleCursor(ctx, role)
+	cursor, err := rig.harness.client.ReadKeptRoleCursor(rig.ctx, role)
 	if err != nil {
 		t.Fatalf("read role %s's drain cursor: %v", role, err)
 	}
-	lead, err := rig.harness.client.NextStoredMessage(ctx, bus.KeptRoleSubject(role), cursor.Cursor.Kept+1)
+	lead, err := rig.harness.client.NextStoredMessage(rig.ctx, bus.KeptRoleSubject(role), cursor.Cursor.Kept+1)
 	if err != nil {
 		t.Fatalf("read role %s's kept lane past its cursor %d: %v", role, cursor.Cursor.Kept, err)
 	}
@@ -923,7 +920,7 @@ func crashRecordAheadOfAKeptCopy(t *testing.T) {
 	next := rig.relayed(c, answerDone)
 	rig.claim(rig.mux, c, role)
 	frames := crashAwaitEvents(t, next, []string{kept.EventID}, nil, "the role's next holder")
-	frames = append(frames, crashDrain(next, 2*time.Second)...)
+	frames = append(frames, rig.throughHandover(next, c, role)...)
 	known := append(slices.Clone(fromA), kept.EventID)
 	for _, frame := range frames {
 		if !slices.Contains(known, frame.item.EventID) {

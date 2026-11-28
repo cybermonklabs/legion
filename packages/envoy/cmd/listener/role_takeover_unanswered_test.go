@@ -1,14 +1,17 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -18,7 +21,9 @@ import (
 // takeover record. The bus is real: the listener's connection goes through a relay that drops
 // every publish on the takeover lane (bus.TakeoverSubjectPrefix), so the server never sees the
 // record's write and nothing answers it, while every other call of the claim is answered. The
-// previous holder keeps the role, and the stream holds no record of it.
+// previous holder keeps the role, and the stream holds no record of it. The record's write window
+// (takeoverRecordWindow) runs on the listener's clock, a fake the row moves past that window once
+// the write has armed it, so the claim is answered then rather than a second of real time later.
 //
 // The control: before the relay stalls the lane, a takeover of a second role through the same
 // relay is granted, and the stream holds its one record, so the row's read of the records would
@@ -41,12 +46,20 @@ func TestATakeoverRecordWriteTheBusDidNotAnswerIsAnsweredAsTheBusUnanswered(t *t
 	const recorded = "unanswered-record-control"
 	grantRoleClaim(t, rig.mux, previous, recorded, "", false)
 	grantRoleClaim(t, rig.mux, claimant, recorded, "", false)
-	if records, err := rig.harness.client.TakeoverRecords(context.Background(), recorded); err != nil || len(records) != 1 {
+	if records, err := rig.harness.client.TakeoverRecords(testwait.Context(t), recorded); err != nil || len(records) != 1 {
 		t.Fatalf("control: the stream holds %d takeover records of %s (%v), want the one its takeover through the relay wrote", len(records), recorded, err)
 	}
 
 	relay.stall(bus.TakeoverSubjectPrefix)
-	recorder := postRoleClaim(rig.mux, claimant, role, "", false)
+	// The claim route reads the listener's configuration when the request comes (deps.delivery),
+	// so the clock is set on it now, after the control's handovers took their copies of it.
+	recordClock := clocktest.New(time.Now())
+	rig.deps.delivery.clock = recordClock
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() { answered <- postRoleClaim(rig.mux, claimant, role, "", false) }()
+	recordClock.AwaitArmedAt(t, "the takeover record's write window (takeoverRecordWindow) armed on the listener's clock", recordClock.Now().Add(takeoverRecordWindow))
+	recordClock.Advance(takeoverRecordWindow)
+	recorder := testwait.Receive(t, "the takeover claim's answer once its record's write window ended", answered)
 	var answer listenerwire.APIError
 	if err := json.Unmarshal(recorder.Body.Bytes(), &answer); err != nil {
 		t.Fatalf("decode the claim's answer %s: %v", recorder.Body.String(), err)
@@ -63,7 +76,7 @@ func TestATakeoverRecordWriteTheBusDidNotAnswerIsAnsweredAsTheBusUnanswered(t *t
 	if got, err := rig.harness.registry.RoleHolder(role); err != nil || got != previous {
 		t.Fatalf("role %s is held by %q (%v), want %q: the claim wrote nothing", role, got, err, previous)
 	}
-	records, err := rig.harness.client.TakeoverRecords(context.Background(), role)
+	records, err := rig.harness.client.TakeoverRecords(testwait.Context(t), role)
 	if err != nil {
 		t.Fatalf("read the takeover records of %s: %v", role, err)
 	}

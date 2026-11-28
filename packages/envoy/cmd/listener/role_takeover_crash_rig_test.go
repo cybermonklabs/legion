@@ -20,13 +20,13 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-// crashWatch bounds a row's wait for a session to receive what the row waits for.
-const crashWatch = 20 * time.Second
 
 // crashTakeoverLane is the prefix of the listener's takeover records, written out: a row reads a
 // record from the stream as the stream holds it, by its subject.
@@ -45,7 +45,10 @@ const crashTakeoverLane = "notifications.envoy.takeover."
 // listener relays it, so nothing reads its own subject but a takeover's pass. A row about a pass
 // uses such a previous holder, so the copy it sees is the pass's and not the session relay's.
 type crashRig struct {
-	t         *testing.T
+	t *testing.T
+	// ctx is the context of every bus call the rig and its rows make, and of the sweeps they run:
+	// the test binary's deadline less the shared wait's margin (testwait.Context), ended with the row.
+	ctx       context.Context
 	url       string
 	clock     *stateClock
 	harness   listenerDeliveryHarness
@@ -58,23 +61,54 @@ type crashRig struct {
 	hold atomic.Pointer[func(contracts.Envelope)]
 }
 
-func newCrashRig(t *testing.T) *crashRig {
+// crashRigSettings is what a row sets of the listener its crash rig builds (crashRigOption).
+type crashRigSettings struct {
+	keptScanMax int
+	routeClock  clock.Clock
+}
+
+// crashRigOption is one setting of the listener a crash rig builds, applied to its configuration
+// before the relays, the role forwarder and the role lane take their copies of it, and to its
+// routes before they answer a request.
+type crashRigOption func(*crashRigSettings)
+
+// crashKeptScanMax sets how many messages one takeover pass and one kept-lane read take on the
+// listener (listenerDeliveryHandlerConfig.keptScanMax), and on every other listener of the row
+// (anotherListener), so a row about passes past that bound stores a few dozen messages rather
+// than hundreds.
+func crashKeptScanMax(n int) crashRigOption {
+	return func(s *crashRigSettings) { s.keptScanMax = n }
+}
+
+// crashRouteClock puts the listener's /v1 routes on c (listenerDeps.clock): the budget a claim
+// gives its store work (sendRequestBudget) and the reads under it, which a row then ends by
+// moving c.
+func crashRouteClock(c clock.Clock) crashRigOption {
+	return func(s *crashRigSettings) { s.routeClock = c }
+}
+
+func newCrashRig(t *testing.T, options ...crashRigOption) *crashRig {
 	t.Helper()
-	return newCrashRigOn(t, testnats.URL(t))
+	return newCrashRigOn(t, testnats.URL(t), options...)
 }
 
 // newCrashRigOn is newCrashRig over the server url names, as the NATS user it carries.
-func newCrashRigOn(t *testing.T, url string) *crashRig {
+func newCrashRigOn(t *testing.T, url string, options ...crashRigOption) *crashRig {
 	t.Helper()
+	var settings crashRigSettings
+	for _, option := range options {
+		option(&settings)
+	}
 	client, err := bus.ConnectOwningStream([]string{url}, bus.WithReplicas(1))
 	if err != nil {
 		t.Fatalf("connect the listener: %v", err)
 	}
 	t.Cleanup(client.Close)
-	rig := &crashRig{t: t, url: url, clock: &stateClock{}}
+	rig := &crashRig{t: t, ctx: testwait.Context(t), url: url, clock: &stateClock{}}
 	rig.harness = newListenerDeliveryHarnessOn(t, client)
 	cfg := &rig.harness.config
 	cfg.now = rig.clock.Now
+	cfg.keptScanMax = settings.keptScanMax
 	forward := cfg.forwardRole
 	cfg.forwardRole = func(subject string, item contracts.Envelope, msgID string, timeout time.Duration) (func() (bus.StoredAck, error), error) {
 		if hold := rig.hold.Load(); hold != nil {
@@ -105,6 +139,7 @@ func newCrashRigOn(t *testing.T, url string) *crashRig {
 		consumers: delivery,
 		delivery:  cfg,
 		confirmed: newConfirmedRecord(t),
+		clock:     settings.routeClock,
 	}
 	rig.mux = http.NewServeMux()
 	registerV1Routes(rig.mux, rig.deps, cfg.machineID, cfg.logger)
@@ -114,11 +149,7 @@ func newCrashRigOn(t *testing.T, url string) *crashRig {
 	if err != nil {
 		t.Fatalf("start the session relays: %v", err)
 	}
-	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		relays.stop(ctx)
-	})
+	t.Cleanup(func() { relays.stop(testwait.Context(t)) })
 	relays.setOwned(true)
 	roleLane, _, err := bus.ConnectRoleLane([]string{url}, cfg.machineID, coreNATSDeliveryHandler(*cfg))
 	if err != nil {
@@ -142,6 +173,7 @@ func (rig *crashRig) anotherListener() listenerDeliveryHandlerConfig {
 	cfg := newListenerDeliveryHarnessOn(rig.t, setupPublishTestClient(rig.t)).config
 	cfg.now = rig.clock.Now
 	cfg.takeoverFaults = rig.harness.config.takeoverFaults
+	cfg.keptScanMax = rig.harness.config.keptScanMax
 	return wireTestRoleForwarder(rig.t, cfg)
 }
 
@@ -198,9 +230,7 @@ func (rig *crashRig) release(sessionID, role, instance string) {
 // holder is the session role's claim record names, as the role bucket holds it.
 func (rig *crashRig) holder(role string) string {
 	rig.t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	claim, err := rig.harness.registry.RoleClaim(ctx, role)
+	claim, err := rig.harness.registry.RoleClaim(rig.ctx, role)
 	if err != nil {
 		rig.t.Fatalf("read %s's claim: %v", role, err)
 	}
@@ -271,9 +301,7 @@ func (rig *crashRig) lateForward(previous, role, message string) string {
 	forward := item
 	forward.DedupeKey = roleForwardDedupePrefix + item.DedupeKey
 	subject := contracts.LegacyAgentSubject(previous)
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	if err := rig.harness.client.PublishStoredAs(ctx, subject, forward, bus.ForwardMsgID(item.EventID, subject)); err != nil {
+	if err := rig.harness.client.PublishStoredAs(rig.ctx, subject, forward, bus.ForwardMsgID(item.EventID, subject)); err != nil {
 		rig.t.Fatalf("store the late forward on %s: %v", subject, err)
 	}
 	return item.EventID
@@ -296,11 +324,7 @@ func (rig *crashRig) storeToSession(sessionID string, n int) {
 			rig.t.Fatalf("store a message to %s: %v", sessionID, err)
 		}
 	}
-	select {
-	case <-js.PublishAsyncComplete():
-	case <-time.After(listenerWaitBound(rig.t)):
-		rig.t.Fatalf("the stream did not acknowledge %d messages to %s in time", n, sessionID)
-	}
+	testwait.Receive(rig.t, fmt.Sprintf("the stream's acknowledgement of the %d messages stored to %s", n, sessionID), js.PublishAsyncComplete())
 }
 
 // stored is every envelope the stream holds on subject, in stream order (storedEnvelopes).
@@ -339,24 +363,23 @@ func (rig *crashRig) seqOn(subject, eventID string) uint64 {
 }
 
 // awaitStored waits for an envelope of eventID on subject and returns it, with the test binary's
-// deadline as its only bound.
+// deadline as its only bound (testwait.Until), whose failure names the events subject held.
 func (rig *crashRig) awaitStored(subject, eventID, what string) storedEnvelope {
 	rig.t.Helper()
-	deadline := time.Now().Add(listenerWaitBound(rig.t))
-	for {
+	var found storedEnvelope
+	testwait.Until(rig.t, fmt.Sprintf("%s: event %s on %s", what, eventID, subject), func() ([]string, bool) {
 		held := rig.stored(subject)
-		if i := slices.IndexFunc(held, func(stored storedEnvelope) bool { return stored.item.EventID == eventID }); i >= 0 {
-			return held[i]
-		}
-		if time.Now().After(deadline) {
-			events := make([]string, len(held))
-			for i, stored := range held {
-				events[i] = stored.item.EventID
+		events := make([]string, len(held))
+		for i, stored := range held {
+			if stored.item.EventID == eventID {
+				found = stored
+				return nil, true
 			}
-			rig.t.Fatalf("%s: the stream holds %v on %s in the time it was given; want event %s", what, events, subject, eventID)
+			events[i] = stored.item.EventID
 		}
-		time.Sleep(50 * time.Millisecond)
-	}
+		return events, false
+	})
+	return found
 }
 
 // crashRecord is a takeover record as the stream holds it on its own subject.
@@ -412,7 +435,7 @@ func (rig *crashRig) onlyRecord(role, previous string) crashRecord {
 // TestAPassCannotWriteOverARecordAnotherPassMoved, envoy-go-race job 139604119157).
 func (rig *crashRig) idle(cfg listenerDeliveryHandlerConfig, role string) {
 	rig.t.Helper()
-	waitFor(rig.t, "no handover of role "+role+" under way on the listener", func() bool {
+	testwait.Eventually(rig.t, "no handover of role "+role+" under way on the listener", func() bool {
 		return cfg.roleKeepDrains.idle(role)
 	})
 }
@@ -437,9 +460,7 @@ func (g *roleKeepGuards) idle(role string) bool {
 func (rig *crashRig) sweep(cfg listenerDeliveryHandlerConfig, role string) {
 	rig.t.Helper()
 	rig.idle(cfg, role)
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-	defer cancel()
-	sweepOnce(ctx, cfg)
+	sweepOnce(rig.ctx, cfg)
 }
 
 // holdForward makes the forward of a role message whose summary is summary wait inside the
@@ -463,30 +484,67 @@ func (rig *crashRig) holdForward(summary string) (held <-chan struct{}, release 
 
 // renewEveryTry sets the seam before each try of a claim of role to write a renewal of the role's
 // claim - the record read and written back with a fresh renewed_at, which moves the bucket's
-// revision - so the try's write meets a conflict. It returns how many tries there were and the
-// first renewal that failed.
-func (rig *crashRig) renewEveryTry(role string) (*atomic.Int32, *atomic.Pointer[error]) {
+// revision - so the try's write meets a conflict. A try past the second comes only once the
+// writes of the two before it each met their renewal; it writes its renewal too and then waits in
+// the seam until release, and held is closed once one waits. So the row moves the claim route's
+// clock past the claim's budget while the claim still tries, and then releases the try, whose
+// write finds the claim's tries ended. The release runs at the row's end in any case. It returns
+// how many tries there were and the first renewal that failed.
+func (rig *crashRig) renewEveryTry(role string) (tries *atomic.Int32, failed *atomic.Pointer[error], held <-chan struct{}, release func()) {
 	rig.t.Helper()
 	bucket, err := rig.harness.client.JS().KeyValue(bus.RoleClaimBucket)
 	if err != nil {
 		rig.t.Fatalf("open the role bucket: %v", err)
 	}
-	tries, failed := &atomic.Int32{}, &atomic.Pointer[error]{}
+	tries, failed = &atomic.Int32{}, &atomic.Pointer[error]{}
+	waiting, gate := make(chan struct{}), make(chan struct{})
+	var heldOnce, releaseOnce sync.Once
 	setTakeoverFaults(rig.t, rig.harness.config, takeoverFaultSet{beforeClaimTry: func(r, _ string) error {
 		if r != role {
 			return nil
 		}
-		tries.Add(1)
-		if err := crashRenew(bucket, role); err != nil {
+		n := tries.Add(1)
+		if err := crashRenew(bucket, role, rig.registryNow()); err != nil {
 			failed.CompareAndSwap(nil, &err)
 		}
-		time.Sleep(25 * time.Millisecond)
+		if n > 2 {
+			heldOnce.Do(func() { close(waiting) })
+			<-gate
+		}
 		return nil
 	}})
-	return tries, failed
+	release = func() { releaseOnce.Do(func() { close(gate) }) }
+	rig.t.Cleanup(release)
+	return tries, failed, waiting, release
 }
 
-func crashRenew(bucket natsgo.KeyValue, role string) error {
+// claimPastItsBudget is sessionID's outright claim of role through the listener's own routes,
+// made on a goroutine of its own while every try meets a renewal (renewEveryTry, whose held and
+// release it takes), ended by its budget on routeClock, the routes' clock (crashRouteClock): once a
+// try past the second waits in the seam and the route has armed its budget (sendRequestBudget) on
+// routeClock, it moves routeClock past that budget, releases the try, and returns the claim's
+// answer. routeClock is a clocktest.New fake nothing moved before, so its moment is the one the
+// budget was armed at.
+func (rig *crashRig) claimPastItsBudget(routeClock *clocktest.Fake, sessionID, role string, held <-chan struct{}, release func()) *httptest.ResponseRecorder {
+	rig.t.Helper()
+	armedAt := routeClock.Now()
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() { answered <- rig.claimThrough(rig.mux, sessionID, role, "") }()
+	testwait.Receive(rig.t, "a try of "+sessionID+"'s claim of "+role+" after two whose writes each met a renewal, waiting in the seam", held)
+	routeClock.AwaitArmedAt(rig.t, "the claim route's budget (sendRequestBudget) armed on the routes' clock", armedAt.Add(sendRequestBudget))
+	routeClock.Advance(sendRequestBudget)
+	release()
+	return testwait.Receive(rig.t, sessionID+"'s claim of "+role+" answering once its budget ended", answered)
+}
+
+// registryNow is the moment on the clock the role claim registry stamps a claim's renewal with
+// and weighs it by (store.WithClock): the harness opens the registry with none, so it is the wall
+// clock's.
+func (rig *crashRig) registryNow() time.Time { return time.Now() }
+
+// crashRenew writes role's claim back with its renewal stamped now, a moment of the registry's
+// clock (crashRig.registryNow).
+func crashRenew(bucket natsgo.KeyValue, role string, now time.Time) error {
 	entry, err := bucket.Get(role)
 	if err != nil {
 		return err
@@ -495,7 +553,7 @@ func crashRenew(bucket natsgo.KeyValue, role string) error {
 	if err != nil {
 		return err
 	}
-	claim.RenewedAt = time.Now().UnixMilli()
+	claim.RenewedAt = now.UnixMilli()
 	record, err := json.Marshal(claim)
 	if err != nil {
 		return err
@@ -512,41 +570,101 @@ func crashAnswerReceived(relayedFrame) []string { return []string{relayReplyRece
 func crashKeptCopy(frame relayedFrame) bool { return frame.item.KeptAt != nil }
 
 // crashAwaitEvents reads standIn's frames until a frame of each of want that counts (counts, or
-// every frame where it is nil) has arrived, within crashWatch, and returns every frame it read.
+// every frame where it is nil) has arrived, with the test binary's deadline as its only bound
+// (testwait.Receive), and returns every frame it read.
 func crashAwaitEvents(t *testing.T, standIn *sessionStandIn, want []string, counts func(relayedFrame) bool, what string) []relayedFrame {
 	t.Helper()
 	missing := map[string]bool{}
 	for _, event := range want {
 		missing[event] = true
 	}
-	deadline := time.After(crashWatch)
 	var got []relayedFrame
 	for len(missing) > 0 {
-		select {
-		case frame := <-standIn.frames:
-			got = append(got, frame)
-			if counts == nil || counts(frame) {
-				delete(missing, frame.item.EventID)
-			}
-		case <-deadline:
-			t.Fatalf("%s: %d of the %d events %v did not arrive within %s; missing %v; frames that arrived %v",
-				what, len(missing), len(want), want, crashWatch, slices.Sorted(maps.Keys(missing)), frameEvents(got))
+		frame := testwait.Receive(t, fmt.Sprintf("%s: %d of the %d events %v, missing %v; frames that arrived %v",
+			what, len(missing), len(want), want, slices.Sorted(maps.Keys(missing)), frameEvents(got)), standIn.frames)
+		got = append(got, frame)
+		if counts == nil || counts(frame) {
+			delete(missing, frame.item.EventID)
 		}
 	}
 	return got
 }
 
-// crashDrain reads standIn's frames until none arrives for quiet.
-func crashDrain(standIn *sessionStandIn, quiet time.Duration) []relayedFrame {
-	var got []relayedFrame
+// throughHandover returns every frame standIn, sessionID's process on this listener's relay,
+// receives before a marker, a message stored on sessionID's own subject once no handover of role
+// runs on the listener (crashRig.idle): the proof that a frame a row forbids did not come, with no
+// quiet window. Every copy a handover forwards to sessionID is stored on that subject before the
+// handover ends, and a publish route's forward before the route answers, and the relay sends the
+// subject in stream order, so each frame any of them sent sessionID before the marker arrives
+// before it. A first marker comes before the wait for the handovers: the relay reads sessionID's
+// consumer in order and is done with a frame before it reads the next, so once that marker
+// arrived the relay has judged every frame stored before it - a frame of a role another session
+// holds among them, which it copies to the role's kept lane, acknowledges and starts a handover
+// for (sessionRelays.takeOverFrame) - and the wait then sees that handover. A frame that comes
+// from another listener's relay or handover is not covered: each caller's sessions are relayed
+// here and their handovers run here.
+func (rig *crashRig) throughHandover(standIn *sessionStandIn, sessionID, role string) []relayedFrame {
+	rig.t.Helper()
+	frames := rig.throughMarker(standIn, sessionID)
+	rig.idle(rig.cfg(), role)
+	return append(frames, rig.throughMarker(standIn, sessionID)...)
+}
+
+// throughMarker stores a marker on sessionID's own subject and returns every frame standIn,
+// sessionID's process, receives before it, with the test binary's deadline as its only bound
+// (testwait.Receive).
+func (rig *crashRig) throughMarker(standIn *sessionStandIn, sessionID string) []relayedFrame {
+	rig.t.Helper()
+	marker := rig.storeMarker(sessionID)
+	var frames []relayedFrame
 	for {
-		select {
-		case frame := <-standIn.frames:
-			got = append(got, frame)
-		case <-time.After(quiet):
-			return got
+		frame := testwait.Receive(rig.t, fmt.Sprintf("%s to receive the marker %s stored on its own subject; frames before it %v", sessionID, marker, frameEvents(frames)), standIn.frames)
+		if frame.item.EventID == marker {
+			return frames
 		}
+		frames = append(frames, frame)
 	}
+}
+
+// heardThroughHandover is throughHandover for a stand-in whose frames hear drains into heard: it
+// returns once heard holds a first marker stored on sessionID's own subject and then, stored once
+// no handover of role runs on the listener, a second. heard keeps the order the frames arrived in,
+// so it then holds every frame sessionID was sent before the second marker, and a row counts in it
+// what a handover so far sent sessionID, a copy sent twice among it.
+func (rig *crashRig) heardThroughHandover(heard *heardFrames, sessionID, role string) {
+	rig.t.Helper()
+	first := rig.storeMarker(sessionID)
+	crashHeard(rig.t, heard, sessionID+" to receive the marker "+first+" stored on its own subject", first)
+	rig.idle(rig.cfg(), role)
+	second := rig.storeMarker(sessionID)
+	crashHeard(rig.t, heard, sessionID+" to receive the marker "+second+" stored on its own subject once no handover of role "+role+" ran", second)
+}
+
+// storeMarker stores a message to sessionID itself on its own subject, no role message, and
+// returns its event id.
+func (rig *crashRig) storeMarker(sessionID string) string {
+	rig.t.Helper()
+	subject := contracts.LegacyAgentSubject(sessionID)
+	marker := newEnvelope("agent", subject, "a marker to "+sessionID)
+	if err := rig.harness.client.PublishStoredAs(rig.ctx, subject, marker, marker.EventID); err != nil {
+		rig.t.Fatalf("store the marker on %s: %v", subject, err)
+	}
+	return marker.EventID
+}
+
+// crashHeard waits until heard, what a session's stand-in received (hear), holds a frame of each
+// of eventIDs, with the test binary's deadline as its only bound (testwait.Until), whose failure
+// names every event heard holds.
+func crashHeard(t *testing.T, heard *heardFrames, what string, eventIDs ...string) {
+	t.Helper()
+	testwait.Until(t, what, func() ([]string, bool) {
+		for _, eventID := range eventIDs {
+			if heard.count(eventID) == 0 {
+				return heard.all(), false
+			}
+		}
+		return nil, true
+	})
 }
 
 // crashRequireOneEach fails the row unless events holds each of want exactly once and nothing else.
@@ -563,15 +681,5 @@ func crashRequireOneEach(t *testing.T, what string, events, want []string) {
 	}
 	if len(events) != len(want) {
 		t.Fatalf("%s holds %v; want each of %v exactly once and nothing else", what, events, want)
-	}
-}
-
-// crashAwait fails the row unless done is closed within the bound.
-func crashAwait(t *testing.T, done <-chan struct{}, within time.Duration, what string) {
-	t.Helper()
-	select {
-	case <-done:
-	case <-time.After(within):
-		t.Fatalf("%s did not happen within %s", what, within)
 	}
 }

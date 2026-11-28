@@ -2221,9 +2221,10 @@ func adminInterestsHandler(registry *store.Registry, sessions *session.SessionRe
 // roleSetHandler answers POST /v1/roles/set. Its store work - the claimant's registration, a soft
 // claim's read of the role's holder and of that holder's session, and the claim itself
 // (store.Registry.SetRoleWithPrevious) - runs within sendRequestBudget of the request's own
-// context, so a bus that does not answer is the bus-unavailable 503 with Retry-After: 1 inside the
-// caller's attempt (writeStoreError). The store's own answers keep the answers they had: a held
-// role is a 409, a refused key a 413 or 400, and an unreadable claim the 503 or 500 it was.
+// context, timed on the route's clock (d.clk()), so a bus that does not answer is the
+// bus-unavailable 503 with Retry-After: 1 inside the caller's attempt (writeStoreError). The
+// store's own answers keep the answers they had: a held role is a 409, a refused key a 413 or 400,
+// and an unreadable claim the 503 or 500 it was.
 //
 // A claim that carries if_claim_revision is conditional: it lands only while the role's claim
 // record is still at that revision, the one GET /v1/roles/<role> reported as claim_revision, and
@@ -2466,7 +2467,7 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 		}
 		var roleWarning string
 		body.Role, roleWarning = d.registry.ClaimedRole(body.Role)
-		ctx, cancel := context.WithTimeout(r.Context(), sendRequestBudget)
+		ctx, cancel := clock.WithShownTimeout(d.clk(), r.Context(), sendRequestBudget)
 		defer cancel()
 		entry, err := d.sessions.Get(body.SessionID)
 		if errors.Is(err, nats.ErrKeyNotFound) {
