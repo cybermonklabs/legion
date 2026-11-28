@@ -967,7 +967,9 @@ func overlapsBoundHost(entry string, hosts []string) bool {
 // without the port, the leading dot or the "*." a suffix is written with, and without one trailing
 // dot: "example.test." is the fully qualified spelling of example.test, and Bun's fetch, which
 // `dispatch` runs on, reads a NO_PROXY entry written so as covering the host and its subdomains.
-// A CIDR block or an address keeps its own text, which matches no host name.
+// A CIDR block or an address keeps its own text, which matches no host name. An IPv6 address
+// written without brackets is read whole: the digits after its last colon are a group of the
+// address, not a port, so fd00:10:96::1 stays fd00:10:96::1 and is not fd00:10:96::5.
 func noProxyHost(entry string) string {
 	host := strings.ToLower(strings.TrimSpace(entry))
 	host = strings.TrimPrefix(host, "*")
@@ -977,6 +979,9 @@ func noProxyHost(entry string) string {
 		if end := strings.Index(host, "]"); end >= 0 {
 			return host[1:end]
 		}
+		return host
+	}
+	if _, err := netip.ParseAddr(host); err == nil {
 		return host
 	}
 	if colon := strings.LastIndex(host, ":"); colon >= 0 && !strings.Contains(host[colon+1:], ":") && !strings.Contains(host, "/") {
