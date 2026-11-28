@@ -6264,8 +6264,21 @@ for runner in "printf '%s\\n' -v | xargs" "printf '%s\\n' ./mod/... | xargs -r e
     "$(contains "$out" "::error file=.github/workflows/results.yaml::.*, whose go test \"[^\"]*xargs\" runs: xargs puts words of its input after the command's own")"
   replace "$root/.github/workflows/results.yaml" "          $runner go test -json -count=1" "          go test -json -count=1"
 done
+# A word bash fills in, or a substitution, before the go of its simple command can be that xargs,
+# or make xargs the program that runs it: the rule cannot read which, so it refuses the go test,
+# naming the word, as it refuses a word whose value it cannot see. The NAME=value words that lead a
+# command, and the programs that run the rest of it, name no xargs, and pass.
+for row in '"$RUNNER"|$RUNNER' '$(command -v xargs)|$(' 'env "$tool"|$tool'; do
+  word=${row%|*} named=${row##*|}
+  replace "$root/.github/workflows/results.yaml" "          go test -json -count=1" "          $word go test -json -count=1"
+  run_check "$root"
+  check "fails with $word go test -json, naming $named" \
+    "$(contains "$out" "::error file=.github/workflows/results.yaml::.*, whose go test runs after \"$named\", which this check cannot read and which can make xargs the program that runs it")"
+  replace "$root/.github/workflows/results.yaml" "          $word go test -json -count=1" "          go test -json -count=1"
+done
 for other in "./mod/... | xargs echo | tee@./mod/... | tee" \
-  "printf '%s\\n' a | xargs echo; go test -json -count=1@go test -json -count=1"; do
+  "printf '%s\\n' a | xargs echo; go test -json -count=1@go test -json -count=1" \
+  'CGO_ENABLED="$cgo" timeout 600 go test -json -count=1@go test -json -count=1'; do
   honest=${other%@*} plain=${other##*@}
   replace "$root/.github/workflows/results.yaml" "$plain" "$honest"
   run_check "$root"

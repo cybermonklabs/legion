@@ -28,7 +28,9 @@ from ci_filter_coverage import error, script_lines, step_label
 # splits nor matches to file names, as the value of a flag that takes one (-run "$pattern",
 # -run="$pattern"). go test gives that flag the word as its value whatever it holds, so the word is
 # never a flag of go test, a -v or -args among them. A go test that xargs runs is refused too:
-# xargs puts words of its input after the command's own, and no reading of the line sees them.
+# xargs puts words of its input after the command's own, and no reading of the line sees them. So
+# is one after a word this check cannot read in its simple command, a word bash fills in or a
+# substitution, which can be that xargs ("$RUNNER" go test, $(command -v xargs) go test).
 RESULTS_ACTION = "./.github/actions/dispatch-results"
 VERBOSE = re.compile(r"--?(test\.)?v(?:=(.*))?")
 JSON = re.compile(r"--?json(?:=(?:1|t|T|TRUE|true|True))?")
@@ -283,6 +285,7 @@ class Reason(Enum):
     """Why rule 26 refuses a go test command without reading its flags."""
     UNSPLIT = "its line is one shell_tokens cannot split into words"
     XARGS = "xargs runs it"
+    RUNNER = "a word before its go that this check cannot read can make xargs the program that runs it"
     UNREAD = "it holds a word or an operator this check cannot read past"
 
 
@@ -388,6 +391,34 @@ def program_at(tokens: list[Token], start: int) -> int:
         else:
             return k
     return k
+
+
+def runner_of(tokens: list[Token], start: int, go: int) -> Token | None:
+    """What, before the go of tokens[go] in the simple command from tokens[start], can run that go
+    with words after its own: the first word named xargs; the first word bash fills in, which can
+    be xargs or name the program that runs go, as the "$RUNNER" of `"$RUNNER" go test` and the
+    "$tool" of `env "$tool" go test`; and the first subshell or substitution, whose output can be,
+    as `$(command -v xargs) go test`. The NAME=value words that lead the command name no program,
+    and a redirection's target names none either, so each passes unless it splits. None for none of
+    these."""
+    k, leading = start, True
+    while k < go:
+        token = tokens[k]
+        k += 1
+        if token.operator and REDIRECTION.fullmatch(token.text):
+            target = tokens[k] if k < go else None
+            if target is None or target.operator or target.splits:
+                return token if target is None else target
+            k += 1
+            continue
+        if token.operator:
+            return token
+        if leading and not token.splits and ASSIGNMENT.match(token.text):
+            continue
+        leading = False
+        if token.expands or token.text.rsplit("/", 1)[-1] == "xargs":
+            return token
+    return None
 
 
 class Arguments(NamedTuple):
@@ -511,13 +542,12 @@ def go_test_commands(script: str) -> list[GoTest]:
     test bash fills in ("$GO" test, go "$verb") counts only where the program of its simple command
     stands (program_at): elsewhere such a word is an argument of another program, as the "$dir"
     test of `make -C "$dir" test` or the go "$GOVERSION" of `echo go "$GOVERSION"`. A head of a
-    plain go and test counts anywhere on the line. Its refusal is XARGS
-    for one that xargs runs, naming that xargs: the word, named xargs, of the simple command that
-    holds the go, before it, which puts words of its input after the command's own, whatever they
-    are, a -v among them, and no reading of the line sees them; else UNREAD for one whose head or
-    arguments hold what this check could not read past, naming it; and UNSPLIT for a line that
-    shell_tokens cannot split and that holds a go test head in any form go_test_head reads
-    (UNSPLIT_GO_TEST)."""
+    plain go and test counts anywhere on the line. Its refusal is XARGS for one that xargs runs,
+    naming that xargs, and RUNNER for one that a word before its go can make xargs run, naming that
+    word (runner_of): xargs puts words of its input after the command's own, whatever they are, a -v
+    among them, and no reading of the line sees them; else UNREAD for one whose head or arguments
+    hold what this check could not read past, naming it; and UNSPLIT for a line that shell_tokens
+    cannot split and that holds a go test head in any form go_test_head reads (UNSPLIT_GO_TEST)."""
     commands = []
     for line in command_lines(script):
         tokens = shell_tokens(line)
@@ -532,21 +562,20 @@ def go_test_commands(script: str) -> list[GoTest]:
             if i < read_to or token.operator or not token.expands and token.text.rsplit("/", 1)[-1] != "go":
                 continue
             head = go_test_head(tokens, i)
-            if head is None or head.filled and i != program_at(tokens, command_start(tokens, i)):
+            if head is None:
+                continue
+            start = command_start(tokens, i)
+            if head.filled and i != program_at(tokens, start):
                 continue
             read = read_arguments(tokens, head.end)
             read_to = read.end
-            # The simple command that holds the go starts after the last operator before it that
-            # ends a command or opens or closes a subshell or a substitution.
-            start = max((k + 1 for k, before in enumerate(tokens[:i])
-                         if before.operator and (before.text in COMMAND_ENDS or "(" in before.text
-                                                 or ")" in before.text)), default=0)
-            xargs = next((before.text for before in tokens[start:i]
-                          if not before.operator and not before.expands
-                          and before.text.rsplit("/", 1)[-1] == "xargs"), None)
+            runner = runner_of(tokens, start, i)
             unread = head.unread if head.unread is not None else read.unread
-            refusal = (Refusal(Reason.XARGS, xargs) if xargs is not None
-                       else Refusal(Reason.UNREAD, unread) if unread is not None else None)
+            if runner is not None:
+                xargs = not runner.operator and not runner.expands and runner.text.rsplit("/", 1)[-1] == "xargs"
+                refusal = Refusal(Reason.XARGS if xargs else Reason.RUNNER, runner.text)
+            else:
+                refusal = Refusal(Reason.UNREAD, unread) if unread is not None else None
             commands.append(GoTest(line, read.words, refusal))
     return commands
 
@@ -563,6 +592,12 @@ def refusal_words(refusal: Refusal) -> str:
                     f"command's own, which this check cannot read and which can be a -v, and the job runs "
                     f"{RESULTS_ACTION}, which reads the job's go test -json report. Write each flag of the go "
                     f"test command as a word of the line")
+        case Reason.RUNNER:
+            return (f"whose go test runs after {json.dumps(refusal.word)}, which this check cannot read and "
+                    f"which can make xargs the program that runs it: xargs puts words of its input after the "
+                    f"command's own, which this check cannot read and which can be a -v, and the job runs "
+                    f"{RESULTS_ACTION}, which reads the job's go test -json report. Write the program that "
+                    f"runs go test as a word of the line")
         case Reason.UNREAD:
             return (f"whose go test holds {json.dumps(refusal.word)}, which this check cannot read past: a word "
                     f"that bash or GitHub expands, a subshell or a substitution can carry a -v, and the job "
@@ -581,7 +616,8 @@ def check_report_steps(workflows: dict, problems: list) -> list:
     cannot split, a word bash or GitHub expands but one that bash fills in inside double quotes as
     the value of a flag that takes one, a subshell or a substitution - is refused, since any of
     them can carry such a flag; so is a go test that xargs runs, which puts words of its input
-    after the command's own. A job with no `go test -json` command where this rule reads it is
+    after the command's own, or that a word before its go which this check cannot read can make
+    xargs run. A job with no `go test -json` command where this rule reads it is
     refused too. The rule does not tie a command to the report path the action is given: a
     job that makes its report in a script or another job's artifact, and holds an unrelated
     `go test -json` of its own, passes, so the report is made in a run: step of the job. Returns
