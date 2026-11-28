@@ -8,11 +8,11 @@ body: |-
     Each of these answers names the current look and records nothing. A step's completion that
     gives lookId gets CHECK_LOOK_ID_UNEXPECTED. The role prompt now tells a role whose check report
     is refused CHECK_NOT_OPEN, with an answer that names an open check that opened at another time,
-    to report again from its newest task of the open check, and a role refused CHECK_LOOK_NOT_OPEN
-    to report again from its newest task of the current look that the answer names when that task
-    gives a look id other than the one it gave; otherwise the role does nothing more for that
-    report. The daemon API contract entry 20261127185859 (report-gives-its-look-id) pairs the daemon
-    with both plugins.
+    to report again from its newest task of the open check's current look, and a role refused
+    CHECK_LOOK_NOT_OPEN to report again from its newest task of the current look that the answer
+    names when that task gives a look id other than the one it gave; otherwise the role does nothing
+    more for that report. The daemon API contract entry 20261127185859 (report-gives-its-look-id)
+    pairs the daemon with both plugins.
     A look's task now ends when its look ends, and the daemon sends no task of a look that has
     ended. A check outlives a child's re-entry: it closes not_run when a later merge's
     check replaces it, or when the run leaves with no merge. At boot the daemon gives each open look

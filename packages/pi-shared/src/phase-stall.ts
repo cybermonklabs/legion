@@ -131,10 +131,10 @@ const TOOL_CALL_SHAPED = /<(?:[\w-]+:)?(?:function_calls\b|invoke\s+name\s*=|par
  *
  * A report is refused `CHECK_LOOK_NOT_OPEN` when the look id it gives is not the id of the check's
  * current look (`checkReport` and `namesCurrentLook`, `packages/daemon/internal/api/handoff.go`):
- * a later look replaced the look of that id, the boot gave the look a new id and a new task, or no
- * look has that id, as with a mistyped id, while the check is still open. How the look ended is no
- * cause: a report of a look whose bound ended still counts until a later look replaces it
- * (`checkReported`, `packages/daemon/internal/workflow/check.go`).
+ * a later look, or the check of a later merge, replaced the look of that id, the boot gave the look
+ * a new id and a new task, or no look has that id, as with a mistyped id, while the check is still
+ * open. How the look ended is no cause: a report of a look whose bound ended still counts until a
+ * later look replaces it (`checkReported`, `packages/daemon/internal/workflow/check.go`).
  * The refusal moves nothing, and its answer names the current look. A task of that look whose
  * look id is the one the report gave is one the boot replaced, so only a task of that look with
  * another id can make the report count.
@@ -182,8 +182,9 @@ export function owedReminder(work: string): string {
     "answer: when the answer says that the issue has no open production check, do nothing more " +
     "for that report, and when the answer names an open check that opened at another time than " +
     "the `check_opened_at` you gave, report again with `check_opened_at` and `look_id` from your " +
-    "newest task of that check, or, if you hold no task of that check, do nothing more for that " +
-    "report, since the daemon sends you any next task of the check itself. If it refuses your " +
+    "newest task of that check's current look, which the answer names, or, if you hold no task " +
+    "of that look, do nothing more for that report, since the daemon sends you any next task of " +
+    "the check itself. If it refuses your " +
     "check report `CHECK_LOOK_NOT_OPEN`, the `look_id` you gave is not the id of the current " +
     "look: if your newest task of that check's current look, which the answer names, gives a " +
     "`look_id` other than the one you gave, report again with `check_opened_at` and `look_id` " +
