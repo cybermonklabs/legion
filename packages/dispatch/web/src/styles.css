@@ -88,17 +88,19 @@ a {
    LICENSE.txt, is what lists it under the SIL Open Font License 1.1 in the build's
    THIRD_PARTY_NOTICES.txt.
 
-   `font-display: swap` draws the text at once in the fallback below and redraws it in Inter
-   when the file arrives, so a reader on a slow network reads straight away and still ends on the
-   page the pictures show. `block` would hide the text for up to 3 s, and `optional` would keep a
-   first visit in the fallback for as long as that page stays open. The swap changes neither a
-   family's name nor a box's width, so what measures words in script and not in layout measures
-   them again on the document's `loadingdone`. */
+   `font-display: optional` draws in Inter only where the file is there when the first text is
+   drawn. The new page requests the file before its own code loads (`requestTypeface` in
+   `features/issue-page/IssuePage.tsx`), so a load that fetches it in time draws in Inter from its
+   first text. A load whose file is not there by then stays in the fallback below for as long as
+   that page stays open, with no swap, so nothing the page drew moves when the file arrives
+   (dispatch://INFRA-5939/comment/294feceb-88eb-465a-b585-60bedb61665b). `swap` redrew the text in
+   Inter when the file came, and moved each row whose words it wrapped again; `block` would hide
+   the text for up to 3 s. */
 @font-face {
   font-family: "Dispatch Inter";
   font-style: normal;
   font-weight: 400 700;
-  font-display: swap;
+  font-display: optional;
   src: url("./fonts/inter/InterVariable-subset.woff2") format("woff2");
   unicode-range:
     U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329,
