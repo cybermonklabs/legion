@@ -18,13 +18,14 @@ import (
 	"net/http"
 	"net/netip"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -63,22 +64,24 @@ import (
 //     the line holds it past the peer bytes it hides (logmask.HidePeerBytes).
 //
 // The cut is for the caller's text, never for the server's own. One row more panics a handler of
-// the inner server (serveBound, whose read of the grant's values asks the rig's fake grant source
-// for the policy version, which panics: panicReadingVersion), which net/http recovers and logs
-// with the stack of the goroutine that panicked. That line is the one record of where the panic
-// happened, so it holds the first line of net/http's text as its error, cut as every other error
-// is, and the stack after it whole in its stack field, which must name the handler that panicked;
-// net/http bounds the stack it writes, so the line still fits the entry. No other row's line
-// holds a stack.
+// the inner server (serveBound, through the clock the rig hands the proxy, whose first reading
+// panics: panicsOnce), which net/http recovers and logs with the stack of the goroutine that
+// panicked. That line is the one record of where the panic happened, so it holds the first line
+// of net/http's text as its error, cut as every other error is, and the stack after it whole in
+// its stack field, which must name the handler that panicked; net/http bounds the stack it
+// writes, so the line still fits the entry. No other row's line holds a stack. That reading is
+// the one the read of the grant's values takes before it locks the proxy's held values
+// (valuesFor), so the row then makes a second call to the bound host, which must be answered: a
+// clock that panicked under that lock would leave it held, and every later call behind it.
 //
 // Each row writes its line through the broker's own JSON handler (logging.NewCloudHandler), reads
 // its length, and reads the field back as the first answer.FieldBytes bytes of the text it held,
 // which for a reason or an error is the proxy's words around the host, for net/http's error its
 // words around the client's address and the cipher suites it offered, and for the panic's error,
-// which is shorter, its whole first line: the client's address and the value the version read
-// panicked with. Every row but the panic's holds more than answer.FieldBytes bytes, so each reads
-// a field the cut shortened. The table records which field of which line it drove, and fails when
-// it drove fewer than all of them.
+// which is shorter, its whole first line: the client's address and the value the clock panicked
+// with. Every row but the panic's holds more than answer.FieldBytes bytes, so each reads a field
+// the cut shortened. The table records which field of which line it drove, and fails when it
+// drove fewer than all of them.
 //
 // The named reverts: let one field pass answer.ClipFields uncut, slogWriter's among them; that
 // field's row writes a field past answer.FieldBytes bytes and fails, and all but net/http's a line
@@ -120,26 +123,23 @@ func TestEveryLineOfTheAirlockCutsEachFieldTheCallerWrote(t *testing.T) {
 		}
 	}
 	// join upgrades to the service at that method and path, joins the two connections, and then
-	// ends the grant behind them and moves fake, the rig's clock, one watch on, which is what
+	// ends the grant behind them and moves the rig's clock one watch on (watchTick), which is what
 	// makes the watcher write the join's own line
 	// (TestAJoinedConnectionIsClosedWhenItsGrantStopsCarryingIt drives the same close).
-	join := func(fake *clocktest.Fake, method, path string) func(t *testing.T, r *rig) *http.Response {
+	join := func(method, path string) func(t *testing.T, r *rig) *http.Response {
 		return func(t *testing.T, r *rig) *http.Response {
 			_, conn, reader, upgraded := joinedThroughPath(t, r, method, path)
 			r.grants.refuseConnection(workerPlaceholder, requests.ErrGrantNotLive)
-			watchTick(t, fake)
+			r.watchTick(t)
 			waitClosed(t, conn, reader)
 			return upgraded
 		}
 	}
-	// methodJoin and pathJoin are the clocks of the two join rows, and methodCut and pathCut those
-	// of the two cut rows.
-	methodJoin, pathJoin, methodCut, pathCut := cutClock(), cutClock(), cutClock(), cutClock()
 	// cut streams the service's answer to a call at that method and path, and then ends the grant
-	// behind it and moves fake, the rig's clock, one watch on, which is what makes the watcher
+	// behind it and moves the rig's clock one watch on (watchTick), which is what makes the watcher
 	// write the cut's own line (TestACarriedStreamEndsWhenItsGrantStopsCarryingIt drives the same
 	// cut).
-	cut := func(fake *clocktest.Fake, method, path string) func(t *testing.T, r *rig) *http.Response {
+	cut := func(method, path string) func(t *testing.T, r *rig) *http.Response {
 		return func(t *testing.T, r *rig) *http.Response {
 			streamStandIn(r)
 			request, err := http.NewRequest(method, "https://"+boundHost+path, nil)
@@ -157,7 +157,7 @@ func TestEveryLineOfTheAirlockCutsEachFieldTheCallerWrote(t *testing.T) {
 				t.Fatalf("the stream's first line: %v", err)
 			}
 			r.grants.refuseConnection(workerPlaceholder, requests.ErrGrantNotLive)
-			watchTick(t, fake)
+			r.watchTick(t)
 			_ = streamEnd(t, "the stream to end once the watcher read its ended grant", reader)
 			return response
 		}
@@ -181,9 +181,9 @@ func TestEveryLineOfTheAirlockCutsEachFieldTheCallerWrote(t *testing.T) {
 	// handshakeError is what net/http's line holds before the cut. It names the client's own
 	// address, which only the row's dial picks, so the row's send writes it.
 	var handshakeError string
-	// panicked is what the panic row's read of the policy version panics with, and panicError the
-	// first line of net/http's text for it, which names the client's address as handshakeError does.
-	const panicked = "the policy version the panic row's grant reads answer panicked"
+	// panicked is what the panic row's clock panics with, and panicError the first line of
+	// net/http's text for it, which names the client's address as handshakeError does.
+	const panicked = "the clock the panic row hands the proxy panicked"
 	var panicError string
 	// fields is every field of each line that holds the caller's text, each of which a row drives.
 	fields := map[string][]string{
@@ -252,13 +252,13 @@ func TestEveryLineOfTheAirlockCutsEachFieldTheCallerWrote(t *testing.T) {
 				return bound(r, http.MethodGet, "/v1/"+sent)
 			}},
 		{name: "a joined connection's method", message: joinMessage, field: "method", held: sent, status: http.StatusSwitchingProtocols,
-			options: Options{Clock: methodJoin}, rules: anyMethod, send: join(methodJoin, sent, upgradePath)},
+			options: Options{Clock: fakeClock()}, rules: anyMethod, send: join(sent, upgradePath)},
 		{name: "a joined connection's path", message: joinMessage, field: "path", held: "/v1/" + sent, status: http.StatusSwitchingProtocols,
-			options: Options{Clock: pathJoin}, send: join(pathJoin, http.MethodGet, "/v1/"+sent)},
+			options: Options{Clock: fakeClock()}, send: join(http.MethodGet, "/v1/"+sent)},
 		{name: "a cut call's method", message: cutMessage, field: "method", held: sent, status: http.StatusOK,
-			options: Options{Clock: methodCut}, rules: anyMethod, send: cut(methodCut, sent, "/v1/stream")},
+			options: Options{Clock: fakeClock()}, rules: anyMethod, send: cut(sent, "/v1/stream")},
 		{name: "a cut call's path", message: cutMessage, field: "path", held: "/v1/" + sent, status: http.StatusOK,
-			options: Options{Clock: pathCut}, send: cut(pathCut, http.MethodGet, "/v1/"+sent)},
+			options: Options{Clock: fakeClock()}, send: cut(http.MethodGet, "/v1/"+sent)},
 		{name: "a tunnel's host: a CONNECT to a name the proxy may dial that a service answers", message: tunnelMessage, field: "host",
 			held: sent, status: http.StatusOK,
 			send: func(_ *testing.T, r *rig) *http.Response {
@@ -315,23 +315,26 @@ func TestEveryLineOfTheAirlockCutsEachFieldTheCallerWrote(t *testing.T) {
 			}},
 		{name: "Go's HTTP server's error: a handler of the inner server that panics, whose stack the line keeps whole", message: netHTTPMessage, field: "error",
 			heldBy: func() string { return panicError }, frame: "github.com/sjawhar/envoy/internal/cipher/proxy.(*Server).serveBound(",
-			status: http.StatusOK,
+			status: http.StatusOK, options: Options{Clock: &panicsOnce{Clock: clock.Real(), value: panicked}},
 			send: func(t *testing.T, r *rig) *http.Response {
-				r.grants.panicReadingVersion(panicked)
 				response, conn, _ := r.connectRaw(boundHost+":443", basic(workerPlaceholder))
 				// net/http names the client as the handshake row's line does, and the value the
 				// handler panicked with beside it.
 				panicError = fmt.Sprintf("http: panic serving %s: %s", conn.LocalAddr(), panicked)
 				client := tls.Client(conn, &tls.Config{ServerName: boundHost, RootCAs: r.trust})
 				// A call to the bound host: serveBound reads the grant, chooses the name the call is
-				// for (choosePair) and asks for the grant's values (valuesFor), whose read of the
-				// live policy version panics.
+				// for (choosePair) and asks for the grant's values, whose first read of the clock panics.
 				call := "GET /v1/things HTTP/1.1\r\nHost: " + boundHost + "\r\nAuthorization: Bearer " + workerPlaceholder + "\r\n\r\n"
 				if _, err := client.Write([]byte(call)); err != nil {
 					t.Fatalf("write the call on the bound connection: %v", err)
 				}
 				if answered, err := http.ReadResponse(bufio.NewReader(client), nil); err == nil {
 					t.Fatalf("the call whose handler panicked was answered %d; want the connection closed with no answer", answered.StatusCode)
+				}
+				// The panic left no lock of the proxy's held: the next call, whose read of the
+				// clock answers, reads the grant's values and is answered.
+				if again := bound(r, http.MethodGet, "/v1/things"); again.StatusCode != http.StatusOK {
+					t.Fatalf("the call after the panic was answered %d; want 200: a clock that panicked left the proxy's held values locked", again.StatusCode)
 				}
 				return response
 			}},
@@ -438,4 +441,21 @@ func clientHelloOffering(suites []uint16) []byte {
 	record := []byte{22, 3, 1} // a handshake record, TLS 1.0 on the wire as clients write it
 	record = binary.BigEndian.AppendUint16(record, uint16(len(message)))
 	return append(record, message...)
+}
+
+// panicsOnce is the panic row's clock: the clock under it, but for its first reading of the time,
+// which panics with value. On a bound call the proxy's first reading is the one valuesFor takes
+// before it locks the proxy's held values, so it is a handler of the inner server that panics,
+// and every later reading, a second call's among them, is the clock's own.
+type panicsOnce struct {
+	clock.Clock
+	value    any
+	panicked atomic.Bool
+}
+
+func (c *panicsOnce) Now() time.Time {
+	if c.panicked.CompareAndSwap(false, true) {
+		panic(c.value)
+	}
+	return c.Clock.Now()
 }

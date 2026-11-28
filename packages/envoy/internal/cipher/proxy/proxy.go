@@ -172,9 +172,10 @@ type Options struct {
 	// watch of every carried call (watchCarried), and every moment the proxy itself decides by -
 	// whether a held value or an exchanged access token is about to stop working
 	// (mintAgainBefore), whether a grant has expired, which grants' held values have ended, and
-	// the time an AWS call is signed at; the hold gate keeps its own (hold.Config.Now). Nil is
-	// clock.Real. A test hands it a clocktest.Fake and moves it, rather than waiting out a
-	// token's life, an idle window or the watch interval.
+	// the time an AWS call is signed at; the hold gate keeps its own (hold.Config.Now), and the
+	// certificate authority its own (AuthorityOptions.Clock), by which it signs leaves and renews
+	// its intermediate. Nil is clock.Real. A test hands it a clocktest.Fake and moves it, rather
+	// than waiting out a token's life, an idle window or the watch interval.
 	Clock clock.Clock
 	// Resolve answers the addresses a host has: the ones the refusal reads and the ones the
 	// dial opens a socket to (checkedAddresses); nil is net.DefaultResolver's lookup. So a

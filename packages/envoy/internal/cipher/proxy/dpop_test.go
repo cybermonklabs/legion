@@ -36,7 +36,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dpopproof"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -361,7 +360,7 @@ func TestAnEndedMintedGrantsValuesAreDropped(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	fake := clocktest.New(time.Date(2026, 11, 4, 9, 0, 0, 0, time.UTC))
+	fake := fakeClock()
 	r := newRuledRig(t, dpopRules(), Options{DPoPKey: key, Clock: fake})
 	// Three grants of the one minted name, each with a placeholder and an end of its own: the
 	// first ends a quarter of an hour in, the other two an hour after it.
@@ -487,27 +486,21 @@ func TestAnAnswerAfterTheWriteMayHaveLeftSaysItsOutcomeIsUnknown(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		fake := cutClock()
-		r := newRuledRig(t, dpopRules(), Options{DPoPKey: key, Clock: fake})
+		r := newRuledRig(t, dpopRules(), Options{DPoPKey: key, Clock: fakeClock()})
 		r.grants.setConnection(mintedPlaceholder, mintedConnection())
 		r.grants.setValues(mintedGrantID, storedValues(mintedName, mintedToken))
 		r.answerWith(func(_ http.ResponseWriter, request *http.Request, _ proxyrulestest.Request) bool {
 			<-request.Context().Done()
 			return true
 		})
-		type result struct {
-			answer *http.Response
-			body   string
-		}
-		done := make(chan result, 1)
-		go func() {
-			answer, body := r.postMinted("Authorization", "DPoP "+mintedPlaceholder)
-			done <- result{answer, body}
-		}()
+		done := r.callInBackground(r.client(mintedPlaceholder), http.MethodPost, "https://"+boundHost+mintedPath, `{"verdict":"pass"}`, "Authorization", "DPoP "+mintedPlaceholder)
 		r.awaitSent(t, "the write to reach the service")
 		r.grants.refuseConnection(mintedPlaceholder, requests.ErrGrantNotLive)
-		watchTick(t, fake)
+		r.watchTick(t)
 		got := testwait.Receive(t, "the write to be answered once the watcher read its ended grant", done)
+		if got.err != nil {
+			t.Fatalf("the write through the proxy: %v", got.err)
+		}
 		if got.answer.StatusCode != http.StatusProxyAuthRequired || got.answer.Header.Get("Cipher-Proxy-Forwarded") != "unknown" || got.answer.Header.Get("Cipher-Proxy-Code") != codeGrantNotLive {
 			t.Errorf("a write the service held when its grant ended = %d, Cipher-Proxy-Forwarded %q, Cipher-Proxy-Code %q (%s); want 407, unknown, %s", got.answer.StatusCode, got.answer.Header.Get("Cipher-Proxy-Forwarded"), got.answer.Header.Get("Cipher-Proxy-Code"), got.body, codeGrantNotLive)
 		}

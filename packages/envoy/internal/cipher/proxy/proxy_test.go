@@ -41,7 +41,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -230,7 +229,7 @@ func TestABoundHostOnAnotherPortCarriesNoValue(t *testing.T) {
 			if _, err := fmt.Fprintf(decrypted, "GET /v1/things HTTP/1.1\r\nHost: %s\r\nAuthorization: Bearer %s\r\nConnection: close\r\n\r\n", boundHost, workerPlaceholder); err != nil {
 				t.Fatalf("write the request: %v", err)
 			}
-			if err := decrypted.SetReadDeadline(time.Now().Add(20 * time.Second)); err != nil {
+			if err := decrypted.SetReadDeadline(readDeadline(t)); err != nil {
 				t.Fatalf("set the read deadline: %v", err)
 			}
 			if _, err := http.ReadResponse(bufio.NewReader(decrypted), nil); err != nil {
@@ -771,7 +770,7 @@ func TestDialAllowStillOpensAnAddressInsideTheClusterRanges(t *testing.T) {
 func TestTheIdleLimitEndsAQuietConnectionAndKeepsABusyOne(t *testing.T) {
 	const idle = 400 * time.Millisecond
 	t.Run("a connection with no byte is ended", func(t *testing.T) {
-		fake := clocktest.New(time.Date(2026, 11, 4, 9, 0, 0, 0, time.UTC))
+		fake := fakeClock()
 		r := newRig(t, Options{Idle: idle, Clock: fake})
 		answer, conn, reader := r.connectRaw(net.JoinHostPort(echoHost, "443"), basic(workerPlaceholder))
 		if answer.StatusCode != http.StatusOK {
@@ -789,7 +788,7 @@ func TestTheIdleLimitEndsAQuietConnectionAndKeepsABusyOne(t *testing.T) {
 		// Nothing has crossed the tunnel, so the window runs out here and nowhere else: a
 		// fake's timer fires when the test moves it and at no other moment.
 		fake.Advance(idle)
-		conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+		conn.SetReadDeadline(readDeadline(t))
 		if _, err := reader.ReadByte(); !errors.Is(err, io.EOF) && err == nil {
 			t.Fatal("the quiet tunnel answered a byte once its idle limit had run out; want it closed")
 		} else if err != nil && errors.Is(err, os.ErrDeadlineExceeded) {
@@ -797,7 +796,7 @@ func TestTheIdleLimitEndsAQuietConnectionAndKeepsABusyOne(t *testing.T) {
 		}
 	})
 	t.Run("a connection with bytes is kept", func(t *testing.T) {
-		fake := clocktest.New(time.Date(2026, 11, 4, 9, 0, 0, 0, time.UTC))
+		fake := fakeClock()
 		r := newRig(t, Options{Idle: idle, Clock: fake})
 		_, conn, reader := r.connectRaw(net.JoinHostPort(echoHost, "443"), basic(workerPlaceholder))
 		fake.AwaitArmed(t, "the idle limit on both ends of the tunnel", 2)
@@ -807,7 +806,7 @@ func TestTheIdleLimitEndsAQuietConnectionAndKeepsABusyOne(t *testing.T) {
 			if _, err := conn.Write([]byte("x")); err != nil {
 				t.Fatalf("the busy tunnel was closed while it was carrying bytes: %v", err)
 			}
-			conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+			conn.SetReadDeadline(readDeadline(t))
 			if _, err := reader.ReadByte(); err != nil {
 				t.Fatalf("the busy tunnel was closed while it was carrying bytes: %v", err)
 			}
@@ -837,7 +836,7 @@ func TestShutdownClosesAnOpenTunnel(t *testing.T) {
 	if err := r.proxy.Shutdown(testwait.Context(t)); err != nil {
 		t.Fatalf("Shutdown: %v", err)
 	}
-	conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	conn.SetReadDeadline(readDeadline(t))
 	if _, err := reader.ReadByte(); err == nil || errors.Is(err, os.ErrDeadlineExceeded) {
 		t.Fatalf("the tunnel was still open after the drain (%v); want it closed", err)
 	}
@@ -1207,7 +1206,7 @@ func TestAMintedValueIsMintedAgainBeforeItExpires(t *testing.T) {
 		firstToken  = "ya2" + "9.the-first-access-token"
 		secondToken = "ya2" + "9.the-second-access-token"
 	)
-	fake := clocktest.New(time.Date(2026, 11, 4, 9, 0, 0, 0, time.UTC))
+	fake := fakeClock()
 	expires := fake.Now().Add(time.Hour)
 	r := newRig(t, Options{Clock: fake})
 	r.grants.setValues(testGrantID, map[string]requests.AirlockSecret{
@@ -1266,7 +1265,7 @@ func TestAMintedValueIsMintedAgainBeforeItExpires(t *testing.T) {
 // nothing to do it (TestAnEndedMintedGrantsValuesAreDropped is the minted half, with the same
 // script).
 func TestAnEndedStoredGrantsValuesAreDropped(t *testing.T) {
-	fake := clocktest.New(time.Date(2026, 11, 4, 9, 0, 0, 0, time.UTC))
+	fake := fakeClock()
 	r := newRig(t, Options{Clock: fake})
 	// Four stored grants: the first ends a quarter of an hour in, the next two an hour after it,
 	// and the last has no end (its connection carries no Expires: it lasts until its session ends).
@@ -1603,7 +1602,7 @@ func TestANameIsDialledWhereItWasChecked(t *testing.T) {
 		if _, err := conn.Write([]byte("through the checked address\n")); err != nil {
 			t.Fatalf("write through the tunnel: %v", err)
 		}
-		conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+		conn.SetReadDeadline(readDeadline(t))
 		if line, err := reader.ReadString('\n'); err != nil || line != "through the checked address\n" {
 			t.Fatalf("the tunnel answered %q, %v; want the echo of what was written", line, err)
 		}
@@ -1728,7 +1727,7 @@ func TestTheGrantIsReadAgainForEveryRequestOfABoundConnection(t *testing.T) {
 func TestATunnelToAServiceThatNeverClosesIsGoneWithinTheIdleLimit(t *testing.T) {
 	const idle = 400 * time.Millisecond
 	const sinkHost = "sink.example.net"
-	fake := clocktest.New(time.Date(2026, 11, 4, 9, 0, 0, 0, time.UTC))
+	fake := fakeClock()
 	r := newRig(t, Options{Idle: idle, Clock: fake})
 	sink, accepted := startSink(t)
 	r.addresses[sinkHost] = []netip.Addr{netip.MustParseAddr("93.184.216.41")}
@@ -1761,13 +1760,17 @@ func TestATunnelToAServiceThatNeverClosesIsGoneWithinTheIdleLimit(t *testing.T) 
 		if open == 0 && !running {
 			return "", true
 		}
-		armed := fake.Armed()
-		if len(armed) > 0 {
-			fake.Set(armed[0])
-		}
+		// Read the pending deadlines and move to the earliest under one hold of the fake's
+		// lock, so no timer is armed or fired between the reading and the move.
+		armed, _ := fake.SetWhen(func(_ time.Time, armed []time.Time) (time.Time, bool) {
+			if len(armed) == 0 {
+				return time.Time{}, false
+			}
+			return armed[0], true
+		})
 		return fmt.Sprintf("%d connection(s) open, tunnel goroutines %v, timers armed at %v", open, running, armed), false
 	})
-	upstream.SetReadDeadline(time.Now().Add(5 * time.Second))
+	upstream.SetReadDeadline(readDeadline(t))
 	// What the command wrote is still in this socket's buffer, unread by a service that reads
 	// nothing; what the row is about is what comes after it, which must be the close - an end
 	// of file, or the reset of a connection closed with bytes still unread.

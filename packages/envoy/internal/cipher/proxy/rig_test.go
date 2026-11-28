@@ -41,6 +41,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -218,11 +219,6 @@ type fakeGrants struct {
 	// it ran under. A row moves it to play a policy change the broker took by its periodic
 	// reload, which reaches a pod's held values no other way.
 	version string
-	// versionPanic, once a row sets it (panicReadingVersion), is what every later PolicyVersion
-	// panics with. The proxy reads the version only in its read of a grant's values (valuesFor),
-	// which a bound call makes from its handler, so for a bound call it is a handler of the inner
-	// server that panics.
-	versionPanic any
 	// access is the placeholder each (grant, name, slot) of an exchange was minted, as the
 	// broker's own table holds it: minted once and answered again after.
 	access      map[string]string
@@ -298,17 +294,7 @@ func (f *fakeGrants) AirlockValues(_ context.Context, grantID string) (map[strin
 func (f *fakeGrants) PolicyVersion() string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if f.versionPanic != nil {
-		panic(f.versionPanic)
-	}
 	return f.version
-}
-
-// panicReadingVersion makes every later PolicyVersion panic with value.
-func (f *fakeGrants) panicReadingVersion(value any) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.versionPanic = value
 }
 
 // setPolicyVersion is a policy change the broker took: the version every later read answers,
@@ -813,6 +799,82 @@ func (r *rig) awaitSent(t *testing.T, what string) {
 	})
 }
 
+// called is the outcome of one call made on a goroutine of its own (callInBackground): the answer
+// with its body read whole, or the error that ended the call before that.
+type called struct {
+	answer *http.Response
+	body   string
+	err    error
+}
+
+// callInBackground makes one request through the proxy, as do does, on a goroutine of its own,
+// and answers the channel its outcome arrives on: for a call the service holds open while the
+// row ends the grant behind it. The goroutine fails nothing itself, since only the test's own
+// goroutine may end it; the row reads err once it has received the outcome.
+func (r *rig) callInBackground(client *http.Client, method, target, body string, headers ...string) <-chan called {
+	done := make(chan called, 1)
+	go func() {
+		request, err := newRequest(method, target, body, headers...)
+		if err != nil {
+			done <- called{err: err}
+			return
+		}
+		answer, err := client.Do(request)
+		if err != nil {
+			done <- called{err: err}
+			return
+		}
+		defer answer.Body.Close()
+		read, err := io.ReadAll(answer.Body)
+		done <- called{answer: answer, body: string(read), err: err}
+	}()
+	return done
+}
+
+// fakeClock is the clock a row hands the proxy (Options.Clock) when it moves the proxy's time
+// itself: a clocktest.Fake standing at one fixed moment, so a row's times read the same in every
+// run, and no timer of the proxy fires until the row moves it.
+func fakeClock() *clocktest.Fake {
+	return clocktest.New(time.Date(2026, 11, 4, 9, 0, 0, 0, time.UTC))
+}
+
+// fake is the clocktest.Fake the rig's proxy runs on, the one Options.Clock gave it, so a row that
+// moves the proxy's clock through its rig moves the one that proxy reads. It fails t at once when
+// the rig was built on any other clock.
+func (r *rig) fake(t *testing.T) *clocktest.Fake {
+	t.Helper()
+	fake, ok := r.proxy.clock.(*clocktest.Fake)
+	if !ok {
+		t.Fatalf("the rig's proxy runs on %T, not a clocktest.Fake: a row that moves the proxy's clock builds its rig with Options{Clock: fakeClock()}", r.proxy.clock)
+	}
+	return fake
+}
+
+// watchTick moves the rig's fake clock one watch interval on once a watcher of a carried call has
+// its timer armed on it, and so wakes each watcher armed then once, for one more read of its
+// grant. A watcher arms its timer again as soon as it wakes, before that read (watchCarried), so
+// an arm does not say the last read has returned: a tick that lands while it runs is held in the
+// timer, whose channel buffers one firing, and wakes the watcher once that read returns. A row
+// that counts the reads waits on the count.
+func (r *rig) watchTick(t *testing.T) {
+	t.Helper()
+	fake := r.fake(t)
+	fake.AwaitArmed(t, "the watch of a carried call", 1)
+	fake.Advance(watchInterval)
+}
+
+// readDeadline is the deadline of every socket read or write a row makes itself rather than
+// through an HTTP client: the read of an answer or an echo on a tunnel, a joined connection or a
+// decrypted one, the read that waits for one of them to close (waitClosed, and the idle, drain
+// and tunnel rows), a frame an HTTP/2 row reads, and a raw request to the proxy port. It is the
+// moment every wait of these tests gives up (testwait.GiveUpAt), so a read whose fact never
+// comes fails its row there, in the row's own words; under -timeout 0 it is the zero time, no
+// deadline at all.
+func readDeadline(t *testing.T) time.Time {
+	deadline, _ := testwait.GiveUpAt(t)
+	return deadline
+}
+
 // answerWith is what the stand-in service answers from here on, in place of its one line: a row
 // whose point is what the service received - the signature it verifies, the token it is given,
 // the upgrade it answers - writes that answer here.
@@ -865,20 +927,9 @@ func (r *rig) get(client *http.Client, target string, headers ...string) (*http.
 // do is one request through the proxy. target is a whole URL; a body is sent when one is given.
 func (r *rig) do(client *http.Client, method, target, body string, headers ...string) (*http.Response, string) {
 	r.t.Helper()
-	var reader io.Reader
-	if body != "" {
-		reader = strings.NewReader(body)
-	}
-	request, err := http.NewRequest(method, target, reader)
+	request, err := newRequest(method, target, body, headers...)
 	if err != nil {
 		r.t.Fatalf("build the request: %v", err)
-	}
-	for i := 0; i+1 < len(headers); i += 2 {
-		if headers[i] == "Host" {
-			request.Host = headers[i+1]
-			continue
-		}
-		request.Header.Set(headers[i], headers[i+1])
 	}
 	answer, err := client.Do(request)
 	if err != nil {
@@ -890,6 +941,27 @@ func (r *rig) do(client *http.Client, method, target, body string, headers ...st
 		r.t.Fatalf("read the answer: %v", err)
 	}
 	return answer, string(read)
+}
+
+// newRequest is the request do and callInBackground send: method to target, with body when one is
+// given and the headers as name/value pairs, of which a "Host" pair sets the request's Host.
+func newRequest(method, target, body string, headers ...string) (*http.Request, error) {
+	var reader io.Reader
+	if body != "" {
+		reader = strings.NewReader(body)
+	}
+	request, err := http.NewRequest(method, target, reader)
+	if err != nil {
+		return nil, err
+	}
+	for i := 0; i+1 < len(headers); i += 2 {
+		if headers[i] == "Host" {
+			request.Host = headers[i+1]
+			continue
+		}
+		request.Header.Set(headers[i], headers[i+1])
+	}
+	return request, nil
 }
 
 // connectRaw writes one CONNECT on a connection of its own and answers what came back, with the
