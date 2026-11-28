@@ -350,14 +350,13 @@ func TestAClearAfterAHandoverLeavesTheMarkOfALaterWithheldEvent(t *testing.T) {
 // bucket handle carries, and then write it back, so a bucket can stop answering at either step:
 //   - the entry's conditional write stalls until the test ends (stalledSessionEntryKV), with the
 //     leader's read answering;
-//   - the leader's read stalls: the session bucket's handle reads the stream through a connection
-//     to a server that has stopped answering (testnats.Server.Freeze), with the bucket's own reads
-//     and writes answering.
+//   - the leader's read stalls for the session's key until its context ends
+//     (stalledGapLeaderReadKV), with the bucket's own reads and writes answering.
 //
 // Each must arm its own deadline on the relay's clock, then end when that deadline passes.
 // The relays' writes are every listener's, so the row passes with edge mode off by design.
 // Control: a write under the relay run's context, which has no deadline, arms nothing on the
-// fake; the shared wait fails naming the deadline it expected.
+// fake. A leader read that discards the write's context stays live past the relay's deadline.
 func TestARelaysGapMarkWritesEndWhileTheSessionBucketDoesNotAnswer(t *testing.T) {
 	t.Parallel()
 	// A read with no caller deadline can wait this long on its own. The relay must give
@@ -367,26 +366,24 @@ func TestARelaysGapMarkWritesEndWhileTheSessionBucketDoesNotAnswer(t *testing.T)
 	}
 	for _, stall := range []struct {
 		name string
-		// apply makes the session bucket stop answering the step the subtest names, for sessionID.
-		apply func(t *testing.T, rig *edgeRig, sessionID string)
+		// apply stalls the named step for sessionID and reports the leader read's context if stalled.
+		apply func(t *testing.T, rig *edgeRig, sessionID string) <-chan context.Context
 	}{
-		{"the entry's write", func(t *testing.T, rig *edgeRig, sessionID string) {
+		{"the entry's write", func(t *testing.T, rig *edgeRig, sessionID string) <-chan context.Context {
 			released := make(chan struct{})
 			t.Cleanup(func() { close(released) })
 			swapSessionBucket(t, rig.deps.sessions, func(kv natsgo.KeyValue) natsgo.KeyValue {
 				return stalledSessionEntryKV{stalledSessionGetKV{KeyValue: kv, key: sessionID, released: released}}
 			})
+			return nil
 		}},
-		{"the stream leader's read", func(t *testing.T, rig *edgeRig, _ string) {
-			server, uri := testnats.Start(t)
-			frozen, err := jetstream.New(testnats.Connect(t, uri))
-			if err != nil {
-				t.Fatalf("a jetstream context on the server that stops answering: %v", err)
-			}
-			t.Cleanup(server.Freeze(t))
+		{"the stream leader's read", func(t *testing.T, rig *edgeRig, sessionID string) <-chan context.Context {
+			started := make(chan context.Context, 1)
 			swapSessionHandle(t, rig.deps.sessions, func(old bus.KeyValue) bus.KeyValue {
-				return bus.NewKeyValue(old.Legacy(), old.WatchHandle(), frozen)
+				stalled := stalledGapLeaderReadKV{KeyValue: old.Legacy(), leader: old, key: sessionID, started: started}
+				return bus.NewKeyValue(stalled, old.WatchHandle(), old.Streams())
 			})
+			return started
 		}},
 	} {
 		t.Run(stall.name, func(t *testing.T) {
@@ -398,7 +395,7 @@ func TestARelaysGapMarkWritesEndWhileTheSessionBucketDoesNotAnswer(t *testing.T)
 			if err := rig.deps.sessions.SetRepositoryGap(t.Context(), sessionID, "an-earlier-mark"); err != nil {
 				t.Fatalf("mark %s's entry: %v", sessionID, err)
 			}
-			stall.apply(t, rig, sessionID)
+			readStarted := stall.apply(t, rig, sessionID)
 			ends := func(what string, write func()) {
 				t.Helper()
 				due := fake.Now().Add(repositoryGapWriteTimeout)
@@ -408,12 +405,22 @@ func TestARelaysGapMarkWritesEndWhileTheSessionBucketDoesNotAnswer(t *testing.T)
 					write()
 				}()
 				fake.AwaitArmedAt(t, what+"'s deadline", due)
+				var readCtx context.Context
+				if readStarted != nil {
+					// Each write makes one stalled read and returns on its error.
+					readCtx = testwait.Receive(t, what+"'s leader read to start", readStarted)
+				}
 				select {
 				case <-done:
 					t.Fatalf("%s returned before its deadline", what)
 				default:
 				}
 				fake.Set(due.Add(time.Nanosecond))
+				// Set ends deadline contexts inline. The read must see the relay's deadline,
+				// regardless of when the goroutine that makes it runs again.
+				if readCtx != nil && readCtx.Err() == nil {
+					t.Fatalf("%s: the stream leader's read context was still live after the relay's deadline (%s)", what, repositoryGapWriteTimeout)
+				}
 				testwait.Receive(t, what+" to return after its deadline", done)
 			}
 			var markErr error
@@ -439,6 +446,24 @@ func (kv stalledSessionEntryKV) Update(key string, value []byte, last uint64) (u
 	}
 	<-kv.released
 	return 0, errors.New("the session bucket's write of the entry never answered")
+}
+
+// stalledGapLeaderReadKV reports the context of a leader read for key. The read waits for
+// that context to end, without the fallback request timeout the real handle uses.
+type stalledGapLeaderReadKV struct {
+	natsgo.KeyValue
+	leader  bus.KeyValue
+	key     string
+	started chan<- context.Context
+}
+
+func (kv stalledGapLeaderReadKV) NewestFromLeader(ctx context.Context, key string) (natsgo.KeyValueEntry, error) {
+	if key != kv.key {
+		return kv.leader.NewestFromLeader(ctx, key)
+	}
+	kv.started <- ctx
+	<-ctx.Done()
+	return nil, ctx.Err()
 }
 
 // A gap mark another relay of the session writes on the entry while this listener's relay run is
@@ -753,11 +778,13 @@ func awaitEdgeGiveBack(t *testing.T, rig *edgeRig, sessionID string, event given
 	event.requireNakChain(event.seq, uint64(count))
 }
 
-// giveBackWithheldEvent is the give-back rows' setup on rig: sessionID registers at the edge
-// following acme/pub, spoil makes the bucket's entry of the session one the relay cannot mark,
-// behind this listener's copy (its watch is stopped), and an acme/pub event is stored while no
-// repository answer stands. It returns once the relay has taken the event and acknowledged it or
-// given it back.
+// giveBackWithheldEvent registers sessionID at the edge to follow acme/pub. It stops the registry
+// watch and uses spoil to make the stored entry one the relay cannot mark, without changing
+// the listener's copy. It stores an acme/pub event while no repository answer stands.
+// The helper fails if the relay acknowledges the event. It returns only after it observes
+// the relay's first NAK and the server redelivers the event. The result carries the stand-in,
+// the event's stream sequence, the prior delivery count, and functions to read the consumer,
+// restore the entry, and check later NAKs (requireNakChain) or an ACK (requireAck).
 func giveBackWithheldEvent(t *testing.T, rig *edgeRig, sessionID string, spoil func(bucket natsgo.KeyValue, sessionID string) error) givenBackEvent {
 	t.Helper()
 	requireNakChain, requireAck := watchEdgeNaks(t, rig, sessionID)

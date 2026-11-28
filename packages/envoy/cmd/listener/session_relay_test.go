@@ -279,8 +279,10 @@ func (s *sessionStandIn) receive(t *testing.T, n int) []relayedFrame {
 // noneBefore proves the session receives no further frame before marker, and returns the
 // marker's frame. The test stores marker on a subject the consumer captures, after the last
 // message whose frame the session must not receive. The relay sends frames in stream order
-// (relayNATS) and a restart sends again from the ack floor, so any frame it would still send
-// for a message stored or delivered before marker reaches the stand-in before marker's frame.
+// (relayNATS), but a restart sends again from the ack floor. The marker rules out later delivery
+// of earlier frames only if the session acknowledged them all before the relay sent the marker,
+// or if nothing can restart the relay after it sends the marker. For example, the test can freeze
+// the relay clock and make no further registrations.
 // A silent stand-in or paused relay does not send the marker, so such a row needs another proof.
 func (s *sessionStandIn) noneBefore(t *testing.T, marker contracts.Envelope) relayedFrame {
 	t.Helper()
