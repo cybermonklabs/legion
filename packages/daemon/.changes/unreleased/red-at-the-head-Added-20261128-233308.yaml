@@ -1,0 +1,17 @@
+kind: Added
+body: |-
+  The implementer's prompt sends a red check at the head to the new page
+  skill://legion-worker/references/red-at-the-head.md, in a fix and in the implementer's own step.
+  The implementer reads the failed job's log and decides whose failure it is. A failure the change
+  made gets a commit that fixes the code and no re-run. A failure outside the change gets no
+  commit: before the `gh run rerun <run-id> --failed` call, the implementer writes an `implement`
+  handoff record whose `redAtTheHead` list names, for each red, the repository, the pull request,
+  the head commit, the check, the run id, the attempt, the failed job, and the failing test or step
+  with the first line that states the failure. It then runs the failed jobs once more, at most once
+  for each head, in the head's own `pull_request` run, and ends its turn WAITING until the re-run
+  settles. A fix whose failures are all outside the change commits nothing and ends with its
+  `implement` handoff at the head it started at. The prompt's rule against waiting for CI allows
+  only the waits that page gives.
+time: 2026-11-28T23:33:08Z
+custom:
+    Issue: red-at-the-head

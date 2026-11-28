@@ -50,7 +50,7 @@ The pull request body's `Checks` lines are in `skill://legion-worker/references/
 
 ## Never waiting on CI
 
-- The implementer re-runs once a red check whose failure is not in this pull request's code, with `gh run rerun <run-id> --failed`, and is woken by its settlement as `skill://envoy` says, never by sleeping.
+- A red check at the head while the implementer holds `implementing`, in a fix or in its own step: `skill://legion-worker/references/red-at-the-head.md` decides whose it is, and gives the record, the one re-run and the wait.
   A merge-group run is never re-run.
 
 - A required check missing at the head: read `gh pr view <n> --json mergeStateStatus` first.

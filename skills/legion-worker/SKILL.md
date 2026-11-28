@@ -107,6 +107,8 @@ and the production check after the close.
 
 - A check's result, the evidence each phase owes, a red or missing CI check, no surface for the changed path: `skill://legion-worker/references/results.md`.
 
+- A red check at the head while you hold `implementing`, in a fix or in your own step: `skill://legion-worker/references/red-at-the-head.md`.
+
 - A check carrying `ci_check`: `skill://legion-worker/references/ci-checks.md`.
 
 - Review, approval, merge, production check: `skill://legion-worker/references/merge-gate.md`.
