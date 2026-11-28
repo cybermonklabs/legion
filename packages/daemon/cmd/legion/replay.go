@@ -808,6 +808,10 @@ provider's one signal; kills the memory guard's kills of the hour before; approv
 that wait on the project's default assignee. Lower is better for each. A signal the window holds
 no record of at a moment is unrecorded, never zero, and binds nothing.
 
+After the signals, in flight is the work in flight at the moment, the issues the daemon has started
+and that are not done, as the scorecard's inFlight counts them, unrecorded outside the window's
+span; it is not a signal and has no limit.
+
 --limit <signal>=<value>, given once for each limit, adds the signal's next crossing of that
 limit: the next moment after --at at which it would start or stop binding, recorded and at or
 above the limit, if no new event came, or none. approvals changes only at events, so it has no
@@ -822,8 +826,9 @@ Where the window holds the launcher's lines, it also prints the memory guard's k
 lines matched with the daemon's lines of the kills, kill by kill, and each kill one of the two
 lacks.`
 
-// newReplaySignalsCommand is `legion replay signals` (replay.SignalDefinitions, replay.MatchKills):
-// R11's signals of a recorded window at each moment named, read from its record with no replay.
+// newReplaySignalsCommand is `legion replay signals` (replay.SignalDefinitions, replay.ReadInFlight,
+// replay.MatchKills): R11's signals of a recorded window at each moment named, and its work in
+// flight, read from its record with no replay.
 func newReplaySignalsCommand(stdout, stderr io.Writer) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "signals --window <dir> --at <time>... [--limit <signal>=<value>...] [--idle-after <duration>] [--token-limit <tokens a minute>]",
@@ -877,6 +882,11 @@ func newReplaySignalsCommand(stdout, stderr io.Writer) *cobra.Command {
 			fmt.Fprintf(stderr, "legion replay signals: %v\n", err)
 			return 1
 		}
+		inFlight, err := replay.ReadInFlight(window)
+		if err != nil {
+			fmt.Fprintf(stderr, "legion replay signals: %v\n", err)
+			return 1
+		}
 		fmt.Fprintf(stdout, "the signals of %s, idle after %s\n", window.Project, *idleAfter)
 		for _, at := range moments {
 			fmt.Fprintf(stdout, "at %s\n", at.Format(time.RFC3339))
@@ -887,6 +897,11 @@ func newReplaySignalsCommand(stdout, stderr io.Writer) *cobra.Command {
 				}
 				printReplaySignal(stdout, def.Name, replaySignalText(def.At(signalRecord, at)), limits[def.Name], next)
 			}
+			text := "unrecorded"
+			if count, recorded := inFlight(at); recorded {
+				text = strconv.Itoa(count)
+			}
+			fmt.Fprintf(stdout, "  in flight %s\n", text)
 		}
 		if window.Launcher == nil {
 			return 0

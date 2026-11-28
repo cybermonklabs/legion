@@ -71,6 +71,9 @@ body: |-
     approvals; the provider's refusals hold no start, and `run --limit` refuses a limit on them.
     `run --limit` sets each signal's limit, `--idle-after` the idle time that the idle share
     counts, and `--probe` each moment at which `run.json` gives each limited signal's value.
+    `signals` prints each signal of a window's record at each moment that `--at` names, and after
+    them an `in flight` line, the issues that the daemon has started and that are not done at that
+    moment, which is no signal and has no limit.
     `--token-limit` gives `run`, `signals`, `validate`, `forecast` and `compare` the project's
     token limit, which a replay takes in each minute whose provider record holds no limit of the
     project's own. A replay reads the idle share and the approvals from its own course, and the

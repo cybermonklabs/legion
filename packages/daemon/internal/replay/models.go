@@ -211,8 +211,7 @@ func fitLoadModels(w Window, t Trace) (LoadModels, error) {
 	if err != nil {
 		return LoadModels{}, err
 	}
-	// The issues in flight rest on no priority, so the timeline is read with none resolved.
-	r := newModelRecord(w, t, inFlightSteps(lineTimeline(t, ranksOf(t, resolvedPriorities{}), resolvedPriorities{}, t.ruleAt)), kills, events)
+	r := newModelRecord(w, t, recordInFlight(t), kills, events)
 	models := LoadModels{Project: w.Project, From: w.From, To: w.To, fit: r}
 	at, err := models.Replay(r.recordTimeline())
 	if err != nil {
@@ -244,6 +243,33 @@ func inFlightSteps(tl Timeline) stretchCount {
 		}
 	}
 	return countStretches(stretches)
+}
+
+// recordInFlight is how many issues stand in flight from each moment of t's record on, as the
+// scorecard counts them (inFlightSteps over the record's line timeline). The issues in flight rest
+// on no priority, so the timeline is read with none resolved.
+func recordInFlight(t Trace) stretchCount {
+	return inFlightSteps(lineTimeline(t, ranksOf(t, resolvedPriorities{}), resolvedPriorities{}, t.ruleAt))
+}
+
+// ReadInFlight reads w's work in flight (spec R7): a reader of the issues the daemon has started
+// and that are not done at a moment, as the scorecard counts them (Scorecard.InFlight) and the load
+// models read them (recordInFlight), each moment read by binary search, and of whether the record
+// holds the count there. It holds it in the window's span [From, To), which the scorecard measures:
+// the start state stands at From, and from To on the line timeline holds no change. The work in
+// flight is no signal and has no limit. It refuses a window whose trace does not build (BuildTrace).
+func ReadInFlight(w Window) (func(time.Time) (int, bool), error) {
+	t, err := BuildTrace(w)
+	if err != nil {
+		return nil, err
+	}
+	flight, span := recordInFlight(t), Span{From: w.From, To: w.To}
+	return func(at time.Time) (int, bool) {
+		if !span.Holds(at) {
+			return 0, false
+		}
+		return flight.at(at), true
+	}, nil
 }
 
 // hours is the integral of the count c gives over [from, to), in hours: issue-hours for a count of

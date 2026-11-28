@@ -1044,8 +1044,25 @@ Each line gives the signal's value, or `unrecorded` where the window holds no re
 No line counts the provider's refusals, which are no signal.
 Under a signal, each `--limit <signal>=<value>` that names it adds a line with the next moment at which the signal would cross that limit if no new event came.
 That line says `no crossing due` where none would come, and, for `approvals`, that the signal changes only at events.
+Each block ends with a line `in flight`, the work in flight at that moment: the issues that the daemon has started and that are not done, as the scorecard's `inFlight` counts them ([Slots](#slots)).
+It is no signal and has no limit, and it is `unrecorded` at a moment outside the window's span, before `--from` or from `--to` on, which the scorecard does not measure.
 `--token-limit` gives the project's token limit, which the provider's headroom reads in each minute whose record holds no limit of the project's own, as a replay that is given it reads it (assumption 49).
 Where the window holds the launcher's lines, `signals` then prints how many of the memory guard's kills both the launcher's lines and the daemon's hold, and each kill that one of the two lacks ([Signal `kills`](#signal-kills)).
+
+The command above prints first:
+
+```text
+the signals of ACME, idle after 10m0s
+at 2026-10-06T10:00:00Z
+  idle 0.25
+  queue 0.8
+    limit 1.5: crosses at 2026-10-06T10:42:00Z
+  provider 0.62
+  kills 1
+    limit 2: no crossing due
+  approvals 3
+  in flight 14
+```
 
 | Flag | What it gives |
 | --- | --- |

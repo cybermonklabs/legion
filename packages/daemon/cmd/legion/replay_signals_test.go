@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -13,13 +14,15 @@ import (
 )
 
 // `legion replay signals` prints R11's five signals of a window at each moment --at names, each
-// limit's next crossing --limit gives, and the window's kills matched between the launcher's lines
-// and the daemon's. The window, from 09:00 to 12:00, holds a record of the kills alone: the
-// launcher's lines of kills in ACME-1's pod at 09:40, 09:50 and 10:35, and the daemon's line of the
-// first. At 09:50 two kills count and the limit 2 binds until 09:40's leaves the hour at 10:40; at
-// 10:35 three count, 2 at 10:40 still binds, and the count falls below it at 10:50. Every other
-// signal is unrecorded, the approvals change only at events, and no line counts the provider's
-// refusals, which are no signal. A limit that names no signal, and a missing --at, are usage errors.
+// limit's next crossing --limit gives, the work in flight, and the window's kills matched between
+// the launcher's lines and the daemon's. The window, from 09:00 to 12:00, holds a record of the
+// kills alone: the launcher's lines of kills in ACME-1's pod at 09:40, 09:50 and 10:35, and the
+// daemon's line of the first. At 09:50 two kills count and the limit 2 binds until 09:40's leaves
+// the hour at 10:40; at 10:35 three count, 2 at 10:40 still binds, and the count falls below it at
+// 10:50. Every other signal is unrecorded, the approvals change only at events, and no line counts
+// the provider's refusals, which are no signal. No issue of the window takes a slot, so the work in
+// flight is 0 at both moments, inside the window's span. A limit that names no signal, and a
+// missing --at, are usage errors.
 func TestReplaySignalsPrintsEachSignalAndItsNextCrossing(t *testing.T) {
 	t.Parallel()
 	at := func(hour, minute int) time.Time { return time.Date(2001, time.March, 5, hour, minute, 0, 0, time.UTC) }
@@ -62,7 +65,7 @@ func TestReplaySignalsPrintsEachSignalAndItsNextCrossing(t *testing.T) {
 		"--limit", "kills=2", "--limit", "approvals=1")
 	unrecorded := func(kills string) string {
 		return "  idle unrecorded\n  queue unrecorded\n  provider unrecorded\n" + kills +
-			"  approvals unrecorded\n    limit 1: no crossing, it changes only at events\n"
+			"  approvals unrecorded\n    limit 1: no crossing, it changes only at events\n  in flight 0\n"
 	}
 	want := "the signals of ACME, idle after 1h0m0s\n" +
 		"at 2001-03-05T09:50:00Z\n" + unrecorded("  kills 2\n    limit 2: crosses at 2001-03-05T10:40:00Z\n") +
@@ -80,6 +83,43 @@ func TestReplaySignalsPrintsEachSignalAndItsNextCrossing(t *testing.T) {
 		if code, stdout, stderr := legionRun(t, args...); code != 2 || stdout != "" || !strings.Contains(stderr, "legion replay signals") {
 			t.Errorf("legion %s = %d, stdout %q, stderr %q; want a usage error, 2", strings.Join(args, " "), code, stdout, stderr)
 		}
+	}
+}
+
+// inversionWindow is the fixture window of the replay package in which a holder ranks below an
+// issue that waits for a slot.
+var inversionWindow = filepath.Join("..", "..", "internal", "replay", "testdata", "windows", "priority-inversion")
+
+// `legion replay signals` prints, after the signals at each moment, the work in flight: the issues
+// the daemon has started and that are not done, as the scorecard counts them, which is no signal.
+// On inversionWindow, from 09:00 to 13:00 under a cap of 2, the record's slot lines and moves give:
+// ACME-1 takes a slot at 09:00 and is done at 12:40; ACME-2 takes one at 09:05, gives it back at its
+// review_approved at 11:00 and is done at 11:40; ACME-3, filed at 09:30, takes ACME-2's slot at
+// 11:00; ACME-4, filed at 10:00, takes ACME-1's at 12:00. So 1 is in flight at 09:00, ACME-1; 2 at
+// 10:30, ACME-1 and ACME-2, while ACME-3 and ACME-4 wait; 3 at 11:15, ACME-2 in retro with no slot
+// among them, though two issues hold one; and 2 at 11:50, ACME-1 and ACME-3, where 3 have started
+// (ACME-2 too, done at 11:40) and 3 are open (ACME-4 too, waiting since 10:00). 08:30, before the
+// window's start, and 13:00, its end, are outside its span, so the work in flight there is
+// unrecorded. The window holds no record of any signal.
+func TestReplaySignalsPrintsTheWorkInFlight(t *testing.T) {
+	t.Parallel()
+	moments := []struct{ at, inFlight string }{
+		{"2001-03-05T08:30:00Z", "unrecorded"},
+		{"2001-03-05T09:00:00Z", "1"},
+		{"2001-03-05T10:30:00Z", "2"},
+		{"2001-03-05T11:15:00Z", "3"},
+		{"2001-03-05T11:50:00Z", "2"},
+		{"2001-03-05T13:00:00Z", "unrecorded"},
+	}
+	args := []string{"replay", "signals", "--window", inversionWindow}
+	want := "the signals of ACME, idle after 1h0m0s\n"
+	for _, moment := range moments {
+		args = append(args, "--at", moment.at)
+		want += "at " + moment.at + "\n  idle unrecorded\n  queue unrecorded\n  provider unrecorded\n  kills unrecorded\n  approvals unrecorded\n" +
+			"  in flight " + moment.inFlight + "\n"
+	}
+	if code, stdout, stderr := legionRun(t, args...); code != 0 || stdout != want || stderr != "" {
+		t.Errorf("legion %s = %d, stderr %q, stdout:\n%s\nwant 0 and:\n%s", strings.Join(args, " "), code, stderr, stdout, want)
 	}
 }
 
