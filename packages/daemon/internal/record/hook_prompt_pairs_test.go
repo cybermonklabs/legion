@@ -12,15 +12,21 @@ import (
 
 // A task in another order than today's moves back by its own order, so a hook fires on a move
 // back that is a forward pair of phase.Order: the tester of `implementer reviewer tester` sends
-// the work back from testing to reviewing. The outbox takes that hook prompt, its row decodes to
-// the same prompt, every field whole, and its message lists the count of that move. The twin: a
-// move back of today's line is taken, and so is a phase a step runs as moved back to itself.
-// outbox_test's refusals hold the prompt of a phase no line moves back to itself.
+// the work back from testing to reviewing. A task that names one role at two steps moves back from
+// the later to the earlier, a phase a step runs as moved back to itself (phase.StepPhases): the
+// implementer at step 3 of `implementer reviewer implementer`, two agents of the role, or of
+// `implementer:a reviewer implementer:a`, one agent, sends the work back to step 1, implementing
+// to implementing. The outbox takes each hook prompt, its row decodes to the same prompt, every
+// field whole, and its message lists the count of that move. The twin: a move back of today's
+// line is taken. outbox_test's refusals hold the prompt of a phase no line moves back to itself,
+// retro to retro.
 func TestAHookPromptOfAMoveOfAnyOrderIsWritten(t *testing.T) {
 	now := time.Date(2026, 11, 17, 9, 0, 0, 0, time.UTC)
 	for _, prompt := range []HookPrompt{
 		{Hook: "work-back", Role: claim.RoleTester, From: phase.Testing, To: phase.Reviewing, Count: 1,
 			Counts: map[string]int{"testing-reviewing": 1}, PullRequest: "sjawhar/legion#42", Prompt: "Say what is in your way."},
+		{Hook: "work-back", Role: claim.RoleImplementer, From: phase.Implementing, To: phase.Implementing, Count: 1,
+			Counts: map[string]int{"implementing-implementing": 1}, Prompt: "Say what is in your way."},
 		{Hook: "work-back", Role: claim.RoleImplementer, From: phase.Reviewing, To: phase.Implementing, Count: 1,
 			Counts: map[string]int{"reviewing-implementing": 1}, Prompt: "Say what is in your way."},
 	} {

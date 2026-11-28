@@ -52,9 +52,9 @@ func TestTheOperatorTextsSayWhatARoleOfTheDeploymentTakes(t *testing.T) {
 // Three texts an operator reads count the moves back a hook may name, and each count is the
 // loader's: config.readHookMoves takes a move only where plan.CanMoveBack takes it, so the number
 // is how many pairs of phase.MovePairs that set takes, the pairs of a step of a role the
-// deployment defines among them. A pair of those is step-step, two equal phases, so no text says a
-// move's two phases always differ. Each text is read as prose (proseOf), so a comment's layout
-// decides nothing.
+// deployment defines and the self-pair of each phase a step runs as among them. Of those,
+// step-step and the self-pairs hold one phase two times, so no text says a move's two phases
+// always differ. Each text is read as prose (proseOf), so a comment's layout decides nothing.
 func TestTheOperatorTextsCountTheMovesBackAHookMayName(t *testing.T) {
 	moves := 0
 	for _, pair := range phase.MovePairs() {

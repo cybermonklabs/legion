@@ -60,9 +60,10 @@ var All = []Phase{
 // MovesBack answers false for it.
 //
 // Both internal/config and internal/workflow read this set. The loader takes a hook's move as a
-// pair of MovePairs (all 42 ordered pairs of the seven, and the 15 pairs of step) that some task's
-// line makes as a move back (plan.CanMoveBack, 44 of them), since it reads the file with no plan,
-// and refuses the other 13, which would never fire. The engine counts the pair of each
+// pair of MovePairs (all 42 ordered pairs of the seven, the 15 pairs of step, and the self-pair of
+// each of the five phases of StepPhases) that some task's line makes as a move back
+// (plan.CanMoveBack, 49 of them), since it reads the file with no plan, and refuses the other 13,
+// which would never fire. The engine counts the pair of each
 // move back the task's own line reads (Walk.MovesBack), and a pass. It
 // lives here, not in internal/workflow, because internal/config cannot import internal/workflow.
 // Measured with
@@ -116,8 +117,9 @@ func StepPhases() []Phase {
 // the deployment defines runs as step wherever it stands in its task, so a move back may leave or
 // reach step, and one from such a step to an earlier one is step-step. A role of Legion's own may
 // also stand at two steps, so a move back from the later to the earlier is that phase's self-pair:
-// in `implementer reviewer implementer`, a move back from step 3 to step 1 is
-// implementing-implementing. Those six self-pairs are the only pairs of a phase with itself.
+// in `implementer reviewer implementer`, whose two implementer steps are two agents, and in
+// `implementer:a reviewer implementer:a`, whose two are one agent, a move back from step 3 to step
+// 1 is implementing-implementing. Those six self-pairs are the only pairs of a phase with itself.
 // It is the whole vocabulary the readers of a move share: the engine counts a move
 // back under its pair, the config loader refuses a hook naming a pair outside it, and the outbox
 // refuses a hook prompt of a move outside it (record.HookPrompt). A pair missing here is not a
