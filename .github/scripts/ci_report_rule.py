@@ -10,7 +10,6 @@ from enum import Enum
 from typing import NamedTuple
 
 from ci_filter_coverage import error, script_lines, step_label
-from ci_workflow_rules import RACE_TEST
 
 
 # ------------------------------------------- the report the results step reads
@@ -143,6 +142,14 @@ ONE_WORD_EXPANSION = re.compile(r"\$(?:[A-Za-z_][A-Za-z0-9_]*|[0-9*#?$!-]|\{[^{}
 # The character after a $ that makes bash expand it (a name, a parameter, ${, $( or $[); any other
 # $ is a literal one, as the $ of `-run "^TestA$"`. Outside quotes, a $' or $" expands too.
 DOLLAR_EXPANDS = re.compile(r"[A-Za-z0-9_{(\[@*#?$!-]")
+# A go test command's head as text, for a line shell_tokens cannot split, in each form go_test_head
+# reads: go, or a path that ends in go, then a -C in any of CHDIR's spellings with its directory
+# or none, then test or a word bash fills in where test stands; or a word with a $ or a backtick
+# where go stands, then the same -C, then test. The line's words cannot be told apart, so a head
+# is read anywhere on it.
+_CHDIR_TEXT = r"(?:\s+--?C(?:=\S*|\s+\S+))?"
+UNSPLIT_GO_TEST = re.compile(
+    rf"(?:(?<![^\s;&|(`])(?:\S*/)?go{_CHDIR_TEXT}\s+(?:test\b|[\"']?[$`])|\S*[$`]\S*{_CHDIR_TEXT}\s+test\b)")
 
 
 class Token(NamedTuple):
@@ -423,16 +430,16 @@ def go_test_commands(script: str) -> list[GoTest]:
     """Each `go test` command of a run: script, as a GoTest, read over command_lines: one
     go_test_head reads at a go, and read_arguments to the end of the command. Its refusal is XARGS
     for one that xargs runs, naming that xargs: the word, named xargs, of the simple command that
-    holds the go, before it, which puts words of its input after
-    the command's own, whatever they are, a -v among them, and no reading of the line sees them;
-    else UNREAD for one whose head or arguments hold what this check could not read past, naming
-    it; and UNSPLIT for a line that holds `go test` (RACE_TEST's spelling of one, -race or not) and
-    that shell_tokens cannot split."""
+    holds the go, before it, which puts words of its input after the command's own, whatever they
+    are, a -v among them, and no reading of the line sees them; else UNREAD for one whose head or
+    arguments hold what this check could not read past, naming it; and UNSPLIT for a line that
+    shell_tokens cannot split and that holds a go test head in any form go_test_head reads
+    (UNSPLIT_GO_TEST)."""
     commands = []
     for line in command_lines(script):
         tokens = shell_tokens(line)
         if tokens is None:
-            if RACE_TEST.search(line):
+            if UNSPLIT_GO_TEST.search(line):
                 commands.append(GoTest(line, [], Refusal(Reason.UNSPLIT, "")))
             continue
         # A token that a go test command read is no start of another: the -C directory of

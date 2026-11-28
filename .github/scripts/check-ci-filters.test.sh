@@ -6305,12 +6305,21 @@ run_check "$root"
 check "fails with go test -json -run -args -v, whose -args is -run's value" "$(contains "$out" "which passes \`-v\`")"
 replace "$root/.github/workflows/results.yaml" "-run -args -v" "$run_flag"
 # A quote that does not close leaves a line no reader can split into words: the rule cannot read
-# its flags, so it refuses the line.
+# its flags, so it refuses the line, in each spelling of go, its -C and test that the rule reads on
+# a line it can split. A line it cannot split that holds no go test passes.
 replace "$root/.github/workflows/results.yaml" "-run '^(TestA|TestB)\$' ./mod/..." "-run '^(TestA|TestB)\$ ./mod/..."
-run_check "$root"
-check "fails with a go test whose quote does not close, which it cannot split into words" \
-  "$(contains "$out" "::error file=.github/workflows/results.yaml::.*, which this check cannot split into words, so it cannot read whether its go test passes -v")"
+for spelling in 'go test' 'go -C=mod test' 'go --C mod test' 'go --C=mod test' '"$GO" test' '$GO -C mod test' 'go "$verb"'; do
+  replace "$root/.github/workflows/results.yaml" "go test -json -count=1" "$spelling -json -count=1"
+  run_check "$root"
+  check "fails with $spelling -json and a quote that does not close, which it cannot split into words" \
+    "$(contains "$out" "::error file=.github/workflows/results.yaml::.*, which this check cannot split into words, so it cannot read whether its go test passes -v")"
+  replace "$root/.github/workflows/results.yaml" "$spelling -json -count=1" "go test -json -count=1"
+done
 replace "$root/.github/workflows/results.yaml" "-run '^(TestA|TestB)\$ ./mod/..." "-run '^(TestA|TestB)\$' ./mod/..."
+replace "$root/.github/workflows/results.yaml" "          set -o pipefail" $'          set -o pipefail\n          echo \'the tests run'
+run_check "$root"
+check "passes with a line it cannot split that holds no go test" "$(is "$status" 0)"
+replace "$root/.github/workflows/results.yaml" $'          set -o pipefail\n          echo \'the tests run' "          set -o pipefail"
 # A job that asks for no verbose output passes: go's own -test.v=test2json, which -json passes
 # itself, before -args and after it; flags of the test's own after -args, a -v among them, as the
 # log level of glog and klog; grep's -v after a pipe; and the -v of another go command.
