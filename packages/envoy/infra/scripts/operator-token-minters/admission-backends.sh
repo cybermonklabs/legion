@@ -10,6 +10,35 @@
 # GUARDED_NS_JSON: the guarded pairs' namespaces, each once, as a JSON array, made by a run's first
 # admission_power (the pairs stay as the run began), from a here-string with no printf process.
 GUARDED_NS_JSON=""
+# webhook_url STEP ID URL: the webhook ID, which can match a guarded namespace or a cluster-scoped
+# object (webhook-backends.jq), calls URL outside the cluster: UNKNOWN on STEP.
+webhook_url() {
+  unknown "$1" "the webhook $2 can match a guarded namespace or a cluster-scoped object and calls $3, outside the cluster, whose holders this check cannot read"
+}
+# webhook_service KUBECONFIG STEP ID NAMESPACE NAME: the Service NAMESPACE/NAME the webhook ID, which
+# can match a guarded namespace or a cluster-scoped object, calls, read from the cluster. An
+# ExternalName Service, or one with no selector, whose endpoints are whatever someone wrote, can
+# route admission calls outside what this check reads: UNKNOWN on STEP, as is one it cannot read.
+webhook_service() {
+  local why
+  if ! kubectl --kubeconfig "$1" get service -n "$4" "$5" -o json >"$WORK/service.json" 2>"$WORK/service.err"; then
+    unknown "$2" "the webhook $3 calls the Service $4/$5, which could not be read (it needs get on services there, container.services.get on GKE): $(first_line "$WORK/service.err")"
+    return 0
+  fi
+  if ! is_object "$WORK/service.json" "$WORK/service.err"; then
+    unknown "$2" "the webhook $3 calls the Service $4/$5, whose answer is not one JSON object ($(first_line "$WORK/service.err")), so where it sends admission calls is not read"
+    return 0
+  fi
+  # is_object passed, so jq fails here on a Service whose .spec, .spec.type or .spec.selector is
+  # of a type it cannot read ({"spec": {"selector": true}}: "true has no length").
+  if ! why="$(jq -r 'if .spec.type == "ExternalName" then "is of type ExternalName (\(.spec.externalName // "")), so admission calls leave the cluster"
+    elif ((.spec.selector // {}) | length) == 0 then "has no selector, so its endpoints can point anywhere, inside the cluster or out"
+    else "" end' "$WORK/service.json" 2>"$WORK/service.err")"; then
+    unknown "$2" "the webhook $3 calls the Service $4/$5, whose spec could not be read ($(first_line "$WORK/service.err")), so where it sends admission calls is not read"
+    return 0
+  fi
+  [ -z "$why" ] || unknown "$2" "the webhook $3 calls the Service $4/$5, which $why, whose holders this check cannot read"
+}
 # admission_power KUBECONFIG STEP [operator]: sets POWER_RIGHTS, the JSON array, as rights_json writes
 # rights, of the writes that give admission power beside the admission objects' own on the cluster,
 # and prints UNKNOWN on STEP for what it cannot read. Each list it reads (the webhook configurations,
@@ -41,7 +70,7 @@ GUARDED_NS_JSON=""
 #   - Backup for GKE (a CRD of gkebackup.gke.io): a restore, chosen in Google Cloud by a holder of
 #     its restore rights, recreates a backup's workloads and RBAC in the cluster, so it is UNKNOWN.
 admission_power() {
-  local kube="$1" step="$2" guarded id url policies allowlist sns sname why engines
+  local kube="$1" step="$2" guarded id url urls policies allowlist sns sname engines
   POWER_RIGHTS='[]'
   # WEBHOOK_SERVICES: the Service of every webhook of the cluster's configurations ({id, ns, name}),
   # whatever the webhook's selectors or rules (webhook-backends.jq's `backends`, built by the walk
@@ -52,7 +81,9 @@ admission_power() {
   WEBHOOK_SERVICES=""
   if [ -z "$GUARDED_NS_JSON" ]; then
     printf -v guarded '%s\n' "${GUARDED[@]%%/*}"
-    GUARDED_NS_JSON="$(jq -R -s -c 'split("\n") | map(select(length > 0)) | unique' <<<"${guarded%$'\n'}")"
+    # jq writes its one line to a file the shell reads, so no subshell starts.
+    jq -R -s -c 'split("\n") | map(select(length > 0)) | unique' <<<"${guarded%$'\n'}" >"$WORK/guarded-namespaces.json"
+    IFS= read -r GUARDED_NS_JSON <"$WORK/guarded-namespaces.json" || true
   fi
   guarded="$GUARDED_NS_JSON"
   # The cluster-scoped resources, so a webhook rule naming a resource that is namespaced in one group
@@ -66,45 +97,48 @@ admission_power() {
     ! jq -c -L "$LIB" --argjson guarded "$guarded" --argjson table "$TABLE_JSON" --rawfile names "$WORK/api-resources" \
       --rawfile cluster_names "$WORK/cluster-resources" -f "$LIB/webhook-backends.jq" "$WORK/webhooks.json" >"$WORK/webhooks.out" 2>"$WORK/webhooks.err"; then
     unknown "$step" "the API server's list of webhook configurations could not be read, so no webhook's backend is reviewed: $(first_line "$WORK/webhooks.err")"
+  elif jq -n -r '[inputs] | if length == 1 then .[0] else error("not one value") end
+    | (.rights | tojson), (.backends | tojson), (.urls | length), (.urls[] | [.id, .url] | @tsv),
+      (.services | unique_by([.ns, .name])[] | [.id, .ns, .name] | @tsv)' "$WORK/webhooks.out" >"$WORK/webhooks.rec" 2>/dev/null; then
+    # One jq read webhook-backends.jq's one object: its rights and its backends a line each, how many
+    # URL records follow, those records, and then the Services' records, each line as the jq of each
+    # part below prints it.
+    {
+      IFS= read -r -u 7 POWER_RIGHTS
+      IFS= read -r -u 7 WEBHOOK_SERVICES
+      read -r -u 7 urls
+      for ((; urls > 0; urls--)); do
+        IFS=$'\t' read -r -u 7 id url
+        webhook_url "$step" "$id" "$url"
+      done
+      while IFS=$'\t' read -r -u 7 id sns sname; do webhook_service "$kube" "$step" "$id" "$sns" "$sname"; done
+    } 7<"$WORK/webhooks.rec"
   else
+    # An output that is not one object that one jq can read so: each part by a jq of its own, which
+    # prints each error, and reads what it can, as it would alone.
     POWER_RIGHTS="$(jq -c .rights "$WORK/webhooks.out")"
     WEBHOOK_SERVICES="$(jq -c .backends "$WORK/webhooks.out")"
     while IFS=$'\t' read -r id url; do
-      unknown "$step" "the webhook $id can match a guarded namespace or a cluster-scoped object and calls $url, outside the cluster, whose holders this check cannot read"
+      webhook_url "$step" "$id" "$url"
     done < <(jq -r '.urls[] | [.id, .url] | @tsv' "$WORK/webhooks.out")
-    # The Service each such webhook calls: an ExternalName, or one with no selector, whose endpoints
-    # are whatever someone wrote, can route admission calls outside what this check reads.
     while IFS=$'\t' read -r -u 7 id sns sname; do
-      if ! kubectl --kubeconfig "$kube" get service -n "$sns" "$sname" -o json >"$WORK/service.json" 2>"$WORK/service.err"; then
-        unknown "$step" "the webhook $id calls the Service $sns/$sname, which could not be read (it needs get on services there, container.services.get on GKE): $(first_line "$WORK/service.err")"
-        continue
-      fi
-      if ! is_object "$WORK/service.json" "$WORK/service.err"; then
-        unknown "$step" "the webhook $id calls the Service $sns/$sname, whose answer is not one JSON object ($(first_line "$WORK/service.err")), so where it sends admission calls is not read"
-        continue
-      fi
-      # is_object passed, so jq fails here on a Service whose .spec, .spec.type or .spec.selector is
-      # of a type it cannot read ({"spec": {"selector": true}}: "true has no length").
-      if ! why="$(jq -r 'if .spec.type == "ExternalName" then "is of type ExternalName (\(.spec.externalName // "")), so admission calls leave the cluster"
-        elif ((.spec.selector // {}) | length) == 0 then "has no selector, so its endpoints can point anywhere, inside the cluster or out"
-        else "" end' "$WORK/service.json" 2>"$WORK/service.err")"; then
-        unknown "$step" "the webhook $id calls the Service $sns/$sname, whose spec could not be read ($(first_line "$WORK/service.err")), so where it sends admission calls is not read"
-        continue
-      fi
-      [ -z "$why" ] || unknown "$step" "the webhook $id calls the Service $sns/$sname, which $why, whose holders this check cannot read"
+      webhook_service "$kube" "$step" "$id" "$sns" "$sname"
     done 7< <(jq -r '.services | unique_by([.ns, .name])[] | [.id, .ns, .name] | @tsv' "$WORK/webhooks.out")
   fi
   if ! kubectl --kubeconfig "$kube" get customresourcedefinitions -o json >"$WORK/crds.json" 2>"$WORK/crds.err"; then
     unknown "$step" "the API server refused the list of custom resource definitions (it needs list on customresourcedefinitions, container.customResourceDefinitions.list on GKE), so a policy engine's cluster-scoped resources are not reviewed: $(first_line "$WORK/crds.err")"
-  elif ! is_list "$WORK/crds.json" "$WORK/crds.err" || ! engines="$(jq -c '
+  elif ! is_list "$WORK/crds.json" "$WORK/crds.err" || ! jq -c '
       def engine: . as $g | any("kyverno.io", "gatekeeper.sh", "kubewarden.io"; . as $e | $g == $e or ($g | endswith("." + $e)))
         or test("polic(y|ies)"; "i");
       [.items[] | select(.spec.scope == "Cluster") | .spec.group as $g | select($g | engine)
       | .spec.names.plural as $p | ("create", "update", "patch")
       | {verb: ., group: $g, resource: $p, sub: "", ns: "", name: "", label: "\(.) \($p).\($g) cluster-wide, a policy engine'"'"'s resource"}
-      | . + {key: ([.verb, .group, .resource, .sub, .ns, .name] | join("|"))}]' "$WORK/crds.json" 2>"$WORK/crds.err")"; then
+      | . + {key: ([.verb, .group, .resource, .sub, .ns, .name] | join("|"))}]' "$WORK/crds.json" >"$WORK/engines.json" 2>"$WORK/crds.err"; then
     unknown "$step" "the API server's list of custom resource definitions could not be read, so a policy engine's cluster-scoped resources are not reviewed: $(first_line "$WORK/crds.err")"
   else
+    # jq wrote one line, the one array its one input (is_list) makes; the shell reads it, so the
+    # build starts no subshell.
+    IFS= read -r engines <"$WORK/engines.json" || true
     join_rights POWER_RIGHTS "$POWER_RIGHTS" "$engines"
     ! jq -e 'any(.items[]; .spec.group == "gkebackup.gke.io")' "$WORK/crds.json" >/dev/null ||
       unknown "$step" "Backup for GKE is installed (the gkebackup.gke.io API), so a restore can recreate a backup's workloads and RBAC here, chosen in Google Cloud by a holder of its restore rights, which this check does not read"

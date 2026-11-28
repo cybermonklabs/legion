@@ -36,14 +36,14 @@ else
     # naming them, unless a render is not JSON, which the read below names.
     fence_declared
     code_binding='[]' binding_built=true
-    if built="$(renders_jq "$WORK/code-binding.err" -n -c -L "$LIB" -f "$LIB/binding-rights.jq")" && is_rights "$built"; then
+    if renders_jq "$WORK/code-binding.err" -n -c -L "$LIB" -f "$LIB/binding-rights.jq" >"$WORK/code-binding.json" &&
+      read_rights "$WORK/code-binding.json" built; then
       code_binding="$built"
     else
       binding_built=false
     fi
     rights_db
-    join_rights code_rights "$RIGHTS_DB" "$GUARD_RIGHTS" "$ADMISSION_CODE_RIGHTS" "$code_binding"
-    [ -z "$FENCE_DECLARED" ] || join_rights code_rights "$code_rights" "$FENCE_WRITE_RIGHTS"
+    join_rights code_rights "$RIGHTS_DB" "$GUARD_RIGHTS" "$ADMISSION_CODE_RIGHTS" "$code_binding" ${FENCE_DECLARED:+"$FENCE_WRITE_RIGHTS"}
     csr_reset
     # jq reads the renders from its stdin, so an error it prints names no file, and the rights from a
     # file, never its command line.

@@ -72,15 +72,23 @@ unchanged() { [ "${#FINDINGS[@]}" -eq "$MARK_F" ] && [ "${#UNKNOWNS[@]}" -eq "$M
 have() { command -v "$1" >/dev/null; }
 # sort_keys NAME: sets SORTED_KEYS to the associative array NAME's keys, a line each, in the order
 # `printf '%s\n' "${!NAME[@]}" | sort` prints them, less its last line break. None or one key needs
-# no order, so only two or more start sort, which reads them from a here-string, never a pipe.
+# no order, so only two or more start sort, which reads them from a here-string, never a pipe, and
+# writes them to a file the shell reads, with no subshell: mapfile reads its lines (in blocks, as
+# read -d '' would not), and the line breaks they end with are dropped, as $( ... ) drops them. The
+# file is named by the shell's own pid before sort starts: a redirection is expanded in the child,
+# whose $BASHPID is sort's.
 sort_keys() {
   local -n sort_keys_of="$1"
+  local sort_keys_file="$WORK/sorted-keys.$BASHPID" sort_keys_lines
   case "${#sort_keys_of[@]}" in
     0) SORTED_KEYS="" ;;
     1) SORTED_KEYS="${!sort_keys_of[*]}" ;;
     *)
       printf -v SORTED_KEYS '%s\n' "${!sort_keys_of[@]}"
-      SORTED_KEYS="$(sort <<<"${SORTED_KEYS%$'\n'}")"
+      sort <<<"${SORTED_KEYS%$'\n'}" >"$sort_keys_file"
+      mapfile -t sort_keys_lines <"$sort_keys_file"
+      printf -v SORTED_KEYS '%s\n' "${sort_keys_lines[@]}"
+      SORTED_KEYS="${SORTED_KEYS%"${SORTED_KEYS##*[!$'\n']}"}"
       ;;
   esac
 }

@@ -463,8 +463,8 @@ custom_rights() {
     CUSTOM_ERROR="the API server's discovery of namespaced resources could not be read whole, so create, update and patch of a custom resource it leaves out are not reviewed: $(first_line "$WORK/api-resources.err")"
   fi
   CUSTOM_RIGHTS='[]'
-  if built="$(jq -R -s -c -L "$LIB" --rawfile names "$WORK/api-resources" --arg style "$2" \
-    -f "$LIB/custom-rights.jq" <<<"$GUARDED_LINES" 2>"$WORK/custom-rights.err")" && is_rights "$built"; then
+  if jq -R -s -c -L "$LIB" --rawfile names "$WORK/api-resources" --arg style "$2" -f "$LIB/custom-rights.jq" \
+    <<<"$GUARDED_LINES" >"$WORK/custom-rights.json" 2>"$WORK/custom-rights.err" && read_rights "$WORK/custom-rights.json" built; then
     CUSTOM_RIGHTS="$built"
   else
     CUSTOM_ERROR="${CUSTOM_ERROR:+$CUSTOM_ERROR; and }the rights on the custom resources could not be built, so none is reviewed: $(first_line "$WORK/custom-rights.err")"
@@ -497,12 +497,12 @@ admission_rights() {
   fi
   ADMISSION_RIGHTS='[]'
   printf -v always '%s.admissionregistration.k8s.io\n' "${ADMISSION_ALWAYS[@]}"
-  if built="$(jq -n -c --rawfile discovery "$WORK/admission-resources" --arg always "$always" '$discovery + $always
+  if jq -n -c --rawfile discovery "$WORK/admission-resources" --arg always "$always" '$discovery + $always
     | [split("\n")[] | select(endswith(".admissionregistration.k8s.io")) | rtrimstr(".admissionregistration.k8s.io")] | unique
     | [.[] as $res | ("create", "update", "patch")
        | {verb: ., group: "admissionregistration.k8s.io", resource: $res, sub: "", ns: "", name: "",
           label: "\(.) \($res).admissionregistration.k8s.io cluster-wide"}
-       | . + {key: ([.verb, .group, .resource, .sub, .ns, .name] | join("|"))}]' 2>"$WORK/admission-rights.err")" && is_rights "$built"; then
+       | . + {key: ([.verb, .group, .resource, .sub, .ns, .name] | join("|"))}]' >"$WORK/admission-rights.json" 2>"$WORK/admission-rights.err" && read_rights "$WORK/admission-rights.json" built; then
     ADMISSION_RIGHTS="$built"
   else
     ADMISSION_ERROR="${ADMISSION_ERROR:+$ADMISSION_ERROR; and }the rights on the admission resources could not be built, so none is reviewed: $(first_line "$WORK/admission-rights.err")"
@@ -553,11 +553,11 @@ live_named() {
   fi
   # One jq reads both witnesses (#5685): "true true" when the list holds both. Each reads false
   # where jq cannot read an item, as each read alone did, and a jq that fails reads neither.
-  witnesses="$(jq -r '[(try any(.items[]; .kind == "ClusterRole" and .metadata.name == "cluster-admin"
+  jq -r '[(try any(.items[]; .kind == "ClusterRole" and .metadata.name == "cluster-admin"
       and .metadata.labels["kubernetes.io/bootstrapping"] == "rbac-defaults") catch false),
     (try any(.items[]; .kind == "Role" and .metadata.namespace == "kube-system" and .metadata.name == "extension-apiserver-authentication-reader"
-      and .metadata.labels["kubernetes.io/bootstrapping"] == "rbac-defaults") catch false)] | map(tostring) | join(" ")' "$WORK/roles.json" 2>/dev/null)" ||
-    witnesses=""
+      and .metadata.labels["kubernetes.io/bootstrapping"] == "rbac-defaults") catch false)] | map(tostring) | join(" ")' "$WORK/roles.json" >"$WORK/witnesses" 2>/dev/null &&
+    IFS= read -r witnesses <"$WORK/witnesses" || witnesses=""
   if [ "${witnesses% *}" != true ]; then
     unknown "$2" "the API server's list of roles holds no bootstrap ClusterRole cluster-admin (labelled kubernetes.io/bootstrapping=rbac-defaults), which every cluster has, so it is not whole and a right a role limits by name is not read"
     return 0
@@ -674,20 +674,20 @@ bound_subjects() {
 # system namespaces, a bound one too (a system namespace's ServiceAccounts are seeds, reviewed with
 # that group). A binding to one reaches every member Kubernetes gives it, whatever Google Groups for
 # RBAC says. Sets GROUPS_ADDED. One awk reads the principals once for the groups they lack, which
-# sort -u puts in the order they are added.
+# sort -u writes, in the order they are added, to a file the loop reads, so no subshell starts.
 namespace_groups() {
   local group
   GROUPS_ADDED=0
-  while IFS= read -r group; do
-    printf 'group:%s\x1f\x1f%s\n' "$group" "$group" >>"$WORK/principals.rec"
-    GROUPS_ADDED=$((GROUPS_ADDED + 1))
-  done < <(awk -F"$US" '
-      { have[$1] = 1 }
+  awk -F"$US" '{ have[$1] = 1 }
       match($1, /^system:serviceaccount:[^:]*:/) { want["system:serviceaccounts:" substr($1, 23, RLENGTH - 23)] = 1 }
       END {
         want["system:authenticated"] = 1; want["system:serviceaccounts"] = 1
         for (group in want) if (!(("group:" group) in have)) print group
-      }' "$WORK/principals.rec" | sort -u)
+      }' "$WORK/principals.rec" | sort -u >"$WORK/namespace-groups" || true
+  while IFS= read -r group; do
+    printf 'group:%s\x1f\x1f%s\n' "$group" "$group" >>"$WORK/principals.rec"
+    GROUPS_ADDED=$((GROUPS_ADDED + 1))
+  done <"$WORK/namespace-groups"
 }
 # masters_bindings STEP SUFFIX RESOURCE: every binding of $WORK/bindings.json that names the group
 # system:masters is a finding, but the bootstrap cluster-admin ClusterRoleBinding (matched by its
@@ -772,7 +772,7 @@ binding_rights() {
   local built
   BINDING_RIGHTS='[]' BINDING_ERROR=""
   [ "$BINDINGS_OK" = true ] || return 0
-  if built="$(jq -n -c -L "$LIB" -f "$LIB/binding-rights.jq" "$WORK/bindings.json" 2>"$WORK/binding-rights.err")" && is_rights "$built"; then
+  if jq -n -c -L "$LIB" -f "$LIB/binding-rights.jq" "$WORK/bindings.json" >"$WORK/binding-rights.json" 2>"$WORK/binding-rights.err" && read_rights "$WORK/binding-rights.json" built; then
     BINDING_RIGHTS="$built"
   else
     BINDING_ERROR="the rights of the namespaces that hold a RoleBinding could not be built, so none is reviewed or read from the cluster's roles: $(first_line "$WORK/binding-rights.err")"
@@ -810,11 +810,11 @@ shape_error() {
 # which makes a join that refused again through it, two arrays at a time, so each refusal prints as
 # nested joins of two print it. One jq both judges and joins them, each read from a file in $WORK
 # named by the shell's own pid (#5685), so two concurrent joins never share one; never on its
-# command line. It refuses anything but two JSON arrays (rec.jq's is_one_array, the rule is_rights
-# holds), an empty argument or one that is not JSON included, printing why and returning 1; or it
-# prints jq's own error and returns its status. custom_rights, admission_rights and binding_rights
-# check what they build with is_rights too, so a failed build reads as their own UNKNOWN, naming
-# those rights, rather than stopping the run.
+# command line. It refuses anything but two JSON arrays (rec.jq's is_one_array, the rule read_rights
+# holds jq -c's output to), an empty argument or one that is not JSON included, printing why and
+# returning 1; or it prints jq's own error and returns its status. custom_rights, admission_rights
+# and binding_rights hold what they build to one array with read_rights, so a failed build reads as
+# their own UNKNOWN, naming those rights, rather than stopping the run.
 with_rights() {
   local rights="$WORK/with-rights.$BASHPID.rights" more="$WORK/with-rights.$BASHPID.more" status=0
   printf '%s' "$1" >"$rights"

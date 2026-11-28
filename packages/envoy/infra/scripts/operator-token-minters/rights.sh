@@ -208,39 +208,50 @@ granting_role() {
 # rights_json [db]: the rights as a JSON array of {verb, group, resource, sub, ns, name, key,
 # label}, each right of the table for each guarded pair, each once, with `db` the hold writers' get
 # on --db-secret too. key is how a review's answer, which echoes its attributes, finds its right.
+# The shell builds the lines, and jq reads them from a here-string, whose closing line break is one
+# more empty line, which the program drops as it drops each, so no process but jq starts.
 rights_json() {
-  local verb group resource sub scope ns name pair
-  {
-    for pair in "${GUARDED[@]}"; do
-      while read -r verb group resource sub scope; do
-        [ -n "$verb" ] || continue
-        [ "$group" != - ] || group=""
-        [ "$sub" != - ] || sub=""
-        ns="${pair%%/*}" name=""
-        case "$scope" in cluster) ns="" ;; named) name="${pair#*/}" ;; esac
-        printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$verb" "$group" "$resource" "$sub" "$ns" "$name"
-      done <<<"$RIGHTS_TABLE"
-    done
-    if [ "${1:-}" = db ] && [ -n "$DB_SECRET" ]; then
-      printf 'get\t\tsecrets\t\t%s\t%s\n' "${DB_SECRET%%/*}" "${DB_SECRET#*/}"
-    fi
-  } | jq -R -s -c '[split("\n")[] | select(length > 0) | split("\t")
+  local verb group resource sub scope ns name pair line lines=""
+  for pair in "${GUARDED[@]}"; do
+    while read -r verb group resource sub scope; do
+      [ -n "$verb" ] || continue
+      [ "$group" != - ] || group=""
+      [ "$sub" != - ] || sub=""
+      ns="${pair%%/*}" name=""
+      case "$scope" in cluster) ns="" ;; named) name="${pair#*/}" ;; esac
+      printf -v line '%s\t%s\t%s\t%s\t%s\t%s\n' "$verb" "$group" "$resource" "$sub" "$ns" "$name"
+      lines+="$line"
+    done <<<"$RIGHTS_TABLE"
+  done
+  if [ "${1:-}" = db ] && [ -n "$DB_SECRET" ]; then
+    printf -v line 'get\t\tsecrets\t\t%s\t%s\n' "${DB_SECRET%%/*}" "${DB_SECRET#*/}"
+    lines+="$line"
+  fi
+  jq -R -s -c '[split("\n")[] | select(length > 0) | split("\t")
       | {verb: .[0], group: .[1], resource: .[2], sub: .[3], ns: .[4], name: .[5]}
       | . + {key: ([.verb, .group, .resource, .sub, .ns, .name] | join("|")),
              label: ("\(.verb) \(.resource)\(if .sub != "" then "/" + .sub else "" end)\(if .group != "" then "." + .group else "" end)"
                      + (if .name != "" then " " + .name else "" end) + (if .ns != "" then " in " + .ns else " cluster-wide" end))}]
-    | reduce .[] as $r ([]; if any(.[]; .key == $r.key) then . else . + [$r] end)'
+    | reduce .[] as $r ([]; if any(.[]; .key == $r.key) then . else . + [$r] end)' <<<"$lines"
 }
 # rights_db: sets RIGHTS_DB to rights_json db, made once a run: the code step and the RBAC step both
-# join it, and the table, the pairs and --db-secret it reads stay as the run began.
+# join it, and the table, the pairs and --db-secret it reads stay as the run began. rights_json
+# writes its one line to a file the shell reads, so no subshell starts.
 RIGHTS_DB=""
-rights_db() { [ -n "$RIGHTS_DB" ] || RIGHTS_DB="$(rights_json db)" || true; }
-# is_rights VALUE: whether VALUE is exactly one JSON array, as rights_json writes rights, by rec.jq's
-# is_one_array (through one_array), the one place that rule is written. An empty VALUE, which a jq
-# program that failed or printed nothing leaves, is none, so a step never reads it as no rights. jq
-# reads VALUE from a here-string, whose closing line break is JSON's whitespace, so no process but
-# jq starts.
-is_rights() { jq -s -L "$LIB" 'include "rec"; one_array(.; "rights") | empty' >/dev/null 2>&1 <<<"$1"; }
+rights_db() { [ -n "$RIGHTS_DB" ] || { rights_json db >"$WORK/rights-db.json" && IFS= read -r RIGHTS_DB <"$WORK/rights-db.json"; } || true; }
+# read_rights FILE NAME: whether FILE, what one `jq -c` printed, is exactly one JSON array, as
+# rights_json writes rights, the rule rec.jq's is_one_array holds a --slurpfile value to; when it
+# is, sets NAME to it. jq -c prints each value whole on a line of its own (compact JSON writes a
+# line break in a string as \n), so that is one line that starts with `[`, which the shell reads
+# with no process. An empty FILE, which a jq program that printed nothing leaves, holds none, so a
+# step never reads it as no rights. A builder writes its jq's output to FILE rather than through
+# $( ... ), whose subshell would be one more process.
+read_rights() {
+  local rr_lines
+  mapfile -t rr_lines <"$1"
+  [ "${#rr_lines[@]}" -eq 1 ] && [[ "${rr_lines[0]}" == "["* ]] || return 1
+  printf -v "$2" '%s' "${rr_lines[0]}"
+}
 # join_rights NAME RIGHTS MORE...: sets NAME to RIGHTS and each MORE joined left to right, JSON
 # arrays of rights, each right once by its key; where two hold one, the earlier's label stays, as
 # with_rights (reviews.sh) joins two. One jq judges and joins them all, each read from a file in
@@ -280,15 +291,25 @@ join_rights() {
 # a namespace to become a ServiceAccount of it that follow_becomes asks; `named` rows name the
 # ServiceAccount. A patch or update of a Role is left out: RBAC lets one who writes a role add only
 # rules it already holds unless it may escalate (asked beside it), so a write of a role alone is no
-# way to become anyone, and a chain through one would be a false finding.
-TABLE_JSON="$(while read -r verb group resource sub scope; do
-  [ -n "$verb" ] && [ "$scope" != cluster ] || continue
-  case "$verb $resource" in "patch roles" | "update roles") continue ;; esac
-  [ "$group" != - ] || group=""
-  [ "$sub" != - ] || sub=""
-  printf '%s\t%s\t%s\t%s\t%s\n' "$verb" "$group" "$resource" "$sub" "$scope"
-done <<<"$RIGHTS_TABLE" | jq -R -s -c '[split("\n")[] | select(length > 0) | split("\t")
-  | {verb: .[0], group: .[1], resource: .[2], sub: .[3], named: (.[4] == "named")}]')"
+# way to become anyone, and a chain through one would be a false finding. table_json sets it once:
+# the shell builds the rows' lines, and jq, reading them from a here-string (its closing line break
+# one more empty line, which the program drops), writes its one line to a file the shell reads, so
+# no process but jq starts.
+table_json() {
+  local verb group resource sub scope line lines=""
+  while read -r verb group resource sub scope; do
+    [ -n "$verb" ] && [ "$scope" != cluster ] || continue
+    case "$verb $resource" in "patch roles" | "update roles") continue ;; esac
+    [ "$group" != - ] || group=""
+    [ "$sub" != - ] || sub=""
+    printf -v line '%s\t%s\t%s\t%s\t%s\n' "$verb" "$group" "$resource" "$sub" "$scope"
+    lines+="$line"
+  done <<<"$RIGHTS_TABLE"
+  jq -R -s -c '[split("\n")[] | select(length > 0) | split("\t")
+    | {verb: .[0], group: .[1], resource: .[2], sub: .[3], named: (.[4] == "named")}]' <<<"$lines" >"$WORK/table.json"
+  IFS= read -r TABLE_JSON <"$WORK/table.json" || true
+}
+table_json
 # GUARD_RIGHTS: the rights no principal the Workload Identity step reviews may hold on a cluster of
 # the pool, as rights_json writes rights: create namespaces cluster-wide, and for each guarded
 # pair's namespace, create serviceaccounts and create pods there. A pod in the namespace runs as
@@ -303,9 +324,10 @@ done <<<"$RIGHTS_TABLE" | jq -R -s -c '[split("\n")[] | select(length > 0) | spl
 # a binding or a role in each other namespace that holds a RoleBinding are binding_rights'.
 # GUARDED_LINES: the guarded pairs a line, as `printf '%s\n' "${GUARDED[@]}"` prints them less the
 # last line break, which a here-string adds back: a jq reads them on its stdin with no printf
-# process.
+# process. guard-rights.jq writes its one line to a file the shell reads, so no subshell starts.
 printf -v GUARDED_LINES '%s\n' "${GUARDED[@]}"
 GUARDED_LINES="${GUARDED_LINES%$'\n'}"
-GUARD_RIGHTS="$(jq -R -s -c --argjson csr "$CSR_RIGHTS" -f "$LIB/guard-rights.jq" <<<"$GUARDED_LINES")"
-GUARDED_TEXT="$(printf '%s, ' "${GUARDED[@]}")"
+jq -R -s -c --argjson csr "$CSR_RIGHTS" -f "$LIB/guard-rights.jq" <<<"$GUARDED_LINES" >"$WORK/guard-rights.json"
+IFS= read -r GUARD_RIGHTS <"$WORK/guard-rights.json" || true
+printf -v GUARDED_TEXT '%s, ' "${GUARDED[@]}"
 GUARDED_TEXT="${GUARDED_TEXT%, }"

@@ -22,17 +22,16 @@ else
   mark
   # Every guarded pair's rights and the other clusters' guard rights, each right once: where both
   # list one, the full list's label stays; and the custom resources' and the admission resources'
-  # rights, from this cluster's discovery.
+  # rights, from this cluster's discovery. They are joined once, after admission_power: no value
+  # before POWER_RIGHTS can be refused (each is built by this check, its builders holding it to one
+  # array), and nothing between reads them.
   rights_db
-  join_rights rights "$RIGHTS_DB" "$GUARD_RIGHTS"
   custom_rights "$KUBE" plain || unknown "$step" "$CUSTOM_ERROR"
-  join_rights rights "$rights" "$CUSTOM_RIGHTS"
   admission_rights "$KUBE" || unknown "$step" "$ADMISSION_ERROR"
-  join_rights rights "$rights" "$ADMISSION_RIGHTS"
   # Admission power outside the admission objects: webhook backends, policy engines' resources and
   # admission policies' parameters (admission-backends.sh).
   admission_power "$KUBE" "$step" operator
-  join_rights rights "$rights" "$POWER_RIGHTS"
+  join_rights rights "$RIGHTS_DB" "$GUARD_RIGHTS" "$CUSTOM_RIGHTS" "$ADMISSION_RIGHTS" "$POWER_RIGHTS"
   # Each token Secret of a guarded namespace, by name: a review that names no Secret is refused for
   # a get limited to the name, and a Secret of type kubernetes.io/service-account-token holds its
   # ServiceAccount's token. Those a guarded pair's ServiceAccount lists (its `secrets`), and every
@@ -63,9 +62,14 @@ else
   : >"$WORK/token-secrets.tsv"
   jq -r '.items[] | select(("\(.metadata.namespace)/\(.metadata.name)") as $p | any($ARGS.positional[]; . == $p))
     | .metadata.namespace as $ns | (.secrets // [])[] | [$ns, .name] | @tsv' "$WORK/serviceaccounts.json" --args "${GUARDED[@]}" >>"$WORK/token-secrets.tsv"
-  # The guarded namespaces, each once in sort's order; sort reads them from a here-string.
+  # The guarded namespaces, each once in sort's order; sort reads them from a here-string and writes
+  # them to a file the shell reads whole, so no subshell starts, and the loop splits them as it
+  # split sort's output.
   printf -v guarded_namespaces '%s\n' "${GUARDED[@]%%/*}"
-  for guarded_ns in $(sort -u <<<"${guarded_namespaces%$'\n'}"); do
+  sort -u <<<"${guarded_namespaces%$'\n'}" >"$WORK/guarded-namespaces.txt"
+  IFS= read -r -d '' guarded_namespaces <"$WORK/guarded-namespaces.txt" || true
+  # shellcheck disable=SC2086 # split on purpose, as the words of $(sort -u ...) were
+  for guarded_ns in $guarded_namespaces; do
     if ! kubectl --kubeconfig "$KUBE" get secrets -n "$guarded_ns" --field-selector type=kubernetes.io/service-account-token \
       --server-print=true >"$WORK/token-secret-rows.txt" 2>"$WORK/token-secrets.err"; then
       unknown "$step" "the API server refused the list of token Secrets in $guarded_ns (it needs list on secrets there, container.secrets.list on GKE), so a token Secret no ServiceAccount lists is not asked by name: $(first_line "$WORK/token-secrets.err")"
@@ -81,15 +85,15 @@ else
       done <"$WORK/token-secret-names.txt"
     fi
   done
-  join_rights rights "$rights" "$(jq -R -s -c '[[split("\n")[] | select(length > 0) | split("\t") | {ns: .[0], n: .[1]}] | unique[]
+  token_rights="$(jq -R -s -c '[[split("\n")[] | select(length > 0) | split("\t") | {ns: .[0], n: .[1]}] | unique[]
       | {verb: "get", group: "", resource: "secrets", sub: "", ns: .ns, name: .n, label: "get secrets \(.n) in \(.ns)"}
       | . + {key: ([.verb, .group, .resource, .sub, .ns, .name] | join("|"))}]' "$WORK/token-secrets.tsv")"
   # The broker's pod fence (broker-fence.sh), read once the admission discovery, the webhooks'
   # backends and the guarded namespaces' token Secrets are: while it is credited (FENCE_CREDITED),
   # this cluster's reviews judge what it refuses as credits, and who can delete it is asked beside
-  # who can write it.
+  # who can write it (FENCE_WRITE_RIGHTS, joined with the token Secrets' rights and the binding
+  # rights below).
   fence_live "$KUBE" "$step"
-  [ -z "$FENCE_CREDITED" ] || join_rights rights "$rights" "$FENCE_WRITE_RIGHTS"
   jq -r "$JQ_REC"'.items[] | [.metadata.namespace, .metadata.name, (.metadata.annotations["iam.gke.io/gcp-service-account"] // "")] | rec' \
     "$WORK/serviceaccounts.json" >"$WORK/serviceaccounts.rec"
   printf '%s\n%s\n' "$WITNESS_RECORD" "$ANONYMOUS_RECORD" >"$WORK/principals.rec"
@@ -151,7 +155,7 @@ else
   # among them. The review finds a grant of any authorizer that names no resource, and GKE's IAM
   # authorizer grants a verb on a resource, never on one resource's name.
   binding_rights || unknown "$step" "$BINDING_ERROR"
-  join_rights rights "$rights" "$BINDING_RIGHTS"
+  join_rights rights "$rights" "$token_rights" ${FENCE_CREDITED:+"$FENCE_WRITE_RIGHTS"} "$BINDING_RIGHTS"
   # Every cluster has default/default, so a list that holds no ServiceAccount outside the system
   # namespaces is not the cluster's whole list.
   [ "$accounts" -gt 0 ] ||
