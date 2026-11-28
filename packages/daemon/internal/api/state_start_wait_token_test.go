@@ -11,9 +11,14 @@ const startWaitTokenDropped = "the claim tokens of the issues' startWaitsForPod,
 
 // A caller one contract below the start-wait token's entry is told of that entry's band in one
 // line, among the lines of the bands above the contract it is served at. It reads the band's
-// number from the registry (entryNumber), so it holds no entry to be the newest.
+// number from the registry (entryNumber), so it holds no entry to be the newest. It reads
+// carriedState, as TestACallerBelowTheStrandedTokenEntryIsServedNoTokens does: an entry ranked
+// above this one adds a band whose key the state golden does not carry, such as the claim-left
+// entry's `claimLeft`, and narrowingsExpected counts that band's line by its number alone, so only
+// a state that carries each entry's keys has every band above the caller write the line it is
+// expected.
 func TestACallerBelowTheStartWaitTokenEntryIsToldOfItsBand(t *testing.T) {
-	state := populatedState(t)
+	state := carriedState(t)
 	if entryNumber(startWaitTokenContract) <= entryNumber(strandedTokenContract) {
 		t.Fatalf("the start-wait token's entry is numbered %d, at or below the stranded token's %d: this test reads the stranded token's band below it",
 			entryNumber(startWaitTokenContract), entryNumber(strandedTokenContract))

@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"maps"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -104,7 +105,10 @@ func deploymentRolesDropped() string {
 // above and names no heldFrom below it, where withoutRecordFields already clears it, and keeps its
 // checker's worker; neither names a stepRole; no stranded claim names the checker; and one line
 // names the row. At the contract, LEGION-240 is at step and names the checker's start as waiting
-// for its pod, both name the checker, and the checker's stranded claim is served.
+// for its pod, both name the checker, and the checker's stranded claim is served. The start is
+// named by the checker's role alone for a caller below startWaitTokenContract's entry, and from
+// that entry on as the object of its role and its claim's token, as the state fixture holds it; a
+// subtest at that entry's number reaches the object form whichever entry is the newest.
 func TestAnOlderCallerSeesAStepIssueAsAtWork(t *testing.T) {
 	var contracts []int
 	for _, row := range stateNarrowings() {
@@ -112,8 +116,16 @@ func TestAnOlderCallerSeesAStepIssueAsAtWork(t *testing.T) {
 			contracts = append(contracts, below)
 		}
 	}
-	added := entryNumber(deploymentRolesContract)
+	added, tokens := entryNumber(deploymentRolesContract), entryNumber(startWaitTokenContract)
 	contracts = append(contracts, added)
+	if !slices.Contains(contracts, tokens) {
+		contracts = append(contracts, tokens)
+	}
+	starts := populatedState(t).Issues["LEGION-240"].StartWaitsForPod
+	if len(starts) != 1 || starts[0].Role != "checker" || starts[0].Token == "" {
+		t.Fatalf("the state fixture's LEGION-240 holds the starts %+v, want one start of the checker with its claim's token", starts)
+	}
+	withToken := []any{map[string]any{"role": "checker", "token": string(starts[0].Token)}}
 	for _, contract := range contracts {
 		t.Run(fmt.Sprint(contract), func(t *testing.T) {
 			served, narrowings, _ := stateServedWithLog(t, populatedState(t), contract)
@@ -148,8 +160,10 @@ func TestAnOlderCallerSeesAStepIssueAsAtWork(t *testing.T) {
 			switch {
 			case older && named:
 				t.Errorf("LEGION-240 names startWaitsForPod %v below deploymentRolesContract, want none", waiting)
-			case !older && fmt.Sprint(waiting) != "[checker]":
-				t.Errorf("LEGION-240 is served startWaitsForPod %v, want [checker]", waiting)
+			case !older && contract >= tokens && !reflect.DeepEqual(waiting, withToken):
+				t.Errorf("LEGION-240 is served startWaitsForPod %v at or above startWaitTokenContract's entry, want %v", waiting, withToken)
+			case !older && contract < tokens && fmt.Sprint(waiting) != "[checker]":
+				t.Errorf("LEGION-240 is served startWaitsForPod %v below startWaitTokenContract's entry, want [checker]", waiting)
 			}
 			if workers, _ := held["workers"].(map[string]any); workers["checker"] == nil {
 				t.Errorf("LEGION-241 is served the workers %v, want its checker's among them", held["workers"])
