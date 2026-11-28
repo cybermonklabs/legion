@@ -952,10 +952,15 @@ func (rig *gateRig) registerTitled(t *testing.T, token, sessionID, title string)
 // recorded its principal, and writes no handover record; the case fails where the warning names
 // another cause than the record has, or the claim hands anything over.
 func TestARegistrationThroughAListenerWhoseKnownSessionBucketIsNotOpenIsAdmittedWithAWarning(t *testing.T) {
-	// Not parallel: it resets and backdates knownBucketNotOpenWarnings, the one limiter of
+	// Not parallel: it resets knownBucketNotOpenWarnings, the one limiter of
 	// warnKnownBucketNotOpen's line for the whole listener, and counts the lines it lets through.
 	const line = "listener registered a session with no principal recorded"
 	rig := newGateRig(t)
+	// The routes weigh the line's minute on their clock (d.clk()), which the row moves a minute on
+	// rather than backdating the line. Held reads the wall clock until it is moved, as the
+	// route's clock read it before.
+	routeClock := clocktest.Held()
+	rig.deps.clock = routeClock
 	token := rig.personToken(gateClaimant, gatePerson)
 	rig.registerOn(t, rig.personToken(gateReplaced, gatePerson), gateReplaced)
 	rig.registerOn(t, token, gateClaimant)
@@ -1013,11 +1018,8 @@ func TestARegistrationThroughAListenerWhoseKnownSessionBucketIsNotOpenIsAdmitted
 		if lines := logged(); len(lines) != 1 || !strings.Contains(lines[0], `"level":"WARN"`) || !strings.Contains(lines[0], `"held_back":0`) {
 			t.Fatalf("the listener logged %q for two registrations within a minute; want one WARN line holding back none", lines)
 		}
-		// warnKnownBucketNotOpen judges its minute on the wall clock (time.Now), so the last
-		// line is backdated on it.
-		knownBucketNotOpenWarnings.mu.Lock()
-		knownBucketNotOpenWarnings.last = time.Now().Add(-2 * time.Minute)
-		knownBucketNotOpenWarnings.mu.Unlock()
+		// The route's clock moves past the minute warnKnownBucketNotOpen weighs on it.
+		routeClock.Advance(2 * time.Minute)
 		registerWarned(t, "registered a minute later")
 		if lines := logged(); len(lines) != 2 || !strings.Contains(lines[1], `"held_back":1`) {
 			t.Errorf("the listener logged %q once a minute had passed; want a second line holding back one", lines)

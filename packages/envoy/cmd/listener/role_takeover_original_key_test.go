@@ -77,11 +77,13 @@ func TestTheTakeoverWarningForgetsRolesItHasNotWarnedOfLately(t *testing.T) {
 	// Not parallel: it writes and asserts on entries of the package variable
 	// takeoverUnrecordedWarnings (warn-old, warn-recent, warn-now).
 	w := &takeoverUnrecordedWarnings
-	// Each line's moment is read from the wall clock, the clock warnTakeoverUnrecorded reads its
-	// own now from and judges a line's age by (time.Now), so the two ages are the ones it weighs.
+	// The refusal's moment is the one the row hands warnTakeoverUnrecorded as its route's clock's
+	// now, and each line's age is set back from that same moment, so the two ages are the ones it
+	// weighs.
+	now := time.Now()
 	w.mu.Lock()
-	w.last["warn-old"], w.held["warn-old"] = time.Now().Add(-takeoverWarningForget-time.Second), 3
-	w.last["warn-recent"], w.held["warn-recent"] = time.Now().Add(-time.Minute), 2
+	w.last["warn-old"], w.held["warn-old"] = now.Add(-takeoverWarningForget-time.Second), 3
+	w.last["warn-recent"], w.held["warn-recent"] = now.Add(-time.Minute), 2
 	w.mu.Unlock()
 	t.Cleanup(func() {
 		w.mu.Lock()
@@ -92,7 +94,7 @@ func TestTheTakeoverWarningForgetsRolesItHasNotWarnedOfLately(t *testing.T) {
 		w.mu.Unlock()
 	})
 
-	warnTakeoverUnrecorded(logging.New("test"), "warn-now", "ses_claimant", errors.New("stream refused the record"))
+	warnTakeoverUnrecorded(logging.New("test"), now, "warn-now", "ses_claimant", errors.New("stream refused the record"))
 
 	w.mu.Lock()
 	defer w.mu.Unlock()

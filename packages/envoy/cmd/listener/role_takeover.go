@@ -122,8 +122,9 @@ const takeoverWarningForget = 10 * time.Minute
 // record did not store (errTakeoverUnrecorded), at most once a minute for each role, naming the
 // role, the previous holder the claim read, the claimant and the record's failure: while the stream
 // refuses writes, the role stays with a holder that may have stopped, and this line is the
-// listener's trace of it.
-func warnTakeoverUnrecorded(logger *logging.Logger, role, claimant string, err error) {
+// listener's trace of it. now is the moment of the refusal on the route's clock (d.clk()), which
+// every age of takeoverUnrecordedWarnings is weighed by.
+func warnTakeoverUnrecorded(logger *logging.Logger, now time.Time, role, claimant string, err error) {
 	var refused takeoverUnrecordedError
 	previous := ""
 	if errors.As(err, &refused) {
@@ -131,7 +132,6 @@ func warnTakeoverUnrecorded(logger *logging.Logger, role, claimant string, err e
 	}
 	w := &takeoverUnrecordedWarnings
 	w.mu.Lock()
-	now := time.Now()
 	if last, ok := w.last[role]; ok && now.Sub(last) < time.Minute {
 		w.held[role]++
 		w.mu.Unlock()

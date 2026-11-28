@@ -234,10 +234,11 @@ var knownBucketNotOpenWarnings struct {
 // warnKnownBucketNotOpen logs a registration of sessionID admitted with no principal recorded
 // because the known-session bucket is not open, at most once a minute for the whole listener,
 // naming the bucket, the session and how many such registrations it held back since its last line.
-func warnKnownBucketNotOpen(logger *logging.Logger, sessionID string) {
+// now is the moment of the registration on the route's clock (d.clk()), which the minute is
+// weighed by.
+func warnKnownBucketNotOpen(logger *logging.Logger, now time.Time, sessionID string) {
 	w := &knownBucketNotOpenWarnings
 	w.mu.Lock()
-	now := time.Now()
 	if !w.last.IsZero() && now.Sub(w.last) < time.Minute {
 		w.held++
 		w.mu.Unlock()

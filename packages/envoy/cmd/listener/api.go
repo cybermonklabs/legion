@@ -2736,7 +2736,7 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 			if errors.Is(err, store.ErrRoleClaimContended) || errors.Is(err, errTakeoverUnrecorded) {
 				message := err.Error()
 				if errors.Is(err, errTakeoverUnrecorded) {
-					warnTakeoverUnrecorded(logger, body.Role, body.SessionID, err)
+					warnTakeoverUnrecorded(logger, d.clk().Now(), body.Role, body.SessionID, err)
 					if takeoverRecordUnanswered(err) {
 						message = fmt.Sprintf("%s: %s", busUnansweredPrefix, err)
 					}
@@ -4073,7 +4073,7 @@ func answerRegistration(w http.ResponseWriter, r *http.Request, d *listenerDeps,
 	case err == nil:
 	case errors.Is(err, session.ErrKnownSessionsUnavailable):
 		answer.Warnings = append(answer.Warnings, knownBucketNotOpenWarning)
-		warnKnownBucketNotOpen(logger, record.SessionID)
+		warnKnownBucketNotOpen(logger, d.clk().Now(), record.SessionID)
 	case errors.Is(err, session.ErrRecordStands) && storeAnswer(err):
 		logger.Warn("listener known-session record not written; the record that stands names this registration's principal",
 			slog.String("session_id", record.SessionID), slog.String("error", err.Error()))
