@@ -235,14 +235,24 @@ func (s specs) backendPart(c supervise.Claim, backend runtime.Backend) (string, 
 	return s.prompts.Part(info.PromptPart), nil
 }
 
+// resolveRole is c's role resolved on its issue (resolveClaimRole) over this specs' reader of a
+// plan's role, the deployment's roles and the harness worker_backends names, a refusal naming c.
+func (s specs) resolveRole(ctx context.Context, c supervise.Claim) (claimRole, error) {
+	resolved, err := resolveClaimRole(ctx, s.planRole, s.roles, s.backendFor, c.Issue, c.Role)
+	if err != nil {
+		return claimRole{}, fmt.Errorf("the role of %s: %w", c.Token, err)
+	}
+	return resolved, nil
+}
+
 // roleDefinition is the definition of a plan's role a launch of c would run now (the fingerprint
 // of resolveClaimRole's answer, runtime.SpawnSpec.RoleDefinition), "" for a role the plan of c's
 // issue does not define: what the daemon outbox's start compares with the definition the claim's
 // process was launched with (supervise.Claim.LaunchedDefinition).
 func (s specs) roleDefinition(ctx context.Context, c supervise.Claim) (string, error) {
-	resolved, err := resolveClaimRole(ctx, s.planRole, s.roles, s.backendFor, c.Issue, c.Role)
+	resolved, err := s.resolveRole(ctx, c)
 	if err != nil {
-		return "", fmt.Errorf("the role of %s: %w", c.Token, err)
+		return "", err
 	}
 	return resolved.fingerprint(), nil
 }
@@ -256,9 +266,9 @@ func (s specs) roleDefinition(ctx context.Context, c supervise.Claim) (string, e
 // prompt ends with. It is the one launch that may stamp an issue key into its commits too
 // (issueTrailer), since it is the one that works a repository.
 func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.SpawnSpec, error) {
-	resolved, err := resolveClaimRole(ctx, s.planRole, s.roles, s.backendFor, c.Issue, c.Role)
+	resolved, err := s.resolveRole(ctx, c)
 	if err != nil {
-		return runtime.SpawnSpec{}, fmt.Errorf("the role of %s: %w", c.Token, err)
+		return runtime.SpawnSpec{}, err
 	}
 	promptPaths, err := s.rolePromptPaths(c, resolved)
 	if err != nil {
@@ -658,9 +668,9 @@ func (s specs) controllerSpawnSpec(ctx context.Context, c supervise.Claim) (runt
 	if s.prompts == nil {
 		return runtime.SpawnSpec{}, errors.New("the daemon prompt bundle was not constructed at boot")
 	}
-	resolved, err := resolveClaimRole(ctx, s.planRole, s.roles, s.backendFor, c.Issue, c.Role)
+	resolved, err := s.resolveRole(ctx, c)
 	if err != nil {
-		return runtime.SpawnSpec{}, fmt.Errorf("the role of %s: %w", c.Token, err)
+		return runtime.SpawnSpec{}, err
 	}
 	paths, err := s.prompts.ControllerPromptPaths(true)
 	if err != nil {
@@ -688,7 +698,7 @@ func (s specs) controllerSpawnSpec(ctx context.Context, c supervise.Claim) (runt
 // keeps an explicit operator prompt as a narrow test override, which replaces the prompt alone.
 // Every ordinary claim uses the role prompts daemon boot snapshotted below its state directory
 // (prompts.New): Legion's roles their composed parts (prompts.Composer.Compose), a role the plan of
-// c's issue defines the daemon's own copy of the plan's prompt (planRolePromptFile) between the
+// c's issue defines the claim's own copy of the plan's prompt (writePlanRolePrompt) between the
 // headless mechanics and Legion's worker part (prompts.Composer.ComposeStep), and a role the
 // deployment defines its own prompt file in that same place. Whose definition the name takes is
 // the resolution's: a deployment that took the name of a role a plan in force defines leaves that
@@ -703,7 +713,7 @@ func (s specs) rolePromptPaths(c supervise.Claim, resolved claimRole) ([]string,
 		})
 	case stepplan.SourcePlan:
 		return s.overridden(c, func() ([]string, error) {
-			file, err := planRolePromptFile(s.stateDir, resolved.prompt)
+			file, err := writePlanRolePrompt(s.stateDir, c.Token, resolved.prompt)
 			if err != nil {
 				return nil, err
 			}

@@ -297,8 +297,8 @@ func TestARoleOfAPlanInForceKeepsItsDefinitionWhenTheDeploymentTakesItsName(t *t
 	if err := os.WriteFile(prompt, []byte(deploymentProberPrompt+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	logs := filepath.Join(t.TempDir(), "daemon.log")
-	t.Setenv(liveDaemonLogEnv, logs)
+	logs := &syncBuffer{}
+	r.logTo = logs
 	r.restartWith([]config.Role{{Name: planProber, Type: "testing", PromptFile: prompt, Model: deploymentProberModel, GitHubApp: config.RoleAppImplement}},
 		kept, other)
 	// A restarted daemon knows no model until the agent answers again (supervise.StreamAnswered).
@@ -318,12 +318,8 @@ func TestARoleOfAPlanInForceKeepsItsDefinitionWhenTheDeploymentTakesItsName(t *t
 		t.Fatalf("%s, whose plan defines no role: %v", other, err)
 	}
 
-	written, err := os.ReadFile(logs)
-	if err != nil {
-		t.Fatalf("read the daemon's log: %v", err)
-	}
 	var lines []string
-	for line := range strings.Lines(string(written)) {
+	for line := range strings.Lines(logs.String()) {
 		if strings.Contains(line, "has the name of a role the plan in force") {
 			lines = append(lines, line)
 		}
@@ -413,10 +409,11 @@ func (r *deploymentRolesRig) walkImplementerProber() error {
 	if err != nil {
 		return fmt.Errorf("compose the prober's launch prompt: %w", err)
 	}
-	for _, want := range []string{planProberPrompt, "SEPARATE-POD"} {
-		if !strings.Contains(prompt, want) {
-			return fmt.Errorf("the prober's launch prompt lacks %q:\n%s", want, prompt)
-		}
+	if !strings.Contains(prompt, planProberPrompt) {
+		return fmt.Errorf("the prober's launch prompt lacks %q:\n%s", planProberPrompt, prompt)
+	}
+	if paths := spec.Prompt.RolePromptPaths; len(paths) == 0 || filepath.Base(paths[len(paths)-1]) != "worker-common.md" {
+		return fmt.Errorf("the prober's role prompt paths = %q, want Legion's worker part, worker-common.md, last", paths)
 	}
 	task := takeTask(prober)
 	for _, want := range []string{r.key, deploymentTaskText, " Step 1 (implementer) reported:"} {

@@ -1848,7 +1848,7 @@ type supervision struct {
 	// planRole is the daemon's one reader of a role an issue's plan defines (planRoleOf), which the
 	// stall backstop reads for a role the deployment gives a bound of its own (stallBackstopOf);
 	// nil in a supervision a test builds by hand reads no plan.
-	planRole func(ctx context.Context, issue string, role claim.Role) (record.PlanRole, bool, error)
+	planRole planRoleReader
 	// afterRefreshAdmit is a test's seam between Admit and supervisor.post in
 	// refreshStalePlugins, run for each admitted claim with no lock held; nil runs nothing. A
 	// test sets it on the supervision it builds by hand, and no production path sets it.
@@ -2189,7 +2189,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		stateDir: cfg.StateDir, project: p.project, instructions: p.instructions, copies: p.instructionsCopies, secrets: p.secrets, prompts: p.prompts,
 		roles: cfg.Roles, models: cfg.ListedModels(), planRole: planRole,
 		identity: p.identityAs, knownIdentity: p.knownIdentity, repository: p.launchRepository, owner: p.owner, stepWorkers: p.stepWorkers, log: log,
-		appOwners:   p.appOwners(cfg.Runtime.Name, deploymentApps(cfg.Roles)),
+		appOwners:   p.appOwners(cfg.Runtime.Name, roleApps.Deployed),
 		designSteps: cfg.Gates.Steps(), productionCheck: cfg.Projects[cfg.Project].ProductionCheck, slackChannels: cfg.Projects[cfg.Project].SlackChannels,
 		runtimeName: cfg.Runtime.Name, plugins: p.plugins,
 		commitIssueTrailerRepos: cfg.Projects[cfg.Project].CommitIssueTrailerRepos, same: p.repositories.same,
@@ -2610,7 +2610,7 @@ func (s *supervision) start(boot context.Context, settle func() error) error {
 	// that order and leave the turn the pass reserves it spent. The orphan sweep's own stale-plugin
 	// posts pass over a claim whose relaunch waits (parkedWakes), so this is the one post to skip.
 	deaths := recordedDeaths(s.claims)
-	s.bootStalePlugins(slices.DeleteFunc(slices.Clone(s.claims), func(c supervise.Claim) bool { return slices.Contains(deaths, c.Token) }))
+	s.bootStalePlugins(slices.DeleteFunc(slices.Clone(s.claims), func(c supervise.Claim) bool { return slices.Contains(deaths, c.Token) }), stalePluginBootBound)
 	if len(deaths) > 0 {
 		s.log.Info("supervise: the previous daemon found these claims' processes dead and their relaunches waiting; this boot raises each relaunch again",
 			"claims", len(deaths))
@@ -2627,11 +2627,11 @@ func (s *supervision) start(boot context.Context, settle func() error) error {
 // budget can be spent by now: the replay before it runs on a budget of its own, since the boot's
 // would end it (run). So it runs on the machines' context, which the daemon's stop ends as it ends
 // the boot, with a hold mark of its own. The API starts only once it returns, so it is bounded as
-// a whole (stalePluginBootBound), whatever the fleet's size. A daemon that cannot relaunch onto a
-// plugin writes its boot line for each stale claim the pass read within that bound; one line names
-// how many it did not read, and the next sweep reads them.
-func (s *supervision) bootStalePlugins(claims []supervise.Claim) {
-	pass, end := context.WithTimeout(store.ForConcurrentWorker(s.supervisor.ctx), stalePluginBootBound)
+// a whole by bound (stalePluginBootBound at the boot), whatever the fleet's size. A daemon that
+// cannot relaunch onto a plugin writes its boot line for each stale claim the pass read within
+// that bound; one line names how many it did not read, and the next sweep reads them.
+func (s *supervision) bootStalePlugins(claims []supervise.Claim, bound time.Duration) {
+	pass, end := context.WithTimeout(store.ForConcurrentWorker(s.supervisor.ctx), bound)
 	defer end()
 	s.refreshStalePlugins(pass, claims, "boot")
 }

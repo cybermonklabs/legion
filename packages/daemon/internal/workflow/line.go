@@ -656,7 +656,8 @@ func (w Walk) planRole(name string) *plan.PlanRole {
 	if i < 0 {
 		return nil
 	}
-	return &plan.PlanRole{Name: w.Roles[i].Role, Type: plan.Type(w.Roles[i].Type), Model: w.Roles[i].Model, Prompt: w.Roles[i].Prompt}
+	defined := w.Roles[i].PlanRole()
+	return &defined
 }
 
 // deployment is d as w's issue reads it: the roles d defines and each role the plan in force of
@@ -674,7 +675,7 @@ func planDeployment(roles []record.PlanRole, d plan.Deployment) plan.Deployment 
 	}
 	p := plan.Plan{Roles: make([]plan.PlanRole, 0, len(roles))}
 	for _, role := range roles {
-		p.Roles = append(p.Roles, plan.PlanRole{Name: role.Role, Type: plan.Type(role.Type), Model: role.Model, Prompt: role.Prompt})
+		p.Roles = append(p.Roles, role.PlanRole())
 	}
 	return plan.Deployment{Roles: plan.RolesOf(p, d), Models: d.Models}
 }

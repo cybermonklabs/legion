@@ -323,15 +323,15 @@ test.skipIf(skip)(
 );
 
 // Every architect owns a plan, whose steps name the roles of the deployment, so its addressing
-// goes on with them: Legion's five, then the rig's checker and critic, each with its type, then the
-// models a role of its plan can name, none in the rig's deployment. Its production check line comes
-// after them (the row below).
+// goes on with them: the rig's checker and critic, each with its type, in the file's order. Its
+// production check line comes after them (the row below). The row holds the rig's roles, not the
+// sentences that carry them, which rig_prompt_test.go holds to the daemon's own byte for byte.
 test.skipIf(skip)(
   "tells an architect the roles of the rig's deployment after its addressing",
   () => {
     const child = composeRolePrompt(DAEMON_MODULE, "architect", false);
     expect(child).toMatch(
-      /\n\nLegion addressing: [^\n]* Legion's roles, each with the type of its step: [^\n]*\. The roles this deployment defines, each with the type of its step: checker \(testing\), critic \(review\)\. This deployment lists no model, so a role of your plan names none and starts on the default model\. Production check: [^\n]+\.$/
+      /\n\nLegion addressing: [^\n]* checker \(testing\), critic \(review\)\. [^\n]*Production check: [^\n]+\.$/
     );
   },
   600_000
@@ -346,11 +346,11 @@ test.skipIf(skip)(
   () => {
     const root = composeRolePrompt(DAEMON_MODULE, "architect", true);
     expect(root).toMatch(
-      /\n\nLegion addressing: [^\n]* critic \(review\)\. This deployment lists no model, so a role of your plan names none and starts on the default model\. Design gate steps: [^\n]+\. Production check: tester\.$/
+      /\n\nLegion addressing: [^\n]* critic \(review\)\. [^\n]*Design gate steps: [^\n]+\. Production check: tester\.$/
     );
     const child = composeRolePrompt(DAEMON_MODULE, "architect", false);
     expect(child).toMatch(
-      /\n\nLegion addressing: [^\n]* critic \(review\)\. This deployment lists no model, so a role of your plan names none and starts on the default model\. Production check: tester\.$/
+      /\n\nLegion addressing: [^\n]* critic \(review\)\. [^\n]*Production check: tester\.$/
     );
   },
   600_000
