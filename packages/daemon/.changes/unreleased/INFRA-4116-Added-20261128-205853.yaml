@@ -8,7 +8,8 @@ body: |-
   all. Before rolling back, follow the migration's way back and review the issues whose older
   checks it removes.
   A claim that fails before its pending look starts counts against the pending look's check.
-  In `verifying`, a claim serving a look must name its check when it reports that look.
+  In `verifying`, a claim serving a look gets `CHECK_LOOK_NOT_SERVED` if it omits the check
+  opening, even if the plugin sends a commit. The merger can still complete its phase.
 time: 2026-11-28T20:58:53Z
 custom:
     Issue: INFRA-4116

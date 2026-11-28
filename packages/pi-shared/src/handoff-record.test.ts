@@ -25,7 +25,6 @@ import {
   paneLatestHandoff,
   pathJj,
 } from "./handoff-record";
-import { legionToolDescription } from "./legion-phase-ops";
 
 const ISSUE = "LEGION-208";
 const STANDING = "c0de0000000000000000000000000000000000ff";
@@ -247,9 +246,9 @@ const PUSH_IT = "is not on legion/LEGION-208@origin: push it";
  * while no role works the issue's phase (admitted, awaiting_person, awaiting_children, held, and
  * integrating, which the Go daemon has no phase for). Three answers come first: the completion
  * route refuses a request without a check opening in `done` with `409 CHECK_LOOK_NOT_SERVED`.
- * The same refusal applies in `verifying` if a claim serves a look and sends neither an opening
- * nor a commit. Those are unnamed look reports, not the `verifying` phase completions in this
- * table that carry a commit. The route returns `404 ISSUE_NOT_FOUND` for an unrecorded issue.
+ * The same refusal applies in `verifying` if a non-merger claim serves a look and omits the
+ * check opening, even if the request carries a commit. The rows below do not serve looks.
+ * The route returns `404 ISSUE_NOT_FOUND` for an unrecorded issue.
  * The engine refuses an architect's completion with `409 ACCEPTANCE_IS_SIGN_OFF`, since the
  * architect accepts with sign_off. A row that sends nothing makes no request.
  */
@@ -474,17 +473,6 @@ test("every role in every phase: a phase the issue has left runs no workspace ch
   }
   expect(rows).toBe(LEGION_ROLES.length * LEGION_PHASES.length);
   expect(wrong).toEqual([]);
-});
-
-// The Go route tests send these requests. Here the tool description must tell a caller
-// when the daemon refuses a completion that names neither a commit nor a check opening.
-test.each([
-  ["done", "In `done`, the daemon refuses a call without `check_opened_at`"],
-  ["verifying", "In `verifying`, it also refuses a call from a claim that serves a look if it names neither a check nor a commit"],
-])("the completion guidance names the unnamed look refusal in %s", (_phase, rule) => {
-  const description = legionToolDescription({ envoyPublish: "envoy_publish" });
-  expect(description).toContain(rule);
-  expect(description).toContain("CHECK_LOOK_NOT_SERVED");
 });
 
 /** What Dispatch holds of the implement phase the implementer left, in the two shapes the

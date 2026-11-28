@@ -70,7 +70,10 @@ func TestLookNamesItsCheckLive(t *testing.T) {
 		l.note("legion state --json lists the open production check at %s", opened.Format(time.RFC3339Nano))
 	})
 	l.check("control-client-look-unnamed", func() {
-		outcome := l.client(root, tester, "handoff_complete", map[string]any{"summary": "looked", "verdict": "pass"}, nil)
+		// Without check_opened_at the plugin prepares the tester's phase completion.
+		report := l.report(tester)
+		report["commit"] = stepRecordsHead
+		outcome := l.client(root, tester, "handoff_complete", map[string]any{"summary": "looked", "verdict": "pass"}, report)
 		if err := refused(outcome, http.StatusConflict, "CHECK_LOOK_NOT_SERVED"); err != nil {
 			t.Fatal(err)
 		}

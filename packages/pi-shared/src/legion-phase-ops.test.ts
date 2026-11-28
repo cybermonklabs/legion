@@ -308,6 +308,11 @@ test("the description sets the host's texts before and after handoff_complete's 
   expect(placed.slice(tool + publish.length)).toMatch(/^\W*$/);
 });
 
+test("the description names the check opening and the phases with an unnamed-look refusal", () => {
+  const description = legionToolDescription({ envoyPublish: "envoy_publish" });
+  expect(namesMissing(description, ["check_opened_at", "CHECK_LOOK_NOT_SERVED", "done", "verifying"])).toEqual([]);
+});
+
 // The daemon refuses a completion behind its phase entry HANDOFF_STALE_ENTRY and ends that refusal
 // with an instruction of its own (`staleEntryInstruction` in
 // packages/daemon/internal/api/handoff.go), and the tool composes the same instruction into its

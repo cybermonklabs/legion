@@ -435,7 +435,7 @@ export function legionToolDescription(host: {
     "names `check_opened_at`, the RFC 3339 opening time in its `Production check of <KEY>` task, with its stored microseconds unchanged. " +
     "Only that field selects a check report. Without it the tool prepares a phase completion. " +
     "In `done`, the daemon refuses a call without `check_opened_at` (CHECK_LOOK_NOT_SERVED). " +
-    "In `verifying`, it also refuses a call from a claim that serves a look if it names neither a check nor a commit (CHECK_LOOK_NOT_SERVED). " +
+    "In `verifying`, it also refuses a call without `check_opened_at` from a claim that serves a look (CHECK_LOOK_NOT_SERVED). " +
     "A report carries its verdict and summary, " +
     "no handoff or commit: this tool reads no record first. A pending report names `wake_at` when it asks for another look. " +
     "The daemon refuses a wake on a pass, fail or last look (CHECK_WAKE_UNEXPECTED), and a pending on any other look without one " +

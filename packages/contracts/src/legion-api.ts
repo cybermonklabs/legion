@@ -2853,8 +2853,10 @@ export function legionPlanRatingLoneField(
 }
 
 /** `api.HandoffCompleteRequest`, the observation one worker reports to the workflow: a phase
- * completion, or a production check's look report when `checkOpenedAt` names that check. The
- * field alone selects the call, on any phase; absent it, the completion is a phase's.
+ * completion, or a production check's look report when `checkOpenedAt` names that check.
+ * Without it, the call is a phase completion. The daemon refuses it in `done` with
+ * `CHECK_LOOK_NOT_SERVED`. It gives the same refusal in `verifying` if the claim serves
+ * a look and is not the merger, even if the request includes a commit.
  * A file-backed phase (planning, implementing, testing, reviewing) ends with a handoff record on
  * the Dispatch issue, which the worker writes with `dispatch handoff-write` under its own session;
  * its completion names it, `handoffId` and `handoffVersion`, which the daemon reads back from
