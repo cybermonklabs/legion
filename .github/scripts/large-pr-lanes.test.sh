@@ -67,6 +67,9 @@ case "\$*" in
     run=\${run%%/jobs*}
     per_page=\${all##*per_page=}
     per_page=\${per_page%% *}
+    # A page size this stand-in cannot read as a number fails the read loudly, rather than reading as
+    # no page at all: a size read wrongly ("api") let a read at 100 to a page pass before.
+    case "\$per_page" in ''|*[!0-9]*) echo "stand-in gh: no page size it can read in: \$*" >&2; exit 2 ;; esac
     n=\$(( \$(cat "$work/read-count-\$run" 2>/dev/null || echo 0) + 1 ))
     echo "\$n" > "$work/read-count-\$run"
     if [ -e "$work/reads-\$run/fail.\$n" ]; then echo "HTTP 502" >&2; exit 1; fi

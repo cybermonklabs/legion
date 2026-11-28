@@ -64,6 +64,9 @@ case "\$*" in
     all="\$*"
     per_page=\${all##*per_page=}
     per_page=\${per_page%% *}
+    # A page size this stand-in cannot read as a number fails the read loudly, rather than reading as
+    # no page at all: a size read wrongly ("api") let a read at 100 to a page pass before.
+    case "\$per_page" in ''|*[!0-9]*) echo "stand-in gh: no page size it can read in: \$*" >&2; exit 2 ;; esac
     if [ "\$per_page" -gt 50 ] && [ "\$(wc -l < "$work/jobs")" -gt 50 ]; then
       echo "gh: Server Error (HTTP 502)" >&2
       exit 1
