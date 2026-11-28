@@ -43,7 +43,9 @@ func TestForcedOrderARepeatIsStoredThoughThePurgeRanAtTheCut(t *testing.T) {
 	// holds it off: a pass of it between the cut and the forget would put the deployed window back.
 	rig, server := newSenderLimitRigOnServer(t, bus.WithKeepInterval(backgroundReadsHeld))
 	hooks := testnats.Hook(t)
-	js := rig.harness.client.JS()
+	// The cut's first update waits at the hold for as long as the row takes to release it, so its
+	// requests take a test-bound JetStream context (testJetStream), not the client's 10 s one.
+	js := testJetStream(t, rig.harness.client.Conn)
 	const sender = "ses_forced_forgotten_id"
 	subject := "notifications.team.forced-forgotten-" + id.New()
 	key := map[string]any{"idempotency_key": uuid.NewString()}

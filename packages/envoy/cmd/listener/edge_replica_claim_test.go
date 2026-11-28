@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -17,19 +18,20 @@ import (
 )
 
 // edgeProcessCall sends a /v1 request to the listener process edge under token, signed by caller
-// as an agent's client signs one, and returns the status and body it answered.
+// as an agent's client signs one, and returns the status and body it answered. The request ends
+// where a wait of the test gives up (testwait.Context), with no timeout of the client's own.
 func edgeProcessCall(t *testing.T, caller *ciphertokentest.Caller, edge *listenerProcess, token, method, path, body string) (int, string) {
 	t.Helper()
 	origin := "http://127.0.0.1:" + strconv.Itoa(edge.port)
 	signed := caller.Signed(t, method, origin+path, token)
-	request, err := http.NewRequest(method, origin+path, strings.NewReader(body))
+	request, err := http.NewRequestWithContext(testwait.Context(t), method, origin+path, strings.NewReader(body))
 	if err != nil {
 		t.Fatal(err)
 	}
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("Authorization", signed.Header.Get("Authorization"))
 	request.Header.Set("DPoP", signed.Header.Get("DPoP"))
-	response, err := (&http.Client{Timeout: 30 * time.Second}).Do(request)
+	response, err := http.DefaultClient.Do(request)
 	if err != nil {
 		t.Fatalf("%s %s: %v", method, path, err)
 	}
@@ -85,7 +87,7 @@ func TestARoleClaimOnAnotherEdgeReplicaKeepsDelivery(t *testing.T) {
 	}
 	before := newEnvelope("agent", agentSubject, "before the claim")
 	publish(t, publisher, before)
-	frames := standIn.collect(t, 1, 20*time.Second)
+	frames := standIn.receive(t, 1)
 	requireFrames(t, frames, before)
 	// The claim below moves the relay to B, which restarts the session's consumer at its ack
 	// floor. Until the server has taken A's ack of this frame, the move can send it again: A gives
@@ -115,26 +117,45 @@ func TestARoleClaimOnAnotherEdgeReplicaKeepsDelivery(t *testing.T) {
 	// The claim moved the relay from A to B, and B's restart kept the consumer past the "before"
 	// frame the session acknowledged, so the "after" frame is the next one to reach the session:
 	// no frame is lost across the relay handoff, and none the session already wrote comes again.
-	requireEventuallyDelivered(t, standIn, after, 20*time.Second)
+	receiveDelivered(t, standIn, after)
 
 	const summary = "to the role claimed through B"
 	roleMessage := newEnvelope("agent", contracts.RoleTopicPrefix+role, summary)
 	publish(t, publisher, roleMessage)
-	forwarded := requireEventuallyDelivered(t, standIn, roleMessage, 20*time.Second, after).item
+	forwarded := receiveDelivered(t, standIn, roleMessage, after).item
 	if forwarded.PayloadSummary != summary || forwarded.Topic != contracts.RoleTopicPrefix+role {
 		t.Fatalf("the session was relayed %q on %s, want %q on %s", forwarded.PayloadSummary, forwarded.Topic, summary, contracts.RoleTopicPrefix+role)
+	}
+}
+
+// receiveDelivered is requireEventuallyDelivered through the shared wait: it waits for the frame
+// carrying want and returns it, passing over a frame of one of allowRedelivered's events (a relay
+// handoff's legitimate redelivery), and fails the test on any other frame, which the session must
+// never see.
+func receiveDelivered(t *testing.T, s *sessionStandIn, want contracts.Envelope, allowRedelivered ...contracts.Envelope) relayedFrame {
+	t.Helper()
+	for {
+		frame := testwait.Receive(t, "the "+want.EventID+" frame for the session", s.frames)
+		switch {
+		case frame.item.EventID == want.EventID:
+			return frame
+		case slices.ContainsFunc(allowRedelivered, func(item contracts.Envelope) bool { return item.EventID == frame.item.EventID }):
+		default:
+			t.Fatalf("the session received %s on %s, want the %s frame; only a redelivery of an earlier frame is allowed", frame.item.EventID, frame.item.Topic, want.EventID)
+		}
 	}
 }
 
 // M4: a role claim through a replica whose relay run for the session had ended for want of an
 // admission. The claim records the admission and renews the entry, but the entry's change is a
 // relayCheck, which starts no ended run (sessionRelays.apply), so without a resume the session's
-// messages wait until its next registration. The run is made to end as a replica's restart ends
-// it: the admission is forgotten and the relays lose and regain the durable binding, so the run
-// started again finds no admission. The refresh then sends the resume a registration sends
-// (api.go, the roleSetHandler write), which starts the ended run. Controls: the relay delivers the
-// session's first message before the admission is lost, and, when the resume is missing, a
-// registration after the probe's window delivers the message the probe waited for.
+// messages wait until its next registration, which this row never sends. The run is made to end
+// as a replica's restart ends it: the admission is forgotten and the relays lose and regain the
+// durable binding, so the run started again finds no admission. The refresh then sends the resume
+// a registration sends (api.go, the roleSetHandler write), which starts the ended run, so the
+// message stored after the claim reaches the session; without the resume nothing else starts the
+// run, and the shared wait for that message fails naming it. Control: the relay delivers the
+// session's first message before the admission is lost.
 func TestAnEdgeRoleClaimResumesARelayRunThatEndedForWantOfAnAdmission(t *testing.T) {
 	t.Parallel()
 	rig := newEdgeRigServing(t, []string{"PRIV"})
@@ -145,7 +166,7 @@ func TestAnEdgeRoleClaimResumesARelayRunThatEndedForWantOfAnAdmission(t *testing
 	standIn := startSessionStandIn(t, rig.url, sessionID, answerDone)
 	requireStatus(t, rig.subscribe(t, token, sessionID), http.StatusOK, "the session's registration")
 	first, _ := rig.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
-	requireFrames(t, standIn.collect(t, 1, 30*time.Second), first)
+	requireFrames(t, standIn.receive(t, 1), first)
 
 	count := func(level, prefix string) int {
 		n := 0
@@ -159,9 +180,15 @@ func TestAnEdgeRoleClaimResumesARelayRunThatEndedForWantOfAnAdmission(t *testing
 
 	rig.deps.consumers.admissions.prune(time.Now().Add(time.Hour), func(string) bool { return true })
 	rig.relays.setOwned(false)
-	testwait.Eventually(t, "the session's relay to stop", func() bool { return count("INFO", stopped)+count("WARN", stopped) > 0 })
+	testwait.Until(t, "the session's relay to stop", func() (int, bool) {
+		n := count("INFO", stopped) + count("WARN", stopped)
+		return n, n > 0
+	})
 	rig.relays.setOwned(true)
-	testwait.Eventually(t, "the session's relay to end for want of an admission", func() bool { return count("INFO", held) > 0 })
+	testwait.Until(t, "the session's relay to end for want of an admission", func() (int, bool) {
+		n := count("INFO", held)
+		return n, n > 0
+	})
 
 	claim := rig.call(t, http.MethodPost, token, "/v1/roles/set", fmt.Sprintf(`{"session_id":%q,"role":%q}`, sessionID, role))
 	requireStatus(t, claim, http.StatusOK, "the claim of "+role)
@@ -169,12 +196,10 @@ func TestAnEdgeRoleClaimResumesARelayRunThatEndedForWantOfAnAdmission(t *testing
 		t.Fatalf("UNKNOWN: the claim recorded no admission, so the test does not reach the ended run")
 	}
 	second, _ := rig.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
-	if relayFrameArrives(standIn, second, 30*time.Second) {
-		t.Logf("after the claim: the session's message %s reached it", second.EventID)
-		return
+	// The frames before second's, a redelivery of the first among them, are passed over, as the
+	// relay publishes every frame unjudged.
+	what := "the session's message " + second.EventID + " after a role claim through the replica, which must resume the ended run"
+	for frame := testwait.Receive(t, what, standIn.frames); frame.item.EventID != second.EventID; frame = testwait.Receive(t, what, standIn.frames) {
+		t.Logf("passed over frame %d:%s before %s", frame.seq, frame.item.EventID, second.EventID)
 	}
-	t.Errorf("after a role claim through the replica, the session's message %s reached it in no 30 s: the ended run was not resumed", second.EventID)
-	requireStatus(t, rig.subscribe(t, token, sessionID), http.StatusOK, "the control registration")
-	requireFrames(t, standIn.collect(t, 1, 30*time.Second), second)
-	t.Logf("CONTROL: the registration after the window delivered %s", second.EventID)
 }

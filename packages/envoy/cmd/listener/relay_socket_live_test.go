@@ -207,11 +207,14 @@ type relayLiveSession struct {
 	renewed    time.Time
 }
 
-// newSession is a session whose requests are signed with a key of its own, and no device login.
+// newSession is a session whose requests are signed with a key of its own, and no device login. Its
+// client has no timeout of its own: each request carries the shared wait's context
+// (testwait.Context), so one the broker or a replica never answers ends where a wait of the test
+// does.
 func newRelayLiveSession(t *testing.T, id string) *relayLiveSession {
 	t.Helper()
 	key := ciphertest.NewSigningKey(t)
-	return &relayLiveSession{id: id, key: key, signer: &http.Client{Transport: cipherclient.NewDPoPTransport(key, http.DefaultTransport), Timeout: 30 * time.Second}}
+	return &relayLiveSession{id: id, key: key, signer: &http.Client{Transport: cipherclient.NewDPoPTransport(key, http.DefaultTransport)}}
 }
 
 // stubAnswer is ciphertokentest's stand-in's live answer for a token of s acting for person: it
@@ -277,7 +280,7 @@ func (r *relayLiveRig) trade(t *testing.T, s *relayLiveSession) tradeAnswer {
 		"session":              {s.id},
 		oauthwire.FormProjects: {relayLiveProject},
 	}
-	request, err := http.NewRequest(http.MethodPost, r.broker.URL+"/v1/oauth/token", strings.NewReader(form.Encode()))
+	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodPost, r.broker.URL+"/v1/oauth/token", strings.NewReader(form.Encode()))
 	if err != nil {
 		t.Fatalf("build the trade: %v", err)
 	}
@@ -349,7 +352,7 @@ func (r *relayLiveRig) revokeLogin(t *testing.T, s *relayLiveSession, person str
 // signs one, and answers the status and the body.
 func (r *relayLiveRig) call(t *testing.T, s *relayLiveSession, edge *listenerProcess, token, method, path, body string) (int, string) {
 	t.Helper()
-	request, err := http.NewRequest(method, "http://127.0.0.1:"+strconv.Itoa(edge.port)+path, strings.NewReader(body))
+	request, err := http.NewRequestWithContext(testwait.Context(t), method, "http://127.0.0.1:"+strconv.Itoa(edge.port)+path, strings.NewReader(body))
 	if err != nil {
 		t.Fatalf("build %s %s: %v", method, path, err)
 	}
@@ -395,7 +398,8 @@ func (c *upgradeCapture) RoundTrip(r *http.Request) (*http.Response, error) {
 }
 
 // dial opens s's relay socket on replica edge with token, answering the socket, nil when the
-// upgrade was refused, and the upgrade's response.
+// upgrade was refused, and the upgrade's response. The dial and its handshake end where a wait of
+// the test gives up (testwait.Context), with no timeout of the dialer's own.
 func (r *relayLiveRig) dial(t *testing.T, s *relayLiveSession, edge *listenerProcess, token string) (*relaySocketClient, *http.Response, error) {
 	t.Helper()
 	origin := "127.0.0.1:" + strconv.Itoa(edge.port)
@@ -409,8 +413,8 @@ func (r *relayLiveRig) dial(t *testing.T, s *relayLiveSession, edge *listenerPro
 		t.Fatalf("sign the upgrade: %v", err)
 	}
 	header := http.Header{"Authorization": {capture.last.Header.Get("Authorization")}, "DPoP": {capture.last.Header.Get("DPoP")}}
-	dialer := websocket.Dialer{Subprotocols: []string{relaySubprotocol}, HandshakeTimeout: 10 * time.Second}
-	conn, response, err := dialer.Dial("ws://"+origin+relaySocketPath(s.id), header)
+	dialer := websocket.Dialer{Subprotocols: []string{relaySubprotocol}}
+	conn, response, err := dialer.DialContext(testwait.Context(t), "ws://"+origin+relaySocketPath(s.id), header)
 	if err != nil {
 		return nil, response, err
 	}
@@ -896,9 +900,13 @@ func TestARelaySocketRefusesAnotherSessionsSubjects(t *testing.T) {
 // The probe's reply is A's inbox, under the edge machine's inbox prefix and no relay receipt, so
 // forward's filters of the probe's header and of the stray reply each keep it from the client:
 // the control that makes the row fail is both removed ("the socket forwarded the connection
-// probe"); either alone removed, the other stops the probe and the row passes. Its second half is
-// its own control: the socket closed first, and a send reads S stopped once B's unsubscribe has
-// reached the server, within 10 s.
+// probe"); either alone removed, the other stops the probe and the row passes. That no probe frame
+// came is read from frames that come after it: the send stores the message only once its probe
+// has ended, on the connection that sent the probe, so the server routes the probe to B's one
+// subscription ahead of the message's frame and of a marker stored after the message, and B's
+// socket writes its frames in the order that subscription hands them on; so the message and then
+// the marker must be the client's next two data frames. Its second half is its own control: the
+// socket closed first, and a send reads S stopped once B's unsubscribe has reached the server.
 func TestAProbeOfASocketSessionReadsConnected(t *testing.T) {
 	t.Parallel()
 	rig := newRelayLiveRig(t, relayLiveOptions{})
@@ -935,19 +943,21 @@ func TestAProbeOfASocketSessionReadsConnected(t *testing.T) {
 		t.Fatalf("the socket sent %s, want the message the send stored", frame.raw)
 	}
 	answer(client, frame)
-	client.none(2*time.Second, "after the message")
+	marker, _ := rig.publish(t, s.id)
+	next := client.frame("the marker " + marker.EventID + ", the next data frame after the message")
+	if _, probe := next.Headers[bus.ConnectionProbeHeader]; probe {
+		t.Fatalf("the socket forwarded the connection probe after the message: %s", next.raw)
+	}
+	requireEvent(t, next, marker, "the marker stored after the message", envelopeOf(t, frame))
 
-	if err := client.conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""), time.Now().Add(time.Second)); err != nil {
+	if err := client.conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""), client.controlDeadline()); err != nil {
 		t.Fatalf("close the socket: %v", err)
 	}
-	<-client.closed
-	var state string
-	if !testwait.Holds(listenerWaitBound(t), 200*time.Millisecond, func() bool {
-		state = send()
-		return state == sessionStateStopped
-	}) {
-		t.Fatalf("a send to %s, whose socket closed, read %q for the time it was given, want %q", s.id, state, sessionStateStopped)
-	}
+	testwait.Receive(t, "the client's read to end once it closed its socket", client.closed)
+	testwait.Until(t, "a send to "+s.id+", whose socket closed, to read "+sessionStateStopped+" once B's unsubscribe reached the server", func() (string, bool) {
+		state := send()
+		return state, state == sessionStateStopped
+	})
 	rig.requireNoViolation(t)
 }
 

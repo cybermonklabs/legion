@@ -18,21 +18,28 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // standInReader stands in for the stream's read of a stored message: it answers stored, or, when
 // stored is nil, answers nothing until the read's ctx ends, as a read the server never answers.
+// reading, when set, is told each read as it begins.
 type standInReader struct {
-	stored *bus.StoredMessage
-	reads  int
+	stored  *bus.StoredMessage
+	reads   int
+	reading chan struct{}
 }
 
 func (r *standInReader) NextStoredMessage(ctx context.Context, _ string, _ uint64) (bus.StoredMessage, error) {
 	r.reads++
+	if r.reading != nil {
+		r.reading <- struct{}{}
+	}
 	if r.stored != nil {
 		return *r.stored, nil
 	}
@@ -43,8 +50,9 @@ func (r *standInReader) NextStoredMessage(ctx context.Context, _ string, _ uint6
 // A repeat whose read of the stored copy does not answer within the request's budget is the
 // stored-copy 503: Retry-After 1, no envelope, the read's own reason after the prefix, recorded
 // stored_copy_unreadable, and the request's envelope untouched. The stream's duplicate verdict is
-// stood in for, and so is the read, which answers nothing until the request's budget ends. The
-// control is the same verdict with a read that answers the copy at once, which is the answer.
+// stood in for, and so is the read, which answers nothing until the request's budget ends: the
+// budget is a context of a fake clock, which the row moves past its end once the read has begun.
+// The control is the same verdict with a read that answers the copy at once, which is the answer.
 func TestARepeatWhoseCopyReadDoesNotAnswerAnswers503(t *testing.T) {
 	t.Parallel()
 	const seq = 7
@@ -72,10 +80,20 @@ func TestARepeatWhoseCopyReadDoesNotAnswerAnswers503(t *testing.T) {
 
 	t.Run("case: a read that does not answer within the budget is the stored-copy 503", func(t *testing.T) {
 		repeat := item
-		reader := &standInReader{}
-		ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+		reader := &standInReader{reading: make(chan struct{}, 1)}
+		const budget = 200 * time.Millisecond
+		fake := clocktest.New(time.Now())
+		ctx, cancel := fake.WithTimeout(context.Background(), budget)
 		defer cancel()
-		_, err := publishHeld(ctx, reader, duplicateVerdict, &requestRecord{}, sender, &repeat)
+		var err error
+		returned := make(chan struct{})
+		go func() {
+			defer close(returned)
+			_, err = publishHeld(ctx, reader, duplicateVerdict, &requestRecord{}, sender, &repeat)
+		}()
+		testwait.Receive(t, "the read of the stored copy to begin", reader.reading)
+		fake.Advance(budget)
+		testwait.Receive(t, "the publish to return once its budget ended on the fake clock", returned)
 		if reader.reads != 1 || !errors.Is(err, errStoredCopyUnread) || repeat.EventID != item.EventID {
 			t.Fatalf("a read that did not answer gave %d reads, error %v, event %s; want one read, errStoredCopyUnread and the request's own envelope untouched",
 				reader.reads, err, repeat.EventID)
@@ -112,16 +130,14 @@ func TestARepeatWhoseCopyReadDoesNotAnswerAnswers503(t *testing.T) {
 func TestARepeatAfterTheStreamForgetsTheIdStoresANewCopy(t *testing.T) {
 	t.Parallel()
 	rig, _ := newSenderLimitRigOnServer(t, bus.WithKeepInterval(backgroundReadsHeld))
-	js := rig.harness.client.JS()
+	js := testJetStream(t, rig.harness.client.Conn)
 	const sender = "ses_forgotten_id"
 	subject := "notifications.team.forgotten-" + id.New()
 	key := map[string]any{"idempotency_key": uuid.NewString()}
 
 	first := held(t, rig.publishFrom(t, sender, subject, key))
 	first.requireStatus(t, "the first publish", http.StatusOK)
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	stored, err := readStored(ctx, rig.harness.client, subject)
+	stored, err := readStored(testnats.Context(t), rig.harness.client, subject)
 	if err != nil || len(stored) != 1 {
 		t.Fatalf("the stream holds %d copies on %s (%v), want the first publish's one", len(stored), subject, err)
 	}

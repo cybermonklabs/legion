@@ -121,7 +121,7 @@ func startEdgeLiveHub(t testing.TB, grants map[string]natsgrant.Permissions, dis
 	t.Cleanup(client.Close)
 	hub.dispatch = client
 	for _, bucket := range buckets {
-		if _, err := client.JS().CreateKeyValue(&natsgo.KeyValueConfig{Bucket: bucket, Storage: natsgo.FileStorage}); err != nil {
+		if _, err := testJetStream(t, client.Conn).CreateKeyValue(&natsgo.KeyValueConfig{Bucket: bucket, Storage: natsgo.FileStorage}); err != nil {
 			t.Fatalf("Dispatch's user makes the %s bucket: %v", bucket, err)
 		}
 	}
@@ -138,18 +138,23 @@ func (h edgeLiveHub) violations(t *testing.T) [][]string {
 	return found
 }
 
-// violationsOf is every permissions violation the server has logged on a connection of the user
-// name names, as kind and subject: on a hub rows share, the violations of one row's user.
-func (h edgeLiveHub) violationsOf(t *testing.T, name string) [][]string {
+// violationsOf is every permissions violation the server has logged on a connection of one of the
+// users names names, or in a line that names no user, as the user's name ("" for none), the kind and
+// the subject: on a hub rows share, the violations one row's users may have met.
+func (h edgeLiveHub) violationsOf(t *testing.T, names ...string) [][]string {
 	t.Helper()
-	public := h.publics[name]
-	if public == "" {
-		t.Fatalf("the hub has no user %s", name)
+	byPublic := map[string]string{}
+	for _, name := range names {
+		public := h.publics[name]
+		if public == "" {
+			t.Fatalf("the hub has no user %s", name)
+		}
+		byPublic[public] = name
 	}
 	var found [][]string
 	for _, match := range h.loggedViolations(t) {
-		if match[1] == public {
-			found = append(found, match[2:])
+		if name, ours := byPublic[match[1]]; ours || match[1] == "" {
+			found = append(found, []string{name, match[2], match[3]})
 		}
 	}
 	return found
@@ -524,12 +529,15 @@ func (r *edgeLiveRig) roleClaim(session string) string {
 // the session connected on its answer. The session sends to itself and names itself the sender
 // (source_session), as a send made under its token names it.
 // The server refuses the edge nothing: a publish the edge's own user is refused, made last, is the
-// one violation the server logs on a connection of that user, which shows the log is read; the
-// server names the user in each line, so the violations of the other rows on the shared hub are
-// not this row's. Without the edge's own inbox prefix in its grant the start ends, naming the
-// prefix, since every reply the listener asks for comes under it: that start's read of the stream
-// draws no answer, and its binary bounds the read by edgeLiveStreamRead in place of the deployed
-// ten seconds.
+// one violation the server logs on a connection of any user the row uses, which shows the log is
+// read. The server names the user in each line, so the row reads the violations of its edge user
+// (its edge listener and its probe), of its observer and of Dispatch's user, whose client the hub
+// holds: the observer and Dispatch are users every row of the shared hub has, so a violation of
+// either is a defect whichever row met it, and a line that names no user may be any of them. The
+// other rows' edge users are theirs to read. Without the edge's own inbox prefix in its grant the
+// start ends, naming the prefix, since every reply the listener asks for comes under it: that
+// start's read of the stream draws no answer, and its binary bounds the read by edgeLiveStreamRead
+// in place of the deployed ten seconds.
 func TestTheEdgeStartsAndServesUnderItsRenderedGrant(t *testing.T) {
 	t.Parallel()
 	t.Run("under its grant", func(t *testing.T) {
@@ -545,20 +553,22 @@ func TestTheEdgeStartsAndServesUnderItsRenderedGrant(t *testing.T) {
 		}
 
 		// The violation provoked last, by the edge's own user: the server logs it, so a reading that
-		// finds it and nothing else of that user's saw the server refuse the edge listener nothing.
+		// finds it and nothing else of the row's users saw the server refuse the edge listener, its
+		// observer and Dispatch's client nothing.
 		const provoked = "notifications.dispatch.issue.PRIV.PRIV-1.comment.created"
 		probe := rig.connect(t, rig.edgeUser)
 		if err := probe.Publish(provoked, nil); err != nil {
 			t.Fatal(err)
 		}
 		_ = probe.FlushWithContext(testnats.Context(t))
+		users := []string{rig.edgeUser, "observer", "example-dispatch"}
 		logged := testwait.Until(t, "the server to log its refusal of "+provoked+" under the edge's user", func() ([][]string, bool) {
-			logged := rig.violationsOf(t, rig.edgeUser)
-			return logged, slices.ContainsFunc(logged, func(v []string) bool { return v[1] == provoked })
+			logged := rig.violationsOf(t, users...)
+			return logged, slices.ContainsFunc(logged, func(v []string) bool { return v[0] == rig.edgeUser && v[2] == provoked })
 		})
 		for _, v := range logged {
-			if v[1] != provoked {
-				t.Fatalf("the server refused %s %s under the edge's grant:\n%s", v[0], v[1], edge.Output.String())
+			if v[0] != rig.edgeUser || v[2] != provoked {
+				t.Fatalf("the server refused %s %s on a connection of the hub's user %q, one this row uses:\n%s", v[1], v[2], v[0], edge.Output.String())
 			}
 		}
 	})

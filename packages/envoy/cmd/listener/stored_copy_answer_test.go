@@ -44,18 +44,13 @@ func resendUnderClose(t *testing.T, server *testnats.Server, closing *natsgo.Con
 		serve(recorder)
 		answered <- recorder
 	}()
-	waitFor(t, "the publish to go out on the frozen connection", func() bool {
-		return closing.Stats().OutMsgs > before
+	testwait.Until(t, "the publish to go out on the frozen connection", func() (uint64, bool) {
+		out := closing.Stats().OutMsgs
+		return out, out > before
 	})
 	closing.Close()
 	thaw()
-	select {
-	case recorder := <-answered:
-		return recorder
-	case <-time.After(listenerWaitBound(t)):
-		t.Fatal("the publish whose connection closed under it did not answer")
-		return nil
-	}
+	return testwait.Receive(t, "the answer of the publish whose connection closed under it", answered)
 }
 
 // ownCopyAnswer is what a resent request answered, as these rows read it.
@@ -86,8 +81,9 @@ func TestADuplicateVerdictOnTheRequestsOwnCopyAnswersNoDuplicate(t *testing.T) {
 	client := setupPublishTestClient(t)
 	topic := "notifications.team.own-copy-" + id.New()
 	key := bus.PublishDedupePrefix + uuid.NewString()
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
+	// The publishes below end where a wait of the test gives up (testnats.Context), with no bound
+	// of the row's own.
+	ctx := testnats.Context(t)
 	// storedThen stores stored on topic under key's message id, as the stream holds the first
 	// send's copy, and answers the publish as the stream answers the resend.
 	storedThen := func(stored contracts.Envelope) storedPublish {

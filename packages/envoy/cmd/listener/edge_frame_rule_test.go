@@ -75,7 +75,7 @@ func newScopeRigSocketReader(t *testing.T, cold bool, configureRelay ...func(*se
 	}
 	withPublishRoute(t, rig.deps)
 	stand := newRepositoryStandIn(t, []string{scopeProject}, edgeRepositoryFixture())
-	clock := &edgeClock{}
+	clock := &edgeClock{start: time.Now()}
 	logger := rig.harness.config.logger
 	reader := newEdgeRepositories(stand.server.URL, listenerBrokerAccount(edgeAccountToken), projects, newEdgeWithheldCounter(met), logger)
 	reader.now = clock.now
@@ -90,7 +90,7 @@ func newScopeRigSocketReader(t *testing.T, cold bool, configureRelay ...func(*se
 	}()
 	t.Cleanup(func() {
 		cancel()
-		<-done
+		testwait.Receive(t, "the repository refresh loop to stop", done)
 	})
 	rig.relays.setOwned(true)
 	edge.broker = ciphertokentest.NewStubBroker(t)
@@ -122,8 +122,8 @@ func (r *scopeRig) openSocket(t *testing.T, session, token string) *relaySocketC
 	t.Helper()
 	signed := r.caller.Signed(t, http.MethodGet, listenerBrokerOrigin+relaySocketPath(session), token)
 	header := http.Header{"Authorization": {signed.Header.Get("Authorization")}, "DPoP": {signed.Header.Get("DPoP")}}
-	dialer := websocket.Dialer{Subprotocols: []string{relaySubprotocol}, HandshakeTimeout: 5 * time.Second}
-	conn, response, err := dialer.Dial("ws"+strings.TrimPrefix(r.socketServer.URL, "http")+relaySocketPath(session), header)
+	dialer := websocket.Dialer{Subprotocols: []string{relaySubprotocol}}
+	conn, response, err := dialer.DialContext(testwait.Context(t), "ws"+strings.TrimPrefix(r.socketServer.URL, "http")+relaySocketPath(session), header)
 	if err != nil {
 		t.Fatalf("open the relay socket of %s: %v (%s)", session, err, describeUpgrade(response))
 	}
@@ -195,7 +195,7 @@ func storeScopeEventAt(t *testing.T, rig *scopeRig, subject, payload string) (co
 		item.Source = "github"
 		item.Payload = payload
 	}
-	ack, err := rig.harness.client.JS().Publish(subject, marshalListenerEnvelope(t, item))
+	ack, err := rig.harness.client.JS().Publish(subject, marshalListenerEnvelope(t, item), natsgo.Context(testnats.Context(t)))
 	if err != nil {
 		t.Fatalf("store a message on %s: %v", subject, err)
 	}
@@ -225,7 +225,7 @@ func publishScopeFrame(t *testing.T, conn *natsgo.Conn, session, subject string)
 	if err := conn.PublishMsg(msg); err != nil {
 		t.Fatalf("publish a frame on %s: %v", msg.Subject, err)
 	}
-	if err := conn.Flush(); err != nil {
+	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the frame on %s: %v", msg.Subject, err)
 	}
 	return item
@@ -250,7 +250,7 @@ func watchRelay(t *testing.T, rig *scopeRig, session string) *relayWatch {
 	if _, err := conn.ChanSubscribe(bus.DeliverSubject(session), watch.msgs); err != nil {
 		t.Fatalf("watch %s: %v", bus.DeliverSubject(session), err)
 	}
-	if err := conn.Flush(); err != nil {
+	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the watch of %s: %v", bus.DeliverSubject(session), err)
 	}
 	return watch
@@ -442,7 +442,7 @@ func TestAnEdgeRelaysOnlyItsTokensProjects(t *testing.T) {
 		relay := watchRelay(t, rig, session)
 		store := func(data []byte) {
 			t.Helper()
-			if _, err := rig.harness.client.JS().Publish(own, data); err != nil {
+			if _, err := rig.harness.client.JS().Publish(own, data, natsgo.Context(testnats.Context(t))); err != nil {
 				t.Fatalf("store a message on %s: %v", own, err)
 			}
 		}
@@ -657,7 +657,7 @@ func TestAnEdgeRelaysOnlyItsTokensProjects(t *testing.T) {
 		if !ok {
 			t.Fatalf("no consumer name for %s", session)
 		}
-		js := rig.harness.client.JS()
+		js := testJetStream(t, rig.harness.client.Conn)
 		info, err := js.ConsumerInfo(bus.Stream, name)
 		if err != nil {
 			t.Fatalf("read %s's consumer %s: %v", session, name, err)
@@ -709,7 +709,7 @@ func TestAnEdgeRelaysOnlyItsTokensProjects(t *testing.T) {
 		}
 		store := func(item contracts.Envelope) contracts.Envelope {
 			t.Helper()
-			if _, err := rig.harness.client.JS().Publish(own, marshalListenerEnvelope(t, item)); err != nil {
+			if _, err := rig.harness.client.JS().Publish(own, marshalListenerEnvelope(t, item), natsgo.Context(testnats.Context(t))); err != nil {
 				t.Fatalf("store a frame on %s: %v", own, err)
 			}
 			return item

@@ -84,9 +84,9 @@ func TestAServerWrittenRecordReadsAsAbsent(t *testing.T) {
 		t.Fatalf("encode the republished record: %v", err)
 	}
 	testnats.RepublishesKey(t, conn, bus.SessionBucket, inHouse, body)
-	testwait.Eventually(t, "the session cache to take the republished record of "+inHouse, func() bool {
+	testwait.Until(t, "the session cache to take the republished record of "+inHouse, func() ([]string, bool) {
 		entry, _ := rig.deps.sessions.Lookup(inHouse)
-		return slices.Contains(entry.Projects, "PRIV")
+		return entry.Projects, slices.Contains(entry.Projects, "PRIV")
 	})
 	requireAbsent("after a RePublish of a record listing PRIV at its key")
 
@@ -126,7 +126,7 @@ func TestAServerWrittenRecordReadsAsAbsent(t *testing.T) {
 	// O's consumer filter, the PUB event would reach O and be its first frame.
 	pub, _ := rig.storeEvent(t, "notifications.dispatch.issue.PUB.PUB-9.comment.created")
 	own, _ := rig.storeEvent(t, "notifications.dispatch.issue.PRIV.PRIV-9.comment.created")
-	frames := standIn.collect(t, 1, 15*time.Second)
+	frames := standIn.receive(t, 1)
 	if frames[0].item.EventID != own.EventID {
 		t.Errorf("O's first frame after its registration is %s on %s, want its PRIV event %s (the PUB event was %s)", frames[0].item.EventID, frames[0].item.Topic, own.EventID, pub.EventID)
 	}
@@ -160,9 +160,9 @@ func TestAnEdgeRoleClaimWritesNoForgedProjectsBack(t *testing.T) {
 		t.Fatalf("encode the republished record: %v", err)
 	}
 	testnats.RepublishesKey(t, conn, bus.SessionBucket, outside, body)
-	testwait.Eventually(t, "the session cache to take the republished record of "+outside, func() bool {
+	testwait.Until(t, "the session cache to take the republished record of "+outside, func() ([]string, bool) {
 		entry, _ := rig.deps.sessions.Lookup(outside)
-		return slices.Contains(entry.Projects, forged)
+		return entry.Projects, slices.Contains(entry.Projects, forged)
 	})
 	if recorder := rig.call(t, http.MethodPost, token, "/v1/roles/set", fmt.Sprintf(`{"session_id":%q,"role":%q,"soft":true}`, outside, role)); recorder.Code != http.StatusOK {
 		t.Fatalf("O's role claim: status %d (%s)", recorder.Code, recorder.Body.String())

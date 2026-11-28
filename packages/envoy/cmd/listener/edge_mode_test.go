@@ -275,7 +275,7 @@ func TestEdgePublishesOnlyRoleSubjectsOfItsProjects(t *testing.T) {
 		requireStatus(t, rig.call(t, http.MethodPost, holderToken, "/v1/roles/set", claim), http.StatusOK, "the holder's claim of "+held.claim)
 		published = append(published, publishToHeldRole(t, rig, token, sessionID, held.topic))
 	}
-	requireFrames(t, standIn.collect(t, len(published), 10*time.Second), published...)
+	requireFrames(t, standIn.receive(t, len(published)), published...)
 	unheld := contracts.RoleSubject("PRIV", "legion-priv-priv-2-tester")
 	body := fmt.Sprintf(`{"topic":%q,"message":"for no holder","source":"agent","source_session":%q}`, unheld, sessionID)
 	requireEdgeRefusal(t, rig.call(t, http.MethodPost, token, "/v1/messages/publish", body), http.StatusNotFound, "unclaimed", "a publish to "+unheld+", a role of PRIV no session holds")
@@ -326,9 +326,9 @@ func TestEdgeReadsListOnlyTheTokensProjects(t *testing.T) {
 			t.Fatalf("claim %s for %s: %v", role, holder, err)
 		}
 	}
-	testwait.Eventually(t, "the role claim copy to name both claims", func() bool {
+	testwait.Until(t, "the role claim copy to name both claims", func() (string, bool) {
 		held, err := rig.deps.registry.RolesHeldBy(peer)
-		return err == nil && len(held) == 2
+		return fmt.Sprintf("%v (%v)", held, err), err == nil && len(held) == 2
 	})
 	ctx := t.Context()
 	agents := rig.agents
@@ -605,7 +605,7 @@ func TestAnEdgeDropsTheStoredTopicsOfOtherProjects(t *testing.T) {
 	priv, _ := rig.storeEvent(t, "notifications.dispatch.issue.PRIV.PRIV-1.comment.created")
 	// The frames go in stream order, so PRIV's event arriving first is the proof that none of
 	// the three before it was relayed.
-	frames := standIn.collect(t, 1, 10*time.Second)
+	frames := standIn.receive(t, 1)
 	if frames[0].item.EventID != priv.EventID {
 		t.Fatalf("the moved session's first frame is %s on %s, want PRIV's event: an event of a stored topic of another project reached it",
 			frames[0].item.EventID, frames[0].item.Topic)
@@ -639,7 +639,9 @@ func TestAnEdgeHoldsThePlanItMakesAgainAfterAConflict(t *testing.T) {
 		t.Fatalf("open the other listener's registry: %v", err)
 	}
 	t.Cleanup(other.StopWatch)
-	waitForRegistry(t, other)
+	if err := other.WaitForCacheReady(testwait.Context(t)); err != nil {
+		t.Fatalf("wait for the other listener's registry caches: %v", err)
+	}
 	if _, err := other.Upsert(store.Interest{SessionID: sessionID, MachineID: "shared-listener"}, []string{slack, infra}); err != nil {
 		t.Fatalf("store %s's row on the other listener: %v", sessionID, err)
 	}
@@ -728,7 +730,7 @@ func TestAnEdgeSendNamesItsOwnSession(t *testing.T) {
 	}
 	body := fmt.Sprintf(`{"target_session":%q,"source_session":%q,"source":"agent","message":"from the sender"}`, peer, sender)
 	requireStatus(t, rig.call(t, http.MethodPost, senderToken, "/v1/messages/send", body), http.StatusOK, "a send as agent from "+sender)
-	got := standIn.collect(t, 1, 10*time.Second)[0].item
+	got := standIn.receive(t, 1)[0].item
 	if got.Source != "agent" || got.SourceSession != sender {
 		t.Fatalf("the peer's first frame is from source %q, source_session %q, want agent and %s: a refused send reached it", got.Source, got.SourceSession, sender)
 	}
@@ -758,7 +760,7 @@ func TestAnEdgePublishNamesItsOwnSession(t *testing.T) {
 			fmt.Sprintf("a publish as source %q with source_session %q", refused.source, refused.sourceSession))
 	}
 	published := publishToHeldRole(t, rig, token, sender, topic)
-	got := standIn.collect(t, 1, 10*time.Second)[0].item
+	got := standIn.receive(t, 1)[0].item
 	if got.EventID != published.EventID || got.Source != "agent" || got.SourceSession != sender {
 		t.Fatalf("the holder's first frame is %s from source %q, source_session %q, want %s from agent and %s: a refused publish reached it",
 			got.EventID, got.Source, got.SourceSession, published.EventID, sender)
@@ -801,7 +803,7 @@ func TestAnEdgeRegistryReadNamesNothingOfAGoneOrStoppedSessionOfAnotherProject(t
 	t.Cleanup(known.StopWatch)
 	// The store answers nothing until its watcher's first read of the bucket completes
 	// (session.KnownSessions.Opened), so the row waits for that read, not for a time.
-	if err := known.WaitForCacheReady(t.Context()); err != nil || !known.Opened() {
+	if err := known.WaitForCacheReady(testwait.Context(t)); err != nil || !known.Opened() {
 		t.Fatalf("UNKNOWN: the known-session store's first read did not complete (WaitForCacheReady %v, Opened %t)", err, known.Opened())
 	}
 	rig.deps.known = known

@@ -169,7 +169,7 @@ func TestAnEdgeFollowsTheLeaderRecordNotTheCachedEntry(t *testing.T) {
 // find it.
 func putEdgeLegionAgent(t *testing.T, rig *edgeRig, issue, roleToken, sessionID, startedAt string) {
 	t.Helper()
-	raw, err := rig.harness.client.JS().KeyValue(bus.LegionAgentBucket)
+	raw, err := testJetStream(t, rig.harness.client.Conn).KeyValue(bus.LegionAgentBucket)
 	if err != nil {
 		t.Fatalf("open %s: %v", bus.LegionAgentBucket, err)
 	}
