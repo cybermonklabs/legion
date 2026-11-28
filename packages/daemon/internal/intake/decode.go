@@ -636,6 +636,7 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 			ResultID string `json:"result_id"`
 			Check    string `json:"check_block_id"`
 			Verdict  string `json:"verdict"`
+			Commit   string `json:"commit_sha"`
 		}
 		if err := json.Unmarshal(event.Payload, &result); err != nil {
 			return nil, fmt.Errorf("decode Dispatch %s payload: %w", event.Type, err)
@@ -646,7 +647,7 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 		if result.Check == "" {
 			*unread = append(*unread, event.Type+" has no check_block_id")
 		}
-		changed := DispatchResultChanged{Key: event.IssueKey, Seq: event.Seq, ResultID: result.ResultID, Check: result.Check}
+		changed := DispatchResultChanged{Key: event.IssueKey, Seq: event.Seq, ResultID: result.ResultID, Check: result.Check, Commit: result.Commit}
 		if event.Type == "result.recorded" {
 			if result.Verdict == "" {
 				*unread = append(*unread, "result.recorded has no verdict")

@@ -951,9 +951,10 @@ type Issue struct {
 	// WaitingOn is present only while the root is in awaiting_person: what it waits on from a
 	// person, when the wait began and, once a person answered, when and by what act.
 	WaitingOn *WaitingOnView `json:"waitingOn,omitempty"`
-	// Check is the issue's open production check, the work after its close (record.ProductionCheck):
-	// present only while the check is open, and absent once it closed or while none was opened.
+	// Check is the newest open production check, absent when no check is open.
 	Check *CheckView `json:"check,omitempty"`
+	// ProductionChecks lists all open checks, oldest first.
+	ProductionChecks []CheckView `json:"productionChecks,omitempty"`
 	// MergeWait is what the issue's review round waits on from GitHub, present only while it
 	// waits on GitHub's merge state for the pull request's head and absent for every other
 	// round (MergeWaitView).
@@ -1137,15 +1138,16 @@ func PodHoldViewOf(hold store.PodHold) *PodHoldView {
 // the merge. No plugin code reads a member of it, so none is enumerated: each word is the daemon's
 // own, as close-wait.md writes it.
 type CloseWaitView struct {
-	Since        *time.Time               `json:"since,omitempty"`
-	Beneath      []CloseWaitIssueView     `json:"beneath,omitempty"`
-	OpenChildren []CloseWaitIssueView     `json:"openChildren,omitempty"`
-	Checks       []CloseWaitCheckView     `json:"checks,omitempty"`
-	Production   *CloseWaitProductionView `json:"production,omitempty"`
-	Defects      []CloseWaitDefectView    `json:"defects,omitempty"`
-	NextChanges  int                      `json:"nextChanges"`
-	Unapproved   *CloseWaitUnapprovedView `json:"unapproved,omitempty"`
-	Unread       *CloseWaitUnreadView     `json:"unread,omitempty"`
+	Since            *time.Time                `json:"since,omitempty"`
+	Beneath          []CloseWaitIssueView      `json:"beneath,omitempty"`
+	OpenChildren     []CloseWaitIssueView      `json:"openChildren,omitempty"`
+	Checks           []CloseWaitCheckView      `json:"checks,omitempty"`
+	Production       *CloseWaitProductionView  `json:"production,omitempty"`
+	ProductionChecks []CloseWaitProductionView `json:"productionChecks,omitempty"`
+	Defects          []CloseWaitDefectView     `json:"defects,omitempty"`
+	NextChanges      int                       `json:"nextChanges"`
+	Unapproved       *CloseWaitUnapprovedView  `json:"unapproved,omitempty"`
+	Unread           *CloseWaitUnreadView      `json:"unread,omitempty"`
 }
 
 // CloseWaitIssueView is an issue the close waits for, with its status (record.WaitIssue).
@@ -1172,6 +1174,7 @@ type CloseWaitProductionView struct {
 	State      string     `json:"state"`
 	Generation uint64     `json:"generation"`
 	Merge      string     `json:"merge,omitempty"`
+	OpenedAt   *time.Time `json:"openedAt,omitempty"`
 	Outcome    string     `json:"outcome,omitempty"`
 	NextLookAt *time.Time `json:"nextLookAt,omitempty"`
 	Since      time.Time  `json:"since"`

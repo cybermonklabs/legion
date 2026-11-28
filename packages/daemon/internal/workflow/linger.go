@@ -138,11 +138,14 @@ func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, statu
 	podFree := true
 	if merged {
 		except = e.checkRole()
-		check, err := e.store.ProductionCheck(ctx, tx, issue.Key)
+		checks, err := e.store.ProductionChecksOf(ctx, tx, issue.Key, issue.Generation)
 		if err != nil {
 			return err
 		}
-		podFree = except == "" || (check != nil && !check.Open() && check.Generation == issue.Generation && check.MergeSHA == mergeOf(issue, *pr).SHA)
+		merge := mergeOf(issue, *pr)
+		hasCheck := slices.ContainsFunc(checks, func(check record.ProductionCheck) bool { return check.OfMerge(merge) })
+		hasOpen := slices.ContainsFunc(checks, record.ProductionCheck.Open)
+		podFree = !hasOpen && (except == "" || hasCheck)
 	}
 	if err := e.everyClaim(ctx, tx, issue, op, fmt.Sprintf("%s is %s", issue.Key, status), except); err != nil {
 		return err

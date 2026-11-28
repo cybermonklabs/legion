@@ -117,6 +117,40 @@ func TestMergeHistoryOfUsesOnlyEvidence(t *testing.T) {
 	}
 }
 
+func TestTheMergeHistoryOfAnIssueWithTwoCheckRowsReadsTheNewestMergesCheck(t *testing.T) {
+	ctx := t.Context()
+	st := migratedStore(t)
+	records := NewStore()
+	at := time.Date(2026, 11, 20, 8, 0, 0, 0, time.UTC)
+	issue := closedIssueFixture("ACME-1", 2)
+	sha := strings.Repeat("a", 40)
+	inTx(t, st, func(tx pgx.Tx) {
+		must(t, records.PutIssue(ctx, tx, issue))
+		for i, commit := range []string{sha, strings.Repeat("b", 40)} {
+			must(t, records.PutProductionCheck(ctx, tx, ProductionCheck{Issue: issue.Key, Project: issue.Project,
+				Tree: issue.Tree, Repo: issue.Repo, Number: 11 + i, MergeSHA: commit, Generation: issue.Generation,
+				OpenedAt: at.Add(time.Duration(i) * time.Hour), BoundAt: at.Add(3 * time.Hour)}))
+		}
+	})
+	inTx(t, st, func(tx pgx.Tx) {
+		assert := func(want int) {
+			t.Helper()
+			row, err := records.MergeHistoryOf(ctx, tx, issue.Key)
+			must(t, err)
+			rows, err := records.MergeHistoryRows(ctx, tx, issue.Project, []string{issue.Repo})
+			must(t, err)
+			if row.Evidence.Check == nil || row.Evidence.Check.Number != want ||
+				len(rows) != 1 || !reflect.DeepEqual(rows[0], row) {
+				t.Fatalf("history check = %+v, batch = %+v, want one row showing check #%d", row.Evidence.Check, rows, want)
+			}
+		}
+		assert(12)
+		_, err := records.PutMergeSnapshot(ctx, tx, issue.Key, Merge{Number: 11, SHA: sha, Base: "main", Repo: issue.Repo, MergedAt: at})
+		must(t, err)
+		assert(11)
+	})
+}
+
 // A clock a clear kept counts for the issue its issue column names at the read, never for the
 // issue whose repository and number match it. LEGION-1 and LEGION-2 each hold a clock of pull
 // request 42, under the old name and the new one, so each derives PARTIAL. The rename of LEGION-1

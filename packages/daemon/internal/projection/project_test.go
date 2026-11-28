@@ -526,6 +526,29 @@ func TestProjectShowsTheReviewRoundsDecisionOnThePullRequest(t *testing.T) {
 	}
 }
 
+func TestTheStateServesEachOpenCheckOfAnIssue(t *testing.T) {
+	first, second := projectedAt.Add(-2*time.Hour), projectedAt.Add(-time.Hour)
+	const key = "LEGION-208"
+	store := projectionStore{
+		issues: []record.Issue{{Key: key, Tree: key, Project: "LEGION", Phase: phase.Done, Status: "done"}},
+		checks: []record.ProductionCheck{
+			{Issue: key, OpenedAt: first, BoundAt: projectedAt, Number: 42, Role: claim.RoleTester},
+			{Issue: key, OpenedAt: second, BoundAt: projectedAt, Number: 43, Role: claim.RoleTester},
+		},
+	}
+	state, err := Project(t.Context(), Inputs{Store: store, Project: "LEGION", Now: projectedAt})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := state.Issues[key]
+	if len(got.ProductionChecks) != 2 || got.ProductionChecks[0].PullRequest != 42 || got.ProductionChecks[1].PullRequest != 43 {
+		t.Fatalf("productionChecks = %+v, want checks #42 then #43", got.ProductionChecks)
+	}
+	if got.Check == nil || !reflect.DeepEqual(*got.Check, got.ProductionChecks[1]) {
+		t.Fatalf("check = %+v, want the newest open check (#43)", got.Check)
+	}
+}
+
 // An issue's open production check shows on its record as the check view: the repository, pull
 // request and merge commit, the role the check records as the one that works it, the looks and
 // whether the latest is open, what woke it — absent before a look wakes — the next look as the

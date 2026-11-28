@@ -1897,6 +1897,11 @@ func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue,
 		if err := a.store.CarryPlan(ctx, tx, stored.Key, oldGeneration, stored.Generation, true); err != nil {
 			return fmt.Errorf("carry the plan to re-admitted orphan %s: %w", stored.Key, err)
 		}
+		// The carried run keeps its passes and its outstanding production checks, including
+		// closed checks that still hold the close. Move them with the run, not the opening time.
+		if err := a.store.CarryProductionChecks(ctx, tx, stored.Key, stored.Tree, oldGeneration, stored.Generation); err != nil {
+			return err
+		}
 		// The carried run keeps the phase it ran in, past admitted (record.Issue.CarriesRun), so it
 		// never leaves admitted, where a run's plan is written otherwise: its new generation's plan
 		// node is written here (WritePlan), after the carry, so it names the plan the run carries.

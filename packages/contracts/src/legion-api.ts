@@ -852,6 +852,15 @@ const legionCloseWaitIssue = z.object({
   since: timestamp.optional(),
 });
 
+const legionCloseWaitProduction = z.object({
+  state: z.string().optional(),
+  generation: z.number().int().nonnegative().optional(),
+  merge: z.string().optional(),
+  outcome: z.string().optional(),
+  nextLookAt: timestamp.optional(),
+  since: timestamp.optional(),
+});
+
 /** `api.CloseWaitView` — what the close of an issue waits for (the defect-calls entry), each item
  * with since when it stands. An issue in `verifying` carries every item: since when the close
  * waits; each issue beneath it still in the workflow and each open Dispatch child; each check of
@@ -880,15 +889,9 @@ const legionCloseWait = z.object({
       })
     )
     .optional(),
-  production: z
-    .object({
-      state: z.string().optional(),
-      generation: z.number().int().nonnegative().optional(),
-      merge: z.string().optional(),
-      outcome: z.string().optional(),
-      nextLookAt: timestamp.optional(),
-      since: timestamp.optional(),
-    })
+  production: legionCloseWaitProduction.optional(),
+  productionChecks: z
+    .array(legionCloseWaitProduction.extend({ openedAt: timestamp.optional() }))
     .optional(),
   defects: z
     .array(
@@ -1084,6 +1087,8 @@ const legionIssue = z.object({
   why: legionWhyView.optional(),
   waitingOn: legionWaitingOn.optional(),
   check: legionCheckView.optional(),
+  /** Open production checks, oldest first. The newest still appears as `check`. */
+  productionChecks: z.array(legionCheckView).optional(),
   /** `mergeWait` is what this issue's review round waits on from GitHub (contract 133): present
    * only while the round waits on GitHub's merge state for the pull request's head, so every
    * issue whose round waits on nothing from GitHub has none, and a daemon before `mergeWait`'s

@@ -2582,10 +2582,28 @@ func scanPullRequest(row scanner) (*PullRequest, error) {
 }
 
 const productionCheckColumns = `issue, project, tree, repo, pr_number, merge_sha, opened_at, bound_at, role, looks, look_open,
-	look_wake_at, last_wake_kind, last_wake_detail, last_wake_at, wake_at, last, closed_at, outcome, failed_looks, relook_seq, generation`
+	look_wake_at, last_wake_kind, last_wake_detail, last_wake_at, wake_at, last, closed_at, outcome, failed_looks, relook_seq, generation, task`
 
-func (s *Postgres) ProductionCheck(ctx context.Context, tx pgx.Tx, issue string) (*ProductionCheck, error) {
-	check, err := scanProductionCheck(tx.QueryRow(ctx, "select "+productionCheckColumns+" from production_checks where issue = $1", issue))
+func (s *Postgres) ProductionCheckAt(ctx context.Context, tx pgx.Tx, issue string, openedAt time.Time) (*ProductionCheck, error) {
+	if openedAt.IsZero() {
+		check, err := s.NewestProductionCheck(ctx, tx, issue)
+		if check != nil && !check.NamedBy(openedAt) {
+			return nil, err
+		}
+		return check, err
+	}
+	row := tx.QueryRow(ctx, "select "+productionCheckColumns+" from production_checks where issue = $1 and opened_at = $2", issue, openedAt)
+	return readProductionCheck(row, issue)
+}
+
+// NewestProductionCheck supplies the row for legacy facts that named only the issue.
+func (s *Postgres) NewestProductionCheck(ctx context.Context, tx pgx.Tx, issue string) (*ProductionCheck, error) {
+	row := tx.QueryRow(ctx, "select "+productionCheckColumns+" from production_checks where issue = $1 order by opened_at desc limit 1", issue)
+	return readProductionCheck(row, issue)
+}
+
+func readProductionCheck(row pgx.Row, issue string) (*ProductionCheck, error) {
+	check, err := scanProductionCheck(row)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -2595,26 +2613,55 @@ func (s *Postgres) ProductionCheck(ctx context.Context, tx pgx.Tx, issue string)
 	return check, nil
 }
 
+func (s *Postgres) ProductionChecksOf(ctx context.Context, tx pgx.Tx, issue string, generation uint64) ([]ProductionCheck, error) {
+	if generation > maxInt64 {
+		return nil, fmt.Errorf("list production checks of %s: generation %d does not fit a bigint", issue, generation)
+	}
+	return listProductionChecks(ctx, tx, "where issue = $1 and generation = $2 order by opened_at",
+		fmt.Sprintf("list production checks of %s generation %d", issue, generation), issue, int64(generation))
+}
+
+func (s *Postgres) ProductionChecksOfIssue(ctx context.Context, tx pgx.Tx, issue string) ([]ProductionCheck, error) {
+	return listProductionChecks(ctx, tx, "where issue = $1 order by opened_at",
+		"list production checks of "+issue, issue)
+}
+
+func (s *Postgres) OpenProductionChecksOfIssue(ctx context.Context, tx pgx.Tx, issue string) ([]ProductionCheck, error) {
+	return listProductionChecks(ctx, tx, "where issue = $1 and closed_at is null order by opened_at",
+		"list open production checks of "+issue, issue)
+}
+
 func (s *Postgres) PutProductionCheck(ctx context.Context, tx pgx.Tx, check ProductionCheck) error {
 	if check.Generation > maxInt64 {
 		return fmt.Errorf("put production check of %s: generation %d does not fit a bigint", check.Issue, check.Generation)
 	}
 	_, err := tx.Exec(ctx, `insert into production_checks (issue, project, tree, repo, pr_number, merge_sha, opened_at, bound_at,
 		role, looks, look_open, look_wake_at, last_wake_kind, last_wake_detail, last_wake_at, wake_at,
-		last, closed_at, outcome, failed_looks, relook_seq, generation)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, nullif($19::text, ''), $20, $21, $22)
-		on conflict (issue) do update set project = excluded.project, tree = excluded.tree, repo = excluded.repo,
-		pr_number = excluded.pr_number, merge_sha = excluded.merge_sha, opened_at = excluded.opened_at, bound_at = excluded.bound_at,
+		last, closed_at, outcome, failed_looks, relook_seq, generation, task)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, nullif($19::text, ''), $20, $21, $22, $23)
+		on conflict (issue, opened_at) do update set project = excluded.project, tree = excluded.tree, repo = excluded.repo,
+		pr_number = excluded.pr_number, merge_sha = excluded.merge_sha, bound_at = excluded.bound_at,
 		role = excluded.role, looks = excluded.looks, look_open = excluded.look_open, look_wake_at = excluded.look_wake_at,
 		last_wake_kind = excluded.last_wake_kind, last_wake_detail = excluded.last_wake_detail, last_wake_at = excluded.last_wake_at,
 		wake_at = excluded.wake_at, last = excluded.last, closed_at = excluded.closed_at, outcome = excluded.outcome,
-		failed_looks = excluded.failed_looks, relook_seq = excluded.relook_seq, generation = excluded.generation`,
+		failed_looks = excluded.failed_looks, relook_seq = excluded.relook_seq, generation = excluded.generation, task = excluded.task`,
 		check.Issue, check.Project, check.Tree, check.Repo, check.Number, check.MergeSHA, check.OpenedAt, check.BoundAt,
 		string(check.Role), check.Looks, check.LookOpen, check.LookWakeAt, check.LastWakeKind, check.LastWakeDetail, check.LastWakeAt,
-		check.WakeAt, check.Last, check.ClosedAt, string(check.Outcome), check.FailedLooks, check.RelookSeq, int64(check.Generation),
+		check.WakeAt, check.Last, check.ClosedAt, string(check.Outcome), check.FailedLooks, check.RelookSeq, int64(check.Generation), check.Task,
 	)
 	if err != nil {
 		return fmt.Errorf("put production check of %s: %w", check.Issue, err)
+	}
+	return nil
+}
+
+func (s *Postgres) CarryProductionChecks(ctx context.Context, tx pgx.Tx, issue, tree string, from, to uint64) error {
+	if from > maxInt64 || to > maxInt64 {
+		return fmt.Errorf("carry the production checks of %s from generation %d to %d: a generation does not fit a bigint", issue, from, to)
+	}
+	if _, err := tx.Exec(ctx, `update production_checks set tree = $2, generation = $4 where issue = $1 and generation = $3`,
+		issue, tree, int64(from), int64(to)); err != nil {
+		return fmt.Errorf("carry the production checks of %s from generation %d to %d: %w", issue, from, to, err)
 	}
 	return nil
 }
@@ -2629,24 +2676,27 @@ func (s *Postgres) OpenProductionChecksOfTree(ctx context.Context, tx pgx.Tx, tr
 
 // openProductionChecks is every open check, of tree when tree is not "", oldest opened first.
 func openProductionChecks(ctx context.Context, tx pgx.Tx, tree, describe string) ([]ProductionCheck, error) {
-	rows, err := tx.Query(ctx, "select "+productionCheckColumns+` from production_checks
-		where closed_at is null and ($1::text = '' or tree = $1::text) order by opened_at, issue`, tree)
+	return listProductionChecks(ctx, tx, `where closed_at is null and ($1::text = '' or tree = $1::text) order by opened_at, issue`, describe, tree)
+}
+
+func listProductionChecks(ctx context.Context, tx pgx.Tx, clause, describe string, values ...any) ([]ProductionCheck, error) {
+	rows, err := tx.Query(ctx, "select "+productionCheckColumns+" from production_checks "+clause, values...)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", describe, err)
 	}
 	defer rows.Close()
-	open := []ProductionCheck{}
+	checks := []ProductionCheck{}
 	for rows.Next() {
 		check, err := scanProductionCheck(rows)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", describe, err)
 		}
-		open = append(open, *check)
+		checks = append(checks, *check)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("%s: %w", describe, err)
 	}
-	return open, nil
+	return checks, nil
 }
 
 func scanProductionCheck(row scanner) (*ProductionCheck, error) {
@@ -2656,7 +2706,7 @@ func scanProductionCheck(row scanner) (*ProductionCheck, error) {
 	var generation int64
 	if err := row.Scan(&check.Issue, &check.Project, &check.Tree, &check.Repo, &check.Number, &check.MergeSHA, &check.OpenedAt, &check.BoundAt,
 		&role, &check.Looks, &check.LookOpen, &check.LookWakeAt, &check.LastWakeKind, &check.LastWakeDetail, &check.LastWakeAt,
-		&check.WakeAt, &check.Last, &check.ClosedAt, &outcome, &check.FailedLooks, &check.RelookSeq, &generation); err != nil {
+		&check.WakeAt, &check.Last, &check.ClosedAt, &outcome, &check.FailedLooks, &check.RelookSeq, &generation, &check.Task); err != nil {
 		return nil, err
 	}
 	if generation < 0 {
@@ -4711,9 +4761,12 @@ func (s *Postgres) DropQueuedChanges(ctx context.Context, tx pgx.Tx, rows []int6
 	return nil
 }
 
-func (s *Postgres) DropUnfencedCheckWakes(ctx context.Context, tx pgx.Tx, issue string) error {
-	if _, err := tx.Exec(ctx, "delete from outbox where kind = $1 and issue = $2 and not payload ? 'wakeAt'", string(OutboxKindCheckWake), issue); err != nil {
-		return fmt.Errorf("drop the queued check wakes of %s that name no wake: %w", issue, err)
+func (s *Postgres) DropUnfencedCheckWakes(ctx context.Context, tx pgx.Tx, check ProductionCheck) error {
+	if _, err := tx.Exec(ctx, `delete from outbox where kind = $1 and issue = $2 and not payload ? 'wakeAt'
+		and ((payload->>'openedAt')::timestamptz = $3 or
+			(not payload ? 'openedAt' and $4 and $3 = (select max(opened_at) from production_checks where issue = $2)))`,
+		string(OutboxKindCheckWake), check.Issue, check.OpenedAt, check.Generation == 0); err != nil {
+		return fmt.Errorf("drop the queued unfenced wakes of %s's check opened at %s: %w", check.Issue, check.OpenedAt, err)
 	}
 	return nil
 }

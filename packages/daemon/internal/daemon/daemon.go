@@ -3899,11 +3899,11 @@ func (s projectRecords) DropCatchUps(ctx context.Context, tx pgx.Tx, issue strin
 	return ids, err
 }
 
-func (s projectRecords) DropUnfencedCheckWakes(ctx context.Context, tx pgx.Tx, issue string) error {
-	if !s.ownsKey(record.OutboxKindCheckWake, issue) {
+func (s projectRecords) DropUnfencedCheckWakes(ctx context.Context, tx pgx.Tx, check record.ProductionCheck) error {
+	if !s.ownsKey(record.OutboxKindCheckWake, check.Issue) {
 		return nil
 	}
-	return s.Store.DropUnfencedCheckWakes(ctx, tx, issue)
+	return s.Store.DropUnfencedCheckWakes(ctx, tx, check)
 }
 
 func (s projectRecords) DropStatusWrites(ctx context.Context, tx pgx.Tx, issue string) error {

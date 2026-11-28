@@ -1076,8 +1076,11 @@ type issueCheck struct {
 func openChecks(issues map[string]api.Issue) []issueCheck {
 	var checks []issueCheck
 	for key, issue := range issues {
-		if issue.Check != nil {
+		if len(issue.ProductionChecks) == 0 && issue.Check != nil {
 			checks = append(checks, issueCheck{issue: key, check: *issue.Check})
+		}
+		for _, check := range issue.ProductionChecks {
+			checks = append(checks, issueCheck{issue: key, check: check})
 		}
 	}
 	slices.SortFunc(checks, func(a, b issueCheck) int {

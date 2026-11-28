@@ -3253,6 +3253,31 @@ Each other later version of the plan and each `stop_task` on the issue is answer
 That lasts until the issue's next run, whose first step passes the plan over, or until the issue leaves the workflow, which ends the run.
 Rolling forward again also costs the window the other way: an issue the earlier release drew while it ran reads the empty word afterwards and runs as an issue with no experiment does.
 
+#### Rolling back the release that keeps a production check for each merge
+
+Stop every daemon on the database before running this block.
+Save the list of issues and generations from the first query before it deletes older checks.
+After rollback, set each listed issue whose checks did not all pass to `todo` in Dispatch.
+The previous release sees only the newest row of each issue and could otherwise close the issue without all its passes.
+
+```sql
+begin;
+select issue, generation, count(*) from production_checks group by issue, generation having count(*) > 1;
+delete from production_checks old using production_checks newer
+where old.issue = newer.issue and old.opened_at < newer.opened_at;
+alter table production_checks drop constraint production_checks_pkey, add primary key (issue);
+alter table production_checks drop column task;
+delete from outbox b where b.kind = 'check_bound' and b.payload ? 'openedAt' and not exists (
+  select from production_checks c where c.issue = b.issue and c.opened_at = (b.payload->>'openedAt')::timestamptz
+);
+update outbox set payload = payload - 'openedAt' where kind = 'check_bound' and payload ? 'openedAt';
+delete from schema_version where version = 20261128205853;
+commit;
+```
+
+The header of `20261128205853_production_check_of_each_merge.up.sql` carries this same block.
+It keeps `generation` and restores the previous release's bound payload for the retained check.
+
 #### Rolling back the release that ends a branch row GitHub refuses for good
 
 This release's migration `20261128022327_branch_refusals.up.sql` adds the table `branch_refusals` and the notice kind `branch-refused`.
@@ -4515,6 +4540,7 @@ So after the roll-forward a cause the earlier release wrote with other text is s
 `20261124130001_pull_request_reviews_requested.up.sql`, of #5398's release, carries no way back, since an earlier release neither reads nor writes the five columns it adds and its insert leaves them at the values that say no read wrote them; a row such a release updates, at a new head or at the same one, keeps them beside its own `state_read_at`, and `pull_requests.evidence_read_at` makes them read as unread there.
 `20261124182040_issue_pod_disks.up.sql`, of #4392's release, carries no way back, since an earlier release names `issue_pod_disks` in no statement and leaves it standing.
 `20261125181828_p0_bound.up.sql`, of dispatch://INFRA-5636's release, carries no way back, since an earlier release reads no row of the table it adds or of the columns it adds to `issues`.
+A rollback past `20261128205853_production_check_of_each_merge` runs [its way back](#rolling-back-the-release-that-keeps-a-production-check-for-each-merge) before the older blocks, including the ones for the release that closes an issue when its checks pass.
 A rollback of a store that the release that closes an issue when its checks pass migrated runs the two blocks of [Rolling back the release that closes an issue when its checks pass](#rolling-back-the-release-that-closes-an-issue-when-its-checks-pass) first, which delete that version's row.
 A rollback of a store that #4590's release or a later one migrated runs #4903's way back and the steps of [Rolling back the release that gives up on intake messages](#rolling-back-the-release-that-gives-up-on-intake-messages) first, and those steps delete rows alone and keep the version row of `20261120144241_intake_failures`.
 A rollback of a store that #5303's release or a later one migrated runs the way back in the header of `20261123224717_members_owed.up.sql` first, which deletes that version's row.
@@ -4661,6 +4687,9 @@ That statement was run on 2026-11-26 at 01:26Z against PostgreSQL 18.7, on a scr
 20261128022326_merged_new_work adds the kind `request` to `defects`, the outbox kind `merge_read` and the column `issues.never_merged_confirmed`, and it writes none of the six, so the block holds over it; a rollback past it runs the block of its own section first, [Rolling back the release that adds the request kind, the merge read kind and the never-merged column](#rolling-back-the-release-that-adds-the-request-kind-the-merge-read-kind-and-the-never-merged-column), before the blocks of the release that closes an issue when its checks pass.
 20261128022327_branch_refusals adds the table `branch_refusals` and the notice kind `branch-refused`, and it writes none of the six, so the block holds over it.
 A rollback past it first runs the block of [its own section](#rolling-back-the-release-that-ends-a-branch-row-github-refuses-for-good).
+`20261128205853_production_check_of_each_merge` changes the key of `production_checks` and adds `task`.
+It touches none of the six, so the block holds over it.
+A rollback past it runs [its own block](#rolling-back-the-release-that-keeps-a-production-check-for-each-merge) before those of the older migrations.
 The `20261111225552` is the identifier of `20261111225552_phase_entry.up.sql`, whose header carries this same block;
 where that file carries another identifier in the release you roll back from, use that one.
 The SQL was run on 2026-11-13 at 04:00Z against PostgreSQL 18.6, on a scratch database that `internal/store`'s own `Migrate` took to the head of the branch the run was made on, as that head stood at that time, applying 133 migrations and leaving 133 versions recorded, the highest 20261112180548, and that held four outbox rows:

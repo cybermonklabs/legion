@@ -2054,19 +2054,15 @@ const (
 	HeadChecksConcluded HeadChecks = "concluded"
 )
 
-// ProductionCheck is an issue's production check: the work after the close in which the role the
-// project's `production_check` named at the open, which Role records, drives the merged change in
-// production and reports what it saw. There is one record
-// per issue, opened at the merge; a later merge of the same issue — a rerun's, after a re-entry or
-// a reopen inside the linger closed the first — replaces it (workflow.openCheck) and counts its
-// looks from one again, so OpenedAt is the check instance's identity (ID): what tells the two
-// checks' looks apart in the events their rows and reports are recorded under. It copies the
-// repository, the pull request's number and the merge commit, and is fenced on itself (the issue,
-// the check and the look number) rather than on the tree generation, so a re-admission that
-// clears the tree's merged pull requests leaves it as it is. Looks counts the checking role's
-// looks, each a wake of its session that ends with a report (pass, pending or fail) or at its
-// bound; LookOpen is whether the latest look is still running and LookWakeAt when it woke. Role
-// is the role that works the check, written once when the check opens (the project's
+// ProductionCheck is the check of an issue's merge. Its recorded role drives the merged change
+// in production and reports what it saw. The record is keyed by issue and OpenedAt (ID).
+// Checks of one generation can remain open together, and each counts its looks from one, so
+// rows and reports name the check as well as the look. The check copies the repository, pull
+// request number and merge commit. Its work is fenced on the check and look, not on the tree
+// generation, so clearing the tree's pull requests does not remove the check or its identity.
+// Looks counts the checking role's looks, each a wake of its session that ends with a report
+// (pass, pending or fail) or at its bound. LookOpen says whether the latest look is running,
+// and LookWakeAt says when it woke. Role is written once when the check opens (the project's
 // production_check setting) and never read from the configuration again, so a setting changed
 // mid-check leaves the open check with the role it started under. LastWakeKind and
 // LastWakeDetail are what woke the latest look (the merge, the bound, the agent's own wake) and
@@ -2106,14 +2102,24 @@ type ProductionCheck struct {
 	// RelookSeq is the Dispatch sequence of the event that opened the check's newest look after a
 	// close not_run, 0 for none: a redelivered event of that sequence opens no second look.
 	RelookSeq int64
-	// Generation is the issue generation the check is of, the one its merge closed or a next
-	// change ended in. 0 binds no generation: a check opened by a release before the column runs on
-	// as that release ran it, and never meets the close's production term.
+	// Generation is the issue generation the check belongs to. A hand-over that carries the
+	// run moves its checks to the new generation. Zero binds no generation: a check opened
+	// before this column runs as it did then but never meets the close's production term.
 	Generation uint64
+	// Task is the task whose merge opened the check, empty when no task is recorded.
+	Task string
 }
 
 // Open says whether the check is still open: no look has closed it.
 func (c ProductionCheck) Open() bool { return c.ClosedAt == nil }
+
+// OfMerge says whether the check is of merge. Legacy snapshots can omit the commit.
+func (c ProductionCheck) OfMerge(merge Merge) bool {
+	if c.MergeSHA != "" && merge.SHA != "" {
+		return sameCommit(c.MergeSHA, merge.SHA)
+	}
+	return c.MergeSHA == merge.SHA && c.Number == merge.Number
+}
 
 // ID is the check instance's identity as an event id spells it: OpenedAt as microseconds since
 // the Unix epoch. OpenedAt rather than a counter because the record has no other field a later
@@ -2123,12 +2129,8 @@ func (c ProductionCheck) Open() bool { return c.ClosedAt == nil }
 // one every later read returns spell the same id, whatever location either carries.
 func (c ProductionCheck) ID() string { return strconv.FormatInt(c.OpenedAt.UnixMicro(), 10) }
 
-// NamedBy says whether openedAt names this check instance, as the rows and facts of a check carry
-// its OpenedAt. A zero openedAt names no instance — a row queued, or a fact made, before the rows
-// carried one — so it names only a check of generation 0, which a release before the generation
-// opened and which binds none: a legacy row changes nothing of a check bound to a generation.
-// Another instant names another check of the issue, one a later merge replaced, whose looks count
-// from one again, or the one that replaced this.
+// NamedBy reports whether openedAt identifies this check. A zero opening from an older look
+// can identify only an unbound check, of generation zero.
 func (c ProductionCheck) NamedBy(openedAt time.Time) bool {
 	if openedAt.IsZero() {
 		return c.Generation == 0
@@ -2838,10 +2840,22 @@ type Store interface {
 	// the one write a list read's record calls for (workflow's basePush), which PutPullRequest
 	// refuses.
 	SetPullRequestBaseMoved(ctx context.Context, tx pgx.Tx, issue, after string) error
-	// ProductionCheck is issue's production check, nil for none; PutProductionCheck writes it,
-	// one per issue.
-	ProductionCheck(ctx context.Context, tx pgx.Tx, issue string) (*ProductionCheck, error)
+	// ProductionCheckAt reads the check of issue opened at openedAt, nil for none. A zero time
+	// is a legacy look fence and can name only the newest check, and only at generation zero.
+	ProductionCheckAt(ctx context.Context, tx pgx.Tx, issue string, openedAt time.Time) (*ProductionCheck, error)
+	// NewestProductionCheck reads the newest row, nil for none. It serves replay of facts that
+	// carried no check identity, and the zero-time branch of ProductionCheckAt.
+	NewestProductionCheck(ctx context.Context, tx pgx.Tx, issue string) (*ProductionCheck, error)
+	// ProductionChecksOf reads every check of the generation, oldest first.
+	ProductionChecksOf(ctx context.Context, tx pgx.Tx, issue string, generation uint64) ([]ProductionCheck, error)
+	// ProductionChecksOfIssue reads all checks of the issue, oldest first, including closed rows.
+	ProductionChecksOfIssue(ctx context.Context, tx pgx.Tx, issue string) ([]ProductionCheck, error)
+	// OpenProductionChecksOfIssue reads the issue's open checks across generations, oldest first.
+	OpenProductionChecksOfIssue(ctx context.Context, tx pgx.Tx, issue string) ([]ProductionCheck, error)
 	PutProductionCheck(ctx context.Context, tx pgx.Tx, check ProductionCheck) error
+	// CarryProductionChecks moves every check of the carried run, open or closed, to its
+	// new generation and tree. Its opening, outcome, look and queued work do not change.
+	CarryProductionChecks(ctx context.Context, tx pgx.Tx, issue, tree string, from, to uint64) error
 	// OpenProductionChecks is every open check, oldest opened first, then by issue;
 	// OpenProductionChecksOfTree those of tree's issues, in the same order.
 	OpenProductionChecks(ctx context.Context, tx pgx.Tx) ([]ProductionCheck, error)
@@ -3634,12 +3648,9 @@ type Store interface {
 	// the snapshot it asks the gates in (OutboxLeased), so it finishes such a row unpublished, and
 	// its finish then finds nothing to delete.
 	DropQueuedChanges(ctx context.Context, tx pgx.Tx, rows []int64) error
-	// DropUnfencedCheckWakes deletes every check_wake row of issue the outbox still holds that
-	// carries no wake of its own (CheckWakeDue.WakeAt): a row a release before that field queued,
-	// which checkWakeDue cannot fence by the wake the check records. The workflow drops them where it
-	// queues the row that replaces the check's wake (failedBetweenLooks). A row the runner has leased
-	// is dropped too; its fact is the one applying, and its finish then finds nothing to delete.
-	DropUnfencedCheckWakes(ctx context.Context, tx pgx.Tx, issue string) error
+	// DropUnfencedCheckWakes deletes only the wakes of the named check that carry no wakeAt.
+	// Unnamed legacy wakes can belong only to the newest check at generation zero.
+	DropUnfencedCheckWakes(ctx context.Context, tx pgx.Tx, check ProductionCheck) error
 	// OutboxLeased reports whether row id is still in the outbox under leaseToken: false once
 	// another transaction deleted it while the runner held it (DropCatchUps, DropQueuedChanges).
 	OutboxLeased(ctx context.Context, tx pgx.Tx, id int64, leaseToken string) (bool, error)

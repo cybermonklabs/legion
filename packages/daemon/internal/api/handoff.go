@@ -168,7 +168,7 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		s.writeFailure(w, r, http.StatusConflict, "HANDOFF_NO_CLAIM", "the daemon supervises no claim for this grant")
 		return
 	}
-	position, err := s.handoffPosition(r.Context(), grant.Issue, grant.Role)
+	position, err := s.handoffPosition(r.Context(), grant.Issue, grant.Role, req.CheckOpenedAt)
 	if err != nil {
 		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read the issue record")
 		return
@@ -179,22 +179,24 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		return
 	}
 	// One claim snapshot supplies the run, entry and served look: two reads could straddle a
-	// delivery's confirmation. Only the request field chooses the route.
+	// delivery's confirmation. The opening chooses the report path. In verifying, a served
+	// look with no commit and no opening is an unnamed report. A commit leaves the merger's
+	// phase completion on its own path.
 	c := machine.Claim()
 	if req.CheckOpenedAt != nil {
-		s.checkReport(w, r, grant, position.check, c.ServingCheck(), req)
+		s.checkReport(w, r, grant, position.check, position.openCheckRole != "", c.ServingCheck(), req)
 		return
 	}
-	if issue.Phase == phase.Done {
+	if issue.Phase == phase.Done || (issue.Phase == phase.Verifying && c.ServingCheck().Look > 0 && req.Commit == "") {
 		whose := "it has no open production check, so there is nothing here for any role to report"
-		if position.check != nil && position.check.Open() {
+		if position.openCheckRole != "" {
 			whose = fmt.Sprintf(
-				"its production check is the %s's; that role reports pass, pending or fail with checkOpenedAt, the check_opened_at time in its look task or check.openedAt from read_record",
-				position.check.Role)
+				"its newest open production check is the %s's; report pass, pending or fail with checkOpenedAt, the check_opened_at time in the look task or productionChecks in read_record",
+				position.openCheckRole)
 		}
 		s.writeFailure(w, r, http.StatusConflict, "CHECK_LOOK_NOT_SERVED", fmt.Sprintf(
-			"%s is done: no phase of it is open, and this completion names no check with checkOpenedAt. This completion reported on nothing and recorded nothing: %s.",
-			grant.Issue, whose))
+			"%s is %s: no phase of it is open, and this completion names no check with checkOpenedAt. This completion reported on nothing and recorded nothing: %s.",
+			grant.Issue, issue.Phase, whose))
 		return
 	}
 	if (grant.Role == claim.RoleImplementer || grant.Role == claim.RoleMerger) && !s.requireFailureFields(w, r, field{"commit", req.Commit}) {
@@ -900,24 +902,19 @@ const handoffPullRequestCaller = "handoff_pull_request"
 // the check fences itself on the issue and the look, since its task is no phase's run and a woken
 // session may hold an older one. The look sent is the caller's own, not whichever look the check
 // has reached, so a report from a turn that outlived its look is held to the look it was given and
-// the engine refuses it (CHECK_LOOK_NOT_OPEN) rather than recording it as the current look's. The event is
-// the issue, the check (record.ProductionCheck.ID: a later merge of the same issue replaces the
-// check and counts its looks from one again, and the rerun's report on look 1 is a new fact, not
-// the first check's), the look and the verdict: a retried report of the same look is the same
-// fact, and one the engine refuses — the look ended by its bound before the report landed — is
-// left unmarked (intake's ApplyFact), so the checking role's next send of it applies, and the
-// report of the next look is a new fact.
-func (s *server) checkReport(w http.ResponseWriter, r *http.Request, grant credential.Grant, check *record.ProductionCheck, look supervise.CheckLook, req HandoffCompleteRequest) {
-	if check == nil || !check.Open() {
-		s.writeFailure(w, r, http.StatusConflict, "CHECK_NOT_OPEN", fmt.Sprintf(
-			"%s has no open production check opened at %s; this completion changed nothing",
-			grant.Issue, req.CheckOpenedAt.UTC().Format(time.RFC3339Nano)))
-		return
-	}
-	if !check.OpenedAt.Equal(*req.CheckOpenedAt) {
-		s.writeFailure(w, r, http.StatusConflict, "CHECK_NOT_OPEN", fmt.Sprintf(
-			"%s's production check is open, but it did not open at %s. This completion changed nothing. Use check_opened_at from its look task or check.openedAt from read_record as checkOpenedAt. Send the report again with that time.",
-			grant.Issue, req.CheckOpenedAt.UTC().Format(time.RFC3339Nano)))
+// the engine refuses it (CHECK_LOOK_NOT_OPEN) rather than recording it as the current look's.
+// The event includes the issue, the check (record.ProductionCheck.ID), the look and the verdict.
+// Each merge's check counts its looks from one, so two checks' first reports are separate facts.
+// A retry of the same report is the same fact, and intake leaves a refused fact unmarked so the
+// next send can apply. A report of the next look is a new fact.
+func (s *server) checkReport(w http.ResponseWriter, r *http.Request, grant credential.Grant, check *record.ProductionCheck, hasOpenCheck bool, look supervise.CheckLook, req HandoffCompleteRequest) {
+	if check == nil || !check.Open() || !check.OpenedAt.Equal(*req.CheckOpenedAt) {
+		message := fmt.Sprintf("%s has no open production check opened at %s; this completion changed nothing",
+			grant.Issue, req.CheckOpenedAt.UTC().Format(time.RFC3339Nano))
+		if hasOpenCheck {
+			message += ". Another production check is open. Use check_opened_at from the look task. To read open checks, use productionChecks in read_record (check.openedAt for the newest)."
+		}
+		s.writeFailure(w, r, http.StatusConflict, "CHECK_NOT_OPEN", message)
 		return
 	}
 	if grant.Role != check.Role {
@@ -969,7 +966,7 @@ func (s *server) checkReport(w http.ResponseWriter, r *http.Request, grant crede
 	}
 	eventID := fmt.Sprintf("check:%s:%s:%d:%s", grant.Issue, check.ID(), look.Look, req.Verdict)
 	result, err := s.apply(r.Context(), "api", eventID, intake.CheckReport{Issue: grant.Issue, Claim: grant.Claim, Look: look.Look,
-		Verdict: req.Verdict, Summary: req.Summary, WakeAt: req.WakeAt})
+		OpenedAt: check.OpenedAt, Verdict: req.Verdict, Summary: req.Summary, WakeAt: req.WakeAt})
 	if err != nil {
 		s.writeFailure(w, r, http.StatusInternalServerError, "FACT_APPLY_FAILED", "could not apply handoff fact")
 		return

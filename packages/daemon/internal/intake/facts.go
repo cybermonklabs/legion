@@ -714,6 +714,7 @@ type DispatchResultChanged struct {
 	ResultID string
 	Check    string
 	Verdict  string
+	Commit   string `json:",omitempty"`
 }
 
 func (f DispatchResultChanged) namedIssue() (string, bool) { return f.Key, true }
@@ -1777,6 +1778,9 @@ type ClaimFailed struct {
 	// fills them in where the fact is built (applyTerminal).
 	Budgets supervise.Budgets
 	Limits  supervise.Limits
+	// OpenedAt names the check the claim served. A phase claim that still serves a look
+	// carries that look's opening. A fact with no opening keeps the release-before reading.
+	OpenedAt time.Time `json:",omitzero"`
 }
 
 func (f ClaimFailed) namedIssue() (string, bool) { return f.Issue, true }
@@ -1794,7 +1798,7 @@ func (f ClaimFailed) namedIssue() (string, bool) { return f.Issue, true }
 func ClaimFailedOf(c supervise.Claim, limits supervise.Limits) ClaimFailed {
 	return ClaimFailed{Issue: c.Issue, Role: c.Role, Reason: c.Failure, PodEnd: c.PodEnd,
 		Death: c.LastDeathCause, StartFailure: c.LastStartFailure,
-		Cause: c.FailureCause, Budgets: c.Budgets, Limits: limits}
+		Cause: c.FailureCause, Budgets: c.Budgets, Limits: limits, OpenedAt: c.ServingCheck().OpenedAt}
 }
 
 // SessionLost is a claim that forgot its recorded session: its worker now runs a fresh agent that
@@ -2006,12 +2010,14 @@ func (CutoverMergerRepair) namedIssue() (string, bool) { return "", false }
 // and no other report does (the route holds it to that: CHECK_WAKE_REQUIRED,
 // CHECK_WAKE_UNEXPECTED); the engine clamps it and writes the check's one wake row for it.
 type CheckReport struct {
-	Issue   string
-	Claim   claim.Token
-	Look    int
-	Verdict string
-	Summary string
-	WakeAt  *time.Time
+	Issue string
+	Claim claim.Token
+	Look  int
+	// OpenedAt names the check the route read. Old facts have no check identity.
+	OpenedAt time.Time `json:",omitzero"`
+	Verdict  string
+	Summary  string
+	WakeAt   *time.Time
 }
 
 func (f CheckReport) namedIssue() (string, bool) { return f.Issue, true }
@@ -2020,9 +2026,9 @@ func (f CheckReport) namedIssue() (string, bool) { return f.Issue, true }
 // ProductionCheck.WakeAt): the next look starts, woken by Reason — what the checking agent named
 // its own next look for on a pending report, or the retry of a look nobody reported. Look is the
 // look the check stood at when the wake was named, so a row of a look the check has since left
-// starts nothing, and OpenedAt the check instance it was named for, so a row of a check a later
-// merge of the same issue replaced — whose looks count from one again — starts nothing either; a
-// zero OpenedAt names none. WakeAt is the wake the row was queued for, so a row whose wake the
+// starts nothing. OpenedAt identifies the check the wake belongs to, since each check counts
+// its looks from one. A zero opening can identify only the newest check at generation zero.
+// WakeAt is the wake the row was queued for, so a row whose wake the
 // check no longer records — a failure between looks named the next look later — starts nothing;
 // a zero WakeAt, a row a release before the field queued, is not fenced.
 type CheckWakeDue struct {
@@ -2046,9 +2052,8 @@ func CheckWakeOf(issue string, wake record.CheckWakeDue) CheckWakeDue {
 // (a check start the outbox met a suspension of the check's role on, which holds against every
 // rule, named by whose it is) or `claim failed` (the implementer's claim
 // failed in the look). Look names the look, so a row of a look already ended changes nothing,
-// and OpenedAt the check instance (its OpenedAt), so a row of a check a later merge of the same
-// issue replaced — whose looks count from one again — changes nothing either; a zero OpenedAt
-// names none.
+// and OpenedAt names the check, since several checks can have the same look number.
+// A zero opening can identify only the newest check at generation zero.
 type CheckLookEnded struct {
 	Issue    string
 	Look     int
@@ -2062,6 +2067,9 @@ func (f CheckLookEnded) namedIssue() (string, bool) { return f.Issue, true }
 // row at its bound_at): the check's last look starts, or the bound defers while a look is open.
 type CheckBound struct {
 	Issue string
+	// OpenedAt identifies the check whose bound is due. An old fact with a zero opening
+	// reads as the issue's newest check.
+	OpenedAt time.Time `json:",omitzero"`
 }
 
 func (f CheckBound) namedIssue() (string, bool) { return f.Issue, true }

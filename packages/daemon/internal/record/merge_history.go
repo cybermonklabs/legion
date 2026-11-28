@@ -134,7 +134,7 @@ func (s *Postgres) MergeHistoryRows(ctx context.Context, tx pgx.Tx, project stri
 
 // mergeHistory is the one evidence projection: each issue where selects, with args, in key order,
 // one row an issue, derived from its rows at this read. It reads the issue's snapshot, its
-// pull_requests row, its production_checks row and every cleared_pull_requests row its issue
+// pull_requests row, the production check of its snapshot (or the newest check), and every cleared_pull_requests row its issue
 // column names, each as the schema holds it (readMergeSchema), so it reads the record of the
 // release before this one too, whose issues hold no snapshot: a column the catalog shows absent
 // holds no fact. The clocks are aggregated by issue before the join, so an issue of many clocks is
@@ -150,7 +150,13 @@ func mergeHistory(ctx context.Context, tx pgx.Tx, where string, args ...any) ([]
 	}
 	checkColumns, checkJoin := "null::integer, null::text, null::text", ""
 	if schema.checks {
-		checkColumns, checkJoin = "pc.pr_number, pc.repo, pc.merge_sha", " left join production_checks pc on pc.issue = i.key"
+		order := "opened_at desc"
+		if schema.snapshot {
+			order = "(lower(merge_sha) = lower(nullif(i.merge_sha, ''))) desc nulls last, " + order
+		}
+		checkColumns, checkJoin = "pc.pr_number, pc.repo, pc.merge_sha", ` left join lateral (
+			select pr_number, repo, merge_sha from production_checks where issue = i.key
+			order by `+order+` limit 1) pc on true`
 	}
 	clockColumns, clockJoin := "null::text[], null::integer[]", ""
 	if schema.cleared {

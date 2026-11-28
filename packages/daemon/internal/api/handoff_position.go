@@ -3,10 +3,12 @@ package api
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
@@ -25,8 +27,8 @@ import (
 // completion route does not), its pull request record, nil while none is recorded — the
 // completion route judges the head a completion names against it, and the owed route reads it in
 // merging, where a merged pull request is what finishes the phase (record.MergedInMerging), and for
-// the merge forward that holds the asking role (record.MergeForwardHolds) — and its production
-// check, nil while none was ever opened.
+// the merge forward that holds the asking role (record.MergeForwardHolds) — and the production
+// check named by the caller or held by the claim, nil if that check is not recorded.
 type completionPosition struct {
 	issue          *record.Issue
 	treeGeneration uint64
@@ -39,6 +41,8 @@ type completionPosition struct {
 	lastHandoff    string
 	pullRequest    *record.PullRequest
 	check          *record.ProductionCheck
+	// openCheckRole is the role of the newest open check, for refusal text; empty if none is open.
+	openCheckRole claim.Role
 }
 
 // handoffPosition reads key's position (completionPosition) for role, the completing role or the
@@ -46,7 +50,7 @@ type completionPosition struct {
 // has completed; an issue the workflow does not record is a position with no issue and no error.
 // The pull request is its row alone (record.Store.PullRequestRow): each route reads its head and
 // its state and writes nothing of it.
-func (s *server) handoffPosition(ctx context.Context, key string, role claim.Role) (completionPosition, error) {
+func (s *server) handoffPosition(ctx context.Context, key string, role claim.Role, checkOpenedAt *time.Time) (completionPosition, error) {
 	var position completionPosition
 	err := store.TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead}, func(ctx context.Context, tx pgx.Tx) error {
 		issue, err := s.records.Issue(ctx, tx, key)
@@ -84,13 +88,26 @@ func (s *server) handoffPosition(ctx context.Context, key string, role claim.Rol
 		if err != nil {
 			return err
 		}
-		check, err := s.records.ProductionCheck(ctx, tx, key)
-		if err != nil {
-			return err
+		var check *record.ProductionCheck
+		if checkOpenedAt != nil {
+			check, err = s.records.ProductionCheckAt(ctx, tx, key, *checkOpenedAt)
+			if err != nil {
+				return err
+			}
+		}
+		var openCheckRole claim.Role
+		if checkOpenedAt != nil || issue.Phase == phase.Done || issue.Phase == phase.Verifying {
+			open, err := s.records.OpenProductionChecksOfIssue(ctx, tx, key)
+			if err != nil {
+				return err
+			}
+			if len(open) > 0 {
+				openCheckRole = open[len(open)-1].Role
+			}
 		}
 		position = completionPosition{issue: issue, treeGeneration: root.TreeRun(), lingers: root.Lingers(), task: task, pass: counts.Pass,
 			lastHandoff: record.PhaseRowOf(rows, claim.RoleImplementer).LastHandoff, entry: completing.Entry, entryMovedBack: completing.EntryMovedBack,
-			completed: completing.Completed(), pullRequest: pr, check: check}
+			completed: completing.Completed(), pullRequest: pr, check: check, openCheckRole: openCheckRole}
 		return nil
 	})
 	return position, err

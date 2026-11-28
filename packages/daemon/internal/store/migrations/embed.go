@@ -81,6 +81,7 @@ const StepRecordsRollForward = 20261117064152
 //   - 20261128022325_done_by_checks.up.sql
 //   - 20261128022326_merged_new_work.up.sql
 //   - 20261128022327_branch_refusals.up.sql
+//   - 20261128205853_production_check_of_each_merge.up.sql
 //
 // internal/textcheck's TestTheWayBackDocNamesEveryHeaderThatCarriesOne holds this list to the
 // headers by name: it reads each migration file name in this comment as a name of the list.
