@@ -157,12 +157,14 @@ func TestWorkHoldOldSuspendRowsDecode(t *testing.T) {
 	versioned.HoldVersion = 4
 	opening := SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleTester, Generation: 4,
 		Task: "The work hold stopped your turn.\n\nThe issue's other roles may ask you questions.", Opening: "The work hold stopped your turn."}
+	tookOn := SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleImplementer, Generation: 4, Phase: "implementing",
+		Entry: 2, Task: "The work hold stopped your turn.\n\nImplement entry 2.", Opening: "The work hold stopped your turn.", TookOpening: true}
 	messageStop := HoldStop{Tree: "LEGION-208", Role: claim.RoleImplementer, Generation: 4, Step: DesignStepSpec, Reason: "the work hold"}
 	versionedStop := messageStop
 	versionedStop.HoldVersion = 4
 	t.Run("the hold's rows round-trip", func(t *testing.T) {
 		for _, payload := range []OutboxPayload{
-			stop, timed, versioned, opening,
+			stop, timed, versioned, opening, tookOn,
 			RoleMessage{Role: "legion-LEGION-209-implementer", Body: "End your turn now.", Close: true, Stop: &messageStop},
 			RoleMessage{Role: "legion-LEGION-209-implementer", Body: "End your turn now.", Close: true, Stop: &versionedStop},
 			RoleMessage{Role: "legion-LEGION-210-tester", Body: "End your turn now.", Close: true, Stop: &HoldStop{
@@ -219,6 +221,8 @@ func TestWorkHoldOldSuspendRowsDecode(t *testing.T) {
 		openingOnStop.Opening = "The work hold stopped your turn."
 		openingWithoutItsTask := opening
 		openingWithoutItsTask.Task = "The issue's other roles may ask you questions."
+		tookOnWithoutSentences := tookOn
+		tookOnWithoutSentences.Opening, tookOnWithoutSentences.Task = "", "Implement entry 2."
 		versionOnAStart := opening
 		versionOnAStart.HoldVersion = 4
 		versionOnAnotherStop := stop
@@ -247,6 +251,7 @@ func TestWorkHoldOldSuspendRowsDecode(t *testing.T) {
 			"a deadline on another stop":                    {ungatedDeadline, "hold"},
 			"opening sentences on a stop":                   {openingOnStop, "opening"},
 			"opening sentences the task lacks":              {openingWithoutItsTask, "opening"},
+			"a took-opening mark with no sentences":         {tookOnWithoutSentences, "opening"},
 			"a version on a start":                          {versionOnAStart, "version"},
 			"a version on another stop":                     {versionOnAnotherStop, "version"},
 			"a negative version":                            {negativeVersion, "negative"},

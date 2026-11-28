@@ -13,12 +13,17 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// A start of the work hold's opening (SuperviseRequest.Opening) that a later start of the same
-// role takes out hands that start its sentences (EnqueueStart, keepOpening): the start written in
-// its place carries the opening, and its task is those sentences in front of its own work. It
-// hands nothing to a start of another role, to a start that carries an opening of its own, which
-// is the newer, or where the role's claim was given the opening's task already (the claim's
-// delivered rows). Each case runs on an issue of its own, so one store serves them all.
+// A start of the work hold's opening (SuperviseRequest.Opening) that a later start takes out keeps
+// the opening for the claim it was written for (EnqueueStart, keepOpening). A later start of the
+// same role takes the opening on: the start written in its place carries the opening, its task is
+// those sentences in front of its own work, and it is marked as a start that took the opening on
+// (SuperviseRequest.TookOpening). A later start of another role is written as it is, and the role
+// of the opening's start is written a start of the opening that holds no phase beside it: the
+// issue left that role's phase, so the claim the opening stopped holds none of it now, and that
+// start is the one that ends its hold. Nothing is kept for a later start of the same role that
+// carries an opening of its own, which is the newer, or where the claim of the opening's role was
+// given the opening's task already (the claim's delivered rows). Each case runs on an issue of its
+// own, so one store serves them all.
 func TestEnqueueStartKeepsTheOpeningOfTheStartItTakesOut(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
@@ -34,26 +39,49 @@ func TestEnqueueStartKeepsTheOpeningOfTheStartItTakesOut(t *testing.T) {
 		}
 		return row
 	}
+	// kept is what a case reads of a start the issue holds after the later start: its role, the
+	// phase it serves, its opening's sentences, its task and whether it took the opening on.
+	type kept struct {
+		role    claim.Role
+		at      phase.Phase
+		opening string
+		task    string
+		took    bool
+	}
+	// openingWithNoPhase is the implementer's start of the opening that holds no phase, written
+	// out here: the opening's sentences in front of the work of a claim that holds no phase.
+	openingWithNoPhase := kept{role: claim.RoleImplementer, opening: opening,
+		task: supervise.OpeningTask(opening, "The issue's other roles may ask you questions.")}
 	for _, tc := range []struct {
 		name, issue string
 		later       OutboxRow
-		// given is whether the role's claim was given the opening's task before the later start.
-		given                 bool
-		wantOpening, wantTask string
-		wantRole              claim.Role
+		// given is whether the implementer's claim was given the opening's task before the later
+		// start.
+		given bool
+		// want is every start the issue holds after the later start, in the order they were written.
+		want []kept
 	}{
 		{name: "a later start of the same role", issue: "LEGION-208",
-			later:       start("LEGION-208", claim.RoleImplementer, phase.Implementing, "Implement it again.", ""),
-			wantOpening: opening, wantTask: supervise.OpeningTask(opening, "Implement it again."), wantRole: claim.RoleImplementer},
+			later: start("LEGION-208", claim.RoleImplementer, phase.Implementing, "Implement it again.", ""),
+			want: []kept{{role: claim.RoleImplementer, at: phase.Implementing, opening: opening,
+				task: supervise.OpeningTask(opening, "Implement it again."), took: true}}},
 		{name: "a start of another role", issue: "LEGION-209",
-			later:    start("LEGION-209", claim.RoleTester, phase.Testing, "Test it.", ""),
-			wantTask: "Test it.", wantRole: claim.RoleTester},
+			later: start("LEGION-209", claim.RoleTester, phase.Testing, "Test it.", ""),
+			want:  []kept{{role: claim.RoleTester, at: phase.Testing, task: "Test it."}, openingWithNoPhase}},
+		{name: "a start of another role that carries an opening of its own", issue: "LEGION-212",
+			later: start("LEGION-212", claim.RoleTester, phase.Testing, supervise.OpeningTask(newer, "Test it."), newer),
+			want: []kept{{role: claim.RoleTester, at: phase.Testing, opening: newer, task: supervise.OpeningTask(newer, "Test it.")},
+				openingWithNoPhase}},
+		{name: "a start of another role, the opening's claim given the opening's task already", issue: "LEGION-213", given: true,
+			later: start("LEGION-213", claim.RoleTester, phase.Testing, "Test it.", ""),
+			want:  []kept{{role: claim.RoleTester, at: phase.Testing, task: "Test it."}}},
 		{name: "a start that carries an opening of its own", issue: "LEGION-210",
-			later:       start("LEGION-210", claim.RoleImplementer, phase.Implementing, supervise.OpeningTask(newer, "Resume it."), newer),
-			wantOpening: newer, wantTask: supervise.OpeningTask(newer, "Resume it."), wantRole: claim.RoleImplementer},
+			later: start("LEGION-210", claim.RoleImplementer, phase.Implementing, supervise.OpeningTask(newer, "Resume it."), newer),
+			want: []kept{{role: claim.RoleImplementer, at: phase.Implementing, opening: newer,
+				task: supervise.OpeningTask(newer, "Resume it.")}}},
 		{name: "a claim given the opening's task already", issue: "LEGION-211", given: true,
-			later:    start("LEGION-211", claim.RoleImplementer, phase.Implementing, "Implement it again.", ""),
-			wantTask: "Implement it again.", wantRole: claim.RoleImplementer},
+			later: start("LEGION-211", claim.RoleImplementer, phase.Implementing, "Implement it again.", ""),
+			want:  []kept{{role: claim.RoleImplementer, at: phase.Implementing, task: "Implement it again."}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			inTx(t, st, func(tx pgx.Tx) {
@@ -75,16 +103,23 @@ func TestEnqueueStartKeepsTheOpeningOfTheStartItTakesOut(t *testing.T) {
 					tc.issue).Scan(&payloads); err != nil {
 					t.Fatalf("read the starts of %s: %v", tc.issue, err)
 				}
-				if len(payloads) != 1 {
-					t.Fatalf("the starts of %s are %q, want the later start alone, in the opening's start's place", tc.issue, payloads)
+				var got []kept
+				for _, payload := range payloads {
+					var request SuperviseRequest
+					if err := json.Unmarshal([]byte(payload), &request); err != nil {
+						t.Fatalf("decode the start of %s: %v", tc.issue, err)
+					}
+					got = append(got, kept{role: request.Role, at: request.Phase, opening: request.Opening, task: request.Task,
+						took: request.TookOpening})
 				}
-				var got SuperviseRequest
-				if err := json.Unmarshal([]byte(payloads[0]), &got); err != nil {
-					t.Fatalf("decode the start of %s: %v", tc.issue, err)
+				if len(got) != len(tc.want) {
+					t.Fatalf("the starts of %s are %+v, want %+v: the later start in the opening's start's place, and the opening kept for its role",
+						tc.issue, got, tc.want)
 				}
-				if got.Role != tc.wantRole || got.Opening != tc.wantOpening || got.Task != tc.wantTask {
-					t.Fatalf("the start of %s is the %s's with the opening %q and the task %q, want the %s's with the opening %q and the task %q",
-						tc.issue, got.Role, got.Opening, got.Task, tc.wantRole, tc.wantOpening, tc.wantTask)
+				for i := range got {
+					if got[i] != tc.want[i] {
+						t.Fatalf("start %d of %s is %+v, want %+v", i, tc.issue, got[i], tc.want[i])
+					}
 				}
 			})
 		})

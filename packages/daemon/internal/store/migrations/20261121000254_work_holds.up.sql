@@ -10,8 +10,8 @@
 --
 -- The release before never names work_holds. It does not know the keys the hold writes on an
 -- outbox row either: a supervise suspend's `suspendedBy`, `deadline`, `turnAfter` and
--- `holdVersion` (the last on the hold's stop alone), a start's `opening`, and a role message's
--- `close` and `stop`. It decodes every payload strictly
+-- `holdVersion` (the last on the hold's stop alone), a start's `opening` and `tookOpening`, and a
+-- role message's `close` and `stop`. It decodes every payload strictly
 -- (record.DecodeOutboxPayload, DisallowUnknownFields), so a row left carrying one of them is retried
 -- for ever, and record.Postgres.RoleRuns, which decodes every supervise row of the issues an
 -- admission pass reads, fails every pass of its issue with it.
@@ -34,7 +34,7 @@
 --
 -- begin;
 -- delete from outbox where kind = 'supervise' and payload->>'suspendedBy' = 'hold';
--- update outbox set payload = payload - 'suspendedBy' - 'deadline' - 'turnAfter' - 'opening' where kind = 'supervise' and payload ?| array['suspendedBy', 'deadline', 'turnAfter', 'opening'];
+-- update outbox set payload = payload - 'suspendedBy' - 'deadline' - 'turnAfter' - 'opening' - 'tookOpening' where kind = 'supervise' and payload ?| array['suspendedBy', 'deadline', 'turnAfter', 'opening', 'tookOpening'];
 -- update outbox set payload = payload - 'close' - 'stop' where kind = 'role_message' and payload ?| array['close', 'stop'];
 -- drop table if exists work_holds;
 -- delete from schema_version where version = 20261121000254;

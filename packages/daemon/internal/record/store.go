@@ -3825,7 +3825,10 @@ const pendingPhaseStart = `issue = $1 and kind = 'supervise'
 // sentences, so the role keeps one start and one task, and that task tells the opening once. Left
 // beside the later start instead, the opening's start would be a second start of the role, and a
 // second task, whose entry or phase the later start can have passed, so the outbox's fences would
-// finish it, sentences and all.
+// finish it, sentences and all. A later start of another role — the issue moved to that role's
+// phase — takes the opening's start out all the same, so the role of that start is written a start
+// of the opening that holds no phase in its place, as the opening writes for a claim that holds
+// none: that start is the one that ends the hold of the claim the opening stopped.
 //
 // A partial unique index on the pending start would be the other way to keep one row, and is not
 // available: Enqueue allows one `on conflict` target per statement and already spends it on
@@ -3868,19 +3871,26 @@ func (s *Postgres) EnqueueStart(ctx context.Context, tx pgx.Tx, row OutboxRow) e
 	return nil
 }
 
-// keepOpening writes the start row, the one EnqueueStart wrote as written, carrying the work
-// hold's opening that row taken, the start it took out, carried in takenPayload
-// (SuperviseRequest.Opening): its Opening is taken's, and its task is those sentences in front of
-// its own (supervise.OpeningTask), as every start of the opening is (validateWorkHoldRequest). The
-// outbox builds the sentences again from the tree's record when the start runs (internal/daemon's
-// startOfAHeldClaim), and a start of the opening that took the place of one that had ended the hold
-// already goes on as that start's retry would (internal/daemon's continuesTheOpening). It carries
-// nothing where taken carries no opening, where row already carries an opening of its own, which
-// is the newer, where taken is a start of another role, which the opening did not stop (the issue
-// moved to a phase of another role, and that role's start must not meet a claim of its own as the
-// opening's), or where the role's claim was given taken's task already (the claim's delivered
-// rows), since the claim heard the opening from it. Both payloads are the record's own encoding of
-// a start (NewOutboxRow), and the row it writes is validated as every row is.
+// keepOpening keeps the work hold's opening that row taken, the start EnqueueStart took out,
+// carried in takenPayload (SuperviseRequest.Opening), for the claim of taken's role. Where row,
+// the start EnqueueStart wrote as written, is of the same role, it rewrites written as a start that
+// took the opening on (tookOpening): its Opening is taken's, its task is those sentences in front
+// of its own (supervise.OpeningTask), as every start of the opening is (validateWorkHoldRequest),
+// and it is marked so (SuperviseRequest.TookOpening). Where row is of another role, which the
+// opening did not stop (the issue moved to a phase of another role, and that role's start must not
+// meet a claim of its own as the opening's), it writes taken's role a start of the opening that
+// holds no phase (NoPhaseOpeningStart) beside row, due when row is: taken's phase is one the issue
+// has left, so the claim the opening stopped holds no phase of it now, and without that start the
+// claim would stay stopped by the hold after the opening. The outbox builds the sentences again
+// from the tree's record when either start runs (internal/daemon's startOfAHeldClaim), and a start
+// of the opening that took the place of one that had ended the hold already goes on as that
+// start's retry would (internal/daemon's continuesTheOpening).
+//
+// It keeps nothing where taken carries no opening, where row is of taken's role and carries an
+// opening of its own, which is the newer, or where the claim of taken's role was given taken's
+// task already (the claim's delivered rows), since the claim heard the opening from it. Both
+// payloads are the record's own encoding of a start (NewOutboxRow), and each row it writes is
+// validated as every row is.
 func (s *Postgres) keepOpening(ctx context.Context, tx pgx.Tx, row OutboxRow, written, taken int64, takenPayload []byte) error {
 	var opening, start SuperviseRequest
 	if err := json.Unmarshal(takenPayload, &opening); err != nil {
@@ -3892,24 +3902,61 @@ func (s *Postgres) keepOpening(ctx context.Context, tx pgx.Tx, row OutboxRow, wr
 	if err := json.Unmarshal(row.Payload, &start); err != nil {
 		return fmt.Errorf("decode the start written in place of row %d: %w", taken, err)
 	}
-	if start.Opening != "" || start.Role != opening.Role {
+	if start.Role == opening.Role && start.Opening != "" {
 		return nil
 	}
 	var given bool
 	if err := tx.QueryRow(ctx, `select exists (select 1 from claims where issue = $1 and role = $2 and $3 = any(delivered_rows))`,
-		row.Issue, string(start.Role), taken).Scan(&given); err != nil {
+		row.Issue, string(opening.Role), taken).Scan(&given); err != nil {
 		return fmt.Errorf("read whether the claim was given the task of start row %d: %w", taken, err)
 	}
 	if given {
 		return nil
 	}
-	start.Opening, start.Task = opening.Opening, supervise.OpeningTask(opening.Opening, start.Task)
-	kept, err := NewOutboxRow(row.Issue, start, row.NextAt)
+	if start.Role != opening.Role {
+		kept, err := NewOutboxRow(row.Issue, NoPhaseOpeningStart(opening.Tree, opening.Role, opening.Generation, opening.Opening), row.NextAt)
+		if err != nil {
+			return err
+		}
+		if err := s.Enqueue(ctx, tx, kept); err != nil {
+			return fmt.Errorf("keep the opening of start row %d for the %s: %w", taken, opening.Role, err)
+		}
+		return nil
+	}
+	kept, err := NewOutboxRow(row.Issue, tookOpening(start, opening.Opening), row.NextAt)
 	if err != nil {
 		return err
 	}
 	if _, err := tx.Exec(ctx, `update outbox set payload = $2 where id = $1`, written, string(kept.Payload)); err != nil {
 		return fmt.Errorf("keep the opening of start row %d on start row %d: %w", taken, written, err)
+	}
+	return nil
+}
+
+// TakeOnOpening writes start, the payload of row, a start row of a phase worker's claim that a
+// lane holds under row's lease, as a start that took the work hold's opening on (tookOpening):
+// the opening's sentences, opening, in front of its own work, carried apart and marked
+// (SuperviseRequest.Opening, SuperviseRequest.TookOpening). The outbox writes it where that start
+// ends the hold of a claim the hold stopped (internal/daemon's startOfAHeldClaim): the start gives
+// the claim the opening's sentences at that attempt, and each later attempt of the row is then a
+// start of the opening, which builds them again (internal/daemon's continuesTheOpening), as a
+// start of the claim's task waits behind an operator's task the claim kept
+// (supervise.Machine.EndHold). The row stays one task: its task is the same work, and no claim
+// was given it under the earlier payload, since the lane writes this before that start ends the
+// hold. The write is matched on the row's id and lease token, as FinishOutbox is, so a lane whose
+// lease another took writes nothing; that is an error, and the lane does nothing more with the
+// row. The payload is validated as every row is.
+func (s *Postgres) TakeOnOpening(ctx context.Context, tx pgx.Tx, row OutboxRow, start SuperviseRequest, opening string) error {
+	took, err := NewOutboxRow(row.Issue, tookOpening(start, opening), row.NextAt)
+	if err != nil {
+		return err
+	}
+	tag, err := tx.Exec(ctx, `update outbox set payload = $3 where id = $1 and lease_token = $2`, row.ID, row.LeaseToken, string(took.Payload))
+	if err != nil {
+		return fmt.Errorf("write the work hold's opening on start row %d: %w", row.ID, err)
+	}
+	if tag.RowsAffected() == 0 {
+		return fmt.Errorf("write the work hold's opening on start row %d: the row is gone or its lease is no longer this lane's", row.ID)
 	}
 	return nil
 }

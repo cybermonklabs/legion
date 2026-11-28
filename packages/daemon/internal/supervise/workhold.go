@@ -161,14 +161,16 @@ func (m *Machine) workHoldRefuses(ctx context.Context, c Claim, by SuspendSource
 //     sends task when that turn ends. EndHold reports true. The outbox has a start with no
 //     opening's sentences wait while the claim's own start of the opening is queued, so that
 //     start ends the hold and its task, which builds the opening's sentences again at its later
-//     attempt, goes second (the outbox's openingGoesFirst, waitForOpeningInFlight). Limit: where
-//     no such start of the opening is queued (the stop was made after the opening read the claim,
-//     or a newer stop or a newer run undid that start), a start with no opening's sentences ends
-//     the hold here, and its worker is never told that the hold stopped its turn, and is told the
-//     gate's open message only where its issue's holder row still owes the opening then (the
-//     outbox's startNewsOf). Under `start`, where the boot ended the hold, a start waits for the
-//     start of the opening only while the claim is stopped: a later start that records itself
-//     first finishes that start of the opening, and the worker is not told the boot's sentence.
+//     attempt, goes second (the outbox's openingGoesFirst, waitForOpeningInFlight). Where no such
+//     start of the opening is queued (the stop was made after the opening read the claim, or a
+//     newer stop or a newer run undid that start), a start with no opening's sentences ends the
+//     hold here, and the outbox gives it the opening's sentences all the same: task carries them,
+//     built from the tree's record, and the outbox writes them on the start's own row first, so
+//     the later attempt that delivers task behind the operator's task builds them again (the
+//     outbox's startOfAHeldClaim, record.Store.TakeOnOpening). Limit: under `start`, where the
+//     boot ended the hold, a start waits for the start of the opening only while the claim is
+//     stopped: a later start that records itself first finishes that start of the opening, and
+//     the worker is not told the boot's sentence.
 //   - Any other claim — one an operator's suspension or the daemon's own took over, one the hold
 //     never reached — is left as it is, and EndHold reports false.
 //

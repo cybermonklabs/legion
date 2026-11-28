@@ -66,8 +66,6 @@ const (
 	// holdStoppedSentence and checkTurnSentence frame today's open message in the opening task.
 	holdStoppedSentence = "The work hold stopped your turn."
 	checkTurnSentence   = "Check what your turn already did: a tool call may not have finished."
-	// noPhaseWork is the work of an opening task to a claim that holds no phase of its issue.
-	noPhaseWork = "The issue's other roles may ask you questions."
 )
 
 // gateClosedHead is today's first sentence of the close message: the tree whose gate closed, and
@@ -706,16 +704,19 @@ func tellsOpening(opened *record.WorkHold, root record.Issue) bool {
 // written for the role while the gate was closed, a backward move's or an owed entry's, whose row
 // this start is written in place of, so the role gets one task, the newest entry's
 // (Store.EnqueueStart) — and the phase's resume task where it does not. A claim that holds no
-// phase is told that the issue's other roles may ask it questions. The start carries opening apart
-// (record.SuperviseRequest.Opening): where the claim kept a task of a run of its own, supervise
-// puts those sentences in front of it instead. Where the claim kept an operator's task, the claim
-// takes that task first, and this start's task follows it (Machine.EndHold). A claim with a queued
-// start of the opening that stands over the start this would write (OpeningStartStands) is given
-// no second: the queued start builds its words from the tree's record when it runs
-// (internal/daemon's startOfAHeldClaim, HeldClaimOpening), so it gives this opening's words. A
-// queued start that carries no phase work does not stand over the start of a claim that holds its
-// phase now. Each start is one log line naming the issue, the role and version, the version that
-// closed the gate, which is 0 where no record or stop names it.
+// phase is told that the issue's other roles may ask it questions (record.NoPhaseOpeningStart);
+// that start is no start of a phase worker, so no later start takes it out. A start of the phase
+// holder that a later start of another role takes out, after a move of the phase, is written as
+// such a start of the phase holder's role in its place (Store.EnqueueStart). The start carries
+// opening apart (record.SuperviseRequest.Opening): where the claim kept a task of a run of its own,
+// supervise puts those sentences in front of it instead. Where the claim kept an operator's task,
+// the claim takes that task first, and this start's task follows it (Machine.EndHold). A claim
+// with a queued start of the opening that stands over the start this would write
+// (OpeningStartStands) is given no second: the queued start builds its words from the tree's
+// record when it runs (internal/daemon's startOfAHeldClaim, HeldClaimOpening), so it gives this
+// opening's words. A queued start that carries no phase work does not stand over the start of a
+// claim that holds its phase now. Each start is one log line naming the issue, the role and
+// version, the version that closed the gate, which is 0 where no record or stop names it.
 //
 // Where opening tells the gate's opening (told, tellsOpening), the holder row of each such claim
 // that holds its member's phase is settled as told (record.Store.SettleOpening): the one task tells
@@ -753,8 +754,7 @@ func (e *Engine) openHeldClaims(ctx context.Context, tx pgx.Tx, root record.Issu
 		case holds:
 			err = e.startHeldPhase(ctx, tx, c, opening)
 		default:
-			err = e.enqueue(ctx, tx, c.issue.Key, record.SuperviseRequest{Op: "start", Tree: c.issue.Tree, Role: c.role,
-				Generation: c.issue.Generation, Task: supervise.OpeningTask(opening, noPhaseWork), Opening: opening})
+			err = e.enqueue(ctx, tx, c.issue.Key, record.NoPhaseOpeningStart(c.issue.Tree, c.role, c.issue.Generation, opening))
 		}
 		if err != nil {
 			return err

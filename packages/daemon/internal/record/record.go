@@ -3418,6 +3418,13 @@ type Store interface {
 	// caller's row is written beside it. A lapsed lease holds nothing and is taken out like any
 	// other.
 	EnqueueStart(ctx context.Context, tx pgx.Tx, row OutboxRow) error
+	// TakeOnOpening writes start, the payload of row, a start a lane holds under row's lease, as a
+	// start that took the work hold's opening on: opening, the opening's sentences, in front of
+	// its own work, carried apart and marked (SuperviseRequest.Opening and TookOpening). The outbox
+	// writes it where that start ends the hold of a claim the hold stopped, so each later attempt of
+	// the row gives the claim those sentences again. A row the lease no longer holds is written
+	// nothing, and that is an error.
+	TakeOnOpening(ctx context.Context, tx pgx.Tx, row OutboxRow, start SuperviseRequest, opening string) error
 	// OwedStarts is every pending worker start of the Dispatch project key project that waits for
 	// its issue's admission slot and that no live lease holds, a row whose lease has lapsed among
 	// them, oldest first by creation time and then id — the waiting line's own ordering key for

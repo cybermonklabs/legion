@@ -3316,10 +3316,23 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		if payload.Op == "retire_task" {
 			return r.retireStoppedTask(ctx, row, payload, issue)
 		}
+		// A start of the work hold's opening of a claim the hold stopped is the one task that ends
+		// that claim's hold, so where the issue has left its phase it goes on as the opening's
+		// start of a claim that holds no phase (openingOfALeftPhase). Every other start of a phase
+		// the issue has left finishes here.
 		if payload.Phase != "" && payload.Phase != issue.Phase {
-			r.log.Info("outbox start serves a phase the issue has left; finished without acting", "row", row.ID, "issue", issue.Key,
-				"phase", payload.Phase, "current", issue.Phase, "role", payload.Role)
-			return nil
+			left, goesOn, err := r.openingOfALeftPhase(row, payload)
+			if err != nil {
+				return err
+			}
+			if !goesOn {
+				r.log.Info("outbox start serves a phase the issue has left; finished without acting", "row", row.ID, "issue", issue.Key,
+					"phase", payload.Phase, "current", issue.Phase, "role", payload.Role)
+				return nil
+			}
+			r.log.Info("outbox start of the work hold's opening serves a phase the issue has left; it goes on as the opening's start of a claim that holds no phase",
+				"row", row.ID, "issue", issue.Key, "phase", payload.Phase, "current", issue.Phase, "role", payload.Role)
+			payload = left
 		}
 		// A start carries the phase entry its task is of (record.SuperviseRequest.Entry), and the
 		// role's phases row names the entry its phase is on now (record.PhaseRow.Entry). A row
@@ -3439,12 +3452,18 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				return nil
 			}
 		}
+		// A start that took the work hold's opening on is written for work of its own: where it
+		// meets a claim an operator took over from the hold, it goes on with that work alone, before
+		// its news is read (openingTakenOff).
+		payload = r.openingTakenOff(row, payload, issue, machine, found)
 		news, finished, err := r.startNewsOf(ctx, row, issue, payload, machine, found, token)
 		if err != nil || finished {
 			return err
 		}
 		// A start of the work hold's opening that meets no claim the hold holds would give a second
-		// task, so the row finishes without acting (openingStartFindsNoHold).
+		// task, so the row finishes without acting (openingStartFindsNoHold). A start that took the
+		// opening on reaches here with the opening only where the hold holds its claim or it
+		// continues that opening.
 		if r.openingStartFindsNoHold(row, payload, issue, machine, found) {
 			return nil
 		}
@@ -5260,20 +5279,19 @@ func (r *outbox) treeGateTx(ctx context.Context, tx pgx.Tx, tree string) (record
 //     sentences, which carry today's open message where the tree's record of its last opening
 //     names it (workflow.OpeningTellsTheGate). That task is the holder's one delivery of the
 //     opening, so its holder row is settled as told first (heldClaimStartTask, settleHeldOpening),
-//     and the news the start carries, and every send of it, names no second opening. One such start
-//     settles nothing: a start that carries no opening's sentences and finds the claim keeping an
-//     operator's task that no turn has taken (supervise.KeptOperatorTask). It waits while the
-//     claim's own start of the opening is queued (openingGoesFirst, waitForOpeningInFlight), and
-//     that start settles the row. Where no such start is queued, it ends the hold itself, and its
-//     task follows the operator's task as the row carries it, with no opening's sentences
-//     (supervise.Machine.EndHold). So the opening stays owed, and the news of this start's later
-//     attempt carries it (item 3). A start of the opening that goes on with no hold
-//     (continuesTheOpening: the retry of the row whose earlier attempt ended the hold, or a start
-//     that took that row's place) settles the holder row again before its news is read: it gives
-//     the opening's sentences (openingStartFindsNoHold), and the role it starts may hold its
-//     member's phase only now, after a move of the phase, so the earlier attempt settled nothing
-//     (settleHeldOpening). Any other start that finds no claim the hold stopped settles nothing:
-//     a later opening can owe its holder the opening, and such a start gives no opening's
+//     and the news the start carries, and every send of it, names no second opening. That holds
+//     for a start that carries no opening's sentences and finds the claim keeping an operator's
+//     task that no turn has taken (supervise.KeptOperatorTask) too. It waits while the claim's own
+//     start of the opening is queued (openingGoesFirst, waitForOpeningInFlight), and that start
+//     gives the sentences. Where no such start is queued, it ends the hold itself, and takes the
+//     opening on: its task follows the operator's task, behind the opening's sentences, and its
+//     row carries them from then on (startOfAHeldClaim). A start of the opening that goes on with
+//     no hold (continuesTheOpening: the retry of the row whose earlier attempt ended the hold, or
+//     a start that took that row's place) settles the holder row again before its news is read:
+//     it gives the opening's sentences (openingStartFindsNoHold), and the role it starts may hold
+//     its member's phase only now, after a move of the phase, so the earlier attempt settled
+//     nothing (settleHeldOpening). Any other start that finds no claim the hold stopped settles
+//     nothing: a later opening can owe its holder the opening, and such a start gives no opening's
 //     sentences.
 func (r *outbox) startNewsOf(ctx context.Context, row record.OutboxRow, issue record.Issue, payload record.SuperviseRequest,
 	machine *supervise.Machine, found bool, token claim.Token) (news startNews, finished bool, err error) {
@@ -5421,7 +5439,9 @@ func (r *outbox) startWaitsForTheHold(ctx context.Context, issue record.Issue, r
 // continues the start of the opening that ended the hold (continuesTheOpening): that start's own
 // retry, or a start that took its row's place before its task reached the claim. That start ended
 // the hold of a claim that kept an operator's task, which the claim takes first, and its own task
-// waits behind it (supervise.Machine.EndHold). Any other start goes on.
+// waits behind it (supervise.Machine.EndHold). A start that took the opening on
+// (record.SuperviseRequest.TookOpening) reaches here with it only where the hold holds its claim or
+// it continues that opening (openingTakenOff). Any other start goes on.
 func (r *outbox) openingStartFindsNoHold(row record.OutboxRow, payload record.SuperviseRequest, issue record.Issue,
 	machine *supervise.Machine, found bool) bool {
 	if payload.Opening == "" {
@@ -5437,6 +5457,66 @@ func (r *outbox) openingStartFindsNoHold(row record.OutboxRow, payload record.Su
 	r.log.Info("outbox start of the work hold's opening meets a claim the hold no longer holds; finished without acting",
 		"row", row.ID, "issue", issue.Key, "role", payload.Role, "found", found, "state", held.State, "suspendedBy", held.SuspendedBy)
 	return true
+}
+
+// openingTakenOff is payload with the work hold's opening's sentences taken off, where payload is
+// a start that took the opening on (record.SuperviseRequest.TookOpening) and meets no claim the
+// hold holds (supervise.Claim.WorkHeld) and no claim whose hold's end it continues
+// (continuesTheOpening). Such a start was written for work of its own — a transition's, a
+// restart's — and took the opening's sentences on beside it: it took the place of a start of the
+// opening (record.Store.EnqueueStart), or it ended the hold itself (startOfAHeldClaim). An
+// operator's resume or retry took the claim over meanwhile, and an operator's act overrides the
+// hold, so the claim is owed no task of the opening, and the start's own work is owed all the same.
+// So it goes on as an ordinary start: its task is that work alone (supervise.OpeningWork), with
+// no opening's sentences and no mark, where a start of the opening the opening wrote finishes
+// without acting (openingStartFindsNoHold). One line names the row, the issue, the role and the
+// claim. Every other start is answered as it is.
+func (r *outbox) openingTakenOff(row record.OutboxRow, payload record.SuperviseRequest, issue record.Issue,
+	machine *supervise.Machine, found bool) record.SuperviseRequest {
+	if !payload.TookOpening {
+		return payload
+	}
+	var held supervise.Claim
+	if found {
+		held = machine.Claim()
+	}
+	if held.WorkHeld() || continuesTheOpening(held, row) {
+		return payload
+	}
+	r.log.Info("outbox start that took the work hold's opening on meets a claim the hold no longer holds; it goes on with its own work, without the opening's sentences",
+		"row", row.ID, "issue", issue.Key, "role", payload.Role, "found", found, "state", held.State, "suspendedBy", held.SuspendedBy)
+	payload.Task, payload.Opening, payload.TookOpening = supervise.OpeningWork(payload.Task, payload.Opening), "", false
+	return payload
+}
+
+// openingOfALeftPhase is payload, a start of a phase the issue has left, as the start of the work
+// hold's opening of a claim that holds no phase (record.NoPhaseOpeningStart), and true, where
+// payload is a start of the opening (record.SuperviseRequest.Opening, a start that took it on
+// among them) and the claim of its role is one the hold stopped (supervise.Claim.StoppedByHold),
+// or one whose hold's end it continues (continuesTheOpening). That start is the one task that ends
+// the claim's hold and tells it of the opening. The issue moved to a phase of another role after
+// the start was written, and no later start took it out, since a start a lane holds is not taken
+// out (record.Store.EnqueueStart), so the claim holds no phase of the issue now, and the phase
+// work the start carries is work of a phase the issue has left. Finished at the phase fence, the
+// start would leave the claim stopped by the hold after the opening. It answers false for every
+// other start, which the phase fence finishes without acting, and an error where the row's claim
+// token cannot be derived.
+func (r *outbox) openingOfALeftPhase(row record.OutboxRow, payload record.SuperviseRequest) (record.SuperviseRequest, bool, error) {
+	if payload.Op != "start" || payload.Opening == "" {
+		return payload, false, nil
+	}
+	token, err := claim.NewToken(r.project, row.Issue, payload.Role)
+	if err != nil {
+		return payload, false, fmt.Errorf("derive claim for outbox row %d: %w", row.ID, err)
+	}
+	machine, found := r.supervisor.Machine(token)
+	if !found {
+		return payload, false, nil
+	}
+	if held := machine.Claim(); !held.StoppedByHold() && !continuesTheOpening(held, row) {
+		return payload, false, nil
+	}
+	return record.NoPhaseOpeningStart(payload.Tree, payload.Role, payload.Generation, payload.Opening), true, nil
 }
 
 // continuesTheOpening is whether row, a start of the work hold's opening, continues the start of
@@ -5462,13 +5542,14 @@ func retriesItsStart(held supervise.Claim, row record.OutboxRow) bool {
 // the opening ends the hold of a claim that kept an operator's task and records itself, and its
 // own task waits behind that task on its row's backoff (supervise.Machine.EndHold). A later start
 // of the same role written meanwhile takes that row's place, and carries its opening's sentences
-// and the mark of them (record.Store.EnqueueStart), so it is the start that gives the claim the
-// opening's task, and it goes on as that row's retry would. A claim no start ran for records no
-// row, and a start that gave the claim its task is one whose opening reached it. Limit: the claim
-// records no more than that, so a start of the opening also goes on where the claim's last start
-// is older and gave it no task for another reason — a start that carried none, after which an
-// operator's resume, not an opening, ended the hold — and gives the opening's task beside the task
-// that resume sent.
+// and the mark that it took them on, and a later start of another role leaves the role a start of
+// the opening that holds no phase in its place (record.Store.EnqueueStart). Either is the start
+// that gives the claim the opening's task, and it goes on as that row's retry would. A claim no
+// start ran for records no row, and a start that gave the claim its task is one whose opening
+// reached it. Limit: the claim records no more than that, so a start of the opening also goes on
+// where the claim's last start is older and gave it no task for another reason — a start that
+// carried none, after which an operator's resume, not an opening, ended the hold — and gives the
+// opening's task beside the task that resume sent.
 func tookTheOpeningsPlace(held supervise.Claim, row record.OutboxRow) bool {
 	return held.LastStartRow != 0 && held.LastStartRow < row.ID && !slices.Contains(held.DeliveredRows, held.LastStartRow)
 }
@@ -5476,11 +5557,11 @@ func tookTheOpeningsPlace(held supervise.Claim, row record.OutboxRow) bool {
 // heldClaimStartTask is payload, a start that reached the claim machine holds, with what the work
 // hold's opening makes of its task, read before the start's news (startNewsOf, items 3 and 4):
 //
-//   - Where the start ends the hold of a claim the hold stopped and gives it the opening's
-//     sentences — a start of the opening, or any start of a claim that kept no operator's task
-//     that no turn has taken (supervise.KeptOperatorTask) — or continues the start of the opening
-//     that ended the hold (continuesTheOpening), the holder row of its issue is settled as told
-//     (settleHeldOpening).
+//   - Where the start ends the hold of a claim the hold stopped — every start of such a claim gives
+//     it the opening's sentences, a start of the opening and one that takes the opening on alike
+//     (startOfAHeldClaim), or waits for the claim's own start of the opening, which gives them
+//     (openingGoesFirst) — or continues the start of the opening that ended the hold
+//     (continuesTheOpening), the holder row of its issue is settled as told (settleHeldOpening).
 //   - Where the start carries news (startReadsNews) and the hold's end keeps the task the claim
 //     stopped by the hold kept (supervise.OpeningKeeps), the start's task is that kept work, with
 //     its review round: the work the kept task's news carries (heldNews, record.DeliveryNews.Task),
@@ -5491,8 +5572,7 @@ func tookTheOpeningsPlace(held supervise.Claim, row record.OutboxRow) bool {
 // It reads the claim as its machine holds it at each step.
 func (r *outbox) heldClaimStartTask(ctx context.Context, row record.OutboxRow, issue record.Issue, payload record.SuperviseRequest,
 	machine *supervise.Machine) (record.SuperviseRequest, error) {
-	if held := machine.Claim(); (held.StoppedByHold() && (payload.Opening != "" || !supervise.KeptOperatorTask(held.Pending))) ||
-		(payload.Opening != "" && continuesTheOpening(held, row)) {
+	if held := machine.Claim(); held.StoppedByHold() || (payload.Opening != "" && continuesTheOpening(held, row)) {
 		if err := r.settleHeldOpening(ctx, issue, payload.Role); err != nil {
 			return record.SuperviseRequest{}, err
 		}
@@ -5556,7 +5636,15 @@ func (r *outbox) heldClaimStartTask(ctx context.Context, row record.OutboxRow, i
 //     attempt gives the newest words: EndHold queued the task under the start's row, or the claim
 //     takes an operator's task it kept first and this start's delivery waits behind it, or
 //     EndHold found no hold at the retry of the row that ended it, or EndHold dropped a stop not
-//     yet made and the claim runs. Any other start goes on with its task as the row carries it.
+//     yet made and the claim runs. So does any other start that ends the hold of a claim the hold
+//     stopped (supervise.Claim.StoppedByHold): it takes the opening on, so the claim is told that
+//     the hold stopped its turn whichever start ends the hold. Before it ends the hold, it writes
+//     its own row as a start that took the opening on (record.Store.TakeOnOpening), so each later
+//     attempt of the row, which a delivery behind an operator's task the claim kept makes, is a
+//     start of the opening that continues it (continuesTheOpening) and builds the sentences again.
+//     A write the lease no longer holds is an error, and the hold stays as it stood. Any other
+//     start — one of a claim whose stop the hold has asked for and not made, which EndHold drops,
+//     so the claim's turn was never stopped — goes on with its task as the row carries it.
 func (r *outbox) startOfAHeldClaim(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest, issue record.Issue,
 	machine *supervise.Machine, held supervise.Claim, task *supervise.RequestDeliver) (bool, error) {
 	token := held.Token
@@ -5587,7 +5675,14 @@ func (r *outbox) startOfAHeldClaim(ctx context.Context, row record.OutboxRow, pa
 		opened := *task
 		opened.Task, opened.Opening = supervise.OpeningTask(opening, work), opening
 		one = &opened
-		if payload.Opening != "" {
+		if payload.Opening == "" && held.StoppedByHold() {
+			if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+				return r.records.TakeOnOpening(ctx, tx, row, payload, opening)
+			}); err != nil {
+				return false, fmt.Errorf("start %s of %s takes the work hold's opening on: %w", payload.Role, issue.Key, err)
+			}
+		}
+		if payload.Opening != "" || held.StoppedByHold() {
 			*task = opened
 		}
 	}
@@ -5596,7 +5691,7 @@ func (r *outbox) startOfAHeldClaim(ctx context.Context, row record.OutboxRow, pa
 		return false, fmt.Errorf("end the work hold of claim %s: %w", token, err)
 	}
 	r.log.Info("outbox: the work hold of a claim ends, and its start goes on", "row", row.ID, "issue", issue.Key, "role", payload.Role,
-		"started", started, "opening", payload.Opening != "")
+		"started", started, "opening", payload.Opening != "", "tookOpening", payload.Opening == "" && held.StoppedByHold() && task != nil)
 	return false, nil
 }
 
@@ -5615,11 +5710,11 @@ func (r *outbox) openingMayBeInFlight(held supervise.Claim, row record.OutboxRow
 // hold stopped, waits for the claim's own start of the work hold's opening: held keeps an
 // operator's task that no turn has taken (supervise.KeptOperatorTask), and read holds a queued
 // start of the opening that stands (workflow.OpeningStartStands, with no phase, so a start of the
-// opening that carries no phase work counts). That start ends the hold, not this one. Ended by
-// this start, the hold's end would leave this start's task behind the operator's task with no
-// opening's sentences, and the opening's start would then find no hold and finish
-// (openingStartFindsNoHold). A claim whose stop of the hold is held for a turn does not wait:
-// EndHold drops that stop.
+// opening that carries no phase work counts). That start ends the hold, not this one, so the claim
+// is given the operator's task, then the opening's task, then this start's. Ended by this start,
+// the hold's end would give this start's task the opening's sentences (startOfAHeldClaim), and the
+// opening's start would then find no hold and finish (openingStartFindsNoHold) with its own work.
+// A claim whose stop of the hold is held for a turn does not wait: EndHold drops that stop.
 func openingGoesFirst(held supervise.Claim, read heldStartRecord) bool {
 	return held.StoppedByHold() && supervise.KeptOperatorTask(held.Pending) && workflow.OpeningStartStands(read.run, read.root, "", 0)
 }

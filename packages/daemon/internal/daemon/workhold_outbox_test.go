@@ -3787,11 +3787,14 @@ func TestWorkHoldOpeningStartsRetryTellsTheOpeningOnceToAHolderOfANewPhase(t *te
 // Where no start of the opening of the claim is queued — its stop was made after the opening read
 // the claim and the fact that starts it has not been applied yet, or a newer stop or run undid that
 // start; here its row is deleted — a phase start that carries no opening's sentences ends the hold
-// over the operator's task itself. It settles no opening as told (startNewsOf,
-// supervise.KeptOperatorTask), so the holder's told row, which owes the opening, still owes it, and
-// the phase start's task, which follows the operator's, carries the gate's open message in its news.
-// The implementer is not told that the hold stopped its turn.
-func TestWorkHoldPhaseStartWithNoOpeningStartQueuedCarriesTheOwedOpening(t *testing.T) {
+// over the operator's task itself, and takes the opening on (startOfAHeldClaim). It settles the
+// holder's told row as told (startNewsOf), and writes the opening's sentences on its own row,
+// marked as a start that took them on (record.Store.TakeOnOpening), so the later attempt that
+// delivers its task behind the operator's task gives them again. The implementer is prompted with
+// the operator's task, and then with the phase work behind the opening's sentences, which say that
+// the hold stopped its turn and carry the gate's open message once, with the news of version 4
+// after the work.
+func TestWorkHoldPhaseStartWithNoOpeningStartQueuedGivesTheOpeningsSentences(t *testing.T) {
 	t.Parallel()
 	r := heldWithAnOperatorsTask(t, legionTree(phase.Testing, config.HoldWork).withNews(), false)
 	r.openedWithItsStartOnBackoff()
@@ -3809,24 +3812,146 @@ func TestWorkHoldPhaseStartWithNoOpeningStartQueuedCarriesTheOwedOpening(t *test
 	if c := r.machine(claim.RoleImplementer).Claim(); c.WorkHeld() || c.Pending == nil || c.Pending.Task != heldOperatorTask {
 		t.Fatalf("the implementer is %s by %q holding %+v, want the hold ended and the operator's task kept", c.State, c.SuspendedBy, c.Pending)
 	}
-	if !r.openingOwed() {
-		t.Fatal("the phase start that ended the hold settled the opening as told, want it still owed: its task carries no opening's sentences")
+	if r.openingOwed() {
+		t.Fatal("the phase start that ended the hold left the opening owed, want it settled as told: its task carries the opening's sentences")
+	}
+	var waiting []record.SuperviseRequest
+	for _, start := range startRequestsOf(t, r.pool, r.tree.key, "start") {
+		if start.Role == claim.RoleImplementer {
+			waiting = append(waiting, start)
+		}
+	}
+	if len(waiting) != 1 || !waiting[0].TookOpening || waiting[0].Opening == "" || supervise.OpeningWork(waiting[0].Task, waiting[0].Opening) != work {
+		t.Fatalf("the implementer's starts behind the operator's task are %+v, want the phase start alone, carrying the opening's sentences in front of its work %q and marked as a start that took them on",
+			waiting, work)
 	}
 	readyClaimAs(t, r.sup, r.token(claim.RoleImplementer), claim.RoleImplementer, "ses-implementer")
 	r.wantPrompts("at its ready", heldOperatorTask)
 	r.takeTheTask(claim.RoleImplementer)
+	r.wantPrompts("after the operator's turn", heldOperatorTask, r.opening(4, 4)+"\n\n"+work+"\n\n"+r.heldNews(phase.Implementing, 3, 4))
+	if told := r.conn(claim.RoleImplementer).Prompts()[1].Message; strings.Count(told, r.openedMessage(4)) != 1 {
+		t.Fatalf("the phase start's task tells the gate's open message %d times, want once:\n%s", strings.Count(told, r.openedMessage(4)), told)
+	}
+	if got := r.startsSince(claim.RoleImplementer, 0); got != 0 {
+		t.Fatalf("the outbox still holds %d starts of the implementer, want the phase start finished", got)
+	}
+}
+
+// Spec step 7 ("the daemon starts each claim that the hold stopped"), for a claim whose start of the
+// opening a move back of its issue overtakes before that start runs. The close stopped the
+// reviewer, which holds its issue's phase, so the opening writes it a start that carries its
+// phase's work behind the opening's sentences, and that start waits on its backoff. The reviewer
+// then moves the issue back to implementing, and the move's start of the implementer takes the
+// issue's pending phase start out (record.Store.EnqueueStart). Where no lane holds the reviewer's
+// start, the move writes the reviewer a start of the opening that holds no phase in its place
+// (keepOpening). Where a lane holds it, the move's start is written beside it, and the reviewer's
+// start, which then serves a phase the issue has left, goes on at the phase fence as that same
+// start (openingOfALeftPhase). Either way the reviewer is started once, with the opening's
+// sentences in front of the work of a claim that holds no phase, and no start of it is left.
+func TestWorkHoldOpeningStartsAClaimWhoseStartAMoveBackOvertook(t *testing.T) {
+	t.Parallel()
+	for _, leased := range []bool{false, true} {
+		name := "no lane holds the opening's start"
+		if leased {
+			name = "a lane holds the opening's start"
+		}
+		t.Run(name, func(t *testing.T) {
+			r := newWorkHoldRig(t, legionTree(phase.Reviewing, config.HoldWork))
+			r.live(claim.RoleArchitect)
+			r.released(claim.RoleReviewer)
+			r.inTx(func(tx pgx.Tx) error {
+				return r.records.PutPhase(r.ctx, tx, record.PhaseRow{Issue: r.tree.key, Role: claim.RoleReviewer, Claim: r.token(claim.RoleReviewer), Entry: 1})
+			})
+			r.close(4)
+			r.drain()
+			r.wantHeld(claim.RoleReviewer, 0, "after the close")
+
+			r.approve(4, 12)
+			later := r.clock.Now().Add(10 * time.Minute)
+			lease := ""
+			var leaseUntil *time.Time
+			if leased {
+				lease, leaseUntil = "a-lane", &later
+			}
+			if _, err := r.pool.Exec(r.ctx, `update outbox set next_at = $2, lease_token = $3, lease_until = $4 where issue = $1
+				and kind = 'supervise' and payload->>'op' = 'start' and payload->>'role' = $5`, r.tree.key, later, lease, leaseUntil,
+				string(claim.RoleReviewer)); err != nil {
+				t.Fatalf("put the reviewer's opening start on its backoff: %v", err)
+			}
+			r.apply("back", intake.BackwardMove{Issue: r.tree.key, Requester: claim.RoleReviewer, To: phase.Implementing,
+				Reason: "the empty list is not covered"})
+			var reviewer []record.SuperviseRequest
+			for _, start := range startRequestsOf(t, r.pool, r.tree.key, "start") {
+				if start.Role == claim.RoleReviewer {
+					reviewer = append(reviewer, start)
+				}
+			}
+			if len(reviewer) != 1 || reviewer[0].Opening == "" || (reviewer[0].Phase == phase.Reviewing) != leased {
+				t.Fatalf("after the move back the reviewer's starts are %+v, want one start of the opening: the one the opening wrote where a lane holds it, else one that holds no phase",
+					reviewer)
+			}
+			r.clock.advance(11 * time.Minute)
+			r.drain()
+			r.wantStarted(claim.RoleReviewer, 0, r.opening(4, 4)+"\n\n"+noPhaseOpeningWork)
+			if got := r.startsSince(claim.RoleReviewer, 0); got != 0 {
+				t.Fatalf("the outbox still holds %d starts of the reviewer, want none", got)
+			}
+		})
+	}
+}
+
+// An operator's own resume of a claim the hold stopped overrides the hold (spec step 5), and a start
+// written for work of its own still owes the claim that work. The opening writes the stopped
+// implementer a start that carries its phase's work behind the opening's sentences, and that start
+// waits on its backoff. An operator resumes the implementer, so the hold no longer holds it, and
+// the operator's restart of its phase then takes that start's place, taking the opening on
+// (record.Store.EnqueueStart's keepOpening). The restart's start meets a claim the hold no longer
+// holds and continues no start of the opening, so it goes on as an ordinary start of its own work
+// (openingTakenOff): the implementer is prompted once, with the restart's work and no opening's
+// sentences, and no start of it is left.
+func TestWorkHoldStartThatTookTheOpeningOnGivesItsOwnWorkToAClaimAnOperatorResumed(t *testing.T) {
+	t.Parallel()
+	r := newWorkHoldRig(t, legionTree(phase.Implementing, config.HoldWork))
+	r.live(claim.RoleArchitect)
+	r.released(claim.RoleImplementer)
+	r.inTx(func(tx pgx.Tx) error {
+		return r.records.PutPhase(r.ctx, tx, record.PhaseRow{Issue: r.tree.key, Role: claim.RoleImplementer, Claim: r.token(claim.RoleImplementer), Entry: 1})
+	})
+	r.close(4)
 	r.drain()
-	r.machine(claim.RoleImplementer).Wait()
-	prompts := r.conn(claim.RoleImplementer).Prompts()
-	if len(prompts) != 2 || !strings.Contains(prompts[1].Message, work) || !strings.Contains(prompts[1].Message, r.openedMessage(4)) {
-		t.Fatalf("after the operator's turn the implementer was prompted %+v, want the phase work with the gate's open message", prompts)
+	r.wantHeld(claim.RoleImplementer, 0, "after the close")
+
+	r.approve(4, 12)
+	if _, err := r.pool.Exec(r.ctx, `update outbox set next_at = $2 where issue = $1 and kind = 'supervise'
+		and payload->>'op' = 'start' and payload->>'role' = $3`, r.tree.key, r.clock.Now().Add(10*time.Minute),
+		string(claim.RoleImplementer)); err != nil {
+		t.Fatalf("put the implementer's opening start on its backoff: %v", err)
 	}
-	if !r.openingOwed() {
-		t.Fatal("the holder's told row owes no opening before the turn of the task that tells it")
+	r.handle(claim.RoleImplementer, supervise.RequestResume{Claim: r.token(claim.RoleImplementer), By: supervise.SuspendedByOperator})
+	if c := r.machine(claim.RoleImplementer).Claim(); c.WorkHeld() {
+		t.Fatalf("after the operator's resume the implementer is %s by %q, want the hold no longer holding it", c.State, c.SuspendedBy)
 	}
-	r.takeTheTask(claim.RoleImplementer)
-	if r.openingOwed() {
-		t.Fatal("the holder's told row still owes the opening after the turn of the task that told it")
+	r.apply("restart", intake.RestartPhase{Issue: r.tree.key, Role: claim.RoleImplementer})
+	var restart []record.SuperviseRequest
+	for _, start := range startRequestsOf(t, r.pool, r.tree.key, "start") {
+		if start.Role == claim.RoleImplementer {
+			restart = append(restart, start)
+		}
+	}
+	if len(restart) != 1 || !restart[0].TookOpening || !strings.Contains(restart[0].Task, "the operator retried this phase's worker") {
+		t.Fatalf("after the restart the implementer's starts are %+v, want the restart's start alone, in the opening's start's place, with the opening taken on",
+			restart)
+	}
+	work := supervise.OpeningWork(restart[0].Task, restart[0].Opening)
+	r.clock.advance(11 * time.Minute)
+	r.drain()
+	readyClaimAs(t, r.sup, r.token(claim.RoleImplementer), claim.RoleImplementer, "ses-implementer")
+	r.wantPrompts("at its ready", work)
+	if told := r.conn(claim.RoleImplementer).Prompts()[0].Message; strings.Contains(told, "The work hold stopped your turn.") {
+		t.Fatalf("the implementer the operator resumed was told that the hold stopped its turn:\n%s", told)
+	}
+	if got := r.startsSince(claim.RoleImplementer, 0); got != 0 {
+		t.Fatalf("the outbox still holds %d starts of the implementer, want the restart's start finished", got)
 	}
 }
 

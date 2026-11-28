@@ -1604,11 +1604,27 @@ type SuperviseRequest struct {
 	// claim the hold stopped (workflow's openHeldClaims). Task is those sentences, a blank line and
 	// the claim's work. Opening marks the row as an opening start: a start of the role gives way to
 	// such a start while it is queued (workflow.OpeningStartStands), and an opening start that meets
-	// a claim the hold no longer holds finishes without acting (the outbox's supervise). The outbox
-	// cuts these sentences off the task (supervise.OpeningWork), and hands supervise.Machine.EndHold
-	// the work behind sentences it builds again from the tree's record (workflow.HeldClaimOpening).
-	// Every other start, and every other op, carries none.
+	// a claim the hold no longer holds finishes without acting (the outbox's supervise), unless it
+	// took the opening on (TookOpening below). The outbox cuts these sentences off the task
+	// (supervise.OpeningWork), and hands supervise.Machine.EndHold the work behind sentences it
+	// builds again from the tree's record (workflow.HeldClaimOpening). A start that takes the
+	// opening on carries them too (TookOpening). Every other start, and every other op, carries
+	// none.
 	Opening string `json:"opening,omitempty"`
+	// TookOpening marks a start written for work of its own that took the work hold's opening on:
+	// it carries the opening's sentences (Opening) in front of that work, because it took the place
+	// of a start of the opening of its own role (Store.EnqueueStart's keepOpening), or because it
+	// ended the hold of a claim the hold stopped and wrote them on its own row
+	// (Store.TakeOnOpening, internal/daemon's startOfAHeldClaim). A start the opening writes
+	// (workflow's openHeldClaims) carries none, since its work is the opening's own. Where such a
+	// start meets a claim the hold no longer holds and does not continue the start of the opening
+	// that ended that claim's hold (internal/daemon's continuesTheOpening), an operator took the
+	// claim over, and the start goes on as an ordinary start of its own work, without the
+	// opening's sentences, where a start of the opening finishes without acting. It stands beside
+	// Opening alone (validateWorkHoldRequest). The release before decodes strictly
+	// (DisallowUnknownFields), so the way back of migrations/20261121000254_work_holds.up.sql takes
+	// it off every supervise row, as it takes Opening.
+	TookOpening bool `json:"tookOpening,omitempty"`
 	// WakeDetail is the detail of the wake whose kind WakeKind names: the head and what its
 	// settlement came to, the role token or the session a message was sent to, or the backstop
 	// that came due. The task of the start is WakeTask of that kind and detail (workflow's
@@ -1625,6 +1641,33 @@ type SuperviseRequest struct {
 }
 
 func (SuperviseRequest) OutboxKind() OutboxKind { return OutboxKindSupervise }
+
+// noPhaseOpeningWork is the work of the start of the work hold's opening of a claim that holds no
+// phase of its issue (NoPhaseOpeningStart).
+const noPhaseOpeningWork = "The issue's other roles may ask you questions."
+
+// NoPhaseOpeningStart is the start of the work hold's opening of role's claim of a member of tree
+// at the member's generation where the claim holds no phase of its issue: the opening's sentences
+// in front of the one work such a claim is given, that the issue's other roles may ask it
+// questions (supervise.OpeningTask), carried apart as every start of the opening carries them
+// (Opening). It names no phase and no entry, so no phase fence or entry fence of the outbox
+// finishes it, and no start of a phase worker takes it out (Store.EnqueueStart). Three writers
+// build it here: the opening, for a claim it stopped that holds no phase (workflow's
+// openHeldClaims); a start of another role that takes out a start of the opening, for the role of
+// that start (Store.EnqueueStart's keepOpening); and the outbox, for a start of the opening whose
+// phase the issue has left (internal/daemon's openingOfALeftPhase).
+func NoPhaseOpeningStart(tree string, role claim.Role, generation uint64, opening string) SuperviseRequest {
+	return SuperviseRequest{Op: "start", Tree: tree, Role: role, Generation: generation,
+		Task: supervise.OpeningTask(opening, noPhaseOpeningWork), Opening: opening}
+}
+
+// tookOpening is start, a start written for work of its own, taking the work hold's opening on
+// (TookOpening): its task is opening, the opening's sentences, in front of its own work
+// (supervise.OpeningTask), and it carries them apart (Opening).
+func tookOpening(start SuperviseRequest, opening string) SuperviseRequest {
+	start.Opening, start.Task, start.TookOpening = opening, supervise.OpeningTask(opening, start.Task), true
+	return start
+}
 
 // GateSeed records the design document version that starts a gate, and the step whose row it
 // starts: the seed reads that document from Dispatch and applies what it finds there.
@@ -3921,7 +3964,8 @@ func validSuperviseOp(op SuperviseOp) bool {
 // sentences on a start alone, whose task begins with them, and never on a start queued for news
 // alone (News), which holds no task: the opening's start carries the news its claim is owed
 // itself, behind those sentences. That prefix rule makes the outbox's cut of the sentences off the
-// task exact (supervise.OpeningWork). A role message's stop is checked here too, as the supervise
+// task exact (supervise.OpeningWork). The mark of a start that took the opening on (TookOpening)
+// stands beside those sentences alone. A role message's stop is checked here too, as the supervise
 // row it posts (HoldStop.Suspend).
 func validateWorkHoldRequest(value SuperviseRequest) error {
 	if value.SuspendedBy != "" && value.Op != "suspend" {
@@ -3954,6 +3998,9 @@ func validateWorkHoldRequest(value SuperviseRequest) error {
 	}
 	if value.Opening != "" && !strings.HasPrefix(value.Task, supervise.OpeningTask(value.Opening, "")) {
 		return fmt.Errorf("a start carries the work hold's opening sentences, and its task does not begin with them: the one task the opening gives is those sentences and then the work")
+	}
+	if value.TookOpening && value.Opening == "" {
+		return fmt.Errorf("a start is marked as one that took the work hold's opening on and carries no opening sentences")
 	}
 	return nil
 }
