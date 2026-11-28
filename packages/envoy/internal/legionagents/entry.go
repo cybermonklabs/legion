@@ -30,9 +30,10 @@ import (
 // declares (listenerwire.LegionAgentEntry). Its role is a role of an issue (legionclaim.IsRole: one
 // of Legion's six or a role the deployment defines), the role of the step its agent runs as
 // of the entry's latest write. Its role token is the claim token of that agent, which ends in the
-// agent's name, the role of its first step. Readers ignore fields they do not know, so a later
-// writer may add some, and an entry an earlier writer stored with a field since dropped, such as
-// the `released` of an idle-released claim, reads as the entry without it.
+// agent's name: the role of its first step, or a numbered name such as `implementer-2` for a second
+// agent of one role. Readers ignore fields they do not know, so a later writer may add some, and an
+// entry an earlier writer stored with a field since dropped, such as the `released` of an
+// idle-released claim, reads as the entry without it.
 type Entry = listenerwire.LegionAgentEntry
 
 // Agent is an entry with what a read derives from the other sessions of its role token, ordered by
@@ -164,7 +165,8 @@ func ValidateRoleToken(token string) error {
 
 // RoleToken is the claim token of the agent named agent on issue under the Legion project token
 // project, legion-<legion_project>-<issue lower-cased>-<agent>: the role token every entry of that
-// agent's sessions carries. The agent's name is the role of its first step.
+// agent's sessions carries. The agent's name is the role of its first step, or a numbered name such
+// as `implementer-2` for a second agent of one role.
 func RoleToken(project, issue, agent string) string {
 	return "legion-" + project + "-" + strings.ToLower(issue) + "-" + agent
 }

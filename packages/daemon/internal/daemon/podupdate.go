@@ -3591,15 +3591,19 @@ type podDrift struct {
 
 // groupDrift is why the group's pod has drifted: the union of the runtime's PodDrift over every
 // claim of the group that records a process or a pod its launch waits on (podLocator), in the
-// claims' own order and without repeats, and then the repository the pod was built from read
-// against the repository the issue's record holds now (repositoryDrift), with the reading that
-// says what the reasons are worth (podReading). A claim's awaited pod is asked about as the pod of
-// a process there is: the runtime refused that claim's launch because the pod lacks the exchange
-// identity a pod built now carries, which is drift PodDrift reports of the pod, so the round opens
-// over it.
+// claims' own order and without repeats, then the slots the issue's plan names
+// (runtime.PlanSlotsDrift), asked once for the group's pod through the first of those claims, and
+// then the repository the pod was built from read against the repository the issue's record holds
+// now (repositoryDrift), with the reading that says what the reasons are worth (podReading). A
+// claim's awaited pod is asked about as the pod of a process there is: the runtime refused that
+// claim's launch because the pod lacks the exchange identity a pod built now carries, which is
+// drift PodDrift reports of the pod, so the round opens over it. The plan is read from the store
+// once for each issue at each sweep, not once for each claim.
 //
 // It reads podUnread when the runtime could not be asked at all: an error is never a statement
-// that something drifted, and a round must neither open nor end on one.
+// that something drifted, and a round must neither open nor end on one. A plan that cannot be read
+// is not such an error: it costs this sweep the slots reason alone, and the pod's other reasons
+// and whether it is there still decide, so a short outage of the store holds no round.
 //
 // The pod the claims record not being there is the one error of its own (runtime.ErrPodGone),
 // and it reads podGone, which is a statement rather than a failure: nothing more can be read of
@@ -3625,12 +3629,24 @@ type podDrift struct {
 // callers).
 func (s *supervision) groupDrift(ctx context.Context, issue string, group []supervise.Claim) podDrift {
 	var reasons []string
+	add := func(drift []string) {
+		for _, reason := range drift {
+			if !slices.Contains(reasons, reason) {
+				reasons = append(reasons, reason)
+			}
+		}
+	}
+	var first *runtime.Known
 	for _, c := range group {
 		loc := podLocator(c)
 		if loc == nil {
 			continue
 		}
-		drift, err := s.runtime.PodDrift(ctx, runtime.Known{Claim: c.Token, Locator: loc})
+		known := runtime.Known{Claim: c.Token, Locator: loc}
+		if first == nil {
+			first = &known
+		}
+		drift, err := s.runtime.PodDrift(ctx, known)
 		if errors.Is(err, runtime.ErrPodGone) {
 			return podDrift{reading: podGone}
 		}
@@ -3640,10 +3656,15 @@ func (s *supervision) groupDrift(ctx context.Context, issue string, group []supe
 			}
 			return podDrift{reading: podUnread}
 		}
-		for _, reason := range drift {
-			if !slices.Contains(reasons, reason) {
-				reasons = append(reasons, reason)
-			}
+		add(drift)
+	}
+	if slots, ok := s.runtime.(runtime.PlanSlotsDrift); ok && first != nil {
+		switch drift, err := slots.PodSlotsDrift(ctx, *first); {
+		case err == nil:
+			add(drift)
+		case ctx.Err() == nil:
+			s.log.Warn("supervise: read whether this issue's pod lacks a slot of its plan; this sweep decides on the pod's other reasons, and the next reads the plan again",
+				"issue", issue, "claim", first.Claim, "error", err)
 		}
 	}
 	repository, err := podRepository(ctx, s.runtime, slices.Values(group))
@@ -4442,11 +4463,10 @@ func workingClaims(group []supervise.Claim) []string {
 // backgroundHold is the background hold over a round's pod replacement
 // (dispatch://INFRA-4203 R1) as backgroundClaims reads it: running is each claim whose activity
 // report names background work that runs, with the kinds that report names, and unreported is
-// each claim that has sent no report since its last turn started, in the group's order. Each
-// claim is named by its agent (heldName), which names one claim of the issue: two claims can hold
-// one role, the agent of a key on a step of another role beside that role's own claim, and the
-// one's kinds are not the other's. It holds the replacement when it names a claim; the zero value
-// names none.
+// each claim that has sent no report since its last turn started, in the group's order. Each claim
+// is named by its agent (heldName), which names one claim of the issue: two claims of one issue can
+// hold one role (record.WorkerClaim), and the one's kinds are not the other's. It holds the
+// replacement when it names a claim; the zero value names none.
 type backgroundHold struct {
 	running    map[string][]string
 	unreported []string

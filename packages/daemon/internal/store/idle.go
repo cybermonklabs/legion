@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"time"
 
@@ -45,11 +44,11 @@ var idleWaitingKinds = []string{"supervise", "notice", "phase_ended", "hook_prom
 	"merge_queue_removal", "merge_holds_changed", "conflict_confirm", "merge_forward"}
 
 // startWaitsForPodRow is the predicate of a start row that waits because the issue's pod lacks the
-// slot of the start's claim or the role of its step, built before the deployment defined that name
-// (the outbox's roleWaitsForItsPod writes its last error with pods.StartWaitsForPodPrefix, the
-// parameter %s names). Such a start is no delivery the
-// pod waits for: the pod cannot run it, and only its update round or its release lets it start.
-// The view's StartsWaitingForPod lists the roles of such starts (readIdleView).
+// slot of the start's claim or the role of its step, built before the deployment defined or the
+// issue's plan named that name (the outbox's roleWaitsForItsPod writes its last error with
+// pods.StartWaitsForPodPrefix, the parameter %s names). Such a start is no delivery the pod waits
+// for: the pod cannot run it, and only its update round or its release lets it start. The view's
+// StartsWaitingForPod lists such starts (readIdleView).
 const startWaitsForPodRow = `(kind = 'supervise' and payload->>'op' = 'start' and starts_with(coalesce(last_error, ''), %s))`
 
 // idleWaitingRow is the predicate, over the outbox with idleWaitingKinds as $2 and
@@ -942,19 +941,19 @@ func readIdleView(ctx context.Context, tx pgx.Tx, project, issue string) (pods.I
 		&view.IssueSuspendQueued, &view.CheckLookOpen, &view.WorkspaceCheckQueued); err != nil {
 		return pods.IdleView{}, fmt.Errorf("read the queued rows of %s for its idle view: %w", issue, err)
 	}
-	waitingForPod, err := tx.Query(ctx, fmt.Sprintf(`select payload->>'role' from outbox
-		where issue = $1 and %s order by id`, fmt.Sprintf(startWaitsForPodRow, "$2")), issue, pods.StartWaitsForPodPrefix)
+	waitingForPod, err := tx.Query(ctx, fmt.Sprintf(`select payload->>'role',
+		coalesce(payload->>'claim', '') from outbox where issue = $1 and %s order by id`,
+		fmt.Sprintf(startWaitsForPodRow, "$2")), issue, pods.StartWaitsForPodPrefix)
 	if err != nil {
 		return pods.IdleView{}, fmt.Errorf("read the starts of %s that wait for its pod: %w", issue, err)
 	}
-	roles, err := pgx.CollectRows(waitingForPod, pgx.RowTo[string])
-	if err != nil {
-		return pods.IdleView{}, fmt.Errorf("read the starts of %s that wait for its pod: %w", issue, err)
+	scan := func(row pgx.CollectableRow) (pods.WaitingStart, error) {
+		var role, token string
+		err := row.Scan(&role, &token)
+		return pods.WaitingStart{Role: claim.Role(role), Claim: claim.Token(token)}, err
 	}
-	for _, role := range roles {
-		if !slices.Contains(view.StartsWaitingForPod, claim.Role(role)) {
-			view.StartsWaitingForPod = append(view.StartsWaitingForPod, claim.Role(role))
-		}
+	if view.StartsWaitingForPod, err = pgx.CollectRows(waitingForPod, scan); err != nil {
+		return pods.IdleView{}, fmt.Errorf("read the starts of %s that wait for its pod: %w", issue, err)
 	}
 	if err := tx.QueryRow(ctx, `select coalesce((select reason from pod_holds
 		where project = $1 and issue = $2 and not ended order by id desc limit 1), '')`,

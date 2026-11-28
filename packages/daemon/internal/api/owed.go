@@ -171,12 +171,13 @@ func (s *server) owningArchitect(ctx context.Context, issue record.Issue) (claim
 // Where the role's row runs a step of the plan, the role's phase is owed only by the claim that
 // row names (record.NamesItsAgent, the row read in the snapshot that reads the issue), the one
 // rule the completion route refuses a report by (HANDOFF_NOT_THE_STEPS_WORKER,
-// intake.StepsWorkerFence). Two claims of one issue can hold one role — the agent of a key
-// re-roled onto a step of another role, beside that role's own claim, or two agents at two steps
-// of the role — and the row's entry and completion are the step worker's: the other claim of the
-// role owes nothing of the phase, since the completion route refuses its report of the step and
-// the daemon sends it none of the step's work. A row that runs no step names no worker, and a
-// claim of the role is judged by its role, as the completion route judges it.
+// intake.StepsWorkerFence). Two claims of one issue can hold one role (record.WorkerClaim) — the
+// agent of a key re-roled onto a step of another role beside that role's own claim, or a second
+// agent of the role on a step of its own — and the row's entry and completion are the step
+// worker's: the other claim of the role owes nothing of the phase, since the completion route
+// refuses its report of the step and the daemon sends it none of the step's work. A row that runs
+// no step names no worker, and a claim of the role is judged by its role, as the completion route
+// judges it.
 //
 // Within the role's own open phase, the two numbers the daemon closes the difference between
 // decide, read as the daemon reads them, so this answer and the daemon's sending of the entry's

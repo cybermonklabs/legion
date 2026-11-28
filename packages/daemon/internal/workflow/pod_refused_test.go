@@ -295,6 +295,7 @@ func TestARefusedLaunchIsQueuedNoStartTheOutboxWouldFinishWithoutActing(t *testi
 // of key a's claim, which works no step the task stands at, queues a start of no phase naming key
 // a, which resumes it with whatever it holds.
 func TestARefusedLaunchQueuesTheStartOfTheClaimItIsOf(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	engine := textEngine()
 	root := stepRoot(t, pool, phase.Admitted)

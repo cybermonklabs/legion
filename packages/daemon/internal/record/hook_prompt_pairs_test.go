@@ -14,7 +14,8 @@ import (
 // back that is a forward pair of phase.Order: the tester of `implementer reviewer tester` sends
 // the work back from testing to reviewing. The outbox takes that hook prompt, its row decodes to
 // the same prompt, every field whole, and its message lists the count of that move. The twin: a
-// move back of today's line is taken. outbox_test's refusals hold the prompt of a phase to itself.
+// move back of today's line is taken, and so is a phase a step runs as moved back to itself.
+// outbox_test's refusals hold the prompt of a phase no line moves back to itself.
 func TestAHookPromptOfAMoveOfAnyOrderIsWritten(t *testing.T) {
 	now := time.Date(2026, 11, 17, 9, 0, 0, 0, time.UTC)
 	for _, prompt := range []HookPrompt{
@@ -38,5 +39,11 @@ func TestAHookPromptOfAMoveOfAnyOrderIsWritten(t *testing.T) {
 		if message := decoded.(HookPrompt).Message("LEGION-208"); !strings.Contains(message, "Counts by move: "+pair+"=1.") {
 			t.Fatalf("the message of a hook prompt of %s lists no count of it:\n%s", pair, message)
 		}
+	}
+	// A phase a step runs as, moved back to itself, is a move a task that names one role at two
+	// steps makes (phase.StepPhases), so its hook prompt is written like any other.
+	if _, err := NewOutboxRow("LEGION-208", HookPrompt{Hook: "work-back", Role: claim.RoleTester, From: phase.Testing, To: phase.Testing,
+		Count: 1, Counts: map[string]int{"testing-testing": 1}, Prompt: "Say what is in your way."}, now); err != nil {
+		t.Fatalf("NewOutboxRow(testing to testing): %v, want it written: a role at two steps of one task makes that move back", err)
 	}
 }

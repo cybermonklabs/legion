@@ -20,7 +20,7 @@ import (
 // phases and design_gates), and a claim's token carries no generation (claim.AgentToken), so the
 // row outlives the generation that wrote it — which is why every state here asserts that the rows
 // it seeded are still there after the re-admission. A role that no stored claim holds gets no
-// start of its own: whatever ran it ran in a stored claim, a keyed agent's or its own, and that
+// start of its own: whatever ran it ran in a stored claim, its own or another agent's, and that
 // claim comes back under its own token; a session started for the role's own claim would hold no
 // transcript and no task, so nothing but a message could ever wake it.
 //

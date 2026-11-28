@@ -465,6 +465,7 @@ func TestAHeldRetroAfterADeploymentStepGetsItsReport(t *testing.T) {
 // Before, the held retro read the implementer's row at the retro's own place, where no row stands
 // until the retro starts, and its task named no handoff and no commit.
 func TestAHeldRetroAfterTheImplementersLastStepGetsItsReport(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		steps   []string
