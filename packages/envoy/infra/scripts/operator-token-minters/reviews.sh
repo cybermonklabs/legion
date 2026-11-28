@@ -50,7 +50,7 @@ review_workers() {
 # (an empty body sent with exit 0 holds none). The principals and RIGHTS reach jq through files
 # (--slurpfile), never its command line: a cluster's principals and rights are more than one
 # argument may hold. Each must be one JSON array (one_array), so an empty RIGHTS fails the
-# reviews' build. The shell counts the principals, a record each, as principals_json reads them.
+# reviews' build. The shell counts the principals, a record each, up to WORKERS, the most it uses.
 review() {
   local chunks chunk refused="" pids=() principals=0 line
   REVIEW_ERROR=""
@@ -58,7 +58,7 @@ review() {
   printf '%s' "$3" >"$WORK/review-rights.json"
   review_workers "$1" || return 1
   # The chunks: at most WORKERS, each a share of the principals, the witness's in the first.
-  while IFS= read -r line || [ -n "$line" ]; do
+  while ((principals < WORKERS)) && { IFS= read -r line || [ -n "$line" ]; }; do
     [ -z "$line" ] || principals=$((principals + 1))
   done <"$2"
   chunks=$((principals < WORKERS ? principals : WORKERS))
@@ -821,7 +821,7 @@ with_rights() {
   printf '%s' "$2" >"$more"
   jq -n -c -L "$LIB" --slurpfile rights "$rights" --slurpfile more "$more" 'include "rec";
     if is_one_array($rights) and is_one_array($more) then
-      $rights[0] + $more[0] | reduce .[] as $r ([]; if any(.[]; .key == $r.key) then . else . + [$r] end)
+      $rights[0] + $more[0] | once_by_key
     else "" | halt_error(10) end' 2>"$rights.err" || status=$?
   case "$status" in
     0) return 0 ;;

@@ -57,7 +57,7 @@ include "broker-fence";
           + (if ($r.why // "") != "" then ", " + $r.why else "" end);
         one_array($rights; "the rights") as $rights | one_array($named_rights; "the rights read by name") as $named_rights |
         ($rights | map(.key)) as $plain
-        | ([$rights[], $named_rights[]] | reduce .[] as $r ([]; if any(.[]; .key == $r.key) then . else . + [$r] end)) as $all
+        | ([$rights[], $named_rights[]] | once_by_key) as $all
         | [inputs | objs] as $objects
         | [$objects[] | select(.kind == "RoleBinding" or .kind == "ClusterRoleBinding")] as $bindings
         | [$bindings[] as $b | rules_of($b; $objects) as $rules | select($rules != null) | ($b.metadata.namespace // "") as $bns

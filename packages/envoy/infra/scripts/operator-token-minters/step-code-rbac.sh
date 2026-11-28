@@ -43,7 +43,8 @@ else
       binding_built=false
     fi
     rights_db
-    join_rights code_rights "$RIGHTS_DB" "$GUARD_RIGHTS" "$ADMISSION_CODE_RIGHTS" "$code_binding" ${FENCE_DECLARED:+"$FENCE_WRITE_RIGHTS"}
+    join_rights code_rights "$RIGHTS_DB" "$GUARD_RIGHTS" "$ADMISSION_CODE_RIGHTS" "$code_binding"
+    [ -z "$FENCE_DECLARED" ] || join_rights code_rights "$code_rights" "$FENCE_WRITE_RIGHTS"
     csr_reset
     # jq reads the renders from its stdin, so an error it prints names no file, and the rights from a
     # file, never its command line.

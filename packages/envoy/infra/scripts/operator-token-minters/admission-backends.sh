@@ -114,8 +114,8 @@ admission_power() {
       while IFS=$'\t' read -r -u 7 id sns sname; do webhook_service "$kube" "$step" "$id" "$sns" "$sname"; done
     } 7<"$WORK/webhooks.rec"
   else
-    # An output that is not one object that one jq can read so: each part by a jq of its own, which
-    # prints each error, and reads what it can, as it would alone.
+    # An output that is not one object that one jq can read so: each part is read by a jq of its own,
+    # which prints that part's error and reads what it can of it.
     POWER_RIGHTS="$(jq -c .rights "$WORK/webhooks.out")"
     WEBHOOK_SERVICES="$(jq -c .backends "$WORK/webhooks.out")"
     while IFS=$'\t' read -r id url; do

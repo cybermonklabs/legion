@@ -65,19 +65,21 @@
 # and deletecollection are asked beside them once the fence is credited (FENCE_WRITE_RIGHTS).
 
 # The contract (compact), its namespace, account and prefix, its policies' names and the fence's own
-# writes (FENCE_WRITE_RIGHTS), a line each from one jq.
-{
-  IFS= read -r FENCE_CONTRACT
-  IFS=$'\t' read -r FENCE_NS FENCE_ACCOUNT FENCE_PREFIX
-  IFS= read -r FENCE_POLICIES
-  IFS= read -r FENCE_WRITE_RIGHTS
-} < <(jq -r -c '., ([.namespace, .account, .prefix] | @tsv),
+# writes (FENCE_WRITE_RIGHTS), a line each from one jq, written to a file first: a contract jq cannot
+# read stops the run under errexit with jq's own status and error, and only then are the lines read.
+jq -r -c '., ([.namespace, .account, .prefix] | @tsv),
   ([.objects[] | select(.kind == "ValidatingAdmissionPolicy") | .name] | join(", ")),
   [("validatingadmissionpolicies", "validatingadmissionpolicybindings") as $res
    | ("delete", "deletecollection")
    | {verb: ., group: "admissionregistration.k8s.io", resource: $res, sub: "", ns: "", name: "", why: "which removes the broker'"'"'s pod fence",
       label: "\(.) \($res).admissionregistration.k8s.io cluster-wide, which removes the broker'"'"'s pod fence"}
-   | . + {key: ([.verb, .group, .resource, .sub, .ns, .name] | join("|"))}]' "$LIB/broker-fence.json")
+   | . + {key: ([.verb, .group, .resource, .sub, .ns, .name] | join("|"))}]' "$LIB/broker-fence.json" >"$WORK/broker-fence.lines"
+{
+  IFS= read -r FENCE_CONTRACT
+  IFS=$'\t' read -r FENCE_NS FENCE_ACCOUNT FENCE_PREFIX
+  IFS= read -r FENCE_POLICIES
+  IFS= read -r FENCE_WRITE_RIGHTS
+} <"$WORK/broker-fence.lines"
 FENCE_PAIR="$FENCE_NS/$FENCE_ACCOUNT"
 # FENCE_GUARDED: whether the fence's pair is guarded, without which it is never read. FENCE_DIRECT:
 # whether it is the one guarded pair in its namespace (fence_refuses).
@@ -110,12 +112,12 @@ no_credit() {
   RECORDED[N$line]=1
   echo "$line"
 }
-# fence_json: the fence fence_fields reads ({namespace, account, direct}).
-fence_json() { jq -c --argjson direct "$FENCE_DIRECT" '{namespace, account, direct: $direct}' <<<"$FENCE_CONTRACT"; }
+# fence_json: the fence fence_fields reads ({namespace, account, direct}, fence_of in broker-fence.jq).
+fence_json() { jq -c -L "$LIB" --argjson direct "$FENCE_DIRECT" 'include "broker-fence"; fence_of($direct)' <<<"$FENCE_CONTRACT"; }
 # fence_spec_digest FILE KIND NAME: sets SPEC_DIGEST to the sha256 of the canonical spec of
 # fence_read's object KIND NAME in FILE, its keys sorted (jq -S), as broker-fence.json writes a
-# digest. The shell takes the hash from sha256sum's line (its first field, as `cut -d' ' -f1`
-# takes it), and a hash of what jq printed is the digest whatever jq's status, as before.
+# digest. The shell takes the hash, the first field of sha256sum's line, and the digest is the hash
+# of what jq printed, whatever jq's status.
 fence_spec_digest() {
   local sum
   sum="$(jq -S -c --arg kind "$2" --arg name "$3" '.objects[] | select(.kind == $kind and .name == $name) | .spec' "$1" | sha256sum)" || true
@@ -138,7 +140,7 @@ fence_verdict() {
       if [ -n "$why" ]; then
         FENCE_WHY="in $2, $why"
       else
-        # One jq, its keys sorted at its output (jq -S), prints what a second `jq -S -c .` of it would.
+        # The canonical text (fence_digest), its keys sorted (jq -S) and compact, hashed.
         sum="$(jq -S -c -L "$LIB" 'include "broker-fence"; fence_digest' "$1" | sha256sum)"
         FENCE_DIGEST="sha256:${sum%% *}"
       fi
@@ -238,21 +240,19 @@ fence_live() {
     no_credit "$step" "a webhook calls a Service in $FENCE_NS, whose pods the fence does not keep anyone from entering: $backends"
     return 0
   fi
-  # fence_json's object, made by the same jq that adds the rest to it, from the contract on stdin.
-  FENCE_CREDITED="$(jq -c --argjson direct "$FENCE_DIRECT" --arg declared "$FENCE_DECLARED" --arg live "$FENCE_DIGEST" --slurpfile read "$WORK/fence-live.json" \
-    --argjson contract "$FENCE_CONTRACT" '
-    {namespace, account, direct: $direct} + {declared: $declared, live: $live, residual: $contract.residual,
+  # fence_json's object (fence_of), made by the same jq that adds the rest to it, from the contract
+  # on stdin.
+  FENCE_CREDITED="$(jq -c -L "$LIB" --argjson direct "$FENCE_DIRECT" --arg declared "$FENCE_DECLARED" --arg live "$FENCE_DIGEST" --slurpfile read "$WORK/fence-live.json" \
+    --argjson contract "$FENCE_CONTRACT" 'include "broker-fence";
+    fence_of($direct) + {declared: $declared, live: $live, residual: $contract.residual,
          versions: ([$read[0].objects[] | {name, v: "\(.kind) \(.name) generation \(.generation) resourceVersion \(.resourceVersion)"}]
            | group_by(.name) | map({(.[0].name): (map(.v) | join("; "))}) | add)}' <<<"$FENCE_CONTRACT")"
 }
 # CREDIT_FIELDS (by policy) and RESIDUAL_FIELDS: the line of what credit and residual_allowance
-# report from FENCE_CREDITED, which jq reads once a run for each, while FENCE_CREDITED is FIELDS_OF:
-# FENCE_CREDITED is set once, by the live step, and a credit or an ALLOWANCE comes after it.
+# report from FENCE_CREDITED, which jq reads once a run for each: FENCE_CREDITED is set once, by the
+# live step (fence_live, called once a run), and every credit and ALLOWANCE comes after it.
 declare -A CREDIT_FIELDS=()
-RESIDUAL_FIELDS="" FIELDS_OF=""
-fields_of_credited() {
-  [ "$FIELDS_OF" = "$FENCE_CREDITED" ] || { CREDIT_FIELDS=() RESIDUAL_FIELDS="" FIELDS_OF="$FENCE_CREDITED"; }
-}
+RESIDUAL_FIELDS=""
 # credit PRINCIPAL RIGHT RESOURCE GRANTED_AT POLICY [RESIDUAL]: one grant whose use on the broker's
 # pods the credited fence's POLICY refuses (bound by its binding of the same name), printed as
 # PRINCIPAL and RIGHT and reported under `credited` with the grant (GRANTED_AT, the API server's or
@@ -265,7 +265,6 @@ credit() {
   local key="C$principal"$'\t'"$right" declared live
   [ -z "${RECORDED["$key"]:-}" ] || return 0
   RECORDED["$key"]=1
-  fields_of_credited
   [ -n "${CREDIT_FIELDS[$policy]+set}" ] ||
     CREDIT_FIELDS[$policy]="$(jq -r --arg p "$policy" '[.declared, "\(.live); \(.versions[$p])"] | @tsv' <<<"$FENCE_CREDITED")" || true
   IFS=$'\t' read -r declared live <<<"${CREDIT_FIELDS[$policy]}"
@@ -284,7 +283,6 @@ residual_allowance() {
   local key="R$principal"$'\t'"$right" text tracked
   [ -z "${RECORDED["$key"]:-}" ] || return 0
   RECORDED["$key"]=1
-  fields_of_credited
   [ -n "$RESIDUAL_FIELDS" ] ||
     RESIDUAL_FIELDS="$(jq -r '.residual | [(.text // "" | gsub("[\t\r\n]"; " ")), (.tracked_by // "")] | @tsv' <<<"$FENCE_CREDITED")" || true
   IFS=$'\t' read -r text tracked <<<"$RESIDUAL_FIELDS"

@@ -227,12 +227,12 @@ rights_json() {
     printf -v line 'get\t\tsecrets\t\t%s\t%s\n' "${DB_SECRET%%/*}" "${DB_SECRET#*/}"
     lines+="$line"
   fi
-  jq -R -s -c '[split("\n")[] | select(length > 0) | split("\t")
+  jq -R -s -c -L "$LIB" 'include "rec"; [split("\n")[] | select(length > 0) | split("\t")
       | {verb: .[0], group: .[1], resource: .[2], sub: .[3], ns: .[4], name: .[5]}
       | . + {key: ([.verb, .group, .resource, .sub, .ns, .name] | join("|")),
              label: ("\(.verb) \(.resource)\(if .sub != "" then "/" + .sub else "" end)\(if .group != "" then "." + .group else "" end)"
                      + (if .name != "" then " " + .name else "" end) + (if .ns != "" then " in " + .ns else " cluster-wide" end))}]
-    | reduce .[] as $r ([]; if any(.[]; .key == $r.key) then . else . + [$r] end)' <<<"$lines"
+    | once_by_key' <<<"$lines"
 }
 # rights_db: sets RIGHTS_DB to rights_json db, made once a run: the code step and the RBAC step both
 # join it, and the table, the pairs and --db-secret it reads stay as the run began. rights_json
@@ -258,10 +258,10 @@ read_rights() {
 # $WORK named by the shell's own pid, never its command line, and the shell sets NAME, so a join
 # starts no process but that jq. When it refuses (an argument that is not one JSON array), the joins
 # are made again with with_rights, two at a time, as `with_rights "$(with_rights RIGHTS MORE)" ...`
-# nests them: each refusal prints as it did, each join after one refuses its empty first, and NAME
-# is set to the last one's output with its status, 1 for a refusal. A step calls it as a command,
-# so under errexit the run stops there, UNKNOWN, rather than go on without the rights an argument
-# owed. Every rights value a step joins goes through it.
+# nests them: each refusal prints its reason, each join after one refuses its empty first,
+# and NAME is set to the last one's output with its status, 1 for a refusal. A step calls it as a
+# command, so under errexit the run stops there, UNKNOWN, rather than go on without the rights an
+# argument owed. Every rights value a step joins goes through it.
 join_rights() {
   local jr_name="$1" jr_file="$WORK/join-rights.$BASHPID" jr_n=0 jr_arg jr_vars="" jr_args=() jr_acc jr_status=0
   shift
@@ -273,7 +273,7 @@ join_rights() {
   done
   if jq -n -c -L "$LIB" "${jr_args[@]}" 'include "rec";
     ['"$jr_vars"'] as $all
-    | if all($all[]; is_one_array(.)) then [$all[][0][]] | reduce .[] as $r ([]; if any(.[]; .key == $r.key) then . else . + [$r] end)
+    | if all($all[]; is_one_array(.)) then [$all[][0][]] | once_by_key
       else "" | halt_error(10) end' >"$jr_file.out" 2>/dev/null; then
     IFS= read -r "$jr_name" <"$jr_file.out"
     return 0
