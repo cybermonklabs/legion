@@ -8,10 +8,10 @@ package daemon
 
 import (
 	"encoding/json"
-	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -62,10 +62,14 @@ func TestLookNamesItsCheckLive(t *testing.T) {
 	l.walkSteps([]string{"implementer", "tester"})
 	tester := l.worker(claim.RoleTester)
 	opened := l.lookOpens(tester)
+	// A report that names no check carries a verdict and no check_opened_at, which no phase
+	// completion carries either: the `legion` tool refuses it before any call to the daemon
+	// (pi-shared's completeHandoff), so what it throws is its own Error, with no status, and the
+	// refusal names the field a look's report needs. Nothing is recorded, so the look stays open.
 	l.check("control-client-look-unnamed", func() {
 		outcome := l.client(root, tester, "handoff_complete", map[string]any{"summary": "looked", "verdict": "pass"}, nil)
-		if err := refused(outcome, http.StatusConflict, "CHECK_LOOK_NOT_SERVED"); err != nil {
-			t.Fatal(err)
+		if outcome.OK || outcome.Error != "Error" || outcome.Status != 0 || !strings.Contains(outcome.Message, "check_opened_at") {
+			t.Fatalf("the client %s, want the tool's own refusal before any call to the daemon, naming check_opened_at", outcome)
 		}
 		got := state()
 		if got.Phase != phase.Done || got.Check == nil || got.Check.Looks != 1 || !got.Check.LookOpen || !got.Check.OpenedAt.Equal(opened) {
