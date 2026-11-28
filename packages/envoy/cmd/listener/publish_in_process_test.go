@@ -382,7 +382,8 @@ const inProcessForwardWindow = 300 * time.Millisecond
 // A role resend whose first forward's window ends while the earlier send's forward is still in
 // process gets the stored copy from its next forward. The first forward is sent again while the
 // stream refuses it as in process, until its window ends (publishPastInProcess). The result
-// names both the earlier in-process forward and the expired deadline, not just a refusal.
+// names both the earlier in-process forward and the end of the window, not just a refusal.
+//
 // The forward failed without a permanent refusal, so it costs the sender one. The next
 // forward, answered Duplicate once the earlier forward is stored, is the resend's 200.
 // Both sends are charged (sendToRole), and the stream holds one forward.
@@ -433,7 +434,22 @@ func TestARoleResendWhoseFirstForwardEndsInProcessIsAnsweredByItsNextForward(t *
 			t.Errorf("%s was answered %d %s; want 200", name, answer.Code, strings.TrimSpace(answer.Body.String()))
 		}
 	}
-	if !earlierAttemptInProcess(firstForward) || !errors.Is(firstForward, context.DeadlineExceeded) {
+	// publishPastInProcess can wrap DeadlineExceeded with the earlier refusal. The bus can
+	// also end the forward before that context reports expiry: PendingForward.Wait returns
+	// ErrForwardNotStored when no answer arrives, and confirmFlushed returns ErrTimeout or
+	// its spent-window message when the publish cannot be flushed before the deadline.
+	// An API error, no responders, or a duplicate with no sequence names an answer instead.
+	windowEnded := errors.Is(firstForward, context.DeadlineExceeded)
+	if !windowEnded && firstForward != nil {
+		var streamErr *natsgo.APIError
+		windowEnded = !errors.As(firstForward, &streamErr) &&
+			!errors.Is(firstForward, natsgo.ErrNoResponders) &&
+			!errors.Is(firstForward, bus.ErrDuplicateWithoutSequence) &&
+			(errors.Is(firstForward, bus.ErrForwardNotStored) ||
+				errors.Is(firstForward, natsgo.ErrTimeout) ||
+				strings.HasSuffix(firstForward.Error(), fmt.Sprintf(": bus: window elapsed before the publish to %q was flushed", path.subject)))
+	}
+	if !earlierAttemptInProcess(firstForward) || !windowEnded {
 		t.Errorf("the resend's first forward ended with %v; want the forward deadline to end it while its earlier forward was still in process",
 			firstForward)
 	}
