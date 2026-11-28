@@ -454,6 +454,79 @@ func TestTheShortAnswerNamesEachItemByItsKey(t *testing.T) {
 	}
 }
 
+// TestTheShortAnswerIsAskedAgainWhenItSaysNoAnswerBesideABlock: a preview's short answer to "Show a
+// chart of the DEMO project's issues by status." wrote "Dispatch holds no answer to the question
+// until the progress read returns." while the same reply drew a chart from that read's counts. The
+// run refuses such a reply and asks the model once more, in the same conversation, with the
+// sentence that says the block holds the answer. The reader is shown the reply asked again, and
+// no word of the refused one: its text frames could not be taken back once sent, so none was.
+func TestTheShortAnswerIsAskedAgainWhenItSaysNoAnswerBesideABlock(t *testing.T) {
+	const (
+		refused  = "Dispatch holds no answer to the question until the progress read returns."
+		answered = "DEMO has 3 issues in progress and 2 done."
+		again    = "The block you drew shows the answer, from reads that have all returned: write the answer from them."
+	)
+	chart := goingtest.Block{Kind: going.BlockChart, Title: "DEMO by status", Spec: `{"series":[{"name":"issues","points":[3,2]}]}`}
+	model := goingtest.NewModel(t,
+		goingtest.Reply{Final: &goingtest.Final{Answer: refused, Block: chart}, Chunk: 5},
+		goingtest.Reply{Final: &goingtest.Final{Answer: answered, Block: chart}, Chunk: 5},
+	)
+	answerer := testAnswerer(t, model, going.AnswererConfig{})
+	stream := &answerStream{}
+	if err := answerer.Run(t.Context(), testReads().request("Show a chart of the DEMO project's issues by status.", stream), stream.emit); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+
+	stream.ended(t)
+	requests := model.Requests()
+	if len(requests) != 2 {
+		t.Fatalf("model served %d calls, want 2: the refused reply's and the one asked again", len(requests))
+	}
+	messages := requests[1].Messages
+	if last := messages[len(messages)-1]; last.Role != "user" || last.Content != again {
+		t.Errorf("the call asked again ends with the %s message %q, want the user message %q", last.Role, last.Content, again)
+	}
+	// The text frames escape every punctuation byte, the full stop among them.
+	if got, want := stream.text(), `DEMO has 3 issues in progress and 2 done\.`; got != want {
+		t.Errorf("the reader was shown %q, want the answer asked again alone, %q", got, want)
+	}
+	outcome := stream.reported(t)
+	if outcome.StructuredOutput != going.StructuredOutputAccepted || outcome.Final == nil {
+		t.Fatalf("outcome = %+v, want the reply asked again accepted", outcome)
+	}
+	if outcome.Final.Answer != answered || outcome.Final.Block.Kind != going.BlockChart {
+		t.Errorf("final = %+v, want the answer %q beside its chart", outcome.Final, answered)
+	}
+}
+
+// TestTheShortAnswerOfNoAnswerBesideNoBlockIsAccepted: an answer that says Dispatch holds no answer
+// and draws no block is what the rules ask for where the items and reads hold none, so the run
+// accepts it at once, with one model call, and the reader is shown it whole once its reply ends.
+func TestTheShortAnswerOfNoAnswerBesideNoBlockIsAccepted(t *testing.T) {
+	const words = "Dispatch holds no answer to that question."
+	model := goingtest.NewModel(t, goingtest.Reply{Final: &goingtest.Final{Answer: words}, Chunk: 5})
+	answerer := testAnswerer(t, model, going.AnswererConfig{})
+	stream := &answerStream{}
+	if err := answerer.Run(t.Context(), testReads().request("who owns the broadcast order", stream), stream.emit); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+
+	stream.ended(t)
+	if got := model.Calls(); got != 1 {
+		t.Fatalf("model served %d calls, want 1: an answer of no answer beside no block is not asked again", got)
+	}
+	if got, want := stream.text(), `Dispatch holds no answer to that question\.`; got != want {
+		t.Errorf("the reader was shown %q, want %q", got, want)
+	}
+	outcome := stream.reported(t)
+	if outcome.StructuredOutput != going.StructuredOutputAccepted || outcome.Final == nil {
+		t.Fatalf("outcome = %+v, want the reply accepted", outcome)
+	}
+	if outcome.Final.Answer != words || outcome.Final.Block.Kind != going.BlockNone {
+		t.Errorf("final = %+v, want the answer %q beside no block", outcome.Final, words)
+	}
+}
+
 // TestAnswerThroughAgentloopDropsALinkOutsideTheCitationSet: a link to something the model was
 // never given reaches a reader as its own text and no more - no target, no link syntax, no item
 // - and the stream says the answer was changed.

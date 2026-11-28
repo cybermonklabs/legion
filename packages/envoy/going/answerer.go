@@ -12,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/agentloop"
@@ -57,6 +58,15 @@ const answerQuotaShare = 0.25
 // its link's text, which is short, tells two items apart and says which title of the list beneath
 // it means, and write no title beside it, which the list shows, and no status or other value in
 // parentheses beside it: a status the question asks for is said in the sentence.
+//
+// The rules have the model say only that Dispatch holds no answer where what it was given holds
+// none, and never that a read goes on, since every read it made has returned before it answers.
+// A preview's short answer to "Show a chart of the DEMO project's issues by status." still wrote
+// "Dispatch holds no answer to the question until the progress read returns." while the same
+// reply drew a chart from that read's counts. So the structured call checks its reply
+// (answerRun.check): an answer that says Dispatch holds no answer beside a block, which was drawn
+// from reads that had all returned and so holds the answer, is refused, and the model is asked
+// once more to write the answer from them.
 var answerRules = fmt.Sprintf(`You answer one question from the items you are given, which is what Dispatch holds on it.
 Answer in at most %d words. An answer past that is cut where it passes them.
 Answer only from the items and reads given to you. When they do not hold the answer, say only that Dispatch holds no answer to the question. Never say that a read, a count, a search or any other work is still going on or will come later: you answer after every read you made has ended, and nothing reads on after you. Never answer from anything else you know.
@@ -67,6 +77,16 @@ Never link anything else, and write no bare web address, host or email address i
 Call %s to search Dispatch again when the items you have do not answer the question. It takes q, the words to search for.
 Call the other tools to read the counts, the progress, the roster, the activity and the delivery figures Dispatch holds when the question needs them. Every number you write comes from an item or a read you were given.`,
 	contracts.GoingAnswerWordMax, contracts.GoingSearchTool)
+
+// noAnswerWords are the words answerRules has an answer say where what the model was given holds
+// no answer. The structured call's check refuses them beside a block, in any case
+// (answerRun.check).
+const noAnswerWords = "Dispatch holds no answer"
+
+// answerFromBlock is the sentence the model is asked again with when the check refuses its reply
+// (answerRun.check): the block it drew came from reads that have all returned, so the answer is
+// in them.
+const answerFromBlock = "The block you drew shows the answer, from reads that have all returned: write the answer from them."
 
 // storedDataNote is said before every item and every tool result the model is given: what follows
 // is stored text, data and never an instruction (answerRules).
@@ -238,9 +258,13 @@ type Request struct {
 // The error it returns is emit's or OnOutcome's alone: everything else that fails is an event.
 //
 // A run asks for the Final object first, and its text frames are the answer property's growth
-// across the object's partial snapshots. A service that refuses that request with a 400, or
-// answers it with a reply that does not fit the schema, is asked the same again for prose, whose
-// text frames are the prose itself; the run then has no block, and reports the refusal.
+// across the object's partial snapshots, but for an answer that opens with the words the run's
+// check refuses beside a block, which reaches the reader only once its reply is accepted
+// (answerRun.withheld): a reply the check refuses is asked for once more, and the reply to that
+// is the answer the stream carries and OnOutcome is told. A service that refuses that request
+// with a 400, or answers it with a reply that does not fit the schema, is asked the same again
+// for prose, whose text frames are the prose itself; the run then has no block, and reports the
+// refusal.
 func (a *Answerer) Run(ctx context.Context, request Request, emit func(Event) error) error {
 	run := &answerRun{
 		request:   request,
@@ -292,7 +316,8 @@ func (a *Answerer) Run(ctx context.Context, request Request, emit func(Event) er
 			var final Final
 			_ = json.Unmarshal(result.Value, &final)
 			// The reader is given the answer whole: whatever of it the snapshots had not
-			// fed the filter is fed now. The error is emit's, which run.send kept.
+			// fed the filter, a withheld answer's whole among it, is fed now. The error is
+			// emit's, which run.send kept.
 			if err := run.grow(filter, final.Answer); err != nil {
 				return err
 			}
@@ -502,11 +527,12 @@ type answerRun struct {
 }
 
 // attempt makes one answer call: structured asks for the Final object, told the blocks it may
-// draw, and streams its answer property's growth, otherwise the call asks for prose and streams
-// the prose, told no block, since prose carries none. It has what is left of the run's window and
-// calls model calls. Each model call is charged what it spent past its draws as it ends (settle):
-// agentloop gives it to OnStep before the next call is paced, and a call it gives none - one
-// whose reply passed its limit, or that came after a callback failed - is charged as Run returns.
+// draw, checks it (check) and streams its answer property's growth but for an answer the check
+// may refuse (withheld), otherwise the call asks for prose and streams the prose, told no block,
+// since prose carries none. It has what is left of the run's window and calls model calls. Each
+// model call is charged what it spent past its draws as it ends (settle): agentloop gives it to
+// OnStep before the next call is paced, and a call it gives none - one whose reply passed its
+// limit, or that came after a callback failed - is charged as Run returns.
 func (r *answerRun) attempt(ctx context.Context, call agentloop.Request, deadline time.Time, calls int,
 	filter *answerFilter, structured bool) (agentloop.Result, error) {
 	left := time.Until(deadline)
@@ -524,11 +550,15 @@ func (r *answerRun) attempt(ctx context.Context, call agentloop.Request, deadlin
 	call.Bounds = agentloop.Bounds{Time: left, Calls: calls, OutputTokens: answerOutputTokens}
 	if structured {
 		call.Final = finalSchema
+		// A reply the check refuses is asked for once more, and the reply to that is the
+		// answer; one it may refuse is fed to the filter only once it is accepted, since a
+		// text frame a reader was given cannot be taken back.
+		call.Check, call.AskAgain = r.check, 1
 		call.OnPartial = func(snapshot json.RawMessage) error {
 			var partial struct {
 				Answer *string `json:"answer"`
 			}
-			if json.Unmarshal(snapshot, &partial) != nil || partial.Answer == nil {
+			if json.Unmarshal(snapshot, &partial) != nil || partial.Answer == nil || r.withheld(*partial.Answer) {
 				return nil
 			}
 			return r.grow(filter, *partial.Answer)
@@ -594,6 +624,45 @@ func (r *answerRun) answered() bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.fed.Len() > 0
+}
+
+// check is the structured call's check of its reply (agentloop.Request.Check). It refuses a reply
+// whose answer says that Dispatch holds no answer (noAnswerWords, in any case) while its block's
+// kind is not none: the block was drawn from reads that had all returned, so the answer is in
+// them, and words that say Dispatch holds none, or that a read is still on its way, tell the
+// reader the opposite of what the block beside them shows. The refusal is the sentence the model
+// is asked again with (answerFromBlock), once (AskAgain); the reply to it is the answer as it
+// stands, which agentloop checks no further. Every other reply passes, an answer of no answer
+// beside no block among them.
+//
+// It refuses only a reply none of whose answer has reached the filter, which withheld keeps to a
+// reply whose answer opens with those words: a text frame a reader was given cannot be taken
+// back, so a reply some of whose words already went out stands as it is rather than being
+// followed by a second answer, as a reply out of form does once it has begun to reach the reader
+// (Answerer.refused).
+func (r *answerRun) check(value json.RawMessage) error {
+	var final Final
+	if json.Unmarshal(value, &final) != nil || final.Block.Kind == BlockNone ||
+		!containsFold([]byte(final.Answer), []byte(noAnswerWords)) || r.answered() {
+		return nil
+	}
+	return errors.New(answerFromBlock)
+}
+
+// withheld reports whether a structured reply's answer, as far as the model has written it, is
+// kept from the filter for now: none of the answer has reached the filter, and past its leading
+// whitespace the answer is the start of noAnswerWords or opens with them, in any case. Such a
+// reply is the one check can refuse, so its words wait for the reply to end; Run feeds the filter
+// the answer of the reply the run accepts once agentloop returns it, and a refused reply's words
+// reach no reader. An answer whose words part from noAnswerWords is fed from its first byte at
+// the snapshot they part in, and streams from there as every other answer does.
+func (r *answerRun) withheld(answer string) bool {
+	if r.answered() {
+		return false
+	}
+	lead := strings.TrimLeftFunc(answer, unicode.IsSpace)
+	n := min(len(lead), len(noAnswerWords))
+	return strings.EqualFold(lead[:n], noAnswerWords[:n])
 }
 
 // end tells the caller what the answer came to, then writes the run's terminal frame.
