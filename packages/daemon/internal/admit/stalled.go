@@ -641,7 +641,7 @@ func (h lineHolds) waitsByDesign(issue record.Issue) bool {
 		return !entry.Holds
 	}
 	firstPhase := issue.Phase == phase.Admitted && !h.pass.Queued(issue)
-	if !firstPhase && issue.Phase != phase.AwaitingChildren || !record.InWorkflow(issue) {
+	if !firstPhase && issue.Phase != phase.AwaitingChildren || !record.InLegionsWork(issue) {
 		return false
 	}
 	return silences(h.words[issue.Key])

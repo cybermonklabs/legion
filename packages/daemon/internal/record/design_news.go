@@ -256,7 +256,7 @@ const (
 	UntoldMerged UntoldReason = "merged"
 	// UntoldDone is a member whose work is done.
 	UntoldDone UntoldReason = "done"
-	// UntoldOutOfWorkflow is a member whose status takes it out of the workflow (InWorkflow).
+	// UntoldOutOfWorkflow is a member whose status takes it out of Legion's work (InLegionsWork).
 	UntoldOutOfWorkflow UntoldReason = "out-of-workflow"
 	// UntoldAdmitted is a member that has not started: its first working entry takes the version
 	// approved then as its baseline.
@@ -335,7 +335,7 @@ func stepConcerns(step DesignStep, issue, root string) bool {
 //     does not know that version (DesignTold.Took);
 //   - the step concerns the member (stepConcerns): spec and decisions concern every member, and
 //     criteria the gate root alone, since its checks are the root's to prove;
-//   - the member is in the workflow (InWorkflow), and its phase has a holder, a phase whose work
+//   - the member is in Legion's work (InLegionsWork), and its phase has a holder, a phase whose work
 //     phase.RoleFor names a role for: not awaiting_person, done, held or awaiting_children, which a
 //     restart or the return from the children moves back into its phase, and not admitted, which
 //     phase.RoleFor names the tree's architect for
@@ -433,7 +433,7 @@ func untold(member Issue, merged, heldBack, owes, other bool) UntoldReason {
 		return UntoldMerged
 	case member.Phase == phase.Done:
 		return UntoldDone
-	case !InWorkflow(member):
+	case !InLegionsWork(member):
 		return UntoldOutOfWorkflow
 	case member.Phase == phase.Admitted:
 		return UntoldAdmitted

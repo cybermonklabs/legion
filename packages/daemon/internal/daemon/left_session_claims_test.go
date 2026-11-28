@@ -1048,7 +1048,7 @@ func (tr *leftTree) freshSession() (left string) {
 func (tr *leftTree) moveOut(status string) {
 	tr.rig.t.Helper()
 	tr.rig.move(tr.issue, status)
-	if got := tr.rig.issue(tr.issue); !record.Stopped(got) {
+	if got := tr.rig.issue(tr.issue); record.InLegionsWork(got) {
 		tr.rig.t.Fatalf("%s moved to %s is %+v, want it out of the workflow", tr.issue, status, got)
 	}
 	tr.rig.runSuspends(tr.issue)
@@ -1072,7 +1072,7 @@ func (tr *leftTree) rerun() {
 		Architect: mustClaimToken(r.t, leftRoot, claim.RoleArchitect), Issues: []intake.StatusCallIssue{{Key: tr.issue, Status: "todo"}}})
 	r.admitPass()
 	r.echo(tr.issue, "todo")
-	if got := r.issue(tr.issue); got.Generation != before+1 || record.Stopped(got) {
+	if got := r.issue(tr.issue); got.Generation != before+1 || !record.InLegionsWork(got) {
 		r.t.Fatalf("%s after rerun_child = %+v, want the run the rerun opens, generation %d, in the workflow", tr.issue, got, before+1)
 	}
 	r.runStarts(tr.issue, claim.RoleArchitect)
@@ -1109,7 +1109,7 @@ func (r *leftRig) fence(key string) record.Fence {
 func (r *leftRig) wantReturned(key string, stopped record.Fence) {
 	r.t.Helper()
 	got, at := r.issue(key), r.fence(key)
-	if record.Stopped(got) || got.Generation != stopped.Generation || at.Generation != stopped.Generation || at.Entry <= stopped.Entry {
+	if !record.InLegionsWork(got) || got.Generation != stopped.Generation || at.Generation != stopped.Generation || at.Entry <= stopped.Entry {
 		r.t.Fatalf("%s set back to todo = %+v at %+v, want it in the workflow again in its run, generation %d, at an entry after %d: R20 keeps the generation on a return",
 			key, got, at, stopped.Generation, stopped.Entry)
 	}
@@ -1470,7 +1470,7 @@ func TestAMoveToBacklogReleasesTheClaimOfTheArchitectSessionAFreshSessionReplace
 	r.dispatch.ends(s2)
 
 	r.move(leftRoot, "backlog")
-	if got := r.issue(leftRoot); !record.Stopped(got) {
+	if got := r.issue(leftRoot); record.InLegionsWork(got) {
 		t.Fatalf("the root moved to backlog = %+v, want it out of the workflow", got)
 	}
 	stopped := r.fence(leftRoot)
@@ -1940,7 +1940,7 @@ func TestASessionTheDaemonLeavesBehindHasItsClaimReleased(t *testing.T) {
 			r := newLeftRig(t)
 			token, left := path.leave(r)
 			r.wantLeftBehind(token, left)
-			if got := r.issue(leftRoot); record.Stopped(got) {
+			if got := r.issue(leftRoot); !record.InLegionsWork(got) {
 				t.Fatalf("the path took %s out of the workflow (%+v), want it running", leftRoot, got)
 			}
 			if got := r.dispatch.holder(leftRoot); got != "session:"+left {

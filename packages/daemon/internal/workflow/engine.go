@@ -1562,7 +1562,7 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 		return intake.Result{}, e.noticeWithController(ctx, tx, issue.Key, died)
 	}
 	if fact.Role == claim.RoleArchitect {
-		if !record.InWorkflow(*issue) {
+		if !record.InLegionsWork(*issue) {
 			return intake.Result{}, nil
 		}
 		again := noStartOfItsOwn(fact)
@@ -1585,7 +1585,7 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 	// (checkRoleFailedReason). An issue in the workflow takes the live-phase path below instead,
 	// where the failure holds the phase and is told; its stale look ends at the look's own bound
 	// (check_look), which endLookPending keeps for the run.
-	if !record.InWorkflow(*issue) {
+	if !record.InLegionsWork(*issue) {
 		check, err := e.store.ProductionCheck(ctx, tx, issue.Key)
 		if err != nil {
 			return intake.Result{}, err
@@ -2564,7 +2564,7 @@ func (e *Engine) restartPhase(ctx context.Context, tx pgx.Tx, fact intake.Restar
 		return intake.Result{}, err
 	}
 	working := issue.WorkingPhase()
-	if !record.InWorkflow(*issue) || phase.RoleFor(working) != fact.Role {
+	if !record.InLegionsWork(*issue) || phase.RoleFor(working) != fact.Role {
 		return refused("PHASE_NOT_RESTARTED", fmt.Sprintf("the %s does not work %s's phase %s, so nothing restarted it",
 			fact.Role, issue.Key, working)), nil
 	}

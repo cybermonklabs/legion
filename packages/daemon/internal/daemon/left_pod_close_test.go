@@ -299,7 +299,7 @@ func TestAParkedIssuesIdleClaimIsStoppedSoItsPodIsNotHeldTreeNotLive(t *testing.
 	if left := rig.rows(t); len(left) != 0 {
 		t.Fatalf("rows of the parked child = %v, want none: the park's stop has finished and nothing else is queued", left)
 	}
-	if record.InWorkflow(rig.issue) || rig.issue.Status != "backlog" {
+	if record.InLegionsWork(rig.issue) || rig.issue.Status != "backlog" {
 		t.Fatalf("the issue = %s at %s, want it parked: status backlog", rig.issue.Phase, rig.issue.Status)
 	}
 
@@ -355,7 +355,7 @@ func TestAParkedIssuesIdleClaimIsStoppedSoItsPodIsNotHeldTreeNotLive(t *testing.
 func TestAPodHeldTreeNotLiveIsTakenOnceItsCloseHasNothingLeftToStop(t *testing.T) {
 	t.Parallel()
 	rig := newLeftPodRig(t, true)
-	if record.InWorkflow(rig.issue) {
+	if record.InLegionsWork(rig.issue) {
 		t.Fatalf("the staged issue = %s at %s, want it out of the workflow", rig.issue.Phase, rig.issue.Status)
 	}
 	if _, present := rig.rt.IssueSandbox(rig.issue.Key); !present {

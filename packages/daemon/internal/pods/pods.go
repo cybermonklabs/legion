@@ -276,17 +276,15 @@ func (v IdleView) Standing() Standing {
 // InWorkflow is whether one issue's status and phase alone are still the workflow's: it carries
 // no status that takes an issue out of the workflow (outOfWorkflow, which is
 // record.OutOfWorkflow — this package sits below record, so the rule is passed in rather than
-// restated) and its phase is short of done.
+// restated) and its phase is short of done. For every status Dispatch has, it answers as
+// record.InLegionsWork answers of a record, which states the rule by the statuses in work.
 //
-// It is the one statement of that rule in the daemon: record.InWorkflow is this call, which
-// is what admission, the production check and awaiting-person read, and it is the one gate every
-// path that acts on an idle or released pod reads — the idle rule, a wake applied inside a fact,
-// a wake the outbox takes for a delivery it holds, and the store's own authorization of a
-// release's teardown — because a pod whose work has stopped being the workflow's is a stop's to
-// end, never a release's to take or a wake's to bring back. Each reads the issue's own standing
-// and nothing above it (R20 of dispatch://INFRA-3320). A new terminal phase added here moves all
-// of them together, where two copies of the rule would have let the release gate and admission
-// disagree about one issue.
+// It is the one gate every path that acts on an idle or released pod reads — the idle rule, a
+// wake applied inside a fact, a wake the outbox takes for a delivery it holds, and the store's own
+// authorization of a release's teardown — because a pod whose work has stopped being the
+// workflow's is a stop's to end, never a release's to take or a wake's to bring back. Each reads
+// the issue's own standing and nothing above it (R20 of dispatch://INFRA-3320), and a new
+// terminal phase added here moves all of them together.
 func (s Standing) InWorkflow(outOfWorkflow func(status string) bool) bool {
 	return !outOfWorkflow(s.Status) && s.Phase != phase.Done
 }

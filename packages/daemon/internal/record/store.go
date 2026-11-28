@@ -1671,9 +1671,10 @@ func (s *Postgres) TellChildrenFirst(ctx context.Context, tx pgx.Tx, issue, tree
 // stalls, and answers at each index whether this call is the telling of that one: a mark that
 // already stands, or one an earlier index of this call wrote, answers false, so the one row
 // decides who tells. The arm is part of the key because each arm is a fact of its own and a root
-// that two of them read must wake the controller twice. The tree is part of it for the reason
-// TellChildrenFirst states, and each stall's At is the moment its pass read it, kept for a reader
-// of the table alone.
+// that two of them read must wake the controller twice. The key's tree is the root itself and its
+// generation the root's own run, as TellChildrenFirst's are, so a new run of the root is told
+// again and a change of its Dispatch parent neither tells it again nor keeps it from being told.
+// Each stall's At is the moment its pass read it, kept for a reader of the table alone.
 func (s *Postgres) TellArchitectsStalled(ctx context.Context, tx pgx.Tx, stalls []ArchitectStall) ([]bool, error) {
 	told := make([]bool, len(stalls))
 	if len(stalls) == 0 {
@@ -4806,7 +4807,7 @@ func (s *Postgres) RoleClaims(ctx context.Context, tx pgx.Tx, tokens []claim.Tok
 // so this read and the claim store's cannot disagree on whether one claim is held.
 func readRoleClaims(ctx context.Context, tx pgx.Tx, tokens []string, found func(claim.Token, *RoleClaim)) error {
 	rows, err := tx.Query(ctx, `select c.token, c.state, c.generation, c.failure_cause, c.held_for,
-		c.tree, c.suspended_by, c.last_start_row, c.retired_at_write_mark, c.given_entry,
+		c.suspended_by, c.last_start_row, c.retired_at_write_mark, c.given_entry,
 		c.last_ready, c.handshake_entry, c.handshake_generation, c.handshake_queued_at, c.handshake_confirmed_at,
 		c.update_round, c.step_at, c.turn_started_at,
 		c.activity_at, c.activity_background, c.activity_next_reminder_at,
@@ -4839,7 +4840,7 @@ func readRoleClaims(ctx context.Context, tx pgx.Tx, tokens []string, found func(
 		// has no activity_next_reminder_at. The zero time left in each is what says so to the
 		// rule that reads them (workflow.SilentPhaseWorker).
 		var reported, reminder *time.Time
-		if err := rows.Scan(&token, &held.State, &held.Launch, &cause, &heldFor, &held.Tree, &held.SuspendedBy, &held.LastStartRow, &held.RetiredAtWriteMark,
+		if err := rows.Scan(&token, &held.State, &held.Launch, &cause, &heldFor, &held.SuspendedBy, &held.LastStartRow, &held.RetiredAtWriteMark,
 			&held.GivenEntry, &ready, &held.Handshake.Entry, &held.Handshake.Generation, &handshakeQueued, &handshakeConfirmed,
 			&held.UpdateRound, &stepped, &turnStarted, &reported, &held.ActivityBackground, &reminder,
 			&pending, &task.ID, &task.Generation, &task.Phase, &task.Entry, &queued, &confirmed, &task.Interrupted, &task.NewsOnly); err != nil {

@@ -396,7 +396,7 @@ func (e *Engine) askMergerAtEntry(ctx context.Context, tx pgx.Tx, issue record.I
 // never held (heldWorker), and a pull request that is not open holds nobody
 // (record.OpenMergeForward).
 func (e *Engine) holdSentWorker(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role) error {
-	if !record.InWorkflow(issue) {
+	if !record.InLegionsWork(issue) {
 		return nil
 	}
 	// Only the worker a hold of the phase reaches can be held, which the issue alone says, so the
@@ -425,7 +425,7 @@ func (e *Engine) holdSentWorker(ctx context.Context, tx pgx.Tx, issue record.Iss
 // (MergeForwardAskEnded), which the daemon's executor makes without an engine, so it writes the
 // row through store (queuedRow).
 func askAgain(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue, role claim.Role, launch uint64, now time.Time) (*record.PullRequest, error) {
-	if launch == 0 || !record.MergeForwardReaches(record.MergeForwardAsk, role) || !record.InWorkflow(issue) || !record.InLegionsWork(issue) {
+	if launch == 0 || !record.MergeForwardReaches(record.MergeForwardAsk, role) || !record.InLegionsWork(issue) {
 		return nil, nil
 	}
 	pr, err := store.PullRequest(ctx, tx, issue.Key)
@@ -739,7 +739,7 @@ func MergeForwardAt(ctx context.Context, store record.Store, tx pgx.Tx, key stri
 // holds an ask of its head that the implementer does not owe again.
 func leftMergeForwardAt(issue record.Issue, pr *record.PullRequest, role claim.Role, step record.MergeForwardStep, head string) string {
 	switch {
-	case !record.InWorkflow(issue):
+	case !record.InLegionsWork(issue):
 		return fmt.Sprintf("the issue has left the workflow, at status %s in %s", issue.Status, issue.Phase)
 	case pr == nil:
 		return "the record holds no pull request for the issue"

@@ -178,7 +178,7 @@ func (r *outbox) judgeClaim(ctx context.Context, tx pgx.Tx, key string, release 
 	}
 	// The issue is live again, or it runs again at a later generation while Dispatch still shows it
 	// out of the workflow: the claim belongs to the run, not to the move this row answered.
-	if release.Session == "" && !record.Stopped(*recorded) {
+	if release.Session == "" && record.InLegionsWork(*recorded) {
 		return claimStays, record.ClaimLeftIssueRuns, nil
 	}
 	held, err := record.OperatorHolds(ctx, r.records, tx, *recorded)
@@ -388,7 +388,7 @@ func (w *workflowRuntime) releaseParkedClaims(ctx context.Context, tx pgx.Tx, sc
 	recorded := recordsByKey(issues)
 	for _, key := range keys {
 		issue := recorded[key]
-		if issue == nil || !record.Stopped(*issue) {
+		if issue == nil || record.InLegionsWork(*issue) {
 			continue
 		}
 		row, err := record.NewOutboxRow(key, record.ClaimRelease{}, time.Now().UTC())

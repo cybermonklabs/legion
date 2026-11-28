@@ -21,7 +21,7 @@ import (
 // backstop.
 //
 // Its slot is freed by the release of the same fact (admit's releaseSlots), which reads the
-// issue's own status (record.NeedsSlot), and its claims stop. A stop (backlog, icebox, triage)
+// issue's own status (record.KeepsSlot), and its claims stop. A stop (backlog, icebox, triage)
 // suspends each claim with its session and queues the row that releases the issue's Dispatch claim
 // (record.ClaimRelease), since Dispatch releases a claim at a close alone. A close (done) retires
 // each claim (issue_close), keeping its session, after the production check the issue owes: an

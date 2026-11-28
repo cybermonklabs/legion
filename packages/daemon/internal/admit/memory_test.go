@@ -260,7 +260,7 @@ func TestADrawnTreeKeepsItsMemoryGroupThroughEveryLaterPass(t *testing.T) {
 	closed := issue(t, pool, root)
 	closed.Phase, closed.Status, closed.DispatchStatus = phase.Done, "done", "done"
 	putIssue(t, pool, closed)
-	// The pass after the close gives the closed root's row back (record.NeedsSlot), as the
+	// The pass after the close gives the closed root's row back (record.KeepsSlot), as the
 	// close's own pass does, so its new run waits in the line for a row like any first start.
 	tick(t, pool, admission, "closed")
 	apply(t, pool, admission, "root-again", intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: 5,

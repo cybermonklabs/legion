@@ -23,7 +23,7 @@ type RestingRoot struct {
 // RestingRoots is each root of every tree whose step rests on ancestor's approval in its
 // generation (Store.GatesRestingOn: a basis on ancestor opened the step, or the step's basis names
 // ancestor now, standing or pending, on the root's own row) and that is still in the workflow, by
-// the predicate the sign-off's hold on the issues beneath it reads of each of them (InWorkflow),
+// the predicate the sign-off's hold on the issues beneath it reads of each of them (InLegionsWork),
 // in key order. A root that is done, on the backlog, in icebox or triage holds nothing. Its
 // record is read by key, whatever project or tree it is in.
 func RestingRoots(ctx context.Context, tx pgx.Tx, store Store, ancestor string) ([]RestingRoot, error) {
@@ -48,7 +48,7 @@ func restingRoots(gates []DesignGate, rootOf func(key string) (*Issue, error)) (
 			if err != nil {
 				return nil, err
 			}
-			if live = root != nil && InWorkflow(*root); live {
+			if live = root != nil && InLegionsWork(*root); live {
 				roots = append(roots, RestingRoot{Key: root.Key, Phase: root.Phase})
 			}
 		}

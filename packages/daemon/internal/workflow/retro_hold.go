@@ -242,7 +242,7 @@ func (e *Engine) releaseHeldParents(ctx context.Context, tx pgx.Tx, written []st
 // since this retro never ran. The act is children_done, which the log line names: no row of the
 // table moves a held issue.
 func (e *Engine) StartHeldRetro(ctx context.Context, tx pgx.Tx, parent record.Issue) (bool, error) {
-	if !record.HeldForChildren(parent) || !record.InWorkflow(parent) {
+	if !record.HeldForChildren(parent) || !record.InLegionsWork(parent) {
 		return false, nil
 	}
 	chains, err := record.ReadChains(ctx, tx, e.store, parent.Project, []string{parent.Key})

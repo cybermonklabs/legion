@@ -92,7 +92,7 @@ const (
 	HeldTaskStopped HeldReason = "task_stopped"
 	// HeldAtWork is the ladder's `!KeepsSlot(issue)` for an issue not standing in held: an issue
 	// that keeps none of the cap's slots where it stands, whose workers run as they did and which
-	// no other issue holds. KeepsSlot is InWorkflow and a phase that keeps a slot
+	// no other issue holds. KeepsSlot is InLegionsWork and a phase that keeps a slot
 	// (PhaseKeepsSlot, over StandsAt), and HeldList keeps only candidates in Legion's work, so the
 	// issues that read this word are the ones in accepting, retro or merging (InSlotlessPhase), whose
 	// sign-off, retro and merge run on no slot at all. An issue held from one of those
@@ -249,7 +249,9 @@ func retroHeldBy(issue Issue, facts LineFacts) []string {
 // stands reads the pass's chains (LineFacts.Chains) and nothing of the daemon's stored tree (R15
 // of dispatch://INFRA-3320): chain_unknown first, since R16 lists an issue on an unknown chain
 // held with that word whatever else holds it, and the chain is what every later word reads; then
-// the three holds of an issue under a parent that R19 names, each with the issue that holds it.
+// the three holds of an issue under a parent that R19 names, each with the issue that holds it,
+// each read from the one statement of that hold the line reads too (LineFacts.HeldWhereItStands:
+// Chains.AncestryHolder, Chains.TopAwaitingPerson, acceptedAncestorHolding).
 // Where an issue above it stands in its retro or its merge, the issue reads accepted_ancestor
 // even when its parent is out of work too: R21 reads an issue under a done parent under an issue
 // in merging as held accepted_ancestor (INFRA-500 under INFRA-430) and one under a done parent
@@ -268,18 +270,14 @@ func HeldReasonOf(issue Issue, holds bool, facts LineFacts) (HeldReason, []strin
 	// and kept (Chains), and an issue an earlier word answers for, which on a project of hundreds
 	// of records is most of them, reads nothing more of it. The accepted issue above is read once,
 	// for the ancestry word and for its own (acceptedAncestorHolding).
-	above := chains.Above(issue.Key)
 	accepted := acceptedAncestorHolding(chains, issue)
-	switch {
-	case !HandedToLegion(chains, issue.Key, issue.HandedOver):
+	if !HandedToLegion(chains, issue.Key, issue.HandedOver) {
 		return HeldLabelOff, nil
-	case len(above) > 0 && above[0] != chain.Links[0] && accepted == "":
-		// The issue that holds it is the nearest one above it in Legion's work, past the parent
-		// out of work (R21 of dispatch://INFRA-3320: INFRA-1238 held ancestry under INFRA-7).
-		return HeldAncestry, []string{above[0]}
 	}
-	top := chains.TopIssue(issue.Key)
-	if record, recorded := chains.Record(top); recorded && record.AwaitingPerson() {
+	if holder := chains.AncestryHolder(issue.Key); holder != "" && accepted == "" {
+		return HeldAncestry, []string{holder}
+	}
+	if top := chains.TopAwaitingPerson(issue.Key); top != "" {
 		return HeldRootAwaitingPerson, []string{top}
 	}
 	// A parent that held a phase start because a child of it is still open stands here on its own

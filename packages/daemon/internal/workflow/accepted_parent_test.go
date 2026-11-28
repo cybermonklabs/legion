@@ -118,7 +118,7 @@ func TestAChildHeldUnderAnAcceptedAncestorDoesNotRefuseThatAncestorsSignOff(t *t
 	if got := record.AcceptedAncestor(projectChains(t, pool, "LEGION-300"), "LEGION-300"); got != "LEGION-209" {
 		t.Fatalf("the accepted ancestor of LEGION-300 = %q, want the issue just accepted above it, LEGION-209", got)
 	}
-	if !record.InWorkflow(*issueRecord(t, pool, "LEGION-300")) {
+	if !record.InLegionsWork(*issueRecord(t, pool, "LEGION-300")) {
 		t.Fatalf("LEGION-300 left the workflow, want it held at admitted inside it")
 	}
 }

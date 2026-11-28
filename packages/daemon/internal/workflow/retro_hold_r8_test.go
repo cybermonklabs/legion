@@ -183,7 +183,7 @@ func TestTheEndOfAWaitOnTheParentsRequestStartsItsHeldRetro(t *testing.T) {
 	if gate := gatesOf(t, pool, gatedRoot)[record.DesignStepSpec]; gate.Basis != nil || gate.RestsOnIssue(basisAncestor) {
 		t.Fatalf("R's spec step after the close = %#v, want its wait ended and resting on nothing", gate)
 	}
-	if root := issueOf(t, pool, engine, gatedRoot); !record.InWorkflow(root) {
+	if root := issueOf(t, pool, engine, gatedRoot); !record.InLegionsWork(root) {
 		t.Fatalf("R after the close = %s, want it still in the workflow: only its wait on P ended", root.Phase)
 	}
 	assertWalksAt(t, pool, engine, basisAncestor, phase.Retro, record.TaskPlace{Kind: record.PlaceRetro})

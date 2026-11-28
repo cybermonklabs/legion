@@ -61,7 +61,7 @@ func TestAParentHeldForItsChildrenIsReleasedWheneverNothingBeneathItIsOpen(t *te
 		apply(t, pool, admission, "reparent", intake.DispatchIssue{Key: heldBeneath, ResolvedRepo: "acme/widgets", Seq: 4, Type: "issue.updated",
 			Status: "in_progress", Title: heldBeneath, Parent: finishedRoot, Rank: "C"}, engine)
 
-		if got := issue(t, pool, heldBeneath); got.Parent == nil || *got.Parent != finishedRoot || !record.InWorkflow(got) {
+		if got := issue(t, pool, heldBeneath); got.Parent == nil || *got.Parent != finishedRoot || !record.InLegionsWork(got) {
 			t.Fatalf("%s after the re-parent = %#v, want it in the workflow under %s: the fixture must move it, not end it", heldBeneath, got, finishedRoot)
 		}
 		assertRetroStarted(t, pool, inRetro, "after "+heldBeneath+" moved under "+finishedRoot)

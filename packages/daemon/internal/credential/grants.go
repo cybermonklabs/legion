@@ -47,7 +47,6 @@ type Grant struct {
 	ID         string
 	Issue      string
 	Project    string
-	Tree       string
 	Role       claim.Role
 	Claim      claim.Token
 	ExpiresAt  time.Time
@@ -84,7 +83,7 @@ func New(now func() time.Time) *Grants {
 // capability comparison as /claims/ready and /claims/exit. The capability hash is copied so a
 // later registration replacement cannot retain the old session's authority.
 func (g *Grants) Mint(c supervise.Claim) (Grant, error) {
-	if c.Token == "" || c.Project == "" || c.Tree == "" || c.Issue == "" || c.Role == "" || len(c.CapabilityHash) == 0 {
+	if c.Token == "" || c.Project == "" || c.Issue == "" || c.Role == "" || len(c.CapabilityHash) == 0 {
 		return Grant{}, ErrUnauthenticated
 	}
 	id, err := grantID()
@@ -95,7 +94,6 @@ func (g *Grants) Mint(c supervise.Claim) (Grant, error) {
 		ID:             id,
 		Issue:          c.Issue,
 		Project:        c.Project,
-		Tree:           c.Tree,
 		Role:           c.Role,
 		Claim:          c.Token,
 		ExpiresAt:      g.now().Add(ttl),

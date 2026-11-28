@@ -2267,7 +2267,7 @@ func (r *outbox) statusStillWanted(ctx context.Context, row record.OutboxRow, pa
 		if err != nil {
 			return false, fmt.Errorf("judge the status write of %s: %w", row.Issue, err)
 		}
-		if issue != nil && record.InWorkflow(*issue) == record.OutOfWorkflow(payload.Status) {
+		if issue != nil && record.InLegionsWork(*issue) == record.OutOfWorkflow(payload.Status) {
 			r.log.Info("outbox status write finished without writing: the record no longer stands where the write takes its issue",
 				"row", row.ID, "issue", row.Issue, "status", payload.Status, "record", issue.Status, "dispatch", read.Status)
 			return false, nil
@@ -2280,7 +2280,7 @@ func (r *outbox) statusStillWanted(ctx context.Context, row record.OutboxRow, pa
 		if err != nil {
 			return false, fmt.Errorf("judge the status write of %s: %w", row.Issue, err)
 		}
-		left = issue != nil && !record.InWorkflow(*issue)
+		left = issue != nil && !record.InLegionsWork(*issue)
 	}
 	if left {
 		r.log.Info("outbox status write finished without writing: its issue left the workflow while the write was on its way",
@@ -2614,7 +2614,7 @@ func (r *outbox) messageArtifact(ctx context.Context, row record.OutboxRow, arti
 // (errNoticeUnroutable), which holds back no later notice either, and, before any
 // publish, a changes request the person's approval followed while it waited (changesSuperseded),
 // and a catch-up while its issue is out of the workflow by its status or its phase
-// (record.InWorkflow), whose next launch writes a fresh one. A person's spec decision in a notice
+// (record.InLegionsWork), whose next launch writes a fresh one. A person's spec decision in a notice
 // that finishes undelivered because nobody will hold the role goes to the controller instead
 // (parkDecision), and so does a notice of the issue pod's disk (tellControllerOfKeptPod).
 // What the listener's answer to the publish then decides — a delivery the architect's session did
@@ -2809,14 +2809,14 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 				"generation", payload.CatchUp.Generation, "launch", payload.CatchUp.Launch)
 			return nil
 		}
-		// An issue out of the workflow (record.InWorkflow: by its status, or done, as a parked
+		// An issue out of Legion's work (record.InLegionsWork: by its status, or done, as a parked
 		// issue stays when a person writes a running status on it without a todo) has its architect
 		// suspended or retired with its launch and its generation kept, so nothing supersedes the
 		// row. It finishes here, before any publish, since no ready queues a catch-up while the
 		// issue is out of the workflow (workflow's claimReady, the same rule) and its next launch
 		// writes a fresh one. A root is no exception: a stop leaves every issue's claims suspended
 		// alike (R20 of dispatch://INFRA-3320).
-		if !record.InWorkflow(issue) {
+		if !record.InLegionsWork(issue) {
 			r.log.Info("outbox catch-up finished undelivered: its issue is out of the workflow", "row", row.ID, "issue", row.Issue,
 				"status", issue.Status, "phase", issue.Phase, "generation", payload.CatchUp.Generation, "launch", payload.CatchUp.Launch)
 			return nil
@@ -5696,7 +5696,7 @@ func (r *outbox) checkLookHolds(ctx context.Context, row record.OutboxRow, paylo
 	switch {
 	case check == nil:
 		why = "the issue has no production check"
-	case record.InWorkflow(issue):
+	case record.InLegionsWork(issue):
 		why = fmt.Sprintf("the issue runs again (%s, %s)", issue.Phase, issue.Status)
 	case !check.Open():
 		why = fmt.Sprintf("the check closed as %s", check.Outcome)

@@ -40,7 +40,7 @@ func seedStarted(t *testing.T, pool *pgxpool.Pool, key string, at phase.Phase, s
 // review), so an issue in merging or in accepting holds no row however it waits, the pass's
 // ordinary release takes the row it was seeded with (admit's releaseSlots), no mark of a release
 // for a wait is written, because such an issue waits on nothing (blockers.waitsOf), and the issue
-// stands in no waiting line at all, since it needs no slot (record.Waiting asks record.NeedsSlot
+// stands in no waiting line at all, since it needs no slot (record.Waiting asks record.KeepsSlot
 // before it places an issue as LineWaitingOnIssue).
 //
 // Three started issues keep theirs though a wait names them. A root in awaiting_person waits on a
@@ -250,7 +250,7 @@ func TestAWaitingIssueHoldsNoSlot(t *testing.T) {
 // its work can pass its review while the wait still stands. Once it stands in accepting, where an
 // approval moves it in the default steps, it holds no slot by the phase rule (record.KeepsSlot),
 // so the wait has no slot to keep from it: the ordinary release clears the mark (releaseSlots,
-// which reads record.NeedsSlot over every marked issue), and the issue leaves the waiting line
+// which reads record.KeepsSlot over every marked issue), and the issue leaves the waiting line
 // rather than standing in it for a slot it does not need.
 func TestAReleasedIssueThatPassesItsReviewLeavesTheLine(t *testing.T) {
 	const (

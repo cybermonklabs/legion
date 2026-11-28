@@ -543,7 +543,7 @@ func TestARelaunchSentenceTellsTheOperatorsRetryOfAStoppedWorkerWhatTheStopEnded
 
 	// The issue is at work, so it holds the admission slot its work holds: the task half of the
 	// retry's start, which relaunches the stopped claim, is claimable only while its issue holds
-	// one (workflow.StartOrOwe, record.NeedsSlot), as newFreshSessionRig seeds it.
+	// one (workflow.StartOrOwe, record.KeepsSlot), as newFreshSessionRig seeds it.
 	if _, err := rig.pool.Exec(ctx, `insert into slots (issue, index, admitted_at) values ($1, 0, now())`, rig.issue.Key); err != nil {
 		t.Fatalf("seed the issue's admission slot: %v", err)
 	}

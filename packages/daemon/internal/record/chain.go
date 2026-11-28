@@ -139,12 +139,11 @@ func ReadChainsOf(ctx context.Context, tx pgx.Tx, store Store, project string, k
 }
 
 // readChainsFrom is the rest of a chain read once its walk has read rows: the copy's children of
-// each key the walk started from, and the daemon's record of every key those two name.
+// each key the walk started from, and the daemon's record of every key those two name
+// (chainsOfRows).
 func readChainsFrom(ctx context.Context, tx pgx.Tx, store Store, project string, rows []ChainRow) (*Chains, error) {
-	keys := make([]string, 0, len(rows))
 	var starts []string
 	for _, row := range rows {
-		keys = append(keys, row.Key)
 		if row.Depth == 0 {
 			starts = append(starts, row.Key)
 		}
@@ -152,6 +151,20 @@ func readChainsFrom(ctx context.Context, tx pgx.Tx, store Store, project string,
 	children, err := store.DispatchChildren(ctx, tx, project, starts)
 	if err != nil {
 		return nil, err
+	}
+	return chainsOfRows(ctx, tx, store, project, rows, children)
+}
+
+// chainsOfRows is the chains of one read of project from what it read of the copy: rows, the rows
+// its walk reached, and children, the copy's children of each key the walk started from, nil for a
+// read that asks no child of a key (ObservedTrees, ReadOwnerWalk). It reads the daemon's record of
+// every key those two name (Store.IssuesByKey), once each.
+func chainsOfRows(ctx context.Context, tx pgx.Tx, store Store, project string, rows []ChainRow,
+	children map[string][]DispatchIssueRow,
+) (*Chains, error) {
+	keys := make([]string, 0, len(rows))
+	for _, row := range rows {
+		keys = append(keys, row.Key)
 	}
 	for _, under := range children {
 		for _, child := range under {
@@ -324,6 +337,29 @@ func (c *Chains) TopIssue(key string) string {
 		return above[len(above)-1]
 	}
 	return key
+}
+
+// AncestryHolder is the issue that holds key in R19's ancestry hold: the nearest issue above key
+// in Legion's work (Above), where key's parent is out of Legion's work and so is not that issue
+// (R21 of dispatch://INFRA-3320: INFRA-1238 held ancestry under INFRA-7); "" where key's parent is
+// in Legion's work or no issue above key is.
+func (c *Chains) AncestryHolder(key string) string {
+	above := c.Above(key)
+	if len(above) == 0 || above[0] == c.Chain(key).Links[0] {
+		return ""
+	}
+	return above[0]
+}
+
+// TopAwaitingPerson is key's top issue (TopIssue) where the daemon records it waiting on a person
+// (Issue.AwaitingPerson), which holds every issue under it (R19's root_awaiting_person); "" where
+// it does not. An issue with nothing above it in Legion's work is its own top issue.
+func (c *Chains) TopAwaitingPerson(key string) string {
+	top := c.TopIssue(key)
+	if issue, recorded := c.records[top]; recorded && issue.AwaitingPerson() {
+		return top
+	}
+	return ""
 }
 
 // HoldsOwnGate says whether key holds its own design gate (R15): it is a root, or the daemon

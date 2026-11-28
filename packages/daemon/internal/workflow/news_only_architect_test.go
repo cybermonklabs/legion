@@ -39,7 +39,7 @@ func TestNewsAloneHoldsNoRootArchitectStartBack(t *testing.T) {
 		News: []byte(`{"task":""}`), NewsOnly: true}
 	wakeTask := supervise.Delivery{ID: "outbox:6", Task: "Your pod was released and has come back.", Generation: root.Generation}
 	holding := func(task supervise.Delivery) *record.RoleClaim {
-		return &record.RoleClaim{State: supervise.StateIdle, Tree: root.Key, GivenEntry: rowEntry - 1, Pending: &task}
+		return &record.RoleClaim{State: supervise.StateIdle, GivenEntry: rowEntry - 1, Pending: &task}
 	}
 
 	for _, tc := range []struct {
@@ -90,7 +90,7 @@ func TestNewsAloneHoldsNoRootArchitectStartBack(t *testing.T) {
 	} {
 		t.Run("a failed claim with "+tc.name, func(t *testing.T) {
 			failed := record.RoleRun{Queued: []record.QueuedSupervise{tc.queued},
-				Claim: &record.RoleClaim{State: supervise.StateFailed, Tree: root.Key, GivenEntry: rowEntry}}
+				Claim: &record.RoleClaim{State: supervise.StateFailed, GivenEntry: rowEntry}}
 			if got := ArchitectRelaunchOf(failed, time.Time{}, time.Now()); got != tc.want {
 				t.Fatalf("ArchitectRelaunchOf = %d, want %d: %s", got, tc.want, tc.why)
 			}

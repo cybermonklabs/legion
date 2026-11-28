@@ -42,7 +42,7 @@ func TestAStartQueuedForNewsAloneIsNoStartOfItsPhase(t *testing.T) {
 		{name: "a start of the phase carrying its task", queued: []record.QueuedSupervise{phaseStart}, starts: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			failed := record.RoleRun{Queued: tc.queued, Claim: &record.RoleClaim{State: supervise.StateFailed, Tree: silent.root.Key}}
+			failed := record.RoleRun{Queued: tc.queued, Claim: &record.RoleClaim{State: supervise.StateFailed}}
 			if got := StartFor(failed, silent.issue.Generation, silent.issue.Phase); got == tc.starts {
 				t.Errorf("StartFor of a failed claim = %t with %s, want %t: a failed claim is brought back by a start of its phase alone", got, tc.name, !tc.starts)
 			}
@@ -53,7 +53,7 @@ func TestAStartQueuedForNewsAloneIsNoStartOfItsPhase(t *testing.T) {
 				t.Errorf("SilentPhaseWorker = %t with %s, want %t: a worker between turns holding nothing is silent until a start of its phase is queued", got, tc.name, !tc.starts)
 			}
 
-			architect := record.RoleRun{Queued: tc.queued, Claim: &record.RoleClaim{State: supervise.StateIdle, Tree: silent.root.Key}}
+			architect := record.RoleRun{Queued: tc.queued, Claim: &record.RoleClaim{State: supervise.StateIdle}}
 			if why, got := owed(architect); got != tc.starts {
 				t.Errorf("owed = %t (%q) with %s, want %t: an idle architect holding nothing owes the work only of a start that gives it some", got, why, tc.name, tc.starts)
 			}

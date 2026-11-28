@@ -152,7 +152,7 @@ type recomposedCatchUp struct {
 // deletes nothing: the row's queueing claimed those decisions, and its settling stays keyed to the
 // whole of Kept, so the publish forgets a dropped decision with the rest. A catch-up an earlier
 // release queued with Decided and no Kept is told as its row holds it. It is nil for every other
-// notice, and for a catch-up whose issue is out of the workflow (record.InWorkflow), which
+// notice, and for a catch-up whose issue is out of Legion's work (record.InLegionsWork), which
 // deliverNotice finishes undelivered without reading it. The transaction stays read-only.
 func (r *outbox) readNoticeTree(ctx context.Context, row record.OutboxRow, payload record.Notice) (record.Issue, noticeSnapshot, *recomposedCatchUp, error) {
 	var issue record.Issue
@@ -187,7 +187,7 @@ func (r *outbox) readNoticeTree(ctx context.Context, row record.OutboxRow, paylo
 			return err
 		}
 		snapshot.root = snapshot.chains.StateTree(row.Issue)
-		if payload.CatchUp == nil || !record.InWorkflow(issue) {
+		if payload.CatchUp == nil || !record.InLegionsWork(issue) {
 			return nil
 		}
 		state, reason, err := workflow.TreeCatchUp(ctx, tx, r.records, r.gatedSteps, issue)
@@ -290,7 +290,7 @@ func earlierNoticeFor(snapshot noticeSnapshot, architect claim.Token, runs func(
 // (record.Notice.To, R18 of dispatch://INFRA-3320's three architects), and goes to that one alone.
 // Each of those waits for its architect, and finishes undelivered once that claim will not hold
 // its role again or, for a catch-up, once its issue is out of the workflow by its status or its
-// phase (deliverNotice's record.InWorkflow), since a stop leaves that claim suspended rather than
+// phase (deliverNotice's record.InLegionsWork), since a stop leaves that claim suspended rather than
 // ended. Every other notice goes to the architect that owns its issue on the Dispatch chain
 // (record.NoticeArchitect, the owner walk record.OwningArchitect), by runs, from the issue above it
 // for a notice the architect above it must hear (record.NoticeStartsAtParent), and waits

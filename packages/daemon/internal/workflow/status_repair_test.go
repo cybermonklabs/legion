@@ -89,7 +89,7 @@ func TestTheStatusRepairSkipsEveryIssueItsRulesExclude(t *testing.T) {
 			seedSlot(t, pool, record.Slot{Issue: "LEGION-208", Index: 0})
 		}},
 		// PhaseStatus(phase.Done) is "done", so the phase rule alone would queue a done write for
-		// this issue. InWorkflow is the whole protection for it: an issue a person reopened under
+		// this issue. InLegionsWork is the whole protection for it: an issue a person reopened under
 		// a record the daemon already closed stands exactly this way, at phase done with a status
 		// of the workflow, and six issues of the live deployment stand there now.
 		{name: "an issue reopened under a closed record, its root slotted", seed: func(t *testing.T, pool *pgxpool.Pool) {

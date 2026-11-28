@@ -93,7 +93,7 @@ func gateOfDocument(gates map[record.DesignStep]record.DesignGate, document stri
 // basis the step stood or waited on: the step waits for a person's approval of the root's own
 // document, as it did before the basis (R3).
 //
-// A root out of the workflow (record.Stopped, of the root as this transaction reads it) takes no
+// A root out of Legion's work (record.InLegionsWork, of the root as this transaction reads it) takes no
 // basis, standing or pending: the registration drops the basis before anything reads it, so it
 // refuses nothing and is written as one with no basis. Its architect can still be in the turn its
 // leave suspends, so its registration can land after the leave, which told the ancestor's
@@ -106,7 +106,7 @@ func (e *Engine) gateRegistered(ctx context.Context, tx pgx.Tx, fact intake.Gate
 	if err != nil || issue == nil {
 		return intake.Result{}, err
 	}
-	if fact.Basis != nil && record.Stopped(*issue) {
+	if fact.Basis != nil && !record.InLegionsWork(*issue) {
 		e.logOnCommit(ctx, "workflow: a registration on a basis of a root out of the workflow takes no basis", "issue", issue.Key,
 			"step", fact.Step.OrSpec(), "ancestor", fact.Basis.Issue, "basis", fact.Basis.ArtifactID, "basis_version", fact.Basis.Version,
 			"pending", fact.Basis.Pending != nil, "phase", issue.Phase, "status", issue.Status)
@@ -1454,15 +1454,11 @@ func (e *Engine) settleChildArchitectOpenings(ctx context.Context, tx pgx.Tx, ro
 	if len(owedByNews) == 0 {
 		return 0, nil
 	}
-	project, err := claim.ProjectToken(root.Project)
-	if err != nil {
-		return 0, err
-	}
 	keys := make([]string, len(owedByNews))
 	for i, member := range owedByNews {
 		keys[i] = member.Key
 	}
-	walk, err := record.OwnerWalkOver(ctx, e.store, tx, project, chains, keys)
+	walk, err := record.OwnerWalkOver(ctx, e.store, tx, root.Project, chains, keys)
 	if err != nil {
 		return 0, err
 	}

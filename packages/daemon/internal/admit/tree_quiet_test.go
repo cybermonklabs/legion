@@ -50,7 +50,7 @@ func TestAQuietTreeIsMeasuredFromItsFactsAndItsSteps(t *testing.T) {
 	putIssue(t, pool, record.Issue{Key: quietDone, Tree: quietRoot, Project: testProject, Title: quietDone,
 		Phase: phase.Done, Generation: 1, Status: record.DoneStatus, Rank: "W",
 		Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"})
-	if record.InWorkflow(issue(t, pool, quietDone)) {
+	if record.InLegionsWork(issue(t, pool, quietDone)) {
 		t.Fatalf("%s is in the workflow: the fixture's third issue must be one the record shows as done, or it proves nothing about a tree's membership", quietDone)
 	}
 

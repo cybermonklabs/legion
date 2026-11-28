@@ -2936,7 +2936,7 @@ func TestRoleClaimsReadsTheClaimsAloneOfTheTokensItIsGiven(t *testing.T) {
 			t.Fatalf("read the claims of the tester and of a role with none = %v, want the tester's own undecodable row never read", err)
 		}
 		read := claims[tester]
-		if read == nil || read.State != supervise.StateRetired || read.Tree != "LEGION-208" || read.LastStartRow != 17 {
+		if read == nil || read.State != supervise.StateRetired || read.LastStartRow != 17 {
 			t.Fatalf("the tester's claim = %+v, want the retired claim the fixture wrote, with the newest start run against it", read)
 		}
 		if read.Pending == nil || read.Pending.Generation != 1 || read.Pending.Phase != phase.Testing || read.Pending.ConfirmedAt.IsZero() {

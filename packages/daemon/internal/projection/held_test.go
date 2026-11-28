@@ -260,7 +260,7 @@ func TestEveryIssueInTheWorkflowHasAPlace(t *testing.T) {
 		held = append(held, row.Issue)
 	}
 	for _, issue := range store.issues {
-		if !record.InWorkflow(issue) {
+		if !record.InLegionsWork(issue) {
 			continue
 		}
 		active, waiting := slices.Contains(got.Admission.Active, issue.Key), slices.Contains(got.Admission.Waiting, issue.Key)

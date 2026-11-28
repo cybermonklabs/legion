@@ -39,7 +39,7 @@ func ChildrenFirstCandidates(issues []Issue, facts LineFacts) []string {
 }
 
 // StartedParents is every issue of issues whose phases have started and whose next phase start an
-// open Dispatch child of it holds (dispatch://INFRA-3320 R9): it is in the workflow (InWorkflow)
+// open Dispatch child of it holds (dispatch://INFRA-3320 R9): it is in Legion's work (InLegionsWork)
 // and stands in a phase whose start an open child holds (OpenChildHolds) or is held from one
 // (StandsAt), owes its worker a start (owed, LineFacts.Owed), or already waits in
 // awaiting_children. Those are the only started parents whose Dispatch children are read
@@ -55,7 +55,7 @@ func ChildrenFirstCandidates(issues []Issue, facts LineFacts) []string {
 func StartedParents(issues []Issue, owed map[string]OwedStart) []string {
 	keys := make([]string, 0, len(issues))
 	for _, issue := range issues {
-		if !InWorkflow(issue) {
+		if !InLegionsWork(issue) {
 			continue
 		}
 		_, owes := owed[issue.Key]
@@ -129,7 +129,7 @@ func readChildWaits(issues []Issue, held []string, facts LineFacts) (childrenFir
 func RetroHeldParents(issues []Issue) []string {
 	var keys []string
 	for _, issue := range issues {
-		if InWorkflow(issue) && HeldForChildren(issue) {
+		if InLegionsWork(issue) && HeldForChildren(issue) {
 			keys = append(keys, issue.Key)
 		}
 	}
@@ -225,7 +225,7 @@ func ChildOpen(child DispatchIssueRow, recorded *Issue) bool {
 	case "done", "icebox":
 		return false
 	case "backlog", "triage":
-		return recorded == nil || InWorkflow(*recorded)
+		return recorded == nil || InLegionsWork(*recorded)
 	default:
 		return true
 	}
@@ -269,7 +269,7 @@ func childWaits(chains *Chains, parents []Issue) map[string]ChildWait {
 			if !ChildOpen(row, child) {
 				continue
 			}
-			open = append(open, OpenChild{Key: row.Key, Status: row.Status, Released: child != nil && InWorkflow(*child),
+			open = append(open, OpenChild{Key: row.Key, Status: row.Status, Released: child != nil && InLegionsWork(*child),
 				Cycle: cycleAncestor(chains, row, parent)})
 		}
 		if len(open) > 0 {

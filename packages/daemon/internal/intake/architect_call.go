@@ -111,7 +111,7 @@ func CallRefusal(ctx context.Context, tx pgx.Tx, store record.Store, dispatchPro
 		if record.ArchitectAbove(project, chains, architect, key) {
 			return nil, nil
 		}
-		walk, err := record.OwnerWalkOver(ctx, store, tx, project, chains, []string{key})
+		walk, err := record.OwnerWalkOver(ctx, store, tx, dispatchProject, chains, []string{key})
 		if err != nil {
 			return nil, err
 		}
@@ -125,7 +125,7 @@ func CallRefusal(ctx context.Context, tx pgx.Tx, store record.Store, dispatchPro
 		if record.ArchitectActsOn(project, chains, architect, key) {
 			return nil, nil
 		}
-		walk, err := record.OwnerWalkOver(ctx, store, tx, project, chains, []string{key})
+		walk, err := record.OwnerWalkOver(ctx, store, tx, dispatchProject, chains, []string{key})
 		if err != nil {
 			return nil, err
 		}

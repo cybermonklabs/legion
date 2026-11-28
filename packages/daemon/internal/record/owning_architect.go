@@ -205,9 +205,14 @@ type OwnerWalk struct {
 
 // OwnerWalkOver reads in tx, once, the architect claims the owner walk from each of keys over
 // chains weighs: those of keys and of every link of their chains, as the store records them
-// (ArchitectRuns). project is the claim project token (claim.ProjectToken), and chains a read that
+// (ArchitectRuns). dispatchProject is the Dispatch project key, as ReadChains takes it, and the
+// walk's claim project token is made from it here (claim.ProjectToken); chains is a read that
 // started from or reached each of keys (ReadChains).
-func OwnerWalkOver(ctx context.Context, store Store, tx pgx.Tx, project string, chains *Chains, keys []string) (OwnerWalk, error) {
+func OwnerWalkOver(ctx context.Context, store Store, tx pgx.Tx, dispatchProject string, chains *Chains, keys []string) (OwnerWalk, error) {
+	project, err := claim.ProjectToken(dispatchProject)
+	if err != nil {
+		return OwnerWalk{}, err
+	}
 	asked := make([]string, 0, len(keys))
 	for _, key := range keys {
 		asked = append(append(asked, key), chains.Chain(key).Links...)
@@ -227,24 +232,15 @@ func OwnerWalkOver(ctx context.Context, store Store, tx pgx.Tx, project string, 
 // reads a child of a key, so it reads none, nor its record (ReadChainsOf's Store.DispatchChildren):
 // what it reads grows with the chains of keys alone, which Dispatch bounds (MaxChainLinks).
 func ReadOwnerWalk(ctx context.Context, store Store, tx pgx.Tx, dispatchProject string, keys []string) (OwnerWalk, error) {
-	project, err := claim.ProjectToken(dispatchProject)
-	if err != nil {
-		return OwnerWalk{}, err
-	}
 	rows, err := store.ChainRowsOf(ctx, tx, keys)
 	if err != nil {
 		return OwnerWalk{}, err
 	}
-	// The walk answers each key it reached once (chainRows), so onChains names no key twice.
-	onChains := make([]string, 0, len(rows))
-	for _, row := range rows {
-		onChains = append(onChains, row.Key)
-	}
-	records, err := store.IssuesByKey(ctx, tx, onChains)
+	chains, err := chainsOfRows(ctx, tx, store, dispatchProject, rows, nil)
 	if err != nil {
-		return OwnerWalk{}, fmt.Errorf("read the records on the chains of %v: %w", keys, err)
+		return OwnerWalk{}, err
 	}
-	return OwnerWalkOver(ctx, store, tx, project, newChains(rows, nil, records), keys)
+	return OwnerWalkOver(ctx, store, tx, dispatchProject, chains, keys)
 }
 
 // Owner is the key of the issue whose architect owns key, one of the keys the walk was read for

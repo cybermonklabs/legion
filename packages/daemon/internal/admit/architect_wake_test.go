@@ -937,7 +937,7 @@ func TestTheUnreachableClaimArchitectWakeIsRaisedForAStartQueuedPastTheBoundThat
 	}
 }
 
-// A re-admitted root starts its own bound, and is told again. The mark is keyed by the tree's
+// A re-admitted root starts its own bound, and is told again. The mark is keyed by the root's
 // generation, so the run that was told says nothing about the run after it; the bound the gate
 // arm reads runs from the re-admission's own slot and entry, so a root admitted again is quiet
 // until it has stood its own 90 minutes.
@@ -1071,6 +1071,46 @@ func TestTheArchitectWakeOpensTheEntrySweepsGateUntilItIsTold(t *testing.T) {
 	if entrySweepGateOpens(t, pool, admission) {
 		t.Fatalf("the gate after the wake of %s was told answers yes: the sweep would apply a fact a minute for a stall already told", stalled)
 	}
+}
+
+// The mark that keeps an arm to one wake is keyed by the root itself and its own run, and reads
+// none of the tree the root's record stores (R15 of dispatch://INFRA-3320). A root whose record
+// stores another issue as its tree is told once, under its own key, and a later change of that
+// stored tree neither opens the entry sweep's gate for it nor tells the controller again.
+func TestTheArchitectWakeMarkReadsNoStoredTree(t *testing.T) {
+	pool := migratedPool(t)
+	registerController(t, pool)
+	admission := quiet(t, 2)
+	const stalled, other = "LEGION-842", "LEGION-843"
+	fixture := architectWakeRoot(stalled)
+	fixture.queuedAt, fixture.confirmed = fixedNow.Add(-pastTheHandshake), false
+	seedArchitectWakeRoot(t, pool, fixture)
+	seedArchitectWakeRoot(t, pool, architectWakeRoot(other))
+	// The stored tree is written by the record's first insert alone (record.Issue.Tree), so the
+	// case writes it as a record first written under another gate root holds it.
+	storeTree := func(tree string) {
+		t.Helper()
+		if _, err := pool.Exec(context.Background(), `update issues set tree = $2 where key = $1`, stalled, tree); err != nil {
+			t.Fatalf("store %s as the tree of %s: %v", tree, stalled, err)
+		}
+	}
+	storeTree(other)
+
+	applySweep(t, pool, admission, "stored-tree-1")
+	assertArchitectWakes(t, pool, stalled, []record.ArchitectStallArm{record.ArchitectTookNothing},
+		"its architect took nothing, whatever tree its record stores")
+	if marks := architectWakeMarks(t, pool, stalled, architectWakeGeneration); !slices.Equal(marks, []record.ArchitectStallArm{record.ArchitectTookNothing}) {
+		t.Fatalf("the arms %s is marked told for under its own key = %v, want the took-nothing arm: the mark is keyed by the root, not by the tree %s its record stores",
+			stalled, marks, other)
+	}
+
+	storeTree(stalled)
+	if entrySweepGateOpens(t, pool, admission) {
+		t.Fatalf("the gate after the stored tree of %s changed answers yes: its arm is told, and a stored tree decides nothing", stalled)
+	}
+	applySweep(t, pool, admission, "stored-tree-2")
+	assertArchitectWakes(t, pool, stalled, []record.ArchitectStallArm{record.ArchitectTookNothing},
+		"a change of the stored tree tells the controller nothing again")
 }
 
 // An arm read while no controller is registered is marked for nobody and queued for nobody, as

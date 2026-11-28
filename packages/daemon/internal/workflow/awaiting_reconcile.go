@@ -397,7 +397,7 @@ func decideAwait(v awaitView) awaitDecision {
 		return awaitDecision{Act: actTakeIn, Why: "nothing it handed back is still with the person"}
 	}
 	for _, member := range v.Members {
-		if record.InWorkflow(member) && member.Phase != phase.Admitted {
+		if record.InLegionsWork(member) && member.Phase != phase.Admitted {
 			return awaitDecision{Why: fmt.Sprintf("%s of its tree is in %s", member.Key, member.Phase)}
 		}
 	}

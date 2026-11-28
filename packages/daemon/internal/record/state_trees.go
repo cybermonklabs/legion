@@ -61,16 +61,10 @@ func ObservedTrees(ctx context.Context, tx pgx.Tx, store Store, project string) 
 	if err != nil {
 		return nil, fmt.Errorf("read the trees of %s: %w", project, err)
 	}
-	// The walk answers each key it reached once (chainRows), so onChains names no key twice.
-	onChains := make([]string, 0, len(rows))
-	for _, row := range rows {
-		onChains = append(onChains, row.Key)
-	}
-	records, err := store.IssuesByKey(ctx, tx, onChains)
+	chains, err := chainsOfRows(ctx, tx, store, project, rows, nil)
 	if err != nil {
-		return nil, fmt.Errorf("read the trees of %s: read the records on the chains of %s: %w", project, project, err)
+		return nil, fmt.Errorf("read the trees of %s: %w", project, err)
 	}
-	chains := newChains(rows, nil, records)
 	trees := make(map[string]string, len(keys))
 	for _, key := range keys {
 		trees[key] = chains.StateTree(key)

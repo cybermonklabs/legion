@@ -81,7 +81,7 @@ func (e *Engine) claimReady(ctx context.Context, tx pgx.Tx, fact intake.ClaimRea
 	}
 	// An issue that holds its own design gate on the Dispatch chain (record.Chains.HoldsOwnGate) is
 	// told while its own status stands in the workflow; any other issue's architect is told while
-	// its issue is in the workflow (record.InWorkflow: its status, and a phase other than done). So
+	// its issue is in Legion's work (record.InLegionsWork: its status, and a phase other than done). So
 	// an issue whose status is out of the workflow is told nothing, one at any other phase than done
 	// is told, and only a done one's own chain is read, for whether it holds its own gate.
 	if record.OutOfWorkflow(issue.Status) {
@@ -485,7 +485,7 @@ func treeCatchUpOn(ctx context.Context, tx pgx.Tx, store record.Store, steps []r
 			listed.Parent = *member.Parent
 		}
 		catchUp.Issues = append(catchUp.Issues, listed)
-		if !record.InWorkflow(member) {
+		if !record.InLegionsWork(member) {
 			continue
 		}
 		if member.Phase == phase.Accepting {
@@ -546,7 +546,7 @@ func awaitingAcceptance(ctx context.Context, tx pgx.Tx, store record.Store, chai
 	for i, waiting := range accepting {
 		keys[i] = waiting.Key
 	}
-	walk, err := record.OwnerWalkOver(ctx, store, tx, project, chains, keys)
+	walk, err := record.OwnerWalkOver(ctx, store, tx, issue.Project, chains, keys)
 	if err != nil {
 		return nil, err
 	}

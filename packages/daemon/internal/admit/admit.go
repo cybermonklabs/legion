@@ -1599,18 +1599,18 @@ func (a *Admission) recordObservation(ctx context.Context, tx pgx.Tx, stored rec
 }
 
 // releaseSlots releases the slot of every issue of this project that no longer needs one
-// (record.NeedsSlot, the one statement of the release of an issue that needs no slot at all,
-// whose phase half the grant reads too — record.KeepsSlot) and reports those issues in slot
-// order. Each release is logged once the fact commits. An issue Dispatch shows out of Legion's
-// work, an issue moving into accepting, retro or merging and an issue reaching its done all read
-// the same predicate, so one rule says when an issue stops needing a slot where it stands, and it
-// reads the issue's own status alone (R20 of dispatch://INFRA-3320): an issue above it leaving
-// work frees nothing of it. The daemon makes one other release, releaseSlotsForWaits, judged by
-// blockers.waitsOf rather than by record.NeedsSlot, which frees the row of an issue that goes on
-// working and waits on another issue; the two are apart because they free rows for opposite
-// reasons — this one because the issue's phase holds no row, that one because the work is held —
-// and only that one leaves a mark, since only its issue stands in the line for the row again. An
-// issue in accepting, retro or merging is never one it frees (blockers.waitsOf says why).
+// (record.KeepsSlot, the one statement of the slot rule, which the grant reads too) and reports
+// those issues in slot order. Each release is logged once the fact commits. An issue Dispatch
+// shows out of Legion's work, an issue moving into accepting, retro or merging and an issue
+// reaching its done all read the same predicate, so one rule says when an issue stops needing a
+// slot where it stands, and it reads the issue's own status alone (R20 of dispatch://INFRA-3320):
+// an issue above it leaving work frees nothing of it. The daemon makes one other release,
+// releaseSlotsForWaits, judged by blockers.waitsOf rather than by record.KeepsSlot, which frees
+// the row of an issue that goes on working and waits on another issue; the two are apart because
+// they free rows for opposite reasons — this one because the issue's phase holds no row, that one
+// because the work is held — and only that one leaves a mark, since only its issue stands in the
+// line for the row again. An issue in accepting, retro or merging is never one it frees
+// (blockers.waitsOf says why).
 //
 // It reads the slotted issues in one query (record.Store.SlottedIssues), never a record per slot
 // and never the whole issues table: every pass makes this read under the one fact lock
@@ -1634,7 +1634,7 @@ func (a *Admission) releaseSlots(ctx context.Context, tx pgx.Tx, issues []record
 	inUse := len(own)
 	var released []string
 	for _, issue := range own {
-		if record.NeedsSlot(issue) {
+		if record.KeepsSlot(issue) {
 			continue
 		}
 		if err := a.store.ReleaseSlot(ctx, tx, issue.Key); err != nil {
@@ -1645,7 +1645,7 @@ func (a *Admission) releaseSlots(ctx context.Context, tx pgx.Tx, issues []record
 		a.logSlot(ctx, "released", issue.Key, inUse)
 	}
 	for _, issue := range issues {
-		if issue.ReleasedForWaitAt == nil || record.NeedsSlot(issue) {
+		if issue.ReleasedForWaitAt == nil || record.KeepsSlot(issue) {
 			continue
 		}
 		if err := a.store.ClearReleasedForWait(ctx, tx, issue.Key); err != nil {
@@ -1658,7 +1658,7 @@ func (a *Admission) releaseSlots(ctx context.Context, tx pgx.Tx, issues []record
 // releaseSlotsForWaits takes back the row of every issue of this project that holds one and
 // waits on another issue (record.LineFacts.Waits, the pass's own judgement by blockers.waitsOf),
 // and reports the issues it took one from. It is the release for a wait, beside releaseSlots,
-// which frees the row of an issue that needs none at all (record.NeedsSlot): an issue this one
+// which frees the row of an issue that needs none at all (record.KeepsSlot): an issue this one
 // frees goes on working and keeps its place in the line, so it takes a row again by itself in
 // that place once the promotion sees its wait end and a row is free (promoteHolds), which is why
 // the two are written apart and why this one marks the issue.
@@ -1735,7 +1735,7 @@ func (a *Admission) releaseSlotsForWaits(ctx context.Context, tx pgx.Tx, issues 
 // pass finds a moved parent in awaiting_children already, so it sends nothing again.
 //
 // It runs before the releases (promoteHolds), so the slot a stopped parent held is freed on this
-// very pass by the one rule for a phase that keeps none (releaseSlots, record.NeedsSlot), and the
+// very pass by the one rule for a phase that keeps none (releaseSlots, record.KeepsSlot), and the
 // start a returned parent owes stands in this pass's own line.
 func (a *Admission) childrenWaits(ctx context.Context, tx pgx.Tx, issues []record.Issue, facts record.LineFacts,
 	held func(string) bool,
@@ -1763,7 +1763,7 @@ func (a *Admission) childrenWaits(ctx context.Context, tx pgx.Tx, issues []recor
 	}
 	wrote := false
 	for _, parent := range parents {
-		if parent.Project != a.project || !record.InWorkflow(parent) || held(parent.Key) || !facts.Chains.Chain(parent.Key).Known() {
+		if parent.Project != a.project || !record.InLegionsWork(parent) || held(parent.Key) || !facts.Chains.Chain(parent.Key).Known() {
 			continue
 		}
 		if _, ok := started[facts.Chains.GateRoot(parent.Key)]; !ok {
@@ -2960,16 +2960,15 @@ func (a *Admission) OwesEntryWork(ctx context.Context, tx pgx.Tx) (bool, error) 
 // read from the records the pass already holds, so the widening costs no further read.
 //
 // The second half asks of the record the three terms the first half gets from the row itself,
-// and it must: a slot row exists only while record.NeedsSlot holds, which is the issue in Legion's
-// work and a phase of it that keeps a row (record.KeepsSlot), while an issue in accepting, retro or
-// merging is in
+// and it must: a slot row exists only while record.KeepsSlot holds, which is the issue in Legion's
+// work and a phase of it that keeps a row, while an issue in accepting, retro or merging is in
 // the pass's records whatever Dispatch now says of it, since record.Store.LiveIssues answers
 // every record that is not done, a parked one included. So this half asks each of the three —
-// record.InWorkflow, whose own statement is record.OutOfWorkflow over the Dispatch status, and
-// record.TreeRuns over the pass's chains and gates, which carries the root out of Legion's work with
-// it. Without them the repair's bound would be the retired-claim skip further down rather than
-// the rule: a parked issue in its retro, or one whose tree left the workflow, would have its
-// worker started again. The three sibling passes carry the same guard
+// record.InLegionsWork, over the issue's own status, and record.TreeRuns over the pass's chains
+// and gates, which carries the root out of Legion's work with it. Without them the repair's bound
+// would be the retired-claim skip further down rather than the rule: a parked issue in its retro,
+// or one whose tree left the workflow, would have its worker started again. The three sibling
+// passes carry the same guard
 // (the promotion's own starts, finishFencedStarts, workflow's booted).
 //
 // record.TreeRuns is asked of each such issue's root rather than record.RunningRoots being
@@ -3134,7 +3133,7 @@ func (a *Admission) readSlotHolders(ctx context.Context, tx pgx.Tx, issues []rec
 		}
 	}
 	for _, issue := range issues {
-		if !record.InSlotlessPhase(issue) || !record.InWorkflow(issue) {
+		if !record.InSlotlessPhase(issue) || !record.InLegionsWork(issue) {
 			continue
 		}
 		root, rooted := byKey[facts.Chains.GateRoot(issue.Key)]

@@ -198,7 +198,7 @@ type slotRepairRow struct {
 	queuedStart bool
 	// repaired is whether the pass starts the member's phase again, and slotGivenBack whether
 	// the pass takes the member's slot back before the repair reads the slots at all
-	// (releaseSlots, record.NeedsSlot).
+	// (releaseSlots, record.KeepsSlot).
 	repaired      bool
 	slotGivenBack bool
 	// why is what this row reads, and for a row that is passed over, the one field it changes.
@@ -316,8 +316,8 @@ func capFiller(t *testing.T, pool *pgxpool.Pool, root, key string) {
 //
 // Each row reads its slot as well, because one of the three it passes over, the architect's, is
 // answered by the pass before the repair ever reads it: no slot of an issue standing in accepting
-// survives the pass's own release of the slots an issue no longer needs (record.NeedsSlot), since
-// accepting keeps none (record.KeepsSlot). That row's guard stands behind the release, so what
+// survives the pass's own release of the slots an issue no longer needs (record.KeepsSlot), since
+// accepting keeps none (record.PhaseKeepsSlot). That row's guard stands behind the release, so what
 // its slot reads is the pass's answer rather than the guard, and the repair's own skip of the
 // role passes the row over whatever its slot says.
 //
@@ -386,7 +386,7 @@ func TestASlotWhoseWorkerHasNoTaskIsStartedAgain(t *testing.T) {
 		for _, row := range rows {
 			t.Run(row.name, func(t *testing.T) {
 				if held := holdsSlot(t, pool, row.key); held == row.slotGivenBack {
-					t.Fatalf("after the pass %s holds one of the cap's rows = %t, want %t: an issue holds its row from the moment the daemon starts it while it stands in a phase that keeps one, except while it waits on another issue there; accepting, retro and merging keep none (record.KeepsSlot), and the pass deletes it when the tree it belongs to has left (record.NeedsSlot), which the repair neither does nor undoes: %s",
+					t.Fatalf("after the pass %s holds one of the cap's rows = %t, want %t: an issue holds its row from the moment the daemon starts it while it stands in a phase that keeps one, except while it waits on another issue there; accepting, retro and merging keep none, and the pass deletes it when the tree it belongs to has left (record.KeepsSlot), which the repair neither does nor undoes: %s",
 						row.key, held, !row.slotGivenBack, row.why)
 				}
 				got := startsOf(t, pool, row.key)

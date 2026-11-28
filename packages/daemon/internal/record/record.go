@@ -2932,15 +2932,15 @@ type Store interface {
 	// it again nor keeps it from being told.
 	TellChildrenFirst(ctx context.Context, tx pgx.Tx, issue, tree string, generation uint64, at time.Time) (bool, error)
 	// TellArchitectsStalled marks that the project's controller has been told each of stalls,
-	// for the run its generation names of its tree, and answers, at each index of stalls,
+	// for the run of its root its generation names, and answers, at each index of stalls,
 	// whether this call is the telling of that one: a stall already marked, or one an earlier
 	// index of the same call marked, answers false, so the one row decides who tells. Each arm has
 	// a mark of its own, so a root two arms read wakes the controller twice and one arm hides no
 	// other. Each arm is told once, because the pass that raises them runs again and again (the
 	// pass rule on admit's Admission.Apply), and a wake that pass repeats would bury the
 	// controller's topic. A re-admission opens a new generation and tells it anew, as
-	// TellChildrenFirst does, and the tree is in the key for the same reason: a generation names a
-	// run within one tree alone. It is one statement however many stalls it marks, and none for no
+	// TellChildrenFirst does, and the key's tree is the root itself (ArchitectStall), as
+	// TellChildrenFirst's is. It is one statement however many stalls it marks, and none for no
 	// stall, since every pass of the project calls it
 	// (admit's TestAFactAsksAsManyStatementsWhateverNumberOfSlotsIsHeld).
 	TellArchitectsStalled(ctx context.Context, tx pgx.Tx, stalls []ArchitectStall) ([]bool, error)
@@ -3584,8 +3584,8 @@ type QueuedSupervise struct {
 }
 
 // RoleClaim is a claim as RoleRun reads it: its state, its launch (generation), the word for what
-// last failed it (failure_cause), the tree it is in, who suspended it while it is suspended, the
-// newest start the outbox ran against it (last_start_row), the update round it is in
+// last failed it (failure_cause), who suspended it while it is suspended, the newest start the
+// outbox ran against it (last_start_row), the update round it is in
 // (update_round), the write mark its retirement took (retired_at_write_mark), the phase entry
 // it was last given work of (given_entry), the moment its agent last said it was ready
 // (last_ready), its handshake of the last entry it was queued a task of (handshake_entry,
@@ -3609,7 +3609,6 @@ type RoleClaim struct {
 	// retry). Its reader is the admission pass's repair, which passes over a claim held for
 	// OpenAI's cyber-policy refusal (HeldForCyberPolicy).
 	FailureCause supervise.FailureCause
-	Tree         string
 	SuspendedBy  supervise.SuspendSource
 	LastStartRow int64
 	// UpdateRound is the round the claim is in, "" when none is open: a pod round over its pod

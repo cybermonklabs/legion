@@ -388,7 +388,7 @@ func (e *Engine) reparentArchitects(ctx context.Context, tx pgx.Tx, issue record
 	if reparentChainUnknown(issue, superseded, seed, chains) {
 		return reparentArchitects{waits: true}, nil
 	}
-	walk, err := record.OwnerWalkOver(ctx, e.store, tx, project, chains, keys)
+	walk, err := record.OwnerWalkOver(ctx, e.store, tx, issue.Project, chains, keys)
 	if err != nil {
 		return reparentArchitects{}, err
 	}

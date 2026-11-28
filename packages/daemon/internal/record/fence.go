@@ -3,6 +3,7 @@ package record
 import (
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 	"time"
 
@@ -144,12 +145,17 @@ func (r SuperviseRequest) Stops() bool {
 	return r.Op == "suspend" || r.Op == "step_stop" || r.Op == "issue_close" || r.Op == "release"
 }
 
-// FenceOf is the fence payload names, and whether its kind carries one at all: the parts of
-// Fence it carries, each zero where it names none. A claim release (ClaimRelease) carries none, of
-// either shape: it is judged on the issue's record when it runs (the daemon's releaseClaim), so a
-// row that runs after a return, a second stop or a new run harms nothing of that run, and a fence
-// would drop the record of why a claim it leaves stands (Issue.ClaimLeft).
+// FenceOf is the fence payload names, and whether its kind carries one at all (FenceKeysOf): the
+// parts of Fence it carries, each zero where it names none. A claim release (ClaimRelease) carries
+// none, of either shape: it is judged on the issue's record when it runs (the daemon's
+// releaseClaim), so a row that runs after a return, a second stop or a new run harms nothing of
+// that run, and a fence would drop the record of why a claim it leaves stands (Issue.ClaimLeft).
+// Which parts a kind carries is fenceShapes' word; each payload type holds the fields of those
+// parts, and this reads them.
 func FenceOf(payload OutboxPayload) (Fence, bool) {
+	if _, carries := FenceKeysOf(payload); !carries {
+		return Fence{}, false
+	}
 	switch value := payload.(type) {
 	case StatusWrite:
 		return Fence{Generation: value.Generation, Entry: value.Entry}, true
@@ -160,9 +166,6 @@ func FenceOf(payload OutboxPayload) (Fence, bool) {
 	case ControllerNotice:
 		return Fence{Generation: value.Generation, Entry: value.Entry}, true
 	case SuperviseRequest:
-		if !value.Stops() {
-			return Fence{}, false
-		}
 		return Fence{Generation: value.Generation, Entry: value.Entry, PodUID: value.PodUID}, true
 	case GateSeed:
 		return Fence{Generation: value.Generation}, true
@@ -200,29 +203,16 @@ func FenceOf(payload OutboxPayload) (Fence, bool) {
 	return Fence{}, false
 }
 
-// actsOnPod says whether payload's kind names the pod it acts on (Fence.PodUID).
+// actsOnPod says whether payload's kind names the pod it acts on (FenceKeys.PodUID).
 func actsOnPod(payload OutboxPayload) bool {
-	switch value := payload.(type) {
-	case SuperviseRequest:
-		return value.Stops()
-	case IssueSuspend, IssueWorkspaceCheck, IssueRelease:
-		return true
-	}
-	return false
+	keys, carries := FenceKeysOf(payload)
+	return carries && keys.PodUID
 }
 
-// entryFenced says whether payload's kind names the phase entry it was queued at: every kind
-// FenceOf fences but the gate's seeds, which belong to the run across a stop, the branch, which
-// is the run's, and the production check's rows, which follow the close (R17 of
-// dispatch://INFRA-3320). A notice names its entry too, as every effect does; what its delivery
-// checks of it is LateAt's.
+// entryFenced says whether payload's kind names the phase entry it was queued at (FenceKeys.Entry).
 func entryFenced(payload OutboxPayload) bool {
-	switch payload.(type) {
-	case GateSeed, PendingBasisSeed, IssueBranch, CheckWakeDue, CheckLook, CheckBound:
-		return false
-	}
-	_, carries := FenceOf(payload)
-	return carries
+	keys, carries := FenceKeysOf(payload)
+	return carries && keys.Entry
 }
 
 // FenceKeys is what a row of one kind carries of its fence (FenceOf), by the parts a row the
@@ -235,32 +225,78 @@ type FenceKeys struct {
 	Generation, Entry, PodUID bool
 }
 
-// fencedPayloads is a zero payload of each kind FenceOf fences whatever its payload says. The
+// fenceShapes is the one statement of the fence each kind carries (FenceKeys, by its Kind):
+// FenceOf and fenced read and write the fields of the parts it names, and FenceKeysOf,
+// entryFenced, actsOnPod and FencedKinds read it. Every kind it names carries its run. Each names
+// its phase entry too but the gate's seeds, which belong to the run across a stop, the branch,
+// which is the run's, and the production check's rows, which follow the close (R17 of
+// dispatch://INFRA-3320); a notice names its entry, as every effect does, and what its delivery
+// checks of it is LateAt's. The kinds that stop, suspend, save or release a pod name that pod. The
 // record's tests hold it to the kinds whose fence the fence inventory decides, so a kind fenced
-// later is listed here before any row of it is stamped (FencedKinds).
-var fencedPayloads = []OutboxPayload{
-	StatusWrite{}, MessagePost{}, Notice{}, ControllerNotice{}, GateSeed{}, PendingBasisSeed{}, RetentionEnd{},
-	IssueSuspend{}, IssueWorkspaceCheck{}, IssueRelease{}, IssueBranch{}, CheckWakeDue{}, CheckLook{}, CheckBound{},
-	RoleMessage{}, PhaseEnded{}, HookPrompt{}, UpdateAsk{}, MergeForwardMessage{}, MergeQueueRemoval{},
+// later is named here before any row of it is stamped (FencedKinds).
+var fenceShapes = map[OutboxKind]FenceKeys{
+	OutboxKindDispatchStatus:    {Generation: true, Entry: true},
+	OutboxKindDispatchMessage:   {Generation: true, Entry: true},
+	OutboxKindNotice:            {Generation: true, Entry: true},
+	OutboxKindControllerNotice:  {Generation: true, Entry: true},
+	OutboxKindSupervise:         {Ops: stopOps(), Generation: true, Entry: true, PodUID: true},
+	OutboxKindGateSeed:          {Generation: true},
+	OutboxKindPendingBasisSeed:  {Generation: true},
+	OutboxKindRetentionEnd:      {Generation: true, Entry: true},
+	OutboxKindIssueSuspend:      {Generation: true, Entry: true, PodUID: true},
+	OutboxKindIssueBundle:       {Generation: true, Entry: true, PodUID: true},
+	OutboxKindIssueRelease:      {Generation: true, Entry: true, PodUID: true},
+	OutboxKindIssueBranch:       {Generation: true},
+	OutboxKindCheckWake:         {Generation: true},
+	OutboxKindCheckLook:         {Generation: true},
+	OutboxKindCheckBound:        {Generation: true},
+	OutboxKindRoleMessage:       {Generation: true, Entry: true},
+	OutboxKindPhaseEnded:        {Generation: true, Entry: true},
+	OutboxKindHookPrompt:        {Generation: true, Entry: true},
+	OutboxKindUpdateAsk:         {Generation: true, Entry: true},
+	OutboxKindMergeForward:      {Generation: true, Entry: true},
+	OutboxKindMergeQueueRemoval: {Generation: true, Entry: true},
 }
 
-// FencedKinds is every kind whose rows carry a fence, with the parts of it each carries, read off
-// FenceOf, entryFenced and actsOnPod, the one statement of each: what the first boot's conversion
-// stamps on a row the release before queued without its fence (StampReleaseBeforeFences), so a
-// decoder reads every row afterwards with its fence.
-func FencedKinds() []FenceKeys {
-	keys := make([]FenceKeys, 0, len(fencedPayloads)+1)
-	for _, payload := range fencedPayloads {
-		keys = append(keys, FenceKeys{Kind: payload.OutboxKind(), Generation: true, Entry: entryFenced(payload), PodUID: actsOnPod(payload)})
-	}
+// stopOps is every supervise op that stops a claim of its issue's run (SuperviseRequest.Stops), in
+// superviseOps' order: the ops a supervise row is fenced for (fenceShapes).
+func stopOps() []SuperviseOp {
 	var stops []SuperviseOp
 	for _, op := range superviseOps {
 		if (SuperviseRequest{Op: op}).Stops() {
 			stops = append(stops, op)
 		}
 	}
-	stop := SuperviseRequest{Op: stops[0]}
-	return append(keys, FenceKeys{Kind: OutboxKindSupervise, Ops: stops, Generation: true, Entry: entryFenced(stop), PodUID: actsOnPod(stop)})
+	return slices.Clip(stops)
+}
+
+// FenceKeysOf is what payload carries of its fence (fenceShapes), its Kind set, and whether its
+// kind carries one at all: a supervise row does only where its op is one that stops (Ops).
+func FenceKeysOf(payload OutboxPayload) (FenceKeys, bool) {
+	kind := payload.OutboxKind()
+	keys, fenced := fenceShapes[kind]
+	if !fenced {
+		return FenceKeys{}, false
+	}
+	if request, ok := payload.(SuperviseRequest); ok && !slices.Contains(keys.Ops, request.Op) {
+		return FenceKeys{}, false
+	}
+	keys.Kind = kind
+	return keys, true
+}
+
+// FencedKinds is every kind whose rows carry a fence, with the parts of it each carries
+// (fenceShapes), in kind order: what the first boot's conversion stamps on a row the release
+// before queued without its fence (StampReleaseBeforeFences), so a decoder reads every row
+// afterwards with its fence. A caller never writes into a kind's Ops.
+func FencedKinds() []FenceKeys {
+	keys := make([]FenceKeys, 0, len(fenceShapes))
+	for _, kind := range slices.Sorted(maps.Keys(fenceShapes)) {
+		shape := fenceShapes[kind]
+		shape.Kind = kind
+		keys = append(keys, shape)
+	}
+	return keys
 }
 
 // fenceStamp is what Fenced filled of a payload's fence: the entry, and the generation where
@@ -280,6 +316,9 @@ func Fenced(payload OutboxPayload, fence Fence) OutboxPayload {
 // fenced is Fenced, and what it filled.
 func fenced(payload OutboxPayload, fence Fence) (OutboxPayload, fenceStamp) {
 	var stamp fenceStamp
+	if _, carries := FenceKeysOf(payload); !carries {
+		return payload, stamp
+	}
 	generation := func(g *uint64) {
 		if *g == 0 {
 			*g, stamp.generation = fence.Generation, true
@@ -313,9 +352,6 @@ func fenced(payload OutboxPayload, fence Fence) (OutboxPayload, fenceStamp) {
 		entry(&value.Entry)
 		return value, stamp
 	case SuperviseRequest:
-		if !value.Stops() {
-			return value, stamp
-		}
 		generation(&value.Generation)
 		entry(&value.Entry)
 		pod(&value.PodUID)

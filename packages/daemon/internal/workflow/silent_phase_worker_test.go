@@ -45,7 +45,7 @@ func aSilentImplementer() silentRun {
 		issue: issue,
 		root:  root,
 		role:  claim.RoleImplementer,
-		run: record.RoleRun{Claim: &record.RoleClaim{State: supervise.StateReady, Tree: root.Key,
+		run: record.RoleRun{Claim: &record.RoleClaim{State: supervise.StateReady,
 			Step: supervise.StepRecord{At: silentNow.Add(-2 * time.Hour)}}},
 		bound: 30 * time.Minute,
 		now:   silentNow,

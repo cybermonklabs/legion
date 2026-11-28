@@ -205,7 +205,7 @@ func (e *Engine) tellRegisteredBasis(ctx context.Context, tx pgx.Tx, root record
 	step := gate.Step.OrSpec()
 	if before != nil && before.PendingOnBasis() && (gate.Basis == nil || gate.Basis.Issue != before.Basis.Issue) {
 		ended := *before.Basis
-		if record.Stopped(root) {
+		if !record.InLegionsWork(root) {
 			e.logEndedUntold(ctx, root.Key, step, ended)
 		} else {
 			what := fmt.Sprintf("%s registered its %s step again with no basis on %s. The step no longer waits on approval request %s of version %d of the %s of %s.",
@@ -886,7 +886,7 @@ func (e *Engine) readBasisLater(ctx context.Context, tx pgx.Tx, root record.Issu
 // steps answer it (answerOpenGates), with no notice beside it: its resume says how the step
 // stands. It returns the step as it opened.
 //
-// A root out of the workflow (record.Stopped) opens nothing: its leave ended the waits of its
+// A root out of Legion's work (record.InLegionsWork) opens nothing: its leave ended the waits of its
 // steps (leaveBases), and a registration after the leave takes no basis (gateRegistered). A step
 // that still waits there, written before a leave ended such waits, ends its wait as the leave
 // would have, with nobody told (endPendingUntold), and is returned as it ended.
@@ -895,7 +895,7 @@ func (e *Engine) openPendingBasis(ctx context.Context, tx pgx.Tx, root record.Is
 	if !opened.OnBasis() {
 		return opened, nil
 	}
-	if record.Stopped(root) {
+	if !record.InLegionsWork(root) {
 		return e.endPendingUntold(ctx, tx, root, gate)
 	}
 	step := opened.Step.OrSpec()
@@ -994,7 +994,7 @@ func (e *Engine) logEndedUntold(ctx context.Context, key string, step record.Des
 // no longer rests on the ancestor through that wait, so the ancestor is named to the fact's
 // settle, which starts the retro of one held before it that nothing holds any longer (restEnded).
 //
-// The end of the wait of a root out of the workflow (record.Stopped) is told to nobody, as the end
+// The end of the wait of a root out of Legion's work (record.InLegionsWork) is told to nobody, as the end
 // the root's leave makes (endPendingUntold): the leave ended every such wait, so one still
 // standing there was left by a release that ended none at a leave (a rollback, then this release
 // again), and the root's tree runs nothing for either architect to hear of.
@@ -1003,7 +1003,7 @@ func (e *Engine) tellPendingEnded(ctx context.Context, tx pgx.Tx, key string, st
 	if err != nil || root == nil {
 		return err
 	}
-	if record.Stopped(*root) {
+	if !record.InLegionsWork(*root) {
 		e.logEndedUntold(ctx, key, step, basis)
 		return nil
 	}

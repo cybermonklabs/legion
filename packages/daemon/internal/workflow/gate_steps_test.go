@@ -175,7 +175,7 @@ func admissionPass(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
 //
 // It is the engine's half of admit's promoteHolds, read through the statements that pass reads,
 // in its order: every issue that no longer needs its slot gives it back (releaseSlots, judged by
-// record.NeedsSlot); blockers.JudgeLine then judges what each started issue waits on, and every
+// record.KeepsSlot); blockers.JudgeLine then judges what each started issue waits on, and every
 // one that waits gives its row back too (releaseSlotsForWaits, record.Store.ReleaseSlotForWait);
 // and the line judged again after both releases (record.Waiting) says which issues' first phase
 // starts, which Engine.StartFirstPhase starts — a root a shorter step list left at admitted
@@ -217,7 +217,7 @@ func admissionPassHolding(t *testing.T, pool *pgxpool.Pool, engine *Engine, held
 			byKey[issue.Key] = issue
 		}
 		for _, slot := range slots {
-			if issue, recorded := byKey[slot.Issue]; recorded && record.NeedsSlot(issue) {
+			if issue, recorded := byKey[slot.Issue]; recorded && record.KeepsSlot(issue) {
 				continue
 			}
 			if err := store.ReleaseSlot(scoped, tx, slot.Issue); err != nil {

@@ -1291,9 +1291,10 @@ func (a ArchitectStallArm) Words() string {
 }
 
 // ArchitectStall is one arm an admission pass read over one root's own architect: the root, the
-// tree it stands in, the generation of that tree's run, the arm, and the moment the pass read it.
-// The first four are the key of the mark that keeps one wake to one root, one run and one arm
-// (Store.TellArchitectsStalled), and At is kept on the mark for a reader of the table alone.
+// root again as the tree of the mark's key (the table's tree column, which names the issue itself,
+// as TellChildrenFirst's does), the generation of the root's run, the arm, and the moment the pass
+// read it. The first four are the key of the mark that keeps one wake to one root, one run and one
+// arm (Store.TellArchitectsStalled), and At is kept on the mark for a reader of the table alone.
 type ArchitectStall struct {
 	Issue      string
 	Tree       string

@@ -57,7 +57,7 @@ func TestEachArchitectWakeArmSaysWordsOfItsOwn(t *testing.T) {
 	}
 }
 
-// The mark tells once for one issue, one tree, one run and one arm, and tells again for a second
+// The mark tells once for one root, one run and one arm, and tells again for a second
 // arm and for the run after it. It is what keeps the wake the admission pass raises to one
 // however many facts, ticks and sweeps read the same root (admit's architectStalls), and the
 // pass writes every mark of one pass in one call, so the call answers each stall at its own
@@ -72,7 +72,7 @@ func TestTheArchitectWakeMarkTellsOncePerArmAndRun(t *testing.T) {
 	root.Parent = nil
 	at := time.Date(2026, 11, 12, 9, 0, 0, 0, time.UTC)
 	stall := func(arm ArchitectStallArm, generation uint64, at time.Time) ArchitectStall {
-		return ArchitectStall{Issue: root.Key, Tree: root.Tree, Generation: generation, Arm: arm, At: at}
+		return ArchitectStall{Issue: root.Key, Tree: root.Key, Generation: generation, Arm: arm, At: at}
 	}
 	took := stall(ArchitectTookNothing, root.Generation, at)
 	slow := stall(ArchitectSlowBeforeGate, root.Generation, at)

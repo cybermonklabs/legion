@@ -33,7 +33,7 @@ type architectStall struct {
 
 // mark is the stall as the mark that keeps its arm to one wake keys it (record.ArchitectStall).
 func (s architectStall) mark() record.ArchitectStall {
-	return record.ArchitectStall{Issue: s.root.Key, Tree: s.root.Tree, Generation: s.root.Generation, Arm: s.arm, At: s.at}
+	return record.ArchitectStall{Issue: s.root.Key, Tree: s.root.Key, Generation: s.root.Generation, Arm: s.arm, At: s.at}
 }
 
 // stallMarks is the mark of each of stalls, in their order.
@@ -487,7 +487,7 @@ func firstQueued(held record.RoleClaim) time.Time {
 // whatever this pass writes — and its reason says the start was written, rather than that none
 // waits.
 func architectClaimUnreachable(root record.Issue, row record.PhaseEntry, run record.RoleRun, sent bool, floor stallFloor, now time.Time) string {
-	if !record.InWorkflow(root) {
+	if !record.InLegionsWork(root) {
 		return ""
 	}
 	held := run.Claim

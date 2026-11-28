@@ -36,7 +36,7 @@ func Unresumable(ctx context.Context, store record.Store, tx pgx.Tx, project str
 	switch {
 	case !record.HandedToLegion(chains, issue.Key, issue.HandedOver):
 		return "the legion label was removed", nil
-	case !record.InWorkflow(issue):
+	case !record.InLegionsWork(issue):
 		return "it left the workflow", nil
 	}
 	claimedBy, err := store.DispatchClaim(ctx, tx, issue.Key)
