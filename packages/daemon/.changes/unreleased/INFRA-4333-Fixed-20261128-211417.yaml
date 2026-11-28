@@ -1,0 +1,20 @@
+kind: Fixed
+body: |-
+    A refusal of `legion.yaml` no longer prints a value the operator wrote outside its key's
+    grammar, so a token pasted into the wrong key never reaches the daemon's log or the output of
+    `legion config check`. The refusal names the line, the key or the place of such a value. It
+    prints a value only where the value fits its key's grammar and holds no run of 8 hex digits and
+    no run of 10 letters and digits that holds a digit, read in any case where the grammar takes
+    capitals. This covers a hook's `name`, `on`, `roles` and `moves`, a backend of
+    `worker_backends`, an experiment's `mode`, `unit`, `on_variant` and `roles`, a variant's name and
+    `plan`, `project`, a project's `slack_channels`, `commit_issue_trailer_repos`,
+    `watched_workflows`, `production_check` and `default_steps`, `repository_renames`,
+    `leak_check`, the scheme of `dispatch_url`, `controller`, `runtime.tmux`'s `take_over` and
+    `pi_config_files`, the overlays of `role_config_files` and of `memory`, `state_dir`, and the
+    bucket, canary issues, metadata, ServiceAccounts, claims, volumes, mounts, labels and audiences
+    of `runtime.kubernetes`. The boot's read of `instructions` and of a hook's `prompt_file` names
+    the key alone where the file writes the path in other characters than lower-case letters,
+    digits, `.`, `_`, `-` and `/`, or with such a run.
+time: 2026-11-28T21:14:17Z
+custom:
+    Issue: INFRA-4333
