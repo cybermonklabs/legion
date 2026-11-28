@@ -5,20 +5,22 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
 // A registration the listener answers during a NATS reconnect fails by name. The leader read
-// for principal admission fails immediately, before any consumer call, so the prompt-reconnect
-// build keeps the production route budget. TestReconnectRouteBudgetsFitTheClientAttempt checks
-// that budget against the client's attempt (R14 of dispatch://INFRA-3589).
+// for principal admission fails at once, before any consumer call, and the server never comes
+// back, so the row runs on the listener build the package's other process tests share
+// (cmdtest.Build) with the production route budget. TestReconnectRouteBudgetsFitTheClientAttempt
+// checks that budget against the client's attempt (R14 of dispatch://INFRA-3589).
 func TestARegistrationThroughANATSReconnectFailsByName(t *testing.T) {
 	t.Parallel()
 	const (
 		machineID = "reconnect-registration"
 		sessionID = "ses_reconnect_registration"
 	)
-	binary := promptListenerBinary(t)
+	binary := cmdtest.Build(t, "envoy-listener")
 	server, uri := testnats.Start(t)
 	listener := startListenerProcess(t, binary, uri, machineID)
 	listener.waitHealthy(t)
