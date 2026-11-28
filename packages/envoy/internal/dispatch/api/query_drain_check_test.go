@@ -48,20 +48,50 @@ func digestEventsOf(t *testing.T, database *store.Store, artifactID string, numb
 	return held
 }
 
+// versionEventSeqs is the issue's event seq (events.seq, which the append draws under the issue's
+// row lock, so in commit order) of each event of eventType naming version number of the document
+// artifactID, on the document's issue; an event of it on any other owner fails t.
+func versionEventSeqs(t *testing.T, database *store.Store, eventType, artifactID string, number int) []int {
+	t.Helper()
+	rows, err := database.Pool.Query(context.Background(), `
+		select e.seq, e.issue_key is not distinct from a.issue_key from events e join artifacts a on a.id::text = $2::text
+		where e.type = $1 and e.payload->>'artifact_id' = $2::text
+		  and coalesce((e.payload->'version'->>'number')::int, (e.payload->>'version')::int) = $3
+		order by e.seq`, eventType, artifactID, number)
+	if err != nil {
+		t.Fatalf("read the seq of the %s of version %d of %s: %v", eventType, number, artifactID, err)
+	}
+	var seqs []int
+	for rows.Next() {
+		var seq int
+		var onIssue bool
+		if err := rows.Scan(&seq, &onIssue); err != nil {
+			rows.Close()
+			t.Fatalf("read the seq of the %s of version %d of %s: %v", eventType, number, artifactID, err)
+		}
+		if !onIssue {
+			t.Errorf("the %s of version %d of %s at seq %d stands on another owner than the document's issue", eventType, number, artifactID, seq)
+		}
+		seqs = append(seqs, seq)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the seq of the %s of version %d of %s: %v", eventType, number, artifactID, err)
+	}
+	return seqs
+}
+
 // requireDigestAfterVersion fails unless the log holds one artifact.digest of version number of
-// the document artifactID, appended after that version's artifact.version, carrying the record
-// digest the version's row holds, and answers that event's payload, nil where the log holds none.
+// the document artifactID, appended after that version's one artifact.version by the issue's event
+// seq (versionEventSeqs), never by event id, which is no commit order; and carrying the record
+// digest the version's row holds. It answers that event's payload, nil where the log holds none.
 func requireDigestAfterVersion(t *testing.T, database *store.Store, what, artifactID string, number int) map[string]any {
 	t.Helper()
-	versionEvent, _, held := documentEventOf(t, database, "artifact.version", artifactID, number)
+	versions := versionEventSeqs(t, database, "artifact.version", artifactID, number)
+	digestSeqs := versionEventSeqs(t, database, model.ArtifactDigestEventType, artifactID, number)
 	digests := digestEventsOf(t, database, artifactID, number)
-	ids := make([]int64, len(digests))
-	for index, digest := range digests {
-		ids[index] = digest.id
-	}
-	if !held || len(digests) != 1 || digests[0].id <= versionEvent {
-		t.Errorf("%s: version %d of %s holds the artifact.version %d (held %t) and the artifact.digest events %v in the log, want one artifact.digest appended after its artifact.version",
-			what, number, refKeyOf(t, database, artifactID), versionEvent, held, ids)
+	if len(versions) != 1 || len(digestSeqs) != 1 || digestSeqs[0] <= versions[0] {
+		t.Errorf("%s: version %d of %s holds its artifact.version at the issue's event seq %v and its artifact.digest at seq %v, want one artifact.digest appended after its one artifact.version",
+			what, number, refKeyOf(t, database, artifactID), versions, digestSeqs)
 	}
 	if len(digests) == 0 {
 		return nil
@@ -161,30 +191,30 @@ func (carry versionFillCarry) String() string {
 	return fmt.Sprintf("{review:%s version:%d state:%s pinned:%s carried_from:%s record_sha256:%s}", carry.id, carry.version, carry.state, carry.pinned, from, versionFillWords(carry.record))
 }
 
-// loggedEventID is the id of the newest event the log holds.
-func loggedEventID(t *testing.T, database *store.Store) int64 {
+// issueEventSeq is the newest event seq the issue key's events hold.
+func issueEventSeq(t *testing.T, database *store.Store, key string) int {
 	t.Helper()
-	var id int64
-	if err := database.Pool.QueryRow(context.Background(), `select coalesce(max(id), 0) from events`).Scan(&id); err != nil {
-		t.Fatalf("read the newest event id: %v", err)
+	var seq int
+	if err := database.Pool.QueryRow(context.Background(), `select coalesce(max(seq), 0) from events where issue_key = $1`, key).Scan(&seq); err != nil {
+		t.Fatalf("read the newest event seq of %s: %v", key, err)
 	}
-	return id
+	return seq
 }
 
-// eventsNamingVersionAfter is the type of each event past the event id after that names version
-// number of the document artifactID, in the log's order.
-func eventsNamingVersionAfter(t *testing.T, database *store.Store, artifactID string, number int, after int64) []string {
+// eventsNamingVersionAfter is the type of each event of the issue key past its event seq after
+// that names version number of the document artifactID, in the issue's seq order.
+func eventsNamingVersionAfter(t *testing.T, database *store.Store, key, artifactID string, number, after int) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
-		select type from events where id > $1 and payload->>'artifact_id' = $2
-		  and coalesce((payload->'version'->>'number')::int, (payload->>'version')::int) = $3
-		order by id`, after, artifactID, number)
+		select type from events where issue_key = $1 and seq > $2 and payload->>'artifact_id' = $3
+		  and coalesce((payload->'version'->>'number')::int, (payload->>'version')::int) = $4
+		order by seq`, key, after, artifactID, number)
 	if err != nil {
-		t.Fatalf("read the events of version %d of %s past event %d: %v", number, artifactID, after, err)
+		t.Fatalf("read the events of version %d of %s past seq %d of %s: %v", number, artifactID, after, key, err)
 	}
 	types, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
-		t.Fatalf("read the events of version %d of %s past event %d: %v", number, artifactID, after, err)
+		t.Fatalf("read the events of version %d of %s past seq %d of %s: %v", number, artifactID, after, key, err)
 	}
 	return types
 }
@@ -241,7 +271,7 @@ func requireCutoverCarryFilled(t *testing.T, handler http.Handler, database *sto
 			number, refKeyOf(t, database, spec), row.owed, carry, versionFillWords(carry.record), original.ID, original.Version, number, stored)
 	}
 	reviews, approvals := versionFillReviewCounts(t, database, spec, number)
-	paused := loggedEventID(t, database)
+	paused := issueEventSeq(t, database, issue.Key)
 	fillBy(t, by, service, database, hold, spec, number)
 	if err := testwait.Receive(t, "the conversion's answer", converted); err != nil {
 		t.Fatalf("the conversion of %s: %v", issue.Key, err)
@@ -262,7 +292,7 @@ func requireCutoverCarryFilled(t *testing.T, handler http.Handler, database *sto
 		t.Errorf("the fill by %s left %s holding %d reviews and %d artifact.approved events of version %d, want the %d and %d at the pause: no second review and no artifact.approved",
 			by.name, refKeyOf(t, database, spec), gotReviews, gotApprovals, number, reviews, approvals)
 	}
-	if types := eventsNamingVersionAfter(t, database, spec, number, paused); len(types) != 1 || types[0] != model.ArtifactDigestEventType {
+	if types := eventsNamingVersionAfter(t, database, issue.Key, spec, number, paused); len(types) != 1 || types[0] != model.ArtifactDigestEventType {
 		t.Errorf("the fill by %s appended %v of version %d of %s, want its one artifact.digest", by.name, types, number, refKeyOf(t, database, spec))
 	}
 	if digests := digestEventsOf(t, database, spec, number); len(digests) == 1 && filled.digest != nil {

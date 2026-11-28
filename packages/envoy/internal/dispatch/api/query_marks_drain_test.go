@@ -468,8 +468,9 @@ func requireOwnerLockFree(t *testing.T, database *store.Store, what, key string)
 //   - A result on an issue that has not converted marks nothing and runs no drain.
 //   - A node PATCH under a person's approval of the spec query: its drain writes no carried review
 //     and no artifact.approved, and the approval reads changed since (requireDrainCarriesNoApproval).
-//   - Every version a drain writes appends its artifact.digest after its artifact.version
-//     (requireDigestAfterVersion); the result cases append none of the Verification document.
+//   - Every version a drain writes appends its artifact.digest after its artifact.version, read by
+//     the issue's event seq, never by event id (requireDigestAfterVersion); the result cases append
+//     none of the Verification document.
 //
 // TestAMoveMarksItsIssuesQueriesOwedAndTheDrainWritesThem (api/node_move_drain_test.go) holds the
 // PATCH's case on a server of its own, and a move on an issue that has not converted.
