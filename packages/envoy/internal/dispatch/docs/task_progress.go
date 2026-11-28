@@ -88,8 +88,8 @@ const (
 
 // RunTaskProgressReconciliation counts, once at start, the primary document of every issue whose
 // stored task count is not its latest version's (TaskProgressDrift), in batches, so an issue
-// nobody has edited since the columns were added shows its progress. It runs no timer after that:
-// every version write records its count in its own transaction (RecordTaskProgress,
+// nobody has edited since the columns were added shows its progress. It needs no timer once no
+// drift is left: every version write records its count in its own transaction (RecordTaskProgress,
 // RecordTaskProgressMarkdown), in this build and in the build a deploy replaces, so nothing makes
 // new drift while the process runs but a row another writer held while the pass ran (skip
 // locked). That drift is what the pass's own retries could not lock, and the boot pass leaves it
@@ -98,12 +98,14 @@ const (
 // issue's latest version markdown is read for its task items alone (pmdoc.CountTasksMarkdown),
 // so a spec the Proof schema refuses elsewhere - a table row wider than its header - is still
 // counted; an issue whose spec the reader cannot read at all is logged and counted as holding
-// none, so one broken document does not hold the rest back. It returns once no drift is left, the
-// retries are spent, or ctx ends.
+// none, so one broken document does not hold the rest back. Retries wait on the service's clock.
+// It returns once no drift is left, the retries are spent, or ctx ends.
 func (s *Service) RunTaskProgressReconciliation(ctx context.Context) {
 	s.runTaskProgressReconciliation(ctx, taskProgressBootRetryFirst)
 }
 
+// runTaskProgressReconciliation runs the boot pass, then waits on the service's clock between
+// passes while drift remains.
 func (s *Service) runTaskProgressReconciliation(ctx context.Context, firstRetry time.Duration) {
 	if !s.ReconcileTaskProgress(ctx) {
 		return
@@ -113,7 +115,7 @@ func (s *Service) runTaskProgressReconciliation(ctx context.Context, firstRetry 
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(wait):
+		case <-s.clock.After(wait):
 		}
 		if !s.ReconcileTaskProgress(ctx) {
 			return
@@ -134,8 +136,8 @@ const (
 // ReconcileTaskProgress runs one reconciliation pass: batches until no drift it can lock remains.
 // A full batch with drift left goes straight to the next batch, as a backfill of more than one
 // batch does. A batch that errs, or that was short because the rows left were locked, is retried
-// after a backoff, up to taskProgressPassRetries times in the pass. It reports whether it gave up
-// with drift left; a pass ctx ended reports none.
+// after a backoff on the service's clock, up to taskProgressPassRetries times in the pass.
+// It reports whether it gave up with drift left; a pass ctx ended reports none.
 func (s *Service) ReconcileTaskProgress(ctx context.Context) (driftLeft bool) {
 	ctx = store.WithTransactionTracking(ctx)
 	counted, retries := 0, 0
@@ -164,7 +166,7 @@ func (s *Service) ReconcileTaskProgress(ctx context.Context) (driftLeft bool) {
 		select {
 		case <-ctx.Done():
 			return false
-		case <-time.After(time.Duration(retries) * taskProgressRetryBackoffStep):
+		case <-s.clock.After(time.Duration(retries) * taskProgressRetryBackoffStep):
 		}
 	}
 	if counted > 0 {

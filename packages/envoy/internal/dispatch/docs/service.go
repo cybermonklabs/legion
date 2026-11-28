@@ -145,6 +145,8 @@ type Deps struct {
 	// document's retry at (excerptMoment): nil, as production leaves it, hands those statements no
 	// moment, so the database's own now() does both; a Clock that is set, clock.Real() included,
 	// puts them on that clock.
+	// The task progress reconciliation's retries (RunTaskProgressReconciliation,
+	// ReconcileTaskProgress) wait on it too.
 	Clock clock.Clock
 	// BuildCommit is the commit this process's binary was built from (cmd/dispatch's buildCommit),
 	// the empty string for an unstamped build. The block-index tick keys its build's event cursor

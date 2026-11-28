@@ -2,6 +2,7 @@ package docs
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"strings"
 	"testing"
@@ -10,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // Two envoy-dispatch processes run the settlement resumption, each through
@@ -57,10 +59,13 @@ func TestTwoResumptionRunnersResumeAnOwedSettlementOncePerPeriod(t *testing.T) {
 	skipped := func() int {
 		return countExcerptLeaseLines(logs.String()[mark:], "dispatch duty: leased pass skipped", settlementResumptionLease)
 	}
-	waitFor(t, roomWait(t), "both runners' first tick to run or skip", func() bool { return ran()+skipped() >= 2 })
+	testwait.Until(t, "both runners' first tick to run or skip", func() (string, bool) {
+		runs, skips := ran(), skipped()
+		return fmt.Sprintf("%d passes ran, %d skipped", runs, skips), runs+skips >= 2
+	})
 	stop()
-	<-done
-	<-done
+	testwait.Receive(t, "the first return from a resumption runner after cancellation", done)
+	testwait.Receive(t, "the second return from a resumption runner after cancellation", done)
 
 	resumed := strings.Count(logs.String()[mark:], `msg="dispatch: resumed owed document settlements"`)
 	if ran() != 1 || skipped() != 1 || resumed != 1 {
