@@ -121,32 +121,25 @@ func (kv KeyValue) HeldEntries(ctx context.Context, keys string) (StreamState, [
 // newestWatched is the last entry one watch of the KV key pattern keys delivers for each key in
 // its first delivery, delete and purge markers included, for HeldEntries: the watch (WatchKeys,
 // with no IgnoreDeletes) delivers the newest message each key holds when its consumer is created,
-// and nats.go ends that delivery with a nil entry. Once the nil entry comes, the watch is stopped
-// and read until it closes (DrainWatcher), as ReadHistory leaves its own. A watch whose updates
-// close before the nil entry, because ctx ended or its subscription did, is an error naming the
-// bucket, as ReadHistory answers one, rather than a delivery that may lack keys HeldEntries would
-// then read from the leader one by one.
+// and nats.go ends that delivery with a nil entry. It reads that delivery through firstDelivery,
+// as ReadHistory reads its own. A watch whose updates close before the nil entry, because ctx
+// ended or its subscription did, is an error naming the bucket, as ReadHistory answers one, rather
+// than a delivery that may lack keys HeldEntries would then read from the leader one by one.
 func (kv KeyValue) newestWatched(ctx context.Context, keys string) (map[string]jetstream.KeyValueEntry, error) {
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	watcher, err := kv.WatchKeys(ctx, keys)
+	watched := make(map[string]jetstream.KeyValueEntry)
+	complete, err := kv.firstDelivery(ctx, keys, func(entry jetstream.KeyValueEntry) {
+		watched[entry.Key()] = entry
+	})
 	if err != nil {
 		return nil, err
 	}
-	watched := make(map[string]jetstream.KeyValueEntry)
-	for entry := range watcher.Updates() {
-		if entry != nil {
-			watched[entry.Key()] = entry
-			continue
+	if !complete {
+		if err := ctx.Err(); err != nil {
+			return nil, fmt.Errorf("watch the keys %s of KV bucket %s: %w", keys, kv.Bucket(), err)
 		}
-		_ = watcher.Stop()
-		go DrainWatcher(watcher)
-		return watched, nil
+		return nil, fmt.Errorf("watch the keys %s of KV bucket %s: the watch ended after %d keys, before it had delivered them all", keys, kv.Bucket(), len(watched))
 	}
-	if err := ctx.Err(); err != nil {
-		return nil, fmt.Errorf("watch the keys %s of KV bucket %s: %w", keys, kv.Bucket(), err)
-	}
-	return nil, fmt.Errorf("watch the keys %s of KV bucket %s: the watch ended after %d keys, before it had delivered them all", keys, kv.Bucket(), len(watched))
+	return watched, nil
 }
 
 // watchedPut is a put the watch of HeldEntries delivered, as the nats.KeyValueEntry HeldEntries

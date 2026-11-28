@@ -921,44 +921,69 @@ func (kv KeyValue) ReadStreamState(ctx context.Context) (StreamState, error) {
 
 // ReadHistory reads every revision of key the bucket holds, oldest first, through a watch of the key
 // with its history included (WatchKeys), the watch nats.go's History runs on the legacy watcher
-// (KeyValue says why that one never runs). ctx bounds the whole read, the watch's create included:
-// nats.go ends the watch's subscription when ctx ends. A key with no revision is nats.ErrKeyNotFound,
-// as nats.go's History answers. A watch that ends before it has delivered every revision -- ctx
-// ended, or its subscription did -- is an error rather than the revisions that arrived, which is
-// what nats.go's History would return: a caller that takes the last one for the key's latest would
-// take an older revision for it. Once complete, the watch is stopped and read until it closes, since
-// nats.go's delivery blocks on a full 256-entry buffer holding the watcher's lock.
+// (KeyValue says why that one never runs), read through firstDelivery. ctx bounds the whole read,
+// the watch's create included: nats.go ends the watch's subscription when ctx ends. A key with no
+// revision is nats.ErrKeyNotFound, as nats.go's History answers. A watch that ends before it has
+// delivered every revision -- ctx ended, or its subscription did -- is an error rather than the
+// revisions that arrived, which is what nats.go's History would return: a caller that takes the
+// last one for the key's latest would take an older revision for it.
 func (kv KeyValue) ReadHistory(ctx context.Context, key string) ([]jetstream.KeyValueEntry, error) {
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	watcher, err := kv.WatchKeys(ctx, key, jetstream.IncludeHistory())
+	var entries []jetstream.KeyValueEntry
+	complete, err := kv.firstDelivery(ctx, key, func(entry jetstream.KeyValueEntry) {
+		entries = append(entries, entry)
+	}, jetstream.IncludeHistory())
 	if err != nil {
 		return nil, err
 	}
-	var entries []jetstream.KeyValueEntry
+	if !complete {
+		if err := ctx.Err(); err != nil {
+			return nil, fmt.Errorf("read the history of key %s of KV bucket %s: %w", key, kv.Bucket(), err)
+		}
+		return nil, fmt.Errorf("read the history of key %s of KV bucket %s: the watch ended after %d revisions, before it had delivered them all", key, kv.Bucket(), len(entries))
+	}
+	if len(entries) == 0 {
+		return nil, fmt.Errorf("read the history of key %s: %w", key, nats.ErrKeyNotFound)
+	}
+	return entries, nil
+}
+
+// firstDelivery reads the first delivery of one watch of the KV key pattern keys (WatchKeys, with
+// opts), handing take each entry it delivers, in order, up to the nil entry nats.go ends that
+// delivery with. It is the one read of a watch's first delivery, ReadHistory's and newestWatched's
+// for HeldEntries, so the rules such a read keeps hold in one place. The watch runs in a context
+// derived from ctx and cancelled as the read returns, since nats.go parks a goroutine on the
+// watch's context until it ends (WatchKeys). At the nil entry the watch is stopped and read until
+// its updates close (DrainWatcher), on a goroutine of its own so the caller has its answer without
+// waiting for the subscription's end: nats.go's delivery blocks on a full 256-entry buffer holding
+// the watcher's lock, so a watcher stopped and left unread parks its subscription's goroutine for
+// good. It answers WatchKeys' error unchanged, and complete false with no error where the updates
+// close before the nil entry, because ctx ended or the watch's subscription did. The caller reads
+// its own ctx to tell the two apart, since the watch's context ends before the read returns only
+// when ctx does, and words its own error, naming what it read and how much of it arrived.
+func (kv KeyValue) firstDelivery(ctx context.Context, keys string, take func(jetstream.KeyValueEntry), opts ...jetstream.WatchOpt) (complete bool, err error) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	watcher, err := kv.WatchKeys(ctx, keys, opts...)
+	if err != nil {
+		return false, err
+	}
 	for entry := range watcher.Updates() {
 		if entry != nil {
-			entries = append(entries, entry)
+			take(entry)
 			continue
 		}
 		_ = watcher.Stop()
 		go DrainWatcher(watcher)
-		if len(entries) == 0 {
-			return nil, fmt.Errorf("read the history of key %s: %w", key, nats.ErrKeyNotFound)
-		}
-		return entries, nil
+		return true, nil
 	}
-	if err := ctx.Err(); err != nil {
-		return nil, fmt.Errorf("read the history of key %s of KV bucket %s: %w", key, kv.Bucket(), err)
-	}
-	return nil, fmt.Errorf("read the history of key %s of KV bucket %s: the watch ended after %d revisions, before it had delivered them all", key, kv.Bucket(), len(entries))
+	return false, nil
 }
 
 // DrainWatcher reads watcher's updates until nats.go closes them, which it does once the
 // subscription a stop ended has delivered what it held: nats.go's delivery blocks holding the
 // watcher's lock on a full 256-entry buffer, so a watcher stopped and left unread parks its
-// subscription's goroutine for good. ReadHistory, kvwatch's scans and the watchers kvwatch stops
-// all read theirs through it.
+// subscription's goroutine for good. firstDelivery (the reads of ReadHistory and HeldEntries),
+// kvwatch's scans and the watchers kvwatch stops all read theirs through it.
 func DrainWatcher(watcher jetstream.KeyWatcher) {
 	for range watcher.Updates() {
 	}
