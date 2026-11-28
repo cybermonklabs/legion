@@ -32,8 +32,7 @@ func TestAUnionCutOfOneDeployRepositoryIsFoldedOnceForBothCuts(t *testing.T) {
 	twin := figureGroupKey{eval: entry.Definition.EvalID, figureCut: figureCut{repo: "", deployRepo: "acme/deploy"}}
 	key := foldKeyOf(entry)
 	groups := map[figureGroupKey]*figureGroup{union: newFigureGroup(entry, key, rows()), twin: newFigureGroup(entry, key, rows())}
-	reader := &groupReader{scope: figureScope{project: "EVAL"}, deployRepos: &DeployRepos{sources: []string{"acme/deploy"}}}
-	reader.twinUnionCuts(groups)
+	twinUnionCuts([]string{"acme/deploy"}, groups)
 	if groups[union] != groups[twin] || groups[twin].twin == nil {
 		t.Fatalf("the union cut of a project that records one deploy repository does not share that repository's group")
 	}

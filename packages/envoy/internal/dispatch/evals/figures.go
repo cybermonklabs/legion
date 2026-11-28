@@ -219,15 +219,14 @@ func jobRowsOf(alias string) string {
 // jobs reads their day rows instead (StoredJobsIn). It is a series of a day's stamp too
 // (stampedRow), with no moment and no count, wherever the day's figures fold its eval's job rows,
 // so a build that folds no job reads every such day as moved, and folds it again (movedFigureDays).
-// Its one statistic, rowsPrint, is the print of the range's listed rows (figureGroup.rangePrints).
 const jobsFolded = "jobs folded"
 
 // The statistics of one job's entry in a range's figures (jobFigures): its cell over the range
 // (measures.JobCells: its timed results, their median and p90, each outcome's count, and the share
 // of its decided results that succeeded) and the newest day of its rows, in Unix seconds, which
-// its items row is measured at; and the print of the job's rows over the range (rowsPrint), which
-// a fold reads, as it reads the listed rows' print the jobsFolded entry holds, to find the jobs
-// whose rows moved since the range was folded (readJobsAlonePlan).
+// its items row is measured at; and the print of the job's rows over the range (partPrint), which
+// the next fold of the range reads to keep the entry of each job whose rows stand
+// (figureGroup.jobEntries).
 const (
 	jobN           = "n"
 	jobMedian      = "median"
@@ -237,7 +236,7 @@ const (
 	jobCancelled   = "cancelled"
 	jobSuccessRate = "success_rate"
 	jobNewest      = "newest"
-	rowsPrint      = "rows"
+	jobRows        = "rows"
 )
 
 // rangeFiguresMost is the most bytes a range row's figures take with its jobs' cells
@@ -245,27 +244,90 @@ const (
 // its statement sends within statementBytes (rangeUpserts).
 const rangeFiguresMost = statementBytes - figureRowReserve
 
-// rowPrint is one day row's part of a print of rows (printValue): the FNV-1a hash of what a day's
-// stamp reads of it (stampedRow: its series, its updated_at to the microsecond Postgres keeps and
-// its via_repository as the project reads it) and its day. A print of rows is the sum of their
-// prints, which no order of the rows moves: a range's print of its listed rows, and of each job's
-// rows, is the sum over those rows of the range's days (figureGroup.rangePrints, printRuns).
-// Every write that moves a row's value moves its updated_at (rowsStamp), so a print moves exactly
-// when the rows it prints do.
-func rowPrint(series string, day, updatedAt time.Time, via int) uint64 {
-	hash := fnv.New64a()
-	var word [binary.MaxVarintLen64]byte
-	hash.Write(word[:binary.PutUvarint(word[:], uint64(len(series)))])
-	hash.Write([]byte(series))
-	hash.Write(binary.LittleEndian.AppendUint64(word[:0], uint64(day.Unix())))
-	hash.Write(binary.LittleEndian.AppendUint64(word[:0], uint64(updatedAt.UnixMicro())))
-	hash.Write(word[:binary.PutUvarint(word[:], uint64(via))])
-	return hash.Sum64()
+// printHash is an FNV-1a hash a print of a day row's values is written into (partPrint).
+type printHash uint64
+
+const (
+	printOffset printHash = 14695981039346656037
+	printPrime  printHash = 1099511628211
+)
+
+// word writes the 8 bytes of x, the low byte first.
+func (h *printHash) word(x uint64) {
+	for range 8 {
+		*h ^= printHash(byte(x))
+		*h *= printPrime
+		x >>= 8
+	}
 }
 
-// windowRowPrint is row's print (rowPrint).
-func windowRowPrint(row *WindowRow) uint64 {
-	return rowPrint(row.Part.Series, row.Part.Day, row.UpdatedAt, row.Part.ViaRepository)
+// text writes the length of s and its bytes.
+func (h *printHash) text(s string) {
+	h.word(uint64(len(s)))
+	for index := range len(s) {
+		*h ^= printHash(s[index])
+		*h *= printPrime
+	}
+}
+
+// float writes whether v is set and its 64 bits.
+func (h *printHash) float(v *float64) {
+	if v == nil {
+		h.word(0)
+		return
+	}
+	h.word(1)
+	h.word(math.Float64bits(*v))
+}
+
+// moment writes whether at is set and its Unix microseconds.
+func (h *printHash) moment(at *time.Time) {
+	if at == nil {
+		h.word(0)
+		return
+	}
+	h.word(1)
+	h.word(uint64(at.UnixMicro()))
+}
+
+// partPrint is one day row's part of a print of rows (printValue): a hash of every value of part
+// (its series, day, count, sums, last value and reading, via-repository count), of its counts and
+// of its samples, each of those two as a set: the sum of a hash of each entry, which no order of
+// them moves, since the folds sort some series' samples in place and keep others in the order they
+// were stored (sortedParts), and a map has none. A print of rows is the sum of their prints, which
+// no order of the rows moves either. It reads the row's values alone, never its updated_at, its key
+// or its repository, so two databases that hold the same rows, or a repository's rows under a new
+// name, print alike, as they fold alike; and two rows that fold otherwise print otherwise but for a
+// collision of 52 bits (printValue).
+func partPrint(part *measures.DayPart) uint64 {
+	h := printOffset
+	h.text(part.Series)
+	h.word(uint64(part.Day.Unix()))
+	h.word(uint64(part.N))
+	for _, value := range []*float64{part.Sum, part.Num, part.Den, part.Max, part.LastValue} {
+		h.float(value)
+	}
+	h.moment(part.LastAt)
+	h.moment(part.LastRecordedAt)
+	h.text(part.LastReading)
+	h.word(uint64(part.ViaRepository))
+	var counts, samples printHash
+	for name, count := range part.Counts {
+		one := printOffset
+		one.text(name)
+		one.word(math.Float64bits(count))
+		counts += one
+	}
+	for _, sample := range part.Samples {
+		one := printOffset
+		one.word(math.Float64bits(sample))
+		samples += one
+	}
+	h.word(uint64(len(part.Counts)))
+	h.word(uint64(counts))
+	h.word(uint64(len(part.Samples)))
+	h.word(uint64(samples))
+	return uint64(h)
 }
 
 // printValue is a print of rows as a figures column holds it: its 52 high bits, a whole number a
@@ -277,7 +339,7 @@ func printValue(sum uint64) *float64 {
 // jobFigures is the entry of each job of parts, one range's job rows' parts in the folds' order
 // (figureGroup.jobParts), by its job series' name: its cell over them (measures.JobCells, the fold
 // the slowest-jobs list folds the day rows of a range with), the newest day of its rows, and the
-// print of its rows, prints, by series (rowsPrint).
+// print of its rows over the range, of prints by series (partPrint).
 func jobFigures(parts []measures.DayPart, prints map[string]uint64) map[string]Statistics {
 	newest := map[string]time.Time{}
 	for _, part := range parts {
@@ -292,32 +354,22 @@ func jobFigures(parts []measures.DayPart, prints map[string]uint64) map[string]S
 		figures[series] = Statistics{
 			jobN: new(float64(job.Cell.N)), jobMedian: job.Cell.MedianMinutes, jobP90: job.Cell.P90Minutes,
 			jobSuccess: new(float64(job.Cell.Success)), jobFailure: new(float64(job.Cell.Failure)), jobCancelled: new(float64(job.Cell.Cancelled)),
-			jobSuccessRate: job.Cell.SuccessRate, jobNewest: new(float64(newest[series].Unix())), rowsPrint: printValue(prints[series]),
+			jobSuccessRate: job.Cell.SuccessRate, jobNewest: new(float64(newest[series].Unix())), jobRows: printValue(prints[series]),
 		}
 	}
 	return figures
 }
 
 // withJobFigures is folded, a range's listed series' statistics, and via encoded (encodeFigures)
-// with the entry of each job of parts, the range's job parts, each with the print of its rows over
-// the range of prints (jobFigures), and jobsFolded beside them holding listedPrint, the print of
-// the range's listed rows (withJobs).
-func withJobFigures(folded map[string]Statistics, via map[string]int, parts []measures.DayPart, listedPrint uint64, prints map[string]uint64) []byte {
-	return withJobs(folded, via, jobFigures(parts, prints), listedPrint)
-}
-
-// withJobs is folded, a range's listed series' statistics, and via encoded (encodeFigures) with
-// jobs, the entry of each job of the range (jobFigures), and jobsFolded holding listedPrint, the
-// print of the range's listed rows, beside them, where that row takes at most rangeFiguresMost
-// bytes, and without any where it would take more: no route bounds how many jobs a repository's
-// checks run, and a row past the bound would be a statement past statementBytes, so a range of
-// that many jobs leaves their read to the day rows. The fold of a whole range and the fold of the
-// jobs whose rows moved (readJobsAlonePlan) both encode through it, so the two store one row.
-func withJobs(folded map[string]Statistics, via map[string]int, jobs map[string]Statistics, listedPrint uint64) []byte {
+// with jobs, the entry of each job of the range (jobFigures), and jobsFolded beside them, where
+// that row takes at most rangeFiguresMost bytes, and without any where it would take more: no
+// route bounds how many jobs a repository's checks run, and a row past the bound would be a
+// statement past statementBytes, so a range of that many jobs leaves their read to the day rows.
+func withJobFigures(folded map[string]Statistics, via map[string]int, jobs map[string]Statistics) []byte {
 	for series, stats := range jobs {
 		folded[series] = stats
 	}
-	folded[jobsFolded] = Statistics{rowsPrint: printValue(listedPrint)}
+	folded[jobsFolded] = nil
 	if encoded := encodeFigures(folded, via); len(encoded) <= rangeFiguresMost {
 		return encoded
 	}
@@ -555,21 +607,21 @@ func rowsStamp(rows []stampedRow) int64 {
 // every fold of the group reads, as SeriesValuesOf folds them. jobs is, of an eval whose ranges
 // fold its jobs (foldsJobs), its job rows of the cut and deploy repository, in the same order, and
 // jobParts their parts, which each range folds into its jobs' cells (jobFigures) and each day's
-// stamp stamps beside its listed rows; none of any other eval. rowPrints and jobPrints are, of such
-// an eval, each listed row's print and each job row's (rowPrint), in the order of rows and jobs,
-// which each range sums into the prints its figures hold (rangePrints).
+// stamp stamps beside its listed rows, and jobPrints each job row's print (partPrint); none of any
+// other eval. twin is the folds the group shares with a second cut whose rows are its own
+// (twinUnionCuts), nil where it folds for one cut alone; and cells, where it is not nil, counts the
+// jobs' cells its ranges fold (figureTimes).
 type figureGroup struct {
-	entry                Entry
-	listed, headline     []Series
-	key                  int64
-	rows                 []WindowRow
-	parts                []measures.DayPart
-	jobs                 []WindowRow
-	jobParts             []measures.DayPart
-	rowPrints, jobPrints []uint64
-	// twin is the folds g shares with a second cut whose rows are g's (twinUnionCuts), nil where it
-	// folds for one cut alone.
-	twin *twinFolds
+	entry            Entry
+	listed, headline []Series
+	key              int64
+	rows             []WindowRow
+	parts            []measures.DayPart
+	jobs             []WindowRow
+	jobParts         []measures.DayPart
+	jobPrints        []uint64
+	twin             *twinFolds
+	cells            *atomic.Int64
 }
 
 // newFigureGroup is the group of rows, one eval's listed rows of one cut and deploy repository as
@@ -603,13 +655,10 @@ func newFigureGroup(entry Entry, key int64, rows []WindowRow) *figureGroup {
 	parts := sortedParts(rows)
 	group.parts = withZeros(parts, cutZeros(entry.Definition, rows))
 	group.jobParts = sortedParts(jobs)
-	if foldsJobs(entry.Definition) {
-		group.rowPrints, group.jobPrints = make([]uint64, len(rows)), make([]uint64, len(jobs))
-		for index := range rows {
-			group.rowPrints[index] = windowRowPrint(&rows[index])
-		}
-		for index := range jobs {
-			group.jobPrints[index] = windowRowPrint(&jobs[index])
+	if len(jobs) > 0 {
+		group.jobPrints = make([]uint64, len(jobs))
+		for index := range group.jobParts {
+			group.jobPrints[index] = partPrint(&group.jobParts[index])
 		}
 	}
 	return group
@@ -670,6 +719,12 @@ func rangeOf(n int, end time.Time) Range {
 // row of the group, where it holds no job row either (a job series is held only beside its eval's
 // listed series, heldDays), so its jobs read as none (StoredJobsIn).
 func (g *figureGroup) rangeFigure(n int, end time.Time) ([]byte, time.Time, bool) {
+	return g.rangeFigureOver(n, end, nil)
+}
+
+// rangeFigureOver is rangeFigure, the entry of each job whose print stored, the figures of the
+// stored row of the range, holds of its rows now taken from it (jobEntries).
+func (g *figureGroup) rangeFigureOver(n int, end time.Time, stored []byte) ([]byte, time.Time, bool) {
 	r := rangeOf(n, end)
 	first, last := g.span(r.From, r.To)
 	if first == last {
@@ -687,24 +742,62 @@ func (g *figureGroup) rangeFigure(n int, end time.Time) ([]byte, time.Time, bool
 	}
 	if foldsJobs(g.entry.Definition) {
 		jobsFrom, jobsTo := daysSpan(g.jobs, r.From, r.To)
-		listedPrint, prints := g.rangePrints(first, last, jobsFrom, jobsTo)
-		return withJobFigures(folded, via, g.jobParts[jobsFrom:jobsTo], listedPrint, prints), oldest, true
+		return withJobFigures(folded, via, g.jobEntries(jobsFrom, jobsTo, stored)), oldest, true
 	}
 	return encodeFigures(folded, via), oldest, true
 }
 
-// rangePrints is the print of the group's listed rows from first to last, and of the rows of each
-// job among its job rows from jobsFrom to jobsTo, by series: the rows of one range (rowPrint).
-func (g *figureGroup) rangePrints(first, last, jobsFrom, jobsTo int) (uint64, map[string]uint64) {
-	var listed uint64
-	for _, one := range g.rowPrints[first:last] {
-		listed += one
-	}
+// jobEntries is the entry of each job of the group's job rows from from to to, one range's
+// (jobFigures), each with the print of its rows over the range: of each job whose print stored,
+// the figures of the stored row of the range, holds, that row's entry, which jobFigures wrote of
+// rows that print alike and so fold alike (partPrint); of every other job its cell folded from its
+// rows. A write of one job's row of one day so folds the cell of that job alone in each range that
+// holds the day, where it folded the cell of every job of each such range: 496 ranges of 4 cuts,
+// 4.0 to 4.4 s a pass on a pod's two CPUs on a seed at a quarter of INFRA's rate, for one job of
+// one day (dispatch://INFRA-2918, T33).
+func (g *figureGroup) jobEntries(from, to int, stored []byte) map[string]Statistics {
 	prints := map[string]uint64{}
-	for index := jobsFrom; index < jobsTo; index++ {
+	for index := from; index < to; index++ {
 		prints[g.jobs[index].Part.Series] += g.jobPrints[index]
 	}
-	return listed, prints
+	kept := storedJobs(stored, prints)
+	parts := g.jobParts[from:to]
+	if len(kept) > 0 {
+		var moved []measures.DayPart
+		for index := range parts {
+			if _, held := kept[parts[index].Series]; !held {
+				moved = append(moved, parts[index])
+			}
+		}
+		parts = moved
+	}
+	entries := jobFigures(parts, prints)
+	if g.cells != nil {
+		g.cells.Add(int64(len(entries)))
+	}
+	maps.Copy(entries, kept)
+	return entries
+}
+
+// storedJobs is the entry of each job stored, the figures of a stored range row, holds whose print
+// of its rows (jobRows) is the one prints, by series, holds of them now; none where stored is nil
+// or does not decode.
+func storedJobs(stored []byte, prints map[string]uint64) map[string]Statistics {
+	if stored == nil {
+		return nil
+	}
+	figures, _, err := decodeFigures(stored)
+	if err != nil {
+		return nil
+	}
+	kept := map[string]Statistics{}
+	for series, stats := range figures {
+		sum, held := prints[series]
+		if held && stats != nil && stats[jobRows] != nil && *stats[jobRows] == *printValue(sum) {
+			kept[series] = stats
+		}
+	}
+	return kept
 }
 
 // dayFigure is the stored day row of day: the figures of each headline series that holds a part
@@ -1132,17 +1225,39 @@ func movedFigureDays(ctx context.Context, q delivery.Querier, scope figureScope,
 	}
 	type storedDay struct{ key, stamp int64 }
 	stamped, stored := map[dayKey][]stampedRow{}, map[dayKey]storedDay{}
-	add := func(group figureGroupKey, day time.Time, row stampedRow) {
-		at := dayKey{group: group, day: day}
-		stamped[at] = append(stamped[at], row)
-	}
 	var key dayKey
+	var row stampedRow
 	var day storedDay
-	for chunk := range statementChunks(named, paramBytes(4, scope.project), (*evalSpan).bytes) {
-		if err := readStamps(ctx, q, scope, entries, deployRepos, chunk, "d.listed", add); err != nil {
+	size := func(span *evalSpan) int { return 4*4 + len(span.eval) + len(span.writer) + 2*8 }
+	readStamps := func(chunk []evalSpan, rowsOf string) ([]string, []time.Time, []time.Time, error) {
+		evalIDs, writers := make([]string, len(chunk)), make([]string, len(chunk))
+		firsts, lasts := make([]time.Time, len(chunk)), make([]time.Time, len(chunk))
+		for index, span := range chunk {
+			evalIDs[index], writers[index], firsts[index], lasts[index] = span.eval, span.writer, span.first, span.last
+		}
+		rows, err := q.Query(ctx, stampsQuery(rowsOf), scope.project, evalIDs, writers, firsts, lasts)
+		if err != nil {
+			return nil, nil, nil, fmt.Errorf("read the stamps of %s's day rows: %w", scope.project, err)
+		}
+		if _, err := pgx.ForEachRow(rows, []any{&key.group.eval, &key.group.deployRepo, &key.group.repo, &key.day, &row.series, &row.updatedAt, &row.via}, func() error {
+			key.day = key.day.UTC()
+			stamped[key] = append(stamped[key], row)
+			if deployRepos.hasRepo(scope.project, key.group.deployRepo) && KeyedByDeployRepo(entries[key.group.eval].Definition) {
+				union := key
+				union.group.deployRepo = unionDeployRepo
+				stamped[union] = append(stamped[union], row)
+			}
+			return nil
+		}); err != nil {
+			return nil, nil, nil, fmt.Errorf("read the stamps of %s's day rows: %w", scope.project, err)
+		}
+		return evalIDs, firsts, lasts, nil
+	}
+	for chunk := range statementChunks(named, paramBytes(4, scope.project), size) {
+		evalIDs, firsts, lasts, err := readStamps(chunk, "d.listed")
+		if err != nil {
 			return nil, err
 		}
-		evalIDs, _, firsts, lasts := spanColumns(chunk)
 		rows, err := q.Query(ctx, `
 			select f.eval_id, f.deploy_repo, f.repo, f.day, f.fold_key, f.rows_stamp
 			from unnest($2::text[], $3::date[], $4::date[]) as given(eval_id, first_day, last_day)
@@ -1164,8 +1279,8 @@ func movedFigureDays(ctx context.Context, q delivery.Querier, scope figureScope,
 			return nil, fmt.Errorf("read the stored day figures of %s: %w", scope.project, err)
 		}
 	}
-	for chunk := range statementChunks(jobSpans, paramBytes(4, scope.project), (*evalSpan).bytes) {
-		if err := readStamps(ctx, q, scope, entries, deployRepos, chunk, jobRowsOf("d"), add); err != nil {
+	for chunk := range statementChunks(jobSpans, paramBytes(4, scope.project), size) {
+		if _, _, _, err := readStamps(chunk, jobRowsOf("d")); err != nil {
 			return nil, err
 		}
 	}
@@ -1192,7 +1307,7 @@ func movedFigureDays(ctx context.Context, q delivery.Querier, scope figureScope,
 	return moved, nil
 }
 
-// stampsQuery is the read of the stamps of the day rows rows names (`d.listed`, or
+// stampsQuery is movedFigureDays' read of the stamps of the day rows rows names (`d.listed`, or
 // jobRowsOf), each span's rows of every cut and deploy repository: for each key the project $1
 // reads (eval_project_owners) and each span, of the eval of the same slug under that key, of the
 // span's writer and days, one range of the index of those rows (eval_days_stamps over the listed
@@ -1212,54 +1327,6 @@ func stampsQuery(rows string) string {
 			cross join lateral (select ` + cutOf("d", "$1") + ` as repo) cut
 			where o.project_key = $1 and cut.repo is not null
 		`
-}
-
-// bytes is the most bytes span adds to a statement of the stamps' reads (stampsQuery): its eval
-// id, its writer and its two days, each array element with its length.
-func (span *evalSpan) bytes() int {
-	return 4*4 + len(span.eval) + len(span.writer) + 2*8
-}
-
-// spanColumns is spans as the arrays the stamps' reads take them in (stampsQuery): their eval ids,
-// writers and first and last days, pairwise.
-func spanColumns(spans []evalSpan) (evalIDs, writers []string, firsts, lasts []time.Time) {
-	evalIDs, writers = make([]string, len(spans)), make([]string, len(spans))
-	firsts, lasts = make([]time.Time, len(spans)), make([]time.Time, len(spans))
-	for index, span := range spans {
-		evalIDs[index], writers[index], firsts[index], lasts[index] = span.eval, span.writer, span.first, span.last
-	}
-	return evalIDs, writers, firsts, lasts
-}
-
-// readStamps reads, in q, the stamp (stampedRow) of each day row rowsOf names (`d.listed`, or
-// jobRowsOf) of the days of spans, one statement's spans (stampsQuery), and calls each with the cut
-// of its eval that folds it, its day and its stamp, and once more with the project's union cut
-// (`deploy_repo` `*`, unionDeployRepo) for a row of an eval keyed by the deploy repository
-// (KeyedByDeployRepo) whose deploy repository is one deployRepos holds for the project: the stamps
-// movedFigureDays tests and the prints readJobsAlonePlan sums (rowPrint).
-func readStamps(ctx context.Context, q delivery.Querier, scope figureScope, entries map[string]Entry, deployRepos *DeployRepos, spans []evalSpan, rowsOf string,
-	each func(group figureGroupKey, day time.Time, row stampedRow)) error {
-	evalIDs, writers, firsts, lasts := spanColumns(spans)
-	rows, err := q.Query(ctx, stampsQuery(rowsOf), scope.project, evalIDs, writers, firsts, lasts)
-	if err != nil {
-		return fmt.Errorf("read the stamps of %s's day rows: %w", scope.project, err)
-	}
-	var group figureGroupKey
-	var day time.Time
-	var row stampedRow
-	if _, err := pgx.ForEachRow(rows, []any{&group.eval, &group.deployRepo, &group.repo, &day, &row.series, &row.updatedAt, &row.via}, func() error {
-		day = day.UTC()
-		each(group, day, row)
-		if deployRepos.hasRepo(scope.project, group.deployRepo) && KeyedByDeployRepo(entries[group.eval].Definition) {
-			union := group
-			union.deployRepo = unionDeployRepo
-			each(union, day, row)
-		}
-		return nil
-	}); err != nil {
-		return fmt.Errorf("read the stamps of %s's day rows: %w", scope.project, err)
-	}
-	return nil
 }
 
 // spannedEvals is every eval id one of spans names, in byte order.
@@ -1376,12 +1443,14 @@ type figurePlan struct {
 }
 
 // rangeTarget is one range of group's rows to fold and, once folded (figurePlan.fold), its row,
-// held false where the range holds no row of the group; dayTarget is one day's. A target with no
-// group was folded when it was planned (readJobsAlonePlan).
+// held false where the range holds no row of the group; stored is, of an eval whose ranges fold its
+// jobs, the figures of the range's stored row, whose entries of the jobs whose rows stand the fold
+// keeps (figureGroup.jobEntries), nil for none. dayTarget is one day's.
 type rangeTarget struct {
 	rangeFigureRow
-	group *figureGroup
-	held  bool
+	group  *figureGroup
+	held   bool
+	stored []byte
 }
 
 type dayTarget struct {
@@ -1391,348 +1460,64 @@ type dayTarget struct {
 }
 
 // readFigurePlan reads, in q, what a write of the stored figures of each day moved names (by eval
-// and cut) folds, with every range whose span holds one, up to scope.through: of each cut of an
-// eval whose ranges fold its jobs, where every such range folded the listed rows the cut holds
-// now, the cells of the jobs whose rows moved (readJobsAlonePlan); of every other, one read of the
-// moved evals' rows of every cut over every day those ranges span (readFoldGroups), and each range
-// and day to fold once, however many moved days it holds (add).
+// and cut) folds, with every range whose span holds one, up to scope.through: one read of the
+// moved evals' rows of every cut over every day those ranges span (readFoldGroups), each range and
+// day to fold once, however many moved days it holds (add), and the stored row of each range of an
+// eval whose ranges fold its jobs, under its fold key (readStoredJobRanges).
 func readFigurePlan(ctx context.Context, q delivery.Querier, scope figureScope, entries map[string]Entry, moved map[figureGroupKey]map[time.Time]bool) (figurePlan, error) {
-	plan, rest, err := readJobsAlonePlan(ctx, q, scope, entries, moved)
+	var plan figurePlan
+	groups, err := readFoldGroups(ctx, q, scope, entries, movedSpans(moved))
 	if err != nil {
 		return figurePlan{}, err
 	}
-	groups, err := readFoldGroups(ctx, q, scope, entries, movedSpans(rest))
-	if err != nil {
-		return figurePlan{}, err
-	}
-	for key, days := range rest {
+	for key, days := range moved {
 		plan.add(groups[key], key, slices.SortedFunc(maps.Keys(days), time.Time.Compare), scope.through)
+	}
+	if err := plan.readStoredJobRanges(ctx, q, scope.project); err != nil {
+		return figurePlan{}, err
 	}
 	plan.sortByKey()
 	return plan, nil
 }
 
-// readJobsAlonePlan plans, of moved (by eval and cut, the days whose rows moved: movedFigureDays),
-// the stored rows of each cut of an eval whose ranges fold its jobs (foldsJobs) that a fold of the
-// jobs whose rows moved answers, and answers the rest of moved, for a fold of their rows
-// (readFoldGroups). A pr-ci job's write moves one job's rows of one day, and the whole fold of the
-// cut folded every job's cell of every range that holds the day again from every job row of the
-// ranges' days: 496 ranges of 4 cuts and 23,496 job rows read for one job of one day, 4.0 to 4.4 s
-// a pass on a pod's two CPUs on a seed at a quarter of INFRA's rate (dispatch://INFRA-2918, T33),
-// where the pass took 30 to 38 ms before the ranges folded the jobs.
-//
-// Each range's figures hold the print of the listed rows they folded and of each job's rows
-// (rowPrint, withJobs), so a cut's every range that holds a moved day says itself which of its
-// rows moved since it was folded, read against the prints of the rows that stand (readStamps, the
-// rows' stamps over the ranges' days, no sample of them): where each one's stored row, under the
-// eval's fold key, folded the listed rows that stand, its listed series' statistics, their
-// via-repository counts and its oldest updated_at are those it holds, and so is the cell of each
-// job whose print stands. Of such a cut it reads the rows of the jobs whose print moved in any of
-// its ranges alone (groupReader.readJobs), each with its samples, folds each such job's cell over
-// each range again with the prints of the rows that stand, takes every other entry from the stored
-// row (decodeFigures), whose 64 bits of each figure encodeFigures writes back, and encodes them as
-// the fold of the whole range does (withJobs), so the row is the one that fold writes, byte for
-// byte; and it folds each moved day's row from the cut's listed rows of the moved days and the
-// stamps of their job rows (dayFigure). A cut one of whose ranges holds no stored row, one folded
-// under another fold key, one whose figures hold no print (a build that printed none, or jobs past
-// rangeFiguresMost), or one whose listed rows moved is folded whole.
-func readJobsAlonePlan(ctx context.Context, q delivery.Querier, scope figureScope, entries map[string]Entry, moved map[figureGroupKey]map[time.Time]bool) (figurePlan, map[figureGroupKey]map[time.Time]bool, error) {
-	var plan figurePlan
-	rest := map[figureGroupKey]map[time.Time]bool{}
-	candidates := map[figureGroupKey][]time.Time{}
-	movedOf := map[string]daySpan{}
-	for key, days := range moved {
-		if entry, held := entries[key.eval]; !held || !foldsJobs(entry.Definition) {
-			rest[key] = days
-			continue
-		}
-		candidates[key] = slices.SortedFunc(maps.Keys(days), time.Time.Compare)
-		for day := range days {
-			movedOf[key.eval] = movedOf[key.eval].widen(day)
-		}
-	}
-	if len(candidates) == 0 {
-		return plan, rest, nil
-	}
-	// The rows of every range that holds a moved day (rangesSpanOf), and of the moved days.
-	var spans, days []foldSpan
-	var stamps []evalSpan
-	for _, evalID := range slices.Sorted(maps.Keys(movedOf)) {
-		entry, span := entries[evalID], movedOf[evalID]
-		one, held := rangesSpanOf(entry, span, scope.through)
-		if !held {
-			continue
-		}
-		spans, days = append(spans, one), append(days, foldSpan{entry: entry, first: span.first, last: span.last})
-		stamps = append(stamps, evalSpan{eval: evalID, writer: entry.Definition.writer(), daySpan: daySpan{first: one.first, last: one.last}})
-	}
-	reader, err := newGroupReader(ctx, q, scope, entries, spans)
-	if err != nil {
-		return figurePlan{}, nil, err
-	}
-	listed, jobs := map[figureGroupKey]*printRuns{}, map[figureGroupKey]map[string]*printRuns{}
-	jobStamps := map[figureGroupKey][]WindowRow{}
-	for chunk := range statementChunks(stamps, paramBytes(4, scope.project), (*evalSpan).bytes) {
-		if err := readStamps(ctx, q, scope, entries, reader.deployRepos, chunk, "d.listed", func(group figureGroupKey, day time.Time, row stampedRow) {
-			if listed[group] == nil {
-				listed[group] = &printRuns{}
-			}
-			listed[group].add(day, rowPrint(row.series, day, row.updatedAt, row.via))
-		}); err != nil {
-			return figurePlan{}, nil, err
-		}
-		if err := readStamps(ctx, q, scope, entries, reader.deployRepos, chunk, jobRowsOf("d"), func(group figureGroupKey, day time.Time, row stampedRow) {
-			if jobs[group] == nil {
-				jobs[group] = map[string]*printRuns{}
-			}
-			if jobs[group][row.series] == nil {
-				jobs[group][row.series] = &printRuns{}
-			}
-			jobs[group][row.series].add(day, rowPrint(row.series, day, row.updatedAt, row.via))
-			if _, held := slices.BinarySearchFunc(candidates[group], day, time.Time.Compare); held {
-				jobStamps[group] = append(jobStamps[group], WindowRow{Range: RangeWindow, EvalID: group.eval, UpdatedAt: row.updatedAt,
-					Part: measures.DayPart{Series: row.series, Day: day, ViaRepository: row.via}})
-			}
-		}); err != nil {
-			return figurePlan{}, nil, err
-		}
-	}
+// readStoredJobRanges reads, in q, the stored row of each of p's ranges of an eval whose ranges
+// fold its jobs (foldsJobs) that project holds under the fold key the range folds under, one probe
+// of eval_range_figures' primary key for each, in statements of at most statementBytes
+// (rangeDeletes' arrays), and sets it on the range (rangeTarget.stored).
+func (p *figurePlan) readStoredJobRanges(ctx context.Context, q delivery.Querier, project string) error {
+	targets := map[rangeFigureKey]*rangeTarget{}
 	var keys []rangeFigureKey
-	targets := map[figureGroupKey][]rangeFigureKey{}
-	for key, movedDays := range candidates {
-		rangesHolding(movedDays, scope.through, func(n int, end time.Time) {
-			target := rangeFigureKey{repo: key.repo, days: n, end: end, eval: key.eval, deployRepo: key.deployRepo}
-			targets[key], keys = append(targets[key], target), append(keys, target)
-		})
-	}
-	stored, err := readStoredRanges(ctx, q, scope.project, keys)
-	if err != nil {
-		return figurePlan{}, nil, err
-	}
-	folds := map[figureGroupKey][]jobsFold{}
-	moving := map[string]bool{}
-	for key, ranges := range targets {
-		ranged, ok := jobsFoldsOf(foldKeyOf(entries[key.eval]), ranges, stored, listed[key], jobs[key])
-		if !ok {
-			rest[key] = moved[key]
-			continue
-		}
-		folds[key] = ranged
-		for _, fold := range ranged {
-			for _, series := range fold.moved {
-				moving[series] = true
-			}
+	for index := range p.ranges {
+		if target := &p.ranges[index]; foldsJobs(target.group.entry.Definition) {
+			targets[target.rangeFigureKey] = target
+			keys = append(keys, target.rangeFigureKey)
 		}
 	}
-	for key := range candidates {
-		if _, held := targets[key]; !held {
-			rest[key] = moved[key]
-		}
-	}
-	if len(folds) == 0 {
-		return plan, rest, nil
-	}
-	if len(moving) > 0 {
-		if err := reader.readJobs(ctx, q, spans, slices.Sorted(maps.Keys(moving))); err != nil {
-			return figurePlan{}, nil, err
-		}
-	}
-	movedJobs := reader.groups()
-	daysReader, err := newGroupReader(ctx, q, scope, entries, days)
-	if err != nil {
-		return figurePlan{}, nil, err
-	}
-	if err := daysReader.readListed(ctx, q, days); err != nil {
-		return figurePlan{}, nil, err
-	}
-	for key, ranged := range folds {
-		entry := entries[key.eval]
-		foldKey := foldKeyOf(entry)
-		group := movedJobs[key]
-		for _, fold := range ranged {
-			r := rangeOf(fold.days, fold.end)
-			refolded := map[string]Statistics{}
-			if group != nil {
-				jobsFrom, jobsTo := daysSpan(group.jobs, r.From, r.To)
-				refolded = jobFigures(group.jobParts[jobsFrom:jobsTo], fold.prints)
-			}
-			for _, series := range fold.moved {
-				delete(fold.jobs, series)
-				if stats, held := refolded[series]; held {
-					fold.jobs[series] = stats
-				}
-			}
-			plan.ranges = append(plan.ranges, rangeTarget{held: true, rangeFigureRow: rangeFigureRow{rangeFigureKey: fold.rangeFigureKey, key: foldKey,
-				figures: withJobs(fold.listed, fold.via, fold.jobs, fold.listedPrint), oldest: fold.oldest}})
-		}
-		day := newFigureGroup(entry, foldKey, slices.Concat(daysReader.byGroup[key], jobStamps[key]))
-		for _, movedDay := range candidates[key] {
-			target := dayFigureKey{repo: key.repo, day: movedDay, eval: key.eval, deployRepo: key.deployRepo}
-			if figures, stamp, held := day.dayFigure(movedDay); held {
-				plan.days = append(plan.days, dayTarget{held: true, dayFigureRow: dayFigureRow{dayFigureKey: target, key: foldKey, figures: figures, stamp: stamp}})
-			} else {
-				plan.goneDays = append(plan.goneDays, target)
-			}
-		}
-	}
-	return plan, rest, nil
-}
-
-// jobsFold is one range a fold of the jobs whose rows moved folds (readJobsAlonePlan): the entries
-// of its stored row, its listed series' statistics apart from its jobs', their via-repository
-// counts and its oldest updated_at; the print of the listed rows that stand, the same as the row
-// holds, and of each job's rows that stand, by series; and the jobs whose print the row holds
-// otherwise, or which the row or the rows that stand alone hold, whose cells it folds again.
-type jobsFold struct {
-	rangeFigureKey
-	listed, jobs map[string]Statistics
-	via          map[string]int
-	oldest       time.Time
-	listedPrint  uint64
-	prints       map[string]uint64
-	moved        []string
-}
-
-// jobsFoldsOf is the fold of each of ranges of the jobs whose rows moved (jobsFold), read against
-// stored, the stored rows of ranges by key, and the prints of the cut's listed rows and of each of
-// its job's rows, by day; false where one of ranges holds no stored row, a row folded under
-// another fold key than foldKey, one that does not decode or holds no print of its rows, or one
-// whose listed rows moved since it was folded: the whole fold of the cut folds those.
-func jobsFoldsOf(foldKey int64, ranges []rangeFigureKey, stored map[rangeFigureKey]storedRange, listed *printRuns, jobs map[string]*printRuns) ([]jobsFold, bool) {
-	folds := make([]jobsFold, 0, len(ranges))
-	for _, target := range ranges {
-		r := rangeOf(target.days, target.end)
-		row, found := stored[target]
-		if !found || row.key != foldKey || listed == nil {
-			return nil, false
-		}
-		rows, listedPrint := listed.of(r)
-		figures, via, err := decodeFigures(row.figures)
-		if err != nil || rows == 0 {
-			return nil, false
-		}
-		marker := figures[jobsFolded]
-		if marker == nil || marker[rowsPrint] == nil || *marker[rowsPrint] != *printValue(listedPrint) {
-			return nil, false
-		}
-		delete(figures, jobsFolded)
-		fold := jobsFold{rangeFigureKey: target, listed: figures, jobs: map[string]Statistics{}, via: via, oldest: row.oldest,
-			listedPrint: listedPrint, prints: map[string]uint64{}}
-		for series, runs := range jobs {
-			if rows, sum := runs.of(r); rows > 0 {
-				fold.prints[series] = sum
-			}
-		}
-		for series, stats := range figures {
-			if !strings.HasPrefix(series, measures.JobSeriesPrefix) {
-				continue
-			}
-			if stats == nil || stats[rowsPrint] == nil {
-				return nil, false
-			}
-			delete(fold.listed, series)
-			fold.jobs[series] = stats
-			if sum, held := fold.prints[series]; !held || *stats[rowsPrint] != *printValue(sum) {
-				fold.moved = append(fold.moved, series)
-			}
-		}
-		for series := range fold.prints {
-			if _, held := fold.jobs[series]; !held {
-				fold.moved = append(fold.moved, series)
-			}
-		}
-		slices.Sort(fold.moved)
-		folds = append(folds, fold)
-	}
-	return folds, true
-}
-
-// printRuns is the prints of one cut's rows of one series, or of its listed rows (rowPrint): each
-// day's added up (add), then, once of reads it, in day order with the running count and sum of
-// the rows through each day, so a range's are the difference of two of them.
-type printRuns struct {
-	byDay  map[time.Time]dayPrints
-	days   []time.Time
-	counts []int
-	sums   []uint64
-}
-
-// dayPrints is one day's rows and the sum of their prints.
-type dayPrints struct {
-	rows int
-	sum  uint64
-}
-
-// add adds the print of one row of day (rowPrint).
-func (p *printRuns) add(day time.Time, one uint64) {
-	if p.byDay == nil {
-		p.byDay = map[time.Time]dayPrints{}
-	}
-	held := p.byDay[day]
-	p.byDay[day] = dayPrints{rows: held.rows + 1, sum: held.sum + one}
-	p.days = nil
-}
-
-// of is how many rows of the days of r p holds, and the sum of their prints.
-func (p *printRuns) of(r Range) (int, uint64) {
-	if p.days == nil {
-		p.days = slices.SortedFunc(maps.Keys(p.byDay), time.Time.Compare)
-		p.counts, p.sums = make([]int, len(p.days)+1), make([]uint64, len(p.days)+1)
-		for index, day := range p.days {
-			p.counts[index+1], p.sums[index+1] = p.counts[index]+p.byDay[day].rows, p.sums[index]+p.byDay[day].sum
-		}
-	}
-	from := sort.Search(len(p.days), func(k int) bool { return !p.days[k].Before(r.From) })
-	to := sort.Search(len(p.days), func(k int) bool { return !p.days[k].Before(r.To) })
-	return p.counts[to] - p.counts[from], p.sums[to] - p.sums[from]
-}
-
-// readStoredRanges reads, in q, the stored range row of each of keys project holds, by key: one
-// probe of eval_range_figures' primary key for each, in statements of at most statementBytes
-// (rangeDeletes' arrays).
-func readStoredRanges(ctx context.Context, q delivery.Querier, project string, keys []rangeFigureKey) (map[rangeFigureKey]storedRange, error) {
-	stored := make(map[rangeFigureKey]storedRange, len(keys))
 	for args := range rangeDeletes(project, keys) {
 		rows, err := q.Query(ctx, `
-			select f.repo, f.days, f.end_day, f.eval_id, f.deploy_repo, f.fold_key, f.figures, f.oldest_updated_at
+			select f.repo, f.days, f.end_day, f.eval_id, f.deploy_repo, f.fold_key, f.figures
 			from unnest($2::text[], $3::int[], $4::date[], $5::text[], $6::text[]) as given(repo, days, end_day, eval_id, deploy_repo)
 			join eval_range_figures f on f.project_key = $1 and f.repo = given.repo and f.days = given.days and f.end_day = given.end_day
 				and f.eval_id = given.eval_id and f.deploy_repo = given.deploy_repo
 		`, args...)
 		if err != nil {
-			return nil, fmt.Errorf("read the stored range figures of %s: %w", project, err)
+			return fmt.Errorf("read the stored range figures of %s: %w", project, err)
 		}
 		var key rangeFigureKey
-		var row storedRange
-		if _, err := pgx.ForEachRow(rows, []any{&key.repo, &key.days, &key.end, &key.eval, &key.deployRepo, &row.key, &row.figures, &row.oldest}, func() error {
+		var foldKey int64
+		var figures []byte
+		if _, err := pgx.ForEachRow(rows, []any{&key.repo, &key.days, &key.end, &key.eval, &key.deployRepo, &foldKey, &figures}, func() error {
 			key.end = key.end.UTC()
-			stored[key] = row
-			row = storedRange{}
+			if target := targets[key]; target != nil && target.key == foldKey {
+				target.stored = figures
+			}
+			figures = nil
 			return nil
 		}); err != nil {
-			return nil, fmt.Errorf("read the stored range figures of %s: %w", project, err)
+			return fmt.Errorf("read the stored range figures of %s: %w", project, err)
 		}
 	}
-	return stored, nil
-}
-
-// rangesHolding calls yield with the length and the end day of each range that holds one of days,
-// in day order, and ends by through, each once (figurePlan.add).
-func rangesHolding(days []time.Time, through time.Time, yield func(n int, end time.Time)) {
-	for _, n := range FigureLengths {
-		// next is where the run of the day before stopped: no end day before it is left to add.
-		var next time.Time
-		for _, day := range days {
-			end, last := day.AddDate(0, 0, 1), day.AddDate(0, 0, n)
-			if end.Before(next) {
-				end = next
-			}
-			for ; !end.After(last) && !end.After(through); end = end.AddDate(0, 0, 1) {
-				yield(n, end)
-			}
-			next = end
-		}
-	}
+	return nil
 }
 
 // readFoldGroups reads, in q, the listed rows of each eval spans names (each by eval id, an eval of
@@ -1753,46 +1538,134 @@ func rangesHolding(days []time.Time, through time.Time, yield func(n int, end ti
 // (dispatch://INFRA-2916). The evals go in statements of at most statementBytes (statementChunks),
 // each with the pairs (eval, series) whose samples its folds read (readsSamples).
 func readFoldGroups(ctx context.Context, q delivery.Querier, scope figureScope, entries map[string]Entry, spans map[string]daySpan) (map[figureGroupKey]*figureGroup, error) {
-	var named, jobNamed []foldSpan
+	type given struct {
+		entry       Entry
+		first, last time.Time
+	}
+	var named, jobNamed []given
+	hasKeyed := false
 	for _, evalID := range slices.Sorted(maps.Keys(spans)) {
 		entry, held := entries[evalID]
 		if !held {
 			continue
 		}
-		if one, held := rangesSpanOf(entry, spans[evalID], scope.through); held {
-			named = append(named, one)
+		if KeyedByDeployRepo(entry.Definition) {
+			hasKeyed = true
+		}
+		span := spans[evalID]
+		first, last := span.first.AddDate(0, 0, 1-figureSpan), span.last.AddDate(0, 0, figureSpan-1)
+		if !last.Before(scope.through) {
+			last = scope.through.AddDate(0, 0, -1)
+		}
+		if !last.Before(first) {
+			named = append(named, given{entry: entry, first: first, last: last})
 			if foldsJobs(entry.Definition) {
-				jobNamed = append(jobNamed, one)
+				jobNamed = append(jobNamed, named[len(named)-1])
 			}
 		}
 	}
-	reader, err := newGroupReader(ctx, q, scope, entries, named)
-	if err != nil {
-		return nil, err
+	var deployRepos *DeployRepos
+	if hasKeyed {
+		var err error
+		if deployRepos, err = DeployReposIn(ctx, q); err != nil {
+			return nil, err
+		}
 	}
-	if err := reader.readListed(ctx, q, named); err != nil {
-		return nil, err
+	multiDeploy := len(deployRepos.Of(scope.project)) > 1
+	byGroup := map[figureGroupKey][]WindowRow{}
+	// readRows reads the rows of one statement of chunk (foldGroupsQuery) into byGroup, args after
+	// the spans' arrays.
+	readRows := func(chunk []given, query string, args ...any) error {
+		evalIDs, writers := make([]string, len(chunk)), make([]string, len(chunk))
+		firsts, lasts := make([]time.Time, len(chunk)), make([]time.Time, len(chunk))
+		for index, one := range chunk {
+			evalIDs[index], writers[index], firsts[index], lasts[index] = one.entry.Definition.EvalID, one.entry.Definition.writer(), one.first, one.last
+		}
+		rows, err := q.Query(ctx, query, append([]any{scope.project, evalIDs, writers, firsts, lasts}, args...)...)
+		if err != nil {
+			return fmt.Errorf("read the day rows of %s's moved figures: %w", scope.project, err)
+		}
+		read := 0
+		var key figureGroupKey
+		var row WindowRow
+		part := &row.Part
+		if _, err := pgx.ForEachRow(rows, []any{&key.eval, &key.deployRepo, &key.repo, &part.Series, &part.Day, &part.N, &part.Sum, &part.Num,
+			&part.Den, &part.Max, &part.Samples, &part.LastValue, &part.LastAt, &part.Counts, &part.ViaRepository, &row.UpdatedAt, &row.owner, &row.repo}, func() error {
+			row.Range, row.EvalID, row.UpdatedAt = RangeWindow, key.eval, row.UpdatedAt.UTC()
+			utcPart(part)
+			byGroup[key] = append(byGroup[key], row)
+			if deployRepos.hasRepo(scope.project, key.deployRepo) && KeyedByDeployRepo(entries[key.eval].Definition) {
+				union := key
+				union.deployRepo = unionDeployRepo
+				unionRow := row
+				if multiDeploy {
+					unionRow.deployRepo = key.deployRepo
+				}
+				byGroup[union] = append(byGroup[union], unionRow)
+			}
+			row, read = WindowRow{}, read+1
+			return nil
+		}); err != nil {
+			return fmt.Errorf("read the day rows of %s's moved figures: %w", scope.project, err)
+		}
+		if times := figureTimesIn(ctx); times != nil {
+			times.reads++
+			times.rows += read
+		}
+		return nil
 	}
-	if err := reader.readJobs(ctx, q, jobNamed, nil); err != nil {
-		return nil, err
+	size := func(one *given) int {
+		return 4*4 + len(one.entry.Definition.EvalID) + len(one.entry.Definition.writer()) + 2*8 + windowEntryBytes(&one.entry, false)
 	}
-	groups := reader.groups()
-	reader.twinUnionCuts(groups)
+	sampled := `case when (given.eval_id, d.series) in (select * from unnest($6::text[], $7::text[])) then d.samples end`
+	for chunk := range statementChunks(named, paramBytes(6, scope.project), size) {
+		var sampledEvals, sampledSeries []string
+		for _, one := range chunk {
+			for _, series := range one.entry.Series {
+				if readsSamples(one.entry.Definition, series) {
+					sampledEvals, sampledSeries = append(sampledEvals, one.entry.Definition.EvalID), append(sampledSeries, series.Series)
+				}
+			}
+		}
+		if err := readRows(chunk, foldGroupsQuery("d.listed", sampled), sampledEvals, sampledSeries); err != nil {
+			return nil, err
+		}
+	}
+	jobSize := func(one *given) int {
+		return 4*4 + len(one.entry.Definition.EvalID) + len(one.entry.Definition.writer()) + 2*8
+	}
+	for chunk := range statementChunks(jobNamed, paramBytes(4, scope.project), jobSize) {
+		if err := readRows(chunk, foldGroupsQuery(jobRowsOf("d"), "d.samples")); err != nil {
+			return nil, err
+		}
+	}
+	var cells *atomic.Int64
+	if times := figureTimesIn(ctx); times != nil {
+		cells = &times.cells
+	}
+	groups := make(map[figureGroupKey]*figureGroup, len(byGroup))
+	for key, held := range byGroup {
+		entry := entries[key.eval]
+		if KeyedByDeployRepo(entry.Definition) == (key.deployRepo != "") {
+			groups[key] = newFigureGroup(entry, foldKeyOf(entry), held)
+			groups[key].cells = cells
+		}
+	}
+	twinUnionCuts(deployRepos.Of(scope.project), groups)
 	return groups, nil
 }
 
-// twinUnionCuts gives each union cut of groups (`deploy_repo` `*`, unionDeployRepo) whose project
-// records one deploy repository the group of that repository's cut of the same eval and
-// repository, whose rows its own are, row for row and in one order: every row of the eval's
-// deploy repository the project records is the union's (groupReader.read), with no deploy
-// repository of its own where the project records one, and no other row is. The two cuts' ranges
-// and days are then each folded once and stored for both (twinFolds), where each was folded twice:
-// half the 7,512 ranges a pass of 28 production jobs' writes folds on a seed at a quarter of
-// INFRA's rate, whose pass's CPU went from 660 to 380 ms and its write from 900-950 to 570-830 ms
-// on a pod's two CPUs (dispatch://INFRA-2918, T33). The stored rows are those the folds of the two
-// groups apart write, byte for byte.
-func (g *groupReader) twinUnionCuts(groups map[figureGroupKey]*figureGroup) {
-	only := g.deployRepos.Of(g.scope.project)
+// twinUnionCuts gives each union cut of groups (`deploy_repo` `*`, unionDeployRepo), where the
+// project records one deploy repository (only, DeployRepos.Of), the group of that repository's
+// cut of the same eval and repository, whose rows its own are, row for row and in one order: every
+// row of the eval's deploy repository the project records is the union's (readFoldGroups), with no
+// deploy repository of its own where the project records one, and no other row is. The two cuts'
+// ranges and days are then each folded once and stored for both (twinFolds), where each was folded
+// twice: half the 7,512 ranges a pass of 28 production jobs' writes folds on a seed at a quarter of
+// INFRA's rate, whose pass's CPU went from 660 to 380 ms on a pod's two CPUs
+// (dispatch://INFRA-2918, T33). The stored rows are those the folds of the two groups apart write,
+// byte for byte.
+func twinUnionCuts(only []string, groups map[figureGroupKey]*figureGroup) {
 	if len(only) != 1 {
 		return
 	}
@@ -1800,10 +1673,10 @@ func (g *groupReader) twinUnionCuts(groups map[figureGroupKey]*figureGroup) {
 		if key.deployRepo != unionDeployRepo {
 			continue
 		}
-		twinKey := key
-		twinKey.deployRepo = only[0]
-		if twin, held := groups[twinKey]; held && len(twin.rows) == len(union.rows) && len(twin.jobs) == len(union.jobs) {
-			twin.twin = &twinFolds{ranges: map[twinRange]*twinFold{}, days: map[time.Time]*twinFold{}}
+		mate := key
+		mate.deployRepo = only[0]
+		if twin, held := groups[mate]; held && len(twin.rows) == len(union.rows) && len(twin.jobs) == len(union.jobs) {
+			twin.twin = &twinFolds{folds: map[twinKey]*twinFold{}}
 			groups[key] = twin
 		}
 	}
@@ -1813,13 +1686,13 @@ func (g *groupReader) twinUnionCuts(groups map[figureGroupKey]*figureGroup) {
 // day's, folded by the first of the two cuts' targets to fold it and answered to the other, which
 // waits for it.
 type twinFolds struct {
-	mu     sync.Mutex
-	ranges map[twinRange]*twinFold
-	days   map[time.Time]*twinFold
+	mu    sync.Mutex
+	folds map[twinKey]*twinFold
 }
 
-// twinRange is one range of a group by its length and end day.
-type twinRange struct {
+// twinKey is one fold of a group: a range by its length and end day, or a day by itself, of no
+// length.
+type twinKey struct {
 	days int
 	end  time.Time
 }
@@ -1833,21 +1706,28 @@ type twinFold struct {
 	held    bool
 }
 
-// sharedRangeFigure is g's rangeFigure of the n days ending at end, folded once whatever number of cuts
-// share g (twinFolds).
-func (g *figureGroup) sharedRangeFigure(n int, end time.Time) ([]byte, time.Time, bool) {
+// of is the fold of key, made the first time it is asked for.
+func (t *twinFolds) of(key twinKey) *twinFold {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	one := t.folds[key]
+	if one == nil {
+		one = &twinFold{}
+		t.folds[key] = one
+	}
+	return one
+}
+
+// sharedRangeFigure is g's rangeFigureOver of the n days ending at end with stored, folded once
+// whatever number of cuts share g (twinFolds): the fold of either cut's target is the fold of every
+// row, whichever stored row it keeps entries of (jobEntries).
+func (g *figureGroup) sharedRangeFigure(n int, end time.Time, stored []byte) ([]byte, time.Time, bool) {
 	if g.twin == nil {
-		return g.rangeFigure(n, end)
+		return g.rangeFigureOver(n, end, stored)
 	}
-	g.twin.mu.Lock()
-	fold := g.twin.ranges[twinRange{days: n, end: end}]
-	if fold == nil {
-		fold = &twinFold{}
-		g.twin.ranges[twinRange{days: n, end: end}] = fold
-	}
-	g.twin.mu.Unlock()
-	fold.once.Do(func() { fold.figures, fold.oldest, fold.held = g.rangeFigure(n, end) })
-	return fold.figures, fold.oldest, fold.held
+	one := g.twin.of(twinKey{days: n, end: end})
+	one.once.Do(func() { one.figures, one.oldest, one.held = g.rangeFigureOver(n, end, stored) })
+	return one.figures, one.oldest, one.held
 }
 
 // sharedDayFigure is g's dayFigure of day, folded once whatever number of cuts share g
@@ -1856,166 +1736,9 @@ func (g *figureGroup) sharedDayFigure(day time.Time) ([]byte, int64, bool) {
 	if g.twin == nil {
 		return g.dayFigure(day)
 	}
-	g.twin.mu.Lock()
-	fold := g.twin.days[day]
-	if fold == nil {
-		fold = &twinFold{}
-		g.twin.days[day] = fold
-	}
-	g.twin.mu.Unlock()
-	fold.once.Do(func() { fold.figures, fold.stamp, fold.held = g.dayFigure(day) })
-	return fold.figures, fold.stamp, fold.held
-}
-
-// foldSpan is the days first to last, both included, of one eval's rows a fold reads.
-type foldSpan struct {
-	entry       Entry
-	first, last time.Time
-}
-
-// rangesSpanOf is the days of entry's rows that the ranges holding a day of span read, the days of
-// span and figureSpan-1 days on either side, up to the day before through, the last end day; false
-// where none is left.
-func rangesSpanOf(entry Entry, span daySpan, through time.Time) (foldSpan, bool) {
-	first, last := span.first.AddDate(0, 0, 1-figureSpan), span.last.AddDate(0, 0, figureSpan-1)
-	if !last.Before(through) {
-		last = through.AddDate(0, 0, -1)
-	}
-	return foldSpan{entry: entry, first: first, last: last}, !last.Before(first)
-}
-
-// groupReader reads day rows of scope's project into the groups of the cuts that fold them
-// (readFoldGroups): each row into its eval's group of its cut and deploy repository, and, of an
-// eval keyed by the deploy repository (KeyedByDeployRepo) whose deploy repository is one of the
-// project's currently recorded ones (DeployReposIn), into its union cut's (`deploy_repo` `*`,
-// unionDeployRepo) as well, there with its deploy repository where the project records several, so
-// the union cut's folds take its rows in one order (sortWindowRows).
-type groupReader struct {
-	scope       figureScope
-	entries     map[string]Entry
-	deployRepos *DeployRepos
-	multiDeploy bool
-	byGroup     map[figureGroupKey][]WindowRow
-}
-
-// newGroupReader is the reader of spans' rows, which reads the project's deploy repositories where
-// an eval of spans is keyed by them.
-func newGroupReader(ctx context.Context, q delivery.Querier, scope figureScope, entries map[string]Entry, spans []foldSpan) (*groupReader, error) {
-	reader := &groupReader{scope: scope, entries: entries, byGroup: map[figureGroupKey][]WindowRow{}}
-	if slices.ContainsFunc(spans, func(one foldSpan) bool { return KeyedByDeployRepo(one.entry.Definition) }) {
-		var err error
-		if reader.deployRepos, err = DeployReposIn(ctx, q); err != nil {
-			return nil, err
-		}
-	}
-	reader.multiDeploy = len(reader.deployRepos.Of(scope.project)) > 1
-	return reader, nil
-}
-
-// read reads the rows of one statement (foldGroupsQuery) of spans' evals and days into the groups,
-// args after the spans' arrays, and counts the statement and its rows where ctx carries a count
-// (figureTimesIn).
-func (g *groupReader) read(ctx context.Context, q delivery.Querier, spans []foldSpan, query string, args ...any) error {
-	evalIDs, writers := make([]string, len(spans)), make([]string, len(spans))
-	firsts, lasts := make([]time.Time, len(spans)), make([]time.Time, len(spans))
-	for index, one := range spans {
-		evalIDs[index], writers[index], firsts[index], lasts[index] = one.entry.Definition.EvalID, one.entry.Definition.writer(), one.first, one.last
-	}
-	project := g.scope.project
-	rows, err := q.Query(ctx, query, append([]any{project, evalIDs, writers, firsts, lasts}, args...)...)
-	if err != nil {
-		return fmt.Errorf("read the day rows of %s's moved figures: %w", project, err)
-	}
-	read := 0
-	var key figureGroupKey
-	var row WindowRow
-	part := &row.Part
-	if _, err := pgx.ForEachRow(rows, []any{&key.eval, &key.deployRepo, &key.repo, &part.Series, &part.Day, &part.N, &part.Sum, &part.Num,
-		&part.Den, &part.Max, &part.Samples, &part.LastValue, &part.LastAt, &part.Counts, &part.ViaRepository, &row.UpdatedAt, &row.owner, &row.repo}, func() error {
-		row.Range, row.EvalID, row.UpdatedAt = RangeWindow, key.eval, row.UpdatedAt.UTC()
-		utcPart(part)
-		g.byGroup[key] = append(g.byGroup[key], row)
-		if g.deployRepos.hasRepo(project, key.deployRepo) && KeyedByDeployRepo(g.entries[key.eval].Definition) {
-			union := key
-			union.deployRepo = unionDeployRepo
-			unionRow := row
-			if g.multiDeploy {
-				unionRow.deployRepo = key.deployRepo
-			}
-			g.byGroup[union] = append(g.byGroup[union], unionRow)
-		}
-		row, read = WindowRow{}, read+1
-		return nil
-	}); err != nil {
-		return fmt.Errorf("read the day rows of %s's moved figures: %w", project, err)
-	}
-	if times := figureTimesIn(ctx); times != nil {
-		times.reads++
-		times.rows += read
-	}
-	return nil
-}
-
-// readListed reads the listed rows of spans, each with its samples where its eval's folds read
-// them (readsSamples), in statements of at most statementBytes (statementChunks).
-func (g *groupReader) readListed(ctx context.Context, q delivery.Querier, spans []foldSpan) error {
-	size := func(one *foldSpan) int {
-		return 4*4 + len(one.entry.Definition.EvalID) + len(one.entry.Definition.writer()) + 2*8 + windowEntryBytes(&one.entry, false)
-	}
-	sampled := `case when (given.eval_id, d.series) in (select * from unnest($6::text[], $7::text[])) then d.samples end`
-	for chunk := range statementChunks(spans, paramBytes(6, g.scope.project), size) {
-		var sampledEvals, sampledSeries []string
-		for _, one := range chunk {
-			for _, series := range one.entry.Series {
-				if readsSamples(one.entry.Definition, series) {
-					sampledEvals, sampledSeries = append(sampledEvals, one.entry.Definition.EvalID), append(sampledSeries, series.Series)
-				}
-			}
-		}
-		if err := g.read(ctx, q, chunk, foldGroupsQuery("d.listed", sampled), sampledEvals, sampledSeries); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// readJobs reads the job rows (isJobRow) of spans, each with its samples, in statements of at most
-// statementBytes (statementChunks): every job's, or, where series is not nil, the rows of those job
-// series alone.
-func (g *groupReader) readJobs(ctx context.Context, q delivery.Querier, spans []foldSpan, series []string) error {
-	rows, base := jobRowsOf("d"), paramBytes(4, g.scope.project)
-	var args []any
-	if series != nil {
-		rows += ` and d.series = any($6::text[])`
-		base += paramBytes(1)
-		for index := range series {
-			base += textBytes(&series[index])
-		}
-		args = []any{series}
-	}
-	size := func(one *foldSpan) int {
-		return 4*4 + len(one.entry.Definition.EvalID) + len(one.entry.Definition.writer()) + 2*8
-	}
-	for chunk := range statementChunks(spans, base, size) {
-		if err := g.read(ctx, q, chunk, foldGroupsQuery(rows, "d.samples"), args...); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// groups is each eval's group of each cut and deploy repository of the rows read, none for a cut the
-// eval holds no row of there, nor of a deploy repository where the eval is keyed by none or the
-// other way round.
-func (g *groupReader) groups() map[figureGroupKey]*figureGroup {
-	groups := make(map[figureGroupKey]*figureGroup, len(g.byGroup))
-	for key, held := range g.byGroup {
-		entry := g.entries[key.eval]
-		if KeyedByDeployRepo(entry.Definition) == (key.deployRepo != "") {
-			groups[key] = newFigureGroup(entry, foldKeyOf(entry), held)
-		}
-	}
-	return groups
+	one := g.twin.of(twinKey{end: day})
+	one.once.Do(func() { one.figures, one.stamp, one.held = g.dayFigure(day) })
+	return one.figures, one.stamp, one.held
 }
 
 // foldGroupsQuery is readFoldGroups' read of the day rows rows names (`d.listed`, or jobRowsOf),
@@ -2047,23 +1770,34 @@ func foldGroupsQuery(rows, samples string) string {
 // each range of those rows whose span holds one of days and that ends by through, each once, or
 // its deletion where group is nil (the eval holds no row the read spans). The ranges of length n
 // whose span holds a day end on each day from the day after it through n days after it, and add
-// adds, for each length, the union of those runs of end days (rangesHolding): it walks the days in
-// order and adds each day's run from where the run of the day before stopped, where that is later
-// than the run's first day. Every end day before it is one an earlier day's run added, since that
-// run began no later, so each end day is added once and no set of the keys is kept. A map of every
-// day's every (length, end day) pair took a write for each: 1.9 million writes for the 64,640
-// ranges of a settings rewrite's 200 days of 40 groups, whose plan, its sort included, took
-// 350-365 ms on the farm where this takes 86-92 ms, the two timed in turn in one process
+// adds, for each length, the union of those runs of end days: it walks the days in order and adds
+// each day's run from where the run of the day before stopped, where that is later than the run's
+// first day. Every end day before it is one an earlier day's run added, since that run began no
+// later, so each end day is added once and no set of the keys is kept. A map of every day's every
+// (length, end day) pair took a write for each: 1.9 million writes for the 64,640 ranges of a
+// settings rewrite's 200 days of 40 groups, whose plan, its sort included, took 350-365 ms on the
+// farm where this takes 86-92 ms, the two timed in turn in one process
 // (BenchmarkTheFigurePlanOfASettingsRewrite).
 func (p *figurePlan) add(group *figureGroup, key figureGroupKey, days []time.Time, through time.Time) {
-	rangesHolding(days, through, func(n int, end time.Time) {
-		target := rangeFigureKey{repo: key.repo, days: n, end: end, eval: key.eval, deployRepo: key.deployRepo}
-		if group == nil {
-			p.goneRanges = append(p.goneRanges, target)
-		} else {
-			p.ranges = append(p.ranges, rangeTarget{rangeFigureRow: rangeFigureRow{rangeFigureKey: target, key: group.key}, group: group})
+	for _, n := range FigureLengths {
+		// next is where the run of the day before stopped: no end day before it is left to add.
+		var next time.Time
+		for _, day := range days {
+			end, last := day.AddDate(0, 0, 1), day.AddDate(0, 0, n)
+			if end.Before(next) {
+				end = next
+			}
+			for ; !end.After(last) && !end.After(through); end = end.AddDate(0, 0, 1) {
+				target := rangeFigureKey{repo: key.repo, days: n, end: end, eval: key.eval, deployRepo: key.deployRepo}
+				if group == nil {
+					p.goneRanges = append(p.goneRanges, target)
+				} else {
+					p.ranges = append(p.ranges, rangeTarget{rangeFigureRow: rangeFigureRow{rangeFigureKey: target, key: group.key}, group: group})
+				}
+			}
+			next = end
 		}
-	})
+	}
 	for _, day := range days {
 		target := dayFigureKey{repo: key.repo, day: day, eval: key.eval, deployRepo: key.deployRepo}
 		if group == nil {
@@ -2091,8 +1825,9 @@ func (p *figurePlan) sortByKey() {
 	slices.SortFunc(p.days, func(a, b dayTarget) int { return compareDayFigureKeys(a.dayFigureKey, b.dayFigureKey) })
 }
 
-// fold folds the index-th of p's ranges and then of its days into its own target, but a target
-// folded when it was planned (no group: readJobsAlonePlan). The folds of one
+// fold folds the index-th of p's ranges, with the entries of its stored row's jobs whose rows stand
+// (rangeTarget.stored), and then of its days into its own target, each once for every cut that
+// shares its group (twinFolds). The folds of one
 // group, on as many goroutines as fold them, share it, which newFigureGroup sorted before any of
 // them began, since none writes into its rows or parts: rangeFigure and dayFigure read them, and a
 // day's stamp sorts a list of its own (rowsStamp); FoldStatistics' folds add the parts up
@@ -2102,14 +1837,12 @@ func (p *figurePlan) sortByKey() {
 // of its own; and each fold writes only the statistics it makes (writable) and its own target.
 func (p *figurePlan) fold(index int) {
 	if index < len(p.ranges) {
-		if target := &p.ranges[index]; target.group != nil {
-			target.figures, target.oldest, target.held = target.group.sharedRangeFigure(target.days, target.end)
-		}
+		target := &p.ranges[index]
+		target.figures, target.oldest, target.held = target.group.sharedRangeFigure(target.days, target.end, target.stored)
 		return
 	}
-	if target := &p.days[index-len(p.ranges)]; target.group != nil {
-		target.figures, target.stamp, target.held = target.group.sharedDayFigure(target.day)
-	}
+	target := &p.days[index-len(p.ranges)]
+	target.figures, target.stamp, target.held = target.group.sharedDayFigure(target.day)
 }
 
 // rangeChunkLeast is the fewest ranges a chunk of a write's ranges holds before the end of a
@@ -2369,9 +2102,11 @@ func refoldMoved(ctx context.Context, tx pgx.Tx, scope figureScope, entries map[
 }
 
 // figureTimes counts the statements that read day rows for a fold of stored figures and the
-// rows those reads return (readFoldGroups, readFigureGroups), when the context carries a count.
+// rows those reads return (readFoldGroups, readFigureGroups), and the jobs' cells the folds of a
+// refold's ranges fold (figureGroup.jobEntries), when the context carries a count.
 type figureTimes struct {
 	reads, rows int
+	cells       atomic.Int64
 }
 
 type figureTimesKey struct{}

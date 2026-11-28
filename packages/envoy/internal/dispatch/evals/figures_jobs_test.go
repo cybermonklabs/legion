@@ -91,38 +91,15 @@ func (r *refresherRig) writeOldJobFigures(t *testing.T) int {
 	return len(held)
 }
 
-// jobFoldBound is the most day rows a fold of the write of one job of pr-ci reads that folds that
-// job's cells alone: each row of the job's series of every key every project reads (each read once
-// for each reader) over the days the ranges that hold day span, and each listed row of pr-ci of
-// day, the moved day's own row.
-func (r *refresherRig) jobFoldBound(t *testing.T, series string, day time.Time) (bound, every int) {
-	t.Helper()
-	from, to := day.AddDate(0, 0, 1-figureSpan), day.AddDate(0, 0, figureSpan-1)
-	readers := `from eval_project_owners o join eval_days d on d.project_key = o.owner and d.eval_id = o.owner || '/' || $1`
-	r.mustScan(t, &bound, `select count(*)::int `+readers+` where d.series = $2 and d.day between $3 and $4 or d.listed and d.day = $5`,
-		SlugPRCI, series, from, to, day)
-	r.mustScan(t, &every, `select count(*)::int `+readers+` where d.day between $2 and $3`, SlugPRCI, from, to)
-	return bound, every
-}
-
-// mustScan scans one row of statement into into.
-func (r *refresherRig) mustScan(t *testing.T, into any, statement string, args ...any) {
-	t.Helper()
-	if err := r.database.Pool.QueryRow(t.Context(), statement, args...).Scan(into); err != nil {
-		t.Fatalf("%s: %v", statement, err)
-	}
-}
-
 // TestAPRChecksJobWriteFoldsTheCellsOfItsJobAlone (dispatch://INFRA-2918, T33): pr-ci's stored
-// range figures hold the cell of each of its jobs over the range, and a write of one job of one
-// PR-checks run moves that job's row of the run's day alone. The pass that rewrites the day folds
-// the stored figures in the day rows' own transaction from the rows of that job over the ranges'
-// days, the day's listed rows and no other job's row (each counted through figureTimes, which
-// counts every row the fold's reads answer), and every stored row then is the fold of every row
-// (truthFigures), byte for byte: the cells of the other jobs it takes from the stored rows are
-// those a fold of their rows writes. Red where the fold reads every job's rows of the ranges'
-// days, which a fold of every job's cell over 496 ranges did for each job's write, 4.0 to 4.4 s a
-// pass on a seed at a quarter of INFRA's rate.
+// range figures hold the cell of each of its jobs over the range, with the print of the job's rows
+// over it, and a write of one job of one PR-checks run moves that job's row of the run's day alone.
+// The pass that rewrites the day folds, in each range that holds the day, the cell of that job
+// alone (counted through figureTimes, which counts every cell a refold's ranges fold), each other
+// job's entry kept from the range's stored row, whose print of the job's rows stands; and every
+// stored row then is the fold of every row (truthFigures), byte for byte. Red where the fold folds
+// every job's cell of every range that holds the day, 4.0 to 4.4 s a pass on a seed at a quarter
+// of INFRA's rate.
 //
 // A build before the prints wrote pr-ci's ranges without them (writeOldJobFigures): a write of a
 // job then folds whole the ranges that hold its day, each the row the fold of every row writes; and
@@ -137,7 +114,6 @@ func TestAPRChecksJobWriteFoldsTheCellsOfItsJobAlone(t *testing.T) {
 
 	const job = "build / unit"
 	run, day := prChecksJob(t, deliveries.Runs, deliveries.Jobs, job, delivery.DeliveryJobConclusionSuccess, 0)
-	series := measures.JobSeriesPrefix + job
 	before := r.storedFigures(t)
 	r.exec(t, "fail a PR-checks job", `update delivery_run_jobs set conclusion = 'failure' where repo = $1 and run_id = $2 and name = $3`, run.Repo, run.RunID, job)
 	var times figureTimes
@@ -153,13 +129,12 @@ func TestAPRChecksJobWriteFoldsTheCellsOfItsJobAlone(t *testing.T) {
 	if written == 0 {
 		t.Fatalf("the write of %s of run %d on %s wrote no stored range row of pr-ci, and the check needs one", job, run.RunID, day.Format(time.DateOnly))
 	}
-	bound, every := r.jobFoldBound(t, series, day)
-	if times.rows > bound || times.rows == 0 {
-		t.Errorf("the fold of the write of %s on %s read %d day rows in %d statements, want at most the %d of that job over its ranges' days and the day's listed rows, of the %d rows of pr-ci over those days",
-			job, day.Format(time.DateOnly), times.rows, times.reads, bound, every)
+	if cells := times.cells.Load(); cells == 0 || cells > int64(written) {
+		t.Errorf("the fold of the write of %s on %s folded %d jobs' cells, want at most one in each of the %d stored range rows of pr-ci it rewrote",
+			job, day.Format(time.DateOnly), cells, written)
 	}
-	t.Logf("the write of %s on %s rewrote %d stored range rows of pr-ci; its fold read %d day rows in %d statements (at most %d of the job and the day, %d of pr-ci over the ranges' days)",
-		job, day.Format(time.DateOnly), written, times.rows, times.reads, bound, every)
+	t.Logf("the write of %s on %s rewrote %d stored range rows of pr-ci and folded %d jobs' cells; its fold read %d day rows in %d statements",
+		job, day.Format(time.DateOnly), written, times.cells.Load(), times.rows, times.reads)
 
 	old := r.writeOldJobFigures(t)
 	before = r.storedFigures(t)
