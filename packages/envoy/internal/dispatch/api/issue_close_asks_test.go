@@ -568,8 +568,10 @@ func otherProcessHandler(t *testing.T, database *store.Store) http.Handler {
 	broker := events.NewBroker()
 	documentService := docs.New(docs.Deps{Store: second, Events: broker, ServerURL: "https://dispatch.example", Settle: time.Hour})
 	t.Cleanup(func() { _ = documentService.Shutdown(context.Background()) })
+	stores := testDeps(t, second)
 	deps, err := NewDeps(DepsInput{
-		Store:       second,
+		Store:       stores.Store,
+		System:      stores.System,
 		Identity:    headerIdentity(second),
 		AgentTokens: sharedAgentTokens(t, "agent-token"),
 		ServerURL:   "https://dispatch.example",

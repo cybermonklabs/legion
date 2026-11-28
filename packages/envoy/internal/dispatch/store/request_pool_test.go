@@ -1024,6 +1024,17 @@ func TestRequestPoolRunsAsNoBypassRLSRoleAndFailsClosed(t *testing.T) {
 		}
 	})
 
+	t.Run("a_cleared_mark_is_refused_with_no_viewer", func(t *testing.T) {
+		request := f.requestPool(t)
+		cleared := WithoutSystemWork(WithSystemWork(ctx))
+		if err := request.QueryRow(cleared, `select 1`).Scan(new(int)); !errors.Is(err, ErrNoViewer) {
+			t.Errorf("QueryRow on a context marked as system work and then cleared, with no viewer, answered %v, want ErrNoViewer", err)
+		}
+		if _, err := request.Begin(cleared); !errors.Is(err, ErrNoViewer) {
+			t.Errorf("Begin on a context marked as system work and then cleared, with no viewer, answered %v, want ErrNoViewer", err)
+		}
+	})
+
 	t.Run("as_owner_sees_hidden_rows_and_switches_back_even_when_fn_fails", func(t *testing.T) {
 		request := f.requestPool(t)
 		viewed := WithViewer(ctx, seesPublic)

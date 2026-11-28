@@ -373,7 +373,7 @@ func (r *eventStreamRelay) startLocked(cursor int64, cursorAt time.Time) *relayG
 	}
 	dial := r.dial
 	if dial == nil {
-		dial = r.server.deps.Store.Pool.Listener
+		dial = r.server.deps.System.Pool.Listener
 	}
 	listener := &pglisten.Listener{
 		Owner:       "dispatch",
@@ -569,14 +569,15 @@ func (r *eventStreamRelay) read(ctx context.Context, g *relayGeneration, checkRe
 // subscription's catch-up pages through the same rows (readEventsAfterID).
 //
 // The relay reads one page for every subscriber at once and resolves no credential, so it reads
-// as one that proves no author (refs' visibility registry).
+// as one that proves no author (refs' visibility registry), and it reads on the system store:
+// the whole log, which no one subscriber's viewer decides (plan D3).
 func (r *eventStreamRelay) page(ctx context.Context, after int64, afterAt time.Time, through int64) ([]model.Event, error) {
 	if r.aroundPage != nil {
 		if ended := r.aroundPage(); ended != nil {
 			defer ended()
 		}
 	}
-	return r.server.readEventsAfterIDOnLog(ctx, model.Actor{}, after, afterAt, through, maxEventReplay)
+	return r.server.readEventsAfterIDOnLog(ctx, r.server.deps.System.Pool, model.Actor{}, after, afterAt, through, maxEventReplay)
 }
 
 // publish fans one page out to g's subscribers and moves g's cursor to its last event, under mu.
@@ -623,10 +624,11 @@ func (r *eventStreamRelay) publish(g *relayGeneration, page []relayedEvent) {
 // own that it can recompute from the database; an events subscription holds nothing but a
 // reader's feed, which only that reader can rebuild.
 //
-// It answers ok false for a check that failed, which it logs, so run reads again.
+// It answers ok false for a check that failed, which it logs, so run reads again. It reads the
+// whole log's shape on the system store (plan D3).
 func (r *eventStreamRelay) resetCursor(ctx context.Context, g *relayGeneration) (reset, ok bool) {
 	cursor, at := r.at(g)
-	maxID, cursorAt, err := events.EventCursorCheck(ctx, r.server.deps.Store.Pool, cursor)
+	maxID, cursorAt, err := events.EventCursorCheck(ctx, r.server.deps.System.Pool, cursor)
 	if err != nil {
 		if ctx.Err() == nil {
 			slog.Warn("dispatch: the event stream relay could not check its cursor against the event log; retrying", "error", err)
@@ -678,9 +680,11 @@ func (r *eventStreamRelay) window() time.Duration {
 // with the subscription's events_start not yet sent (feedEvents). The gap read covers the ids above
 // the floor, which are the ids written since a recent mark, however long the log. An event that
 // commits between the subscription's start and this read, a round trip apart, counts as committed
-// before it. read runs once the log has been read, before the wait.
+// before it. read runs once the log has been read, before the wait. It reads the whole log on the
+// system store, though it runs on the first subscriber's context: a position in the log is no
+// row one viewer decides (plan D3).
 func (s *server) firstRelayCursor(ctx context.Context, read func()) (int64, time.Time, error) {
-	pool := s.deps.Store.Pool
+	pool := s.deps.System.Pool
 	floor, err := s.firstRelayFloor(ctx)
 	if err != nil {
 		return 0, time.Time{}, err
@@ -804,26 +808,27 @@ func firstEventInGaps(ctx context.Context, q queryer, gaps eventLogGaps) (int64,
 }
 
 // horizon is the server's one events.Horizon (eventHorizon), built by the first reader that asks
-// for it and observing through the store's horizon pool (store.Pool.Horizon), so an observation
-// never queues behind the requests holding the shared pool. Every global-id reader of the event
-// log on this server reads through it: one per process is what lets concurrent readers share an
-// observation, each of which consumes a transaction id, rather than each reader observing on its
-// own.
+// for it and observing through the system store's horizon pool (store.Pool.Horizon), so an
+// observation never queues behind the work holding the system pool. Every global-id reader of the
+// event log on this server reads through it: one per process is what lets concurrent readers share
+// an observation, each of which consumes a transaction id, rather than each reader observing on
+// its own. Both pools are the system store's: the horizon is a fact of the whole log, which no
+// request's viewer decides (plan D3).
 //
 // The horizon pool opens only on a store that is still open. A closed store's Horizon observes
-// through the shared pool, which is closed too, so every observation fails with its error: that
+// through the system pool, which is closed too, so every observation fails with its error: that
 // fallback says nothing worth logging. Any other failure to open the pool also falls back to the
-// shared pool, so the process still serves its live readers, but now their observations queue
-// behind the API's requests, which is what the horizon pool exists to prevent, and horizonOnce
+// system pool, so the process still serves its live readers, but now their observations queue
+// behind the server's own work, which is what the horizon pool exists to prevent, and horizonOnce
 // keeps that choice for the process's lifetime; so it is logged, once, with its cause.
 func (s *server) horizon() *events.Horizon {
 	s.horizonOnce.Do(func() {
-		var db events.HorizonDB = s.deps.Store.Pool
-		switch pool, err := s.deps.Store.Pool.Horizon(); {
+		var db events.HorizonDB = s.deps.System.Pool
+		switch pool, err := s.deps.System.Pool.Horizon(); {
 		case err == nil:
 			db = pool
 		case !errors.Is(err, store.ErrPoolClosed):
-			slog.Error("dispatch: could not open the event horizon's pool; the event log's live readers observe through the shared request pool, behind the API's requests, until the process restarts",
+			slog.Error("dispatch: could not open the event horizon's pool; the event log's live readers observe through the system pool, behind the server's own work, until the process restarts",
 				"error", err)
 		}
 		s.eventHorizon = events.NewHorizon(db)

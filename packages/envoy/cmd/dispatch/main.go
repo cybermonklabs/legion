@@ -914,6 +914,12 @@ func main() {
 		os.Exit(1)
 	}
 
+	// systemWork is the process's context marked as the server's own work (store.WithSystemWork):
+	// every background loop of the api package below runs on it, so a statement such a loop sends
+	// on the request store (appCtx.APIDeps' Store) runs on the system pool as the owner, as a
+	// background loop always has, while a request's context never carries the mark (plan D3).
+	systemWork := store.WithSystemWork(ctx)
+
 	// R25's one-time fix, with DISPATCH_PARENT_STATUS_RULE on (api.RunParentStatusFixAtBoot): one
 	// process unlinks each open issue from its done parent and moves each not-started ancestor of an
 	// issue in work to in_progress, under the lease parent-status-fix, and then records that it ran.
@@ -922,7 +928,7 @@ func main() {
 	// over. With the setting off it reads and writes nothing. A stop during the wait is a clean stop,
 	// as one during the registry's admission wait below is; a step that fails ends the boot with no
 	// record, and the next boot plans again from what stands.
-	parentStatusRule, err := api.RunParentStatusFixAtBoot(store.WithTransactionTracking(ctx),
+	parentStatusRule, err := api.RunParentStatusFixAtBoot(store.WithTransactionTracking(systemWork),
 		api.Deps{Store: database, Docs: documentService, Events: broker}, parentStatusFixLeases, boot.ParentStatusRule)
 	if err != nil {
 		if ctx.Err() != nil && errors.Is(err, context.Canceled) {
@@ -1119,7 +1125,7 @@ func main() {
 	// (api.RunEmbeddingProjectKeyFill, which says why the retry is written there and not taken
 	// from duty's loops). It is the one leased caller here that stops of its own accord, so its
 	// goroutine and its connection of the lease pool go back for good once the rows are labelled.
-	go api.RunEmbeddingProjectKeyFill(ctx, database, embeddingProjectKeyFillLeases)
+	go api.RunEmbeddingProjectKeyFill(systemWork, database, embeddingProjectKeyFillLeases)
 	// A settlement a shutdown cut short, here or in the task this one replaces, runs without
 	// anyone opening its document. One process per period arms them (docs.RunSettlementResumption).
 	go documentService.RunSettlementResumption(ctx, settlementResumptionLeases)
@@ -1141,7 +1147,7 @@ func main() {
 	go documentService.RunSchemaAdmission(ctx)
 	// The related-item check's keyword statistics (each project's df and N), rebuilt at
 	// boot and every ten minutes.
-	go api.RunSearchTermStatsRefresh(ctx, database.Pool, api.SearchTermStatsInterval, searchTermStatsLeases)
+	go api.RunSearchTermStatsRefresh(systemWork, database.Pool, api.SearchTermStatsInterval, searchTermStatsLeases)
 	// Issues whose spec's task count is not their latest version's - every row the migration that
 	// added the count columns found, and any the task this one replaces versions while both run -
 	// are counted again once at start, so their progress shows without anyone editing them
@@ -1181,7 +1187,7 @@ func main() {
 	go documentService.RunRefsFormsReconciliation(ctx, refsFormsLeases)
 	// The asks a process older than the withdrawal leaves on an issue it closes or
 	// reopens during a roll are withdrawn or restored every interval after the boot's own pass.
-	go api.RunIssueAskRepair(ctx, appCtx.APIDeps(), issueAskRepairLeases)
+	go api.RunIssueAskRepair(systemWork, appCtx.APIDeps(), issueAskRepairLeases)
 
 	// Each of the four loops below that reads GitHub under a lease records its newest attempt in
 	// the record of GitHub reads (githubreads, store.GitHubReadAttempts) when its pass ends, and
@@ -1430,7 +1436,7 @@ func main() {
 	// does, since event ids are not commit order; it takes no lease: each of its pages holds the
 	// suggestion_outcome_cursor row for update, which is what keeps two processes from judging one
 	// page twice.
-	go api.RunSuggestionOutcomeSweep(ctx, database.Pool, background.EventHorizon(), eventsWake)
+	go api.RunSuggestionOutcomeSweep(systemWork, database.Pool, background.EventHorizon(), eventsWake)
 	// The Idempotency-Keys past their 24 hours and the deliveries a process that died
 	// left owed, once a minute across the processes under the suggestion-outcomes lease. It is a
 	// timer and not a woken loop because no commit announces either, and it starts here because
@@ -1439,7 +1445,7 @@ func main() {
 	if boot.MaintenanceSweepInterval > 0 {
 		maintenanceInterval = boot.MaintenanceSweepInterval
 	}
-	go api.RunMaintenanceSweep(ctx, database.Pool, maintenanceInterval, maintenanceSweepLeases, background.ResumeDeliveries)
+	go api.RunMaintenanceSweep(systemWork, database.Pool, maintenanceInterval, maintenanceSweepLeases, background.ResumeDeliveries)
 	// /healthz names each GitHub read this process runs, from the copy of the record kept above. A
 	// loop this process did not start, for want of NATS or of the App's private key, is a read it
 	// does not run.
@@ -2289,8 +2295,11 @@ const issueAskRepairBootTimeout = 30 * time.Second
 // not read every closed issue's documents before it serves; the interval pass's first run sweeps
 // them all. Each issue it repairs has its own line; this logs the counts. A repair that fails or
 // runs out of time is logged and the start goes on, since api.RunIssueAskRepair repairs the rest
-// every api.IssueAskRepairInterval.
+// every api.IssueAskRepairInterval. The repair is the server's own work, so it runs on ctx marked
+// as such (store.WithSystemWork): deps' Store is the request store, whose statements then run on
+// the system pool (plan D3).
 func repairIssueAsks(ctx context.Context, deps api.Deps, timeout time.Duration) {
+	ctx = store.WithSystemWork(ctx)
 	bootTask(ctx, timeout, "dispatch: repair the asks of closed and reopened issues", "dispatch: repaired the asks of closed and reopened issues",
 		func(ctx context.Context) ([]any, error) {
 			markedSince := time.Now().Add(-api.IssueAskRepairInterval)

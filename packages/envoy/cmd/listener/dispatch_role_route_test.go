@@ -224,8 +224,9 @@ func roleRouteDispatchMux(
 			t.Errorf("shut the document service down: %v", err)
 		}
 	})
+	request, system := dispatchStores(t, database)
 	input := dispatchapi.DepsInput{
-		Store: database, Identity: caller, AgentTokens: tokens, ServerURL: "https://dispatch.example",
+		Store: request, System: system, Identity: caller, AgentTokens: tokens, ServerURL: "https://dispatch.example",
 		EnvoyURL: envoyURL, Docs: documents, Events: broker, AgentPublisher: publisher,
 	}
 	configure(&input)

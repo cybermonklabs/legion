@@ -263,8 +263,9 @@ func newIAPDocumentRig(t *testing.T, heartbeat time.Duration, clk, judged clock.
 	broker := events.NewBroker()
 	documents := docs.New(docs.Deps{Store: database, Events: broker, Identity: rig.switched, Settle: time.Hour})
 	t.Cleanup(func() { _ = documents.Shutdown(context.Background()) })
+	stores := testDeps(t, database)
 	deps, err := NewDeps(DepsInput{
-		Store: database, Identity: rig.switched, AgentTokens: sharedAgentTokens(t, "agent-token"),
+		Store: stores.Store, System: stores.System, Identity: rig.switched, AgentTokens: sharedAgentTokens(t, "agent-token"),
 		ServerURL: testServerURL, Docs: documents, Events: broker, StreamHeartbeat: heartbeat, Clock: clk,
 	})
 	if err != nil {

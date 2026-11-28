@@ -423,8 +423,10 @@ func TestListUsersReturnsSignedInPeopleToThePersonScope(t *testing.T) {
 func TestListUsersAnswersAnEmptyListWhenNobodyHasSignedIn(t *testing.T) {
 	t.Parallel()
 	mux := http.NewServeMux()
+	stores := testDeps(t, storetest.Open(t))
 	t.Cleanup(Register(mux, t.Context(), Deps{
-		Store:    storetest.Open(t),
+		Store:    stores.Store,
+		System:   stores.System,
 		Identity: identity.HeaderIdentity{Header: "X-Dispatch-User", People: unrecordedPeople{}},
 	}).Wait)
 	response := dispatchRequest(t, mux, http.MethodGet, "/api/v1/users", nil, "alice")

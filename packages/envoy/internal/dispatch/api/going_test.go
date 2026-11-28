@@ -20,14 +20,17 @@ import (
 // are the functions the answer's routes call, not the routes, so nothing here goes through the
 // mux.
 type goingRig struct {
-	server   *server
+	server *server
+	// asker is a context of the run's asker, alice (goingAsker), carrying her viewer, as the
+	// answer's routes call these functions under the request's viewer.
+	asker    context.Context
 	database *store.Store
 }
 
 func newGoingRig(t *testing.T) goingRig {
 	t.Helper()
 	_, database, deps, _ := newRegisteredTestServer(t, testServerOptions{})
-	return goingRig{server: directServer(deps), database: database}
+	return goingRig{server: directServer(deps), asker: testViewer(t, context.Background(), personViewer(t, database, goingAsker.ID)), database: database}
 }
 
 // goingAsker is the actor every run here is recorded for.
@@ -36,7 +39,7 @@ var goingAsker = model.Actor{Kind: "user", ID: "alice"}
 // record stores one run, failing the test if it cannot.
 func (rig goingRig) record(t *testing.T, words string) goingRequest {
 	t.Helper()
-	request, err := rig.server.recordGoingRequest(context.Background(), goingAsker, "TEST", words)
+	request, err := rig.server.recordGoingRequest(rig.asker, goingAsker, "TEST", words)
 	if err != nil {
 		t.Fatalf("record the run: %v", err)
 	}
@@ -48,7 +51,7 @@ func (rig goingRig) record(t *testing.T, words string) goingRequest {
 // readGoingStream, so no test here runs a read the server does not.
 func (rig goingRig) frames(t *testing.T, requestID string) []string {
 	t.Helper()
-	stored, _, err := rig.server.readGoingStream(context.Background(), requestID, 0)
+	stored, _, err := rig.server.readGoingStream(rig.asker, requestID, 0)
 	if err != nil {
 		t.Fatalf("read the run's frames: %v", err)
 	}
@@ -86,7 +89,7 @@ func TestAGoingRequestRecordsItsWindowAndReadsBack(t *testing.T) {
 		t.Fatalf("the run's window is %v (created_at %v, ends_at %v), want %v",
 			window, recorded.CreatedAt, recorded.EndsAt, contracts.GoingRunWindow)
 	}
-	read, err := rig.server.readGoingRequest(context.Background(), recorded.ID)
+	read, err := rig.server.readGoingRequest(rig.asker, recorded.ID)
 	if err != nil {
 		t.Fatalf("read the run back: %v", err)
 	}
@@ -96,7 +99,7 @@ func TestAGoingRequestRecordsItsWindowAndReadsBack(t *testing.T) {
 	if !read.CreatedAt.Equal(recorded.CreatedAt) || !read.EndsAt.Equal(recorded.EndsAt) || read.ID != recorded.ID {
 		t.Fatalf("read back %+v, want the row the POST stored %+v", read, recorded)
 	}
-	_, err = rig.server.readGoingRequest(context.Background(), "00000000-0000-4000-8000-00000000000a")
+	_, err = rig.server.readGoingRequest(rig.asker, "00000000-0000-4000-8000-00000000000a")
 	if !errors.Is(err, pgx.ErrNoRows) {
 		t.Fatalf("reading a run nobody asked for: %v, want pgx.ErrNoRows", err)
 	}
@@ -108,7 +111,7 @@ func TestGoingEventsAppendInSequenceAndReadAfterOne(t *testing.T) {
 	t.Parallel()
 	rig := newGoingRig(t)
 	run := rig.record(t, "who closed INFRA-1?")
-	ctx := context.Background()
+	ctx := rig.asker
 	for number, event := range []going.Event{going.Text("Nobody "), going.Text("has."), going.Item(going.Hit{Kind: "issue", ID: "INFRA-1", Title: "One", Href: "/issues/INFRA-1"})} {
 		sequence, err := rig.server.appendGoingEvent(ctx, run.ID, event)
 		if err != nil {
@@ -159,7 +162,7 @@ func TestASecondTerminalWriteOfAGoingRunAnswersTheStoredFrame(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			rig := newGoingRig(t)
 			run := rig.record(t, "what happened?")
-			ctx := context.Background()
+			ctx := rig.asker
 			if _, err := rig.server.appendGoingEvent(ctx, run.ID, going.Text("Something")); err != nil {
 				t.Fatalf("append the answer's first frame: %v", err)
 			}
@@ -204,7 +207,7 @@ func TestASecondTerminalWriteOfAGoingRunAnswersTheStoredFrame(t *testing.T) {
 func TestAGoingRunTakesNoFrameOnceItHasEnded(t *testing.T) {
 	t.Parallel()
 	rig := newGoingRig(t)
-	ctx := context.Background()
+	ctx := rig.asker
 	run := rig.record(t, "is it over?")
 	if _, err := rig.server.endGoingRun(ctx, run.ID, going.Fault(contracts.GoingErrorAnswerFailed)); err != nil {
 		t.Fatalf("end the run: %v", err)
@@ -228,7 +231,7 @@ func TestAGoingRunTakesNoFrameOnceItHasEnded(t *testing.T) {
 func TestTheGoingSweepEndsARunPastItsWindowOnce(t *testing.T) {
 	t.Parallel()
 	rig := newGoingRig(t)
-	ctx := context.Background()
+	ctx := rig.asker
 	abandoned := rig.record(t, "who is answering this?")
 	if _, err := rig.server.appendGoingEvent(ctx, abandoned.ID, going.Text("Half an ")); err != nil {
 		t.Fatalf("append the abandoned run's frame: %v", err)
@@ -282,7 +285,7 @@ func TestTheGoingSweepEndsARunPastItsWindowOnce(t *testing.T) {
 func TestTheGoingSweepDeletesARunPastItsTTL(t *testing.T) {
 	t.Parallel()
 	rig := newGoingRig(t)
-	ctx := context.Background()
+	ctx := rig.asker
 	old := rig.record(t, "asked an age ago")
 	if _, err := rig.server.endGoingRun(ctx, old.ID, going.End(1, 0)); err != nil {
 		t.Fatalf("end the old run: %v", err)
@@ -320,7 +323,7 @@ func TestTheMaintenancePassEndsAGoingRunNobodyReads(t *testing.T) {
 		RunMaintenanceSweep(ctx, rig.database.Pool, maintenanceTestInterval, leases, nil)
 	})
 	waitUntil(t, "the abandoned run ended by a maintenance pass", func() bool {
-		_, state, err := rig.server.readGoingStream(context.Background(), abandoned.ID, 0)
+		_, state, err := rig.server.readGoingStream(rig.asker, abandoned.ID, 0)
 		return err == nil && state.Terminal > 0
 	})
 	deadline := fmt.Sprintf(`1 %s {"code":%q}`, contracts.GoingEventError, contracts.GoingErrorAnswerDidNotArrive)
@@ -338,7 +341,7 @@ func TestTheMaintenancePassEndsAGoingRunNobodyReads(t *testing.T) {
 func TestAGoingTerminalWriteForAMissingRunLeavesItsBatchStanding(t *testing.T) {
 	t.Parallel()
 	rig := newGoingRig(t)
-	ctx := context.Background()
+	ctx := rig.asker
 	overdue := rig.record(t, "who ends this one?")
 	rig.age(t, overdue.ID, time.Minute, time.Second)
 	deleted := rig.record(t, "and this one, which is gone by then?")

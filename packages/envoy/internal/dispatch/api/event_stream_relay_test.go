@@ -47,8 +47,10 @@ func secondProcess(t *testing.T, database *store.Store) (http.Handler, *eventStr
 			t.Errorf("shutdown the second process's document service: %v", err)
 		}
 	})
+	stores := testDeps(t, second)
 	deps, err := NewDeps(DepsInput{
-		Store:       second,
+		Store:       stores.Store,
+		System:      stores.System,
 		Identity:    headerIdentity(second),
 		AgentTokens: sharedAgentTokens(t, "agent-token"),
 		ServerURL:   "https://dispatch.example",
@@ -93,12 +95,12 @@ func TestEventCommittedOnAnotherProcessReachesAnOpenEventFeed(t *testing.T) {
 }
 
 // newCountedRelay is a relay of its own on deps' database, on a lifetime the test ends and waits
-// out, whose every page read is reported on reads after it returns. It watches the relay's own
-// read through aroundPage rather than replacing it, so what it counts is the read production
-// makes.
+// out, marked as the server's own work as register marks a server's (store.WithSystemWork), whose
+// every page read is reported on reads after it returns. It watches the relay's own read through
+// aroundPage rather than replacing it, so what it counts is the read production makes.
 func newCountedRelay(t *testing.T, deps Deps) (*eventStreamRelay, chan struct{}) {
 	t.Helper()
-	lifetime, stop := context.WithCancel(t.Context())
+	lifetime, stop := context.WithCancel(store.WithSystemWork(t.Context()))
 	relay := newEventStreamRelay(directServer(deps), lifetime)
 	relay.coalesce = time.Millisecond
 	reads := make(chan struct{}, 1024)
@@ -188,15 +190,15 @@ func relayPublished(relay *eventStreamRelay) int64 {
 	return relay.generation.cursor
 }
 
-// recordRelayDials has relay dial its listener connections on deps' pool, as it does by default,
-// and records each one (listenerDials), so a test reads the relay's own connections and their
+// recordRelayDials has relay dial its listener connections on deps' system pool, as it does by
+// default, and records each one (listenerDials), so a test reads the relay's own connections and their
 // backends alone. A predicate on a backend's last statement, `listen events`, stops naming the
 // relay's connection once its listener has pinged it, one pglisten.DefaultListenIdle after its last
 // round trip, which a wait behind a held event horizon outlasts: a count that wants none then reads
 // none while the connection stands open, and one that wants it finds nothing to terminate.
 func recordRelayDials(relay *eventStreamRelay, deps Deps) *listenerDials {
 	dials := &listenerDials{}
-	relay.dial = dials.wrap(deps.Store.Pool.Listener)
+	relay.dial = dials.wrap(deps.System.Pool.Listener)
 	return dials
 }
 
@@ -402,8 +404,8 @@ func TestOutOfOrderCommitsOnAnotherProcessReachAnOpenSubscriptionInIDOrder(t *te
 func TestARelayGapRereadTakesNoSharedConnectionWhileTheHorizonStandsStill(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{})
-	// The relay reads through a pool of its own, so its acquires are its alone.
-	deps.Store = storetest.SecondProcess(t, database)
+	// The relay reads through a system pool of its own, so its acquires are its alone.
+	deps.System = storetest.SecondProcess(t, database)
 	issue := createInteractionIssue(t, handler, "TEST", "Issue", "A spec")
 	other := createInteractionIssue(t, handler, "OTHER", "Other issue", "A spec")
 	relay, reads := newCountedRelay(t, deps)
@@ -425,9 +427,9 @@ func TestARelayGapRereadTakesNoSharedConnectionWhileTheHorizonStandsStill(t *tes
 		t.Fatalf("the relay published event %d while the lower id %d was still open", event.Event.ID, low)
 	case <-time.After(time.Second):
 	}
-	before := acquires(deps.Store)
+	before := acquires(deps.System)
 	time.Sleep(time.Second)
-	if got := acquires(deps.Store); got != before {
+	if got := acquires(deps.System); got != before {
 		t.Fatalf("the relay's gap re-reads took %d shared-pool connections while %d stayed open, want none", got-before, low)
 	}
 	if len(reads) != 0 {

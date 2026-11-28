@@ -229,14 +229,20 @@ var testSigningKey = auth.SingleSigningKey("signing-key")
 // appContextFor is routes.BuildAppContext as main calls it, with the signing key, the session store
 // and the request identity main builds for boot (requestIdentityFor) filled in, so a request
 // carrying signedIn's cookie is that person's. built.People is a store with no database unless the
-// case's requests record people (dev sign-in, a pool sign-in, header identity). A case that gives no
-// document service (built.Docs) gets one over the router's store, event broker, identity and
-// server URL, which is shut down once t ends.
+// case's requests record people (dev sign-in, a pool sign-in, header identity). built.Store, where
+// a case names one, is the case's own database: as main wires it, the API serves on that
+// database's request store (storetest.Request, the twin of the api package's testDeps), which
+// becomes built.Store, beside the database itself as built.System. A case that gives no document
+// service (built.Docs) gets one over the system store, event broker, identity and server URL,
+// which is shut down once t ends.
 func appContextFor(t testing.TB, boot bootConfig, built routes.AppContextOptions) (*routes.AppContext, error) {
 	t.Helper()
 	built.SigningKey = testSigningKey
 	if built.People == nil {
 		built.People = store.NewPgPeopleStore(nil, built.SigningKey, nil)
+	}
+	if built.Store != nil && built.System == nil {
+		built.Store, built.System = storetest.Request(t, built.Store), built.Store
 	}
 	built.Sessions = currentSessions{}
 	built.Identity = requestIdentityFor(boot, built.SigningKey, built.People, built.Sessions, built.SignIn)
@@ -245,7 +251,7 @@ func appContextFor(t testing.TB, boot bootConfig, built routes.AppContextOptions
 		if options.Events == nil {
 			options.Events = events.NewBroker()
 		}
-		documents := docs.New(docs.Deps{Store: options.Store, Events: options.Events, Identity: options.Identity, ServerURL: options.ServerURL})
+		documents := docs.New(docs.Deps{Store: options.System, Request: options.Store, Events: options.Events, Identity: options.Identity, ServerURL: options.ServerURL})
 		t.Cleanup(func() {
 			if err := documents.Shutdown(context.Background()); err != nil {
 				t.Errorf("shut the document service down: %v", err)

@@ -148,8 +148,9 @@ func newContractRig(t *testing.T) *contractRig {
 	})
 	t.Cleanup(func() { _ = documentService.Shutdown(context.Background()) })
 	seedPeople(t, dispatchDB, contractApprover, contractOther)
+	stores := testDeps(t, dispatchDB)
 	deps, err := NewDeps(DepsInput{
-		Store: dispatchDB, Identity: headerIdentity(dispatchDB),
+		Store: stores.Store, System: stores.System, Identity: headerIdentity(dispatchDB),
 		ServerURL: "https://dispatch.example", Docs: documentService, Events: events.NewBroker(),
 		AgentSecretsURL: brokerServer.URL, AgentSecretsTokenFile: accountTokenFile(t, dispatchToken),
 	})

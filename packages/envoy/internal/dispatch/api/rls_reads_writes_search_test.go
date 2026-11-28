@@ -152,6 +152,27 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 		if difference := allPublicDifference(hiddenAsks, missingAsks, []volatileMember{{"as_of", readTime}}); difference != "" {
 			t.Errorf("bob's open asks of a hidden project answer otherwise than a missing project's: %s", difference)
 		}
+		// A priority belongs to no project (plan D4), so bob reads HUSH's priority, but not the work
+		// under it: the open issue of HUSH that advances it is counted for alice and not for bob.
+		workUnder := func(login, priority string) int {
+			t.Helper()
+			read := decodeBody[model.Priorities](t, w.asOK(t, login, http.MethodGet, "/api/v1/priorities", nil, http.StatusOK))
+			for _, row := range read.Priorities {
+				if row.ID == priority {
+					open := 0
+					for _, count := range row.Work.ByStatus {
+						open += count
+					}
+					return open
+				}
+			}
+			t.Fatalf("%s's priorities do not list %s", login, priority)
+			return 0
+		}
+		if bobs, alices := workUnder(rlsMember, hush.priority), workUnder(rlsOwner, hush.priority); bobs != 0 || alices == 0 {
+			t.Errorf("the open issues under HUSH's priority %s count %d for bob and %d for alice, want none for bob and HUSH's issue for alice",
+				hush.priority, bobs, alices)
+		}
 	})
 	t.Run("counts_hold_no_hidden_row", func(t *testing.T) {
 		var visible int
@@ -626,7 +647,7 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 		seenTuples := `select count(*) from graph_tuples where from_id = 'rls-role-open' or (from_id = $1 and to_id = 'rls-dora')`
 		hiddenTuples := `select count(*) from graph_tuples where from_id = 'rls-role-hush' or (from_id = $1 and kind = 'delivered_to' and to_id = $2)`
 		for _, read := range []struct {
-			viewer                                    model.Viewer
+			viewer                                   model.Viewer
 			nodes, hiddenNodes, tuples, hiddenTuples int
 		}{{bobSees, 3, 0, 2, 0}, {aliceSees, 3, 2, 2, 2}} {
 			got := []int{

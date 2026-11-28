@@ -75,6 +75,11 @@ var rlsWord = map[string]string{rlsOpen: "pangolin", rlsHush: "quokka", rlsVeil:
 // rlsCommonWord is the word every project's content holds.
 const rlsCommonWord = "lantern"
 
+// rlsPriorityName is the name of the priority seeded beside each project's content: a word no
+// project's content holds, since a priority belongs to no project (plan D4) and every open viewer
+// reads it and its events whichever project's issue advances it.
+var rlsPriorityName = map[string]string{rlsOpen: "heron", rlsHush: "ibis", rlsVeil: "egret", rlsList: "stork"}
+
 // rlsMeaningQuery is the words a meaning search sends: the fake embedder answers them with the
 // vector it answers every text it holds no vector for, so every embedded item is as close to them
 // as it can be and the meaning leg finds each one the viewer may read.
@@ -462,7 +467,8 @@ func (w *rlsWorld) seedContent(t *testing.T, project string) rlsContent {
 	}, http.StatusCreated)).ID
 	content.guide = uploadDocument(t, w.handler, "/api/v1/projects/"+project, "guide.md", fmt.Sprintf("# Guide\n\nThe %s %s guide.\n", word, rlsCommonWord)).Artifact.ID
 	content.priority = createTestPriority(t, w.handler, map[string]any{
-		"id": word + "-" + rlsCommonWord, "title": fmt.Sprintf("The %s %s priority", word, rlsCommonWord), "description": "What the issue advances.", "owner": rlsOwner,
+		"id": rlsPriorityName[project] + "-" + rlsCommonWord, "title": fmt.Sprintf("The %s %s priority", rlsPriorityName[project], rlsCommonWord),
+		"description": "What the issue advances.", "owner": rlsOwner,
 	}, rlsOwner).ID
 	w.asOK(t, rlsOwner, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]any{"advances": []string{content.priority}}, http.StatusOK)
 	// Bob's own state of the session's conversation, which an upsert of his reaches later.

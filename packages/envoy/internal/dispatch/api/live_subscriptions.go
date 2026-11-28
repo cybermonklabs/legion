@@ -201,6 +201,14 @@ func (s *server) subscribeLive(socket *liveSocket, frame LiveSubscribe) {
 	if held != nil {
 		s.endLive(socket, sub, held)
 	}
+	// The subscription reads under the viewer the upgrade resolved, which the socket's context
+	// carries (withViewer); a socket that holds none is a bug, refused rather than read as the
+	// owner (plan D3).
+	if err := store.RequireViewer(socket.ctx); err != nil {
+		slog.Error("dispatch: live socket holds no viewer to start a subscription under", "error", err)
+		socket.Send(liveRefusal(sub, codeInternal, "the subscription could not start"))
+		return
+	}
 	ctx, err := store.ForConcurrentRead(socket.ctx)
 	if err != nil {
 		// The read loop holds no pooled connection, so this is a bug, not the page's frame.

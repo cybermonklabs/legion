@@ -55,6 +55,17 @@ func WithSystemWork(ctx context.Context) context.Context {
 	return context.WithValue(ctx, systemWorkKey{}, true)
 }
 
+// WithoutSystemWork is ctx with the system-work mark (WithSystemWork) cleared, and ctx itself
+// where it carries none: the request context's wrappers clear it before the viewer is attached, so
+// a request path that lost its viewer is refused (ErrNoViewer) rather than run on the system pool
+// as the owner, whatever base context the request was served on (plan D3).
+func WithoutSystemWork(ctx context.Context) context.Context {
+	if !isSystemWork(ctx) {
+		return ctx
+	}
+	return context.WithValue(ctx, systemWorkKey{}, false)
+}
+
 // isSystemWork reports whether ctx carries the system-work mark (WithSystemWork).
 func isSystemWork(ctx context.Context) bool {
 	marked, _ := ctx.Value(systemWorkKey{}).(bool)

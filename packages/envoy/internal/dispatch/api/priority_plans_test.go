@@ -66,7 +66,10 @@ func TestPrioritiesReadKeepsItsPlans(t *testing.T) {
 	// shared buffers and their caching are the whole Postgres server's, which the package's
 	// parallel tests use at the same time; it runs alone, as it did on main.
 	corpus := seedSpeedCorpus(t)
-	database := corpus.server.deps.Store
+	// The explaining connections are opened from the system store's configuration, and the reads
+	// run on them as the owner, as on main; their EXPLAIN under the request role is work step 6's
+	// (plan D6).
+	database := corpus.server.deps.System
 
 	baselinePlans := &explainedStatements{}
 	baselineStore, baselineBackend := explainingConnection(t, database, baselinePlans,

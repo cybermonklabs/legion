@@ -139,8 +139,10 @@ func secondHookProcess(t *testing.T, database *store.Store) *httptest.Server {
 	broker := events.NewBroker()
 	documents := docs.New(docs.Deps{Store: second, Events: broker, ServerURL: "https://dispatch.example", Settle: 20 * time.Millisecond})
 	t.Cleanup(func() { _ = documents.Shutdown(context.Background()) })
+	stores := testDeps(t, second)
 	deps, err := NewDeps(DepsInput{
-		Store:            second,
+		Store:            stores.Store,
+		System:           stores.System,
 		Identity:         headerIdentity(second),
 		AgentTokens:      sharedAgentTokens(t, "agent-token"),
 		ServerURL:        "https://dispatch.example",

@@ -64,8 +64,12 @@ type AppContext struct {
 	Sessions   auth.SessionStore
 	People     auth.PeopleStore
 	Identity   identity.Identity
-	Store      *store.Store
-	ServerURL  string
+	// Store is the system store (AppContextOptions.System): the owner's pool, which the router's
+	// own routes read through People, Sessions, Identity and the event head - the /auth routes,
+	// which are no row of the API's table and run under no viewer (plan D3). The API's rows run
+	// on AppContextOptions.Store, the request store, through the API's dependencies.
+	Store     *store.Store
+	ServerURL string
 	// SignIn is the sign-in issuer's authorization code flow and SignInRule who it admits: the
 	// members of a Cognito pool's group, or the people of a Google Workspace domain. A nil SignIn
 	// is a test/local header-identity or dev sign-in server, whose /auth/start and /auth/callback
@@ -297,7 +301,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		Sessions:        opts.Sessions,
 		People:          opts.People,
 		Identity:        opts.Identity,
-		Store:           opts.Store,
+		Store:           opts.System,
 		ServerURL:       strings.TrimSuffix(opts.ServerURL, "/"),
 		SignIn:          opts.SignIn,
 		SignInRule:      opts.SignInRule,
@@ -377,7 +381,9 @@ func mount(ctx *AppContext, mux api.RouteMux) (*router, api.Background) {
 		assets:       newAssetCache(maxCachedAssetBytes),
 	}
 	// Every route the server itself answers writes one access-log line (accesslog.Handler); the
-	// dashboard's own files, served by staticHandler, write none.
+	// dashboard's own files, served by staticHandler, write none. The /auth routes are no row of
+	// the API's table: they resolve their caller here (login) and read only the system store's
+	// sign-in records and the event log's head, never a project's row (plan D3).
 	mux.HandleFunc("GET /auth/start", accesslog.HandlerFunc("/auth/start", r.authStart))
 	mux.HandleFunc("GET /auth/callback", accesslog.HandlerFunc("/auth/callback", r.authCallback))
 	mux.HandleFunc("POST /auth/logout", accesslog.HandlerFunc("/auth/logout", r.authLogout))

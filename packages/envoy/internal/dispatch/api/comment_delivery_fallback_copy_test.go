@@ -169,7 +169,7 @@ func TestAClaimantWhoseResentMentionFailsStillHearsTheComment(t *testing.T) {
 		t.Fatalf("comment.created deliveries = %#v, want the one event's, its claimant copy left to the resend", published)
 	}
 
-	if err := served.resumeOwedDeliveries(context.Background()); err != nil {
+	if err := served.resumeOwedDeliveries(loopContext(context.Background())); err != nil {
 		t.Fatalf("resume the owed deliveries: %v", err)
 	}
 	settled := waitForCommentDeliveries(t, database, claimed.ID, "the resend settled", func(attempts []model.CommentDelivery) bool {
@@ -193,7 +193,7 @@ func TestAClaimantWhoseResentMentionFailsStillHearsTheComment(t *testing.T) {
 func publishedFallbackCopies(t *testing.T, deps Deps, issueKey, commentID string) []string {
 	t.Helper()
 	runOutboxUntilSettled(t, deps, acceptingPublisher{}, issueKey, commentID)
-	rows, err := deps.Store.Pool.Query(context.Background(), `
+	rows, err := deps.System.Pool.Query(context.Background(), `
 		select destination from comment_fallback_copies where comment_id = $1 and published order by destination
 	`, commentID)
 	if err != nil {
@@ -246,8 +246,8 @@ func runOutboxUntilSettled(t *testing.T, deps Deps, publisher outbox.Publisher, 
 	go func() {
 		defer close(stopped)
 		outbox.New(outbox.Deps{
-			Store: deps.Store, Publisher: publisher, Broker: events.NewBroker(),
-			Listen:     deps.Store.Pool.Listener,
+			Store: deps.System, Publisher: publisher, Broker: events.NewBroker(),
+			Listen:     deps.System.Pool.Listener,
 			RoleClaims: claimedRole{}, Sessions: claimedRole{},
 		}).Run(ctx)
 	}()
@@ -255,7 +255,7 @@ func runOutboxUntilSettled(t *testing.T, deps Deps, publisher outbox.Publisher, 
 		cancel()
 		<-stopped
 	}()
-	awaitOutboxSettled(t, deps.Store, issueKey, commentID)
+	awaitOutboxSettled(t, deps.System, issueKey, commentID)
 }
 
 // awaitOutboxSettled waits until the outbox running beside the test has published every event of

@@ -168,7 +168,7 @@ func TestANarrowedPopulationComputesWhatAFreshReadReturns(t *testing.T) {
 	handler, database, deps := newTestServer(t, testServerOptions{})
 	settings := seedNarrowingFixture(t, database)
 	s := directServer(deps)
-	ctx := t.Context()
+	ctx := testViewer(t, t.Context(), personViewer(t, database, "alice"))
 	from, to := narrowFrom, narrowFrom.Add(narrowWindow)
 	oldestMerge := narrowFrom.Add(10 * time.Minute)
 	nextMidnight := time.Date(2024, 3, 2, 0, 0, 0, 0, time.UTC)
@@ -272,7 +272,7 @@ func TestANarrowedPipelinePopulationComputesWhatAFreshReadReturns(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	pop, err := directServer(deps).readPipelinePopulation(t.Context(), settings, at)
+	pop, err := directServer(deps).readPipelinePopulation(testViewer(t, t.Context(), personViewer(t, database, "alice")), settings, at)
 	if err != nil {
 		t.Fatalf("read the pipeline population: %v", err)
 	}

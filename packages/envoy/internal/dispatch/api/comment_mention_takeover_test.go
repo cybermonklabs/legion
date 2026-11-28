@@ -310,7 +310,7 @@ func TestAResumedMentionOfARoutedCommentReachesTheRouteHolderOnce(t *testing.T) 
 		{"the delivery sweep", comments[0], func(t *testing.T) {
 			// strandStoredAttempt leaves the attempt as main's sweep requires an owed one: created
 			// over a minute ago, under a claim long lapsed.
-			if err := direct.resumeOwedDeliveries(context.Background()); err != nil {
+			if err := direct.resumeOwedDeliveries(loopContext(context.Background())); err != nil {
 				t.Fatalf("delivery sweep pass: %v", err)
 			}
 		}},

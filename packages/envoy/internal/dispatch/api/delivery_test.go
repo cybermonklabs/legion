@@ -796,7 +796,8 @@ func TestAConfigurationWarningIsLoggedOnceAcrossServers(t *testing.T) {
 	// Not parallel: it swaps the default logger (logtest.SetDefault).
 	first, database, deps := newTestServer(t, testServerOptions{})
 	second := http.NewServeMux()
-	second.HandleFunc("GET /api/v1/delivery/timeline", directServer(deps).getDeliveryTimeline)
+	timeline := directServer(deps)
+	second.HandleFunc("GET /api/v1/delivery/timeline", viewed(timeline, timeline.getDeliveryTimeline))
 	ctx := t.Context()
 	const applyStep = "Run ./.github/actions/apply"
 	configure := func(names ...string) {

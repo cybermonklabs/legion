@@ -60,13 +60,16 @@ const (
 // from a lifetime field), context.Background or context.WithoutCancel; the ordinal counts the
 // sites of that kind in that function in source order. The walker, not this list, is the
 // authority: a site it finds that the list does not hold fails, and so does an entry it does not
-// find. The System entries the plan lists (D3, "Work before the viewer, and system work of the
-// API") are written here before the code that makes them, so the list fails until it does.
+// find.
 var apiOwnWork = map[string]apiWorkSite{
 	// The system store's sites of plan D3: credential resolution and access.Resolve before any
 	// request-pool statement, the relay's reads of the whole log and its horizon, and the
-	// listener dials. Each is written before the code that makes it (INFRA-6168 work step 5).
-	"server.go NewDeps System#1":                                  {apiSystemWork, "NewDeps hands the system store on to Deps.System"},
+	// listener dials.
+	"server.go NewDeps System#1":                                  {apiSystemWork, "whether the input names a system store, which the GitHub client's limits read and write on"},
+	"server.go NewDeps System#2":                                  {apiSystemWork, "the GitHub client's limits (ratelimit.New), which the delivery intakes and the importer's runs share on no request's viewer"},
+	"server.go NewDeps System#3":                                  {apiSystemWork, "NewDeps hands the system store on to Deps.System"},
+	"server.go NewDeps System#4":                                  {apiSystemWork, "the architecture importer, which architecture.Run and the delivery intakes also run on no request's viewer"},
+	"server.go register System#1":                                 {apiSystemWork, "register's refusal of a Deps whose Store is set with no system store beside it; it reads no row"},
 	"server.go server.withViewer System#1":                        {apiSystemWork, "access.Resolve of the request's caller, before any request-pool statement"},
 	"agent_tokens.go server.personalTokenActor System#1":          {apiSystemWork, "credential resolution: the personal token's row, before the viewer is resolved"},
 	"agent_tokens.go server.personalTokenActor System#2":          {apiSystemWork, "credential resolution: the token's last use (update agent_tokens), before the viewer is resolved"},
@@ -79,8 +82,9 @@ var apiOwnWork = map[string]apiWorkSite{
 	"delivery_live_hub.go newDeliveryHub System#1":                {apiSystemWork, "the delivery hub's Listener dial"},
 	"test_hooks_fanout.go testHookFanout.dial System#1":           {apiSystemWork, "the test hooks' Listener dial"},
 
-	// The reads of D11 that run under a viewer on a context taken from a lifetime.
-	"delivery_live_hub_worker.go deliveryHub.read readContext#1":     {apiViewerRead, "the delivery hub's view recompute, on the hub's read context, under the view's viewer (row V2)"},
+	// The reads of D11 that run under a viewer on a context taken from a lifetime, and the one
+	// that stays system work until the step that gives it its viewer.
+	"delivery_live_hub_worker.go deliveryHub.read readContext#1":     {apiSystemWork, "the delivery hub's view recompute, on the hub's read context, which carries the mark: system work, as on main, until work step 7 (plan D11, delivery views) keys each view by its subscriber's sight and runs the recompute under that viewer behind store.RequireViewer (row V2)"},
 	"live_subscriptions.go server.subscribeLive ForConcurrentRead#1": {apiViewerRead, "a live subscription's start, under the socket's viewer (row L1)"},
 
 	"agents.go server.listAgents lifetime#1":                                        {apiSystemWork, whyLifetimeEnded},

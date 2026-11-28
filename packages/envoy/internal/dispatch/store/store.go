@@ -103,28 +103,45 @@ func Open(ctx context.Context, databaseURL string) (*Store, error) {
 // (readRequestRoleFacts) and refuses, closing the pool, unless checkRequestRole passes them
 // (plan D1). system closes it with itself and counts its connections in Use.
 func OpenRequestPool(ctx context.Context, system *Pool) (*Pool, error) {
-	return openRequestPool(ctx, system, requestSettingsSQL)
+	return openRequestPool(ctx, system, requestSettingsSQL, requestPoolSize)
 }
 
-// OpenRequestPoolAsOwnerForTest is OpenRequestPool with no role: the same wrapper, which sends
-// the same viewer settings, on connections that run as the login that owns the tables, so the
-// functions that read the settings read them while no policy is met. It is for one test alone,
+// OpenRequestPoolForTest is OpenRequestPool for a test's own database (storetest.Request): the
+// same pool, but of no more connections than system's own pool holds, so a test that pins its
+// system store to fewer connections than requestPoolSize - one, to read what a single connection
+// prepared or planned - gets a request store pinned the same way. Nothing that serves calls it.
+func OpenRequestPoolForTest(ctx context.Context, system *Pool) (*Pool, error) {
+	return openRequestPool(ctx, system, requestSettingsSQL, testRequestPoolSize(system))
+}
+
+// OpenRequestPoolAsOwnerForTest is OpenRequestPoolForTest with no role: the same wrapper, which
+// sends the same viewer settings, on connections that run as the login that owns the tables, so
+// the functions that read the settings read them while no policy is met. It is for one test alone,
 // whose baseline server answers as Dispatch did before row security
 // (storetest.RequestAsOwner, plan D1); nothing that serves calls it.
 func OpenRequestPoolAsOwnerForTest(ctx context.Context, system *Pool) (*Pool, error) {
-	return openRequestPool(ctx, system, ownerSettingsSQL)
+	return openRequestPool(ctx, system, ownerSettingsSQL, testRequestPoolSize(system))
 }
 
-// openRequestPool opens a request pool beside system whose transactions begin with settings: the
-// request pool's, which run as RequestRole on connections set to it and checked at the open, or
-// the owner's, which change no role.
-func openRequestPool(ctx context.Context, system *Pool, settings string) (*Pool, error) {
+// testRequestPoolSize is the size of a test's request pool beside system: requestPoolSize, or
+// system's own MaxConns where that is smaller.
+func testRequestPoolSize(system *Pool) int32 {
+	if system == nil || system.IsRequest() {
+		return requestPoolSize
+	}
+	return min(requestPoolSize, system.Config().MaxConns)
+}
+
+// openRequestPool opens a request pool of size connections beside system whose transactions begin
+// with settings: the request pool's, which run as RequestRole on connections set to it and
+// checked at the open, or the owner's, which change no role.
+func openRequestPool(ctx context.Context, system *Pool, settings string, size int32) (*Pool, error) {
 	if system == nil || system.IsRequest() {
 		return nil, errors.New("store: a request pool opens beside the system pool (store.Open), not beside another request pool")
 	}
 	asRole := settings == requestSettingsSQL
 	config := system.Config()
-	config.MaxConns = requestPoolSize
+	config.MaxConns = size
 	config.AfterConnect = scanTimestampsInUTC
 	if asRole {
 		config.AfterConnect = runAsRequestRole

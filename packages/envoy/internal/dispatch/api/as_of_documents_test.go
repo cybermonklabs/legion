@@ -329,7 +329,7 @@ func TestADocumentAtACutAwaitsAnApprovalRequestWrittenBeforeItsDocuments(t *test
 		map[string]any{"summary": "Approve the spec."})).Ask.ID
 	world.settle(t)
 	// As a build before approval requests held their documents wrote it.
-	if _, err := world.served.deps.Store.Pool.Exec(context.Background(), `
+	if _, err := world.served.deps.System.Pool.Exec(context.Background(), `
 		update events set payload = payload #- '{approval,documents}'
 		where payload->>'id' = $1 and type like 'ask.%'`, requested); err != nil {
 		t.Fatalf("write the request's events as an older build wrote them: %v", err)
@@ -390,7 +390,7 @@ func TestADocumentAtACutAwaitsAnApprovalRequestWrittenBeforeItsDocuments(t *test
 func TestAReviewHashTheBootFillPinnedIsAbsentAtEveryCut(t *testing.T) {
 	world, takeCut := newAsOfThreadWorld(t, "ASDH")
 	ctx := context.Background()
-	pool := world.served.deps.Store.Pool
+	pool := world.served.deps.System.Pool
 	issue := asOfIssue(t, world.handler, map[string]any{
 		"project": "ASDH", "title": "A review the boot fill pinned", "spec": "# Spec\n\nApprove this.\n",
 	})
@@ -556,11 +556,11 @@ func TestAReviewHashTheBootFillPinnedIsAbsentAtEveryCut(t *testing.T) {
 	// The reads' detached work ends before the newest event is taken, so only the fill runs
 	// between the two reads of it.
 	world.settle(t)
-	newest := lastEventID(t, world.served.deps.Store)
+	newest := lastEventID(t, world.served.deps.System)
 	if filled, err := docs.FillReviewContentHashes(ctx, pool); err != nil || filled != (docs.ReviewHashFill{Filled: 1, Unhashable: 0}) {
 		t.Fatalf("the fill = %+v, %v; want the notes' review alone filled and none left unhashable", filled, err)
 	}
-	if after := lastEventID(t, world.served.deps.Store); after != newest {
+	if after := lastEventID(t, world.served.deps.System); after != newest {
 		t.Fatalf("the newest event was %d before the fill and is %d after it, want the fill to append none", newest, after)
 	}
 	backfilled := pin{hash: notesHash, source: "backfill"}

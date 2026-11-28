@@ -174,14 +174,14 @@ func newCadenceRelay(t *testing.T, deps Deps, database *store.Store, coalesce ti
 	horizon.dialed.Store(-1)
 	served := directServer(deps)
 	served.horizonOnce.Do(func() { served.eventHorizon = events.NewHorizon(horizon) })
-	lifetime, stop := context.WithCancel(t.Context())
+	lifetime, stop := context.WithCancel(store.WithSystemWork(t.Context()))
 	relay := newEventStreamRelay(served, lifetime)
 	relay.coalesce, relay.gapFallback = coalesce, time.Hour
 	// The listener dials only once the generation's first cursor is read, so every observation
 	// after its first dial is the catch-up read's its LISTEN wakes, or a later read's (settle).
 	relay.dial = func(ctx context.Context) (*pgx.Conn, error) {
 		horizon.dialed.CompareAndSwap(-1, horizon.observations.Load())
-		return deps.Store.Pool.Listener(ctx)
+		return deps.System.Pool.Listener(ctx)
 	}
 	t.Cleanup(func() {
 		stop()

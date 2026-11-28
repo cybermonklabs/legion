@@ -803,7 +803,7 @@ func speedLiterals(t *testing.T, arguments []any) string {
 // them. The issue below it inherits all twenty, which is the walk the measurement is of.
 func assertSpeedPage(t *testing.T, corpus speedCorpusShape, query string, arguments []any, readsRelation bool) {
 	t.Helper()
-	issues, total, err := corpus.server.scanIssuePage(context.Background(), query, arguments)
+	issues, total, err := corpus.server.scanIssuePage(asPerson(t, corpus.server, "alice"), query, arguments)
 	if err != nil {
 		t.Fatalf("read a page of the listing: %v", err)
 	}

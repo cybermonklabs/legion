@@ -110,7 +110,7 @@ func awaitCalls(t *testing.T, calls *atomic.Int32, want int32) {
 // the read that found the row stale, before the call) and the moment it stops serving reads.
 func storedRosterTimes(t *testing.T, served *server) (sent, expires time.Time) {
 	t.Helper()
-	if err := served.deps.Store.Pool.QueryRow(context.Background(), `select sent_at, expires_at from route_roster`).Scan(&sent, &expires); err != nil {
+	if err := served.deps.System.Pool.QueryRow(context.Background(), `select sent_at, expires_at from route_roster`).Scan(&sent, &expires); err != nil {
 		t.Fatalf("read the stored listener answer: %v", err)
 	}
 	return sent, expires
@@ -313,7 +313,7 @@ func TestAnAnswersTTLCountsFromWhenItsCallWasSent(t *testing.T) {
 	}
 	testwait.UntilPolling(t, 20*time.Millisecond, "the stored answer to expire by the database's clock (whether it has)", func() (bool, bool) {
 		var expired bool
-		if err := served.deps.Store.Pool.QueryRow(context.Background(), `select now() >= expires_at from route_roster`).Scan(&expired); err != nil {
+		if err := served.deps.System.Pool.QueryRow(context.Background(), `select now() >= expires_at from route_roster`).Scan(&expired); err != nil {
 			t.Fatalf("read whether the stored answer has expired: %v", err)
 		}
 		return expired, expired

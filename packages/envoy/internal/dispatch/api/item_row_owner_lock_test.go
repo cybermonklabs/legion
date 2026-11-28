@@ -1063,7 +1063,7 @@ func (f itemRowFixture) anchorBlockID(t *testing.T, commentID string) string {
 // it.
 func oneConnectionStore(t *testing.T, deps Deps) (*store.Store, uint32) {
 	t.Helper()
-	config := deps.Store.Pool.Config()
+	config := deps.System.Pool.Config()
 	config.MaxConns = 1
 	config.MinConns = 0
 	config.MinIdleConns = 0

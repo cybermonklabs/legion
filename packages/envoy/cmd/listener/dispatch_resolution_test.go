@@ -261,8 +261,10 @@ func queueingDispatchMux(
 			t.Errorf("shut the document service down: %v", err)
 		}
 	})
+	request, system := dispatchStores(t, database)
 	input := dispatchapi.DepsInput{
-		Store:       database,
+		Store:       request,
+		System:      system,
 		Identity:    caller,
 		AgentTokens: tokens,
 		ServerURL:   "https://dispatch.example",
@@ -838,4 +840,13 @@ func TestDispatchQueuesATargetedMessageForASessionNoStoreHolds(t *testing.T) {
 			t.Fatalf("the session %s that came back was handed %q, want the queued copy %s", tc.session, frame, queued.EventID)
 		}
 	}
+}
+
+// dispatchStores is the twin of the Dispatch API package's testDeps: database's request store
+// (storetest.Request), whose statements run as dispatch_app under the viewer each request
+// resolves, as the API's routes run in production, and database itself, the system store the
+// work before the viewer and the API's own work run on.
+func dispatchStores(t testing.TB, database *dispatchstore.Store) (request, system *dispatchstore.Store) {
+	t.Helper()
+	return dispatchstoretest.Request(t, database), database
 }

@@ -368,8 +368,10 @@ func readingServer(t *testing.T, database *store.Store, persist docs.VersionedSt
 	if wrap != nil {
 		service = wrap(documents)
 	}
+	stores := testDeps(t, database)
 	deps, err := NewDeps(DepsInput{
-		Store:    database,
+		Store:    stores.Store,
+		System:   stores.System,
 		Identity: headerIdentity(database),
 		Docs:     service,
 		Events:   broker,

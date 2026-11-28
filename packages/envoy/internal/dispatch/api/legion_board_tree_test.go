@@ -475,7 +475,8 @@ func TestAFailedLegionReadLeavesTheDeliveryFeedRunning(t *testing.T) {
 	}
 	seedLegionRead(t, rig.database, "INFRA", now.Add(-time.Minute), "")
 	legionExec(t, rig.database, `alter table handoffs rename to handoffs_unreadable`)
-	if _, err := rig.hub.server.readLegionBoard(t.Context(), "INFRA"); err == nil {
+	// On the hub's own context, which carries the system-work mark, as its view recompute reads.
+	if _, err := rig.hub.server.readLegionBoard(loopContext(t.Context()), "INFRA"); err == nil {
 		t.Fatal("the board's read succeeded with no handoffs table, so nothing here fails a Legion read")
 	}
 

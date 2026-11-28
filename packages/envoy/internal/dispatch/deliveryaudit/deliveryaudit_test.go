@@ -171,8 +171,11 @@ func newRig(t *testing.T) *rig {
 	if err := os.WriteFile(accountToken, []byte("dispatch-test-account-token\n"), 0o600); err != nil {
 		t.Fatalf("write Dispatch's test account token: %v", err)
 	}
+	// The API runs on the request store, as dispatch_app under each request's viewer, beside the
+	// system store, as cmd/dispatch wires it.
 	deps, err := api.NewDeps(api.DepsInput{
-		Store:                 database,
+		Store:                 storetest.Request(t, database),
+		System:                database,
 		Identity:              identity.HeaderIdentity{Header: "X-Dispatch-User", People: people},
 		AgentTokens:           tokens,
 		ServerURL:             "https://dispatch.example",

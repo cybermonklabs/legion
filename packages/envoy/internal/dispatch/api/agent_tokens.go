@@ -372,14 +372,15 @@ func (s *server) revokeAgentToken(w http.ResponseWriter, r *http.Request) {
 // carries as Projects, so the token's viewer applies it (access.Resolve); a row of
 // agent_read_tokens carries no list and reads as an empty one. A token's use is written to its own
 // row at most once a minute, so a busy agent costs its row one write a minute rather than one a
-// request.
+// request. It is credential resolution, which runs before the request's viewer is resolved, so it
+// reads and writes on the system store (plan D3).
 func (s *server) personalTokenActor(ctx context.Context, plaintext string) (model.Actor, error) {
 	hash := sha256.Sum256([]byte(plaintext))
 	var id, name, owner string
 	var scopes, projects []string
 	var revokedAt *time.Time
 	var readOnly bool
-	err := s.deps.Store.Pool.QueryRow(ctx, `
+	err := s.deps.System.Pool.QueryRow(ctx, `
 		select id::text, name, owner, scopes, projects, revoked_at, false
 		from agent_tokens
 		where token_hash = $1
@@ -402,7 +403,7 @@ func (s *server) personalTokenActor(ctx context.Context, plaintext string) (mode
 	if readOnly {
 		recordUse = `update agent_read_tokens ` + agentTokenUse
 	}
-	if _, err := s.deps.Store.Pool.Exec(ctx, recordUse, hash[:]); err != nil {
+	if _, err := s.deps.System.Pool.Exec(ctx, recordUse, hash[:]); err != nil {
 		return model.Actor{}, fmt.Errorf("record agent token use: %w", err)
 	}
 	// The token's own row says what it may do, and it names the credential that acted: the

@@ -283,7 +283,7 @@ func TestAReadInsideAReadOnlyTransactionStoresNoTree(t *testing.T) {
 		t.Fatalf("roll the read-only transaction back: %v", err)
 	}
 
-	served.storeDisplayTrees(context.Background(), "the same texts outside it", body)
+	served.storeDisplayTrees(served.lifetime, "the same texts outside it", body)
 	if _, stored := storedTreeOf(t, database, body); !stored {
 		t.Errorf("the same store outside the transaction stored no tree of %q", body)
 	}

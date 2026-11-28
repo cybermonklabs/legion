@@ -123,7 +123,7 @@ func TestACommentsMentionFrameNamesItsOwnersProject(t *testing.T) {
 				insert into comment_deliveries (comment_id, target, attempt, delivery, state, claimed_at, created_at)
 				values ($1, 'session:s1', 3, 'steer', 'pending', now() - interval '2 minutes', now() - interval '2 minutes')
 			`, comment.ID)
-			if err := served.resumeOwedDeliveries(context.Background()); err != nil {
+			if err := served.resumeOwedDeliveries(loopContext(context.Background())); err != nil {
 				t.Fatalf("sweep: %v", err)
 			}
 

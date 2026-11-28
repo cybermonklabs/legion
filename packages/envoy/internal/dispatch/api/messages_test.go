@@ -2068,7 +2068,7 @@ func TestASupersededAttemptIsNotSettledAgainByItsOriginalSender(t *testing.T) {
 	// Now the original sender returns, still holding the claim it took before the supersede.
 	stale := directServer(deps)
 	if _, err := stale.completeMessageDelivery(
-		context.Background(), message, model.Actor{Kind: "user", ID: "alice"},
+		testViewer(t, context.Background(), personViewer(t, database, "alice")), message, model.Actor{Kind: "user", ID: "alice"},
 		pendingMessageDelivery{
 			attemptClaim: attemptClaim{attempt: 1, claimedAt: stranded},
 			resolved: ResolvedMention{
@@ -2467,7 +2467,7 @@ func TestAMessageSenderPastItsLeaseLeavesTheResumedAttemptsReceiptAlone(t *testi
 	// Attempt 1 as a sender that claimed it two minutes ago and has not come back left it:
 	// pending, and past the claim lease. lapsed is that sender's own claim, the token its
 	// settle transaction carries.
-	ctx := context.Background()
+	ctx := testViewer(t, context.Background(), personViewer(t, database, "alice"))
 	var lapsed time.Time
 	if err := database.Pool.QueryRow(ctx, `
 		update message_deliveries

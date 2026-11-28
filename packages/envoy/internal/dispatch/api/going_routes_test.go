@@ -70,15 +70,18 @@ func (f *fakeAnswerer) read() ([]string, []going.Hit, map[string]string) {
 // goingRoutesRig is the server the route tests drive: the mux, the record behind it (read
 // directly, as the run's own writes reach it) and the store both run on.
 type goingRoutesRig struct {
-	handler  http.Handler
-	server   *server
+	handler http.Handler
+	server  *server
+	// asker is a context of alice (goingAsker), carrying her viewer, for a call the routes make
+	// under the request's viewer.
+	asker    context.Context
 	database *store.Store
 }
 
 func newGoingRoutesRig(t *testing.T, answerer Answerer) goingRoutesRig {
 	t.Helper()
 	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{answerer: answerer})
-	return goingRoutesRig{handler: handler, server: directServer(deps), database: database}
+	return goingRoutesRig{handler: handler, server: directServer(deps), asker: testViewer(t, context.Background(), personViewer(t, database, goingAsker.ID)), database: database}
 }
 
 // ask asks one question as login, answering the route's response.
@@ -137,7 +140,7 @@ func (rig goingRoutesRig) awaitTerminal(t *testing.T, id string) []string {
 	var stored []goingEvent
 	testwait.UntilPolling(t, 20*time.Millisecond, "the run to store its ending (the frames it holds)", func() (int, bool) {
 		var err error
-		stored, _, err = rig.server.readGoingStream(context.Background(), id, 0)
+		stored, _, err = rig.server.readGoingStream(rig.asker, id, 0)
 		if err != nil {
 			t.Fatalf("read the run's frames: %v", err)
 		}
@@ -204,7 +207,7 @@ func TestGoingRequestRecordsTheQuestionAndItsFramesReachTheRecord(t *testing.T) 
 	if window := run.EndsAt.Sub(run.CreatedAt); window != contracts.GoingRunWindow {
 		t.Errorf("the run's window is %v, want %v", window, contracts.GoingRunWindow)
 	}
-	recorded, err := rig.server.readGoingRequest(context.Background(), run.ID)
+	recorded, err := rig.server.readGoingRequest(rig.asker, run.ID)
 	if err != nil {
 		t.Fatalf("read the recorded run: %v", err)
 	}
@@ -318,11 +321,11 @@ func TestAProjectScopedCallerAsksAnotherProjectAndEveryProject(t *testing.T) {
 func TestGoingStreamReplaysStoredFramesAndResumes(t *testing.T) {
 	t.Parallel()
 	rig := newGoingRoutesRig(t, nil)
-	run, err := rig.server.recordGoingRequest(context.Background(), goingAsker, "GOI", "who closed it?")
+	run, err := rig.server.recordGoingRequest(rig.asker, goingAsker, "GOI", "who closed it?")
 	if err != nil {
 		t.Fatalf("record the run: %v", err)
 	}
-	ctx := context.Background()
+	ctx := rig.asker
 	for _, frame := range []going.Event{going.Text("Nobody "), going.Text("has.")} {
 		if _, err := rig.server.appendGoingEvent(ctx, run.ID, frame); err != nil {
 			t.Fatalf("append %s: %v", frame.Name, err)
@@ -412,7 +415,7 @@ func (s *goingStreamSink) text() string {
 func TestGoingStreamCarriesAnEndingStoredBetweenItsTwoReads(t *testing.T) {
 	t.Parallel()
 	rig := newGoingRoutesRig(t, nil)
-	ctx := context.Background()
+	ctx := rig.asker
 	run, err := rig.server.recordGoingRequest(ctx, goingAsker, "", "who is answering this?")
 	if err != nil {
 		t.Fatalf("record the run: %v", err)
@@ -476,7 +479,7 @@ func TestGoingStreamCarriesAnEndingStoredBetweenItsTwoReads(t *testing.T) {
 func TestGoingStreamAnswersEveryRunItWillNotServeAlike(t *testing.T) {
 	t.Parallel()
 	rig := newGoingRoutesRig(t, nil)
-	mine, err := rig.server.recordGoingRequest(context.Background(), goingAsker, "", "what is going on?")
+	mine, err := rig.server.recordGoingRequest(rig.asker, goingAsker, "", "what is going on?")
 	if err != nil {
 		t.Fatalf("record the run: %v", err)
 	}
@@ -528,7 +531,7 @@ func TestGoingStreamEndsARunWhosePodIsGone(t *testing.T) {
 	if response.Body.String() != want {
 		t.Fatalf("the stream wrote %q, want the deadline's error %q", response.Body.String(), want)
 	}
-	stored, err := rig.server.readGoingTerminalEvent(context.Background(), id)
+	stored, err := rig.server.readGoingTerminalEvent(rig.asker, id)
 	if err != nil {
 		t.Fatalf("read the stored ending: %v", err)
 	}
@@ -642,7 +645,7 @@ func TestAGoingRunAskedUnderAnEarlierBuildsOwnerAnswersItsCanonicalOwner(t *test
 	} else if moved.RowsAffected() != 1 {
 		t.Fatalf("restated %d run(s) with id %s, want the run", moved.RowsAffected(), run.ID)
 	}
-	recorded, err := rig.server.readGoingRequest(context.Background(), run.ID)
+	recorded, err := rig.server.readGoingRequest(rig.asker, run.ID)
 	if err != nil {
 		t.Fatalf("read the recorded run: %v", err)
 	}
@@ -699,7 +702,7 @@ func TestGoingStreamRefusesARunWhoseAuthorNamesNobody(t *testing.T) {
 	t.Parallel()
 	rig := newGoingRoutesRig(t, nil)
 
-	nobodys, err := rig.server.recordGoingRequest(context.Background(), model.Actor{}, "", "whose run is this?")
+	nobodys, err := rig.server.recordGoingRequest(rig.asker, model.Actor{}, "", "whose run is this?")
 	if err != nil {
 		t.Fatalf("record a run naming nobody: %v", err)
 	}
@@ -712,7 +715,7 @@ func TestGoingStreamRefusesARunWhoseAuthorNamesNobody(t *testing.T) {
 	}
 
 	subject := "system:serviceaccount:dispatch:answerer"
-	pod, err := rig.server.recordGoingRequest(context.Background(), model.Actor{Service: &subject}, "", "what is this pod running?")
+	pod, err := rig.server.recordGoingRequest(rig.asker, model.Actor{Service: &subject}, "", "what is this pod running?")
 	if err != nil {
 		t.Fatalf("record a pod's run: %v", err)
 	}
@@ -729,7 +732,7 @@ func TestGoingStreamRefusesARunWhoseAuthorNamesNobody(t *testing.T) {
 func TestGoingStreamReadsAResumePointPastTheSequenceColumnAsNone(t *testing.T) {
 	t.Parallel()
 	rig := newGoingRoutesRig(t, nil)
-	ctx := context.Background()
+	ctx := rig.asker
 	run, err := rig.server.recordGoingRequest(ctx, goingAsker, "", "how far can a reader resume?")
 	if err != nil {
 		t.Fatalf("record the run: %v", err)

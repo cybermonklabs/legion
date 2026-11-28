@@ -48,8 +48,10 @@ func newInteractionServer(t testing.TB, makeDocs func(*store.Store) docs.API) (h
 		docsAPI = makeDocs(database)
 	}
 	seedPeople(t, database, "alice", "bob")
+	stores := testDeps(t, database)
 	input := DepsInput{
-		Store:       database,
+		Store:       stores.Store,
+		System:      stores.System,
 		Identity:    headerIdentity(database),
 		AgentTokens: sharedAgentTokens(t, "agent-token"),
 		Docs:        docsAPI,

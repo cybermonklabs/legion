@@ -144,8 +144,11 @@ func newWritersRig(t *testing.T) *writersRig {
 	if err != nil {
 		t.Fatalf("parse the agent token: %v", err)
 	}
+	// The API runs on the request store, as dispatch_app under each request's viewer, beside the
+	// system store, as cmd/dispatch wires it.
 	deps, err := api.NewDeps(api.DepsInput{
-		Store:       rig.database,
+		Store:       storetest.Request(t, rig.database),
+		System:      rig.database,
 		Identity:    identity.HeaderIdentity{Header: "X-Dispatch-User", People: people},
 		AgentTokens: tokens,
 		ServerURL:   writersServerURL,

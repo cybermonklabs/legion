@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // withIssueMessages is deps posting through a Dispatch API server of its own on the rig's database
@@ -33,8 +34,11 @@ func (r *roleRig) withIssueMessages(t *testing.T, deps Deps) Deps {
 		t.Fatalf("parse agent token: %v", err)
 	}
 	people := store.NewPgPeopleStore(r.database.Pool, auth.SingleSigningKey("signing-key"), nil)
+	// The API runs on the request store beside the system store, as cmd/dispatch wires it; the
+	// outbox calls PostSystemMessage on its own context, which the message's post marks as the
+	// server's own work.
 	apiDeps, err := api.NewDeps(api.DepsInput{
-		Store: r.database, Identity: identity.HeaderIdentity{Header: "X-Dispatch-User", People: people},
+		Store: storetest.Request(t, r.database), System: r.database, Identity: identity.HeaderIdentity{Header: "X-Dispatch-User", People: people},
 		AgentTokens: tokens, ServerURL: "https://dispatch.example", Docs: documents, Events: r.broker,
 	})
 	if err != nil {

@@ -188,8 +188,10 @@ func newSubscribersHandler(t *testing.T, database *store.Store, envoyURL string)
 			t.Errorf("shutdown document service: %v", err)
 		}
 	})
+	stores := testDeps(t, database)
 	deps, err := NewDeps(DepsInput{
-		Store:       database,
+		Store:       stores.Store,
+		System:      stores.System,
 		Identity:    headerIdentity(database),
 		AgentTokens: sharedAgentTokens(t, "agent-token"),
 		ServerURL:   "https://dispatch.example",

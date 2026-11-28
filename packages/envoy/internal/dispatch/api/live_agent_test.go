@@ -317,7 +317,7 @@ func TestAnAgentViewHoldsFramesWithinTheViewersBudget(t *testing.T) {
 			source := agentstream.NewMemory()
 			_, _, _, served := newRegisteredTestServer(t, testServerOptions{agentStream: source})
 			stream := newGatedStream()
-			running := served.startAgentSubscription(t.Context(), stream, "agent", plannerSessionID)
+			running := served.startAgentSubscription(asPerson(t, served, "alice"), stream, "agent", plannerSessionID)
 			t.Cleanup(running.stop)
 			waitUntil(t, "the view arms the session", func() bool { return source.Watches(plannerSessionID) >= 1 })
 
@@ -346,7 +346,7 @@ func TestAnAgentViewThatFallsPastItsBudgetEndsAsBehind(t *testing.T) {
 	source := agentstream.NewMemory()
 	_, _, _, served := newRegisteredTestServer(t, testServerOptions{agentStream: source})
 	stream := newGatedStream()
-	running := served.startAgentSubscription(t.Context(), stream, "agent", plannerSessionID)
+	running := served.startAgentSubscription(asPerson(t, served, "alice"), stream, "agent", plannerSessionID)
 	t.Cleanup(running.stop)
 	waitUntil(t, "the view arms the session", func() bool { return source.Watches(plannerSessionID) >= 1 })
 
@@ -673,7 +673,7 @@ func TestAnAgentViewWhoseRelayFailsEndsAsDropped(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			_, _, _, served := newRegisteredTestServer(t, testServerOptions{agentStream: source})
 			stream := &sendStampedStream{gatedStream: newGatedStream()}
-			running := served.startAgentSubscription(t.Context(), stream, "agent", plannerSessionID)
+			running := served.startAgentSubscription(asPerson(t, served, "alice"), stream, "agent", plannerSessionID)
 			t.Cleanup(running.stop)
 			waitUntil(t, "the failed view leaves the session's frames while the gate holds its end", func() bool {
 				return !source.failedAt().IsZero() && source.Viewers(plannerSessionID) == 0

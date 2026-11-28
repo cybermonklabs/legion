@@ -84,8 +84,10 @@ func newRepairFixtureWith(t *testing.T, settle time.Duration, tracer pgx.QueryTr
 	// trigger), whoever wrote it, an older release's SQL below included.
 	runDocumentRoomSync(t, database, documents)
 	seedPeople(t, database, "alice", "bob")
+	stores := testDeps(t, database)
 	deps, err := NewDeps(DepsInput{
-		Store:       database,
+		Store:       stores.Store,
+		System:      stores.System,
 		Identity:    headerIdentity(database),
 		AgentTokens: sharedAgentTokens(t, "agent-token"),
 		Docs:        documents,
@@ -244,7 +246,7 @@ func requireQuietVersionEvents(t *testing.T, database *store.Store, issue string
 
 func repairNow(t *testing.T, f repairFixture) IssueAskRepair {
 	t.Helper()
-	repair, err := RepairIssueAsks(context.Background(), f.deps, nil)
+	repair, err := RepairIssueAsks(loopContext(context.Background()), f.deps, nil)
 	if err != nil {
 		t.Fatalf("repair: %v", err)
 	}
@@ -374,7 +376,7 @@ func TestTwoRepairsAtOnceWithdrawEachAskOnce(t *testing.T) {
 		go func() {
 			defer wait.Done()
 			<-start
-			repairs[index], failures[index] = RepairIssueAsks(context.Background(), f.deps, nil)
+			repairs[index], failures[index] = RepairIssueAsks(loopContext(context.Background()), f.deps, nil)
 		}()
 	}
 	close(start)
@@ -609,7 +611,7 @@ func TestAnIntervalRepairSweepsOnlyTheDocumentsMarkedSinceItsLastPass(t *testing
 	}
 	s := &server{deps: f.deps}
 	bound := time.Now().Add(-time.Hour)
-	repair, _, _, err := s.repairIssueAsks(context.Background(), &bound, nil)
+	repair, _, _, err := s.repairIssueAsks(loopContext(context.Background()), &bound, nil)
 	if err != nil {
 		t.Fatalf("bounded repair: %v", err)
 	}
@@ -681,7 +683,7 @@ func TestARepairThatChangesNothingAppendsNoUpdateAndMarksNoDocument(t *testing.T
 	} {
 		writes := documentWrites(t, f.database, documents...)
 		events := eventCount(t, f.database, closed.Key) + eventCount(t, f.database, older.Key)
-		repair, err := RepairIssueAsks(context.Background(), f.deps, pass.markedSince)
+		repair, err := RepairIssueAsks(loopContext(context.Background()), f.deps, pass.markedSince)
 		if err != nil {
 			t.Fatalf("%s: %v", pass.name, err)
 		}

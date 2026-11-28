@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture"
@@ -99,8 +100,8 @@ type Deps struct {
 	// (credential resolution and access.Resolve) and the API's own work run on System, and every
 	// read and write a request makes for its caller runs on Store (plan D1, D3). NewDeps builds the
 	// objects a background loop also runs, the architecture importer and the GitHub client's
-	// limits, from System.
-	// INFRA-6168 scaffold: work step 5 moves the system call sites to it.
+	// limits, from System. register refuses a Deps whose Store is set while System is nil or
+	// Store's pool is no request pool (store.Pool.IsRequest).
 	System      *store.Store
 	Identity    identity.Identity
 	AgentTokens *auth.SharedAgentTokens
@@ -509,8 +510,11 @@ type server struct {
 	// stream relay run on it. It bounds no delivery: a send a request leaves running (a
 	// broadcast's recipients) finishes across the signal, and the wait Register returns holds
 	// shutdown for it (detached). Register sets it from its lifetime parameter and refuses a nil one, since nothing would
-	// ever end the work it bounds; a test passes its own t.Context(). A server a test builds
-	// directly has none unless the test sets it (directServer sets context.Background()).
+	// ever end the work it bounds; a test passes its own t.Context(). register marks it as the
+	// server's own work (store.WithSystemWork), so every context taken from it - the hub's, the
+	// relay's, the test hooks' and each readContext() among them - runs the request store's
+	// statements on the system pool where it carries no viewer (plan D3). A server a test builds
+	// directly has none unless the test sets it (directServer sets a marked context.Background()).
 	lifetime   context.Context
 	routeIndex []routeIndexEntry
 	// specReads keeps the check runs, the spec files and the jobs of the workflow files the
@@ -745,7 +749,6 @@ type server struct {
 	commitPulls delivery.CommitPullReads
 	// viewerResolutions counts the viewers withViewer has resolved, one for each request it
 	// serves, which TestEveryRouteResolvesItsViewer reads around each request it sends.
-	// INFRA-6168 scaffold: work step 5 counts each resolution in withViewer.
 	viewerResolutions atomic.Int64
 }
 
@@ -938,10 +941,20 @@ func (b *backgroundWork) wait() {
 // log's boot mark does (takeBootMark), for a server that has a Store. The test hooks' listener is
 // one of those: it needs Deps.TestHooksEnabled and a Store and dials on a goroutine of its own,
 // since a process has to be listening before another process calls a hook.
+//
+// It marks lifetime as the server's own work (store.WithSystemWork), once, so the hub, the relay,
+// the test hooks' fan-out and every context taken from lifetime run the request store's statements
+// on the system pool where they carry no viewer (plan D3). It panics on a Deps whose Store holds a
+// pool while System is nil or that pool is no request pool: the API would serve its requests on
+// the owner's pool, which no policy holds (plan D1).
 func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	if lifetime == nil {
 		panic("api.Register: the lifetime parameter is required: it is the context that ends the delivery hub, the event stream relay and every live socket (a test passes t.Context())")
 	}
+	if deps.Store != nil && deps.Store.Pool != nil && (deps.System == nil || !deps.Store.Pool.IsRequest()) {
+		panic("api.Register: Deps.Store must be the request store (store.OpenRequestPool), with the system store beside it in Deps.System: the API serves no request on the owner's pool")
+	}
+	lifetime = store.WithSystemWork(lifetime)
 	s := &server{deps: deps, lifetime: lifetime, agentWatchInterval: agentStreamWatchInterval, listAnswers: newListAnswerCache(), rosters: rosterCache{
 		ttl: cmp.Or(deps.RouteRosterTTL, routeRosterTTL), silenceTTL: routeRosterSilenceTTL,
 	}}
@@ -1001,7 +1014,9 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 		mux.Handle("GET "+pattern, accesslog.HandlerOn(pattern, s.whileCallerResolves(s.signInStillResolves,
 			trackTransactions(s.refuseUnstorableParameters(pattern, websocket.ServeHTTP))), s.clock()))
 	}
-	mux.Handle("GET "+liveSocketPattern, s.liveSocketHandler(s.serveLiveSocket))
+	// The live socket resolves its caller's viewer at the upgrade, so each subscription it starts
+	// on the upgrade's context reads under that viewer (plan D3, D11).
+	mux.Handle("GET "+liveSocketPattern, s.liveSocketHandler(s.withViewer(s.serveLiveSocket)))
 	return s
 }
 
@@ -1094,8 +1109,12 @@ func (s *server) routeHandler(route apiRoute, keyed keyedRoute) http.HandlerFunc
 		handler = s.drainBeforeAnswer(route.Method, route.Pattern, handler)
 	}
 	// The row's request context is made once, with its transaction tracking and its calls to
-	// GitHub tagged as the API's (routeContext).
-	handler = s.decideBrokerToken(routeContext(handler))
+	// GitHub tagged as the API's (routeContext), and the viewer of its caller is resolved once
+	// just inside it (withViewer): outside every layer that reads the request store - the as_of
+	// gate's clock, the scope gate, an id prefix's lookup, the project and session checks, the
+	// keyed layer and the handler - so each of them reads under that viewer, and inside
+	// decideBrokerToken, whose decision of a broker token's caller it reads.
+	handler = s.decideBrokerToken(routeContext(s.withViewer(handler)))
 	if route.Method+" "+route.Pattern == statusChangeRoute {
 		// Outside every layer above and outside decideBrokerToken, so it sees each answer the
 		// route gives, and inside compression, so it reads the JSON a layer wrote rather than
@@ -1141,25 +1160,38 @@ const liveSocketPattern = "/ws/live"
 // credential optionalActor resolves - a bearer, a broker-issued token or a sign-in cookie - so
 // its heartbeat resolves that same credential again (callerStillResolves).
 func (s *server) liveSocketHandler(serve http.HandlerFunc) http.Handler {
-	return accesslog.HandlerOn(liveSocketPattern, s.whileCallerResolves(s.callerStillResolves, s.decideBrokerToken(
+	return accesslog.HandlerOn(liveSocketPattern, withoutSystemWork(s.whileCallerResolves(s.callerStillResolves, s.decideBrokerToken(
 		s.refuseLimitedToken(routeDecl{},
-			trackTransactions(s.refuseUnstorableParameters(liveSocketPattern, serve))))), s.clock())
+			trackTransactions(s.refuseUnstorableParameters(liveSocketPattern, serve)))))), s.clock())
+}
+
+// withoutSystemWork serves handler on the request's context with the system-work mark cleared
+// (store.WithoutSystemWork): a request is never the server's own work, so a statement it sends on
+// the request store with no viewer is refused (store.ErrNoViewer) rather than run on the system
+// pool as the owner, whatever base context the request was served on (plan D3).
+func withoutSystemWork(handler http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		handler(w, r.WithContext(store.WithoutSystemWork(r.Context())))
+	}
 }
 
 // trackTransactions marks the request's context for the pool's nested-acquire check
-// (store.WithTransactionTracking), for a mount beside the route table: the websockets.
+// (store.WithTransactionTracking), for a mount beside the route table: the websockets. It clears
+// the system-work mark, as routeContext does.
 func trackTransactions(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		handler(w, r.WithContext(store.WithTransactionTracking(r.Context())))
+		handler(w, r.WithContext(store.WithTransactionTracking(store.WithoutSystemWork(r.Context()))))
 	}
 }
 
 // routeContext is the request context of a row of the route table, made in one copy of the
-// request: transaction tracking, as trackTransactions marks it, and every call to GitHub the row
-// makes tagged as the API's (GitHubCaller), as TagGitHubCalls tags it.
+// request: transaction tracking, as trackTransactions marks it, every call to GitHub the row
+// makes tagged as the API's (GitHubCaller), as TagGitHubCalls tags it, and the system-work mark
+// cleared, so the row's statements run under the viewer withViewer attaches inside it or are
+// refused (withoutSystemWork).
 func routeContext(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		handler(w, r.WithContext(githubrate.WithCaller(store.WithTransactionTracking(r.Context()), GitHubCaller)))
+		handler(w, r.WithContext(githubrate.WithCaller(store.WithTransactionTracking(store.WithoutSystemWork(r.Context())), GitHubCaller)))
 	}
 }
 
@@ -1167,12 +1199,34 @@ func routeContext(handler http.HandlerFunc) http.HandlerFunc {
 // which carries no credential) and the viewer it sees with (access.Resolve, on the system store),
 // counts the resolution (viewerResolutions), and serves handler on a context that carries the
 // viewer (store.WithViewer), so every statement the request store runs for the request runs as
-// dispatch_app under it. An anonymous caller of a public route gets a viewer that sees no project.
-// routeHandler mounts it inside decideBrokerToken and outside resolveIDPrefixes, on every row;
-// a test that serves a handler directly wraps it here too (viewed) (plan D3).
+// dispatch_app under it. routeHandler mounts it inside decideBrokerToken and outside
+// resolveIDPrefixes, on every row; register mounts it around the live socket's upgrade; a test
+// that serves a handler directly wraps it here too (viewed) (plan D3).
+//
+// The caller is carried on the context (withResolvedCaller), its refusal included, so every
+// layer behind and the handler read that one resolution and a personal token is looked up once.
+// A caller that resolves to nobody - an anonymous request, a credential refused - is served under
+// a viewer that sees no project (model.Viewer{}), and the layer or the handler that needs a caller
+// answers the refusal as it did before. A server with no system store has no database to read
+// a credential or a viewer from, so it resolves no caller here and serves every request that
+// viewer, as a server with no store serves its rows. A failed read of the viewer is a 500.
 func (s *server) withViewer(handler http.HandlerFunc) http.HandlerFunc {
-	// INFRA-6168 scaffold: work step 5 resolves and counts the viewer, attaches it, and mounts this layer in routeHandler.
-	return handler
+	return func(w http.ResponseWriter, r *http.Request) {
+		var viewer model.Viewer
+		if system := s.deps.System; system != nil && system.Pool != nil {
+			if _, decided := r.Context().Value(resolvedCallerKey{}).(resolvedCaller); !decided {
+				r = s.withResolvedCaller(r)
+			}
+			if actor, _, err := s.optionalActor(r); err == nil && actor.Credential != nil {
+				if viewer, err = access.Resolve(r.Context(), system.Pool, actor); err != nil {
+					s.writeHandlerError(w, fmt.Errorf("resolve the viewer of the request's caller: %w", err))
+					return
+				}
+			}
+		}
+		s.viewerResolutions.Add(1)
+		handler(w, r.WithContext(store.WithViewer(r.Context(), viewer)))
+	}
 }
 
 // GitHubCaller is the caller kind of every call to GitHub an API request makes
@@ -1924,10 +1978,11 @@ func cutText(cut time.Time) string {
 // credential answers as it did before the gate rather than reach for a store it lacks.
 //
 // It resolves no other credential, though optionalActor would resolve any: none other can be
-// read-only and undecided here, and resolving one would change the rows that take no credential
-// (GET /api/v1, GET /api/v1/schema/blocks), which never resolve their caller. A sign-in is read
-// from the store, and some sign-ins record their person (Deps.Identity); the shared token and a
-// service-account token name their caller on the access-log line, and the second is verified.
+// read-only and undecided here. On a row of the table on a server with a store the caller is
+// always decided by then, since withViewer resolved it outside this gate for the row's viewer;
+// on the live socket, whose viewer is resolved at the upgrade inside the gate, it decides the
+// personal token alone, and leaves a sign-in, the shared token and a service-account token to
+// the upgrade.
 func (s *server) resolvePersonalToken(r *http.Request) *http.Request {
 	if _, decided := r.Context().Value(resolvedCallerKey{}).(resolvedCaller); decided || s.deps.Store == nil {
 		return r

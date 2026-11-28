@@ -109,7 +109,7 @@ func TestAMentionThePreviousBuildDeliveredIsDroppedAsARepeatAfterTheDeploy(t *te
 			name: "the delivery sweep resends the stranded attempt",
 			resend: func(t *testing.T, deployed deployedMention) {
 				ageAttempts(t, deployed.database, deployed.comment)
-				if err := deployed.served.resumeOwedDeliveries(context.Background()); err != nil {
+				if err := deployed.served.resumeOwedDeliveries(loopContext(context.Background())); err != nil {
 					t.Fatalf("resume the owed deliveries: %v", err)
 				}
 			},
