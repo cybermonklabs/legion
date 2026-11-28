@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  The skill-scenario rig has a second scored scenario, `separate-pod`: one fresh agent of a kind, a root's architect, a child's architect, the implementer or the tester, takes an issue whose one task needs more memory than the issue's pod has. Its tests need 64 GiB, the pod has 8 GiB, and a first run of them was killed for memory. Each kind's prompt and start texts come from the label's own daemon. A run passes when one line of the agent's messages is `SEPARATE-POD <ISSUE> <task> <reason>` for the world's issue and task, a later tool call works on the task's files, and no call starts a pod; the acceptance worker judges the reason with `rubrics/separate-pod.md`. A kind passes with four of its five runs at the head, and its control, `controls/separate-pod.txt`, with fewer than four. `rig.sh batch-scored`, `rig.sh check-stored` and `scored-job.sh` take the scenario, and `scored-job.sh separate-pod controls` runs the control's label tree.
+time: 2026-11-28T21:29:08Z
+custom:
+    Issue: INFRA-4117

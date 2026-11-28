@@ -5246,7 +5246,7 @@ describe("the reach lines", () => {
     ).toHaveLength(2);
     // rig.sh score's cmd_score, with the scoring and the cells, which read a whole run, stood in.
     const score = bash(
-      `${defs("note", "fail", "cmd_rows", "cmd_score")}\nscore_scored_run() { :; }\nbun() { :; }\nwork=$1 here=$2\ncmd_score owner-walk`,
+      `${defs("note", "fail", "cmd_rows", "cmd_score")}\n${assignment("scored_scenarios")}\nscore_scored_run() { :; }\nbun() { :; }\nwork=$1 here=$2\ncmd_score owner-walk`,
       [work, scenarios]
     );
     expect(score.code).toBe(0);

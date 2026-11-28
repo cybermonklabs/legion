@@ -58,10 +58,13 @@ export const EARLIER_IMPLEMENTER = { kind: "session", id: EARLIER_SESSION } as c
 const SPEC_SETTLE_WAIT_MS = 30_000;
 const SPEC_SETTLE_POLL_MS = 250;
 
-/** The person approves the newest version of a spec: an approval request opened as
- * OWNER_WALK_SEEDER once the spec has a settled version, answered Approve as the person. Answers
- * the approved version. */
-async function approveSpec(artifact: string): Promise<number> {
+/** The person approves the newest version of a spec: an approval request opened as `actor`
+ * (OWNER_WALK_SEEDER for owner-walk's issues; never the run's session) once the spec has a settled
+ * version, answered Approve as the person. Answers the approved version. */
+export async function approveSpec(
+  artifact: string,
+  actor: { kind: "session"; id: string } = OWNER_WALK_SEEDER
+): Promise<number> {
   const deadline = Date.now() + SPEC_SETTLE_WAIT_MS;
   while (((await getArtifact(artifact, { as: "agent" })).versions ?? []).length === 0) {
     if (Date.now() > deadline)
@@ -71,7 +74,7 @@ async function approveSpec(artifact: string): Promise<number> {
     await Bun.sleep(SPEC_SETTLE_POLL_MS);
   }
   const requested = withOpenedAsk(
-    await requestApproval(artifact, {}, { as: "agent", actor: OWNER_WALK_SEEDER })
+    await requestApproval(artifact, {}, { as: "agent", actor })
   );
   await answerAsk(
     requested.ask.id,

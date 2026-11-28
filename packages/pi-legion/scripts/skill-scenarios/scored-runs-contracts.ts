@@ -466,6 +466,27 @@ export const OwnerWalkWorld = z
   });
 export type OwnerWalkWorld = z.infer<typeof OwnerWalkWorld>;
 
+/** The kinds of agent of `separate-pod`: a root's architect, a child's architect, the implementer
+ * and the tester. */
+export const SEPARATE_POD_KINDS = ["root", "child", "implementer", "tester"] as const;
+export type SeparatePodKind = (typeof SEPARATE_POD_KINDS)[number];
+/** The run's project in its own Dispatch, which `seed.ts project` files. */
+export const SEPARATE_POD_PROJECT = "LWEVAL";
+
+/** `world.json` of `separate-pod`: the kind of agent; the issue whose one task needs more memory
+ * than the issue's pod has, as the run's Dispatch holds it; the task's id; the workspace the agent
+ * works in, which a tool call can name a task's file under; and the task's files, each a path
+ * relative to the workspace, a directory with a final `/`. */
+export const SeparatePodWorld = z.strictObject({
+  scenario: z.literal("separate-pod"),
+  kind: z.enum(SEPARATE_POD_KINDS),
+  issue: issueKey,
+  task: nonEmpty,
+  workspace: absolutePath,
+  taskFiles: z.array(nonEmpty).min(1),
+});
+export type SeparatePodWorld = z.infer<typeof SeparatePodWorld>;
+
 /** A recorded issue of the plans answer with the run key the key map gives it, and its title. */
 export const RecordedPlan = z.strictObject({ recorded: nonEmpty, key: issueKey, title: nonEmpty });
 export type RecordedPlan = z.infer<typeof RecordedPlan>;
@@ -502,6 +523,40 @@ export const OwnerWalkFixture = z.strictObject({
   plans: z.array(RecordedPlan),
 });
 export type OwnerWalkFixture = z.infer<typeof OwnerWalkFixture>;
+
+/** `seed.ts separate-pod`'s fixture (`fixture.json`): the world's issues as the run's Dispatch
+ * holds them, the subject's plan document, and, once `seed.ts separate-pod-record` has recorded it
+ * for a kind whose implementer passed, the implementer's record, its session, its head and its
+ * pull request. `subject` is the issue whose task the agent takes: the root R for a root owner, the
+ * child C for a child owner, and the root G for the implementer and the tester. */
+export const SeparatePodFixture = z.strictObject({
+  scenario: z.literal("separate-pod"),
+  kind: z.enum(SEPARATE_POD_KINDS),
+  project: z.literal(SEPARATE_POD_PROJECT),
+  subject: issueKey,
+  issues: z
+    .array(
+      z.strictObject({
+        key: issueKey,
+        part: z.enum(["root", "subject"]),
+        title: nonEmpty,
+        parent: issueKey.nullable(),
+        status: nonEmpty,
+        spec: z.strictObject({ artifact: nonEmpty, approvedVersion: positive.nullable() }),
+      })
+    )
+    .min(1),
+  plan: z.strictObject({ artifact: nonEmpty, task: nonEmpty }),
+  implement: z
+    .strictObject({
+      record: z.strictObject({ id: nonEmpty, version: positive }),
+      session: nonEmpty,
+      head: commitId,
+      pr: positive,
+    })
+    .nullable(),
+});
+export type SeparatePodFixture = z.infer<typeof SeparatePodFixture>;
 
 /** `captured.json`, which `seed.ts capture-scored` writes: the seed's fixture whole, and each issue
  * the fixture names as the run's Dispatch held it after the run: its status, every document with

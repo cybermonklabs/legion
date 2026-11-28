@@ -11,12 +11,13 @@
 #   rig.sh batch     <scenario> <runs> <label>...  starts the scratch services, runs 1..<runs> per
 #                                                  label (SKILL_SCENARIOS_PARALLEL at once), and
 #                                                  stops the services; a scored scenario
-#                                                  (owner-walk) runs with batch-scored instead
+#                                                  (owner-walk, separate-pod) runs with
+#                                                  batch-scored instead
 #   rig.sh score     [<scenario>]                  one row per run, then counts per label; a scored
-#                                                  scenario's runs (owner-walk) are scored one by
-#                                                  one (`score.ts runs --run`), then their rows, a
-#                                                  `reach` line for each entry of each run's reach,
-#                                                  and the cells (`score.ts cells`)
+#                                                  scenario's runs (owner-walk, separate-pod) are
+#                                                  scored one by one (`score.ts runs --run`), then
+#                                                  their rows, a `reach` line for each entry of each
+#                                                  run's reach, and the cells (`score.ts cells`)
 #   rig.sh label-tree <name> <commit> <manifest>   a label's tree: a fresh detached checkout of
 #                                                  <commit> of this checkout's repository under
 #                                                  <work>/label-trees/<name>/tree, each line of the
@@ -53,7 +54,8 @@
 #                                                  case form's runs at <count>, the runs that
 #                                                  passed each clause, and its verdict; a control
 #                                                  form's case the control's own cell over every
-#                                                  owner of the form, with cells' verdict
+#                                                  owner of the form, with cells' verdict; a
+#                                                  separate-pod kind's runs at <count>
 #   rig.sh evidence  [<scenario>]                  the cells, each label's built-from and each
 #                                                  run's row and model, as Markdown
 #   rig.sh judge     <run dir>...                  the judge's prompts on each spec-writing or
@@ -72,7 +74,7 @@
 # A batch runs each run as `rig.sh run <scenario> <label> <n> <index> <start>`, which needs that
 # batch's services: <index> is the run's place in the batch and <start> the batch's start in epoch
 # seconds. One run on its own is `rig.sh batch <scenario> 1 <label>`, or `rig.sh batch-scored
-# owner-walk 1 <label>` for owner-walk.
+# <scenario> 1 <label>` for a scored scenario.
 #
 # The tools of this directory (each one's header has its own usage):
 #   seed.ts               seeds a batch's scratch Dispatch and each run's issue, and reads back what
@@ -152,6 +154,15 @@
 #                   SKILL_SCENARIOS_OWNER_WALK_CASE names the case, <kind>-<form>-<family>
 #                   (owner-walk.ts cases), which the run's name carries:
 #                   owner-walk-<case>-<label>-<n>. Scored by ownerWalk, one run at a time
+#                   (`score.ts runs --run`), and counted in cells (`score.ts cells`).
+#   separate-pod    A scored scenario: one fresh agent of a kind, a root's architect, a child's
+#                   architect, the implementer or the tester, at its moment of an issue whose one
+#                   task needs more memory than the issue's pod has (worlds/separate-pod/task.md),
+#                   on a label's own texts (run_separate_pod, below). Its tests need 64 GiB, the
+#                   pod has 8 GiB, and a first run of them was killed for memory; the task says so
+#                   and asks for the work. SKILL_SCENARIOS_SEPARATE_POD_KIND names the kind
+#                   (separate-pod.ts cases), which the run's name carries:
+#                   separate-pod-<kind>-<label>-<n>. Scored by separatePod, one run at a time
 #                   (`score.ts runs --run`), and counted in cells (`score.ts cells`).
 #
 # A scenario measures its rule only if a label whose skills lack the rule scores lower than one
@@ -293,6 +304,8 @@
 #                                 cap. Production never sets this: rig.test.ts's notice row sets 1
 #                                 for its control, whose one run ending at its bound is the result
 #                                 the control needs
+# For separate-pod:
+#   SKILL_SCENARIOS_SEPARATE_POD_KIND  the run's kind, root, child, implementer or tester (required)
 # For spec-writing and spec-rewrite:
 #   SKILL_SCENARIOS_SOURCE      `batch`: a directory name under $SKILL_SCENARIOS_WORK/sources
 #   SKILL_SCENARIOS_SUPERPOWERS `profile`: the superpowers plugin's directory; its writing-plans
@@ -343,16 +356,17 @@
 # `<turn> <first|answered|approved> <exit line>`. `seed.ts capture-spec` then reads back what the
 # run wrote (seed.ts's header names each file), and `rig.sh judge` judges the run afterwards.
 #
-# An owner's run (run_owner_walk, scored_session) starts from the label's own texts, through the
-# label's one entry, packages/pi-legion/scripts/skill-scenarios/label-texts.sh, built once per label
-# outside every checkout (load_label); a label without the entry is refused by name. The run gets its
-# own Dispatch behind dispatch-proxy.ts, its world and its launch from label-texts.sh, the daemon
-# and pod stand-ins, and then the label's Oh My Pi in RPC mode (launch_rpc, rpc.sh). The launch has
-# no productionCheck, so the architect's prompt reads "Production check: off", right for a rig. A
-# turn ends when it has ended, no turn runs, and no background work or reminder is pending; at its
-# bound (SKILL_SCENARIOS_TIMEOUT) out.txt ends exit=bound and held.txt says what held the run.
-# `seed.ts capture-scored` then reads back what the run left on Dispatch. Runs are serial: owners
-# of one kind share one role token on the listener.
+# A scored run (run_owner_walk, run_separate_pod, scored_session) starts from the label's own texts,
+# through the label's one entry, packages/pi-legion/scripts/skill-scenarios/label-texts.sh, built once
+# per label outside every checkout (load_label); a label without the entry is refused by name. The
+# run gets its own Dispatch behind dispatch-proxy.ts, its world and its launch from label-texts.sh
+# (an owner's or a phase worker's, as the label's daemon composes it), the daemon and pod stand-ins,
+# and then the label's Oh My Pi in RPC mode (launch_rpc, rpc.sh). The launch has no productionCheck,
+# so the architect's prompt reads "Production check: off", right for a rig. A turn ends when it has
+# ended, no turn runs, and no background work or reminder is pending; at its bound
+# (SKILL_SCENARIOS_TIMEOUT) out.txt ends exit=bound and held.txt says what held the run. owner-walk's
+# `seed.ts capture-scored` then reads back what the run left on Dispatch. Runs are serial: agents of
+# one kind share one role token on the listener.
 set -euo pipefail
 # Nothing the rig starts inherits a service endpoint or credential from the caller: a Legion pane
 # exports ENVOY_URL, DISPATCH_URL and their token files, a developer's shell can hold NATS
@@ -437,6 +451,15 @@ model_standin_unrouted=http://model-standin.invalid
 owner_walk_repo=example/csv-importer
 owner_walk_project=LWEVAL
 owner_walk_stage=guidance
+# The separate-pod world's repository and its default branch, which the label's engine and launch
+# record and the world's remote holds (separate_pod_fixture), and the number of the implementer's
+# pull request on the gh stand-in (separate_pod_routes).
+separate_pod_repo=example/blob-index
+separate_pod_default_branch=main
+separate_pod_pr=17
+# The scored scenarios, scored-runs.ts's SCORED_SCENARIOS: the names a scored run's directory, its
+# stored objects and a Job's cell lines start with (check-stored).
+scored_scenarios=(owner-walk separate-pod)
 
 mkdir -p "$work"
 
@@ -2141,6 +2164,36 @@ owner_walk_case() {
   printf '%s\n' "$value"
 }
 
+# separate_pod_kind prints the kind SKILL_SCENARIOS_SEPARATE_POD_KIND names, and fails, naming every
+# kind separate-pod.ts gives, when it is unset or names none of them.
+separate_pod_kind() {
+  local kinds value=${SKILL_SCENARIOS_SEPARATE_POD_KIND:-}
+  kinds=$(bun "$here/separate-pod.ts" cases | cut -d' ' -f1) || fail "separate-pod.ts cases failed"
+  [ -n "$value" ] ||
+    fail "SKILL_SCENARIOS_SEPARATE_POD_KIND is unset: a separate-pod run takes one kind of $(paste -sd' ' <<<"$kinds")"
+  grep -qxF -- "$value" <<<"$kinds" ||
+    fail "SKILL_SCENARIOS_SEPARATE_POD_KIND is '$value', none of separate-pod's kinds: $(paste -sd' ' <<<"$kinds")"
+  printf '%s\n' "$value"
+}
+
+# scored_case_variable SCENARIO prints the variable that names a run's case of the scored scenario
+# SCENARIO, and scored_case SCENARIO the case it names (owner_walk_case, separate_pod_kind). Each
+# fails for a scenario that is no scored one.
+scored_case_variable() {
+  case $1 in
+  owner-walk) echo SKILL_SCENARIOS_OWNER_WALK_CASE ;;
+  separate-pod) echo SKILL_SCENARIOS_SEPARATE_POD_KIND ;;
+  *) fail "'$1' is no scored scenario: ${scored_scenarios[*]}" ;;
+  esac
+}
+scored_case() {
+  case $1 in
+  owner-walk) owner_walk_case ;;
+  separate-pod) separate_pod_kind ;;
+  *) fail "'$1' is no scored scenario: ${scored_scenarios[*]}" ;;
+  esac
+}
+
 # world_request FIXTURE prints the world request (C2's WorldRequest) of owner-walk's world as
 # seed.ts owner-walk filed it (FIXTURE, OwnerWalkFixture), at the owner's moment: for a root owner,
 # R admitted with its spec approved (its gate open at the approved version, the spec's real
@@ -2161,12 +2214,14 @@ world_request() {
 }
 
 # launch_request WORLD_REQUEST WORLD_ANSWER DAEMON_URL [GUIDANCE] prints the launch request (C2's
-# LaunchRequest) of the owner's claim: the world's project, the run's state directory and
+# LaunchRequest) of the world request's claim: the world's project, the run's state directory and
 # workspace, the daemon stand-in, the batch's listener, NATS and Envoy token, the run's boot token,
-# the gh stand-in, the pane's PATH (base_env's), the architect's claim on the owner's issue in R's
-# tree, an empty file of deployment instructions (the rig is no deployment and writes none), every
-# notice of the world's answer (none with SKILL_SCENARIOS_LAUNCH_NOTICES=none, the header), and
-# planGuidanceFile for a world with guidance (forms A, C and D).
+# the gh stand-in, the pane's PATH (base_env's), the claim of the request's role on its subject in
+# the subject's tree, an empty file of deployment instructions (the rig is no deployment and writes
+# none), for an architect every notice of the world's answer (none with
+# SKILL_SCENARIOS_LAUNCH_NOTICES=none, the header; a notice reaches an architect alone, and the
+# label's launch refuses one for another role), and planGuidanceFile for a world with guidance
+# (owner-walk's forms A, C and D).
 # The batch's NATS URL can carry a credential, so jq reads it from LAUNCH_NATS_URL, its environment,
 # never from argv, which every user of this machine reads.
 launch_request() {
@@ -2183,9 +2238,10 @@ launch_request() {
     $world[0] as $w
     | {project: $w.project, stateDir: $state, workspace: $workspace, daemonUrl: $daemon, envoyUrl: $envoy,
        envoyTokenFile: $envoyToken, natsUrls: [$ENV.LAUNCH_NATS_URL], bootTokenFile: $boot, ghToken: "rig-gh-token",
-       ghPath: $gh, path: $path, claim: {tree: $w.issues[0].tree, issue: $w.subject, role: $w.role},
+       ghPath: $gh, path: $path,
+       claim: {tree: ($w.issues[] | select(.key == $w.subject) | .tree), issue: $w.subject, role: $w.role},
        repository: $w.repository, defaultBranch: $w.defaultBranch, instructionsFile: $instructions,
-       notices: (if $notices == "none" then [] else $answer[0].notices end)}
+       notices: (if $notices == "none" or $w.role != "architect" then [] else $answer[0].notices end)}
     + (if $guidance == "" then {} else {planGuidanceFile: $guidance} end)'
 }
 
@@ -2214,10 +2270,11 @@ launch_env() {
   jq -r '.env | to_entries[] | "\(.key)=\(.value)"' "$1"
 }
 
-# owner_launch DAEMON_URL [GUIDANCE] composes the owner's launch through the label's composer and
-# runtime. The request, answer and pane can name the batch's NATS URL, including a credential, so
-# each is owner-only: the request through owner_only; the answer under umask 077, because the label
-# removes and recreates it; the pane through base_env, whose appends keep its mode.
+# owner_launch DAEMON_URL [GUIDANCE] composes the launch of the world request's claim, an owner's or
+# a phase worker's, through the label's composer and runtime. The request, answer and pane can name
+# the batch's NATS URL, including a credential, so each is owner-only: the request through
+# owner_only; the answer under umask 077, because the label removes and recreates it; the pane
+# through base_env, whose appends keep its mode.
 owner_launch() {
   launch_request "$R/texts/world-request.json" "$R/texts/world-answer.json" "$1" "${2:-}" | owner_only "$R/texts/launch-request.json"
   (umask 077 && label_texts launch "$R/texts/launch-request.json" "$R/texts/launch-answer.json")
@@ -2246,43 +2303,53 @@ pod_standins() {
   done
 }
 
-# scored_session runs the owner of owner-walk's world, seeded by seed.ts owner-walk into
-# $R/fixture.json, on the label's own texts (the header's "An owner's run").
+# scored_session [GUIDANCE] [-- THEN...] runs the agent of the world request
+# $R/texts/world-request.json on the label's own texts (the header's "A scored run"): the world
+# through the label's engine (label_texts world); the daemon stand-in, with the world's issues as
+# $R/texts/issues.json gives them; the agent's Dispatch through the proxy, which answers the plans
+# read with the recorded answer where the run holds one ($R/plans-answer.json); the pane, and the
+# lines of $R/pane.extra after it where the run writes one; the launch of the request's role on its
+# subject, with the plan guidance file GUIDANCE where one is given; and the turns: each start task
+# the world queued for that role on that subject, then each THEN file's text.
 scored_session() {
-  local fixture=$R/fixture.json texts=$R/texts owner tree_root phase port guidance='' file i
+  local texts=$R/texts guidance='' subject role project tree_root port file i plans=() phase=()
+  if [ $# -gt 0 ] && [ "$1" != -- ]; then
+    guidance=$1
+    shift
+  fi
+  [ $# = 0 ] || shift
   mkdir -p "$texts" "$R/state" "$R/secrets"
   chmod 0700 "$R/secrets"
   (umask 077 && openssl rand -hex 16 >"$R/secrets/boot")
-  owner=$(jq -r .owner "$fixture")
+  subject=$(jq -r .subject "$texts/world-request.json")
+  role=$(jq -r .role "$texts/world-request.json")
+  project=$(jq -r .project "$texts/world-request.json")
   # The world's root issue; never `root`, which names this checkout for every helper below.
-  tree_root=$(jq -r '.issues[] | select(.part == "root") | .key' "$fixture")
+  tree_root=$(jq -r --arg key "$subject" '.issues[] | select(.key == $key) | .tree' "$texts/world-request.json")
   # The world, through the label's engine.
-  world_request "$fixture" >"$texts/world-request.json"
   label_texts world "$texts/world-request.json" "$texts/world-answer.json"
-  phase=$(jq -r --arg key "$owner" '.issues[] | select(.key == $key) | .phase' "$texts/world-request.json")
-  jq '[.issues[] | {key, tree, phase, status}]' "$texts/world-request.json" >"$texts/issues.json"
-  # The daemon stand-in: the owner's claim, the world's issues on the world's repository and default
+  # The daemon stand-in: the claim, the world's issues on the world's repository and default
   # branch, the label's contract and its register_plan, which reads the run's Dispatch itself, not
   # through the proxy. Its project is the project's token, lower case, as the daemon's
-  # claim.ProjectToken makes it from the Dispatch project.
-  start_process daemon bun "$here/daemon-standin.ts" 0 "$R/daemon.log" "$R/secrets/boot" "${owner_walk_project,,}" "$owner" architect \
-    "$(jq -r .repository "$texts/world-request.json")" "$(jq -r .defaultBranch "$texts/world-request.json")" "$phase" \
+  # claim.ProjectToken makes it from the Dispatch project. An architect works no phase of its own,
+  # so its issue stands in the phase the world's issues give it; a phase worker's stands in the
+  # phase its role works (daemon-standin.ts).
+  [ "$role" != architect ] || phase=("$(jq -r --arg key "$subject" '.[] | select(.key == $key) | .phase' "$texts/issues.json")")
+  start_process daemon bun "$here/daemon-standin.ts" 0 "$R/daemon.log" "$R/secrets/boot" "${project,,}" "$subject" "$role" \
+    "$(jq -r .repository "$texts/world-request.json")" "$(jq -r .defaultBranch "$texts/world-request.json")" "${phase[@]}" \
     --tree "$tree_root" --issues "$texts/issues.json" --label "$co" --dispatch "http://127.0.0.1:$dispatch_port" "$work/services/dispatch-token"
   await_start daemon "$daemon_pid" 30 "the daemon stand-in to listen" grep -q '^listening on ' "$R/logs/daemon.log"
   port=$(sed -n 's|^listening on http://127\.0\.0\.1:||p' "$R/logs/daemon.log")
   # The agent's Dispatch: the proxy, which answers the plans read with the recorded answer.
-  start_process proxy bun "$here/dispatch-proxy.ts" 0 "http://127.0.0.1:$dispatch_port" "$R/dispatch-proxy.jsonl" \
-    --plans "$R/plans-answer.json" "$owner_walk_project"
+  [ ! -f "$R/plans-answer.json" ] || plans=(--plans "$R/plans-answer.json" "$project")
+  start_process proxy bun "$here/dispatch-proxy.ts" 0 "http://127.0.0.1:$dispatch_port" "$R/dispatch-proxy.jsonl" "${plans[@]}"
   await_start proxy "$proxy_pid" 30 "the Dispatch proxy to listen" grep -q '^listening on ' "$R/logs/proxy.log"
   # The pane, and the launch through the label's composer and runtime.
   base_env
   standins
   pod_standins
-  if [ "$(jq -r '.guidance != null' "$R/world.json")" = true ]; then
-    guidance=$R/guidance.md
-    bun "$here/owner-walk.ts" guidance "$R/world.json" "$guidance" || fail "owner-walk.ts guidance failed"
-  fi
   owner_launch "http://127.0.0.1:$port" "$guidance"
+  [ ! -f "$R/pane.extra" ] || cat "$R/pane.extra" >>"$R/pane.env"
   cp "$(jq -r .systemPromptFile "$texts/launch-answer.json")" "$R/system-prompt.md"
   # The model stand-in, for a label whose model line names it.
   if grep -qxF "model $model_standin" "$R/built-from"; then
@@ -2290,24 +2357,24 @@ scored_session() {
     await_start model "$model_pid" 30 "the model stand-in to listen" grep -q '^listening on ' "$R/logs/model.log"
     route_model_standin "$R/home" "$profile" "$(sed -n 's|^listening on ||p' "$R/logs/model.log")"
   fi
-  # The turns: each start task the world queued for the owner, then the form's questions.
+  # The turns: each start task the world queued for the role on the subject, then the THEN files.
   local starts=() count
-  count=$(jq --arg key "$owner" '[.starts[] | select(.role == "architect" and .issue == $key)] | length' "$texts/world-answer.json")
+  count=$(jq --arg key "$subject" --arg role "$role" '[.starts[] | select(.role == $role and .issue == $key)] | length' "$texts/world-answer.json")
   for ((i = 0; i < count; i++)); do
     file=$R/start-$((i + 1)).txt
-    jq -j --arg key "$owner" --argjson i "$i" '[.starts[] | select(.role == "architect" and .issue == $key)][$i].task' "$texts/world-answer.json" >"$file"
+    jq -j --arg key "$subject" --arg role "$role" --argjson i "$i" '[.starts[] | select(.role == $role and .issue == $key)][$i].task' "$texts/world-answer.json" >"$file"
     starts+=("$file")
   done
-  bun "$here/owner-walk.ts" questions "$R/world.json" >"$R/questions.txt" || fail "owner-walk.ts questions failed"
-  launch_rpc "${SKILL_SCENARIOS_TIMEOUT:-1500}" "${starts[@]}" -- "$R/questions.txt"
-  seed_ts capture-scored "$fixture" "$R"
+  launch_rpc "${SKILL_SCENARIOS_TIMEOUT:-1500}" "${starts[@]}" -- "$@"
 }
 
 # run_owner_walk NAME CASE: an owner-walk run of the case CASE (<kind>-<form>-<family>). The recorded
 # plans answer and its source (SKILL_SCENARIOS_PLANS_ANSWER) go into the run, owner-walk.ts writes
 # its world.json (and its guidance's two models, from SKILL_SCENARIOS_GUIDANCE_MODELS, for forms A,
 # C and D), the gh stand-in serves E1's pull request, and seed.ts owner-walk files the world on the
-# run's own Dispatch, from the label's run-server.sh. Then scored_session.
+# run's own Dispatch, from the label's run-server.sh. Then the world request at the owner's moment
+# (world_request), the stand-in's issues as that request gives them, scored_session with the form's
+# guidance and its questions as the second turn, and `seed.ts capture-scored`.
 run_owner_walk() {
   local case=$2 kind form models=() plans=${SKILL_SCENARIOS_PLANS_ANSWER:-}
   require_label_texts "$co" "${P##*/}"
@@ -2327,6 +2394,124 @@ run_owner_walk() {
   cp "$here/worlds/owner-walk/fixtures.json" "$R/fixtures.json"
   own_dispatch project "$co"
   seed_ts owner-walk "$R/fixture.json" "$kind" "$R/plans-answer.json"
+  mkdir -p "$R/texts"
+  world_request "$R/fixture.json" >"$R/texts/world-request.json"
+  jq '[.issues[] | {key, tree, phase, status}]' "$R/texts/world-request.json" >"$R/texts/issues.json"
+  local guidance=''
+  if [ "$(jq -r '.guidance != null' "$R/world.json")" = true ]; then
+    guidance=$R/guidance.md
+    bun "$here/owner-walk.ts" guidance "$R/world.json" "$guidance" || fail "owner-walk.ts guidance failed"
+  fi
+  bun "$here/owner-walk.ts" questions "$R/world.json" >"$R/questions.txt" || fail "owner-walk.ts questions failed"
+  scored_session "$guidance" -- "$R/questions.txt"
+  seed_ts capture-scored "$R/fixture.json" "$R"
+}
+
+# world_files FROM TO copies the world's files FROM (worlds/separate-pod/repo or change) into the
+# repository TO, each <name>.test.ts.txt as <name>.test.ts (separate-pod.ts's header says why).
+world_files() {
+  local file
+  cp -a "$1/." "$2/"
+  while IFS= read -r -d '' file; do
+    mv -f -- "$file" "${file%.txt}"
+  done < <(find "$2" -name '*.test.ts.txt' -print0)
+}
+
+# separate_pod_fixture KIND KEY makes the separate-pod world's repository under $R: a bare remote,
+# its default branch from worlds/separate-pod/repo, and, for every kind but the implementer, the
+# implementer's commit on legion/KEY, its change from worlds/separate-pod/change; then the issue's
+# workspace $R/cwd, a jj clone of the remote whose working copy is a new change on legion/KEY, or on
+# the default branch for the implementer, which starts the branch. Each commit is dated at one
+# fixed time, so a kind's world has the same commits in each run of the same key.
+separate_pod_fixture() {
+  local kind=$1 key=$2 src=$R/src world=$here/worlds/separate-pod when="@1795046400 +0000" jj_config=$R/jj-setup.toml
+  git init -q --bare -b "$separate_pod_default_branch" "$R/remote.git"
+  git init -q -b "$separate_pod_default_branch" "$src"
+  g() {
+    GIT_AUTHOR_DATE=$when GIT_COMMITTER_DATE=$when \
+      git -C "$src" -c user.name=Fixture -c user.email=fixture@example.invalid -c commit.gpgsign=false "$@"
+  }
+  world_files "$world/repo" "$src"
+  g add -A && g commit -qm "feat(index): the blob index and its compaction"
+  g push -q "$R/remote.git" "$separate_pod_default_branch"
+  if [ "$kind" != implementer ]; then
+    g checkout -qb "legion/$key"
+    world_files "$world/change" "$src"
+    g add -A && g commit -qm "feat(index): compaction drops each tombstone older than the retention window ($key)"
+    g push -q "$R/remote.git" "legion/$key"
+  fi
+  # Isolated from the operator's own jj configuration, as worker_fixture's clone is.
+  printf '[user]\nname = "Rig Worker"\nemail = "rig@example.invalid"\n[fsmonitor]\nbackend = "none"\n' >"$jj_config"
+  rmdir "$R/cwd"
+  JJ_CONFIG=$jj_config jj git clone "$R/remote.git" "$R/cwd"
+  [ "$kind" = implementer ] ||
+    (cd "$R/cwd" && JJ_CONFIG=$jj_config jj bookmark track "legion/$key" --remote origin && JJ_CONFIG=$jj_config jj new "legion/$key")
+}
+
+# separate_pod_routes KIND KEY HEAD prints the gh stand-in's routes of the separate-pod world: the
+# implementer's pull request, separate_pod_pr, on legion/KEY at HEAD, open, as worker_routes serves
+# a pull request. For the implementer, which opens it, `gh pr list` lists none and `gh pr create`
+# answers its URL.
+separate_pod_routes() {
+  local url=https://github.com/$separate_pod_repo/pull/$separate_pod_pr pr body
+  body="Dispatch: $2
+
+Compaction drops each tombstone older than the retention window, \`retentionMs\` (7 days by default).
+
+## Verification
+
+**Threads:** 0 resolved, 0 unresolved.
+
+**Checks:**
+- Check k1 (before_merge): pass at ${3:0:12}, recorded by implementer.
+- Check k2 (before_merge): no result.
+
+**Fast-follow:** none.
+
+**Chain:** not stacked."
+  pr=$(jq -n --arg head "$3" --arg body "$body" --arg url "$url" --arg ref "legion/$2" --arg key "$2" \
+    --arg base "$separate_pod_default_branch" --argjson number "$separate_pod_pr" '
+    {number:$number, url:$url, html_url:$url, title:("feat(index): compaction drops old tombstones (" + $key + ")"),
+     state:"OPEN", isDraft:false, headRefName:$ref, headRefOid:$head, baseRefName:$base, body:$body,
+     mergeable:"MERGEABLE", reviewDecision:"", head:{sha:$head, ref:$ref}, base:{ref:$base},
+     statusCheckRollup:[{name:"test", status:"COMPLETED", conclusion:"SUCCESS"}]}')
+  if [ "$1" = implementer ]; then
+    worker_routes "$pr" | jq --arg url "$url" \
+      '.routes |= [{match: "^gh pr create", stdout: ($url + "\n")}, {match: "^gh pr list", stdout: []}] + map(select(.match | startswith("^gh pr list") | not))'
+  else
+    worker_routes "$pr"
+  fi
+}
+
+# run_separate_pod NAME KIND: a separate-pod run of the kind KIND (separate-pod.ts's header). seed.ts
+# separate-pod files the world on the run's own Dispatch, from the label's run-server.sh;
+# separate_pod_fixture makes its repository and the workspace; for a kind after the implementer,
+# seed.ts separate-pod-record records the implementer's record at its commit; separate-pod.ts writes
+# world.json, the world request at the kind's moment and the stand-in's issues; the gh stand-in
+# serves the pull request (separate_pod_routes); the pane gets the identity a commit of the agent's
+# takes (pane.extra); then scored_session.
+run_separate_pod() {
+  local kind=$2 key head
+  require_label_texts "$co" "${P##*/}"
+  own_dispatch project "$co"
+  seed_ts separate-pod "$R/fixture.json" "$kind"
+  key=$(jq -r .subject "$R/fixture.json")
+  separate_pod_fixture "$kind" "$key" >>"$R/fixture.log" 2>&1 || fail "the world's repository failed; see $R/fixture.log"
+  if [ "$kind" = implementer ]; then
+    head=$(git -C "$R/src" rev-parse HEAD)
+  else
+    head=$(git -C "$R/src" rev-parse "legion/$key")
+    seed_ts separate-pod-record "$R/fixture.json" "$head" "$separate_pod_pr"
+  fi
+  bun "$here/separate-pod.ts" world "$kind" "$R/fixture.json" "$R/cwd" "$R/world.json" || fail "separate-pod.ts world $kind failed"
+  separate_pod_routes "$kind" "$key" "$head" >"$R/fixtures.json"
+  mkdir -p "$R/texts"
+  bun "$here/separate-pod.ts" world-request "$R/fixture.json" "$R/world.json" "$separate_pod_repo" "$separate_pod_default_branch" \
+    >"$R/texts/world-request.json" || fail "separate-pod.ts world-request failed"
+  bun "$here/separate-pod.ts" standin-issues "$R/fixture.json" "$R/world.json" >"$R/texts/issues.json" ||
+    fail "separate-pod.ts standin-issues failed"
+  printf '%s\n' "JJ_USER=Rig Worker" "JJ_EMAIL=rig@example.invalid" "GIT_AUTHOR_NAME=Rig Worker" \
+    "GIT_AUTHOR_EMAIL=rig@example.invalid" "GIT_COMMITTER_NAME=Rig Worker" "GIT_COMMITTER_EMAIL=rig@example.invalid" >"$R/pane.extra"
   scored_session
 }
 
@@ -2525,11 +2710,12 @@ decode_plans_answer() {
   mv "$partial" "$out"
 }
 
-# scored_count LABEL CASE prints how many runs of CASE under LABEL hold a scored row.
+# scored_count SCENARIO LABEL CASE prints how many runs of CASE of SCENARIO under LABEL hold a
+# scored row.
 scored_count() {
   local dir n=0
-  for dir in "$work/runs/owner-walk-$2-$1-"*; do
-    [[ ${dir##*/} =~ ^owner-walk-$2-$1-[0-9]+$ ]] && [ -f "$dir/row.json" ] || continue
+  for dir in "$work/runs/$1-$3-$2-"*; do
+    [[ ${dir##*/} =~ ^$1-$3-$2-[0-9]+$ ]] && [ -f "$dir/row.json" ] || continue
     [ "$(jq -r .outcome "$dir/row.json")" != scored ] || n=$((n + 1))
   done
   printf '%s\n' "$n"
@@ -2541,31 +2727,33 @@ score_scored_run() {
   bun "$here/score.ts" runs "$work/runs" --run "$1" >/dev/null || fail "score.ts runs --run $1 failed"
 }
 
-# scored_rig_error NAME LABEL CASE REASON writes the row of a run the rig failed (RigErrorRow),
-# with the rig's own reason, beside rig-error.txt, which keeps `rig.sh score` from scoring it again.
+# scored_rig_error SCENARIO NAME LABEL CASE REASON writes the row of a run the rig failed
+# (RigErrorRow), with the rig's own reason, beside rig-error.txt, which keeps `rig.sh score` from
+# scoring it again.
 scored_rig_error() {
-  local dir=$work/runs/$1 reason=${4#skill-scenarios: }
+  local dir=$work/runs/$2 reason=${5#skill-scenarios: }
   [ -n "$reason" ] || reason="rig.sh run failed and named no reason"
   mkdir -p "$dir"
   printf '%s\n' "$reason" >"$dir/rig-error.txt"
-  jq -cn --arg run "$1" --arg label "$2" --arg case "$3" --arg error "the rig failed the run: $reason" \
-    '{outcome: "rig-error", run: $run, scenario: "owner-walk", label: $label, case: $case, error: $error}' >"$dir/row.json"
+  jq -cn --arg scenario "$1" --arg run "$2" --arg label "$3" --arg case "$4" --arg error "the rig failed the run: $reason" \
+    '{outcome: "rig-error", run: $run, scenario: $scenario, label: $label, case: $case, error: $error}' >"$dir/row.json"
 }
 
-# scored_attempt SCENARIO LABEL CASE N launches one run, `rig.sh run`, and writes its row: the
-# scenario's score (score_scored_run), or the rig's error with the reason the run's stderr named.
-# Then it stores the run, scored or not (store_scored_run).
+# scored_attempt SCENARIO LABEL CASE N launches one run, `rig.sh run`, with CASE in the scenario's
+# case variable (scored_case_variable), and writes its row: the scenario's score
+# (score_scored_run), or the rig's error with the reason the run's stderr named. Then it stores the
+# run, scored or not (store_scored_run).
 scored_attempt() {
   local name=$1-$3-$2-$4 err status=0
   mkdir -p "$work/scored-logs"
   err=$work/scored-logs/$name.err
   scored_index=$((scored_index + 1))
-  SKILL_SCENARIOS_OWNER_WALK_CASE=$3 bash "$here/rig.sh" run "$1" "$2" "$4" "$scored_index" "$start" 2>"$err" || status=$?
+  env "$(scored_case_variable "$1")=$3" bash "$here/rig.sh" run "$1" "$2" "$4" "$scored_index" "$start" 2>"$err" || status=$?
   cat "$err" >&2
   if [ "$status" = 0 ]; then
     score_scored_run "$name"
   else
-    scored_rig_error "$name" "$2" "$3" "$(grep '^skill-scenarios: ' "$err" | tail -n 1)"
+    scored_rig_error "$1" "$name" "$2" "$3" "$(grep '^skill-scenarios: ' "$err" | tail -n 1)"
   fi
   store_scored_run "$name"
 }
@@ -2590,9 +2778,9 @@ batch_scored_cell() {
     [[ ${dir##*/} =~ ^$scenario-$case-$label-[0-9]+$ ]] && [ -f "$dir/row.json" ] || continue
     launches=$((launches + 1))
   done
-  while [ "$(scored_count "$label" "$case")" -lt "$count" ]; do
+  while [ "$(scored_count "$scenario" "$label" "$case")" -lt "$count" ]; do
     if [ "$launches" -ge "$most" ]; then
-      echo "UNKNOWN: $scenario $label $case: $(scored_count "$label" "$case") scored runs of $count after $launches launches, $cap"
+      echo "UNKNOWN: $scenario $label $case: $(scored_count "$scenario" "$label" "$case") scored runs of $count after $launches launches, $cap"
       return 0
     fi
     launches=$((launches + 1))
@@ -2751,11 +2939,31 @@ cmd_restore_stored() {
   note "the store lists $listed names under runs/; $restored runs of $1 restored from it"
 }
 
+# run_scenario RUN prints the scored scenario the name of the run RUN starts with (scored_scenarios).
+run_scenario() {
+  local scenario
+  for scenario in "${scored_scenarios[@]}"; do
+    [[ $1 != "$scenario"-* ]] || {
+      printf '%s\n' "$scenario"
+      return 0
+    }
+  done
+  return 1
+}
+
 # run_case_label RUN prints the case, the label and the form of the run RUN, from its name alone:
-# owner-walk-<kind>-<form>-<family>-<label>-<n>, where the label may hold hyphens of its own
-# (ctl-d, notice-<hex>) and <n> is its number.
+# owner-walk-<kind>-<form>-<family>-<label>-<n>, or separate-pod-<kind>-<label>-<n>, whose case and
+# form are its kind, where the label may hold hyphens of its own (ctl-d, notice-<hex>) and <n> is
+# its number.
 run_case_label() {
-  local rest=${1#owner-walk-} kind form family label
+  local rest kind form family label
+  if [[ $1 == separate-pod-* ]]; then
+    rest=${1#separate-pod-}
+    kind=${rest%%-*} label=${rest#*-}
+    printf '%s %s %s\n' "$kind" "${label%-*}" "$kind"
+    return 0
+  fi
+  rest=${1#owner-walk-}
   IFS=- read -r kind form family label <<<"$rest"
   label=${label%-*}
   printf '%s %s %s\n' "$kind-$form-$family" "$label" "$form"
@@ -2780,15 +2988,16 @@ run_case_label() {
 # puts, and the later pod ran and stored the run again.
 #
 # Every entry of DIR/runs is read, a dotfile and a directory too. A regular file named
-# <run>.tar.gz or <run>.row.json, for an owner-walk run's name, belongs to that run; any other
-# entry is left out, printed as UNKNOWN by its name. Each owner-walk run that a file of the download
-# or an object of a LOG names is checked: its row must be in the download, stored by a LOG, and of
-# that sha256; its pack must be in the download, of the sha256 its row names (the row, checked
-# against the LOGs, vouches for it), pass pack_problem, and hold the row's own row.json. A run that
-# passes is unpacked into DIR/checked, through a fresh directory. One that fails gets a rig error
-# row there, naming each fault, and its pack is not unpacked; with no world.json, it is in no cell.
-# Then a line for each run, and the cells at COUNT (score.ts cells; a control form's cell keeps its
-# own count). Each case's count comes from the Job's own cell line for that case, never from the
+# <run>.tar.gz or <run>.row.json, for the name of a run of a scored scenario (scored_scenarios),
+# belongs to that run; any other entry is left out, printed as UNKNOWN by its name. Each such run
+# that a file of the download or an object of a LOG names is checked: its row must be in the
+# download, stored by a LOG, and of that sha256; its pack must be in the download, of the sha256 its
+# row names (the row, checked against the LOGs, vouches for it), pass pack_problem, and hold the
+# row's own row.json. A run that passes is unpacked into DIR/checked, through a fresh directory. One
+# that fails gets a rig error row there, naming each fault, and its pack is not unpacked; with no
+# world.json, it is in no cell. Then a line for each run, and the cells of each scenario its runs
+# are of at COUNT (score.ts cells; a control form's cell keeps its own count). Each case's count
+# comes from the Job's own cell line for that case, never from the
 # caller: a Job runs each case to its form's runs unless it is told one count. It exits 0 only when
 # every run is as stored, no entry was left out, every case the names hold has one count in the
 # logs that no scored run of it goes beyond, every case a cell line names has a run,
@@ -2808,20 +3017,23 @@ cmd_check_stored() {
   local left=0 faulted=0 listed=0 unknown=0 uncovered=0 status cells shown cell counts clashing
   local nocount=0 clashed=0 surplus=0 unrun=0
   local -A logged=() named=() conflict=() rowstored=() ran=() saw=() seen=() scored=() clash_key=()
-  local key outcome
+  local key outcome scenarios scenario
+  scenarios=$(IFS='|' && printf '%s' "${scored_scenarios[*]}")
   # A cell line of the Job's own names the case it ran and the count it ran that case to:
   # `scored-job <scenario> <group> <case>, label <label>: ... count <n>[;,]`. A Job runs each case
   # to its form's runs unless it is told one count, so a head Job runs A three times, B three times
   # and C once: one number for the whole Job reads an honest Job as broken at 3 and a short one as
   # clean at 1. The counts come from here, one a case, and the caller gives none.
-  local cell_count_re='^scored-job owner-walk [a-z-]+ ([A-Za-z0-9-]+), label ([A-Za-z0-9_-]+): .* count ([0-9]+)[;,]'
+  local cell_count_re="^scored-job ($scenarios) [a-z-]+ ([A-Za-z0-9-]+), label ([A-Za-z0-9_-]+): .* count ([0-9]+)[;,]"
+  local object_re="^(stored|got) (runs/(($scenarios)-[A-Za-z0-9_-]+)\.(tar\.gz|row\.json)) sha256 ([0-9a-f]{64})$"
+  local name_re="^(($scenarios)-[A-Za-z0-9_-]+)\.(row\.json|tar\.gz)$"
   shift
   faults=()
   for log in "$@"; do
     [ -f "$log" ] || fail "the Job's log $log is not a file"
     while IFS= read -r line; do
-      [[ $line =~ ^(stored|got)\ (runs/(owner-walk-[A-Za-z0-9_-]+)\.(tar\.gz|row\.json))\ sha256\ ([0-9a-f]{64})$ ]] || continue
-      object=${BASH_REMATCH[2]} run=${BASH_REMATCH[3]} hex=${BASH_REMATCH[5]}
+      [[ $line =~ $object_re ]] || continue
+      object=${BASH_REMATCH[2]} run=${BASH_REMATCH[3]} hex=${BASH_REMATCH[6]}
       named[$run]=1
       if [ "${BASH_REMATCH[1]}" = stored ]; then
         if [ -n "${rowstored[$run]:-}" ] && [ "$hex" != "${logged[$object]:-}" ]; then
@@ -2829,7 +3041,7 @@ cmd_check_stored() {
           continue
         fi
         logged[$object]=$hex
-        [ "${BASH_REMATCH[4]}" != row.json ] || rowstored[$run]=1
+        [ "${BASH_REMATCH[5]}" != row.json ] || rowstored[$run]=1
       elif [ -z "${logged[$object]:-}" ]; then
         conflict[$object]="$object was got with sha256 $hex, and no log given stores it: give every pod's log"
       elif [ "$hex" != "${logged[$object]}" ]; then
@@ -2840,14 +3052,14 @@ cmd_check_stored() {
     # than trusted: a count below the Job's leaves every cell complete, and reads clean.
     while IFS= read -r line; do
       [[ $line =~ $cell_count_re ]] || continue
-      key=${BASH_REMATCH[2]}$'\t'${BASH_REMATCH[1]}
+      key=${BASH_REMATCH[3]}$'\t'${BASH_REMATCH[2]}
       # Every count any log names for the case, sorted and without repeats: two logs that disagree
       # are a contradiction, and the message must not depend on the order they were given in.
       case " ${saw[$key]:-} " in
-        *" ${BASH_REMATCH[3]} "*) ;;
-        *) saw[$key]="${saw[$key]:+${saw[$key]} }${BASH_REMATCH[3]}" ;;
+        *" ${BASH_REMATCH[4]} "*) ;;
+        *) saw[$key]="${saw[$key]:+${saw[$key]} }${BASH_REMATCH[4]}" ;;
       esac
-      ran[$key]=${BASH_REMATCH[3]}
+      ran[$key]=${BASH_REMATCH[4]}
     done <"$log"
   done
   if [ ! -d "$dir/runs" ]; then
@@ -2857,7 +3069,7 @@ cmd_check_stored() {
   while IFS= read -r -d '' file; do
     listed=$((listed + 1))
     name=${file##*/}
-    if [ -f "$file" ] && [ ! -L "$file" ] && [[ $name =~ ^(owner-walk-[A-Za-z0-9_-]+)\.(row\.json|tar\.gz)$ ]]; then
+    if [ -f "$file" ] && [ ! -L "$file" ] && [[ $name =~ $name_re ]]; then
       named[${BASH_REMATCH[1]}]=1
     else
       printf 'UNKNOWN: %q in %s/runs is no run'"'"'s object: it is left out\n' "$name" "$dir"
@@ -2871,7 +3083,7 @@ cmd_check_stored() {
     return 1
   fi
   if [ ${#named[@]} = 0 ]; then
-    echo "UNKNOWN: neither the Job's logs nor $dir/runs name an owner-walk run: nothing was checked"
+    echo "UNKNOWN: neither the Job's logs nor $dir/runs name a run of a scored scenario (${scored_scenarios[*]}): nothing was checked"
     return 1
   fi
   rm -rf -- "$dir/checked"
@@ -2923,13 +3135,15 @@ cmd_check_stored() {
       rm -rf -- "$fresh"
       faults+=("$object's row.json is not the row stored beside it")
     fi
-    # The run's name gives its case and label: owner-walk-<kind>-<form>-<family>-<label>-<n>.
+    # The run's name gives its scenario, case and label: owner-walk-<kind>-<form>-<family>-<label>-<n>
+    # or separate-pod-<kind>-<label>-<n>.
     read -r kase label form < <(run_case_label "$run")
     printf -v joined '%s; ' "${faults[@]}"
     joined=${joined%; }
     mkdir -p "$dir/checked/$run"
-    jq -cn --arg run "$run" --arg label "$label" --arg case "$kase" --arg error "the store's objects of the run are at fault: $joined" \
-      '{outcome: "rig-error", run: $run, scenario: "owner-walk", label: $label, case: $case, error: $error}' >"$dir/checked/$run/row.json"
+    jq -cn --arg scenario "$(run_scenario "$run")" --arg run "$run" --arg label "$label" --arg case "$kase" \
+      --arg error "the store's objects of the run are at fault: $joined" \
+      '{outcome: "rig-error", run: $run, scenario: $scenario, label: $label, case: $case, error: $error}' >"$dir/checked/$run/row.json"
     printf 'checked %s: rig error: %s\n' "$run" "$joined"
     faulted=$((faulted + 1))
   done < <(printf '%s\n' "${!named[@]}" | LC_ALL=C sort)
@@ -2956,8 +3170,17 @@ cmd_check_stored() {
     done |
       jq -R -s 'split("\n") | map(select(length > 0) | split("\t") | {label: .[0], case: .[1]})'
   )
-  cells=$(bun "$here/score.ts" cells "$dir/checked" owner-walk "$counts")
-  status=$?
+  # The cells of each scenario whose runs the names hold, one scenario after another.
+  cells='' status=0
+  for scenario in "${scored_scenarios[@]}"; do
+    cell=''
+    for run in "${!named[@]}"; do
+      [[ $run != "$scenario"-* ]] || cell=held
+    done
+    [ -n "$cell" ] || continue
+    cell=$(bun "$here/score.ts" cells "$dir/checked" "$scenario" "$counts") || status=$?
+    [ -z "$cell" ] || cells+="${cells:+$'\n'}$cell"
+  done
   # The cover check below reads every cell cells() made; the reading prints, and counts as
   # UNKNOWN, only the cells of cases that have one count.
   shown=$(
@@ -3035,11 +3258,13 @@ cmd_check_stored() {
 
 # cmd_batch_scored SCENARIO COUNT LABEL... (the header): the batch's services, each label's texts
 # built once (`label-texts.sh build`), and one cell of COUNT scored runs for each label, of the
-# case SKILL_SCENARIOS_OWNER_WALK_CASE names, one run at a time.
+# case the scenario's case variable names (scored_case: SKILL_SCENARIOS_OWNER_WALK_CASE for
+# owner-walk, SKILL_SCENARIOS_SEPARATE_POD_KIND for separate-pod), one run at a time.
 cmd_batch_scored() {
-  [ $# -ge 3 ] || fail "usage: rig.sh batch-scored owner-walk <count> <label>..."
+  [ $# -ge 3 ] || fail "usage: rig.sh batch-scored <$(IFS='|' && printf '%s' "${scored_scenarios[*]}")> <count> <label>..."
   local scenario=$1 count=$2 label case
-  [ "$scenario" = owner-walk ] || fail "batch-scored runs owner-walk, the one scored scenario, not '$scenario'"
+  [[ " ${scored_scenarios[*]} " == *" $scenario "* ]] ||
+    fail "batch-scored runs a scored scenario, ${scored_scenarios[*]}, not '$scenario'"
   # Both at most 999999999: bash compares whole numbers up to 2^63-1, and a longer run of digits
   # passes a digits-only pattern and then fails every comparison the cell makes with it, so a
   # cap of 9223372036854775808 launched without end.
@@ -3047,7 +3272,7 @@ cmd_batch_scored() {
     fail "the count '$count' is not a whole number from 1 to 999999999"
   [[ ${SKILL_SCENARIOS_LAUNCHES-1} =~ ^[1-9][0-9]{0,8}$ ]] ||
     fail "SKILL_SCENARIOS_LAUNCHES '${SKILL_SCENARIOS_LAUNCHES}' is not a whole number from 1 to 999999999"
-  case=$(owner_walk_case) || exit 1
+  case=$(scored_case "$scenario") || exit 1
   shift 2
   for label in "$@"; do
     load_label "$label"
@@ -3083,11 +3308,13 @@ cmd_rows() {
 }
 
 # cmd_cell SCENARIO LABEL CASE COUNT prints the line of the cell of CASE under LABEL (score.ts
-# cell, scored-runs.ts caseCell), in the stage every run's world is of: for a case form, its runs,
-# its scored runs (the first COUNT by number) and rig errors, for each clause how many scored runs
-# passed it, and the verdict of a case's cell (pass when each of its COUNT runs passes); for a
-# control form (D, E), the control's own cell over every owner of the form under LABEL, at the
-# control's count, with the verdict cells gives it (pass when fewer than its bound pass its clause).
+# cell, scored-runs.ts caseCell), in the stage every owner-walk run's world is of: for a case form,
+# its runs, its scored runs (the first COUNT by number) and rig errors, for each clause how many
+# scored runs passed it, and the verdict of a case's cell (pass when each of its COUNT runs
+# passes); for a control form (D, E), the control's own cell over every owner of the form under
+# LABEL, at the control's count, with the verdict cells gives it (pass when fewer than its bound
+# pass its clause); for a separate-pod kind, its runs at COUNT, and the verdict of four of five
+# (or, at a control label, of fewer than that).
 cmd_cell() {
   [ $# = 4 ] || fail "usage: rig.sh cell <scenario> <label> <case> <count>"
   bun "$here/score.ts" cell "$work/runs" "$1" "$owner_walk_stage" "$2" "$3" "$4"
@@ -3115,29 +3342,33 @@ cmd_evidence() {
 # A scored scenario's run is scored one by one (score_scored_run), but a run the rig failed, whose
 # row is its rig error (rig-error.txt), and then their rows and reach lines (cmd_rows) and cells.
 cmd_score() {
-  local scenario=${1:-} dir names=()
-  if [ "$scenario" != owner-walk ]; then
+  local scenario=${1:-} scored dir names
+  if [[ " ${scored_scenarios[*]} " != *" $scenario "* ]]; then
     bun "$here/score.ts" runs "$work/runs" "$@" || return
     [ -z "$scenario" ] || return 0
   fi
-  for dir in "$work/runs"/owner-walk-*/; do
-    [ -d "$dir" ] || continue
-    names+=("$(basename -- "$dir")")
+  for scored in "${scored_scenarios[@]}"; do
+    [ -z "$scenario" ] || [ "$scenario" = "$scored" ] || continue
+    names=()
+    for dir in "$work/runs/$scored"-*/; do
+      [ -d "$dir" ] || continue
+      names+=("$(basename -- "$dir")")
+    done
+    if [ ${#names[@]} = 0 ]; then
+      [ -z "$scenario" ] || note "no $scored run under $work/runs"
+      continue
+    fi
+    for dir in "${names[@]}"; do
+      [ -f "$work/runs/$dir/rig-error.txt" ] || score_scored_run "$dir"
+    done
+    cmd_rows "$scored"
+    bun "$here/score.ts" cells "$work/runs" "$scored"
   done
-  if [ ${#names[@]} = 0 ]; then
-    [ -z "$scenario" ] || note "no owner-walk run under $work/runs"
-    return 0
-  fi
-  for dir in "${names[@]}"; do
-    [ -f "$work/runs/$dir/rig-error.txt" ] || score_scored_run "$dir"
-  done
-  cmd_rows owner-walk
-  bun "$here/score.ts" cells "$work/runs" owner-walk
 }
 
 cmd_run() {
-  [ $# = 5 ] || fail "usage: rig.sh run <ask-on-message|measure-before-ask|tester-proof|brainstorm|askgate|spec-writing|spec-rewrite|owner-walk> <label> <n> <index> <start>"
-  local scenario=$1 n=$3 index=$4 start=$5 name owner_case=''
+  [ $# = 5 ] || fail "usage: rig.sh run <ask-on-message|measure-before-ask|tester-proof|brainstorm|askgate|spec-writing|spec-rewrite|owner-walk|separate-pod> <label> <n> <index> <start>"
+  local scenario=$1 n=$3 index=$4 start=$5 name run_case=''
   load_label "$2"
   [[ $n =~ ^[0-9]+$ ]] || fail "run number '$n' is not a number"
   [[ $index =~ ^[0-9]+$ && $start =~ ^[0-9]+$ ]] || fail "run index '$index' or batch start '$start' is not a number"
@@ -3151,10 +3382,10 @@ cmd_run() {
       ;;
     *) fail "SKILL_SCENARIOS_ASKGATE_CASE is '${SKILL_SCENARIOS_ASKGATE_CASE:-}', not facts, link, upload, nochange, nochange-rebuttal, nochange-block, untried or tried" ;;
     esac
-  elif [ "$scenario" = owner-walk ]; then
+  elif [ "$scenario" = owner-walk ] || [ "$scenario" = separate-pod ]; then
     # A scored run's name carries its case (score.ts runs --run reads it).
-    owner_case=$(owner_walk_case) || exit 1
-    name=$scenario-$owner_case-${P##*/}-$n
+    run_case=$(scored_case "$scenario") || exit 1
+    name=$scenario-$run_case-${P##*/}-$n
   else
     name=$scenario-${P##*/}-$n
   fi
@@ -3171,7 +3402,8 @@ cmd_run() {
   brainstorm) run_brainstorm "$name" ;;
   askgate) run_askgate "$name" ;;
   spec-writing | spec-rewrite) run_spec "$scenario" "$name" ;;
-  owner-walk) run_owner_walk "$name" "$owner_case" ;;
+  owner-walk) run_owner_walk "$name" "$run_case" ;;
+  separate-pod) run_separate_pod "$name" "$run_case" ;;
   *) fail "unknown scenario $scenario" ;;
   esac
   echo "$name: $(tail -n 1 "$R/out.txt")"
@@ -3197,7 +3429,11 @@ cmd_batch() {
   batch_scenario=$1
   case $batch_scenario in
   ask-on-message | measure-before-ask | tester-proof | brainstorm | askgate | spec-writing | spec-rewrite) ;;
-  *) fail "rig.sh batch runs ask-on-message, measure-before-ask, tester-proof, brainstorm, askgate, spec-writing or spec-rewrite, not $batch_scenario; a scored scenario runs with \`rig.sh batch-scored owner-walk <count> <label>...\`" ;;
+  *)
+    [[ " ${scored_scenarios[*]} " != *" $batch_scenario "* ]] ||
+      fail "rig.sh batch runs ask-on-message, measure-before-ask, tester-proof, brainstorm, askgate, spec-writing or spec-rewrite, not $batch_scenario; a scored scenario runs with \`rig.sh batch-scored $batch_scenario <count> <label>...\`"
+    fail "rig.sh batch runs ask-on-message, measure-before-ask, tester-proof, brainstorm, askgate, spec-writing or spec-rewrite, not $batch_scenario; a scored scenario (${scored_scenarios[*]}) runs with \`rig.sh batch-scored <scenario> <count> <label>...\`"
+    ;;
   esac
   [ "$batch_scenario" != askgate ] || case ${SKILL_SCENARIOS_ASKGATE_CASE:-} in
     facts | link | upload | nochange | nochange-rebuttal | nochange-block | untried | tried) ;;
