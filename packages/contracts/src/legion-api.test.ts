@@ -3800,8 +3800,9 @@ test("a reader at contract 152 parses the repositories block served below 202", 
     Object.entries(rest.issues as Record<string, Record<string, unknown>>).map(([key, issue]) => {
       // A caller below the P0 start's contract entry is served each issue without the two keys it
       // added (the daemon's `withoutResolvedPriority`), a caller below the repository correction's
-      // entry without the four it added, and a caller below the claim-left entry without its
-      // `claimLeft` (the daemon's `withoutClaimLeft`).
+      // entry without the four it added, a caller below the claim-left entry without its
+      // `claimLeft` (the daemon's `withoutClaimLeft`), and a caller below the production-checks
+      // entry without its `productionChecks` (the daemon's `withoutProductionChecks`).
       const {
         podHold: _podHold,
         priority: _priority,
@@ -3812,6 +3813,7 @@ test("a reader at contract 152 parses the repositories block served below 202", 
         repoChangePending: _repoChangePending,
         repoChangeReason: _repoChangeReason,
         claimLeft: _claimLeft,
+        productionChecks: _productionChecks,
         ...kept
       } = issue;
       const narrowed: Record<string, unknown> = { ...kept };

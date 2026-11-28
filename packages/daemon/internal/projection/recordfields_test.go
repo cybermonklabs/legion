@@ -311,15 +311,20 @@ func TestEveryRecordFieldIsServedOrExcluded(t *testing.T) {
 	// wait's keys are read off this one (servedKeys' elsewhere).
 	mergedAt := projectedAt.Add(-3 * time.Hour)
 	nextLook := projectedAt.Add(time.Hour)
+	// The singular term is the copy waitOf makes of the list's first check, which carries its
+	// opening; the list is what closeWait.productionChecks serves.
+	opened := mergedAt.Add(time.Minute)
+	productionHold := record.WaitProduction{State: "open", Generation: 3, Merge: "c0ffee", OpenedAt: &opened, NextLookAt: &nextLook, Since: mergedAt}
 	waited, err := json.Marshal(record.StoredWait{
-		Entered:      mergedAt,
-		Checks:       []record.WaitCheck{{ID: "c-after", When: "after_merge", Answer: "no", Reason: "fail", Since: mergedAt}},
-		Production:   &record.WaitProduction{State: "open", Generation: 3, Merge: "c0ffee", NextLookAt: &nextLook, Since: mergedAt},
-		Beneath:      []record.WaitIssue{{Key: "LEGION-503", Status: "in_progress", Since: mergedAt}},
-		OpenChildren: []record.WaitIssue{{Key: "LEGION-504", Status: "backlog", Since: mergedAt}},
-		Defects:      []record.WaitReason{{ID: 7, Kind: record.DefectKindDefect, Text: "the retry never stops", Role: claim.RoleMerger, Since: mergedAt}},
-		Unread:       &record.WaitUnread{Cause: "no read of the checks since the merge", Since: mergedAt},
-		Unapproved:   &record.WaitUnapproved{Checks: []string{"c-old"}, Since: mergedAt},
+		Entered:          mergedAt,
+		Checks:           []record.WaitCheck{{ID: "c-after", When: "after_merge", Answer: "no", Reason: "fail", Since: mergedAt}},
+		Production:       &productionHold,
+		ProductionChecks: []record.WaitProduction{productionHold},
+		Beneath:          []record.WaitIssue{{Key: "LEGION-503", Status: "in_progress", Since: mergedAt}},
+		OpenChildren:     []record.WaitIssue{{Key: "LEGION-504", Status: "backlog", Since: mergedAt}},
+		Defects:          []record.WaitReason{{ID: 7, Kind: record.DefectKindDefect, Text: "the retry never stops", Role: claim.RoleMerger, Since: mergedAt}},
+		Unread:           &record.WaitUnread{Cause: "no read of the checks since the merge", Since: mergedAt},
+		Unapproved:       &record.WaitUnapproved{Checks: []string{"c-old"}, Since: mergedAt},
 	})
 	if err != nil {
 		t.Fatalf("encode the stored wait: %v", err)
