@@ -1106,7 +1106,9 @@ func uploadSearchDocument(t *testing.T, handler http.Handler, issueKey, name, bo
 // One document of more than that many windows, every one of them matching the query more
 // closely than anything else, fills the document arm on its own; the arm's `distinct on (id)`
 // then yields that one document, and every other document the query matches by meaning is
-// lost. A comment, whose arm is its own, stands beside them as the rest of the page.
+// lost. A comment, whose arm is its own, stands beside them as the rest of the page. Every arm
+// reads its rows exactly, with no walk of the HNSW index between the rows and the arm
+// (readMeaningArmsExactly), so the test reads the arm's candidate depth and nothing else.
 func TestMeaningSearchFindsOtherItemsPastOneLongDocumentsWindows(t *testing.T) {
 	t.Parallel()
 	embedder := &fakeEmbedder{vectors: map[string][]float32{"wibbleflorp": queryVector()}}
@@ -1132,18 +1134,28 @@ func TestMeaningSearchFindsOtherItemsPastOneLongDocumentsWindows(t *testing.T) {
 	}
 	// The long document's windows are the nearest rows of the document arm, so at a candidate
 	// depth of SearchKindDepth they are all of it. Each window has a vector of its own, a hair
-	// apart from the next and every one nearer the query than the short document's: the arm's
-	// index walk (HNSW) does not promise its LIMIT among many identical vectors, so one vector for
-	// every window could leave the short document unreached for a reason of the index rather than
-	// of the arm's candidate depth, as it did among the package's parallel tests in envoy-go-race-api
-	// job 137391716843 (INFRA-1588's architect's reading of that run).
-	// The lowest of them, 0.9 - 0.0001 x the window count, stays far above the short document's 0.5.
+	// apart from the next and every one nearer the query than the short document's: the lowest of
+	// them, 0.9 - 0.0001 x the window count, stays far above the short document's 0.5.
+	//
+	// The arm reads them exactly (readMeaningArmsExactly): its candidates are then the rows nearest
+	// the query, and the read holds the arm's candidate depth and nothing else. Read through
+	// embeddings_cosine instead, which the planner chose or not on the table it found, the arm is
+	// the walk of an HNSW graph these vectors make poorly: every window's nearest is the window
+	// nearest the query, which takes an edge from each of them until its list of 2M = 32 neighbours
+	// is full and drops the rest, the short document's among them. A walk of the index reached 33 to
+	// 47 of the 103 document windows, and never the short document's, in each of 30 runs, at
+	// hnsw.ef_search 400 and 1,000 alike, while the exact read found it in every one of them. Such a
+	// walk is what the failures among the package's parallel tests read: envoy-go-race-api job
+	// 137391716843 left the short document unreached, and leg 2 of envoy-go-race-api at 1f46e50f
+	// answered the long document alone, without the short document or the comment. The index's
+	// reach is not the arm's promise (searchMeaningScan, INFRA-988).
 	for index, id := range slices.Sorted(maps.Keys(windows)) {
 		embedder.vectors[windows[id]] = angledVector(0.9-float64(index)*0.0001, 10+index)
 	}
 	embedWindowsAs(t, database, embedder, "document_block", short.ID, angledVector(0.5, 3))
 	embedWindowsAs(t, database, embedder, "comment_block", "comment/"+comment.ID, angledVector(0.5, 4))
 	processAllPending(t, database, embedder)
+	readMeaningArmsExactly(t, database)
 
 	requireNoKeywordHit(t, handler, "q=wibbleflorp")
 	response := searchResponse(t, handler, "q=wibbleflorp")
