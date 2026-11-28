@@ -1240,10 +1240,13 @@ func (r *doneByChecksRig) controllerNotices(kind string) []listenerPublish {
 }
 
 // sessionStatus is c's session writing status on issue in Dispatch with the agent bearer, as a
-// role's `dispatch` call writes it, and answers the sequence of that write on the issue.
+// role's `dispatch` call writes it, and answers the sequence of that write on the issue. It first
+// waits for Dispatch to name c's session in its role (awaitHolds), since Dispatch judges an
+// architect's status write on a Legion issue below its own by the holders the daemon published.
 func (r *doneByChecksRig) sessionStatus(issue string, c *stepClaimant, status string) int64 {
 	t := r.t
 	t.Helper()
+	r.awaitHolds(c)
 	code, body := r.agent(http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{
 		"status": status, "actor": map[string]string{"kind": "session", "id": c.session},
 	})
@@ -1256,6 +1259,33 @@ func (r *doneByChecksRig) sessionStatus(issue string, c *stepClaimant, status st
 	}
 	t.Logf("%s (session %s) wrote %s on %s in Dispatch: seq %d", c.token, c.session, status, issue, written.LastSeq)
 	return written.LastSeq
+}
+
+// awaitHolds waits for Dispatch to name c's session as the holder of c's role on c's issue (GET
+// /api/v1/issues/{key}/role-holders) and logs how long that took. Dispatch judges a write a session
+// makes in its role, such as an architect's create of a child or its status write on one, by the
+// holders the daemon publishes (record.RoleHoldersPublish), and that publication can land long
+// after the claim's ready. The daemon's boot queues a publication of each issue with a recent
+// claim. When its run is in flight as the claim readies, the ready rotates the row's lease token
+// (store.EnqueueRoleHolders): the run's finish then deletes nothing, and the row, which now names
+// the session, runs only once that lease lapses, outboxLease after the run took it, at the next
+// wake or sweep of the issue's board lane. A write made in that window is refused.
+func (r *doneByChecksRig) awaitHolds(c *stepClaimant) {
+	t := r.t
+	t.Helper()
+	want := dispatch.RoleHolder{Role: string(c.role), Session: c.session}
+	began := time.Now()
+	var held struct {
+		Holders []dispatch.RoleHolder `json:"holders"`
+	}
+	testwait.WithinPolling(t, stepRecordsWait, 200*time.Millisecond, fmt.Sprintf("Dispatch to name %s the %s of %s", c.session, c.role, c.issue), func() bool {
+		held.Holders = nil
+		if err := r.personRead("/api/v1/issues/"+c.issue+"/role-holders", &held); err != nil {
+			return false
+		}
+		return slices.Contains(held.Holders, want)
+	})
+	t.Logf("Dispatch names %s the %s of %s %s after the wait began", c.session, c.role, c.issue, time.Since(began).Round(time.Millisecond))
 }
 
 // editDocument is c's session writing content as a new version of issue's document name, over the
