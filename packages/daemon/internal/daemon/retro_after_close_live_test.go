@@ -716,11 +716,19 @@ func (r *retroLive) todoDropsHeldTask() {
 	r.person(c, "done", r.tree, false)
 	r.waitStatus(c, "done")
 	r.requireRetroStarted(c, 0)
-	r.until("the retro after the close's task held on "+string(implementer.token)+" behind its own turn", retroWait, func() bool {
-		p := r.d.claim(implementer.token).Pending
-		return p != nil && p.ConfirmedAt == nil
-	})
-	r.note("a person closed %s while its implementer is in a turn of its own; read back: the retro's task %s waits on it unconfirmed", c, pending())
+	var held *api.DeliveryView
+	if !testwait.Holds(retroWait, retroPoll, func() bool {
+		held = r.d.claim(implementer.token).Pending
+		return held != nil && held.ConfirmedAt == nil && retroTaskText(held.Task, true)
+	}) {
+		holds := "none"
+		if held != nil {
+			holds = fmt.Sprintf("%s, confirmed %v, its first line %q", held.ID, held.ConfirmedAt != nil, firstLine(held.Task))
+		}
+		r.fail("the retro after the close's task held unconfirmed on %s behind its own turn: not within %s; the claim's pending task is %s", implementer.token, retroWait, holds)
+	}
+	r.note("a person closed %s while its implementer is in a turn of its own; read back: the claim holds the retro's task after the close %s unconfirmed, its text naming %q and %q: %s",
+		c, held.ID, "Phase: retro.", retroClosedClause, firstLine(held.Task))
 	blocker := r.newKey()
 	r.waitProcessedAny(r.publishIssue(userActor, blocker, "in_progress", "", nil, false))
 	r.waitProcessedAny(r.publishIssue(userActor, c, "todo", r.tree, []string{blocker}, false))
@@ -898,9 +906,11 @@ func (r *retroLive) rootClosedInLinger() {
 
 // woken-root-stops (step 22): after step 12, R2's architect, which the finding woke while R2
 // lingers, ends its turn. The report of R2's retro, the last open retro of its tree, came before
-// that wake, so it stopped nothing then and queued the stop for the hour after its end (a
-// linger_close row of R2 carrying retrosEnded). The driver makes that hour pass
-// (passHourAfterRetros), and once the row comes due the daemon suspends the architect.
+// that wake, so it stopped nothing then and queued the stop for the hour after its end: a
+// linger_close row of R2 carrying retrosEnded, due an hour after the end it names, and over
+// liveSettle, while that row is not yet due, the architect is not suspended. The driver then makes
+// that hour pass (passHourAfterRetros), and once the row comes due the daemon suspends the
+// architect.
 func (r *retroLive) wokenRootStops() {
 	token := r.token(r.r2, claim.RoleArchitect)
 	r.mu.Lock()
@@ -917,12 +927,30 @@ func (r *retroLive) wokenRootStops() {
 		return rows > 0
 	})
 	var due time.Time
-	if err := r.st.Pool().QueryRow(context.Background(), `select next_at from outbox where issue = $1 and kind = 'linger_close'
-		and payload->>'retrosEnded' is not null order by next_at limit 1`, r.r2).Scan(&due); err != nil {
-		r.fail("read the due time of %s's linger_close row: %v", r.r2, err)
+	var endedText string
+	if err := r.st.Pool().QueryRow(context.Background(), `select next_at, payload->>'retrosEnded' from outbox where issue = $1 and kind = 'linger_close'
+		and payload->>'retrosEnded' is not null order by next_at limit 1`, r.r2).Scan(&due, &endedText); err != nil {
+		r.fail("read the due time and the retrosEnded of %s's linger_close row: %v", r.r2, err)
 	}
-	r.note("%s's architect %s ended its turn on the finding; read back: %d linger_close row(s) with retrosEnded queued, the first due %s (%s from now)",
-		r.r2, token, rows, due.UTC().Format(time.RFC3339), time.Until(due).Round(time.Second))
+	ended, err := time.Parse(time.RFC3339Nano, endedText)
+	if err != nil {
+		r.fail("%s's linger_close row carries retrosEnded %q, which is no time: %v", r.r2, endedText, err)
+	}
+	// The payload carries the end as JSON text, to the nanosecond, and next_at is a timestamptz, to
+	// the microsecond, so the row's due time is held to an hour after that end within a second
+	// rather than to the instant.
+	if after := due.Sub(ended); (after - time.Hour).Abs() > time.Second {
+		r.fail("%s's linger_close row is due %s, %s after the end it names (retrosEnded %s), want an hour after it, to within a second",
+			r.r2, due.UTC().Format(time.RFC3339Nano), after, endedText)
+	}
+	// testwait.Holds answers whether the claim came to stand suspended within liveSettle: while the
+	// row is an hour from due, nothing may suspend the architect.
+	if testwait.Holds(liveSettle, retroPoll, func() bool { return r.d.claim(token).State == string(supervise.StateSuspended) }) {
+		held := r.d.claim(token)
+		r.fail("%s was suspended (by %q) before its tree's linger_close row carrying retrosEnded was brought due, want it unsuspended until the hour after the end has passed", token, held.SuspendedBy)
+	}
+	r.note("%s's architect %s ended its turn on the finding; read back: %d linger_close row(s) with retrosEnded queued, the first due %s (%s from now), %s after the end it names (%s); over %s, that row not yet due, the architect stood %s, never suspended",
+		r.r2, token, rows, due.UTC().Format(time.RFC3339), time.Until(due).Round(time.Second), due.Sub(ended).Round(time.Millisecond), endedText, liveSettle, r.d.claim(token).State)
 	r.passHourAfterRetros(r.r2)
 	r.until(string(token)+" suspended once the hour after its tree's last retro came due", retroWait*3, func() bool {
 		return r.d.claim(token).State == string(supervise.StateSuspended)
