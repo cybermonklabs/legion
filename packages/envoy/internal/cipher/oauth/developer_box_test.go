@@ -29,17 +29,6 @@ func TestNoDevboxTokenListsAPrivateProject(t *testing.T) {
 	renewal := machineForm("ada-devbox", "PRIV")
 	f.introspectsProjects(t, f.exchanged(t, renewal, key), oauthwire.ProjectScopePerson, []string{"PRIV"})
 
-	tokenRows := func(t *testing.T) [2]int {
-		t.Helper()
-		return [2]int{f.count(t, "oauth_access_tokens"), f.count(t, "oauth_narrowed_access_tokens")}
-	}
-	unchanged := func(t *testing.T, before [2]int) {
-		t.Helper()
-		if after := tokenRows(t); after != before {
-			t.Fatalf("rows in oauth_access_tokens and oauth_narrowed_access_tokens = %v, want %v", after, before)
-		}
-	}
-
 	for _, state := range []struct {
 		name    string
 		private bool
@@ -72,11 +61,13 @@ func TestNoDevboxTokenListsAPrivateProject(t *testing.T) {
 				}, "", oauthwire.ProjectScopePerson, []string{"PRIV"}},
 			} {
 				t.Run(trade.name, func(t *testing.T) {
-					before := tokenRows(t)
+					before := f.tokenRows(t)
 					status, body := f.send(t, trade.request(t), trade.scope, "")
 					if state.closed {
 						refusedSaying(t, status, body, http.StatusBadRequest, "invalid_target", closedRefusal)
-						unchanged(t, before)
+						if after := f.tokenRows(t); after != before {
+							t.Fatalf("token rows after the refused trade = %d, want %d", after, before)
+						}
 						return
 					}
 					f.introspectsProjects(t, accessTokenOf(t, status, body), trade.wantScope, trade.projects)
@@ -94,7 +85,7 @@ func TestNoDevboxTokenListsAPrivateProject(t *testing.T) {
 			a.private["PRIV"], a.closed["PRIV"] = false, false
 			a.askedAt = func() time.Time { return time.Now().Add(-projectaccess.CacheTTL + slack) }
 		})
-		before := tokenRows(t)
+		before := f.tokenRows(t)
 		ctx := t.Context()
 		holder, err := f.pool.Begin(ctx)
 		if err != nil {
@@ -122,7 +113,9 @@ func TestNoDevboxTokenListsAPrivateProject(t *testing.T) {
 		}
 		refusedSaying(t, answer.status, answer.body, http.StatusServiceUnavailable, "temporarily_unavailable",
 			"Dispatch's answer about the token's projects aged out before the token was stored; try again.")
-		unchanged(t, before)
+		if after := f.tokenRows(t); after != before {
+			t.Fatalf("token rows after the aged trade = %d, want %d", after, before)
+		}
 
 		f.introspectsProjects(t, f.exchanged(t, renewal, key), oauthwire.ProjectScopePerson, []string{"PRIV"})
 	})

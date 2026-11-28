@@ -29,30 +29,26 @@ import (
 const developerBoxSettle = 60 * time.Second
 
 var (
-	// errDeveloperBoxTokensLive is a switch to private while the broker may still hold a
-	// developer-box token that lists the project: 409 DEVELOPER_BOX_TOKENS_LIVE.
-	errDeveloperBoxTokensLive = errors.New("the switch to private completes only once no developer-box token lists the project")
 	// errDeveloperBoxTokensUnavailable is a switch to private whose count of the broker's
 	// developer-box tokens could not be read: 503 DEVELOPER_BOX_TOKENS_UNAVAILABLE.
 	errDeveloperBoxTokensUnavailable = errors.New("the switch to private waits for the secrets broker's count of the developer-box tokens that list the project")
-	// errProjectOwnerRequired is a switch to private by anyone but the project's owner: 403
-	// PROJECT_OWNER_REQUIRED.
-	errProjectOwnerRequired = errors.New("only the project's owner switches it to private")
+	// errNoSecretsBroker is a switch to private when Dispatch has no secrets broker configured.
+	errNoSecretsBroker = fmt.Errorf("%w: this Dispatch names no secrets broker", errDeveloperBoxTokensUnavailable)
 )
 
 // readClosingForOwner takes project key's locks as an access write does (access.LockForAccessWrite)
-// and answers its closing state (access.ReadClosing), or errProjectOwnerRequired when by does not
-// own the project under that lock.
+// and answers its closing state (access.ReadClosing), or refuses with 403 PROJECT_OWNER_REQUIRED
+// when by does not own the project under that lock.
 func readClosingForOwner(ctx context.Context, tx pgx.Tx, key string, by model.Actor) (access.Closing, error) {
 	owner, err := access.LockForAccessWrite(ctx, tx, key, "", "")
 	if err != nil {
 		return access.Closing{}, err
 	}
 	if owner == nil {
-		return access.Closing{}, fmt.Errorf("%w: %s has no owner", errProjectOwnerRequired, key)
+		return access.Closing{}, errorf(http.StatusForbidden, "PROJECT_OWNER_REQUIRED", "only the project's owner switches it to private: %s has no owner", key)
 	}
 	if *owner != by.ID {
-		return access.Closing{}, fmt.Errorf("%w: ask its owner, %s", errProjectOwnerRequired, *owner)
+		return access.Closing{}, errorf(http.StatusForbidden, "PROJECT_OWNER_REQUIRED", "only the project's owner switches it to private: ask its owner, %s", *owner)
 	}
 	return access.ReadClosing(ctx, tx, key)
 }
@@ -71,11 +67,10 @@ func readClosingForOwner(ctx context.Context, tx pgx.Tx, key string, by model.Ac
 // switch to public and a new start in between are not taken for it.
 //
 // It answers the access as the last transaction it committed left it, and the events each of them
-// appended, beside the refusal, which is errDeveloperBoxTokensLive,
-// errDeveloperBoxTokensUnavailable or errProjectOwnerRequired, or any other failure as it is.
+// appended, alongside any refusal or other failure.
 func (s *server) switchToPrivate(ctx context.Context, key string, by model.Actor) (model.ProjectAccess, []model.Event, error) {
 	if s.deps.AgentSecrets == nil {
-		return model.ProjectAccess{}, nil, fmt.Errorf("%w: this Dispatch names no secrets broker", errDeveloperBoxTokensUnavailable)
+		return model.ProjectAccess{}, nil, errNoSecretsBroker
 	}
 	pool, err := s.readyPool()
 	if err != nil {
@@ -120,8 +115,8 @@ func (s *server) switchToPrivate(ctx context.Context, key string, by model.Actor
 		if count.LastExpiresAt != nil {
 			last = ", the last expiring at " + count.LastExpiresAt.UTC().Format(time.RFC3339)
 		}
-		return current, committed, fmt.Errorf("%w: %s has been closing since %s, the secrets broker counts %d live developer-box tokens that list it%s, and the switch completes once that count is 0 and no sooner than %s",
-			errDeveloperBoxTokensLive, key, since.UTC().Format(time.RFC3339), count.Live, last, earliest.UTC().Format(time.RFC3339))
+		return current, committed, errorf(http.StatusConflict, "DEVELOPER_BOX_TOKENS_LIVE", "the switch to private completes only once no developer-box token lists the project: %s has been closing since %s, the secrets broker counts %d live developer-box tokens that list it%s, and the switch completes once that count is 0 and no sooner than %s",
+			key, since.UTC().Format(time.RFC3339), count.Live, last, earliest.UTC().Format(time.RFC3339))
 	}
 
 	var private model.ProjectAccess
@@ -131,7 +126,7 @@ func (s *server) switchToPrivate(ctx context.Context, key string, by model.Actor
 			return err
 		}
 		if latest.Access.ClosingSince == nil || !latest.Access.ClosingSince.Equal(since) {
-			return fmt.Errorf("%w: the closing state of %s changed while the secrets broker counted its tokens; switch again", errDeveloperBoxTokensLive, key)
+			return errorf(http.StatusConflict, "DEVELOPER_BOX_TOKENS_LIVE", "the switch to private completes only once no developer-box token lists the project: the closing state of %s changed while the secrets broker counted its tokens; switch again", key)
 		}
 		written, completed, err := access.SetVisibility(ctx, tx, s.deps.Events, key, model.ProjectPrivate, by)
 		if err != nil {
@@ -163,16 +158,12 @@ func (s *server) answerSwitchToPrivate(w http.ResponseWriter, r *http.Request, k
 	switch {
 	case err == nil:
 		WriteJSON(w, http.StatusOK, current)
-	case errors.Is(err, errDeveloperBoxTokensLive):
-		writeError(w, "DEVELOPER_BOX_TOKENS_LIVE", http.StatusConflict, err.Error())
-	case errors.Is(err, errDeveloperBoxTokensUnavailable) && s.deps.AgentSecrets == nil:
+	case errors.Is(err, errNoSecretsBroker):
 		writeError(w, "DEVELOPER_BOX_TOKENS_UNAVAILABLE", http.StatusServiceUnavailable,
 			"this Dispatch names no secrets broker (DISPATCH_AGENT_SECRETS_URL), so nothing counts the developer-box tokens that list "+key+": nothing was changed")
 	case errors.Is(err, errDeveloperBoxTokensUnavailable):
 		writeError(w, "DEVELOPER_BOX_TOKENS_UNAVAILABLE", http.StatusServiceUnavailable,
 			errDeveloperBoxTokensUnavailable.Error()+", and the broker did not answer it: "+key+" stays closing, and a later switch completes it")
-	case errors.Is(err, errProjectOwnerRequired):
-		writeError(w, "PROJECT_OWNER_REQUIRED", http.StatusForbidden, err.Error())
 	case errors.Is(err, access.ErrProjectNotFound):
 		writeError(w, "PROJECT_NOT_FOUND", http.StatusNotFound, err.Error())
 	default:

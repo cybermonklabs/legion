@@ -495,11 +495,11 @@ func PrivateProjects(ctx context.Context, q Querier) ([]model.PrivateProjectChan
 // while the append waits for the lock, and a holder of the lock that writes the row next, as an
 // issue create does, would wait for it in turn (TestAProjectWriteTakesTheOwnerLockBeforeTheRow).
 // A caller that holds the lock already, the routes after LockForAccessWrite, takes it again at once.
-func updateProject(ctx context.Context, tx pgx.Tx, key, statement string, value any) error {
+func updateProject(ctx context.Context, tx pgx.Tx, key, statement string, values ...any) error {
 	if err := lockProject(ctx, tx, key); err != nil {
 		return err
 	}
-	tag, err := tx.Exec(ctx, statement, key, value)
+	tag, err := tx.Exec(ctx, statement, append([]any{key}, values...)...)
 	if err != nil {
 		return fmt.Errorf("write project %s: %w", key, err)
 	}

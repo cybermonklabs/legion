@@ -62,9 +62,9 @@ to developer boxes is refused `invalid_target` naming that project, and so is it
 is a trade again. A trade naming only other projects is answered as before, and work on a private
 project runs in a session of the project's own namespace. The broker stores such a token only
 while Dispatch's answer it rests on is younger than 30 seconds, and otherwise refuses the trade
-`temporarily_unavailable`, which a client trades again on. Dispatch completes a switch of a
-project to private only once the broker counts no live developer-box token that lists it
-(`GET /v1/admin/machine-tokens`).
+`temporarily_unavailable`, which a client trades again on. Dispatch's switch of a project to
+private, which no route of this release serves yet, completes only once the broker counts no live
+developer-box token that lists it (`GET /v1/admin/machine-tokens`).
 
 A Kubernetes pod trades its own projected ServiceAccount token at the same exchange for a Dispatch
 access token alone: that trade mints no machine login and enrols nothing. The entry that lists the

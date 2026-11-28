@@ -168,10 +168,9 @@ func (c *Client) Pending(ctx context.Context, approver string) (json.RawMessage,
 	return c.do(ctx, http.MethodGet, "/v1/pending?"+query.Encode(), nil)
 }
 
-// DeveloperBoxTokens is the number of live developer-box tokens that list Project.
+// DeveloperBoxTokens is the number of live developer-box tokens that list the requested project.
 // LastExpiresAt is the latest expiry the broker reported, or nil if it reported none.
 type DeveloperBoxTokens struct {
-	Project       string
 	Live          int
 	LastExpiresAt *time.Time
 }
@@ -195,7 +194,7 @@ func (c *Client) DeveloperBoxTokens(ctx context.Context, project string) (Develo
 	if answer.Project != project || answer.Live == nil || *answer.Live < 0 {
 		return DeveloperBoxTokens{}, fmt.Errorf("agent-secrets: the broker did not return a valid developer-box token count for %s", project)
 	}
-	return DeveloperBoxTokens{Project: answer.Project, Live: *answer.Live, LastExpiresAt: answer.LastExpiresAt}, nil
+	return DeveloperBoxTokens{Live: *answer.Live, LastExpiresAt: answer.LastExpiresAt}, nil
 }
 
 // Decision is every approve, deny, dismiss and revoke body Dispatch sends: Approver is the

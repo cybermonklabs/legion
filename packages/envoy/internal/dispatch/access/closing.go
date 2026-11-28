@@ -48,15 +48,8 @@ func ReadClosing(ctx context.Context, tx pgx.Tx, key string) (Closing, error) {
 // answer tells the broker to refuse developer-box tokens that list the project. The switch
 // completes only after 60 seconds of closing and a broker count of zero live tokens.
 func StartClosing(ctx context.Context, tx pgx.Tx, ev *events.Broker, key string, by model.Actor) (model.ProjectAccess, model.Event, error) {
-	if err := lockProject(ctx, tx, key); err != nil {
+	if err := updateProject(ctx, tx, key, "update projects set closing_since = statement_timestamp() where key = $1"); err != nil {
 		return model.ProjectAccess{}, model.Event{}, err
-	}
-	tag, err := tx.Exec(ctx, `update projects set closing_since = statement_timestamp() where key = $1`, key)
-	if err != nil {
-		return model.ProjectAccess{}, model.Event{}, fmt.Errorf("start the closing state of project %s: %w", key, err)
-	}
-	if tag.RowsAffected() == 0 {
-		return model.ProjectAccess{}, model.Event{}, fmt.Errorf("%w: %s", ErrProjectNotFound, key)
 	}
 	return appendProjectChange(ctx, tx, ev, key, model.AccessVisibilityChanged, "", by)
 }

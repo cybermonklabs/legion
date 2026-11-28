@@ -10,10 +10,10 @@ import (
 )
 
 // DeveloperBoxTokens gives the number of live developer-box tokens that list a project and the
-// latest expiry among them. LastExpiresAt is the zero time when none is live.
+// latest expiry among them.
 type DeveloperBoxTokens struct {
 	Live          int
-	LastExpiresAt time.Time
+	LastExpiresAt *time.Time
 }
 
 // LiveDeveloperBoxTokens counts live access tokens that list project and whose project scope has
@@ -25,7 +25,6 @@ type DeveloperBoxTokens struct {
 // beside the project_scope claim in the stored session.
 func (s *Store) LiveDeveloperBoxTokens(ctx context.Context, project string) (DeveloperBoxTokens, error) {
 	var answer DeveloperBoxTokens
-	var last *time.Time
 	err := s.Pool.QueryRow(ctx, `select count(*), max(expires_at) from (
 		select expires_at from oauth_access_tokens
 		where active and expires_at > now()
@@ -36,12 +35,9 @@ func (s *Store) LiveDeveloperBoxTokens(ctx context.Context, project string) (Dev
 		where `+oauthstore.NarrowedLive+`
 			and n.request #>> '{session,extra,project_scope}' = $4
 			and $1 = any(string_to_array(n.request #>> '{session,extra,projects}', ' '))
-	) as live`, project, oauthwire.ProjectScopePerson, oauthwire.ProjectScopeConsented, oauthwire.ProjectScopeReadPerson).Scan(&answer.Live, &last)
+	) as live`, project, oauthwire.ProjectScopePerson, oauthwire.ProjectScopeConsented, oauthwire.ProjectScopeReadPerson).Scan(&answer.Live, &answer.LastExpiresAt)
 	if err != nil {
 		return DeveloperBoxTokens{}, fmt.Errorf("count the live developer-box tokens of %s: %w", project, err)
-	}
-	if last != nil {
-		answer.LastExpiresAt = *last
 	}
 	return answer, nil
 }

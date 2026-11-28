@@ -14,6 +14,8 @@ body: |-
   closing state is 60 seconds old: before that it is refused `409 DEVELOPER_BOX_TOKENS_LIVE`,
   or `503 DEVELOPER_BOX_TOKENS_UNAVAILABLE` while the broker does not answer. A switch back to
   public ends the closing state.
+  No route mounts the switch yet: the project-access route calls it once that route takes
+  `private`, so no project's visibility changes through it in this release.
 time: 2026-11-28T21:31:00Z
 custom:
     Issue: devbox-tokens-closed-projects

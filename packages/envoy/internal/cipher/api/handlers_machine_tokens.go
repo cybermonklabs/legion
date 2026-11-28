@@ -34,7 +34,7 @@ func (s *server) countMachineTokens(w http.ResponseWriter, r *http.Request, _ st
 		return
 	}
 	answer := machineTokensResponse{Project: project, LiveTokens: live.Live}
-	if !live.LastExpiresAt.IsZero() {
+	if live.LastExpiresAt != nil {
 		last := live.LastExpiresAt.UTC()
 		answer.LastExpiresAt = &last
 	}
