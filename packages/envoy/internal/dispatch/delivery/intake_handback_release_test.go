@@ -182,8 +182,8 @@ func stopWithAHeldHandBack(t *testing.T) heldHandBack {
 	row.conn = holderConn
 
 	row.sequences = append(row.sequences, publishMergedPullRequest(t, publisher, inFlight))
-	waitFor(t, func() bool { return holder.fetches(inFlight) >= 1 }, func() string {
-		return "the holder never started on the first message: " + consumerState(publisher)
+	waitFor(t, func() bool { return holder.fetches(inFlight) == 1 }, func() string {
+		return fmt.Sprintf("the holder has not started on the first message exactly once (fetched %d times): %s", holder.fetches(inFlight), consumerState(publisher))
 	})
 	row.delivery = subscribedDelivery(holder.intake)
 	// The second message has to be in the holder's hands, queued behind the first, before the stop
