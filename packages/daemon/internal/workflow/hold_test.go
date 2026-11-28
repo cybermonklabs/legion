@@ -938,8 +938,10 @@ func slotCount(t *testing.T, pool *pgxpool.Pool, issue string) int {
 // architect before it asks which role works the phase: a tree's own architect is told in a
 // worker-died, and a child's own architect's failure, at accepting as anywhere, is told only in a
 // worker-died of the architect on the child, which reaches the architect above it, with no
-// controller copy (TestASubArchitectsFailedClaimTellsTheArchitectAboveIt). Nothing here reaches
-// HeldNotice, which is why no hold is ever recorded from either phase.
+// controller copy (TestASubArchitectsFailedClaimTellsTheArchitectAboveIt). At accepting, the
+// child's own step, the daemon also starts that architect again at once (restartFailedOwner), and
+// the worker-died says so. Nothing here reaches HeldNotice, which is why no hold is ever recorded
+// from either phase.
 func TestAnArchitectsClaimFailedHoldsNoIssueAndWritesNoHeldNotice(t *testing.T) {
 	t.Parallel()
 	const root = "LEGION-208"
@@ -960,7 +962,8 @@ func TestAnArchitectsClaimFailedHoldsNoIssueAndWritesNoHeldNotice(t *testing.T) 
 		{
 			name: "a child's sub-architect while the child is in accepting", key: "LEGION-209", at: phase.Accepting, child: true,
 			want: []record.OutboxPayload{record.Notice{Kind: "worker-died", Role: claim.RoleArchitect, Phase: phase.Accepting,
-				Reason: "LEGION-209's own architect failed; its notices come to you until it runs again, and the daemon starts it again at LEGION-209's next phase start"}},
+				Reason: "LEGION-209's own architect failed at its acceptance, which only it is told: the daemon starts it again now, and its notices come to you until it runs again. " +
+					"To stop it, stop its task with stop_task, or, where stop_task answers PLAN_NOT_TAKEN, move LEGION-209 to backlog"}},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -1348,6 +1348,13 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 		if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
 			return intake.Result{}, err
 		}
+		// The architect above stopped the child's task at its acceptance (stop_task), which is how
+		// it stops an owner that fails at each start (restartFailedOwner): a later failure of the
+		// owner's claim starts nothing and tells nothing.
+		if hold := issue.Hold; hold != nil && hold.Reason == record.HoldTaskStopped && hold.From == phase.Accepting {
+			e.logOnCommit(ctx, "workflow: the owner of a stopped acceptance failed; nothing starts it", "issue", issue.Key, "tree", issue.Tree)
+			return intake.Result{}, nil
+		}
 		failed := record.Notice{Kind: "worker-died", Role: fact.Role, Phase: issue.Phase, Failure: noticeFailure(fact)}
 		if again := noStartOfItsOwn(fact); again != "" {
 			failed.Reason = fmt.Sprintf("%s's own architect failed; its notices come to you until it runs again, and %s", issue.Key, again)
