@@ -386,6 +386,12 @@ func expectEachComparisonNamed(t *testing.T, bash string, files []bashFile, cont
 		len(files), len(files)-len(unnamed), len(unnamed), len(controls), missed)
 }
 
+// scriptsPerBatch is how many scripts firstArguments gives one bash before it starts another. A
+// bash process costs more than the scripts of a small batch, and the subtests that call
+// firstArguments with fewer scripts run in parallel already, so a second bash for them adds work
+// and saves no time.
+const scriptsPerBatch = 100
+
 // firstArguments runs each of scripts in bash and answers, for each, the first argument of each
 // call of spec-check that it makes. A bash that defines spec-check as a function, and exports it to
 // a nested bash, reads the scripts on its standard input and runs each one as (eval -- "$s") on its
@@ -403,8 +409,10 @@ func expectEachComparisonNamed(t *testing.T, bash string, files []bashFile, cont
 // TestFirstArgumentsLetsAFileAndABackgroundProcessOutliveTheirScript, and a third the standard
 // input, TestFirstArgumentsGivesEachScriptEmptyStandardInput. A spec-check on PATH and in ./bin
 // records the calls of a nested sh and of a path. The scripts run in batches, one bash for each, so
-// that no script is a file to write and remove. Before each script's calls the driver writes a byte
-// 1, the script's number and a byte 1, and each call's first argument with a NUL after it.
+// that no script is a file to write and remove: a batch for each scriptsPerBatch scripts, and one
+// more for the scripts left over, but no more batches than CPUs, and at most 16. Before each
+// script's calls the driver writes a byte 1, the script's number and a byte 1, and each call's
+// first argument with a NUL after it.
 func firstArguments(t *testing.T, bash string, scripts []string) [][]string {
 	t.Helper()
 	dir := t.TempDir()
@@ -417,7 +425,7 @@ func firstArguments(t *testing.T, bash string, scripts []string) [][]string {
 	}
 	driver := filepath.Join(dir, "driver.sh")
 	writeFile(t, driver, []byte("spec-check() { printf '%s\\0' \"$1\" >&3; }\nexport -f spec-check\nwhile IFS= read -r -d '' n && IFS= read -r -d '' s; do printf '\\001%s\\001' \"$n\"; (eval -- \"$s\") 3>&1 </dev/null >/dev/null 2>&1; done\nexit 0\n"))
-	batches := make([][]byte, min(runtime.NumCPU(), 16))
+	batches := make([][]byte, min(runtime.NumCPU(), 16, (len(scripts)+scriptsPerBatch-1)/scriptsPerBatch))
 	for n, s := range scripts {
 		if strings.Contains(s, "\x00") {
 			t.Fatalf("the script %q holds a NUL, which ends a script on bash's standard input", s)
