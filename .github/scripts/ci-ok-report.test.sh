@@ -61,7 +61,8 @@ case "\$*" in
     # the first page alone is the first per_page lines. A page that would hold more than 50 jobs
     # is refused, as GitHub refused a page of 100 of the 122 jobs of run 46179591750 on each try.
     if [ ! -e "$work/jobs" ]; then echo "HTTP 502" >&2; exit 1; fi
-    per_page=\${*##*per_page=}
+    all="\$*"
+    per_page=\${all##*per_page=}
     per_page=\${per_page%% *}
     if [ "\$per_page" -gt 50 ] && [ "\$(wc -l < "$work/jobs")" -gt 50 ]; then
       echo "gh: Server Error (HTTP 502)" >&2
