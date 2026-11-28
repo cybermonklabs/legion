@@ -1613,12 +1613,14 @@ func stampVersionEvent(b *store.WriteBatch, artifactID, document string, version
 var BlockIndexActor = model.Actor{Kind: "system", ID: "block-index"}
 
 // queueIndexedEvent queues in tx, a reconciliation's pass over documents of the issue issueKey
-// (indexOwedDocument, indexOwedRoom), the append of one artifact.indexed on that issue naming
-// documents, each document whose owed block index the pass clears, on the pass's own ledger, whose
-// events the pass publishes once tx has committed (commitPass). It is the pass's last write, so no
-// statement of the pass after it names the event its write appended last (store.LatestEventID) and
-// finds this one; the carry commitPass runs after the write phase appends its own event before any
-// statement of it names one. Every page holding a read of the issue that an owed index holds back
+// (indexOwedDocument, indexOwedRoom, and the repair's restate of a version marked tree_mismatch,
+// repairDocumentMismatch and repairRoomMismatch, which owes the documents it restates their index
+// and clears it), the append of one artifact.indexed on that issue naming documents, each document
+// whose owed block index the pass clears, on the pass's own ledger, whose events the pass publishes
+// once tx has committed (commitPass). It is the pass's last write, so no statement of the pass
+// after it names the event its write appended last (store.LatestEventID) and finds this one; the
+// carry commitPass runs after the write phase appends its own event before any statement of it
+// names one. Every page holding a read of the issue that an owed index holds back
 // - the coverage, the tree's reads, a named document's blocks - reads it again on this event
 // (web's event-refresh), which reaches it through the event log and the event stream relay once
 // tx commits, as every committed event does, from whichever process wrote it; a transaction that

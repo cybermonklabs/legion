@@ -2143,10 +2143,12 @@ const documentMismatchStatement = `
 // which reads the stand after that, wins the fence at the version the blocks stand at: a repair
 // that owed first would test no stand, since the fence admits a pass at any version over a null
 // one. The pass is the reconciliation's (restateDocumentVersion), in the same transaction, after the
-// statement that clears the mark, and it records the row's time, its seq and its record's digest
-// and runs the carry of R14 (commitPass). Where neither way applies - an update in flight, a
-// pending row, a pass owed, or a stored markdown that does not read back as its own bytes - it
-// changes nothing, and the mark stands for a later tick.
+// statement that clears the mark; its last write appends one artifact.indexed on the document's
+// issue naming the document, whose owed index it clears, as indexOwedDocument's pass does
+// (queueIndexedEvent), so a page that reads the issue's tree reads it again; and it records the
+// row's time, its seq and its record's digest and runs the carry of R14 (commitPass). Where neither
+// way applies - an update in flight, a pending row, a pass owed, or a stored markdown that does not
+// read back as its own bytes - it changes nothing, and the mark stands for a later tick.
 func (s *Service) repairDocumentMismatch(ctx context.Context, marked markedVersion) error {
 	id, number := marked.version.artifactID, marked.version.number
 	live, liveBlocks, err := s.TextWithBlocks(ctx, id)
@@ -2211,6 +2213,9 @@ func (s *Service) repairDocumentMismatch(ctx context.Context, marked markedVersi
 		return err
 	}
 	if err := s.restateDocumentVersion(queued, tx, owner, id, number, versionAt, markdown, offsetBlocks(offsets, nil), tree); err != nil {
+		return err
+	}
+	if err := s.queueIndexedEvent(queued, tx, owner.IssueKey, []string{id}); err != nil {
 		return err
 	}
 	if err := s.commitPass(ctx, tx, ledger, nil); err != nil {
@@ -2291,10 +2296,13 @@ type roomStand struct {
 // every document of the room its index (oweDocumentIndex), since the room's pass states every
 // fragment and the fence admits a pass at the version a document's blocks stand at only while the
 // document holds the mark, clears the mark of each document whose version at its stand is marked,
-// the marked one's among them, and runs the reconciliation's pass over the room (stateRoom), which
-// records each row's time, seq and digest and runs the carry of R14 (commitPass). Where neither way
-// applies, or a stored markdown does not read back as its bytes, it changes nothing: it states no
-// block of the room, marks no other version, and the mark stands.
+// the marked one's among them, and runs the reconciliation's pass over the room (stateRoom); the
+// pass's last write appends one artifact.indexed on the room's issue naming every document of the
+// room, its tree artifact among them, each of whose owed index it clears, sorted, as
+// indexOwedRoom's pass does (queueIndexedEvent), so a page that reads the issue's tree reads it
+// again; and the pass records each row's time, seq and digest and runs the carry of R14
+// (commitPass). Where neither way applies, or a stored markdown does not read back as its bytes, it
+// changes nothing: it states no block of the room, marks no other version, and the mark stands.
 func (s *Service) repairRoomMismatch(ctx context.Context, marked markedVersion, layout roomLayout) error {
 	room := marked.room
 	documents := layout.documents(room)
@@ -2405,6 +2413,9 @@ func (s *Service) repairRoomMismatch(ctx context.Context, marked markedVersion, 
 		}
 	}
 	if err := s.stateRoom(queued, tx, owner, room, layout, documents, versions, parts, markdowns, offsets); err != nil {
+		return err
+	}
+	if err := s.queueIndexedEvent(queued, tx, owner.IssueKey, slices.Sorted(slices.Values(documents))); err != nil {
 		return err
 	}
 	if err := s.commitPass(ctx, tx, ledger, nil); err != nil {
