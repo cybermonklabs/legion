@@ -25,6 +25,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/kvwatch"
@@ -34,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -57,21 +59,22 @@ func (f *fakeStreamInfo) StreamInfo(stream string, opts ...nats.JSOpt) (*nats.St
 }
 
 // stalledStreamInfo is a stream-info lookup that never answers until the test ends, like a
-// JetStream API that has stopped responding. It records how far away each lookup's deadline was
-// when the lookup was issued.
+// JetStream API that has stopped responding. It reports each lookup on issued as the lookup is
+// issued: whether the context nats.go was handed (nats.ContextOpt) reports a deadline, which is
+// what nats.go bounds its own wait for the answer by.
 type stalledStreamInfo struct {
-	deadlines chan time.Duration
-	release   chan struct{}
+	issued  chan bool
+	release chan struct{}
 }
 
 func (f stalledStreamInfo) StreamInfo(_ string, opts ...nats.JSOpt) (*nats.StreamInfo, error) {
+	shown := false
 	for _, opt := range opts {
 		if ctx, ok := opt.(nats.ContextOpt); ok {
-			if deadline, ok := ctx.Deadline(); ok {
-				f.deadlines <- time.Until(deadline)
-			}
+			_, shown = ctx.Deadline()
 		}
 	}
+	f.issued <- shown
 	<-f.release
 	return &nats.StreamInfo{}, nil
 }
@@ -633,13 +636,14 @@ func TestRoleHolderStateIsNamedByEachRoutesAnswer(t *testing.T) {
 		LastSeen      int64  `json:"last_seen"`
 		ClaimReleased bool   `json:"claim_released"`
 	}
-	assertKept := func(t *testing.T, recorder *httptest.ResponseRecorder, reason, holder, holderState string, lastSeen int64) {
+	assertKept := func(t *testing.T, client *bus.Client, recorder *httptest.ResponseRecorder, reason, holder, holderState string, lastSeen int64) {
 		t.Helper()
 		if recorder.Code != http.StatusAccepted {
 			t.Fatalf("status = %d, want 202 for a message the listener kept; body = %s", recorder.Code, recorder.Body.String())
 		}
 		t.Logf("kept role response: %s", recorder.Body.String())
 		var kept struct {
+			EventID     string `json:"event_id"`
 			Kept        bool   `json:"kept"`
 			KeptReason  string `json:"kept_reason"`
 			KeptUntil   int64  `json:"kept_until"`
@@ -655,8 +659,16 @@ func TestRoleHolderStateIsNamedByEachRoutesAnswer(t *testing.T) {
 			kept.LastSeen != lastSeen || kept.Topic != "notifications.role.reviewer" {
 			t.Fatalf("kept response = %+v, want kept with reason %s, holder %q as %q last seen %d, on the role topic", kept, reason, holder, holderState, lastSeen)
 		}
-		if now := time.Now().UnixMilli(); kept.KeptUntil <= now {
-			t.Fatalf("kept response names kept_until %d, at or before now (%d): want the end of the copy's hour", kept.KeptUntil, now)
+		// kept_until is the end of the hour of the copy the stream stored for this message
+		// (keptCopyHourEnd of its store time), the moment a walk starts to drop it: read from the
+		// copy itself, which the keep stored before the route answered and which no handover has
+		// moved, since the subtest holds the role's handover guard.
+		item, stored, held := readKeptRoleCopy(t, client, "reviewer")
+		if !held || item.EventID != kept.EventID {
+			t.Fatalf("role reviewer's kept lane holds event %q (any copy: %t), want the copy of event %s the answer kept", item.EventID, held, kept.EventID)
+		}
+		if want := keptCopyHourEnd(stored).UnixMilli(); kept.KeptUntil != want {
+			t.Fatalf("kept response names kept_until %d, want %d: the end of the hour of the copy the stream stored at %s", kept.KeptUntil, want, stored)
 		}
 	}
 	tests := []struct {
@@ -713,7 +725,7 @@ func TestRoleHolderStateIsNamedByEachRoutesAnswer(t *testing.T) {
 			unclaimedRecorder := httptest.NewRecorder()
 			handler.ServeHTTP(unclaimedRecorder, tc.request())
 			if tc.kept {
-				assertKept(t, unclaimedRecorder, "unclaimed", "", "", 0)
+				assertKept(t, client, unclaimedRecorder, "unclaimed", "", "", 0)
 			} else {
 				if unclaimedRecorder.Code != http.StatusNotFound {
 					t.Fatalf("unclaimed status = %d, want 404; body = %s", unclaimedRecorder.Code, unclaimedRecorder.Body.String())
@@ -752,7 +764,7 @@ func TestRoleHolderStateIsNamedByEachRoutesAnswer(t *testing.T) {
 			// no resolution releases a claim, so the holder keeps its role, and both answers name
 			// it, its state and when it was last seen (roleKeepable).
 			if tc.kept {
-				assertKept(t, lapsedRecorder, "holder_lapsed", "ses_holder", "gone", entry.UpdatedAt)
+				assertKept(t, client, lapsedRecorder, "holder_lapsed", "ses_holder", "gone", entry.UpdatedAt)
 			} else {
 				if lapsedRecorder.Code != http.StatusNotFound {
 					t.Fatalf("lapsed status = %d, want 404; body = %s", lapsedRecorder.Code, lapsedRecorder.Body.String())
@@ -817,13 +829,15 @@ func TestRoleHolderLapsedResponseDoesNotInventLastSeen(t *testing.T) {
 // observer of every claim the replacement accepts.
 // Each listener's interest and role claim caches are waited for (waitForRegistry) before the
 // observer stops following the session bucket, so a route either of them serves reports the
-// session's roles rather than the bus-unavailable 503 an incomplete claims view earns.
-func trailingListeners(t *testing.T) (claimant, observer *listenerDeps) {
+// session's roles rather than the bus-unavailable 503 an incomplete claims view earns. Each
+// listener's interest registry opens with stores beside its replica count, for a test that puts
+// the registries on a clock of its own (store.WithClock).
+func trailingListeners(t *testing.T, stores ...store.OpenOption) (claimant, observer *listenerDeps) {
 	t.Helper()
 	client := setupPublishTestClient(t)
 	open := func(name string) *listenerDeps {
 		t.Helper()
-		registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1))
+		registry, err := store.Open(t.Context(), client.Conn, append([]store.OpenOption{store.WithReplicas(1)}, stores...)...)
 		if err != nil {
 			t.Fatalf("open the %s's interest registry: %v", name, err)
 		}
@@ -832,9 +846,7 @@ func trailingListeners(t *testing.T) (claimant, observer *listenerDeps) {
 		if err != nil {
 			t.Fatalf("open the %s's session registry: %v", name, err)
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		if err := sessions.WaitForCacheReady(ctx); err != nil {
+		if err := sessions.WaitForCacheReady(testwait.Context(t)); err != nil {
 			t.Fatalf("warm the %s's session cache: %v", name, err)
 		}
 		// Every listener serves the Legion agent registry's routes, empty until a daemon writes
@@ -1051,14 +1063,18 @@ func TestTheRoleReaperWhoseSessionCacheTrailsTheBucketKeepsAFreshClaim(t *testin
 // reading its bucket again has not delivered yet -- is not gone: the reaper asks the session bucket
 // before it removes anything, keeps the interest of a session the bucket holds, and removes the
 // interest of one the bucket has lost.
+//
+// Both listeners' interest registries read their time from the test's clock, which stands at
+// judged, so each interest is exactly as old as the test wrote it: 20 minutes, past the reap's 10.
 func TestTheInterestReaperWhoseSessionCacheTrailsTheBucketKeepsALiveSessionsInterest(t *testing.T) {
 	t.Parallel()
-	claimant, observer := trailingListeners(t)
+	judged := time.Now()
+	claimant, observer := trailingListeners(t, store.WithClock(func() time.Time { return judged }))
 	interests, err := claimant.client.JS().KeyValue(bus.InterestBucket)
 	if err != nil {
 		t.Fatalf("open the interest bucket: %v", err)
 	}
-	stale := time.Now().Add(-20 * time.Minute).UnixMilli()
+	stale := judged.Add(-20 * time.Minute).UnixMilli()
 	for _, sessionID := range []string{"ses_fresh", "ses_gone"} {
 		if err := claimant.sessions.Put(sessionID, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true}); err != nil {
 			t.Fatalf("register %s: %v", sessionID, err)
@@ -1074,18 +1090,11 @@ func TestTheInterestReaperWhoseSessionCacheTrailsTheBucketKeepsALiveSessionsInte
 	if err := claimant.sessions.Delete(context.Background(), "ses_gone"); err != nil {
 		t.Fatalf("end ses_gone's session: %v", err)
 	}
-	deadline := time.Now().Add(listenerWaitBound(t))
-	for {
+	testwait.Until(t, "the observer's interest cache to hold the interests of ses_fresh and ses_gone", func() (string, bool) {
 		_, fresh := observer.registry.Cached("ses_fresh")
 		_, gone := observer.registry.Cached("ses_gone")
-		if fresh && gone {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("the observer's interest cache never held both interests")
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
+		return fmt.Sprintf("holds ses_fresh's %t, ses_gone's %t", fresh, gone), fresh && gone
+	})
 	if _, err := observer.sessions.Get("ses_fresh"); err == nil {
 		t.Fatal("the observer's session cache already holds ses_fresh, so the reaper's bucket read is not under test")
 	}
@@ -1104,20 +1113,34 @@ func TestTheInterestReaperWhoseSessionCacheTrailsTheBucketKeepsALiveSessionsInte
 	}
 }
 
-// stalledReadKV is a session bucket whose writes land and whose reads never answer, like a bucket
-// the listener can write through but whose direct get and stream message get have stopped
-// answering: a leader read (bus.LeaderReads) waits until its context ends.
+// stalledReadKV is a session bucket whose writes land and whose reads of the keys it stalls never
+// answer, like a bucket the listener can write through but whose direct get and stream message get
+// have stopped answering for those keys: a direct get waits until the test ends, and a leader read
+// (bus.LeaderReads) until its context ends. Each read it stalls names its key on began as the read
+// starts, so a test knows the read is under way, under the bound its caller armed before it. A read
+// of any other key is the bucket's own, a leader read through leader, the handle it stands over.
 type stalledReadKV struct {
 	nats.KeyValue
+	leader   bus.KeyValue
+	stalls   func(key string) bool
+	began    *testwait.Stream[string]
 	released <-chan struct{}
 }
 
-func (kv stalledReadKV) Get(string) (nats.KeyValueEntry, error) {
+func (kv stalledReadKV) Get(key string) (nats.KeyValueEntry, error) {
+	if !kv.stalls(key) {
+		return kv.KeyValue.Get(key)
+	}
+	kv.began.Add(key)
 	<-kv.released
 	return nil, errors.New("the session bucket's read never answered")
 }
 
-func (kv stalledReadKV) NewestFromLeader(ctx context.Context, _ string) (nats.KeyValueEntry, error) {
+func (kv stalledReadKV) NewestFromLeader(ctx context.Context, key string) (nats.KeyValueEntry, error) {
+	if !kv.stalls(key) {
+		return kv.leader.NewestFromLeader(ctx, key)
+	}
+	kv.began.Add(key)
 	select {
 	case <-ctx.Done():
 		return nil, ctx.Err()
@@ -1165,15 +1188,52 @@ func swapSessionHandle(t *testing.T, sessions *session.SessionRegistry, swap fun
 	mu.Unlock()
 }
 
-// stallSessionReads makes every bucket read of sessions stall until the test ends, keeping its
-// writes. A read that does not answer must take nothing from a role holder.
-func stallSessionReads(t *testing.T, sessions *session.SessionRegistry) {
+// stallSessionReads makes bucket reads of sessions stall until the test ends, keeping its writes:
+// the reads of keys, or every read when keys names none. A read that does not answer must take
+// nothing from a role holder. It returns the key of each read it stalls as that read begins
+// (stalledReadKV), for a test that moves its clock past a read's bound only once the read is
+// under way.
+func stallSessionReads(t *testing.T, sessions *session.SessionRegistry, keys ...string) *testwait.Stream[string] {
 	t.Helper()
 	released := make(chan struct{})
 	t.Cleanup(func() { close(released) })
-	swapSessionBucket(t, sessions, func(kv nats.KeyValue) nats.KeyValue {
-		return stalledReadKV{KeyValue: kv, released: released}
+	began := &testwait.Stream[string]{}
+	stalls := func(key string) bool { return len(keys) == 0 || slices.Contains(keys, key) }
+	swapSessionHandle(t, sessions, func(old bus.KeyValue) bus.KeyValue {
+		stalled := stalledReadKV{KeyValue: old.Legacy(), leader: old, stalls: stalls, began: began, released: released}
+		return bus.NewKeyValue(stalled, old.WatchHandle(), old.Streams())
 	})
+	return began
+}
+
+// serveOnItsOwn serves request with handler on a goroutine of its own and hands its answer over,
+// for a request whose answer waits on a clock the test moves once the request is under way.
+func serveOnItsOwn(handler http.Handler, request *http.Request) <-chan *httptest.ResponseRecorder {
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		recorder := httptest.NewRecorder()
+		handler.ServeHTTP(recorder, request)
+		answered <- recorder
+	}()
+	return answered
+}
+
+// pastStalledRead waits until the read of sessionID's session the stall holds has begun (began,
+// from stallSessionReads) and its bound is armed on fake at exactly roleHolderReadTimeout past
+// start, the moment fake was made at and has stood at since. It fails if what answers on answered
+// has answered while that read is held, then moves fake past the bound, which ends the read as
+// its caller's bound does, and returns what answers then. what names the call that answers.
+func pastStalledRead[T any](t *testing.T, fake *clocktest.Fake, start time.Time, began *testwait.Stream[string], sessionID string, answered <-chan T, what string) T {
+	t.Helper()
+	testwait.Next(t, "the read of "+sessionID+"'s session to reach the stalled bucket", began, func(key string) bool { return key == sessionID })
+	fake.AwaitArmedAt(t, "the bound of the read of "+sessionID+"'s session, roleHolderReadTimeout on its caller's clock", start.Add(roleHolderReadTimeout))
+	select {
+	case <-answered:
+		t.Fatalf("%s answered while the read of %s's session was still held, before its bound passed", what, sessionID)
+	default:
+	}
+	fake.Advance(roleHolderReadTimeout)
+	return testwait.Receive(t, what+" to answer once the bound of the read of "+sessionID+"'s session passed", answered)
 }
 
 // discardingCache is a kvwatch.Cache that keeps nothing: stallSessionReads's watcher never starts,
@@ -1184,15 +1244,19 @@ func (discardingCache) Apply(kvwatch.Entry, kvwatch.Read) {}
 func (discardingCache) BeginRead(kvwatch.Read)            {}
 func (discardingCache) CompleteRead(kvwatch.Read)         {}
 
-// When the session bucket cannot be read, every path that could take a role from its holder takes
-// nothing, and answers inside its bound (roleHolderReadTimeout, well under the 10 s HTTP write
-// timeout): a lookup and a soft claim answer 503, a role delivery reports delivery_failed, and the
-// reaper keeps the claim.
+// When a role holder's session cannot be read from the session bucket, every path that could take
+// the role from that holder takes nothing, and answers once the bound of that read has passed
+// (roleHolderReadTimeout, well under the 10 s HTTP write timeout): a lookup and a soft claim answer
+// 503 naming the read, a role delivery reports delivery_failed, and the reaper keeps the claim.
+//
+// Only the holder's reads stall (stallSessionReads), so the read each row turns on is the one that
+// does not answer: a soft claim's reads of its own claimant answer, and its 503 is that of the
+// holder's liveness read. Each row's caller times that read's bound on a fake clock (a route's on
+// listenerDeps.clock, the role lane's on its cfg.clock, the reaper's on the clock it is given), and
+// the row moves the fake past the bound only once the read is under way and its bound armed at
+// exactly roleHolderReadTimeout (pastStalledRead): the answer comes then, and not before.
 func TestARoleHolderWhoseSessionCannotBeReadKeepsItsClaim(t *testing.T) {
-	// Not parallel: it requires each answer within its 5 s bound, and the soft claim's stalled
-	// session reads end only at sendRequestBudget (3.5 s). Its four rows run beside each other
-	// alone: each is one call that waits out stalled reads of listeners of its own.
-	const bound = 5 * time.Second
+	t.Parallel()
 	holderOf := func(t *testing.T, d *listenerDeps, role string) string {
 		t.Helper()
 		holder, err := d.registry.RoleHolder(role)
@@ -1205,12 +1269,15 @@ func TestARoleHolderWhoseSessionCannotBeReadKeepsItsClaim(t *testing.T) {
 		t.Parallel()
 		claimant, observer := trailingListeners(t)
 		claimRole(t, claimant, "ses_holder", "unread")
-		stallSessionReads(t, observer.sessions)
-		started := time.Now()
-		recorder := httptest.NewRecorder()
-		roleGetHandler(observer, logging.New("test")).ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/v1/roles/unread", nil))
-		if elapsed := time.Since(started); recorder.Code != http.StatusServiceUnavailable || elapsed > bound {
-			t.Fatalf("GET /v1/roles/unread while the session bucket cannot be read: status %d %s after %s, want 503 within %s", recorder.Code, recorder.Body.String(), elapsed, bound)
+		began := stallSessionReads(t, observer.sessions, "ses_holder")
+		start := time.Now()
+		fake := clocktest.New(start)
+		observer.clock = fake
+		answered := serveOnItsOwn(roleGetHandler(observer, logging.New("test")), httptest.NewRequest(http.MethodGet, "/v1/roles/unread", nil))
+		recorder := pastStalledRead(t, fake, start, began, "ses_holder", answered, "GET /v1/roles/unread")
+		const read = "read role holder session: read session ses_holder from the bucket: context deadline exceeded"
+		if recorder.Code != http.StatusServiceUnavailable || !strings.Contains(recorder.Body.String(), read) {
+			t.Fatalf("GET /v1/roles/unread while the holder's session cannot be read: status %d %s, want 503 naming %q", recorder.Code, recorder.Body.String(), read)
 		}
 		if holder := holderOf(t, claimant, "unread"); holder != "ses_holder" {
 			t.Fatalf("the claim after the lookup is held by %q, want ses_holder", holder)
@@ -1223,13 +1290,16 @@ func TestARoleHolderWhoseSessionCannotBeReadKeepsItsClaim(t *testing.T) {
 		if err := observer.sessions.Put("ses_resumer", session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true}); err != nil {
 			t.Fatalf("register ses_resumer: %v", err)
 		}
-		stallSessionReads(t, observer.sessions)
-		started := time.Now()
-		recorder := httptest.NewRecorder()
-		roleSetHandler(observer, "test-machine", logging.New("test")).ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/v1/roles/set",
+		began := stallSessionReads(t, observer.sessions, "ses_holder")
+		start := time.Now()
+		fake := clocktest.New(start)
+		observer.clock = fake
+		answered := serveOnItsOwn(roleSetHandler(observer, "test-machine", logging.New("test")), httptest.NewRequest(http.MethodPost, "/v1/roles/set",
 			strings.NewReader(`{"session_id":"ses_resumer","role":"unread","soft":true}`)))
-		if elapsed := time.Since(started); recorder.Code != http.StatusServiceUnavailable || elapsed > bound {
-			t.Fatalf("soft claim while the session bucket cannot be read: status %d %s after %s, want 503 within %s", recorder.Code, recorder.Body.String(), elapsed, bound)
+		recorder := pastStalledRead(t, fake, start, began, "ses_holder", answered, "the soft claim of role unread")
+		const read = "read role holder liveness: read session ses_holder from the bucket: context deadline exceeded"
+		if recorder.Code != http.StatusServiceUnavailable || !strings.Contains(recorder.Body.String(), read) {
+			t.Fatalf("soft claim while the holder's session cannot be read: status %d %s, want 503 naming %q", recorder.Code, recorder.Body.String(), read)
 		}
 		if holder := holderOf(t, claimant, "unread"); holder != "ses_holder" {
 			t.Fatalf("the claim after the soft claim is held by %q, want ses_holder", holder)
@@ -1243,16 +1313,21 @@ func TestARoleHolderWhoseSessionCannotBeReadKeepsItsClaim(t *testing.T) {
 		if claimant.sessions, err = session.OpenSessionRegistry(t.Context(), harness.client.Conn, session.WithSessionReplicas(1)); err != nil {
 			t.Fatalf("open the claimant's session registry: %v", err)
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		if err := harness.sessions.WaitForCacheReady(ctx); err != nil {
+		if err := harness.sessions.WaitForCacheReady(testwait.Context(t)); err != nil {
 			t.Fatalf("warm the session cache: %v", err)
 		}
 		harness.sessions.StopWatch()
 		claimRole(t, claimant, "ses_holder", "unread")
-		stallSessionReads(t, harness.sessions)
+		// The claim hands the role's kept lane to its holder on a goroutine of its own
+		// (startHandover), which reads ses_holder's session through the harness's registry too:
+		// it has ended before the stall, so the one read the stall holds is the role lane's.
+		awaitKeptHandoversIdle(t, &harness.config, "unread")
+		began := stallSessionReads(t, harness.sessions, "ses_holder")
+		start := time.Now()
+		fake := clocktest.New(start)
 		var forwards atomic.Int32
 		cfg := harness.config
+		cfg.clock = fake
 		cfg.forwardRole = inlineForward(func(string, contracts.Envelope, string, time.Duration) error {
 			forwards.Add(1)
 			return nil
@@ -1267,12 +1342,18 @@ func TestARoleHolderWhoseSessionCannotBeReadKeepsItsClaim(t *testing.T) {
 		if err := harness.client.Conn.Flush(); err != nil {
 			t.Fatalf("flush exception probe: %v", err)
 		}
-		started := time.Now()
-		coreNATSDeliveryHandler(cfg)(&nats.Msg{Data: marshalListenerEnvelope(t, item)})
-		elapsed := time.Since(started)
-		cfg.roleForwards.settled(t)
-		if elapsed > bound || forwards.Load() != 0 {
-			t.Fatalf("role delivery while the session bucket cannot be read took %s and forwarded %d times, want none within %s", elapsed, forwards.Load(), bound)
+		data := marshalListenerEnvelope(t, item)
+		delivered := make(chan struct{})
+		go func() {
+			defer close(delivered)
+			coreNATSDeliveryHandler(cfg)(&nats.Msg{Data: data})
+		}()
+		pastStalledRead(t, fake, start, began, "ses_holder", delivered, "the role lane's delivery to role unread")
+		if !cfg.roleForwards.wait(testwait.Context(t)) {
+			t.Fatalf("%d role forwards were still outstanding when the test's waits gave up", cfg.roleForwards.outstanding())
+		}
+		if forwards.Load() != 0 {
+			t.Fatalf("role delivery while the holder's session cannot be read forwarded %d times, want none", forwards.Load())
 		}
 		assertDeliveryException(t, probe, item, "delivery_failed")
 		if holder := holderOf(t, claimant, "unread"); holder != "ses_holder" {
@@ -1283,14 +1364,26 @@ func TestARoleHolderWhoseSessionCannotBeReadKeepsItsClaim(t *testing.T) {
 		t.Parallel()
 		claimant, observer := trailingListeners(t)
 		claimRole(t, claimant, "ses_holder", "unread")
-		stallSessionReads(t, observer.sessions)
+		began := stallSessionReads(t, observer.sessions, "ses_holder")
+		start := time.Now()
+		fake := clocktest.New(start)
 		live := func(sessionID string) bool {
-			return roleHolderMayBeLive(logging.New("test"), clock.Real(), observer.sessions, sessionID)
+			return roleHolderMayBeLive(logging.New("test"), fake, observer.sessions, sessionID)
 		}
-		// A live window of zero so the claim's own renewal keeps nothing here: what must keep
-		// it is the session bucket the reaper cannot read.
-		if sweep, err := observer.registry.ReapRoleClaims(context.Background(), live, observer.sessions.TTL(), 0); err != nil || sweep.Reaped != 0 {
-			t.Fatalf("reap role claims while the session bucket cannot be read = %+v, %v; want none", sweep, err)
+		type sweepAnswer struct {
+			sweep store.RoleClaimSweep
+			err   error
+		}
+		swept := make(chan sweepAnswer, 1)
+		go func() {
+			// A live window of zero so the claim's own renewal keeps nothing here: what must
+			// keep it is the session bucket the reaper cannot read.
+			sweep, err := observer.registry.ReapRoleClaims(context.Background(), live, observer.sessions.TTL(), 0)
+			swept <- sweepAnswer{sweep: sweep, err: err}
+		}()
+		answer := pastStalledRead(t, fake, start, began, "ses_holder", swept, "the role reaper's sweep")
+		if answer.err != nil || answer.sweep.Reaped != 0 {
+			t.Fatalf("reap role claims while the holder's session cannot be read = %+v, %v; want none", answer.sweep, answer.err)
 		}
 		if holder := holderOf(t, claimant, "unread"); holder != "ses_holder" {
 			t.Fatalf("the claim after the reaper is held by %q, want ses_holder", holder)
@@ -1347,18 +1440,13 @@ func TestPublishHandler_ReportsRoleHolderOnlyWhenLive(t *testing.T) {
 		if !kept.Kept || kept.KeptReason != "unclaimed" || kept.Holder != "" {
 			t.Fatalf("kept answer = %+v, want kept with reason unclaimed and no holder", kept)
 		}
-		assertNoMessage := func(name string, probe *nats.Subscription) {
-			t.Helper()
-			message, err := probe.NextMsg(100 * time.Millisecond)
-			if err == nil {
-				t.Fatalf("unexpected %s message: %s", name, message.Data)
-			}
-			if !errors.Is(err, nats.ErrTimeout) {
-				t.Fatalf("wait for %s message: %v", name, err)
-			}
-		}
-		assertNoMessage("unheld role", roleProbe)
-		assertNoMessage("unheld-role exception", exceptionProbe)
+		// The keep hands the role's lane over on a goroutine of its own (startHandover), which
+		// publishes on the route's connection too: once it has ended, the route and its handover
+		// have made every publish they make, and a marker on each probe's own connection, the
+		// route's (nothingHeardBefore), reaches the probe after any of them.
+		awaitKeptHandoversIdle(t, state.delivery, "unheld")
+		nothingHeardBefore(t, roleProbe, "an unheld role message on the role topic")
+		nothingHeardBefore(t, exceptionProbe, "an unheld-role exception")
 	})
 
 	t.Run("live holder is returned", func(t *testing.T) {
@@ -1534,9 +1622,7 @@ func TestRoleClaimRestoresWhileHolderIsLiveAndDropsAfterTTL(t *testing.T) {
 	if err != nil {
 		t.Fatalf("restore session registry: %v", err)
 	}
-	readyCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	if err := restoredSessions.WaitForCacheReady(readyCtx); err != nil {
+	if err := restoredSessions.WaitForCacheReady(testwait.Context(t)); err != nil {
 		t.Fatalf("restore session cache: %v", err)
 	}
 	restoredState := &listenerDeps{client: client, registry: restoredRegistry, sessions: restoredSessions}
@@ -1726,30 +1812,29 @@ func registerInstance(t *testing.T, sessions *session.SessionRegistry, sessionID
 	}
 }
 
-// Serial (listenerTestParallelism): it holds a wall-clock bound within a second or two of what it
-// waits for: a 503 inside 5 s from reads the route bounds at its 3.5 s budget.
-//
 // A soft claim that names a predecessor asks which client instance that predecessor belongs to -
 // one Oh My Pi Envoy extension instance, one Claude Code channel-server process - and takes the
 // role from it only when the predecessor has no live entry, when its entry carries the claimant's
 // own instance id, or when either side carries no instance id at all. A predecessor still live
 // inside another instance keeps the role: knowing its session id is not enough to take it.
+//
+// The rows share one pair of listeners (trailingListeners), each row with session ids and a role
+// of its own and a claim route of its own whose log it reads alone: claimant, whose session cache
+// follows its bucket, serves every row but the two about a cache or a bucket that trails, which
+// observer serves. The row whose predecessor cannot be read stalls that read on a pair of its own,
+// whose routes run on a fake clock it moves.
 func TestRoleSetHandlerSoftClaimPredecessorInstance(t *testing.T) {
-	// Not parallel: it requires the soft claim whose predecessor cannot be read to answer within
-	// 5 s, and its stalled session reads end only at sendRequestBudget (3.5 s).
+	t.Parallel()
 	const (
 		claimantInstance = "4f1c2a9e8b7d6c5a4f1c2a9e8b7d6c5a"
 		otherInstance    = "9b8a7c6d5e4f3a2b9b8a7c6d5e4f3a2b"
 	)
-	setup := func(t *testing.T) (*store.Registry, *session.SessionRegistry, *bytes.Buffer, func(body string) *httptest.ResponseRecorder) {
-		t.Helper()
-		registry, sessions := setupSessionsTest(t, nil, nil)
+	claimant, observer := trailingListeners(t)
+	// route is POST /v1/roles/set on d, through a handler whose log is the row's own.
+	route := func(d *listenerDeps) (*bytes.Buffer, func(body string) *httptest.ResponseRecorder) {
 		logs := &bytes.Buffer{}
-		// withRoleClaimDrain, because a claim that lands hands the role's kept lane to its new
-		// holder (runKeptRoleDrain), which needs the delivery configuration and a bus.
-		deps := withRoleClaimDrain(t, &listenerDeps{client: setupPublishTestClient(t), registry: registry, sessions: sessions})
-		handler := roleSetHandler(deps, "test-machine", logging.NewWithWriter("test", logs))
-		return registry, sessions, logs, func(body string) *httptest.ResponseRecorder {
+		handler := roleSetHandler(d, "test-machine", logging.NewWithWriter("test", logs))
+		return logs, func(body string) *httptest.ResponseRecorder {
 			recorder := httptest.NewRecorder()
 			handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/v1/roles/set", strings.NewReader(body)))
 			return recorder
@@ -1771,75 +1856,84 @@ func TestRoleSetHandlerSoftClaimPredecessorInstance(t *testing.T) {
 	}
 
 	t.Run("a live predecessor of another client instance keeps the role", func(t *testing.T) {
-		// ses_pred is another process entirely, whose session id this claimant knows: a resumed
-		// transcript records it, and the role must not follow the id out of its own instance.
-		registry, sessions, _, post := setup(t)
-		registerInstance(t, sessions, "ses_pred", otherInstance)
-		claim(t, post, `{"session_id":"ses_pred","role":"sre"}`)
-		registerInstance(t, sessions, "ses_claimant", claimantInstance)
-		rec := post(`{"session_id":"ses_claimant","role":"sre","soft":true,"previous_session_id":"ses_pred"}`)
-		if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), `"holder":"ses_pred"`) {
-			t.Fatalf("soft claim naming a predecessor live in another client instance: status %d %s, want 409 naming ses_pred", rec.Code, rec.Body.String())
+		t.Parallel()
+		// The predecessor is another process entirely, whose session id this claimant knows: a
+		// resumed transcript records it, and the role must not follow the id out of its own
+		// instance.
+		const pred, claimer, role = "ses_pred_live_elsewhere", "ses_claimant_live_elsewhere", "sre-live-elsewhere"
+		_, post := route(claimant)
+		registerInstance(t, claimant.sessions, pred, otherInstance)
+		claim(t, post, fmt.Sprintf(`{"session_id":%q,"role":%q}`, pred, role))
+		registerInstance(t, claimant.sessions, claimer, claimantInstance)
+		rec := post(fmt.Sprintf(`{"session_id":%q,"role":%q,"soft":true,"previous_session_id":%q}`, claimer, role, pred))
+		if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), fmt.Sprintf(`"holder":%q`, pred)) {
+			t.Fatalf("soft claim naming a predecessor live in another client instance: status %d %s, want 409 naming %s", rec.Code, rec.Body.String(), pred)
 		}
-		if holder := holderOf(t, registry, "sre"); holder != "ses_pred" {
-			t.Fatalf("holder after the refused claim = %q, want ses_pred", holder)
+		if holder := holderOf(t, claimant.registry, role); holder != pred {
+			t.Fatalf("holder after the refused claim = %q, want %s", holder, pred)
 		}
 	})
 
 	t.Run("a predecessor with no registry entry gives up the role", func(t *testing.T) {
+		t.Parallel()
 		// The predecessor's process is gone: its entry has left the session bucket (aged out at
 		// the bucket's maximum age, deleted here), and its role is the resumed session's to take
 		// whatever instance that predecessor ran in.
-		registry, sessions, _, post := setup(t)
-		registerInstance(t, sessions, "ses_pred", otherInstance)
-		claim(t, post, `{"session_id":"ses_pred","role":"sre"}`)
-		if err := sessions.Delete(context.Background(), "ses_pred"); err != nil {
+		const pred, claimer, role = "ses_pred_gone", "ses_claimant_after_gone", "sre-gone"
+		_, post := route(claimant)
+		registerInstance(t, claimant.sessions, pred, otherInstance)
+		claim(t, post, fmt.Sprintf(`{"session_id":%q,"role":%q}`, pred, role))
+		if err := claimant.sessions.Delete(context.Background(), pred); err != nil {
 			t.Fatalf("end the predecessor's session: %v", err)
 		}
-		registerInstance(t, sessions, "ses_claimant", claimantInstance)
-		rec := post(`{"session_id":"ses_claimant","role":"sre","soft":true,"previous_session_id":"ses_pred"}`)
+		registerInstance(t, claimant.sessions, claimer, claimantInstance)
+		rec := post(fmt.Sprintf(`{"session_id":%q,"role":%q,"soft":true,"previous_session_id":%q}`, claimer, role, pred))
 		if rec.Code != http.StatusOK {
 			t.Fatalf("soft claim naming a predecessor the bucket has lost: status %d %s, want 200", rec.Code, rec.Body.String())
 		}
-		if holder := holderOf(t, registry, "sre"); holder != "ses_claimant" {
-			t.Fatalf("holder after the claim = %q, want ses_claimant", holder)
+		if holder := holderOf(t, claimant.registry, role); holder != claimer {
+			t.Fatalf("holder after the claim = %q, want %s", holder, claimer)
 		}
 	})
 
 	t.Run("a claim from the process that holds the role keeps it", func(t *testing.T) {
+		t.Parallel()
 		// The holder's own process re-claims its role and names a predecessor of another
 		// instance. The predecessor rule is never reached: the role is held under this
 		// claimant's own session id, by the very process making the claim, so the route
 		// decides on that claim alone.
-		registry, sessions, _, post := setup(t)
-		registerInstance(t, sessions, "ses_holder", claimantInstance)
-		claim(t, post, fmt.Sprintf(`{"session_id":"ses_holder","role":"sre","client_instance_id":%q}`, claimantInstance))
-		registerInstance(t, sessions, "ses_other", otherInstance)
-		rec := post(fmt.Sprintf(`{"session_id":"ses_holder","role":"sre","soft":true,"previous_session_id":"ses_other","client_instance_id":%q}`, claimantInstance))
+		const holder, other, role = "ses_holder_own_process", "ses_other_own_process", "sre-own-process"
+		_, post := route(claimant)
+		registerInstance(t, claimant.sessions, holder, claimantInstance)
+		claim(t, post, fmt.Sprintf(`{"session_id":%q,"role":%q,"client_instance_id":%q}`, holder, role, claimantInstance))
+		registerInstance(t, claimant.sessions, other, otherInstance)
+		rec := post(fmt.Sprintf(`{"session_id":%q,"role":%q,"soft":true,"previous_session_id":%q,"client_instance_id":%q}`, holder, role, other, claimantInstance))
 		if rec.Code != http.StatusOK {
 			t.Fatalf("the holder's own soft claim: status %d %s, want 200", rec.Code, rec.Body.String())
 		}
-		if holder := holderOf(t, registry, "sre"); holder != "ses_holder" {
-			t.Fatalf("holder after its own claim = %q, want ses_holder", holder)
+		if got := holderOf(t, claimant.registry, role); got != holder {
+			t.Fatalf("holder after its own claim = %q, want %s", got, holder)
 		}
 	})
 
 	t.Run("a live predecessor gives the role up to the process the request states", func(t *testing.T) {
+		t.Parallel()
 		// The claimant states its own process rather than leaving the route to read it from
 		// its registration, and the predecessor belongs to that same process: the role
 		// follows it, and the takeover is not the logged one, since neither side is
 		// unidentified. The claimant's registration carries no instance at all, so this is
 		// the stated id deciding and not the stored one.
-		registry, sessions, logs, post := setup(t)
-		registerInstance(t, sessions, "ses_pred", claimantInstance)
-		claim(t, post, `{"session_id":"ses_pred","role":"sre"}`)
-		registerInstance(t, sessions, "ses_claimant", "")
-		rec := post(fmt.Sprintf(`{"session_id":"ses_claimant","role":"sre","soft":true,"previous_session_id":"ses_pred","client_instance_id":%q}`, claimantInstance))
+		const pred, claimer, role = "ses_pred_stated_process", "ses_claimant_stated_process", "sre-stated-process"
+		logs, post := route(claimant)
+		registerInstance(t, claimant.sessions, pred, claimantInstance)
+		claim(t, post, fmt.Sprintf(`{"session_id":%q,"role":%q}`, pred, role))
+		registerInstance(t, claimant.sessions, claimer, "")
+		rec := post(fmt.Sprintf(`{"session_id":%q,"role":%q,"soft":true,"previous_session_id":%q,"client_instance_id":%q}`, claimer, role, pred, claimantInstance))
 		if rec.Code != http.StatusOK {
 			t.Fatalf("soft claim stating the predecessor's own client instance: status %d %s, want 200", rec.Code, rec.Body.String())
 		}
-		if holder := holderOf(t, registry, "sre"); holder != "ses_claimant" {
-			t.Fatalf("holder after the claim = %q, want ses_claimant", holder)
+		if holder := holderOf(t, claimant.registry, role); holder != claimer {
+			t.Fatalf("holder after the claim = %q, want %s", holder, claimer)
 		}
 		if logged := logs.String(); strings.Contains(logged, "carries no client instance id") {
 			t.Fatalf("takeover log = %q, want none: the request named the instance both sides share", logged)
@@ -1850,44 +1944,54 @@ func TestRoleSetHandlerSoftClaimPredecessorInstance(t *testing.T) {
 		name                string
 		claimantInstance    string
 		predecessorInstance string
+		pred, claimer, role string
 	}{
-		{name: "a claimant with no client instance id takes the role", claimantInstance: "", predecessorInstance: otherInstance},
-		{name: "a predecessor with no client instance id gives up the role", claimantInstance: claimantInstance, predecessorInstance: ""},
+		{
+			name:             "a claimant with no client instance id takes the role",
+			claimantInstance: "", predecessorInstance: otherInstance,
+			pred: "ses_pred_of_unidentified_claimant", claimer: "ses_unidentified_claimant", role: "sre-unidentified-claimant",
+		},
+		{
+			name:             "a predecessor with no client instance id gives up the role",
+			claimantInstance: claimantInstance, predecessorInstance: "",
+			pred: "ses_unidentified_pred", claimer: "ses_claimant_of_unidentified_pred", role: "sre-unidentified-pred",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			// A client predating the field names no instance, and must still recover its own
-			// role rather than be stranded by the new rule; the listener logs the takeover with
-			// both session ids, since this is the one it cannot tell from another instance's.
-			registry, sessions, logs, post := setup(t)
-			registerInstance(t, sessions, "ses_pred", tc.predecessorInstance)
-			claim(t, post, `{"session_id":"ses_pred","role":"sre"}`)
-			registerInstance(t, sessions, "ses_claimant", tc.claimantInstance)
-			rec := post(`{"session_id":"ses_claimant","role":"sre","soft":true,"previous_session_id":"ses_pred"}`)
+			// role rather than be stranded by the new rule; the listener logs the takeover with both
+			// session ids, since this is the one it cannot tell from another instance's.
+			logs, post := route(claimant)
+			registerInstance(t, claimant.sessions, tc.pred, tc.predecessorInstance)
+			claim(t, post, fmt.Sprintf(`{"session_id":%q,"role":%q}`, tc.pred, tc.role))
+			registerInstance(t, claimant.sessions, tc.claimer, tc.claimantInstance)
+			rec := post(fmt.Sprintf(`{"session_id":%q,"role":%q,"soft":true,"previous_session_id":%q}`, tc.claimer, tc.role, tc.pred))
 			if rec.Code != http.StatusOK {
 				t.Fatalf("soft claim with a missing client instance id: status %d %s, want 200", rec.Code, rec.Body.String())
 			}
-			if holder := holderOf(t, registry, "sre"); holder != "ses_claimant" {
-				t.Fatalf("holder after the claim = %q, want ses_claimant", holder)
+			if holder := holderOf(t, claimant.registry, tc.role); holder != tc.claimer {
+				t.Fatalf("holder after the claim = %q, want %s", holder, tc.claimer)
 			}
 			logged := logs.String()
-			if !strings.Contains(logged, `"session_id":"ses_claimant"`) || !strings.Contains(logged, `"previous_session_id":"ses_pred"`) {
+			if !strings.Contains(logged, fmt.Sprintf(`"session_id":%q`, tc.claimer)) || !strings.Contains(logged, fmt.Sprintf(`"previous_session_id":%q`, tc.pred)) {
 				t.Fatalf("takeover log = %q, want a line naming both session ids", logged)
 			}
 		})
 	}
 
 	t.Run("a claim leaves the claimant's stored client instance id as it found it", func(t *testing.T) {
+		t.Parallel()
 		// The claim refreshes the claimant's registration, and that refresh must leave the id the
 		// next soft claim's predecessor rule reads: a claim that cleared it would demote every
 		// later claim. The instance the request states is not written there either, whatever it
 		// names: one registration per session id is a non-goal, and a second process claiming
 		// under this id must leave the registration of the process that registered it alone.
-		_, sessions, _, post := setup(t)
-		registerInstance(t, sessions, "ses_claimant", claimantInstance)
-		claim(t, post, fmt.Sprintf(`{"session_id":"ses_claimant","role":"sre","soft":true,"client_instance_id":%q}`, otherInstance))
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		stored, err := sessions.Refresh(ctx, "ses_claimant")
+		const claimer, role = "ses_claimant_keeps_instance", "sre-keeps-instance"
+		_, post := route(claimant)
+		registerInstance(t, claimant.sessions, claimer, claimantInstance)
+		claim(t, post, fmt.Sprintf(`{"session_id":%q,"role":%q,"soft":true,"client_instance_id":%q}`, claimer, role, otherInstance))
+		stored, err := claimant.sessions.Refresh(testwait.Context(t), claimer)
 		if err != nil {
 			t.Fatalf("read the claimant's entry back from the bucket: %v", err)
 		}
@@ -1897,19 +2001,24 @@ func TestRoleSetHandlerSoftClaimPredecessorInstance(t *testing.T) {
 	})
 
 	t.Run("a predecessor whose entry cannot be read keeps the role", func(t *testing.T) {
+		t.Parallel()
 		// A read that does not answer takes nothing from a holder, predecessor or not: the claim
-		// is the bus-unavailable 503, inside the bound its reads hold.
-		const bound = 5 * time.Second
-		claimant, observer := trailingListeners(t)
+		// is the bus-unavailable 503 naming the predecessor's read, once that read's bound has
+		// passed on the route's clock. Only the predecessor's reads stall, so the claimant's own
+		// reads answer and the read that ends the claim is the one this row is about.
+		claimant, observer := trailingListeners(t) // a pair of its own, whose observer the row stalls
 		claimRole(t, claimant, "ses_pred", "unread-predecessor")
 		registerInstance(t, observer.sessions, "ses_claimant", claimantInstance)
-		stallSessionReads(t, observer.sessions)
-		started := time.Now()
-		recorder := httptest.NewRecorder()
-		roleSetHandler(observer, "test-machine", logging.New("test")).ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/v1/roles/set",
+		began := stallSessionReads(t, observer.sessions, "ses_pred")
+		start := time.Now()
+		fake := clocktest.New(start)
+		observer.clock = fake
+		answered := serveOnItsOwn(roleSetHandler(observer, "test-machine", logging.New("test")), httptest.NewRequest(http.MethodPost, "/v1/roles/set",
 			strings.NewReader(`{"session_id":"ses_claimant","role":"unread-predecessor","soft":true,"previous_session_id":"ses_pred"}`)))
-		if elapsed := time.Since(started); recorder.Code != http.StatusServiceUnavailable || elapsed > bound {
-			t.Fatalf("soft claim whose predecessor cannot be read: status %d %s after %s, want 503 within %s", recorder.Code, recorder.Body.String(), elapsed, bound)
+		recorder := pastStalledRead(t, fake, start, began, "ses_pred", answered, "the soft claim naming ses_pred")
+		const read = "read role predecessor registration: read session ses_pred from the bucket: context deadline exceeded"
+		if recorder.Code != http.StatusServiceUnavailable || !strings.Contains(recorder.Body.String(), read) {
+			t.Fatalf("soft claim whose predecessor cannot be read: status %d %s, want 503 naming %q", recorder.Code, recorder.Body.String(), read)
 		}
 		if holder := holderOf(t, claimant.registry, "unread-predecessor"); holder != "ses_pred" {
 			t.Fatalf("holder after the unanswered read = %q, want ses_pred", holder)
@@ -1917,31 +2026,29 @@ func TestRoleSetHandlerSoftClaimPredecessorInstance(t *testing.T) {
 	})
 
 	t.Run("a cached predecessor entry the bucket has replaced does not decide", func(t *testing.T) {
+		t.Parallel()
 		// The observer's cache still holds an entry of the instance the claimant belongs to,
 		// while the bucket's entry says the predecessor now runs in another one. The cache trails
 		// the bucket, so it cannot be what decides: the bucket's entry is read, and the live
 		// predecessor keeps the role.
-		claimant, observer := trailingListeners(t)
-		claimRole(t, claimant, "ses_pred", "contested-instance")
-		registerInstance(t, observer.sessions, "ses_pred", claimantInstance)
-		registerInstance(t, claimant.sessions, "ses_pred", otherInstance)
-		registerInstance(t, observer.sessions, "ses_claimant", claimantInstance)
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		if cached, err := observer.sessions.Get("ses_pred"); err != nil || cached.ClientInstanceID != claimantInstance {
+		const pred, claimer, role = "ses_pred_replaced", "ses_claimant_of_replaced", "contested-instance"
+		claimRole(t, claimant, pred, role)
+		registerInstance(t, observer.sessions, pred, claimantInstance)
+		registerInstance(t, claimant.sessions, pred, otherInstance)
+		registerInstance(t, observer.sessions, claimer, claimantInstance)
+		if cached, err := observer.sessions.Get(pred); err != nil || cached.ClientInstanceID != claimantInstance {
 			t.Fatalf("the observer's cached predecessor = %+v, %v; want the claimant's instance %q", cached, err, claimantInstance)
 		}
-		if current, err := claimant.sessions.Refresh(ctx, "ses_pred"); err != nil || current.ClientInstanceID != otherInstance {
+		if current, err := claimant.sessions.Refresh(testwait.Context(t), pred); err != nil || current.ClientInstanceID != otherInstance {
 			t.Fatalf("the bucket's predecessor = %+v, %v; want instance %q", current, err, otherInstance)
 		}
-		recorder := httptest.NewRecorder()
-		roleSetHandler(observer, "test-machine", logging.New("test")).ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/v1/roles/set",
-			strings.NewReader(`{"session_id":"ses_claimant","role":"contested-instance","soft":true,"previous_session_id":"ses_pred"}`)))
-		if recorder.Code != http.StatusConflict || !strings.Contains(recorder.Body.String(), `"holder":"ses_pred"`) {
-			t.Fatalf("soft claim decided on a trailing cache: status %d %s, want 409 naming ses_pred", recorder.Code, recorder.Body.String())
+		_, post := route(observer)
+		rec := post(fmt.Sprintf(`{"session_id":%q,"role":%q,"soft":true,"previous_session_id":%q}`, claimer, role, pred))
+		if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), fmt.Sprintf(`"holder":%q`, pred)) {
+			t.Fatalf("soft claim decided on a trailing cache: status %d %s, want 409 naming %s", rec.Code, rec.Body.String(), pred)
 		}
-		if holder := holderOf(t, claimant.registry, "contested-instance"); holder != "ses_pred" {
-			t.Fatalf("holder after the refused claim = %q, want ses_pred", holder)
+		if holder := holderOf(t, claimant.registry, role); holder != pred {
+			t.Fatalf("holder after the refused claim = %q, want %s", holder, pred)
 		}
 	})
 }
@@ -2250,16 +2357,26 @@ func TestSubscribeHandlerReadsADefaultBranchWorkflowTopicsRepositoryWithoutWarni
 	}
 }
 
+// A registration naming a GitHub topic checks that the topic's repository is wired
+// (unwiredRepositoryWarning), and the check is advice: a stream-info lookup that never answers is
+// abandoned at the check's own bound, unwiredRepositoryWarningTimeout on the route's clock
+// (listenerDeps.clock), and the registration answers 200 with a warning that the wiring could not
+// be verified. The route runs on a fake clock: the lookup is issued with a deadline nats.go reads,
+// the bound is armed at exactly unwiredRepositoryWarningTimeout past the fake's start, and the
+// route answers once the fake moves past it, and not before.
 func TestSubscribeHandlerDoesNotBlockOnUnwiredRepositoryCheck(t *testing.T) {
 	t.Parallel()
 	client := setupPublishTestClient(t)
 	registry, sessions := setupSessionsTest(t, nil, nil)
-	lookup := stalledStreamInfo{deadlines: make(chan time.Duration, 1), release: make(chan struct{})}
+	lookup := stalledStreamInfo{issued: make(chan bool, 1), release: make(chan struct{})}
 	t.Cleanup(func() { close(lookup.release) })
+	start := time.Now()
+	fake := clocktest.New(start)
 	state := &listenerDeps{
 		client:     client,
 		registry:   registry,
 		sessions:   sessions,
+		clock:      fake,
 		consumers:  setupSessionConsumers(t, client),
 		streamName: "notifications",
 		streamInfo: lookup,
@@ -2277,23 +2394,19 @@ func TestSubscribeHandlerDoesNotBlockOnUnwiredRepositoryCheck(t *testing.T) {
 		defer close(responded)
 		subscribeHandler(state, "test-machine", logging.New("test")).ServeHTTP(recorder, request)
 	}()
+	if shown := testwait.Receive(t, "subscribe's stream-info lookup of example-org/example-repo to be issued", lookup.issued); !shown {
+		t.Fatal("the stream-info lookup was issued on a context that reports no deadline, which nats.go waits out on a bound of its own")
+	}
+	fake.AwaitArmedAt(t, "the unwired-repository check's bound, unwiredRepositoryWarningTimeout on the subscribe route's clock", start.Add(unwiredRepositoryWarningTimeout))
 	// The lookup never answers, so the handler can only respond by abandoning it at the check's
-	// own deadline. The wait below only turns a blocked handler into a failure instead of a hang.
+	// own bound, which has not passed yet.
 	select {
 	case <-responded:
-	case <-time.After(listenerWaitBound(t)):
-		t.Fatal("subscribe is still waiting on a stream-info lookup that never answers")
+		t.Fatalf("subscribe answered %d %s while its stream-info lookup was held, before the check's bound passed", recorder.Code, recorder.Body.String())
+	default:
 	}
-	// The lookup goroutine records its deadline when it runs, which need not be before the handler
-	// abandons it, so wait for the record rather than expecting it to be there already.
-	select {
-	case remaining := <-lookup.deadlines:
-		if remaining > unwiredRepositoryWarningTimeout {
-			t.Fatalf("stream-info lookup was issued with a deadline %s away, want at most the %s advisory bound", remaining, unwiredRepositoryWarningTimeout)
-		}
-	case <-time.After(listenerWaitBound(t)):
-		t.Fatal("no stream-info lookup was issued with a deadline")
-	}
+	fake.Advance(unwiredRepositoryWarningTimeout)
+	testwait.Receive(t, "subscribe to answer once its unwired-repository check's bound passed", responded)
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200; body = %s", recorder.Code, recorder.Body.String())
 	}
@@ -2400,10 +2513,8 @@ func TestUnsubscribeAllReleasesTheRoleClaimsOfTheProcessThatAsked(t *testing.T) 
 		sessionID = "ses_unsubscribe_role"
 		role      = "legion-controller"
 	)
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
 	claimRequest := store.RoleClaimRequest{SessionID: sessionID, MachineID: "test-machine", ClientInstanceID: holdingProcess, Role: role}
-	if _, err := registry.SetRoleWithPrevious(ctx, claimRequest); err != nil {
+	if _, err := registry.SetRoleWithPrevious(testwait.Context(t), claimRequest); err != nil {
 		t.Fatalf("claim %s for %s: %v", role, sessionID, err)
 	}
 
@@ -2682,9 +2793,7 @@ func TestTheSenderStampReadsAnInterestTheCacheMissedThroughToTheBucket(t *testin
 		t.Run(route.name, func(t *testing.T) {
 			client := setupPublishTestClient(t)
 			registry, sessions := setupSessionsTest(t, nil, []string{target})
-			endCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			registry.EndWatch(endCtx)
-			cancel()
+			registry.EndWatch(testwait.Context(t))
 			writer, err := store.Open(t.Context(), setupPublishTestClient(t).Conn, store.WithReplicas(1))
 			if err != nil {
 				t.Fatalf("open the writing listener's registry: %v", err)
@@ -2764,9 +2873,7 @@ func TestTheSenderStampReadsATitleTheCacheMissedThroughToTheBucket(t *testing.T)
 		t.Run(route.name, func(t *testing.T) {
 			client := setupPublishTestClient(t)
 			registry, sessions := setupSessionsTest(t, nil, []string{target})
-			endCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			sessions.EndWatch(endCtx)
-			cancel()
+			sessions.EndWatch(testwait.Context(t))
 			writer, err := session.OpenSessionRegistry(t.Context(), setupPublishTestClient(t).Conn, session.WithSessionReplicas(1))
 			if err != nil {
 				t.Fatalf("open the writing listener's session registry: %v", err)
@@ -2987,7 +3094,7 @@ func TestTheMessageRoutesAnswerExpectsReplyInTheRequestsOwnDialect(t *testing.T)
 			if answered := rawJSONField(t, recorder.Body.Bytes(), "expects_reply"); answered != tc.wantAnswer {
 				t.Fatalf("answered expects_reply = %s, want %s; body = %s", quotedOrAbsent(answered), quotedOrAbsent(tc.wantAnswer), recorder.Body.String())
 			}
-			message, err := probe.NextMsg(5 * time.Second)
+			message, err := probe.NextMsgWithContext(testwait.Context(t))
 			if err != nil {
 				t.Fatalf("read the envelope on %s: %v", tc.subject, err)
 			}
@@ -3129,8 +3236,13 @@ func TestV1RoutesAnswerAKeyNATSWouldRefuseWith4xx(t *testing.T) {
 			if recorder.Code != tc.want {
 				t.Fatalf("status = %d, want %d; body = %.300s", recorder.Code, tc.want, recorder.Body.String())
 			}
-			if !client.Conn.IsConnected() {
-				t.Fatalf("the refusal left the connection %v, want it connected", client.Conn.Status())
+			// A server that refuses a line closes the connection once it has read it, before it
+			// reads the PING a flush sends after it: a flush answered on this connection proves the
+			// request left it up, where a read of its state alone could come before the close.
+			flushCtx, cancel := clock.WithShownDeadline(testwait.Context(t))
+			defer cancel()
+			if err := client.Conn.FlushWithContext(flushCtx); err != nil || !client.Conn.IsConnected() {
+				t.Fatalf("the refusal left the connection %v (its round trip after the request: %v), want it connected", client.Conn.Status(), err)
 			}
 		})
 	}
@@ -3174,7 +3286,7 @@ func TestPublishHandler_DedupeKeySelection(t *testing.T) {
 			if !tc.want(response.DedupeKey) {
 				t.Fatalf("response dedupe_key = %q", response.DedupeKey)
 			}
-			message, err := probe.NextMsg(5 * time.Second)
+			message, err := probe.NextMsgWithContext(testwait.Context(t))
 			if err != nil {
 				t.Fatalf("read published envelope: %v", err)
 			}
@@ -3214,9 +3326,7 @@ func TestPublishHandler_RejectsDedupeKeyWithIdempotencyKey(t *testing.T) {
 	if response.Error == "" || len(response.Expected) != 2 || response.Expected[0] != "dedupe_key" || response.Expected[1] != "idempotency_key" {
 		t.Fatalf("400 body = %+v, want expected [dedupe_key idempotency_key]", response)
 	}
-	if _, err := probe.NextMsg(250 * time.Millisecond); !errors.Is(err, nats.ErrTimeout) {
-		t.Fatalf("a rejected publish must publish nothing: %v", err)
-	}
+	nothingHeardBefore(t, probe, "the rejected publish")
 }
 
 // The role arbiter drops an envelope whose dedupe_key already carries the
@@ -3253,9 +3363,7 @@ func TestPublishHandler_RejectsReservedDedupeKeyPrefix(t *testing.T) {
 			if response.Error != "dedupe_key must not begin with the reserved prefix "+roleForwardDedupePrefix || len(response.Expected) != 1 || response.Expected[0] != "dedupe_key" {
 				t.Fatalf("400 body = %+v", response)
 			}
-			if _, err := probe.NextMsg(250 * time.Millisecond); !errors.Is(err, nats.ErrTimeout) {
-				t.Fatalf("a rejected publish must publish nothing: %v", err)
-			}
+			nothingHeardBefore(t, probe, "the rejected publish")
 		})
 	}
 }
@@ -3296,9 +3404,7 @@ func TestPublishHandlerRefusesAnUncapturedNotificationTopicByName(t *testing.T) 
 				!reflect.DeepEqual(response.Expected, []string{"topic"}) {
 				t.Fatalf("400 body = %+v, want it to name %s and the topic field", response, topic)
 			}
-			if _, err := probe.NextMsg(250 * time.Millisecond); !errors.Is(err, nats.ErrTimeout) {
-				t.Fatalf("a refused publish must publish nothing: %v", err)
-			}
+			nothingHeardBefore(t, probe, "the refused publish")
 		})
 	}
 	if recorder := publish("notifications.team.captured"); recorder.Code != http.StatusOK {
@@ -3341,19 +3447,32 @@ func TestPublishHandler_RefusesAChosenKeyOnADispatchEnvelope(t *testing.T) {
 	if response.Error != "dedupe_key cannot be chosen for a dispatch envelope" || len(response.Expected) != 1 || response.Expected[0] != "dedupe_key" {
 		t.Fatalf("400 body = %+v", response)
 	}
-	if _, err := probe.NextMsg(250 * time.Millisecond); !errors.Is(err, nats.ErrTimeout) {
-		t.Fatalf("a refused publish must publish nothing: %v", err)
-	}
 
+	// The publishes below go out on the route's connection, the one probe listens on, after the
+	// refusal, so the first message the probe hears is the first of them: a message the refused
+	// publish put on that connection would reach the probe before it.
 	for _, body := range []string{
 		`{"topic":"` + topic + `","source":"dispatch","message":"no chosen key"}`,
 		`{"topic":"` + topic + `","source":"agent","message":"a re-send","dedupe_key":"dispatch-1000"}`,
 	} {
-		if recorder := publish(body); recorder.Code != http.StatusOK {
+		recorder := publish(body)
+		if recorder.Code != http.StatusOK {
 			t.Fatalf("%s: status = %d, want 200; body = %s", body, recorder.Code, recorder.Body.String())
 		}
-		if _, err := probe.NextMsg(5 * time.Second); err != nil {
+		var answered contracts.Envelope
+		if err := json.Unmarshal(recorder.Body.Bytes(), &answered); err != nil {
+			t.Fatalf("%s: decode the answer %s: %v", body, recorder.Body.String(), err)
+		}
+		message, err := probe.NextMsgWithContext(testwait.Context(t))
+		if err != nil {
 			t.Fatalf("%s: read published envelope: %v", body, err)
+		}
+		var wire contracts.Envelope
+		if err := json.Unmarshal(message.Data, &wire); err != nil {
+			t.Fatalf("%s: decode the published envelope %s: %v", body, message.Data, err)
+		}
+		if wire.EventID != answered.EventID {
+			t.Fatalf("%s: the probe heard event %s (%s) where the publish answered event %s: a message was published before it, the refused publish's among them", body, wire.EventID, message.Data, answered.EventID)
 		}
 	}
 }
@@ -4285,25 +4404,25 @@ func TestSessionEntryRouteAnswers404OnlyForAGoneRecord(t *testing.T) {
 }
 
 // A session bucket read that does not answer is the listener's failure, not a gone session: the
-// route answers 503 with a reason and Retry-After, inside its bound (roleHolderReadTimeout, well
-// under the listener's 10 s HTTP write timeout), and never in the words a caller takes for a
-// session that has ended.
+// route answers 503 with a reason and Retry-After once its bound has passed (roleHolderReadTimeout,
+// well under the listener's 10 s HTTP write timeout), and never in the words a caller takes for a
+// session that has ended. The route times the bound on its clock (listenerDeps.clock), a fake the
+// test moves past the bound once the read is under way (pastStalledRead).
 func TestSessionEntryRouteAnswersServiceUnavailableWhenTheStoreReadDoesNotAnswer(t *testing.T) {
-	// Not parallel: it requires the 503 within 5 s, and the stalled session read it answers ends
-	// only at roleHolderReadTimeout (2 s).
-	const bound = 5 * time.Second
+	t.Parallel()
 	claimant, observer := trailingListeners(t)
 	if err := claimant.sessions.Put("ses_unread", session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true}); err != nil {
 		t.Fatalf("register ses_unread: %v", err)
 	}
-	stallSessionReads(t, observer.sessions)
-
-	started := time.Now()
-	answer := sessionEntryRoute(t, observer, "ses_unread")
-	elapsed := time.Since(started)
-	if answer.Code != http.StatusServiceUnavailable || elapsed > bound {
-		t.Fatalf("GET /v1/registry/ses_unread while the session bucket cannot be read: status %d %s after %s, want 503 within %s",
-			answer.Code, answer.Body.String(), elapsed, bound)
+	began := stallSessionReads(t, observer.sessions)
+	start := time.Now()
+	fake := clocktest.New(start)
+	observer.clock = fake
+	answered := serveOnItsOwn(sessionEntryHandler(observer), httptest.NewRequest(http.MethodGet, "/v1/registry/ses_unread", nil))
+	answer := pastStalledRead(t, fake, start, began, "ses_unread", answered, "GET /v1/registry/ses_unread")
+	if answer.Code != http.StatusServiceUnavailable {
+		t.Fatalf("GET /v1/registry/ses_unread while the session bucket cannot be read: status %d %s, want 503",
+			answer.Code, answer.Body.String())
 	}
 	if retryAfter := answer.Header().Get("Retry-After"); retryAfter != "1" {
 		t.Fatalf("Retry-After = %q, want \"1\"", retryAfter)
