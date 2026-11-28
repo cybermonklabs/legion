@@ -361,17 +361,25 @@ function ChildrenProgress({ childIssues }: { childIssues: readonly IssueChild[] 
  * before the notification finds, a chip the line does not hold or a count of the wrong number.
  * The line draws the chips the box's first line holds beside the count, so it holds no word it
  * hides; where every chip would fit on the line with no count drawn, it draws them all and no
- * count. The count keeps the width it had in that reading, so the line breaks around it as it
- * did then and the count names every chip left out.
+ * count. If a reading drew the count, it keeps that width so the line breaks around it as it
+ * did then. If a trim brings back a count the reading did not draw, the count takes its own
+ * width and the trim reads the box's width again after each draw.
  *
- * A reading is taken whenever the labels change, again in the frame after the line's width
- * changes, and again whenever the document's fonts finish loading: the typeface can arrive after
+ * A reading is taken whenever the labels change, in the frame after a width change outside a
+ * reading's frame, and whenever the document's fonts finish loading: the typeface can arrive after
  * the first reading (`font-display: swap`) and widen the chips while the line keeps its width.
  * The frame between draws the last reading's chips at the new widths: the box wraps and draws
  * its first line only, so a chip that no longer fits goes onto a line the box clips away rather
- * than past its edge, and each frame draws a chip whole or not at all. Each reading is one
- * `issue-header-labels` measure (`measured`), which the row of `c-header-labels` sums over a
- * load (`e2e/issue-page-n.e2e.ts`).
+ * than past its edge, and each frame draws a chip whole or not at all.
+ *
+ * Each full reading and each check that reads layout has its own
+ * `issue-header-labels` measure. The row of `c-header-labels` sums these over a load.
+ * After each reading draws its fit, observe the box afresh, even if its width is unchanged.
+ * In that frame, check that the drawn chips fit the reported width and the count stays where
+ * `fitOf` put it. Only the first break in a chain hides the box and count and takes a re-reading.
+ * A break in that reading's frame removes chips until all remaining chips fit.
+ * The count includes every chip removed, and no reading follows. This ends the chain when only
+ * the drawn fit narrows the box, as when it brings in a classic scrollbar.
  */
 function HeaderLabels({
   labels,
@@ -383,7 +391,7 @@ function HeaderLabels({
   const box = useRef<HTMLDivElement>(null);
   const count = useRef<HTMLButtonElement>(null);
   const key = labels.join("\n");
-  const [fit, setFit] = useState<(LabelsFit & { readonly key: string }) | null>(null);
+  const [fit, setFit] = useState<KeyedLabelsFit | null>(null);
   // Null while the line is being read: every chip laid out, and the count at its widest.
   const drawn = fit?.key === key ? fit : null;
   // The box and the count are hidden while a reading is owed. A browser with no `ResizeObserver`
@@ -401,30 +409,82 @@ function HeaderLabels({
     const element = box.current;
     if (!hasLabels || element === null || typeof ResizeObserver === "undefined") return;
     const root = document.documentElement;
-    // The box's width as last read, and, until the next frame begins, the frame of a reading,
-    // whose own fit can change that width: a change the fit makes is none to read again for.
+    // The last width and the keyed fit drawn in the current reading's frame. The fit itself can
+    // change the width before the next frame begins.
     let width = Number.NaN;
     let fitting = 0;
-    const observer = new ResizeObserver(() => {
+    let rereadingOwed = false;
+    let frameRereading = false;
+    let frameFit: KeyedLabelsFit | null = null;
+    let frameEnds: readonly number[] = [];
+    let frameCountPlace: CountPlace | undefined;
+    const clearFrameFit = () => {
+      frameFit = null;
+      frameEnds = [];
+      frameCountPlace = undefined;
+      frameRereading = false;
+    };
+    const drawFit = (next: KeyedLabelsFit) => {
+      frameFit = next;
+      flushSync(() => setFit(next));
+    };
+    const observer = new ResizeObserver((entries) => {
       const reading = owed.current;
       if (reading === null) {
-        const now = element.getBoundingClientRect().width;
-        if (now === width) return;
+        if (frameFit === null) {
+          const now = element.getBoundingClientRect().width;
+          if (now === width) return;
+          width = now;
+          // Outside a reading's frame, lay the chips out in their own commit for a new reading.
+          setFit(null);
+          return;
+        }
+        // Use the box's reported width to check the chip ends from the reading.
+        const entry = entries.find((entry) => entry.target === element);
+        if (entry === undefined) return;
+        const now = entry.borderBoxSize[0]?.inlineSize ?? entry.contentRect.width;
         width = now;
-        // A width the line changes to is read in a commit of its own, laid out in the next frame.
-        if (fitting === 0) setFit(null);
+        let shown = within(frameEnds, now);
+        if (frameRereading) {
+          // The count can return or grow after a trim and narrow the box again.
+          while (shown < frameFit.shown) {
+            drawFit({ ...frameFit, shown });
+            width = measured("check", () => element.getBoundingClientRect().width);
+            shown = within(frameEnds, width);
+          }
+          return;
+        }
+        const countStays =
+          frameCountPlace === undefined ||
+          measured("check", () => {
+            const counter = count.current?.getBoundingClientRect();
+            return (
+              counter !== undefined &&
+              countPlaceOf(element.getBoundingClientRect(), counter) === frameCountPlace
+            );
+          });
+        if (shown >= frameFit.shown && countStays) return;
+        // Only the first break hides the line and asks for a re-reading.
+        rereadingOwed = true;
+        frameFit = null;
+        flushSync(() => setFit(null));
         return;
       }
       owed.current = null;
+      frameRereading = rereadingOwed;
+      rereadingOwed = false;
       observer.unobserve(root);
-      const read = measured(() => fitOf(element, count.current));
+      const read = measured("reading", () => fitOf(element, count.current));
       width = read.width;
+      frameEnds = read.ends;
+      frameCountPlace = read.countPlace;
       cancelAnimationFrame(fitting);
-      fitting = requestAnimationFrame(() => {
-        fitting = 0;
-      });
+      fitting = requestAnimationFrame(clearFrameFit);
       // Drawn before this frame is painted, so no frame draws the chips as they were read.
-      flushSync(() => setFit({ ...read.fit, key: reading }));
+      drawFit({ ...read.fit, key: reading });
+      // Check the box after the draw, even if its width did not change.
+      observer.unobserve(element);
+      observer.observe(element);
     });
     sizes.current = observer;
     observer.observe(element);
@@ -439,11 +499,10 @@ function HeaderLabels({
       fonts?.removeEventListener("loadingdone", readAgain);
     };
   }, [hasLabels]);
-  // A commit that lays the chips out for a reading owes one, which the observer takes once the
-  // browser has laid that commit out: the document's root, observed afresh, is notified after the
-  // next layout and before the paint. It is the shallowest element there is, so a size the fit
-  // drawn in that notification changes is notified in the same frame, the box's among them, and
-  // none is left over for a "ResizeObserver loop" error.
+  // Observe the root afresh when a commit lays out the chips for a reading. The browser notifies
+  // the root after layout and before paint. The root is shallowest, so the browser can report
+  // the box's size after the reading's draw in the same frame. Only the first break hides the
+  // line so the next notification can read the hidden layout.
   useLayoutEffect(() => {
     const observer = sizes.current;
     if (drawn !== null || observer === null) return;
@@ -502,16 +561,19 @@ function HeaderLabels({
 }
 
 /** What the labels' line draws, as a reading decides it (`fitOf`): how many chips; the width the
- *  count keeps, the one it had in that reading; and, where the box goes on to the count's line
- *  with it, the least width that takes it there. */
+ *  count keeps if the reading drew it; and, where the box goes on to the count's line with it, the
+ *  least width that takes it there. If a trim brings back a count the reading did not draw, the
+ *  count takes its own width and the trim reads the box's width again after each draw. */
 interface LabelsFit {
   readonly boxMinWidth?: string;
   readonly countWidth?: number;
   readonly shown: number;
 }
 
-/** The measure each reading of the labels is (`measured`), which the row of `c-header-labels`
- *  reads off the page (`performance.getEntriesByName`) and the header's unit case reads too. */
+type KeyedLabelsFit = LabelsFit & { readonly key: string };
+
+/** The measure name for full label readings and checks of the line's rule that read the box's
+ *  width or the count's place. */
 export const LABELS_MEASURE = "issue-header-labels";
 
 /** How far past the room a chip may end and still be read as fitting in it. A box is read as a
@@ -520,24 +582,42 @@ export const LABELS_MEASURE = "issue-header-labels";
  *  the browser wraps is never read as one that fits. */
 const FIT_SLACK = 0.001;
 
+/** Whether a chip wraps or extends past the box's first line. */
+function missesFirstLine(chip: DOMRect, outer: DOMRect): boolean {
+  return chip.top > outer.top + 0.5 || chip.right > outer.right + FIT_SLACK;
+}
+
+/** How many chips, from the first, end within `room`. */
+function within(ends: readonly number[], room: number): number {
+  const over = ends.findIndex((end) => end > room + FIT_SLACK);
+  return over === -1 ? ends.length : over;
+}
+
 /** `read`, wrapped whole in an `issue-header-labels` measure, so any layout it forces is inside
  *  the measure too. */
-function measured<T>(read: () => T): T {
+function measured<T>(detail: "reading" | "check", read: () => T): T {
   const start = `${LABELS_MEASURE}:start`;
   performance.mark(start);
   try {
     return read();
   } finally {
-    performance.measure(LABELS_MEASURE, start);
+    performance.measure(LABELS_MEASURE, { start, detail });
     performance.clearMarks(start);
   }
 }
 
+type CountPlace = "beside" | "under";
+
+/** Which row holds the count relative to the box. */
+function countPlaceOf(box: DOMRect, count: DOMRect): CountPlace {
+  return count.top < box.bottom ? "beside" : "under";
+}
+
 /**
- * Reads the labels' box as a reading lays it out - every chip, and the count at its widest - in
- * one run of reads with no write among them: the box's own box, each chip's, the count's and the
- * chips' gap, and the line's where the box goes on to the count's line. Taken after the browser's
- * own layout, it forces none. Answers the fit, and the box's width as read.
+ * Reads every chip and the count at its widest after the browser lays them out. It reads the
+ * box, the chip and count sizes and positions, and the chip gap. If the box moves to the count's
+ * line, it also reads that line's gap and room. It makes no writes. It returns the fit, the box's
+ * width, where each chip would end on one line, and where the fit places a count it draws.
  *
  * The chips the box's first line holds whole beside the count, by the browser's own wrap, are the
  * ones the line draws. Drawn with no count, the box would take the count's room and the gap
@@ -552,7 +632,12 @@ function measured<T>(read: () => T): T {
 function fitOf(
   box: HTMLElement,
   count: HTMLElement | null
-): { readonly fit: LabelsFit; readonly width: number } {
+): {
+  readonly fit: LabelsFit;
+  readonly width: number;
+  readonly ends: readonly number[];
+  readonly countPlace?: CountPlace;
+} {
   const outer = box.getBoundingClientRect();
   const chips = Array.from(box.querySelectorAll<HTMLElement>("[data-header-label]"), (chip) =>
     chip.getBoundingClientRect()
@@ -575,22 +660,16 @@ function fitOf(
     }
     ends.push(from + chip.right - start);
   }
-  /** How many chips, from the first, end within `room`. */
-  const within = (room: number): number => {
-    const over = ends.findIndex((end) => end > room + FIT_SLACK);
-    return over === -1 ? ends.length : over;
-  };
-  if (counter === undefined) return { fit: { shown: chips.length }, width };
-  const beside = counter.top < outer.bottom;
-  if (within(beside ? counter.right - outer.left : width) === ends.length) {
-    return { fit: { shown: chips.length }, width };
+  if (counter === undefined) return { fit: { shown: chips.length }, width, ends };
+  const beside = countPlaceOf(outer, counter) === "beside";
+  const line = box.parentElement;
+  if (within(ends, beside ? counter.right - outer.left : width) === ends.length) {
+    return { fit: { shown: chips.length }, width, ends };
   }
-  const wrapped = chips.findIndex(
-    (chip) => chip.top > outer.top + 0.5 || chip.right > outer.right + FIT_SLACK
-  );
+  const wrapped = chips.findIndex((chip) => missesFirstLine(chip, outer));
   let shown = wrapped === -1 ? chips.length : wrapped;
   let boxMinWidth: string | undefined;
-  const line = box.parentElement;
+  let countPlace: CountPlace = beside ? "beside" : "under";
   if (shown === 0 && !beside && line !== null) {
     const least = Math.ceil(ends[0] ?? 0);
     const style = getComputedStyle(line);
@@ -601,11 +680,18 @@ function fitOf(
       pixels(style.borderLeftWidth) -
       pixels(style.borderRightWidth);
     const after = pixels(style.columnGap) + counter.width;
-    const room = Math.min(least, across) + after <= across + FIT_SLACK ? across - after : across;
-    shown = within(room);
+    const movedBeside = Math.min(least, across) + after <= across + FIT_SLACK;
+    const room = movedBeside ? across - after : across;
+    countPlace = movedBeside ? "beside" : "under";
+    shown = within(ends, room);
     boxMinWidth = `min(${least}px, 100%)`;
   }
-  return { fit: { boxMinWidth, countWidth: counter.width, shown }, width };
+  return {
+    fit: { boxMinWidth, countWidth: counter.width, shown },
+    width,
+    ends,
+    countPlace: shown === chips.length ? undefined : countPlace,
+  };
 }
 
 /** A computed length in px, and 0 where it is none. */

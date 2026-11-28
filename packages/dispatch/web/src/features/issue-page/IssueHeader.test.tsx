@@ -3585,7 +3585,7 @@ const LINE = {
  * chip of the box's first line wrapping too, after the empty item that begins it. Answers the
  * box of the line, of the labels' box, of the count and of each chip.
  */
-function labelsLaidOut(room: number): Map<Element, DOMRect> {
+function labelsLaidOut(room: number, narrowWhenDrawn = 0): Map<Element, DOMRect> {
   const laid = new Map<Element, DOMRect>();
   const line = document.querySelector('[data-testid="issue-state-actions"]');
   const box = document.querySelector<HTMLElement>('[data-testid="issue-header-labels"]');
@@ -3606,7 +3606,8 @@ function labelsLaidOut(room: number): Map<Element, DOMRect> {
   const space = moved ? across : room;
   const countWidth = count === null ? 0 : Math.max(words(count), least(count));
   const beside = count !== null && boxLeast + itemGap + countWidth <= space;
-  const width = beside ? space - itemGap - countWidth : space;
+  const narrowing = box.classList.contains("invisible") ? 0 : narrowWhenDrawn;
+  const width = Math.max(0, (beside ? space - itemGap - countWidth : space) - narrowing);
   laid.set(line, new DOMRect(-padding, 0, across + 2 * padding, 3 * row));
   laid.set(box, new DOMRect(left, top, width, 20));
   if (count !== null) {
@@ -3635,7 +3636,7 @@ function labelsLaidOut(room: number): Map<Element, DOMRect> {
  *  `room.width`, read at each call, and every other element with the empty box the DOM gives it,
  *  and `getComputedStyle` answer the gaps and the padding `LINE` gives the labels' box and the
  *  line. Counts the reads of a chip's box. */
-function layOutLabels(room: { width: number }): {
+function layOutLabels(room: { width: number; narrowWhenDrawn?: number }): {
   readonly chipReads: () => number;
   readonly restore: () => void;
 } {
@@ -3646,7 +3647,7 @@ function layOutLabels(room: { width: number }): {
     this: Element
   ) {
     if (this.matches("[data-header-label]")) chipReads += 1;
-    return labelsLaidOut(room.width).get(this) ?? new DOMRect();
+    return labelsLaidOut(room.width, room.narrowWhenDrawn).get(this) ?? new DOMRect();
   });
   const computed = window.getComputedStyle;
   const styles = spyOn(window, "getComputedStyle").mockImplementation((element, pseudo) => {
@@ -3673,15 +3674,17 @@ function layOutLabels(room: { width: number }): {
   };
 }
 
-/** The header's labels as drawn at `room` px of room (`labelsLaidOut`): the chips, by their
- *  words; those of them not wholly on the box's first line and inside its end; and the count's
- *  words, null where no count is drawn. */
-function labelsDrawn(room: number): {
+interface DrawnLabels {
   readonly count: string | null;
   readonly hidden: readonly string[];
   readonly shown: readonly string[];
-} {
-  const laid = labelsLaidOut(room);
+}
+
+/** The header's labels as drawn at `room` px of room (`labelsLaidOut`): the chips, by their
+ *  words; those of them not wholly on the box's first line and inside its end; and the count's
+ *  words, null where no count is drawn. */
+function labelsDrawn(room: number, narrowWhenDrawn = 0): DrawnLabels {
+  const laid = labelsLaidOut(room, narrowWhenDrawn);
   const box = screen.getByTestId("issue-header-labels");
   const outer = laid.get(box) ?? new DOMRect();
   const chips = [...box.querySelectorAll("[data-header-label]")];
@@ -3754,16 +3757,572 @@ test("with 20 labels the line draws no chip it hides and the count names every c
   }
 });
 
-// Each reading of the labels is one `issue-header-labels` measure, read off `performance` as the
-// row of `c-header-labels` reads it, in which each chip's box is read once: the first reading,
-// one after the room changes and one after the labels change, each taken in the notification of
-// the frame that laid the chips out for it, and none in the commit that laid them out. A
-// notification that owes no reading takes none: the one the first fit's own move of the box
-// brings in its frame, and one in a frame where nothing changed.
-test("each reading of the labels is one `issue-header-labels` measure", async () => {
-  const measures = () => performance.getEntriesByName(LABELS_MEASURE, "measure");
+/** Sends the box's size as a browser would in a ResizeObserver entry. */
+function installLabelResizeObserver(reportFreshInFrame = false) {
+  const original = globalThis.ResizeObserver;
+  const live = new Set<ObserverStub>();
+
+  class ObserverStub implements ResizeObserver {
+    readonly targets = new Map<Element, boolean>();
+
+    constructor(readonly callback: ResizeObserverCallback) {
+      live.add(this);
+    }
+
+    observe(target: Element): void {
+      if (!this.targets.has(target)) this.targets.set(target, true);
+    }
+
+    unobserve(target: Element): void {
+      this.targets.delete(target);
+    }
+
+    disconnect(): void {
+      live.delete(this);
+    }
+  }
+
+  function depth(target: Element): number {
+    let level = 0;
+    for (let parent = target.parentElement; parent !== null; parent = parent.parentElement) {
+      level += 1;
+    }
+    return level;
+  }
+
+  function entryFor(target: Element): ResizeObserverEntry {
+    const contentRect = target.getBoundingClientRect();
+    const size = [{ inlineSize: contentRect.width, blockSize: contentRect.height }];
+    return {
+      target,
+      borderBoxSize: size,
+      contentBoxSize: size,
+      devicePixelContentBoxSize: [],
+      contentRect,
+    };
+  }
+
+  globalThis.ResizeObserver = ObserverStub;
+  return {
+    newlyObserved(target: Element) {
+      return [...live].some((observer) => observer.targets.get(target) === true);
+    },
+    resize(target: Element) {
+      const root = document.documentElement;
+      const first = new Set([target]);
+      if (reportFreshInFrame && [...live].some((observer) => observer.targets.get(root) === true)) {
+        first.add(root);
+      }
+      act(() => {
+        let targets = first;
+        while (targets.size > 0) {
+          const entries = [...targets].map(entryFor);
+          for (const observer of [...live]) {
+            const observed = entries.filter((entry) => observer.targets.has(entry.target));
+            if (observed.length === 0) continue;
+            for (const entry of observed) observer.targets.set(entry.target, false);
+            observer.callback(observed, observer);
+          }
+          if (!reportFreshInFrame) break;
+          // The browser reports fresh observations of deeper targets in this frame's next
+          // gather round. A newly observed root waits for the next frame.
+          const shallowest = Math.min(...entries.map((entry) => depth(entry.target)));
+          targets = new Set<Element>();
+          for (const observer of live) {
+            for (const [element, fresh] of observer.targets) {
+              if (fresh && depth(element) > shallowest) targets.add(element);
+            }
+          }
+        }
+      });
+    },
+    restore() {
+      globalThis.ResizeObserver = original;
+    },
+  };
+}
+
+function labelMeasureDetails(): unknown[] {
+  return performance
+    .getEntriesByName(LABELS_MEASURE, "measure")
+    .map((entry) => (entry as PerformanceMeasure).detail);
+}
+
+const WIDE_FIRST_LABELS = ["w".repeat(75), "needs-design-review", "api"];
+
+// The older code used by the controls did not tag its measures. Those were all readings.
+function fullLabelReadings(): number {
+  return labelMeasureDetails().filter((detail) => detail !== "check").length;
+}
+
+interface LabelGridLine extends DrawnLabels {
+  readonly place: "none" | "below" | "beside";
+  readonly boxRow: number;
+  readonly boxInvisible: boolean;
+  readonly countInvisible: boolean;
+}
+
+function labelGridLine(room: number, box: HTMLElement, narrowWhenDrawn: number): LabelGridLine {
+  const drawn = labelsDrawn(room, narrowWhenDrawn);
+  const laid = labelsLaidOut(room, narrowWhenDrawn);
+  const count = screen.queryByTestId("issue-labels-left");
+  const outer = laid.get(box) ?? new DOMRect();
+  const counter = count === null ? undefined : laid.get(count);
+  const place = counter === undefined ? "none" : counter.top > outer.bottom ? "below" : "beside";
+  return {
+    ...drawn,
+    place,
+    boxRow: outer.top > LINE.row ? 1 : 0,
+    boxInvisible: box.classList.contains("invisible"),
+    countInvisible: count?.classList.contains("invisible") === true,
+  };
+}
+
+type LabelGridDrive = "stub" | "depth";
+
+async function driveLabelGrid(
+  drive: LabelGridDrive,
+  labels: readonly string[],
+  before: number,
+  after: number,
+  ownMove: boolean,
+  narrowWhenDrawn = 0
+) {
   performance.clearMeasures(LABELS_MEASURE);
-  const sizes = installResizeObserver();
+  const sizes = installLabelResizeObserver(drive === "depth");
+  const room = { width: before, narrowWhenDrawn: before === after ? narrowWhenDrawn : 0 };
+  const layout = layOutLabels(room);
+  const nextIssue = { ...issue, labels: [...labels] };
+  const restore = stubHeader(nextIssue);
+  const client = headerClient();
+  client.setQueryData(["issue", "CORE-1"], nextIssue);
+  const view = renderHeader("/issues/CORE-1", client);
+  try {
+    const box = view.getByTestId("issue-header-labels");
+    const line = () => labelGridLine(room.width, box, room.narrowWhenDrawn);
+    const frame = async () => {
+      await act(nextFrame);
+      sizes.resize(box);
+      // In the stub drive, also notify the box after the fit's draw in this frame.
+      if (drive === "stub") sizes.resize(box);
+    };
+    sizes.resize(box);
+    const read = line();
+    const afterReading = fullLabelReadings();
+    if (ownMove) sizes.resize(box);
+
+    room.width = after;
+    room.narrowWhenDrawn = narrowWhenDrawn;
+    // Inspect the old fit in the new room before the observer can hide or replace it.
+    const atNewWidth = line();
+    const breaksRule = atNewWidth.hidden.length > 0 || atNewWidth.place !== read.place;
+    if (before !== after) sizes.resize(box);
+    const changed = line();
+    await frame();
+    const between = line();
+    await frame();
+    const settled = line();
+    const settledAt = fullLabelReadings();
+    await frame();
+    await frame();
+    return {
+      read,
+      changed,
+      between,
+      settled,
+      breaksRule,
+      afterReading,
+      settledAt,
+      final: fullLabelReadings(),
+    };
+  } finally {
+    view.unmount();
+    view.container.remove();
+    client.clear();
+    restore();
+    layout.restore();
+    sizes.restore();
+    performance.clearMeasures(LABELS_MEASURE);
+  }
+}
+
+function labelGridBrief(line: LabelGridLine): string {
+  const cut = line.hidden.length > 0 ? ` (${line.hidden.length} cut)` : "";
+  const visibility = `${line.boxInvisible ? ", box hidden" : ""}${line.countInvisible ? ", count hidden" : ""}`;
+  return `${line.shown.length} shown${cut}, count ${line.count ?? "none"} ${line.place}, box row ${line.boxRow}${visibility}`;
+}
+
+async function labelGrid(
+  drive: LabelGridDrive,
+  sets: Record<string, readonly string[]>,
+  narrowWhenDrawn = 0
+) {
+  const rooms = [30, 45, 60, 75, 90, 115, 150, 200, 260, 330, 430, 480, 600];
+  const countWords = (left: number) =>
+    left === 0 ? null : `+${left} label${left === 1 ? "" : "s"}`;
+  const emptyBelow = (line: LabelGridLine) => line.shown.length === 0 && line.place === "below";
+  const fit = ({ shown, count, place, boxRow }: LabelGridLine) =>
+    JSON.stringify([shown, count, place, boxRow]);
+  const failures: string[] = [];
+  const kinds = new Map<string, number>();
+  // The depth drive already notifies the box after the fit's draw.
+  const ownMoves = drive === "stub" ? [true, false] : [true];
+  let states = 0;
+  for (const [name, labels] of Object.entries(sets)) {
+    const freshFits = new Map<number, LabelGridLine>();
+    for (const room of rooms) {
+      freshFits.set(
+        room,
+        (await driveLabelGrid(drive, labels, room, room, true, narrowWhenDrawn)).settled
+      );
+    }
+    for (const before of rooms) {
+      for (const [after, fresh] of freshFits) {
+        if (before === after) continue;
+        for (const ownMove of ownMoves) {
+          states += 1;
+          const { read, changed, between, settled, breaksRule, afterReading, settledAt, final } =
+            await driveLabelGrid(drive, labels, before, after, ownMove, narrowWhenDrawn);
+          const fail = (kind: string) => {
+            kinds.set(kind, (kinds.get(kind) ?? 0) + 1);
+            const variant = ownMove ? "" : " (no own-move notification)";
+            failures.push(
+              `${drive} | ${kind} | ${name} ${before}->${after}${variant}, ${narrowWhenDrawn} px drawn-only narrowing | read ${labelGridBrief(read)}; changed ${labelGridBrief(changed)}; between ${labelGridBrief(between)}; settled ${labelGridBrief(settled)}; fresh ${labelGridBrief(fresh)}; readings ${afterReading}/${settledAt}/${final}`
+            );
+          };
+          for (const [line, phase] of [
+            [changed, "before paint"],
+            [between, "in the next frame"],
+            [settled, "once settled"],
+          ] as const) {
+            if (!line.boxInvisible && line.hidden.length > 0) {
+              fail(phase === "once settled" ? "settled cut" : `cut ${phase}`);
+            }
+            if (!line.countInvisible) {
+              const visible = line.boxInvisible ? 0 : line.shown.length - line.hidden.length;
+              if (line.count !== countWords(labels.length - visible)) fail(`count wrong ${phase}`);
+            }
+            if (line.boxInvisible !== line.countInvisible) fail(`partly hidden ${phase}`);
+          }
+          if (breaksRule && !changed.boxInvisible) fail("visible while a reading is owed");
+          if (settled.boxInvisible) fail("still hidden once settled");
+          const trimmedEmptyBelow = narrowWhenDrawn > 0 && settledAt === afterReading + 1;
+          if (emptyBelow(settled) && !trimmedEmptyBelow) {
+            fail(
+              changed.shown.length < read.shown.length
+                ? "empty box, count below"
+                : "empty box, count below, no chip taken out"
+            );
+          }
+          if (breaksRule && fit(settled) !== fit(fresh)) fail("differs from a fresh reading");
+          if (breaksRule && settledAt === afterReading) fail("missing reading after a broken fit");
+          if (final - afterReading > 1) fail("more than one reading after the fit's own");
+          if (final !== settledAt) fail("a reading after the line settled");
+        }
+      }
+    }
+  }
+  return { states, failures, kinds };
+}
+
+async function expectLabelGrid() {
+  const sets = { one: ["api"], three: ["api", "web", "docs"], twenty: TWENTY_LABELS };
+  const wide = { wide: WIDE_FIRST_LABELS };
+  const failures: string[] = [];
+  for (const drive of ["stub", "depth"] as const) {
+    const grids = [
+      await labelGrid(drive, sets),
+      await labelGrid(drive, wide),
+      await labelGrid(drive, { ...sets, ...wide }, 40),
+    ];
+    let states = 0;
+    let failureCount = 0;
+    const kinds = new Map<string, number>();
+    for (const grid of grids) {
+      states += grid.states;
+      failureCount += grid.failures.length;
+      failures.push(...grid.failures);
+      for (const [kind, count] of grid.kinds) {
+        kinds.set(kind, (kinds.get(kind) ?? 0) + count);
+      }
+    }
+    console.log(
+      `GRID ${drive}: ${states} states, ${failureCount} failures: ${JSON.stringify(Object.fromEntries(kinds))}`
+    );
+  }
+  expect(
+    failures.length,
+    `${failures.length} grid failures\n${failures.slice(0, 20).join("\n")}`
+  ).toBe(0);
+}
+
+async function expectWideMovedBox() {
+  for (const width of [30, 45, 60]) {
+    const { read, settled, afterReading, final } = await driveLabelGrid(
+      "depth",
+      WIDE_FIRST_LABELS,
+      width,
+      width,
+      true
+    );
+    const expected: LabelGridLine = {
+      boxRow: 1,
+      boxInvisible: false,
+      count: "+2 labels",
+      countInvisible: false,
+      hidden: [],
+      place: "below",
+      shown: [WIDE_FIRST_LABELS[0]],
+    };
+    expect(read, `the count should be under the moved box at ${width} px`).toEqual(expected);
+    expect(final, `the count below the moved box at ${width} px should take only one reading`).toBe(
+      1
+    );
+    expect(afterReading, `the first fit at ${width} px takes one reading`).toBe(1);
+    expect(settled, `the moved box should stay drawn at ${width} px`).toEqual(expected);
+  }
+}
+
+async function expectLabelsFitAfterInFrameChange() {
+  performance.clearMeasures(LABELS_MEASURE);
+  const sizes = installLabelResizeObserver();
+  const room = { width: 150, narrowWhenDrawn: 0 };
+  const layout = layOutLabels(room);
+  const shortLabels = ["api", "web", "docs"];
+  const restore = stubHeader({ ...issue, labels: shortLabels });
+  const queryClient = headerClient();
+  const view = renderHeader("/issues/CORE-1", queryClient);
+  try {
+    const box = await screen.findByTestId("issue-header-labels");
+    const setRoom = (width: number) => {
+      room.width = width;
+      sizes.resize(box);
+    };
+    const labelsHidden = () =>
+      box.classList.contains("invisible") &&
+      screen.queryByTestId("issue-labels-left")?.classList.contains("invisible") === true;
+    const readFrame = (boxChanged = false) => {
+      const before = box.getBoundingClientRect().width;
+      // The root notifies first. The box reports a width change or a fresh observation.
+      sizes.resize(document.documentElement);
+      const reobserved = sizes.newlyObserved(box);
+      if (boxChanged || reobserved || box.getBoundingClientRect().width !== before) {
+        sizes.resize(box);
+      }
+      return reobserved;
+    };
+    const nextReadingFrame = async (boxChanged = false) => {
+      await act(nextFrame);
+      return readFrame(boxChanged);
+    };
+    const expectAfterTwoFrames = async (readings: number, fit: DrawnLabels) => {
+      await nextReadingFrame();
+      await nextReadingFrame();
+      expect(fullLabelReadings(), `another reading followed at ${room.width} px`).toBe(readings);
+      expect(labelsDrawn(room.width), `the fit changed at ${room.width} px`).toEqual(fit);
+    };
+
+    const allThree = { count: null, hidden: [], shown: shortLabels };
+    readFrame();
+    expect(labelsDrawn(room.width), "all three chips fit without a count at 150 px").toEqual(
+      allThree
+    );
+    expect(fullLabelReadings(), "the first fit takes one reading").toBe(1);
+
+    // At 30 px, the first row cannot hold a chip or the count. The box moves to the next row.
+    setRoom(30);
+    const hiddenAt30 = labelsHidden();
+    await nextReadingFrame();
+    expect(
+      { ...labelsDrawn(room.width), readings: fullLabelReadings() },
+      "narrowing to 30 px should take one more reading and move the chips to the count's line"
+    ).toEqual({ ...allThree, readings: 2 });
+    expect(hiddenAt30, "the box and count should be hidden before the reading at 30 px").toBe(true);
+    const expectMovedBox = () => {
+      expect(box.style.minWidth, "the box needs the width of the first chip").toBe(
+        "min(37px, 100%)"
+      );
+      expect(box.getBoundingClientRect().top, "the box should be on the count's line").toBe(
+        LINE.row + 2
+      );
+    };
+    expectMovedBox();
+    await expectAfterTwoFrames(2, allThree);
+    expectMovedBox();
+
+    const readAllThreeAgain = async (readings: number) => {
+      setRoom(150);
+      await nextReadingFrame();
+      expect(labelsDrawn(room.width), "all three chips fit again without a count").toEqual(
+        allThree
+      );
+      expect(fullLabelReadings(), "widening outside the reading's frame takes one reading").toBe(
+        readings
+      );
+    };
+    await readAllThreeAgain(3);
+
+    // At 115 px, only the first chip fits once the count comes back beside the box.
+    setRoom(115);
+    expect(labelsHidden(), "the box and count should be hidden before the reading at 115 px").toBe(
+      true
+    );
+    await nextReadingFrame();
+    const oneChip = { count: "+2 labels", hidden: [], shown: ["api"] };
+    expect(labelsDrawn(room.width), "one whole chip fits beside the count at 115 px").toEqual(
+      oneChip
+    );
+    expect(
+      screen.getByTestId("issue-labels-left").style.minWidth,
+      "the count keeps the width it had for three labels"
+    ).toBe("63px");
+    expect(fullLabelReadings(), "narrowing to 115 px did not take one more reading").toBe(4);
+    await expectAfterTwoFrames(4, oneChip);
+
+    await readAllThreeAgain(5);
+
+    // At 70 px, the first chip still fits, but the count goes below the box.
+    setRoom(70);
+    expect(labelsHidden(), "the box and count should be hidden before the reading at 70 px").toBe(
+      true
+    );
+    await nextReadingFrame();
+    expect(labelsDrawn(room.width), "one whole chip fits above the count at 70 px").toEqual(
+      oneChip
+    );
+    expect(
+      screen.getByTestId("issue-labels-left").getBoundingClientRect().top,
+      "the count should be on the row below the box"
+    ).toBeGreaterThan(box.getBoundingClientRect().bottom);
+    expect(fullLabelReadings(), "narrowing to 70 px did not take one more reading").toBe(6);
+    await expectAfterTwoFrames(6, oneChip);
+
+    // At 100 px, the count is beside the box but leaves no room for a chip. At 70 px the
+    // count moves below the box. No chip came out, but the count's move still needs a reading.
+    setRoom(100);
+    await nextReadingFrame();
+    expect(labelsDrawn(room.width), "the count leaves no room for a chip at 100 px").toEqual({
+      count: "+3 labels",
+      hidden: [],
+      shown: [],
+    });
+    expect(
+      screen.getByTestId("issue-labels-left").getBoundingClientRect().top,
+      "the count starts beside the box"
+    ).toBeLessThan(box.getBoundingClientRect().bottom);
+    expect(fullLabelReadings(), "the fit at 100 px takes one reading").toBe(7);
+
+    setRoom(70);
+    expect(
+      labelsHidden(),
+      "moving the count should hide the box and count before the reading"
+    ).toBe(true);
+    await nextReadingFrame();
+    expect(labelsDrawn(room.width), "a chip fits when the count moves below the box").toEqual(
+      oneChip
+    );
+    expect(
+      screen.getByTestId("issue-labels-left").getBoundingClientRect().top,
+      "the count should stay below the box after the reading"
+    ).toBeGreaterThan(box.getBoundingClientRect().bottom);
+    expect(fullLabelReadings(), "moving the count without removing a chip takes one reading").toBe(
+      8
+    );
+    await expectAfterTwoFrames(8, oneChip);
+
+    room.width = 480;
+    act(() => {
+      queryClient.setQueryData<IssueDetails>(["issue", "CORE-1"], {
+        ...issue,
+        labels: [...TWENTY_LABELS],
+      });
+    });
+    expect(await nextReadingFrame(), "the box should report again even at the same width").toBe(
+      true
+    );
+    expect(labelsDrawn(room.width), "five whole chips fit beside the count at 480 px").toEqual({
+      count: "+15 labels",
+      hidden: [],
+      shown: TWENTY_LABELS.slice(0, 5),
+    });
+    expect(fullLabelReadings(), "changing the labels takes one reading").toBe(9);
+
+    setRoom(430);
+    expect(labelsHidden(), "the box and count should be hidden before the reading at 430 px").toBe(
+      true
+    );
+    await nextReadingFrame();
+    const fourChips = { count: "+16 labels", hidden: [], shown: TWENTY_LABELS.slice(0, 4) };
+    expect(labelsDrawn(room.width), "four whole chips fit beside the count at 430 px").toEqual(
+      fourChips
+    );
+    expect(fullLabelReadings(), "narrowing to 430 px did not take one more reading").toBe(10);
+    await expectAfterTwoFrames(10, fourChips);
+
+    setRoom(400);
+    await nextReadingFrame();
+    expect(labelsDrawn(room.width), "four whole chips still fit at 400 px").toEqual(fourChips);
+    expect(fullLabelReadings(), "narrowing outside a reading's frame takes one reading").toBe(11);
+
+    // Five chips would fit at 480 px, but a widening in the reading's frame keeps the four.
+    setRoom(480);
+    await nextReadingFrame();
+    await nextReadingFrame();
+    expect(
+      fullLabelReadings(),
+      "widening in the reading's frame should not take another reading"
+    ).toBe(11);
+    expect(labelsDrawn(room.width), "widening in the reading's frame should keep the fit").toEqual(
+      fourChips
+    );
+
+    // Both readings find room for all three chips. Only drawing the box narrows it.
+    performance.clearMeasures(LABELS_MEASURE);
+    room.width = 150;
+    room.narrowWhenDrawn = 45;
+    act(() => {
+      queryClient.setQueryData<IssueDetails>(["issue", "CORE-1"], {
+        ...issue,
+        labels: shortLabels,
+      });
+    });
+    await nextReadingFrame();
+    expect(fullLabelReadings(), "the first fit takes one reading").toBe(1);
+    expect(labelsHidden(), "the first break hides the box for another reading").toBe(true);
+    await nextReadingFrame();
+    expect(fullLabelReadings(), "the first break takes one more reading").toBe(2);
+    const afterRereading = labelsDrawn(room.width, room.narrowWhenDrawn);
+
+    // The trim changes the box's width. Its notification must not start another reading.
+    await nextReadingFrame(true);
+    await nextReadingFrame();
+    expect(fullLabelReadings(), "a break after the second reading must not start another").toBe(2);
+    expect(box.classList.contains("invisible"), "the labels' box is drawn").toBe(false);
+    const settled = { count: "+3 labels", hidden: [], shown: [] };
+    expect(afterRereading, "the trim and count are right before paint").toEqual(settled);
+    expect(labelsDrawn(room.width, room.narrowWhenDrawn)).toEqual(settled);
+  } finally {
+    view.unmount();
+    restore();
+    layout.restore();
+    sizes.restore();
+    performance.clearMeasures(LABELS_MEASURE);
+  }
+  await expectWideMovedBox();
+  await expectLabelGrid();
+}
+
+test(
+  "a box that narrows in the frame of a reading draws no chip it hides, and its count names every chip left out",
+  expectLabelsFitAfterInFrameChange,
+  300_000
+);
+
+// Each full reading has one measure and reads each chip once. A notification in that frame can
+// check the count's place in its own measure without taking another full reading.
+test("each reading of the labels is one `issue-header-labels` measure", async () => {
+  performance.clearMeasures(LABELS_MEASURE);
+  const sizes = installLabelResizeObserver();
   // A room that holds no chip and not the count either, so the first fit moves the box on to the
   // count's row, where it is 518 px wide.
   const room = { width: 60 };
@@ -3773,21 +4332,32 @@ test("each reading of the labels is one `issue-header-labels` measure", async ()
   const view = renderHeader("/issues/CORE-1", queryClient);
   try {
     const box = await screen.findByTestId("issue-header-labels");
-    expect(measures(), "the commit that laid the chips out read them").toHaveLength(0);
+    expect(labelMeasureDetails(), "the commit that laid the chips out read them").toEqual([]);
     sizes.resize(box);
-    expect(measures(), "the first reading").toHaveLength(1);
+    expect(labelMeasureDetails(), "the first reading has one measure").toEqual(["reading"]);
     expect(layout.chipReads(), "the first reading read each chip's box once").toBe(20);
-    // The same frame notifies the width the fit gave the box, which is no change to read for.
+    // The box moves to the count's row. Check that they still share a row.
     sizes.resize(box);
-    expect(measures(), "the fit's own width was read again").toHaveLength(1);
+    expect(labelMeasureDetails(), "checking the count does not take another full reading").toEqual([
+      "reading",
+      "check",
+    ]);
+    expect(layout.chipReads(), "checking the count does not read the chips again").toBe(20);
     expect(box.querySelectorAll("[data-header-label]"), "the fit was let go").toHaveLength(7);
 
     await act(nextFrame);
     room.width = 480;
     sizes.resize(box);
-    expect(measures(), "the chips were read before they were laid out again").toHaveLength(1);
+    expect(labelMeasureDetails(), "the chips were read before they were laid out again").toEqual([
+      "reading",
+      "check",
+    ]);
     sizes.resize(box);
-    expect(measures(), "the reading after the room changed").toHaveLength(2);
+    expect(labelMeasureDetails(), "the reading after the room changed has one measure").toEqual([
+      "reading",
+      "check",
+      "reading",
+    ]);
     expect(layout.chipReads(), "the second reading read each chip's box once").toBe(40);
 
     await act(nextFrame);
@@ -3797,14 +4367,28 @@ test("each reading of the labels is one `issue-header-labels` measure", async ()
         labels: TWENTY_LABELS.slice(0, 19),
       });
     });
-    expect(measures(), "the commit that laid the new labels out read them").toHaveLength(2);
+    expect(labelMeasureDetails(), "the commit that laid the new labels out read them").toEqual([
+      "reading",
+      "check",
+      "reading",
+    ]);
     sizes.resize(box);
-    expect(measures(), "the reading after the labels changed").toHaveLength(3);
+    expect(labelMeasureDetails(), "the reading after the labels changed has one measure").toEqual([
+      "reading",
+      "check",
+      "reading",
+      "reading",
+    ]);
     expect(layout.chipReads(), "the third reading read each chip's box once").toBe(59);
 
     await act(nextFrame);
     sizes.resize(box);
-    expect(measures(), "a frame where nothing changed read the labels").toHaveLength(3);
+    expect(labelMeasureDetails(), "a frame where nothing changed read the labels").toEqual([
+      "reading",
+      "check",
+      "reading",
+      "reading",
+    ]);
   } finally {
     view.unmount();
     restore();

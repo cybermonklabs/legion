@@ -53,6 +53,7 @@ export const VIEW_LOADING_LINES = freeze({
     results: "the checks' results",
   },
 } as const);
+
 /**
  * How the issue's pull request stands, in the page's own words, drawn on the header's pull
  * request link beside its number (part N's R22, `PullRequestLink.tsx`): one word per state

@@ -1079,9 +1079,9 @@ func (s *server) scanIssuePage(ctx context.Context, listQuery string, arguments 
 // (invalidateCachesOnBatchResultsError), so one 404 would cost that connection the whole read's
 // prepared statements. The other callbacks run against an issue with no row, answer empty lists,
 // and readIssue drops them with the rest of the read.
-// Batch 1 also reads the issue's pull request (issuePullRequestStatement). An issue with none
-// answers no row, and its callback takes that row's pgx.ErrNoRows as no pull request rather than
-// returning it, for the reason above.
+// Outside a cut, batch 1 also reads the issue's pull request (issuePullRequestStatement).
+// An issue with none answers no row, and its callback takes that row's pgx.ErrNoRows as no
+// pull request rather than returning it, for the reason above.
 //
 // Batch 2 is what only batch 1's answers name: every artifact's versions in one statement, the
 // documents' latest reviews and open approval requests, and the open asks' identity events and
@@ -1144,11 +1144,11 @@ type issueDetail struct {
 	model.IssueClaimLiveness
 	Progress model.IssueProgress `json:"progress"`
 	// PullRequest is the pull request pull_request_heads attributes to the issue
-	// (issuePullRequestStatement), nil where none is. omitempty leaves a nil one out and makes the
-	// field optional in the generated types, so a value typed before the field still type-checks.
+	// (issuePullRequestStatement). omitzero leaves a nil pointer out. The OpenAPI emitter marks
+	// the field optional, so a value typed before the field still type-checks.
 	// It comes before the lists below, so a reader that keeps only the start of a long read still
 	// has it.
-	PullRequest *issuePullRequest `json:"pull_request,omitempty"`
+	PullRequest *issuePullRequest `json:"pull_request,omitzero"`
 	// CommentCount is how many comments the issue holds, each one its comment list (GET
 	// /api/v1/issues/{key}/comments) answers, so a reader of the issue alone knows it has comments
 	// to read. An issue with none leaves it out. It comes before the lists below, so a reader that
@@ -1197,6 +1197,8 @@ type issuePullRequest struct {
 // texts and the attachment's reason for touching no component, which only the dashboard reads.
 // At a cut it does not read the design gates or the issue's backlink count, which keep no history
 // and which the answer leaves out (issueAtTheCut).
+// It does not read the pull request either, since pull_request_heads keeps only the present
+// state of each pull request.
 //
 // One statement of the first batch has no sequential loader beside it: the issue's pull request
 // (issuePullRequestStatement), which this read alone answers.
@@ -1245,17 +1247,18 @@ func (s *server) readIssue(ctx context.Context, who model.Actor, key string, tre
 	first.Queue(issueCommentCountStatement, key).QueryRow(func(row pgx.Row) error {
 		return row.Scan(&read.CommentCount)
 	})
-	// An issue no pull request is attributed to answers no row, which the read leaves without one
-	// (getIssue's batch 1 says why the callback answers nil for it).
-	first.Queue(issuePullRequestStatement, key).QueryRow(func(row pgx.Row) error {
-		pullRequest, err := scanIssuePullRequest(row)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil
-		}
-		read.PullRequest = pullRequest
-		return err
-	})
 	if _, atCut := asof.CutFrom(ctx); !atCut {
+		// pull_request_heads keeps only each pull request's present state, so a read at a cut does
+		// not read it. An issue no pull request is attributed to answers no row, which the read
+		// leaves without one (getIssue's batch 1 says why the callback answers nil for it).
+		first.Queue(issuePullRequestStatement, key).QueryRow(func(row pgx.Row) error {
+			pullRequest, err := scanIssuePullRequest(row)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return nil
+			}
+			read.PullRequest = pullRequest
+			return err
+		})
 		first.Queue(issueDesignGatesStatement, key, model.GatedStepsKnown).Query(func(rows pgx.Rows) error {
 			scanned, err := scanIssueDesignGates(rows)
 			read.DesignGates = scanned
@@ -1458,17 +1461,22 @@ const issueBlocksStatement = `
 const issueCommentCountStatement = `select count(*) from comments where issue_key = $1`
 
 // issuePullRequestStatement reads the pull request pull_request_heads attributes to an issue, $1
-// its key: an open one first, since it is the one a reader acts on, else a merged one, which says
-// the work landed, else a closed one. In each state the newest by event_at comes first, a row
-// whose event reported no time after every dated row, and the higher number first where two rows
-// share both, as baseBranchMergedForQuery orders (delivery/pull_request_heads.go). It answers no
-// row for an issue none is attributed to. Its filter is the leading column of
-// pull_request_heads_issue_head (issue_key, head_sha), and an issue's rows are its handful of pull
-// requests. scanIssuePullRequest decodes it.
+// its key: the open one with the highest number first (GitHub's numbers rise), else the one that
+// merged last by merged_at, with rows that have no merged_at after all rows that have one and the
+// higher number first on a tie, else the closed one with the highest number. This is the order
+// delivery.NewestPullRequestHead takes for open and merged rows, with the merged order written as
+// newestMergeFirst in delivery/merge_holds.go, so the header and the results read name the same
+// pull request. An edit of a pull request that merged earlier moves its event_at past a later
+// merge, so event_at is not used. Open and closed rows order by number alone: upsertHeadRow writes
+// merged_at only for merged rows.
+//
+// It answers no row for an issue none is attributed to. Its filter is the leading column of
+// pull_request_heads_issue_head (issue_key, head_sha), and an issue's rows are its handful of
+// pull requests. scanIssuePullRequest decodes it.
 const issuePullRequestStatement = `
 		select repo, number, state, url from pull_request_heads
 		where issue_key = $1
-		order by case state when 'open' then 0 when 'merged' then 1 else 2 end, event_at desc nulls last, number desc
+		order by case state when 'open' then 0 when 'merged' then 1 else 2 end, merged_at desc nulls last, number desc
 		limit 1
 	`
 
