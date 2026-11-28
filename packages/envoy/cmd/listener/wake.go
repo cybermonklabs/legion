@@ -54,26 +54,83 @@ const listenerReadyInterval = 5 * time.Minute
 // daemon across a daemon restart too, which the stream's own retention gives once the publish is
 // stored, and a publish that never happened defeats in the same way.
 //
-// wakeReportAttempt bounds one publish, wakeReportRetry is the first wait between two of them,
-// doubling to wakeReportRetryCap, and wakeReportBudget bounds the whole report: past it the
-// listener has been unable to reach the stream for minutes, which its own liveness report then
-// says, and holding the goroutine longer buys nothing. No caller waits any of it out — a role
-// report is published off the path of the 404 or the 202 kept answer it is raised beside, and an
-// agent report off its send's answer (reportRoleWake, reportAgentWake). The agent delivery's own
-// report makes one attempt, bounded by wakeReportAttempt, and the stream's redelivery of its
-// message is its retry (storeAgentWake). Each of them runs on the clock its caller passes, the
-// real one in every deployment, so a test moves a clocktest.Fake past one rather than waiting it
-// out.
+// wakeReportAttempt bounds one publish in every build but a test's that sets publishAckWaitBuild
+// (wakeReportAttemptBound), wakeReportRetry is the first wait between two of them, doubling to
+// wakeReportRetryCap, and wakeReportBudget bounds the whole report: past it the listener has been
+// unable to reach the stream for minutes, which its own liveness report then says, and holding the
+// goroutine longer buys nothing. No caller waits any of it out — a role report is published off the
+// path of the 404 or the 202 kept answer it is raised beside, and an agent report off its send's
+// answer (reportRoleWake, reportAgentWake). The agent delivery's own report makes one attempt,
+// bounded by wakeReportAttemptBound, and the stream's redelivery of its message is its retry
+// (storeAgentWake). Each of them runs on the clock its caller passes, the real one in every
+// deployment, so a test moves a clocktest.Fake past one rather than waiting it out.
 //
 // The sweep's repeated role report is not retried either: it is one attempt, bounded by
-// wakeReportAttempt, because the next sweep raises it again (publishSweptRoleWake), and it holds
-// none of wakeReporter's slots, which the reports raised beside a keep need during a bus outage.
+// wakeReportAttemptBound, because the next sweep raises it again (publishSweptRoleWake), and it
+// holds none of wakeReporter's slots, which the reports raised beside a keep need during a bus
+// outage.
 const (
 	wakeReportAttempt  = 2 * time.Second
 	wakeReportRetry    = 250 * time.Millisecond
 	wakeReportRetryCap = 15 * time.Second
 	wakeReportBudget   = 5 * time.Minute
 )
+
+// publishAckWaitBuild is a test build's wait for the stream's acknowledgement of a stored publish,
+// as time.ParseDuration reads it, which the tests that run the listener's binary and count its wake
+// reports set with -ldflags "-X main.publishAckWaitBuild=1h0m0s" (agent_subject_wake_test.go's
+// aloneListenerBinary, which new_durable_replay_test.go's rig builds too). The agent delivery's
+// report makes one attempt (storeAgentWake), and a report the stream stored but acknowledged after
+// wakeReportAttempt sends its message back and is stored again at the next delivery, so on a
+// loaded machine those rows' counts of reports, and the listener's acknowledgement of the delivery
+// that reported one, would turn on how soon an acknowledgement came. In such a build it bounds each
+// wake report attempt (wakeReportAttemptBound) and every stored publish of the main client
+// (publishAckWaitOptions, connectListenerBus) in place of the bus's own bound. It is empty in every
+// other build, whose attempts take wakeReportAttempt and whose stored publishes the bus bounds.
+var publishAckWaitBuild string
+
+// publishAckWait is publishAckWaitBuild when a build set it, and 0 otherwise. A build that set it
+// to anything but a positive duration is a broken build, and stops.
+func publishAckWait() time.Duration {
+	if publishAckWaitBuild == "" {
+		return 0
+	}
+	wait, err := time.ParseDuration(publishAckWaitBuild)
+	if err != nil || wait <= 0 {
+		panic("main.publishAckWaitBuild is " + strconv.Quote(publishAckWaitBuild) + ", which is no positive duration")
+	}
+	return wait
+}
+
+// wakeReportAttemptBound bounds one wake report attempt: publishAckWait in a build that set
+// publishAckWaitBuild, and wakeReportAttempt in every other build.
+func wakeReportAttemptBound() time.Duration {
+	if wait := publishAckWait(); wait > 0 {
+		return wait
+	}
+	return wakeReportAttempt
+}
+
+// publishAckWaitClock is the main client's acknowledgement clock in a build that set
+// publishAckWaitBuild (bus.WithPublishAcknowledgementClock): each stored publish waits up to wait
+// for its acknowledgement in place of the bound the bus asks for, so the bus's own bound ends no
+// wake report attempt before wakeReportAttemptBound does. It is the wall clock, as the bus's own
+// is, and it keeps the parent's deadline when that is the earlier one.
+type publishAckWaitClock struct{ wait time.Duration }
+
+func (c publishAckWaitClock) WithTimeout(parent context.Context, _ time.Duration) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(parent, c.wait)
+}
+
+// publishAckWaitOptions is the main client's acknowledgement clock (publishAckWaitClock) in a build
+// that set publishAckWaitBuild, and no option in every other build, whose client the bus bounds.
+func publishAckWaitOptions() []bus.ConnectOption {
+	wait := publishAckWait()
+	if wait == 0 {
+		return nil
+	}
+	return []bus.ConnectOption{bus.WithPublishAcknowledgementClock(publishAckWaitClock{wait: wait})}
+}
 
 // wakeReport is the wire shape of a report on bus.LegionWakeTopic. At is this listener's own
 // clock in epoch milliseconds, matching contracts.Envelope's KeptAt, because the stream's store
@@ -185,14 +242,14 @@ func publishWakeReport(lifetime context.Context, clk clock.Clock, client *bus.Cl
 }
 
 // storeAgentWake publishes one agent wake report for sessionID on bus.LegionWakeTopic and waits
-// for the stream to store it, for at most wakeReportAttempt on clk. It is the agent delivery's
-// report (reportNoRecordWake, reached through decideNoRecordAgentMessage from noRecordAgentDelivery
-// and from unreadAgentDelivery once no daemon took the message), made inside the delivery and
-// under no lifetime but its own bound: the delivery acknowledges its message only once this
-// answers nil, and a report the stream did not store sends the message back, so the next delivery
-// tries again. It makes one attempt, and each attempt is a report with an event id of its own: the
-// daemon takes the first wake of a released role and no second one (TakePodWake). A report
-// wakeReportEnvelope cannot build answers an error, as one the stream did not store does.
+// for the stream to store it, for at most wakeReportAttemptBound on clk. It is the agent
+// delivery's report (reportNoRecordWake, reached through decideNoRecordAgentMessage from
+// noRecordAgentDelivery and from unreadAgentDelivery once no daemon took the message), made inside
+// the delivery and under no lifetime but its own bound: the delivery acknowledges its message only
+// once this answers nil, and a report the stream did not store sends the message back, so the next
+// delivery tries again. It makes one attempt, and each attempt is a report with an event id of its
+// own: the daemon takes the first wake of a released role and no second one (TakePodWake). A
+// report wakeReportEnvelope cannot build answers an error, as one the stream did not store does.
 func storeAgentWake(clk clock.Clock, client *bus.Client, logger *logging.Logger, sessionID string) error {
 	eventID := id.New()
 	report := wakeReport{Kind: wakeKindAgent, Session: sessionID, At: contracts.NowMillis()}
@@ -203,10 +260,10 @@ func storeAgentWake(clk clock.Clock, client *bus.Client, logger *logging.Logger,
 	return publishWithinBudget(context.Background(), clk, client, item)
 }
 
-// publishWithinBudget makes one publish attempt, bounded by wakeReportAttempt on clk and by what
-// is left of the report's whole budget.
+// publishWithinBudget makes one publish attempt, bounded by wakeReportAttemptBound on clk and by
+// what is left of the report's whole budget.
 func publishWithinBudget(budget context.Context, clk clock.Clock, client *bus.Client, item contracts.Envelope) error {
-	ctx, cancel := clk.WithTimeout(budget, wakeReportAttempt)
+	ctx, cancel := clk.WithTimeout(budget, wakeReportAttemptBound())
 	defer cancel()
 	return client.PublishWithin(ctx, item)
 }
@@ -219,13 +276,13 @@ func sweptRoleWakeID(role string, now time.Time) string {
 }
 
 // publishSweptRoleWake publishes role's wake report from the sweep (raiseKeptRoleWake), dated now,
-// the listener's clock: one attempt, bounded by wakeReportAttempt on clk and by lifetime, under the
-// message id and the dedupe key of the interval now falls in (sweptRoleWakeID), and an event id
-// made from that key (keyedEventID), so the stream stores one report for a role in each interval
-// across every listener. A listener whose report the stream already held logs it as already
-// stored and not as published, so a count of published lines is a count of stored reports. A
-// report that did not reach the stream is logged and not retried: the next sweep raises it again
-// while no live session holds the role and its kept lane still holds a copy that wakes it
+// the listener's clock: one attempt, bounded by wakeReportAttemptBound on clk and by lifetime,
+// under the message id and the dedupe key of the interval now falls in (sweptRoleWakeID), and an
+// event id made from that key (keyedEventID), so the stream stores one report for a role in each
+// interval across every listener. A listener whose report the stream already held logs it as
+// already stored and not as published, so a count of published lines is a count of stored
+// reports. A report that did not reach the stream is logged and not retried: the next sweep raises
+// it again while no live session holds the role and its kept lane still holds a copy that wakes it
 // (raiseKeptRoleWake, keptLaneWakesItsRole). A report the bus refuses before it sends anything,
 // because the deployed stream, as the listener's client last read its subjects, does not capture
 // bus.LegionWakeTopic (bus.ErrSubjectNotDeployed, bus.Client.PublishStoredAck), is such a report.
@@ -239,7 +296,7 @@ func publishSweptRoleWake(lifetime context.Context, clk clock.Clock, client *bus
 	if !ok {
 		return
 	}
-	ctx, cancel := clk.WithTimeout(lifetime, wakeReportAttempt)
+	ctx, cancel := clk.WithTimeout(lifetime, wakeReportAttemptBound())
 	defer cancel()
 	ack, err := client.PublishStoredAck(ctx, bus.LegionWakeTopic, item, key)
 	switch {

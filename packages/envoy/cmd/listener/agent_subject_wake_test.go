@@ -45,7 +45,8 @@ const (
 	// asks for (processRig.requireWaited), and then asks the server for the next delivery itself
 	// (ackWatch.redeliverNow). So the row orders what happens during the wait, which a wait the
 	// server timed would leave to the machine's speed: row e registers its session again before it
-	// asks.
+	// asks. It is also the acknowledgement wait the rigs' binary is built with
+	// (aloneListenerBinary).
 	aloneProcessWindow = time.Hour
 	// aloneWindow is the agent wait of the rows that run the listener's delivery handler in this
 	// process (startAloneDelivery's cfg.unplaceableRetryWindow): a NAK delay the server times, short,
@@ -387,6 +388,22 @@ func (r *processRig) readWakes(t *testing.T) {
 	}
 }
 
+// aloneListenerBinary is the listener binary of aloneRig and replayRig: this tree's, built with
+// -ldflags "-X main.publishAckWaitBuild=<aloneProcessWindow>", so a wake report attempt, and the
+// main client's wait for the stream's acknowledgement of it, are bounded by an hour, longer than
+// any run of a test, where a deployment's are bounded by wakeReportAttempt and the bus's own bound.
+// A report the stream stored and acknowledged only after that bound would be sent back and stored
+// again at the next delivery, so on a loaded machine a row would read two reports, or a NAK where
+// it waits for the listener's acknowledgement of the delivery that reported the wake. Built so, no
+// row's verdict depends on how soon an acknowledgement comes. No row reads the build's value.
+func aloneListenerBinary(t *testing.T) string {
+	t.Helper()
+	return cmdtest.BuildCommand(t, cmdtest.Command{
+		Name:  "envoy-listener",
+		Flags: []string{"-ldflags", "-X main.publishAckWaitBuild=" + aloneProcessWindow.String()},
+	})
+}
+
 // aloneRig is a processRig of two listener processes, A and B, with an agent wait of
 // aloneProcessWindow, and a reader of every exception published on an agent subject's lane.
 type aloneRig struct {
@@ -400,7 +417,7 @@ type aloneRig struct {
 func startAloneRig(t *testing.T) *aloneRig {
 	t.Helper()
 	_, uri := testnats.Start(t)
-	binary := cmdtest.Build(t, "envoy-listener")
+	binary := aloneListenerBinary(t)
 	rig := &aloneRig{processRig: processRig{uri: uri, acks: watchAcks(t, uri)}}
 	window := "ENVOY_UNPLACEABLE_RETRY_WINDOW=" + aloneProcessWindow.String()
 	start := func(name, machineID string) *aloneListener {

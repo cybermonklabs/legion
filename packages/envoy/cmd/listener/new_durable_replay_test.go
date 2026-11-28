@@ -19,7 +19,6 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -35,8 +34,8 @@ const (
 	replayHolder = "ses_l24_holder"
 )
 
-// replayRig is a processRig on a stream its publisher owns, with a listener binary built from this
-// tree, which the rows start under replayMachine themselves (start).
+// replayRig is a processRig on a stream its publisher owns, with the listener binary aloneRig's
+// rows run (aloneListenerBinary), which the rows start under replayMachine themselves (start).
 type replayRig struct {
 	processRig
 	binary string
@@ -53,7 +52,7 @@ func startReplayRig(t *testing.T) *replayRig {
 		t.Fatalf("connect the publisher and create the stream: %v", err)
 	}
 	t.Cleanup(publisher.Close)
-	rig := &replayRig{processRig: processRig{uri: uri, publisher: publisher, acks: watchAcks(t, uri)}, binary: cmdtest.Build(t, "envoy-listener")}
+	rig := &replayRig{processRig: processRig{uri: uri, publisher: publisher, acks: watchAcks(t, uri)}, binary: aloneListenerBinary(t)}
 	rig.readWakes(t)
 	return rig
 }
