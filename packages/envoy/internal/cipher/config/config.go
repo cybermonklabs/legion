@@ -1242,8 +1242,11 @@ type Config struct {
 	// value. BROKER_NATS_SERVICES lists the services admitted by platform identity, as
 	// whitespace-separated <kind>/<machine id or ->/<* or
 	// ->=<account>[=<issuer name>[,<issuer name>…]] entries (dispatch, listener, webhook-listener,
-	// edge-listener, daemon or measure; webhook-listener is the listener that receives GitHub's
-	// webhook, the one listener whose grant publishes GitHub's lane; operator, the deployment's one
+	// edge-listener, daemon, measure or jsread; webhook-listener is the listener that receives
+	// GitHub's webhook, the one listener whose grant publishes GitHub's lane; jsread is the
+	// JetStream reader, whose grant reads every stream's and consumer's names and infos and no
+	// message (natsgrant.JSRead): its entry takes no machine id and refuses -, and a deployment
+	// lists one for each account its Legion pods run under; operator, the deployment's one
 	// operator identity, whose grant is the writer hold's phase's and whose token alone writes the
 	// hold through /v1/nats-hold; or probe, the hold's one probe; * for the kind's whole grant, -
 	// for the projects the account's exchange entry lists, which operator and probe refuse, as they

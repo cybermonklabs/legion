@@ -23,4 +23,4 @@ GATE = gate("text_checks", TEXT_CHECK_JOB, runs=[
         (DAEMON, [f"./{SUPERVISE_TABLE_PACKAGE}/"],
          f"go test -run of the package's four pure pins in {SUPERVISE_TABLE_PACKAGE}", {}),
     ]),
-], reads=setup_go(TEXT_CHECK_JOB, f"{ENVOY}/go.mod"))
+], reads=setup_go(TEXT_CHECK_JOB, f"{ENVOY}/go.mod") + install_gotestsum(TEXT_CHECK_JOB) + go_test_events(TEXT_CHECK_JOB))

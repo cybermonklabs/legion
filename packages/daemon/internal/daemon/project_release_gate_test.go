@@ -579,8 +579,9 @@ func TestProjectReleaseHoldsADeliveryANoticeAndABackstopUntilTheNextBoot(t *test
 	t.Run("a backstop", func(t *testing.T) {
 		w, pool, _ := wakeRuntime(t)
 		ctx := context.Background()
+		due := time.Now().UTC().Add(-time.Minute)
 		if err := w.idleStore.ArmPodBackstop(ctx, store.PodWakeBackstop{Project: "legion", Issue: "LEGION-208",
-			Role: claim.RoleImplementer, DueAt: time.Now().UTC().Add(-time.Minute)}); err != nil {
+			Role: claim.RoleImplementer, ArmedAt: due.Add(-10 * time.Minute), DueAt: due}); err != nil {
 			t.Fatalf("arm the backstop: %v", err)
 		}
 		records, err := w.idleStore.PodRecordsOf("legion")
