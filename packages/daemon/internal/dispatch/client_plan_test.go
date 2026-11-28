@@ -13,12 +13,16 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/plan"
 )
 
 // versionBlocksFixture is one answer under packages/contracts/fixtures/dispatch-version-blocks,
-// which a real Dispatch served and envoy's TestAVersionsBlocksCarryTheParentOfATaskBlock writes:
-// version 1 of ACME-1's plan.md, whose task blocks t1, t2 and t3 stand under default, and a build
-// of the release before refusing that version.
+// which a real Dispatch served and envoy's api tests write: version 1 of ACME-1's plan.md, whose
+// task blocks t1, t2 and t3 stand under default, and a build of the release before refusing that
+// version (TestAVersionsBlocksCarryTheParentOfATaskBlock); and version 1 of another plan.md, whose
+// task f names its sub-owner and whose task blocks f1 and f2 stand under f
+// (TestAVersionsBlocksCarryTheOwnerOfATaskBlock).
 func versionBlocksFixture(t *testing.T, name string) []byte {
 	t.Helper()
 	body, err := os.ReadFile(filepath.Join("..", "..", "..", "contracts", "fixtures", "dispatch-version-blocks", name))
@@ -97,6 +101,62 @@ func TestPlanDocumentReadsTheParentOfATaskBlock(t *testing.T) {
 	}
 	if want := map[string]string{"default": "Ship the parser.", "t1": "Read the grammar.", "t2": "Write the parser.", "t3": "Test the parser."}; !reflect.DeepEqual(texts, want) {
 		t.Fatalf("the text of each task block = %v, want %v", texts, want)
+	}
+}
+
+// A plan read from a real Dispatch keeps a task block's `owner`, which Dispatch serves with the
+// kind string, and plan.FromBlocks reads the plan from it: task f names the sub-owner architect,
+// so f's Owner is architect, and f1 and f2, which stand under f by `parent`, are each a part of f
+// (PartOf), as a task block under a task with a sub-owner is (plan.Places). The fault is a client
+// that keeps only the attributes it knows. The control is a client that leaves `owner` out of a
+// block's attributes: f then names no sub-owner, and f1 and f2 are elements of f, not parts of it.
+func TestPlanDocumentReadsTheOwnerOfATaskBlock(t *testing.T) {
+	body := versionBlocksFixture(t, "plan-with-owner.json")
+	// The fixture is the shape the contract names: `owner` among f's attributes, of kind string.
+	var served struct {
+		Blocks []struct {
+			ID         string `json:"id"`
+			Attributes []struct{ Name, Value, Kind string }
+		} `json:"blocks"`
+	}
+	if err := json.Unmarshal(body, &served); err != nil {
+		t.Fatalf("decode the fixture: %v", err)
+	}
+	owners := map[string]string{}
+	for _, block := range served.Blocks {
+		for _, attribute := range block.Attributes {
+			if attribute.Name == "owner" {
+				owners[block.ID] = attribute.Kind + " " + attribute.Value
+			}
+		}
+	}
+	if want := map[string]string{"f": "string architect"}; !reflect.DeepEqual(owners, want) {
+		t.Fatalf("the fixture's owner attributes = %v, want %v", owners, want)
+	}
+
+	document, err := New(servingVersion(t, http.StatusOK, body).URL, BearerTransport(dispatchToken, nil)).PlanDocument(context.Background(), "plan-1", 1)
+	if err != nil {
+		t.Fatalf("read the plan at version 1: %v", err)
+	}
+	blocks := make([]plan.Block, len(document.Blocks))
+	for i, block := range document.Blocks {
+		blocks[i] = plan.Block{ID: block.ID, Type: block.Type, Attributes: block.Attributes, Text: block.Text}
+	}
+	read, err := plan.FromBlocks("plan-1", DocumentRef(document.IssueKey, false, "plan-md"), document.Version, blocks)
+	if err != nil {
+		t.Fatalf("read the plan from its blocks: %v", err)
+	}
+	tasks := map[string]plan.Task{}
+	for _, task := range read.Tasks {
+		tasks[task.ID] = task
+	}
+	if owner := tasks["f"].Owner; owner != "architect" {
+		t.Errorf("f.Owner = %q, want architect (tasks %+v, elements %+v)", owner, read.Tasks, read.Elements)
+	}
+	for _, part := range []string{"f1", "f2"} {
+		if of := tasks[part].PartOf; of != "f" {
+			t.Errorf("%s.PartOf = %q, want f (tasks %+v, elements %+v)", part, of, read.Tasks, read.Elements)
+		}
 	}
 }
 

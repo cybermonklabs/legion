@@ -1221,6 +1221,10 @@ export const BLOCK_ATTRIBUTE_LABELS = joinWords("BLOCK_ATTRIBUTE_LABELS", {
   multiple: "more than one answer",
   needs: "needs",
   negative_control: "negative control",
+  /** The role a plan task names as its sub-owner (`owner`, read from this release), which writes
+   *  and changes the task's parts. The issue has an owner of its own, so "owner" alone would read
+   *  as that one, and a label holds no hyphenated word. */
+  owner: "task owner",
   /** The one block a plan task stands directly under (`parent`, read from this release). */
   parent: "stands under",
   program: "program",

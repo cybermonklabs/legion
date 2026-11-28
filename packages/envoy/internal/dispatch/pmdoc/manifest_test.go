@@ -269,11 +269,12 @@ func manifestAsOf(t *testing.T, version int) []byte {
 // (ErrUnknownElement), which the document service answers 409 DOC_NEWER_CONTENT for rather than
 // repairing or rebuilding the document. The name says "this version" from when version 3 was the
 // manifest's; the Verification document's check names the row, so it keeps its name, and the
-// elements versions 4, 5, 6 and 7 add each have a row of their own
+// elements versions 4, 5, 6, 7 and 8 add each have a row of their own
 // (TestTheAttributeVersionFourAddsIsUnknownToABuildAtVersionThree,
 // TestTheAttributeVersionFiveAddsIsUnknownToABuildAtVersionFour,
 // TestTheCheckMarksAreReadAtNAndWrittenFromNPlusOne,
-// TestTheTaskParentIsReadAtNAndWrittenFromNPlusOne).
+// TestTheTaskParentIsReadAtNAndWrittenFromNPlusOne,
+// TestTheTaskOwnerIsReadAtNAndWrittenFromNPlusOne).
 func TestTheTypedBlocksThisVersionAddsAreUnknownToABuildAtTheVersionBefore(t *testing.T) {
 	const adds = 3
 	added := []string{"requirement", "plan_task", "check"}
@@ -522,6 +523,71 @@ func TestTheTaskParentIsReadAtNAndWrittenFromNPlusOne(t *testing.T) {
 	}
 	if err := stored.Validate(); !errors.Is(err, ErrUnknownElement) {
 		t.Errorf("a build at version %d reading a stored plan task carrying parent = %v, want ErrUnknownElement", before, err)
+	}
+}
+
+// The plan_task block's owner attribute (the role of the task's sub-owner, a string) is read from
+// manifest version 8, N, and created from version 9, N+1, as parent is one version earlier. A
+// build at N reads a stored plan task carrying one and edits a document that already holds one,
+// and it refuses a write that puts one into a document that holds none, saying it cannot write it
+// yet. A build at N+1 writes one into a document that holds none. A build at N-1, the release
+// before, does not declare the attribute, and reads a stored plan task carrying one as an element
+// it does not know (ErrUnknownElement, answered 409 DOC_NEWER_CONTENT). Each build is the embedded
+// manifest as of its version (manifestAsOf), so each assertion holds whether this build is N or
+// N+1.
+func TestTheTaskOwnerIsReadAtNAndWrittenFromNPlusOne(t *testing.T) {
+	const n = 8
+	attribute := Element{Kind: AttributeElement, Block: "plan_task", Name: "owner"}
+	if versions, declared := attribute.Versions(); !declared || versions.Since != n || versions.CreatableSince != n+1 {
+		t.Fatalf("attribute owner of plan_task = %+v, %t; want since %d and creatable_since %d", versions, declared, n, n+1)
+	}
+	if owner, _ := embedded.types["plan_task"].Attributes.Lookup("owner"); owner.Kind != BlockAttributeString {
+		t.Fatalf("attribute owner of plan_task is of kind %q, want %q: it names a role", owner.Kind, BlockAttributeString)
+	}
+
+	restoreN, err := UseManifestForTest(manifestAsOf(t, n))
+	if err != nil {
+		t.Fatalf("install the manifest as of version %d: %v", n, err)
+	}
+	t.Cleanup(restoreN)
+	const markdown = ":::plan_task{#f owner=\"architect\"}\nBody.\n:::\n"
+	stored, err := Parse(markdown)
+	if err != nil {
+		t.Fatalf("a build at version %d reading a plan task carrying owner: %v", n, err)
+	}
+	_, err = ParseForWrite(markdown, nil)
+	if !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), `this Dispatch build reads attribute "owner" of typed block "plan_task" but cannot write it yet`) {
+		t.Errorf("a build at version %d writing a plan task carrying owner into no document = %v, want ErrSchema saying it reads owner but cannot write it yet", n, err)
+	}
+	if _, err := ParseForWrite(markdown+"\n:::plan_task{#g owner=\"implementer\"}\nMore.\n:::\n", stored); err != nil {
+		t.Errorf("a build at version %d writing a second plan task carrying owner into a document that holds one = %v, want it taken", n, err)
+	}
+	restoreN()
+
+	restoreNext, err := UseManifestForTest(manifestAsOf(t, n+1))
+	if err != nil {
+		t.Fatalf("install the manifest as of version %d: %v", n+1, err)
+	}
+	t.Cleanup(restoreNext)
+	if _, err := ParseForWrite(markdown, nil); err != nil {
+		t.Errorf("a build at version %d writing a plan task carrying owner into no document = %v, want it taken", n+1, err)
+	}
+	restoreNext()
+
+	before := n - 1
+	restore, err := UseManifestForTest(manifestAsOf(t, before))
+	if err != nil {
+		t.Fatalf("install the manifest as of version %d: %v", before, err)
+	}
+	t.Cleanup(restore)
+	if _, declared := attribute.Versions(); declared {
+		t.Fatalf("a build at version %d declares owner, which version %d adds", before, n)
+	}
+	if _, err := ParseForWrite(markdown, nil); !errors.Is(err, ErrUnknownElement) || !strings.Contains(err.Error(), "owner") {
+		t.Errorf("a build at version %d writing a plan task carrying owner = %v, want ErrUnknownElement naming it", before, err)
+	}
+	if err := stored.Validate(); !errors.Is(err, ErrUnknownElement) {
+		t.Errorf("a build at version %d reading a stored plan task carrying owner = %v, want ErrUnknownElement", before, err)
 	}
 }
 
