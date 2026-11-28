@@ -271,7 +271,7 @@ marketplace_source '{"source": "github", "repo": "example-org/plugins", "": "unr
 run_gate -- --clients "$commit"
 check "exits 3" "$(is "$status" 3)"
 check "refuses UNKNOWN naming the empty marketplace key" \
-  "$(has_line 'UNKNOWN: dotfiles .claude/settings.json: the marketplace legion-plugins it names sets , which this gate does not read')"
+  "$(has_line 'UNKNOWN: dotfiles .claude/settings.json: the marketplace legion-plugins it names sets "", which this gate does not read')"
 check "asks GitHub nothing of the marketplace" "$(lacks "repos/example-org/plugins/contents/" "$calls")"
 check "the verdict is UNKNOWN" "$(last_line_is "UNKNOWN")"
 
@@ -294,8 +294,8 @@ check "refuses UNKNOWN naming the raw path" \
 check "asks GitHub nothing of the marketplace" "$(lacks "repos/example-org/plugins/contents/" "$calls")"
 check "the verdict is UNKNOWN" "$(last_line_is "UNKNOWN")"
 
-# A path that is empty, as a newline alone is once the shell takes it off, names no file in the
-# repository: GitHub would answer the repository's root listing for it.
+# An empty path names no file: GitHub would answer the repository's root listing. A newline
+# alone must not be read as an empty path either.
 for path in '""' '"\n"'; do
   echo "case: --clients, a marketplace path ${path}, which names no file"
   box_case "clients-marketplace-path-blank-${#path}"
@@ -305,6 +305,25 @@ for path in '""' '"\n"'; do
   check "refuses UNKNOWN naming the raw path" \
     "$(has_line "UNKNOWN: dotfiles .claude/settings.json: the marketplace legion-plugins it names sets path ${path}, which is no plain path inside its repository")"
   check "asks GitHub nothing of the marketplace" "$(lacks "repos/example-org/plugins/contents" "$calls")"
+  check "the verdict is UNKNOWN" "$(last_line_is "UNKNOWN")"
+done
+
+readonly dropped_value="which ends in a newline or holds a NUL that this gate's read would drop"
+for entry in 'path-newline|path|".claude-plugin/marketplace.json\n"' \
+  'repo-newline|repo|"example-org/plugins\n"' 'ref-newline|ref|"main\n"' \
+  'repo-nul|repo|"example-org/plu\u0000gins"'; do
+  IFS='|' read -r name key raw_json <<<"$entry"
+  echo "case: --clients, a marketplace source with ${key} ${raw_json}"
+  box_case "clients-marketplace-${name}"
+  marketplace_source "$(jq -cn --arg key "$key" --argjson value "$raw_json" \
+    '{source: "github", repo: "example-org/plugins"} | .[$key] = $value')"
+  reason=$dropped_value
+  [ "$key" != path ] || reason="which is no plain path inside its repository"
+  run_gate -- --clients "$commit"
+  check "exits 3" "$(is "$status" 3)"
+  check "refuses UNKNOWN naming the raw marketplace value" \
+    "$(has_line "UNKNOWN: dotfiles .claude/settings.json: the marketplace legion-plugins it names sets ${key} ${raw_json}, ${reason}")"
+  check "asks GitHub nothing of the marketplace" "$(lacks "repos/example-org/plugins/contents/" "$calls")"
   check "the verdict is UNKNOWN" "$(last_line_is "UNKNOWN")"
 done
 
@@ -323,9 +342,24 @@ plugin_source '{"source": "npm", "package": "@sjawhar/claude-envoy", "version": 
 run_gate -- --clients "$commit"
 check "exits 3" "$(is "$status" 3)"
 check "refuses UNKNOWN naming the empty npm source key" \
-  "$(has_line 'UNKNOWN: dotfiles .claude/settings.json: example-org/plugins .claude-plugin/marketplace.json serves claude-envoy with , which this gate does not read')"
+  "$(has_line 'UNKNOWN: dotfiles .claude/settings.json: example-org/plugins .claude-plugin/marketplace.json serves claude-envoy with "", which this gate does not read')"
 check "asks npm nothing" "$(lacks "npm " "$calls")"
 check "the verdict is UNKNOWN" "$(last_line_is "UNKNOWN")"
+
+for entry in 'package|"@sjawhar/claude-envoy\n"' 'version|">=1.0.0\n"' \
+  'registry|"https://npm.internal.example\n"'; do
+  IFS='|' read -r key raw_json <<<"$entry"
+  echo "case: --clients, an npm source with ${key} ${raw_json}"
+  box_case "clients-npm-${key}-newline"
+  plugin_source "$(jq -cn --arg key "$key" --argjson value "$raw_json" \
+    '{source: "npm", package: "@sjawhar/claude-envoy", version: ">=1.0.0"} | .[$key] = $value')"
+  run_gate -- --clients "$commit"
+  check "exits 3" "$(is "$status" 3)"
+  check "refuses UNKNOWN naming the raw npm source value" \
+    "$(has_line "UNKNOWN: dotfiles .claude/settings.json: example-org/plugins .claude-plugin/marketplace.json serves claude-envoy with ${key} ${raw_json}, ${dropped_value}")"
+  check "asks npm nothing" "$(lacks "npm " "$calls")"
+  check "the verdict is UNKNOWN" "$(last_line_is "UNKNOWN")"
+done
 
 # npm picks the version on this box (`npm pack --dry-run --json`) under its own configuration, so a
 # setting that moves npm's pick moves what the gate judges. Each case below sets one, and its npm

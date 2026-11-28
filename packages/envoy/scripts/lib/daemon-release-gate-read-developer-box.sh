@@ -282,7 +282,7 @@ dotfiles_clients() {
 # ~/.claude or the CLAUDE_CONFIG_DIR this run is given, is UNKNOWN.
 dotfiles_claude_envoy() {
   local root=$1 label="dotfiles .claude/settings.json" record state own_record=absent name version enabled others marketplace repo ref query plugin range packed served
-  local has_extra extra file shown_file shown_range shown_plugin registry kind
+  local extra unread_value file shown_file shown_range shown_plugin registry kind
   local marketplace_source marketplace_types path_ok path_json plugin_source plugin_package registry_type
   local -a registry_args=()
   for record in "$HOME/.claude/plugins/installed_plugins.json" ${CLAUDE_CONFIG_DIR:+"$CLAUDE_CONFIG_DIR/plugins/installed_plugins.json"} "$root/.claude/plugins/installed_plugins.json"; do
@@ -355,17 +355,24 @@ dotfiles_claude_envoy() {
     unknown=$((unknown + 1))
     return
   fi
-  # Match jq -r in a command substitution. Bash drops NULs and trailing newlines there.
-  # NUL framing keeps empty fields, tabs, and embedded newlines from shifting the read.
+  # Bash drops NULs and trailing newlines from jq -r output in a command substitution. Keep that
+  # form for the existing source checks, but reject changed values before fetching. NULs delimit
+  # the fields.
   local jq_fields='
     def shell_value: if type == "string" then split("\u0000") | join("") | sub("\n+\\z"; "") else . end;
     def field: shell_value, "\u0000";
+    def changed_by_shell: . != shell_value;
+    def unread_value($keys):
+      first($keys[] as $key | .[$key] | strings | select(changed_by_shell) | "\($key) \(tojson)") // "";
+    def extra_key($known):
+      (keys_unsorted - $known | first) |
+      if . == null then "" elif . == "" or changed_by_shell then tojson else . end;
   '
   if ! {
     IFS= read -r -d '' marketplace_source &&
       IFS= read -r -d '' repo &&
       IFS= read -r -d '' marketplace_types &&
-      IFS= read -r -d '' has_extra &&
+      IFS= read -r -d '' unread_value &&
       IFS= read -r -d '' extra &&
       IFS= read -r -d '' path_ok &&
       IFS= read -r -d '' path_json &&
@@ -375,13 +382,12 @@ dotfiles_claude_envoy() {
     (.source // "" | field),
     (if type == "object" then
       (.ref // "") as $ref | (.path // ".claude-plugin/marketplace.json") as $path |
-      (keys_unsorted - ["source", "repo", "ref", "path"]) as $extra |
       (.repo | strings // "" | field),
       ($ref | type == "string" and ($path | type == "string") | field),
-      ($extra | length > 0 | field),
-      ($extra | first // "" | field),
-      ($path | shell_value | if type == "string" then
-        length > 0 and (split("/") | all(. != "" and . != "." and . != ".."))
+      (unread_value(["source", "repo", "ref"]) | field),
+      (extra_key(["source", "repo", "ref", "path"]) | field),
+      ($path | if type == "string" then
+        (changed_by_shell | not) and length > 0 and (split("/") | all(. != "" and . != "." and . != ".."))
       else false end | field),
       (.path | tojson | field),
       ($ref | field),
@@ -395,7 +401,12 @@ dotfiles_claude_envoy() {
     unknown=$((unknown + 1))
     return
   fi
-  if [ "$has_extra" = true ]; then
+  if [ -n "$unread_value" ]; then
+    printf "UNKNOWN: %s: the marketplace legion-plugins it names sets %s, which ends in a newline or holds a NUL that this gate's read would drop\n" "$label" "$(printable "$unread_value")"
+    unknown=$((unknown + 1))
+    return
+  fi
+  if [ -n "$extra" ]; then
     printf 'UNKNOWN: %s: the marketplace legion-plugins it names sets %s, which this gate does not read\n' "$label" "$(printable "$extra")"
     unknown=$((unknown + 1))
     return
@@ -422,17 +433,17 @@ dotfiles_claude_envoy() {
       IFS= read -r -d '' plugin_source &&
         IFS= read -r -d '' plugin_package &&
         IFS= read -r -d '' registry_type &&
-        IFS= read -r -d '' has_extra &&
+        IFS= read -r -d '' unread_value &&
         IFS= read -r -d '' extra &&
         IFS= read -r -d '' range &&
         IFS= read -r -d '' registry
     } < <(jq -j "$jq_fields"'
-      objects | (keys_unsorted - ["source", "package", "version", "registry"]) as $extra |
+      objects |
       (.source // "" | field),
       (.package // "" | field),
       (.registry // "" | type == "string" | field),
-      ($extra | length > 0 | field),
-      ($extra | first // "" | field),
+      (unread_value(["source", "package", "version", "registry"]) | field),
+      (extra_key(["source", "package", "version", "registry"]) | field),
       (.version // "latest" | field),
       (.registry // "" | field)
     ' <<<"$plugin") ||
@@ -444,7 +455,12 @@ dotfiles_claude_envoy() {
     unknown=$((unknown + 1))
     return
   fi
-  if [ "$has_extra" = true ]; then
+  if [ -n "$unread_value" ]; then
+    printf "UNKNOWN: %s: %s %s serves claude-envoy with %s, which ends in a newline or holds a NUL that this gate's read would drop\n" "$label" "$repo" "$shown_file" "$(printable "$unread_value")"
+    unknown=$((unknown + 1))
+    return
+  fi
+  if [ -n "$extra" ]; then
     printf 'UNKNOWN: %s: %s %s serves claude-envoy with %s, which this gate does not read\n' "$label" "$repo" "$shown_file" "$(printable "$extra")"
     unknown=$((unknown + 1))
     return
