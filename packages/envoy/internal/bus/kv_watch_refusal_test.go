@@ -60,7 +60,9 @@ func (h *heldWatch) WatchFiltered(ctx context.Context, keys []string, opts ...je
 // startHeldWatch starts a server whose user may publish to anything but deny, opens
 // watchRefusalBucket through a client of that user, and starts watch on a handle of the bucket whose
 // watches are held (heldWatch). It returns once the watch is held, with the client, whose record the
-// watch reads, the held handle and the channel the watch answers on.
+// watch reads, the held handle and the channel the watch answers on. Its wait for the hold reads
+// that channel too: a watch that answered never reaches the hold, and the wait fails at once with
+// its answer, where a wait for the hold alone would run on to the test binary's deadline.
 func startHeldWatch(t *testing.T, deny string, watch func(context.Context, KeyValue) (jetstream.KeyWatcher, error)) (*Client, *heldWatch, <-chan watchBuilt) {
 	t.Helper()
 	seed, public := testnats.User(t)
@@ -82,7 +84,13 @@ func startHeldWatch(t *testing.T, deny string, watch func(context.Context, KeyVa
 		watcher, err := watch(t.Context(), handle)
 		answered <- watchBuilt{watcher: watcher, err: err}
 	}()
-	<-held.started
+	select {
+	case <-held.started:
+	case got := <-answered:
+		t.Fatalf("the watch answered %v before it reached its held construction", got.err)
+	case <-testwait.Context(t).Done():
+		t.Fatal("the watch had not reached its held construction by the test's deadline")
+	}
 	return client, held, answered
 }
 

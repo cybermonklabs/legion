@@ -107,6 +107,7 @@ func TestAStoredPublishSaysWhenTheStreamMayHoldWhatItFailedToSend(t *testing.T) 
 		}()
 		reads := testwait.Context(t)
 		testwait.Until(t, "the stream to store the publish its server's answer is held from", func() (string, bool) {
+			failIfReturned(t, "the publish", "the stream stored it", published)
 			stored := server.StoredOn(t, reads, bus.Stream, topic)
 			return fmt.Sprintf("the stream holds %d messages on %s", stored, topic), stored == 1
 		})
@@ -144,6 +145,7 @@ func TestAStoredPublishSaysWhenTheStreamMayHoldWhatItFailedToSend(t *testing.T) 
 		// went out: no other message the client sends moves it.
 		reads := testwait.Context(t)
 		testwait.Until(t, "the stream to store the publish before its connection closes", func() (string, bool) {
+			failIfReturned(t, "the publish", "the stream stored it", answered)
 			stored := server.StoredOn(t, reads, bus.Stream, topic)
 			return fmt.Sprintf("the stream holds %d messages on %s", stored, topic), stored == 1
 		})
@@ -185,6 +187,7 @@ func TestAStoredPublishSaysWhenTheStreamMayHoldWhatItFailedToSend(t *testing.T) 
 			answered <- answer{ack, err}
 		}()
 		testwait.Until(t, "the publish to reach the server before reconnecting", func() (string, bool) {
+			failIfReturned(t, "the publish", "the stream stored it", answered)
 			stored := storedOn(t, topic)
 			return fmt.Sprintf("the stream holds %d messages on %s", stored, topic), stored == 1
 		})
@@ -233,6 +236,7 @@ func TestAStoredPublishSaysWhenTheStreamMayHoldWhatItFailedToSend(t *testing.T) 
 		}()
 		testwait.Until(t, "the cursor write to be stored before reconnecting (the last read is how many writes the stream held on the subject)",
 			func() (uint64, bool) {
+				failIfReturned(t, "the cursor write", "the stream stored it", answered)
 				stored := storedOn(t, subject)
 				return stored, stored == 1
 			})
@@ -284,6 +288,7 @@ func TestAStoredPublishSaysWhenTheStreamMayHoldWhatItFailedToSend(t *testing.T) 
 		}()
 		testwait.Until(t, "the takeover record to be stored before reconnecting (the last read is how many records the stream held on the subject)",
 			func() (uint64, bool) {
+				failIfReturned(t, "the takeover record write", "the stream stored it", answered)
 				stored := storedOn(t, subject)
 				return stored, stored == 1
 			})
@@ -329,6 +334,7 @@ func TestAStoredPublishSaysWhenTheStreamMayHoldWhatItFailedToSend(t *testing.T) 
 		}()
 		testwait.Until(t, "the handover record to be stored before reconnecting (the last read is how many records the stream held on the subject)",
 			func() (uint64, bool) {
+				failIfReturned(t, "the handover record write", "the stream stored it", answered)
 				stored := storedOn(t, subject)
 				return stored, stored == 1
 			})

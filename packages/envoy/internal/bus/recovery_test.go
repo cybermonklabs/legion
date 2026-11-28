@@ -38,6 +38,20 @@ func waitFor(t *testing.T, desc string, cond func() bool) {
 	testwait.Until(t, desc, func() (struct{}, bool) { return struct{}{}, cond() })
 }
 
+// failIfReturned fails t at once when answered holds the answer of call, and prints that answer.
+// call runs on a goroutine of the test, and only while it runs does it make the fact the row waits
+// for (what). So a wait for that fact calls this before each reading: a call that has returned
+// makes no more of it, and a wait that read the fact alone would run on until testwait gives up
+// near the test binary's deadline, naming what and not the answer.
+func failIfReturned[A any](t *testing.T, call, what string, answered <-chan A) {
+	t.Helper()
+	select {
+	case answer := <-answered:
+		t.Fatalf("%s returned before %s, and answered %+v", call, what, answer)
+	default:
+	}
+}
+
 func subscribeAllNotifications(client *bus.Client, handler natsgo.MsgHandler, opts ...natsgo.SubOpt) (*natsgo.Subscription, error) {
 	subOpts := append([]natsgo.SubOpt{
 		natsgo.BindStream(bus.Stream),
@@ -483,7 +497,15 @@ func TestAnInPlaceReconnectDoesNotWaitForABindInFlight(t *testing.T) {
 		}, natsgo.Bind(bus.Stream, consumer), natsgo.ManualAck())
 		bound <- bindResult{err: err, at: time.Now()}
 	}()
-	testwait.Receive(t, "the bind's consumer lookup to reach the link", proxy.swallowed)
+	waitFor(t, "the bind's consumer lookup to reach the link", func() bool {
+		failIfReturned(t, "the bind", "its consumer lookup reached the link", bound)
+		select {
+		case <-proxy.swallowed:
+			return true
+		default:
+			return false
+		}
+	})
 	dropped := time.Now()
 	proxy.drop()
 

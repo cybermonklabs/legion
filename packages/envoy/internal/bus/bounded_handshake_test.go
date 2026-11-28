@@ -459,13 +459,26 @@ func TestARequestWaitingForItsReplyAnswersAtItsBoundWhenAHandshakeIsHeldUnderIt(
 		_, err := forward.Wait()
 		answers <- answer{what: "PendingForward.Wait", err: err, at: time.Now()}
 	}()
+	// No request answers before its end, so each control wait below reads answers beside its own
+	// channel: a request that answered makes neither fact, and a wait on its channel alone would run
+	// on until testwait gives up near the test binary's deadline, naming the fact and not the answer.
+	beforeAnAnswer := func(what string, fact <-chan struct{}) {
+		t.Helper()
+		select {
+		case <-fact:
+		case got := <-answers:
+			t.Fatalf("control: %s answered %v while the row waited for %s", got.what, got.err, what)
+		case <-testwait.Context(t).Done():
+			t.Fatalf("control: gave up waiting for %s at the test's deadline", what)
+		}
+	}
 	for range 3 {
-		testwait.Receive(t, "control: a request to reach the silent subscriber", arrived)
+		beforeAnAnswer("a request to reach the silent subscriber", arrived)
 	}
 	// The forward's send returned once its flush was confirmed, so its wait is the reply's; the
 	// probe and the consumer request say when theirs begins.
 	for range 2 {
-		testwait.Receive(t, "control: a request to begin its wait for the reply", waiting)
+		beforeAnAnswer("a request to begin its wait for the reply", waiting)
 	}
 	notYet := func(when string) {
 		t.Helper()
