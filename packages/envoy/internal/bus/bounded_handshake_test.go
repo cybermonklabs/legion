@@ -467,7 +467,7 @@ func TestARequestWaitingForItsReplyAnswersAtItsBoundWhenAHandshakeIsHeldUnderIt(
 		select {
 		case <-fact:
 		case got := <-answers:
-			t.Fatalf("control: %s answered %v while the row waited for %s", got.what, got.err, what)
+			t.Fatalf("control: %s answered while the row waited for %s: %v", got.what, what, got.err)
 		case <-testwait.Context(t).Done():
 			t.Fatalf("control: gave up waiting for %s at the test's deadline", what)
 		}

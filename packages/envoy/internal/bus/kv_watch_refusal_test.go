@@ -87,7 +87,7 @@ func startHeldWatch(t *testing.T, deny string, watch func(context.Context, KeyVa
 	select {
 	case <-held.started:
 	case got := <-answered:
-		t.Fatalf("the watch answered %v before it reached its held construction", got.err)
+		t.Fatalf("the watch answered before it reached its held construction: %v", got.err)
 	case <-testwait.Context(t).Done():
 		t.Fatal("the watch had not reached its held construction by the test's deadline")
 	}

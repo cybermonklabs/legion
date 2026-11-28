@@ -42,7 +42,9 @@ func waitFor(t *testing.T, desc string, cond func() bool) {
 // call runs on a goroutine of the test, and only while it runs does it make the fact the row waits
 // for (what). So a wait for that fact calls this before each reading: a call that has returned
 // makes no more of it, and a wait that read the fact alone would run on until testwait gives up
-// near the test binary's deadline, naming what and not the answer.
+// near the test binary's deadline, naming what and not the answer. An answer that is a struct
+// keeps its error in an exported field: fmt prints the text of an error it reaches through an
+// exported field, and only the address of one it reaches through an unexported field.
 func failIfReturned[A any](t *testing.T, call, what string, answered <-chan A) {
 	t.Helper()
 	select {
@@ -483,8 +485,8 @@ func TestAnInPlaceReconnectDoesNotWaitForABindInFlight(t *testing.T) {
 	})
 	var delivered atomic.Int32
 	type bindResult struct {
-		err error
-		at  time.Time
+		Err error
+		At  time.Time
 	}
 	bound := make(chan bindResult, 1)
 
@@ -495,7 +497,7 @@ func TestAnInPlaceReconnectDoesNotWaitForABindInFlight(t *testing.T) {
 			delivered.Add(1)
 			_ = msg.Ack()
 		}, natsgo.Bind(bus.Stream, consumer), natsgo.ManualAck())
-		bound <- bindResult{err: err, at: time.Now()}
+		bound <- bindResult{Err: err, At: time.Now()}
 	}()
 	waitFor(t, "the bind's consumer lookup to reach the link", func() bool {
 		failIfReturned(t, "the bind", "its consumer lookup reached the link", bound)
@@ -511,12 +513,12 @@ func TestAnInPlaceReconnectDoesNotWaitForABindInFlight(t *testing.T) {
 
 	hookedAt := testwait.Receive(t, "the reconnect hooks to run", hooked)
 	bind := testwait.Receive(t, "the bind whose lookup was lost to return", bound)
-	if bind.err == nil {
+	if bind.Err == nil {
 		t.Fatal("the bind whose lookup the link lost succeeded, so nothing was in flight across the reconnect")
 	}
-	if !hookedAt.Before(bind.at) {
+	if !hookedAt.Before(bind.At) {
 		t.Fatalf("the reconnect hooks ran %s after the link dropped, %s after the bind in flight gave up (%v); want them run while it was still in flight",
-			hookedAt.Sub(dropped).Round(time.Millisecond), hookedAt.Sub(bind.at).Round(time.Millisecond), bind.err)
+			hookedAt.Sub(dropped).Round(time.Millisecond), hookedAt.Sub(bind.At).Round(time.Millisecond), bind.Err)
 	}
 
 	waitFor(t, "the recovery to bind the registration the lost bind left", client.SubOK)

@@ -100,7 +100,7 @@ func TestAClientsRequestAnsweredOnceItsLinkChangedEndsItsInboxOffItsGoroutine(t 
 		select {
 		case <-fact:
 		case a := <-answers:
-			t.Fatalf("control: %s answered %v while the row waited for %s", a.what, a.err, what)
+			t.Fatalf("control: %s answered while the row waited for %s: %v", a.what, what, a.err)
 		case <-testwait.Context(t).Done():
 			t.Fatalf("control: gave up waiting for %s at the test's deadline", what)
 		}

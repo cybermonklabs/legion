@@ -128,8 +128,8 @@ func TestAStoredPublishSaysWhenTheStreamMayHoldWhatItFailedToSend(t *testing.T) 
 		t.Cleanup(thaw)
 		closing := client.Connection()
 		type answer struct {
-			ack bus.StoredAck
-			err error
+			Ack bus.StoredAck
+			Err error
 		}
 		answered := make(chan answer, 1)
 		// No span of its own: an answer can come late on a loaded machine with nothing wrong.
@@ -152,15 +152,15 @@ func TestAStoredPublishSaysWhenTheStreamMayHoldWhatItFailedToSend(t *testing.T) 
 		closing.Close()
 		thaw()
 		got := testwait.Receive(t, "the publish whose connection closed under it to return", answered)
-		if got.err != nil {
-			t.Fatalf("a publish sent again after its connection closed = %v, want it acknowledged", got.err)
+		if got.Err != nil {
+			t.Fatalf("a publish sent again after its connection closed = %v, want it acknowledged", got.Err)
 		}
-		if !got.ack.Resent {
-			t.Fatalf("a publish sent again after its connection closed answered %+v, want Resent", got.ack)
+		if !got.Ack.Resent {
+			t.Fatalf("a publish sent again after its connection closed answered %+v, want Resent", got.Ack)
 		}
 		// The first send was stored before the close, so the resend is a repeat of it under the same
 		// Nats-Msg-Id, and the stream holds the one copy.
-		t.Logf("the resend's acknowledgement: %+v", got.ack)
+		t.Logf("the resend's acknowledgement: %+v", got.Ack)
 		if stored := storedOn(t, topic); stored != 1 {
 			t.Fatalf("the stream holds %d messages on %s, want the one copy of the publish sent twice", stored, topic)
 		}
@@ -176,8 +176,8 @@ func TestAStoredPublishSaysWhenTheStreamMayHoldWhatItFailedToSend(t *testing.T) 
 		t.Cleanup(func() { bustest.Close(t, reconnecting) })
 		proxy.FreezeServerReplies()
 		type answer struct {
-			ack bus.StoredAck
-			err error
+			Ack bus.StoredAck
+			Err error
 		}
 		answered := make(chan answer, 1)
 		// No span of its own: an answer can come late on a loaded machine with nothing wrong.
@@ -200,11 +200,11 @@ func TestAStoredPublishSaysWhenTheStreamMayHoldWhatItFailedToSend(t *testing.T) 
 		}
 		proxy.Restore()
 		got := testwait.Receive(t, "the publish interrupted by reconnect to return", answered)
-		if got.err != nil {
-			t.Fatalf("a publish sent again after reconnect = %v, want it acknowledged", got.err)
+		if got.Err != nil {
+			t.Fatalf("a publish sent again after reconnect = %v, want it acknowledged", got.Err)
 		}
-		if !got.ack.Resent || !got.ack.Duplicate || got.ack.Sequence != first.Sequence {
-			t.Fatalf("a publish sent again after reconnect answered %+v, want resent duplicate at sequence %d", got.ack, first.Sequence)
+		if !got.Ack.Resent || !got.Ack.Duplicate || got.Ack.Sequence != first.Sequence {
+			t.Fatalf("a publish sent again after reconnect answered %+v, want resent duplicate at sequence %d", got.Ack, first.Sequence)
 		}
 		if stored := storedOn(t, topic); stored != 1 {
 			t.Fatalf("the stream holds %d messages on %s, want the one copy of the publish sent twice", stored, topic)

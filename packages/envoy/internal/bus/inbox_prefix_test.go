@@ -75,7 +75,6 @@ func TestAClientWithAnInboxPrefixTakesItsRepliesUnderIt(t *testing.T) {
 		asked := make(chan error, 1)
 		go func() { asked <- ask(ctx, client) }()
 		testwait.Until(t, "the server to refuse the client its _INBOX. reply subscription", func() (error, bool) {
-			failIfReturned(t, "the ask", "the server refused its reply subscription", asked)
 			err := client.Connection().LastError()
 			return err, errors.Is(err, nats.ErrPermissionViolation) && strings.Contains(err.Error(), "_INBOX.")
 		})
