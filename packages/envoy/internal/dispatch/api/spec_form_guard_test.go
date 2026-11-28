@@ -231,10 +231,12 @@ func approvalCallerProblems(sources []moduleSource) []string {
 			if !ok || function.Body == nil {
 				continue
 			}
-			// docs.QueueReview and the ledger's QueueReview are the writer of a review, each handing
-			// it to queueReview with the logger its warning goes to: the census names who calls that
-			// writer, not the writer itself.
-			if dir == "internal/dispatch/docs" && function.Name.Name == "QueueReview" {
+			// docs.QueueReview and the ledger's QueueReview (Ledger.QueueReview) are the writer of a
+			// review, each handing it to queueReview with the logger its warning goes to: the census
+			// names who calls that writer, not the writer itself. A docs declaration named QueueReview
+			// is skipped only when it is that writer, the package function or the method whose
+			// receiver is *Ledger; a QueueReview on any other receiver is a caller like any other.
+			if dir == "internal/dispatch/docs" && function.Name.Name == "QueueReview" && isQueueReviewWriter(function) {
 				continue
 			}
 			ast.Inspect(function.Body, func(node ast.Node) bool {
@@ -255,6 +257,21 @@ func approvalCallerProblems(sources []moduleSource) []string {
 		}
 	}
 	return problems
+}
+
+// isQueueReviewWriter reports whether function, a docs declaration named QueueReview, is the
+// writer of a review: the package function (docs.QueueReview) or the method whose receiver is
+// *Ledger.
+func isQueueReviewWriter(function *ast.FuncDecl) bool {
+	if function.Recv == nil {
+		return true
+	}
+	star, ok := function.Recv.List[0].Type.(*ast.StarExpr)
+	if !ok {
+		return false
+	}
+	ledger, ok := star.X.(*ast.Ident)
+	return ok && ledger.Name == "Ledger"
 }
 
 // docsApprovalCallee is the entry of approvalCallers that call, in the docs package, makes, or "":
@@ -466,6 +483,22 @@ func TestOnlyTheFormGateOpensOrAnswersAPersonsApproval(t *testing.T) {
 		problems := approvalCallerProblems(append(slices.Clone(sources), moduleSource{path: planted, file: file, positions: positions}))
 		if len(problems) != 1 || !strings.Contains(problems[0], "plantedLedgerCarry") {
 			t.Fatalf("the caller part with an ungated carry through a ledger planted = %q, want one problem naming plantedLedgerCarry", problems)
+		}
+	})
+	// A docs method named QueueReview on a receiver other than the ledger is no writer of a review
+	// but a caller of one, so the caller part must name it as it names any other.
+	t.Run("control: a docs method named QueueReview on another receiver that writes a person's review", func(t *testing.T) {
+		positions := token.NewFileSet()
+		const planted = "../../../internal/dispatch/docs/planted.go"
+		file, err := parser.ParseFile(positions, planted, "package docs\n\n"+
+			"func (s *Service) QueueReview(b *store.WriteBatch, artifact model.Artifact, actor model.Actor) error {\n"+
+			"\treturn queueReview(s.logger, b, nil, artifact, 2, \"approved\", ReviewKindPerson, actor, nil, nil, nil)\n}\n", 0)
+		if err != nil {
+			t.Fatalf("parse the planted source: %v", err)
+		}
+		problems := approvalCallerProblems(append(slices.Clone(sources), moduleSource{path: planted, file: file, positions: positions}))
+		if len(problems) != 1 || !strings.Contains(problems[0], "is called from QueueReview, writeCarriedReview") {
+			t.Fatalf("the caller part with a QueueReview of another receiver planted = %q, want one problem naming QueueReview beside writeCarriedReview", problems)
 		}
 	})
 	t.Run("control: a second setter of the form gate", func(t *testing.T) {
