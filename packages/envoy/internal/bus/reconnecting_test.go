@@ -8,6 +8,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -217,4 +218,65 @@ func TestABucketCallWhoseContextEndedWhileNATSReconnectsFailsByName(t *testing.T
 			}
 		})
 	}
+}
+
+// A JetStream read already waiting for a reply must return when its context ends. nats.go
+// needs its connection lock to remove the pending reply, but a reconnect can still hold it.
+func TestJetStreamReadsReturnWhenCanceledDuringAHeldHandshake(t *testing.T) {
+	t.Parallel()
+	client, hold := heldHandshakeClient(t, WithPromptReconnect())
+	conn := client.Connection()
+	const prefix = "held-read"
+	js, err := JetStreamOn(conn, nats.APIPrefix(prefix))
+	if err != nil {
+		t.Fatalf("open the JetStream context: %v", err)
+	}
+
+	guard, release := clock.WithShownDeadline(testwait.Context(t))
+	t.Cleanup(release)
+	ctx, cancel := context.WithCancel(guard)
+	t.Cleanup(cancel)
+	opt := nats.Context(ctx)
+	rows := []struct {
+		subject string
+		read    func() error
+	}{
+		{"STREAM.INFO." + Stream, func() error { _, err := js.StreamInfo(Stream, opt); return err }},
+		{"INFO", func() error { _, err := js.AccountInfo(opt); return err }},
+		{"STREAM.MSG.GET." + Stream, func() error { _, err := js.GetLastMsg(Stream, "test", opt); return err }},
+		{"CONSUMER.INFO." + Stream + ".test", func() error { _, err := js.ConsumerInfo(Stream, "test", opt); return err }},
+	}
+	requests := make(chan string, len(rows))
+	silent := testnats.Connect(t, testnats.URL(t))
+	if _, err := silent.Subscribe(prefix+".>", func(m *nats.Msg) {
+		select {
+		case requests <- m.Subject:
+		case <-ctx.Done():
+		}
+	}); err != nil {
+		t.Fatalf("subscribe without answering the JetStream requests: %v", err)
+	}
+	if err := silent.FlushWithContext(guard); err != nil {
+		t.Fatalf("flush the silent subscription: %v", err)
+	}
+
+	rowAnswers := make([]<-chan error, 0, len(rows))
+	for _, row := range rows {
+		answer := make(chan error, 1)
+		go func() { answer <- row.read() }()
+		if got, want := testwait.Receive(t, "the silent subscriber to receive "+row.subject, requests), prefix+"."+row.subject; got != want {
+			t.Fatalf("the silent subscriber received %q, want %q", got, want)
+		}
+		rowAnswers = append(rowAnswers, answer)
+	}
+
+	hold.HoldReconnectUntilEnded(t, conn)
+	cancel()
+	for i, answer := range rowAnswers {
+		what := rows[i].subject + " to answer after cancellation during the held handshake"
+		if err := testwait.Receive(t, what, answer); !errors.Is(err, context.Canceled) || !errors.Is(err, ErrReconnecting) {
+			t.Errorf("%s answered %v, want ErrReconnecting wrapping %v", rows[i].subject, err, context.Canceled)
+		}
+	}
+	testnats.RequireLockHeld(t, conn)
 }

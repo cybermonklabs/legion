@@ -1,6 +1,7 @@
 package bus
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -2916,10 +2917,8 @@ func (c *Client) PublishStoredAs(ctx context.Context, subject string, item contr
 // publishBound, since WithTimeout keeps the parent's deadline when that is the earlier one;
 // publishBound is what bounds a caller that passed none.
 // The acknowledgement wait is still taken from publishAcknowledgementClock, the seam a test uses
-// to expire that bound without spending it. The bound does not cover the send's wait for nats.go's
-// connection lock: js.Publish takes the lock to send before it waits on ctx, so a publish made
-// while a reconnect's handshake holds that lock waits for the attempt (readWithin lists such
-// calls).
+// to expire that bound without spending it. The bound also covers the caller's wait when
+// js.Publish is held by nats.go's connection lock (sendStored).
 //
 // A publish the server refuses under the connection's own publish permissions is answered
 // ErrPublishDenied, as a publish window's sends are (window.acknowledged): a denied JetStream
@@ -3002,6 +3001,8 @@ func unacknowledged(err error, mayHold bool) error {
 // ErrStreamFull or ErrDuplicateInProcess it is. It is the one send of the stored path: its callers
 // (publishStoredEnvelope, publishStoredRaw) bound ctx, connected first and pass nats.Context(ctx)
 // among the options, so the acknowledgement wait ends with that bound.
+// Bounded ends the caller's wait at ctx's end even when nats.go still needs its connection lock
+// to remove the request's reply entry.
 //
 // A failure after a send that may have reached the stream wraps ErrUnacknowledged: ctx was live
 // as the send was made, read just before it, and what came back was no answer (sendUnanswered).
@@ -3009,9 +3010,17 @@ func unacknowledged(err error, mayHold bool) error {
 // that of the reconnect before the resend, since the first send may have stored the message. The
 // resend's acknowledgement is Resent, since its Duplicate may name the copy the first send stored.
 func (c *Client) sendStored(ctx context.Context, subject string, data []byte, options ...nats.PubOpt) (StoredAck, error) {
+	publishCtx := requestContext(options)
+	publish := func() (*nats.PubAck, error) {
+		js := c.JS()
+		ack, _, err := Bounded(publishCtx, nil, func() (*nats.PubAck, error) {
+			return js.Publish(subject, data, options...)
+		})
+		return ack, err
+	}
 	sentAt := time.Now()
 	live := ctx.Err() == nil
-	ack, err := c.JS().Publish(subject, data, options...)
+	ack, err := publish()
 	mayHold := live && sendUnanswered(err)
 	resent := false
 	if err != nil && (errors.Is(err, nats.ErrConnectionClosed) || errors.Is(err, nats.ErrDisconnected)) {
@@ -3021,7 +3030,7 @@ func (c *Client) sendStored(ctx context.Context, subject string, data []byte, op
 		sentAt = time.Now()
 		resent = true
 		live = ctx.Err() == nil
-		ack, err = c.JS().Publish(subject, data, options...)
+		ack, err = publish()
 		mayHold = mayHold || live && sendUnanswered(err)
 	}
 	if err != nil {
@@ -3125,6 +3134,10 @@ func (c *Client) publishStoredRaw(ctx context.Context, subject string, data []by
 	defer cancel()
 	if err := c.ensureConnWithContext(ctx); err != nil {
 		return StoredAck{}, err
+	}
+	// The caller can reuse data when this call returns, even if nats.go has not returned yet.
+	if ctx.Done() != nil {
+		data = bytes.Clone(data)
 	}
 	if extra == nil {
 		return c.sendStored(ctx, subject, data, nats.Context(ctx))

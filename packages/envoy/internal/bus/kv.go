@@ -837,6 +837,8 @@ func (kv KeyValue) Status() (nats.KeyValueStatus, error) {
 // /readyz share (cmd/listener busAnswers): a flush takes nats.go's connection lock before it waits
 // on its context, and again to forget its PING once that context ends, so a reconnect's handshake
 // would otherwise hold the check past its budget.
+// A stored JetStream publish (sendStored) and a legacy JetStream read (namedRead) pass a nil conn
+// too: nats.go takes its connection lock to remove the request's reply entry when ctx ends.
 //
 // Once call has started, answered is false when ctx ended first, and err is then ctx's error; the
 // abandoned call runs on to its own end and its answer is dropped. So a write or a delete that was
@@ -847,6 +849,7 @@ func (kv KeyValue) Status() (nats.KeyValueStatus, error) {
 // reconnecting connection fails at once as ErrReconnecting. A background loop is not such a
 // caller: the role claim reaper passes its own loop's ctx, which the listener's shutdown ends
 // under a pass in flight or a wait (store.StartRoleClaimReaper).
+// An answer ready when ctx ends wins over ctx's error.
 func Bounded[T any](ctx context.Context, conn *nats.Conn, call func() (T, error)) (value T, answered bool, err error) {
 	if ctx.Done() == nil {
 		value, err = call()
@@ -871,7 +874,13 @@ func Bounded[T any](ctx context.Context, conn *nats.Conn, call func() (T, error)
 	case got := <-answers:
 		return got.value, true, got.err
 	case <-ctx.Done():
-		return value, false, ctx.Err()
+		// The first select can choose ctx.Done even when the answer is ready.
+		select {
+		case got := <-answers:
+			return got.value, true, got.err
+		default:
+			return value, false, ctx.Err()
+		}
 	}
 }
 
