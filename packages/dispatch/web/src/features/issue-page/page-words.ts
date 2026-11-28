@@ -1217,11 +1217,12 @@ export const BLOCK_ATTRIBUTE_LABELS = joinWords("BLOCK_ATTRIBUTE_LABELS", {
   /** Why the block cannot be answered as written; "invalid" names a verdict, not the reason. */
   invalid: "problem",
   kind: "kind",
+  merges: "merges",
   /** Whether the reader may choose more than one option. */
   multiple: "more than one answer",
   needs: "needs",
   negative_control: "negative control",
-  /** The one block a plan task stands directly under (`parent`, read from this release). */
+  /** The one block a plan task stands directly under. */
   parent: "stands under",
   program: "program",
   run: "run",

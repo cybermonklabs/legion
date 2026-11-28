@@ -34,11 +34,11 @@ function raisedByOne(schema: BlockSchema): BlockSchema {
 
 // The page presents the manifest it was built with: its version V, and R, the highest `since`
 // among the elements it may create (`creatable_since` V or less), as Go's `pmdoc.SchemaCreatable`
-// computes it. The manifest stages the task block's `parent`: it reads it from its version and
-// creates it only from the next. So it leaves R where the same manifest without it has it, below
-// V, and it counts toward R in the manifest at the next version. The numbers come from the
-// manifest, never from a literal here.
-test("the compiled manifest is the page's own, and it reads plan_task.parent without creating it", () => {
+// computes it. The manifest creates the task block's `parent` and stages `merges`: it reads
+// `merges` from its version and creates it only from the next. So `merges` leaves R where the
+// same manifest without it has it, below V, and it counts toward R in the manifest at the next
+// version. The numbers come from the manifest, never from a literal here.
+test("the compiled manifest creates plan_task.parent and reads plan_task.merges without creating it", () => {
   expect(compiledBlockSchema.nodes?.map(({ name }) => name)).toContain("paragraph");
   expect(compiledBlockSchema.types.map(({ name }) => name)).toEqual([
     "callout",
@@ -53,7 +53,13 @@ test("the compiled manifest is the page's own, and it reads plan_task.parent wit
   if (task === undefined || parent === undefined) {
     throw new Error("the compiled manifest declares the plan_task block's parent");
   }
-  expect(parent).toMatchObject({ creatable_since: version + 1, kind: "block[]", since: version });
+  expect(parent.creatable_since).toBeLessThanOrEqual(version);
+  expect(task.attributes.merges).toMatchObject({
+    choices: ["true", "false"],
+    creatable_since: version + 1,
+    kind: "enum",
+    since: version,
+  });
   const withoutIt = (schema: BlockSchema): BlockSchema => ({
     ...schema,
     types: schema.types.map((type) =>
@@ -61,7 +67,7 @@ test("the compiled manifest is the page's own, and it reads plan_task.parent wit
         ? {
             ...type,
             attributes: Object.fromEntries(
-              Object.entries(type.attributes).filter(([name]) => name !== "parent")
+              Object.entries(type.attributes).filter(([name]) => name !== "merges")
             ),
           }
         : type

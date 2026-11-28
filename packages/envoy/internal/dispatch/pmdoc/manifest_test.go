@@ -269,11 +269,12 @@ func manifestAsOf(t *testing.T, version int) []byte {
 // (ErrUnknownElement), which the document service answers 409 DOC_NEWER_CONTENT for rather than
 // repairing or rebuilding the document. The name says "this version" from when version 3 was the
 // manifest's; the Verification document's check names the row, so it keeps its name, and the
-// elements versions 4, 5, 6 and 7 add each have a row of their own
+// elements versions 4, 5, 6, 7 and 11 add each have a row of their own
 // (TestTheAttributeVersionFourAddsIsUnknownToABuildAtVersionThree,
 // TestTheAttributeVersionFiveAddsIsUnknownToABuildAtVersionFour,
 // TestTheCheckMarksAreReadAtNAndWrittenFromNPlusOne,
-// TestTheTaskParentIsReadAtNAndWrittenFromNPlusOne).
+// TestTheTaskParentIsReadAtNAndWrittenFromNPlusOne,
+// TestTheAttributeMergesIsUnknownToABuildOneVersionBack).
 func TestTheTypedBlocksThisVersionAddsAreUnknownToABuildAtTheVersionBefore(t *testing.T) {
 	const adds = 3
 	added := []string{"requirement", "plan_task", "check"}
@@ -522,6 +523,68 @@ func TestTheTaskParentIsReadAtNAndWrittenFromNPlusOne(t *testing.T) {
 	}
 	if err := stored.Validate(); !errors.Is(err, ErrUnknownElement) {
 		t.Errorf("a build at version %d reading a stored plan task carrying parent = %v, want ErrUnknownElement", before, err)
+	}
+}
+
+// Version 11 reads plan_task.merges without creating it. Version 10 can read and write plan
+// tasks, but it cannot read or write one that holds merges.
+func TestTheAttributeMergesIsUnknownToABuildOneVersionBack(t *testing.T) {
+	// Not parallel: it installs the process-wide manifest at two versions.
+	const reads, creates = 11, 12
+	attribute := Element{Kind: AttributeElement, Block: "plan_task", Name: "merges"}
+	if versions, declared := attribute.Versions(); !declared || versions != (BlockElementVersions{Since: reads, CreatableSince: creates}) {
+		t.Fatalf("attribute merges of plan_task = %+v, %t; want since %d and creatable_since %d", versions, declared, reads, creates)
+	}
+	restore, err := UseManifestForTest(manifestAsOf(t, reads))
+	if err != nil {
+		t.Fatalf("install the manifest as of version %d: %v", reads, err)
+	}
+	t.Cleanup(restore)
+
+	const withoutMerges = ":::plan_task{#a steps=\"implementer\"}\nDo it.\n:::\n"
+	markdown := func(value string) string {
+		return ":::plan_task{#a merges=\"" + value + "\" steps=\"implementer\"}\nDo it.\n:::\n"
+	}
+	plain, err := Parse(withoutMerges)
+	if err != nil {
+		t.Fatalf("read a plan task without merges: %v", err)
+	}
+	for _, value := range []string{"true", "false"} {
+		written := markdown(value)
+		stored, err := Parse(written)
+		if err != nil {
+			t.Fatalf("version %d reading a stored plan task carrying merges=%q: %v", reads, value, err)
+		}
+		refusal := `this Dispatch build reads attribute "merges" of typed block "plan_task" but cannot write it yet`
+		if _, err := ParseForWrite(written, plain); !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), refusal) {
+			t.Errorf("adding merges=%q to a document without it = %v, want ErrSchema saying %q", value, err, refusal)
+		}
+		if _, err := ParseForWrite(strings.Replace(written, "Do it.", "Do it again.", 1), stored); err != nil {
+			t.Errorf("editing a document that already holds merges=%q: %v", value, err)
+		}
+	}
+	if _, err := ParseForWrite(markdown("maybe"), nil); !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), "must be one of true, false") {
+		t.Errorf("writing merges=\"maybe\" = %v, want ErrSchema naming the choices true and false", err)
+	}
+	restore()
+
+	const before = reads - 1
+	restoreOlder, err := UseManifestForTest(manifestAsOf(t, before))
+	if err != nil {
+		t.Fatalf("install the manifest as of version %d: %v", before, err)
+	}
+	t.Cleanup(restoreOlder)
+	if _, err := Parse(withoutMerges); err != nil {
+		t.Errorf("version %d reading a plan task without merges: %v", before, err)
+	}
+	if _, err := ParseForWrite(withoutMerges, nil); err != nil {
+		t.Errorf("version %d writing a plan task without merges: %v", before, err)
+	}
+	if _, err := Parse(markdown("true")); !errors.Is(err, ErrUnknownElement) || !strings.Contains(err.Error(), "merges") {
+		t.Errorf("version %d reading a stored plan task carrying merges = %v, want ErrUnknownElement naming merges", before, err)
+	}
+	if _, err := ParseForWrite(markdown("true"), nil); !errors.Is(err, ErrUnknownElement) || !strings.Contains(err.Error(), "merges") {
+		t.Errorf("version %d writing a plan task carrying merges = %v, want ErrUnknownElement naming merges", before, err)
 	}
 }
 

@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+    Dispatch reads `merges="true"` and `merges="false"` on plan tasks from block schema version 11.
+    It can add `merges` to a document from version 12. This release can also add `parent` to plan
+    tasks, so a task can say which block it stands under.
+time: 2026-11-28T20:10:45Z
+custom:
+    Issue: INFRA-4116
