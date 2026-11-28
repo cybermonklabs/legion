@@ -32,6 +32,31 @@ func versionBlocksFixture(t *testing.T, name string) []byte {
 	return body
 }
 
+// fixtureAttribute is each block of body, a version read with its blocks, that carries the
+// attribute name, by its id, as the attribute's kind and value joined by a space: the shape the
+// contract names, read from the fixture itself before any client reads it.
+func fixtureAttribute(t *testing.T, body []byte, name string) map[string]string {
+	t.Helper()
+	var served struct {
+		Blocks []struct {
+			ID         string `json:"id"`
+			Attributes []struct{ Name, Value, Kind string }
+		} `json:"blocks"`
+	}
+	if err := json.Unmarshal(body, &served); err != nil {
+		t.Fatalf("decode the fixture: %v", err)
+	}
+	found := map[string]string{}
+	for _, block := range served.Blocks {
+		for _, attribute := range block.Attributes {
+			if attribute.Name == name {
+				found[block.ID] = attribute.Kind + " " + attribute.Value
+			}
+		}
+	}
+	return found
+}
+
 func servingVersion(t *testing.T, status int, body []byte) *httptest.Server {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -60,23 +85,7 @@ func TestPlanDocumentReadsTheParentOfATaskBlock(t *testing.T) {
 	body := versionBlocksFixture(t, "plan-with-parent.json")
 	const parent = "dispatch://ACME-1/artifact/plan-md#b-default"
 	// The fixture is the shape the contract names: `parent` among the attributes, of kind block[].
-	var served struct {
-		Blocks []struct {
-			ID         string `json:"id"`
-			Attributes []struct{ Name, Value, Kind string }
-		} `json:"blocks"`
-	}
-	if err := json.Unmarshal(body, &served); err != nil {
-		t.Fatalf("decode the fixture: %v", err)
-	}
-	kinds := map[string]string{}
-	for _, block := range served.Blocks {
-		for _, attribute := range block.Attributes {
-			if attribute.Name == "parent" {
-				kinds[block.ID] = attribute.Kind + " " + attribute.Value
-			}
-		}
-	}
+	kinds := fixtureAttribute(t, body, "parent")
 	if want := map[string]string{"t1": "block[] " + parent, "t2": "block[] " + parent, "t3": "block[] " + parent}; !reflect.DeepEqual(kinds, want) {
 		t.Fatalf("the fixture's parent attributes = %v, want %v", kinds, want)
 	}
@@ -113,23 +122,7 @@ func TestPlanDocumentReadsTheParentOfATaskBlock(t *testing.T) {
 func TestPlanDocumentReadsTheOwnerOfATaskBlock(t *testing.T) {
 	body := versionBlocksFixture(t, "plan-with-owner.json")
 	// The fixture is the shape the contract names: `owner` among f's attributes, of kind string.
-	var served struct {
-		Blocks []struct {
-			ID         string `json:"id"`
-			Attributes []struct{ Name, Value, Kind string }
-		} `json:"blocks"`
-	}
-	if err := json.Unmarshal(body, &served); err != nil {
-		t.Fatalf("decode the fixture: %v", err)
-	}
-	owners := map[string]string{}
-	for _, block := range served.Blocks {
-		for _, attribute := range block.Attributes {
-			if attribute.Name == "owner" {
-				owners[block.ID] = attribute.Kind + " " + attribute.Value
-			}
-		}
-	}
+	owners := fixtureAttribute(t, body, "owner")
 	if want := map[string]string{"f": "string architect"}; !reflect.DeepEqual(owners, want) {
 		t.Fatalf("the fixture's owner attributes = %v, want %v", owners, want)
 	}
@@ -140,7 +133,8 @@ func TestPlanDocumentReadsTheOwnerOfATaskBlock(t *testing.T) {
 	}
 	blocks := make([]plan.Block, len(document.Blocks))
 	for i, block := range document.Blocks {
-		blocks[i] = plan.Block{ID: block.ID, Type: block.Type, Attributes: block.Attributes, Text: block.Text}
+		// A conversion, so the build fails once the two types' fields differ.
+		blocks[i] = plan.Block(block)
 	}
 	read, err := plan.FromBlocks("plan-1", DocumentRef(document.IssueKey, false, "plan-md"), document.Version, blocks)
 	if err != nil {

@@ -222,9 +222,21 @@ func assertPlanTask(t *testing.T, answer versionBlocksAnswer, id, steps, body st
 // TestAVersionsBlocksCarryTheParentOfATaskBlock and TestAVersionsBlocksCarryTheOwnerOfATaskBlock
 // commit, which -update (updateFixtures) rewrites: a version read that lists each task block's
 // parent, an older build's refusal of it, and a version read that lists a task block's owner beside
-// the parents of its parts. The daemon's Dispatch client reads them
-// (packages/daemon/internal/dispatch/client_plan_test.go).
+// the parents of its parts. The daemon's tests read them through its real Dispatch client
+// (packages/daemon/internal/dispatch/client_plan_test.go, and servedVersion in
+// packages/daemon/internal/api/plan_test.go).
 var versionBlocksFixtures = filepath.Join("..", "..", "..", "..", "contracts", "fixtures", "dispatch-version-blocks")
+
+// manifestAsOf is the embedded manifest as the build at version reads it
+// (pmdoc.ManifestAsOfForTest), failing t where it cannot be built.
+func manifestAsOf(t *testing.T, version int) []byte {
+	t.Helper()
+	manifest, err := pmdoc.ManifestAsOfForTest(version)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return manifest
+}
 
 // A plan's task blocks stand under their task by parent, which one release reads and the next one
 // creates. N is the version that first reads parent, read off the manifest, and each build here is
@@ -253,16 +265,8 @@ func TestAVersionsBlocksCarryTheParentOfATaskBlock(t *testing.T) {
 		t.Fatalf("plan_task.parent = %+v, %t; want it declared, created one version after it is read", versions, declared)
 	}
 	n := versions.Since
-	asOf := func(version int) []byte {
-		t.Helper()
-		manifest, err := pmdoc.ManifestAsOfForTest(version)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return manifest
-	}
 
-	restoreNewer, err := pmdoc.UseManifestForTest(asOf(n + 1))
+	restoreNewer, err := pmdoc.UseManifestForTest(manifestAsOf(t, n+1))
 	if err != nil {
 		t.Fatalf("install the manifest of the build at version %d: %v", n+1, err)
 	}
@@ -283,7 +287,7 @@ func TestAVersionsBlocksCarryTheParentOfATaskBlock(t *testing.T) {
 	stopNewer()
 	restoreNewer()
 
-	restoreCurrent, err := pmdoc.UseManifestForTest(asOf(n))
+	restoreCurrent, err := pmdoc.UseManifestForTest(manifestAsOf(t, n))
 	if err != nil {
 		t.Fatalf("install the manifest of the build at version %d: %v", n, err)
 	}
@@ -300,11 +304,11 @@ func TestAVersionsBlocksCarryTheParentOfATaskBlock(t *testing.T) {
 
 	const notesText = ":::plan_task{#n1}\nNote it.\n:::\n"
 	notes := createIssueDocument(t, current, issue.Key, "notes.md", notesText)
-	owner := "/api/v1/issues/" + issue.Key + "/artifacts"
-	refused := dispatchRequest(t, current, http.MethodPost, owner, map[string]any{
+	artifacts := "/api/v1/issues/" + issue.Key + "/artifacts"
+	refused := dispatchRequest(t, current, http.MethodPost, artifacts, map[string]any{
 		"name":         "notes.md",
 		"content":      notesText + "\n:::plan_task{#n2 parent=\"dispatch://ACME-1/artifact/notes-md#b-n1\"}\nUnder it.\n:::\n",
-		"precondition": uploadBaseNamed(t, current, owner, "notes.md"),
+		"precondition": uploadBaseNamed(t, current, artifacts, "notes.md"),
 	}, "alice")
 	expectRefusal(t, "this build putting parent into a plan that holds none", refused, http.StatusBadRequest, "INVALID_MARKDOWN",
 		`this Dispatch build reads attribute "parent" of typed block "plan_task" but cannot write it yet`)
@@ -314,7 +318,7 @@ func TestAVersionsBlocksCarryTheParentOfATaskBlock(t *testing.T) {
 	stopCurrent()
 	restoreCurrent()
 
-	restoreOlder, err := pmdoc.UseManifestForTest(asOf(n - 1))
+	restoreOlder, err := pmdoc.UseManifestForTest(manifestAsOf(t, n-1))
 	if err != nil {
 		t.Fatalf("install the manifest of the build at version %d: %v", n-1, err)
 	}
@@ -323,13 +327,7 @@ func TestAVersionsBlocksCarryTheParentOfATaskBlock(t *testing.T) {
 	newerContent := dispatchRequest(t, older, http.MethodGet, "/api/v1/artifacts/"+plan.ID+"/versions/1?blocks=true", nil, "alice")
 	expectRefusal(t, "a build of the release before reading version 1 of the plan", newerContent, http.StatusConflict, "DOC_NEWER_CONTENT", "parent")
 
-	requireVersionBlocksFixture(t, "plan-with-parent.json", read.Body.Bytes(), func(fixture, answer []byte) bool {
-		var held, served versionBlocksAnswer
-		if json.Unmarshal(fixture, &held) != nil || json.Unmarshal(answer, &served) != nil || held.Blocks == nil || served.Blocks == nil {
-			return false
-		}
-		return held.Markdown == served.Markdown && reflect.DeepEqual(blocksBesideTheirTokens(*held.Blocks), blocksBesideTheirTokens(*served.Blocks))
-	})
+	requireVersionBlocksFixture(t, "plan-with-parent.json", read.Body.Bytes(), sameVersionRead)
 	requireVersionBlocksFixture(t, "older-build-newer-content.json", newerContent.Body.Bytes(), func(fixture, answer []byte) bool {
 		var held, served any
 		return json.Unmarshal(fixture, &held) == nil && json.Unmarshal(answer, &served) == nil && reflect.DeepEqual(held, served)
@@ -364,37 +362,22 @@ func TestAVersionsBlocksCarryTheOwnerOfATaskBlock(t *testing.T) {
 		t.Fatalf("plan_task.owner = %+v, %t; want it declared, created one version after it is read", versions, declared)
 	}
 	n := versions.Since
-	asOf := func(version int) []byte {
-		t.Helper()
-		manifest, err := pmdoc.ManifestAsOfForTest(version)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return manifest
-	}
 
-	restoreNewer, err := pmdoc.UseManifestForTest(asOf(n + 1))
+	restoreNewer, err := pmdoc.UseManifestForTest(manifestAsOf(t, n+1))
 	if err != nil {
 		t.Fatalf("install the manifest of the build at version %d: %v", n+1, err)
 	}
 	t.Cleanup(restoreNewer)
 	newer, stopNewer := versionBlocksProcess(t, database)
-	if created := dispatchRequest(t, newer, http.MethodPost, "/api/v1/projects", map[string]string{"key": "ACME", "name": "Acme"}, "alice"); created.Code != http.StatusCreated {
-		t.Fatalf("create project ACME: status=%d body=%s", created.Code, created.Body.String())
+	issue := createPlainIssue(t, newer, "ACME")
+	if issue != "ACME-1" {
+		t.Fatalf("the issue is %s, want ACME-1, which the plan's parents name", issue)
 	}
-	filed := dispatchRequest(t, newer, http.MethodPost, "/api/v1/issues", map[string]string{"project": "ACME", "title": "A task with a sub-owner"}, "alice")
-	if filed.Code != http.StatusCreated {
-		t.Fatalf("create the issue: status=%d body=%s", filed.Code, filed.Body.String())
-	}
-	issue := decodeBody[model.Issue](t, filed)
-	if issue.Key != "ACME-1" {
-		t.Fatalf("the issue is %s, want ACME-1, which the plan's parents name", issue.Key)
-	}
-	plan := createIssueDocument(t, newer, issue.Key, "plan.md", planText)
+	plan := createIssueDocument(t, newer, issue, "plan.md", planText)
 	stopNewer()
 	restoreNewer()
 
-	restoreCurrent, err := pmdoc.UseManifestForTest(asOf(n))
+	restoreCurrent, err := pmdoc.UseManifestForTest(manifestAsOf(t, n))
 	if err != nil {
 		t.Fatalf("install the manifest of the build at version %d: %v", n, err)
 	}
@@ -407,15 +390,15 @@ func TestAVersionsBlocksCarryTheOwnerOfATaskBlock(t *testing.T) {
 	first := decodeBody[versionBlocksAnswer](t, read)
 	requireTaskAttribute(t, "version 1, read by this build", first, "owner", pmdoc.BlockAttributeString, owners)
 	requireTaskAttribute(t, "version 1, read by this build", first, "parent", pmdoc.BlockAttributeBlockList, parents)
-	uploadIssueDocument(t, current, issue.Key, "plan.md", planText+"\n:::plan_task{#g owner=\"implementer\"}\nShip it.\n:::\n")
+	uploadIssueDocument(t, current, issue, "plan.md", planText+"\n:::plan_task{#g owner=\"implementer\"}\nShip it.\n:::\n")
 	owners["g"], parents["g"] = "implementer", ""
 	second := readVersionBlocks(t, current, "/api/v1/artifacts/"+plan.ID+"/versions/2?blocks=true")
 	requireTaskAttribute(t, "version 2, which this build wrote beside them", second, "owner", pmdoc.BlockAttributeString, owners)
 	requireTaskAttribute(t, "version 2, which this build wrote beside them", second, "parent", pmdoc.BlockAttributeBlockList, parents)
 
 	const notesText = ":::plan_task{#n1}\nNote it.\n:::\n"
-	notes := createIssueDocument(t, current, issue.Key, "notes.md", notesText)
-	artifacts := "/api/v1/issues/" + issue.Key + "/artifacts"
+	notes := createIssueDocument(t, current, issue, "notes.md", notesText)
+	artifacts := "/api/v1/issues/" + issue + "/artifacts"
 	refused := dispatchRequest(t, current, http.MethodPost, artifacts, map[string]any{
 		"name":         "notes.md",
 		"content":      ":::plan_task{#n1 owner=\"architect\"}\nNote it.\n:::\n",
@@ -429,7 +412,7 @@ func TestAVersionsBlocksCarryTheOwnerOfATaskBlock(t *testing.T) {
 	stopCurrent()
 	restoreCurrent()
 
-	restoreOlder, err := pmdoc.UseManifestForTest(asOf(n - 1))
+	restoreOlder, err := pmdoc.UseManifestForTest(manifestAsOf(t, n-1))
 	if err != nil {
 		t.Fatalf("install the manifest of the build at version %d: %v", n-1, err)
 	}
@@ -438,13 +421,7 @@ func TestAVersionsBlocksCarryTheOwnerOfATaskBlock(t *testing.T) {
 	newerContent := dispatchRequest(t, older, http.MethodGet, "/api/v1/artifacts/"+plan.ID+"/versions/1?blocks=true", nil, "alice")
 	expectRefusal(t, "a build of the release before reading version 1 of the plan", newerContent, http.StatusConflict, "DOC_NEWER_CONTENT", "owner")
 
-	requireVersionBlocksFixture(t, "plan-with-owner.json", read.Body.Bytes(), func(fixture, answer []byte) bool {
-		var held, served versionBlocksAnswer
-		if json.Unmarshal(fixture, &held) != nil || json.Unmarshal(answer, &served) != nil || held.Blocks == nil || served.Blocks == nil {
-			return false
-		}
-		return held.Markdown == served.Markdown && reflect.DeepEqual(blocksBesideTheirTokens(*held.Blocks), blocksBesideTheirTokens(*served.Blocks))
-	})
+	requireVersionBlocksFixture(t, "plan-with-owner.json", read.Body.Bytes(), sameVersionRead)
 }
 
 // versionBlocksProcess is one Dispatch process on database, with a document service of its own,
@@ -518,14 +495,26 @@ func blocksBesideTheirTokens(blocks []model.ArtifactBlock) []model.ArtifactBlock
 	return stripped
 }
 
+// sameVersionRead is whether fixture and answer, each a version read with its blocks, are the
+// same answer: the same markdown and the same blocks beside their tokens.
+func sameVersionRead(fixture, answer []byte) bool {
+	var held, served versionBlocksAnswer
+	if json.Unmarshal(fixture, &held) != nil || json.Unmarshal(answer, &served) != nil || held.Blocks == nil || served.Blocks == nil {
+		return false
+	}
+	return held.Markdown == served.Markdown && reflect.DeepEqual(blocksBesideTheirTokens(*held.Blocks), blocksBesideTheirTokens(*served.Blocks))
+}
+
 // requireVersionBlocksFixture writes answer to the fixture name under -update (updateFixtures),
-// indented, and otherwise requires the committed fixture and answer to be the same answer by same.
+// indented and ending in one line feed, and otherwise requires the committed fixture and answer
+// to be the same answer by same. The answer's own trailing white space, the line feed a JSON
+// encoder ends a body with, is dropped before the indent, which would keep it.
 func requireVersionBlocksFixture(t *testing.T, name string, answer []byte, same func(fixture, answer []byte) bool) {
 	t.Helper()
 	path := filepath.Join(versionBlocksFixtures, name)
 	if *updateFixtures {
 		var indented bytes.Buffer
-		if err := json.Indent(&indented, answer, "", "  "); err != nil {
+		if err := json.Indent(&indented, bytes.TrimSpace(answer), "", "  "); err != nil {
 			t.Fatalf("indent the answer for %s: %v", name, err)
 		}
 		indented.WriteByte('\n')
