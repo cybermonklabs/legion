@@ -198,23 +198,27 @@ func TestTheWriteRoutesAnswerABusThatStoppedAnsweringInsideTheBudget(t *testing.
 func TestAClaimWhoseRoleStoreStopsAnsweringIsAnsweredInsideTheBudget(t *testing.T) {
 	t.Parallel()
 	const (
-		claimant = "ses_role_store_claimant"
-		path     = "/v1/roles/set"
+		claimant     = "ses_role_store_claimant"
+		path         = "/v1/roles/set"
+		callerBudget = 500 * time.Millisecond
 	)
 	for _, freeze := range []struct {
 		name, trigger, body string
-		onClock             bool
+		soft                bool
+		waitForRollback     bool
 	}{
-		{"the claim's read", "role-store-read", `{"session_id":"` + claimant + `","role":"role-store-read"}`, false},
-		{"a soft claim's read", "role-store-soft", `{"session_id":"` + claimant + `","role":"role-store-soft","soft":true}`, true},
-		{"the claim's write", "PUB $KV." + bus.RoleClaimBucket + ".role-store-write", `{"session_id":"` + claimant + `","role":"role-store-write"}`, false},
+		{"the claim's read", "role-store-read", `{"session_id":"` + claimant + `","role":"role-store-read"}`, false, false},
+		{"a soft claim's read", "role-store-soft", `{"session_id":"` + claimant + `","role":"role-store-soft","soft":true}`, true, false},
+		{"the claim's write", "PUB $KV." + bus.RoleClaimBucket + ".role-store-write", `{"session_id":"` + claimant + `","role":"role-store-write"}`, false, true},
 	} {
 		t.Run(freeze.name, func(t *testing.T) {
 			t.Parallel()
-			var clk clock.Clock = clock.Real()
 			fake := clocktest.New(time.Unix(0, 0))
-			if freeze.onClock {
-				clk = fake
+			var clk clock.Clock = fake
+			if freeze.waitForRollback {
+				// The rollback ignores caller cancellation and waits on the reported wall-clock
+				// deadline with the bus still silent (INFRA-6348).
+				clk = clock.Real()
 			}
 			rig := newWriteRouteRig(t, clk)
 			rig.register(t, claimant)
@@ -223,22 +227,24 @@ func TestAClaimWhoseRoleStoreStopsAnsweringIsAnsweredInsideTheBudget(t *testing.
 			}
 			rig.relay.arm(freeze.trigger, 1)
 			const route = "POST " + path
-			if freeze.onClock {
+			if freeze.soft {
 				deadline := fake.Now().Add(sendRequestBudget)
 				answered := rig.answer(t, http.MethodPost, path, freeze.body)
 				expireFrozenRoute(t, fake, rig.relay, route, deadline)
 				wantWriteBusUnanswered(t, route, testwait.Receive(t, "the soft claim to refuse the unanswered role read at its budget", answered))
 				return
 			}
-			// The store's tries and detached rollback use real deadlines (INFRA-6348).
-			// Shorten the caller's attempt as an input to the route, not the test's wait.
 			request := httptest.NewRequest(http.MethodPost, path, strings.NewReader(freeze.body))
 			answered := routeAnswer(t, func(w http.ResponseWriter, r *http.Request) {
-				ctx, cancel := context.WithTimeout(r.Context(), 500*time.Millisecond)
+				ctx, cancel := clock.WithShownTimeout(clk, r.Context(), callerBudget)
 				defer cancel()
 				rig.mux.ServeHTTP(w, r.WithContext(ctx))
 			}, request)
 			testwait.Receive(t, "the relay to swallow "+freeze.name, rig.relay.swallowed)
+			if !freeze.waitForRollback {
+				// The swallowed read is in flight. Expiring the caller also ends the store's tries.
+				fake.Advance(callerBudget)
+			}
 			recorder := testwait.Receive(t, "the hard claim to refuse the unanswered role store", answered)
 			wantWriteBusUnanswered(t, route, recorder)
 		})
