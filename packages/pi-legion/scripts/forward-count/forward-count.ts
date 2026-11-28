@@ -945,7 +945,9 @@ export function resolveReturn(
 
 /**
  * Each reading of reader 2 that breaks the rule: reader 2 reads each return that reader 1's
- * reading leaves out of the count, and no other.
+ * reading leaves out of the count, and no other. Reader 1's reading counts a return only where it
+ * resolves the return alone (resolveReturn), so a return whose reason was not read, or that the
+ * record leaves unexplained, is counted by no reading, and a reading of reader 2 there breaks no rule.
  */
 export function readerTwoFaults(returns: ReturnLine[], readings: Reading[]): string[] {
   const faults: string[] = [];
@@ -954,7 +956,7 @@ export function readerTwoFaults(returns: ReturnLine[], readings: Reading[]): str
     const one = mine.find((reading) => reading.reader === "1");
     const two = mine.find((reading) => reading.reader === "2");
     if (one === undefined || two === undefined) continue;
-    if (classWith(ret, one) === "against-R23") {
+    if (resolveReturn(ret, [one]).class === "against-R23") {
       faults.push(
         `reader 2 read ${ret.id}, which reader 1's reading counts against R23: reader 2 reads each return that reader 1 leaves out of the count, and no other`
       );

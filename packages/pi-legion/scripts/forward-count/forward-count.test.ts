@@ -1164,6 +1164,16 @@ describe("the readers", () => {
       `reader 2 read ${counted.id}, which reader 1's reading counts against R23: reader 2 reads each return that reader 1 leaves out of the count, and no other`,
     ]);
   });
+
+  test("a reading of reader 2 on a return whose reason was not read breaks no rule, and the return is pending", () => {
+    const unread = returnOf(made({ reason: null, reasonRead: false }), {
+      id: "ACME-9/default/merge/1",
+      issue: "ACME-9",
+    });
+    const readings: Reading[] = [ownAlone(unread.id), { ...ownAlone(unread.id), reader: "2" }];
+    expect(readerTwoFaults([unread], readings)).toEqual([]);
+    expect(resolveReturn(unread, readings).class).toBe("pending");
+  });
 });
 
 /** One resolved return, as `summaryOf` takes it. */
