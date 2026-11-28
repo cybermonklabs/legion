@@ -2384,23 +2384,23 @@ func (r *lookIDLive) rootMergesAgain() {
 	// The workflow writes both lines once the transaction that closes the old check and opens the
 	// new one has committed (workflow's logOnCommit), after the write replacedBy read, and the
 	// close's line first (markCheckClosed, which openCheck calls before it logs the open): the read
-	// waits for the open's line, up to the bound, and reads the close's line with it.
+	// waits for the open's line, up to the bound, and reads the close's line after it.
 	closedAt, openedAt := -1, -1
 	testwait.Holds(lookIDWait, 50*time.Millisecond, func() bool {
+		openedAt = f.loggedIndex(mark, func(kept loggedRecord) bool {
+			return kept.Message == "workflow: production check opened" && kept.Attrs["issue"] == f.key && kept.Attrs["mergeCommit"] == merge
+		})
 		closedAt = f.loggedIndex(mark, func(kept loggedRecord) bool {
 			return kept.Message == "workflow: production check closed" && kept.Attrs["issue"] == f.key &&
 				kept.Attrs["outcome"] == string(record.CheckNotRun) && kept.Attrs["replacedBy"] == merge
 		})
-		openedAt = f.loggedIndex(mark, func(kept loggedRecord) bool {
-			return kept.Message == "workflow: production check opened" && kept.Attrs["issue"] == f.key && kept.Attrs["mergeCommit"] == merge
-		})
 		return openedAt >= 0
 	})
 	switch {
-	case closedAt < 0:
-		r.fails("close-line", "the daemon's log has no line `workflow: production check closed` of the old check of %s with the outcome not_run and the merge commit of the new merge (replacedBy %s)", f.key, merge)
 	case openedAt < 0:
 		r.fails("close-line", "the daemon's log has no line `workflow: production check opened` of the new check of %s with the merge commit %s within %s", f.key, merge, lookIDWait)
+	case closedAt < 0:
+		r.fails("close-line", "the daemon's log has no line `workflow: production check closed` of the old check of %s with the outcome not_run and the merge commit of the new merge (replacedBy %s)", f.key, merge)
 	case openedAt < closedAt:
 		r.fails("close-line", "the daemon's log has the old check's close at its record %d and the new check's open at its record %d, want the close first", closedAt, openedAt)
 	}
@@ -2456,8 +2456,7 @@ func (r *lookIDLive) parked(f *lookIDFixture, who, twin string) {
 	// The status the issue's new run writes over the person's todo is queued in a fact's
 	// transaction (admission's re-admission of a root, or its promotion of a child), and the
 	// board lane writes it to Dispatch after that transaction, on a goroutine of its own. So the
-	// count the move is held to is read once the outbox holds no status write of the issue, and
-	// the part fails at the bound.
+	// count the move is held to is read once the outbox holds no status write of the issue.
 	if !testwait.Holds(lookIDWait, 100*time.Millisecond, func() bool {
 		var queued bool
 		if err := f.st.Pool().QueryRow(context.Background(), `select exists (select 1 from outbox where issue = $1 and kind = $2)`,
@@ -2466,7 +2465,7 @@ func (r *lookIDLive) parked(f *lookIDFixture, who, twin string) {
 		}
 		return !queued
 	}) {
-		r.fails(who+" status", "a Dispatch status write of %s still stands in the outbox after %s; want the board lane to have sent the status write that the issue's new run queued, before the move", f.key, lookIDWait)
+		r.fails(who+" status-queued", "a Dispatch status write of %s still stands in the outbox after %s; want the board lane to have sent the status write that the issue's new run queued, before the move", f.key, lookIDWait)
 	}
 	writes := f.statusWrites(f.key)
 	movedAt := time.Now()
@@ -3559,8 +3558,10 @@ func (r *lookIDLive) upgradeOlderStart(who string, due time.Duration) {
 	stopped, launched := r.bootOver(f, tester, lookIDSeed{task: older, look: 1}, func() {
 		row = f.olderStart(check, older, due)
 		// The outbox logs that the older row finishes before it deletes the row, so a read made at
-		// the log line can find the row still in the outbox. A delete of this row that takes a
-		// second, as a slow commit can, makes that order hold in every run of that half.
+		// the log line can find the row still in the outbox. In this half, where the older row runs
+		// after the boot's row (due > 0), a delete of the row that takes a second, as a slow commit
+		// can, makes that read find the row in every run, so olderStartRanInOrder waits for it to
+		// leave.
 		if due <= 0 {
 			return
 		}

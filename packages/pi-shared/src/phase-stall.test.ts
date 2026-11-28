@@ -253,7 +253,6 @@ test("the reminder text says what to do when handoff_complete is refused HANDOFF
   for (const work of ["the testing phase of LEGION-208", "the production check of LEGION-208"]) {
     const reminder = owedReminder(work);
     const sentences = reminder.split(/(?<=\.) /);
-    expect(reminder).not.toContain("current look itself");
     expect(reminder.startsWith(`Your turn ended with ${work} still owed`)).toBe(true);
     expect(reminder).toContain(waiting);
     expect(reminder).toContain("This reminder repeats at the end of every turn");
@@ -288,9 +287,9 @@ test("the reminder text says what to do when handoff_complete is refused HANDOFF
     expect(lookNotOpen).toHaveLength(1);
     for (const step of [
       "the `look_id` you gave is not the id of the current look",
-      "report again with `check_opened_at` and `look_id` from your newest task of that check",
-      "if you hold no newer task, do nothing more for that report",
-      "since the daemon sends you any next task of the check itself",
+      "if you hold a task of that check's current look, which the answer names, whose `look_id` is not the one you gave",
+      "report again with `check_opened_at` and `look_id` from your newest such task",
+      "otherwise do nothing more for that report, since the daemon sends you any next task of the check itself",
     ]) {
       expect(lookNotOpen[0]).toContain(step);
     }

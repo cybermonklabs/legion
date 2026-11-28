@@ -126,22 +126,18 @@ const TOOL_CALL_SHAPED = /<(?:[\w-]+:)?(?:function_calls\b|invoke\s+name\s*=|par
  * words. The first answer says that the issue has no open production check: no check is left to
  * report on. The second names an open check that opened at another time than the report's
  * `check_opened_at` (a check that a later merge opened, or a time no check opened at), and names
- * that check's current look. So a role that holds a task of that check reports again with
- * `check_opened_at` and `look_id` from its newest task of it, and a role that holds none does
- * nothing more for that report, since the daemon sends it any next task of the check itself. So
- * `CHECK_NOT_OPEN` has a sentence of its own that names both answers, apart from the sentence of
- * `HANDOFF_NOT_CURRENT_PHASE`.
+ * that check's current look. That check still takes a report made from a task of its own, which the
+ * daemon sends its checking role itself.
  *
  * A report is refused `CHECK_LOOK_NOT_OPEN` when the look id it gives is not the id of the check's
  * current look (`checkReport` and `namesCurrentLook`, `packages/daemon/internal/api/handoff.go`):
- * a later look replaced the look of that id, or the boot gave the look a new id and a new task,
- * while the check is still open. How the look ended is no cause: a report of a look whose bound
- * ended still counts until a later look replaces it (`checkReported`,
- * `packages/daemon/internal/workflow/check.go`). The refusal moves nothing, and its answer says
- * to send the report again with the look id from the task of the current look.
- * So the role reports again with `check_opened_at` and `look_id` from its newest task of that
- * check, and a role that holds no newer task does nothing more for that report, since the daemon
- * sends it any next task of the check itself.
+ * a later look replaced the look of that id, the boot gave the look a new id and a new task, or no
+ * look has that id, as with a mistyped id, while the check is still open. How the look ended is no
+ * cause: a report of a look whose bound ended still counts until a later look replaces it
+ * (`checkReported`, `packages/daemon/internal/workflow/check.go`).
+ * The refusal moves nothing, and its answer names the current look. A task of that look whose
+ * look id is the one the report gave is one the boot replaced, so only a task of that look with
+ * another id can make the report count.
  *
  * `HANDOFF_ALREADY_RECORDED` answers a completion or a report under a key the daemon has already
  * processed (`if result.Duplicate`, `packages/daemon/internal/api/handoff.go`). For a phase's
@@ -189,8 +185,9 @@ export function owedReminder(work: string): string {
     "newest task of that check, or, if you hold no task of that check, do nothing more for that " +
     "report, since the daemon sends you any next task of the check itself. If it refuses your " +
     "check report `CHECK_LOOK_NOT_OPEN`, the `look_id` you gave is not the id of the current " +
-    "look: report again with `check_opened_at` and `look_id` from your newest task of that " +
-    "check, or, if you hold no newer task, do nothing more for that report, since the daemon " +
+    "look: if you hold a task of that check's current look, which the answer names, whose " +
+    "`look_id` is not the one you gave, report again with `check_opened_at` and `look_id` from " +
+    "your newest such task, and otherwise do nothing more for that report, since the daemon " +
     "sends you any next task of the check itself. If it answers `HANDOFF_ALREADY_RECORDED` while " +
     "this reminder still comes, it " +
     "keeps the refusal of an earlier completion under that key and took none: read your record " +
