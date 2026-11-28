@@ -27,6 +27,23 @@ for arg in "$@"; do
   esac
 done
 refuse() { echo "ERROR: (gcloud.$1) PERMISSION_DENIED: $2" >&2; exit 1; }
+# plain VALUE...: whether each VALUE holds letters, digits and . _ : @ / - alone, which jq writes in
+# a JSON string as they are. A fixed answer of such values is printed by the shell, the bytes jq
+# would print, with no process; any other value is answered by jq.
+plain() {
+  local value
+  for value in "$@"; do
+    [[ "$value" != *[!abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._:@/-]* ]] || return 1
+  done
+}
+# describe_project PROJECT NUMBER: the project, as `gcloud projects describe` answers it.
+describe_project() {
+  if plain "$1" "$2"; then
+    printf '{\n  "projectId": "%s",\n  "projectNumber": "%s",\n  "name": "%s",\n  "lifecycleState": "ACTIVE",\n  "parent": {\n    "type": "organization",\n    "id": "100"\n  }\n}\n' "$1" "$2" "$1"
+  else
+    jq -n --arg p "$1" --arg n "$2" '{projectId: $p, projectNumber: $n, name: $p, lifecycleState: "ACTIVE", parent: {type: "organization", id: "100"}}'
+  fi
+}
 case "${words[*]}" in
   "iam roles describe "*)
     role="${words[3]}"
@@ -38,8 +55,7 @@ case "${words[*]}" in
     }
     ;;
   "projects describe $project")
-    jq -n --arg p "$project" --arg n "$number" \
-      '{projectId: $p, projectNumber: $n, name: $p, lifecycleState: "ACTIVE", parent: {type: "organization", id: "100"}}'
+    describe_project "$project" "$number"
     ;;
   "projects describe "*)
     # Another project the world holds a number for (numbers/<project>), or none: NOT_FOUND, as gcloud
@@ -47,14 +63,15 @@ case "${words[*]}" in
     other="${words[2]}"
     [ -e "$world/numbers/$other" ] ||
       { echo "ERROR: (gcloud.projects.describe) NOT_FOUND: Project $other not found or permission denied." >&2; exit 1; }
-    jq -n --arg p "$other" --arg n "$(<"$world/numbers/$other")" \
-      '{projectId: $p, projectNumber: $n, name: $p, lifecycleState: "ACTIVE", parent: {type: "organization", id: "100"}}'
+    describe_project "$other" "$(<"$world/numbers/$other")"
     ;;
   "projects get-ancestors "*)
     # A project's own ancestors when the world holds them (ancestors/<project>.json), else the
     # project under organization 100.
     if [ -e "$world/ancestors/${words[2]}.json" ]; then
       cat "$world/ancestors/${words[2]}.json"
+    elif plain "${words[2]}"; then
+      printf '[\n  {\n    "id": "%s",\n    "type": "project"\n  },\n  {\n    "id": "100",\n    "type": "organization"\n  }\n]\n' "${words[2]}"
     else
       jq -n --arg p "${words[2]}" '[{id: $p, type: "project"}, {id: "100", type: "organization"}]'
     fi
@@ -275,13 +292,18 @@ case "${args[*]}" in
     # with their process pinned to one CPU: the pool counts one slot for each part, and the pin keeps
     # the four calls on one core while they still overlap) gets this call's own Cpus_allowed_list in
     # review-call-<n>.cpus, beside its request, for the row to hold each call to one CPU. The shell
-    # reads it from /proc/self/status, so no process starts; it is written before any answer or
-    # refusal, so every call has one; and the fake prints, and exits, as it does without it.
+    # reads it from /proc/self/status, so no process starts, in one read (mapfile): `read` takes a
+    # line at a time and seeks back after each, /proc makes the file anew at each seek, and SigQ,
+    # the signals queued for the user across all its processes, comes before the line, so a count
+    # one digit shorter at the next read moved the line under it and a call wrote no CPU (row cy,
+    # with all 24 parts at once, on 2026-11-28). It is written before any answer or refusal, so every
+    # call has one; and the fake prints, and exits, as it does without it.
     if [ -e "$dir/review-record-cpus" ]; then
       cpus=""
-      while read -r key value; do
-        [ "$key" != Cpus_allowed_list: ] || cpus="$value"
-      done </proc/self/status
+      mapfile -t lines </proc/self/status
+      for line in "${lines[@]}"; do
+        [[ "$line" != Cpus_allowed_list:$'\t'* ]] || cpus="${line#*$'\t'}"
+      done
       printf '%s\n' "$cpus" >"$dir/review-call-$calls.cpus"
     fi
     # Each review asked, one a line (verb, group, resource, subresource, namespace, name, and the

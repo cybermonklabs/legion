@@ -192,24 +192,27 @@ readonly bucket_res="//storage.googleapis.com/projects/_/buckets/example-state"
 # --- The world. ---
 
 # edit FILE JQ [ARGS...]: rewrites a world JSON file through a jq program. The program and the file
-# come first: after --args, jq takes every word as a positional string.
+# come first: after --args, jq takes every word as a positional string. The shell holds jq's output
+# and writes it back, so the edit starts jq alone: $( ... ) drops the last line break jq prints,
+# which the write puts back unless jq printed nothing.
 edit() {
-  local file="$1" program="$2"
+  local file="$1" program="$2" next
   shift 2
-  jq "$program" "$file" "$@" >"$file.next"
-  mv "$file.next" "$file"
+  next="$(jq "$program" "$file" "$@")"
+  printf '%s' "${next:+$next$'\n'}" >"$file"
 }
 # grant CLUSTER JSON: one RBAC grant on that cluster.
 grant() { edit "$world/clusters/$1/grants.json" '. + [$g]' --argjson g "$2"; }
 # sa_grant CLUSTER NAMESPACE NAME VERB GROUP RESOURCE SUBRESOURCE GRANT_NAMESPACE RESOURCE_NAME:
 # one grant to a ServiceAccount; an empty GRANT_NAMESPACE is a ClusterRoleBinding's, and an empty
-# RESOURCE_NAME names no resource.
+# RESOURCE_NAME names no resource. The edit that adds it, as grant's does, builds it, so no other jq
+# starts.
 subject_grant() {
   local cluster="$1" subject="$2" verb="$3" group="$4" resource="$5" sub="$6" namespace="$7" name="$8"
-  grant "$cluster" "$(jq -n --argjson s "$subject" --arg v "$verb" --arg g "$group" --arg r "$resource" --arg sub "$sub" --arg ns "$namespace" --arg n "$name" \
-    '{subject: $s, verb: $v, group: $g, resource: $r, subresource: $sub,
+  edit "$world/clusters/$cluster/grants.json" '. + [{subject: $s, verb: $v, group: $g, resource: $r, subresource: $sub,
       namespace: (if $ns == "" then null else $ns end), name: (if $n == "" then null else $n end),
-      binding: "a planted binding"}')"
+      binding: "a planted binding"}]' \
+    --argjson s "$subject" --arg v "$verb" --arg g "$group" --arg r "$resource" --arg sub "$sub" --arg ns "$namespace" --arg n "$name"
 }
 sa_subject() { jq -nc --arg ns "$1" --arg n "$2" '{kind: "ServiceAccount", namespace: $ns, name: $n}'; }
 group_subject() { jq -nc --arg n "$1" '{kind: "Group", name: $n}'; }

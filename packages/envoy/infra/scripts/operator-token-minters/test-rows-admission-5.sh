@@ -29,15 +29,17 @@
 # beside it (review-call-<n>.cpus), and after each run want_one_cpu_calls holds every call to one
 # CPU. ---
 # pin_one_cpu WHAT: this item's process ($BASHPID) pinned to the first CPU of its own
-# Cpus_allowed_list, read by the shell from /proc/self/status (never a fixed CPU: a runner's cpuset
-# need not hold CPU 0), and its world marked review-record-cpus. Where taskset is missing, or the
-# status file holds no Cpus_allowed_list line, it fails naming WHAT and that; it never skips.
+# Cpus_allowed_list, read by the shell from /proc/self/status in one read (mapfile; the fake
+# kubectl's review branch says why), never a fixed CPU: a runner's cpuset need not hold CPU 0; and
+# its world marked review-record-cpus. Where taskset is missing, or the status file holds no
+# Cpus_allowed_list line, it fails naming WHAT and that; it never skips.
 pin_one_cpu() {
-  local key value cpus="" cpu
+  local lines line cpus="" cpu
   command -v taskset >/dev/null || fail "$1: taskset is missing, so the item cannot pin review's calls to one CPU"
-  while read -r key value; do
-    [ "$key" != Cpus_allowed_list: ] || cpus="$value"
-  done </proc/self/status
+  mapfile -t lines </proc/self/status
+  for line in "${lines[@]}"; do
+    [[ "$line" != Cpus_allowed_list:$'\t'* ]] || cpus="${line#*$'\t'}"
+  done
   [ -n "$cpus" ] || fail "$1: /proc/self/status holds no Cpus_allowed_list line, so the item cannot pin review's calls to one CPU"
   cpu="$(cpus_first "$cpus")"
   taskset -cp "$cpu" "$BASHPID" >/dev/null || fail "$1: taskset could not pin the item to CPU $cpu of $cpus"
