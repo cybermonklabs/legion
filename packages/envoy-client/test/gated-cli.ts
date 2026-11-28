@@ -24,8 +24,6 @@ import { join } from "node:path";
 // rename puts it in place, and exits with it. With no GATED_CLI_DIR or no COMMAND it runs nothing
 // and exits 2. Test-only: nothing outside this package's tests runs it.
 
-// Destructured: claude-envoy's typecheck, which compiles this package's test files, forbids
-// `process.env.X`.
 const { GATED_CLI_DIR: gates = "" } = process.env;
 
 /** The number of this call: the first n whose `<n>.started` this process created. */

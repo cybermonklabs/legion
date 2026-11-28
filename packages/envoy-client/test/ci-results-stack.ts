@@ -56,8 +56,6 @@ import {
 // signed by a key no real issuer holds, so a broker that verifies GitHub's tokens refuses it on
 // its signature.
 
-// Destructured: claude-envoy's typecheck, which compiles this package's test files, forbids
-// `process.env.X`.
 const { PATH: SHELL_PATH = "" } = process.env;
 
 /** The project the stack's result entry writes, whose default repository is {@link REPOSITORY}. */

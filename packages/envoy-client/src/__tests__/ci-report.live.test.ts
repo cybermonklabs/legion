@@ -50,8 +50,6 @@ import { probeStatesOf } from "../../test/spec-check-scenario";
 // of job go-checks that name the first two tests, and spec-without-the-second-check the first
 // alone, each as one spec file, probe.yaml, in the form `spec-check print` writes.
 
-// Destructured: claude-envoy's typecheck, which compiles this package's test files, forbids
-// `process.env.X`.
 const { PATH: SHELL_PATH = "" } = process.env;
 
 /** The fixtures. They are outside src/, which every job that compiles envoy-client reads

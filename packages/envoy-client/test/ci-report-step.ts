@@ -8,8 +8,6 @@ import type { CIResultsStack, JobRun } from "./ci-results-stack";
 // result-grant`. ci-report.live.test.ts and ci-report-long-output.live.test.ts share it.
 // Test-only: nothing outside this package's tests imports it.
 
-// Destructured: claude-envoy's typecheck, which compiles this package's test files, forbids
-// `process.env.X`.
 const { PATH: SHELL_PATH = "" } = process.env;
 
 /** The CLI entry ci-report runs, as a CI job's shell reaches it: this checkout's own `dispatch`. */

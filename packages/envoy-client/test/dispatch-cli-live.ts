@@ -10,8 +10,6 @@ import { type DispatchStack, useDispatchStackDirectory } from "./dispatch-stack"
 // moved-approval-advice.live.test.ts; each keeps the constants, the writes and the sentences that
 // are its own, and reads the harness the two share from here.
 
-// Destructured: claude-envoy's typecheck, which compiles this package's test files, forbids
-// `process.env.X`.
 const { PATH: SHELL_PATH } = process.env;
 
 /** The CLI entry a row runs, as an agent's shell reaches it: this checkout's own `dispatch`. */

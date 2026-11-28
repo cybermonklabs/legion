@@ -35,8 +35,6 @@ import { dispatchStackEnabled } from "../../test/dispatch-stack";
 // placeholder alone, that the token the broker mints is the token Dispatch serves, and that the
 // command a CI job runs writes the result Dispatch keeps, through the airlock and no other way.
 
-// Destructured: claude-envoy's typecheck, which compiles this package's test files, forbids
-// `process.env.X`.
 const { PATH: SHELL_PATH = "" } = process.env;
 
 /** The CLI entry a row runs, as a CI job's shell reaches it: this checkout's own `dispatch`. */
