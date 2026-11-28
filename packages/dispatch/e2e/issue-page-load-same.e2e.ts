@@ -96,9 +96,9 @@ import {
  *   address names (a block's or an item's), and (3) the last such row the Contents pane lists,
  *   since it lists asks and the threads the reader began. Every wait after the lateness check is
  *   bounded and fails naming what it waited for: a first drawing (`DRAWN_MS`), each press of a
- *   key (`STEP_MS`) and all of them (`WALK_MS`), each landing and each press of a control
- *   (`LANDED_MS`), and a load's end (`waitForLoadEnd`'s own bound); the row's limit is above
- *   their sum.
+ *   key (`STEP_MS`) and all of them (`walkMs`, by the rows they walk), each landing and each press
+ *   of a control (`LANDED_MS`), and a load's end (`waitForLoadEnd`'s own bound); the row's limit
+ *   is above their sum.
  * - The same row's filter by words, a row of its own, owed until part N puts its filter in the
  *   view row: the last row's first words, typed into it at the first drawing of the rows, draw
  *   that row within `LANDED_MS`.
@@ -136,19 +136,27 @@ const DRAWN_MS = 60_000;
  *  it nowhere. */
 const STEP_MS = 15_000;
 
-/** How long the presses of `j`, or of `k`, may take together in one load: one press for each of
- *  Conversation's rows, about a hundred on the seed, each well under R2's 200 ms at its bound. */
-const WALK_MS = 180_000;
+/** How long the presses of `j`, or of `k`, may take together in one load for each row they walk:
+ *  the 180 s a walk had when Conversation drew about a hundred rows on the seed, kept for each row
+ *  now that it draws more (218 visible rows at `1fa29962`, where a walk at the processor slowed by
+ *  4 took 0.87 to 0.93 s a press on a busy CI shard). */
+const WALK_ROW_MS = 1_800;
+
+/** How long the presses of one walk over `rows` rows may take together. */
+function walkMs(rows: number): number {
+  return rows * WALK_ROW_MS;
+}
 
 /** How long an act may take to leave its row in the viewport with the focus, to unfold the rows
  *  `z` must unfold, and a control a step presses may take to be drawn. */
 const LANDED_MS = 30_000;
 
-/** How long the late row may take: more than the sum of its waits' bounds (the first load's end,
- *  each load's first drawing, the two walks, each landing, each press and the last load's end,
- *  about 18 minutes in all), so a wait that runs out fails with its own message before the row's
- *  limit does. */
-const LATE_ROW_MS = 1_500_000;
+/** How long the late row may take beside its two walks: more than the sum of its other waits'
+ *  bounds (the first load's end, each load's first drawing, each landing, each press and the last
+ *  load's end, about 12 minutes), so a wait that runs out fails with its own message before the
+ *  row's limit does. The row adds its two walks' bounds (`walkMs`) once it has read the rows they
+ *  walk. */
+const LATE_ROW_MS = 1_140_000;
 
 /** How many differences of one clause a row's failure shows. */
 const SHOWN = 20;
@@ -377,19 +385,20 @@ function focusedRow(page: Page): Promise<string | null> {
  * its row, and answers where the presses first left the rows they must reach, or null where each
  * reached its row. It presses no key past the last row of `order`, so `j` never presses the
  * control of the paging rule after it. Each press may take `STEP_MS` to move the focus and all of
- * them `WALK_MS`, so a page whose keys move the focus slowly or nowhere fails here, by its
- * message, and not at the row's limit.
+ * them `walkMs` of the rows they walk, so a page whose keys move the focus slowly or nowhere fails
+ * here, by its message, and not at the row's limit.
  */
 async function walk(page: Page, key: "j" | "k", order: readonly string[]): Promise<string | null> {
-  const deadline = Date.now() + WALK_MS;
   let from = await focusedRow(page);
   const expected = order.slice(order.indexOf(from ?? "") + 1);
+  const bound = walkMs(expected.length);
+  const deadline = Date.now() + bound;
   for (const [at, want] of expected.entries()) {
     const on = from ?? "no row";
     const left = deadline - Date.now();
     if (left <= 0) {
       return (
-        `${key}, pressed ${at} times in ${WALK_MS} ms, had put the focus on ${on}, and had not ` +
+        `${key}, pressed ${at} times in ${bound} ms, had put the focus on ${on}, and had not ` +
         `yet reached the ${expected.length - at} rows after it, ${want} the first`
       );
     }
@@ -557,6 +566,8 @@ test(LATE_ROW_TITLE, async ({ browser, loadSeeds }) => {
   const last = rows.at(-1);
   if (last === undefined) throw new Error("Conversation drew no row once its load had ended");
   const visible = rows.filter((row) => row.visible).map((row) => row.key);
+  // Each walk's bound is by the rows it walks, so the row's limit takes both once they are known.
+  test.setTimeout(LATE_ROW_MS + 2 * walkMs(visible.length));
 
   // (1) `j`, from the first drawing of the rows, to the last row, and `k` back to the first.
   const walked = await oneLoad(browser, LATE_ROW_RATE, lateLoad(address), async ({ page }) => {
