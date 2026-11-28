@@ -8,8 +8,8 @@ import (
 	"log/slog"
 	"math"
 	"net/http"
-	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -241,11 +241,11 @@ func (s *server) readResultRequest(w http.ResponseWriter, r *http.Request) (resu
 	// whole seventeen seconds the lock was held (store/pool.go). Nothing the lock protects is
 	// settled here — the check's words and its `when` are the document's, not the issue's — and
 	// what it does protect, the block's indexed version and digest, is read again under it
-	// below. A credential scoped to one project does not see a check of a private project that it
-	// does not name, which resolveCheck leaves out before it counts the matches: a private check
-	// alone is 400 UNKNOWN_CHECK there, the answer of a check that does not exist.
+	// below. The request's viewer does not see a check of an issue whose project it does not see,
+	// which resolveCheck leaves out before it counts the matches: such a check alone is 400
+	// UNKNOWN_CHECK there, the answer of a check that does not exist.
 	callerProject, _ := s.callerProject(r)
-	check, err := s.resolveCheck(r.Context(), pool, issueKey, callerProject, input.Check)
+	check, err := s.resolveCheck(r.Context(), pool, issueKey, input.Check)
 	if err != nil {
 		return refused(err)
 	}
@@ -774,12 +774,12 @@ func (s *server) verificationDocument(ctx context.Context, q queryer, issueKey, 
 // Verification document of the set holds — or one that is not a `check` block — is 400
 // UNKNOWN_CHECK.
 //
-// caller is the one project the request's credential names, empty for a credential that names
-// none. Such a caller does not see a check of an issue of a private project that the credential
-// does not name, so resolveCheck leaves out each such check before it counts the matches (seenBy):
-// a private check alone is 400 UNKNOWN_CHECK, the answer of a check that does not exist, and a
-// 409 CHECK_AMBIGUOUS names no issue that the caller does not see.
-func (s *server) resolveCheck(ctx context.Context, q queryer, issueKey, caller, value string) (resolvedCheck, error) {
+// The scope is the recording issue and every issue above it, read as the owner
+// (refs.IssueAncestors), and the checks are read under the request's viewer. A check of an issue
+// whose project the viewer does not see is left out before the matches are counted (seenBy),
+// whatever the credential lists: such a check alone is 400 UNKNOWN_CHECK, the answer of a check
+// that does not exist, and a 409 CHECK_AMBIGUOUS names no issue that the viewer does not see.
+func (s *server) resolveCheck(ctx context.Context, q queryer, issueKey, value string) (resolvedCheck, error) {
 	ancestors, err := refs.IssueAncestors(ctx, q, issueKey)
 	if err != nil {
 		return resolvedCheck{}, err
@@ -835,9 +835,7 @@ func (s *server) resolveCheck(ctx context.Context, q queryer, issueKey, caller, 
 	if err != nil {
 		return resolvedCheck{}, fmt.Errorf("resolve check %q of %s: %w", value, issueKey, err)
 	}
-	if caller != "" {
-		found = seenBy(caller, found, func(match matchedCheck) (string, bool) { return match.project, match.private })
-	}
+	found = seenBy(ctx, found, func(match matchedCheck) (string, bool) { return match.project, match.private })
 	if len(found) == 0 {
 		return resolvedCheck{}, unknownCheck(value)
 	}
@@ -1178,17 +1176,18 @@ func holdsLink(word string) bool {
 // recorded result's line carries (checkResultLine) and the check's words a CI result's line
 // carries (ciVerdictLine). The line is written into a pull request unchanged, and a pull request
 // can be public, so it keeps only a plain word (plainWord), and drops every word that holds `://`
-// (holdsLink), a private host (privateHost, tailnetHost), this Dispatch's own host, or an issue key
-// of a project this Dispatch holds. No line is stored: each is written when the record, its dry run
-// or the results read answers it, by the projects Dispatch holds then.
+// (holdsLink), a private host (privateHost, tailnetHost), a host of this Dispatch's own, or an
+// issue key of a project this Dispatch holds. No line is stored: each is written when the record,
+// its dry run or the results read answers it, by the projects Dispatch holds then.
 type lineWords struct {
 	// issueKey matches a word holding an issue key of a project this Dispatch holds; nil when it
 	// holds no project (lineWordsFor).
 	issueKey *regexp.Regexp
-	// host is the host name of this Dispatch's own URL in lower case, so a link to it written
-	// without its scheme is dropped too; "" when the configured URL names no host (none is
-	// configured, or it does not parse).
-	host string
+	// hosts are the host names of this Dispatch's own origins in lower case (text.Origins.Hosts:
+	// DISPATCH_SERVER_URL's and each of DISPATCH_SERVED_ORIGINS' and DISPATCH_FORMER_ORIGINS'), so
+	// a link to any of them written without its scheme is dropped too; none when no origin is
+	// configured.
+	hosts []string
 	// punctuation is the punctuation a plain word may hold: plainPunctuation, which lineWordsFor
 	// sets, and which a test widens by one rune to show its property can fail.
 	punctuation string
@@ -1252,7 +1251,7 @@ var (
 	tailnetHost = regexp.MustCompile(`(?i)[[:alnum:]-]+[.]ts[.]net([^[:alnum:]]|$)`)
 )
 
-// readLineWords is lineWords for every project q reads and for this Dispatch's own URL.
+// readLineWords is lineWords for every project q reads and for this Dispatch's own origins.
 func (s *server) readLineWords(ctx context.Context, q queryer) (lineWords, error) {
 	rows, err := q.Query(ctx, `select key from projects`)
 	if err != nil {
@@ -1262,10 +1261,10 @@ func (s *server) readLineWords(ctx context.Context, q queryer) (lineWords, error
 	if err != nil {
 		return lineWords{}, err
 	}
-	return lineWordsFor(keys, s.deps.ServerURL), nil
+	return lineWordsFor(keys, s.deps.Origins), nil
 }
 
-// lineWordsFor is lineWords for the projects keys names and the Dispatch at serverURL. A word
+// lineWordsFor is lineWords for the projects keys names and the Dispatch at origins. A word
 // holds an issue key where one of those keys stands in it, in any case, at the word's start or
 // after a character that is neither a letter nor a digit, followed by `-` and a number that ends
 // there: at the word's end, or before a character that is neither a letter, a digit, nor a `.`
@@ -1275,11 +1274,8 @@ func (s *server) readLineWords(ctx context.Context, q queryer) (lineWords, error
 // project bears that name, and `kernel-6.8` holds none even where a project KERNEL exists, since a
 // number running on into a decimal part is a version. A shape alone, such as [A-Z]+-[0-9]+, would
 // drop UTF-8 and SHA-256 too, which is why the keys are the projects Dispatch holds.
-func lineWordsFor(keys []string, serverURL string) lineWords {
-	words := lineWords{punctuation: plainPunctuation}
-	if parsed, err := url.Parse(serverURL); err == nil {
-		words.host = strings.ToLower(parsed.Hostname())
-	}
+func lineWordsFor(keys []string, origins text.Origins) lineWords {
+	words := lineWords{punctuation: plainPunctuation, hosts: origins.Hosts()}
 	if len(keys) == 0 {
 		return words
 	}
@@ -1299,12 +1295,21 @@ func (w lineWords) drops(word string) bool {
 	return !plainWord(word, w.punctuation) || w.holds(word) || w.holds(norm.NFKC.String(word))
 }
 
-// holds reports whether word holds `://`, a private host, this Dispatch's own host or an issue
-// key of a project this Dispatch holds.
+// holds reports whether word holds `://`, a private host, a host of this Dispatch's own or an
+// issue key of a project this Dispatch holds.
 func (w lineWords) holds(word string) bool {
 	return holdsLink(word) || privateHost.MatchString(word) || tailnetHost.MatchString(word) ||
-		(w.host != "" && strings.Contains(strings.ToLower(word), w.host)) ||
-		(w.issueKey != nil && w.issueKey.MatchString(word))
+		w.holdsHost(word) || (w.issueKey != nil && w.issueKey.MatchString(word))
+}
+
+// holdsHost reports whether word holds a host of this Dispatch's own, in any case: none with no
+// hosts, so the word is lowered only where one can match.
+func (w lineWords) holdsHost(word string) bool {
+	if len(w.hosts) == 0 {
+		return false
+	}
+	lower := strings.ToLower(word)
+	return slices.ContainsFunc(w.hosts, func(host string) bool { return host != "" && strings.Contains(lower, host) })
 }
 
 // keep is text's words joined by single blanks, less every word the line drops.
@@ -1425,7 +1430,7 @@ func nonNilStrings(values []string) []string {
 // issue or of the check's issue, named by their dispatch:// reference.
 func (s *server) refuseResultScreenshots(ctx context.Context, q queryer, issueKey, checkIssueKey string, screenshots []string) error {
 	for _, screenshot := range screenshots {
-		ref, ok := text.ParseRef(screenshot, "")
+		ref, ok := text.ParseRef(screenshot, text.Origins{})
 		if !ok || ref.Kind != "artifact" || ref.IssueKey == "" ||
 			(ref.IssueKey != issueKey && ref.IssueKey != checkIssueKey) {
 			return errorf(http.StatusBadRequest, "RESULT_INPUT",

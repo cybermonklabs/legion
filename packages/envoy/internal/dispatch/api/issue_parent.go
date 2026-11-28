@@ -451,10 +451,12 @@ func lockPatchOwnersAndParent(ctx context.Context, tx pgx.Tx, key string, named 
 // validateIssueParent reads the ancestor chain while the dependency locks are held, and refuses a
 // parent that would make key its own ancestor or put key's subtree past parentDepthCap. The
 // parent may be an issue of any project, and the chain it reads runs through every project it
-// crosses. caller is the one project the request's credential names, empty for a credential that
-// names none: a parent of a private project that the credential does not name answers as a parent
-// that does not exist (parentNotFound). This read under the locks is the final check of a parent
-// that lockIssueDependencyWrite asked about before its locks.
+// crosses, an issue the request's viewer does not see included (refs.IssueAncestors and
+// refuseParentTooDeep read it as the owner). A parent the viewer does not see answers as a parent
+// that does not exist (parentNotFound, issueProject), and so does a parent of a private project
+// that caller, the one project the request's credential names, does not name; caller is empty for
+// a credential that names none. This read under the locks is the final check of a parent that
+// lockIssueDependencyWrite asked about before its locks.
 func validateIssueParent(ctx context.Context, tx pgx.Tx, key, caller, parent string) error {
 	if parent == key {
 		return errorf(http.StatusBadRequest, "PARENT_INPUT", "an issue cannot be its own parent")
@@ -486,29 +488,32 @@ func validateIssueParent(ctx context.Context, tx pgx.Tx, key, caller, parent str
 // refuseParentTooDeep refuses a parent link that would put an issue, or the deepest issue under
 // it, more than parentDepthCap links below its root: 409 PARENT_INPUT. child is the issue being
 // moved, or "" for one being created, which has nothing under it. The chain may cross projects,
-// and the cap counts every link of it. The caller holds the dependency locks
-// (lockIssueDependencyWrite), which every create with a parent and every reparent takes, and the
-// deployment-wide one among them orders every such write whatever projects it names, so two
-// writes cannot each pass alone and together pass the cap. Both walks stop one link past the
-// cap, so a chain that loops or is already too deep ends them.
+// and the cap counts every link of it, so it reads the chain as the owner (store.AsOwner, in tx):
+// an issue the request's viewer does not see is a link of it all the same. The caller holds the
+// dependency locks (lockIssueDependencyWrite), which every create with a parent and every reparent
+// takes, and the deployment-wide one among them orders every such write whatever projects it
+// names, so two writes cannot each pass alone and together pass the cap. Both walks stop one link
+// past the cap, so a chain that loops or is already too deep ends them.
 func refuseParentTooDeep(ctx context.Context, tx pgx.Tx, child, parent string) error {
 	var above, below int
-	if err := tx.QueryRow(ctx, `
-		with recursive up as (
-			select parent_key, 1 as depth from issues where key = $1
-			union all
-			select i.parent_key, u.depth + 1
-			from issues i join up u on i.key = u.parent_key
-			where u.depth <= $3
-		), down as (
-			select key, 0 as depth from issues where key = $2
-			union all
-			select i.key, d.depth + 1
-			from issues i join down d on i.parent_key = d.key
-			where d.depth <= $3
-		)
-		select coalesce((select max(depth) from up), 0), coalesce((select max(depth) from down), 0)
-	`, parent, child, parentDepthCap).Scan(&above, &below); err != nil {
+	if err := store.AsOwner(ctx, tx, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `
+			with recursive up as (
+				select parent_key, 1 as depth from issues where key = $1
+				union all
+				select i.parent_key, u.depth + 1
+				from issues i join up u on i.key = u.parent_key
+				where u.depth <= $3
+			), down as (
+				select key, 0 as depth from issues where key = $2
+				union all
+				select i.key, d.depth + 1
+				from issues i join down d on i.parent_key = d.key
+				where d.depth <= $3
+			)
+			select coalesce((select max(depth) from up), 0), coalesce((select max(depth) from down), 0)
+		`, parent, child, parentDepthCap).Scan(&above, &below)
+	}); err != nil {
 		return err
 	}
 	if above+below <= parentDepthCap {
@@ -528,8 +533,8 @@ func refuseParentTooDeep(ctx context.Context, tx pgx.Tx, child, parent string) e
 }
 
 // foreignChildOpen is one child of another project that holds an acceptance write back: its key,
-// its project and its status, and whether that project is private, which decides whether the
-// answer names the child to the caller (seenForeignChildren).
+// its project and its status, and whether that project is private, which with the request's
+// viewer decides whether the answer names the child to the caller (seenForeignChildren).
 type foreignChildOpen struct {
 	Key     string `json:"key"`
 	Project string `json:"project"`
@@ -577,48 +582,48 @@ func (e openForeignChildrenError) body() foreignChildOpenError {
 // has an open child of another project than project, key's own. Open is what the daemon's
 // record.ChildOpen says of a child its records do not hold, which a child of another project
 // always is: any status but done and icebox. A child of key's own project is its own daemon's to
-// judge, from the children it records, so it is not read here. caller is the one project the
-// request's credential names, empty for one that names none: the refusal names only the children
-// that caller sees (seenForeignChildren), and it refuses the write while any child is open.
+// judge, from the children it records, so it is not read here. It reads every open child as the
+// owner (store.AsOwner, in tx), so it refuses the write while any child is open, one the request's
+// viewer does not see included; the refusal names only the children the viewer sees
+// (seenForeignChildren).
 //
 // The caller holds the deployment dependency lock (lockIssueDependencyWrite), which every create
 // with a parent and every reparent takes, so no child is filed under key, or moved under it,
 // between this read and the status the write sets.
-func refuseOpenForeignChildren(ctx context.Context, tx pgx.Tx, key, project, caller string) error {
-	rows, err := tx.Query(ctx, `
-		select i.key, i.project_key, i.status, p.visibility = 'private'
-		from issues i
-		join projects p on p.key = i.project_key
-		where i.parent_key = $1 and i.project_key <> $2 and i.status not in ('done', 'icebox')
-		order by i.key
-	`, key, project)
-	if err != nil {
+func refuseOpenForeignChildren(ctx context.Context, tx pgx.Tx, key, project string) error {
+	var children []foreignChildOpen
+	if err := store.AsOwner(ctx, tx, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `
+			select i.key, i.project_key, i.status, p.visibility = 'private'
+			from issues i
+			join projects p on p.key = i.project_key
+			where i.parent_key = $1 and i.project_key <> $2 and i.status not in ('done', 'icebox')
+			order by i.key
+		`, key, project)
+		if err != nil {
+			return err
+		}
+		children, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (foreignChildOpen, error) {
+			var child foreignChildOpen
+			err := row.Scan(&child.Key, &child.Project, &child.Status, &child.private)
+			return child, err
+		})
 		return err
-	}
-	children, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (foreignChildOpen, error) {
-		var child foreignChildOpen
-		err := row.Scan(&child.Key, &child.Project, &child.Status, &child.private)
-		return child, err
-	})
-	if err != nil {
+	}); err != nil {
 		return err
 	}
 	if len(children) == 0 {
 		return nil
 	}
-	return openForeignChildrenError{issue: key, children: seenForeignChildren(children, caller)}
+	return openForeignChildrenError{issue: key, children: seenForeignChildren(ctx, children)}
 }
 
-// seenForeignChildren is children without each child of a private project that caller, the one
-// project the request's credential names, does not name (seenBy), as seenConflictIssues leaves
-// such an issue out of a 409 PARENT_STATUS_CONFLICT. A caller whose credential names no project
-// sees each child. The children are read already, so the write is refused whatever this leaves,
-// and the list can be empty.
-func seenForeignChildren(children []foreignChildOpen, caller string) []foreignChildOpen {
-	if caller == "" {
-		return children
-	}
-	return seenBy(caller, children, func(child foreignChildOpen) (string, bool) { return child.Project, child.private })
+// seenForeignChildren is children without each child that the request's viewer does not see
+// (seenBy), whatever the credential lists, as seenConflictIssues leaves such an issue out of a
+// 409 PARENT_STATUS_CONFLICT. The children are read already, so the write is refused whatever
+// this leaves, and the list can be empty.
+func seenForeignChildren(ctx context.Context, children []foreignChildOpen) []foreignChildOpen {
+	return seenBy(ctx, children, func(child foreignChildOpen) (string, bool) { return child.Project, child.private })
 }
 
 // waitNode is one half of an issue in the dependency graph. An issue starts after its blocked_by
@@ -642,7 +647,10 @@ func assertParentLeavesNoDependencyCycle(ctx context.Context, tx pgx.Tx, child, 
 
 // writeBlockedBy validates and replaces the normalized target list. A target may be an issue of
 // another project: an issue that waits on work tracked elsewhere has to be able to record that
-// wait, and the walk below is what refuses a ring, between projects as inside one.
+// wait, and the walk below (assertNoWaitPath, which reads as the owner) is what refuses a ring,
+// between projects as inside one, through an issue the request's viewer does not see as through
+// any other. A target the viewer does not see answers as a target that does not exist
+// (blockedByNotFound, issueProject).
 //
 // caller is the one project the request's credential names, empty for a credential that names
 // none (callerProject). A credential that names one project links a target of every project
@@ -688,54 +696,58 @@ func writeBlockedBy(ctx context.Context, tx pgx.Tx, issue, project, caller strin
 }
 
 // assertNoWaitPath refuses a wait whose head reaches its tail, stopping at parentDepthCap.
-// The caller serializes blocker and parent changes, so traversal needs only plain reads.
+// The caller serializes blocker and parent changes, so traversal needs only plain reads. It walks
+// as the owner (store.AsOwner, in tx): a wait through an issue the request's viewer does not see
+// closes a ring all the same, and the refusal names only goal, the issue the caller writes.
 func assertNoWaitPath(ctx context.Context, tx pgx.Tx, from []waitNode, goal waitNode) error {
-	seen := map[waitNode]bool{}
-	frontier := from
-	for depth := 0; len(frontier) > 0; depth++ {
-		if depth > parentDepthCap {
-			return errorf(http.StatusConflict, "DEPENDENCY_CYCLE", "the dependency graph is deeper than %d links", parentDepthCap)
-		}
-		var starts, dones []string
-		for _, node := range frontier {
-			halves := []waitNode{node, {key: node.key}}
-			if !node.done {
-				halves = halves[:1]
+	return store.AsOwner(ctx, tx, func(tx pgx.Tx) error {
+		seen := map[waitNode]bool{}
+		frontier := from
+		for depth := 0; len(frontier) > 0; depth++ {
+			if depth > parentDepthCap {
+				return errorf(http.StatusConflict, "DEPENDENCY_CYCLE", "the dependency graph is deeper than %d links", parentDepthCap)
 			}
-			for _, half := range halves {
-				if half == goal {
-					return errorf(http.StatusConflict, "DEPENDENCY_CYCLE", "%s would wait on itself through blocked_by and parent links", goal.key)
+			var starts, dones []string
+			for _, node := range frontier {
+				halves := []waitNode{node, {key: node.key}}
+				if !node.done {
+					halves = halves[:1]
 				}
-				if seen[half] {
-					continue
-				}
-				seen[half] = true
-				if half.done {
-					dones = append(dones, half.key)
-				} else {
-					starts = append(starts, half.key)
+				for _, half := range halves {
+					if half == goal {
+						return errorf(http.StatusConflict, "DEPENDENCY_CYCLE", "%s would wait on itself through blocked_by and parent links", goal.key)
+					}
+					if seen[half] {
+						continue
+					}
+					seen[half] = true
+					if half.done {
+						dones = append(dones, half.key)
+					} else {
+						starts = append(starts, half.key)
+					}
 				}
 			}
+			rows, err := tx.Query(ctx, `
+				select parent_key, false from issues where key = any($1) and parent_key is not null
+				union
+				select target_key, true from issue_links where issue_key = any($1) and kind = 'blocked_by'
+				union
+				select key, true from issues where parent_key = any($2)
+			`, starts, dones)
+			if err != nil {
+				return err
+			}
+			frontier, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (waitNode, error) {
+				var node waitNode
+				return node, row.Scan(&node.key, &node.done)
+			})
+			if err != nil {
+				return err
+			}
 		}
-		rows, err := tx.Query(ctx, `
-			select parent_key, false from issues where key = any($1) and parent_key is not null
-			union
-			select target_key, true from issue_links where issue_key = any($1) and kind = 'blocked_by'
-			union
-			select key, true from issues where parent_key = any($2)
-		`, starts, dones)
-		if err != nil {
-			return err
-		}
-		frontier, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (waitNode, error) {
-			var node waitNode
-			return node, row.Scan(&node.key, &node.done)
-		})
-		if err != nil {
-			return err
-		}
-	}
-	return nil
+		return nil
+	})
 }
 
 func stringPointersEqual(left, right *string) bool {

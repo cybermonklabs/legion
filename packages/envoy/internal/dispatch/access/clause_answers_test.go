@@ -9,20 +9,22 @@ import (
 
 // viewerSettings are the settings the request pool's settings statement sends at the start of each
 // viewer-scoped transaction (plan D2), which the reader functions read.
-var viewerSettings = []string{"dispatch.viewer_sees", "dispatch.viewer_person", "dispatch.viewer_open", "dispatch.viewer_session", "dispatch.viewer_private"}
+var viewerSettings = []string{"dispatch.viewer_sees", "dispatch.viewer_person", "dispatch.viewer_open", "dispatch.viewer_session", "dispatch.viewer_private", "dispatch.viewer_credential"}
 
 // viewerReaders are plan D2's readers of the viewer settings, each as a statement that answers true
 // when the reader answers its fail-closed default, and false or NULL otherwise: no project seen,
 // not open, no person, no session, a deployment read as one that holds a private project (which
-// takes no fast path), and not the request role for the test's login; dispatch_viewer() is the
-// viewer of all of them, in the shape the access clauses read, with all false.
+// takes no fast path), no caller (which the going rule matches to no author), and not the request
+// role for the test's login; dispatch_viewer() is the viewer of all of them, in the shape the
+// access clauses read, with all false.
 var viewerReaders = map[string]string{
-	"dispatch_viewer_sees()":    `select dispatch_viewer_sees() = '{}'::text[]`,
-	"dispatch_viewer_open()":    `select dispatch_viewer_open() is false`,
-	"dispatch_viewer_person()":  `select dispatch_viewer_person() is null`,
-	"dispatch_viewer_session()": `select dispatch_viewer_session() is null`,
-	"dispatch_viewer_private()": `select dispatch_viewer_private() is true`,
-	"dispatch_request_role()":   `select dispatch_request_role() is false`,
+	"dispatch_viewer_sees()":       `select dispatch_viewer_sees() = '{}'::text[]`,
+	"dispatch_viewer_open()":       `select dispatch_viewer_open() is false`,
+	"dispatch_viewer_person()":     `select dispatch_viewer_person() is null`,
+	"dispatch_viewer_session()":    `select dispatch_viewer_session() is null`,
+	"dispatch_viewer_private()":    `select dispatch_viewer_private() is true`,
+	"dispatch_viewer_credential()": `select dispatch_viewer_credential() is null`,
+	"dispatch_request_role()":      `select dispatch_request_role() is false`,
 	"dispatch_viewer()": `select v->>'person' is null and v->>'session' is null and v->'open' = 'false'::jsonb
 		and v->'sees' = '[]'::jsonb and v->'private' = 'true'::jsonb and coalesce((v->>'all')::boolean, false) is false
 		from (select dispatch_viewer() as v) viewer`,

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"strconv"
@@ -12,9 +13,11 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -332,12 +335,16 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	// Whether the write closes the issue (closing) waits for the issue's owner lock; whether it
 	// asks to is known now.
 	closes := input.Status != nil && status == "done"
-	// A close that makes the issue's own priority 0 from a credential without p0 is refused here,
-	// on a read of that priority, before the settlement below writes the issue's document versions
-	// and asks; the check under the owner lock decides each close this read lets through
-	// (refuseP0BeforeSettlement).
+	// The two fields of the write that its p0 checks judge (p0_scope.go): the issue's own priority
+	// and its parent.
+	p0 := p0Write{priority: priority, namesPriority: priorityProvided, parent: parent, namesParent: parentProvided}
+	// A close that makes the issue's own priority 0, or that clears it or moves the issue so that
+	// the issue or an issue under it takes P0 from above, from a credential without p0, is refused
+	// here, on a read of the issue's priorities, before the settlement below writes the issue's
+	// document versions and asks; the checks under the owner lock decide each close this read lets
+	// through (refuseP0BeforeSettlement).
 	if closes {
-		if err := s.refuseP0BeforeSettlement(ctx, call.writer.credential, key, priority); err != nil {
+		if err := s.refuseP0BeforeSettlement(ctx, call.writer.credential, key, p0); err != nil {
 			return issueWriteResult{}, err
 		}
 	}
@@ -368,8 +375,15 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 
 	// A write that asks for the open-child check of an acceptance is a dependency write too: the
 	// check and the status it guards run under the deployment dependency lock that every create
-	// with a parent and every reparent takes, so no child is filed between the two.
-	dependencyWrite := input.BlockedBy != nil || parentProvided || input.RefuseOpenForeignChildren
+	// with a parent and every reparent takes, so no child is filed between the two. So is a write
+	// of the issue's own priority, a clear included: the priority an issue resolves to is read from
+	// the priorities and the parents above it (refs.IssuePriorityTerms), so the p0 check of a move
+	// or a clear below, and what each issue under the written one resolves to after the write, hold
+	// only while no other write of a priority or a parent runs beside this one. Every such write
+	// takes this one lock first, before any owner lock, so two of them run one after the other: a
+	// create under a parent (createIssue), and each step of a status change or of R25's fix that
+	// unlinks a child, which comes through here with a parent of null.
+	dependencyWrite := input.BlockedBy != nil || parentProvided || priorityProvided || input.RefuseOpenForeignChildren
 	// The lock step below reads each target's and the parent's project again, and asks
 	// access.CredentialCovers about each of another project before any lock is taken
 	// (lockIssueDependencyWrite).
@@ -390,12 +404,39 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 		}
 	}
 
+	// The issues under this one that take their priority from it (refs.IssueInheritingDescendantRows):
+	// a write of its own priority or of its parent that moves what it passes down to them moves the
+	// priority each of them resolves to, or the issue it comes from, and appends an issue.updated
+	// on each of them (queueInheritedPriorityEvents). What the write does to what the issue passes
+	// down (move) is read once, here, under the dependency lock taken above and before any owner
+	// lock: every move, every create under a parent and every priority write takes that lock first,
+	// so what the issue passes down and the set the write reads stand until it commits. That one
+	// read decides which issues under it the write reads and locks, the changed of the
+	// issue.updated it appends on each of them, and the p0 check of its move or clear below
+	// (readPriorityMove). The owner lock of each of them joins the one lock call below, so the
+	// transaction holds the owner of every event it appends before its first append. A write that
+	// moves nothing the issue passes down reads and locks none of them, so a writer busy on an
+	// issue under it does not hold it up, and a write that names neither field reads no move.
+	var move priorityMove
+	var inheriting []refs.IssueDescendant
+	if priorityProvided || parentProvided {
+		if move, err = readPriorityMove(ctx, tx, key, p0); err != nil {
+			return issueWriteResult{}, err
+		}
+		if len(move.changed) > 0 {
+			if inheriting, err = refs.IssueInheritingDescendantRows(ctx, tx, key); err != nil {
+				return issueWriteResult{}, err
+			}
+		}
+	}
+
 	// A PATCH takes the owner lock of every issue it names in one lock order before it reads any
 	// of them: the issue, its current parent when a status change or a reparent appends to it, the
-	// proposed parent and the rank neighbours (lockPatchOwners, lockPatchOwnersAndParent). It never
-	// holds one of those locks while waiting for another that a second write holds. Validation, the
-	// dependency walk and the rank reads below are plain reads of issues whose locks it holds.
-	named := make([]string, 0, 3)
+	// proposed parent, the rank neighbours and the issues under it that take their priority from
+	// it (lockPatchOwners, lockPatchOwnersAndParent). It never holds one of those locks while
+	// waiting for another that a second write holds. Validation, the dependency walk and the rank
+	// reads below are plain reads of issues whose locks it holds.
+	named := make([]string, 0, 3+len(inheriting))
 	if parent != nil {
 		named = append(named, *parent)
 	}
@@ -417,6 +458,9 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	if step != nil && step.fence != nil {
 		named = append(named, step.named)
 	}
+	for _, below := range inheriting {
+		named = append(named, below.Key)
+	}
 	lock := lockPatchOwners
 	if input.Status != nil || parentProvided {
 		lock = lockPatchOwnersAndParent
@@ -433,11 +477,22 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	if err != nil {
 		return issueWriteResult{}, err
 	}
-	// The p0 check (p0_scope.go) is the first refusal that reads the issue: a write that makes
+	if s.afterIssueLoad != nil {
+		s.afterIssueLoad(ctx, key)
+	}
+	// The p0 checks (p0_scope.go) are the first refusals that read the issue: a write that makes
 	// its own priority 0 without the scope is refused before the sequence, the parent and the
 	// closed issue are, so a credential without p0 meets this refusal and no other. before.Priority
 	// is the issue's own column, never a priority its parent has.
 	if err := refuseP0WithoutScope(call.writer.credential, priority, before.Priority); err != nil {
+		return issueWriteResult{}, err
+	}
+	// Then the move and the clear: a write that names a parent, or clears the issue's own priority,
+	// and so makes the priority the issue resolves to go from 1 to 3, or none, to 0 makes the issue
+	// and each issue under it that takes its priority from it P0, which needs the scope as well.
+	// It judges by the move read under the dependency lock taken above, which every write of a
+	// priority or a parent takes, so the chain it judges by is the one the write commits under.
+	if err := refuseResolvedP0WithoutScope(call.writer.credential, key, p0, move); err != nil {
 		return issueWriteResult{}, err
 	}
 	if input.ExpectedSeq != nil && *input.ExpectedSeq != int64(before.LastSeq) {
@@ -536,7 +591,7 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	if input.RefuseOpenForeignChildren {
 		// An open child of another project refuses the acceptance with 409 FOREIGN_CHILD_OPEN,
 		// which writeHandlerError answers with the children it names that the caller sees.
-		if err := refuseOpenForeignChildren(ctx, tx, key, before.Project, callerProject); err != nil {
+		if err := refuseOpenForeignChildren(ctx, tx, key, before.Project); err != nil {
 			return issueWriteResult{}, err
 		}
 	}
@@ -697,7 +752,7 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 		// The close's second read of R24 (openChildrenOfAClose): a create under this issue whose
 		// share lock of its row came first made the update above wait for its commit, and this
 		// read sees that new child.
-		conflict, err := openChildrenOfAClose(ctx, tx, key, callerProject)
+		conflict, err := openChildrenOfAClose(ctx, tx, key)
 		if err != nil {
 			return issueWriteResult{}, err
 		}
@@ -772,8 +827,10 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 		return issueWriteResult{issue: before, advice: advice, previousLastSeq: before.LastSeq}, nil
 	}
 	// Every owner this transaction appends to must be in one LockOwners call before the
-	// first append: the issue itself, the status-change parent, and both ends of a reparent.
-	// lockPatchOwnersAndParent already holds each of those owner locks, so LockOwners returns at once.
+	// first append: the issue itself, the status-change parent, both ends of a reparent, and each
+	// issue under it that takes its priority from it, which the write appends to where it moves what
+	// the issue passes down. lockPatchOwners and lockPatchOwnersAndParent already hold each of those
+	// owner locks, so LockOwners returns at once.
 	owners := []model.Event{issueOwner(key).event("", actor, nil)}
 	ownerKeys := map[string]bool{key: true}
 	addOwner := func(parentKey *string) {
@@ -789,6 +846,9 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	if parentChanged {
 		addOwner(before.Parent)
 		addOwner(afterParent)
+	}
+	for _, below := range inheriting {
+		addOwner(&below.Key)
 	}
 	if len(owners) > 1 {
 		if err := s.deps.Events.LockOwners(ctx, tx, owners...); err != nil {
@@ -863,6 +923,15 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 			payload.ThreadLogins = movedLogins(nil, movedAssignees...)
 		}
 	}
+	// A reparent that brings covered documents under a root of The Spec changes the order of the
+	// root's list of terms (spec_terms.go, approvedSpecTexts), which reads the move from this event.
+	// It takes the lock of the list it joins before its event, whose id then orders the arrival
+	// among the list's approvals.
+	if parentChanged {
+		if err := s.deps.SpecForm.lockSpecTermsOfMove(ctx, tx, before.Parent, after.Parent); err != nil {
+			return issueWriteResult{}, err
+		}
+	}
 	if closing {
 		// The close stamps closed_at again, at the moment the statement runs (clock_timestamp()),
 		// over the start of the transaction (now()) that the update above wrote. The document
@@ -910,8 +979,14 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 		}
 		appended = append(appended, released)
 	}
+	// The events of the child on its parent. child.status on the parent and child.removed on the
+	// old parent go through queueParentEvent: a parent the caller does not see takes its event as
+	// the owner, and the write neither answers nor publishes it. child.added on the new parent is
+	// queued as every other event is: validateIssueParent read that parent under the request's
+	// viewer and refused one the viewer does not see as a key no issue holds (400 PARENT_INPUT), so
+	// the new parent is one the caller sees.
 	if statusChanged && after.Parent != nil {
-		childEvent, err := s.queueEvent(ledger, issueOwner(*after.Parent).event(
+		childEvent, err := s.queueParentEvent(ctx, tx, ledger, *after.Parent, issueOwner(*after.Parent).event(
 			"child.status",
 			actor,
 			map[string]any{"child_key": after.Key, "from": before.Status, "to": after.Status},
@@ -919,17 +994,21 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 		if err != nil {
 			return issueWriteResult{}, err
 		}
-		appended = append(appended, childEvent)
+		if childEvent != nil {
+			appended = append(appended, childEvent)
+		}
 	}
 	if parentChanged {
 		if before.Parent != nil {
-			removedEvent, err := s.queueEvent(ledger, issueOwner(*before.Parent).event(
+			removedEvent, err := s.queueParentEvent(ctx, tx, ledger, *before.Parent, issueOwner(*before.Parent).event(
 				"child.removed", actor, map[string]any{"child_key": after.Key},
 			))
 			if err != nil {
 				return issueWriteResult{}, err
 			}
-			appended = append(appended, removedEvent)
+			if removedEvent != nil {
+				appended = append(appended, removedEvent)
+			}
 		}
 		if after.Parent != nil {
 			addedEvent, err := s.queueEvent(ledger, issueOwner(*after.Parent).event(
@@ -940,6 +1019,19 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 			}
 			appended = append(appended, addedEvent)
 		}
+	}
+	// Where the write moved what the issue passes down to the issues under it that take their
+	// priority from it, each of them now resolves to another priority or takes it from another
+	// issue: one issue.updated on each, after the write's own events (J3 of dispatch://INFRA-5793),
+	// naming the fields the move read under the dependency lock moved. inheriting holds issues only
+	// where that move moved one. A step of a status change that unlinks a child appends its own, in
+	// its own transaction.
+	if len(inheriting) > 0 {
+		inherited, err := s.queueInheritedPriorityEvents(ctx, tx, ledger, actor, key, payload.Ancestors, inheriting, move.changed)
+		if err != nil {
+			return issueWriteResult{}, err
+		}
+		appended = append(appended, inherited...)
 	}
 	if call.comment != nil {
 		// The call's comment comes after the write's own events, on the issue's owner, which the
@@ -1032,6 +1124,58 @@ func appendedIssueLastSeq(key string, appended []*model.Event) int {
 	return last
 }
 
+// queueInheritedPriorityEvents queues on ledger one issue.updated on each issue of inheriting, the
+// issues under written that take their priority from it as the write read them under the
+// dependency lock, for a write of written that moved what it passes down (J3 of
+// dispatch://INFRA-5793): changed names the fields it moved (priorityMove.changed), the actor is
+// the write's, and the payload is the issue as the write leaves it, whole, as an issue.updated
+// carries it (newIssueEventPayload's type). The payloads are read in one statement (loadIssues)
+// rather than one loadIssue per issue, and each issue's ancestors follow from the descent's parent
+// links and ancestors, written's own after the write, rather than one walk per issue: a write over
+// a large tree pays one descent, one read and one batch however many issues are under it. It
+// answers the events it queued, nearest first, which the write's batch fills in as it runs.
+func (s *server) queueInheritedPriorityEvents(
+	ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, actor model.Actor, written string, ancestors []string,
+	inheriting []refs.IssueDescendant, changed []string,
+) ([]*model.Event, error) {
+	chains := make(map[string][]string, len(inheriting)+1)
+	chains[written] = ancestors
+	keys := make([]string, 0, len(inheriting))
+	for _, below := range inheriting {
+		// Each issue comes after its parent. One that a raced reparent's cycle brings back deeper,
+		// written itself among them, takes one event, at its nearest place.
+		if _, seen := chains[below.Key]; seen {
+			continue
+		}
+		// The chain stops at refs.IssueDepthCap links, as refs.IssueAncestors' walk does.
+		above := chains[below.Parent]
+		above = above[:min(len(above), refs.IssueDepthCap-1)]
+		chain := make([]string, 0, len(above)+1)
+		chains[below.Key] = append(append(chain, below.Parent), above...)
+		keys = append(keys, below.Key)
+	}
+	issues, err := s.loadIssues(ctx, tx, keys)
+	if err != nil {
+		return nil, err
+	}
+	queued := make([]*model.Event, 0, len(keys))
+	for _, key := range keys {
+		issue, stored := issues[key]
+		if !stored {
+			continue
+		}
+		payload := model.NewIssueEventPayload(issue, model.ReferenceChanges{})
+		payload.Changed = changed
+		payload.Ancestors = chains[key]
+		event, err := s.queueEvent(ledger, issueOwner(key).event("issue.updated", actor, payload))
+		if err != nil {
+			return nil, err
+		}
+		queued = append(queued, event)
+	}
+	return queued, nil
+}
+
 // askIDs is the ids of asks, in their order.
 func askIDs(asks []model.Ask) []string {
 	ids := make([]string, 0, len(asks))
@@ -1060,4 +1204,33 @@ func isExternalLinksSubset(requested, existing []model.ExternalLink) bool {
 		}
 	}
 	return true
+}
+
+// queueParentEvent queues event, an event that a write of a child appends on a parent the child
+// has or had (child.status on its parent, child.removed on its old parent), and answers it, the
+// appended event once the write phase has run. A parent the request's viewer does not see belongs
+// to a project the caller may not read, while the write of its child is the caller's to make: its
+// event is the hidden parent's bookkeeping, appended as the owner (store.AsOwner) in the request's
+// own transaction, right after the write phase's batch (docs.Ledger.AfterWrites), since the
+// request role may not append an event of an issue it does not see. Such an event holds only what
+// the caller's write puts there, nothing of the parent is read back from it, and queueParentEvent
+// answers nil for it, so the write neither answers it nor publishes it: the parent's viewers read
+// it from the log (plan D5).
+func (s *server) queueParentEvent(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, parent string, event model.Event) (*model.Event, error) {
+	if viewer, ok := store.ViewerFrom(ctx); !ok || viewer.All || (viewer.Open && !viewer.AnyPrivate) {
+		return s.queueEvent(ledger, event)
+	}
+	var seen bool
+	if err := tx.QueryRow(ctx, `select exists (select 1 from issues where key = $1)`, parent).Scan(&seen); err != nil {
+		return nil, fmt.Errorf("read whether the caller sees the parent %s: %w", parent, err)
+	}
+	if seen {
+		return s.queueEvent(ledger, event)
+	}
+	return nil, ledger.AfterWrites(func(*store.WriteBatch) error {
+		return store.AsOwner(ctx, tx, func(tx pgx.Tx) error {
+			_, err := s.deps.Events.Append(ctx, tx, event)
+			return err
+		})
+	})
 }

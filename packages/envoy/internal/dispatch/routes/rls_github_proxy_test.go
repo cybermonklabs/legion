@@ -165,7 +165,7 @@ func proxyRouter(t *testing.T, database *store.Store, fake *proxyGitHub) http.Ha
 	t.Helper()
 	_, pem := githubapptest.Key(t)
 	people := store.NewPgPeopleStore(database.Pool, testSigningKey, nil)
-	signIn := identity.HeaderIdentity{Header: "X-Dispatch-User", People: people}
+	signIn := identity.HeaderIdentity{People: people}
 	request := storetest.Request(t, database)
 	broker := events.NewBroker()
 	documents := docs.New(docs.Deps{Store: database, Request: request, Events: broker, Identity: signIn})

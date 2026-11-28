@@ -177,6 +177,7 @@ var reviewedFunctionSecurity = map[string]functionSecurity{
 	"session_clause_visible":             definer("SessionClause, which policies call, asks it: it reads a session's pairs, its listener record and the private projects, which the caller reads under row security, and no policy may recurse"),
 	"session_content_visible":            definer("SessionContentClause and PartyClause, which policies call, ask it: it reads a session's pairs, ties, reached projects and listener record, which the caller reads under row security"),
 	"dispatch_sees_project":              definer("every policy but projects' asks it: it probes projects by its primary key as the owner, so no policy reads projects under row security and none recurses (D4)"),
+	"dispatch_going_request_visible":     definer("going_requests' policy asks it: a question about a project passes the project rule, and one about every project ('') or about a key no project holds passes only its own author, the viewer's caller (dispatch_viewer_credential) compared as model.Actor.SameCredential compares it; it reads projects as the owner to tell the two apart, so no policy reads projects under row security"),
 	"dispatch_repo_visible":              definer("the repository rule of class R-repo and the GitHub proxy: it reads which issues of every project resolve to a repository, and answers only whether the viewer may read it (D11)"),
 	"record_project_made_private":        definer("the trigger of a switch to private: it writes session_reached_projects for every session whose listener list names the project, rows of sessions the writer does not see"),
 	"sync_route_roster_session_projects": definer("route_roster's trigger: it rewrites the projection of every session's listed projects and records reached projects, rows of sessions the writer does not see"),
@@ -189,13 +190,14 @@ var reviewedFunctionSecurity = map[string]functionSecurity{
 	"dispatch_message_visible":           definer("messages' policy for a message on no issue: it reads the message's node and its thread root, rows the caller reads under row security, to find its conversation's parties"),
 
 	// Plan D2's readers of the viewer settings: each reads only its own setting.
-	"dispatch_viewer_sees":    invoker,
-	"dispatch_viewer_open":    invoker,
-	"dispatch_viewer_person":  invoker,
-	"dispatch_viewer_session": invoker,
-	"dispatch_viewer_private": invoker,
-	"dispatch_request_role":   invoker,
-	"dispatch_viewer":         invoker,
+	"dispatch_viewer_sees":       invoker,
+	"dispatch_viewer_open":       invoker,
+	"dispatch_viewer_person":     invoker,
+	"dispatch_viewer_session":    invoker,
+	"dispatch_viewer_private":    invoker,
+	"dispatch_viewer_credential": invoker,
+	"dispatch_request_role":      invoker,
+	"dispatch_viewer":            invoker,
 
 	// Every other function on main, each run as its invoker (plan D5): a trigger function's writes
 	// stay within the row the request wrote, and a helper reads what its caller may read.
