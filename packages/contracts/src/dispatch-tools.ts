@@ -12,6 +12,7 @@ import {
   MAX_ISSUE_PAGE_LIMIT,
   PROJECT_NAME_MAX,
   SPEC_CHECK_OBSERVED_MAX,
+  SPEC_CHECK_RESULT_BOUND_MS,
 } from "./dispatch-api-limits";
 import { SEARCH_RESULT_KINDS } from "./dispatch-api-search";
 import { goBlankPattern } from "./go-blank";
@@ -2658,7 +2659,8 @@ export const dispatchToolSpecs = [
       "run's token (429 " +
       "BROKER_TOKEN_RATE_LIMITED, 503 BROKER_UNAVAILABLE) turns away before anything " +
       "is stored is asked again after the answer's Retry-After, or a second. The whole call has " +
-      "one bound, 60 s from its start, which every write runs under, and no round starts in its " +
+      `one bound, ${SPEC_CHECK_RESULT_BOUND_MS / 1000} s from its start, which every write runs ` +
+      "under, and no round starts in its " +
       "last 7 s; a call turned away until then ends with the last answer, its code named, and " +
       "exits 1. It reads DISPATCH_URL and DISPATCH_RESULTS_TOKEN, and no broker variable. " +
       ISSUE_REFERENCE,

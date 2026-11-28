@@ -323,6 +323,12 @@ const SpecCheckObservedStart = 500
 const SpecCheckObservedCutNote = "\n[The middle of the text is cut here. A result keeps 2000 characters of what the job observed: its start and its end.]\n"
 const SpecCheckObservedEnd = 1381
 
+// SpecCheckResultBound is the one bound of a CI job's `dispatch result --project`: the command
+// ends every call it makes within it, answered or not. Generated from SPEC_CHECK_RESULT_BOUND_MS in
+// packages/contracts, so the bound ci-report puts on each call of the command (callBound) is over
+// the command's own bound whatever that becomes.
+const SpecCheckResultBound = 60000 * time.Millisecond
+
 // MaxThreadPageLimit is the most threads one page of an issue's threads holds, and
 // DefaultThreadPageLimit the page size when a caller names no limit: GET
 // /api/v1/issues/{key}/comments, GET /api/v1/issues/{key}/messages and GET

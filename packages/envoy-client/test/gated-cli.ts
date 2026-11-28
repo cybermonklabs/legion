@@ -16,9 +16,9 @@ import { join } from "node:path";
 // with the watch started before the check, so a `release` written between the two is not missed.
 // The wait has no deadline of its own: it is part of the call, so ci-report's callBound
 // (packages/envoy/cmd/ci-report/main.go) ends a call whose `release` does not come, as it ends
-// any call; TestTheCallBoundIsOverTheCommandsOwnBound holds callBound over COMMAND's own bound,
-// and a call that waits has that much less of callBound left for COMMAND. Each row that gates
-// its calls writes `release` in a finally, whether its reads pass or throw.
+// any call. callBound is COMMAND's own bound (SPEC_CHECK_RESULT_BOUND_MS in packages/contracts)
+// and 15 s more, and a call that waits has that much less of callBound left for COMMAND. Each row
+// that gates its calls writes `release` in a finally, whether its reads pass or throw.
 // COMMAND gets this process's standard input, output and error and its environment. The script
 // then writes COMMAND's exit status to `<n>.exit` (a signal's as 128 plus its number), whole, as a
 // rename puts it in place, and exits with it. With no GATED_CLI_DIR or no COMMAND it runs nothing

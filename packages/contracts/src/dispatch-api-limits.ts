@@ -399,6 +399,15 @@ export const SPEC_CHECK_OBSERVED_START = 500;
 export const SPEC_CHECK_OBSERVED_END =
   SPEC_CHECK_OBSERVED_MAX - SPEC_CHECK_OBSERVED_START - [...SPEC_CHECK_OBSERVED_CUT_NOTE].length;
 
+/**
+ * The one bound of a CI job's `dispatch result --project`, from the call's start: the command
+ * ends every call it makes within it, answered or not (`ResultBound` in packages/envoy-client's
+ * dispatch-commands/job-result.ts). ci-report, which runs the command once for each check, ends a
+ * call still running 15 s after it (its `callBound`). Generated into Go as
+ * `contracts.SpecCheckResultBound`.
+ */
+export const SPEC_CHECK_RESULT_BOUND_MS = 60_000;
+
 /** The codes of a repeat Dispatch gives no copy of its first answer for: `409 KEY_COMMITTED`, a
  *  write that landed, or a replayed 2xx reading `ANSWER_NOT_KEPT`. A client treats a write's as
  *  landed; a call that writes nothing (`IDEMPOTENCY_ANSWER_NOT_KEPT`) asks again. */

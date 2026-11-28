@@ -79,8 +79,9 @@ the run's token
 (`429 BROKER_TOKEN_RATE_LIMITED`, `503 BROKER_UNAVAILABLE`, `tokenNotChecked`) turns away before
 anything is stored is asked again after the answer's `Retry-After`, or a second. Every CI write
 reaches Dispatch from a broker pod's address, so the jobs that write at one time share that
-check's bucket of the address. The whole call has one bound, 60 s from its start: one timeout,
-made where the call starts, is the signal every await of it runs under (`ResultBound`). The write
+check's bucket of the address. The whole call has one bound, 60 s from its start
+(`SPEC_CHECK_RESULT_BOUND_MS` in `@legion/contracts`): one timeout, made where the call starts, is
+the signal every await of it runs under (`ResultBound`). The write
 client's deadline is that signal, its asks again under the key and the command's rounds start no
 later than 7 s before its end, a reserve greater than the 5 s Dispatch's check of a token waits on
 the broker, and a call turned away until then prints which turned it away with the last answer,

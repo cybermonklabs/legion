@@ -5,14 +5,13 @@
 // parses it and runs the local checks of its text, as for every command, and then hands it here
 // (`isJobResult`, `jobResultCommand`).
 
-import { sleep } from "@legion/contracts";
+import { SPEC_CHECK_RESULT_BOUND_MS, sleep } from "@legion/contracts";
 import type { ParsedCommand } from "../dispatch-command";
 import { ownIdentityDispatch } from "../dispatch-config";
 import { checkDispatchCall, dispatchServerUrls } from "../dispatch-execute";
 import {
   AirlockRefusedError,
   AirlockTunnelRefusedError,
-  DISPATCH_TOOL_DEADLINE_MS,
   DISPATCH_WRITE_RETRY,
   DispatchClient,
   DispatchWriteLandedError,
@@ -255,15 +254,15 @@ const RESERVE_MARGIN_MS = 2_000;
  *  packages/envoy/internal/ciphertoken/introspect.go, which a test holds this copy to. */
 export const DISPATCH_TOKEN_CHECK_WAIT_MS = 5_000;
 /**
- * 60 s in all, the write client's own deadline (DISPATCH_TOOL_DEADLINE_MS). The reserve must be
- * greater than the slowest answer Dispatch gives before any handler runs, its check of the token
- * waiting on the broker (`DISPATCH_TOKEN_CHECK_WAIT_MS`): a last ask sent at the edge of a
- * reserve no longer than that wait can be answered "not checked" only after the bound, which then
- * ends it as an attempt that may have reached a handler, though none ran. So it is that wait and
- * a margin, 7 s.
+ * `SPEC_CHECK_RESULT_BOUND_MS` (60 s) in all, which ci-report's bound on each call it runs is over.
+ * The reserve must be greater than the slowest answer Dispatch gives before any handler runs, its
+ * check of the token waiting on the broker (`DISPATCH_TOKEN_CHECK_WAIT_MS`): a last ask sent at
+ * the edge of a reserve no longer than that wait can be answered "not checked" only after the
+ * bound, which then ends it as an attempt that may have reached a handler, though none ran. So it
+ * is that wait and a margin, 7 s.
  */
 const RESULT_BOUND: ResultBound = {
-  totalMs: DISPATCH_TOOL_DEADLINE_MS,
+  totalMs: SPEC_CHECK_RESULT_BOUND_MS,
   reserveMs: DISPATCH_TOKEN_CHECK_WAIT_MS + RESERVE_MARGIN_MS,
 };
 
