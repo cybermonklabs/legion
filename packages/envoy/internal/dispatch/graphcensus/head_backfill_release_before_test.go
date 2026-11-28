@@ -2,6 +2,7 @@ package graphcensus
 
 import (
 	"context"
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -50,7 +51,7 @@ const releaseBeforeAuthor = `{"kind":"user","id":"alice"}`
 // state and project where it has one, each a value tuple at the node's time and writer, in that
 // order. A node already there is left as it stands and states nothing, as that writer's insert
 // leaves a node another write made ($1 kind, $2 id, $3 supertag, $4 made_at, $5 project or null).
-var releaseBeforeNode = `
+const releaseBeforeNode = `
 	with made as (
 		insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event, project_key, parties)
 		values ($1, $2, $3, '` + graphstore.VisibilityProject + `', '` + graphstore.StateLive + `', '{}', $4, '` + releaseBeforeAuthor + `', 0, $5, null)
@@ -96,7 +97,7 @@ func seedReleaseBeforeIssueBySQL(t *testing.T, ctx context.Context, database *st
 	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
 		step := func(what, sql string, args ...any) error {
 			if _, err := tx.Exec(ctx, sql, args...); err != nil {
-				return &seedError{what: what, err: err}
+				return fmt.Errorf("write %s: %w", what, err)
 			}
 			return nil
 		}
@@ -113,7 +114,7 @@ func seedReleaseBeforeIssueBySQL(t *testing.T, ctx context.Context, database *st
 			insert into artifacts (issue_key, project_key, slug, name, kind, created_by, created_at)
 			values ($1, 'HBF', 'spec-md', 'spec.md', 'doc', '`+releaseBeforeAuthor+`', $2)
 			returning id::text, ref_key`, key, at).Scan(&documentID, &document); err != nil {
-			return &seedError{what: "the document's row", err: err}
+			return fmt.Errorf("write the document's row: %w", err)
 		}
 		if err := step("the document's node", releaseBeforeNode, graphstore.KindArtifact, document, graphstore.SupertagDocument, at, "HBF"); err != nil {
 			return err
@@ -143,7 +144,7 @@ func seedReleaseBeforeIssueBySQL(t *testing.T, ctx context.Context, database *st
 			}
 		}
 		if err := tx.QueryRow(ctx, `select gen_random_uuid()::text`).Scan(&comment); err != nil {
-			return &seedError{what: "the comment's id", err: err}
+			return fmt.Errorf("write the comment's id: %w", err)
 		}
 		if err := step("the comment's node", releaseBeforeNode, graphstore.KindComment, comment, graphstore.KindComment, at, "HBF"); err != nil {
 			return err
@@ -187,16 +188,6 @@ func seedReleaseBeforeIssueBySQL(t *testing.T, ctx context.Context, database *st
 	return tree
 }
 
-// seedError names the statement of the seed that failed.
-type seedError struct {
-	what string
-	err  error
-}
-
-func (e *seedError) Error() string { return "write " + e.what + ": " + e.err.Error() }
-
-func (e *seedError) Unwrap() error { return e.err }
-
 // requireHeadTrees fails for each issue of trees whose rows of issue_head_nodes are not one for each
 // node of its tree, as trees answers them by issue, printing `the backfill wrote the head rows of
 // <key> for <nodes>, want one for each node of its tree: <nodes>`: a backfill that filled an issue
@@ -208,7 +199,7 @@ func requireHeadTrees(t *testing.T, ctx context.Context, database *store.Store, 
 	for _, key := range slices.Sorted(maps.Keys(trees)) {
 		var held []string
 		if err := database.Pool.QueryRow(ctx, `
-			select coalesce(array_agg(node_kind || ' ' || node_address order by node_kind || ' ' || node_address), '{}')
+			select coalesce(array_agg(node_kind || ' ' || node_address), '{}')
 			from issue_head_nodes where issue_key = $1`, key).Scan(&held); err != nil {
 			t.Fatalf("read the head rows of %s: %v", key, err)
 		}

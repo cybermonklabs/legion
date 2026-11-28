@@ -61,21 +61,23 @@ func versionEventSeqs(t *testing.T, database *store.Store, eventType, artifactID
 	if err != nil {
 		t.Fatalf("read the seq of the %s of version %d of %s: %v", eventType, number, artifactID, err)
 	}
-	var seqs []int
-	for rows.Next() {
-		var seq int
-		var onIssue bool
-		if err := rows.Scan(&seq, &onIssue); err != nil {
-			rows.Close()
-			t.Fatalf("read the seq of the %s of version %d of %s: %v", eventType, number, artifactID, err)
-		}
-		if !onIssue {
-			t.Errorf("the %s of version %d of %s at seq %d stands on another owner than the document's issue", eventType, number, artifactID, seq)
-		}
-		seqs = append(seqs, seq)
+	type versionEvent struct {
+		seq     int
+		onIssue bool
 	}
-	if err := rows.Err(); err != nil {
+	events, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (versionEvent, error) {
+		var event versionEvent
+		return event, row.Scan(&event.seq, &event.onIssue)
+	})
+	if err != nil {
 		t.Fatalf("read the seq of the %s of version %d of %s: %v", eventType, number, artifactID, err)
+	}
+	var seqs []int
+	for _, event := range events {
+		if !event.onIssue {
+			t.Errorf("the %s of version %d of %s at seq %d stands on another owner than the document's issue", eventType, number, artifactID, event.seq)
+		}
+		seqs = append(seqs, event.seq)
 	}
 	return seqs
 }
@@ -191,16 +193,6 @@ func (carry versionFillCarry) String() string {
 	return fmt.Sprintf("{review:%s version:%d state:%s pinned:%s carried_from:%s record_sha256:%s}", carry.id, carry.version, carry.state, carry.pinned, from, versionFillWords(carry.record))
 }
 
-// issueEventSeq is the newest event seq the issue key's events hold.
-func issueEventSeq(t *testing.T, database *store.Store, key string) int {
-	t.Helper()
-	var seq int
-	if err := database.Pool.QueryRow(context.Background(), `select coalesce(max(seq), 0) from events where issue_key = $1`, key).Scan(&seq); err != nil {
-		t.Fatalf("read the newest event seq of %s: %v", key, err)
-	}
-	return seq
-}
-
 // eventsNamingVersionAfter is the type of each event of the issue key past its event seq after
 // that names version number of the document artifactID, in the issue's seq order.
 func eventsNamingVersionAfter(t *testing.T, database *store.Store, key, artifactID string, number, after int) []string {
@@ -271,7 +263,7 @@ func requireCutoverCarryFilled(t *testing.T, handler http.Handler, database *sto
 			number, refKeyOf(t, database, spec), row.owed, carry, versionFillWords(carry.record), original.ID, original.Version, number, stored)
 	}
 	reviews, approvals := versionFillReviewCounts(t, database, spec, number)
-	paused := issueEventSeq(t, database, issue.Key)
+	paused := latestIssueSeq(t, database, issue.Key)
 	fillBy(t, by, service, database, hold, spec, number)
 	if err := testwait.Receive(t, "the conversion's answer", converted); err != nil {
 		t.Fatalf("the conversion of %s: %v", issue.Key, err)

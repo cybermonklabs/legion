@@ -29,9 +29,11 @@
 # see every block of the version) and compares the answer's markdown with artifact_versions.markdown
 # byte for byte, and the answer's Dispatch-Render-Source with `stored`: one mismatch fails, printing
 # the artifact, the version number and the offset of the first byte that differs, and the block
-# written author-only where the version holds it. Every version that holds that block must be
-# among those it compares, so the byte comparison covers the block while it stands author-only. It
-# prints how many it rendered, and reads no version_renders row for any of them, so the set is the
+# written author-only where the version holds it. Before it renders a version that holds that
+# block it reads the block's visibility, and counts the version as compared while the block stands
+# author-only only where that read answers author: every version that holds the block must be so
+# counted, so the byte comparison covers the block while it stands author-only. It prints how
+# many it rendered, and reads no version_renders row for any of them, so the set is the
 # pre-cutover side. For each standing approval over a rendered version it recomputes the digest
 # artifact_version_text_sha256 takes of the stored markdown (the sha256 of its UTF-8 bytes) and
 # compares it with artifact_reviews.content_sha256; one difference fails. It reads the update
@@ -279,8 +281,15 @@ rendered_author_only=0
 while read -r id number; do
   [[ -n "$number" ]] || continue
   holds_author_only=""
+  author_only_visibility=""
   if grep -qxF "$id $number" <<<"$held"; then
     holds_author_only=", which holds the block $author_only_node written author-only"
+    # The block's visibility just before this render: the version counts as compared while the
+    # block stood author-only where it reads author, and not otherwise.
+    with_vars "$section" "read the visibility of $author_only_node before rendering version $number of $id" \
+      "select coalesce((select visibility from graph_nodes where kind = 'block' and id = :'node'), 'no node')" \
+      node="$author_only_node"
+    author_only_visibility="$answer"
   fi
   version_render_boundary_read "$work/jar" "/api/v1/artifacts/$id/versions/$number"
   tree_want 200 "$section" "render version $number of $id"
@@ -294,7 +303,7 @@ while read -r id number; do
   [[ "$render_source" == stored ]] ||
     fail "$section" "the renderer says version $number of $id answers its stored bytes" "Dispatch-Render-Source reads '$render_source', want stored"
   rendered=$((rendered + 1))
-  [[ -z "$holds_author_only" ]] || rendered_author_only=$((rendered_author_only + 1))
+  [[ -z "$holds_author_only" || "$author_only_visibility" != author ]] || rendered_author_only=$((rendered_author_only + 1))
 done <<<"$rendered_versions"
 ((rendered == versions)) ||
   fail "$section" "the renderer rendered every version with a markdown body" "it rendered $rendered of $versions"

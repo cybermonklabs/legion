@@ -66,9 +66,9 @@
 # held, the dry run and the real run each print X1 and X2 deferred, each naming a document of its
 # issue that owes its block index, the server's log holds the step's deferred line for each, and
 # both read converted: false, and read so again once the step has ticked again with the leases
-# still held (issue_room_cutover_step_interval), so the step probes a deferred issue's index on
-# each tick. It gives both back and runs no command: both read converted: true within 300 s, and
-# the store census reads no difference.
+# still held (docs.BlockIndexReconcileInterval, read from its source), so the step probes a
+# deferred issue's index on each tick. It gives both back and runs no command: both read
+# converted: true within 300 s, and the store census reads no difference.
 #
 # The sockets speak the Hocuspocus framing the browser's provider speaks, through the Bun program
 # e2e/acceptance/issue-room-peer.ts, which lib-tree.sh's tree_peer_start runs.
@@ -109,7 +109,7 @@ USAGE
 . "$(dirname "${BASH_SOURCE[0]}")/seed-corpus.sh"
 
 require_env DATABASE_URL PROJECT BASELINE_SHA
-require_commands bun cmp curl git go grep head jq psql tail
+require_commands bun cmp curl git go grep head jq psql sed tail
 readonly driver=issue-room-cutover.sh
 # shellcheck disable=SC2153 # PROJECT is the caller's input, checked by name above
 project="$PROJECT"
@@ -130,8 +130,14 @@ readonly base_commit
 # (deferBlockIndexBlocks), so that write leaves it to the reconciliation.
 readonly deferred_blocks=2100
 # The seconds between two ticks of the issue room step (docs.IssueRoomStep, which ticks every
-# docs.BlockIndexReconcileInterval).
-readonly issue_room_cutover_step_interval=30
+# docs.BlockIndexReconcileInterval), as this checkout's docs/block_index.go states it.
+issue_room_cutover_step_interval="$(sed -nE 's/^[[:space:]]*BlockIndexReconcileInterval[[:space:]]*=[[:space:]]*([0-9]+) \* time\.Second$/\1/p' \
+  "$tree_dispatch_dir/../envoy/internal/dispatch/docs/block_index.go")"
+[[ "$issue_room_cutover_step_interval" =~ ^[1-9][0-9]*$ ]] || {
+  printf 'no BlockIndexReconcileInterval of whole seconds in %s\n' "$tree_dispatch_dir/../envoy/internal/dispatch/docs/block_index.go" >&2
+  exit 2
+}
+readonly issue_room_cutover_step_interval
 
 work_dir
 mkdir "$work/capture" "$work/bin"
@@ -949,9 +955,8 @@ pass "$section" "the server's log holds the step's deferred line for $large and 
 deferred_seen=$SECONDS
 for read in first after-the-next-tick; do
   if [[ "$read" == after-the-next-tick ]]; then
-    while ((SECONDS < deferred_seen + issue_room_cutover_step_interval + 5)); do
-      sleep "$tree_poll_seconds"
-    done
+    next_tick_read=$((deferred_seen + issue_room_cutover_step_interval + 5))
+    ((SECONDS >= next_tick_read)) || sleep "$((next_tick_read - SECONDS))"
   fi
   for issue in "$large" "$small"; do
     tree_converted "$section" "$issue"

@@ -1144,11 +1144,8 @@ func TestMeaningSearchFindsOtherItemsPastOneLongDocumentsWindows(t *testing.T) {
 	// nearest the query, which takes an edge from each of them until its list of 2M = 32 neighbours
 	// is full and drops the rest, the short document's among them. A walk of the index reached 33 to
 	// 47 of the 103 document windows, and never the short document's, in each of 30 runs, at
-	// hnsw.ef_search 400 and 1,000 alike, while the exact read found it in every one of them. Such a
-	// walk is what the failures among the package's parallel tests read: envoy-go-race-api job
-	// 137391716843 left the short document unreached, and leg 2 of envoy-go-race-api at 1f46e50f
-	// answered the long document alone, without the short document or the comment. The index's
-	// reach is not the arm's promise (searchMeaningScan, INFRA-988).
+	// hnsw.ef_search 400 and 1,000 alike, while the exact read found it in every one of them. The
+	// index's reach is not the arm's promise (searchMeaningScan, INFRA-988).
 	for index, id := range slices.Sorted(maps.Keys(windows)) {
 		embedder.vectors[windows[id]] = angledVector(0.9-float64(index)*0.0001, 10+index)
 	}

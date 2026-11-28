@@ -323,12 +323,11 @@ func renderAtVersionQuiet(t *testing.T, database *store.Store, key, specID strin
 // node the decisions query takes the ask by.
 func renderAtVersionAskMadeAt(t *testing.T, database *store.Store, askID string) time.Time {
 	t.Helper()
-	var made time.Time
-	if err := database.Pool.QueryRow(context.Background(),
-		`select made_at from graph_nodes where kind = $1 and id = $2`, graphstore.KindAsk, askID).Scan(&made); err != nil {
-		t.Fatalf("read the node of the ask %s: %v", askID, err)
+	node, held, err := graphstore.ReadNode(context.Background(), database.Pool, graphstore.KindAsk, askID)
+	if err != nil || !held {
+		t.Fatalf("read the node of the ask %s: held %t, %v", askID, held, err)
 	}
-	return made
+	return node.MadeAt
 }
 
 // renderAtVersionAtCreate and renderAtVersionOnceOpened are the words a version of the decisions
@@ -411,8 +410,8 @@ func TestTheDecisionsQueryVersionsRenderTheirAnswerAsOfTheirRow(t *testing.T) {
 	decisions := renderAtVersionDecisionsOf(t, database, key, project)
 
 	// Version 1, the create's: the two decisions, and not the ask's question.
-	_, first := requireRenderAtVersionDecisionsVersion(t, database, decisions, 1, renderAtVersionAtCreate)
-	if stored := storedVersionMarkdown(t, database, decisions.id, 1); strings.Contains(stored, renderAtVersionQuestion) {
+	stored, first := requireRenderAtVersionDecisionsVersion(t, database, decisions, 1, renderAtVersionAtCreate)
+	if strings.Contains(stored, renderAtVersionQuestion) {
 		t.Errorf("version 1 of %s stores the question of the ask a1, which has no node at its row time: %q", decisions.refKey, stored)
 	}
 	asks := readingAsksOpened(t, handler, key, map[string]string{"a1": renderAtVersionQuestion})

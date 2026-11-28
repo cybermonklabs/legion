@@ -595,12 +595,13 @@ readonly large_comments=$((corpus_measured_comments > 630 ? corpus_measured_comm
 # added. INFRA-1308 holds no decisions document. Its 240 other documents hold the rest.
 readonly large_spec_blocks=52 large_verification_blocks=24 large_plan_blocks=187
 readonly large_role_blocks=$((large_spec_blocks + large_verification_blocks + large_plan_blocks))
+readonly large_split_other_blocks=$((corpus_measured_blocks - large_role_blocks))
 printf 'the large issue holds the measured counts the pull request body records: %s blocks over %s documents, %s messages and %s asks (measured %s), and %s comments, the measured %s raised past two comment pages of %s\n' \
   "$corpus_measured_blocks" "$corpus_measured_documents" "$corpus_measured_messages" "$corpus_measured_asks" \
   "$corpus_measured_at" "$large_comments" "$corpus_measured_comments" "$comment_page_size"
 printf 'the large issue splits its blocks as the role split states: %s blocks of role documents (spec %s, verification.md %s, plan.md %s) and %s of other documents\n' \
   "$large_role_blocks" "$large_spec_blocks" "$large_verification_blocks" "$large_plan_blocks" \
-  "$((corpus_measured_blocks - large_role_blocks))"
+  "$large_split_other_blocks"
 corpus_large_issue large "$corpus_measured_blocks" "$corpus_measured_documents" "$large_comments" \
   "$corpus_measured_messages" "$corpus_measured_asks" "$large_spec_blocks $large_verification_blocks $large_plan_blocks"
 readonly large="$corpus_key"
@@ -608,14 +609,15 @@ keys+=("$large")
 # corpus_large_issue writes the spec, verification.md and plan.md, the three role documents, first,
 # and every other document of the issue after them. Where the measured issue holds no other
 # document, the seed still holds one other document of 1,000 blocks, so the blocks read below runs.
+readonly large_fallback_blocks=1000
 readonly large_other_documents=$((corpus_measured_documents > 3 ? corpus_measured_documents - 3 : 0))
 if ((large_other_documents == 0)); then
-  corpus_filler other-1000.md 1000 >"$work/large-other.md"
-  corpus_upload large "$large" other-1000.md "$work/large-other.md"
+  corpus_filler "other-$large_fallback_blocks.md" "$large_fallback_blocks" >"$work/large-other.md"
+  corpus_upload large "$large" "other-$large_fallback_blocks.md" "$work/large-other.md"
   corpus_wait_settled large
 fi
 readonly large_others_held=$((large_other_documents > 0 ? large_other_documents : 1))
-readonly large_other_blocks=$((large_other_documents > 0 ? corpus_measured_blocks - large_role_blocks : 1000))
+readonly large_other_blocks=$((large_other_documents > 0 ? large_split_other_blocks : large_fallback_blocks))
 # The skeleton, page by page through its node cursor, its comment cursor never changed.
 cursor="" pages=0 nodes=0 largest_page=0 largest_bytes=0
 : >"$work/large-comments.txt"

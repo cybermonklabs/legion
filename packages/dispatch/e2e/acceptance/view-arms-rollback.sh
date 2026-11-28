@@ -1000,9 +1000,12 @@ rollback_store=(
   "artifact $doc_id attached_to issue $stamped"
   "artifact $doc_id mentions issue $target"
 )
+# C's parent, which the release before writes on a row naming no node: after the rollback it is
+# read by the state its row holds (view_arms_once_by_row).
+readonly child_edge="issue $child child_of issue $parent"
 rollback_old=(
   "issue $waiter blocked_by issue $target|a link the release before writes with no node"
-  "issue $child child_of issue $parent|a parent the release before writes on a row naming no node"
+  "$child_edge|a parent the release before writes on a row naming no node"
   "issue $moved child_of issue $moved_to|$moved's parent, which the release before moved in place to $moved_to"
   "component $project/relay part_of component $project/legion|a component's parent the release before writes with no node"
   "component $project/listener part_of component $project/daemon|$project/listener's parent, moved in place to $project/daemon"
@@ -1116,7 +1119,7 @@ done
 # After the commit the rows stand as that release left them, but for the issue's row, which this
 # head's object pass may have given its node since: it is read by the state its row holds.
 for entry in "${rollback_old[@]}"; do
-  if [[ "${entry%%|*}" == "issue $child child_of issue $parent" ]]; then
+  if [[ "${entry%%|*}" == "$child_edge" ]]; then
     view_arms_once_by_row "$section" "after the rollback:" "${entry%%|*}" "$child" "${entry#*|}"
   else
     view_arms_once "$section" "after the rollback:" old "${entry%%|*}" "${entry#*|}"

@@ -197,7 +197,7 @@ func TestTheTreeReadAnswersTheConversationBeforeTheRankedSiblings(t *testing.T) 
 // in the row and the index a comment route writes (indexItemAsARouteDoes), stored made at the
 // instant first was made and with an id that sorts below first's, as two comments written in one
 // instant are stored, and returns its id. A first comment whose id sorts below that id (a chance
-// of one in 2^60) proves nothing, and the test stops.
+// of one in 2^121) proves nothing, and the test stops.
 func treeReadViewsTiedComment(t *testing.T, database *store.Store, issueKey, first, body string) string {
 	t.Helper()
 	ctx := context.Background()

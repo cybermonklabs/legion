@@ -203,6 +203,18 @@ issue_artifacts_owed() {
   owed_count="$answer"
 }
 
+# issue_artifacts_tick_events: the sum of the events this head's block-index ticks logged reading
+# (each `dispatch: block index … events=<n>` line of tree_head_log, docs' blockIndexTick), in
+# tick_events.
+tick_events=""
+issue_artifacts_tick_events() {
+  local n
+  tick_events=0
+  while read -r n; do
+    tick_events=$((tick_events + n))
+  done < <(sed -nE '/msg="dispatch: block index" /s/.* events=([0-9]+)( .*)?$/\1/p' "$tree_head_log")
+}
+
 # issue_artifacts_values SECTION KIND ID ATTRIBUTE: the values the node KIND/ID holds now under
 # ATTRIBUTE, comma-separated, `(none)` for none, in node_values.
 node_values=""
@@ -646,13 +658,6 @@ pass "$section" "the horizon of rule 2, $horizon, stands above $new's issue.crea
 [[ "$horizon" -gt "$rule1_cursor" ]] ||
   fail "$section" "the horizon of rule 2 stands above the cursor of the build of rule 1, so the case tells the two starts apart" \
     "the horizon reads $horizon and the cursor of rule 1 $rule1_cursor"
-issue_artifacts_tick_events() {
-  local n
-  tick_events=0
-  while read -r n; do
-    tick_events=$((tick_events + n))
-  done < <(grep -F 'msg="dispatch: block index" ' "$tree_head_log" | sed -nE 's/.* events=([0-9]+)( .*)?$/\1/p')
-}
 deadline=$((SECONDS + tree_wait_seconds))
 while true; do
   issue_artifacts_tick_events
