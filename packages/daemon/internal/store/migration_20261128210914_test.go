@@ -33,7 +33,9 @@ func refusedBy(err error, code, constraint string) bool {
 // 20261127193428_claim_left), with a plan written in that release's columns by plain SQL: the new
 // columns and the table are unknown before the migration, which is what shows the fixture is the
 // old shape. No release before gave a task a branch of its own, so each task the migration finds
-// reads no branch, which is the issue's own (record.PlanTask.BranchOf), and no conflicted join.
+// reads no branch, which is the issue's own (record.PlanTask.BranchOf), and no conflicted join, and
+// the migration gives the issue's branch to the generation that holds those tasks, as to the one
+// task of a plan of one, since a task of the release before worked on it.
 //
 // The outbox refuses a task_branch row before the migration and queues it after. Every kind the
 // check admitted before, read off the schema by queueing each kind the lanes run, is still queued
@@ -137,7 +139,12 @@ func TestMigrationTaskCopiesKeepsEachTaskAndEveryOutboxKind(t *testing.T) {
 	if err := queue("nope"); !refusedBy(err, "23514", "outbox_kind_check") {
 		t.Fatalf("queueing a row of a kind that is none = %v, want the constraint to refuse it (23514)", err)
 	}
-	give := `insert into plan_branches (issue, generation, branch) values ('LEGION-208', 1, 'legion/LEGION-208')`
+	const names = `select row(issue, generation, branch, one_task)::text from plan_branches order by issue, generation, branch`
+	if got, want := rowsAsText(t, store, names), []string{`(LEGION-208,1,legion/LEGION-208,t)`}; !slices.Equal(got, want) {
+		t.Fatalf("the names given after the migration (issue, generation, branch, one_task) = %v, want %v: the issue's branch given to the generation of tasks a and b,"+
+			" as to the one task of a plan of one, since task a of the release before worked on it", got, want)
+	}
+	give := `insert into plan_branches (issue, generation, branch) values ('LEGION-208', 1, 'legion/LEGION-208.b')`
 	if err := exec(give); err != nil {
 		t.Fatalf("record a name given: %v", err)
 	}
@@ -153,8 +160,9 @@ func TestMigrationTaskCopiesKeepsEachTaskAndEveryOutboxKind(t *testing.T) {
 // the kind check again so that it refuses task_branch and admits every other kind the lanes run,
 // drops plan_tasks.branch, plan_tasks.join_conflicts and plan_branches and keeps the task, and
 // deletes the version row. The roll forward's Migrate then applies the file again over the rows
-// queued meanwhile: the task reads no branch and no conflicted join, the generation has given no
-// name, and the outbox queues a task_branch row again.
+// queued meanwhile: the task reads no branch and no conflicted join, the generation that holds it
+// has given the issue's branch alone, as to the one task of a plan of one, and the outbox queues a
+// task_branch row again.
 //
 // The control: a way back that writes the kind check again with task_branch still in it, where a
 // task_branch row is queued after the way back.
@@ -232,8 +240,10 @@ func TestTheTaskCopiesWayBackLeavesTheReleaseBeforesSchemaAndTheMigrationApplies
 	if got, want := rowsAsText(t, store, branches), []string{`(b,"",{})`}; !slices.Equal(got, want) {
 		t.Fatalf("the tasks after the roll forward (task, branch, join_conflicts) = %v, want %v: the columns again at their defaults", got, want)
 	}
-	if got := rowsAsText(t, store, `select count(*)::text from plan_branches`); !slices.Equal(got, []string{"0"}) {
-		t.Fatalf("the names given after the roll forward = %v, want the table again, empty", got)
+	const names = `select row(issue, generation, branch, one_task)::text from plan_branches order by issue, generation, branch`
+	if got, want := rowsAsText(t, store, names), []string{`(LEGION-208,1,legion/LEGION-208,t)`}; !slices.Equal(got, want) {
+		t.Fatalf("the names given after the roll forward (issue, generation, branch, one_task) = %v, want %v: the table again,"+
+			" with the issue's branch given to the generation of task b as to the one task of a plan of one, and no other name", got, want)
 	}
 	if err := queue(string(record.OutboxKindTaskBranch)); err != nil {
 		t.Fatalf("queue a task_branch row after the roll forward: %v", err)

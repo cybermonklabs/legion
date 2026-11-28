@@ -2,6 +2,7 @@ package record
 
 import (
 	"context"
+	"math"
 	"reflect"
 	"strings"
 	"testing"
@@ -10,7 +11,12 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
+
+// taskCopiesMigration is the store migration that gives each task of a plan its branch and keeps
+// the names a generation gave (20261128210914_task_copies).
+const taskCopiesMigration = 20261128210914
 
 // putTasks puts version of the plan of issue at generation, giving one waiting task of each id with
 // no step.
@@ -50,6 +56,55 @@ func taskOf(t *testing.T, tx pgx.Tx, issue string, generation uint64, task strin
 		t.Fatalf("the plan of %s at generation %d holds no task %s", issue, generation, task)
 	}
 	return stored
+}
+
+// releaseBeforeTheTaskCopies is a store on a database of its own that the release before the task
+// copies wrote, as the deploy of this release leaves it. Every embedded migration below
+// taskCopiesMigration is applied with its version row, as store.apply applies it, with the version
+// column widened at the first timestamped one, as internal/daemon's preEntryStore does. Then the
+// plan of planIssue at generation 1 is written in that release's columns, which name no branch:
+// version 1 of task a alone, running at its first step, which works on the issue's branch and its
+// pull request. Migrate then runs as the deploy runs it. The test writes no row of plan_branches,
+// so each name the generation gave is a name the migration gave.
+func releaseBeforeTheTaskCopies(t *testing.T) *store.Store {
+	t.Helper()
+	ctx := context.Background()
+	st := emptyStore(t)
+	all, err := migrations.All()
+	must(t, err)
+	widened := false
+	for _, migration := range all {
+		if migration.Version >= taskCopiesMigration {
+			break
+		}
+		if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, migration.SQL); err != nil {
+				return err
+			}
+			if migration.Version > math.MaxInt32 && !widened {
+				if _, err := tx.Exec(ctx, "alter table schema_version alter column version type bigint"); err != nil {
+					return err
+				}
+				widened = true
+			}
+			_, err := tx.Exec(ctx, "insert into schema_version (version) values ($1::bigint)", migration.Version)
+			return err
+		}); err != nil {
+			t.Fatalf("apply %s: %v", migration.Name, err)
+		}
+	}
+	inTx(t, st, func(tx pgx.Tx) {
+		_, err := tx.Exec(ctx, `insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at)
+			values ($1, 1, 1, 'owner', $2, $3, $4)`, planIssue, planAuthor, string(planOwner), planGivenAt)
+		must(t, err)
+		_, err = tx.Exec(ctx, `insert into plan_tasks (issue, generation, task, plan_version, block_text, state, running_kind, position)
+			values ($1, 1, 'a', 1, 'Do a.', 'running', 'step', 1)`, planIssue)
+		must(t, err)
+	})
+	if _, err := st.Migrate(ctx); err != nil {
+		t.Fatalf("migrate the release before's database through the task copies: %v", err)
+	}
+	return st
 }
 
 // The first task of an issue to start takes the issue's own branch, so an issue whose plan has one
@@ -111,23 +166,80 @@ func TestATaskStartedBeforeThisReleaseKeepsTheIssuesBranch(t *testing.T) {
 // A branch given to a task of a generation is never given to another task of it: GitHub keeps the
 // branch and its commits after the task that held it was stopped and removed. So a task that starts
 // after the first task to start was removed does not take the issue's branch, and the removed task's
-// id, given again, takes its slug's branch, which no task had.
+// id, given again, takes its slug's branch, which no task had. A task that the release before ran
+// holds no branch on its row, and it worked on the issue's branch and its pull request; the
+// migration gives that branch to its generation as to the one task of a plan of one. So once a later
+// version removes it, a later version of two tasks gives neither of them the issue's branch, and a
+// later version of one task gives that task the issue's branch, as on main.
+//
+// The control: the migration without its insert into plan_branches, where task b of the later
+// version of b and c takes legion/LEGION-208, with the commits and the open pull request of the
+// removed task a.
 func TestATaskThatStartsAfterTheFirstWasRemovedTakesNotTheIssuesBranch(t *testing.T) {
-	st := migratedStore(t)
-	inTx(t, st, func(tx pgx.Tx) {
-		putTasks(t, tx, planIssue, 1, 1, "a", "b")
-		if a := assign(t, tx, planIssue, 1, "a"); a != "legion/LEGION-208" {
-			t.Fatalf("task a took %q, want the issue's branch", a)
-		}
-		removeTask(t, tx, planIssue, 1, "a")
-		if b := assign(t, tx, planIssue, 1, "b"); b != "legion/LEGION-208.b" {
-			t.Fatalf("task b, started after task a was removed, took %q, want legion/LEGION-208.b: the issue's branch went to task a", b)
-		}
-		putTasks(t, tx, planIssue, 1, 2, "a")
-		if a := assign(t, tx, planIssue, 1, "a"); a != "legion/LEGION-208.a" {
-			t.Fatalf("task a, given again after it was removed, took %q, want legion/LEGION-208.a", a)
-		}
-	})
+	type start struct{ task, branch, why string }
+	type later struct {
+		gives  []string // the tasks a later version of the plan gives; nil where the plan stays as it is
+		starts []start  // each task that then starts, in order, and the branch it takes
+	}
+	for _, tc := range []struct {
+		name string
+		// plan is a store whose plan of planIssue at generation 1 holds task a at version 1, which
+		// works on legion/LEGION-208.
+		plan  func(t *testing.T) *store.Store
+		after []later // what follows the removal of task a, in order
+	}{
+		{
+			name: "a task of this release, beside b",
+			plan: func(t *testing.T) *store.Store {
+				st := migratedStore(t)
+				inTx(t, st, func(tx pgx.Tx) {
+					putTasks(t, tx, planIssue, 1, 1, "a", "b")
+					if a := assign(t, tx, planIssue, 1, "a"); a != "legion/LEGION-208" {
+						t.Fatalf("task a took %q, want the issue's branch", a)
+					}
+				})
+				return st
+			},
+			after: []later{
+				{starts: []start{{"b", "legion/LEGION-208.b", "it started after task a was removed, and the issue's branch went to task a"}}},
+				{gives: []string{"a"}, starts: []start{{"a", "legion/LEGION-208.a", "it is task a, given again after it was removed, and its slug's branch went to no task"}}},
+			},
+		},
+		{
+			name: "a task of the release before, then a version of b and c",
+			plan: releaseBeforeTheTaskCopies,
+			after: []later{{gives: []string{"b", "c"}, starts: []start{
+				{"b", "legion/LEGION-208.b", "the issue's branch holds the commits and the pull request of task a, which the release before ran, and a plan of two tasks gives it to neither"},
+				{"c", "legion/LEGION-208.c", "the issue's branch went to task a, and legion/LEGION-208.b to task b"},
+			}}},
+		},
+		{
+			name: "a task of the release before, then a version of one task",
+			plan: releaseBeforeTheTaskCopies,
+			after: []later{{gives: []string{"b"}, starts: []start{
+				{"b", "legion/LEGION-208", "the one task of a later version of a plan of one goes on on the issue's branch and its pull request, as on main"},
+			}}},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := tc.plan(t)
+			inTx(t, st, func(tx pgx.Tx) {
+				removeTask(t, tx, planIssue, 1, "a")
+				version := 1
+				for _, v := range tc.after {
+					if v.gives != nil {
+						version++
+						putTasks(t, tx, planIssue, 1, version, v.gives...)
+					}
+					for _, s := range v.starts {
+						if got := assign(t, tx, planIssue, 1, s.task); got != s.branch {
+							t.Fatalf("task %s took %q, want %s: %s", s.task, got, s.branch, s.why)
+						}
+					}
+				}
+			})
+		})
+	}
 }
 
 // An id whose task held its slug's branch and was removed, given again by a later version, is a new

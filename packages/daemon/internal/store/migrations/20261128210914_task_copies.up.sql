@@ -20,6 +20,15 @@
 -- reads the table, and a carried CarryPlan copies it; it names no task, so a task's branch has one
 -- place, plan_tasks.branch.
 --
+-- This file writes one row of plan_branches for each issue and generation whose plan holds a task
+-- row: legion/<KEY> (claim.IssueBranch), with one_task true, as for a plan of one task. A task of
+-- the release before worked on the issue's branch and its pull request with no branch on its row,
+-- and the release before took no plan of several tasks. Once a later version removes that task, its
+-- row is gone, and this row still says the generation gave the issue's branch: a later version of
+-- several tasks gives none of them that branch, which holds the removed task's commits and its open
+-- pull request, and a later version of one task gives it to that task, as every release before
+-- this one did.
+--
 -- The check is one list, so this migration names every kind, as 20261126163320_state_events did:
 -- its thirty-six kinds, in its order, and then task_branch, thirty-seven in all. Its version stands
 -- above 20261126163320, the newest migration before it that writes the list, so on any database
@@ -42,12 +51,13 @@
 -- record's PutPlan, CarryPlan and planTaskColumns) and names neither plan_branches nor task_branch,
 -- so it boots after the transaction, and with the columns and the table dropped and the row
 -- deleted, store.apply runs this file again at the roll forward: each task it finds reads the
--- issue's own branch, and no generation has given a name. What the way back costs is the branch of
--- each task that started on a branch of its own, whose next step after the roll forward works on
--- the issue's branch, and the names each generation gave, so a task that starts after the roll
--- forward can take the name of a task a later version removed before the rollback. While every
--- plan holds one task, no task takes a branch of its own and the issue's branch is every task's, so
--- the way back costs nothing then.
+-- issue's own branch, and each generation whose plan holds a task has given that branch, as for a
+-- plan of one task, and no other name. What the way back costs is the branch of each task that
+-- started on a branch of its own, whose next step after the roll forward works on the issue's
+-- branch, the other names each generation gave, and whether it gave the issue's branch in a plan of
+-- several tasks, so a task that starts after the roll forward can take the name of a task a later
+-- version removed before the rollback. While every plan holds one task, no task takes a branch of
+-- its own and the issue's branch is every task's, so the way back costs nothing then.
 --
 -- begin;
 -- delete from outbox where kind = 'task_branch';
@@ -74,6 +84,9 @@ create table plan_branches (
   one_task boolean not null default false,
   primary key (issue, generation, branch)
 );
+
+insert into plan_branches (issue, generation, branch, one_task)
+  select distinct issue, generation, 'legion/' || issue, true from plan_tasks;
 
 alter table outbox drop constraint if exists outbox_kind_check;
 alter table outbox add constraint outbox_kind_check check (kind in (
