@@ -48,6 +48,17 @@ func All() []secretstore.Backend {
 	return all
 }
 
+// IDs is the ID of every store this build holds (Backend.ID), in All's order: the keys a writer's
+// options may name (secretstore.WriterOptions.CheckStores).
+func IDs() []string {
+	all := All()
+	ids := make([]string, 0, len(all))
+	for _, b := range all {
+		ids = append(ids, b.ID())
+	}
+	return ids
+}
+
 // Lookup answers the store named name, or an error naming every store this build holds.
 func Lookup(name string) (secretstore.Backend, error) {
 	if b, ok := registry[name]; ok {

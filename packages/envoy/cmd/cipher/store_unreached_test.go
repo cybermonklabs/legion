@@ -60,7 +60,7 @@ func gcpInterceptor(t *testing.T) grpc.UnaryClientInterceptor {
 		}
 		return secretmanager.NewClient(ctx, option.WithGRPCConn(conn))
 	})
-	w, err := openSecretBackend(context.Background(), cipheraddr.New("https://broker.example"), gcpTestSettings())
+	w, err := openSecretBackend(context.Background(), secretEnv{}, cipheraddr.New("https://broker.example"), gcpTestSettings())
 	if err != nil {
 		t.Fatal(err)
 	}

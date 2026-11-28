@@ -190,9 +190,12 @@ func (s Settings) Print(text string) string {
 	return s.Words(text)
 }
 
-// WriterOptions are what the CLI hands every writer it opens.
+// WriterOptions are what the CLI hands every writer it opens: how a writer runs a child process,
+// and each store's own collaborators (StoreOptions, by the store's ID), whose zero values are that
+// store's production defaults. The CLI's main passes none; a test passes the fakes it arms.
 type WriterOptions struct {
-	Run RunChild
+	Run    RunChild
+	Stores []StoreOptions
 }
 
 // ProfileHint is a store's clause of the --profile refusal.

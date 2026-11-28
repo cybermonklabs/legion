@@ -95,7 +95,7 @@ func tagPairs(tags map[string]string) string {
 // secretmanager.secrets.update on the namespace can retag any secret under it, shared ones
 // included; sending both tags there is for API symmetry with AWS, not an enforced shared-secret
 // protection.
-func cmdSecretRetag(args []string, stdout, stderr io.Writer) int {
+func cmdSecretRetag(env secretEnv, args []string, stdout, stderr io.Writer) int {
 	const form = "secret retag"
 	flagArgs, positional := splitArgs(args, secretFlagValues)
 	flags := secretFlags(form, stderr)
@@ -175,7 +175,7 @@ func cmdSecretRetag(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return secretFail(stderr, form, err)
 	}
-	s, err := openSession(context.Background(), stderr, form)
+	s, err := openSession(context.Background(), env, stderr, form)
 	if err != nil {
 		return secretFail(stderr, form, err)
 	}

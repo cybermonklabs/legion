@@ -303,7 +303,7 @@ func TestCreateSignalAfterAFailedAWSStoreSaysWhatTheStoreMayHold(t *testing.T) {
 	local := awstest.NewLocal()
 	startSecretBroker(t, servedBy(local))
 	awstest.Use(t, failedCreate{Local: local, stored: true, err: &types.InternalServiceError{Message: aws.String("oops")}}, testAccount, adaSignIn)
-	s, err := openSession(context.Background(), io.Discard, "secret create")
+	s, err := openSession(context.Background(), secretEnv{}, io.Discard, "secret create")
 	if err != nil {
 		t.Fatal(err)
 	}

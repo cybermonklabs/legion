@@ -44,7 +44,14 @@ import (
 
 type secretForm struct {
 	help command
-	run  func([]string, io.Writer, io.Writer) int
+	run  func(secretEnv, []string, io.Writer, io.Writer) int
+}
+
+// secretEnv is what a secret form opens its store with beyond the broker's settings: the writer
+// options (secretstore.WriterOptions), whose zero value, main's, is each store's production
+// defaults; a test passes the fakes it arms (runSecretOn). openSecretBackend sets their Run.
+type secretEnv struct {
+	writers secretstore.WriterOptions
 }
 
 // secretForms is the one table for dispatch, form names and help text.
@@ -92,8 +99,13 @@ func secretFormNames() string {
 // tier.
 const sharedRetagRefused = "a shared secret's owner and tier are an administrator's to change"
 
-// cmdSecret dispatches the secret forms.
+// cmdSecret dispatches the secret forms, each opening its store with the production defaults.
 func cmdSecret(args []string, stdout, stderr io.Writer) int {
+	return runSecretForms(secretEnv{}, args, stdout, stderr)
+}
+
+// runSecretForms dispatches the secret forms, each opening its store with env.
+func runSecretForms(env secretEnv, args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
 		fmt.Fprintf(stderr, "agent-secrets secret: a form is required: %s\n", secretFormNames())
 		return exitUsageError
@@ -131,7 +143,7 @@ func cmdSecret(args []string, stdout, stderr io.Writer) int {
 	}
 	for _, form := range secretForms {
 		if form.help.name == "secret "+args[0] {
-			return form.run(args[1:], stdout, stderr)
+			return form.run(env, args[1:], stdout, stderr)
 		}
 	}
 	// The argument is not printed, as cmdGroup's is not.
@@ -836,7 +848,7 @@ func secretFailIn(stderr io.Writer, form string, s *secretSession, err error) in
 // refuses no sign-in for the kind of identity it is, a read's or a write's: the store's IAM
 // decides what it may do. Once the backend is open, and before any store call, it prints on
 // stderr the one line that names the sign-in form's calls run under (backend.Identity).
-func openSession(ctx context.Context, stderr io.Writer, form string) (*secretSession, error) {
+func openSession(ctx context.Context, env secretEnv, stderr io.Writer, form string) (*secretSession, error) {
 	base := brokerBaseURL()
 	if base.Empty() {
 		return nil, usageErr{fmt.Errorf("%s is required: it names the secrets broker whose store these forms read and write", brokerURLVar)}
@@ -849,7 +861,7 @@ func openSession(ctx context.Context, stderr io.Writer, form string) (*secretSes
 	if err != nil {
 		return nil, fmt.Errorf("read the settings of %s: %w", brokerSource(base), err)
 	}
-	backend, err := openSecretBackend(ctx, base, settings)
+	backend, err := openSecretBackend(ctx, env, base, settings)
 	if err != nil {
 		return nil, err
 	}
@@ -869,10 +881,11 @@ func openSession(ctx context.Context, stderr io.Writer, form string) (*secretSes
 // broker that predates `store` names none. Each store's OpenWriter checks the settings before any
 // call of its store, and signs in from the environment, not a flag; every child it starts runs
 // through runChild. A store this build does not register is refused before any store is opened,
+// and so are writer options (env.writers) for a store this build does not hold (CheckStores),
 // and so is a development store (Backend.Development, the memory store) named by a broker not on
 // this machine: such a store is a local stack's, and its settings would have this command write a
 // file a remote broker chose.
-func openSecretBackend(ctx context.Context, base cipheraddr.Address, settings Settings) (secretstore.Writer, error) {
+func openSecretBackend(ctx context.Context, env secretEnv, base cipheraddr.Address, settings Settings) (secretstore.Writer, error) {
 	backend, err := backends.Lookup(cmp.Or(settings.Store, secretstore.DefaultName))
 	if err != nil {
 		return nil, fmt.Errorf("the broker's settings name an unknown secret store %s", settings.words(strconv.Quote(settings.Store)))
@@ -880,7 +893,12 @@ func openSecretBackend(ctx context.Context, base cipheraddr.Address, settings Se
 	if backend.Development() && !loopbackBroker(base) {
 		return nil, fmt.Errorf("the broker's settings name the %s store, a local stack's development store, and the broker %s is not on this machine (its host is not loopback), so no secret form writes it", backend.Kind(), base)
 	}
-	return backend.OpenWriter(ctx, settings.store(), secretstore.WriterOptions{Run: runChild})
+	opts := env.writers
+	if err := opts.CheckStores(backends.IDs()); err != nil {
+		return nil, err
+	}
+	opts.Run = runChild
+	return backend.OpenWriter(ctx, settings.store(), opts)
 }
 
 // loopbackBroker reports whether base's host is loopback (isLoopbackHost); an address it cannot
@@ -1210,7 +1228,7 @@ func writeIndentedJSON(w io.Writer, v any) error {
 // list
 // ---------------------------------------------------------------------------
 
-func cmdSecretList(args []string, stdout, stderr io.Writer) int {
+func cmdSecretList(env secretEnv, args []string, stdout, stderr io.Writer) int {
 	const form = "secret list"
 	flagArgs, positional := splitArgs(args, secretFlagValues)
 	flags := secretFlags(form, stderr)
@@ -1221,7 +1239,7 @@ func cmdSecretList(args []string, stdout, stderr io.Writer) int {
 	if len(positional) > 0 {
 		return secretFail(stderr, form, usageErr{errors.New(unexpectedArgument)})
 	}
-	s, err := openSession(context.Background(), stderr, form)
+	s, err := openSession(context.Background(), env, stderr, form)
 	if err != nil {
 		return secretFail(stderr, form, err)
 	}
@@ -1280,7 +1298,7 @@ func cmdSecretList(args []string, stdout, stderr io.Writer) int {
 // show
 // ---------------------------------------------------------------------------
 
-func cmdSecretShow(args []string, stdout, stderr io.Writer) int {
+func cmdSecretShow(env secretEnv, args []string, stdout, stderr io.Writer) int {
 	const form = "secret show"
 	flagArgs, positional := splitArgs(args, secretFlagValues)
 	flags := secretFlags(form, stderr)
@@ -1292,7 +1310,7 @@ func cmdSecretShow(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return secretFail(stderr, form, err)
 	}
-	s, err := openSession(context.Background(), stderr, form)
+	s, err := openSession(context.Background(), env, stderr, form)
 	if err != nil {
 		return secretFail(stderr, form, err)
 	}
@@ -1346,7 +1364,7 @@ func cmdSecretShow(args []string, stdout, stderr io.Writer) int {
 // create
 // ---------------------------------------------------------------------------
 
-func cmdSecretCreate(args []string, stdout, stderr io.Writer) int {
+func cmdSecretCreate(env secretEnv, args []string, stdout, stderr io.Writer) int {
 	const form = "secret create"
 	flagArgs, positional := splitArgs(args, secretFlagValues)
 	flags := secretFlags(form, stderr)
@@ -1424,7 +1442,7 @@ func cmdSecretCreate(args []string, stdout, stderr io.Writer) int {
 		return secretFail(stderr, form, err)
 	}
 	tags := optionalTags(f)
-	s, err := openSession(context.Background(), stderr, form)
+	s, err := openSession(context.Background(), env, stderr, form)
 	if err != nil {
 		return secretFail(stderr, form, err)
 	}
@@ -1469,7 +1487,7 @@ func cmdSecretCreate(args []string, stdout, stderr io.Writer) int {
 // set
 // ---------------------------------------------------------------------------
 
-func cmdSecretSet(args []string, stdout, stderr io.Writer) int {
+func cmdSecretSet(env secretEnv, args []string, stdout, stderr io.Writer) int {
 	const form = "secret set"
 	flagArgs, positional := splitArgs(args, secretFlagValues)
 	flags := secretFlags(form, stderr)
@@ -1480,7 +1498,7 @@ func cmdSecretSet(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return secretFail(stderr, form, err)
 	}
-	s, err := openSession(context.Background(), stderr, form)
+	s, err := openSession(context.Background(), env, stderr, form)
 	if err != nil {
 		return secretFail(stderr, form, err)
 	}
@@ -1524,7 +1542,7 @@ func cmdSecretSet(args []string, stdout, stderr io.Writer) int {
 // cmdSecretDelete schedules a secret's deletion with its store's recovery window (30 days on AWS,
 // as RecoveryWindowInDays, and on GCP, as expire_time), never forcing it, so restore can bring the
 // secret back until the window ends.
-func cmdSecretDelete(args []string, stdout, stderr io.Writer) int {
+func cmdSecretDelete(env secretEnv, args []string, stdout, stderr io.Writer) int {
 	const form = "secret delete"
 	flagArgs, positional := splitArgs(args, secretFlagValues)
 	flags := secretFlags(form, stderr)
@@ -1535,7 +1553,7 @@ func cmdSecretDelete(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return secretFail(stderr, form, err)
 	}
-	s, err := openSession(context.Background(), stderr, form)
+	s, err := openSession(context.Background(), env, stderr, form)
 	if err != nil {
 		return secretFail(stderr, form, err)
 	}
@@ -1548,7 +1566,7 @@ func cmdSecretDelete(args []string, stdout, stderr io.Writer) int {
 	return rereadAfter(s, stdout, stderr, form, name, false, timeOrNil(deletion))
 }
 
-func cmdSecretRestore(args []string, stdout, stderr io.Writer) int {
+func cmdSecretRestore(env secretEnv, args []string, stdout, stderr io.Writer) int {
 	const form = "secret restore"
 	flagArgs, positional := splitArgs(args, secretFlagValues)
 	flags := secretFlags(form, stderr)
@@ -1559,7 +1577,7 @@ func cmdSecretRestore(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return secretFail(stderr, form, err)
 	}
-	s, err := openSession(context.Background(), stderr, form)
+	s, err := openSession(context.Background(), env, stderr, form)
 	if err != nil {
 		return secretFail(stderr, form, err)
 	}

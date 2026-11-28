@@ -507,7 +507,7 @@ func TestCreateInterruptedBeforeBeginNeverDeletesAnExistingSecret(t *testing.T) 
 	gcptest.UseFake(t, fake)
 	gcptest.UseIdentity(t, "authorized_user", "ada@example.com")
 	startSecretBrokerWith(t, gcpTestSettings(), gcpServedBy(fake, gcpTestSettings()))
-	s, err := openSession(context.Background(), io.Discard, "secret create")
+	s, err := openSession(context.Background(), secretEnv{}, io.Discard, "secret create")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -812,7 +812,7 @@ func TestCreateSignalAfterAFailedBeginPrintsItsFailure(t *testing.T) {
 	gcptest.UseFake(t, fake)
 	gcptest.UseIdentity(t, "authorized_user", "ada@example.com")
 	startSecretBrokerWith(t, gcpTestSettings(), gcpServedBy(fake, gcpTestSettings()))
-	s, err := openSession(context.Background(), io.Discard, "secret create")
+	s, err := openSession(context.Background(), secretEnv{}, io.Discard, "secret create")
 	if err != nil {
 		t.Fatal(err)
 	}

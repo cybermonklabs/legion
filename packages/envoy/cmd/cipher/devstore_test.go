@@ -29,7 +29,7 @@ func TestADevelopmentStoreIsWrittenOnlyForABrokerOnThisMachine(t *testing.T) {
 		{"https://broker.example", false},
 		{"https://10.0.0.7", false},
 	} {
-		w, err := openSecretBackend(context.Background(), cipheraddr.New(row.broker), memorySettings(path))
+		w, err := openSecretBackend(context.Background(), secretEnv{}, cipheraddr.New(row.broker), memorySettings(path))
 		switch {
 		case row.opens && err != nil:
 			t.Errorf("control: %s: %v, want the writer opened", row.broker, err)
