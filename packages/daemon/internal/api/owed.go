@@ -237,7 +237,8 @@ func (s *server) owningArchitect(ctx context.Context, issue record.Issue) (claim
 //
 // A prompt of the task Oh My Pi acknowledged and has not answered (supervise's
 // Machine.outstanding) makes a late turn the task's, so the confirmation it gives is what
-// ServingCheck, ServingRun and ServingEntry, and the completion route with them, read here.
+// ServingCheck and claimServes read here. The completion route reads a phase completion's run and
+// entry through claimServes too, and reads no ServingCheck.
 func owedBy(c supervise.Claim, position completionPosition, owner claim.Token, roleFor func(phase.Phase) claim.Role) OwedResponse {
 	issue := position.issue
 	if issue == nil {

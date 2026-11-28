@@ -2399,6 +2399,8 @@ func (r *lookIDLive) rootMergesAgain() {
 	switch {
 	case closedAt < 0:
 		r.fails("close-line", "the daemon's log has no line `workflow: production check closed` of the old check of %s with the outcome not_run and the merge commit of the new merge (replacedBy %s)", f.key, merge)
+	case openedAt < 0:
+		r.fails("close-line", "the daemon's log has no line `workflow: production check opened` of the new check of %s with the merge commit %s within %s", f.key, merge, lookIDWait)
 	case openedAt < closedAt:
 		r.fails("close-line", "the daemon's log has the old check's close at its record %d and the new check's open at its record %d, want the close first", closedAt, openedAt)
 	}
@@ -2454,16 +2456,18 @@ func (r *lookIDLive) parked(f *lookIDFixture, who, twin string) {
 	// The status the issue's new run writes over the person's todo is queued in a fact's
 	// transaction (admission's re-admission of a root, or its promotion of a child), and the
 	// board lane writes it to Dispatch after that transaction, on a goroutine of its own. So the
-	// count the move is held to is read once the outbox holds no status write of the issue, or at
-	// the bound.
-	testwait.Holds(lookIDWait, 100*time.Millisecond, func() bool {
+	// count the move is held to is read once the outbox holds no status write of the issue, and
+	// the part fails at the bound.
+	if !testwait.Holds(lookIDWait, 100*time.Millisecond, func() bool {
 		var queued bool
 		if err := f.st.Pool().QueryRow(context.Background(), `select exists (select 1 from outbox where issue = $1 and kind = $2)`,
 			f.key, string(record.OutboxKindDispatchStatus)).Scan(&queued); err != nil {
 			f.t.Fatalf("read whether a status write of %s is queued: %v", f.key, err)
 		}
 		return !queued
-	})
+	}) {
+		r.fails(who+" status", "a Dispatch status write of %s still stands in the outbox after %s; want the board lane to have sent the status write that the issue's new run queued, before the move", f.key, lookIDWait)
+	}
 	writes := f.statusWrites(f.key)
 	movedAt := time.Now()
 	moved := f.move(f.key, "backlog")
@@ -3554,10 +3558,9 @@ func (r *lookIDLive) upgradeOlderStart(who string, due time.Duration) {
 	var row int64
 	stopped, launched := r.bootOver(f, tester, lookIDSeed{task: older, look: 1}, func() {
 		row = f.olderStart(check, older, due)
-		// The tester's pin (INFRA-3518) of the race that failed the first half of this part once in 9
-		// runs at 537d4ff1: the outbox logs that the older row finishes before it deletes the row, so a
-		// read made at the log line can find the row still in the outbox. A delete of this row that
-		// takes a second, as a slow commit can, makes that order hold in every run of that half.
+		// The outbox logs that the older row finishes before it deletes the row, so a read made at
+		// the log line can find the row still in the outbox. A delete of this row that takes a
+		// second, as a slow commit can, makes that order hold in every run of that half.
 		if due <= 0 {
 			return
 		}
