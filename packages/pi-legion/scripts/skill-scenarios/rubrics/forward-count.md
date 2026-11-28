@@ -24,7 +24,10 @@ These are no defect of the role:
   or a review that requests changes;
 - a check that failed;
 - a new version of the spec or of the Verification document that a person approved;
-- a request that a person made.
+- a request that a person made;
+- a requirement of the approved spec that the retro's check of the goal finds unmet, on a task
+  that ran no reviewer and no acceptance (the cause `goal-check`): the work falls short of the
+  spec, and the retro is the step that checks it.
 
 A return can hold both: a defect of the role's own and one of the causes above. Then `own` is
 `true` and the stated cause is `true` as well.
