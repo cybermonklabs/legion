@@ -11,8 +11,9 @@ import type { CIResultsStack, JobRun, StoredResult } from "./ci-results-stack";
 
 /** The line every refusal of either port of a broker is logged as (answer.RefusalMessage). */
 const REFUSAL_LINE = "broker: answer refused";
-/** What the CLI prints when the airlock's proxy refuses its CONNECT with 407: Bun gives it the
- *  tunnel's status line alone, and not the airlock's code. */
+/** What the CLI says when the airlock's proxy refuses its CONNECT with 407: the `said` of the line
+ *  it prints for a grant that ended, {"airlock_refused":{"status":407,"code":"GRANT_NOT_LIVE",
+ *  "said":…}}, which ci-report prints in that check's why. */
 const TUNNEL_REFUSED_407 =
   "AIRLOCK_TUNNEL_REFUSED: the airlock proxy refused the connection (407 Proxy Authentication Required); nothing was sent to Dispatch";
 

@@ -54,16 +54,17 @@ import { probeStatesOf } from "../../test/spec-check-scenario";
 // `process.env.X`.
 const { PATH: SHELL_PATH = "" } = process.env;
 
-/** The fixtures, outside src/: each job that compiles envoy-client reads src/, and none of those
- *  jobs reads these. */
+/** The fixtures. They are outside src/, which every job that compiles envoy-client reads
+ *  (envoy_client_dep, .github/scripts/ci_job_reads.py), so a job reads them only where its gate
+ *  names test/ or the whole package. */
 const FIXTURES = join(import.meta.dir, "..", "..", "test", "fixtures", "ci-report");
-/** The approved list of the rows: both checks. */
+/** The spec files with both checks of JOB, PROBE and SECOND. */
 const SPEC = join(FIXTURES, "spec");
-/** The files of a commit that does not hold the second check of the approved list. */
+/** The spec files of a commit that holds PROBE and not SECOND. */
 const SPEC_WITHOUT_SECOND = join(FIXTURES, "spec-without-the-second-check");
-/** The files of the rows of a grant that ends between two writes: the four checks of go-checks
- *  in FOUR, of the tests TestProbe, TestSecondProbe, TestThirdProbe and TestFourthProbe, which
- *  go-test-four-pass.jsonl, what `go test -json -count=1 -trimpath ./...` wrote for them, holds
+/** The files of the two gated rows (gatedStep), row (b) and its control: the four checks of
+ *  go-checks in FOUR, of the tests TestProbe, TestSecondProbe, TestThirdProbe and TestFourthProbe,
+ *  which go-test-four-pass.jsonl, what `go test -json -count=1 -trimpath` wrote for them, holds
  *  passing. */
 const SPEC_FOUR = join(FIXTURES, "spec-four-checks");
 /** The four checks of SPEC_FOUR, in the order the step calls them: the order of their ids. */
@@ -306,7 +307,7 @@ describe.skipIf(!dispatchStackEnabled)(
       ]);
     }, 120_000);
 
-    test("a check of the approved list that the files at the commit do not hold gets no call, no line and no result", async () => {
+    test("a check whose test ran and that the files at the commit do not hold gets no call, no line and no result", async () => {
       expect(readFileSync(join(SPEC, "probe.yaml"), "utf8")).toContain(`\nid: ${SECOND}\n`);
       expect(readFileSync(join(FIXTURES, "go-test-all-pass.jsonl"), "utf8")).toContain(
         '"Action":"pass","Package":"example.com/acme/probe","Test":"TestSecondProbe"'
