@@ -10,7 +10,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // parseIssueAssignee decodes the tri-state `assignee` field of an issue write. Absent →
@@ -41,7 +43,7 @@ func (s *server) allowedLogin(ctx context.Context, login string) (string, error)
 	canonical := model.CanonicalLogin(login)
 	var known bool
 	if canonical != "" {
-		if err := s.deps.Store.Pool.QueryRow(ctx, `select exists(select 1 from people where email = $1)`, canonical).Scan(&known); err != nil {
+		if err := s.deps.Store.Pool.QueryRow(ctx, `select exists(select 1 from people where email = $1 and signed_in_at is not null)`, canonical).Scan(&known); err != nil {
 			return "", fmt.Errorf("read person %q: %w", canonical, err)
 		}
 	}
@@ -113,7 +115,7 @@ func (s *server) listUsers(w http.ResponseWriter, r *http.Request) {
 	if _, ok := s.actingPerson(w, r); !ok {
 		return
 	}
-	rows, err := s.deps.Store.Pool.Query(r.Context(), `select email from people order by email`)
+	rows, err := s.deps.Store.Pool.Query(r.Context(), `select email from people where signed_in_at is not null order by email`)
 	if err != nil {
 		s.writeHandlerError(w, fmt.Errorf("list people: %w", err))
 		return
@@ -133,9 +135,11 @@ func (s *server) listUsers(w http.ResponseWriter, r *http.Request) {
 // whoamiUser is the body GET /api/v1/whoami answers a person at a browser.
 type whoamiUser struct {
 	// Always "user": whoami writes this body for a person at a browser alone.
-	Kind   string   `json:"kind" enum:"user"`
-	Login  string   `json:"login"`
-	Scopes []string `json:"scopes"`
+	Kind       string   `json:"kind" enum:"user"`
+	Login      string   `json:"login"`
+	Scopes     []string `json:"scopes"`
+	Admin      bool     `json:"admin"`
+	MemberKind string   `json:"member_kind" enum:"full,limited"`
 }
 
 // whoamiAgent is the body GET /api/v1/whoami answers every credential that is not a person's
@@ -210,7 +214,15 @@ func (s *server) whoami(w http.ResponseWriter, r *http.Request) {
 	}
 	scopes := whoamiScopes(actor.Credential)
 	if human {
-		WriteJSON(w, http.StatusOK, whoamiUser{Kind: "user", Login: actor.ID, Scopes: scopes})
+		viewer, _ := store.ViewerFrom(r.Context())
+		kind := model.MemberFull
+		if viewer.Restricted {
+			kind = model.MemberRestricted
+		}
+		WriteJSON(w, http.StatusOK, whoamiUser{
+			Kind: "user", Login: actor.ID, Scopes: scopes,
+			Admin: s.isAdmin(actor), MemberKind: access.MemberKindLabel(kind),
+		})
 		return
 	}
 	var owner *string

@@ -457,6 +457,7 @@ func routeProbePath(pattern string) string {
 		{"{session_id}", "s1"},
 		{"{block_id}", "b1"},
 		{"{login}", "alice"},
+		{"{email}", "probe@example.com"},
 		{"{owner}", "owner"},
 		{"{repo}", "repo"},
 		{"{slug}", "spec"},
@@ -483,6 +484,8 @@ func routeProbeBody(route apiRoute) string {
 		return `{"state":"approved"}`
 	case "POST /api/v1/messages/{id}/reply", "POST /api/v1/comments/{id}/reply":
 		return `{"actor":{"kind":"session","id":"s1"},"attempt":1,"body":"probe"}`
+	case "PUT /api/v1/members/{email}":
+		return `{"member_kind":"full"}`
 	}
 	return `{"actor":{"kind":"session","id":"s1"}}`
 }
@@ -558,7 +561,7 @@ func personalTokenOwnedBy(t *testing.T, database *store.Store, owner string, sco
 // probe meets the check a priority of 0 makes.
 func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 	t.Parallel()
-	handler, database := newTestHandlerWithStore(t)
+	handler, database, _ := newTestServer(t, testServerOptions{admins: []string{"alice"}})
 	personal := personalTokenHolding(t, database, model.ScopePerson, model.ScopeApprove)
 	personOnly := personalTokenHolding(t, database, model.ScopePerson)
 	withP0 := personalTokenHolding(t, database, model.ScopePerson, model.ScopeApprove, model.ScopeP0)
@@ -592,6 +595,9 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 		response := probe(t, route, credential)
 		if refused, why := authRefusal(response); refused {
 			t.Fatalf("%s %s is %q but refuses a %s caller with %s: %s", route.Method, route.Pattern, route.Auth, credential, why, response.Body.String())
+		}
+		if (route.Pattern == "/api/v1/members" || route.Pattern == "/api/v1/members/{email}") && response.Code != http.StatusOK {
+			t.Fatalf("%s %s admitted an admin's %s credential but did not succeed: %d %s", route.Method, route.Pattern, credential, response.Code, response.Body.String())
 		}
 	}
 	expectRefused := func(t *testing.T, route apiRoute, credential string) {
@@ -747,6 +753,8 @@ func TestEveryRouteThatWasABrowsersAloneNamesThePersonScope(t *testing.T) {
 		"GET /api/v1/access-groups",
 		"PUT /api/v1/access-groups/{name}",
 		"DELETE /api/v1/access-groups/{name}",
+		"GET /api/v1/members",
+		"PUT /api/v1/members/{email}",
 	}
 	for _, name := range browserOnly {
 		route, declared := declaredRoute(name)

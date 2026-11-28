@@ -79,6 +79,99 @@ func MemberKind(ctx context.Context, q Querier, login string) (model.MemberKind,
 	return model.MemberKind(kind), nil
 }
 
+// SetMemberKind registers an email or changes its membership. It reports whether it wrote a row.
+// The transaction must see all projects, not only the acting admin's. The access announcement has
+// no actor or payload, unlike a project access event.
+func SetMemberKind(ctx context.Context, tx pgx.Tx, email string, kind model.MemberKind, _ model.Actor) (model.Member, bool, error) {
+	login, err := PersonPrincipal(email)
+	if err != nil {
+		return model.Member{}, false, err
+	}
+	if kind != model.MemberFull && kind != model.MemberRestricted {
+		return model.Member{}, false, ErrMemberKindInput
+	}
+	if kind == model.MemberRestricted {
+		if err := store.LockMachineLoginApprovals(ctx, tx, login); err != nil {
+			return model.Member{}, false, err
+		}
+	}
+	answer := model.Member{Email: login, MemberKind: MemberKindLabel(kind)}
+	inserted, err := tx.Exec(ctx, `
+		insert into people (email, member_kind, signed_in_at) values ($1, $2, null)
+		on conflict (email) do nothing
+	`, login, kind)
+	if err != nil {
+		return model.Member{}, false, fmt.Errorf("register a member: %w", err)
+	}
+	if inserted.RowsAffected() == 0 {
+		var previous model.MemberKind
+		if err := tx.QueryRow(ctx, `select member_kind, signed_in_at is not null from people where email = $1 for update`, login).Scan(&previous, &answer.SignedIn); err != nil {
+			return model.Member{}, false, fmt.Errorf("lock a member's row: %w", err)
+		}
+		if previous == kind {
+			return answer, false, nil
+		}
+		var publicProjects []string
+		if previous == model.MemberFull && kind == model.MemberRestricted {
+			publicProjects, err = lockPublicProjects(ctx, tx)
+			if err != nil {
+				return model.Member{}, false, err
+			}
+		}
+		if _, err := tx.Exec(ctx, `update people set member_kind = $2 where email = $1`, login, kind); err != nil {
+			return model.Member{}, false, fmt.Errorf("write a person's member kind: %w", err)
+		}
+		if len(publicProjects) > 0 {
+			// This also takes the session-owner lock. A group removal that got that lock
+			// first committed before we read its membership; one that gets it later
+			// sees the new kind when recording its own effects.
+			if err := store.RecordReachedProjects(ctx, tx, publicProjects, []string{login}); err != nil {
+				return model.Member{}, false, err
+			}
+			var lost bool
+			if err := tx.QueryRow(ctx, `select exists(select 1 from projects p where p.key = any($2)
+				and not coalesce(`+store.PersonSeesProjectSQL("$1", "$3", "p")+`, false))`, login, publicProjects, kind).Scan(&lost); err != nil {
+				return model.Member{}, false, fmt.Errorf("read whether a limited member lost a project: %w", err)
+			}
+			if lost {
+				if err := store.RecordMachineLoginRevocation(ctx, tx, login); err != nil {
+					return model.Member{}, false, err
+				}
+			}
+		}
+	}
+	if err := store.AnnounceAccessChange(ctx, tx); err != nil {
+		return model.Member{}, false, err
+	}
+	return answer, true, nil
+}
+
+// lockPublicProjects locks the projects a downgrade can take away: a full member sees every
+// public project, while neither membership kind gives access to a private project on its own.
+// A project-list writer takes the same owner lock before deciding whether its change takes access.
+func lockPublicProjects(ctx context.Context, tx pgx.Tx) ([]string, error) {
+	rows, err := tx.Query(ctx, `select key from projects where visibility = 'public'`)
+	if err != nil {
+		return nil, fmt.Errorf("read public projects before a member kind change: %w", err)
+	}
+	keys, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("read public projects before a member kind change: %w", err)
+	}
+	owners := make([]store.Owner, len(keys))
+	for i, key := range keys {
+		owners[i] = store.ProjectOwner(key)
+	}
+	if err := store.LockOwners(ctx, tx, owners...); err != nil {
+		return nil, err
+	}
+	var public []string
+	if err := tx.QueryRow(ctx, `select array(select key from projects where key = any($1) and visibility = 'public')`, keys).Scan(&public); err != nil {
+		return nil, fmt.Errorf("read projects still public under their locks: %w", err)
+	}
+	return public, nil
+}
+
 // The lock order every access write takes, so no two of them wait on each other in a cycle: the
 // machine-login approval lock of the person a removal takes off the list
 // (store.LockMachineLoginApprovals), then a group's name (LockGroupName), then the project's owner
@@ -219,7 +312,7 @@ func readProject(ctx context.Context, q Querier, key, where string, args ...any)
 			p.slack_channels, p.slack_channels_changed_at,
 			array(select listed.principal from project_access listed
 				where listed.project_key = p.key and listed.principal_kind = 'person'
-					and not exists (select 1 from people where email = listed.principal)
+					and not exists (select 1 from people where email = listed.principal and signed_in_at is not null)
 				order by listed.principal collate "C")
 		from projects p
 		where `+where, args...).Scan(&access.Project, &access.Owner, &access.Visibility, &access.People, &access.Groups,
@@ -241,11 +334,11 @@ func readProject(ctx context.Context, q Querier, key, where string, args ...any)
 // route reads owner yet, and the slice whose reads first do holds what they read to this rule.
 func OwnerAllowed(ctx context.Context, q Querier, owner string) (string, error) {
 	login := model.CanonicalLogin(owner)
-	kind, err := MemberKind(ctx, q, login)
-	if err != nil {
-		return "", err
+	var allowed bool
+	if err := q.QueryRow(ctx, `select exists (select 1 from people where email = $1 and member_kind = 'full' and signed_in_at is not null)`, login).Scan(&allowed); err != nil {
+		return "", fmt.Errorf("read whether a person may own a project or group: %w", err)
 	}
-	if kind != model.MemberFull {
+	if !allowed {
 		return "", OwnerNotAllowed(login)
 	}
 	return login, nil
@@ -804,7 +897,7 @@ func recordProjectChanges(ctx context.Context, tx pgx.Tx, eventIDs []int64, prin
 // sorted.
 const groupMembersSQL = `array(select person from access_group_members where group_name = g.name order by person collate "C"),
 			array(select member.person from access_group_members member
-				where member.group_name = g.name and not exists (select 1 from people where email = member.person)
+				where member.group_name = g.name and not exists (select 1 from people where email = member.person and signed_in_at is not null)
 				order by member.person collate "C")`
 
 // ReadGroup answers one group, ErrGroupNotFound when no row holds its name.

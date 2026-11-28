@@ -270,9 +270,8 @@ func (a Actor) Reader() Actor {
 	return a
 }
 
-// MemberKind is how a person belongs to the deployment: a full member signed in under the
-// sign-in domain, and a restricted member signed in because a project's access list names them.
-// MemberNone is a login no `people` row holds.
+// MemberKind is how a person belongs to the deployment, whether or not they have signed in.
+// MemberNone is a login no people row holds.
 type MemberKind string
 
 const (
@@ -280,6 +279,19 @@ const (
 	MemberFull       MemberKind = "full"
 	MemberRestricted MemberKind = "restricted"
 )
+
+// Member is one email and its membership as the admin API answers it.
+type Member struct {
+	Email      string `json:"email"`
+	MemberKind string `json:"member_kind" enum:"full,limited"`
+	SignedIn   bool   `json:"signed_in"`
+}
+
+// MemberPage is one page of members. Next is the last email in a page that has another page.
+type MemberPage struct {
+	Members []Member `json:"members"`
+	Next    string   `json:"next,omitempty"`
+}
 
 // Viewer is what one caller may see, resolved once a request (access.Resolve). Sees is every
 // project it sees, sorted. Open is a viewer that is not a restricted member: it reads every row

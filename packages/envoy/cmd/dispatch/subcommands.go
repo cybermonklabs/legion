@@ -66,6 +66,9 @@ var subcommands = []subcommand{
 	{"project-owner", func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
 		return giveProject(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
 	}},
+	{"member-kind", func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
+		return setMemberKind(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
+	}},
 	{"settings", func(_ context.Context, _ []string, _ settingValues, stdout, stderr io.Writer) int {
 		if err := writeSettings(stdout); err != nil {
 			fmt.Fprintf(stderr, "settings: %v\n", err)

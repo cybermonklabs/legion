@@ -32,7 +32,7 @@ type OwnerGiver func(ctx context.Context, tx pgx.Tx, key, owner string) error
 func EnsureProjectOwners(ctx context.Context, pool *Pool, fallback string, give OwnerGiver) error {
 	if fallback != "" {
 		var full bool
-		if err := pool.QueryRow(ctx, `select exists (select 1 from people where email = $1 and member_kind = 'full')`, fallback).Scan(&full); err != nil {
+		if err := pool.QueryRow(ctx, `select exists (select 1 from people where email = $1 and member_kind = 'full' and signed_in_at is not null)`, fallback).Scan(&full); err != nil {
 			return fmt.Errorf("read whether DISPATCH_PROJECT_OWNER_FALLBACK names a full member: %w", err)
 		}
 		if full {

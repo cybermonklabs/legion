@@ -1134,6 +1134,29 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 			}
 			refusedWith(t, map[string]string{"ENVOY_ACCOUNT_GOOGLE_AUDIENCE": "envoy-listener", "ENVOY_ACCOUNT_TOKEN_FILE": "/run/token"}, "ENVOY_ACCOUNT_GOOGLE_AUDIENCE")
 		},
+		"DISPATCH_ADMINS": func(t *testing.T) {
+			for _, value := range []string{"Admin@example.com", "admin", "admin@example.com,", "admin@example.com,,other@example.com"} {
+				refusedWith(t, map[string]string{"DISPATCH_ADMINS": value}, "DISPATCH_ADMINS must be a comma-separated list of lowercase emails")
+			}
+			database := storetest.Open(t)
+			for _, row := range []struct {
+				value, login, admin string
+			}{
+				{" admin@example.com, other@example.com ", "admin@example.com", "true"},
+				{" admin@example.com, other@example.com ", "other@example.com", "true"},
+				{" admin@example.com, other@example.com ", "stranger@example.com", "false"},
+				{"", "admin@example.com", "false"},
+			} {
+				boot := resolveWith(t, map[string]string{"DISPATCH_ADMINS": row.value})
+				handler := routerFor(t, boot, routes.AppContextOptions{Store: database})
+				response := httptest.NewRecorder()
+				request := signedIn(t, httptest.NewRequest(http.MethodGet, "/api/v1/whoami", nil), row.login)
+				handler.ServeHTTP(response, request)
+				if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"admin":`+row.admin) {
+					t.Errorf("DISPATCH_ADMINS=%q, whoami as %s: %d %s, want admin %s", row.value, row.login, response.Code, response.Body, row.admin)
+				}
+			}
+		},
 		"DISPATCH_PROJECT_OWNER_FALLBACK": func(t *testing.T) {
 			if boot := resolveWith(t, map[string]string{"DISPATCH_PROJECT_OWNER_FALLBACK": " operator@example.com "}); boot.ProjectOwnerFallback != "operator@example.com" {
 				t.Errorf("ProjectOwnerFallback = %q", boot.ProjectOwnerFallback)
