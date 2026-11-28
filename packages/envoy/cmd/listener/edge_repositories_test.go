@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -82,8 +83,7 @@ func TestAnEdgeRefusesAnotherRepositorysEvents(t *testing.T) {
 	}
 	requireFrames(t, frames, pub)
 	// Nothing of acme/priv follows either: an agent message stored after both is the next frame.
-	agent, _ := rig.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
-	standIn.noneBefore(t, agent)
+	rig.noneThroughMarker(t, standIn, sessionID)
 }
 
 // A repository that leaves the project's answer stops reaching the session at the first
@@ -193,7 +193,7 @@ func TestARepositoryGapOutlivesARelayRestart(t *testing.T) {
 		return rig.withheld(t, "answer_unknown") >= 1
 	})
 	awaitConsumerSettled(t, rig, sessionID)
-	requireEdgeDeliveryCount(t, rig, sessionID, 2)
+	rig.requireSessionDeliveryCount(t, sessionID, 2)
 	rig.repositories.failWith(0)
 	requireStatus(t, rig.call(t, http.MethodPost, token, "/v1/interests/subscribe", consumerRegistration(sessionID, "epoch-2", "notifications.github.acme.pub.>")),
 		http.StatusOK, "the registration under a new delivery epoch")
@@ -233,7 +233,7 @@ func TestARepositoryGapOutlivesAMoveToAnotherListener(t *testing.T) {
 	testwait.Eventually(t, "the edge to withhold the acme/pub event and mark the session's entry", func() bool {
 		return rig.withheld(t, "answer_unknown") >= 1 && storedEdgeSessionEntry(t, rig, sessionID).RepositoryGap != ""
 	})
-	requireEdgeDeliveryCount(t, rig, sessionID, 2)
+	rig.requireSessionDeliveryCount(t, sessionID, 2)
 
 	// Another listener registers the session: its entry names that listener, so this one's relay
 	// stops and drops what its process noted.
@@ -274,13 +274,6 @@ func edgeConsumerInfo(t *testing.T, rig *edgeRig, sessionID string) *jetstream.C
 	return info
 }
 
-func requireEdgeDeliveryCount(t *testing.T, rig *edgeRig, sessionID string, want uint64) {
-	t.Helper()
-	if got := edgeConsumerInfo(t, rig, sessionID).Delivered.Consumer; got != want {
-		t.Fatalf("%s's consumer delivered %d times, want %d without an ack-wait redelivery", sessionID, got, want)
-	}
-}
-
 // awaitEdgeAckOnFirstDelivery settles the only published frame before another event is stored.
 func awaitEdgeAckOnFirstDelivery(t *testing.T, rig *edgeRig, sessionID string, seq uint64) {
 	t.Helper()
@@ -289,7 +282,7 @@ func awaitEdgeAckOnFirstDelivery(t *testing.T, rig *edgeRig, sessionID string, s
 		floor := edgeConsumerInfo(t, rig, sessionID).AckFloor.Stream
 		return floor, floor >= seq
 	})
-	requireEdgeDeliveryCount(t, rig, sessionID, 1)
+	rig.requireSessionDeliveryCount(t, sessionID, 1)
 }
 
 // awaitConsumerSettled waits for the server to take every ack of what sessionID's consumer has
@@ -1494,36 +1487,42 @@ func TestAnEdgePruneLogsARunOfFailedListsOnceAndItsEnd(t *testing.T) {
 // A broker whose repository read never answers costs the session no more than one that answers
 // 503 at once: the heartbeat of a session following a GitHub topic is refused 503
 // repositories_unknown, and its session entry is still renewed, since the read ends
-// edgeRegistrationReserve before the registration's budget does. The broker stand-in answers only
-// when the read's own context ends, so the read takes all the time it is given, and the renewal is
-// told from no write by the entry's revision, with no clock read. Control: with the read given the
-// whole budget, the renewal runs on a context that has ended and the entry is not renewed.
+// edgeRegistrationReserve before the registration's budget does. The broker stand-in waits for
+// the read's context to end. The test advances the listener's clock only after it has the read's
+// deadline. A read on the wall clock or one given the whole budget arms no deadline at that moment.
 func TestAHungRepositoryReadStillRenewsTheEdgeSession(t *testing.T) {
 	t.Parallel()
 	rig := newEdgeRig(t)
+	// Let the initial repository refresh finish before replacing the route's reader. The rig
+	// does not refresh again unless the test sends another tick.
+	rig.tick(t)
+	// Keep the setup registration's deadline in the future even in the wall-clock control.
+	fake := clocktest.New(time.Now().Add(time.Hour))
+	rig.deps.clock = fake
 	const sessionID, pub = "ses_edge_hung_broker", "notifications.github.acme.pub.>"
 	token := rig.personToken(sessionID, "PRIV")
 	requireStatus(t, rig.subscribe(t, token, sessionID, pub), http.StatusOK, "the registration following acme/pub")
 	_, registered := storedEdgeSessionRecord(t, rig, sessionID)
 
-	var bounded atomic.Bool
 	reader := newEdgeRepositories("http://broker.example", listenerBrokerAccount(edgeAccountToken), rig.projects,
 		newEdgeWithheldCounter(metrics.New()), logging.New("test"))
 	reader.client = &http.Client{Transport: edgeBrokerTransport(func(request *http.Request) (*http.Response, error) {
-		_, hasDeadline := request.Context().Deadline()
-		bounded.Store(hasDeadline)
 		<-request.Context().Done()
 		return nil, request.Context().Err()
 	})}
 	rig.deps.repositories = reader
-	// edgeTopicHold.answer uses context.WithDeadline, not the deps clock. Shorten
-	// the read's wall-clock budget without changing the renewal or refusal checks.
-	rig.deps.registrationBudget = edgeRegistrationReserve + 200*time.Millisecond
-	heartbeat := rig.subscribe(t, token, sessionID, pub)
+	request := brokerTokenRequest(t, rig.caller, http.MethodPost, "/v1/interests/subscribe", token, consumerRegistration(sessionID, "epoch-1", pub))
+	heartbeat := httptest.NewRecorder()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		rig.handler.ServeHTTP(heartbeat, request.WithContext(t.Context()))
+	}()
+	deadline := fake.Now().Add(sendRequestBudget - edgeRegistrationReserve)
+	fake.AwaitArmedAt(t, "the heartbeat's repository read deadline", deadline)
+	fake.Set(deadline)
+	testwait.Receive(t, "the heartbeat to answer after the repository read ends", done)
 	requireEdgeRefusal(t, heartbeat, http.StatusServiceUnavailable, "repositories_unknown", "the heartbeat while the broker never answers")
-	if !bounded.Load() {
-		t.Errorf("the repository read of the heartbeat had no deadline: a broker that never answers holds the registration for as long as its caller waits")
-	}
 	if _, got := storedEdgeSessionRecord(t, rig, sessionID); got <= registered {
 		t.Fatalf("the heartbeat while the broker never answers left the session entry at revision %d, the registration's %d: the entry ages out", got, registered)
 	}
