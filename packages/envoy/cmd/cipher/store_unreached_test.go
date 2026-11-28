@@ -33,6 +33,7 @@ import (
 	"google.golang.org/grpc/resolver/manual"
 	"google.golang.org/grpc/status"
 
+	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp/gcptest"
 	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/internal/testport"
@@ -59,7 +60,7 @@ func gcpInterceptor(t *testing.T) grpc.UnaryClientInterceptor {
 		}
 		return secretmanager.NewClient(ctx, option.WithGRPCConn(conn))
 	})
-	w, err := openSecretBackend(context.Background(), gcpTestSettings())
+	w, err := openSecretBackend(context.Background(), cipheraddr.New("https://broker.example"), gcpTestSettings())
 	if err != nil {
 		t.Fatal(err)
 	}

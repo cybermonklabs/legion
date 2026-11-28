@@ -854,7 +854,7 @@ func openSession(ctx context.Context, stderr io.Writer, form string) (*secretSes
 	if err != nil {
 		return nil, fmt.Errorf("read the settings of %s: %w", brokerSource(base), err)
 	}
-	backend, err := openSecretBackend(ctx, settings)
+	backend, err := openSecretBackend(ctx, base, settings)
 	if err != nil {
 		return nil, err
 	}
@@ -873,13 +873,26 @@ func openSession(ctx context.Context, stderr io.Writer, form string) (*secretSes
 // (backends.Lookup), AWS Secrets Manager where the settings name none (secretstore.DefaultName): a
 // broker that predates `store` names none. Each store's OpenWriter checks the settings before any
 // call of its store, and signs in from the environment, not a flag; every child it starts runs
-// through runChild. A store this build does not register is refused before any store is opened.
-func openSecretBackend(ctx context.Context, settings Settings) (secretstore.Writer, error) {
+// through runChild. A store this build does not register is refused before any store is opened,
+// and so is a development store (Backend.Development, the memory store) named by a broker not on
+// this machine: such a store is a local stack's, and its settings would have this command write a
+// file a remote broker chose.
+func openSecretBackend(ctx context.Context, base cipheraddr.Address, settings Settings) (secretstore.Writer, error) {
 	backend, err := backends.Lookup(cmp.Or(settings.Store, secretstore.DefaultName))
 	if err != nil {
 		return nil, fmt.Errorf("the broker's settings name an unknown secret store %s", settings.words(strconv.Quote(settings.Store)))
 	}
+	if backend.Development() && !loopbackBroker(base) {
+		return nil, fmt.Errorf("the broker's settings name the %s store, a local stack's development store, and the broker %s is not on this machine (its host is not loopback), so no secret form writes it", backend.Kind(), base)
+	}
 	return backend.OpenWriter(ctx, settings.store(), secretstore.WriterOptions{Run: runChild})
+}
+
+// loopbackBroker reports whether base's host is loopback (isLoopbackHost); an address it cannot
+// parse is not.
+func loopbackBroker(base cipheraddr.Address) bool {
+	u, err := url.Parse(base.Raw())
+	return err == nil && isLoopbackHost(u.Hostname())
 }
 
 // rereadAfter asks the broker to reread name after a form's write that leaves no type to check,
