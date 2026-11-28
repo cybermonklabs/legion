@@ -295,6 +295,7 @@ func criticReportsAt(t *testing.T, pool *pgxpool.Pool, engine *Engine, id string
 // step 3, and its first task names agent a's own commit of step 2. Before, step 3 named no commit at
 // all, and step 4's first run cleared the commit it took from step 3's row as another agent's.
 func TestAReviewStepOfADeploymentRoleIsNamedItsAgentsCommitOrAnotherAgentsBesideNone(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		words []string
@@ -332,6 +333,7 @@ func TestAReviewStepOfADeploymentRoleIsNamedItsAgentsCommitOrAnotherAgentsBeside
 // c's agent passes step 2 at X and fails step 4 at Y, the task returns to step 1, and step 2's next
 // task names Y, each row of key c's agent holding it. Before, step 2's row kept X, its own run's.
 func TestADeploymentReviewStepIsNamedItsAgentsNewestCommitOfAnotherStep(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	engine := deploymentEngine()
 	critics(t, pool, engine, "implementer:a", "critic:c", "checker", "critic:c")

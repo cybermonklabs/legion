@@ -490,6 +490,7 @@ func TestACompletionFromAClaimThatDoesNotWorkTheStepIsRefused(t *testing.T) {
 // and the row stays key a's, unreported. Asked after the fence, the completion would be refused
 // HANDOFF_STALE_ENTRY, whose words promise the claim the task of entry 2, which goes to key a.
 func TestAnotherClaimsCompletionBehindTheStepsEntryIsNotTheStepsWorkers(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	pool := migratedPool(t)
 	seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208",

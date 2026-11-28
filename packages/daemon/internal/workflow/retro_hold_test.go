@@ -465,6 +465,7 @@ func TestAHeldRetroAfterADeploymentStepGetsItsReport(t *testing.T) {
 // Before, the held retro read the implementer's row at the retro's own place, where no row stands
 // until the retro starts, and its task named no handoff and no commit.
 func TestAHeldRetroAfterTheImplementersLastStepGetsItsReport(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		steps   []string
@@ -512,7 +513,7 @@ func TestAHeldRetroAfterTheImplementersLastStepGetsItsReport(t *testing.T) {
 			}
 			direct, held := retro(t, false), retro(t, true)
 			for _, says := range []string{" Handoff: implement version " + tc.version + " (dispatch handoff-read --issue LEGION-208 --phase implement --version " +
-				tc.version + ").", " Handoff commit: head."} {
+				tc.version + ");", " Handoff commit: head."} {
 				if !strings.Contains(direct, says) {
 					t.Fatalf("the retro's task with no child = %q, want it to say %q", direct, says)
 				}

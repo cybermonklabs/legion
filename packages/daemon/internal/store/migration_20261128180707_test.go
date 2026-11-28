@@ -28,6 +28,7 @@ const phaseStepKeyRelease = "the release that keys a phases row by its step"
 // of each role with the highest entry, writes the key (issue, role) again, so the release before's
 // upsert lands, and deletes the version row, so the roll forward runs the migration again.
 func TestAPhasesRowIsTheRowOfAStepAndTheWayBackFoldsARolesRows(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	store := emptyStore(t)
 	migrateThrough(t, store, phaseStepKeyVersion-1)
@@ -105,6 +106,7 @@ func TestAPhasesRowIsTheRowOfAStepAndTheWayBackFoldsARolesRows(t *testing.T) {
 // past both releases runs this migration's way back first, which keeps the row of each role with
 // the highest entry (docs/kubernetes.md); the witness then reads that row.
 func TestTheStepRecordsWayBackRunsOnceTheStepKeysWayBackFoldedARolesRows(t *testing.T) {
+	t.Parallel()
 	s := newRollBackStore(t)
 	s.issue("LEGION-208", "LEGION-208", "implementing", "", 1)
 	s.exec(`update phases set entry = 1, step_task = 't', step_place = 1 where issue = 'LEGION-208' and role = 'implementer'`)

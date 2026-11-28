@@ -128,6 +128,7 @@ func TestTheIdleViewCarriesEachRolesPhasesRow(t *testing.T) {
 // primary key's (step 1 before step 3) end on step 3's row, so a read in either would name key b's
 // agent, which no longer works the implementer's step.
 func TestAnIdleViewOfARoleAtTwoStepsCarriesItsRowNow(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
 	records := record.NewStore()

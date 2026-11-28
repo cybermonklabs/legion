@@ -132,6 +132,7 @@ func TestALateReportOfAStoppedTaskIsTheStoppedStepsAlone(t *testing.T) {
 //
 // (b) The reviewer's report of step 4, the run the stop ended, is refused TASK_STOPPED as before.
 func TestARolesReportOfItsEarlierStepIsTakenAfterAStopAtItsLaterStep(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	engine := returnEngine()
 	root := stepRoot(t, pool, phase.Admitted)

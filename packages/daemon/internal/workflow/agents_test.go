@@ -149,6 +149,7 @@ func roleRowNow(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, ro
 // it did, and no row of no step stands beside the step's. Before, the entry wrote a second row at
 // the step and the cleared row stood on beside it, read by any reader of the role's first row.
 func TestARowOfNoStepBecomesTheRowOfTheRolesStep(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	engine := textEngine()
 	root := stepRoot(t, pool, phase.Admitted)
@@ -179,6 +180,7 @@ func agentToken(t *testing.T, agent claim.Agent) claim.Token {
 // 1's until step 3's start cleared its report, so step 3 named no report of step 1, and a match of
 // the rows by role names each implementer's report under both of its places.
 func TestTheThirdStepsTaskNamesTheReportsOfStepsOneAndTwo(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		steps []string
@@ -227,6 +229,7 @@ func TestTheThirdStepsTaskNamesTheReportsOfStepsOneAndTwo(t *testing.T) {
 // is the row of step 1, the implementer's latest step before it, which holds the report step 2
 // reads; while step 3 runs it is the row of step 3. The reviewer's row read at step 3 is step 2's.
 func TestAReviewerReadsTheLatestImplementersRowBeforeIt(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	engine := textEngine()
 	root := stepRoot(t, pool, phase.Admitted)
@@ -255,6 +258,7 @@ func TestAReviewerReadsTheLatestImplementersRowBeforeIt(t *testing.T) {
 // is the row of the reviewer's step, which the reviewer's start then raises, so the role keeps one
 // row and what was written stands on it.
 func TestAWriteBeforeARolesFirstStepLandsOnThatStepsRow(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	engine := textEngine()
 	root := stepRoot(t, pool, phase.Admitted)
@@ -283,6 +287,7 @@ func TestAWriteBeforeARolesFirstStepLandsOnThatStepsRow(t *testing.T) {
 // returns to step 1. Before, a phase that ran at two earlier places served no backward row, and the
 // move was refused as one no row serves.
 func TestAMoveBackToAPhaseThatRunsTwiceReachesTheNearest(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	engine := textEngine()
 	root := stepRoot(t, pool, phase.Admitted)
@@ -311,6 +316,7 @@ func TestAMoveBackToAPhaseThatRunsTwiceReachesTheNearest(t *testing.T) {
 // of that move (record's validateOutboxPayload), the fact's transaction rolled back whole, the
 // task stayed at step 3, and the route answered 500 FACT_APPLY_FAILED on every retry.
 func TestAMoveBackBetweenTwoStepsOfOnePhaseFiresTheHookThatWatchesIt(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	engine := textEngine()
 	engine.cfg.Hooks = []Hook{{Name: "work-back", On: HookEventWorkBack, Every: 1,
@@ -361,6 +367,7 @@ func TestAMoveBackBetweenTwoStepsOfOnePhaseFiresTheHookThatWatchesIt(t *testing.
 // at places 1 and 2, key b at places 3 and 4, and key a again once a failed review returns the task
 // to step 1. Before, the first row of the role answered, key a at every place.
 func TestWorkerClaimPicksTheRowThatPhaseRowAtGives(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	engine := textEngine()
 	root := stepRoot(t, pool, phase.Admitted)
@@ -412,6 +419,7 @@ func TestWorkerClaimPicksTheRowThatPhaseRowAtGives(t *testing.T) {
 // though that task goes to key a. A turn of the same agent's other step is still refused
 // HANDOFF_STALE_ENTRY (TestATurnOfARolesEarlierStepDoesNotCompleteItsLaterStep).
 func TestAStepsEntryRisesAboveEveryRowOfItsRole(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	engine := textEngine()
 	root := stepRoot(t, pool, phase.Admitted)
@@ -453,6 +461,7 @@ func TestAStepsEntryRisesAboveEveryRowOfItsRole(t *testing.T) {
 // raised the row's entry, so the turn of step 1 was recorded as step 3's and moved the task on to
 // its retro before step 3's task reached the agent.
 func TestATurnOfARolesEarlierStepDoesNotCompleteItsLaterStep(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	engine := textEngine()
 	root := stepRoot(t, pool, phase.Admitted)
@@ -488,6 +497,7 @@ func TestATurnOfARolesEarlierStepDoesNotCompleteItsLaterStep(t *testing.T) {
 // HANDOFF_NOT_CURRENT_PHASE, and past that fence its report would have been written onto step 2's
 // record.
 func TestALateReportOfARolesLaterStepIsTakenOnThatStep(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		ends func(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string)
@@ -550,6 +560,7 @@ func TestALateReportOfARolesLaterStepIsTakenOnThatStep(t *testing.T) {
 // stood, still naming step 1's first record, so the record of step 3 passed as new work and later
 // steps read it as step 1's report.
 func TestAReturnToARolesEarlierStepRefusesTheRecordOfItsLaterStep(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	engine := returnEngine()
 	root := stepRoot(t, pool, phase.Admitted)
@@ -598,6 +609,7 @@ func TestAReturnToARolesEarlierStepRefusesTheRecordOfItsLaterStep(t *testing.T) 
 // on the rows alone, at the reviewer's entry plus one, below the retro's, and its task never
 // reached key b.
 func TestAKeyedAgentsStepAfterANewGenerationRisesAboveWhatItsClaimWasGiven(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	engine := textEngine()
 	root := stepRoot(t, pool, phase.Admitted)
@@ -650,6 +662,7 @@ func TestAKeyedAgentsStepAfterANewGenerationRisesAboveWhatItsClaimWasGiven(t *te
 // the held retro names key b again. Before, every start named no claim, and the outbox gave each
 // to the worker the role's row named when the row ran.
 func TestEachStartNamesTheClaimItWasQueuedFor(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	engine := textEngine()
 	root := stepRoot(t, pool, phase.Admitted)
