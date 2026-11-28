@@ -81,9 +81,8 @@ func mixedPullRequest(key string) PullRequest {
 }
 
 // What a pull request remembers of its settled heads, its own and its open head run's, reads back
-// through each of the three reads of one pull request exactly as it was put: each run and status
-// with the head it was put with - the entry's own, another, or none - and each list nil or empty as
-// it was.
+// through each whole read of it exactly as it was put: each run and status with the head it was put
+// with - the entry's own, another, or none - and each list nil or empty as it was.
 func TestBothKindsOfSettledHeadReadBackAsTheyWerePut(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
@@ -100,6 +99,15 @@ func TestBothKindsOfSettledHeadReadBackAsTheyWerePut(t *testing.T) {
 			read func() (*PullRequest, error)
 		}{
 			{"PullRequest", func() (*PullRequest, error) { return records.PullRequest(ctx, tx, issue.Key) }},
+			{"MergePullRequest", func() (*PullRequest, error) { return records.MergePullRequest(ctx, tx, issue.Key) }},
+			{"PullRequestOfTask", func() (*PullRequest, error) { return records.PullRequestOfTask(ctx, tx, issue.Key, "") }},
+			{"TaskPullRequests", func() (*PullRequest, error) {
+				prs, err := records.TaskPullRequests(ctx, tx, issue.Key)
+				if err != nil || len(prs) != 1 {
+					return nil, err
+				}
+				return &prs[0], nil
+			}},
 			{"PullRequestByNumber", func() (*PullRequest, error) { return records.PullRequestByNumber(ctx, tx, pr.Repo, pr.Number) }},
 			{"PullRequestByBranch", func() (*PullRequest, error) { return records.PullRequestByBranch(ctx, tx, pr.Repo, pr.Branch) }},
 		} {
@@ -164,11 +172,12 @@ func TestAStoredFenceNamesNotTheHeadOfItsRow(t *testing.T) {
 	}
 }
 
-// Only the three whole reads of one pull request load what it remembers of its settled heads
-// (PullRequest, PullRequestByNumber, PullRequestByBranch); a list read, and a read of the row alone
-// by its issue, its number or its branch, loads none of it. So a record such a read made is refused
-// by PutPullRequest, with an error that names the read, and the memory the store holds is left as
-// it was: written, it would have deleted every remembered head.
+// Only the whole reads load what a pull request remembers of its settled heads (PullRequest,
+// PullRequestOfTask, MergePullRequest, TaskPullRequests, PullRequestByNumber, PullRequestByBranch);
+// a list read, and a read of the row alone by its issue, its issue's merge, its number or its
+// branch, loads none of it. So a record such a read made is refused by PutPullRequest, with an
+// error that names the read, and the memory the store holds is left as it was: written, it would
+// have deleted every remembered head.
 func TestAListedPullRequestIsRefusedByPutPullRequest(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
@@ -196,6 +205,11 @@ func TestAListedPullRequestIsRefusedByPutPullRequest(t *testing.T) {
 			row, err := records.PullRequestRow(ctx, tx, issue.Key)
 			return rowOf(row), err
 		}},
+		{"MergePullRequestRow", func(tx pgx.Tx) ([]PullRequest, error) {
+			row, err := records.MergePullRequestRow(ctx, tx, issue.Key)
+			return rowOf(row), err
+		}},
+		{"TaskPullRequestRows", func(tx pgx.Tx) ([]PullRequest, error) { return records.TaskPullRequestRows(ctx, tx, issue.Key) }},
 		{"PullRequestRowByNumber", func(tx pgx.Tx) ([]PullRequest, error) {
 			row, err := records.PullRequestRowByNumber(ctx, tx, strings.ToUpper(pr.Repo), pr.Number)
 			return rowOf(row), err
@@ -282,4 +296,51 @@ func TestAWriteDeletesTheSettledHeadsTheRecordNoLongerHolds(t *testing.T) {
 	if again := versions(); again != written {
 		t.Errorf("a write of the same record again leaves the row versions %s, want %s as they were", again, written)
 	}
+}
+
+// Each pull request of an issue, one on each task's branch, remembers its own settled heads: they
+// are kept by the issue and the branch, so a whole read by either branch loads that pull request's
+// heads alone, and a write of one pull request that drops some of its heads leaves the other's as
+// they were.
+func TestEachPullRequestOfAnIssueKeepsItsOwnSettledHeads(t *testing.T) {
+	ctx := context.Background()
+	st := migratedStore(t)
+	records := NewStore()
+	issue := issueFixture("LEGION-208")
+	own := fencedPullRequest(issue.Key)
+	task := fencedPullRequest(issue.Key)
+	task.Number, task.Branch, task.HeadSHA = 8, "legion/"+issue.Key+".b", "h5"
+	task.SettledHeads = []Settlement{settledEntry("h4", 4), settledEntry("h5", 5)}
+	task.Run = nil
+	inTx(t, st, func(tx pgx.Tx) {
+		must(t, records.PutIssue(ctx, tx, issue))
+		must(t, records.PutPullRequest(ctx, tx, own))
+		must(t, records.PutPullRequest(ctx, tx, task))
+	})
+	remembers := func(what string, want PullRequest) {
+		t.Helper()
+		inTx(t, st, func(tx pgx.Tx) {
+			got, err := records.PullRequestByBranch(ctx, tx, want.Repo, want.Branch)
+			must(t, err)
+			if got == nil || !reflect.DeepEqual(got.SettledHeads, want.SettledHeads) {
+				t.Errorf("%s: the pull request on %s reads %+v, want it remembering %+v", what, want.Branch, got, want.SettledHeads)
+				return
+			}
+			if (got.Run == nil) != (want.Run == nil) || (want.Run != nil && !reflect.DeepEqual(got.Run.Settled, want.Run.Settled)) {
+				t.Errorf("%s: the pull request on %s reads the head run %+v, want %+v", what, want.Branch, got.Run, want.Run)
+			}
+		})
+	}
+	remembers("both written", own)
+	remembers("both written", task)
+	kept := task
+	kept.SettledHeads = task.SettledHeads[1:]
+	inTx(t, st, func(tx pgx.Tx) { must(t, records.PutPullRequest(ctx, tx, kept)) })
+	remembers("after the task's pull request dropped h4", kept)
+	remembers("after the task's pull request dropped h4", own)
+	inTx(t, st, func(tx pgx.Tx) {
+		if held := settledHeadRows(t, tx, issue.Key); len(held) != 6 {
+			t.Errorf("the store holds the remembered heads %v of %s, want the five of its own branch and h5 of the task's", held, issue.Key)
+		}
+	})
 }

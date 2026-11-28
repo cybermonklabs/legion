@@ -23,10 +23,11 @@ import (
 // rather than through the helper that marks the issue moved (putPullRequest): the one field it
 // writes is no news of the pull request (pullRequestNews), the record of when the issue last
 // moved is left where it stands, and the walk holds each row already, which a read apiece would
-// only repeat. It writes that field alone (record.Store.SetPullRequestBaseMoved): the walk's
-// records come from a list read, which loads none of what each pull request remembers of its
-// settled heads, and a write of the whole record would delete that memory, which PutPullRequest
-// refuses.
+// only repeat. It writes that field alone (record.Store.SetPullRequestBaseMoved), on the row of the
+// pull request's own branch, so the pull request of another task of the issue, on another base, is
+// left as it was: the walk's records come from a list read, which loads none of what each pull
+// request remembers of its settled heads, and a write of the whole record would delete that
+// memory, which PutPullRequest refuses.
 //
 // One fact serves every pull request on the base, so the fact lock is taken once per (repo, base)
 // push however many pull requests sit on it, rather than once per pull request. The first read is
@@ -68,7 +69,7 @@ func (e *Engine) basePush(ctx context.Context, tx pgx.Tx, fact intake.BasePush) 
 		if own == nil {
 			continue
 		}
-		if err := e.store.SetPullRequestBaseMoved(ctx, tx, own.Issue, fact.After); err != nil {
+		if err := e.store.SetPullRequestBaseMoved(ctx, tx, own.Issue, own.Branch, fact.After); err != nil {
 			return intake.Result{}, err
 		}
 		// A base that moved is what takes a head from clean to behind, which holds an approved

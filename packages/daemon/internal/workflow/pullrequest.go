@@ -44,19 +44,20 @@ import (
 // read belongs with those three; every write that changes what the record knows of the pull
 // request belongs here.
 //
-// The row the record holds is read first, by its own key in the caller's transaction, so the
-// test has both sides. That read is the cost of never mistaking a repeat for news: GitHub
-// redelivers a webhook, and the daemon's own passes rebuild a push or a settlement whose webhook
-// was lost, so the same fact reaches this code twice as a matter of course. It is read as its
-// row alone (record.Store.PullRequestRow), with none of what the pull request remembers of its
-// settled heads: the test reads none of that, and the record written is pr, never this one.
+// The row the write replaces is read first, by its own key in the caller's transaction
+// (replacedPullRequest), so the test has both sides. That read is the cost of never mistaking a
+// repeat for news: GitHub redelivers a webhook, and the daemon's own passes rebuild a push or a
+// settlement whose webhook was lost, so the same fact reaches this code twice as a matter of
+// course. It is read as its row alone (record.Store.TaskPullRequestRows), with none of what the
+// pull request remembers of its settled heads: the test reads none of that, and the record written
+// is pr, never this one.
 //
-// The issue is the row's own (record.PullRequest.Issue), so the helper needs no second argument
-// and cannot be handed the wrong key. The moment is the engine's clock, as every other site's
-// is: the fact is being applied now, whatever clock GitHub stamped it with, and the mark says
-// when the daemon saw the issue move.
+// The issue and its branch are the row's own (record.PullRequest.Issue and Branch, the table's
+// key), so the helper needs no second argument and cannot be handed the wrong key. The moment is
+// the engine's clock, as every other site's is: the fact is being applied now, whatever clock
+// GitHub stamped it with, and the mark says when the daemon saw the issue move.
 func (e *Engine) putPullRequest(ctx context.Context, tx pgx.Tx, pr record.PullRequest) error {
-	recorded, err := e.store.PullRequestRow(ctx, tx, pr.Issue)
+	recorded, err := replacedPullRequest(ctx, tx, e.store.TaskPullRequestRows, pr.Issue, pr.Branch)
 	if err != nil {
 		return err
 	}
@@ -67,6 +68,23 @@ func (e *Engine) putPullRequest(ctx context.Context, tx pgx.Tx, pr record.PullRe
 		return nil
 	}
 	return e.store.MarkIssueMoved(ctx, tx, pr.Issue, e.now())
+}
+
+// replacedPullRequest is the row a write of the pull request of issue on branch replaces
+// (record.Store.PutPullRequest, keyed by the issue and the branch): the issue's row on branch, nil
+// for none, among the rows read reads of issue. A caller that carries what the row remembers of
+// its settled heads into the record it writes reads the rows whole (record.Store.TaskPullRequests:
+// pullRequestOpened's reopen); one that only compares the two reads them alone
+// (TaskPullRequestRows: putPullRequest).
+func replacedPullRequest(ctx context.Context, tx pgx.Tx, read func(context.Context, pgx.Tx, string) ([]record.PullRequest, error), issue, branch string) (*record.PullRequest, error) {
+	rows, err := read(ctx, tx, issue)
+	if err != nil {
+		return nil, err
+	}
+	if at := slices.IndexFunc(rows, func(pr record.PullRequest) bool { return pr.Branch == branch }); at >= 0 {
+		return &rows[at], nil
+	}
+	return nil, nil
 }
 
 // pullRequestNews says whether the write of after over before is news of the pull request: the
@@ -150,7 +168,11 @@ func pullRequestNews(before, after record.PullRequest) bool {
 // deletes a pull request that is not open, and all of them with it. An issue that waits to close on
 // its recorded merge (awaitsMerge) keeps that merge: GitHub never sends the merge again, so a pull
 // request opened from its branch is not recorded, while an issue set back to todo reruns and its
-// branch's new pull request replaces the merged one.
+// branch's new pull request replaces the merged one. The pull request is the row of its branch
+// (record.Store.PutPullRequest), so it is recorded for the task whose branch it is
+// (record.PullRequest.Task), and the row it is judged against is the one it replaces, its branch's
+// (replacedPullRequest): the pull request of one task of an issue never takes the place of
+// another's.
 func (e *Engine) pullRequestOpened(ctx context.Context, tx pgx.Tx, fact intake.PullRequestOpened) (intake.Result, error) {
 	issue, err := e.issueForBranch(ctx, tx, fact.Repo, fact.Branch)
 	if err != nil || issue == nil {
@@ -158,7 +180,7 @@ func (e *Engine) pullRequestOpened(ctx context.Context, tx pgx.Tx, fact intake.P
 	}
 	pr := record.PullRequest{Issue: issue.Key, Repo: fact.Repo, Number: fact.Number, Branch: fact.Branch, Base: fact.Base, HeadSHA: fact.HeadSHA,
 		HeadUpdatedAt: fact.UpdatedAt, Failing: []string{}, State: record.PullRequestOpen}
-	recorded, err := e.store.PullRequest(ctx, tx, issue.Key)
+	recorded, err := replacedPullRequest(ctx, tx, e.store.TaskPullRequests, issue.Key, fact.Branch)
 	if err != nil {
 		return intake.Result{}, err
 	}
