@@ -4,6 +4,7 @@ import {
   type ReactNode,
   useContext,
   useEffect,
+  useRef,
   useState,
   useSyncExternalStore,
 } from "react";
@@ -36,6 +37,14 @@ import { readOut } from "./tree-read/tree-read";
  * of their own rather than a context's value: only the view row and the stage's box read them
  * (`usePendingView`, `useViewLeft`), and a change of them makes React walk no other part of the
  * page.
+ *
+ * While a press waits on its view's reads, what a reader beside the view works out of reads that
+ * answer meanwhile - the header's count of what waits on the reader - is held as it was when the
+ * press was made (`useHeldWhilePressed`), and let go in one task at background priority once the
+ * stage says the view the address moved to has drawn from its reads, painted (`drawn`): so the
+ * view pressed is drawn first, and the work of those answers comes after it (load cut 2,
+ * dispatch://INFRA-5939/comment/58823816-4624-44ab-90b0-cf7cd63bff7f). The hold is a store of its
+ * own too, and a holder is drawn again only as a hold is let go, so a press's commit draws none.
  */
 export interface ViewPress {
   /** Turns `to` on by `move`, which moves the address: at once where none of `sent`, the reads the
@@ -46,8 +55,23 @@ export interface ViewPress {
   /** Whether the view a waiting press left is off the page, its place empty until the address
    *  moves. */
   readonly left: () => boolean;
-  /** Calls `listener` each time `pending` or `left` changes; answers how to stop. */
+  /** Calls `listener` each time `pending`, `left`, `moved` or `letGo` changes; answers how to
+   *  stop. */
   readonly subscribe: (listener: () => void) => () => void;
+  /** Whether a press holds what readers beside the view work out of reads that answer while it
+   *  waits (`useHeldWhilePressed`): from a press that waits on its view's reads until the stage
+   *  says the view the address moved to has drawn from its reads, painted (`drawn`). */
+  readonly holding: () => boolean;
+  /** How many holds have been let go: a holder is drawn again as one is, not as one begins. */
+  readonly letGo: () => number;
+  /** How many times a press moved the address while one waited, so the stage says `drawn` after
+   *  each such move, whichever view it draws. */
+  readonly moved: () => number;
+  /** The stage's word that the view the address draws has drawn from its reads, painted
+   *  (`slots/stage.tsx`' `TellWhenSettled`): a hold no press waits on any more is let go in one
+   *  task at background priority (`askForTask`), after the page's work at user-visible priority,
+   *  and every holder is drawn again in that task. */
+  readonly drawn: () => void;
 }
 
 /** The page's press, with how to call its wait off. */
@@ -76,6 +100,12 @@ function pagePress(queryClient: QueryClient): PagePress {
   let pending: Preset | undefined;
   let left = false;
   let stopWait: (() => void) | undefined;
+  // The press's hold (`ViewPress.holding`), the holds let go, the moves a waiting press made, and
+  // how to call off the task that lets the hold go.
+  let holding = false;
+  let letGo = 0;
+  let moved = 0;
+  let release: (() => void) | undefined;
   const listeners = new Set<() => void>();
   const tell = () => {
     for (const listener of listeners) listener();
@@ -97,13 +127,26 @@ function pagePress(queryClient: QueryClient): PagePress {
     stopWait = undefined;
   };
   const press: PagePress = {
+    drawn: () => {
+      if (!holding || pending !== undefined || release !== undefined) return;
+      release = askForTask(() => {
+        release = undefined;
+        holding = false;
+        letGo += 1;
+        flushSync(tell);
+      }, "background");
+    },
+    holding: () => holding,
     left: () => left,
+    letGo: () => letGo,
+    moved: () => moved,
     pending: () => pending,
     press: (to, move, sent) => {
       stop();
       const out = sent.filter(readOut);
       if (out.length === 0) {
         if (pending !== undefined) {
+          moved += 1;
           flushSync(() => {
             setPending(undefined);
             setLeft(false);
@@ -114,12 +157,18 @@ function pagePress(queryClient: QueryClient): PagePress {
         }
         return;
       }
+      // What readers beside the view work out of reads that answer while this press waits is held
+      // until the view it moves to has drawn (`useHeldWhilePressed`); `setPending` tells them.
+      release?.();
+      release = undefined;
+      holding = true;
       setPending(to);
       let leaving = false;
       // The view pressed, in the task after the one that took the view left off the page.
       const arrive = () => {
         leaving = true;
         stopWait = undefined;
+        moved += 1;
         flushSync(() => {
           setPending(undefined);
           setLeft(false);
@@ -183,6 +232,31 @@ export function useViewLeft(): boolean {
   return useSyncExternalStore(press?.subscribe ?? NO_SUBSCRIPTION, press?.left ?? NOT_LEFT);
 }
 
+/**
+ * `value` as a reader beside the view works it out: `value` itself while no press holds
+ * (`ViewPress.holding`), and while one does, the value it held as the hold began, so what the
+ * reader works out of reads that answer while a press waits is worked out once the view pressed
+ * has drawn, in the task that lets the hold go (`ViewPress.drawn`), and not in the commits of
+ * those answers. A press's own commit draws no holder again: a holder is drawn again as a hold is
+ * let go (`letGo`), and not as one begins. Outside the page, and while no press is made, it is
+ * `value` itself, in the same render.
+ */
+export function useHeldWhilePressed<T>(value: T): T {
+  const press = useViewPress();
+  useSyncExternalStore(press?.subscribe ?? NO_SUBSCRIPTION, press?.letGo ?? NONE);
+  const held = useRef(value);
+  if (press?.holding() !== true) held.current = value;
+  return held.current;
+}
+
+/** How many times a press moved the address while one waited (`ViewPress.moved`); none outside
+ *  the page. */
+export function usePressMoves(): number {
+  const press = useViewPress();
+  return useSyncExternalStore(press?.subscribe ?? NO_SUBSCRIPTION, press?.moved ?? NONE);
+}
+
 const NO_SUBSCRIPTION = () => () => {};
 const NO_PENDING = () => undefined;
 const NOT_LEFT = () => false;
+const NONE = () => 0;

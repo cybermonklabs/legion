@@ -27,7 +27,7 @@ import type { SlotProps } from "../slot-props";
 import { focusIsLoose, TAB_STOP_ROW } from "../tree-focus";
 import { useTellViewDrawn, type ViewDrawnTeller } from "../tree-read/tree-read";
 import { ViewReadProvider } from "../tree-read/view-read";
-import { usePendingView, useViewLeft } from "../view-press";
+import { usePendingView, usePressMoves, useViewLeft, useViewPress } from "../view-press";
 import { BodySlot, ReaderActsWatch } from "./body";
 import { FAILED_READ_RETRY, FailedLineLeaves } from "./failed-read-line";
 import { useDroppedAddress, useFollowing } from "./following";
@@ -182,7 +182,8 @@ export function StageSlot({
  *  built from them (`useTreesBuilt`): where the view draws no row, what it draws then in their
  *  place is its first drawing, and where it draws rows, they are drawn by then. It draws nothing
  *  itself, so as those reads and builds change - each refetch, each page merged - it alone is
- *  drawn again, and not the stage. */
+ *  drawn again, and not the stage. The same word, for each move a press made while it waited on
+ *  its view's reads, lets go of what that press held beside the view (`useHeldWhilePressed`). */
 function TellWhenSettled({
   issue,
   preset,
@@ -195,6 +196,16 @@ function TellWhenSettled({
   const built = useTreesBuilt();
   const settled = useReadsSettled(issue, preset) && built;
   useEffect(() => (settled ? afterPaint(tell) : undefined), [settled, tell]);
+  // Once the view a waiting press moved to has drawn from its reads, painted - as the load's first
+  // drawing is told above - what readers beside it held is let go (`ViewPress.drawn`): after each
+  // move a waiting press makes, and for each view the stage draws.
+  const press = useViewPress();
+  const moves = usePressMoves();
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `moves` and `preset` start the wait again for each move a press makes and each view the stage draws.
+  useEffect(() => {
+    if (!settled || press === undefined || !press.holding()) return undefined;
+    return afterPaint(press.drawn);
+  }, [moves, preset, press, settled]);
   return null;
 }
 

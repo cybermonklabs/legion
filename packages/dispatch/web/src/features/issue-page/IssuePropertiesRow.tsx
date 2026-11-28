@@ -39,6 +39,7 @@ import { StatusGlyph } from "./StatusGlyph";
 import { nodeIdOf as issueNodeIdOf } from "./tree-drafts";
 import { useReadUnloadedPages, useTreeRead } from "./tree-read/tree-read";
 import type { IssueHeaderWrites } from "./useIssueHeaderWrites";
+import { useHeldWhilePressed } from "./view-press";
 import { type WaitingPress, waitingOnReader } from "./waiting";
 
 /**
@@ -92,34 +93,56 @@ export function IssuePropertiesRow({
   // `decision-review.ts` does with no blocks read; a Change in a document the outline does not
   // read is read by its quote alone, as the tree places it.
   const viewerRead = useQuery({ ...whoAmIQuery(), ...EVENT_FRESH });
-  const viewer = viewerRead.data?.login;
   const decisions = useQuery({ ...issueDecisionsQuery(issue.key, true), ...EVENT_FRESH });
   const coverage = useQuery({ ...issueCoverageQuery(issue.key), ...EVENT_FRESH });
   const treeRead = useTreeRead(issue);
-  const tree = treeRead.answer;
-  // Whether the reads the count is counted from have settled, with their answer or their
-  // failure: until then the count may come at all, so the line holds its place (`WaitingSlot`)
-  // rather than draw none and then push every control after it along the line as the count
-  // arrives (R3: on a load of a large issue the approval control slid 160 px right when the tree
-  // read answered). The tree read is not waited on here: while it is out, the count is drawn
-  // with its "+" (`waiting.mayWait`, decision 583 (1)), in the place the slot held.
-  const counted = !viewerRead.isPending && !decisions.isPending && !coverage.isPending;
+  // What the count is worked out from. `counted`: whether the reads the count is counted from
+  // have settled, with their answer or their failure: until then the count may come at all, so
+  // the line holds its place (`WaitingSlot`) rather than draw none and then push every control
+  // after it along the line as the count arrives (R3: on a load of a large issue the approval
+  // control slid 160 px right when the tree read answered). The tree read is not waited on here:
+  // while it is out, the count is drawn with its "+" (`waiting.mayWait`, decision 583 (1)), in the
+  // place the slot held.
+  const reads = {
+    counted: !viewerRead.isPending && !decisions.isPending && !coverage.isPending,
+    covered: coverage.data,
+    decided: decisions.data,
+    tree: treeRead.answer,
+    viewer: viewerRead.data?.login,
+  };
+  // While a press on the view row waits on its view's reads, the count is worked out from what
+  // these reads held as the press was made, and from what they hold once that view has drawn
+  // (`useHeldWhilePressed`): a read that answers meanwhile draws the view pressed first, and the
+  // count after it, in a task of its own at background priority (load cut 2,
+  // dispatch://INFRA-5939/comment/58823816-4624-44ab-90b0-cf7cd63bff7f). The count's box holds its
+  // place throughout (`WaitingSlot`, `countHeldGlyphs`).
+  const held = useHeldWhilePressed(reads);
+  const { counted, covered, decided, tree, viewer } = held;
+  // A count held behind a read that answered while the press waits may be low, so it is not shown
+  // as final: it takes the "+" of a count with more to read until the hold is let go (decision
+  // 583, amended, as the architect's condition on load cut 2 asks).
+  const behind =
+    held !== reads &&
+    (Object.keys(reads) as (keyof typeof reads)[]).some((read) => held[read] !== reads[read]);
   const nodeIdOf = useMemo(() => issueNodeIdOf(issue), [issue]);
   const statements = useMemo(
-    () => new Set((coverage.data?.requirements ?? []).map((one) => nodeIdOf(one.ref))),
-    [coverage.data, nodeIdOf]
+    () => new Set((covered?.requirements ?? []).map((one) => nodeIdOf(one.ref))),
+    [covered, nodeIdOf]
   );
   const waiting = useMemo(
     () =>
       waitingOnReader(
         issue,
         viewer,
-        decisions.data,
+        decided,
         (reference) => statements.has(nodeIdOf(reference)),
         tree
       ),
-    [issue, viewer, decisions.data, statements, nodeIdOf, tree]
+    [issue, viewer, decided, statements, nodeIdOf, tree]
   );
+  // Whether the count takes "+": while a decision that may wait is marked (`waiting.mayWait`),
+  // and while it is held behind a read that answered (`behind`).
+  const more = waiting.mayWait > 0 || behind;
   // A decision whose Change may stand on a page the tree read has not loaded is left out of the
   // count until that page is read (`waiting.ts`): the header reads the next pages and then the
   // older comment pages once the stage's view has drawn (`useTellViewDrawn`), until each such
@@ -130,7 +153,7 @@ export function IssuePropertiesRow({
   // its reads answer does, so the count's box, and every control after it in the line, keeps its
   // place as those reads and the tree read answer (decision 583 (1), amended;
   // dispatch://INFRA-5939/comment/4dd365f7-6a58-4cca-ac93-b64298f71d02).
-  const heldGlyphs = countHeldGlyphs(waiting.total, waiting.mayWait > 0);
+  const heldGlyphs = countHeldGlyphs(waiting.total, more);
   // The detail carries waiting_on on every open ask; a response without it cannot say whose
   // turn it is, so the indicator stays off rather than shown wrong.
   const knowsWhoseTurn = openAsks.every((ask) => ask.waiting_on !== undefined);
@@ -239,14 +262,15 @@ export function IssuePropertiesRow({
           <span aria-hidden="true" className={`size-2 shrink-0 rounded-full ${pageWaitingBg}`} />
           {/* The words are one item, so the flex gap is the dot's alone: as items of their own,
               the brackets and the number each took the gap and the count drew "Waiting on
-              you ( 2 )". While a decision that may wait is marked (`waiting.mayWait`), the
-              number takes "+", as every count with more to read does (R15, decisions 580 and
-              583 (1)): "(1+)", or "(0+)" where only such decisions may wait. */}
+              you ( 2 )". While a decision that may wait is marked (`waiting.mayWait`), or the
+              count is held behind a read that answered (`behind`), the number takes "+", as
+              every count with more to read does (R15, decisions 580 and 583 (1)): "(1+)", or
+              "(0+)" where only such decisions may wait. */}
           <span>
             {PROPERTY_LABELS.waiting_on_you} (
             <span {...authorText}>
               {waiting.total}
-              {waiting.mayWait > 0 ? "+" : ""}
+              {more ? "+" : ""}
             </span>
             )
             {heldGlyphs === "" ? null : (
