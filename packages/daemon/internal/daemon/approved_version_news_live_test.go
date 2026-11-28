@@ -560,7 +560,7 @@ func (r *versionNewsLive) connect(member *versionNewsIssue, role claim.Role, bef
 		r.fail("decode the registration of %s: %v", token, err)
 	}
 	c.secret = registered.Secret
-	go c.serve()
+	c.sh.serve(c.serve)
 	if status, body := r.d.request(http.MethodPost, "/legion/v1/claims/ready", claim.ReadyRequest{
 		ClaimToken: token, SessionID: session, Secret: registered.Secret, Generation: launch.Generation,
 	}, false); status != http.StatusNoContent {
@@ -605,7 +605,6 @@ type versionNewsPrompt struct {
 // each prompt, answering it and, between turns, working it as one turn.
 func (c *versionNewsClaimant) serve() {
 	reader := c.sh.lines
-	_ = c.sh.conn.SetReadDeadline(time.Time{})
 	for {
 		line, err := reader.ReadBytes('\n')
 		if err != nil {
