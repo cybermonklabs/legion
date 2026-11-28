@@ -77,31 +77,39 @@ type peerRecord struct {
 	statistics bool
 }
 
-// peerRecords is srv's record of each member it knows, by server name: nats-server's nodeToInfo
-// (server/server.go:391-412, v2.15.1), the record its meta leader places copies by. nats-server
-// does not export it, so it is read through reflect, as connLockOf reads nats.go's connection
-// lock; a nats-server whose Server or nodeInfo holds no such fields is its error, naming them.
+// peerRecords is srv's record of each member it knows, by server name (nodeToInfo). A record
+// without the name, offline, cfg and stats fields is its error, naming them.
 func peerRecords(srv *natsserver.Server) (map[string]peerRecord, error) {
-	field := reflect.ValueOf(srv).Elem().FieldByName("nodeToInfo")
-	if !field.IsValid() || field.Type() != reflect.TypeFor[sync.Map]() {
-		return nil, errors.New("nats-server's Server holds no nodeToInfo sync.Map, the record of the members its meta leader places copies by (nats-server v2.15.1 server/server.go:391-412)")
+	nodes, err := nodeToInfo(srv)
+	if err != nil {
+		return nil, err
 	}
-	nodes := (*sync.Map)(unsafe.Pointer(field.UnsafeAddr()))
 	records := map[string]peerRecord{}
-	var err error
 	nodes.Range(func(_, value any) bool {
 		node := reflect.ValueOf(value)
 		if node.Kind() != reflect.Struct {
-			err = fmt.Errorf("nats-server's nodeToInfo holds a %s, not the nodeInfo its meta leader places copies by (nats-server v2.15.1 server/server.go:391-412)", node.Type())
+			err = fmt.Errorf("nats-server's nodeToInfo holds a %T, not the nodeInfo its meta leader places copies by (nats-server v2.15.1 server/server.go:391-412)", value)
 			return false
 		}
 		name, offline, config, stats := node.FieldByName("name"), node.FieldByName("offline"), node.FieldByName("cfg"), node.FieldByName("stats")
 		if name.Kind() != reflect.String || offline.Kind() != reflect.Bool || config.Kind() != reflect.Pointer || stats.Kind() != reflect.Pointer {
-			err = fmt.Errorf("nats-server's %s holds no name, offline, cfg and stats, the fields its meta leader places copies by (nats-server v2.15.1 server/server.go:391-412)", node.Type())
+			err = fmt.Errorf("nats-server's %T holds no name, offline, cfg and stats, the fields its meta leader places copies by (nats-server v2.15.1 server/server.go:391-412)", value)
 			return false
 		}
 		records[name.String()] = peerRecord{offline: offline.Bool(), statistics: !config.IsNil() && !stats.IsNil()}
 		return true
 	})
 	return records, err
+}
+
+// nodeToInfo is nats-server's record of each member srv knows (server/server.go:391-412,
+// v2.15.1), the record its meta leader places copies by. nats-server does not export it, so it is
+// read through reflect, as connLockOf reads nats.go's connection lock; a nats-server whose Server
+// holds no such field is its error, naming it.
+func nodeToInfo(srv *natsserver.Server) (*sync.Map, error) {
+	field := reflect.ValueOf(srv).Elem().FieldByName("nodeToInfo")
+	if !field.IsValid() || field.Type() != reflect.TypeFor[sync.Map]() {
+		return nil, errors.New("nats-server's Server holds no nodeToInfo sync.Map, the record of the members its meta leader places copies by (nats-server v2.15.1 server/server.go:391-412)")
+	}
+	return (*sync.Map)(unsafe.Pointer(field.UnsafeAddr())), nil
 }

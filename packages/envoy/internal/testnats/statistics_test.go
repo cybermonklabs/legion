@@ -3,7 +3,6 @@ package testnats
 import (
 	"reflect"
 	"strings"
-	"sync"
 	"testing"
 	"unsafe"
 
@@ -43,11 +42,10 @@ func TestTheClustersStatisticsAreHeldOnceEveryMemberHoldsEveryMembersStatistics(
 // configuration and no statistics, until that member's next STATSZ.
 func forgetStatistics(t *testing.T, srv *natsserver.Server, name string) {
 	t.Helper()
-	field := reflect.ValueOf(srv).Elem().FieldByName("nodeToInfo")
-	if !field.IsValid() || field.Type() != reflect.TypeFor[sync.Map]() {
-		t.Fatal("nats-server's Server holds no nodeToInfo sync.Map")
+	nodes, err := nodeToInfo(srv)
+	if err != nil {
+		t.Fatal(err)
 	}
-	nodes := (*sync.Map)(unsafe.Pointer(field.UnsafeAddr()))
 	forgot := false
 	nodes.Range(func(key, value any) bool {
 		node := reflect.ValueOf(value)
