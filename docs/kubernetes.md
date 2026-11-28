@@ -4384,6 +4384,9 @@ That statement was run on 2026-11-26 at 01:26Z against PostgreSQL 18.7, on a scr
 20261126110259_merge_holds_changed, of cybermonklabs/legion#4065, writes the outbox's kind check again with `merge_holds_changed` added to the list of 20261122154643 and touches none of the six either, so the block holds over it, and a rollback to a release before it takes the steps of its own section, [Rolling back the release whose controller acts on agents and whose daemon tells a held role of a merge hold](#rolling-back-the-release-whose-controller-acts-on-agents-and-whose-daemon-tells-a-held-role-of-a-merge-hold).
 20261126163320_state_events, of dispatch://INFRA-3931, writes the outbox's kind check again after 20261126110259_merge_holds_changed does, with the three state kinds added to that migration's list, `conflict_confirm`, `merge_forward`, `design_changes`, `pending_basis_seed`, `reparent_seed` and `merge_holds_changed` among it, and adds the tables `state_publication` and `state_admission_blocks`, the columns `outbox.state_seq`, `outbox.state_at` and `outbox.state_tx`, and the commit trigger that fills them; it touches none of the six, so the block holds over it and leaves what it adds standing, and a rollback to a release before it takes the steps of its own section, [Rolling out and rolling back the release that publishes the daemon's state events](#rolling-out-and-rolling-back-the-release-that-publishes-the-daemons-state-events).
 20261127193428_claim_left, of dispatch://INFRA-3144, adds `issues.claim_left`, null on every issue it finds, and touches none of the six, so the block holds over it; a rollback to a release before it runs the way back in its own header first, with every daemon of the database stopped, which deletes each queued `claim_release` row that carries `session`, a key the release before refuses as one it does not know, drops the column and deletes its version row ([Rolling back the release that releases a left session's claim](#rolling-back-the-release-that-releases-a-left-sessions-claim)).
+20261128170938_claim_round_hold_opened, of cybermonklabs/legion#4661, adds `claims.update_hold_opened_at`, null on every row it finds, and touches none of the six, so the block holds over it and leaves the column in place.
+`claims.update_hold_opened_at` is the time a start that ended the work hold for the claim, the hold's opening or an operator's resume or retry, started the claim again in its breaking-drift round.
+A rollback to a release before it needs no SQL for this migration, since no earlier release reads or writes the column.
 The `20261111225552` is the identifier of `20261111225552_phase_entry.up.sql`, whose header carries this same block;
 where that file carries another identifier in the release you roll back from, use that one.
 The SQL was run on 2026-11-13 at 04:00Z against PostgreSQL 18.6, on a scratch database that `internal/store`'s own `Migrate` took to the head of the branch the run was made on, as that head stood at that time, applying 133 migrations and leaving 133 versions recorded, the highest 20261112180548, and that held four outbox rows:
@@ -9167,11 +9170,13 @@ The next attempt reads the workspace again.
 
 While held work keeps a breaking-drift round open, the daemon tells each role that answered once that it can continue its work (`liftAnswerHolds`).
 The answer still counts for the round but does not hold the role's tasks.
-After the hold opens, or after an operator acts on the stopped claim, the round asks again every role it asks (`askRoundAgain`), whether or not the daemon lifted any answer, a role the opening started included.
+After the hold opens, or after an operator acts on the stopped claim, the round asks again every role it asks (`askRoundAgain`), whether or not the daemon lifted any answer, a role the opening or the operator started included.
 After a clean read while the hold still stops a claim, the round asks again only where the daemon lifted an answer.
-A launch into the kept pod before that ask keeps the pod for it, the opening's own launch of a stopped role included: that role's pending task is the opening's, which marks the role as one the opening started until the round asks it again (`openedSinceAsk`).
+A launch into the kept pod before that ask keeps the pod for it, the launch of a stopped role that the opening or an operator's resume or retry started included: that start stamps the role, which marks it as one a start that ended the hold started until the round asks it again (`openedSinceAsk`), whatever turns of that role end and whether or not the daemon restarts first.
+From that ask until the role answers it, the role holds an ask it has not answered, whether or not the ask has reached it yet, so a launch and a sweep before the new bound keep the pod for it even where no role process runs in the pod (`holdsUnansweredAsk`).
+A sweep counts such an ask only of a role the round waits for, which has a session, so a role whose launch forgot a lost session keeps the pod at its own launch until its new agent registers, and not at a sweep.
 The new ask gives the roles a full grace period from the new start, plus any time that a project pause adds.
-The two claim marks preserve which answers the daemon lifted and when the round started again (`20261125105345_claim_round_hold_marks`).
+The three claim marks preserve which answers the daemon lifted, when the round started again (`20261125105345_claim_round_hold_marks`) and when a start that ended the hold started each stopped role (`20261128170938_claim_round_hold_opened`).
 The next replacement reads the workspace again and tells the architect what it took if the read finds work or fails and the replacement proceeds.
 
 A launch that the runtime permits can start in the kept pod.
@@ -9191,7 +9196,7 @@ The sweep keeps five records of its own in memory and none in the store, and a r
 
 - the waits it told the operator's side of (`podUpdateWaitsTold`), by claim: a restart forgets the wait and its notice, so the first refusal after a restart can be told again;
 
-- the breaking-drift rounds whose pod held work kept at the last replacement attempt (`podUpdateHeldWork`), so the sweep can lift an answer before the next replacement attempt: a restart reads the keep from the stored marks of the answers it lifted and from the opening's task of each role the opening started, or finds the keep at the next replacement attempt;
+- the breaking-drift rounds whose pod held work kept at the last replacement attempt (`podUpdateHeldWork`), so the sweep can lift an answer before the next replacement attempt: a restart reads the keep from the stored marks of the answers it lifted and of each role that the opening or an operator's resume or retry started, or, while the hold still stops a role, finds the keep at the next replacement attempt;
 
 - what the launches into an issue's pod decided of the round over it (`podUpdateLaunchReplaced`): a daemon that has just booted finishes a pod that a launch replaced as the round's own from that replacement's record in the store (above).
 

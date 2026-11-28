@@ -150,6 +150,7 @@ var ClaimRecordFields = []RecordFieldDecision{
 	{Field: "UpdateToldAt", Column: ColumnWithheld, Reason: BookkeepingReason},
 	{Field: "UpdateHoldToldAt", Column: ColumnWithheld, Reason: BookkeepingReason},
 	{Field: "UpdateAskedAgainAt", Column: ColumnWithheld, Reason: BookkeepingReason},
+	{Field: "UpdateHoldOpenedAt", Column: ColumnWithheld, Reason: BookkeepingReason},
 	{Field: "UpdateLeftRound", Column: ColumnWithheld, Reason: BookkeepingReason},
 	{Field: "ProviderErrorRun", Column: ColumnAgents, Keys: []string{"providerErrorRun"},
 		Reason: "the run of provider-error turns, which bounds nothing; the daemon sends the provider-errors notice once at six (providerErrorRunReached says to whom), so this key is the only surface that shows the count before or after that notice"},

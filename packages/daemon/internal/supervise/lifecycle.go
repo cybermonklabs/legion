@@ -30,7 +30,8 @@ import (
 // admitted, where a caller gives one, runs once the admission has bound the claim and before
 // anything else of the start: it is where a caller puts what it may change only for a claim
 // that is being run again, since an admission the lifecycle refuses leaves the claim exactly as
-// it was (retry, whose failure record and budgets go there).
+// it was (retry, whose failure record and budgets go there). The stamp of a start that ends the
+// work hold is made at that same point, before admitted (stampHoldEnd).
 //
 // The claims it starts — spawned, resumed, retried, a suspended claim given a task — record no
 // process, so its launch lets none go and records nothing of one (noEnd). Each was raised by a
@@ -47,6 +48,7 @@ func (m *Machine) revive(ctx context.Context, exempt bool, place *wakepace.Place
 		return err
 	}
 	m.claim.TreeEpoch = bound.TreeEpoch
+	m.stampHoldEnd()
 	if admitted != nil {
 		admitted()
 	}

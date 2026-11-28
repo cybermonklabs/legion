@@ -3262,7 +3262,9 @@ func reready(m *Machine, ctx context.Context, _ Event) error {
 
 // resume starts a suspended agent again in the session its claim records: the operator's whoever
 // suspended the agent, and the controller's for every suspension but the operator's own
-// (RequestResume.By, askedBy, Claim.HeldAgainst).
+// (RequestResume.By, askedBy, Claim.HeldAgainst). The operator's resume of a claim the work hold
+// stopped ends the hold for it, and its start is stamped as the hold's opening is (revive,
+// stampHoldEnd).
 func resume(m *Machine, ctx context.Context, ev Event) error {
 	by := ev.(RequestResume).By
 	if err := askedBy(m, "resume", by); err != nil {
@@ -3463,7 +3465,7 @@ func retriesOnlyAWorkHeldClaim(m *Machine) string {
 // to the named ignore): an operator's own act on a claim overrides the hold, so the claim is
 // retried as a stopped one is (askedRetry), with the task it kept: its session is relaunched
 // unless the retry asks for a new one, the provider refused it out of the launch budget, or no
-// store holds it.
+// store holds it. Its start is stamped as the hold's opening is (revive, stampHoldEnd).
 func operatorRetryHeld(m *Machine, ctx context.Context, ev Event) error {
 	m.log.Info("supervise: the operator's retry starts a claim the work hold stopped")
 	return askedRetry(m, ctx, ev)
@@ -4033,7 +4035,7 @@ func (m *Machine) clearUpdate() {
 	m.claim.UpdateRepository = ghrepo.Repository{}
 	m.claim.UpdateOpenedAt, m.claim.UpdateTaskedAt = nil, nil
 	m.claim.UpdateSignalledAt, m.claim.UpdateToldAt = nil, nil
-	m.claim.UpdateHoldToldAt, m.claim.UpdateAskedAgainAt = nil, nil
+	m.claim.UpdateHoldToldAt, m.claim.UpdateAskedAgainAt, m.claim.UpdateHoldOpenedAt = nil, nil, nil
 	m.claim.UpdateLeftRound = ""
 }
 

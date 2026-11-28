@@ -677,12 +677,22 @@ type Claim struct {
 	// work hold kept the round's pod, and the replacement can be made again, at the hold's opening,
 	// once a read finds the held work pushed, or once an operator acted on a claim the hold stopped
 	// (internal/daemon's askRoundAgain, Machine.PodUpdateAskedAgain). The round asks again each
-	// claim whose answer the hold lifted (UpdateHoldToldAt), each claim the opening started and
-	// each other claim it asks. The round's new bound starts at the latest such stamp of its
-	// claims and not at the opening (internal/daemon's roundStartedAt, roundBound), so every role
-	// the round asks gets the round's whole grace once more. A later ask again moves it on, and the
-	// round's end clears it.
+	// claim whose answer the hold lifted (UpdateHoldToldAt), each claim a start that ended the hold
+	// started (UpdateHoldOpenedAt) and each other claim it asks. The round's new bound starts at
+	// the latest such stamp of its claims and not at the opening (internal/daemon's
+	// roundStartedAt, roundBound), so every role the round asks gets the round's whole grace once
+	// more. A later ask again moves it on, and the round's end clears it.
 	UpdateAskedAgainAt *time.Time
+	// UpdateHoldOpenedAt is when a start that ended the work hold for this claim started it again
+	// while it was a member of an open pod round that it has not left, and nil while no such start
+	// has: the hold's opening (Machine.EndHold) or the operator's own resume or retry of the claim
+	// the hold stopped (stampHoldEnd). The claim goes on with the work the hold stopped, so its
+	// earlier answer, or the ask it never had, says nothing of that work: the round owes it an ask
+	// again while this stamp is later than UpdateAskedAgainAt (internal/daemon's openedSinceAsk).
+	// It is in the store, so the start's launch, every sweep after it and a daemon that restarts
+	// read it the same way until the round asks the claim again, whatever turns of the claim end
+	// meanwhile. The round's end clears it.
+	UpdateHoldOpenedAt *time.Time
 	// UpdateLeftRound is the pod round this claim left, and "" when it has left none: the daemon
 	// started the claim's process again in another pod than the one that round was opened over
 	// (launchAfter).

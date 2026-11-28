@@ -131,9 +131,14 @@ import (
 //   - Which waiting launches the operator's side was told of (podUpdateWaitsTold), by claim.
 //     A restart forgets both the wait and its notice, so a new wait can be told.
 //   - Which breaking-drift rounds held work kept at their last attempt (podUpdateHeldWork). A
-//     restart reads that keep from the marks of answers it lifted and from the opening's task each
-//     claim the hold's opening started holds until a turn of it ends (openedSinceAsk), or finds
-//     it at the next attempt.
+//     restart reads the marks the round needs in its place from the store: the answers it lifted
+//     (supervise.Claim.UpdateHoldToldAt), and the stamp of each claim that a start ending the
+//     hold started, the hold's opening or the operator's own resume or retry, which lasts until
+//     the round asks that claim again (supervise.Claim.UpdateHoldOpenedAt, openedSinceAsk). While
+//     the hold still stops a claim, the next attempt finds it and keeps the pod again
+//     (heldWorkClaims). Once the hold stops none, no later attempt keeps the pod for held work:
+//     those marks, and the ask again they lead to, which keeps the pod until each claim it asked
+//     has answered or the new bound comes (holdsUnansweredAsk), are what keep it.
 //
 // The sweep walks the issues in key order, decides each of them, and only then makes the pod
 // replacements those decisions left it, also in key order. Before its issues the walk finishes
@@ -1696,9 +1701,10 @@ const (
 // say at one reading of the work the hold stopped (heldWorkOf): held is the claims the hold
 // stopped whose work may be on the pod's disk (heldWorkClaims); lifted, whether a claim of the
 // round holds an answer whose hold on its tasks the hold lifted (supervise.Claim.UpdateHoldToldAt,
-// liftAnswerHolds); opened, the claims the hold's opening started that the round has not asked
-// again since (openedClaims); and kept, whether the round's last replacement attempt found held
-// work keeping the pod (heldWorkKept).
+// liftAnswerHolds); opened, the claims a start that ended the hold started, the hold's opening or
+// the operator's own resume or retry, that the round has not asked again since (openedClaims); and
+// kept, whether the round's last replacement attempt found held work keeping the pod
+// (heldWorkKept).
 type heldWork struct {
 	held, opened []supervise.Claim
 	lifted, kept bool
@@ -1712,20 +1718,21 @@ func (s *supervision) heldWorkOf(issue string, group []supervise.Claim, round st
 	return heldWork{held: held, lifted: lifted, opened: openedClaims(group, round), kept: s.heldWorkKept(issue, round)}
 }
 
-// marked is whether the round carries any mark of the hold: an answer the hold lifted, a claim
-// the opening started that the round has not asked again, or a keep this daemon recorded. The
-// walk reads nothing more of a round that carries none (settleHeldWork).
+// marked is whether the round carries any mark of the hold: an answer the hold lifted, a claim a
+// start that ended the hold started that the round has not asked again, or a keep this daemon
+// recorded. The walk reads nothing more of a round that carries none (settleHeldWork).
 func (w heldWork) marked() bool {
 	return w.lifted || len(w.opened) > 0 || w.kept
 }
 
 // owesAsk is whether the round asks its claims again, with a new bound, before anything replaces
 // its pod (askRoundAgain), once the hold no longer keeps the pod: the hold lifted an answer, and
-// that claim went on with its work; the hold's opening started a claim, which goes on with the
-// work the hold stopped; or the round kept its pod for held work, and the hold stops none of its
-// claims any more, since the opening or an operator started each. The last two hold whether or
-// not the hold lifted any answer (the Legion reviewer's finding PRRT_kwDORFy7ds69Beqt): the claim
-// the opening started never answered, and the bound the round has run to may be past.
+// that claim went on with its work; the hold's opening or the operator started a claim the hold
+// stopped, which goes on with the work the hold stopped; or the round kept its pod for held work,
+// and the hold stops none of its claims any more, since the opening or an operator started each.
+// The last two hold whether or not the hold lifted any answer (the Legion reviewer's finding
+// PRRT_kwDORFy7ds69Beqt): the claim so started never answered, and the bound the round has run
+// to may be past.
 func (w heldWork) owesAsk() bool {
 	return w.lifted || len(w.opened) > 0 || (w.kept && len(w.held) == 0)
 }
@@ -1744,8 +1751,8 @@ func (w heldWork) step(cleared bool) heldWorkStep {
 	return heldWorkNone
 }
 
-// openedClaims is every claim of group in round that the work hold's opening started and that the
-// round has not asked again since (openedSinceAsk).
+// openedClaims is every claim of group in round that a start that ended the work hold started and
+// that the round has not asked again since (openedSinceAsk).
 func openedClaims(group []supervise.Claim, round string) []supervise.Claim {
 	var of []supervise.Claim
 	for _, c := range group {
@@ -1756,19 +1763,21 @@ func openedClaims(group []supervise.Claim, round string) []supervise.Claim {
 	return of
 }
 
-// openedSinceAsk is whether the work hold's opening started c, a member of round that has not left
-// it, after the round was opened on c and after the round last asked it again: the task c holds
-// is the opening's (supervise.Delivery.Opening, the one task Machine.EndHold gives a claim the
-// hold stopped), queued later than both (UpdateOpenedAt, UpdateAskedAgainAt). It is the store's
-// own mark of the opening: the task stays on the claim's row until a turn of it ends, so the
-// launch the opening makes reads it, the sweeps after it read it, and so does a daemon that
-// restarts in between. The ask again stamps a moment no earlier than the task's queueing
-// (askRoundAgain), so the mark ends at that ask.
+// openedSinceAsk is whether a start that ended the work hold for c started it, c a member of round
+// that has not left it, and the round has not asked c again since: c carries that start's stamp
+// (supervise.Claim.UpdateHoldOpenedAt, which supervise's stampHoldEnd writes at the hold's opening,
+// Machine.EndHold, and at the operator's own resume or retry of a claim the hold stopped, while
+// the claim is in the round), later than the round's last ask again of it (UpdateAskedAgainAt).
+// The stamp is in the store and only the round's end clears it, so the start's launch reads it,
+// every sweep after it reads it, and so does a daemon that restarts in between, whatever turns of
+// c end meanwhile. The ask again stamps a moment no earlier than that stamp (askRoundAgain), so
+// the mark ends at that ask. From then on c holds an ask again that it has not answered
+// (holdsUnansweredAsk), and that ask keeps the pod in place of the mark until c answers or the
+// round's new bound comes (roundPodEnds, launchRoundPodEnds).
 func openedSinceAsk(c supervise.Claim, round string) bool {
-	p := c.Pending
-	return memberOf(c, round) && !c.LeftPodRound(round) && p != nil && p.Opening != "" &&
-		c.UpdateOpenedAt != nil && p.QueuedAt.After(*c.UpdateOpenedAt) &&
-		(c.UpdateAskedAgainAt == nil || p.QueuedAt.After(*c.UpdateAskedAgainAt))
+	opened := c.UpdateHoldOpenedAt
+	return memberOf(c, round) && !c.LeftPodRound(round) && opened != nil &&
+		(c.UpdateAskedAgainAt == nil || opened.After(*c.UpdateAskedAgainAt))
 }
 
 // keepForHeldWork is the effect of a keep of a breaking-drift round's pod for held work
@@ -2048,19 +2057,22 @@ func (s *supervision) liftAnswerHolds(ctx context.Context, issue string, told []
 // It asks again each claim of told that askedAgainClaims gives, whether or not the hold lifted
 // any answer (the Legion reviewer's finding PRRT_kwDORFy7ds69Beqt): each claim the round asks,
 // each claim whose answer's hold on its tasks the hold lifted (supervise.Claim.UpdateHoldToldAt,
-// liftAnswerHolds), and each claim the opening started that the round has not asked again
-// (openedSinceAsk). A claim the hold lifted and a claim the opening started went on with work, so
-// an earlier answer says nothing of it, and the ask every other claim holds names the round's old
-// bound, which can be past by the opening. Each is stamped asked again (supervise's
-// Machine.PodUpdateAskedAgain): its answer and its ask mark go, so a later sweep asks it
-// (askRound). A claim the round passes over keeps its answer: it has run nothing since. The stamp
-// is the clock's now, or the latest queueing of an opening's task of the claims the opening
-// started (openedClaims) where that is later, so the stamp ends the opening mark of each such
-// claim. The round's bound starts again at that stamp for every claim of the round
-// (roundStartedAt), so each ask states a moment the round's whole grace away, a claim the opening
-// started included. Nothing is replaced at this attempt: the round replaces its pod once each
-// claim it asks has answered and no turn runs, or at that new bound, as any round does. The next
-// replacement attempt reads the workspace afresh.
+// liftAnswerHolds), and each claim a start that ended the hold started, the hold's opening or the
+// operator's own resume or retry, that the round has not asked again (openedSinceAsk). A claim the
+// hold lifted and a claim such a start started went on with work, so an earlier answer says
+// nothing of it, and the ask every other claim holds names the round's old bound, which can be
+// past by the opening. Each is stamped asked again (supervise's Machine.PodUpdateAskedAgain): its
+// answer and its ask mark go, so a later sweep asks it (askRound), and until it answers that ask
+// again it holds an ask it has not answered (holdsUnansweredAsk), whether or not the ask has
+// reached it yet: a claim the opening started may still wait for its launch. A claim the round
+// passes over keeps its answer: it has run nothing since. The stamp is the clock's now, or the
+// latest stamp of such a start among the claims it started (supervise.Claim.UpdateHoldOpenedAt,
+// openedClaims) where that is later, so the stamp ends the mark of each such claim. The round's
+// bound starts again at that stamp for every claim of the round (roundStartedAt), so each ask
+// states a moment the round's whole grace away, a claim such a start started included. Nothing is
+// replaced at this attempt: the round replaces its pod once each claim it asks has answered and no
+// turn runs, or at that new bound, as any round does. The next replacement attempt reads the
+// workspace afresh.
 //
 // A stamp the store refused is logged, and the round still owes the ask: the claim keeps its lift
 // mark or its opening mark, and the keep this daemon recorded (heldWorkKept) is forgotten only
@@ -2069,8 +2081,8 @@ func (s *supervision) liftAnswerHolds(ctx context.Context, issue string, told []
 func (s *supervision) askRoundAgain(ctx context.Context, issue, round, pod string, told []supervise.Claim, clock roundClock) {
 	at := clock.now
 	for _, c := range openedClaims(told, round) {
-		if c.Pending.QueuedAt.After(at) {
-			at = c.Pending.QueuedAt
+		if c.UpdateHoldOpenedAt.After(at) {
+			at = *c.UpdateHoldOpenedAt
 		}
 	}
 	var asked []string
@@ -2159,8 +2171,8 @@ func (s *supervision) tellWaitingLaunches(ctx context.Context, issue string, tol
 
 // settleHeldWork is the walk's step, at each sweep, over round, a breaking-drift round of issue
 // open over pod that carries a mark of the work hold (heldWork.marked): an answer the hold lifted
-// (heldWork.lifted), a claim the hold's opening started that the round has not asked again
-// (openedClaims), or a keep for held work that the last replacement attempt recorded
+// (heldWork.lifted), a claim a start that ended the hold started that the round has not asked
+// again (openedClaims), or a keep for held work that the last replacement attempt recorded
 // (heldWorkKept). It decides by the one rule the replacement and the launch read
 // (heldWork.step), with no read of the workspace. While the hold still stops a claim whose work
 // may be on the pod's disk (heldWorkClaims), it lifts the hold of each answer given since
@@ -2552,12 +2564,15 @@ const (
 //     launch into the pod reads its own claim here too, as a claim of the group, so this reading
 //     also keeps the pod for the launch the pause still owes when that launch runs
 //     (roundPodEndsAtLaunch).
-//   - Before the round's bound, a claim the round waits for that holds an ask of this round that
-//     reached its session (supervise.Claim.UpdateTaskedAt) and that it has not answered. Its
-//     process went while it held the ask, so its unpushed work may be on the pod's disk. Any
-//     other claim the ask never reached holds nothing: nothing asked it to push. A claim the
-//     round passes over holds nothing either, even where the daemon suspended it after its ask
-//     reached it (roundClock.passesOver, dispatch://INFRA-4109 R1).
+//   - Before the round's bound, a claim the round waits for that holds an ask of this round it has
+//     not answered (holdsUnansweredAsk): an ask that reached its session
+//     (supervise.Claim.UpdateTaskedAt), or the round's ask again after the work hold kept the pod
+//     (supervise.Claim.UpdateAskedAgainAt), reached or not. Its process went while it held the
+//     ask, or, asked again before the launch that a start ending the hold made of it, has not run
+//     since the hold stopped it, so its unpushed work may be on the pod's disk. Any other claim
+//     the ask never reached holds nothing: nothing asked it to push. A claim the round passes over
+//     holds nothing either, even where the daemon suspended it after its ask reached it
+//     (roundClock.passesOver, dispatch://INFRA-4109 R1).
 //
 // Past the bound only the first two hold the pod before the workspace read. The
 // bound has already moved by the time the pause held the pod (roundClock.roundBound).
@@ -2767,11 +2782,14 @@ func (s *supervision) issueReplacementDue(issue, round, reasons string, readAt t
 //     session (supervise's startFresh). The launch of any other role keeps the pod for that owed
 //     launch too. Without that, the launch would replace the pod that the pause kept for that very
 //     work.
-//   - Before the bound, the launching claim holds the round's ask itself and has not answered it:
-//     its process went while it held the ask, and its work may be on the disk. That holds of the
-//     launch of a fresh session too. Such a claim records no session until its new agent
-//     registers, so the round's sets (roundAsks) do not read it as a member yet, but its ask mark
-//     stays across the fresh session, since only the round's end clears it.
+//   - Before the bound, the launching claim holds the round's ask itself and has not answered it
+//     (holdsUnansweredAsk): its process went while it held the ask, and its work may be on the
+//     disk. The round's ask again counts as such an ask whether or not it reached a session, so
+//     the launch that a start ending the hold made of a claim keeps the pod where a sweep asked
+//     the round again before that launch ran. That holds of the launch of a fresh session too.
+//     Such a claim records no session until its new agent registers, so the round's sets
+//     (roundAsks) do not read it as a member yet, but the asks it holds stay across the fresh
+//     session, which clears no mark of the round.
 //
 // The project pause's holds are read again from the store under the turn (clockUnderTurn), as the
 // sweep reads them (podPauseHolds), so the bound is read moved by the time the pause held the
@@ -2823,8 +2841,9 @@ func (s *supervision) issueReplacementDue(issue, round, reasons string, readAt t
 // the one rule the sweep reads (heldWork.step): a read that finds work or fails keeps the pod where
 // a stopped claim can have work there (keepForHeldWork), and a round that owes its claims an ask
 // again (heldWork.owesAsk) keeps the pod for the sweep to ask them, outside the machine locks this
-// launch holds (askRoundAgain). The launch of a claim the hold's opening started carries that
-// mark itself, the opening's task (openedSinceAsk), so the opening's own launch into the kept pod
+// launch holds (askRoundAgain). The launch of a claim that a start ending the hold started, the
+// hold's opening or the operator's own resume or retry, carries that mark itself, the start's
+// stamp (supervise.Claim.UpdateHoldOpenedAt, openedSinceAsk), so that launch into the kept pod
 // keeps it whether or not the hold lifted any answer. No role can start in the pod while the
 // launcher holds its launch turn.
 //
@@ -5126,13 +5145,30 @@ func podKnown(c supervise.Claim) runtime.Known {
 	return runtime.Known{Claim: c.Token, Locator: podLocator(c)}
 }
 
-// holdsUnansweredAsk is whether c holds an ask of round that reached its session
-// (supervise.Claim.UpdateTaskedAt) and that it has not answered, and has not left the round's pod
-// (supervise's Claim.LeftPodRound). Where no role process runs in the round's pod, such a claim's
-// process went while it held the ask, so its unpushed work may be on the pod's disk, and before
-// the round's bound it keeps the pod (roundPodEnds, roundPodEndsAtLaunch).
+// holdsUnansweredAsk is whether c holds an ask of round that it has not answered, and has not left
+// the round's pod (supervise's Claim.LeftPodRound): an ask that reached its session
+// (supervise.Claim.UpdateTaskedAt), or the round's ask again after the work hold kept its pod
+// (supervise.Claim.UpdateAskedAgainAt, askRoundAgain), whether or not that ask has reached a
+// session yet. The ask again takes the claim's answer back (supervise's
+// Machine.PodUpdateAskedAgain), so any answer it holds was given since. A claim asked again went on
+// with work after the round's first ask or after a start that ended the hold for it, whose mark
+// the ask again ends (openedSinceAsk), and nothing but its answer says that work is pushed. A
+// claim that was never asked again reads by its ask mark alone. Where no role process runs in the
+// round's pod, such a claim's process went while it held the ask, or has not started since the
+// hold stopped it, so its unpushed work may be on the pod's disk, and before the round's bound it
+// keeps the pod. The bound is the new one the ask again started (roundStartedAt).
+//
+// Its two readers count different claims. The sweep's reading (roundPodEnds, which a replacement
+// by issue reads through issuePodKept) asks it only of the claims the round waits for
+// (waitingClaims): each claim with a session that has not failed, retired or left the round's pod,
+// that the round does not pass over and whose launch does not wait on the round's pod. So a claim
+// that holds an ask again and records no session, such as one whose launch forgot a lost session
+// and whose new agent has not registered yet (supervise's startFresh), keeps no pod at a sweep. The
+// launch's reading (launchRoundPodEnds) asks it of the launching claim too, with a session or with
+// none, so that claim's own launch keeps the pod.
 func holdsUnansweredAsk(c supervise.Claim, round string) bool {
-	return c.UpdateRound == round && c.UpdateTaskedAt != nil && !answered(c, round) && !c.LeftPodRound(round)
+	asked := c.UpdateTaskedAt != nil || c.UpdateAskedAgainAt != nil
+	return c.UpdateRound == round && asked && !answered(c, round) && !c.LeftPodRound(round)
 }
 
 // waitingOf is the claims as the late-round notice lists them to the controller

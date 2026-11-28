@@ -145,7 +145,9 @@ func (m *Machine) workHoldRefuses(ctx context.Context, c Claim, by SuspendSource
 //     with the news task carries, which the start rendered over that work, and the kept delivery
 //     is retired in its place. The one task is queued under task's id and row, so the start's own
 //     delivery of task, made once this returns, queues nothing more (given). EndHold reports
-//     true. With task nil the claim is started with whatever it kept.
+//     true. With task nil the claim is started with whatever it kept. The start stamps a claim
+//     that is a member of an open pod round it has not left with its moment, whatever task it is
+//     given (stampHoldEnd, Claim.UpdateHoldOpenedAt).
 //   - A claim the hold stopped that kept an operator's task that no turn has taken
 //     (KeptOperatorTask) is started again with that task first. The operator's deliver route
 //     queues such a task with no run, no phase and no entry (api's deliverEvent). An operator's
@@ -225,6 +227,25 @@ func (m *Machine) EndHold(ctx context.Context, task *RequestDeliver) (bool, erro
 		return false, err
 	}
 	return true, nil
+}
+
+// stampHoldEnd stamps a claim the work hold stopped (StoppedByHold) that is a member of an open
+// pod round it has not left with the moment it is started again (Claim.UpdateHoldOpenedAt), and
+// leaves any other claim as it is. revive calls it at every start, once the admission has bound
+// the claim, so it stamps exactly the starts that end the hold for the claim: the hold's opening
+// (EndHold) and the operator's own resume or retry, the only requests that start a claim the hold
+// stopped (workHoldWaits; resume, operatorRetryHeld). Either way the claim goes on with the work
+// the hold stopped, so its earlier answer, or the ask it never had, says nothing of that work, and
+// the round owes it an ask again (internal/daemon's openedSinceAsk). The launch's own writes carry
+// the stamp, so the launch's reading of the round reads it, and so do every sweep and a daemon that
+// restarts, whatever turns of the claim end meanwhile.
+func (m *Machine) stampHoldEnd() {
+	round := m.claim.UpdateRound
+	if !m.claim.StoppedByHold() || !IsPodRound(round) || m.claim.LeftPodRound(round) {
+		return
+	}
+	at := m.deps.Clock.Now()
+	m.claim.UpdateHoldOpenedAt = &at
 }
 
 // errClaimWriteOwed is the hold's end met by a claim write the database has not taken, which the

@@ -2065,10 +2065,15 @@ type supervision struct {
 	// once the round has asked its claims again and stored every stamp of that ask (askRoundAgain),
 	// where the sweep ends the round (endPodUpdates), and where the sweep finds the issue in another
 	// round or in none (forgetHeldWorks). A restart forgets it, and the walk reads the keep from the
-	// stored marks alone then: a round whose keep lifted an answer is read kept from them, a claim
-	// the hold's opening started is read from the opening's task it holds (openedSinceAsk), and a
-	// round that has neither is kept again at its next replacement attempt, which writes the entry
-	// again. The sweep and the launch hook share this record.
+	// stored marks alone then: a round whose keep lifted an answer is read kept from them, and a
+	// claim that a start ending the hold started, the hold's opening or the operator's own resume
+	// or retry, is read from that start's stamp, which it carries until the round asks it again
+	// (supervise.Claim.UpdateHoldOpenedAt, openedSinceAsk). A round that has neither and whose
+	// claim the hold still stops is kept again at its next replacement attempt, which writes the
+	// entry again. Once the hold stops no claim, no attempt keeps the pod for held work again: the
+	// stamps, and the ask again they lead to, which a claim holds until it answers
+	// (holdsUnansweredAsk), keep it in this entry's place. The sweep and the launch hook share this
+	// record.
 	podUpdateHeldWorkMu sync.Mutex
 	podUpdateHeldWork   map[string]string
 	// reportStore persists each report as it arrives (store.Store), so a restart renders the

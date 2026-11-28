@@ -40,6 +40,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/wakepace"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -410,6 +411,128 @@ func architectAnsweredUnderTheHold(t *testing.T) *heldRoundRig {
 	return h
 }
 
+// releasedArchitectKeptPastTheBound is the common part of the cases of a released architect: the
+// root's architect live in the pod answers the round the hold keeps the pod of, and is then
+// released, so no claim records a process in the pod, and the hold lifts no answer: the released
+// architect has no agent that is ready (liftAnswerHolds). The pod's launcher reads the held work,
+// and the round keeps the pod past its first bound.
+func (h *heldRoundRig) releasedArchitectKeptPastTheBound() {
+	h.t.Helper()
+	architect := claim.RoleArchitect
+	h.liveInPod(architect)
+	h.closeOverAWorkingImplementer()
+	h.unpushed()
+	h.opensOver(heldAccountDrift, architect)
+	h.asked(architect)
+	h.answers(architect)
+	h.handle(architect, supervise.RequestSuspend{Claim: h.token(architect), By: supervise.SuspendedByReleased,
+		Reason: "the issue's pod is released"})
+	h.rt.ScriptIssuePod(h.tree.key, podUpdatePod)
+	h.keeps("with no role process in the pod")
+	h.wantLateAccountNotice(architect)
+	h.runNow()
+	if told := h.publishedHolding(architect, heldRoundWaits); len(told) != 0 {
+		h.t.Fatalf("the released architect was told %q of the hold, want nothing: the hold lifts no answer of a claim with no ready agent", told)
+	}
+	if c := h.machine(architect).Claim(); c.UpdateHoldToldAt != nil {
+		h.t.Fatalf("the released architect's answer carries the lift mark %s, want none", c.UpdateHoldToldAt)
+	}
+}
+
+// answerAgainThenReplaced is the end of the cases of a released architect once the round has
+// asked the implementer and the architect again at reasked, both ready in the kept pod: the round
+// asks each, with a bound of the round's own length from that ask again, keeps the pod while the
+// implementer has not answered, and replaces it once both answered.
+func (h *heldRoundRig) answerAgainThenReplaced(reasked time.Time) {
+	h.t.Helper()
+	implementer, architect := claim.RoleImplementer, claim.RoleArchitect
+	for _, role := range []claim.Role{implementer, architect} {
+		h.asked(role)
+		h.wantAskEndsAt(role, reasked.Add(heldRoundGrace))
+	}
+	h.answers(architect)
+	h.sweep()
+	h.wantNotReplaced("before the implementer answered")
+	h.pushed()
+	h.answers(implementer)
+	h.awaitReplacedOnce("once the architect and the implementer answered")
+}
+
+// pacedLaunches has every machine the rig builds from here on hold its launches to the wake
+// pacing, as a deployment with worker_wakes_per_minute set does (supervise.Deps.WakePace,
+// wakePaceOf): one launch a minute in bursts of two, so the first two launches of the rig, the
+// architect's and the implementer's, run at once. It answers the limiter, whose bucket a case
+// spends where it needs the launches after that parked (spendLaunches).
+func (h *heldRoundRig) pacedLaunches() *wakepace.Limiter {
+	limiter := wakepace.New(1, 2, nil)
+	pace := wakePaceOf(limiter, h.clock)
+	pace.Rate, pace.Burst = 1, 2
+	h.sup.deps.WakePace = pace
+	return limiter
+}
+
+// spendLaunches spends half an hour of the pacing's launches at the rig's now, so every launch
+// raised in the drains of the rig's outbox after it (65 seconds a pass) waits in the pacing until
+// a case runs its turn (letOutNext).
+func (h *heldRoundRig) spendLaunches(limiter *wakepace.Limiter) {
+	now := h.clock.Now()
+	for range 30 {
+		limiter.Reserve(now)
+	}
+}
+
+// wantParked holds role to a launch the wake pacing parked: the claim is launching with no process
+// recorded under the wake the pacing holds (supervise.ClaimView.WakeWaiting), and the runtime has
+// started its agent launched times.
+func (h *heldRoundRig) wantParked(role claim.Role, launched int) {
+	h.t.Helper()
+	view := h.machine(role).View()
+	if view.WakeWaiting == nil || view.State != supervise.StateLaunching || view.Locator != nil || h.launches(role) != launched {
+		h.t.Fatalf("the %s is %s recording %+v with wake %+v after %d launches, want it launching with no process under a parked launch after %d",
+			role, view.State, view.Locator, view.WakeWaiting, h.launches(role), launched)
+	}
+}
+
+// parked is whether the wake pacing holds a launch of any claim of the rig.
+func (h *heldRoundRig) parked() bool {
+	for role := range h.conns {
+		if m, ok := h.sup.Machine(h.token(role)); ok && m.View().WakeWaiting != nil {
+			return true
+		}
+	}
+	return false
+}
+
+// letOutNext runs the wake pacing's next turn as its timer runs it, which lets out the parked
+// launch the pacing estimates first (supervise.ClaimView.WakeWaiting), scripts that launch's resume
+// into the kept pod, waits for the launch to run, and answers the role it let out.
+func (h *heldRoundRig) letOutNext() claim.Role {
+	h.t.Helper()
+	var (
+		next claim.Role
+		at   time.Time
+	)
+	for role := range h.conns {
+		m, ok := h.sup.Machine(h.token(role))
+		if !ok {
+			continue
+		}
+		if wake := m.View().WakeWaiting; wake != nil && (next == "" || wake.At.Before(at)) {
+			next, at = role, wake.At
+		}
+	}
+	if next == "" {
+		h.t.Fatal("the wake pacing holds no launch to let out")
+	}
+	launched := h.launches(next)
+	h.rt.ScriptResume(fake.SpawnResult{Locator: h.locator(next)})
+	if fired := h.clock.fireAt(at); fired != 1 {
+		h.t.Fatalf("the wake pacing ran %d turns at %s, want the one that lets the %s's launch out", fired, at, next)
+	}
+	h.until(fmt.Sprintf("the %s's launch at its turn", next), func() bool { return h.launches(next) > launched })
+	return next
+}
+
 func TestWorkHoldKeepsTheRoundsPodAndHoldsNoTaskOfAClaimItDoesNotStop(t *testing.T) {
 	t.Parallel()
 	architect, implementer := claim.RoleArchitect, claim.RoleImplementer
@@ -462,24 +585,7 @@ func TestWorkHoldKeepsTheRoundsPodAndHoldsNoTaskOfAClaimItDoesNotStop(t *testing
 	// PRRT_kwDORFy7ds69Beqt).
 	t.Run("a released architect whose answer the hold did not lift, then the gate opens", func(t *testing.T) {
 		h := newHeldRoundRig(t, phase.Implementing)
-		h.liveInPod(architect)
-		h.closeOverAWorkingImplementer()
-		h.unpushed()
-		h.opensOver(heldAccountDrift, architect)
-		h.asked(architect)
-		h.answers(architect)
-		h.handle(architect, supervise.RequestSuspend{Claim: h.token(architect), By: supervise.SuspendedByReleased,
-			Reason: "the issue's pod is released"})
-		h.rt.ScriptIssuePod(h.tree.key, podUpdatePod)
-		h.keeps("with no role process in the pod")
-		h.wantLateAccountNotice(architect)
-		h.runNow()
-		if told := h.publishedHolding(architect, heldRoundWaits); len(told) != 0 {
-			t.Fatalf("the released architect was told %q of the hold, want nothing: the hold lifts no answer of a claim with no ready agent", told)
-		}
-		if c := h.machine(architect).Claim(); c.UpdateHoldToldAt != nil {
-			t.Fatalf("the released architect's answer carries the lift mark %s, want none", c.UpdateHoldToldAt)
-		}
+		h.releasedArchitectKeptPastTheBound()
 
 		h.rt.ScriptResume(fake.SpawnResult{Locator: h.locator(implementer)}, fake.SpawnResult{Locator: h.locator(architect)})
 		h.approve(4, 12)
@@ -497,16 +603,113 @@ func TestWorkHoldKeepsTheRoundsPodAndHoldsNoTaskOfAClaimItDoesNotStop(t *testing
 			return h.machine(implementer).Claim().UpdateAskedAgainAt != nil && h.machine(architect).Claim().UpdateSignalledAt == nil
 		})
 		h.wantNotReplaced("before the round's claims answered again")
-		for _, role := range []claim.Role{implementer, architect} {
-			h.asked(role)
-			h.wantAskEndsAt(role, reasked.Add(heldRoundGrace))
+		h.answerAgainThenReplaced(reasked)
+	})
+
+	// The same tree, and a sweep runs between the opening and the implementer's launch: the wake
+	// pacing parks the launch the opening makes of the implementer (Machine.EndHold), as the
+	// daemon's pace does where the opening revives several claims at once, and parks the
+	// architect's wake too. No process runs in the pod, and the sweep asks the round again
+	// (askRoundAgain), which ends the opening's mark of the implementer (openedSinceAsk) before
+	// any ask can reach it, since the round asks only a claim that said it is ready. From that ask
+	// the implementer holds an ask it has not answered (holdsUnansweredAsk), so the next sweep and
+	// each parked launch keep the pod, and the pod is replaced only once the implementer answered
+	// (the Legion reviewer's finding PRRT_kwDORFy7ds69GLc9, its first path).
+	t.Run("a released architect whose answer the hold did not lift, then the gate opens and a sweep runs before the implementer's launch", func(t *testing.T) {
+		h := newHeldRoundRig(t, phase.Implementing)
+		pacing := h.pacedLaunches()
+		h.releasedArchitectKeptPastTheBound()
+
+		h.spendLaunches(pacing)
+		h.approve(4, 12)
+		h.drain()
+		h.wantParked(implementer, 1)
+		reasked := h.clock.Now()
+		h.until("the round to ask its claims again before the implementer's launch", func() bool {
+			h.sweep()
+			h.wantNotReplaced("at the sweeps after the opening")
+			return h.machine(implementer).Claim().UpdateAskedAgainAt != nil
+		})
+		h.wantParked(implementer, 1)
+		h.sweep()
+		h.wantNotReplaced("before the implementer's launch, while it holds the round's ask again")
+		for h.parked() {
+			h.wantInPod(h.letOutNext())
 		}
-		h.answers(architect)
+		for _, role := range []claim.Role{implementer, architect} {
+			if got := h.launches(role); got != 2 {
+				t.Fatalf("the %s was started %d times in all, want its first launch and the opening's", role, got)
+			}
+			readyClaimAs(t, h.sup, h.token(role), role, "ses-"+string(role))
+		}
+		h.answerAgainThenReplaced(reasked)
+	})
+
+	// The same tree, and the implementer's turn of the opening's task ends before any sweep asks
+	// the round again, so the claim holds no task of the opening any more; then the daemon
+	// restarts, which forgets the keep it recorded (podUpdateHeldWork). The opening's mark is the
+	// stamp on the implementer's claim (supervise.Claim.UpdateHoldOpenedAt), so the restarted
+	// daemon reads it from the store, keeps the pod past the round's first bound and asks the
+	// round again, and the pod is replaced only once both answered (the Legion reviewer's finding
+	// PRRT_kwDORFy7ds69GLc9, its second path).
+	t.Run("a released architect whose answer the hold did not lift, then the gate opens and the daemon restarts after the opening's turn", func(t *testing.T) {
+		h := newHeldRoundRig(t, phase.Implementing)
+		h.releasedArchitectKeptPastTheBound()
+
+		h.rt.ScriptResume(fake.SpawnResult{Locator: h.locator(implementer)}, fake.SpawnResult{Locator: h.locator(architect)})
+		h.approve(4, 12)
+		h.drain()
+		for _, role := range []claim.Role{implementer, architect} {
+			h.wantInPod(role)
+			readyClaimAs(t, h.sup, h.token(role), role, "ses-"+string(role))
+		}
+		h.takesHeldTask(implementer, h.opening(4, 4), "the opening's task")
+		if c := h.machine(implementer).Claim(); c.Pending != nil && c.Pending.Opening != "" {
+			t.Fatalf("the implementer still holds the opening's task %+v after its turn, want it retired", c.Pending)
+		}
+		h.restarted(true, architect, implementer)
+		reasked := h.clock.Now()
+		h.until("the restarted daemon to ask the round again", func() bool {
+			h.sweep()
+			h.wantNotReplaced("at the restarted daemon's sweeps")
+			return h.machine(implementer).Claim().UpdateAskedAgainAt != nil && h.machine(architect).Claim().UpdateSignalledAt == nil
+		})
+		h.answerAgainThenReplaced(reasked)
+	})
+
+	// The same tree, and while the gate is still closed the operator resumes the implementer the
+	// hold stopped: an operator's own act overrides the hold, so the implementer starts again in
+	// the kept pod over its unpushed commit (supervise's resume). The daemon then restarts before
+	// any sweep, which forgets the keep it recorded (podUpdateHeldWork). The operator's start
+	// stamped the implementer's claim as the opening would have (supervise.Claim.UpdateHoldOpenedAt,
+	// stampHoldEnd), so the restarted daemon reads the stamp from the store, keeps the pod past the
+	// round's first bound and asks the round again, and the pod is replaced only once the
+	// implementer answered.
+	t.Run("a released architect whose answer the hold did not lift, then the operator resumes the held implementer and the daemon restarts", func(t *testing.T) {
+		h := newHeldRoundRig(t, phase.Implementing)
+		h.releasedArchitectKeptPastTheBound()
+
+		h.rt.ScriptResume(fake.SpawnResult{Locator: h.locator(implementer)})
+		h.handle(implementer, supervise.RequestResume{Claim: h.token(implementer), By: supervise.SuspendedByOperator})
+		if got := h.launches(implementer); got != 2 {
+			t.Fatalf("the implementer was started %d times in all, want its first launch and the operator's resume", got)
+		}
+		h.wantInPod(implementer)
+		readyClaimAs(t, h.sup, h.token(implementer), implementer, "ses-implementer")
+		h.restarted(true, implementer)
+		reasked := h.clock.Now()
+		h.until("the restarted daemon to ask the round again", func() bool {
+			h.sweep()
+			h.wantNotReplaced("at the restarted daemon's sweeps")
+			return h.machine(implementer).Claim().UpdateAskedAgainAt != nil
+		})
+		h.asked(implementer)
+		h.wantAskEndsAt(implementer, reasked.Add(heldRoundGrace))
 		h.sweep()
 		h.wantNotReplaced("before the implementer answered")
 		h.pushed()
 		h.answers(implementer)
-		h.awaitReplacedOnce("once the architect and the implementer answered")
+		h.awaitReplacedOnce("once the implementer answered")
 	})
 
 	t.Run("a live architect, then the daemon restarts", func(t *testing.T) {
