@@ -25,12 +25,12 @@ export type ProviderTurnOutcome =
   | { kind: "provider-error" };
 
 /** Anthropic's refusal text: `Refusal`, or `Refusal (<category>)`, either one optionally followed
- * by `: <explanation>` (`packages/ai/src/providers/anthropic.ts:3243-3248` at the pinned tag).
+ * by `: <explanation>` (`packages/ai/src/providers/anthropic.ts:3252-3257` at the pinned tag).
  * The category is bounded as the Google reasons below are, and for the same reason. */
 const ANTHROPIC_REFUSAL = /^Refusal(?: \(([^)]{0,200})\))?(?::|$)/;
 
 /** What OpenAI's own filter leaves: the chat completion's `finish_reason`
- * (`packages/ai/src/providers/openai-completions.ts:3039-3040` at the pinned tag) and the
+ * (`packages/ai/src/providers/openai-completions.ts:3047-3048` at the pinned tag) and the
  * responses API's incomplete reason. */
 const OPENAI_FILTER_TEXTS = [
   "Provider finish_reason: content_filter",

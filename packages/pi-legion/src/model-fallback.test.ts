@@ -979,7 +979,7 @@ describe("the thinking level the return sets", () => {
   });
 
   // A session that starts on `auto` writes no level entry until a turn resolves it
-  // (`sdk.ts:5581-5585` at the pinned tag), and a session on any other level writes one at once.
+  // (`sdk.ts:5594-5598` at the pinned tag), and a session on any other level writes one at once.
   test("is `auto` for a session that started on auto and wrote no level before the walk", async () => {
     const pane = fixture(SOL);
     pane.modelChange(SOL);
