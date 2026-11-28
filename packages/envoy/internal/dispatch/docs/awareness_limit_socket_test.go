@@ -10,17 +10,12 @@ import (
 	"os"
 	"strings"
 	"testing"
-	"time"
 
 	gws "github.com/gorilla/websocket"
 	"github.com/reearth/ygo/encoding"
 
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
-
-// socketCloseWait is how long the tests here give the service to close a socket it refuses. The
-// filter decides on the frame itself, so the close follows the frame by a round trip.
-const socketCloseWait = 5 * time.Second
 
 // A document socket whose first message names neither a document nor a message type within the
 // bytes the filter reads for them (maxDocumentMessageHeader) is sending nothing this service
@@ -49,6 +44,7 @@ func TestADocumentSocketWhoseFirstMessageNamesNoDocumentIsClosedThroughARealUpgr
 		{name: "600 bytes naming no document", first: unnameable},
 	} {
 		t.Run(message.name, func(t *testing.T) {
+			t.Parallel()
 			service, artifactID := newTestService(t)
 			seedServiceText(t, service, artifactID, "First.\n")
 			server := newTestServer(t, service)
@@ -62,7 +58,10 @@ func TestADocumentSocketWhoseFirstMessageNamesNoDocumentIsClosedThroughARealUpgr
 			if err := socket.WriteMessage(gws.BinaryMessage, message.first); err != nil {
 				t.Fatalf("send a first message that names no document: %v", err)
 			}
-			if err := socket.SetReadDeadline(time.Now().Add(socketCloseWait)); err != nil {
+			// The filter decides on the frame itself, so the close follows the frame by a round
+			// trip: the read meets the close, and a socket left open fails at the shared wait's
+			// give-up, by name, rather than holding the test to the binary's alarm.
+			if err := socket.SetReadDeadline(socketDeadline(t)); err != nil {
 				t.Fatalf("set the socket's read deadline: %v", err)
 			}
 			for {
@@ -71,8 +70,8 @@ func TestADocumentSocketWhoseFirstMessageNamesNoDocumentIsClosedThroughARealUpgr
 					continue // the document the room sends every socket, or its awareness
 				}
 				if errors.Is(err, os.ErrDeadlineExceeded) {
-					t.Fatalf("the socket is still open %v after a %d-byte first message that names neither a document nor a type: want it closed",
-						socketCloseWait, len(message.first))
+					t.Fatalf("the socket is still open at the shared wait's give-up after a %d-byte first message that names neither a document nor a type: want it closed",
+						len(message.first))
 				}
 				return
 			}
