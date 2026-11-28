@@ -695,6 +695,16 @@ When a merge fails, the decision is the merger's, on GitHub's own answer: wait f
 waits for, merge again at the head it re-reads, or tell the architect what no worker can do — a
 repository setting or an App permission only a person can change.
 
+A pull request whose base is not the repository's default branch, such as one stacked on another
+issue's unmerged branch, is no merge of the merger's: it merges and enqueues nothing, tells the
+architect which base it waits on, and waits until that base's change is on the default branch and
+the pull request targets it. On a repository that deletes a merged branch, GitHub points the
+pull request at the default branch by itself when the base merges. A merge into such a base made
+all the same, by a person or by a merger of an older release, closes nothing and moves no phase:
+the daemon records the merge and tells the issue's architect once, in a `pr-merged` notice that
+names the pull request and the base. The issue then ends by its owning architect's `done` on a
+child, or by a person's close on a root, once the base's change is on the default branch.
+
 A conflict with the base, and a check the base's newer code breaks, are the merger's to resolve,
 and the issue stays in `merging`: the work passed every step of its task, and what is left is its
 merge. The merger merges the base forward in the issue workspace, resolves the conflict so both

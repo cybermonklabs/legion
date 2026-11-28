@@ -1,0 +1,19 @@
+kind: Fixed
+body: |-
+  A merge of an issue's pull request into a base that is not the repository's default branch, such as
+  another issue's branch the pull request was stacked on, no longer closes the issue or moves its
+  phase. The daemon reads the base from GitHub's merge event, records the merge, and tells the issue's
+  architect once, in a `pr-merged` notice that names the pull request and the base: the change reaches
+  the default branch only with the merge of that base, and the issue then ends by its owning
+  architect's status write of `done` on a child, or by a person's close on a root. The boot's sweep of
+  merged pull requests and the move into `merging` of an issue whose pull request merged already keep
+  it the same way.
+
+  The merger's prompt merges and enqueues no such pull request: it tells the architect, naming the
+  base, and waits until the base's change is on the default branch and the pull request targets it.
+  After the last step of a task passed, the prompts of the implementer's retro and of the merger send
+  a defect they see to the `legion` tool's `report_defect` and go on with their step, and the
+  architect's prompt answers a `defect-reported` notice with no move back.
+time: 2026-11-28T20:15:41Z
+custom:
+    Issue: forward-only

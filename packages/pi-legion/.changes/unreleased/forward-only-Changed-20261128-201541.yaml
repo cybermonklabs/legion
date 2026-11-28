@@ -1,0 +1,14 @@
+kind: Changed
+body: |-
+  After the last step of a task passed, the retro skill and the worker skill send a defect the
+  implementer sees to the `legion` tool's `report_defect`, and the retro goes on and completes: it
+  holds no completion for the architect's answer and sends no such defect back, while every other
+  return stays. On a task with no reviewer step, the retro reports a review thread that needs a fix
+  the same way, replies `Reported as defect <id>: …` on it and resolves it. The architect skill
+  answers a `defect-reported` notice with no move back. The CI-checks reference keeps a lane label on
+  for each need `CONTRIBUTING.md` names. The skill-scenario rig gains the forward-only and
+  forward-owner scenarios, their scorer, the path check and the count of returns, with control
+  labels that take a pull request's text commits out by their subjects.
+time: 2026-11-28T20:15:41Z
+custom:
+    Issue: forward-only
