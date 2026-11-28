@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"net/http"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 )
@@ -20,23 +19,13 @@ func TestAPullRequestGoneFromGitHubKeepsTheInputsItHas(t *testing.T) {
 	pool, ctx := deliveryTestPool(t)
 	issues := seedFirstSourceIssues(t, ctx, pool)
 	fake := newFakeGitHub(t)
-	merged := time.Date(2026, 11, 28, 12, 57, 0, 0, time.UTC)
 	for _, number := range []int{503, 504} {
 		fake.handle(fmt.Sprintf("GET /repos/acme/gadgets/pulls/%d", number), func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(http.StatusNotFound)
 			fmt.Fprint(w, `{"message":"Not Found"}`)
 		})
-		body := "Dispatch: " + issues.own
-		inputs := unrenamed().attributionInputsFrom(attributionFacts{
-			Repo: "acme/gadgets", URL: firstSourceURL(number), Title: "feat: the work", Body: body, HeadRef: "topic",
-			CommitMessages: []string{"Do the work"},
-		})
-		if err := UpsertPullRequest(ctx, pool, DeliveryPullRequest{
-			Repo: "acme/gadgets", Number: number, Title: "feat: the work", URL: firstSourceURL(number), Author: "octocat",
-			CreatedAt: &merged, MergedAt: &merged, IssueKey: &issues.own, Attribution: &inputs,
-		}); err != nil {
-			t.Fatalf("store #%d: %v", number, err)
-		}
+		pull := firstSourcePull{title: "feat: the work", body: "Dispatch: " + issues.own, branch: "topic", commits: []string{"Do the work"}}
+		storeFirstSourceDelivery(t, ctx, pool, number, pull, &issues.own)
 	}
 	if _, err := pool.Exec(ctx, `
 		update delivery_pull_requests set attribution_body_trailer_keys = null, attribution_commit_trailer_keys = null

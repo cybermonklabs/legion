@@ -575,9 +575,10 @@ func (r *Reconcile) reconcilePartialPullRequests(ctx context.Context) error {
 
 // reconcilePullRequestHeads re-reads the pull request heads ListStalePullRequestHeads hands it,
 // at most PullRequestHeadBatch of them a pass, the longest unread first: the open rows Dispatch
-// last checked over PullRequestHeadStaleAfter ago, the merged rows credited to nobody that no
-// read has reached, and every merged row a rule older than this build's judged, each of those
-// taken once per rule version (AttributionRuleVersion). A row this pass moves from one issue to
+// last checked over PullRequestHeadStaleAfter ago, every merged row no read has reached since a
+// write left it unread, whatever its issue (UpsertPullRequestHead says which writes do), and
+// every merged row a rule older than this build's judged, once per rule version
+// (AttributionRuleVersion). A row this pass moves from one issue to
 // another records that move on both issues, through the broker handed to the refresh
 // (UpsertPullRequestHead). GitHub's `pull_request` events carry every head move, so this is
 // the backstop for an event that never arrived — a delivery Dispatch was down for, a
@@ -688,11 +689,12 @@ func (b *callBudget) settle(reserved, used int) {
 	b.changed.Broadcast()
 }
 
-// reconcileAttributionInputs reads, once each, the attribution inputs of complete rows whose
-// inputs, or whose trailer keys, were never read (ListUnreadAttributionPullRequests, newest
-// first), within attributionBackfillCalls, and stores them with the row's issue resolved from
-// them. A rate limit stops the batch and fails the pass, as for partial rows; a row the budget
-// does not reach waits for a later pass.
+// reconcileAttributionInputs reads the attribution inputs of the complete rows the backfill reads
+// (attributionInputsUnread states which: inputs or trailer keys never read, or inputs an edit made
+// stale), newest first (ListUnreadAttributionPullRequests), within attributionBackfillCalls, and
+// stores them with the row's issue resolved from them. A store an edit overtook applies nothing,
+// and the row is read again at a later pass (StoreAttributionInputs). A rate limit stops the batch
+// and fails the pass, as for partial rows; a row the budget does not reach waits for a later pass.
 func (r *Reconcile) reconcileAttributionInputs(ctx context.Context) error {
 	unread, err := ListUnreadAttributionPullRequests(ctx, r.pool, attributionBackfillRows)
 	if err != nil {
@@ -737,7 +739,7 @@ func (r *Reconcile) readAttributionInputs(ctx context.Context, pr DeliveryPullRe
 			// A row whose inputs were never read is marked unfetchable, as before; one whose inputs
 			// are stored keeps them, and its read ends (EndAttributionReread).
 			if pr.Attribution != nil {
-				if endErr := EndAttributionReread(ctx, r.pool, pr.Repo, pr.Number); endErr != nil {
+				if endErr := EndAttributionReread(ctx, r.pool, pr.Repo, pr.Number, pr.UpdatedAt); endErr != nil {
 					slog.Warn("dispatch delivery: end the re-read of a gone pull request", "repo", pr.Repo, "number", pr.Number, "error", endErr)
 				}
 				return nil
@@ -759,7 +761,7 @@ func (r *Reconcile) readAttributionInputs(ctx context.Context, pr DeliveryPullRe
 		slog.Warn("dispatch delivery: resolve the issue of a backfilled pull request", "repo", pr.Repo, "number", pr.Number, "error", err)
 		return nil
 	}
-	if err := StoreAttributionInputs(ctx, r.pool, pr.Repo, pr.Number, inputs, sessionTrailers(facts.CommitMessages), issueKey); err != nil {
+	if err := StoreAttributionInputs(ctx, r.pool, pr.Repo, pr.Number, pr.UpdatedAt, inputs, sessionTrailers(facts.CommitMessages), issueKey); err != nil {
 		slog.Warn("dispatch delivery: store attribution inputs", "repo", pr.Repo, "number", pr.Number, "error", err)
 	}
 	return nil

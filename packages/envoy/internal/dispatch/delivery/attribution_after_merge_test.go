@@ -31,17 +31,7 @@ func TestAnEditAfterTheMergeMovesTheDeliveryRowWithTheHeadRow(t *testing.T) {
 	if err := unrenamed().RefreshPullRequestHead(ctx, pool, client, nil, "acme/gadgets", number, time.Now()); err != nil {
 		t.Fatalf("read #%d: %v", number, err)
 	}
-	inputs := unrenamed().attributionInputsFrom(attributionFacts{
-		Repo: "acme/gadgets", URL: firstSourceURL(number), Title: pull.title, Body: pull.body, HeadRef: pull.branch,
-		CommitMessages: pull.commits,
-	})
-	merged := time.Date(2026, 11, 28, 12, 57, 0, 0, time.UTC)
-	if err := UpsertPullRequest(ctx, pool, DeliveryPullRequest{
-		Repo: "acme/gadgets", Number: number, Title: pull.title, URL: firstSourceURL(number), Author: "octocat",
-		CreatedAt: &merged, MergedAt: &merged, IssueKey: &issues.bystander, Attribution: &inputs,
-	}); err != nil {
-		t.Fatalf("store #%d: %v", number, err)
-	}
+	storeFirstSourceDelivery(t, ctx, pool, number, pull, &issues.bystander)
 
 	// The edit after the merge, as the listener's normalizer delivers it.
 	pull.body, pull.updated = "Dispatch: "+issues.own, "2026-11-28T13:30:00Z"

@@ -2,7 +2,6 @@ package delivery
 
 import (
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 )
@@ -24,17 +23,7 @@ func TestTheBackfillReadsTheTrailersOfAStoredRowThatHasNone(t *testing.T) {
 		title: "feat: the work", body: "Keeps the " + issues.bystander + " rows.\n\nDispatch: " + issues.own,
 		branch: "topic", commits: []string{"Do the work"}, merged: true,
 	}
-	inputs := unrenamed().attributionInputsFrom(attributionFacts{
-		Repo: "acme/gadgets", URL: firstSourceURL(number), Title: pull.title, Body: pull.body, HeadRef: pull.branch,
-		CommitMessages: pull.commits,
-	})
-	merged := time.Date(2026, 11, 28, 12, 57, 0, 0, time.UTC)
-	if err := UpsertPullRequest(ctx, pool, DeliveryPullRequest{
-		Repo: "acme/gadgets", Number: number, Title: pull.title, URL: firstSourceURL(number),
-		Author: "octocat", CreatedAt: &merged, MergedAt: &merged, Attribution: &inputs,
-	}); err != nil {
-		t.Fatalf("store #%d: %v", number, err)
-	}
+	storeFirstSourceDelivery(t, ctx, pool, number, pull, nil)
 	if _, err := pool.Exec(ctx, `
 		update delivery_pull_requests set attribution_body_trailer_keys = null, attribution_commit_trailer_keys = null
 		where repo = 'acme/gadgets' and number = $1`, number); err != nil {

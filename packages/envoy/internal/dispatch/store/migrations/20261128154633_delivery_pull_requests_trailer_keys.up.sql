@@ -30,17 +30,22 @@
 -- test on the title keys left to the recheck; and an index decides a plan, never an answer.
 --
 -- The two nullable columns with no default are a change to the catalog alone and rewrite no row.
--- `drop index` takes ACCESS EXCLUSIVE on delivery_pull_requests for the instant it unlinks the
--- index, and `create index` SHARE while it builds, both inside the runner's one transaction: the
--- table holds the delivery population's merged pull requests, thousands of rows, not millions.
--- The census answers 0: this migration refuses and rewrites no row.
 -- attribution_inputs_stale, `boolean not null default false`, marks a row whose stored inputs an
 -- edit of the merged pull request's title or body made stale (delivery.ForgetAttributionInputs):
--- the backfill reads it again too, and the stored inputs stay until that read replaces them. A
--- read of a row with stored inputs that GitHub answers gone (404, or no installation) keeps those
--- inputs, writes an empty array into a null trailer column and ends the mark
--- (delivery.EndAttributionReread); only a row whose inputs were never read is marked unfetchable.
--- The constant default writes the catalog alone.
+-- the backfill reads it again too, and the stored inputs stay until that read replaces them. Only
+-- a read that began after the edit's forget ends the mark: the forget moves the row's updated_at,
+-- and the backfill stores only while the row holds the updated_at it listed
+-- (delivery.StoreAttributionInputs). A read of a row with stored inputs that GitHub answers gone
+-- (404, or no installation) keeps those inputs, writes an empty array into a null trailer column
+-- and ends the mark (delivery.EndAttributionReread); only a row whose inputs were never read is
+-- marked unfetchable. The constant default writes the catalog alone.
+--
+-- The ALTER takes ACCESS EXCLUSIVE on delivery_pull_requests, and the runner's one transaction
+-- holds it until the commit, so every read and write of the table waits through the `drop index`
+-- and the build of the new index too. The new index's predicate names the new columns, so it
+-- cannot be built before the ALTER. The build reads the delivery population's merged pull
+-- requests, thousands of rows, not millions. The census answers 0: this migration refuses and
+-- rewrites no row.
 alter table delivery_pull_requests
   add column attribution_body_trailer_keys text[],
   add column attribution_commit_trailer_keys text[],

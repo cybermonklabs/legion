@@ -1718,14 +1718,13 @@ func TestAnEnvelopeWhoseHeadRowNeverStoresIsAcknowledgedAtTheCap(t *testing.T) {
 // So ErrHeadNotStored marks every failure of that path that making the same attempt again may
 // get past (markHeadNotStored).
 //
-// The two failures it leaves unmarked are here too, since what the sentinel is worth is in the
-// line it draws. A repository name that is not `owner/repo` never reaches markHeadNotStored at
-// all: recordPullRequestHead splits the canonical name for itself, before the attribution, and
-// returns that failure bare, which is the line this case covers; every redelivery of the
-// envelope carries the same name. A rate limit is the one refusal of GitHub the attribution
-// answers with an error at all, and handing every rate-limited envelope back would spend the
-// whole limit over again.
-func TestTheReadsBeforeAHeadWriteAreMarkedAndTheFailuresNoRedeliveryMendsAreNot(t *testing.T) {
+// The failure it leaves unmarked is here too, since what the sentinel is worth is in the line it
+// draws. A repository name that is not `owner/repo` never reaches markHeadNotStored at all:
+// recordPullRequestHead splits the canonical name for itself, before the attribution, and returns
+// that failure bare; every redelivery of the envelope carries the same name. A rate limit is no
+// failure of the write at all, which TestARateLimitedEditAfterTheMergeLeavesTheHeadRowUnread
+// holds.
+func TestTheReadsBeforeAHeadWriteAreMarkedAndTheFailureNoRedeliveryMendsIsNot(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	seedDeliveryProject(t, ctx, pool)
@@ -1754,12 +1753,6 @@ func TestTheReadsBeforeAHeadWriteAreMarkedAndTheFailuresNoRedeliveryMendsAreNot(
 		t.Fatal("recording a head under a repository name that is not owner/repo = nil, want that name's error")
 	case errors.Is(err, ErrHeadNotStored):
 		t.Fatalf("the split recordPullRequestHead makes for itself was marked %v, want it left bare: the next delivery of the envelope carries the same name",
-			ErrHeadNotStored)
-	}
-
-	limited := &githubapp.RateLimitError{Status: http.StatusForbidden, Wait: time.Minute}
-	if marked := markHeadNotStored(fmt.Errorf("attribute the head of acme/widgets#9103: %w", limited)); errors.Is(marked, ErrHeadNotStored) {
-		t.Fatalf("a rate limit was marked %v, want it left bare: handing every rate-limited envelope back spends the whole limit over again",
 			ErrHeadNotStored)
 	}
 }

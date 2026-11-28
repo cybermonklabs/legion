@@ -108,28 +108,20 @@ func PullRequestHeadState(action string, merged bool) string {
 // It marks every database failure on the way to that write and not the write alone, because
 // they all end the same way and a connection-level outage reaches the earlier ones first. The
 // envelope's path to the write is one read and the write: the attribution's own read of the
-// issues its candidates name (headAttribution, through resolveAttributionCandidates). An `edited`
-// envelope of a merged pull request makes one write before them, ForgetAttributionInputs, which
-// no reconcile pass makes either. The canonical name of the repository is no read
-// (refs.Renames.Canonical, over the pairs the boot read). A head row lost because Postgres refused
-// that read or that write is as lost as one lost at the insert, so recordPullRequestHead marks
-// them all (markHeadNotStored).
+// issues its candidates name (headAttribution, through resolveAttributionCandidates). The
+// canonical name of the repository is no read (refs.Renames.Canonical, over the pairs the boot
+// read). A head row lost because Postgres refused that read is as lost as one lost at the insert,
+// so recordPullRequestHead marks it (markHeadNotStored).
 //
-// One failure of that path is deliberately left unmarked, because no redelivery mends it. A
-// read of GitHub the App refused is answered by the reconcile's own next pass, and handing
-// every rate-limited envelope back would spend the whole limit over again — the rate limit is
-// the only refusal of GitHub that comes back as an error at all, since attributeHead logs
-// every other one at Debug and writes an incomplete row.
+// A read of GitHub the App refused, a rate limit included, is no failure of that path at all:
+// recordPullRequestHead writes the row from the envelope alone, as an incomplete write, which
+// leaves it unread for the reconcile's own next pass (UpsertPullRequestHead). Handing a
+// rate-limited envelope back instead would spend the limit over again on every redelivery.
 var ErrHeadNotStored = errors.New("the pull request's head row was not stored")
 
-// markHeadNotStored marks err as ErrHeadNotStored unless it is the one failure that sentinel's
-// doc comment leaves unmarked: a rate limit (githubapp.AsRateLimit). Everything else the steps
-// before the head write answer is Postgres refusing a read, which is the fault the sentinel is
-// for.
+// markHeadNotStored marks err, a failure of Postgres on the way to the head write, as
+// ErrHeadNotStored.
 func markHeadNotStored(err error) error {
-	if _, limited := githubapp.AsRateLimit(err); limited {
-		return err
-	}
 	return fmt.Errorf("%w: %w", ErrHeadNotStored, err)
 }
 
@@ -144,11 +136,13 @@ func markHeadNotStored(err error) error {
 // (AttributionComplete); an incomplete one leaves issue_key and attribution_source exactly as
 // they stand. Three writes are incomplete: one whose payload named no head repository, which
 // cannot tell a branch of this repository from a fork's and so attributes nobody; one whose
-// commit-message read failed with anything but a rate limit (attributeHead); and an envelope
-// whose body the listener cut, which attributes nothing (recordPullRequestHead). Each saw less of
-// the pull request than the read that stored the row's issue may have, so it never replaces that
-// issue, and the issue's results at its head keep their basis until a full read decides. An
-// incomplete write never carries an issue of its own, so keeping the stored pair costs it nothing.
+// commit-message read failed, which for an envelope includes a rate limit (recordPullRequestHead)
+// and for the reconcile's refresh does not, since a rate limit stops its batch and writes nothing
+// (attributeHead); and an envelope whose body the listener cut, which attributes nothing
+// (recordPullRequestHead). Each saw less of the pull request than the read that stored the row's
+// issue may have, so it never replaces that issue, and the issue's results at its head keep their
+// basis until a full read decides. An incomplete write never carries an issue of its own, so
+// keeping the stored pair costs it nothing.
 // A write that did read every source and found nobody is complete, and clears: GitHub's answer is
 // the whole truth about the row.
 //
@@ -162,6 +156,8 @@ func markHeadNotStored(err error) error {
 // the earlier read's issue on a merged row for good, since nothing offered the row again. The
 // refresh's own stamp is what keeps a row whose commit read keeps failing from coming back every
 // pass. A complete write that carries no read time, which only a test writes, keeps the row's.
+// This paragraph and the one above are the one statement of which writes leave a head row unread;
+// every other passage that needs the rule cites this function.
 //
 // attribution_rule follows checked_at, and it is the other half of the merged arm's bound: a
 // write carrying no read time leaves the stored rule alone, while a refresh that did read GitHub
@@ -1400,10 +1396,11 @@ func (a *Attributor) headAttribution(ctx context.Context, logger *slog.Logger, p
 // A read the App refuses leaves the attribution weaker than it could be, so the answer is not
 // complete: the caller's write adds no issue, deletes none (UpsertPullRequestHead), and leaves
 // the row unread where the caller carries no read time, for the reconcile to read again. A rate
-// limit is returned rather than swallowed, so no caller persists a weaker attribution and then
-// stamps the row read. The read given up is noted on the attempt ctx carries (githubreads),
-// which only the reconcile's leased pass carries: the intakes and the results routes call this
-// too, and their contexts carry none, so the note changes nothing there.
+// limit is returned rather than swallowed: the reconcile's refresh stops its batch on it, and the
+// intake writes the envelope's row incomplete (recordPullRequestHead), so no caller persists a
+// weaker attribution and then stamps the row read. The read given up is noted on the attempt ctx
+// carries (githubreads), which only the reconcile's leased pass carries: the intakes and the
+// results routes call this too, and their contexts carry none, so the note changes nothing there.
 //
 // Its lines go to logger, the caller's: the intake passes its own (intakeTuning.log), so they
 // reach whoever reads that intake's lines; the readers below, which the reconcile and the results
@@ -1746,9 +1743,12 @@ func mergeLearnedOnBranch(answers HeadAnswers, repoFull, branch, sha string) boo
 // when those four name no issue at all (attributeHead), and a merge that follows reuses what was
 // read rather than paging the same commits again (completePullRequest). A read the App refuses
 // attributes the row from the envelope alone and makes the write an incomplete one, which deletes
-// no attribution the row already carries and leaves the row unread (UpsertPullRequestHead); a
-// rate limit is returned, as the reconcile's own refresh returns it, so the caller does not
-// persist a weaker attribution and then stamp the row read.
+// no attribution the row already carries and leaves the row unread (UpsertPullRequestHead), so the
+// reconcile's own read decides it, a merged row included (ListStalePullRequestHeads). A rate limit
+// is such a refusal too. The reconcile's refresh stops its batch on one; here the envelope is
+// acknowledged rather than handed back, since every redelivery would spend the limit over again,
+// and its write is not dropped, since a merged row would then keep the issue and the read time of
+// the read before it, and no pass would offer it again.
 //
 // The envelope also carries the head's own repository (`head_repo`), which the attribution
 // holds the head to. An envelope that does not name it — one a publisher older than this field
@@ -1764,33 +1764,20 @@ func mergeLearnedOnBranch(answers HeadAnswers, repoFull, branch, sha string) boo
 // an envelope keyed by an old name carries a `head_repo` GitHub spells under the new one, and
 // comparing those two would make every such pull request a fork's (headInOwnRepository).
 //
-// An `edited` envelope of a merged pull request also sets its delivery row's attribution inputs
-// unread (ForgetAttributionInputs), so the backfill reads them from GitHub again: the edit moves
-// the head row, and the delivery row, whose inputs were read once at the merge, would otherwise
-// stay credited by the text as it was. It is keyed by the name the envelope carries, as the merge
-// path writes the delivery row (handlePullRequestEnvelope), and it runs before the head write, so
-// its failure is one more on the way to that write.
-//
-// The split, the forget, the attribution and the write can fail here, and each failure is
-// marked, or left bare, by what a redelivery of the envelope would do with it
-// (markHeadNotStored, ErrHeadNotStored). The forget and the attribution are a write and a read of
-// Postgres before the head row is written, so their failures lose the head row exactly as a
-// refused insert does and are marked; the attribution's own exception, a rate limit, is not. The
-// split this function makes for itself is the one failure it returns bare without asking
-// markHeadNotStored at all: a name that is not `owner/repo` is malformed in the envelope, so the
-// next delivery of the same envelope carries the same name and would fail on it again. The
-// canonical name is no read at all (refs.Renames.Canonical), so it cannot fail.
+// The split, the attribution and the write can fail here, and each failure is marked, or left
+// bare, by what a redelivery of the envelope would do with it (markHeadNotStored,
+// ErrHeadNotStored). The attribution's read of Postgres comes before the head row is written, so
+// its failure loses the head row exactly as a refused insert does and is marked. The split this
+// function makes for itself is the one failure it returns bare: a name that is not `owner/repo` is
+// malformed in the envelope, so the next delivery of the same envelope carries the same name and
+// would fail on it again. The canonical name is no read at all (refs.Renames.Canonical), so it
+// cannot fail.
 func (in *Intake) recordPullRequestHead(ctx context.Context, payload map[string]string, number int) ([]string, error) {
 	given := payload["repo"]
 	repoFull := in.attributor.canonical(given)
 	owner, repo, err := refs.SplitGitHubRepo(repoFull)
 	if err != nil {
 		return nil, err
-	}
-	if payload["action"] == "edited" && payload["merged"] == "true" {
-		if err := ForgetAttributionInputs(ctx, in.pool, given, number); err != nil {
-			return nil, markHeadNotStored(err)
-		}
 	}
 	// An envelope carries at most 2048 runes of the body and says so in body_truncated: a trailer
 	// or a key past the cut is not in it, and a mention before the cut would decide the issue, the
@@ -1811,6 +1798,11 @@ func (in *Intake) recordPullRequestHead(ctx context.Context, payload map[string]
 				Repo: repoFull, URL: payload["url"], Title: payload["title"], Body: payload["body"],
 				HeadRef: payload["head_ref"],
 			}, payload["head_repo"], number)
+		if limited, ok := githubapp.AsRateLimit(err); ok {
+			in.tuning.log.Warn("dispatch delivery: a pull request head is written without its commit messages: rate limit",
+				"repo", repoFull, "number", number, "error", limited)
+			attributed, err = headAttributionResult{source: string(sourceNone)}, nil
+		}
 		if err != nil {
 			return nil, markHeadNotStored(err)
 		}

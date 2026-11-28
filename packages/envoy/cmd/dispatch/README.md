@@ -3335,8 +3335,7 @@ This build refuses writes introducing either attribute to a document without it.
 It backfills nothing.
 The rename pass writes `commit_holds.repo` and `deploys.repo` (below).
 New columns have constant defaults or none, so they rewrite no rows.
-Each ALTER holds ACCESS EXCLUSIVE for its catalog write alone.
-Each index on an existing table holds SHARE while reading it inside the migration transaction.
+Each ALTER takes ACCESS EXCLUSIVE and each index on an existing table SHARE while it reads the table, and the migration transaction holds both until it commits.
 The previous release names insert columns and ignores these fields, so both builds can run together.
 Its census answers `0`.
 An image rollback leaves these tables and columns intact.
@@ -3351,16 +3350,19 @@ The attribution reads null as no trailer, so such a row would be judged by its m
 So the backfill reads it from GitHub once more (`ListUnreadAttributionPullRequests`, `StoreAttributionInputs`): it takes a complete row whose title keys or body trailer keys are null, where it took one whose title keys are null alone, newest merge first and within its call budget, about 58 rows a pass (`attributionBackfillCalls`).
 Every write of this build stores all six inputs or none, so the body trailer keys stand for both.
 The same migration adds `attribution_inputs_stale`, `boolean not null default false`, which an `edited` envelope of a merged pull request sets (`delivery.ForgetAttributionInputs`): the backfill reads such a row again too, and its stored inputs stay until that read replaces them.
+Only a read that began after the edit's forget ends the mark: the forget moves the row's `updated_at`, and the backfill stores only while the row holds the `updated_at` it listed (`delivery.StoreAttributionInputs`), so a read already in flight when the edit arrived stores nothing and the next pass reads the edited text.
 A backfill read that GitHub answers gone (404, or no installation) marks only a row whose inputs were never read unfetchable (`MarkPullRequestUnfetchable`); a row with stored inputs keeps them, an empty array replaces a null trailer column, and the stale mark ends (`delivery.EndAttributionReread`), so the timeline's metrics keep reading a complete row and the backfill does not ask again.
 The migration replaces `delivery_pull_requests_attribution_unread` (`0085`) to follow that condition.
 The release before this one keeps working across the drop: its backfill's condition is `attribution_title_keys is null and not partial and unfetchable_at is null`, which implies the new predicate, so the new index serves it with the test on the title keys left to the recheck, and an index decides a plan and never an answer.
-The two nullable columns with no default are a catalog write alone and rewrite no row; the ALTER and the `drop index` hold ACCESS EXCLUSIVE for their catalog writes, and `create index` holds SHARE while it builds over the delivery population's merged pull requests, all inside the runner's one transaction; its census answers `0`.
+The two nullable columns with no default are a catalog write alone and rewrite no row.
+The ALTER takes `ACCESS EXCLUSIVE` on `delivery_pull_requests`, and the runner's one transaction holds it until the commit, so every read and write of the table waits through the `drop index` and the build of the new index over the delivery population's merged pull requests; the new index's predicate names the new columns, so it cannot be built before the ALTER.
+Its census answers `0`.
 The previous release names its insert columns and ignores these, so both builds can run together, and an image rollback leaves them in place.
 
 Migration `20261128191029_pull_request_heads_merged_unread_any_issue` rebuilds `pull_request_heads_merged_unread` partial on `state = 'merged' and checked_at is null`, where `20261111060005` made it partial on `issue_key is null` as well.
 The reconcile's merged arm now takes a merged row no read has reached since its last write whatever its issue (`delivery.ListStalePullRequestHeads`), since an incomplete write keeps the row's issue and leaves the row unread (`delivery.UpsertPullRequestHead`): a merge whose envelope carried a cut body or named no head repository kept an earlier read's issue, and the time of that read, so the arm never offered it again.
 The release before this one keeps working across the drop: its unread term is `state = 'merged' and issue_key is null and checked_at is null`, which implies the new predicate, so the new index serves it with the test on `issue_key` left to the recheck, and an index decides a plan and never an answer.
-`drop index` holds `ACCESS EXCLUSIVE` for the instant it unlinks the index and `create index` `SHARE` while it builds, both inside the runner's one transaction, over a table that holds a row per pull request Dispatch has seen an event for.
+The new index is built first, under a name of its own, holding `pull_request_heads` in `SHARE`, so writes wait from then until the commit while reads go on; only then is the old index dropped under `ACCESS EXCLUSIVE` and the new one renamed to its name, so reads wait only for those two catalog writes and the commit, all inside the runner's one transaction, over a table that holds a row per pull request Dispatch has seen an event for.
 Its census answers `0`.
 
 Migration `20261116163813_issue_role_holders` creates `issue_role_holders`, the session that holds each Legion role of an issue, which the Legion daemon publishes (`PUT /api/v1/issues/{key}/role-holders`, Routes below).
