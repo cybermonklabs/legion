@@ -3476,24 +3476,31 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				return nil
 			}
 		}
-		// A start that carries the work hold's opening's sentences asks once, on one read of the
-		// claim, whether it goes on as a start of the opening (openingGoesOn), and both steps below
-		// decide on that one answer. An operator's resume while the start's news is read would turn
-		// a second read's answer, and a start that took the opening on and kept its sentences on the
-		// first would then finish without acting, its own work lost. A start that took the opening
-		// on is written for work of its own: where that answer says it does not go on, an operator
-		// took the claim over from the hold, and it goes on with that work alone, before its news is
-		// read (openingTakenOff).
+		// A start that took the work hold's opening on (record.SuperviseRequest.TookOpening) asks
+		// once, on one read of the claim before its news, whether it goes on as a start of the
+		// opening (openingGoesOn), and decides on that one answer. It is written for work of its
+		// own: where that answer says it does not go on, an operator took the claim over from the
+		// hold, and it goes on with that work alone, before its news is read, as a start that
+		// carries no opening's sentences, and so goes on (openingTakenOff answers true once it
+		// takes them off). A second read after the news could answer otherwise after an operator's
+		// resume while the news is read, and a start that kept the sentences on the first read
+		// would then finish without acting, its own work lost.
 		openingClaim, goesOn := openingGoesOn(row, payload, machine, found)
-		payload = r.openingTakenOff(row, payload, issue, openingClaim, found, goesOn)
+		payload, goesOn = r.openingTakenOff(row, payload, issue, openingClaim, found, goesOn)
 		news, finished, err := r.startNewsOf(ctx, row, issue, payload, machine, found, token)
 		if err != nil || finished {
 			return err
 		}
-		// A start of the work hold's opening that the same answer says does not go on would give a
-		// second task, so the row finishes without acting (openingStartFindsNoHold). A start that
-		// took the opening on reaches here with the opening only where that answer says it goes on:
-		// the hold held its claim, or it continues that opening.
+		// A start of the opening the opening wrote (record.SuperviseRequest.Opening, with no
+		// TookOpening) is the hold's end of the claim the hold stopped and is written for no work
+		// of its own, so it reads the claim again after its news (openingGoesOn): where an
+		// operator's resume while the news is read took the claim over, its task, the opening's
+		// sentences in front of the claim's work, would be a second task to the worker the operator
+		// resumed, and the row finishes without acting (openingStartFindsNoHold). A start that took
+		// the opening on keeps its one answer, and one that carries no opening's sentences goes on.
+		if payload.Opening != "" && !payload.TookOpening {
+			openingClaim, goesOn = openingGoesOn(row, payload, machine, found)
+		}
 		if r.openingStartFindsNoHold(row, payload, issue, openingClaim, found, goesOn) {
 			return nil
 		}
@@ -3609,10 +3616,13 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// A claim the work hold holds (supervise.Claim.WorkHeld) — stopped by it, or with its stop
 		// held for the agent's turn — waits while its tree holds work, and once the tree no longer
 		// does the hold ends before this start goes on as an ordinary start (startOfAHeldClaim). A
-		// start of the opening that reaches here with no hold is the retry of the row that ended
-		// the hold, or one whose one read of the claim found the hold holding it before an
-		// operator's resume took the claim over (openingStartFindsNoHold), and it builds the
-		// opening's sentences there again.
+		// start of the opening that reaches here with no hold is one that continues the start of
+		// the opening that ended the hold (continuesTheOpening: its own retry, or a start that took
+		// that start's place before its task reached the claim), or one whose read of the claim
+		// that it decides on found the hold holding it before an operator's resume took the claim
+		// over: the one read before its news for a start that took the opening on
+		// (openingTakenOff), the read after its news for a start of the opening the opening wrote
+		// (openingStartFindsNoHold). It builds the opening's sentences there again.
 		// Under `work`, any other start of a phase worker's claim that a start ran against before
 		// this row waits while that start is the opening's, still in flight behind an operator's
 		// task (openingMayBeInFlight, waitForOpeningInFlight); this costs that start one read
@@ -5474,23 +5484,32 @@ func (r *outbox) startWaitsForTheHold(ctx context.Context, issue record.Issue, r
 // openingStartFindsNoHold is whether a start of the work hold's opening
 // (record.SuperviseRequest.Opening) finishes without acting, past the fence
 // (startWaitsForTheHold) and before the start creates or re-points the claim. held and goesOn are
-// openingGoesOn's one answer for the start, read before its news (the outbox's supervise), and
-// found is whether this daemon holds a claim of the role. Such a start is the hold's end of a
-// claim the hold stopped, and its task is that claim's one task (startOfAHeldClaim). Where this
-// daemon holds no claim of the role (found is false), or the hold no longer held the claim at that
-// read (supervise.Claim.WorkHeld), another start ended the hold already, one that carried the
-// opening's sentences, or an operator's resume, or another source took the claim over. The
-// start's task would be a second task, so one line names the row, the issue, the role and the
-// claim, and the row finishes. A start of the opening goes on with no hold where it continues the
-// start of the opening that ended the hold (continuesTheOpening): that start's own retry, or a
-// start that took its row's place before its task reached the claim. That start ended the hold of
-// a claim that kept an operator's task, which the claim takes first, and its own task waits behind
-// it (supervise.Machine.EndHold). A start that took the opening on
-// (record.SuperviseRequest.TookOpening) reaches here with it only where that same answer says it
-// goes on (openingTakenOff). Any other start goes on.
+// the answer of openingGoesOn that the start decides on (the outbox's supervise), and found is
+// whether this daemon holds a claim of the role. A start that took the opening on
+// (record.SuperviseRequest.TookOpening) decides on its one answer, read before its news, as
+// openingTakenOff hands it on: it is written for work of its own, and a second read after an
+// operator's resume while the news is read would finish it here, that work lost. A start of the
+// opening the opening wrote decides on a read made again after its news: it is written for no work
+// of its own, and an operator's resume while the news is read took the claim over. goesOn is true
+// for every start that carries no opening's sentences — openingGoesOn answers so, and
+// openingTakenOff answers true once it takes the sentences off — so goesOn alone decides.
+//
+// A start of the opening is the hold's end of a claim the hold stopped, and its task is that
+// claim's one task (startOfAHeldClaim). Where this daemon holds no claim of the role (found is
+// false), or the hold no longer held the claim at the read the start decides on
+// (supervise.Claim.WorkHeld), another start ended the hold already, one that carried the opening's
+// sentences, or an operator's resume, or another source took the claim over. The start's task, the
+// opening's sentences in front of the claim's work, would be a second task, so one line names the
+// row, the issue, the role and the claim, and the row finishes. A start of the opening goes on with
+// no hold where it continues the start of the opening that ended the hold (continuesTheOpening):
+// that start's own retry, or a start that took its row's place before its task reached the claim.
+// That start ended the hold of a claim that kept an operator's task, which the claim takes first,
+// and its own task waits behind it (supervise.Machine.EndHold). A start that took the opening on
+// reaches here with it only where its one answer says it goes on (openingTakenOff). Any other start
+// goes on.
 func (r *outbox) openingStartFindsNoHold(row record.OutboxRow, payload record.SuperviseRequest, issue record.Issue,
 	held supervise.Claim, found, goesOn bool) bool {
-	if payload.Opening == "" || goesOn {
+	if goesOn {
 		return false
 	}
 	r.log.Info("outbox start of the work hold's opening meets a claim the hold no longer holds; finished without acting",
@@ -5498,29 +5517,35 @@ func (r *outbox) openingStartFindsNoHold(row record.OutboxRow, payload record.Su
 	return true
 }
 
-// openingTakenOff is payload with the work hold's opening's sentences taken off, where payload is
-// a start that took the opening on (record.SuperviseRequest.TookOpening) and openingGoesOn's one
-// answer for it, held and goesOn, read before its news (the outbox's supervise), says it does not
-// go on: it met no claim the hold holds (supervise.Claim.WorkHeld) and no claim whose hold's end it
-// continues (continuesTheOpening). found is whether this daemon holds a claim of the role. Such a
-// start was written for work of its own — a transition's, a restart's — and took the opening's
-// sentences on beside it: it took the place of a start of the opening (record.Store.EnqueueStart),
-// or it ended the hold itself (startOfAHeldClaim). An operator's resume or retry took the claim
-// over meanwhile, and an operator's act overrides the hold, so the claim is owed no task of the
-// opening, and the start's own work is owed all the same. So it goes on as an ordinary start: its
-// task is that work alone (supervise.OpeningWork), with no opening's sentences and no mark, where a
-// start of the opening the opening wrote finishes without acting on the same answer
+// openingTakenOff is payload with the work hold's opening's sentences taken off, and true, where
+// payload is a start that took the opening on (record.SuperviseRequest.TookOpening) and
+// openingGoesOn's one answer for it, held and goesOn, says it does not go on: it met no claim the
+// hold holds (supervise.Claim.WorkHeld) and no claim whose hold's end it continues
+// (continuesTheOpening). found is whether this daemon holds a claim of the role. Such a start was
+// written for work of its own — a transition's, a restart's — and took the opening's sentences on
+// beside it: it took the place of a start of the opening (record.Store.EnqueueStart), or it ended
+// the hold itself (startOfAHeldClaim). It reads the claim once, before its news (the outbox's
+// supervise), and decides on that one answer here and in openingStartFindsNoHold: a second read
+// after an operator's resume while the news is read would say it does not go on while it still
+// carries the sentences it kept on the first, and it would finish without acting, its own work
+// lost. Where the one answer says it does not go on, an operator's resume or retry took the claim
+// over before that read, and an operator's act overrides the hold, so the claim is owed no task of
+// the opening, and the start's own work is owed all the same. So it goes on as an ordinary start:
+// its task is that work alone (supervise.OpeningWork), with no opening's sentences and no mark, and
+// the true it answers lets it through openingStartFindsNoHold, which reads that answer alone. A
+// start of the opening the opening wrote is written for no work of its own: it reads the claim
+// again after its news, and finishes without acting where an operator took the claim over
 // (openingStartFindsNoHold). One line names the row, the issue, the role and the claim. Every other
-// start is answered as it is.
+// start is answered as it is, with goesOn.
 func (r *outbox) openingTakenOff(row record.OutboxRow, payload record.SuperviseRequest, issue record.Issue,
-	held supervise.Claim, found, goesOn bool) record.SuperviseRequest {
+	held supervise.Claim, found, goesOn bool) (record.SuperviseRequest, bool) {
 	if !payload.TookOpening || goesOn {
-		return payload
+		return payload, goesOn
 	}
 	r.log.Info("outbox start that took the work hold's opening on meets a claim the hold no longer holds; it goes on with its own work, without the opening's sentences",
 		"row", row.ID, "issue", issue.Key, "role", payload.Role, "found", found, "state", held.State, "suspendedBy", held.SuspendedBy)
 	payload.Task, payload.Opening, payload.TookOpening = supervise.OpeningWork(payload.Task, payload.Opening), "", false
-	return payload
+	return payload, true
 }
 
 // openingOfALeftPhase is payload, a start of a phase the issue has left, as the start of the work
@@ -5560,11 +5585,18 @@ func continuesTheOpening(held supervise.Claim, row record.OutboxRow) bool {
 // on as a start of the work hold's opening: the hold still holds held (supervise.Claim.WorkHeld),
 // or row continues the start of the opening that ended held's hold (continuesTheOpening). A start
 // that carries no opening's sentences (record.SuperviseRequest.Opening) goes on, and reads no
-// claim. A start asks it once, on one read of the claim, before its news is read (the outbox's
-// supervise), and both readers of a start that carries the opening's sentences decide on that one
-// answer (openingTakenOff, openingStartFindsNoHold), so an operator's resume while the news is read
-// cannot give the two readers two answers. Each names held in its line where the start does not go
-// on.
+// claim, so openingStartFindsNoHold, which reads the answer alone, lets it through.
+//
+// The outbox's supervise asks it for every start before the start's news is read, and asks it again
+// after that news for a start of the opening the opening wrote. A start that took the opening on
+// (record.SuperviseRequest.TookOpening) decides on its one answer before its news, in
+// openingTakenOff and openingStartFindsNoHold: it is written for work of its own, and a second read
+// after an operator's resume while the news is read would say it does not go on while it still
+// carries the sentences it kept on the first, and it would finish without acting, that work lost.
+// A start of the opening the opening wrote decides on the answer after its news
+// (openingStartFindsNoHold): it is written for no work of its own, and where an operator's resume
+// while the news is read took the claim over, its task would be a second task to the worker the
+// operator resumed. Each reader names held in its line where the start does not go on.
 func openingGoesOn(row record.OutboxRow, payload record.SuperviseRequest, machine *supervise.Machine, found bool) (supervise.Claim, bool) {
 	var held supervise.Claim
 	if payload.Opening == "" {

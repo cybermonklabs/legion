@@ -4105,18 +4105,19 @@ func (s actBeforeHoldRead) TreeWorkHold(ctx context.Context, tx pgx.Tx, tree str
 	return s.Store.TreeWorkHold(ctx, tx, tree)
 }
 
-// A start asks once, on one read of the claim before its news, whether it goes on as a start of
-// the work hold's opening (openingGoesOn), and both steps that read that answer decide on it
-// (openingTakenOff, openingStartFindsNoHold). The opening writes the stopped implementer a start
-// that carries its phase's work behind the opening's sentences, and that start waits on its
-// backoff. The operator's restart of the phase takes that start's place while the hold still
-// holds the implementer, and takes the opening on (record.Store.EnqueueStart's keepOpening). The
-// restart's start reads the claim held, so it keeps the opening's sentences. An operator then
-// resumes the implementer while that start reads its news, right before the start reads its
-// tree's record of the work hold (settleHeldOpening). The start goes on by its one answer: the
-// implementer is given the restart's work behind the opening's sentences, is prompted with it once
-// at its ready, and no start of it is left. A second read of the claim after the news would find
-// the hold no longer holding it, and the start would finish without acting, its work lost.
+// A start that took the work hold's opening on asks once, on one read of the claim before its
+// news, whether it goes on as a start of the opening (openingGoesOn), and both steps that read that
+// answer decide on it (openingTakenOff, openingStartFindsNoHold). The opening writes the stopped
+// implementer a start that carries its phase's work behind the opening's sentences, and that start
+// waits on its backoff. The operator's restart of the phase takes that start's place while the
+// hold still holds the implementer, and takes the opening on (record.Store.EnqueueStart's
+// keepOpening). The restart's start reads the claim held, so it keeps the opening's sentences. An
+// operator then resumes the implementer while that start reads its news, right before the start
+// reads its tree's record of the work hold (settleHeldOpening). The start goes on by its one
+// answer: the implementer is given the restart's work behind the opening's sentences, is prompted
+// with that whole task once at its ready, and no start of it is left. A second read of the claim
+// after the news would find the hold no longer holding it, and the start would finish without
+// acting, its work lost.
 func TestWorkHoldStartThatTookTheOpeningOnKeepsItsWorkWhenAnOperatorResumesDuringItsNews(t *testing.T) {
 	t.Parallel()
 	r := newWorkHoldRig(t, legionTree(phase.Implementing, config.HoldWork))
@@ -4152,7 +4153,7 @@ func TestWorkHoldStartThatTookTheOpeningOnKeepsItsWorkWhenAnOperatorResumesDurin
 	if armed.Load() {
 		t.Fatal("the restart's start read no work hold record of its tree, so the operator never resumed the implementer")
 	}
-	if c := r.machine(claim.RoleImplementer).Claim(); c.WorkHeld() || c.Pending == nil || c.Pending.Opening == "" || !strings.HasSuffix(c.Pending.Task, work) {
+	if c := r.machine(claim.RoleImplementer).Claim(); c.WorkHeld() || c.Pending == nil || c.Pending.Opening == "" || c.Pending.Task != r.opening(4, 4)+"\n\n"+work {
 		t.Fatalf("after the restart's start the implementer is %s by %q holding %+v, want the hold ended by the operator's resume and the restart's work given behind the opening's sentences",
 			c.State, c.SuspendedBy, c.Pending)
 	}
@@ -4160,10 +4161,63 @@ func TestWorkHoldStartThatTookTheOpeningOnKeepsItsWorkWhenAnOperatorResumesDurin
 		t.Fatalf("the outbox still holds %d starts of the implementer, want the restart's start finished", got)
 	}
 	readyClaimAs(t, r.sup, token, claim.RoleImplementer, "ses-implementer")
-	r.wantPrompts("at its ready", work)
-	if told := r.conn(claim.RoleImplementer).Prompts()[0].Message; !strings.Contains(told, "The work hold stopped your turn.") {
-		t.Fatalf("the implementer was not told the opening's sentences in front of the restart's work:\n%s", told)
+	r.wantPrompts("at its ready", r.opening(4, 4)+"\n\n"+work)
+}
+
+// The opening's own start of a claim the hold stopped is written for no work of its own, so it
+// reads the claim again after its news (openingGoesOn), and a start that took the opening on alone
+// decides on its one read before its news (openingTakenOff). The opening writes the stopped
+// implementer a start that carries its phase's work behind the opening's sentences, and that start
+// waits on its backoff. An operator resumes the implementer while that start reads its news, right
+// before the start reads its tree's record of the work hold (settleHeldOpening). An operator's act
+// overrides the hold, so the claim the operator took over is owed no task of the opening: the
+// start's read after its news finds the hold no longer holding the implementer, and the row
+// finishes without acting (openingStartFindsNoHold). The implementer holds no task of the opening,
+// is prompted with nothing at its ready, and no start of it is left. A start that decided on its
+// read before its news would give the worker the operator resumed a second task, "The work hold
+// stopped your turn." in front of its phase's work.
+func TestWorkHoldOpeningStartGivesNoSecondTaskWhenAnOperatorResumesDuringItsNews(t *testing.T) {
+	t.Parallel()
+	r := newWorkHoldRig(t, legionTree(phase.Implementing, config.HoldWork))
+	r.live(claim.RoleArchitect)
+	r.released(claim.RoleImplementer)
+	r.inTx(func(tx pgx.Tx) error {
+		return r.records.PutPhase(r.ctx, tx, record.PhaseRow{Issue: r.tree.key, Role: claim.RoleImplementer, Claim: r.token(claim.RoleImplementer), Entry: 1})
+	})
+	r.close(4)
+	r.drain()
+	r.wantHeld(claim.RoleImplementer, 0, "after the close")
+
+	r.approve(4, 12)
+	r.startOnBackoff(claim.RoleImplementer)
+	opening := r.startsOf(claim.RoleImplementer)
+	if len(opening) != 1 || opening[0].Opening == "" || opening[0].TookOpening || opening[0].Phase != phase.Implementing {
+		t.Fatalf("after the approval the implementer's starts are %+v, want the opening's start alone, of its phase, with the opening's sentences it was written with",
+			opening)
 	}
+	r.drain()
+	r.wantHeld(claim.RoleImplementer, 0, "with the opening's start on its backoff")
+
+	token := r.token(claim.RoleImplementer)
+	armed := &atomic.Bool{}
+	armed.Store(true)
+	r.runner.records = actBeforeHoldRead{Store: r.records, armed: armed, act: func() {
+		r.handle(claim.RoleImplementer, supervise.RequestResume{Claim: token, By: supervise.SuspendedByOperator})
+	}}
+	r.clock.advance(2 * time.Minute)
+	r.runOnce()
+	if armed.Load() {
+		t.Fatal("the opening's start read no work hold record of its tree, so the operator never resumed the implementer")
+	}
+	if c := r.machine(claim.RoleImplementer).Claim(); c.WorkHeld() || (c.Pending != nil && c.Pending.Opening != "") {
+		t.Fatalf("after the opening's start the implementer is %s by %q holding %+v, want the hold ended by the operator's resume and no task of the opening",
+			c.State, c.SuspendedBy, c.Pending)
+	}
+	if got := r.startsSince(claim.RoleImplementer, 0); got != 0 {
+		t.Fatalf("the outbox still holds %d starts of the implementer, want the opening's start finished", got)
+	}
+	readyClaimAs(t, r.sup, token, claim.RoleImplementer, "ses-implementer")
+	r.wantPrompts("at its ready")
 }
 
 // H14, check a3d61f8e: a hook prompt the work hold kept past its hour reaches a worker whose
