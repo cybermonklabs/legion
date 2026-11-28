@@ -393,17 +393,25 @@ func expectEachComparisonNamed(t *testing.T, bash string, files []bashFile, cont
 		len(files), len(files)-len(unnamed), len(unnamed), len(controls), missed)
 }
 
-// scriptsPerBatch is how many scripts a part's call of firstArguments gives one bash before it
-// starts another (batchesOf). A bash process costs more than the scripts of a small batch, and the
-// parts run in parallel already, so a second bash for a small part adds work and saves no time.
+// scriptsPerBatch sets the number of bash processes that a part's call of firstArguments starts:
+// one for each scriptsPerBatch of the part's scripts, and one more for the scripts left over, but
+// no more than everyBatch (batchesOf). firstArguments deals the scripts to them in turn. A bash
+// process costs more than the scripts of a small batch, and the parts run in parallel already, so
+// a second bash for a small part adds work and saves no time.
 const scriptsPerBatch = 100
 
+// maxBatches is the most batches that everyBatch allows, and so the most that any call of
+// firstArguments runs over. Each of the three tests of firstArguments puts maxBatches later
+// scripts after its first script, so that one of them is in the first script's batch, after it,
+// which holds only while there are no more batches than maxBatches.
+const maxBatches = 16
+
 // everyBatch is the number of batches of a call of firstArguments whose answers the test knows:
-// every batch the machine allows, one for each CPU and at most 16, whatever the number of scripts.
-// The controls of each Bash test and the three tests of firstArguments run over it, so together
-// they check the driver, the recorder and the join of several batches' records to their scripts,
-// which every part's call uses with no more batches.
-func everyBatch(int) int { return min(runtime.NumCPU(), 16) }
+// every batch the machine allows, one for each CPU and at most maxBatches, whatever the number of
+// scripts. The controls of each Bash test and the three tests of firstArguments run over it, so
+// together they check the driver, the recorder and the join of several batches' records to their
+// scripts, which every part's call uses with no more batches.
+func everyBatch(int) int { return min(runtime.NumCPU(), maxBatches) }
 
 // batchesOf is the number of batches of a part's call of firstArguments with scripts scripts: one
 // for each scriptsPerBatch scripts, and one more for the scripts left over, but no more than
@@ -498,14 +506,14 @@ func firstArguments(t *testing.T, bash string, scripts []string, batches int) []
 
 // Each script of a batch runs in its own subshell. A script at the start of the batch sets a
 // variable, an exported variable, a function, an alias, an option, a trap and the working
-// directory, and each of the next sixteen scripts calls spec-check with the name of each of them
-// that it sees. The test runs over every batch the machine allows (everyBatch), at most sixteen,
-// so one of the sixteen is in the first script's batch, after it. So a driver that runs the
-// scripts in one shell fails here: the script that exits ends its batch, and with that script
-// taken out, the later script names each state that it sees. The same batch keeps the other cases
-// that the driver's doc names: $0 and BASH_SOURCE are the driver, a script's line 3 reads LINENO
-// 5, there is no positional parameter, standard input is empty, an unclosed quote and an
-// unfinished here-document make no call, a top-level return goes on, and an exit ends only its
+// directory, and each of the next maxBatches scripts calls spec-check with the name of each of
+// them that it sees. The test runs over every batch the machine allows (everyBatch), at most
+// maxBatches, so one of those scripts is in the first script's batch, after it. So a driver that
+// runs the scripts in one shell fails here: the script that exits ends its batch, and with that
+// script taken out, the later script names each state that it sees. The same batch keeps the
+// other cases that the driver's doc names: $0 and BASH_SOURCE are the driver, a script's line 3
+// reads LINENO 5, there is no positional parameter, standard input is empty, an unclosed quote and
+// an unfinished here-document make no call, a top-level return goes on, and an exit ends only its
 // script. Over several batches, a join that gives a batch's records to other scripts than the ones
 // whose numbers the driver wrote fails here too.
 func TestFirstArgumentsRunsEachScriptInItsOwnShell(t *testing.T) {
@@ -516,7 +524,7 @@ func TestFirstArgumentsRunsEachScriptInItsOwnShell(t *testing.T) {
 	}
 	scripts := []string{"batch_variable=set; export batch_exported=set; batch_function() { :; }; alias batch_alias=:; set -f; trap : USR1; cd bin"}
 	want := [][]string{nil}
-	for range 16 {
+	for range maxBatches {
 		scripts = append(scripts, `[[ -v batch_variable ]] && spec-check variable
 [[ -v batch_exported ]] && spec-check exported
 declare -F batch_function >/dev/null && spec-check function
@@ -556,16 +564,14 @@ spec-check tree`)
 // and a process that it starts in the background, whose call of spec-check after the subshell ends
 // is recorded as one of the script that runs then. The first script writes a file and starts a
 // process that waits until a later script of its batch has begun. The scripts of one batch share
-// the batch's $$, so of the next sixteen scripts, the first of the first script's batch finds the
-// file, calls spec-check file, lets the process call spec-check background, and waits for that
-// call: the test runs over every batch the machine allows (everyBatch), at most sixteen, so one of
-// the sixteen is in that batch, after the first script. So that script records file, background
-// and tree, each other one tree alone, and the first script nothing. A driver that took the file
-// away, or waited for a script's background processes, fails here; the bound of each wait, 6,000
-// rounds of 10 ms, only turns such a driver's wait, which never ends, into a failure, where an
-// honest one ends as soon as the next script of the batch starts. Over several batches, a join
-// that gives a batch's records to other scripts than the ones whose numbers the driver wrote fails
-// here too.
+// the batch's $$, so of the next maxBatches scripts, the first of the first script's batch finds
+// the file, calls spec-check file, lets the process call spec-check background, and waits for that
+// call: the test runs over every batch the machine allows (everyBatch), at most maxBatches, so one
+// of those scripts is in that batch, after the first script. So that script records file,
+// background and tree, each other one tree alone, and the first script nothing. A driver that took
+// the file away, or waited for a script's background processes, fails here; the bound of each
+// wait, 6,000 rounds of 10 ms, only turns such a driver's wait, which never ends, into a failure,
+// where an honest one ends as soon as the next script of the batch starts.
 func TestFirstArgumentsLetsAFileAndABackgroundProcessOutliveTheirScript(t *testing.T) {
 	t.Parallel()
 	bash, err := exec.LookPath("bash")
@@ -574,7 +580,7 @@ func TestFirstArgumentsLetsAFileAndABackgroundProcessOutliveTheirScript(t *testi
 	}
 	scripts := []string{`: >"kept-$$"
 (for ((i = 0; i < 6000; i++)); do [[ -e begun-$$ ]] && break; sleep 0.01; done; spec-check background; : >"called-$$") &`}
-	for range 16 {
+	for range maxBatches {
 		scripts = append(scripts, `if [[ -e kept-$$ && ! -e begun-$$ ]]; then
 	spec-check file
 	: >"begun-$$"
@@ -601,10 +607,10 @@ spec-check tree`)
 }
 
 // A script must not read the records of later scripts from the batch's standard input. The first
-// script reads one line and reports compare if it got one. Each of the next sixteen scripts starts
-// with a newline, and the test runs over every batch the machine allows (everyBatch), at most
-// sixteen, so one of them is in the first script's batch, after it, and a driver that drops
-// </dev/null> gives the first script a line. The head gives it EOF and it reports tree.
+// script reads one line and reports compare if it got one. Each of the next maxBatches scripts
+// starts with a newline, and the test runs over every batch the machine allows (everyBatch), at
+// most maxBatches, so one of them is in the first script's batch, after it, and a driver that
+// drops </dev/null> gives the first script a line. The head gives it EOF and it reports tree.
 func TestFirstArgumentsGivesEachScriptEmptyStandardInput(t *testing.T) {
 	t.Parallel()
 	bash, err := exec.LookPath("bash")
@@ -613,7 +619,7 @@ func TestFirstArgumentsGivesEachScriptEmptyStandardInput(t *testing.T) {
 	}
 	scripts := []string{`if IFS= read -r line; then spec-check compare; else spec-check tree; fi`}
 	want := [][]string{{"tree"}}
-	for range 16 {
+	for range maxBatches {
 		scripts = append(scripts, "\n:")
 		want = append(want, nil)
 	}
