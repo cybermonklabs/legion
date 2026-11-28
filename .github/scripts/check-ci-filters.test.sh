@@ -6221,8 +6221,11 @@ for after in "-test.v" "--test.v" "-v=true" "-args -test.v" "-args --test.v" "-a
   replace "$root/.github/workflows/results.yaml" "./mod/... $after |" "./mod/... |"
 done
 # go test reads its flags to the end of the command, so the rule reads past a redirection and its
-# target, which are no arguments of the command, with the descriptor before it or none.
-for redirect in '> "$RUNNER_TEMP/go-test.json"' '>> go-test.json' '2> go-test.err' '&> go-test.json' '2>&1'; do
+# target, which are no arguments of the command, with the descriptor before it or none. A process
+# or command substitution in the place of the target is the target: its words run apart from go
+# test, and the command goes on after its ")".
+for redirect in '> "$RUNNER_TEMP/go-test.json"' '>> go-test.json' '2> go-test.err' '&> go-test.json' '2>&1' \
+  '2> >(tee go-test.err >&2)' '< <(cat go-test.flags)' '> $(echo go-test.json)'; do
   replace "$root/.github/workflows/results.yaml" "./mod/... |" "./mod/... $redirect -v |"
   run_check "$root"
   check "fails with -v after the redirection $redirect" "$(contains "$out" "which passes \`-v\`")"
@@ -6323,6 +6326,12 @@ replace "$root/.github/workflows/results.yaml" './mod/... | tee "$RUNNER_TEMP/go
 run_check "$root"
 check "passes with go test -json's report and its errors redirected, and no -v" "$(is "$status" 0)"
 replace "$root/.github/workflows/results.yaml" './mod/... > "$RUNNER_TEMP/go-test.json" 2> go-test.err' './mod/... | tee "$RUNNER_TEMP/go-test.json"'
+# The same report written through a process substitution, whose words, a word bash fills in
+# among them, are no arguments of go test.
+replace "$root/.github/workflows/results.yaml" './mod/... | tee "$RUNNER_TEMP/go-test.json"' './mod/... > >(tee "$RUNNER_TEMP/go-test.json")'
+run_check "$root"
+check "passes with go test -json's report written through > >(tee ...), and no -v" "$(is "$status" 0)"
+replace "$root/.github/workflows/results.yaml" './mod/... > >(tee "$RUNNER_TEMP/go-test.json")' './mod/... | tee "$RUNNER_TEMP/go-test.json"'
 replace "$root/.github/workflows/results.yaml" "          set -o pipefail" $'          set -o pipefail\n          go build -v ./mod/... && go vet -v ./mod/...'
 run_check "$root"
 check "passes with the -v of go build and go vet on a line of the step" "$(is "$status" 0)"

@@ -474,7 +474,9 @@
 #      in each spelling go takes off the command line (-C dir, --C dir, -C=dir, --C=dir, before test
 #      or after it), and a command to its end, a pipe, a list operator or the ) that closes it,
 #      since go test reads its flags after the package list too, and passes over each redirection
-#      and its target. One expanding word passes: one that bash fills in only inside double quotes,
+#      and its target, a process or command substitution in its place to its ), whose words run
+#      apart from go test (go test -json ./... > >(tee r.json) passes). One expanding word passes:
+#      one that bash fills in only inside double quotes,
 #      with no "$@", no ${ } that holds a quote, $ or @, and no ${{ }}, as the value of a go test
 #      flag that takes one, before -args (-run "$pattern", -run="$pattern"). bash neither splits
 #      that word nor matches it to file names, and go test gives the flag the word after it whatever

@@ -314,14 +314,34 @@ class Arguments(NamedTuple):
     end: int
 
 
+def closing(tokens: list[Token], k: int) -> tuple[int, str] | None:
+    """For the subshell or substitution whose opener is the operator tokens[k], the index of the
+    token after the one that holds its closing ")", and what that token holds after the ")"; None
+    where the line does not close it."""
+    depth = 0
+    for m in range(k, len(tokens)):
+        if not tokens[m].operator:
+            continue
+        for n, character in enumerate(tokens[m].text):
+            if character == "(":
+                depth += 1
+            elif character == ")":
+                depth -= 1
+                if depth == 0:
+                    return m + 1, tokens[m].text[n + 1:]
+    return None
+
+
 def read_arguments(tokens: list[Token], j: int) -> Arguments:
     """The Arguments of a go test command from tokens[j] to the end of the command: a pipe, a list
-    operator or the ")" that closes it. A redirection and its target are no arguments of it. It
+    operator or the ")" that closes it. A redirection and its target are no arguments of it, a
+    process or command substitution in the place of the target among them, as the tee of
+    `> >(tee r.json)`: its words run apart from go test, and the command goes on after its ")". It
     stops at a word that splits (a $ or a backtick outside double quotes, a GitHub expression, in
     any quotes or none, or in the target of a redirection), a word that expands anywhere but as the
     value of a flag that takes one (go_test_reading's VALUE, or the value an = joins to such a
-    flag), and an operator that opens a subshell or a substitution, since any of them can carry a
-    -v past this check."""
+    flag), and an operator that opens a subshell or a substitution anywhere else, since any of them
+    can carry a -v past this check."""
     words, unread = [], None
     while j < len(tokens):
         token = tokens[j]
@@ -329,11 +349,21 @@ def read_arguments(tokens: list[Token], j: int) -> Arguments:
             break
         j += 1
         if token.operator and REDIRECTION.fullmatch(token.text):
+            target = tokens[j] if j < len(tokens) else None
+            if target is not None and target.operator and target.text in ("<(", ">(", "$("):
+                closed = closing(tokens, j)
+                if closed is None or closed[1] and closed[1][0] not in "|;&":
+                    unread = target.text if closed is None else closed[1]
+                    break
+                j = closed[0]
+                if closed[1]:
+                    break
+                continue
+            j += 1
             # bash reads the target as one word, but a GitHub expression in it can end the word,
             # and the value after it reads as words of the command.
-            target, j = (tokens[j] if j < len(tokens) else None), j + 1
-            if target is not None and "${{" in target.text:
-                unread = target.text
+            if target is None or target.operator or "${{" in target.text:
+                unread = token.text if target is None else target.text
                 break
             continue
         if token.operator or token.splits:
