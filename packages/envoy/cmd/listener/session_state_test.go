@@ -22,24 +22,47 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// stateClock holds a fixed instant, seeded from JetStream's stream creation time. Put stamps
-// UpdatedAt from this same clock, to the millisecond, and StateOf compares against that stamp.
-// Advancing the clock after a registration ages the stored entry by exactly the test's advance.
+// stateClock is a session registry's clock in tests. A clock given an instant (at) holds it
+// until the test advances it: the rows of this file and of session_consumer_reap_test.go seed it
+// from JetStream's stream creation time (streamCreatedClock), and the registry stamps each
+// registration's UpdatedAt from this same clock, to the millisecond, so advancing it ages a
+// stored entry by exactly the test's advance and no verdict depends on wall time passing. A zero
+// stateClock is the wall clock moved on by what the test advanced, which the role takeover rigs
+// of other files still read.
 type stateClock struct {
-	mu sync.Mutex
-	at time.Time
+	mu     sync.Mutex
+	at     time.Time
+	offset time.Duration
 }
 
 func (c *stateClock) Now() time.Time {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.at
+	if !c.at.IsZero() {
+		return c.at
+	}
+	return time.Now().Add(c.offset)
 }
 
 func (c *stateClock) advance(d time.Duration) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.at = c.at.Add(d)
+	if !c.at.IsZero() {
+		c.at = c.at.Add(d)
+		return
+	}
+	c.offset += d
+}
+
+// streamCreatedClock is a stateClock held at the stream's creation time, truncated to the
+// millisecond that UpdatedAt keeps.
+func streamCreatedClock(t *testing.T, client *bus.Client) *stateClock {
+	t.Helper()
+	stream, err := client.JS().StreamInfo(bus.Stream)
+	if err != nil {
+		t.Fatalf("read JetStream's creation time for the stream: %v", err)
+	}
+	return &stateClock{at: stream.Created.Truncate(time.Millisecond)}
 }
 
 // stalledSessionsRig opens the two registries and the clock these tests cross the session windows
@@ -65,11 +88,7 @@ func stalledSessionsRigOn(t *testing.T, uri string) (*listenerDeps, *stateClock)
 		t.Fatalf("open the interest registry: %v", err)
 	}
 	waitForRegistry(t, registry)
-	stream, err := client.JS().StreamInfo(bus.Stream)
-	if err != nil {
-		t.Fatalf("read JetStream's creation time for the stream: %v", err)
-	}
-	now := &stateClock{at: stream.Created.Truncate(time.Millisecond)}
+	now := streamCreatedClock(t, client)
 	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn,
 		session.WithSessionReplicas(1),
 		session.WithSessionTTL(time.Hour),
