@@ -568,13 +568,19 @@ func TestOnlyAnIDTheFillCastsMustBeAUUID(t *testing.T) {
 // batch reads at most 2 MB of it; each batch commits under its statement_timeout (a batch that
 // runs past it fails the fill), and every event has its rows.
 //
-//   - One issue created with a primary document of about 700 KB (specBytes), then retitled, which
-//     carries that version forward, then given a new version of about 700 KB, then retitled
-//     again: each of its 4 rows reads about 700 KB of markdown, so two of them fit in a batch and
-//     three do not, and the fill writes them in two batches of two. These are the fewest issues and
-//     events, and the smallest document, that give more than one batch of more than one event with
-//     a retitle and a new version. A count of their payloads alone, as the fill counted at
-//     a5078553, puts the 4 issue events in one batch, which reads about 2.8 MB.
+//   - One issue created with a primary document of about 700 KB (specBytes), given a new version
+//     of about 700 KB, then retitled 4 times, each retitle carrying the new version forward: each
+//     of its 6 rows reads about 700 KB of markdown, so two of them fit in a batch and three do
+//     not, and the fill writes them in three batches of two. The second and the third each start
+//     at a retitle whose version carries the one an earlier batch wrote, which the batch measures
+//     from the issue's latest row in the table (decideVersions' read of the stored versions). A
+//     fill that measured only the document versions its own events name, and counted a version
+//     it had not measured as nothing, counts the 4 retitles' payloads alone and puts them in one
+//     batch, which reads about 2.8 MB; a count of every payload alone, as the fill counted at
+//     a5078553, puts the 6 events in one batch, about 4.2 MB. These are the fewest events, at the
+//     smallest document, that give batches of more than one event, one of them starting at such a
+//     retitle, and a batch over the bound under that fill: with 3 retitles the last batch is of
+//     one event.
 //   - A comment of 10 KB, carried whole, and 400 comment.edited events that leave it as it was,
 //     so they start no row: their payloads still count, about 4 MB, so they take two batches at
 //     least.
@@ -592,19 +598,21 @@ func TestABatchCountsTheSpecMarkdownItsIssueRowsRead(t *testing.T) {
 		textversionstest.SeedProject(t, database)
 		broker := events.NewBroker()
 		issue, created := writeSpecIssue(t, database, broker, 1)
-		want := []textversionstest.Written{created}
-		retitle := func(title string) {
-			t.Helper()
-			id := textversionstest.CommitEvents(t, database, broker, issue.Event("issue.updated", title))[0]
+		want := []textversionstest.Written{created, writeSpecVersion(t, database, broker, issue, 2)}
+		const retitles = 4
+		updates := make([]model.Event, 0, retitles)
+		for n := 1; n <= retitles; n++ {
+			updates = append(updates, issue.Event("issue.updated", fmt.Sprintf("%s, then audit the verifiers %d times", issue.Title, n)))
+		}
+		retitled := textversionstest.CommitEvents(t, database, broker, updates...)
+		for _, id := range retitled {
 			want = append(want, textversionstest.Written{ID: id, Versions: 1})
 		}
-		retitle(issue.Title + ", then audit the verifiers")
-		want = append(want, writeSpecVersion(t, database, broker, issue, 2))
-		retitle(issue.Title + ", then audit the verifiers twice")
 		batches := fillWithinTheBound(t, database, want)
-		if len(batches) < 2 || slices.ContainsFunc(batches, func(b logLine) bool { return b.Events < 2 }) {
-			t.Fatalf("the fill wrote the issue's %d events in the batches %+v; want two batches at least, each of more than one event, the case this log is made for",
-				len(want), batches)
+		if len(batches) < 2 || slices.ContainsFunc(batches, func(b logLine) bool { return b.Events < 2 }) ||
+			!slices.ContainsFunc(batches, func(b logLine) bool { return slices.Contains(retitled, b.First) }) {
+			t.Fatalf("the fill wrote the issue's %d events in the batches %+v; want two batches at least, each of more than one event, and one that starts at a retitle (events %v), which carries the version an earlier batch wrote: the case this log is made for",
+				len(want), batches, retitled)
 		}
 	})
 
