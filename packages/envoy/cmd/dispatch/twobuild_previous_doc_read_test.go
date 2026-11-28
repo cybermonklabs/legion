@@ -15,15 +15,10 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
-	"sync"
 	"testing"
 
-	"github.com/jackc/pgx/v5"
-
-	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // docReadToken is the line a `dispatch doc-read` of either build prints its document's token on.
@@ -51,7 +46,7 @@ type decidedAsk struct {
 // Only this build serves. Through it an agent writes a spec that holds four asks, and a person
 // answers two of them, resolves the third and leaves the fourth open. What the previous build's
 // `dispatch doc-read` of the spec prints depends on whether that build reads a person's answer from
-// the server, which the row reads from the schema version the build registers
+// the server, which the row reads from the version of the block manifest the build ships
 // (previousReadsAnswersFromTheServer), never from its commit. A build that reads answers from the
 // blocks, as the release before this one does, prints the state, the answerer and the time of each
 // answered ask on its block's opening line, equal to the ask's node, the state of the resolved ask,
@@ -185,9 +180,12 @@ func requireReadFromTheAsksMember(t *testing.T, reader, printed string, want []d
 // previousReadsAnswersFromTheServer reports whether the previous build reads a person's answer to
 // an ask from the server rather than from the attributes of the ask's block. The rule is the one
 // docs' anotherBuildServes reads a live process by (R5): a build reads answers from the server when
-// the schema version it registers (previousBuildSchemaVersion) is at or past the version at which
-// answers left the markdown, which is the since of the decision type in this build's schema. A
-// build below it, as the release before this one is, reads them from the block, and its `dispatch
+// the schema version it serves is at or past the version at which answers left the markdown, which
+// is the since of the decision type in this build's schema. The previous build's version is read
+// off the block manifest it ships (pmdoc/schema/blocks.json): a build installs a store's schema at
+// its own manifest's version at most (pmdoc.Install), so on a store at that version or past it, as
+// one this build migrated is, it serves its manifest's version. A build below the decision's
+// since, as the release before this one is, reads answers from the block, and its `dispatch
 // doc-read` reads the markdown alone and sends no `Dispatch-Asks` header. A build at or past it,
 // such as this tree built as the previous build, reads them from the asks member, as this build's
 // `dispatch doc-read` does.
@@ -197,59 +195,5 @@ func previousReadsAnswersFromTheServer(t *testing.T, build previousBuild) bool {
 	if !declared {
 		t.Fatal("this build's schema declares no decision type, whose since is the version at which answers left the markdown")
 	}
-	return previousBuildSchemaVersion(t, build) >= left.Since
-}
-
-// probedSchemaVersions is the schema version each previous build registered when
-// previousBuildSchemaVersion booted it, by the build's directory. It lasts as long as the test
-// binary, so a later read boots no second probe.
-var probedSchemaVersions = struct {
-	sync.Mutex
-	byDir map[string]int
-}{byDir: map[string]int{}}
-
-// previousBuildSchemaVersion answers the schema version build's process registers in the server
-// process registry: the version of the schema it serves (pmdoc.SchemaVersion), or 0, the column's
-// default, for a build before the fleet columns, which registers none. This row's database serves
-// this build alone, so the probe boots build once alone on a database of its own
-// (laneDatabaseAfter) and a NATS server of its own, as previousBuildOwnerLockProtocol does, reads
-// the one row the registry holds, and kills the process.
-func previousBuildSchemaVersion(t *testing.T, build previousBuild) int {
-	t.Helper()
-	probed := &probedSchemaVersions
-	probed.Lock()
-	defer probed.Unlock()
-	if version, known := probed.byDir[build.dir]; known {
-		return version
-	}
-	name := "probe of the previous build (" + shortCommit(build.commit) + ")"
-	database := laneDatabaseAfter(t, build, cmdtest.Build(t, "envoy-dispatch"))
-	_, nats := multiprocessNATS(t)
-	probe := startDispatchProcessWith(t, databaseURLOf(t, database),
-		dispatchOptions{NATSURL: nats, SigningKey: multiprocessSigningKey, Binary: build.path("envoy-dispatch")})
-	registered := testwait.Until(t, "the "+name+" to register (the schema versions the registry holds)", func() ([]int, bool) {
-		select {
-		case <-probe.Exited:
-			t.Fatalf("the %s exited before it registered:\n%s", name, probe.Output.String())
-		default:
-		}
-		rows, err := database.Pool.Query(context.Background(), `select schema_version from server_processes`)
-		if err != nil {
-			t.Fatalf("read the registered server processes: %v", err)
-		}
-		versions, err := pgx.CollectRows(rows, pgx.RowTo[int])
-		if err != nil {
-			t.Fatalf("read the registered server processes: %v", err)
-		}
-		return versions, len(versions) > 0
-	})
-	if len(registered) != 1 {
-		t.Fatalf("the registry holds %d server processes, at schema versions %v, where the %s's should be its only one", len(registered), registered, name)
-	}
-	if err := probe.Cmd.Process.Kill(); err != nil {
-		t.Fatalf("kill the %s: %v", name, err)
-	}
-	testwait.Receive(t, "the "+name+" to exit once killed", probe.Exited)
-	probed.byDir[build.dir] = registered[0]
-	return registered[0]
+	return readManifest(t, build.path("pmdoc", "schema", "blocks.json")).Version >= left.Since
 }
