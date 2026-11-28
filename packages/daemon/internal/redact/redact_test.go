@@ -593,22 +593,31 @@ func TestURLCredentialsGivesWhatTheRuleAsFirstWrittenGives(t *testing.T) {
 // The rule's time grows as its text's length does, not as its square. A line of "a://" repeated
 // is the rule as first written at its worst (urlCredentialsQuadratic searched to the line's end
 // again for each "://"): on 1 MiB of it, a rule linear in the length returns in tens of
-// milliseconds, and that one took about 15 minutes. The run is held to a deadline of 30 s, far
-// from both, rather than to a ratio of the times of two lengths: a machine under load moves such
-// a ratio for a correct rule as well, and a quadratic rule would run past go test's 10-minute
-// timeout before any ratio was read, where the deadline fails it in 30 s.
+// milliseconds, and that one took about 15 minutes. A line of Dispatch references that one pin of
+// a long version ends is at its worst a rule that reads the pin again for each reference: on
+// 4 MiB of it, half references and half the pin's digits, that rule ran past the deadline. Each
+// line is held to a deadline of 30 s, far from both, rather than to a ratio of the times of two
+// lengths: a machine under load moves such a ratio for a correct rule as well, and a quadratic
+// rule would run past go test's 10-minute timeout before any ratio was read, where the deadline
+// fails it in 30 s.
 func TestURLCredentialsTakesTimeLinearInTheTextsLength(t *testing.T) {
 	const deadline = 30 * time.Second
-	line := strings.Repeat("a://", (1<<20)/len("a://"))
-	done := make(chan string, 1)
-	go func() { done <- URLCredentials(line) }()
-	select {
-	case got := <-done:
-		if got != line {
-			t.Fatalf("URLCredentials changed a line of a:// repeated, which holds no credential, to one of %d bytes", len(got))
-		}
-	case <-time.After(deadline):
-		t.Fatalf("URLCredentials of 1 MiB of a:// did not return within %v; a rule linear in the length takes tens of milliseconds", deadline)
+	for _, line := range []struct{ name, text string }{
+		{"1 MiB of a://", strings.Repeat("a://", (1<<20)/len("a://"))},
+		{"4 MiB of Dispatch references that one pin ends", strings.Repeat("dispatch://A/", (1<<21)/len("dispatch://A/")) + "x@v1" + strings.Repeat("1", 1<<21)},
+	} {
+		t.Run(line.name, func(t *testing.T) {
+			done := make(chan string, 1)
+			go func() { done <- URLCredentials(line.text) }()
+			select {
+			case got := <-done:
+				if got != line.text {
+					t.Fatalf("URLCredentials changed a line of %s, which holds no credential, to one of %d bytes", line.name, len(got))
+				}
+			case <-time.After(deadline):
+				t.Fatalf("URLCredentials of a line of %s did not return within %v; a rule linear in the length takes tens of milliseconds", line.name, deadline)
+			}
+		})
 	}
 }
 
