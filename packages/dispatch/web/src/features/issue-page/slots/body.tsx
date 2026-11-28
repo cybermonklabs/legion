@@ -41,7 +41,7 @@ import { KEY_REPORTS } from "../page-structure";
 import { EMPTY_STATE_LINES, type Preset } from "../page-words";
 import { answerHolds, filterHolding, filterOfUndrawn, presetView } from "../presets";
 import type { SlotProps } from "../slot-props";
-import { specSummary } from "../spec-summary";
+import { summaryIn } from "../spec-summary";
 import { focusIsLoose } from "../tree-focus";
 import { pathTo } from "../tree-fold";
 import {
@@ -151,7 +151,10 @@ export function BodySlot({ acts: given, issue, route }: BodySlotProps): ReactNod
     [ancestor]
   );
   const named = ancestorNamed ?? addressed.named;
-  const memo = useMemo(() => specSummary(root, specSlug ?? "")?.id, [root, specSlug]);
+  // The memo the outline leaves out is the one its own tree holds: the view prunes only a node of
+  // that tree (`presets.ts`' `conversationView`), so a memo only the Spec view's tree holds would
+  // prune nothing, and the render builds no Spec view's tree to look for one (`summaryIn`).
+  const memo = useMemo(() => summaryIn(root, specSlug ?? "")?.id, [root, specSlug]);
   // Graph draws the outline from Graph's read whole (`slots/view-graph.tsx`); every other
   // address draws Conversation, the page with no filter on.
   const outline = address.preset === "graph" ? "graph" : "conversation";

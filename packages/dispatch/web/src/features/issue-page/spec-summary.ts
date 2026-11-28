@@ -12,6 +12,24 @@ import type { TreeAnswer } from "./tree-read/tree-read";
  *  and the outline's tree is made anew at each read's answer, so the summary is found in it once
  *  for each answer of the Spec view's read (`summaries`), and not built again with every read. */
 export function specSummary(root: TreeNode, specSlug: string): TreeNode | undefined {
+  if (specSlug === "") return undefined;
+  const memo = summaryIn(root, specSlug);
+  if (memo !== undefined) return memo;
+  const answer = root.views?.spec;
+  const held = answer === undefined ? undefined : summaries.get(answer);
+  if (held !== undefined && held.slug === specSlug) return held.node;
+  const spec = root.views?.trees?.spec;
+  if (spec === undefined) return undefined;
+  const node = summaryIn(spec, specSlug);
+  if (answer !== undefined) summaries.set(answer, { node, slug: specSlug });
+  return node;
+}
+
+/** The summary `tree` itself holds (`specSummary`), with no look into another view's tree: the
+ *  memo the outline leaves out, since it prunes only a node its own tree holds (`presets.ts`'
+ *  `conversationView`), so its render builds no Spec view's tree to find one. */
+export function summaryIn(tree: TreeNode, specSlug: string): TreeNode | undefined {
+  if (specSlug === "") return undefined;
   const prefix = `${specSlug}#b-`;
   const walk = (node: TreeNode): TreeNode | undefined => {
     if (node.type === "callout" && node.id.startsWith(prefix) && node.memo !== false) return node;
@@ -21,17 +39,7 @@ export function specSummary(root: TreeNode, specSlug: string): TreeNode | undefi
     }
     return undefined;
   };
-  if (specSlug === "") return undefined;
-  const memo = walk(root);
-  if (memo !== undefined) return memo;
-  const answer = root.views?.spec;
-  const held = answer === undefined ? undefined : summaries.get(answer);
-  if (held !== undefined && held.slug === specSlug) return held.node;
-  const spec = root.views?.trees?.spec;
-  if (spec === undefined) return undefined;
-  const node = walk(spec);
-  if (answer !== undefined) summaries.set(answer, { node, slug: specSlug });
-  return node;
+  return walk(tree);
 }
 
 /** The summary found in the tree each answer of the Spec view's read builds, with the spec's
