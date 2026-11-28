@@ -575,8 +575,12 @@ async function createPi(
   readonly commands: RegisteredCommand[];
   readonly handlers: Map<string, Handler>;
   /** The handlers each bound extension registered for one event, in the order they bound: the
-   * last is legion.ts's, which every fixture here binds after the Envoy entry. `handlers` runs
-   * them all in turn, as the host does; this is how a test drives one entry's own. */
+   * last is legion.ts's, which every caller here binds after the Envoy entry this fixture binds,
+   * unless the fixture was bound with `order: "legion.ts"` (`claimPane`'s and
+   * `launchedController`'s option), which binds legion.ts first and the Envoy entry, where one is
+   * bound, after it: then legion.ts's handlers come first and envoy.ts's last; with `bindEnvoy:
+   * false` legion.ts's are both first and last. `handlers` runs them all in turn, as the host
+   * does; this is how a test drives one entry's own. */
   readonly handlersFor: (event: string) => readonly Handler[];
   readonly tools: RegisteredTool[];
   readonly sentMessages: SentMessage[];
@@ -935,7 +939,9 @@ interface ClaimPane {
   readonly models: HostModels;
   readonly handlers: Map<string, Handler>;
   /** The handlers one extension of this pane registered for an event, in bind order
-   * (`createPi`'s `handlersFor`): the last is legion.ts's own. */
+   * (`createPi`'s `handlersFor`): the last is legion.ts's own, unless the pane was bound with
+   * `order: "legion.ts"`, where legion.ts's handlers come first and envoy.ts's last when the
+   * Envoy entry is bound; with `bindEnvoy: false` legion.ts's are both first and last. */
   readonly handlersFor: (event: string) => readonly Handler[];
   readonly context: SessionContext;
   /** Runs `session_start` for the pane's session, as Oh My Pi does when the process starts. */
@@ -1186,7 +1192,10 @@ async function bootPane(options: Parameters<typeof claimPane>[0]): Promise<Claim
  * The session's first turn, which is when the claim boot takes its Envoy name (INFRA-1573): the
  * entry's own `agent_start` handler — the last registered for the event, the Envoy entry's
  * running before it — and then the claim that signal fires, which nothing of the host awaits,
- * having reached the listener.
+ * having reached the listener. It is for a pane bound in the default order: a pane bound with
+ * `order: "legion.ts"` has legion.ts's handlers first and envoy.ts's last when the Envoy entry
+ * is bound, so its last `agent_start` handler is the Envoy entry's; with `bindEnvoy: false`
+ * legion.ts's are both first and last.
  */
 async function firstTurn(pane: ClaimPane): Promise<void> {
   const agentStart = pane.handlersFor("agent_start").at(-1);
