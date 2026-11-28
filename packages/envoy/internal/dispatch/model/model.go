@@ -551,6 +551,9 @@ type ProjectAccess struct {
 	// stores and bus gate come with its full switch. Absent for every other project, so a
 	// deployment that names no such project answers what it always answered.
 	PrivateBeforeFullSwitch bool `json:"private_before_full_switch,omitempty"`
+	// ClosingSince is the database time when the owner started the switch to private.
+	// It is absent when the project is not closing.
+	ClosingSince *time.Time `json:"closing_since,omitempty"`
 }
 
 // AccessGroup is a named list of full members that an access list can name: its one owner, the
@@ -597,6 +600,9 @@ type AccessAnswer struct {
 	// access.Answer leaves it absent; the later slice that records a person's Google account sets
 	// it, and Visible is then false whenever it is false.
 	Holder *bool `json:"holder,omitempty"`
+	// ClosedToDeveloperBoxes is true while the project is closing or private.
+	// The secrets broker uses it to refuse trades for developer-box tokens that list the project.
+	ClosedToDeveloperBoxes bool `json:"closed_to_developer_boxes"`
 }
 
 // PrivateProjectChannels is one private project's Slack channels as the secrets broker is to read

@@ -168,6 +168,36 @@ func (c *Client) Pending(ctx context.Context, approver string) (json.RawMessage,
 	return c.do(ctx, http.MethodGet, "/v1/pending?"+query.Encode(), nil)
 }
 
+// DeveloperBoxTokens is the number of live developer-box tokens that list Project.
+// LastExpiresAt is the latest expiry the broker reported, or nil if it reported none.
+type DeveloperBoxTokens struct {
+	Project       string
+	Live          int
+	LastExpiresAt *time.Time
+}
+
+// DeveloperBoxTokens asks the broker how many live developer-box tokens list project.
+// A missing or invalid count, or a count for a different project, is an error.
+func (c *Client) DeveloperBoxTokens(ctx context.Context, project string) (DeveloperBoxTokens, error) {
+	query := url.Values{"project": {project}}
+	raw, err := c.do(ctx, http.MethodGet, "/v1/admin/machine-tokens?"+query.Encode(), nil)
+	if err != nil {
+		return DeveloperBoxTokens{}, err
+	}
+	var answer struct {
+		Project       string     `json:"project"`
+		Live          *int       `json:"live_tokens"`
+		LastExpiresAt *time.Time `json:"last_expires_at"`
+	}
+	if err := json.Unmarshal(raw, &answer); err != nil {
+		return DeveloperBoxTokens{}, fmt.Errorf("agent-secrets: decode the developer-box token count of %s: %w", project, err)
+	}
+	if answer.Project != project || answer.Live == nil || *answer.Live < 0 {
+		return DeveloperBoxTokens{}, fmt.Errorf("agent-secrets: the broker did not return a valid developer-box token count for %s", project)
+	}
+	return DeveloperBoxTokens{Project: answer.Project, Live: *answer.Live, LastExpiresAt: answer.LastExpiresAt}, nil
+}
+
 // Decision is every approve, deny, dismiss and revoke body Dispatch sends: Approver is the
 // deciding human's canonical login as Dispatch's session resolved it, and Code, for a machine
 // login, is the typed confirmation code the human entered.
