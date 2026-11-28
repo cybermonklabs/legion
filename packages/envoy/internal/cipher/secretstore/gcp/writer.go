@@ -304,7 +304,7 @@ func personAccount(email string) bool {
 // since only --owner me needs an email (PersonEmail), and a read of the metadata server's email or
 // of gcloud's auth settings that fails or is slow names the principal less exactly and never
 // stops the command. Its list, describe and value reads are the broker's own Store's over the same
-// client, whose failures storeInterceptor words (WithClientErrors).
+// client, whose failures storeInterceptor words (secretstore.ClientWords).
 func newWriter(ctx context.Context, settings writerSettings, run secretstore.RunChild) (*writer, error) {
 	b := &writer{settings: settings, run: run}
 	if err := b.signIn(ctx); err != nil {
@@ -315,7 +315,8 @@ func newWriter(ctx context.Context, settings writerSettings, run secretstore.Run
 		return nil, fmt.Errorf("create the Secret Manager client: %w", err)
 	}
 	b.client = client
-	b.Store = New(client, settings.KMSKeyName).WithClientErrors()
+	b.Store = New(client, settings.KMSKeyName)
+	b.Store.Words = secretstore.ClientWords{}
 	return b, nil
 }
 

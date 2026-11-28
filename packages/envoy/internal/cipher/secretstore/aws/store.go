@@ -90,30 +90,18 @@ type Store struct {
 	// KeyARN is the agent-secrets key's ARN (BROKER_SECRETS_KMS_KEY_ARN); a secret encrypted with
 	// any other key is not OnKey.
 	KeyARN string
-	// ClientErrors answers each failure of Client as Client returned it, with no prefix of the
-	// store's, a not-found one still matching ErrNotFound (secretstore.NotFound), and a value that
-	// is no text in the CLI's words (secretstore.NotText): for a client that words its own
-	// failures and never prints the service's text, the agent-secrets CLI's. The broker's store
-	// leaves it false.
-	ClientErrors bool
+	// Words words the store's failures: the broker's (secretstore.BrokerWords) where it is unset,
+	// or the agent-secrets CLI's (secretstore.ClientWords), which the AWS writer sets. It changes
+	// how a failure reads, never which reads fail.
+	Words secretstore.Words
 }
 
-// failed is err, Client's failure, as the store answers it: under prefix, or as the client
-// returned it with ClientErrors.
-func (a Store) failed(prefix string, err error) error {
-	if a.ClientErrors {
-		return err
+// words is a.Words, or the broker's where it is unset.
+func (a Store) words() secretstore.Words {
+	if a.Words == nil {
+		return secretstore.BrokerWords{}
 	}
-	return fmt.Errorf("%s: %w", prefix, err)
-}
-
-// missing is err, Client's failure saying the store holds no such secret, as ErrNotFound: itself,
-// or printing as the client worded it with ClientErrors.
-func (a Store) missing(err error) error {
-	if a.ClientErrors {
-		return secretstore.NotFound(err)
-	}
-	return secretstore.ErrNotFound
+	return a.Words
 }
 
 // awsListLag is how stale ListSecrets may be: AWS documents that it "might not reflect changes from
@@ -158,7 +146,7 @@ func (a Store) List(ctx context.Context, prefix string, opts secretstore.ReadOpt
 	for pages.HasMorePages() {
 		page, err := pages.NextPage(ctx)
 		if err != nil {
-			return nil, a.failed("list secrets under "+prefix, err)
+			return nil, a.words().Failed("list secrets under "+prefix, err)
 		}
 		for _, e := range page.SecretList {
 			if !strings.HasPrefix(aws.ToString(e.Name), prefix) {
@@ -183,9 +171,9 @@ func (a Store) Describe(ctx context.Context, id string, opts secretstore.ReadOpt
 	var notFound *types.ResourceNotFoundException
 	switch {
 	case errors.As(err, &notFound):
-		return secretstore.Listing{}, a.missing(err)
+		return secretstore.Listing{}, a.words().Missing(err)
 	case err != nil:
-		return secretstore.Listing{}, a.failed("describe "+id, err)
+		return secretstore.Listing{}, a.words().Failed("describe "+id, err)
 	case out.DeletedDate != nil && !opts.IncludeDeleted:
 		return secretstore.Listing{}, secretstore.ErrNotFound
 	}
@@ -316,16 +304,13 @@ func (a Store) Read(ctx context.Context, source string) (string, error) {
 	var notFound *types.ResourceNotFoundException
 	var deleting *types.InvalidRequestException
 	if errors.As(err, &notFound) || errors.As(err, &deleting) {
-		return "", a.missing(err)
+		return "", a.words().Missing(err)
 	}
 	if err != nil {
-		return "", a.failed("secrets manager "+source, err)
+		return "", a.words().Failed("secrets manager "+source, err)
 	}
 	if out.SecretString == nil || *out.SecretString == "" {
-		if a.ClientErrors {
-			return "", secretstore.NotText("its value is not a non-empty string")
-		}
-		return "", fmt.Errorf("secrets manager %s: %w", source, secretstore.ErrValueNotText)
+		return "", a.words().NotText("secrets manager "+source, "a non-empty string")
 	}
 	return *out.SecretString, nil
 }

@@ -83,38 +83,18 @@ type Store struct {
 	// scheduled for deletion), so releasing the same secret again within gcpHeldFor costs no
 	// metadata read whatever the verdict was.
 	held *heldCache
-	// clientErrors answers each failure of Client as Client returned it (WithClientErrors).
-	clientErrors bool
+	// Words words the store's failures: the broker's (BrokerWords with the status code alone,
+	// gcpErr) where it is unset, or the agent-secrets CLI's (secretstore.ClientWords), which the
+	// GCP writer sets. It changes how a failure reads, never which reads fail.
+	Words secretstore.Words
 }
 
-// WithClientErrors is g answering as the agent-secrets CLI reads, for a client that words its own
-// failures and never prints the status message: each failure of its Client as the Client returned
-// it, with no prefix of the store's and never reduced to the status code (gcpErr), a not-found one
-// still matching ErrNotFound (secretstore.NotFound); a List's failure on one secret as a
-// secretstore.SecretFailure naming it; and Read's one AccessSecretVersion with no metadata check
-// before it, refusing a value that is not text in the CLI's words. The broker's store does without
-// it.
-func (g Store) WithClientErrors() Store {
-	g.clientErrors = true
-	return g
-}
-
-// failed is err, Client's failure, as the store answers it: the code alone under prefix, or as
-// the client returned it (WithClientErrors).
-func (g Store) failed(prefix string, err error) error {
-	if g.clientErrors {
-		return err
+// words is g.Words, or the broker's where it is unset.
+func (g Store) words() secretstore.Words {
+	if g.Words == nil {
+		return secretstore.BrokerWords{Reduce: gcpErr}
 	}
-	return fmt.Errorf("%s: %w", prefix, gcpErr(err))
-}
-
-// missing is err, Client's NotFound, as ErrNotFound: itself, or printing as the client returned it
-// (WithClientErrors).
-func (g Store) missing(err error) error {
-	if g.clientErrors {
-		return secretstore.NotFound(err)
-	}
-	return secretstore.ErrNotFound
+	return g.Words
 }
 
 // gcpHeldFor is how long Read trusts its last metadata verdict on a secret. Value releases cost
@@ -258,17 +238,14 @@ func (g Store) List(ctx context.Context, prefix string, opts secretstore.ReadOpt
 	it := g.Client.ListSecrets(ctx, &secretmanagerpb.ListSecretsRequest{Parent: parent, Filter: "name:" + idPrefix})
 	for secret, err := range it.All() {
 		if err != nil {
-			return nil, g.failed("list secrets under "+prefix, err)
+			return nil, g.words().Failed("list secrets under "+prefix, err)
 		}
 		if !strings.HasPrefix(secret.GetName(), prefix) || secret.GetExpireTime() != nil && !opts.IncludeDeleted {
 			continue
 		}
 		ls, err := g.listing(ctx, secret, opts)
 		if err != nil {
-			if g.clientErrors {
-				return nil, secretstore.SecretFailure{ID: secret.GetName(), Err: err}
-			}
-			return nil, err
+			return nil, g.words().OfSecret(secret.GetName(), err)
 		}
 		listings = append(listings, ls)
 	}
@@ -284,10 +261,10 @@ func (g Store) List(ctx context.Context, prefix string, opts secretstore.ReadOpt
 func (g Store) Describe(ctx context.Context, id string, opts secretstore.ReadOptions) (secretstore.Listing, error) {
 	secret, err := g.Client.GetSecret(ctx, &secretmanagerpb.GetSecretRequest{Name: id})
 	if status.Code(err) == codes.NotFound {
-		return secretstore.Listing{}, g.missing(err)
+		return secretstore.Listing{}, g.words().Missing(err)
 	}
 	if err != nil {
-		return secretstore.Listing{}, g.failed("describe "+id, err)
+		return secretstore.Listing{}, g.words().Failed("describe "+id, err)
 	}
 	if secret.GetExpireTime() != nil && !opts.IncludeDeleted {
 		return secretstore.Listing{}, secretstore.ErrNotFound
@@ -332,14 +309,14 @@ func (g Store) listing(ctx context.Context, secret *secretmanagerpb.Secret, opts
 		onKey = secret.GetReplication().GetAutomatic().GetCustomerManagedEncryption().GetKmsKeyName() == g.KeyName
 		_, ls.Unfilled = secret.GetLabels()[secretstore.CreateLabel]
 	default:
-		return secretstore.Listing{}, g.failed("describe "+latest, err)
+		return secretstore.Listing{}, g.words().Failed("describe "+latest, err)
 	}
 	ls.OnKey = func(context.Context) (bool, error) { return onKey, nil }
 	if opts.Versions {
 		ls.Versions = map[string][]string{}
 		for v, err := range g.Client.ListSecretVersions(ctx, &secretmanagerpb.ListSecretVersionsRequest{Parent: name}).All() {
 			if err != nil {
-				return secretstore.Listing{}, g.failed("list the versions of "+name, err)
+				return secretstore.Listing{}, g.words().Failed("list the versions of "+name, err)
 			}
 			ls.Versions[v.GetName()[strings.LastIndex(v.GetName(), "/")+1:]] = []string{v.GetState().String()}
 		}
@@ -357,51 +334,46 @@ func (g Store) onKey(keyVersion string) bool {
 	return gcpKeyVersionSuffix.ReplaceAllString(keyVersion, "") == g.KeyName
 }
 
-// Read answers the secret's current value with AccessSecretVersion on versions/latest. The broker's
-// store reads it after a GetSecret that refuses one scheduled for deletion: Secret Manager reads a
-// secret until its expire_time, so without that check a grant made before `agent-secrets secret
-// delete` would keep reading it until the policy drops it, where Secrets Manager refuses a secret
-// in its recovery window at once. That GetSecret counts against the project's shared metadata read
-// quota, so its verdict (readable, or absent or scheduled for deletion) is trusted for gcpHeldFor
-// (30 s), with one check at a time per secret: a busy fleet's releases, including repeated releases
-// of a deleted secret through a grant the policy has not dropped yet, cost a read per distinct
-// secret per 30 s, and a delete is refused at most 30 s after Secret Manager's metadata shows it.
-// The CLI's store (WithClientErrors) makes no GetSecret and holds no verdict: a person retags a
-// secret scheduled for deletion as readily as any other, and its failures are the client's.
+// Read answers the secret's current value with AccessSecretVersion on versions/latest, after a
+// GetSecret that refuses one scheduled for deletion: Secret Manager reads a secret until its
+// expire_time, so without that check a grant made before `agent-secrets secret delete` would keep
+// reading it until the policy drops it, where Secrets Manager refuses a secret in its recovery
+// window at once. That GetSecret counts against the project's shared metadata read quota, so its
+// verdict (readable, or absent or scheduled for deletion) is trusted for gcpHeldFor (30 s), with
+// one check at a time per secret: a busy fleet's releases, including repeated releases of a
+// deleted secret through a grant the policy has not dropped yet, cost a read per distinct secret
+// per 30 s, and a delete is refused at most 30 s after Secret Manager's metadata shows it.
 // ErrNotFound when Secret Manager holds no such secret or no version (NOT_FOUND), when the
 // secret has an expire_time, or when the latest version is disabled or destroyed
 // (FAILED_PRECONDITION), all the same answer to the caller: the secret is not readable. The value
-// must be non-empty UTF-8, since the broker injects it into an environment, and one that is not
-// wraps ErrValueNotText (notText); an error names the secret and never the bytes.
+// must be non-empty UTF-8, since the broker injects it into an environment, and one that is not is
+// refused as ErrValueNotText; an error names the secret and never the bytes. The broker's store
+// and the CLI's take this one path; Words changes only how its failures read.
 func (g Store) Read(ctx context.Context, source string) (string, error) {
-	if !g.clientErrors {
-		if err := g.held.verdict(source, func() error {
-			secret, err := g.Client.GetSecret(ctx, &secretmanagerpb.GetSecretRequest{Name: source})
-			switch status.Code(err) {
-			case codes.OK:
-				if secret.GetExpireTime() != nil {
-					return secretstore.ErrNotFound
-				}
-				return nil
-			case codes.NotFound:
-				return g.missing(err)
-			default:
-				return g.failed("secret manager "+source, err)
+	words := g.words()
+	if err := g.held.verdict(source, func() error {
+		secret, err := g.Client.GetSecret(ctx, &secretmanagerpb.GetSecretRequest{Name: source})
+		switch status.Code(err) {
+		case codes.OK:
+			if secret.GetExpireTime() != nil {
+				return secretstore.ErrNotFound
 			}
-		}); err != nil {
-			return "", err
+			return nil
+		case codes.NotFound:
+			return words.Missing(err)
+		default:
+			return words.Failed("secret manager "+source, err)
 		}
+	}); err != nil {
+		return "", err
 	}
 	latest := source + "/versions/" + gcpLatest
 	out, err := g.Client.AccessSecretVersion(ctx, &secretmanagerpb.AccessSecretVersionRequest{Name: latest})
 	switch status.Code(err) {
 	case codes.OK:
 	case codes.NotFound:
-		return "", g.missing(err)
+		return "", words.Missing(err)
 	case codes.FailedPrecondition:
-		if g.clientErrors {
-			return "", g.failed("secret manager "+latest, err)
-		}
 		// A disabled or destroyed latest version answers FAILED_PRECONDITION, and that is the
 		// secret having no value. Google does not document it as the code's only meaning (an
 		// unusable CMEK key may answer it too), so the version's own state decides: anything but
@@ -413,31 +385,21 @@ func (g Store) Read(ctx context.Context, source string) (string, error) {
 		if err := g.held.verdict(latest, func() error {
 			version, err := g.Client.GetSecretVersion(ctx, &secretmanagerpb.GetSecretVersionRequest{Name: latest})
 			if err == nil && (version.GetState() == secretmanagerpb.SecretVersion_DISABLED || version.GetState() == secretmanagerpb.SecretVersion_DESTROYED) {
-				return secretstore.ErrNotFound
+				return words.Missing(accessErr)
 			}
-			return g.failed("secret manager "+latest, accessErr)
+			return words.Failed("secret manager "+latest, accessErr)
 		}); err != nil {
 			return "", err
 		}
-		return "", g.failed("secret manager "+latest, accessErr)
+		return "", words.Failed("secret manager "+latest, accessErr)
 	default:
-		return "", g.failed("secret manager "+latest, err)
+		return "", words.Failed("secret manager "+latest, err)
 	}
 	data := out.GetPayload().GetData()
 	if len(data) == 0 || !utf8.Valid(data) {
-		return "", g.notText(latest)
+		return "", words.NotText("secret manager "+latest, "a non-empty UTF-8 string")
 	}
 	return string(data), nil
-}
-
-// notText is the refusal of a value at latest that is not non-empty UTF-8, wrapping
-// ErrValueNotText: under the version's name, or in the CLI's words (WithClientErrors). Neither
-// quotes the bytes.
-func (g Store) notText(latest string) error {
-	if g.clientErrors {
-		return secretstore.NotText("its value is not a non-empty UTF-8 string")
-	}
-	return fmt.Errorf("secret manager %s: %w", latest, secretstore.ErrValueNotText)
 }
 
 // gcpErr is a Secret Manager error as the broker logs it: the call's gRPC status code alone, never

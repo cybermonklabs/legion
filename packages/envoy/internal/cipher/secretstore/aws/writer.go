@@ -109,7 +109,7 @@ func isAccessDenied(err error) bool {
 // writer is the secretstore.Writer for store "" or Name: AWS Secrets Manager under the AWS
 // sign-in the command's environment gives it, pinned to the key ARN's account and region. Its
 // list, describe and value reads are the broker's own Store's over the same client, whose
-// failures that client words (awsStore, ClientErrors).
+// failures that client words (awsStore, secretstore.ClientWords).
 type writer struct {
 	Store
 	settings writerSettings
@@ -127,7 +127,7 @@ type writer struct {
 func newWriter(settings writerSettings, sm WriterAPI, st STSAPI, sources []aws.CredentialSource) *writer {
 	worded := awsStore{sm}
 	return &writer{
-		Store:    Store{Client: worded, KeyARN: settings.KMSKeyARN, ClientErrors: true},
+		Store:    Store{Client: worded, KeyARN: settings.KMSKeyARN, Words: secretstore.ClientWords{}},
 		settings: settings, sm: worded, st: st, source: awsSourceOf(sources),
 	}
 }
