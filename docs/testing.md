@@ -2,6 +2,13 @@
 
 Rules for this repository's tests that the code under test does not show.
 
+## No test reads the words of a prompt, a skill or an agent definition
+
+No test compares, counts, requires or forbids words of a prompt part, a skill or an agent definition: the owner's rule (dispatch://INFRA-4930/ask/b5fa1d3b-2053-46de-b798-f50e700d969a).
+A test may read such a text only for how the program composes a prompt (with a marker of its own), the text's form, program code run on the text, or a rule every file of the repository keeps.
+A prompt change that breaks a word test deletes the test and never moves it to the new words; each program name the test held stays held by a test of the code that defines it.
+A reviewer reports a new word test as a finding.
+
 ## The fixtures a test takes rather than copies
 
 Each of these is one body per Go module, and a test that needs what it does calls it rather than writing the body again.
