@@ -10,8 +10,12 @@
 // delivery does, and answers each frame received and done; it holds no subscription of its own on
 // any topic. While three senders publish a role message, a team topic message and a WhatsApp topic
 // message every 250 ms for at least a minute, it moves the stand-in to another server by a
-// lame-duck shutdown or a forced kill of the server it is on, holding it off the hub for the
-// window a plugin's reconnect wait leaves.
+// lame-duck shutdown or a forced kill of the server it is on, holding it off the hub until the
+// senders' listener has handled a message of each kind made after its drop.
+//
+// Every assertion reads which of two events came first from the soak's own order (next), a
+// sequence that each message's making, each answer, each received copy, each request line read and
+// each connection event takes under the soak's lock, never from a clock.
 //
 // Its own build tag, and its own CI job (listener-server-change), because one run sends for a
 // minute and then waits out each server's restart and the JetStream catch-up after it, time the
@@ -23,6 +27,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -42,6 +47,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -52,22 +58,28 @@ const (
 	serverChangeCaptured = "notifications.whatsapp.legion-test.server_change"
 	serverChangeReplicas = 3
 
-	// serverChangeSendInterval is how often each sender sends one numbered message.
+	// serverChangeSendInterval is how often each sender sends one numbered message, on a ticker of
+	// the wall clock: the load the soak puts on the route, which no assertion reads.
 	serverChangeSendInterval = 250 * time.Millisecond
 	// serverChangeMinimumSending is the least time the senders send for, as the spec asks.
 	serverChangeMinimumSending = time.Minute
+	// serverChangeMinimumSends is that minute counted in sends, the least number of messages each
+	// sender makes: a sender makes its first message at once and each next one a tick of at least
+	// serverChangeSendInterval later, so it makes the last of these a minute or more after its start.
+	serverChangeMinimumSends = int(serverChangeMinimumSending/serverChangeSendInterval) + 1
 	// serverChangeDisruptionsOfEachKind is the least number of lame ducks, and of kills, a run makes.
 	serverChangeDisruptionsOfEachKind = 2
-	// serverChangeGateWindow is how long the stand-in is kept off the hub after its connection
-	// drops: the window a plugin's 2 s reconnect wait (reconnectTimeWait in
-	// packages/pi-envoy/extensions/envoy.ts) leaves before its next attempt.
-	serverChangeGateWindow = 1500 * time.Millisecond
-	// serverChangeReconnectWait is that plugin reconnect wait, which the stand-in keeps too.
+	// serverChangeReconnectWait is a plugin's 2 s reconnect wait (reconnectTimeWait in
+	// packages/pi-envoy/extensions/envoy.ts), which the stand-in keeps as nats.go's pace between
+	// its reconnect attempts.
 	serverChangeReconnectWait = 2 * time.Second
-	// serverChangeQuiet is the sending after each recovery, and before the first disruption, in which
-	// every message must be answered 200 and received (assertion 4).
-	serverChangeQuiet = 3 * time.Second
-	// serverChangeTail is how long the run waits, once every call has finished, for late frames.
+	// serverChangeQuietSends is how many messages of each kind a quiet phase takes, after each
+	// recovery and before the first disruption, every one of which must be answered 200 and
+	// received (assertion 4): the plan's 3 s of quiet sending, counted in sends of
+	// serverChangeSendInterval.
+	serverChangeQuietSends = 12
+	// serverChangeTail is how long the run holds, once every message answered 200 has reached the
+	// stand-in, for the copies that can still come after it (serverChangeTailWhy).
 	serverChangeTail = 5 * time.Second
 	// serverChangeHeartbeat is how often the stand-in registers again, as a plugin heartbeats.
 	serverChangeHeartbeat = 30 * time.Second
@@ -78,12 +90,15 @@ const (
 	// LISTENER_CALL_RETRY_DELAY_MS in packages/contracts).
 	serverChangeAttemptTimeout = contracts.ListenerCallTimeout
 	serverChangeRetryDelay     = contracts.ListenerCallRetryDelay
-
-	// serverChangeRecovery bounds each wait of the run for the cluster, the stand-in or a listener:
-	// a member restarting and catching up its streams, a reconnect, a relay sending again after a
-	// pause.
-	serverChangeRecovery = time.Minute
 )
+
+// serverChangeTailWhy is why the run holds serverChangeTail once every message answered 200 has
+// reached the stand-in, the one span of the soak, for assertion 2 and the strays.
+const serverChangeTailWhy = "the relay can still send a repeat of a message whose acknowledgement an outage lost, " +
+	"at its next restart at the ack floor, and a copy of a message whose sender was answered an error, and assertion 2 " +
+	"and the strays read every copy: no state read reaches them, since a read of the stand-in's consumer while the " +
+	"relay creates it again can answer it drained; synctest does not reach the listener processes; and no later " +
+	"marker does, since a restart that sends again from below the ack floor can come after any marker's receipt"
 
 // The three kinds of message a run sends, one sender each, indexing serverChangeKinds.
 const (
@@ -107,31 +122,75 @@ var serverChangeKinds = [kindCount]struct{ name, topic string }{
 	{"captured", serverChangeCaptured},
 }
 
+// soakID names one numbered message of one kind.
+type soakID struct{ kind, number int }
+
 // soakMessage is one numbered message a sender sent, as one envoy-client publish call: a first
 // attempt and, on a 5xx or a transport error, one retry under the same idempotency key.
 type soakMessage struct {
 	kind, number int
-	sentAt       time.Time
+	// made is the message's place in the soak's order, taken as its record is appended and before
+	// the goroutine that sends it starts: a message made after a drop mark was sent after that
+	// drop, and a retry of a message made before it, which publish sends under the same
+	// idempotency key, is never one made after it.
+	made uint64
 	// done closes once the call has its outcome; failure is written before it closes.
 	done chan struct{}
 	// failure is what the sender was told when the call failed, its retry included: an HTTP status
-	// and body, or a transport error. It is "" for a call answered 200.
+	// and body, or a transport error. It is "" for a call answered 200. It is the sender's final
+	// outcome, which assertions 1 and 4 read.
 	failure string
+	// answers is each HTTP answer the call's attempts drew, 200 or an explicit error status, at its
+	// place in the soak's order, appended under mu as it arrives and kept: a retry that then ends
+	// in a transport error erases none. A transport error is no answer.
+	answers []soakAnswer
+}
+
+// id is the message's kind and number.
+func (m *soakMessage) id() soakID {
+	return soakID{m.kind, m.number}
+}
+
+// soakAnswer is one HTTP answer of the senders' listener to an attempt of a publish call. The
+// listener answers only once its handling of the request has ended, so the answer places that
+// handling before the answer's own place in the soak's order.
+type soakAnswer struct {
+	status int
+	order  uint64
 }
 
 // soakFrame is one copy of a message the stand-in received, as a frame on its relay subject.
 type soakFrame struct {
-	kind, number int
-	envelope     contracts.Envelope
-	subject      string
-	at           time.Time
+	id       soakID
+	envelope contracts.Envelope
+	subject  string
+	// order is the copy's place in the soak's order, taken as the copy is recorded: assertion 2
+	// reads which copy of a message came first from it.
+	order uint64
 }
 
-// soakOutage is one time the stand-in's connection was down: from its drop to its reconnect, and
-// the server it reconnected to.
+// soakRequestLine is the senders' listener's own request line for one numbered message, the
+// "listener publish" line its publish route writes when the handler ends (requestRecord.write),
+// whatever it answered: so it shows that the listener handled the message even when its answer
+// never reached the sender.
+type soakRequestLine struct {
+	outcome string
+	status  int
+	// observed is the line's place in the soak's order, taken when the soak first read the line.
+	// The soak reads the listener's output only while a disruption holds the stand-in's gates
+	// closed (awaitHandled).
+	observed uint64
+}
+
+// soakOutage is one time the stand-in's connection was down: its drop and its reconnect, each a
+// place in the soak's order, and the server it reconnected to.
 type soakOutage struct {
-	dropped, reconnected time.Time
-	server               string
+	dropMark, reconnectMark uint64
+	server                  string
+	// droppedAt and reconnectedAt are the drop and the reconnect on the wall clock, for the log
+	// alone, which a reader matches against the listeners' own timestamped lines. No assertion
+	// reads them.
+	droppedAt, reconnectedAt time.Time
 }
 
 // soakDisruption is one lame duck or kill of the server the stand-in was on (target), and the
@@ -159,20 +218,35 @@ type serverChangeSoak struct {
 	stopped chan struct{}
 
 	// dropped and reconnected carry the stand-in's connection events to the disruption waiting for
-	// them; each holds one, and a disruption empties both before it starts.
-	dropped     chan time.Time
+	// them, the drop as its place in the soak's order; each holds one, and a disruption empties
+	// both before it starts.
+	dropped     chan uint64
 	reconnected chan string
 	calls       sync.WaitGroup
+	// outputRead is how much of the senders' listener's output the soak has read for request lines
+	// (readRequestLines). Only the test's goroutine reads or writes it.
+	outputRead int
 
-	mu                sync.Mutex
-	messages          []*soakMessage
-	frames            []soakFrame
-	strays            []string
-	outages           []soakOutage
-	disruptions       []soakDisruption
-	quiet             [][2]time.Time
+	mu sync.Mutex
+	// order is the last place the soak gave in its own order (next).
+	order        uint64
+	messages     []*soakMessage
+	frames       []soakFrame
+	requestLines map[soakID]soakRequestLine
+	strays       []string
+	outages      []soakOutage
+	disruptions  []soakDisruption
+	// quiet is each quiet phase's messages, for assertion 4.
+	quiet             [][]*soakMessage
 	heartbeatFailures []string
 	replyFailures     []string
+}
+
+// next is the soak's next place in its own order, which the making of a message, an answer, a
+// received copy, a request line read, a drop and a reconnect each take; the caller holds mu.
+func (s *serverChangeSoak) next() uint64 {
+	s.order++
+	return s.order
 }
 
 // serverChangeRun is one way TestServerChange runs: whether the senders publish through the
@@ -184,20 +258,19 @@ type serverChangeRun struct {
 
 // TestServerChange is the acceptance test of INFRA-547 (plan section "The acceptance test"). The
 // stand-in registers through the holder's listener H and claims the role there. Each disruption
-// closes the stand-in's gates, lame-ducks or kills the server it is on, opens the gates 1.5 s after
-// its connection drops, restarts the server, and waits for the cluster to be whole again before 3 s
-// of quiet sending. The assertions then say, by kind and message number, that no message was lost
-// without its sender's error, that each repeat carried its first copy's id, that the run did the
-// moves it claims, and that the route stays live when nothing moves.
+// closes the stand-in's gates, lame-ducks or kills the server it is on, holds the gates closed
+// until the senders' listener has handled a message of each kind made after the stand-in's
+// connection dropped, opens them, restarts the server, and waits for the cluster to be whole again
+// before a quiet phase of serverChangeQuietSends messages of each kind. The assertions then say,
+// by kind and message number, that no message was lost without its sender's error, that each
+// repeat carried its first copy's id, that the run did the moves it claims, and that the route
+// stays live when nothing moves.
 //
 // It runs twice, once through each listener: through the sender's listener S, so every message
 // crosses the hub, and through the holder's listener H, so the publish route runs on the machine
 // the stand-in registered through.
 func TestServerChange(t *testing.T) {
-	// Not parallel: it orders each disruption by a time.Sleep, opening the stand-in's gates 1.5 s
-	// after its drop (serverChangeGateWindow), inside its 2 s reconnect wait, and requires each
-	// 3 s quiet window (serverChangeQuiet) to pass with the stand-in unmoved and every message
-	// received.
+	t.Parallel()
 	runs := []serverChangeRun{
 		{name: "senders through S"},
 		{name: "senders through H", sendThroughHolder: true},
@@ -225,27 +298,26 @@ func runServerChange(t *testing.T, run serverChangeRun) {
 		via = holder
 	}
 
-	checks, err := natsgo.Connect(cluster.URL(), natsgo.Timeout(time.Second), natsgo.MaxReconnects(-1), natsgo.ReconnectWait(100*time.Millisecond))
-	if err != nil {
-		t.Fatalf("connect the test's own client to the cluster: %v", err)
-	}
+	checks := connectUntil(t, "the test's own connection to the cluster", cluster.URL(),
+		natsgo.Timeout(time.Second), natsgo.MaxReconnects(-1), natsgo.ReconnectWait(100*time.Millisecond))
 	t.Cleanup(checks.Close)
-	js, err := checks.JetStream(natsgo.MaxWait(2 * time.Second))
+	js, err := checks.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream on the test's own client: %v", err)
 	}
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.MaxIdleConnsPerHost = 64
 	s := &serverChangeSoak{
-		cluster:     cluster,
-		holder:      holder,
-		sender:      sender,
-		via:         via,
-		js:          js,
-		client:      &http.Client{Transport: transport},
-		stopped:     make(chan struct{}),
-		dropped:     make(chan time.Time, 1),
-		reconnected: make(chan string, 1),
+		cluster:      cluster,
+		holder:       holder,
+		sender:       sender,
+		via:          via,
+		js:           js,
+		client:       &http.Client{Transport: transport},
+		stopped:      make(chan struct{}),
+		dropped:      make(chan uint64, 1),
+		reconnected:  make(chan string, 1),
+		requestLines: map[soakID]soakRequestLine{},
 	}
 	stop := sync.OnceFunc(func() { close(s.stopped) })
 	t.Cleanup(stop)
@@ -270,13 +342,12 @@ func runServerChange(t *testing.T, run serverChangeRun) {
 
 	stopSending := make(chan struct{})
 	var senders sync.WaitGroup
-	sendStart := time.Now()
 	for kind := range kindCount {
 		senders.Go(func() { s.sendEvery(kind, stopSending) })
 	}
 	s.quietSending(t)
 	disruptions := map[bool]int{}
-	for round := 0; time.Since(sendStart) < serverChangeMinimumSending ||
+	for round := 0; s.fewestMade() < serverChangeMinimumSends ||
 		disruptions[true] < serverChangeDisruptionsOfEachKind || disruptions[false] < serverChangeDisruptionsOfEachKind; round++ {
 		lameDuck := round%2 == 0
 		s.disrupt(t, lameDuck)
@@ -284,25 +355,34 @@ func runServerChange(t *testing.T, run serverChangeRun) {
 		s.quietSending(t)
 	}
 	close(stopSending)
-	senders.Wait()
-	sending := time.Since(sendStart)
-	finished := make(chan struct{})
-	go func() {
-		s.calls.Wait()
-		close(finished)
-	}()
-	select {
-	case <-finished:
-	case <-time.After(2*serverChangeAttemptTimeout + serverChangeRetryDelay + 5*time.Second):
-		t.Fatalf("publish calls were still running past envoy-client's two attempts after the last send")
-	}
-	// The plan names this wait: late frames land in it.
-	time.Sleep(serverChangeTail)
-	s.awaitConsumerDrained(t)
+	testwait.Returns(t, "the three senders to stop", senders.Wait)
+	// Each call ends at its last attempt's answer or at envoy-client's attempt timeout, which call
+	// sets as envoy-client does.
+	testwait.Returns(t, "every publish call to have its outcome", s.calls.Wait)
+	s.awaitDelivered(t)
+	testwait.Span(t, serverChangeTail, serverChangeTailWhy)
 	stop()
 
-	t.Logf("sent for %s with %d disruptions", sending.Round(time.Millisecond), len(s.disruptions))
+	t.Logf("sent through %d disruptions", len(s.disruptions))
 	s.assert(t)
+}
+
+// connectUntil connects to urls with options, connecting again through the shared wait
+// (testwait.Until) until a connect succeeds, and fails the test naming what, with the last
+// connect's error, when none has by the wait's end. The connect timeout among options bounds one
+// try's dial and handshake, and so only paces the tries: no verdict reads it.
+func connectUntil(t *testing.T, what, urls string, options ...natsgo.Option) *natsgo.Conn {
+	t.Helper()
+	var conn *natsgo.Conn
+	testwait.Until(t, what, func() (string, bool) {
+		var err error
+		conn, err = natsgo.Connect(urls, options...)
+		if err != nil {
+			return err.Error(), false
+		}
+		return "", true
+	})
+	return conn
 }
 
 // startStandIn connects the session stand-in through one gate per member, subscribes it to the
@@ -318,24 +398,21 @@ func (s *serverChangeSoak) startStandIn(t *testing.T) {
 		s.gates = append(s.gates, gate)
 		gateURLs[i] = gate.URL()
 	}
-	conn, err := natsgo.Connect(strings.Join(gateURLs, ","),
+	conn := connectUntil(t, "the stand-in's connection through its gates", strings.Join(gateURLs, ","),
 		natsgo.Name("server-change stand-in"),
 		natsgo.Timeout(time.Second),
 		natsgo.MaxReconnects(-1),
 		natsgo.ReconnectWait(serverChangeReconnectWait),
-		natsgo.DisconnectErrHandler(func(*natsgo.Conn, error) { s.onDrop(time.Now()) }),
-		natsgo.ReconnectHandler(func(c *natsgo.Conn) { s.onReconnect(time.Now(), c.ConnectedServerName()) }),
+		natsgo.DisconnectErrHandler(func(*natsgo.Conn, error) { s.onDrop() }),
+		natsgo.ReconnectHandler(func(c *natsgo.Conn) { s.onReconnect(c.ConnectedServerName()) }),
 	)
-	if err != nil {
-		t.Fatalf("connect the stand-in through its gates: %v", err)
-	}
 	t.Cleanup(conn.Close)
 	s.standIn = conn
 	agentSubject := contracts.LegacyAgentSubject(serverChangeSession)
 	if _, err := conn.Subscribe(bus.DeliverSubject(serverChangeSession), s.receive); err != nil {
 		t.Fatalf("the stand-in subscribe its relay subject: %v", err)
 	}
-	if err := conn.Flush(); err != nil {
+	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the stand-in's subscription: %v", err)
 	}
 
@@ -360,24 +437,27 @@ func (s *serverChangeSoak) startStandIn(t *testing.T) {
 // registration that listener has not read yet.
 func (s *serverChangeSoak) awaitStandInSeenBySenders(t *testing.T) {
 	t.Helper()
-	waitFor(t, "the senders' listener to list the stand-in with both topics and name it the role's holder", func() bool {
+	testwait.Until(t, "the senders' listener to list the stand-in with both topics and name it the role's holder", func() (string, bool) {
 		status, body := callListener(t, s.via.port, http.MethodGet, "/v1/sessions", "")
 		var sessions []listenerwire.SessionInfo
 		if status != http.StatusOK || json.Unmarshal([]byte(body), &sessions) != nil {
-			return false
+			return fmt.Sprintf("/v1/sessions answered %d %s", status, body), false
 		}
 		listed := slices.ContainsFunc(sessions, func(info listenerwire.SessionInfo) bool {
 			return info.SessionID == serverChangeSession &&
 				slices.Contains(info.Topics, serverChangeTeam) && slices.Contains(info.Topics, serverChangeCaptured)
 		})
 		if !listed {
-			return false
+			return fmt.Sprintf("/v1/sessions lists no %s with both topics: %s", serverChangeSession, body), false
 		}
 		status, body = callListener(t, s.via.port, http.MethodGet, "/v1/roles/"+serverChangeRole, "")
 		var role struct {
 			Holder string `json:"holder"`
 		}
-		return status == http.StatusOK && json.Unmarshal([]byte(body), &role) == nil && role.Holder == serverChangeSession
+		if status != http.StatusOK || json.Unmarshal([]byte(body), &role) != nil || role.Holder != serverChangeSession {
+			return fmt.Sprintf("/v1/roles/%s answered %d %s", serverChangeRole, status, body), false
+		}
+		return "", true
 	})
 }
 
@@ -396,7 +476,6 @@ func (s *serverChangeSoak) receive(msg *natsgo.Msg) {
 		}
 		return
 	}
-	at := time.Now()
 	subject := msg.Header.Get(relayHeaderSubject)
 	var envelope contracts.Envelope
 	if err := json.Unmarshal(msg.Data, &envelope); err != nil {
@@ -415,47 +494,127 @@ func (s *serverChangeSoak) receive(msg *natsgo.Msg) {
 			break
 		}
 	}
-	s.record(envelope, subject, at)
+	s.record(envelope, subject)
 }
 
-// record files one received copy under its kind, read from its topic, and its number, read from
-// its message text; a frame that names neither is a stray, which the run reports.
-func (s *serverChangeSoak) record(envelope contracts.Envelope, subject string, at time.Time) {
-	kind := slices.IndexFunc(serverChangeKinds[:], func(k struct{ name, topic string }) bool { return k.topic == envelope.Topic })
-	fields := strings.Fields(envelope.PayloadSummary)
-	number := -1
-	if kind >= 0 && len(fields) == 3 && fields[0] == "server-change" && fields[1] == serverChangeKinds[kind].name {
-		if parsed, err := strconv.Atoi(fields[2]); err == nil {
-			number = parsed
-		}
-	}
+// record files one received copy under the message it is, read from its topic and its message
+// text, at its place in the soak's order; a frame that names no message of its topic's kind is a
+// stray, which the run reports.
+func (s *serverChangeSoak) record(envelope contracts.Envelope, subject string) {
+	id, ok := soakMessageOf(envelope.PayloadSummary)
+	ok = ok && serverChangeKinds[id.kind].topic == envelope.Topic
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if number < 0 {
+	if !ok {
 		s.strays = append(s.strays, fmt.Sprintf("frame of %s with topic %q and text %q", subject, envelope.Topic, envelope.PayloadSummary))
 		return
 	}
-	s.frames = append(s.frames, soakFrame{kind: kind, number: number, envelope: envelope, subject: subject, at: at})
+	s.frames = append(s.frames, soakFrame{id: id, envelope: envelope, subject: subject, order: s.next()})
 }
 
-// onDrop records the stand-in's connection going down and tells a waiting disruption.
-func (s *serverChangeSoak) onDrop(at time.Time) {
+// soakMessageText is the text of message number of kind, as its sender writes it and the listener
+// records it as the envelope's payload summary.
+func soakMessageText(kind, number int) string {
+	return fmt.Sprintf("server-change %s %d", serverChangeKinds[kind].name, number)
+}
+
+// soakMessageOf reads which numbered message text names: exactly soakMessageText's text for one of
+// the run's kinds and a number not below zero. Any other text names none.
+func soakMessageOf(text string) (soakID, bool) {
+	fields := strings.Split(text, " ")
+	if len(fields) != 3 || fields[0] != "server-change" {
+		return soakID{}, false
+	}
+	kind := slices.IndexFunc(serverChangeKinds[:], func(k struct{ name, topic string }) bool { return k.name == fields[1] })
+	number, err := strconv.Atoi(fields[2])
+	if kind < 0 || err != nil || number < 0 || text != soakMessageText(kind, number) {
+		return soakID{}, false
+	}
+	return soakID{kind, number}, true
+}
+
+// requestLinesIn reads text, whole lines of a listener's output, as the soak's reader of the
+// listener's request lines, and calls found with each line that is one: a JSON object whose msg is
+// "listener publish", whose payload_summary is exactly a soak message's text (soakMessageOf), and
+// whose status is a whole number. Every other line, one that is not JSON among them, is passed
+// over. It follows the reader of dispatch://INFRA-6345/artifact/request-fixtures-md, version 1,
+// and its rows Q1 to Q6: a line the listener answered with an error status counts, and a line of
+// another number or another kind is not a line of the message asked about.
+func requestLinesIn(text string, found func(soakID, soakRequestLine)) {
+	for line := range strings.Lines(text) {
+		var record struct {
+			Msg            string `json:"msg"`
+			PayloadSummary string `json:"payload_summary"`
+			Outcome        string `json:"outcome"`
+			Status         *int   `json:"status"`
+		}
+		if json.Unmarshal([]byte(line), &record) != nil || record.Msg != "listener publish" || record.Status == nil {
+			continue
+		}
+		if id, ok := soakMessageOf(record.PayloadSummary); ok {
+			found(id, soakRequestLine{outcome: record.Outcome, status: *record.Status})
+		}
+	}
+}
+
+// readRequestLines reads the senders' listener's output written since its last read, up to its
+// last whole line, and keeps each request line of a soak message it finds, the first for each
+// message, at its place in the soak's order.
+func (s *serverChangeSoak) readRequestLines() {
+	output := s.via.Output.String()
+	end := strings.LastIndexByte(output, '\n') + 1
+	if end <= s.outputRead {
+		return
+	}
+	fresh := output[s.outputRead:end]
+	s.outputRead = end
 	s.mu.Lock()
-	s.outages = append(s.outages, soakOutage{dropped: at})
+	defer s.mu.Unlock()
+	requestLinesIn(fresh, func(id soakID, line soakRequestLine) {
+		if _, kept := s.requestLines[id]; !kept {
+			line.observed = s.next()
+			s.requestLines[id] = line
+		}
+	})
+}
+
+// handledLocked is the first place in the soak's order at which the soak saw that the senders'
+// listener had handled message: the first of its answers, or the listener's request line for it
+// when the soak read that line first. It is false for a message the soak has seen neither for. The
+// caller holds mu.
+func (s *serverChangeSoak) handledLocked(message *soakMessage) (uint64, bool) {
+	var first uint64
+	if len(message.answers) > 0 {
+		first = message.answers[0].order
+	}
+	if line, ok := s.requestLines[message.id()]; ok && (first == 0 || line.observed < first) {
+		first = line.observed
+	}
+	return first, first != 0
+}
+
+// onDrop records the stand-in's connection going down at its place in the soak's order, and tells
+// a waiting disruption that place.
+func (s *serverChangeSoak) onDrop() {
+	s.mu.Lock()
+	mark := s.next()
+	s.outages = append(s.outages, soakOutage{dropMark: mark, droppedAt: time.Now()})
 	s.mu.Unlock()
 	select {
-	case s.dropped <- at:
+	case s.dropped <- mark:
 	default:
 	}
 }
 
-// onReconnect records where the stand-in's connection came back and tells a waiting disruption.
-// It asks the listener for nothing: the relay of the stand-in's consumer restarts at its ack
-// floor on its own and sends every message the stand-in has not answered.
-func (s *serverChangeSoak) onReconnect(at time.Time, server string) {
+// onReconnect records where the stand-in's connection came back, at its place in the soak's order,
+// and tells a waiting disruption. It asks the listener for nothing: the relay of the stand-in's
+// consumer restarts at its ack floor on its own and sends every message the stand-in has not
+// answered.
+func (s *serverChangeSoak) onReconnect(server string) {
 	s.mu.Lock()
-	if n := len(s.outages); n > 0 && s.outages[n-1].reconnected.IsZero() {
-		s.outages[n-1].reconnected = at
+	if n := len(s.outages); n > 0 && s.outages[n-1].reconnectMark == 0 {
+		s.outages[n-1].reconnectMark = s.next()
+		s.outages[n-1].reconnectedAt = time.Now()
 		s.outages[n-1].server = server
 	}
 	s.mu.Unlock()
@@ -465,40 +624,49 @@ func (s *serverChangeSoak) onReconnect(at time.Time, server string) {
 	}
 }
 
-// awaitConsumerDrained waits until the stand-in's session consumer holds nothing: every message
-// the stream stored for it was relayed and acknowledged, so the assertions read every copy the
-// relay had to send. It waits serverChangeRecovery and not the tail, because a relay the last
-// outage paused sends again only after its backoff (relayPauseFirst, doubling to relayPauseMax).
-// A consumer that does not drain is logged, not fatal: the assertions then name the messages that
-// are actually missing.
-func (s *serverChangeSoak) awaitConsumerDrained(t *testing.T) {
+// unreceived names each of messages whose sender was answered 200 and of which the stand-in has
+// received no copy yet, by kind and number, and is "" when there is none. Each message's call has
+// its outcome, so its failure is final.
+func (s *serverChangeSoak) unreceived(messages []*soakMessage) string {
+	s.mu.Lock()
+	received := make(map[soakID]bool, len(s.frames))
+	for _, frame := range s.frames {
+		received[frame.id] = true
+	}
+	s.mu.Unlock()
+	var missing []string
+	for _, message := range messages {
+		if message.failure == "" && !received[message.id()] {
+			missing = append(missing, fmt.Sprintf("%s %d", serverChangeKinds[message.kind].name, message.number))
+		}
+	}
+	return strings.Join(missing, ", ")
+}
+
+// awaitDelivered waits, through the shared wait, until every message whose sender was answered 200
+// has reached the stand-in, which assertion 1 then requires. The relay of the stand-in's consumer
+// sends such a message once it has restarted at its ack floor after an outage, after its own pause
+// (relayPauseFirst, doubling to relayPauseMax), or once it notices that a pull it sent was lost
+// with a killed server, at twice sessionPullHeartbeat. The wait reads the copies the stand-in
+// received, never the consumer's state: a read of the consumer while the relay creates it again
+// can answer no pending and no unacknowledged message, as a drained consumer does, and in job
+// 141042429291 the assertions ran after a read that answered so with eight copies still to come.
+// A message answered 200 that never comes fails the wait, naming it.
+func (s *serverChangeSoak) awaitDelivered(t *testing.T) {
 	t.Helper()
-	consumer, ok := bus.SessionConsumerName(serverChangeSession)
-	if !ok {
-		t.Fatalf("no session consumer name for %s", serverChangeSession)
-	}
-	deadline := time.Now().Add(serverChangeRecovery)
-	for {
-		info, err := s.js.ConsumerInfo(bus.Stream, consumer)
-		switch {
-		case err == nil && info.NumPending == 0 && info.NumAckPending == 0:
-			return
-		case time.Now().After(deadline):
-			t.Logf("the stand-in's consumer still held messages %s after the last send: %+v, %v",
-				serverChangeRecovery, info, err)
-			return
-		}
-		select {
-		case <-s.stopped:
-			return
-		case <-time.After(500 * time.Millisecond):
-		}
-	}
+	s.mu.Lock()
+	messages := slices.Clone(s.messages)
+	s.mu.Unlock()
+	testwait.Until(t, "every message answered 200 to reach the stand-in", func() (string, bool) {
+		missing := s.unreceived(messages)
+		return missing, missing == ""
+	})
 }
 
 // heartbeat registers the stand-in again through H every serverChangeHeartbeat, as a plugin keeps
-// its session and its role claim live. A heartbeat H refuses while the hub moves is recorded and
-// logged, not fatal: the session stays registered for minutes past a missed one.
+// its session and its role claim live. Its ticker of the wall clock paces load that no assertion
+// reads. A heartbeat H refuses while the hub moves is recorded and logged, not fatal: the session
+// stays registered for minutes past a missed one.
 func (s *serverChangeSoak) heartbeat(registration []byte) {
 	ticker := time.NewTicker(serverChangeHeartbeat)
 	defer ticker.Stop()
@@ -518,13 +686,16 @@ func (s *serverChangeSoak) heartbeat(registration []byte) {
 }
 
 // sendEvery sends one numbered message of kind every serverChangeSendInterval until stop closes or
-// the test ends, each call on its own goroutine as envoy-client's callers make them.
+// the test ends, each call on its own goroutine as envoy-client's callers make them. Its ticker of
+// the wall clock paces the load the soak puts on the route: no assertion reads when a message was
+// made, only its place in the soak's order.
 func (s *serverChangeSoak) sendEvery(kind int, stop <-chan struct{}) {
 	ticker := time.NewTicker(serverChangeSendInterval)
 	defer ticker.Stop()
 	for number := 1; ; number++ {
-		message := &soakMessage{kind: kind, number: number, sentAt: time.Now(), done: make(chan struct{})}
+		message := &soakMessage{kind: kind, number: number, done: make(chan struct{})}
 		s.mu.Lock()
+		message.made = s.next()
 		s.messages = append(s.messages, message)
 		s.mu.Unlock()
 		s.calls.Go(func() { s.publish(message) })
@@ -538,21 +709,38 @@ func (s *serverChangeSoak) sendEvery(kind int, stop <-chan struct{}) {
 	}
 }
 
+// fewestMade is the fewest messages any one sender has made so far.
+func (s *serverChangeSoak) fewestMade() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var made [kindCount]int
+	for _, message := range s.messages {
+		made[message.kind]++
+	}
+	return slices.Min(made[:])
+}
+
 // publish sends message through the senders' listener's POST /v1/messages/publish (via) as
 // envoy-client's publish does: a UUID idempotency key, a 5 s timeout per attempt, and one retry
 // after 250 ms with the same key on a 5xx or a transport error. Any other answer than 200 from the
-// last attempt is the sender's error.
+// last attempt is the sender's error. The timeout and the delay are envoy-client's own, so the
+// sender is told what a session's sender would be. Each HTTP answer an attempt draws is kept, at
+// its place in the soak's order, as it arrives.
 func (s *serverChangeSoak) publish(message *soakMessage) {
 	defer close(message.done)
-	kind := serverChangeKinds[message.kind]
 	body := map[string]string{
 		"source":          "agent",
-		"topic":           kind.topic,
-		"message":         fmt.Sprintf("server-change %s %d", kind.name, message.number),
+		"topic":           serverChangeKinds[message.kind].topic,
+		"message":         soakMessageText(message.kind, message.number),
 		"idempotency_key": uuid.NewString(),
 	}
 	for attempt := 1; attempt <= 2; attempt++ {
 		status, answer, err := s.call(s.via.port, http.MethodPost, "/v1/messages/publish", body, serverChangeAttemptTimeout)
+		if err == nil {
+			s.mu.Lock()
+			message.answers = append(message.answers, soakAnswer{status: status, order: s.next()})
+			s.mu.Unlock()
+		}
 		switch {
 		case err == nil && status == http.StatusOK:
 			message.failure = ""
@@ -606,47 +794,57 @@ func (s *serverChangeSoak) call(port int, method, path string, body any, timeout
 	return response.StatusCode, answer, nil
 }
 
-// quietSending lets the senders run serverChangeQuiet with nothing moving and records the window
-// for assertion 4, then waits for every call of the window to finish, so the next disruption cannot
-// cut one short. It fails the run when the stand-in's connection moved inside the window, since the
-// window would then not be quiet.
+// quietSending is a quiet phase, with nothing moving: it takes the next serverChangeQuietSends
+// messages of each kind the senders make, waits for each one's answer and for the receipt of each
+// one answered 200, and records the phase for assertion 4, which requires both of every message
+// of it; the waits also keep the next disruption from cutting one of them short. It fails the run
+// when the stand-in's connection moved during the phase, a drop the soak recorded or a connection
+// down at its end, since the phase would then not be quiet.
 func (s *serverChangeSoak) quietSending(t *testing.T) {
 	t.Helper()
 	s.mu.Lock()
 	outagesBefore := len(s.outages)
+	start := s.next()
 	s.mu.Unlock()
-	from := time.Now()
-	// The plan names this time: 3 s of quiet sending after each recovery.
-	time.Sleep(serverChangeQuiet)
-	to := time.Now()
+	var phase []*soakMessage
+	testwait.Until(t, fmt.Sprintf("the senders to make %d messages of each kind for a quiet phase", serverChangeQuietSends), func() (string, bool) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		phase = phase[:0]
+		var made [kindCount]int
+		for _, message := range s.messages {
+			if message.made > start && made[message.kind] < serverChangeQuietSends {
+				made[message.kind]++
+				phase = append(phase, message)
+			}
+		}
+		return fmt.Sprintf("made role %d, team %d, captured %d", made[kindRole], made[kindTeam], made[kindCaptured]),
+			len(phase) == kindCount*serverChangeQuietSends
+	})
+	for _, message := range phase {
+		testwait.Receive(t, fmt.Sprintf("the answer to the %s message %d of a quiet phase", serverChangeKinds[message.kind].name, message.number), message.done)
+	}
+	testwait.Until(t, "every message of a quiet phase answered 200 to reach the stand-in", func() (string, bool) {
+		missing := s.unreceived(phase)
+		return missing, missing == ""
+	})
 	s.mu.Lock()
-	moved := len(s.outages) != outagesBefore
-	s.quiet = append(s.quiet, [2]time.Time{from, to})
-	var window []*soakMessage
-	for _, message := range s.messages {
-		if !message.sentAt.Before(from) && message.sentAt.Before(to) {
-			window = append(window, message)
-		}
-	}
+	outagesAfter := len(s.outages)
+	s.quiet = append(s.quiet, phase)
 	s.mu.Unlock()
-	if moved || !s.standIn.IsConnected() {
-		t.Fatalf("the stand-in's connection moved during a quiet window from %s to %s", from.Format(time.StampMilli), to.Format(time.StampMilli))
-	}
-	finished := time.After(2*serverChangeAttemptTimeout + serverChangeRetryDelay + 5*time.Second)
-	for _, message := range window {
-		select {
-		case <-message.done:
-		case <-finished:
-			t.Fatalf("the %s message %d of a quiet window was still unanswered past envoy-client's two attempts", serverChangeKinds[message.kind].name, message.number)
-		}
+	if connected := s.standIn.IsConnected(); outagesAfter != outagesBefore || !connected {
+		t.Fatalf("the stand-in's connection moved during a quiet phase: %d drops recorded at its start, %d at its end, connected at its end %t",
+			outagesBefore, outagesAfter, connected)
 	}
 }
 
 // disrupt moves the stand-in off the server it is connected to by a lame duck or a kill of that
-// server. Its gates close first, so it cannot reconnect at once; they open 1.5 s after its
-// connection drops; once it has reconnected elsewhere the server starts again, and disrupt returns
-// when the meta group, the stream and every bucket are whole again (three current replicas) and
-// both listeners report healthy.
+// server. Its gates close first, so it cannot reconnect at once; they stay closed after its
+// connection drops until the senders' listener has handled a message of each kind made after the
+// drop (awaitHandled); once it has reconnected elsewhere the server starts again, and disrupt
+// returns when the meta group, the stream and every bucket are whole again (three current
+// replicas) and both listeners report healthy. The lame duck, the kill and the restart are the
+// real servers' own, which no clock of the test reaches.
 func (s *serverChangeSoak) disrupt(t *testing.T, lameDuck bool) {
 	t.Helper()
 	kind := "kill"
@@ -675,31 +873,14 @@ func (s *serverChangeSoak) disrupt(t *testing.T, lameDuck bool) {
 		server.Stop(t)
 		disrupted <- nil
 	}()
-	var dropped time.Time
-	select {
-	case dropped = <-s.dropped:
-	case <-time.After(serverChangeRecovery):
-		t.Fatalf("the stand-in's connection to %s did not drop within %s of its %s", target, serverChangeRecovery, kind)
-	}
-	// The plan names this time: the stand-in is held off the hub for the window a plugin's reconnect
-	// wait leaves, counted from its drop.
-	time.Sleep(time.Until(dropped.Add(serverChangeGateWindow)))
+	dropMark := testwait.Receive(t, fmt.Sprintf("the stand-in's connection to %s to drop after its %s", target, kind), s.dropped)
+	s.awaitHandled(t, dropMark)
 	for _, gate := range s.gates {
 		gate.Open()
 	}
-	var after string
-	select {
-	case after = <-s.reconnected:
-	case <-time.After(serverChangeRecovery):
-		t.Fatalf("the stand-in did not reconnect within %s of its gates opening after the %s of %s", serverChangeRecovery, kind, target)
-	}
-	select {
-	case err := <-disrupted:
-		if err != nil {
-			t.Fatalf("the %s of %s: %v", kind, target, err)
-		}
-	case <-time.After(serverChangeRecovery):
-		t.Fatalf("the %s of %s did not finish within %s", kind, target, serverChangeRecovery)
+	after := testwait.Receive(t, fmt.Sprintf("the stand-in to reconnect once its gates opened after the %s of %s", kind, target), s.reconnected)
+	if err := testwait.Receive(t, fmt.Sprintf("the %s of %s to finish", kind, target), disrupted); err != nil {
+		t.Fatalf("the %s of %s: %v", kind, target, err)
 	}
 	server.Start(t)
 	s.cluster.AwaitReady(t)
@@ -711,7 +892,34 @@ func (s *serverChangeSoak) disrupt(t *testing.T, lameDuck bool) {
 	s.disruptions = append(s.disruptions, soakDisruption{kind: kind, target: target, outage: outage})
 	s.mu.Unlock()
 	t.Logf("%s of %s: the stand-in dropped at %s, reconnected to %s after %s",
-		kind, target, dropped.Format(time.StampMilli), after, outage.reconnected.Sub(outage.dropped).Round(time.Millisecond))
+		kind, target, outage.droppedAt.Format(time.StampMilli), after, outage.reconnectedAt.Sub(outage.droppedAt).Round(time.Millisecond))
+}
+
+// awaitHandled holds a disruption's gates closed after the stand-in's drop at dropMark: it waits,
+// through the shared wait, until for each kind the senders' listener has handled a message made
+// after the drop, as one of the message's answers (200 or an explicit error status) or the
+// listener's own request line for it shows. The listener answers only once its handling of a
+// request has ended, after its own publish attempt to the bus for a 200 (publishHandler), and
+// writes its request line then, so either places that handling while the gates are closed and so
+// before any reconnect. A client-side transport error alone shows nothing, since the handler could
+// still run after the reconnect. A kind whose sender stalls fails the wait, naming that kind.
+func (s *serverChangeSoak) awaitHandled(t *testing.T, dropMark uint64) {
+	t.Helper()
+	testwait.Until(t, "for each kind, a message made after the stand-in's drop that the senders' listener handled while the gates are closed", func() (string, bool) {
+		s.readRequestLines()
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		var waiting []string
+		for kind := range kindCount {
+			if !slices.ContainsFunc(s.messages, func(message *soakMessage) bool {
+				_, handled := s.handledLocked(message)
+				return message.kind == kind && message.made > dropMark && handled
+			}) {
+				waiting = append(waiting, serverChangeKinds[kind].name)
+			}
+		}
+		return "no message handled yet of the kinds " + strings.Join(waiting, ", "), len(waiting) == 0
+	})
 }
 
 // drain empties a one-slot signal channel, so a wait reads only an event that comes after it.
@@ -759,8 +967,15 @@ func (s *serverChangeSoak) assert(t *testing.T) {
 	frames := slices.Clone(s.frames)
 	strays := slices.Clone(s.strays)
 	disruptions := slices.Clone(s.disruptions)
-	outages := slices.Clone(s.outages)
 	quiet := slices.Clone(s.quiet)
+	// handled is where the soak first saw each message handled, the observation the disruptions'
+	// gates read, kept as it was made.
+	handled := map[*soakMessage]uint64{}
+	for _, message := range messages {
+		if first, ok := s.handledLocked(message); ok {
+			handled[message] = first
+		}
+	}
 	t.Logf("heartbeats H refused %d %v, frame answers that did not go out %d %v",
 		len(s.heartbeatFailures), s.heartbeatFailures, len(s.replyFailures), s.replyFailures)
 	s.mu.Unlock()
@@ -768,26 +983,25 @@ func (s *serverChangeSoak) assert(t *testing.T) {
 		t.Errorf("the stand-in received a frame of no message the senders sent: %s", stray)
 	}
 
-	type messageID struct{ kind, number int }
-	copies := map[messageID][]soakFrame{}
+	copies := map[soakID][]soakFrame{}
 	for _, frame := range frames {
-		id := messageID{frame.kind, frame.number}
-		copies[id] = append(copies[id], frame)
+		copies[frame.id] = append(copies[frame.id], frame)
 	}
+	// A message's first copy is the one with the earliest place in the soak's order, so no clock
+	// decides which copy came first.
 	for id := range copies {
-		slices.SortStableFunc(copies[id], func(a, b soakFrame) int { return a.at.Compare(b.at) })
+		slices.SortFunc(copies[id], func(a, b soakFrame) int { return cmp.Compare(a.order, b.order) })
 	}
 	// received is the receipt assertions 1 and 4 count: one copy of the message on the stand-in's
 	// relay subject, whatever its kind. Every kind reaches the stand-in that way now, so no kind
 	// is counted differently.
 	received := func(message *soakMessage) bool {
-		return len(copies[messageID{message.kind, message.number}]) > 0
+		return len(copies[message.id()]) > 0
 	}
 
 	for kind := range kindCount {
 		name := serverChangeKinds[kind].name
 		var sent, receivedCount, errored, repeats int
-		var longest time.Duration
 		var missing, badRepeats []string
 		for _, message := range messages {
 			if message.kind != kind {
@@ -797,11 +1011,10 @@ func (s *serverChangeSoak) assert(t *testing.T) {
 			if message.failure != "" {
 				errored++
 			}
-			got := copies[messageID{kind, message.number}]
+			got := copies[message.id()]
 			if len(got) > 0 {
 				receivedCount++
 				repeats += len(got) - 1
-				longest = max(longest, got[0].at.Sub(message.sentAt))
 			}
 			// Assertion 1: no message is missing silently.
 			if message.failure == "" && !received(message) {
@@ -821,8 +1034,7 @@ func (s *serverChangeSoak) assert(t *testing.T) {
 					message.number, first.EventID, first.DedupeKey, repeat.envelope.EventID, repeat.envelope.DedupeKey, repeat.subject))
 			}
 		}
-		t.Logf("%s: sent %d, received %d, errored %d, repeats %d, longest delay send to first receipt %s",
-			name, sent, receivedCount, errored, repeats, longest.Round(time.Millisecond))
+		t.Logf("%s: sent %d, received %d, errored %d, repeats %d", name, sent, receivedCount, errored, repeats)
 		if len(missing) > 0 {
 			t.Errorf("assertion 1 (no message missing silently): %s messages %s were answered 200 and never received", name, strings.Join(missing, ", "))
 		}
@@ -831,12 +1043,30 @@ func (s *serverChangeSoak) assert(t *testing.T) {
 		}
 	}
 
-	// Assertion 3: the run did what it claims.
+	// Assertion 3: the run did what it claims. Each disruption moved the stand-in to another
+	// server, and while it was off the hub the senders' listener handled a message of each kind
+	// made after its drop: the observation its gate read, an answer or the listener's request
+	// line, at a place in the soak's order before the reconnect's.
 	kinds := map[string]int{}
+	var during [kindCount][]string
 	for _, disruption := range disruptions {
 		kinds[disruption.kind]++
-		if disruption.outage.server == "" || disruption.outage.server == disruption.target {
-			t.Errorf("assertion 3 (the run did what it claims): after the %s of %s the stand-in reconnected to %q, not another server", disruption.kind, disruption.target, disruption.outage.server)
+		outage := disruption.outage
+		if outage.server == "" || outage.server == disruption.target {
+			t.Errorf("assertion 3 (the run did what it claims): after the %s of %s the stand-in reconnected to %q, not another server", disruption.kind, disruption.target, outage.server)
+		}
+		for kind := range kindCount {
+			var numbers []string
+			for _, message := range messages {
+				if first, ok := handled[message]; ok && message.kind == kind && message.made > outage.dropMark && first < outage.reconnectMark {
+					numbers = append(numbers, strconv.Itoa(message.number))
+				}
+			}
+			if len(numbers) == 0 {
+				t.Errorf("assertion 3 (the run did what it claims): after the %s of %s no %s message made after the stand-in's drop was handled by the senders' listener before its reconnect",
+					disruption.kind, disruption.target, serverChangeKinds[kind].name)
+			}
+			during[kind] = append(during[kind], numbers...)
 		}
 	}
 	for _, kind := range []string{"lame duck", "kill"} {
@@ -845,40 +1075,27 @@ func (s *serverChangeSoak) assert(t *testing.T) {
 		}
 	}
 	for kind := range kindCount {
-		var during []string
-		for _, message := range messages {
-			if message.kind == kind && slices.ContainsFunc(outages, func(outage soakOutage) bool {
-				return !message.sentAt.Before(outage.dropped) && (outage.reconnected.IsZero() || message.sentAt.Before(outage.reconnected))
-			}) {
-				during = append(during, strconv.Itoa(message.number))
-			}
-		}
-		if len(during) == 0 {
-			t.Errorf("assertion 3 (the run did what it claims): no %s message was sent while the stand-in was disconnected", serverChangeKinds[kind].name)
-		} else {
-			t.Logf("%s messages sent while the stand-in was disconnected: %s", serverChangeKinds[kind].name, strings.Join(during, ", "))
-		}
+		t.Logf("%s messages made after a drop and handled before its reconnect: %s", serverChangeKinds[kind].name, strings.Join(during[kind], ", "))
 	}
 
 	// Assertion 4: liveness when nothing moves.
 	for kind := range kindCount {
 		var dead []string
-		for _, message := range messages {
-			inQuiet := slices.ContainsFunc(quiet, func(window [2]time.Time) bool {
-				return !message.sentAt.Before(window[0]) && message.sentAt.Before(window[1])
-			})
-			if message.kind != kind || !inQuiet {
-				continue
-			}
-			switch {
-			case message.failure != "":
-				dead = append(dead, fmt.Sprintf("%d (%s)", message.number, message.failure))
-			case !received(message):
-				dead = append(dead, fmt.Sprintf("%d (answered 200, never received)", message.number))
+		for _, phase := range quiet {
+			for _, message := range phase {
+				if message.kind != kind {
+					continue
+				}
+				switch {
+				case message.failure != "":
+					dead = append(dead, fmt.Sprintf("%d (%s)", message.number, message.failure))
+				case !received(message):
+					dead = append(dead, fmt.Sprintf("%d (answered 200, never received)", message.number))
+				}
 			}
 		}
 		if len(dead) > 0 {
-			t.Errorf("assertion 4 (liveness): %s messages sent in a quiet window were not answered 200 and received: %s", serverChangeKinds[kind].name, strings.Join(dead, "; "))
+			t.Errorf("assertion 4 (liveness): %s messages of a quiet phase were not answered 200 and received: %s", serverChangeKinds[kind].name, strings.Join(dead, "; "))
 		}
 	}
 }
