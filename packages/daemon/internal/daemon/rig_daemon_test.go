@@ -35,14 +35,16 @@ import (
 // TestRigDaemon is the skill-scenario rig's daemon in a check of its own: the label's whole daemon
 // on the rig of an issue that closes when its checks pass (done_by_checks_rig_test.go), with a real
 // PostgreSQL, a real NATS, a Dispatch of its own and a GitHub stand-in of its own, over the fake
-// runtime. The issue's task runs the steps `implementer reviewer acceptance:owner`, and fake
-// claimants work each step. It reads no request. CI's daemon-go job runs it with the rest of the
-// package; `label-texts.sh build` (packages/pi-legion/scripts/skill-scenarios/label-texts.sh) runs
-// no case of it. From packages/daemon it runs alone as
+// runtime. Fake claimants work each task step. It reads no request. CI's daemon-go job runs it
+// with the rest of the package. `label-texts.sh build`
+// (packages/pi-legion/scripts/skill-scenarios/label-texts.sh) runs no case of it.
+// From packages/daemon it runs alone as
 // `go test ./internal/daemon -run '^TestRigDaemon$'`, and each case alone by its name:
 //
 //	-run '^TestRigDaemon$/^the_route$'
 //	-run '^TestRigDaemon$/^the_transfer$'
+//	-run '^TestRigDaemon$/^the_stacked_merge$'
+//	-run '^TestRigDaemon$/^the_stacked_merge_before_merging$'
 func TestRigDaemon(t *testing.T) {
 	t.Parallel()
 
@@ -51,7 +53,7 @@ func TestRigDaemon(t *testing.T) {
 	// retro failed.
 	t.Run("the route", func(t *testing.T) {
 		t.Parallel()
-		r := newRigDaemon(t, rigDaemonSteps)
+		r := newRigDaemon(t, rigDaemonSteps, "main")
 		r.passSteps(0, len(rigDaemonSteps))
 		implementer := r.worker(claim.RoleImplementer)
 		r.taskOf(implementer)
@@ -84,7 +86,7 @@ func TestRigDaemon(t *testing.T) {
 	// then registers and reports ready, and the claim names it.
 	t.Run("the transfer", func(t *testing.T) {
 		t.Parallel()
-		r := newRigDaemon(t, rigDaemonSteps)
+		r := newRigDaemon(t, rigDaemonSteps, "main")
 		r.passSteps(0, 1)
 		token := r.token(claim.RoleImplementer)
 		first := r.worker(claim.RoleImplementer)
@@ -118,21 +120,63 @@ func TestRigDaemon(t *testing.T) {
 		t.Logf("the transfer case: %s moved from %s to %s at generation %d, registered (200) and ready (204)",
 			token, first.session, taken.session, spawned.Spec.Generation)
 	})
+
+	t.Run("the stacked merge", func(t *testing.T) {
+		t.Parallel()
+		r := newRigDaemon(t, rigDaemonSteps, rigStackedBase)
+		r.passSteps(0, len(rigDaemonSteps))
+		r.retro()
+		recordOutboxWrites(t, r.st.Pool())
+
+		commit := r.merge()
+		r.wantPhaseAfter("the stacked merge", phase.Merging)
+		if got := outboxWrites(t, r.st.Pool(), r.key, record.OutboxKindDispatchStatus); got != 0 {
+			t.Fatalf("the stacked merge wrote %d Dispatch status rows for %s, want none", got, r.key)
+		}
+		if got := r.issueRow(r.key).Merge; got.Number != r.number || got.SHA != commit || got.Base != rigStackedBase {
+			t.Fatalf("%s's merge snapshot = %+v, want #%d at %s into %s", r.key, got, r.number, commit, rigStackedBase)
+		}
+		r.wantStackedMergeNotice()
+
+		// A distinct envelope reaches the workflow rather than stopping at intake's deduplication.
+		r.awaitProcessed("github", r.publishPullAs(r.number, "closed", fmt.Sprintf("pr-%d-closed-redelivery", r.number)))
+		r.wantStackedMergeNotice()
+
+		r.restart()
+		r.wantPhaseAfter("the boot sweep", phase.Merging)
+		r.wantStackedMergeNotice()
+	})
+
+	t.Run("the stacked merge before merging", func(t *testing.T) {
+		t.Parallel()
+		r := newRigDaemon(t, rigDaemonSteps, rigStackedBase)
+		r.passSteps(0, 1)
+		recordOutboxWrites(t, r.st.Pool())
+
+		r.standIn.merge(r.number, doneByChecksMergeCommit)
+		r.mergeFact(r.number)
+		r.wantPhaseAfter("the stacked merge", phase.Reviewing)
+		r.passSteps(1, len(rigDaemonSteps))
+		r.retro()
+		r.wantStackedMergeNotice()
+	})
 }
 
-// rigDaemonSteps is the Steps line of the task of both cases of TestRigDaemon.
+// rigDaemonSteps is the Steps line of the task in TestRigDaemon.
 var rigDaemonSteps = []string{"implementer", "reviewer", "acceptance:owner"}
+
+const rigStackedBase = "legion/ACME-0"
 
 // rigDefectRoute is the daemon's route of the `legion` tool's report_defect.
 const rigDefectRoute = "/legion/v1/defects/report"
 
 // rigDaemonWorld is the one issue a rigDaemon runs: its key, whose project is the daemon's, its
-// title, the number of its pull request, that pull request's head, and its task's Steps line, as
-// plan.Step strings.
+// title, the number of its pull request, that pull request's head and base, and its task's Steps
+// line, as plan.Step strings.
 type rigDaemonWorld struct {
 	issue, title string
 	number       int
-	head         string
+	head, base   string
 	steps        []string
 }
 
@@ -156,7 +200,7 @@ type rigDaemon struct {
 // test makes the project, its default repository, the delivery settings, the issue and its
 // Verification document in that Dispatch, as Task 11a's rig makes them, then starts the daemon
 // over the fake runtime (start).
-func newRigDaemon(t *testing.T, steps []string) *rigDaemon {
+func newRigDaemon(t *testing.T, steps []string, base string) *rigDaemon {
 	t.Helper()
 	natsURL := workflowNATS(t)
 	// The proof creates the stream the daemon consumes before Dispatch starts, as Task 11a's rig
@@ -166,7 +210,7 @@ func newRigDaemon(t *testing.T, steps []string) *rigDaemon {
 	standIn := newDoneByChecksGitHub(t)
 	dispatch := startScratchDispatchOn(t, scratchDispatchOptions{natsURL: natsURL, github: standIn.url})
 	r := rigDaemonOver(t, proof, dispatch, standIn, rigDaemonWorld{
-		issue: doneByChecksIssue, title: doneByChecksTitle, number: doneByChecksPull, head: stepRecordsHead, steps: steps,
+		issue: doneByChecksIssue, title: doneByChecksTitle, number: doneByChecksPull, head: stepRecordsHead, base: base, steps: steps,
 	})
 	if err := os.WriteFile(r.cfg.DispatchTokenFile, []byte(dispatch.token+"\n"), 0o600); err != nil {
 		t.Fatalf("write the Dispatch token file: %v", err)
@@ -231,10 +275,21 @@ func rigDaemonOver(t *testing.T, proof liveProof, dispatch *scratchDispatch, sta
 func (r *rigDaemon) start(o overrides, handed createdIssue) {
 	t := r.t
 	t.Helper()
-	r.standIn.open(r.number, claim.IssueBranch(r.key), r.world.head)
+	if r.world.base == "" {
+		r.world.base = "main"
+	}
+	r.standIn.openOn(r.number, claim.IssueBranch(r.key), r.world.head, r.world.base)
 	r.seedAt(handed.Rank, handed.LastSeq)
 	opened := r.publishPull(r.number, "opened")
 	t.Logf("GitHub opened pull request #%d of %s from %s at %s: envelope %s", r.number, liveRepo, claim.IssueBranch(r.key), r.world.head, opened)
+	r.bootRig(o)
+	r.worker(claim.RoleArchitect)
+}
+
+// bootRig starts the label's daemon and installs the API call recorder.
+func (r *rigDaemon) bootRig(o overrides) {
+	t := r.t
+	t.Helper()
 	o.workflowTokens = &workflowTokenRecorder{}
 	o.githubAPI = r.github.url
 	o.taskConfirmedApplied = r.confirmations.add
@@ -245,7 +300,36 @@ func (r *rigDaemon) start(o overrides, handed createdIssue) {
 	r.d = startDaemonLogging(t, r.cfg, o, log)
 	r.calls = newRigCalls(t, r.d.base)
 	r.d.base = r.calls.url
-	r.worker(claim.RoleArchitect)
+}
+
+// restart boots the daemon on the same store and waits for the new boot's sweep to commit.
+func (r *rigDaemon) restart() {
+	r.t.Helper()
+	r.d.stop()
+	rebindHeldPorts(r.t, &r.cfg)
+	r.bootRig(fakeRuntime(r.rt, r.built))
+	// The daemon serves HTTP before its boot fact is necessarily applied.
+	var bootID int64
+	if err := r.st.Pool().QueryRow(r.t.Context(), "select max(id) from daemon_boot where project = $1", r.cfg.Project).Scan(&bootID); err != nil {
+		r.t.Fatalf("read the restart's boot ID: %v", err)
+	}
+	r.awaitProcessed("daemon", fmt.Sprintf("boot:%s:%d", r.cfg.Project, bootID))
+}
+
+func (r *rigDaemon) wantPhaseAfter(action string, want phase.Phase) {
+	r.t.Helper()
+	if got := r.issueRow(r.key).Phase; got != want {
+		r.t.Fatalf("after %s, %s stands in %q, want %q", action, r.key, got, want)
+	}
+}
+
+func (r *rigDaemon) wantStackedMergeNotice() {
+	r.t.Helper()
+	got := writtenNotices(r.t, r.st.Pool(), r.key, "pr-merged")
+	if len(got) != 1 || got[0].Role != claim.RoleArchitect ||
+		!strings.Contains(got[0].Reason, fmt.Sprintf("#%d", r.number)) || !strings.Contains(got[0].Reason, r.world.base) {
+		r.t.Fatalf("pr-merged notices for %s = %+v, want one for its architect naming #%d and %s", r.key, got, r.number, r.world.base)
+	}
 }
 
 // seedAt records the issue as Task 11a's rig seeds it (stepRecordsRig.seed): a root handed to

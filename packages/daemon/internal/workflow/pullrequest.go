@@ -417,6 +417,8 @@ func (e *Engine) reaskRound(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 // is the one fact GitHub never sends again and it puts the work on main. A merge before merging is
 // the architect's to act on, as the shipped daemon routes it: it is told, and the merge is taken
 // once the issue reaches merging (transition). A redelivered merge changes nothing.
+// A merge into a known non-default base records the merge and tells the architect once, but
+// neither settles a review round nor moves the issue.
 //
 // It records the head the merge names, as a close does (closed). A synchronize or a push of that
 // head can be lost or wait behind a backlog, and after the merge nothing else moves the record's
@@ -453,6 +455,9 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 		pr.Pushes = nil
 	}
 	pr.State, pr.MergeSHA = record.PullRequestMerged, fact.MergeSHA
+	if fact.Base != "" {
+		pr.Base = fact.Base
+	}
 	if err := e.putPullRequest(ctx, tx, *pr); err != nil {
 		return intake.Result{}, err
 	}
@@ -472,6 +477,15 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 		return intake.Result{}, fmt.Errorf("record the merge of %s's pull request #%d at %s: the snapshot of #%d at %s refused it",
 			issue.Key, pr.Number, fact.MergeSHA, issue.Merge.Number, issue.Merge.SHA)
 	}
+	if mergedIntoNonDefaultBase(*issue, pr) {
+		end := "Then the owning architect ends the child issue with a status write of `done`."
+		if issue.Tree == issue.Key {
+			end = "Then a person closes the root issue. `close_root` refuses it once its phase has started."
+		}
+		return intake.Result{}, e.notice(ctx, tx, issue.Key, record.Notice{Kind: "pr-merged", Role: claim.RoleArchitect,
+			Reason: fmt.Sprintf("Pull request #%d merged into `%s`. The change reaches the default branch `%s` only when `%s` itself merges into it. This merge closes nothing and moves no phase. %s",
+				pr.Number, pr.Base, issue.DefaultBranch, pr.Base, end)})
+	}
 	if awaitsMerge(*issue) {
 		return intake.Result{}, e.closeMerged(ctx, tx, *issue, pr)
 	}
@@ -480,6 +494,12 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 		return intake.Result{}, err
 	}
 	return intake.Result{}, e.reaskRound(ctx, tx, *issue, pr, prior, byMerge)
+}
+
+// mergedIntoNonDefaultBase reports whether the recorded merge reached a known non-default base.
+// An unknown base or default branch does not prevent the workflow from taking the merge.
+func mergedIntoNonDefaultBase(issue record.Issue, pr *record.PullRequest) bool {
+	return pr.Base != "" && issue.DefaultBranch != "" && pr.Base != issue.DefaultBranch
 }
 
 // closeMerged takes the merge of issue, which awaits it in merging (or is held from merging, a
@@ -497,11 +517,17 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 // waits until the tree runs again (D10), and its close on its checks comes from the judge, as in a
 // running tree (judgeClose). The boot's sweep takes a migrated issue's merge the same way
 // (sweepMerged).
+// A merge into a known non-default base is recorded but not taken, even on boot or entry to merging.
 func (e *Engine) closeMerged(ctx context.Context, tx pgx.Tx, issue record.Issue, pr *record.PullRequest) error {
 	// An issue held from merging is awaiting its merge still (awaitsMerge, the one
 	// predicate written over that wait), and the move goes on from the phase itself, so every
 	// row below reads one shape.
 	if !awaitsMerge(issue) {
+		return nil
+	}
+	if mergedIntoNonDefaultBase(issue, pr) {
+		e.logOnCommit(ctx, "workflow: merge into a non-default base closes nothing and moves no phase",
+			"issue", issue.Key, "pullRequest", pr.Number, "base", pr.Base, "defaultBranch", issue.DefaultBranch)
 		return nil
 	}
 	// Only the copy in hand leaves the hold here: the task keeps its place, its merge, which a hold

@@ -1206,14 +1206,15 @@ type PullRequestReviewRequests struct {
 func (PullRequestReviewRequests) namedIssue() (string, bool) { return "", false }
 
 // PullRequestMerged records GitHub's terminal merged observation: the merge commit, HeadSHA, the
-// head the pull request merged at, "" when the observation names none, and MergedAt, GitHub's
-// merged_at of the pull request, which orders a later merge of the issue after an earlier one. It
-// is zero where the observation carries none, or one that does not parse: no reader invents one.
+// head the pull request merged at, and Base, the branch it merged into. HeadSHA and Base are
+// empty when the observation names none. MergedAt is GitHub's merged_at, which orders a later
+// merge of the issue after an earlier one. It is zero when absent or invalid.
 type PullRequestMerged struct {
 	Repo     string
 	Number   int
 	MergeSHA string
 	HeadSHA  string
+	Base     string
 	MergedAt time.Time
 }
 

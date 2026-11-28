@@ -532,7 +532,7 @@ func TestDecodeCapturedProducerEnvelopes(t *testing.T) {
 			name:    "pull request merged",
 			subject: "notifications.github.sjawhar.legion.pr.42",
 			file:    "github/pr-merged.json",
-			want:    PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge-captured", HeadSHA: "head-captured"},
+			want:    PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge-captured", HeadSHA: "head-captured", Base: "main"},
 		},
 		{
 			name:    "pull request review",

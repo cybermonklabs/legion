@@ -536,8 +536,8 @@ func (r *doneByChecksRig) mergeFact(number int) time.Time {
 	pull, _ := r.standIn.pullRequest(number)
 	event := r.publishPull(number, "closed")
 	processedAt := r.awaitProcessed("github", event)
-	t.Logf("the merge fact applied: processed_events row (source github, event_id %s, processed_at %s) of GitHub's merge of #%d at %s, head %s, onto main",
-		event, processedAt.UTC().Format(time.RFC3339Nano), number, pull.merge, pull.head)
+	t.Logf("the merge fact applied: processed_events row (source github, event_id %s, processed_at %s) of GitHub's merge of #%d at %s, head %s, onto %s",
+		event, processedAt.UTC().Format(time.RFC3339Nano), number, pull.merge, pull.head, pull.base)
 	return processedAt
 }
 
@@ -567,6 +567,12 @@ func (r *doneByChecksRig) awaitProcessed(source, event string) time.Time {
 // a merge's commit, time and author. It answers the envelope's event id.
 func (r *doneByChecksRig) publishPull(number int, action string) string {
 	r.t.Helper()
+	return r.publishPullAs(number, action, fmt.Sprintf("pr-%d-%s", number, action))
+}
+
+// publishPullAs gives a second delivery of the same observation a distinct envelope id.
+func (r *doneByChecksRig) publishPullAs(number int, action, event string) string {
+	r.t.Helper()
 	pull, held := r.standIn.pullRequest(number)
 	if !held {
 		r.t.Fatalf("GitHub holds no pull request #%d to publish %s of", number, action)
@@ -574,7 +580,7 @@ func (r *doneByChecksRig) publishPull(number int, action string) string {
 	fields := map[string]string{
 		"action": action, "kind": "pr", "repo": liveRepo, "number": strconv.Itoa(pull.number), "title": doneByChecksTitle,
 		"url": pull.url(), "body": "", "author": stepRecordsPerson, "head_ref": pull.branch, "head_sha": pull.head,
-		"head_repo": liveRepo, "base_ref": "main", "merged": strconv.FormatBool(pull.merged),
+		"head_repo": liveRepo, "base_ref": pull.base, "merged": strconv.FormatBool(pull.merged),
 		"updated_at": pull.updatedAt.UTC().Format(time.RFC3339),
 	}
 	if pull.merged {
@@ -586,7 +592,7 @@ func (r *doneByChecksRig) publishPull(number int, action string) string {
 		r.t.Fatal(err)
 	}
 	subject := fmt.Sprintf("notifications.github.%s.pr.%d", r.subjectRepo(), pull.number)
-	return r.publish(subject, "github", fmt.Sprintf("pr-%d-%s", pull.number, action), string(payload))
+	return r.publish(subject, "github", event, string(payload))
 }
 
 // record records verdict of doneByChecksCheck at commit (recordCheck).
@@ -1339,13 +1345,13 @@ type doneByChecksRefWrite struct {
 
 // doneByChecksPullRequest is one pull request as GitHub holds it.
 type doneByChecksPullRequest struct {
-	number       int
-	branch, head string
-	merged       bool
-	merge        string
-	openedAt     time.Time
-	updatedAt    time.Time
-	mergedAt     time.Time
+	number             int
+	branch, head, base string
+	merged             bool
+	merge              string
+	openedAt           time.Time
+	updatedAt          time.Time
+	mergedAt           time.Time
 }
 
 // url is the pull request's page on GitHub.
@@ -1363,7 +1369,7 @@ func (p doneByChecksPullRequest) answer() map[string]any {
 		"mergeable": true, "mergeable_state": "clean", "additions": 1, "deletions": 0,
 		"created_at": p.openedAt.UTC().Format(time.RFC3339), "updated_at": p.updatedAt.UTC().Format(time.RFC3339),
 		"head": map[string]any{"ref": p.branch, "sha": p.head, "repo": map[string]any{"full_name": liveRepo}},
-		"base": map[string]any{"ref": "main", "repo": map[string]any{"full_name": liveRepo}},
+		"base": map[string]any{"ref": p.base, "repo": map[string]any{"full_name": liveRepo}},
 	}
 	if p.merged {
 		merged := p.mergedAt.UTC().Format(time.RFC3339)
@@ -1499,24 +1505,32 @@ func (g *doneByChecksGitHub) repository(w http.ResponseWriter, _ *http.Request) 
 	g.write(w, http.StatusOK, map[string]any{"full_name": liveRepo, "default_branch": "main", "private": false, "node_id": doneByChecksRepoNodeID})
 }
 
-// open is GitHub's pull request number from branch at head, a commit after the branch's tip, or
-// after main's head for a branch GitHub does not have yet; branch stands at head from now on.
+// open is openOn with the repository's default branch as the base.
 func (g *doneByChecksGitHub) open(number int, branch, head string) {
+	g.openOn(number, branch, head, "main")
+}
+
+// openOn opens a pull request into base. A base the stand-in has not seen starts at main's head.
+// The head is a commit after the head branch's tip, or after the base's tip on a new head branch.
+func (g *doneByChecksGitHub) openOn(number int, branch, head, base string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	now := time.Now()
+	if _, held := g.refs[base]; !held {
+		g.refs[base] = g.refs["main"]
+	}
 	parent, held := g.refs[branch]
 	if !held {
-		parent = g.refs["main"]
+		parent = g.refs[base]
 	}
 	g.parents[head] = []string{parent}
 	g.refs[branch] = head
-	g.pulls[number] = &doneByChecksPullRequest{number: number, branch: branch, head: head, openedAt: now, updatedAt: now}
+	g.pulls[number] = &doneByChecksPullRequest{number: number, branch: branch, head: head, base: base, openedAt: now, updatedAt: now}
 	g.opened = append(g.opened, number)
 }
 
-// merge is GitHub's merge of pull request number onto main as commit, whose parents are main's
-// head and the pull request's; main stands at it from now on. It answers the merge.
+// merge is GitHub's merge of pull request number as commit, whose parents are its base's tip and
+// its head. The base stands at the merge commit from now on.
 func (g *doneByChecksGitHub) merge(number int, commit string) string {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -1525,8 +1539,8 @@ func (g *doneByChecksGitHub) merge(number int, commit string) string {
 		g.t.Fatalf("GitHub merged pull request #%d, which is not open", number)
 	}
 	now := time.Now()
-	g.parents[commit] = []string{g.refs["main"], pull.head}
-	g.refs["main"] = commit
+	g.parents[commit] = []string{g.refs[pull.base], pull.head}
+	g.refs[pull.base] = commit
 	pull.merged, pull.merge, pull.mergedAt, pull.updatedAt = true, commit, now, now
 	return commit
 }

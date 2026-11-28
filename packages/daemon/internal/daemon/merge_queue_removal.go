@@ -34,11 +34,12 @@ import (
 // that read with what it came to. The row's context has no deadline, and a running row renews its
 // lease, so a read GitHub never answered would hold the issue's role-message lane without end; a
 // read that runs out of issueRead is a failed read. A merged answer applies the merge as the
-// webhook's merge would, at the head GitHub answers for (intake.PullRequestMerged, which closes the
-// issue, and changes nothing when the merge is already recorded), and nothing is sent to the
-// merger. A failed read is read again after the runtime's wait (workflowRuntime.mergeStateWait),
-// or after GitHub's Retry-After when that is longer (readAgainAfter), as the merge-state ladder
-// reads a state GitHub has not computed yet, up to mergeStateLadderReads attempts in all. The
+// webhook's merge would, at the head and base GitHub answers for (intake.PullRequestMerged).
+// An already recorded merge changes nothing, and a merge into a non-default base closes nothing.
+// The read sends nothing to the merger. A failed read is read again after the runtime's wait
+// (workflowRuntime.mergeStateWait), or after GitHub's Retry-After when that is longer
+// (readAgainAfter), as the merge-state ladder reads a state GitHub has not computed yet, up to
+// mergeStateLadderReads attempts in all. The
 // bound is on attempts, and each attempt makes at most one read: the row's tries
 // (record.OutboxRow.Attempts) count an attempt that a database error or a failed apply ended too,
 // so the log names the attempt and not a count of reads. Any other answer, or the failed read of
@@ -81,7 +82,8 @@ func (r *outbox) mergeQueueRead(ctx context.Context, row record.OutboxRow, paylo
 	case failed == nil && pull.Merged:
 		r.log.Info("outbox merge-queue read: GitHub answered merged; the merge is applied", append(attributes, "mergeCommit", pull.MergeCommitSHA)...)
 		if _, err := intake.ApplyFact(ctx, r.pool, "outbox", fmt.Sprintf("merge-queue-merged:%s:%d", row.Issue, row.ID),
-			intake.PullRequestMerged{Repo: pr.Repo, Number: payload.Number, MergeSHA: pull.MergeCommitSHA, HeadSHA: pull.Head.SHA, MergedAt: pull.MergedAt.UTC()}, r.handlers...); err != nil {
+			intake.PullRequestMerged{Repo: pr.Repo, Number: payload.Number, MergeSHA: pull.MergeCommitSHA, HeadSHA: pull.Head.SHA,
+				Base: pull.Base.Ref, MergedAt: pull.MergedAt.UTC()}, r.handlers...); err != nil {
 			return fmt.Errorf("apply the merge of %s's pull request #%d: %w", row.Issue, payload.Number, err)
 		}
 		return nil

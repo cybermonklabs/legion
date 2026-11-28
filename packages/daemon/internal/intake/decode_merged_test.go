@@ -26,9 +26,28 @@ func TestAMergeCarriesWhenGitHubMergedIt(t *testing.T) {
 		}
 		decoded, err := decodeMessage("notifications.github.sjawhar.legion.pr.42", "CAPTURE", capturedRepositories,
 			githubEventEnvelope(t, "merged-"+tc.name, fields))
-		want := PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge-1", HeadSHA: "head-2", MergedAt: tc.want}
+		want := PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge-1", HeadSHA: "head-2", Base: "main", MergedAt: tc.want}
 		if err != nil || !reflect.DeepEqual(decoded.Fact, want) {
 			t.Errorf("a merge with %s decoded to %#v (%v), want %#v", tc.name, decoded.Fact, err, want)
 		}
+	}
+}
+
+func TestDecodeMergedCarriesItsBase(t *testing.T) {
+	const base = "legion/ACME-0"
+	decoded, err := decodeMessage("notifications.github.sjawhar.legion.pr.42", "CAPTURE", capturedRepositories,
+		githubEventEnvelope(t, "stacked-merge", map[string]any{
+			"kind": "pr", "action": "closed", "number": "42", "merged": "true", "merge_commit_sha": "merge-1",
+			"head_ref": "legion/ACME-1", "head_sha": "head-1", "base_ref": base,
+		}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	merged, ok := decoded.Fact.(PullRequestMerged)
+	if !ok {
+		t.Fatalf("decoded fact is %T, want PullRequestMerged", decoded.Fact)
+	}
+	if merged.Base != base {
+		t.Fatalf("merged base = %q, want %q", merged.Base, base)
 	}
 }
