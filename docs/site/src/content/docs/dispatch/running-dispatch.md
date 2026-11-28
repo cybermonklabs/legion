@@ -75,6 +75,18 @@ tests and local harnesses only, needs `DISPATCH_IDENTITY_HEADER_TRUSTED=1`, and 
 `DISPATCH_SIGNIN_*` setting. Serve Dispatch over HTTPS. `DISPATCH_INSECURE_COOKIE=1` is only for
 trying it over plain HTTP on your own machine.
 
+## Configuring member administration and access answers
+
+Set `DISPATCH_ADMINS` to a comma-separated list of lowercase emails to enable the member API for those people.
+The credential must hold both `person` and `approve`.
+A database operator can run `envoy-dispatch member-kind <email> <full|limited>` even when `DISPATCH_ADMINS` is unset.
+Either interface can register an email before its first sign-in.
+The member list shows that email as not yet signed in, and the assignee picker omits it until it signs in.
+
+Set `DISPATCH_ACCESS_ACCOUNTS` to a comma-separated list of verified service-account subjects to let them ask whether a person can see a project or what kind of member they are.
+When the setting is unset, the two [access-answer routes](/legion/dispatch/reference/api/) admit no caller.
+Existing routes are unchanged by leaving it unset.
+
 ## Signing people in
 
 Dispatch signs people in with OpenID Connect's authorization code flow, in one of two ways, chosen

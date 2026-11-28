@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  Read a project's visibility and access list through the Dispatch API. Its owner can add or
+  remove people and groups, transfer ownership to a signed-in full member, or make the project
+  public. The API refuses a change to private until the private-project switch ships.
+time: 2026-11-28T21:40:00Z
+custom:
+    Issue: INFRA-6170

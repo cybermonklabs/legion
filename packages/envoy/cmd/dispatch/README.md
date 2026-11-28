@@ -167,6 +167,15 @@ A boot that still sets one of the two settings that did is refused, naming what 
 
 Every project has an owner, and a boot over a project with none refuses to serve until `DISPATCH_PROJECT_OWNER_FALLBACK` names a full member to own it, or an operator gives it one (Giving a project to another owner, below).
 
+`DISPATCH_ADMINS` lists the lowercase email addresses allowed to list, pre-register and change members, separated by commas.
+An invalid address refuses startup.
+The member routes require `person` and `approve`, and answer an otherwise eligible caller `403 ADMIN_REQUIRED` when the list is unset.
+The `member-kind` operator command does not need this setting.
+
+`DISPATCH_ACCESS_ACCOUNTS` lists the verified service-account subjects allowed to read the project and person access answers, separated by commas.
+When it is unset, no caller can read those answers and existing routes behave as before.
+The setting does not grant an account access to any other route.
+
 Where browser sign-in is configured, `DISPATCH_SERVER_URL` IS the sign-in callback origin:
 it must equal the URL humans type into their browser, and the sign-in pool's app client must list `<DISPATCH_SERVER_URL>/auth/callback` as a callback URL.
 With no `DISPATCH_SIGNIN_*` setting nobody signs in through a browser, and the variable is the origin Dispatch builds its own links from and nothing more.
@@ -307,7 +316,8 @@ A service whose verifier does not set that switch, the Envoy listener among them
 An approve-only token is the token the secrets broker mints for a person's approve grant: a session on a box where the person signed in trades that sign-in for the grant, holds only a placeholder, and sends each approval through the broker's proxy, which puts in the token, bound to the broker pod's own key, and never releases it.
 It holds the OAuth scope `approve` alone and the project scope `person`, and names a person and a session and no service and no project.
 `brokerTokenVerifier` builds the verifier with `ciphertoken.Options.ServesApproveOnly` set, so Dispatch accepts such a token as its person with the scopes `person` and `approve`, never `p0`, and marks its credential approve-only (`model.Credential.ApproveOnly`).
-Dispatch serves it on the routes whose declaration states `ApproveOnly` (`routeDecl.ApproveOnly`, in each route's file under `internal/dispatch/api`): every route that needs `approve` less the mint and the change of a personal token (`POST /api/v1/me/agent-tokens`, `PATCH /api/v1/me/agent-tokens/{id}`), whose token would be an approve credential on the box, and with the answer of an approval request.
+Dispatch serves it on the routes whose declaration states `ApproveOnly` (`routeDecl.ApproveOnly`, in each route's file under `internal/dispatch/api`): the answer of an approval request, a document's review and Keep, a credential request's approve, deny and machine lookup, and the revoke of a credential grant, a sign-in, a machine login or a personal token.
+The routes that need `approve` and state no `ApproveOnly` are the mint and the change of a personal token (`POST /api/v1/me/agent-tokens`, `PATCH /api/v1/me/agent-tokens/{id}`), whose token would be an approve credential on the box, the member list, and the writes of a project's access, an access group, a member's kind and a project's tokens, so no broker-issued token changes who may see a project or what kind of member a person is.
 Every other route of the table, and `GET /ws/live`, answers it `403 APPROVE_ONLY_TOKEN` (`contracts.DispatchApproveOnlyToken`, generated from `packages/contracts`) with no `WWW-Authenticate` challenge (`refuseLimitedToken`), before the route's scopes and everything else it does.
 The answer route serves every kind of ask, so `answerAsk` refuses such a token the answer of any ask that is not an approval request with the same `403 APPROVE_ONLY_TOKEN`, once the ask's kind is read inside the answer's transaction and before anything is written: a question's answer, its free text among it, is no approval.
 A service whose verifier does not set the switch answers such a token `401`, and the NATS auth service refuses it as `not_a_session`.
@@ -410,6 +420,7 @@ A read-only token may name a service and no person too, an account entry's narro
 
 The project check is a no-op for a credential that carries no project
 — a browser cookie, a personal agent token, a Kubernetes service-account token, the shared token, an access token the broker scoped to a person rather than to one project, and a `named` token of an account entry that names no project.
+A personal token's list of projects is no part of that check: what such a token reaches is its viewer's (`access.Resolve`), which row security holds every request to.
 The session check is a no-op only for a credential that proves no session
 — a browser cookie, a personal agent token, a Kubernetes service-account token and the shared token; every broker-issued token proves its session, and the session check holds it to that session's own rows.
 That is the rule and not a transitional measure: every caller that exists today writes exactly what it wrote before.
@@ -3680,7 +3691,8 @@ while a deployment rolls, the old build's connections are still open and still h
 
 ### Giving a project to another owner
 
-Every project has one owner, the full member who changes its access list and whether it is public or private (`projects.owner`).
+Every project has one owner, who can change its access list, transfer ownership, or set visibility to `public` (`projects.owner`).
+The HTTP API refuses a change to `private` until the private-project switch ships.
 An operator gives any project to another full member with the database credential alone, with no server running if need be:
 
 ```sh
@@ -3690,7 +3702,7 @@ envoy-dispatch project-owner <KEY> <email>
 It reads `DATABASE_URL`, as every other subcommand does, and makes the change in one transaction that appends `project.access_changed` with change `owner`, written by the actor `{"kind": "system", "id": "envoy-dispatch project-owner"}` (`access.SetOwner`).
 Who owned the project before, and whether that person is still a member, makes no difference.
 It exits 0 once the change commits;
-2 for a key no project holds, for an email that is not a full member's (a restricted member, or a login nobody has signed in with), and for arguments that are not exactly a key and an email, writing nothing;
+2 for a key no project holds, for an email that is not a signed-in full member's, and for arguments that are not exactly a key and an email, writing nothing;
 and 1 when the database cannot be opened or written.
 No write clears an owner: an update that would is refused with `check_violation` (`23514`, the trigger `projects_owner_kept`), and so is an owner that is empty or not lowercase (the column's check).
 Giving a project to the person who owns it already writes nothing, and the command says so.
@@ -3709,6 +3721,25 @@ where not exists (select 1 from people where email = p.default_assignee);
 Should a project still have no owner at boot, the boot refuses to serve while any project has none, naming each one by its key, and both repairs, and no person's email, since it writes the refusal to its log (`store.EnsureProjectOwners`, run at boot, before the server serves):
 set `DISPATCH_PROJECT_OWNER_FALLBACK` to the lowercase email of a full member who has signed in, and the next boot makes that person the owner of every such project, each grant recorded as the command's is (`project.access_changed`, written by the actor `{"kind": "system", "id": "DISPATCH_PROJECT_OWNER_FALLBACK"}`);
 or give each one an owner with the command above.
+
+### Registering a member or changing their kind
+
+An operator can set a member's kind with the database credential alone, even when no server is running:
+
+```sh
+envoy-dispatch member-kind <email> <full|limited>
+```
+
+The command uses `DATABASE_URL` and the same transaction as `PUT /api/v1/members/{email}`.
+It exits 0 after a successful change or if the member already has that kind, 2 for invalid arguments, and 1 on a database or write failure.
+An email that has never signed in can be pre-registered as either kind.
+Migration `20261128210545_people_pre_registration` lets that `people` row keep `signed_in_at` null until the first sign-in records the time without replacing the member kind.
+Pre-registration neither grants a sign-in nor puts the person in the assignee picker.
+The admin member list includes pre-registered rows and answers `signed_in: false` for them.
+
+A full member can see public projects.
+A limited member can see only projects they own or whose access list names them directly or through a group.
+For either kind, a personal or broker token also needs each private project on its own list.
 
 ### Pre-deploy census
 
@@ -5236,6 +5267,15 @@ The dashboard's pages (`index.html` and the shell served for a browser route) ca
 In this list, header identity means only the test/local harness mode described above.
 Production Dispatch uses cookie identity through the sign-in pool.
 
+The access and member routes below use the same authentication, scope, limited-token, `as_of`, input and database checks as other routes.
+Their entries name the refusals specific to each operation.
+The OAuth scope check answers `403 OAUTH_SCOPE_REQUIRED` if the credential lacks a required scope.
+Handlers that act for the caller's person can also answer `403 ACTOR_SESSION_MISMATCH` if `?session=` contradicts the credential's proven session.
+The project write check can answer `403 PROJECT_SCOPE` before a handler, and the deployment write check can answer `403 PROJECT_SCOPE_DEPLOYMENT`.
+The access and member GET routes answer the present only, so the `as_of` check can answer `400 AS_OF_NOT_SERVED` or `403 AS_OF_TOKEN_NOT_SERVED`.
+The writes that take JSON can answer `415 JSON_CONTENT_TYPE` or `413 REQUEST_TOO_LARGE`.
+Malformed JSON is `400 INVALID_JSON`, except on the member PUT, which answers `400 MEMBER_INPUT` for body decoding errors with status 400.
+
 Each item below names a path with its method and identity, then its purpose.
 
 - `/api/v1` (GET; none)
@@ -5622,6 +5662,81 @@ Each item below names a path with its method and identity, then its purpose.
   It also rejects a key that is not a project key, an empty name, a name holding a control character or a bidi embedding, override or isolate (U+202A-U+202E, U+2066-U+2069), and a name with no visible character (a letter, number, punctuation or symbol other than the blank fillers U+115F, U+1160, U+3164, U+FFA0 and U+2800, or a code point Go's Unicode tables leave unassigned, such as an emoji newer than them, other than a noncharacter (U+FDD0-U+FDEF and each code point ending in FFFE or FFFF) or a reserved default-ignorable (U+2065, U+FFF0-U+FFF8, U+E0000-U+E0FFF);
   combining marks, format characters, private-use characters and whitespace don't count) with `400 INVALID_PROJECT`, a name over 80 characters (`contracts.ProjectNameMax`, UTF-16 units after the trim) with `400 CAP_EXCEEDED`, and a duplicate key with `409 PROJECT_EXISTS`.
 
+- `/api/v1/projects/{key}/access` (GET, PATCH; cookie, trusted header, or bearer; GET needs `person`, PATCH `person` and `approve`)
+
+  GET returns the owner, visibility, listed people and groups, the project's Slack channel list and its last change time, and which listed people have not signed in.
+  PATCH as the owner accepts `{owner?, visibility?}` and returns the updated access record.
+  Both changes in one request commit together.
+  The new owner must be a full member who has signed in (`400 OWNER_NOT_ALLOWED`).
+  No change named or an invalid visibility is `400 PROJECT_ACCESS_INPUT`.
+  `visibility: "private"` is `409 PRIVATE_PROJECTS_OFF` until the private-project switch ships.
+  A project the caller cannot see or that does not exist is `404 PROJECT_NOT_FOUND` in the handler, and a visible project the caller does not own is `403 PROJECT_OWNER_REQUIRED` on PATCH.
+
+- `/api/v1/projects/{key}/access/people/{email}` (PUT, DELETE; cookie, trusted header, or bearer; needs `person` and `approve`)
+
+  As the project owner, add or remove an email and return the updated access record.
+  The person need not have signed in before the owner adds them.
+  An invalid email is `400 PROJECT_ACCESS_INPUT`, and adding a new entry past 500 people and groups combined is `409 ACCESS_LIST_FULL`.
+  A direct removal that needs to record machine-login revocation can be refused with `409 MACHINE_LOGIN_APPROVAL_IN_FLIGHT`.
+  A hidden or missing project is `404 PROJECT_NOT_FOUND` in the handler, and a visible project the caller does not own is `403 PROJECT_OWNER_REQUIRED`.
+
+- `/api/v1/projects/{key}/access/groups/{name}` (PUT, DELETE; cookie, trusted header, or bearer; needs `person` and `approve`)
+
+  As the project owner, add an existing group or remove a group from the list, and return the updated access record.
+  A member of a listed group can see the project, including a limited member.
+  An invalid name is `400 PROJECT_ACCESS_INPUT`, a group that does not exist on PUT is `404 GROUP_NOT_FOUND`, and adding a new entry past 500 people and groups combined is `409 ACCESS_LIST_FULL`.
+  A hidden or missing project is `404 PROJECT_NOT_FOUND` in the handler, and a visible project the caller does not own is `403 PROJECT_OWNER_REQUIRED`.
+
+- `/api/v1/projects/{key}/access/tokens` (GET; cookie, trusted header, or bearer; needs `person`)
+
+  As the project owner, list live personal tokens that explicitly list the project, newest first, including read-only tokens.
+  Each row gives the person, name, prefix, scopes, visible project keys and timestamps, never the plaintext token.
+  A hidden or missing project is `404 PROJECT_NOT_FOUND`, and a visible project the caller does not own is `403 PROJECT_OWNER_REQUIRED`.
+
+- `/api/v1/projects/{key}/access/tokens/{id}` (DELETE; cookie, trusted header, or bearer; needs `person` and `approve`)
+
+  As the project owner, revoke the entire live personal token, not just its access to this project, and return `204`.
+  A hidden or missing project is `404 PROJECT_NOT_FOUND` in the handler, and a visible project the caller does not own is `403 PROJECT_OWNER_REQUIRED`.
+  An invalid token id is `400 TOKEN_ID_INPUT`.
+  A token that is missing, already revoked, or does not list this project is `404 NOT_FOUND`.
+
+- `/api/v1/access-groups` (GET; cookie, trusted header, or bearer; needs `person`)
+
+  List access groups in name order, with their owners, member emails and which members have not signed in.
+  The response is `{groups, next?}`.
+  `limit` is 1–100 (default 100) and `after` takes the previous page's `next` group name.
+  An invalid or repeated `limit` or `after` is `400 INVALID_QUERY`.
+  A limited member receives `403 FULL_MEMBER_REQUIRED`.
+
+- `/api/v1/access-groups/{name}` (PUT, DELETE; cookie, trusted header, or bearer; needs `person` and `approve`)
+
+  PUT creates a group the caller owns or replaces all members of a group they own, returning the group.
+  Send `{members, owner?}` and use `[]` for an empty group.
+  Set `owner` on an existing group to transfer it to a full member who has signed in.
+  DELETE returns `204` and also removes the group from every project access list that names it.
+  A name is 1–63 lowercase letters, digits, dots, underscores or hyphens, starting with a letter or digit.
+  An invalid name or member email, omitted or null `members`, or an attempt to create a group for another owner is `400 PROJECT_ACCESS_INPUT`.
+  An ineligible owner is `400 OWNER_NOT_ALLOWED`, more than 1,000 distinct member emails is `409 GROUP_FULL`, and more than 100 groups for one owner is `400 CAP_EXCEEDED`.
+  A group owned by someone else is `403 GROUP_OWNER_REQUIRED`, and DELETE of a missing group is `404 GROUP_NOT_FOUND`.
+
+- `/api/v1/access/projects/{key}` (GET; verified bearer service account listed in `DISPATCH_ACCESS_ACCOUNTS`; no OAuth scopes)
+
+  Answer whether the person named by `?person=` can see this project, plus its owner, visibility and Slack channels.
+  The response gives `member_kind` as `full`, `restricted` or `none`.
+  A login with no member row is reported as `none` and evaluated as full.
+  With no person specified, `visible` is true only for a public project.
+  A project the person cannot see still returns `200` with `visible: false`.
+  A missing project is `404 PROJECT_NOT_FOUND`.
+  An authenticated caller that is not an allowed service account is refused with `403 ACCESS_ACCOUNT_REQUIRED`.
+
+- `/api/v1/access/person` (GET; verified bearer service account listed in `DISPATCH_ACCESS_ACCOUNTS`; no OAuth scopes)
+
+  Answer `{person, member_kind, as_of, held}` for the login named by `?person=`.
+  The query must name a nonblank person (`400 INVALID_QUERY`).
+  `member_kind` is `full`, `restricted` or `none`, and `as_of` is the database time of the read.
+  This route always answers `held: false` and does not return a project list.
+  An authenticated caller that is not an allowed service account is refused with `403 ACCESS_ACCOUNT_REQUIRED`.
+
 - `/api/v1/projects/{key}/proven-sessions` (PUT, DELETE; cookie, trusted header, or bearer; DELETE needs the `person` scope)
 
   Turn the project's proven-sessions setting (`projects.proven_sessions`) on with `PUT` or off with `DELETE`; a new project has it off.
@@ -5743,33 +5858,70 @@ Each item below names a path with its method and identity, then its purpose.
 
 - `/api/v1/me/agent-tokens` (GET, POST; cookie, trusted header, or bearer; GET needs the `person` scope, POST `person` and `approve`)
 
-  List personal-token metadata, the tokens that write and the read-only ones together, each row with the `scopes` its token holds, or mint a personal agent token `{name, scopes?}`.
+  GET lists metadata for the caller's personal tokens, newest first, including revoked and read-only tokens, with their scopes and visible project keys.
+  The owner's browser also receives `projects_hidden: true` if the response omits any project keys.
+  POST mints a personal token from `{name, scopes?, projects?}` and returns its plaintext only once.
+  A missing or blank name is `400 AGENT_TOKEN_INPUT`.
+  The `projects` list defaults to `[]`.
+  Dispatch sorts and deduplicates the list and refuses more than 16 distinct keys or any key the minting credential cannot see (`400 TOKEN_PROJECTS_INPUT`).
+  The same rule applies to read-only tokens.
+  The list limits private-project access, not access to public projects the token's person can see.
   `scopes` defaults to every scope the caller's own credential holds except `p0`, so a token holds `p0` only where its maker names it, and may hold `p0` alone.
   A scope this deployment does not know, `approve` without `person`, or `read` beside `approve` or `p0` is `400 TOKEN_SCOPES_INPUT`, and a scope the caller does not hold itself, `p0` among them, is `403 OAUTH_SCOPE_REQUIRED`.
   A set that holds `read`, alone or beside `person`, makes a read-only token: Dispatch serves it on the reads of its read class alone, and keeps it in a table of its own, `agent_read_tokens`, which a build before it never reads, so such a build answers the token `401`.
   Settings → Agent tokens offers `read` as "Read only", and offers `p0` as "Set P0" once `GET /api/v1/whoami` names `p0`.
+  Dispatch stores only personal tokens in these token tables.
+  The broker checks a person's requested projects against the project access answer before minting.
+  Its tokens live 15 minutes by default.
+  Removing the person's access stops the broker from minting new tokens for that project once it sees the change.
+  Dispatch checks the person's current access when the token is used.
+  For a broker token acting for no person, its project selection comes from the broker's exchange settings, not a person's access answer.
+  A personless entry in `BROKER_EXCHANGE_ACCOUNTS` names no project, while a job entry in `BROKER_EXCHANGE_JOB_ACCOUNTS` can supply one.
+  See [`AccountEntry` in `internal/cipher/exchange/exchange.go`](../../internal/cipher/exchange/exchange.go).
 
 - `/api/v1/me/agent-tokens/{id}` (PATCH, DELETE; cookie, trusted header, or bearer; needs the `person` and `approve` scopes)
 
-  PATCH sets the token's scopes `{scopes}` — the whole set it is to hold, refused as the mint's are — and answers the token.
-  A credential without `p0` that names `p0` in the set is refused `403 OAUTH_SCOPE_REQUIRED` naming `p0`, also for a token that holds `p0` already, since the set sent is the whole set.
-  DELETE revokes the token, a token that writes or a read-only one.
-  No token changes to or from `read`: a set that holds `read`, and any change to a read-only token, is `400 TOKEN_SCOPES_INPUT`, since a person makes a new token for that.
-  Another person's token, or none, is `404 NOT_FOUND`.
+  PATCH replaces the scopes, the project list, or both (`{scopes?, projects?}`), with the mint's scope and list refusals.
+  An omitted field stays the same, and `projects: []` clears the project list.
+  If both fields are absent, the response is `400 TOKEN_SCOPES_INPUT`.
+  A read-only token can change its projects but not its scopes, and a token that writes cannot add `read` (`400 TOKEN_SCOPES_INPUT`).
+  A token caller cannot edit a token if the resulting project list still contains a project the caller cannot see (`400 TOKEN_PROJECTS_INPUT`).
+  A browser can edit its own token's scopes without naming hidden projects, and the response omits those keys and sets `projects_hidden: true`.
+  DELETE revokes the token, a token that writes or a read-only one, and a repeat on the caller's already revoked token still returns `204`.
+  An invalid token id is `400 TOKEN_ID_INPUT`.
+  Another person's token, or one that does not exist, is `404 NOT_FOUND`.
+
+- `/api/v1/members` (GET; cookie, trusted header, or bearer; needs `person` and `approve`)
+
+  As an administrator, list members in email order as `{members: [{email, member_kind, signed_in}], next?}`.
+  The list includes pre-registered people.
+  `limit` is 1–100 (default 100), and `after` takes the previous page's `next` value.
+  The cursor can also be an email or an existing legacy login.
+  Invalid or repeated pagination parameters are `400 INVALID_QUERY`.
+  A caller whose person is not listed in `DISPATCH_ADMINS` receives `403 ADMIN_REQUIRED`.
+
+- `/api/v1/members/{email}` (PUT; cookie, trusted header, or bearer; needs `person` and `approve`)
+
+  As an administrator, set `{member_kind: "full"}` or `{member_kind: "limited"}` and return the member record.
+  Dispatch registers an unknown email without signing that person in.
+  An invalid email, kind or malformed JSON body is `400 MEMBER_INPUT`.
+  A caller whose person is not listed in `DISPATCH_ADMINS` receives `403 ADMIN_REQUIRED`.
 
 - `/api/v1/users` (GET; cookie, trusted header, or bearer; needs the `person` scope)
 
   Everyone who has signed in, as `{users: [{login}]}` sorted by email — the assignee picker's options.
+  The list excludes people who are only pre-registered.
 
 - `/api/v1/whoami` (GET; cookie, trusted header, bearer, or a broker-issued DPoP token)
 
-  Who the server takes the caller for: `{kind: "user", login, scopes}` for a person (`login` their lowercase email), `{kind: "agent", owner, service, session, project, project_scope, scopes, cut, sign_in_required}` for every other credential (`owner` is a personal token's owner or a broker-issued token's person, by lowercase email, null for the shared token and for a broker-issued token that names a service;
+  Who the server takes the caller for: `{kind: "user", login, scopes, admin, member_kind}` for a person (`login` is their lowercase email), or `{kind: "agent", owner, service, session, project, project_scope, scopes, cut, sign_in_required}` for every other credential (`owner` is a personal token's owner or a broker-issued token's person, by lowercase email, null for the shared token and for a broker-issued token that names a service;
   `service` is a verified service-account token's Kubernetes subject, or the service a broker-issued token naming no person names: the fleet of a machine nobody has signed in on, a read entry's service, the Kubernetes account an exchange entry lists (an exchange entry's account token), or a job's identity as its job entry lists it (a pod's `system:serviceaccount:<namespace>:<name>`, a workflow's `<repository>/<workflow path>@<ref>`, or a Google account's address), null for every other credential;
   `session` is the session the credential itself proved, which only a broker-issued token does, null otherwise;
   `project` is the project key that credential's token names, null where it names none: a job's token whose entry names one project answers that project, and a job's token whose entry names `public`, which names no one project, answers null;
   `project_scope` is a broker-issued token's project scope (`model.Credential.ProjectScope`), left out for every other credential: `named` for a token an operator's or a job's entry mapped to its project, and for an exchange entry's account token, `public` for a job's token, `person` for a person's own token and for a machine's, and `none` for a read entry's token, while a token narrowed to reading answers the word it narrows;
   `cut` is the past time a read-only credential reads at, an RFC 3339 time in UTC, null for a credential with no cut;
   `sign_in_required` is true where Dispatch refuses every write of the credential `403 SIGN_IN_REQUIRED` until a person signs in on its machine, which is a machine's broker-issued token, and false for every other credential, a job's token and an exchange entry's account token and every read-only credential among them; it is the decision the sign-in check makes, and an older Dispatch omits it).
+  Only the `user` response has `admin`, which reports whether the person is in `DISPATCH_ADMINS`, and `member_kind`, which is `full` or `limited`.
   A token that names a project also writes other projects' objects, as a credential that names none does, except in a private project it does not name.
   `scopes` is the OAuth scopes the credential holds, `[]` for one that holds none, with `read` after them for a read-only credential, and every caller is answered it.
   A person at a browser is answered `["person", "approve", "p0"]`, a personal token the set its row names, a broker-issued token acting for its person `["person"]`, a Dispatch sign-in's token the scopes its person approved, sorted (`["p0", "person"]`, `["person"]`, `["p0"]` or `[]`), and the shared token, a service-account token and every other broker-issued token `[]`.
@@ -7437,6 +7589,31 @@ Each item below names a status and code, then its meaning.
 - `400 INVALID_SESSION_ID`
 
   An agent artifact route's `session_id` is empty or holds `/`, `?`, `#`, whitespace, a control character or a character that ends a reference in text, so no reference could name what it owns; nothing is written.
+
+- `400 PROJECT_ACCESS_INPUT`, `400 OWNER_NOT_ALLOWED`, `400 MEMBER_INPUT`, `400 INVALID_QUERY`
+
+  The access write is missing a required field or has an invalid value, the proposed owner is not a signed-in full member, the member write has invalid input, or an access or member read has invalid query parameters, respectively.
+
+- `400 AGENT_TOKEN_INPUT`, `400 TOKEN_ID_INPUT`, `400 TOKEN_SCOPES_INPUT`, `400 TOKEN_PROJECTS_INPUT`
+
+  The name is blank, the token id is invalid, the requested scope set or scope change is invalid, or the requested project list exceeds its cap or names a project the caller cannot see, respectively.
+  `TOKEN_PROJECTS_INPUT` also refuses a token caller's edit that leaves any project it cannot see on the edited token.
+
+- `400 CAP_EXCEEDED`, `409 ACCESS_LIST_FULL`, `409 GROUP_FULL`
+
+  The owner would have more than 100 groups, the project would list more than 500 entries, or the group would have more than 1,000 distinct members, respectively.
+
+- `403 PROJECT_OWNER_REQUIRED`, `403 GROUP_OWNER_REQUIRED`, `403 FULL_MEMBER_REQUIRED`, `403 ADMIN_REQUIRED`, `403 ACCESS_ACCOUNT_REQUIRED`
+
+  The caller does not own the visible project, does not own the group, is a limited member listing groups, is not a configured administrator, or does not present a verified token for a configured access service account, respectively.
+
+- `404 PROJECT_NOT_FOUND`, `404 GROUP_NOT_FOUND`, `404 NOT_FOUND`
+
+  The project is not visible or does not exist, the group does not exist where required, or the token does not match the route's ownership and live-token rules, respectively.
+
+- `409 PRIVATE_PROJECTS_OFF`, `409 MACHINE_LOGIN_APPROVAL_IN_FLIGHT`
+
+  The project write requests private visibility before that switch ships, or an access removal cannot record a machine-login revocation while another transaction holds the person's approval lock.
 
 - `409 ID_AMBIGUOUS`
 

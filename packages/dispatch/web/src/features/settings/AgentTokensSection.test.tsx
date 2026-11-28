@@ -46,6 +46,7 @@ const token: AgentToken = {
   last_used_at: null,
   name: "architect",
   prefix: "AbCdEf12",
+  projects: [],
   revoked_at: null,
   scopes: ["person", "approve"],
 };

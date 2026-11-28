@@ -63,8 +63,10 @@ const shellHandlers: RequestHandler[] = [
   // read - answers this route itself.
   http.get("/api/v1/whoami", () =>
     Response.json({
+      admin: false,
       kind: "user",
       login: "alice",
+      member_kind: "full",
       scopes: ["person", "approve", "p0"],
     } satisfies WhoamiUser)
   ),
