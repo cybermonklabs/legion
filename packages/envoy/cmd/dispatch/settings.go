@@ -116,6 +116,8 @@ var settings = []setting{
 		Description: "The lowercase email of a full member who has signed in, whom the boot makes the owner of every project with no owner: a project whose default assignee had never signed in when migration `20261116015736_project_access` gave each project its default assignee as owner. Unset, or naming nobody who is a full member, the boot refuses to start naming each such project and both repairs, this setting and `envoy-dispatch project-owner <KEY> <email>`. A value that is not a lowercase email refuses startup."},
 	{Name: "DISPATCH_ADMINS", Required: "no",
 		Description: "Comma-separated lowercase email addresses that may list and change deployment membership with the person and approve scopes. Unset, the member routes admit no caller. A list with an invalid address refuses startup."},
+	{Name: "DISPATCH_ACCESS_ACCOUNTS", Required: "no",
+		Description: "Comma-separated verified service-account subjects allowed to read the project and person access answers. Unset, the access-answer routes admit no caller."},
 	{Name: "DISPATCH_NEW_ISSUE_LABEL", Default: "the issue carries no label", Required: "no",
 		Description: "Label an issue carries that the search bar files from the words a person typed, when those words match nothing the bar found; it is added to that issue alone."},
 	{Name: "DISPATCH_NEW_ISSUE_SESSION", Default: "the issue is made and no conversation is started on it", Required: "no",

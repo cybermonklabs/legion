@@ -1157,6 +1157,33 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 				}
 			}
 		},
+		"DISPATCH_ACCESS_ACCOUNTS": func(t *testing.T) {
+			want := []string{"system:serviceaccount:example:broker", "system:serviceaccount:example:listener"}
+			issuer := oidctest.New(t)
+			signing := issuer.PublishKey(t, "service-token-key")
+			database := storetest.Open(t)
+			for _, configured := range []bool{true, false} {
+				values := map[string]string{
+					"DISPATCH_OIDC_ISSUER": issuer.URL(), "DISPATCH_OIDC_AUDIENCE": "dispatch",
+				}
+				status := http.StatusForbidden
+				if configured {
+					values["DISPATCH_ACCESS_ACCOUNTS"] = " " + strings.Join(want, ", ") + " "
+					status = http.StatusOK
+				}
+				boot := resolveWith(t, values)
+				handler := routerFor(t, boot, routes.AppContextOptions{Store: database, OIDC: serviceTokenVerifier(boot)})
+				for _, subject := range want {
+					req := httptest.NewRequest(http.MethodGet, "/api/v1/access/person?person=someone@example.com", nil)
+					req.Header.Set("Authorization", "Bearer "+issuer.Mint(t, signing, issuer.Claims(subject, "dispatch")))
+					response := httptest.NewRecorder()
+					handler.ServeHTTP(response, req)
+					if response.Code != status {
+						t.Errorf("configured=%t, %s: status=%d body=%s, want %d", configured, subject, response.Code, response.Body, status)
+					}
+				}
+			}
+		},
 		"DISPATCH_PROJECT_OWNER_FALLBACK": func(t *testing.T) {
 			if boot := resolveWith(t, map[string]string{"DISPATCH_PROJECT_OWNER_FALLBACK": " operator@example.com "}); boot.ProjectOwnerFallback != "operator@example.com" {
 				t.Errorf("ProjectOwnerFallback = %q", boot.ProjectOwnerFallback)

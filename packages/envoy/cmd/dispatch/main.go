@@ -99,6 +99,8 @@ type bootConfig struct {
 	ProjectOwnerFallback string
 	// Admins are the canonical email addresses named by DISPATCH_ADMINS.
 	Admins []string
+	// AccessAccounts are the service-account subjects named by DISPATCH_ACCESS_ACCOUNTS.
+	AccessAccounts []string
 	// ParentStatusRule is DISPATCH_PARENT_STATUS_RULE=on: main runs R25's one-time fix at boot
 	// (api.RunParentStatusFixAtBoot), and the server it builds refuses a write that leaves a
 	// parent's status out of line with its children's. Unset or off is false.
@@ -1770,6 +1772,11 @@ func resolveBootConfig(env settingValues) (bootConfig, error) {
 			boot.Admins = append(boot.Admins, email)
 		}
 	}
+	for entry := range strings.SplitSeq(env.get("DISPATCH_ACCESS_ACCOUNTS"), ",") {
+		if subject := strings.TrimSpace(entry); subject != "" {
+			boot.AccessAccounts = append(boot.AccessAccounts, subject)
+		}
+	}
 	if boot.EnvoyAccountTokenFile != "" && boot.EnvoyGoogleAudience != "" {
 		return bootConfig{}, errors.New("ENVOY_ACCOUNT_TOKEN_FILE and ENVOY_ACCOUNT_GOOGLE_AUDIENCE each name Dispatch's identity at the Envoy listener; set one of them")
 	}
@@ -2340,6 +2347,7 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.SignInRule = signInRule(boot)
 	built.AgentTokens = boot.AgentTokens
 	built.Admins = boot.Admins
+	built.AccessAccounts = boot.AccessAccounts
 	built.NewIssueLabel = boot.NewIssueLabel
 	built.NewIssueSession = boot.NewIssueSession
 	built.InsecureCookie = boot.InsecureCookie

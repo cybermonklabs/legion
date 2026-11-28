@@ -97,6 +97,12 @@ var readRowDrives = map[string]rowDrive{
 	"GET /api/v1/members": {target: "/api/v1/members", status: http.StatusForbidden,
 		fromMemory: "the credential pairs do not hold approve, so the scope gate refuses before the handler reads members"},
 	"GET /api/v1/projects/{key}/access": {target: "/api/v1/projects/$project/access", statement: statementOf(`\bfrom\s+project_access\s+where\s+project_key\s*=\s*p\.key\b`)},
+	"GET /api/v1/projects/{key}/access/tokens": {target: "/api/v1/projects/$project/access/tokens",
+		status: http.StatusForbidden, statement: statementOf(`\bselect\s+owner\s+from\s+projects\s+where\s+key\s*=\s*\$1\b`)},
+	"GET /api/v1/access/projects/{key}": {target: "/api/v1/access/projects/$project?person=$person", status: http.StatusForbidden,
+		fromMemory: "none of the credential pairs is a verified service account. TestAccessAnswerForServiceIdentities drives the authorized read"},
+	"GET /api/v1/access/person": {target: "/api/v1/access/person?person=$person", status: http.StatusForbidden,
+		fromMemory: "none of the credential pairs is a verified service account. TestAccessAnswerForServiceIdentities drives the authorized read"},
 	"GET /api/v1/projects/{key}/artifacts": {target: "/api/v1/projects/$project/artifacts",
 		statement: statementOf(`\bfrom\s+artifacts\s+where\s+project_key\s*=\s*\$1\s+and\s+not\s+is_primary\b`)},
 	"GET /api/v1/projects/{key}/related": {

@@ -117,6 +117,8 @@ type AppContextOptions struct {
 	AgentTokens *auth.SharedAgentTokens
 	// Admins are the administrator emails from DISPATCH_ADMINS. See api.Deps.
 	Admins []string
+	// AccessAccounts are the service-account subjects from DISPATCH_ACCESS_ACCOUNTS. See api.Deps.
+	AccessAccounts []string
 	// NewIssueLabel and NewIssueSession configure the issue the search bar files from a person's
 	// typed words (cmd/dispatch: DISPATCH_NEW_ISSUE_LABEL, DISPATCH_NEW_ISSUE_SESSION); empty
 	// where the deployment configured neither. See api.DepsInput.
@@ -251,6 +253,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		Identity:               opts.Identity,
 		AgentTokens:            opts.AgentTokens,
 		Admins:                 opts.Admins,
+		AccessAccounts:         opts.AccessAccounts,
 		NewIssueLabel:          opts.NewIssueLabel,
 		NewIssueSession:        opts.NewIssueSession,
 		SpecForm:               opts.SpecForm,

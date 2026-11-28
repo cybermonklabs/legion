@@ -10,7 +10,7 @@ var _ = declareRoute(routeDecl{
 	Method:      http.MethodPost,
 	Pattern:     "/api/v1/me/agent-tokens",
 	Auth:        authAny,
-	Description: "Mint a personal agent token {name, scopes?}: scopes is the set the new token holds, defaulting to every scope the caller's own credential holds but p0, which a token holds only where the body names it. A set holding read mints a read-only token, which Dispatch answers on the GET routes it classes as reads and refuses every other route, 403 READ_ONLY_TOKEN: read alone, or read beside person. A scope this deployment does not know, approve without person, or read beside approve or p0, is 400 TOKEN_SCOPES_INPUT; a scope the caller does not hold itself, p0 among them, is 403 OAUTH_SCOPE_REQUIRED, and read needs none. The answer is the one time the token's plaintext is shown.",
+	Description: "Mint a personal agent token {name, scopes?, projects?}. It lists no projects by default. A list with more than 16 distinct project keys or a key the caller cannot see is 400 TOKEN_PROJECTS_INPUT. Scopes default to the caller's scopes without p0. A set holding read mints a read-only token. Unknown scopes, approve without person, and read with approve or p0 are 400 TOKEN_SCOPES_INPUT. A scope other than read that the caller lacks is 403 OAUTH_SCOPE_REQUIRED. Only this response shows the plaintext token.",
 	Handler:     (*server).createAgentToken,
 	WriteClass:  scopeSession,
 	OAuthScopes: routeScopeSet{model.ScopePerson, model.ScopeApprove},

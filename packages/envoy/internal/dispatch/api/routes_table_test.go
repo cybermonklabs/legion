@@ -505,7 +505,7 @@ func authRefusal(response *httptest.ResponseRecorder) (bool, string) {
 		}
 		_ = json.Unmarshal(response.Body.Bytes(), &body)
 		switch body.Code {
-		case codeScopeRequired, "REPLY_FORBIDDEN", "ACCEPT_FORBIDDEN", "HANDOFF_FORBIDDEN":
+		case codeScopeRequired, codeAccessAccountRequired, "REPLY_FORBIDDEN", "ACCEPT_FORBIDDEN", "HANDOFF_FORBIDDEN":
 			return true, "403 " + body.Code
 		}
 	}
@@ -561,7 +561,11 @@ func personalTokenOwnedBy(t *testing.T, database *store.Store, owner string, sco
 // probe meets the check a priority of 0 makes.
 func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 	t.Parallel()
-	handler, database, _ := newTestServer(t, testServerOptions{admins: []string{"alice"}})
+	issuer := newServiceTokenIssuer(t)
+	handler, database, _ := newTestServer(t, testServerOptions{
+		admins: []string{"alice"}, oidc: issuer.verifier(t), accessAccounts: []string{serviceTokenSubject},
+	})
+	service := issuer.mint(t, serviceTokenAudience)
 	personal := personalTokenHolding(t, database, model.ScopePerson, model.ScopeApprove)
 	personOnly := personalTokenHolding(t, database, model.ScopePerson)
 	withP0 := personalTokenHolding(t, database, model.ScopePerson, model.ScopeApprove, model.ScopeP0)
@@ -571,6 +575,11 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 	probe := func(t *testing.T, route apiRoute, credential string) *httptest.ResponseRecorder {
 		t.Helper()
 		request := httptest.NewRequest(route.Method, routeProbePath(route.Pattern), bytes.NewReader([]byte(routeProbeBody(route))))
+		if accessAnswerPattern(route.Pattern) {
+			query := request.URL.Query()
+			query.Set("person", "alice")
+			request.URL.RawQuery = query.Encode()
+		}
 		request.Header.Set("Content-Type", "application/json")
 		switch credential {
 		case "cookie":
@@ -637,10 +646,21 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 			case authBearer:
 				expectRefused(t, route, "anonymous")
 				expectRefused(t, route, "cookie")
-				expectAdmitted(t, route, "bearer")
+				if accessAnswerPattern(route.Pattern) {
+					expectRefused(t, route, "bearer")
+					expectRefused(t, route, personal)
+					expectAdmitted(t, route, service)
+				} else {
+					expectAdmitted(t, route, "bearer")
+				}
 			}
 		})
 	}
+}
+
+// accessAnswerPattern identifies the bearer rows that require an allowlisted service identity.
+func accessAnswerPattern(pattern string) bool {
+	return pattern == "/api/v1/access/person" || pattern == "/api/v1/access/projects/{key}"
 }
 
 // Every route Dispatch refused a bearer token on before INFRA-1017 names the `person` scope now,
@@ -750,6 +770,8 @@ func TestEveryRouteThatWasABrowsersAloneNamesThePersonScope(t *testing.T) {
 		"DELETE /api/v1/projects/{key}/access/people/{email}",
 		"PUT /api/v1/projects/{key}/access/groups/{name}",
 		"DELETE /api/v1/projects/{key}/access/groups/{name}",
+		"GET /api/v1/projects/{key}/access/tokens",
+		"DELETE /api/v1/projects/{key}/access/tokens/{id}",
 		"GET /api/v1/access-groups",
 		"PUT /api/v1/access-groups/{name}",
 		"DELETE /api/v1/access-groups/{name}",

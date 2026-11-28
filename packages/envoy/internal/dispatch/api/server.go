@@ -107,6 +107,8 @@ type Deps struct {
 	AgentTokens *auth.SharedAgentTokens
 	// Admins are the canonical emails of people who may read and change deployment membership.
 	Admins []string
+	// AccessAccounts are the verified service-account subjects allowed to read access answers.
+	AccessAccounts []string
 	// NewIssueLabel and NewIssueSession configure the issue the dashboard's search bar files
 	// from the words a person typed when those words match nothing it found
 	// (GET /api/v1/settings/new-issue; cmd/dispatch: DISPATCH_NEW_ISSUE_LABEL,
@@ -292,6 +294,8 @@ type DepsInput struct {
 	AgentTokens *auth.SharedAgentTokens
 	// Admins is the administrator list from DISPATCH_ADMINS. See Deps.
 	Admins []string
+	// AccessAccounts is the service-account list from DISPATCH_ACCESS_ACCOUNTS. See Deps.
+	AccessAccounts []string
 	// NewIssueLabel and NewIssueSession are the two new-issue settings; see Deps. A label longer
 	// than one an issue may carry, or a session id that is no session id, refuses startup.
 	NewIssueLabel   string
@@ -467,6 +471,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		Identity:               input.Identity,
 		AgentTokens:            input.AgentTokens,
 		Admins:                 input.Admins,
+		AccessAccounts:         input.AccessAccounts,
 		NewIssueLabel:          newIssue.Label,
 		NewIssueSession:        newIssue.Session,
 		SpecForm:               *specForm,
