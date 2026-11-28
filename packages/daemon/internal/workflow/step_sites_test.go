@@ -3,6 +3,7 @@ package workflow
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -597,22 +598,22 @@ func TestAcceptingAndAMergeGitHubMadeGetAStart(t *testing.T) {
 	})
 }
 
-// The acceptance of a child is the work of the architect that owns the child when the step starts
-// (record.OwnerWalk.Architect): the child's own architect while its claim holds its role, or while
-// a start of it the outbox will act on is queued (the move into accepting starts a failed one
-// again, reviveArchitect), and the tree's architect otherwise. The record of step 5 names that
-// architect's token at the start the review's approval writes and at the end the sign-off writes,
+// The acceptance of a child is its own architect's, the owner of its acceptance by rule
+// (record.OwnerClaim), whatever architect runs now: the record of step 5 names the child's own
+// architect at the start the review's approval writes and at the end the root's sign-off writes,
 // and the end names the session and the model the daemon reads of that token (the start names
 // neither: startStep); so does the end of a run of accepting the release before started, which no
-// start counted. Each architect answers with a session and a model of its own, so a record that
-// named the other one would carry the other's.
+// start counted. The one owner-step of the start is queued on the child's key, which the daemon's
+// executor sends to the child's own architect alone (noticeArchitect) and holds for that claim,
+// with the run it tells and the task of the acceptance. The root's architect keeps its two acts on
+// the child in accepting: its sign_off is taken, and so is its request_backward_move. This holds
+// for each state of the child's own claim: it holds its role, it failed, it has no claim, and the
+// operator suspended it, where the record named the tree's architect before.
 //
-// A failed child architect is the tree's at a run the release before started: nothing starts it
-// again before the sign-off, and the start the sign-off's own move into the retro queues is the
-// retro's, not the acceptance's. The controls are a child architect with no claim, and one the
-// operator suspended, which no start wakes before the operator's resume: neither holds its role,
-// and the tree's architect owns the child.
-func TestAChildsAcceptanceIsItsOwningArchitects(t *testing.T) {
+// The control: Engine.acceptingAgent as the release before had it walks up to the tree's
+// architect while the child's own claim holds no role, and the record then names the root's
+// architect in the last three cases.
+func TestTheOwnersAcceptanceIsNeverDoneByAnArchitectAbove(t *testing.T) {
 	t.Parallel()
 	tree, own := treeRoleToken(t, "LEGION-208", claim.RoleArchitect), treeRoleToken(t, "LEGION-209", claim.RoleArchitect)
 	reads := map[string]StepAgent{
@@ -625,17 +626,15 @@ func TestAChildsAcceptanceIsItsOwningArchitects(t *testing.T) {
 		// state is the child architect's claim, "" for none, suspended by by.
 		state supervise.ClaimState
 		by    supervise.SuspendSource
-		// approval is the owner of a run the approval starts, before of one the release before
-		// started.
-		approval, before string
 	}{
-		{name: "the child's own architect holds its role", state: supervise.StateIdle, approval: own, before: own},
-		{name: "the child's own architect failed, which the move into accepting starts again", state: supervise.StateFailed, approval: own, before: tree},
-		{name: "control: the child's own architect has no claim", approval: tree, before: tree},
-		{name: "control: the operator suspended the child's own architect", state: supervise.StateSuspended, by: supervise.SuspendedByOperator, approval: tree, before: tree},
+		{name: "the child's own architect holds its role", state: supervise.StateIdle},
+		{name: "the child's own architect failed", state: supervise.StateFailed},
+		{name: "the child's own architect has no claim"},
+		{name: "the operator suspended the child's own architect", state: supervise.StateSuspended, by: supervise.SuspendedByOperator},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			run := func(t *testing.T, at phase.Phase, enter func(pool *pgxpool.Pool, engine *Engine)) []record.StepRecord {
+			t.Parallel()
+			seed := func(t *testing.T, at phase.Phase) (*pgxpool.Pool, *Engine) {
 				t.Helper()
 				pool := migratedPool(t)
 				stepRoot(t, pool, phase.Implementing)
@@ -644,18 +643,12 @@ func TestAChildsAcceptanceIsItsOwningArchitects(t *testing.T) {
 				if tc.state != "" {
 					seedArchitectClaimIn(t, pool, "LEGION-1", "LEGION-209", 1, tc.state, tc.by)
 				}
-				engine := stepEngine(agent)
-				enter(pool, engine)
-				applyFacts(t, pool, engine)("sign-off", rootsSignOff(t, pool, engine, "LEGION-209"))
-				if got := issueAt(t, pool, "LEGION-209"); got != phase.Retro {
-					t.Fatalf("LEGION-209 stands at %s after the sign-off, want retro", got)
-				}
-				return writesAt(stepWrites(t, pool, "LEGION-209"), "step", 5)
+				return pool, stepEngine(agent)
 			}
-			owners := func(t *testing.T, w record.StepRecord, owner string) {
+			owners := func(t *testing.T, w record.StepRecord) {
 				t.Helper()
-				if w.Agent != owner || w.Role != "acceptance" || w.Generation != 3 {
-					t.Fatalf("the record of LEGION-209's acceptance = %+v, want agent %s, the architect that owns the child", w, owner)
+				if w.Agent != own || w.Role != "acceptance" || w.Generation != 3 {
+					t.Fatalf("the record of LEGION-209's acceptance = %+v, want agent %s, the child's own architect", w, own)
 				}
 				if !isEnd(w) {
 					if w.Session != nil || w.Model != nil {
@@ -663,28 +656,51 @@ func TestAChildsAcceptanceIsItsOwningArchitects(t *testing.T) {
 					}
 					return
 				}
-				if want := reads[owner]; w.Session == nil || *w.Session != want.Session || w.Model == nil || *w.Model != want.Model {
-					t.Fatalf("the end of LEGION-209's acceptance names session %v and model %v, want the owner's %s and %s", w.Session, w.Model, want.Session, want.Model)
+				if want := reads[own]; w.Session == nil || *w.Session != want.Session || w.Model == nil || *w.Model != want.Model {
+					t.Fatalf("the end of LEGION-209's acceptance names session %v and model %v, want the child architect's %s and %s", w.Session, w.Model, want.Session, want.Model)
 				}
 			}
 
-			t.Run("the approval starts it", func(t *testing.T) {
-				writes := run(t, phase.Reviewing, func(pool *pgxpool.Pool, engine *Engine) {
-					move(t, pool, engine, "LEGION-209", TriggerReviewApproved, "", record.PhaseRow{})
-				})
+			t.Run("the approval starts it and the root's architect signs it off", func(t *testing.T) {
+				pool, engine := seed(t, phase.Reviewing)
+				move(t, pool, engine, "LEGION-209", TriggerReviewApproved, "", record.PhaseRow{})
+				told := noticesOf(t, pool, "LEGION-209", record.OwnerStepNotice)
+				want := record.NoticeStep{Task: "default", Kind: "step", Place: 5, Starts: 1}
+				if len(told) != 1 || told[0].OwnerStep == nil || *told[0].OwnerStep != want || told[0].Phase != phase.Accepting ||
+					!strings.Contains(told[0].Reason, "LEGION-209") {
+					t.Fatalf("the move into accepting told %+v, want one owner-step on LEGION-209 of run %+v with the acceptance's task", told, want)
+				}
+				if above := noticesOf(t, pool, "LEGION-208", record.OwnerStepNotice); len(above) != 0 {
+					t.Fatalf("the root's outbox holds the owner-steps %+v, want none", above)
+				}
+				applyFacts(t, pool, engine)("sign-off", rootsSignOff(t, pool, engine, "LEGION-209"))
+				if got := issueAt(t, pool, "LEGION-209"); got != phase.Retro {
+					t.Fatalf("LEGION-209 stands at %s after the root architect's sign-off, want retro", got)
+				}
+				writes := writesAt(stepWrites(t, pool, "LEGION-209"), "step", 5)
 				if len(writes) != 2 || !isStart(writes[0]) || !isEnd(writes[1]) || writes[1].ID != writes[0].ID {
 					t.Fatalf("the writes of LEGION-209's step 5 = %+v, want the start of accepting and its end", writes)
 				}
-				owners(t, writes[0], tc.approval)
-				owners(t, writes[1], tc.approval)
+				owners(t, writes[0])
+				owners(t, writes[1])
 				assertEnd(t, writes[1], "step", 5, 3, "passed", nil)
 			})
+			t.Run("the root's architect moves it back", func(t *testing.T) {
+				pool, engine := seed(t, phase.Reviewing)
+				move(t, pool, engine, "LEGION-209", TriggerReviewApproved, "", record.PhaseRow{})
+				applyFacts(t, pool, engine)("move-back", rootsMoveBack(t, pool, engine, "LEGION-209", phase.Implementing, "the evidence does not cover the migration"))
+				if got := issueAt(t, pool, "LEGION-209"); got != phase.Implementing {
+					t.Fatalf("LEGION-209 stands at %s after the root architect's move back, want implementing", got)
+				}
+			})
 			t.Run("a run the release before started", func(t *testing.T) {
-				writes := run(t, phase.Accepting, func(*pgxpool.Pool, *Engine) {})
+				pool, engine := seed(t, phase.Accepting)
+				applyFacts(t, pool, engine)("sign-off", rootsSignOff(t, pool, engine, "LEGION-209"))
+				writes := writesAt(stepWrites(t, pool, "LEGION-209"), "step", 5)
 				if len(writes) != 1 || writes[0].ID != StepID("LEGION-209", 3, placeOf("step", 5), 0) {
 					t.Fatalf("the writes of LEGION-209's step 5 = %+v, want one end at the count 0", writes)
 				}
-				owners(t, writes[0], tc.before)
+				owners(t, writes[0])
 				assertEnd(t, writes[0], "step", 5, 3, "passed", nil)
 			})
 		})
