@@ -6203,8 +6203,10 @@ Each item below names an input, then what it means.
 
 - `--agents` names a JSON file that gives each claim its `harness` (`omp` or `claude`), its `transcript` and its `setModel`.
   A relative `transcript` path is read from the directory of the agents file.
-  `setModel` is the model that the deployment's settings give the claim's role.
-  Read it from those settings, never from a record, and keep a copy of the settings as evidence.
+  `setModel` is the model that the deployment's settings give the claim's role, the role its name ends in, with a number after it for a second agent of one role (`…-implementer-2`).
+  A claim that runs steps of other roles also gives `setModelByRole`, an object from each such role to the model the settings give that role.
+  A keyed agent is such a claim: the implementer of `implementer:a tester:a` runs the tester's step in its own claim.
+  Read each model from those settings, never from a record, and keep a copy of the settings as evidence.
   Each record that names a model needs its agent in the file.
   A record names a model where its set model, an answering model or its last model is not `-`.
 
@@ -6259,7 +6261,8 @@ Each item below names a comparison, then what it takes and judges.
   Where a response holds its completion call, the 2 s test of its end read leaves that response out.
   Every other response keeps the test at both reads, and where no response holds the call, the end read leaves out none.
   At the start read every response keeps the test, the completion's too, since that read may not yet count it.
-  Its set model must be the agent's `setModel`, and its counts must be known and total at least 1.
+  Its set model must be the model the settings give the step's own role: that role's in the agent's `setModelByRole`, else the agent's `setModel`.
+  Its counts must be known and total at least 1.
   Its counts must equal, model by model, the transcript's counted responses after the start read and up to the end read, with the completion's response.
   That response counts where its time lies after the end read too.
   No record of the issues may name a set, answering or last model that its agent's transcript does not hold.
