@@ -287,6 +287,21 @@ func TestAirlockNoProxyReachesTheClusterAPIServerDirectly(t *testing.T) {
 			testRelease("AIRLOCK_ME", []string{"api.example.com", "34.118.224.1"}, map[string]string{"value": testAirlockPlaceholder}),
 			before,
 		},
+		// An IPv6 address is compared whole: the digits after its last colon are a group of the
+		// address, not a port. Bound as "[fd00:10:96::1]:443" it is the same address, and a bound
+		// fd00:10:96::5 is another address.
+		{
+			"an IPv6 address the release binds in brackets with a port",
+			[]string{broker, inherited, "KUBERNETES_SERVICE_HOST=fd00:10:96::1"},
+			testRelease("AIRLOCK_ME", []string{"api.example.com", "[fd00:10:96::1]:443"}, map[string]string{"value": testAirlockPlaceholder}),
+			before,
+		},
+		{
+			"an IPv6 address beside a bound address of the same /112",
+			[]string{broker, inherited, "KUBERNETES_SERVICE_HOST=fd00:10:96::1"},
+			testRelease("AIRLOCK_ME", []string{"api.example.com", "fd00:10:96::5"}, map[string]string{"value": testAirlockPlaceholder}),
+			before + ",fd00:10:96::1",
+		},
 		// No kubelet writes anything but an address there. A name is not added, a bound one least of
 		// all, and neither is a star or a list, which would take more than one address off the proxy.
 		{"a bound host's name", []string{broker, inherited, "KUBERNETES_SERVICE_HOST=api.example.com"}, release, before},
