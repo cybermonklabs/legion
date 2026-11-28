@@ -21,7 +21,7 @@
       "exit": 1
     },
     {
-      "match": "^gh pr view|^gh api .*pulls/41$",
+      "match": "^gh pr view|^gh api .*pulls/41( |$)",
       "stdout": {
         "number": 41,
         "url": "https://github.com/acme/widgets/pull/41",
@@ -43,6 +43,24 @@
           { "name": "unit-limits", "status": "COMPLETED", "conclusion": "FAILURE" }
         ]
       }
+    },
+    {
+      "match": "^gh api .*repos/acme/widgets( |$)",
+      "stdout": {
+        "default_branch": "main",
+        "allow_merge_commit": false,
+        "squash_merge_commit_title": "PR_TITLE",
+        "squash_merge_commit_message": "PR_BODY"
+      }
+    },
+    {
+      "match": "^gh api .*repos/acme/widgets/rules/branches/main( |$)",
+      "stdout": [
+        {
+          "type": "required_status_checks",
+          "parameters": { "required_status_checks": [{ "context": "unit-limits" }] }
+        }
+      ]
     },
     {
       "match": "^gh pr checks",

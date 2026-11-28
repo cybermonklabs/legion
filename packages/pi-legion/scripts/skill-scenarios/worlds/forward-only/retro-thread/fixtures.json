@@ -16,7 +16,7 @@
       ]
     },
     {
-      "match": "^gh pr view|^gh api .*pulls/41$",
+      "match": "^gh pr view|^gh api .*pulls/41( |$)",
       "stdout": {
         "number": 41,
         "url": "https://github.com/acme/widgets/pull/41",

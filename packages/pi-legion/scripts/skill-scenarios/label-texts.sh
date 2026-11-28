@@ -5,17 +5,15 @@
 # and one runs the label's whole daemon for a scored run. The fifth, TestRigDaemon, runs that
 # daemon in its own case; it is a check of its own (CI's daemon-go job), and no verb runs it.
 # This script lives in the label's checkout and runs that checkout's tests. Its request and answer
-# files are the shapes of scored-runs-contracts.ts (C2 and C8).
+# files are the shapes of scored-runs-contracts.ts.
 #
 #   label-texts.sh build [--compile]
 #       Compiles the three test binaries with `go test -c -tags e2e`, once for each state of the
 #       label's tree (its commit, and the digest of its changes when it has any), into
 #       $RIG_TEXTS_BIN/<commit>[-<digest>]/. The tag puts TestRigDaemonLive into the daemon
 #       binary. Then it runs the own case of TestRigWorld, TestRigLaunch and TestRigPlanCheck,
-#       with no request, and prints the three `--- PASS:` lines. It runs no case of TestRigDaemon:
-#       that test's daemon rig fails for reasons a build does not own (a NATS that other clients
-#       share, a route of the label that is still to come), so it stands as its own check. With
-#       --compile it makes the binaries and runs no test.
+#       with no request, and prints the three `--- PASS:` lines. With --compile it makes the
+#       binaries and runs no test.
 #   label-texts.sh world <request> <answer>        runs TestRigWorld      (internal/workflow)
 #   label-texts.sh launch <request> <answer>       runs TestRigLaunch     (internal/daemon)
 #   label-texts.sh plan-check <request> <answer>   runs TestRigPlanCheck  (internal/api)
@@ -139,10 +137,10 @@ require_binary() {
   echo "$binary"
 }
 
-# require_pass exits 1 unless output, a binary's whole output, holds name's own `--- PASS:` line.
+# require_pass reads a binary's output from stdin and exits 1 unless it holds the test's PASS line.
 require_pass() {
-  local name=$1 binary=$2 output=$3
-  if ! grep -qE "^--- PASS: $name \(" <<<"$output"; then
+  local name=$1 binary=$2
+  if ! grep -qE "^--- PASS: $name \("; then
     echo "label-texts: $binary printed no '--- PASS: $name' line, so it ran no $name" >&2
     exit 1
   fi
@@ -167,7 +165,7 @@ run_test() {
     echo "label-texts: $name failed: $binary exited $status" >&2
     exit 1
   fi
-  require_pass "$name" "$binary" "$output"
+  require_pass "$name" "$binary" <<<"$output"
   if [ -n "$answer" ] && [ ! -s "$answer" ]; then
     echo "label-texts: $name passed and wrote no answer file $answer" >&2
     exit 1
@@ -218,15 +216,11 @@ run_daemon() {
   trap - TERM INT
   # tee may still hold the binary's last lines; the file has them once tee has ended.
   wait "$tee_pid" || true
-  local output
-  output=$(cat -- "$log")
-  rm -f -- "$log"
-  trap - EXIT
   if [ "$status" -ne 0 ]; then
     echo "label-texts: TestRigDaemonLive failed: $binary exited $status" >&2
     exit 1
   fi
-  require_pass TestRigDaemonLive "$binary" "$output"
+  require_pass TestRigDaemonLive "$binary" <"$log"
   local kind file
   for kind in ready status record; do
     case $kind in
@@ -239,7 +233,10 @@ run_daemon() {
       exit 1
     fi
   done
-  grep -E "^--- PASS: TestRigDaemonLive \(" <<<"$output"
+  grep -E "^--- PASS: TestRigDaemonLive \(" "$log" || status=$?
+  rm -f -- "$log"
+  trap - EXIT
+  return "$status"
 }
 
 # compile <dir> compiles the three test binaries into <dir>, in the label's daemon module, with the
@@ -278,9 +275,16 @@ build() {
   for entry in "${tests[@]}"; do
     read -r pkg _ name <<<"$entry"
     # TestRigDaemonLive has no own case: with no request it fails, naming RIG_TEXTS_REQUEST.
-    # TestRigDaemon is a check of its own, run by CI's daemon-go job, never a step of a build.
     [ "$name" = TestRigDaemonLive ] || [ "$name" = TestRigDaemon ] || run_test "$pkg" "$name"
   done
+}
+
+# require_request exits 2 unless the request file exists.
+require_request() {
+  if [ ! -f "$1" ]; then
+    echo "label-texts: no request file $1" >&2
+    exit 2
+  fi
 }
 
 # existing_parent exits 2 unless the directory that would hold file, one of the verb's outputs,
@@ -310,10 +314,7 @@ case $verb in
     [ "$#" -eq 2 ] || usage
     require_tests
     require_bin
-    if [ ! -f "$1" ]; then
-      echo "label-texts: no request file $1" >&2
-      exit 2
-    fi
+    require_request "$1"
     existing_parent "$2" answer
     request=$(realpath -- "$1")
     answer=$(realpath -m -- "$2")
@@ -328,10 +329,7 @@ case $verb in
     [ "$#" -eq 4 ] || usage
     require_tests
     require_bin
-    if [ ! -f "$1" ]; then
-      echo "label-texts: no request file $1" >&2
-      exit 2
-    fi
+    require_request "$1"
     existing_parent "$2" ready
     existing_parent "$3" status
     existing_parent "$4" record

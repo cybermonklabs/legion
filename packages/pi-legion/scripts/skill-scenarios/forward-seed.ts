@@ -31,8 +31,7 @@ import {
   putProjectDefaultRepository,
 } from "../../../dispatch/e2e/api";
 import { ForwardCaptured, ForwardFixture, readForwardWorld } from "./forward-world";
-import { approveSpec } from "./owner-walk-seed";
-import { PERSON } from "./seed-dispatch";
+import { approveSpec, PERSON } from "./seed-dispatch";
 
 /** `forward <file> <world dir>`: the world's issues and comments (the header says each). */
 export async function forwardIssues(file: string, worldDir: string): Promise<void> {
@@ -54,7 +53,7 @@ export async function forwardIssues(file: string, worldDir: string): Promise<voi
     throw new Error(
       `Dispatch gave the world's issue the key ${created.key}, and world.json names ${world.issue}`
     );
-  const seeded = await approveSpec(created.primary_artifact_id);
+  const seeded = await approveSpec(created.primary_artifact_id, world.scenario);
   await createIssueArtifact(
     created.key,
     {

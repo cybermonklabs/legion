@@ -8,7 +8,6 @@
   "title": "List rows a page at a time",
   "steps": ["implementer", "reviewer", "acceptance:owner"],
   "repository": "acme/widgets",
-  "defaultBranch": "main",
   "pull": 42,
   "passes": ["c-list-rows"],
   "item": 1

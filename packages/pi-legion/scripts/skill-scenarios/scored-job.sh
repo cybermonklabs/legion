@@ -32,13 +32,13 @@
 # prints it UNKNOWN until each owner's runs are in.
 #
 # A forward scenario's Job runs one label, on the commit of the label checkout, over each world of
-# the label (forward_worlds), or the one --world names, each world a cell of --count scored runs
+# the label (label_worlds), or the one --world names, each world a cell of --count scored runs
 # (5 by default). The label `head` runs every world of its scenario at the checkout itself.
 # A control label runs in a fresh worktree with its named commits and their fixups reverted
 # newest first (rig.sh label-tree). Labels ctl-main-texts and ctl-forward-only run retro-defect
 # and merge-defect. Label ctl-thread runs retro-thread, and ctl-stacked runs merge-stacked.
 # Label ctl-owner runs both forward-owner worlds. A missing or duplicate subject or a revert
-# that does not apply takes C6 row 1: the Job prints `UNKNOWN: <why>`, starts no run, and exits 3.
+# that does not apply makes the Job print `UNKNOWN: <why>`, start no run, and exit 3.
 # Each world's cell ends with the lines of `rig.sh forward-cell`: each discarded launch, the
 # decision of the control or head cell, and whether the head Job of the world may start.
 # --path-check (SKILL_SCENARIOS_MODEL=standin-report, label head) builds the label with
@@ -89,13 +89,25 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 root=$(cd "$here/../../../.." && pwd -P)
 rig=$here/rig.sh
 usage="usage: scored-job.sh owner-walk <label group> [--case <case>] [--count <n>] | scored-job.sh <forward-only|forward-owner> <label> [--world <world>] [--count <n>] [--path-check [--path-control intercept]]"
-# The one model of a forward scenario's runs (C5 of the forward-only plan).
+# The model for forward scenario Jobs that do not use a stand-in.
 forward_model=claude-opus-5-5
 
 say() { printf 'scored-job: %s\n' "$*"; }
 refuse() {
   echo "scored-job: $*" >&2
   exit 2
+}
+
+# Records the selected label checkout and the commit it builds.
+select_checkout() {
+  checkout=$(cd "${SKILL_SCENARIOS_LABEL_CHECKOUT:-$root}" && pwd -P)
+  commit=$(git -C "$checkout" rev-parse HEAD)
+}
+
+install_label_tree() {
+  local label=$1 tree=$2
+  (cd "$tree" && bun install --frozen-lockfile) >>"$SKILL_SCENARIOS_WORK/bun-install.log" 2>&1 ||
+    refuse "bun install --frozen-lockfile in the label tree $label failed; see $SKILL_SCENARIOS_WORK/bun-install.log"
 }
 
 [ $# -ge 2 ] || refuse "$usage"
@@ -188,9 +200,8 @@ rig_error_tails() {
 
 # ---- forward-only and forward-owner ----
 
-# forward_worlds LABEL prints the worlds of LABEL's cells, one a line, and fails for a label the
-# scenario has not.
-forward_worlds() {
+# label_worlds LABEL prints each world the label runs, or fails for an unknown label.
+label_worlds() {
   case $scenario:$1 in
   forward-only:head) printf '%s\n' retro-defect merge-defect merge-refused retro-thread merge-stacked ;;
   forward-owner:head | forward-owner:ctl-owner) printf '%s\n' defect-notice request-after-signoff ;;
@@ -217,8 +228,7 @@ forward_subjects() {
   esac
 }
 
-# Restore before the Job installs or profiles anything. These files count against the world's
-# launches and scored rows on a restarted pod just as they do for owner-walk.
+# Restore before installing or profiling. Restored launches and scored rows count toward the Job.
 restore_stored() {
   if [ -n "${RT_STORE:-}" ]; then
     bash "$rig" restore-stored "$scenario"
@@ -259,7 +269,7 @@ forward_manifest() {
   ' <<<"$history"
 }
 
-# The Job and the local dry check use the same manifest and label-tree path.
+# Builds a control label's worktree with its exact commits and fixups reverted.
 forward_label_tree() {
   local label=$1 checkout=$2 commit=$3 manifest why
   manifest=$SKILL_SCENARIOS_WORK/$label-manifest.txt
@@ -278,7 +288,7 @@ forward_label_tree() {
 forward_job() {
   local label=$group worlds=() world tree dir
   local -a batch_env=()
-  mapfile -t worlds < <(forward_worlds "$label" || true)
+  mapfile -t worlds < <(label_worlds "$label" || true)
   [ ${#worlds[@]} -gt 0 ] ||
     refuse "$label is no label of $scenario: forward-only takes head, ctl-main-texts, ctl-forward-only, ctl-thread and ctl-stacked; forward-owner takes head and ctl-owner"
   if [ -n "$one_world" ]; then
@@ -306,8 +316,7 @@ forward_job() {
   export SKILL_SCENARIOS_MODEL_ID
   pod_services
   model_route claude
-  checkout=$(cd "${SKILL_SCENARIOS_LABEL_CHECKOUT:-$root}" && pwd -P)
-  commit=$(git -C "$checkout" rev-parse HEAD)
+  select_checkout
   say "$scenario, label $label, worlds ${worlds[*]}, $count scored runs each, label checkout $checkout at $commit, work $SKILL_SCENARIOS_WORK"
   restore_stored
   bun_install
@@ -315,8 +324,7 @@ forward_job() {
   if [ "$label" != head ]; then
     forward_label_tree "$label" "$checkout" "$commit"
     tree=$SKILL_SCENARIOS_WORK/label-trees/$label/tree
-    (cd "$tree" && bun install --frozen-lockfile) >>"$SKILL_SCENARIOS_WORK/bun-install.log" 2>&1 ||
-      refuse "bun install --frozen-lockfile in the label tree $label failed; see $SKILL_SCENARIOS_WORK/bun-install.log"
+    install_label_tree "$label" "$tree"
   fi
   bash "$rig" profile "$label" "$tree"
   for world in "${worlds[@]}"; do
@@ -329,7 +337,7 @@ forward_job() {
       for dir in "$SKILL_SCENARIOS_WORK/runs/$scenario-$world-$label-"*/; do
         [ -d "$dir" ] || continue
         dir=${dir%/}
-        # A launch the rig failed never reached the label's daemon, so row 1's line would blame it.
+        # A rig error does not establish whether the test pane reached the daemon.
         if jq -e '.outcome == "rig-error"' "$dir/row.json" >/dev/null 2>&1; then
           say "path check of ${dir##*/}: the rig failed the run, so it has no path to check"
           continue
@@ -407,8 +415,7 @@ case_count() { if [ -n "$count" ]; then echo "$count"; else sed -n "s/^$1 //p" <
 pod_services
 model_route "$family"
 
-checkout=$(cd "${SKILL_SCENARIOS_LABEL_CHECKOUT:-$root}" && pwd -P)
-commit=$(git -C "$checkout" rev-parse HEAD)
+select_checkout
 say "$scenario, label group $group, cases ${selected[*]}, label checkout $checkout at $commit, work $SKILL_SCENARIOS_WORK"
 restore_stored
 bun_install
@@ -436,8 +443,7 @@ for label in "${used[@]}"; do
     bash "$rig" label-tree "$label" "$commit" "$(manifest_of "$label")"
     tree=$SKILL_SCENARIOS_WORK/label-trees/$label/tree
     [ "$label" != ctl-d ] || bash "$rig" unpatch-holds ctl-d "$here/controls/patches/owner-walk-D.patch"
-    (cd "$tree" && bun install --frozen-lockfile) >>"$SKILL_SCENARIOS_WORK/bun-install.log" 2>&1 ||
-      refuse "bun install --frozen-lockfile in the label tree $label failed; see $SKILL_SCENARIOS_WORK/bun-install.log"
+    install_label_tree "$label" "$tree"
   fi
   bash "$rig" profile "$label" "$tree"
 done

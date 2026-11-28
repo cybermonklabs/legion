@@ -2,15 +2,12 @@ import { expect, test } from "bun:test";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
+import { MODEL_STANDIN_MESSAGE, STANDIN_SCRIPT } from "./model-standin";
 
 // Every row runs model-standin.ts as rig.sh does, a process of its own, and posts Messages requests
 // to it as Oh My Pi's Anthropic provider does.
 const work = temporaryDirectory("model-standin");
 let runs = 0;
-
-/** The fixed message of the stand-in, as model-standin.ts exports it. */
-const FIXED =
-  "This is the model stand-in of the skill-scenario rig: it answers every turn with this one message and calls no tool.";
 
 /** One block of a streamed reply: a text, or a tool_use with its id, its tool and its input. */
 type Answered =
@@ -49,8 +46,9 @@ async function standin(mode: string, script?: object) {
   const dir = path.join(work, `run-${++runs}`);
   mkdirSync(dir, { recursive: true });
   const log = path.join(dir, "model-standin.jsonl");
-  if (script !== undefined)
-    writeFileSync(path.join(dir, "standin-script.json"), JSON.stringify(script));
+  const writeScript = (script: object) =>
+    writeFileSync(path.join(dir, STANDIN_SCRIPT), JSON.stringify(script));
+  if (script !== undefined) writeScript(script);
   const server = Bun.spawn(
     [process.execPath, path.join(import.meta.dir, "model-standin.ts"), log],
     {
@@ -80,7 +78,7 @@ async function standin(mode: string, script?: object) {
       .trimEnd()
       .split("\n")
       .map((line) => JSON.parse(line));
-  return { server, base, turn, lines };
+  return { server, base, turn, lines, writeScript };
 }
 
 const report = {
@@ -133,7 +131,7 @@ test("standin-report answers the report, then the completion, then its fixed mes
       callOf(completed),
       resultOf(completed.id, "completed"),
     ]);
-    expect(third.blocks).toEqual([{ type: "text", text: FIXED }]);
+    expect(third.blocks).toEqual([{ type: "text", text: MODEL_STANDIN_MESSAGE }]);
     expect(
       lines().map((line) => ({ answered: line.answered, toolResult: line.toolResult }))
     ).toEqual([
@@ -148,9 +146,27 @@ test("standin-report answers the report, then the completion, then its fixed mes
   // Control: the plain stand-in answers the first turn with its fixed message, and calls no tool.
   const plain = await standin("standin", script);
   try {
-    expect((await plain.turn([task])).blocks).toEqual([{ type: "text", text: FIXED }]);
+    expect((await plain.turn([task])).blocks).toEqual([
+      { type: "text", text: MODEL_STANDIN_MESSAGE },
+    ]);
   } finally {
     plain.server.kill();
     await plain.server.exited;
   }
 });
+
+test("standin-report answers a turn whose script arrives after Bun's default idle timeout", async () => {
+  const { server, turn, writeScript } = await standin("standin-report");
+  try {
+    // Bun's HTTP server times out on real socket inactivity, not the test's JavaScript clock.
+    const [first] = await Promise.all([
+      turn([task]),
+      Bun.sleep(11_000).then(() => writeScript(script)),
+    ]);
+    expect(first.status).toBe(200);
+    expect(first.blocks).toMatchObject([{ type: "tool_use", name: "legion", input: report }]);
+  } finally {
+    server.kill();
+    await server.exited;
+  }
+}, 30_000);

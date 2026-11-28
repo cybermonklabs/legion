@@ -88,7 +88,8 @@ export function serveStandin(
     url: URL,
     body: Record<string, unknown>,
     request: globalThis.Request
-  ) => Response | Promise<Response>
+  ) => Response | Promise<Response>,
+  options?: { idleTimeout?: number }
 ): { readonly requests: Request[]; readonly base: string } {
   const requests: Request[] = [];
   const server = Bun.serve({
@@ -96,6 +97,7 @@ export function serveStandin(
     // An address of its own, out of reach of a client of another test that still dials this port
     // at 127.0.0.1 (`loopbackHost`); the clients' URLs are built from `base` below.
     hostname: loopbackHost(),
+    ...options,
     fetch: keyedLayer(async (request: globalThis.Request) => {
       const url = new URL(request.url);
       // A body that is no JSON object is refused by name, and is neither recorded nor handed to

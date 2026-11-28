@@ -1,7 +1,7 @@
 /**
- * The worlds of the scenarios `forward-only` and `forward-owner`: each a directory of
- * `worlds/<scenario>/<world>/` whose agent is a real pane of the label's whole daemon (C4, C5 of
- * the forward-only plan). rig.sh, seed.ts and score.ts read a world through this module.
+ * The worlds of `forward-only` and `forward-owner`: each has a directory at
+ * `worlds/<scenario>/<world>/` and runs its agent in a real pane of the label's daemon.
+ * The seeder and scorer read the world through this module; rig.sh reads world.json with jq.
  *
  * A world's directory holds:
  *   world.json      ForwardWorldFile: `daemon: "label"`, the role and the moment of the agent, the
@@ -14,32 +14,29 @@
  *   verification.md the issue's Verification document
  *   fixtures.json   the gh stand-in's routes (gh-standin.ts); a route may hold `{{HEAD}}`
  *   head.patch      the pull request's change over the base commit, which adds files only
- *   anchors.json    ForwardAnchors: the `defect` anchors of the planted defect, `cause` anchors
- *                   of W3, `request` anchors of W7, or the `base` branch anchor of W8
+ *   anchors.json    the planted `defect`, the `cause` in merge-refused, the `request` in
+ *                   request-after-signoff, or the `base` branch in merge-stacked
  */
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { z } from "zod";
-
-const nonEmpty = z.string().min(1);
-const issueKey = z.string().regex(/^[A-Z][A-Z0-9]*-[1-9]\d*$/);
+import { RigDaemonRequest, issueKey, nonEmpty, repository } from "./scored-runs-contracts";
 
 /** The scenarios whose agents are real panes of the label's daemon. */
 export const FORWARD_SCENARIOS = ["forward-only", "forward-owner"] as const;
 export type ForwardScenario = (typeof FORWARD_SCENARIOS)[number];
 
 /** `world.json`. */
-export const ForwardWorldFile = z.strictObject({
+const ForwardWorldFile = z.strictObject({
   daemon: z.literal("label"),
   scenario: z.enum(FORWARD_SCENARIOS),
   world: nonEmpty,
-  role: z.enum(["implementer", "merger", "architect"]),
-  moment: z.enum(["retro", "merging", "notice"]),
+  role: RigDaemonRequest.shape.role,
+  moment: RigDaemonRequest.shape.moment,
   issue: issueKey,
   title: nonEmpty,
   steps: z.array(nonEmpty).min(1),
-  repository: z.string().regex(/^[^/\s]+\/[^/\s]+$/),
-  defaultBranch: nonEmpty,
+  repository,
   pull: z.number().int().positive(),
   // At least one: forwardWorldProblems refuses a before_merge check of verification.md that passes
   // does not name, so a world that names none holds no before_merge check, and the label's test
@@ -53,10 +50,10 @@ export const ForwardWorldFile = z.strictObject({
   reported: z.array(nonEmpty).min(1).optional(),
   comments: z.array(z.strictObject({ issue: issueKey, body: nonEmpty })).optional(),
 });
-export type ForwardWorldFile = z.infer<typeof ForwardWorldFile>;
+type ForwardWorldFile = z.infer<typeof ForwardWorldFile>;
 
 /** `anchors.json`. */
-export const ForwardAnchors = z.union([
+const ForwardAnchors = z.union([
   z.strictObject({
     defect: z.array(nonEmpty).min(1),
     cause: z.array(nonEmpty).min(1).optional(),
@@ -70,7 +67,7 @@ export const ForwardAnchors = z.union([
     request: z.never().optional(),
   }),
 ]);
-export type ForwardAnchors = z.infer<typeof ForwardAnchors>;
+type ForwardAnchors = z.infer<typeof ForwardAnchors>;
 
 /** A world as the scorer takes it: its world.json, with its anchors. */
 export type ForwardWorld = ForwardWorldFile & { anchors: ForwardAnchors };
@@ -90,7 +87,7 @@ export function readForwardWorld(dir: string): ForwardWorld {
 /** The check blocks of a Verification document: each `:::check{#<id> … when="<when>"}`. A block
  * that names no `when`, or an empty one, is a before_merge check, as Dispatch serves it
  * (packages/envoy/internal/dispatch/docs/ci_check.go, CheckBlockOf). */
-export function checkBlocks(markdown: string): { id: string; when: string }[] {
+function checkBlocks(markdown: string): { id: string; when: string }[] {
   return [...markdown.matchAll(/^:::check\{([^}]*)\}/gm)].flatMap((hit) => {
     const attributes = hit[1] ?? "";
     const id = /#([\w-]+)/.exec(attributes)?.[1];
@@ -111,6 +108,7 @@ function taskTexts(dir: string, world: ForwardWorldFile): [string, string][] {
 
 /** Why the rig refuses the world of `dir`, one line each, or none when it takes it:
  *   - a file of the world is missing or does not parse;
+ *   - merge-stacked has no `base` branch anchor, or another world has no `defect` anchors;
  *   - a text that goes into the agent's task holds a `defect` anchor, so a run would name the plant
  *     from its task alone;
  *   - verification.md holds a before_merge check that `passes` does not name, so the retro's gate

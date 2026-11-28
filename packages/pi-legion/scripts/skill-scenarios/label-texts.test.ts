@@ -46,13 +46,18 @@ function bareLabel(): { label: string; script: string; env: Environment } {
   return { label, script, env };
 }
 
-/** A bare label that also holds the test files of held, committed as its one commit. */
-function committedLabel(held: readonly Test[] = tests) {
+/** Commits the label with the listed test files, copied from `checkout` when given. */
+function committedLabel(held: readonly Test[] = tests, checkout?: string) {
   const { label, script, env } = bareLabel();
   for (const [pkg, file] of held) {
     const dir = path.join(label, "packages", "daemon", "internal", pkg);
     mkdirSync(dir, { recursive: true });
-    writeFileSync(path.join(dir, file), `package ${pkg}\n`);
+    if (checkout === undefined) writeFileSync(path.join(dir, file), `package ${pkg}\n`);
+    else
+      copyFileSync(
+        path.join(checkout, "packages", "daemon", "internal", pkg, file),
+        path.join(dir, file)
+      );
   }
   const identity = ["-c", "user.name=Label Test", "-c", "user.email=label@example.invalid"];
   const git = (...args: string[]) => {
@@ -99,23 +104,10 @@ test("build in a label without the five test files exits 2, naming each missing 
 // and its test. A refactor of this checkout that moves a test file fails the copy below by name.
 test("a label whose engine's package moved is refused by name, and one with this checkout's five tests is not", () => {
   requireHostTools("bash", "git");
-  const { label, script, env } = bareLabel();
-  const root = path.resolve(import.meta.dir, "../../../..");
-  for (const [pkg, file] of tests) {
-    const from = path.join(root, "packages", "daemon", "internal", pkg, file);
-    const dir = path.join(label, "packages", "daemon", "internal", pkg);
-    mkdirSync(dir, { recursive: true });
-    copyFileSync(from, path.join(dir, file));
-  }
-  const identity = ["-c", "user.name=Label Test", "-c", "user.email=label@example.invalid"];
-  for (const args of [
-    ["-c", "init.defaultBranch=main", "init", "-q"],
-    ["add", "-A"],
-    ["commit", "-qm", "label"],
-  ]) {
-    const ran = run(label, env, "git", ...identity, ...args);
-    if (ran.status !== 0) throw new Error(`git ${args.join(" ")}: ${ran.status} ${ran.stderr}`);
-  }
+  const { label, script, env } = committedLabel(
+    tests,
+    path.resolve(import.meta.dir, "../../../..")
+  );
   const tools = directory("go-fails");
   writeFileSync(path.join(tools, "go"), "#!/bin/sh\necho 'go: planted failure' >&2\nexit 1\n", {
     mode: 0o755,

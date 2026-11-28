@@ -10,13 +10,12 @@
 #   rig.sh live-read <label> <skill>...            one session reads every file of each skill
 #   rig.sh batch     <scenario> <runs> <label>...  starts the scratch services, runs 1..<runs> per
 #                                                  label (SKILL_SCENARIOS_PARALLEL at once), and
-#                                                  stops the services; a scored scenario
-#                                                  (owner-walk) runs with batch-scored instead
-#   rig.sh score     [<scenario>]                  one row per run, then counts per label; a scored
-#                                                  scenario's runs (owner-walk) are scored one by
-#                                                  one (`score.ts runs --run`), then their rows, a
-#                                                  `reach` line for each entry of each run's reach,
-#                                                  and the cells (`score.ts cells`)
+#                                                  stops the services. Scored scenarios (owner-walk,
+#                                                  forward-only, forward-owner) use batch-scored.
+#   rig.sh score     [<scenario>]                  one row per run, then counts per label. Scored
+#                                                  scenarios write each run's row (`score.ts runs
+#                                                  --run`), then print rows and each run's `reach`
+#                                                  lines. Owner-walk also prints its cells.
 #   rig.sh label-tree <name> <commit> <manifest>   a label's tree: a fresh detached checkout of
 #                                                  <commit> of this checkout's repository under
 #                                                  <work>/label-trees/<name>/tree, each line of the
@@ -57,7 +56,7 @@
 #                                                  owner of the form, with cells' verdict
 #   rig.sh forward-cell <scenario> <label> <world> <count>
 #                                                  a forward scenario's cell (score.ts
-#                                                  forward-cell): its discarded launches, then C6's
+#                                                  forward-cell): its discarded launches, then the
 #                                                  decision on a control label's cell or the head's
 #                                                  line, then whether the head's Job may start
 #   rig.sh evidence  [<scenario>]                  the cells, each label's built-from and each
@@ -2142,6 +2141,12 @@ require_label_texts() {
     fail "label $2: its checkout $1 has no packages/pi-legion/scripts/skill-scenarios/label-texts.sh, the entry that gives a label's own texts, so it runs no scored scenario"
 }
 
+# label_failure_reason LOG prints the first Go test failure line, or the log's last line.
+label_failure_reason() {
+  grep -m1 -E '^[[:space:]]+[a-z_]+_test\.go:[0-9]+: ' "$1" | sed 's/^[[:space:]]*//' ||
+    tail -n 1 "$1"
+}
+
 # label_texts VERB [REQUEST ANSWER] runs the label's entry (co, the label's checkout) with the
 # batch's Postgres as LEGION_TEST_PG_DSN, where its world walks, and the label's RIG_TEXTS_BIN
 # (load_label), where its binaries are, its output to $R/texts/label-texts.log, or to the label's
@@ -2152,8 +2157,7 @@ label_texts() {
   [ -n "$log" ] || log=$P/label-texts.log
   mkdir -p "$(dirname -- "$log")"
   LEGION_TEST_PG_DSN=$pg_url bash "$co/packages/pi-legion/scripts/skill-scenarios/label-texts.sh" "$@" >>"$log" 2>&1 && return 0
-  why=$(grep -m1 -E '^[[:space:]]+[a-z_]+_test\.go:[0-9]+: ' "$log" | sed 's/^[[:space:]]*//') ||
-    why=$(tail -n 1 "$log")
+  why=$(label_failure_reason "$log")
   fail "label-texts.sh $1 of label ${P##*/} failed: $why; see $log"
 }
 
@@ -2169,7 +2173,7 @@ owner_walk_case() {
   printf '%s\n' "$value"
 }
 
-# world_request FIXTURE prints the world request (C2's WorldRequest) of owner-walk's world as
+# world_request FIXTURE prints the WorldRequest of owner-walk's world as
 # seed.ts owner-walk filed it (FIXTURE, OwnerWalkFixture), at the owner's moment: for a root owner,
 # R admitted with its spec approved (its gate open at the approved version, the spec's real
 # document) and G its backlog child; for a child owner, R and C implementing and G C's backlog
@@ -2188,8 +2192,8 @@ world_request() {
        subject: .owner, plan: null, earlier: [], pullRequest: null, moment: "owner", role: "architect"}' "$1"
 }
 
-# launch_request WORLD_REQUEST WORLD_ANSWER DAEMON_URL [GUIDANCE] prints the launch request (C2's
-# LaunchRequest) of the owner's claim: the world's project, the run's state directory and
+# launch_request WORLD_REQUEST WORLD_ANSWER DAEMON_URL [GUIDANCE] prints the LaunchRequest
+# of the owner's claim: the world's project, the run's state directory and
 # workspace, the daemon stand-in, the batch's listener, NATS and Envoy token, the run's boot token,
 # the gh stand-in, the pane's PATH (base_env's), the architect's claim on the owner's issue in R's
 # tree, an empty file of deployment instructions (the rig is no deployment and writes none), every
@@ -2222,7 +2226,7 @@ service_value() {
   sed -n "s|^$1=||p" "$services_env" | head -n 1
 }
 
-# launch_env ANSWER prints the pane's variables of the launch answer ANSWER (C2's LaunchAnswer),
+# launch_env ANSWER prints the pane's variables of the LaunchAnswer,
 # NAME=value a line, for the run's pane file. A launch whose environment holds a LEGION_STALL_
 # variable is refused, naming it: a run waits on the limits of the plugin's defaults
 # (pi-shared/src/stall-limits.ts), which a deployment may set and a run never does. So is a name
@@ -2312,12 +2316,7 @@ scored_session() {
   fi
   owner_launch "http://127.0.0.1:$port" "$guidance"
   cp "$(jq -r .systemPromptFile "$texts/launch-answer.json")" "$R/system-prompt.md"
-  # The model stand-in, for a label whose model line names it.
-  if grep -qxF "model $model_standin" "$R/built-from"; then
-    start_process model bun "$here/model-standin.ts" "$R/model-standin.jsonl"
-    await_start model "$model_pid" 30 "the model stand-in to listen" grep -q '^listening on ' "$R/logs/model.log"
-    route_model_standin "$R/home" "$profile" "$(sed -n 's|^listening on ||p' "$R/logs/model.log")"
-  fi
+  model_standin_up
   # The turns: each start task the world queued for the owner, then the form's questions.
   local starts=() count
   count=$(jq --arg key "$owner" '[.starts[] | select(.role == "architect" and .issue == $key)] | length' "$texts/world-answer.json")
@@ -2362,6 +2361,25 @@ run_owner_walk() {
 
 # The worlds of forward-only and forward-owner, each worlds/<scenario>/<world>/ (forward-world.ts).
 forward_worlds=$here/worlds
+scored_scenarios=(owner-walk forward-only forward-owner)
+
+is_scored_scenario() {
+  local scored
+  for scored in "${scored_scenarios[@]}"; do
+    [ "$scored" != "$1" ] || return 0
+  done
+  return 1
+}
+
+# Start and route the model stand-in only when the label's model line names it.
+model_standin_up() {
+  if grep -qxF "model $model_standin" "$R/built-from"; then
+    start_process model bun "$here/model-standin.ts" "$R/model-standin.jsonl"
+    await_start model "$model_pid" 30 "the model stand-in to listen" grep -q '^listening on ' "$R/logs/model.log"
+    route_model_standin "$R/home" "$profile" "$(sed -n 's|^listening on ||p' "$R/logs/model.log")"
+  fi
+}
+
 # The defect a path check's scripted model reports (SKILL_SCENARIOS_MODEL=standin-report).
 path_check_defect='path check: src/config.ts loadConfig returns DEFAULTS on a parse error'
 
@@ -2401,8 +2419,8 @@ forward_holds() {
   ' "$here/scored-runs-contracts.ts" "$1" "$2"
 }
 
-# daemon_request WORLD_DIR prints the request of `label-texts.sh daemon` (C4's RigDaemonRequest,
-# with runDir and envoyTokenFile): the world's moment, role, issue and steps, the world's directory,
+# daemon_request WORLD_DIR prints the request of `label-texts.sh daemon` (RigDaemonRequest):
+# the world's moment, role, issue and steps, the world's directory,
 # the run's own Dispatch, the batch's listener, NATS, Postgres and Envoy bearer, the gh stand-in's
 # log, the pinned Oh My Pi, the run's HOME and the label's profile, the directory of the panes' own
 # output, and the run's directory, whose bin/ goes first on the real pane's PATH. paneDaemon is
@@ -2468,8 +2486,8 @@ forward_script() {
 }
 
 # forward_status prints what $R/status.json says of the run: none (no status yet), gone (the real
-# pane is dead), ended (PR #5461's three end facts: the claim is out of a turn, and the newest
-# claims/activity after that turn says no background work runs and names no reminder), or running.
+# pane is dead), ended (the turn is idle and the newest claims/activity after that turn reports
+# no background work and no reminder), or running.
 forward_status() {
   [ -s "$R/status.json" ] || { echo none && return 0; }
   jq -r 'if .paneAlive == false then "gone"
@@ -2525,8 +2543,7 @@ forward_end() {
   wait "$entry_pid" 2>/dev/null || status=$?
   entry_pid=''
   if [ "$status" != 0 ]; then
-    why=$(grep -m1 -E '^[[:space:]]+[a-z_]+_test\.go:[0-9]+: ' "$R/logs/entry.log" | sed 's/^[[:space:]]*//') ||
-      why=$(tail -n 1 "$R/logs/entry.log")
+    why=$(label_failure_reason "$R/logs/entry.log")
     fail "label-texts.sh daemon of label ${P##*/} exited $status: $why; see $R/logs/entry.log"
   fi
   [ -s "$R/record.json" ] || fail "label-texts.sh daemon of label ${P##*/} wrote no record.json; see $R/logs/entry.log"
@@ -2537,10 +2554,9 @@ forward_end() {
 }
 
 # run_forward NAME SCENARIO WORLD: a run of WORLD, worlds/SCENARIO/WORLD/, whose agent is a real pane
-# that the label's own daemon launches and serves (C4). The rig refuses the world first
-# (`score.ts forward-world`: a task text that holds a defect anchor, or a before_merge check with no
-# pass named). The world's issue goes on the run's own Dispatch (seed.ts forward), and the pane gets
-# the run's HOME, gh and pod stand-ins, and the model stand-in when the label's model line names it.
+# that the label's own daemon launches and serves. The rig validates the world first with
+# `score.ts forward-world`. The world's issue goes on the run's own Dispatch (seed.ts forward).
+# The pane gets the run's HOME, gh and pod stand-ins, and the model stand-in if the label names it.
 # There is no daemon stand-in, and the rig starts no Oh My Pi: `label-texts.sh daemon` runs the
 # label's TestRigDaemonLive, whose daemon launches the pane. The rig waits for ready.json, holds the
 # run's Dispatch to a pass of each before_merge check at its head, writes the scripted model's
@@ -2559,13 +2575,9 @@ run_forward() {
   standins
   pod_standins
   mkdir -p "$R/panes"
-  if grep -qxF "model $model_standin" "$R/built-from"; then
-    start_process model bun "$here/model-standin.ts" "$R/model-standin.jsonl"
-    await_start model "$model_pid" 30 "the model stand-in to listen" grep -q '^listening on ' "$R/logs/model.log"
-    route_model_standin "$R/home" "$profile" "$(sed -n 's|^listening on ||p' "$R/logs/model.log")"
-  fi
+  model_standin_up
   daemon_request "$dir" >"$R/daemon-request.json"
-  start_process entry env LEGION_TEST_PG_DSN="$pg_url" bash "$co/packages/pi-legion/scripts/skill-scenarios/label-texts.sh" \
+  start_process entry bash "$co/packages/pi-legion/scripts/skill-scenarios/label-texts.sh" \
     daemon "$R/daemon-request.json" "$R/ready.json" "$R/status.json" "$R/record.json"
   forward_ready
   head=$(jq -r .head "$R/ready.json")
@@ -2586,13 +2598,13 @@ run_forward() {
 # build_label_texts builds the label's texts once for a batch (`label-texts.sh build`), or, for a
 # path check (SKILL_SCENARIOS_PATH_CHECK=1), `label-texts.sh build --compile`, which makes the
 # binaries and runs no test: a label whose defect route is deleted still compiles, and its run
-# reaches the plugin's calls (C4, "The startup of a path check").
+# reaches the plugin's calls.
 build_label_texts() {
   if [ "${SKILL_SCENARIOS_PATH_CHECK:-}" = 1 ]; then label_texts build --compile; else label_texts build; fi
 }
 
 # cmd_forward_cell SCENARIO LABEL WORLD COUNT prints the cell of WORLD under LABEL (score.ts
-# forward-cell): each discarded launch, then C6's decision line of a control label's cell, or the
+# forward-cell): each discarded launch, then the decision line of a control label's cell, or the
 # head's line, then whether the head's Job of WORLD may start.
 cmd_forward_cell() {
   [ $# = 4 ] || fail "usage: rig.sh forward-cell <forward-only|forward-owner> <label> <world> <count>"
@@ -2602,7 +2614,7 @@ cmd_forward_cell() {
 # Where a label manifest's patch and text files are named from (controls/patches/README.md).
 rig_files=$here
 
-# cmd_label_tree NAME COMMIT MANIFEST makes the label tree NAME (C4 of scored-runs-contracts.ts):
+# cmd_label_tree NAME COMMIT MANIFEST makes the label tree NAME:
 # a fresh detached worktree of COMMIT, a commit or ref of this checkout's repository, at
 # <work>/label-trees/NAME/tree, with each line of MANIFEST applied in order (label_tree_apply), as
 # the contracts' parseManifest reads it, its patch and text files named from this directory
@@ -2816,11 +2828,13 @@ score_scored_run() {
 # with the rig's own reason, beside rig-error.txt, which keeps `rig.sh score` from scoring it again.
 # The run's scenario is the one its name starts with.
 scored_rig_error() {
-  local dir=$work/runs/$1 reason=${4#skill-scenarios: } scenario=owner-walk
-  case $1 in
-  forward-only-*) scenario=forward-only ;;
-  forward-owner-*) scenario=forward-owner ;;
-  esac
+  local dir=$work/runs/$1 reason=${4#skill-scenarios: } scenario=owner-walk scored
+  for scored in "${scored_scenarios[@]}"; do
+    if [[ $1 == "$scored-"* ]]; then
+      scenario=$scored
+      break
+    fi
+  done
   [ -n "$reason" ] || reason="rig.sh run failed and named no reason"
   mkdir -p "$dir"
   printf '%s\n' "$reason" >"$dir/rig-error.txt"
@@ -2835,7 +2849,9 @@ scored_rig_error() {
 # Then it stores the run, scored or not (store_scored_run).
 scored_attempt() {
   local name=$1-$3-$2-$4 err status=0 variable=SKILL_SCENARIOS_OWNER_WALK_CASE
-  case $1 in forward-only | forward-owner) variable=SKILL_SCENARIOS_FORWARD_WORLD ;; esac
+  if [ "$1" != owner-walk ] && is_scored_scenario "$1"; then
+    variable=SKILL_SCENARIOS_FORWARD_WORLD
+  fi
   mkdir -p "$work/scored-logs"
   err=$work/scored-logs/$name.err
   scored_index=$((scored_index + 1))
@@ -3326,11 +3342,13 @@ cmd_batch_scored() {
     fail "the count '$count' is not a whole number from 1 to 999999999"
   [[ ${SKILL_SCENARIOS_LAUNCHES-1} =~ ^[1-9][0-9]{0,8}$ ]] ||
     fail "SKILL_SCENARIOS_LAUNCHES '${SKILL_SCENARIOS_LAUNCHES}' is not a whole number from 1 to 999999999"
-  case $scenario in
-  owner-walk) case=$(owner_walk_case) || exit 1 ;;
-  forward-only | forward-owner) case=$(forward_world_name "$scenario") || exit 1 ;;
-  *) fail "batch-scored runs owner-walk, forward-only or forward-owner, the scored scenarios, not '$scenario'" ;;
-  esac
+  if [ "$scenario" = owner-walk ]; then
+    case=$(owner_walk_case) || exit 1
+  elif is_scored_scenario "$scenario"; then
+    case=$(forward_world_name "$scenario") || exit 1
+  else
+    fail "batch-scored runs owner-walk, forward-only or forward-owner, the scored scenarios, not '$scenario'"
+  fi
   shift 2
   for label in "$@"; do
     load_label "$label"
@@ -3400,14 +3418,11 @@ cmd_evidence() {
 # then their rows and reach lines (cmd_rows), and owner-walk's cells.
 cmd_score() {
   local scenario=${1:-} scored dir names
-  case $scenario in
-  owner-walk | forward-only | forward-owner) ;;
-  *)
+  if ! is_scored_scenario "$scenario"; then
     bun "$here/score.ts" runs "$work/runs" "$@" || return
     [ -z "$scenario" ] || return 0
-    ;;
-  esac
-  for scored in owner-walk forward-only forward-owner; do
+  fi
+  for scored in "${scored_scenarios[@]}"; do
     [ -z "$scenario" ] || [ "$scenario" = "$scored" ] || continue
     names=()
     for dir in "$work/runs/$scored"-*/; do
@@ -3446,7 +3461,7 @@ cmd_run() {
     # A scored run's name carries its case (score.ts runs --run reads it).
     owner_case=$(owner_walk_case) || exit 1
     name=$scenario-$owner_case-${P##*/}-$n
-  elif [ "$scenario" = forward-only ] || [ "$scenario" = forward-owner ]; then
+  elif is_scored_scenario "$scenario"; then
     # A forward run's name carries its world (score.ts runs --run reads it).
     world=$(forward_world_name "$scenario") || exit 1
     name=$scenario-$world-${P##*/}-$n
@@ -3467,8 +3482,10 @@ cmd_run() {
   askgate) run_askgate "$name" ;;
   spec-writing | spec-rewrite) run_spec "$scenario" "$name" ;;
   owner-walk) run_owner_walk "$name" "$owner_case" ;;
-  forward-only | forward-owner) run_forward "$name" "$scenario" "$world" ;;
-  *) fail "unknown scenario $scenario" ;;
+  *)
+    [ -n "$world" ] || fail "unknown scenario $scenario"
+    run_forward "$name" "$scenario" "$world"
+    ;;
   esac
   echo "$name: $(tail -n 1 "$R/out.txt")"
 }

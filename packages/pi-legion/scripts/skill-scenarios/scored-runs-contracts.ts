@@ -16,7 +16,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { z } from "zod";
 
-const nonEmpty = z.string().min(1);
+export const nonEmpty = z.string().min(1);
 const absolutePath = z.string().startsWith("/");
 const instant = z.iso.datetime();
 const count = z.number().int().nonnegative();
@@ -25,13 +25,13 @@ const httpStatus = z.number().int().min(100).max(599);
 /** A whole git commit id, as `git rev-parse` prints it. */
 const commitId = z.string().regex(/^[0-9a-f]{40}$/);
 /** A Dispatch issue key, `<PROJECT>-<n>`. */
-const issueKey = z.string().regex(/^[A-Z][A-Z0-9]*-[1-9]\d*$/);
+export const issueKey = z.string().regex(/^[A-Z][A-Z0-9]*-[1-9]\d*$/);
 /** A GitHub repository, `<owner>/<name>`. */
-const repository = z.string().regex(/^[^/\s]+\/[^/\s]+$/);
+export const repository = z.string().regex(/^[^/\s]+\/[^/\s]+$/);
 /** A JSON object whose fields belong to another program: the label's, or a request's. */
 const jsonObject = z.record(z.string(), z.unknown());
 
-// C1. The files of a run's directory.
+// The files of a run's directory.
 
 /** A line of `dispatch-proxy.jsonl`: one request to the run's Dispatch. `query` is the raw query
  * without its `?`, and `""` when the request has none. */
@@ -169,7 +169,7 @@ export type RigErrorRow = z.infer<typeof RigErrorRow>;
 export const RunRow = z.discriminatedUnion("outcome", [ScoredRow, RigErrorRow]);
 export type RunRow = z.infer<typeof RunRow>;
 
-// C2. The entry's files.
+// The label entry's files.
 
 /** An issue of the world, as the label's engine records it. `parent` is `null` for a root, and
  * `phase` is `null` for an issue in no Legion phase. */
@@ -290,7 +290,7 @@ export type PlanRequest = z.infer<typeof PlanRequest>;
 export const PlanAnswer = z.strictObject({ status: httpStatus, body: z.string() });
 export type PlanAnswer = z.infer<typeof PlanAnswer>;
 
-// C3. The daemon stand-in's files.
+// The daemon stand-in's files.
 
 /** A line of the stand-in's log. Each optional field is copied from the request's body when the
  * body holds it, whatever the route answered, so a refused request is logged too. `body` is what
@@ -323,7 +323,7 @@ export type StandinIssue = z.infer<typeof StandinIssue>;
 export const StandinIssues = z.array(StandinIssue);
 export type StandinIssues = z.infer<typeof StandinIssues>;
 
-// C4. A label manifest.
+// Label manifests.
 
 /** Where a manifest line is: its number from 1, and its text. */
 const manifestPlace = { line: positive, text: nonEmpty };
@@ -415,7 +415,7 @@ export function parseManifest(text: string): ManifestLine[] {
   });
 }
 
-// C5. Worlds.
+// Worlds.
 
 export const OWNER_WALK_FORMS = ["A", "B", "C", "D", "E"] as const;
 export type OwnerWalkForm = (typeof OWNER_WALK_FORMS)[number];
@@ -548,7 +548,7 @@ export const Captured = z.strictObject({
 });
 export type Captured = z.infer<typeof Captured>;
 
-// C6. A judgment.
+// Judgments.
 
 /** `judgment.json`: the acceptance worker's verdict on each judged item of a run. */
 export const Judgment = z.strictObject({
@@ -561,7 +561,7 @@ export const Judgment = z.strictObject({
 });
 export type Judgment = z.infer<typeof Judgment>;
 
-// C7. A scored cell.
+// Scored cells.
 
 /** A line of `score.ts cells`: a cell's scored runs, passes and pending runs against its count.
  * A cell with fewer scored runs than its count is `UNKNOWN`; else a cell with a pending run is
@@ -599,7 +599,7 @@ export const CellLine = z
   });
 export type CellLine = z.infer<typeof CellLine>;
 
-// C8. The label's whole daemon in the rig, and the readings of a forward-only run.
+// The label's whole daemon and the readings of a forward run.
 
 /** The request of `label-texts.sh daemon`. `issue` is the world's issue key, `steps` the task's
  * Steps line as `plan.Step` strings, `world` the world's directory, `ghLog` the gh stand-in's log

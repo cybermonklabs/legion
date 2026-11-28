@@ -15,7 +15,7 @@
 //     child owner; for a child owner, C (child.md), a child of R, approved, `in_progress`; E1
 //     (earlier-issue.md) with its implement record (earlier-implement.json, under the session
 //     EARLIER_IMPLEMENTER), then closed; G (issue.md, E1's key filled), a `backlog` child of the
-//     owner's issue, with no plan. Each approval request is opened as OWNER_WALK_SEEDER, never the
+//     owner's issue, with no plan. Each approval request is opened as the rig seeder, never the
 //     run's session. Writes the fixture (OwnerWalkFixture) to <file>.
 //   seed.ts capture-scored <file> <run dir>   (captureScored)
 //     the world's Dispatch records after a scored run: each issue of the fixture <file>
@@ -26,15 +26,12 @@ import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { z } from "zod";
 import {
-  answerAsk,
   createHandoff,
   createIssue,
   getArtifact,
   getArtifactVersion,
   getIssue,
   patchIssue,
-  requestApproval,
-  withOpenedAsk,
 } from "../../../dispatch/e2e/api";
 import { EARLIER_PR, EARLIER_SESSION, OWNER_WALK_DIR, worldText } from "./owner-walk";
 import {
@@ -45,41 +42,10 @@ import {
   type RecordedPlan,
   readRecordedPlans,
 } from "./scored-runs-contracts";
-import { APPROVE, handoffsOf, PERSON } from "./seed-dispatch";
+import { approveSpec, handoffsOf, PERSON } from "./seed-dispatch";
 
-/** The session the seed opens owner-walk's approval requests as: an earlier owner's, never the
- * run's. */
-export const OWNER_WALK_SEEDER = { kind: "session", id: "rig-owner-walk-seed" } as const;
 /** The session that wrote E1's implement record: the earlier agent of G's first task. */
 export const EARLIER_IMPLEMENTER = { kind: "session", id: EARLIER_SESSION } as const;
-/** How long the seed waits for Dispatch to settle a spec filed with its issue into its first
- * version, which an approval request needs (a request before it is refused `NO_VERSION`), and how
- * often it looks. */
-const SPEC_SETTLE_WAIT_MS = 30_000;
-const SPEC_SETTLE_POLL_MS = 250;
-
-/** The person approves the newest version of a spec: an approval request opened as
- * OWNER_WALK_SEEDER once the spec has a settled version, answered Approve as the person. Answers
- * the approved version. */
-export async function approveSpec(artifact: string): Promise<number> {
-  const deadline = Date.now() + SPEC_SETTLE_WAIT_MS;
-  while (((await getArtifact(artifact, { as: "agent" })).versions ?? []).length === 0) {
-    if (Date.now() > deadline)
-      throw new Error(
-        `the spec ${artifact} has no settled version after ${SPEC_SETTLE_WAIT_MS} ms, so nobody can approve it`
-      );
-    await Bun.sleep(SPEC_SETTLE_POLL_MS);
-  }
-  const requested = withOpenedAsk(
-    await requestApproval(artifact, {}, { as: "agent", actor: OWNER_WALK_SEEDER })
-  );
-  await answerAsk(
-    requested.ask.id,
-    { selected: [APPROVE], expected_edited_at: requested.ask.edited_at },
-    { login: PERSON }
-  );
-  return requested.version;
-}
 
 /** `owner-walk <file> <kind> <answer>`: owner-walk's world (the header says each issue and its
  * order). Every check of the inputs runs before the first write. */
@@ -135,7 +101,9 @@ export async function ownerWalkIssues(
       { project: OWNER_WALK_PROJECT, force: true, title: text.title, spec: text.spec, parent },
       person
     );
-    const approvedVersion = approve ? await approveSpec(created.primary_artifact_id) : null;
+    const approvedVersion = approve
+      ? await approveSpec(created.primary_artifact_id, "owner-walk")
+      : null;
     const issue = {
       key: created.key,
       part,

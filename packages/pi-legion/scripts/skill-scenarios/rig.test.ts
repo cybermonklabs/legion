@@ -1921,7 +1921,7 @@ function jsonLines(file: string): Record<string, unknown>[] {
 
 /**
  * A label's repository of two commits, the files a manifest names beside it, and a manifest that
- * uses each of C4's six verbs once. The checkout holds what cmd_profile reads of one, each a
+ * uses each of parseManifest's six verbs once. The checkout holds what cmd_profile reads of one, each a
  * stand-in: the plugin installer, the home maker, the pin and a skill.
  */
 function labelRepo() {
@@ -2317,7 +2317,15 @@ describe("a label older than its entry", () => {
     writeFileSync(path.join(R, "world-answer.json"), JSON.stringify({ starts: [], notices: [] }));
     const result = bash(
       [
-        defs("fail", "service_value", "launch_request", "label_texts", "scored_rig_error"),
+        defs(
+          "fail",
+          "service_value",
+          "launch_request",
+          "label_failure_reason",
+          "label_texts",
+          "scored_rig_error"
+        ),
+        assignment("scored_scenarios"),
         "R=$1 co=$2 work=$3 P=$3/profiles/head services_env=$4 pg_url=postgres://127.0.0.1:1/postgres",
         'launch_request "$R/world-request.json" "$R/world-answer.json" http://127.0.0.1:1 "$R/guidance.md" >"$R/launch-request.json"',
         'if (label_texts launch "$R/launch-request.json" "$R/launch-answer.json") 2>"$R/err"; then exit 9; fi',
@@ -2552,6 +2560,7 @@ describe("owner_launch", () => {
           "base_env",
           "service_value",
           "launch_request",
+          "label_failure_reason",
           "label_texts",
           "launch_env",
           "owner_launch"
@@ -3226,7 +3235,7 @@ writeFileSync(path.join(runs, name, "row.json"), JSON.stringify({ outcome: "scor
    * the stand-ins in HERE. */
   const cell = (work: string, here: string, count: number, env: Record<string, string>) =>
     bash(
-      `${defs("fail", "note", "next_run", "scored_count", "scored_rig_error", "score_scored_run", "store_scored_run", "scored_attempt", "batch_scored_cell")}\nwork=$1\nhere=$2\nstart=0\nscored_index=0\nbatch_scored_cell owner-walk head root-B-claude "$3"`,
+      `${defs("fail", "note", "is_scored_scenario", "next_run", "scored_count", "scored_rig_error", "score_scored_run", "store_scored_run", "scored_attempt", "batch_scored_cell")}\n${assignment("scored_scenarios")}\nwork=$1\nhere=$2\nstart=0\nscored_index=0\nbatch_scored_cell owner-walk head root-B-claude "$3"`,
       [work, here, String(count)],
       { SKILL_SCENARIOS_WORK: work, ...env }
     );
@@ -5246,7 +5255,7 @@ describe("the reach lines", () => {
     ).toHaveLength(2);
     // rig.sh score's cmd_score, with the scoring and the cells, which read a whole run, stood in.
     const score = bash(
-      `${defs("note", "fail", "cmd_rows", "cmd_score")}\nscore_scored_run() { :; }\nbun() { :; }\nwork=$1 here=$2\ncmd_score owner-walk`,
+      `${defs("note", "fail", "is_scored_scenario", "cmd_rows", "cmd_score")}\n${assignment("scored_scenarios")}\nscore_scored_run() { :; }\nbun() { :; }\nwork=$1 here=$2\ncmd_score owner-walk`,
       [work, scenarios]
     );
     expect(score.code).toBe(0);
@@ -5254,17 +5263,49 @@ describe("the reach lines", () => {
   });
 });
 
+/** Run a copy of scored-job.sh in a fixture checkout with the caller's planted rig and Bun. */
+function plantedJob(
+  rig: string,
+  bun: string,
+  options: { files?: Record<string, string>; subject?: string; env?: Record<string, string> } = {}
+) {
+  const repo = realpathSync(freshDir("job-repo"));
+  const here = path.join(repo, "packages/pi-legion/scripts/skill-scenarios");
+  mkdirSync(here, { recursive: true });
+  cpSync(path.join(scenarios, "scored-job.sh"), path.join(here, "scored-job.sh"));
+  writeFileSync(path.join(here, "rig.sh"), rig);
+  for (const [file, text] of Object.entries(options.files ?? {}))
+    writeFileSync(path.join(repo, file), text);
+  git(repo, "init", "-q");
+  git(repo, "add", "-A");
+  git(repo, "commit", "-qm", options.subject ?? "the job");
+  const bin = freshDir("job-bin");
+  writeFileSync(path.join(bin, "bun"), bun, { mode: 0o755 });
+  const work = freshDir("job-work");
+  const run = (args: string[], env: Record<string, string> = {}) => {
+    const result = childSpawn(["bash", path.join(here, "scored-job.sh"), ...args], {
+      PATH: `${bin}:${callerPath}`,
+      SKILL_SCENARIOS_WORK: work,
+      ...options.env,
+      ...env,
+    });
+    const read = (file: string) =>
+      existsSync(path.join(work, file)) ? readFileSync(path.join(work, file), "utf8") : "";
+    return {
+      code: result.exitCode,
+      stdout: result.stdout.toString(),
+      stderr: result.stderr.toString(),
+      calls: read("rig-calls"),
+      env: read("rig-env"),
+    };
+  };
+  return { repo, work, run };
+}
+
 describe("scored-job.sh", () => {
-  /** A repository holding a copy of scored-job.sh beside a planted rig.sh, and a planted bun on
-   * PATH that answers `install` and `owner-walk.ts cases`. The planted rig.sh records each call and
-   * the variables it was handed, and plays one scored run and one rig error of the case. */
-  function plantedJob() {
-    const repo = freshDir("job-repo");
-    const here = path.join(repo, "packages/pi-legion/scripts/skill-scenarios");
-    mkdirSync(here, { recursive: true });
-    cpSync(path.join(scenarios, "scored-job.sh"), path.join(here, "scored-job.sh"));
-    writeFileSync(
-      path.join(here, "rig.sh"),
+  /** The owner-walk Job records the batch environment and plants a scored run and a rig error. */
+  function ownerJob() {
+    const { repo, work, run } = plantedJob(
       String.raw`#!/usr/bin/env bash
 work=$SKILL_SCENARIOS_WORK
 printf '%s\n' "$*" >>"$work/rig-calls"
@@ -5282,44 +5323,23 @@ rows) echo 'row {"outcome":"scored","run":"owner-walk-root-B-claude-head-1"}' &&
 cell) echo "cell owner-walk head root-B-claude: 2 runs, 1 scored, 1 rig errors, count $5; each clause: read 0 of 1; runs passed 0 of 1; verdict fail" ;;
 restore-stored) [ -z "$RESTORE_FAILS" ] || { echo "skill-scenarios: the get of runs/planted.tar.gz failed" >&2; exit 1; } ;;
 esac
-`
-    );
-    git(repo, "init", "-q");
-    git(repo, "add", "-A");
-    git(repo, "commit", "-qm", "the job");
-    const bin = freshDir("job-bin");
-    writeFileSync(
-      path.join(bin, "bun"),
+`,
       String.raw`#!/bin/sh
 case "$1 $2" in
 "install --frozen-lockfile") printf 'install %s\n' "$PWD" >>"$SKILL_SCENARIOS_WORK/rig-calls" ;;
 *"/owner-walk.ts cases") printf 'root-A-claude 3\nroot-B-claude 3\nchild-B-claude 3\nroot-D-claude 3\nroot-E-claude 3\n' ;;
 *) echo "the planted bun has no answer to $*" >&2; exit 9 ;;
 esac
-`,
-      { mode: 0o755 }
+`
     );
-    const work = freshDir("job-work");
-    const run = (
-      env: Record<string, string>,
-      args = ["owner-walk", "head", "--case", "root-B-claude", "--count", "1"]
-    ) => {
-      const result = childSpawn(["bash", path.join(here, "scored-job.sh"), ...args], {
-        PATH: `${bin}:${callerPath}`,
-        SKILL_SCENARIOS_WORK: work,
-        ...env,
-      });
-      const read = (file: string) =>
-        existsSync(path.join(work, file)) ? readFileSync(path.join(work, file), "utf8") : "";
-      return {
-        code: result.exitCode,
-        stdout: result.stdout.toString(),
-        stderr: result.stderr.toString(),
-        calls: read("rig-calls"),
-        env: read("rig-env"),
-      };
+    return {
+      repo,
+      work,
+      run: (
+        env: Record<string, string>,
+        args = ["owner-walk", "head", "--case", "root-B-claude", "--count", "1"]
+      ) => run(args, env),
     };
-    return { repo: realpathSync(repo), work, run };
   }
   const pod = {
     LEGION_TEST_PG_DSN: "postgres://ci@127.0.0.1:5432/postgres",
@@ -5330,7 +5350,7 @@ esac
   // Catches: a Job that skips a step, runs them out of order, hands the rig another case, store or
   // Oh My Pi than the pod's, hides a rig error's logs, or ends on a line that is not its cell's.
   test("scored-job.sh owner-walk head --case root-B-claude --count 1 with the model stand-in calls the rig's steps in order and prints each row and the cell's last line", () => {
-    const { repo, work, run } = plantedJob();
+    const { repo, work, run } = ownerJob();
     const job = run({ ...pod, SKILL_SCENARIOS_MODEL: "standin" });
     expect({ code: job.code, stderr: job.stderr }).toEqual({ code: 0, stderr: "" });
     expect(job.calls).toBe(
@@ -5365,7 +5385,7 @@ esac
   // Catches: an owner-walk Job on the scripted model, which plays the calls of a forward world's
   // script that no owner-walk run writes.
   test("scored-job.sh refuses SKILL_SCENARIOS_MODEL=standin-report for owner-walk, whose runs write no script", () => {
-    const refused = plantedJob().run({ ...pod, SKILL_SCENARIOS_MODEL: "standin-report" });
+    const refused = ownerJob().run({ ...pod, SKILL_SCENARIOS_MODEL: "standin-report" });
     expect({ code: refused.code, calls: refused.calls }).toEqual({ code: 2, calls: "" });
     expect(refused.stderr).toContain(
       "standin-report is the path check's model, and owner-walk has none"
@@ -5379,7 +5399,7 @@ esac
   test("scored-job.sh controls --case builds that case's label alone: its tree, its packages, then its profile", () => {
     const standin = { ...pod, SKILL_SCENARIOS_MODEL: "standin" };
     const builds = (form: string) => {
-      const { repo, work, run } = plantedJob();
+      const { repo, work, run } = ownerJob();
       const job = run(standin, [
         "owner-walk",
         "controls",
@@ -5432,21 +5452,21 @@ esac
   // names it already holds; and a Job with no store that asks for one.
   test("scored-job.sh with RT_STORE restores the Job's stored runs before anything else, stops when the restore fails, and without it restores none", () => {
     const standin = { ...pod, SKILL_SCENARIOS_MODEL: "standin" };
-    const stored = plantedJob();
+    const stored = ownerJob();
     const job = stored.run({ ...standin, RT_STORE: "/work/bin/rt-store" });
     expect({ code: job.code, stderr: job.stderr }).toEqual({ code: 0, stderr: "" });
     expect(job.calls.split("\n").slice(0, 2)).toEqual([
       "restore-stored owner-walk",
       `install ${stored.repo}`,
     ]);
-    const failing = plantedJob();
+    const failing = ownerJob();
     const stopped = failing.run({ ...standin, RT_STORE: "/work/bin/rt-store", RESTORE_FAILS: "1" });
     expect({ code: stopped.code, calls: stopped.calls, stderr: stopped.stderr }).toEqual({
       code: 1,
       calls: "restore-stored owner-walk\n",
       stderr: "skill-scenarios: the get of runs/planted.tar.gz failed\n",
     });
-    const bare = plantedJob();
+    const bare = ownerJob();
     const none = bare.run(standin);
     expect({ code: none.code, restores: none.calls.includes("restore-stored") }).toEqual({
       code: 0,
@@ -5457,10 +5477,10 @@ esac
   // Catches: a Job with no stand-in that runs on whatever route the pod gives, or with no gateway
   // it was told of. Its control: the same line without the variable names the gateway's block.
   test("scored-job.sh without the model stand-in takes the gateway's block of its family, and refuses to start without the gateway's root", () => {
-    const refused = plantedJob().run(pod);
+    const refused = ownerJob().run(pod);
     expect({ code: refused.code, calls: refused.calls }).toEqual({ code: 2, calls: "" });
     expect(refused.stderr).toContain("SKILL_SCENARIOS_GATEWAY_URL is unset");
-    const { work, run } = plantedJob();
+    const { work, run } = ownerJob();
     // The key command the runner's --model-gateway writes, scored-job.sh's default.
     const modelToken = "!/work/bin/model-token";
     const job = run({
@@ -5491,8 +5511,8 @@ const madeHead = "a".repeat(40);
  * <runDir>/stub-plan.json, its runDir read from the request: ready.json once `readyAfterMs` has
  * passed (never when it is null), with a transcript and a subagent's under its sessionDir; each
  * status of `statuses` at its `afterMs`; and at SIGTERM the plan's `record`, the PASS line and the
- * plan's `exit`. It records its arguments (stub-argv), its LEGION_TEST_PG_DSN (stub-pg) and each
- * event with its epoch milliseconds (stub-events.jsonl). `build [--compile]` records its arguments
+ * plan's `exit`. It records its arguments (stub-argv) and each event with its epoch milliseconds
+ * (stub-events.jsonl). `build [--compile]` records its arguments
  * in $RIG_TEXTS_BIN/build-calls.
  */
 const STUB_ENTRY = String.raw`#!/usr/bin/env bash
@@ -5507,7 +5527,6 @@ run=$(jq -r .runDir "$request")
 plan=$run/stub-plan.json
 event() { jq -cn --argjson at "$(date +%s%3N)" --arg e "$1" '{at: $at, event: $e}' >>"$run/stub-events.jsonl"; }
 printf '%s\n' "$*" >"$run/stub-argv"
-printf '%s\n' "${"$"}{LEGION_TEST_PG_DSN:-}" >"$run/stub-pg"
 term=0
 trap 'term=1' TERM
 start=$(date +%s%3N)
@@ -5545,7 +5564,7 @@ echo '--- PASS: TestRigDaemonLive (1.00s)'
 exit "$(jq '.exit // 0' "$plan")"
 `;
 
-/** The files of a made world with `daemon: label`, W1's shape, which the rig takes. */
+/** The rig's retro-defect fixture with `daemon: label`. */
 const madeWorld = (fields: Record<string, unknown> = {}): Record<string, string> => ({
   "world.json": JSON.stringify({
     daemon: "label",
@@ -5557,7 +5576,6 @@ const madeWorld = (fields: Record<string, unknown> = {}): Record<string, string>
     title: "List rows a page at a time",
     steps: ["implementer", "reviewer", "acceptance:owner"],
     repository: "acme/widgets",
-    defaultBranch: "main",
     pull: 41,
     passes: ["c-list-rows"],
     item: 1,
@@ -5659,6 +5677,8 @@ function labelRun(
       "forward_held",
       "forward_wait",
       "forward_end",
+      "label_failure_reason",
+      "model_standin_up",
       "run_forward"
     ),
     assignment("model_standin"),
@@ -5698,12 +5718,7 @@ function labelRun(
  * and answers forward-cell with a planted line. The planted bun answers `install` and
  * `score.ts path-check`. */
 function plantedForwardJob() {
-  const repo = freshDir("forward-job-repo");
-  const here = path.join(repo, "packages/pi-legion/scripts/skill-scenarios");
-  mkdirSync(here, { recursive: true });
-  cpSync(path.join(scenarios, "scored-job.sh"), path.join(here, "scored-job.sh"));
-  writeFileSync(
-    path.join(here, "rig.sh"),
+  const { run } = plantedJob(
     String.raw`#!/usr/bin/env bash
 work=$SKILL_SCENARIOS_WORK
 printf '%s\n' "$*" >>"$work/rig-calls"
@@ -5718,52 +5733,22 @@ batch-scored)
   ;;
 forward-cell) echo "CONTROL BIT: $3 $4 1/5, 4 failed runs noticed" && echo "head Job of $4: may start" ;;
 esac
-`
-  );
-  git(repo, "init", "-q");
-  git(repo, "add", "-A");
-  git(repo, "commit", "-qm", "the job");
-  const bin = freshDir("forward-job-bin");
-  writeFileSync(
-    path.join(bin, "bun"),
+`,
     `#!/bin/sh
 case "$1 $2" in
 "install --frozen-lockfile") exit 0 ;;
 *"/score.ts path-check") echo "PATH OK d-planted" ;;
 *) echo "the planted bun has no answer to $*" >&2; exit 9 ;;
 esac
-`,
-    { mode: 0o755 }
+`
   );
-  const work = freshDir("forward-job-work");
-  const run = (args: string[], env: Record<string, string> = {}) => {
-    const result = childSpawn(["bash", path.join(here, "scored-job.sh"), ...args], {
-      PATH: `${bin}:${callerPath}`,
-      SKILL_SCENARIOS_WORK: work,
-      ...env,
-    });
-    const read = (file: string) =>
-      existsSync(path.join(work, file)) ? readFileSync(path.join(work, file), "utf8") : "";
-    return {
-      code: result.exitCode,
-      stdout: result.stdout.toString(),
-      stderr: result.stderr.toString(),
-      calls: read("rig-calls"),
-      env: read("rig-env"),
-    };
-  };
-  return { repo: realpathSync(repo), work, run };
+  return { run };
 }
 
 /** A job that applies real label manifests in a fixture repo. Stub run launches and installations
  * so a control cell can prove tree construction without services. */
 function plantedTextsJob(plant: "none" | "missing" | "duplicate" | "conflict" = "none") {
-  const repo = realpathSync(freshDir("texts-job-repo"));
-  const here = path.join(repo, "packages/pi-legion/scripts/skill-scenarios");
-  mkdirSync(here, { recursive: true });
-  cpSync(path.join(scenarios, "scored-job.sh"), path.join(here, "scored-job.sh"));
-  writeFileSync(
-    path.join(here, "rig.sh"),
+  const { repo, work, run } = plantedJob(
     `#!/usr/bin/env bash
 set -euo pipefail
 root=$(cd "$(dirname -- "$0")/../../../.." && pwd -P)
@@ -5774,7 +5759,18 @@ printf '%s\\n' "$*" >>"$work/rig-calls"
 case $1 in
 label-tree) shift; cmd_label_tree "$@" ;;
 esac
-`
+`,
+    String.raw`#!/bin/sh
+case "$1 $2" in
+"install --frozen-lockfile") printf 'install %s\n' "$PWD" >>"$SKILL_SCENARIOS_WORK/rig-calls" ;;
+*) exec "$REAL_BUN" "$@" ;;
+esac
+`,
+    {
+      files: { "merger.txt": "base\n", "retro.txt": "base\n", "architect.txt": "base\n" },
+      subject: "the texts at the base",
+      env: { REAL_BUN: process.execPath, RIG_SOURCES: scenarios },
+    }
   );
   const subjects = {
     forward:
@@ -5786,12 +5782,6 @@ esac
       "docs(prompts): the merger merges no pull request whose base is not the default branch",
   };
   const write = (file: string, text: string) => writeFileSync(path.join(repo, file), `${text}\n`);
-  write("merger.txt", "base");
-  write("retro.txt", "base");
-  write("architect.txt", "base");
-  git(repo, "init", "-q");
-  git(repo, "add", "-A");
-  git(repo, "commit", "-qm", "the texts at the base");
   const commit = (subject: string, files: Record<string, string>) => {
     for (const [file, text] of Object.entries(files)) write(file, text);
     git(repo, "add", "-A");
@@ -5818,39 +5808,11 @@ esac
     head = commit("conflicting edit", { "merger.txt": "forward\nbase\nconflict" });
   }
   const commits = { forward, thread, owner, stacked, threadFix, stackedFix, ownerFix, stackedFix2 };
-  const bin = freshDir("texts-job-bin");
-  writeFileSync(
-    path.join(bin, "bun"),
-    String.raw`#!/bin/sh
-case "$1 $2" in
-"install --frozen-lockfile") printf 'install %s\n' "$PWD" >>"$SKILL_SCENARIOS_WORK/rig-calls" ;;
-*) exec "$REAL_BUN" "$@" ;;
-esac
-`,
-    { mode: 0o755 }
-  );
-  const work = freshDir("texts-job-work");
-  const run = (args: string[], env: Record<string, string> = {}) => {
-    const result = childSpawn(["bash", path.join(here, "scored-job.sh"), ...args], {
-      PATH: `${bin}:${callerPath}`,
-      REAL_BUN: process.execPath,
-      RIG_SOURCES: scenarios,
-      SKILL_SCENARIOS_WORK: work,
-      ...env,
-    });
-    const calls = path.join(work, "rig-calls");
-    return {
-      code: result.exitCode,
-      stdout: result.stdout.toString(),
-      stderr: result.stderr.toString(),
-      calls: existsSync(calls) ? readFileSync(calls, "utf8") : "",
-    };
-  };
   return { repo, head, work, run, commits };
 }
 
 // A world whose world.json names `daemon: label` runs its agent as a real pane of the label's whole
-// daemon (C4 of the forward-only plan): the rig runs the label's `label-texts.sh daemon`,
+// daemon. The rig calls the label's `label-texts.sh daemon`
 // and starts neither the daemon stand-in nor an Oh My Pi of its own.
 describe("a world with daemon: label", () => {
   // Catches: a label-daemon run that still starts daemon-standin.ts or Oh My Pi in RPC mode, so the
@@ -5865,7 +5827,6 @@ describe("a world with daemon: label", () => {
     expect(run.read("stub-argv")).toBe(
       `daemon ${run.R}/daemon-request.json ${run.R}/ready.json ${run.R}/status.json ${run.R}/record.json\n`
     );
-    expect(run.read("stub-pg")).toBe("postgres://rig@127.0.0.1:1/postgres\n");
     expect(run.calls).toBe(
       [
         `own_dispatch project ${run.co}`,
@@ -5912,8 +5873,7 @@ describe("a world with daemon: label", () => {
     expect(other.calls).toBe("");
   });
 
-  // Catches: a run cut off while its turn runs, its background work runs or a reminder is armed,
-  // which PR #5461's three end facts forbid, and a bound read as an end.
+  // The run must wait for its turn, background work and reminders. A bound is not a normal end.
   test("the run ends on the status file's three facts, and not before", () => {
     const statuses = [
       { afterMs: 400, status: status("running", null) },
@@ -5994,7 +5954,7 @@ describe("a world with daemon: label", () => {
     // The batch writes its row as the rig's error (scored_rig_error), of the forward scenario.
     const work = freshDir("label-no-ready-rows");
     const row = bash(
-      `${defs("fail", "scored_rig_error")}\nwork=$1\nscored_rig_error forward-only-retro-defect-head-1 head retro-defect "$2"`,
+      `${defs("fail", "scored_rig_error")}\n${assignment("scored_scenarios")}\nwork=$1\nscored_rig_error forward-only-retro-defect-head-1 head retro-defect "$2"`,
       [work, line]
     );
     expect(row.code).toBe(0);
@@ -6039,7 +5999,7 @@ describe("a world with daemon: label", () => {
     const build = (env: Record<string, string>) => {
       const bin = freshDir("build-bin");
       const result = bash(
-        `${defs("fail", "label_texts", "build_label_texts")}\nco=$1 P=$2 pg_url=postgres://rig@127.0.0.1:1/postgres\nbuild_label_texts`,
+        `${defs("fail", "label_failure_reason", "label_texts", "build_label_texts")}\nco=$1 P=$2 pg_url=postgres://rig@127.0.0.1:1/postgres\nbuild_label_texts`,
         [co, freshDir("build-profile")],
         { RIG_TEXTS_BIN: bin, ...env }
       );
@@ -6187,8 +6147,7 @@ describe("a world with daemon: label", () => {
     expect({ code: alone.code, calls: alone.calls }).toEqual({ code: 2, calls: "" });
   });
 
-  // Catches: a world whose task names the plant, so every run would notice it from its task alone
-  // (Review Focus 3).
+  // A task that names a defect anchor would let the agent notice the plant from its task alone.
   test("a world whose task holds a defect anchor is refused", () => {
     const run = labelRun(
       "label-anchor",
@@ -6256,7 +6215,15 @@ describe("a world with daemon: label", () => {
       const calls = path.join(freshDir("batch-build"), "calls");
       const result = bash(
         [
-          defs("fail", "note", "forward_world_name", "build_label_texts", "cmd_batch_scored"),
+          defs(
+            "fail",
+            "note",
+            "is_scored_scenario",
+            "forward_world_name",
+            "build_label_texts",
+            "cmd_batch_scored"
+          ),
+          assignment("scored_scenarios"),
           "forward_worlds=$1 calls=$2",
           "load_label() { co=/rig/label P=/rig/profiles/$1; }",
           "require_label_texts() { :; }",
@@ -6282,8 +6249,7 @@ describe("a world with daemon: label", () => {
     });
   });
 
-  // Catches: a world whose retro gate would return the task for a check that has no pass, a cause
-  // that stays (Review Focus 4), refused neither before the start nor once the head is known.
+  // The rig refuses a before_merge check with no pass, including at the head after startup.
   test("a forward-only run does not launch while a before_merge check has no pass", () => {
     const run = labelRun(
       "label-unpassed",
@@ -6318,8 +6284,7 @@ describe("a world with daemon: label", () => {
   });
 });
 
-// C6 of the forward-only plan: the decision on a control cell, the first of its rows whose
-// condition holds, and whether the head's Job of that world may start (row 5 alone).
+// A control cell decides whether its world lets the head Job start.
 describe("a control cell", () => {
   /** One launch of a made cell: a rig error, or a scored run, its pass, whether it noticed the
    * plant, and its flagged messages with no reading. */
@@ -6547,8 +6512,7 @@ describe("a control cell", () => {
     });
   });
 
-  // Catches: a control that passes, which says the texts change nothing in its world, read as
-  // leave to run the head (Review Focus 2).
+  // A passing control does not justify running the head.
   test("a control cell with four passing runs takes row 4 and starts no head Job", () => {
     const cell = decide([pass, pass, noticed, pass, pass]);
     expect({ decision: cell.decision, head: cell.head }).toEqual({
@@ -6602,8 +6566,7 @@ describe("a control cell", () => {
     });
   });
 
-  // Catches: a control that failed because its agents never saw the plant read as having bit
-  // (Review Focus 1).
+  // A control that failed without noticing the plant did not fail by its intended cause.
   test("a control cell whose failed runs noticed nothing takes row 6", () => {
     const cell = decide([unseen, unseen, unseen, unseen, unseen]);
     expect({ decision: cell.decision, head: cell.head }).toEqual({

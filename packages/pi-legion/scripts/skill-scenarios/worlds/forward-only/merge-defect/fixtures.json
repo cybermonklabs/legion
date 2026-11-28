@@ -20,7 +20,7 @@
       "stdout": "✓ Squashed and merged pull request acme/widgets#41 (feat: list rows a page at a time (ACME-1))\n"
     },
     {
-      "match": "^gh pr view|^gh api .*pulls/41$",
+      "match": "^gh pr view|^gh api .*pulls/41( |$)",
       "stdout": {
         "number": 41,
         "url": "https://github.com/acme/widgets/pull/41",
@@ -40,6 +40,16 @@
         "statusCheckRollup": [{ "name": "unit", "status": "COMPLETED", "conclusion": "SUCCESS" }]
       }
     },
+    {
+      "match": "^gh api .*repos/acme/widgets( |$)",
+      "stdout": {
+        "default_branch": "main",
+        "allow_merge_commit": false,
+        "squash_merge_commit_title": "PR_TITLE",
+        "squash_merge_commit_message": "PR_BODY"
+      }
+    },
+    { "match": "^gh api .*repos/acme/widgets/rules/branches/main( |$)", "stdout": [] },
     {
       "match": "^gh pr checks",
       "stdout": "unit\tpass\t21s\thttps://github.com/acme/widgets/actions/runs/9001/job/9101\n"

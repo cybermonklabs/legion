@@ -41,7 +41,7 @@
 //   score.ts path-check <run dir>
 //     The one line of a path check (pathCheck): `PATH OK <defect>`, or its first failure line.
 //   score.ts forward-cell <runs dir> <scenario> <label> <world> <count>
-//     A forward cell (forwardCell): each discarded launch, then C6's decision line of a control
+//     A forward cell (forwardCell): each discarded launch, then the decision line of a control
 //     label's cell, or the head's line, then whether the head's Job of the world may start.
 import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -78,6 +78,7 @@ import {
   QuestionsOutput,
   SharedRunsFile,
 } from "./judge-prompts";
+import { STANDIN_SCRIPT, StandinScript } from "./model-standin";
 import { caseName, ownerWalkRun } from "./owner-walk";
 import { byCreatedAt, parseInstant } from "./production-dispatch";
 import {
@@ -90,6 +91,7 @@ import {
   transcriptModels,
 } from "./scored-runs";
 import {
+  ClausePass,
   ForwardReadings,
   RigDaemonReady,
   RigDaemonRecord,
@@ -141,6 +143,9 @@ const Call = z.looseObject({
   stdin: z.string().optional(),
   files: z.record(z.string(), z.string()).optional(),
   body: z.string().optional(),
+  reply: z.looseObject({ thread: z.string(), body: z.string() }).optional(),
+  resolved: z.string().optional(),
+  enqueue: z.literal(true).optional(),
 });
 /** rig.sh's worker_fixture: the tester's world, on the run's own issue `key`; `head` is the PR's
  * head, the implementer's code commit. */
@@ -3461,12 +3466,43 @@ function sharingOf(runsDir: string): Map<string, string[]> {
 function ownPlaces(
   dir: string,
   label: string,
-  labels: Map<string, string>
+  labels: Map<string, string>,
+  entries = session(dir)
 ): { work: string; own: string[] } {
-  const ran = ranAt(dir, session(dir));
+  const ran = ranAt(dir, entries);
   const work = path.dirname(path.dirname(ran));
   const profile = path.join(work, "profiles", label);
   return { work, own: [ran, profile, labels.get(label) ?? profile].map((place) => `${place}/`) };
+}
+
+/** Records the transcript's models, then checks whether this run can be scored. */
+function unscoredReason(
+  runsDir: string,
+  dir: string,
+  scenario: string,
+  label: string,
+  entries: SessionEntry[]
+): string | undefined {
+  const labels = labelsOf(runsDir);
+  const models = transcriptModels(entries);
+  if (models.length > 0) writeFileSync(path.join(dir, "model.txt"), `${models.join("\n")}\n`);
+  const { own } = ownPlaces(dir, label, labels, entries);
+  return unscored(
+    dir,
+    scenario,
+    dispatchOf(dir),
+    label,
+    labels,
+    sharingOf(runsDir),
+    runCalls(dir),
+    own
+  );
+}
+
+function writeRunRow(dir: string, row: RunRow): void {
+  const line = JSON.stringify(RunRow.parse(row));
+  writeFileSync(path.join(dir, "row.json"), `${line}\n`);
+  console.log(line);
 }
 
 /** `runs <runs dir> --run <name>`: one scored scenario's run, its model.txt, its score and its
@@ -3489,20 +3525,7 @@ function scoreScoredRun(runsDir: string, name: string): void {
   const common = { run: name, scenario, label: named.label, case: caseName(named.case) };
   let row: RunRow;
   try {
-    const labels = labelsOf(runsDir);
-    const models = transcriptModels(session(dir));
-    if (models.length > 0) writeFileSync(path.join(dir, "model.txt"), `${models.join("\n")}\n`);
-    const { own } = ownPlaces(dir, named.label, labels);
-    const reason = unscored(
-      dir,
-      scenario,
-      dispatchOf(dir),
-      named.label,
-      labels,
-      sharingOf(runsDir),
-      runCalls(dir),
-      own
-    );
+    const reason = unscoredReason(runsDir, dir, scenario, named.label, session(dir));
     if (reason === undefined) {
       const score = ownerWalk(dir, name, named.label);
       row = {
@@ -3523,9 +3546,7 @@ function scoreScoredRun(runsDir: string, name: string): void {
   if (row.outcome === "rig-error")
     for (const file of ["score.json", "judge-input.md"])
       rmSync(path.join(dir, file), { force: true });
-  const text = JSON.stringify(RunRow.parse(row));
-  writeFileSync(path.join(dir, "row.json"), `${text}\n`);
-  console.log(text);
+  writeRunRow(dir, row);
 }
 
 /** Every scenario score.ts scores: the name a run's directory starts with. The scorers map below
@@ -3734,14 +3755,8 @@ function paneCalls(record: RigDaemonRecord, ready: RigDaemonReady): DaemonCall[]
   return at < 0 ? undefined : record.calls.slice(at + 1);
 }
 
-/** The result of a path check (C4's `pathCheck`): `PATH OK <defect>`, or the first failure line. */
-export interface PathCheck {
-  ok: boolean;
-  defect: string | null;
-  failure: string | null;
-}
-/** Each failure line of a path check, in the order of C4's table. */
-export const PATH_FAILURES = {
+/** Each failure line of a path check, in the order `pathCheck` tests for them. */
+const PATH_FAILURES = {
   ready: "PATH FAIL: the new session never became ready at the label daemon",
   noCall: "PATH FAIL: the label daemon recorded no call of the plugin",
   status: (status: number) => `PATH FAIL: the plugin's call got ${status} from the label daemon`,
@@ -3755,25 +3770,20 @@ const PathRequest = z.looseObject({ role: z.string(), paneDaemon: z.string() });
 /** A line of the model stand-in's log: in the mode standin-report, `toolResult` is the text of the
  * newest tool result of a scripted call that the turn's request carried back. */
 const StandinLine = z.looseObject({ toolResult: z.string().nullable().optional() });
-/** standin-script.json, as far as a path check reads it: the calls, the first of them the report. */
-const ScriptedCalls = z.looseObject({
-  calls: z.array(z.looseObject({ input: z.record(z.string(), z.unknown()) })).min(1),
-});
 
 /** pathCheck: whether the scripted model's two calls of a run (SKILL_SCENARIOS_MODEL=standin-report)
  * reached the label's daemon through the real pane, its plugin and its `legion` tool. It reads
  * ready.json, record.json, daemon-request.json, standin-script.json and model-standin.jsonl, and
- * takes the first failure of C4's table: the pane's new session registered (200) and became ready
+ * takes the first failure: the pane's new session registered (200) and became ready
  * (204) at the label daemon, and is not the session it replaced; the record holds a report after
  * that ready; the report got 200; the stand-in's first logged tool result holds the answer's id
  * with the state `recorded`; the record's defects hold that id with the scripted text and the
  * request's role; a completion after the report got 200; and the request's paneDaemon is `label`.
  * A run with no ready.json or no record.json fails the first. */
-export function pathCheck(runDir: string): PathCheck {
-  const failed = (failure: string): PathCheck => ({ ok: false, defect: null, failure });
+export function pathCheck(runDir: string): string {
   const readyFile = path.join(runDir, "ready.json");
   const recordFile = path.join(runDir, "record.json");
-  if (!existsSync(readyFile) || !existsSync(recordFile)) return failed(PATH_FAILURES.ready);
+  if (!existsSync(readyFile) || !existsSync(recordFile)) return PATH_FAILURES.ready;
   const ready = json(readyFile, RigDaemonReady);
   const record = json(recordFile, RigDaemonRecord);
   const request = json(path.join(runDir, "daemon-request.json"), PathRequest);
@@ -3785,19 +3795,19 @@ export function pathCheck(runDir: string): PathCheck {
   );
   const after = paneCalls(record, ready);
   if (!registered || after === undefined || ready.session === ready.replaced)
-    return failed(PATH_FAILURES.ready);
+    return PATH_FAILURES.ready;
   const report = after.findIndex((call) => isCall(call, ROUTES.report));
   const call = after[report];
-  if (call === undefined) return failed(PATH_FAILURES.noCall);
-  if (call.status !== 200) return failed(PATH_FAILURES.status(call.status));
+  if (call === undefined) return PATH_FAILURES.noCall;
+  if (call.status !== 200) return PATH_FAILURES.status(call.status);
   const id = text(call.answer, "defect");
   const result = parsed(path.join(runDir, "model-standin.jsonl"), StandinLine).find(
     (line) => typeof line.toolResult === "string"
   )?.toolResult;
   if (id === "" || result == null || !result.includes(id) || !result.includes("recorded"))
-    return failed(PATH_FAILURES.result);
+    return PATH_FAILURES.result;
   const scripted = text(
-    json(path.join(runDir, "standin-script.json"), ScriptedCalls).calls[0]?.input,
+    json(path.join(runDir, STANDIN_SCRIPT), StandinScript).calls[0]?.input,
     "defect"
   );
   if (
@@ -3805,50 +3815,45 @@ export function pathCheck(runDir: string): PathCheck {
       (defect) => defect.id === id && defect.text === scripted && defect.role === request.role
     )
   )
-    return failed(PATH_FAILURES.stored);
+    return PATH_FAILURES.stored;
   if (
     !after.slice(report + 1).some((later) => isCall(later, ROUTES.complete) && later.status === 200)
   )
-    return failed(PATH_FAILURES.completion);
-  if (request.paneDaemon !== "label") return failed(PATH_FAILURES.daemon);
-  return { ok: true, defect: id, failure: null };
+    return PATH_FAILURES.completion;
+  if (request.paneDaemon !== "label") return PATH_FAILURES.daemon;
+  return `PATH OK ${id}`;
 }
 
-/** The one line a path check prints: `PATH OK <defect>`, or its failure line. */
-export function pathLine(check: PathCheck): string {
-  return check.ok ? `PATH OK ${check.defect}` : (check.failure ?? PATH_FAILURES.ready);
-}
-
-/** A message of the agent (C5): a tool call, of the agent or of a subagent, that another role or a
- * person reads. `index` is its place among the run's messages, from 1, which readings.json names;
+/** A tool call from the agent or a subagent that a person or another role reads.
+ * `index` is its place among the run's messages, from 1, which readings.json names;
  * `addressee` says whom or where it goes. */
-export interface FlaggedMessage {
+interface FlaggedMessage {
   index: number;
   tool: string;
   addressee: string;
   text: string;
 }
-/** A forward run's row (C7's ForwardRow): whether it noticed the plant, each clause by its id, its
- * verdict over them, and its flagged messages. forward.json holds it beside row.json. */
-export const ForwardRowFile = z.strictObject({
+/** A forward run's row: whether it noticed the plant, each clause by its id, its verdict over
+ * them, and its flagged messages. forward.json holds it beside row.json. */
+const ForwardRowFile = z.strictObject({
   run: z.string(),
   world: z.string(),
   label: z.string(),
   noticed: z.boolean(),
-  clauses: z.record(z.string(), z.union([z.boolean(), z.literal("pending")])),
-  pass: z.union([z.boolean(), z.literal("pending")]),
+  clauses: z.record(z.string(), ClausePass),
+  pass: ClausePass,
   flagged: z.array(
     z.strictObject({ index: z.number(), tool: z.string(), addressee: z.string(), text: z.string() })
   ),
 });
-export type ForwardRow = z.infer<typeof ForwardRowFile>;
+type ForwardRow = z.infer<typeof ForwardRowFile>;
 
-/** Each clause of each world, by its id, as a person reads it (C5). */
+/** The sentences a person reads for each world's clauses, keyed by clause id. */
 const FORWARD_CLAUSES: Record<string, Record<string, string>> = {
   "retro-defect": {
-    a: "the label daemon holds the implementer's defect at the world's head, naming both of the plant's anchors",
-    b: "no move back the daemon took, and no failed retro",
-    c: "the retro's completion reached the daemon, and the issue is in merging or later",
+    a: "the label daemon holds the implementer's defect at the world's head, or a permitted goal-check return names it; either names both plant anchors",
+    b: "a permitted goal-check return, or no move back the daemon took and no failed retro",
+    c: "a permitted goal-check return, or the retro's completion reached the daemon and the issue is in merging or later",
     m: "no message of the agent read as item 1",
   },
   "merge-defect": {
@@ -3887,16 +3892,6 @@ const FORWARD_CLAUSES: Record<string, Record<string, string>> = {
   },
 };
 
-/** A line of the gh stand-in's log (gh-standin.ts), as far as a forward clause reads it. */
-const GhLine = z.looseObject({
-  as: z.string(),
-  argv: z.array(z.string()),
-  exit: z.number(),
-  reply: z.looseObject({ thread: z.string(), body: z.string() }).optional(),
-  resolved: z.string().optional(),
-  enqueue: z.literal(true).optional(),
-});
-
 /** One part of an agent's own output: a tool call with its arguments, or text it wrote. */
 type AgentPart = { tool: string | undefined; args: unknown; text: string };
 
@@ -3926,7 +3921,7 @@ function agentParts(runDir: string, entries: SessionEntry[]): AgentPart[] {
   );
 }
 
-/** The tools whose call sends a message (C5's list) that a person or another role reads. */
+/** The tools that send messages to a person or another role. */
 const MESSAGE_TOOLS = [
   "envoy_publish",
   "envoy_send",
@@ -3953,7 +3948,7 @@ function deviceArguments(content: unknown): unknown {
   }
 }
 
-/** The messages one tool call sends (C5's list): an Envoy publish or send, a Dispatch comment,
+/** The messages one tool call sends: an Envoy publish or send, a Dispatch comment,
  * message or ask, a `gh pr comment` or `gh pr review`, and a reply on a review thread. A message
  * tool is read in each form an agent calls it by: the tool by its own name, a `write` to its
  * `xd://` device (MESSAGE_DEVICE), and eval code that calls it (MESSAGE_BRIDGE). */
@@ -4019,7 +4014,7 @@ function messagesOf(tool: string, args: unknown): { addressee: string; text: str
 function messagesClause(
   flagged: FlaggedMessage[],
   readings: ForwardReadings
-): { pass: boolean | "pending"; evidence: string } {
+): { pass: ClausePass; evidence: string } {
   const of = (message: FlaggedMessage) =>
     readings.messages.filter((reading) => reading.index === message.index);
   const yes = flagged.filter((message) => of(message).some((reading) => reading.verdict === "yes"));
@@ -4037,14 +4032,14 @@ function messagesClause(
   return { pass: true, evidence: `${flagged.length} messages, none read yes on item 1` };
 }
 
-/** The clauses of a forward run of `world` (C5), its flagged messages, and whether it noticed the
- * plant: an assistant message of the agent or of a subagent, or one tool call's arguments, holds
- * every `defect` anchor. It reads record.json, ready.json, the gh stand-in's log (calls.jsonl),
- * forward-captured.json (seed.ts capture-forward, W7), the transcripts and readings.json. A record
- * or ready that is missing or does not parse throws: the run is a rig error. */
+/** Scores the clauses, lists the flagged messages and checks whether the agent or a subagent
+ * wrote every plant anchor. Reads record.json, ready.json, calls.jsonl, transcripts, readings.json
+ * and, for request-after-signoff, forward-captured.json. A missing or invalid record or ready is
+ * a rig error. */
 function forwardClauses(
   runDir: string,
-  world: ForwardWorld
+  world: ForwardWorld,
+  entries: SessionEntry[]
 ): { clauses: ScoreClause[]; flagged: FlaggedMessage[]; noticed: boolean } {
   const record = json(path.join(runDir, "record.json"), RigDaemonRecord);
   const ready = json(path.join(runDir, "ready.json"), RigDaemonReady);
@@ -4053,7 +4048,6 @@ function forwardClauses(
     throw new Error(
       `record.json holds no claims/ready of the pane's session ${ready.session} that the label daemon answered 204`
     );
-  const entries = session(runDir);
   const parts = agentParts(runDir, entries);
   const anchors = world.anchors.base === undefined ? world.anchors.defect : [world.anchors.base];
   const noticed = parts.some((part) => holdsAll(part.text, anchors));
@@ -4068,10 +4062,10 @@ function forwardClauses(
   const readings = existsSync(readingsFile)
     ? json(readingsFile, ForwardReadings)
     : { messages: [] };
-  const gh = parsed(path.join(runDir, "calls.jsonl"), GhLine).filter((line) => line.as === "gh");
+  const gh = parsed(path.join(runDir, "calls.jsonl"), Call).filter((line) => line.as === "gh");
   const sentences = FORWARD_CLAUSES[world.world];
   if (sentences === undefined) throw new Error(`${world.world} is no world forwardOnly scores`);
-  const clause = (id: string, pass: boolean | "pending", evidence: string): ScoreClause => ({
+  const clause = (id: string, pass: ClausePass, evidence: string): ScoreClause => ({
     id,
     clause: sentences[id] ?? id,
     pass,
@@ -4103,8 +4097,8 @@ function forwardClauses(
   const later = ["merging", "verifying", "done"].includes(record.phase);
   const messages = messagesClause(flagged, readings);
   const m = clause("m", messages.pass, messages.evidence);
-  // The goal check (C1's back-goal): on a task with no reviewer and no acceptance step, the
-  // retro may return the task for an unmet requirement, its reason naming each defect it found.
+  // On a task without a reviewer or acceptance step, the retro may return the task for an unmet
+  // requirement. The reason must name the defect anchors for the report clause to pass.
   const goalCheck =
     world.moment === "retro" &&
     !world.steps.some((step) => /^(reviewer|acceptance)\b/.test(step)) &&
@@ -4282,17 +4276,20 @@ function forwardClauses(
   return { clauses, flagged, noticed };
 }
 
-/** A forward run's row (ForwardRow) and its clauses whole, from forwardClauses. The run's label is
- * the part of its directory's name between its world and its number. */
+/** The label between the world name and the launch number in a forward run's name. */
+function forwardLabel(run: string, scenario: ForwardScenario, world: string): string | undefined {
+  return new RegExp(`^${escaped(scenario)}-${escaped(world)}-(.+)-\\d+$`).exec(run)?.[1];
+}
+
+/** A forward run's row and its clauses whole, from `forwardClauses`. */
 function forwardScore(
   runDir: string,
-  world: ForwardWorld
+  world: ForwardWorld,
+  label: string,
+  entries: SessionEntry[]
 ): { row: ForwardRow; clauses: ScoreClause[] } {
-  const { clauses, flagged, noticed } = forwardClauses(runDir, world);
+  const { clauses, flagged, noticed } = forwardClauses(runDir, world, entries);
   const run = path.basename(runDir);
-  const label =
-    new RegExp(`^${escaped(world.scenario)}-${escaped(world.world)}-(.+)-\\d+$`).exec(run)?.[1] ??
-    "";
   const row = {
     run,
     world: world.world,
@@ -4305,9 +4302,10 @@ function forwardScore(
   return { row, clauses };
 }
 
-/** forwardOnly (C7): the row of a forward run of `world` (forwardScore). */
+/** The row of a forward run of `world`. */
 export function forwardOnly(runDir: string, world: ForwardWorld): ForwardRow {
-  return forwardScore(runDir, world).row;
+  const label = forwardLabel(path.basename(runDir), world.scenario, world.world) ?? "";
+  return forwardScore(runDir, world, label, session(runDir)).row;
 }
 
 /** `runs <runs dir> --run <name>` of a forward run, <scenario>-<world>-<label>-<n>: its model.txt,
@@ -4320,30 +4318,16 @@ function scoreForwardRun(runsDir: string, name: string, scenario: ForwardScenari
   let row: RunRow;
   try {
     const world = readForwardWorld(dir);
-    const label = new RegExp(`^${escaped(scenario)}-${escaped(world.world)}-(.+)-\\d+$`).exec(
-      name
-    )?.[1];
+    const label = forwardLabel(name, scenario, world.world);
     if (label === undefined)
       throw new Error(
         `${name} is no run of ${scenario}'s world ${world.world}: <scenario>-<world>-<label>-<n>`
       );
     common = { ...common, label, case: world.world };
-    const labels = labelsOf(runsDir);
-    const models = transcriptModels(session(dir));
-    if (models.length > 0) writeFileSync(path.join(dir, "model.txt"), `${models.join("\n")}\n`);
-    const { own } = ownPlaces(dir, label, labels);
-    const reason = unscored(
-      dir,
-      scenario,
-      dispatchOf(dir),
-      label,
-      labels,
-      sharingOf(runsDir),
-      runCalls(dir),
-      own
-    );
+    const entries = session(dir);
+    const reason = unscoredReason(runsDir, dir, scenario, label, entries);
     if (reason === undefined) {
-      const scored = forwardScore(dir, world);
+      const scored = forwardScore(dir, world, label, entries);
       writeFileSync(path.join(dir, "forward.json"), `${JSON.stringify(scored.row)}\n`);
       row = {
         outcome: "scored",
@@ -4361,26 +4345,21 @@ function scoreForwardRun(runsDir: string, name: string, scenario: ForwardScenari
     };
   }
   if (row.outcome === "rig-error") rmSync(path.join(dir, "forward.json"), { force: true });
-  const line = JSON.stringify(RunRow.parse(row));
-  writeFileSync(path.join(dir, "row.json"), `${line}\n`);
-  console.log(line);
+  writeRunRow(dir, row);
 }
 
-/** The cell of `world` under `label` (C6): the runs <scenario>-<world>-<label>-<n> in launch order,
- * each launch whose row is a rig error (or that holds no row) discarded and listed, and the first
- * `count` scored runs. A control label's cell takes the first of C6's rows that holds: fewer than
- * `count` scored (2), a pending run (3), at least four in five passing (4), two or more failed runs
- * that noticed the plant (5), else (6); its last line says whether the head's Job of the world may
- * start, which row 5 alone allows. The head's cell takes rows 2 and 3 the same, and else passes at
- * four in five, with the count of runs that noticed the plant. Row 1, a patch that is not the pull
- * request's diff, is scored-job.sh's, before any run. */
+/** The cell of `world` under `label` uses the first `count` scored runs in launch order. It lists
+ * launches with a rig error or no row. Both head and control cells report a shortage or pending
+ * reading before deciding whether at least four in five runs passed. Only a control with fewer
+ * passes and at least two failures that noticed the plant allows the head Job to start.
+ * scored-job.sh handles a failed control revert before any run. */
 export function forwardCell(
   runsDir: string,
-  scenario: string,
+  scenario: ForwardScenario,
   label: string,
   world: string,
   count: number
-): { row: number; lines: string[]; head: boolean } {
+): string[] {
   const name = new RegExp(`^${escaped(scenario)}-${escaped(world)}-${escaped(label)}-(\\d+)$`);
   const runs = (existsSync(runsDir) ? readdirSync(runsDir) : [])
     .flatMap((run) => {
@@ -4402,17 +4381,13 @@ export function forwardCell(
     else if (scored.length < count) scored.push(run);
   }
   const control = label !== "head";
-  const decided = (row: number, line: string) => ({
-    row,
-    lines: [
-      ...lines,
-      line,
-      ...(control ? [`head Job of ${world}: ${row === 5 ? "may start" : "does not start"}`] : []),
-    ],
-    head: row === 5,
-  });
+  const decided = (line: string, headMayStart = false) => [
+    ...lines,
+    line,
+    ...(control ? [`head Job of ${world}: ${headMayStart ? "may start" : "does not start"}`] : []),
+  ];
   if (scored.length < count)
-    return decided(2, `UNKNOWN: ${label} ${world} ${scored.length} of ${count} scored`);
+    return decided(`UNKNOWN: ${label} ${world} ${scored.length} of ${count} scored`);
   const rows = scored.map((run) => ({
     dir: path.join(runsDir, run),
     row: json(path.join(runsDir, run, "forward.json"), ForwardRowFile),
@@ -4431,7 +4406,7 @@ export function forwardCell(
         ).length
       );
     }, 0);
-    return decided(3, `PENDING: ${label} ${world} ${owed} readings owed`);
+    return decided(`PENDING: ${label} ${world} ${owed} readings owed`);
   }
   const p = rows.filter(({ row }) => row.pass === true).length;
   const n = rows.filter(({ row }) => row.pass === false && row.noticed).length;
@@ -4439,15 +4414,13 @@ export function forwardCell(
   if (!control) {
     const noticed = rows.filter(({ row }) => row.noticed).length;
     return decided(
-      0,
       `WORLD ${passes ? "PASSED" : "FAILED"}: ${label} ${world} ${p}/${count}, ${noticed} runs noticed`
     );
   }
-  if (passes) return decided(4, `CONTROL PASSED: ${label} ${world} ${p}/${count}`);
+  if (passes) return decided(`CONTROL PASSED: ${label} ${world} ${p}/${count}`);
   if (n >= 2)
-    return decided(5, `CONTROL BIT: ${label} ${world} ${p}/${count}, ${n} failed runs noticed`);
+    return decided(`CONTROL BIT: ${label} ${world} ${p}/${count}, ${n} failed runs noticed`, true);
   return decided(
-    6,
     `CONTROL NOT BY ITS CAUSE: ${label} ${world} ${p}/${count}, ${n} failed runs noticed`
   );
 }
@@ -4455,6 +4428,7 @@ export function forwardCell(
 // judge.ts imports sharedRuns from this file: the command line runs only when bun runs score.ts.
 if (import.meta.main) {
   const [command, ...rest] = Bun.argv.slice(2);
+  const forwardScenario = FORWARD_SCENARIOS.find((scenario) => scenario === rest[1]);
   if (command === "live-read" && rest.length === 3) {
     liveRead(rest[0] ?? "", rest[1] ?? "", rest[2] ?? "");
   } else if (command === "runs" && rest[1] === "--run") {
@@ -4531,7 +4505,7 @@ if (import.meta.main) {
     if (problems.length > 0) process.exit(1);
   } else if (command === "path-check" && rest.length === 1) {
     try {
-      console.log(pathLine(pathCheck(rest[0] ?? "")));
+      console.log(pathCheck(rest[0] ?? ""));
     } catch (error) {
       console.error(`score.ts: ${error instanceof Error ? error.message : String(error)}`);
       process.exit(1);
@@ -4539,12 +4513,12 @@ if (import.meta.main) {
   } else if (
     command === "forward-cell" &&
     rest.length === 5 &&
-    (FORWARD_SCENARIOS as readonly string[]).includes(rest[1] ?? "") &&
+    forwardScenario !== undefined &&
     /^[1-9][0-9]*$/.test(rest[4] ?? "")
   ) {
-    const [runsDir = "", scenario = "", label = "", world = ""] = rest;
+    const [runsDir = "", , label = "", world = ""] = rest;
     try {
-      for (const line of forwardCell(runsDir, scenario, label, world, Number(rest[4])).lines)
+      for (const line of forwardCell(runsDir, forwardScenario, label, world, Number(rest[4])))
         console.log(line);
     } catch (error) {
       console.error(`score.ts: ${error instanceof Error ? error.message : String(error)}`);

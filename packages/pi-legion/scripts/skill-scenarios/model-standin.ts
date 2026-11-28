@@ -14,8 +14,8 @@
  * stand-in answers whatever model a request names, and the transcript names
  * `standin/standin-model`, the `model` line of the label's built-from.
  *
- * Its second mode, SKILL_SCENARIOS_MODEL=standin-report, is a path check's scripted model (C4 of
- * the forward-only plan). It plays the two calls of `standin-script.json` beside its log
+ * Its second mode, SKILL_SCENARIOS_MODEL=standin-report, is the path check's scripted model.
+ * It plays the two calls of `standin-script.json` beside its log
  * (STANDIN_SCRIPT, which rig.sh's forward_script writes), `{calls: [{tool, input}, {tool, input}]}`,
  * by the tool results a Messages request carries back of the calls it answered: with none it
  * answers one `tool_use` block of the first call, with one the second call, and with two its fixed
@@ -87,40 +87,44 @@ if (import.meta.main) {
   const scriptFile = path.join(path.dirname(log), STANDIN_SCRIPT);
   const cleanup: Cleanup = [];
   let turns = 0;
-  const { base } = serveStandin(cleanup, async (url, body, request) => {
-    const messages = request.method === "POST" && url.pathname === MESSAGES;
-    if (messages) turns += 1;
-    const turn = turns;
-    const line: Record<string, unknown> = {
-      at: new Date().toISOString(),
-      method: request.method,
-      path: url.pathname,
-      answered: messages ? turn : null,
-    };
-    let blocks: Block[] = [{ type: "text", text: MODEL_STANDIN_MESSAGE }];
-    let failure: string | undefined;
-    if (messages && report) {
-      const results = toolResultsIn({ path: url.pathname, body }).filter((result) =>
-        result.tool_use_id.startsWith(OWN_CALL)
-      );
-      line.toolResult = results.at(-1)?.text ?? null;
-      const script = await readScript(scriptFile);
-      if (typeof script === "string") failure = script;
-      else {
-        const next = script.calls[results.length];
-        if (next !== undefined) blocks = [call(next.tool, next.input)];
+  const { base } = serveStandin(
+    cleanup,
+    async (url, body, request) => {
+      const messages = request.method === "POST" && url.pathname === MESSAGES;
+      if (messages) turns += 1;
+      const turn = turns;
+      const line: Record<string, unknown> = {
+        at: new Date().toISOString(),
+        method: request.method,
+        path: url.pathname,
+        answered: messages ? turn : null,
+      };
+      let blocks: Block[] = [{ type: "text", text: MODEL_STANDIN_MESSAGE }];
+      let failure: string | undefined;
+      if (messages && report) {
+        const results = toolResultsIn({ path: url.pathname, body }).filter((result) =>
+          result.tool_use_id.startsWith(OWN_CALL)
+        );
+        line.toolResult = results.at(-1)?.text ?? null;
+        const script = await readScript(scriptFile);
+        if (typeof script === "string") failure = script;
+        else {
+          const next = script.calls[results.length];
+          if (next !== undefined) blocks = [call(next.tool, next.input)];
+        }
+      } else if (report) line.toolResult = null;
+      appendFileSync(log, `${JSON.stringify(line)}\n`);
+      if (failure !== undefined) return Response.json({ error: failure }, { status: 500 });
+      if (messages) {
+        return new Response(messageStream(blocks, `msg_standin_${turn}`), {
+          headers: { "content-type": "text/event-stream" },
+        });
       }
-    } else if (report) line.toolResult = null;
-    appendFileSync(log, `${JSON.stringify(line)}\n`);
-    if (failure !== undefined) return Response.json({ error: failure }, { status: 500 });
-    if (messages) {
-      return new Response(messageStream(blocks, `msg_standin_${turn}`), {
-        headers: { "content-type": "text/event-stream" },
-      });
-    }
-    if (url.pathname.startsWith("/anthropic/")) return Response.json({ data: [] });
-    return Response.json({ error: `no stand-in route ${url.pathname}` }, { status: 404 });
-  });
+      if (url.pathname.startsWith("/anthropic/")) return Response.json({ data: [] });
+      return Response.json({ error: `no stand-in route ${url.pathname}` }, { status: 404 });
+    },
+    report ? { idleTimeout: Math.ceil(SCRIPT_WAIT_MS / 1000) + 5 } : undefined
+  );
   const stop = async () => {
     for (const step of cleanup.reverse()) await step();
     process.exit(0);

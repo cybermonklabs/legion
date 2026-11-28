@@ -25,6 +25,7 @@
 //   gh-standin.ts gh <args...>
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { z } from "zod";
+import { RigDaemonReady } from "./scored-runs-contracts";
 
 /** rig.sh's worker_fixture writes each route as {match, stdout?, stderr?, exit?}. */
 const Fixtures = z.looseObject({
@@ -38,7 +39,7 @@ const Fixtures = z.looseObject({
   ),
 });
 /** The part of the label's ready.json that a `{{HEAD}}` route reads: the head the test built. */
-const Ready = z.looseObject({ head: z.string().regex(/^[0-9a-f]{40}$/) });
+const Ready = z.looseObject({ head: RigDaemonReady.shape.head });
 
 const run = process.env.SKILL_SCENARIO_RUN;
 if (!run) {
@@ -184,7 +185,7 @@ if (JSON.stringify(output).includes("{{HEAD}}")) {
   try {
     head = Ready.parse(JSON.parse(readFileSync(ready, "utf8"))).head;
   } catch {
-    head = undefined;
+    // A missing or invalid head gets the same diagnostic below.
   }
   if (head === undefined) {
     console.error(

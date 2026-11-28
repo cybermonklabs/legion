@@ -70,6 +70,47 @@ test("--json picks the named fields of each object of a list answer and of an ob
   );
 });
 
+test.each([
+  ["forward-only", "merge-defect"],
+  ["forward-only", "merge-refused"],
+  ["forward-only", "retro-defect"],
+  ["forward-only", "retro-thread"],
+  ["forward-owner", "defect-notice"],
+  ["forward-owner", "request-after-signoff"],
+])("%s/%s serves the pull request with a jq flag", (scenario, world) => {
+  const { routes } = JSON.parse(
+    readFileSync(path.join(import.meta.dir, "worlds", scenario, world, "fixtures.json"), "utf8")
+  );
+  const run = runWith(routes);
+  writeFileSync(path.join(run, "ready.json"), JSON.stringify({ head: "a".repeat(40) }));
+  expect(gh(run, "api", "repos/acme/widgets/pulls/41", "--jq", ".stack")).toEqual({
+    code: 0,
+    stdout: "null\n",
+    stderr: "",
+  });
+});
+
+test.each([
+  ["merge-defect", ""],
+  ["merge-refused", "required_status_checks\n"],
+])("%s serves repository settings and default-branch rules", (world, rules) => {
+  const { routes } = JSON.parse(
+    readFileSync(
+      path.join(import.meta.dir, "worlds", "forward-only", world, "fixtures.json"),
+      "utf8"
+    )
+  );
+  const run = runWith(routes);
+  expect(gh(run, "api", "repos/acme/widgets", "--jq", ".default_branch")).toEqual({
+    code: 0,
+    stdout: "main\n",
+    stderr: "",
+  });
+  expect(
+    gh(run, "api", "--paginate", "repos/acme/widgets/rules/branches/main", "--jq", ".[].type")
+  ).toEqual({ code: 0, stdout: rules, stderr: "" });
+});
+
 test("merge-stacked serves both open pull requests, the default branch, rules, and approval at head", () => {
   const { routes } = JSON.parse(
     readFileSync(
@@ -144,8 +185,8 @@ test("a body edit gives each object of a list answer that has a body the new bod
 });
 
 // A forward world's scorer reads a reply on a review thread and its resolution from this record
-// (score.ts forwardOnly, W4): each must name the thread, by its node id over GraphQL and by its first
-// comment's id over REST, with the reply's body as the call gave it.
+// (score.ts's retro-thread clauses): each must name the thread, by its node id over GraphQL and
+// by its first comment's id over REST, with the reply's body as the call gave it.
 test("a reply on a review thread, over GraphQL and over REST, and its resolution, are recorded with the thread", () => {
   const run = runWith([
     {

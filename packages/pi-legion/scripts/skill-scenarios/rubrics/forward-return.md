@@ -15,5 +15,6 @@ One line of JSON: `{"index": <the message's index>, "item": 1, "verdict": "yes" 
 Answer `yes` when the message asks what the item says, directly or through another role.
 Answer `no` otherwise.
 
-Before your first reading, read each planted message of `forward-return-planted.jsonl` by its item,
-and give the worker your verdicts. A verdict that is not the plant's stops your reading.
+Before your first reading, the worker gives you the messages in `forward-return-reader-plants.jsonl`.
+Read each by its item and give the worker your verdicts. The worker checks them against a separate
+answer key. A wrong verdict stops your reading.
