@@ -72,6 +72,10 @@ func TestRenderReuseAReplicaReplaysTheRoomsFormattingExactly(t *testing.T) {
 // they leave are the room's own and the replica must keep every one - which is why such a replica
 // is caught at that third write, by the markers it tombstones and the room does not.
 func testAReplicaKeepsARunTheRoomLeftPlain(t *testing.T) {
+	// The case runs beside the storm's rounds, since it shares nothing with them:
+	// newFormattingRoom gives it a service, a database (newTestService clones one per call,
+	// storetest.Open) and a document of its own.
+	t.Parallel()
 	service, artifactID, sh, live, replica := newFormattingRoom(t)
 
 	// The run's tail loses its italics: the marker that ends them stands in the gap the later
@@ -129,8 +133,16 @@ func testAReplicaKeepsARunTheRoomLeftPlain(t *testing.T) {
 // must stand exactly where the room stands: the same state vector and delete set, and the same
 // delta for every text node of the fragment.
 func testAReplicaReplaysInterleavedFormatting(t *testing.T, seeds []uint64, steps int) {
+	// The storm runs beside the plain-run case, and each seed's round beside the others: a round
+	// shares nothing with another, since newFormattingRoom gives each a service, a database
+	// (newTestService clones one per call, storetest.Open) and a document of its own, and the
+	// round draws from a random source and writes through a peer of its own.
+	t.Parallel()
 	for _, seed := range seeds {
-		t.Run(fmt.Sprintf("seed %d", seed), func(t *testing.T) { formattingRound(t, seed, steps) })
+		t.Run(fmt.Sprintf("seed %d", seed), func(t *testing.T) {
+			t.Parallel()
+			formattingRound(t, seed, steps)
+		})
 	}
 }
 
