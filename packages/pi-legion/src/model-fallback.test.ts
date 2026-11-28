@@ -270,6 +270,8 @@ describe("a fallback the host applied", () => {
       entryId: entry,
       dueAt: pane.live.now,
       cause: "other",
+      thinkingLevel: "auto",
+      fallbackLevel: "auto",
     });
     // Nothing is refused yet, so no selector's wait has doubled.
     expect(pane.last()?.levels).toEqual({});
@@ -286,6 +288,8 @@ describe("a fallback the host applied", () => {
       entryId: entry,
       dueAt: pane.live.now + HOUR,
       cause: "refusal",
+      thinkingLevel: "auto",
+      fallbackLevel: "auto",
     });
     // The level rises as it does for the plugin's own walk: the next refusal waits twice as long.
     expect(pane.last()?.levels).toEqual({ [OPUS]: 2 });
@@ -326,6 +330,8 @@ describe("a fallback the host applied", () => {
       entryId: `entry-${entries}`,
       dueAt: pane.live.now + 2 * HOUR,
       cause: "refusal",
+      thinkingLevel: "auto",
+      fallbackLevel: "auto",
     });
     // The walk continued the host's own, so the level that rose is the one of the model the
     // session comes back to, and its wait had already doubled once.
@@ -347,6 +353,8 @@ describe("a fallback the host applied", () => {
       entryId: entry,
       dueAt: pane.live.now,
       cause: "other",
+      thinkingLevel: "auto",
+      fallbackLevel: "auto",
     });
     expect(pane.last()?.levels).toEqual({});
   });
@@ -367,6 +375,8 @@ describe("a fallback the host applied", () => {
       entryId: `entry-${entries}`,
       dueAt: pane.live.now + HOUR,
       cause: "refusal",
+      thinkingLevel: "auto",
+      fallbackLevel: "auto",
     });
     expect(pane.last()?.levels).toEqual({ [OPUS]: 2 });
   });
@@ -386,6 +396,8 @@ describe("a fallback the host applied", () => {
       entryId: entry,
       dueAt: pane.live.now + HOUR,
       cause: "refusal",
+      thinkingLevel: "auto",
+      fallbackLevel: "auto",
     });
     // The next refusal of that model waits twice as long.
     expect(pane.last()?.levels).toEqual({ [OPUS]: 2 });
@@ -404,6 +416,8 @@ describe("a fallback the host applied", () => {
       entryId: second,
       dueAt: pane.live.now,
       cause: "other",
+      thinkingLevel: "auto",
+      fallbackLevel: "auto",
     });
   });
 
@@ -437,6 +451,8 @@ describe("a refusal the host did not walk", () => {
       entryId: `entry-${entries}`,
       dueAt: pane.live.now + HOUR,
       cause: "refusal",
+      thinkingLevel: "auto",
+      fallbackLevel: "auto",
     });
     expect(pane.last()?.levels).toEqual({ [OPUS]: 2 });
   });
@@ -456,6 +472,8 @@ describe("a refusal the host did not walk", () => {
       entryId: `entry-${entries}`,
       dueAt: pane.live.now + 2 * HOUR,
       cause: "refusal",
+      thinkingLevel: "auto",
+      fallbackLevel: "auto",
     });
     expect(pane.last()?.levels).toEqual({ [OPUS]: 3 });
   });
@@ -477,6 +495,8 @@ describe("a refusal the host did not walk", () => {
       entryId: `entry-${entries}`,
       dueAt: pane.live.now + HOUR,
       cause: "refusal",
+      thinkingLevel: "auto",
+      fallbackLevel: "auto",
     });
     expect(pane.last()?.levels).toEqual({ [OPUS]: 2, [GPT]: 2 });
   });
@@ -535,6 +555,8 @@ describe("a refusal the host did not walk", () => {
       entryId: `entry-${entries}`,
       dueAt: pane.live.now + HOUR,
       cause: "refusal",
+      thinkingLevel: "auto",
+      fallbackLevel: "auto",
     });
     expect(pane.last()?.levels).toEqual({ [OPUS]: 2 });
   });
@@ -956,6 +978,23 @@ describe("the thinking level the return sets", () => {
     expect(pane.last()?.arming).toBeUndefined();
   });
 
+  // A session that starts on `auto` writes no level entry until a turn resolves it
+  // (`sdk.ts:5581-5585` at the pinned tag), and a session on any other level writes one at once.
+  test("is `auto` for a session that started on auto and wrote no level before the walk", async () => {
+    const pane = fixture(SOL);
+    pane.modelChange(SOL);
+    pane.hostFallback(KIMI);
+    pane.thinkingLevel("max");
+    pane.runner.armFromEvent(applied(SOL, KIMI, "default", REFUSAL_REASON), pane.ctx);
+    expect(pane.last()?.arming?.thinkingLevel).toBe("auto");
+
+    pane.live.now += HOUR;
+    await pane.runner.maybeRestore(pane.ctx);
+
+    expect(pane.setModelCalls).toEqual([SOL]);
+    expect(pane.setThinkingLevelCalls).toEqual(["auto"]);
+  });
+
   test("is the level before the plugin's own walk, not the fallback model's default", async () => {
     const pane = fixture(OPUS);
     pane.thinkingLevel("high");
@@ -1293,6 +1332,8 @@ describe("a session this runner finds already on a fallback", () => {
       entryId: entry,
       dueAt: walkedAt + HOUR,
       cause: "refusal",
+      thinkingLevel: "auto",
+      fallbackLevel: "auto",
     });
     expect(pane.last()?.levels).toEqual({ [OPUS]: 2 });
 
@@ -1322,6 +1363,8 @@ describe("a session this runner finds already on a fallback", () => {
       entryId: entry,
       dueAt: walkedAt + HOUR,
       cause: "refusal",
+      thinkingLevel: "auto",
+      fallbackLevel: "auto",
     });
     expect(pane.last()?.levels).toEqual({ [OPUS]: 2 });
 
@@ -1342,6 +1385,8 @@ describe("a session this runner finds already on a fallback", () => {
       entryId: entry,
       dueAt: pane.live.now + 4 * HOUR,
       cause: "refusal",
+      thinkingLevel: "auto",
+      fallbackLevel: "auto",
     });
     expect(pane.last()?.levels).toEqual({ [OPUS]: 4 });
   });
@@ -1365,6 +1410,8 @@ describe("a session this runner finds already on a fallback", () => {
       entryId: "entry-unstamped",
       dueAt: pane.live.now + HOUR,
       cause: "refusal",
+      thinkingLevel: "auto",
+      fallbackLevel: "auto",
     });
   });
 

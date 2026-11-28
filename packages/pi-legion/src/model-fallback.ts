@@ -222,14 +222,16 @@ function modelChangeBefore(branch: readonly unknown[], end: number): number {
 
 /**
  * The thinking level the session ran at just before `end`: what the newest `thinking_level_change`
- * before that index names, or undefined when the branch holds none there or that entry names no
- * level (a model that does not think). The host writes the entry each time the level changes
- * (`setThinkingLevel`, `session/model-controls.ts:576-626` at tag
+ * before that index names, undefined when that entry names no level (a model that does not
+ * think), and `auto` when the branch holds no such entry there. The host writes the entry each
+ * time the level changes (`setThinkingLevel`, `session/model-controls.ts:576-626` at tag
  * `v18.18.6-sami.20261127-055727`), and each switch of the model writes its `model_change` before
  * the level it sets (`:331` and `:349`, and `session/turn-recovery.ts:3153-3155` for the host's
  * own walk), so the newest entry before a walk's first step is the level the session ran at before
  * that walk. `configured` is read first: it keeps `auto`, which `thinkingLevel` names as the level
- * one turn resolved it to.
+ * one turn resolved it to. A new session writes its level at once unless it starts on `auto`, which
+ * writes nothing until a turn resolves it (`sdk.ts:5581-5585`), so a branch with no entry is one
+ * still on `auto`.
  */
 function levelBefore(branch: readonly unknown[], end: number): string | undefined {
   for (let index = Math.min(end, branch.length) - 1; index >= 0; index -= 1) {
@@ -238,7 +240,7 @@ function levelBefore(branch: readonly unknown[], end: number): string | undefine
     const level = entry.configured ?? entry.thinkingLevel;
     return typeof level === "string" && level !== "" ? level : undefined;
   }
-  return undefined;
+  return "auto";
 }
 
 function sameModel(a: HostModel | undefined, b: HostModel | undefined): boolean {
