@@ -55,8 +55,10 @@ const SourceColumns = `project_key, id, repo, branch, enabled, installation_id, 
 
 // syncTimeout bounds one whole sync — every GitHub call plus the projection —
 // so a slow upstream ends one source's shared flight (and so every caller
-// waiting on it) instead of hanging on indefinitely.
-var syncTimeout = 2 * time.Minute
+// waiting on it) instead of hanging on indefinitely. It is a constant: a test
+// that needs a flight to meet this deadline moves the importer's clock
+// (Importer.Clock) past it rather than shortening it.
+const syncTimeout = 2 * time.Minute
 
 // errSourceMoved is a sync that found the source's repo or branch changed
 // while its fetch was in flight: nothing was written, and the next trigger

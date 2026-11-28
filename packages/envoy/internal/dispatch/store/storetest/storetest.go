@@ -142,8 +142,8 @@ func throughStore(databaseURL string, write func(ctx context.Context, database *
 	return write(ctx, database)
 }
 
-// fillThroughStore runs fill, a Filled's Fill, on a store opened on the template databaseURL
-// names, closes every pool of that store before it returns, and answers the backend pid of each
+// fillThroughStore runs fill, the Fill of the Filled whose key is key, on a store opened on the
+// template databaseURL names, closes every pool of that store, and answers the backend pid of each
 // connection those pools closed. Postgres ends a backend a moment after its client closes the
 // connection, so those backends can still be listed on the template as fill returns:
 // noSessionLeftOpen waits for them to end rather than take them for sessions fill left open.
@@ -157,9 +157,24 @@ func throughStore(databaseURL string, write func(ctx context.Context, database *
 // pinged on, recorded before fill runs, and closes as throughStore returns. A connection no pool
 // closes is in no record either: one fill opens otherwise, or takes out of a pool
 // (store.Pool.Listener hijacks one), and closes itself.
-func fillThroughStore(databaseURL string, fill func(ctx context.Context, database *store.Store) error) ([]int32, error) {
+//
+// A store's Close returns only once every connection acquired from its pools is given back
+// (pgxpool's Close). Closed at once, the store of a fill that returned with a pgx.Rows it did not
+// close, or a pgxpool.Conn it did not release, held fillThroughStore for good: noSessionLeftOpen
+// never ran, and under MainEager the test binary hung in TestMain until cmd/go killed it, with no
+// word of key (TestAFillThatKeepsAConnectionOfItsStoreAcquiredFailsItsTemplateNamingTheKey). So
+// once fill returns, fillThroughStore reads how many connections the store's pools still have
+// acquired (store.Pool.AcquiredConns). Where none is, it closes the store before it returns, and
+// the record is whole. Where any is, it does not wait: it answers an error that names key and the
+// count, joined with fill's own error where fill had one, and closes the store on a goroutine of
+// its own, which returns once whatever holds those connections releases them, so the leak hangs no
+// test and Run can still drop the template. The record is then still being written, which matters
+// to no one: makeFilled checks no session of a Fill that failed. pgxpool counts a connection given
+// back broken as acquired for the moment it takes to close it, so a fill whose connection broke as
+// it returned fails here too.
+func fillThroughStore(key, databaseURL string, fill func(ctx context.Context, database *store.Store) error) ([]int32, error) {
 	var closed closedConnections
-	err := throughStore(databaseURL, func(ctx context.Context, opened *store.Store) error {
+	err := throughStore(databaseURL, func(ctx context.Context, opened *store.Store) (err error) {
 		for _, connection := range opened.Pool.AcquireAllIdle(ctx) {
 			closed.record(connection.Conn())
 			connection.Release()
@@ -171,7 +186,16 @@ func fillThroughStore(databaseURL string, fill func(ctx context.Context, databas
 			return fmt.Errorf("open the Fill's pool: %w", err)
 		}
 		database := &store.Store{Pool: store.NewPool(pool)}
-		defer database.Pool.Close()
+		// Deferred, so the store is closed after a fill that ends its test (t.Fatal) too.
+		defer func() {
+			acquired := database.Pool.AcquiredConns()
+			if acquired == 0 {
+				database.Pool.Close()
+				return
+			}
+			go database.Pool.Close()
+			err = errors.Join(fmt.Errorf("the Fill of Filled %q returned with %d connection(s) of its store still acquired, which the store's Close waits for: a pgx.Rows not closed, or a pgxpool.Conn not released, holds one; a Fill gives back each connection it takes before it returns, and storetest closes the store once they are given back", key, acquired), err)
+		}()
 		return fill(ctx, database)
 	})
 	return closed.backends(), err
@@ -474,20 +498,24 @@ func OpenFrom(t testing.TB, key string, migrate func(databaseURL string) error) 
 // (makeFilled), so it holds every migration and runs none again, and it runs with JIT off
 // (testdb.WithoutJIT). Fill writes through database, a store opened on the template whose connects
 // end by the maker's connect end (testdb.WithConnectEnd); ctx has no deadline, as a migrate's
-// context has none. Once Fill returns the store's pools are closed, and the template is closed to
-// connections. Fill closes anything else it opens before it returns: Postgres refuses to clone a
-// database another session is connected to. So before the template is closed, storetest reads the
-// sessions still connected to it (noSessionLeftOpen), and where Fill left one open the template is
-// not made: its error names Key and each such session's application_name, state and query.
-// storetest ends none of them, since ending one would hide the leak. It first waits for Postgres to
-// end the backends of the connections that database's pools closed as Fill returned, and of any
-// pool Fill opened from database.Pool.Config() and closed: each of those pools records the
-// connections it closes (fillThroughStore). A connection Fill opens otherwise, or takes out of a
-// pool (store.Pool.Listener), and closes is in no record, and Postgres can still list it when
-// storetest reads, which fails the template as a session left open does; a Fill that needs a
-// connection of its own takes it from such a pool. A filled template whose Fill failed or left a
-// session open, or whose Open template could not be made, fails every test that asks for it, with
-// the error.
+// context has none. Fill gives back each connection it takes from database's pools before it
+// returns, closing each pgx.Rows and releasing each pgxpool.Conn: where a connection of database's
+// pools is still acquired as Fill returns, the template is not made, its error names Key and how
+// many are acquired, and the store's pools close once those connections are released, so the Fill
+// hangs no test (fillThroughStore). Otherwise, once Fill returns, the store's pools are closed, and
+// the template is closed to connections. Fill closes anything else it opens before it returns:
+// Postgres refuses to clone a database another session is connected to. So before the template is
+// closed, storetest reads the sessions still connected to it (noSessionLeftOpen), and where Fill
+// left one open the template is not made: its error names Key and each such session's
+// application_name, state and query. storetest ends none of them, since ending one would hide the
+// leak. It first waits for Postgres to end the backends of the connections that database's pools
+// closed as Fill returned, and of any pool Fill opened from database.Pool.Config() and closed: each
+// of those pools records the connections it closes (fillThroughStore). A connection Fill opens
+// otherwise, or takes out of a pool (store.Pool.Listener), and closes is in no record, and Postgres
+// can still list it when storetest reads, which fails the template as a session left open does; a
+// Fill that needs a connection of its own takes it from such a pool. A filled template whose Fill
+// failed, kept a connection of database's pools acquired or left a session open, or whose Open
+// template could not be made, fails every test that asks for it, with the error.
 type Filled struct {
 	// Key names the template in the test binary.
 	Key string
@@ -542,7 +570,8 @@ func makeOpen(end time.Time, bounded bool) (string, error) {
 // the copy finds it gone (createFrom, through resolveOpen), as Open's clone does. Where Open's
 // could not be made it answers Open's error, which is every later caller's too, since Open's is
 // resolved once. Once the Fill has returned, and before the template is closed to connections,
-// the template fails where the Fill left a session connected to it (noSessionLeftOpen).
+// the template fails where the Fill kept a connection of its store's pools acquired
+// (fillThroughStore) or left a session connected to it (noSessionLeftOpen).
 func makeFilled(filled Filled, end time.Time, bounded bool) (string, error) {
 	open, err := makeOpen(end, bounded)
 	if err != nil {
@@ -550,7 +579,7 @@ func makeFilled(filled Filled, end time.Time, bounded bool) (string, error) {
 	}
 	again := func() (string, error) { return resolveOpen(end, bounded) }
 	return makeTemplate(filled.Key, end, bounded, open, again, "fill", func(name, databaseURL string) error {
-		closed, err := fillThroughStore(databaseURL, filled.Fill)
+		closed, err := fillThroughStore(filled.Key, databaseURL, filled.Fill)
 		if err != nil {
 			return err
 		}
