@@ -55,9 +55,22 @@ case "\$*" in
     cat "$work/tip" ;;
   *"repos/o/r/git/ref/heads/release"*)
     cat "$work/tip-release" ;;
-  *"/actions/runs/41/jobs?per_page=100"*)
+  *"/actions/runs/41/jobs?per_page="*)
+    # The jobs read, answered a page at a time as GitHub answers it: the lines of the jobs file
+    # are what gh's --jq prints for each job, so every page under --paginate is every line, and
+    # the first page alone is the first per_page lines. A page that would hold more than 50 jobs
+    # is refused, as GitHub refused a page of 100 of the 122 jobs of run 46179591750 on each try.
     if [ ! -e "$work/jobs" ]; then echo "HTTP 502" >&2; exit 1; fi
-    cat "$work/jobs" ;;
+    per_page=\${*##*per_page=}
+    per_page=\${per_page%% *}
+    if [ "\$per_page" -gt 50 ] && [ "\$(wc -l < "$work/jobs")" -gt 50 ]; then
+      echo "gh: Server Error (HTTP 502)" >&2
+      exit 1
+    fi
+    case " \$* " in
+      *" --paginate "*) cat "$work/jobs" ;;
+      *) head -n "\$per_page" "$work/jobs" ;;
+    esac ;;
   *"repos/o/r/actions/runs/41 --jq .created_at"*)
     if [ ! -e "$work/created" ]; then echo "HTTP 502" >&2; exit 1; fi
     cat "$work/created" ;;
@@ -425,6 +438,26 @@ check "warns why it posted on an unread run" \
   "$(contains "$out" "::warning::GitHub refused this run's job list at every attempt gh-read.sh made")"
 check "warns that it could not tell a runner shutdown from a failure either" \
   "$(contains "$out" '::warning::GitHub refused the check runs on abc123 at every attempt gh-read.sh made')"
+
+echo "case: a decided merge_group run of more jobs than a page reads every page, thirty to a page"
+# A run of ci.yaml can have more than 100 jobs: run 46179591750, a pull request labelled full-ci,
+# had 122, and GitHub answered its jobs route at 100 to a page with HTTP 502 on each try, which
+# would leave every job here `unread`. The stand-in answers 30 jobs to a page and refuses a page
+# of more than 50, and of the jobs the map names, lint is on the first of the five pages and
+# envoy-client on the last.
+jobs typecheck=in_progress lint=completed/success
+jq -nc 'range(1; 120) | {name: "job \(.)", status: "completed", conclusion: "success"}' >> "$work/jobs"
+jq -nc '{name: "envoy-client", status: "completed", conclusion: "failure"}' >> "$work/jobs"
+run_report "$selects" merge_group failure
+check "exits 0" "$(is "$status" 0)"
+check "posts one check run" "$(is "$(posted)" 1)"
+check "reads the jobs once, at thirty to a page" \
+  "$(is "$(calls 'actions/runs/41/jobs'):$(calls 'actions/runs/41/jobs?per_page=30')" 1:1)"
+check "records the job on the first page at its conclusion" \
+  "$(contains "$(field .output.summary)" '^lint: success')"
+check "and the job on the last page" \
+  "$(contains "$(field .output.summary)" '^envoy-client: failure (selected')"
+check "warns of no refused read" "$(is "$(contains "$out" "refused this run's job list")" false)"
 
 echo "case: GitHub refuses the post"
 jobs typecheck=in_progress lint=in_progress envoy-client=queued

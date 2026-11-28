@@ -110,12 +110,15 @@ how_ended() {
 # binaries, shard, alone, multiprocess, embedder, visual and merge - with a matrix leg in brackets
 # after it.
 #
-# The route is `.../runs/<id>/attempts/<n>/jobs?per_page=100` and not `filter=all`.
+# The route is `.../runs/<id>/attempts/<n>/jobs?per_page=30` and not `filter=all`.
 # `filter=all` lists every attempt's jobs, so each re-run made the read heavier:
 # measured 2026-11-08 on run 42468236584 it answers 276 jobs over three pages, with
 # GitHub answering HTTP 502 on pages 2 and 3, where the attempt endpoint answers 46
 # jobs on one page for each of attempts 1 to 6. Job 128737742196 of that run exited 1
-# on that 502 at 12:58:20Z, with 1291 browser rows and 0 failed.
+# on that 502 at 12:58:20Z, with 1291 browser rows and 0 failed. Thirty jobs to a page
+# and not 100: GitHub answered a page of 100 of run 46179591750's 122 jobs with HTTP
+# 502 on each try in attempts 2, 3 and 4, with every browser row passed.
+# dispatch-browser-run-reads.sh's head gives the times measured at each size.
 #
 # Nor the default filter, `latest`, which gives the same rows today and is what
 # .github/scripts/ci-ok-report.sh reads: a run re-run while this job is running moves

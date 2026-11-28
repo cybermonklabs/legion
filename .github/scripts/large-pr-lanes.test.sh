@@ -18,8 +18,8 @@
 #          to follow; and it fails when the caller never starts.
 #
 # Each case runs the real script with a stand-in `gh` first on PATH, which answers each read of
-# the jobs and runs routes from a JSON answer through the script's own `--jq`, as gh does, and
-# records each write it is sent.
+# the jobs and runs routes from a JSON answer through the script's own `--jq`, as gh does, the
+# jobs a page at a time, and records each write it is sent.
 #
 # Run from anywhere: .github/scripts/large-pr-lanes.test.sh
 # CI runs it in ci.yaml's test job.
@@ -56,17 +56,32 @@ case "\$*" in
   *"repos/o/r/actions/runs?event=pull_request_review&head_sha=abc&per_page=100"*)
     if [ -e "$work/runs-fail" ]; then echo "HTTP 502" >&2; exit 1; fi
     jq -r "\$filter" "$work/head-runs.json" ;;
-  *"repos/o/r/actions/runs/"*"/jobs?filter=latest&per_page=100"*)
+  *"repos/o/r/actions/runs/"*"/jobs?filter=latest&per_page="*)
     # One answer per read of each run, reads-<run>/1, /2, ...; past the last, the last again.
+    # Each answer is paged as GitHub pages it, per_page jobs to a page, and the script's --jq
+    # runs on each page, as gh runs it: every page under --paginate, the first alone without it.
+    # A page that would hold more than 50 jobs is refused, as GitHub refused a page of 100 of
+    # the 122 jobs of run 46179591750 on each try.
     all="\$*"
     run=\${all#*actions/runs/}
     run=\${run%%/jobs*}
+    per_page=\${all##*per_page=}
+    per_page=\${per_page%% *}
     n=\$(( \$(cat "$work/read-count-\$run" 2>/dev/null || echo 0) + 1 ))
     echo "\$n" > "$work/read-count-\$run"
     if [ -e "$work/reads-\$run/fail.\$n" ]; then echo "HTTP 502" >&2; exit 1; fi
     last=\$(find "$work/reads-\$run" -name '[0-9]*' | wc -l)
     [ "\$n" -le "\$last" ] || n=\$last
-    jq -r "\$filter" "$work/reads-\$run/\$n" ;;
+    if [ "\$per_page" -gt 50 ] && [ "\$(jq '.jobs | length' "$work/reads-\$run/\$n")" -gt 50 ]; then
+      echo "gh: Server Error (HTTP 502)" >&2
+      exit 1
+    fi
+    pages=1
+    case " \$* " in *" --paginate "*) pages=0 ;; esac
+    jq -c --argjson per "\$per_page" --argjson pages "\$pages" \
+      '[.jobs as \$j | range(0; [\$j | length, 1] | max; \$per) as \$at | {jobs: \$j[\$at:\$at + \$per]}]
+       | if \$pages > 0 then .[:\$pages] else . end | .[]' "$work/reads-\$run/\$n" |
+      jq -r "\$filter" ;;
   "api rate_limit "*)
     jq -r "\$filter" <<<'{"resources": {"core": {"remaining": 5000, "reset": 0}, "graphql": {"remaining": 5000, "reset": 0}}}' ;;
   *) echo "unexpected gh \$*" >&2; exit 2 ;;
@@ -194,6 +209,13 @@ reads_of() {
   done
 }
 reads() { reads_of 41 "$@"; }
+# many_jobs <count>: that many rows of ended jobs under approval, each with its `;`, which puts the
+# row after them on a later page: an approval-time run calls ci.yaml, which can have more than 100
+# jobs (run 46179591750 had 122), and the stand-in answers 30 jobs to a page.
+many_jobs() {
+  local i
+  for ((i = 1; i <= $1; i++)); do printf 'approval / job %s|completed|success|1;' "$i"; done
+}
 # head_runs <run>[=<path>]...: the runs at the head, as the runs route lists them; a run's path
 # is large-pr-lanes.yaml's unless one is given.
 head_runs() {
@@ -253,6 +275,18 @@ reads_of 40 "ci-ok|queued|-|1"
 run_lead
 check "follows it: a queued ci-ok is open" "$(is "$(output)" "run=false ")"
 
+echo "case: lead with an earlier run of more jobs than a page, whose ci-ok is open on its last"
+# GitHub answered the 122 jobs of run 46179591750 at 100 to a page with HTTP 502 on each try, and
+# the stand-in refuses a page of more than 50 jobs, so a read at 100 to a page would run the suites
+# here on a refused read. Run 40's ci-ok is on the fifth page of 30.
+reset
+head_runs 40
+reads_of 40 "$(many_jobs 121)ci-ok|in_progress|-|1"
+run_lead
+check "follows it" "$(is "$(output)" "run=false ")"
+check "reading its jobs once, at thirty to a page" \
+  "$(is "$(grep -c 'actions/runs/40/jobs?filter=latest&per_page=30' "$work/calls")" 1)"
+
 echo "case: lead with only a failed earlier run, a newer run and another workflow's run"
 reset
 head_runs 38 42 37=.github/workflows/ci.yaml
@@ -284,6 +318,19 @@ run_hold
 check "exits 0" "$(is "$status" 0)"
 check "waited through the absent and the queued verdict" "$(is "$(reads_made)" 4)"
 check "names the verdict" "$(contains "$out" '^approval / ci-ok concluded success: https://github.com/o/r/actions/runs/41/job/4$')"
+
+echo "case: the verdict of a run of more jobs than a page, on its last page"
+# The hold's own read: this run's 122 jobs, and approval / ci-ok on the fifth page of 30. A read
+# at 100 to a page would be refused at every read, and the hold would wait to its timeout.
+reset
+reads "$self;$lead_done;$(many_jobs 119)approval / ci-ok|completed|success|1"
+run_hold
+check "exits 0" "$(is "$status" 0)"
+check "at the first read" "$(is "$(reads_made)" 1)"
+check "names the verdict" \
+  "$(contains "$out" '^approval / ci-ok concluded success: https://github.com/o/r/actions/runs/41/job/1$')"
+check "read at thirty to a page" \
+  "$(is "$(grep -c 'actions/runs/41/jobs?filter=latest&per_page=30' "$work/calls")" 1)"
 
 echo "case: the verdict waits for a runner after every other job has ended"
 # GitHub lists ci.yaml's ci-ok queued once its needs have ended, and a runner may take minutes to
