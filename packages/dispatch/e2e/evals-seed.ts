@@ -35,8 +35,9 @@ import type {
   ProjectTimelineResponse,
 } from "../web/src/api/types";
 import { baseUrl, createIssue, createProject, registerEval, userHeaders } from "./api";
-import { seedMeasuresFixture, seedPipelineRows } from "./delivery-seed";
+import { commitSha, seedMeasuresFixture, seedPipelineRows } from "./delivery-seed";
 import { DELIVERY_PROJECT, evalsTabPath, expectEvalsTab, paintedSection } from "./evals-tab";
+import { expectTimeout } from "./expect-timeout";
 import { seedDeliveryReconcileGithub } from "./fake-github-helpers";
 import { seedLegionDaemon } from "./legion-seed";
 import { sql } from "./psql";
@@ -190,7 +191,7 @@ function runTimes(run: SeededRun): {
 function runsSql(runs: readonly SeededRun[]): string[] {
   const run = (seeded: SeededRun) => {
     const times = runTimes(seeded);
-    return `(${lit(seeded.repo)}, ${seeded.id}, 'deploy', ${lit(`sha${seeded.id}`)},
+    return `(${lit(seeded.repo)}, ${seeded.id}, 'deploy', ${lit(commitSha(String(seeded.id)))},
       ${lit(times.head)}, ${lit(times.started)}, ${lit(times.started)}, ${lit(times.completed)},
       'success', ${lit(`https://github.com/${seeded.repo}/actions/runs/${seeded.id}`)}, 'main', 'push')`;
   };
@@ -678,7 +679,7 @@ export async function seedDeployRecord(failure: boolean): Promise<DeployRecordFi
   const deployRows = runs.map((run, index) => {
     const times = runTimes(run);
     return `(${lit(DEPLOY_RECORD)}, 'deploy', 'succeeded', 'github', ${lit(`github:${run.id}`)},
-      ${lit(times.started)}, ${lit(times.released)}, ${lit(repo)}, ARRAY[${lit(`sha${run.id}`)}],
+      ${lit(times.started)}, ${lit(times.released)}, ${lit(repo)}, ARRAY[${lit(commitSha(String(run.id)))}],
       ARRAY[${lit(`${repo}#${index + 1}`)}], ${lit(`https://github.com/${repo}/actions/runs/${run.id}`)},
       '{"kind":"system","id":"github"}')`;
   });
@@ -1103,22 +1104,84 @@ export async function showP0Link(page: Page): Promise<GroupLink> {
 // ---------------------------------------------------------------------------------------------
 // The widths a table's headers draw at (plan D5; ledger item 5).
 
-/** The headers of `table` that draw their label, their filter button or their sort mark cut: the
- *  header cell's content wider than the cell, or the label's button wider than the room it is
- *  given. One reading, each named by its text. */
-export function headersCut(table: Locator): Promise<string[]> {
-  return table.locator("th").evaluateAll((headers) =>
-    headers
+/** One header of a table drawn cut (`cutHeaders`): its table's label, its text, and the reading it
+ *  was cut in. */
+export interface CutHeader {
+  readonly header: string;
+  readonly reading: string;
+  readonly table: string;
+}
+
+/**
+ * What `headersCut` and `headersCutEachSort` read, run in the page on one table: each header that
+ * draws its label, its filter button or its sort mark cut - the header cell's content wider than the
+ * cell, or the label's button wider than the room it is given - in the table as it is drawn
+ * (`unsorted`), and, where `sorts` asks, again once the table is sorted by each of its sortable
+ * columns in turn (`sorted by <column>`). A table that draws no header row is named by one entry
+ * that says so, since every table of the tab draws one. Each sort is a press on the column's sort
+ * button, and each sorted reading is taken once the column's header says the press took (its
+ * `aria-sort` changed): the state the reading waits for, read again each frame, and named `never
+ * sorted` if it has not changed `answerWithin` ms after the press.
+ */
+async function cutHeaders(
+  table: Element,
+  { answerWithin, sorts }: { answerWithin: number; sorts: boolean }
+): Promise<CutHeader[]> {
+  const label = table.getAttribute("aria-label") ?? "";
+  const cut = (reading: string): CutHeader[] =>
+    [...table.querySelectorAll("th")]
       .filter((header) => {
         const content = header.firstElementChild;
-        const label = header.querySelector("button");
+        const button = header.querySelector("button");
         return (
           (content !== null && content.scrollWidth > header.clientWidth) ||
-          (label !== null && label.scrollWidth > label.clientWidth)
+          (button !== null && button.scrollWidth > button.clientWidth)
         );
       })
-      .map((header) => header.textContent ?? "")
-  );
+      .map((header) => ({ header: header.textContent ?? "", reading, table: label }));
+  if (table.querySelector("th") === null)
+    return [{ header: "no header row", reading: "unsorted", table: label }];
+  const found = cut("unsorted");
+  if (!sorts) return found;
+  for (const sort of table.querySelectorAll<HTMLButtonElement>("th button[title^='Sort']")) {
+    const header = sort.closest("th");
+    if (header === null) continue;
+    const column = header.textContent ?? "";
+    // The column's sort state before the press, which the press's answer is told apart from.
+    const before = header.getAttribute("aria-sort");
+    sort.click();
+    // React draws a press's update in a microtask the press queued, which runs ahead of this one.
+    await Promise.resolve();
+    const until = performance.now() + answerWithin;
+    // Read again each frame until the press's sort is drawn: a poll of the state read below.
+    while (header.getAttribute("aria-sort") === before) {
+      if (performance.now() > until)
+        return [...found, { header: column, reading: "never sorted", table: label }];
+      await new Promise((frame) => requestAnimationFrame(frame));
+    }
+    found.push(...cut(`sorted by ${column}`));
+  }
+  return found;
+}
+
+/** The headers of `table` that draw their label, their filter button or their sort mark cut: the
+ *  header cell's content wider than the cell, or the label's button wider than the room it is
+ *  given (`cutHeaders`). One reading, each named by its text. */
+export async function headersCut(table: Locator): Promise<string[]> {
+  const cut = await table.evaluate(cutHeaders, { answerWithin: expectTimeout, sorts: false });
+  return cut.map(({ header }) => header);
+}
+
+/**
+ * The headers of `table` drawn cut as it is drawn and then sorted by each of its sortable columns
+ * in turn (`cutHeaders`): every sort of the table and every reading in one call into the page. A
+ * call for each sort and each reading instead, some 900 over the tab, each a call a first attempt's
+ * trace snapshots the whole page for (`trace: "retain-on-first-failure"`, e2e/playwright.config.ts),
+ * took 2.8 min on one worker of a build-farm Job and past 300 s in CI's browser shard
+ * (dispatch://INFRA-2918/comment/a49bd068-a429-4880-bb0e-4343994a0758).
+ */
+export function headersCutEachSort(table: Locator): Promise<CutHeader[]> {
+  return table.evaluate(cutHeaders, { answerWithin: expectTimeout, sorts: true });
 }
 
 /** The share of a desktop box the issue table's pinned columns stay within

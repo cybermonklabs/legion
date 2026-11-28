@@ -13,7 +13,7 @@ import {
   expectEveryRelation,
   expectLegionWork,
   groupLinks,
-  headersCut,
+  headersCutEachSort,
   openGroupLink,
   openTab,
   pinnedOverShare,
@@ -41,6 +41,35 @@ async function expectEveryItem(items: readonly (readonly [string, Locator])[]): 
       return items.map(([name], index) => [name, (counts[index] ?? 0) > 0]);
     })
     .toEqual(items.map(([name]) => [name, true]));
+}
+
+/**
+ * The tab's charts (`EvalChart`'s figure, and the merge timeline's), by the one selector the rows
+ * find them by and a reading run in the page places a control by (`chartsHolding`).
+ *
+ * A walk over them turns each chart back to its graph once it has read its table. The page holds
+ * about 1,800 elements with every chart drawn as a graph and 32,000 with every chart turned to its
+ * table, and a first attempt records a trace (`trace: "retain-on-first-failure"`,
+ * e2e/playwright.config.ts) that snapshots the whole page at each call a row makes, so each table
+ * left drawn made every later call slower: 0.1 s a chart at the walk's start and 1.1 s at its end
+ * on one worker of a build-farm Job, and past the rows' bounds in CI's browser shard
+ * (dispatch://INFRA-2918/comment/a49bd068-a429-4880-bb0e-4343994a0758).
+ */
+const CHARTS = "main figure[data-chart]";
+
+/** The chart (`CHARTS`) that holds each control `controls` finds, in the page's order, each named
+ *  by its place among the tab's charts and its own name: a chart that holds one such control is
+ *  named once, one that holds two twice, one that holds none not at all. One reading. */
+function chartsHolding(controls: Locator): Promise<string[]> {
+  return controls.evaluateAll((nodes, selector) => {
+    const charts = [...document.querySelectorAll(selector)];
+    return nodes.map((node) => {
+      const chart = node.closest(selector);
+      return chart === null
+        ? "no chart"
+        : `${charts.indexOf(chart)} ${chart.getAttribute("data-chart") ?? ""}`;
+    });
+  }, CHARTS);
 }
 
 // SLOW(>=2s): seeds every source, opens the tab, a chart's table and the timeline, and opens the
@@ -92,42 +121,59 @@ test("every chart of the tab has both controls @evals", async ({ page }) => {
     await paintedSection(page, section);
   }
   await openMergeTimeline(page);
-  const charts = page.locator("main figure[data-chart]");
+  const charts = page.locator(CHARTS);
   // Zero charts is a failure, not an empty walk: the tab draws a chart in every section it shows.
   await expect.poll(() => charts.count()).toBeGreaterThan(0);
+  // The charts are drawn, so the name and kind each carries are on it already and never change.
+  const drawn = await charts.evaluateAll((figures) =>
+    figures.map((figure) => ({
+      kind: figure.getAttribute("data-chart-kind"),
+      name: figure.getAttribute("data-chart") ?? "",
+    }))
+  );
+  const every = drawn.map(({ name }, index) => `${index} ${name}`);
+  // R7 exempts the merge timeline from the compare control, and a pending chart draws no data.
+  const comparing = every.filter(
+    (_, index) => drawn[index]?.name !== "timeline" && drawn[index]?.kind !== "pending"
+  );
+  const graph = charts.getByRole("button", { exact: true, name: "Graph" });
+  const table = charts.getByRole("button", { exact: true, name: "Table" });
+  await expect.poll(() => chartsHolding(graph.filter({ visible: true })), "Graph").toEqual(every);
+  await expect.poll(() => chartsHolding(table.filter({ visible: true })), "Table").toEqual(every);
+  await expect
+    .poll(() => chartsHolding(charts.getByRole("checkbox", { name: "Compare" })), "Compare")
+    .toEqual(comparing);
 
   // Read after the poll above has seen the charts drawn, so the walk covers the tab's charts.
-  for (const chart of await charts.all()) {
-    // The chart is drawn, so the name it carries is on it already and never changes after.
-    const name = (await chart.getAttribute("data-chart")) ?? "";
-    // The chart is drawn, so the kind it carries is on it already and never changes after.
-    const kind = await chart.getAttribute("data-chart-kind");
-    await expect(chart.getByRole("button", { exact: true, name: "Graph" }), name).toBeVisible();
-    await expect(chart.getByRole("button", { exact: true, name: "Table" }), name).toBeVisible();
-    // R7 exempts the merge timeline from the compare control, and a pending chart draws no data.
-    const compares = name !== "timeline" && kind !== "pending";
-    await expect(chart.getByRole("checkbox", { name: "Compare" }), name).toHaveCount(
-      compares ? 1 : 0
-    );
-
-    const drawn = await graphValues(chart);
-    await showChart(chart, "Table");
-    const tabled = await chart
-      .getByRole("table")
-      .locator("[data-value]")
-      .evaluateAll((values) => values.map((value) => value.getAttribute("data-value")));
-    expect(
-      drawn.filter((value) => !tabled.includes(value)),
-      name
-    ).toEqual([]);
+  for (const [index, chart] of (await charts.all()).entries()) {
+    const graphed = await graphValues(chart);
+    await chart.getByRole("button", { exact: true, name: "Table" }).click();
+    // Read until the table is drawn, so the values it misses are read off the table itself.
+    await expect
+      .poll(
+        async () => {
+          const tabled = await chart
+            .getByRole("table")
+            .locator("[data-value]")
+            .evaluateAll((values) => values.map((value) => value.getAttribute("data-value")));
+          return graphed.filter((value) => !tabled.includes(value));
+        },
+        { message: every[index] }
+      )
+      .toEqual([]);
+    // Back to its graph, so each chart is read on a page that draws no other chart's table: each
+    // table left drawn made every later call of the walk slower (`CHARTS`).
+    await chart.getByRole("button", { exact: true, name: "Graph" }).click();
   }
 });
 
-// SLOW(>=2s): seeds every source, turns every chart to its table and sorts every column of every
-// table once, reading each header unsorted and sorted, then reads the issue table's pinned columns.
+// SLOW(>=2s): seeds every source, reads the tables the tab draws as tables and then turns each
+// chart to its table in turn, sorting every column of every table once and reading each header
+// unsorted and sorted, then reads the issue table's pinned columns.
 test("every column header draws its natural width sorted and unsorted @evals", async ({ page }) => {
-  // Every column of every table of the tab is sorted once, each sort a render of its table.
-  test.setTimeout(300_000);
+  // Every column of every table of the tab is sorted once, each sort a render of its table: 454
+  // sorts over 34 tables, and the row took 7.9 s on one worker of a build-farm Job.
+  test.setTimeout(120_000);
   await seedEverySource();
   await openTab(page, EVERY_SOURCE, TAB_QUERY);
   for (const section of ["cards", "legion", "ci", "deploys", "logged"]) {
@@ -135,25 +181,23 @@ test("every column header draws its natural width sorted and unsorted @evals", a
   }
   const timeline = await openMergeTimeline(page);
   await timeline.getByRole("button", { exact: true, name: "List" }).click();
-  const tableButtons = page
-    .locator("main figure[data-chart]")
-    .getByRole("button", { exact: true, name: "Table" });
-  await expect.poll(() => tableButtons.count()).toBeGreaterThan(0);
-  // Read after the poll above has seen the charts drawn, so every chart is turned to its table.
-  for (const button of await tableButtons.all()) await button.click();
+  await expect(timeline.getByRole("table", { name: "Merged pull requests" })).toBeVisible();
 
-  const headers = page.locator("main table th");
-  // Zero headers is a failure: every table of the tab has a header row.
-  await expect.poll(() => headers.count()).toBeGreaterThan(0);
-  // Read after the poll above has seen the headers drawn, so each table of the tab is measured.
+  // The tables the tab draws as tables, the CI section's job lists and the merge list, before any
+  // chart is turned to its own.
+  // Read after the merge list was seen drawn above, its sections painted, so each such is read.
   for (const table of await page.locator("main table").all()) {
-    expect(await headersCut(table), "unsorted").toEqual([]);
-    const sortButtons = table.locator("th button[title^='Sort']");
-    // Read after the table's headers were measured above, so its sortable columns are drawn.
-    for (const sort of await sortButtons.all()) {
-      await sort.click();
-      expect(await headersCut(table), "sorted").toEqual([]);
-    }
+    expect(await headersCutEachSort(table)).toEqual([]);
+  }
+  const charts = page.locator(CHARTS);
+  await expect.poll(() => charts.count()).toBeGreaterThan(0);
+  // Read after the poll above has seen the charts drawn, so every chart is turned to its table.
+  for (const chart of await charts.all()) {
+    await chart.getByRole("button", { exact: true, name: "Table" }).click();
+    expect(await headersCutEachSort(chart.getByRole("table"))).toEqual([]);
+    // Back to its graph, so each table is read and sorted on a page that draws no other chart's
+    // table (`CHARTS`).
+    await chart.getByRole("button", { exact: true, name: "Graph" }).click();
   }
 
   // The tab pins no column (EvalTable names no pins); the issue table its group links open pins
