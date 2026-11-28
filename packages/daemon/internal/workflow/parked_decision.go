@@ -198,12 +198,19 @@ func ForgetSuperseded(ctx context.Context, tx pgx.Tx, store record.Store, steps 
 // the step's gate holds another document.
 //
 // Before the new generation registers the step there is no gate row, since the re-admission's
-// clear deleted it, so the kept approval stands and is named. Once it registers, the gate holds no
-// approval below the latest: a registration records only an approval of the latest version
-// (dispatch.Approval.ApprovedLatest, which the api's gateRegister reads), and carries an older one
-// only from a stored gate of the same document (gateRegistered), which the clear deleted. The kept
-// approval is below the latest, so it is no longer named unless a person approves that same
-// version of that document again.
+// clear deleted it, so the kept approval stands and is named. What the registration records then
+// depends on the mode (intake.ReadApproval, which the api's gateRegister calls). In version mode it
+// records only an approval of the latest version (dispatch.Approval.Stands, which is
+// ApprovedLatest where Dispatch sends no digest_owed), and carries an older one only from a stored
+// gate of the same document (gateRegistered), which the clear deleted, so the gate holds no
+// approval below the latest. The kept approval is below the latest, so it is no longer named
+// unless a person approves that same version of that document again. In hash mode it records the
+// approval Dispatch shows, of whatever version, so the gate can hold the kept approval below the
+// latest, and the kept approval is named only while the step's gate does not stand open
+// (record.GateOpen): a gate open on the approval Dispatch reports standing for the latest version
+// needs no request to approve that version again (R5 of dispatch://INFRA-6065). While the latest
+// version owes its digest the gate reads closed (record.DigestOwed), so the kept approval is named
+// until Dispatch's verdict opens the gate.
 //
 // The approval kept is a person's approval of an earlier version of the root's own document,
 // never the version an ancestor's approval opened a step at (Admission.keepStaleApproval reads
@@ -223,7 +230,7 @@ func KeptDecisionsTask(gates KeptGates, steps []record.DesignStep, tree string, 
 		named = append(named, fmt.Sprintf("%s (%s by %s)", d.Ref, d.Decision, d.Actor))
 	}
 	step := owed.Step.OrSpec()
-	if owed.Approved > 0 && record.TakesStep(steps, step) &&
+	if owed.Approved > 0 && record.TakesStep(steps, step) && !record.GateOpen(gates[tree][step]) &&
 		StepApprovalStands(gates[tree], step, owed.Artifact, owed.Approved, false) {
 		kept.KeptApproval = owed.KeptApproval
 	}

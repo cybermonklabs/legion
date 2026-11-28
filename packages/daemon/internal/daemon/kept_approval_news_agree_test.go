@@ -63,9 +63,12 @@ func TestAKeptApprovalAndANewsItemAgreeOnThePersonsWord(t *testing.T) {
 				Approved: 2, Latest: 3}}
 			task, kept := workflow.KeptDecisionsTask(workflow.KeptGates{tree: gates}, []record.DesignStep{record.DesignStepSpec},
 				tree, owed)
-			if named := strings.Contains(task, sentence); named != tc.word || (kept.Approved > 0) != tc.word {
+			// The task names the kept approval while the person's word stands and the step's gate does not stand open; the
+			// news reads the person's word alone (dispatch://INFRA-6065/comment/31a2c0de-ff24-4a40-a654-ba6a2537cdbb).
+			want := tc.word && !record.GateOpen(gates[record.DesignStepSpec])
+			if named := strings.Contains(task, sentence); named != want || (kept.Approved > 0) != want {
 				t.Fatalf("the kept approval's task %q names %q = %t and keeps approval %d, want named %t",
-					task, sentence, named, kept.Approved, tc.word)
+					task, sentence, named, kept.Approved, want)
 			}
 			if word := workflow.StepApprovalStands(gates, record.DesignStepSpec, document, 2, true); word != tc.word {
 				t.Fatalf("the news asks the predicate of the item and hears %t, want %t, as the kept approval hears it", word, tc.word)
