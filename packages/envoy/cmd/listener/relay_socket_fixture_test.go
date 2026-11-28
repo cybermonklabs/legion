@@ -16,7 +16,6 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -31,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -102,12 +102,6 @@ type relaySocketRigConfig struct {
 	proxied bool
 	// checkEvery is the sockets' check interval, relaySocketTestCheck by default.
 	checkEvery time.Duration
-	// pongFloor is the least the socket's reader waits for a frame or a pong,
-	// relaySocketPastTheBinary by default: the reader's deadline is on the real clock, and the rig's
-	// checks run on its fake clock, so only the client's own frames renew it, and a row whose client
-	// a loaded machine left silent for the production floor would lose its socket to that real
-	// deadline. A row that holds the production floor sets it (withPongFloor).
-	pongFloor time.Duration
 	// maxSockets is the replica's socket cap, relaySocketMaxPerListener by default.
 	maxSockets int
 	// pendingMsgs and pendingBytes are what one socket may hold for its client, the replica's
@@ -147,14 +141,6 @@ func withSocketNATSProxy() relaySocketRigOption {
 
 func withCheckEvery(every time.Duration) relaySocketRigOption {
 	return func(c *relaySocketRigConfig) { c.checkEvery = every }
-}
-
-// withPongFloor sets the least the socket's reader waits for a frame or a pong
-// (relaySockets.pongFloor), relaySocketPastTheBinary in this rig by default, where
-// newRelaySockets gives relaySocketPongFloor: a row that reads the production floor's effect sets
-// it back, and the check interval the row exercises stays as it is.
-func withPongFloor(floor time.Duration) relaySocketRigOption {
-	return func(c *relaySocketRigConfig) { c.pongFloor = floor }
 }
 
 func withMaxSockets(n int) relaySocketRigOption {
@@ -219,7 +205,7 @@ func withOwnerClock(fake *clocktest.Fake) relaySocketRigOption {
 
 func newRelaySocketRig(t *testing.T, options ...relaySocketRigOption) *relaySocketRig {
 	t.Helper()
-	config := relaySocketRigConfig{checkEvery: relaySocketTestCheck, pongFloor: relaySocketPastTheBinary}
+	config := relaySocketRigConfig{checkEvery: relaySocketTestCheck}
 	for _, option := range options {
 		option(&config)
 	}
@@ -298,7 +284,12 @@ func newRelaySocketRig(t *testing.T, options ...relaySocketRigOption) *relaySock
 	if config.writeWait > 0 {
 		sockets.writeWait = config.writeWait
 	}
-	sockets.pongFloor = config.pongFloor
+	// The reader's deadline (pongWait) is on the real clock, and the rig's checks run on its fake
+	// clock, so only the client's own frames renew it: a row whose client a loaded machine left
+	// silent for the production floor would lose its socket to that real deadline. So the rig's
+	// floor is past the test binary's deadline; TestARelaySocketsReaderWaitsTheDeployedPongFloor
+	// holds the deployed floor newRelaySockets gives.
+	sockets.pongFloor = relaySocketPastTheBinary
 	sockets.clock = clock
 	if config.writeDeadlines != nil {
 		sockets.writeDeadline = config.writeDeadlines.setOn
@@ -501,16 +492,12 @@ func startRelaySocketClient(t *testing.T, conn *websocket.Conn) *relaySocketClie
 		client.pongs <- time.Now()
 		return nil
 	})
+	// The answer gorilla's own ping handler gives, once the ping is counted: a pong, and nothing
+	// ended by a pong that could not be written to a connection already closing.
+	answerPing := conn.PingHandler()
 	conn.SetPingHandler(func(data string) error {
 		client.pinged.Add(1)
-		// The answer gorilla's own ping handler gives: a pong, and nothing ended by a pong that
-		// could not be written to a connection already closing.
-		err := conn.WriteControl(websocket.PongMessage, []byte(data), time.Now().Add(time.Second))
-		var netErr net.Error
-		if errors.Is(err, websocket.ErrCloseSent) || errors.As(err, &netErr) {
-			return nil
-		}
-		return err
+		return answerPing(data)
 	})
 	t.Cleanup(func() { _ = conn.Close() })
 	go func() {
@@ -557,13 +544,19 @@ func (c *relaySocketClient) sub(sid int, subject string) {
 	c.send(map[string]any{"op": "sub", "sid": sid, "subject": subject})
 }
 
-// subscribeOwn subscribes session's own relay subject as sid 1, as the client does, and returns
-// once a ping sent after the sub has its pong: once the replica holds the subscription.
+// subscribe subscribes subject as sid, and returns once a ping sent after the sub has its pong:
+// once the replica holds the subscription.
+func (c *relaySocketClient) subscribe(sid int, subject string) {
+	c.t.Helper()
+	c.sub(sid, subject)
+	c.ping()
+	testwait.Receive(c.t, "the pong of a ping sent after the sub of "+subject, c.pongs)
+}
+
+// subscribeOwn subscribes session's own relay subject as sid 1, as the client does (subscribe).
 func (c *relaySocketClient) subscribeOwn(session string) {
 	c.t.Helper()
-	c.sub(1, bus.DeliverSubject(session))
-	c.ping()
-	testwait.Receive(c.t, "the pong of a ping sent after the sub of "+bus.DeliverSubject(session), c.pongs)
+	c.subscribe(1, bus.DeliverSubject(session))
 }
 
 func (c *relaySocketClient) pub(subject, data string) {
@@ -571,20 +564,19 @@ func (c *relaySocketClient) pub(subject, data string) {
 	c.send(map[string]any{"op": "pub", "subject": subject, "data": base64.StdEncoding.EncodeToString([]byte(data))})
 }
 
-// ping sends a ping, as the client's flush() does. Its write may take as long as a wait of the
-// test (controlDeadline).
+// ping sends a ping (pingUnlessClosing), and fails the test when the connection refuses it because
+// the client has already answered the server's close.
 func (c *relaySocketClient) ping() {
 	c.t.Helper()
-	c.writeMu.Lock()
-	defer c.writeMu.Unlock()
-	if err := c.conn.WriteControl(websocket.PingMessage, nil, c.controlDeadline()); err != nil {
-		c.t.Fatalf("send a ping: %v", err)
+	if !c.pingUnlessClosing() {
+		c.t.Fatalf("send a ping: %v", websocket.ErrCloseSent)
 	}
 }
 
-// pingUnlessClosing sends a ping, as ping does, and reports false, failing nothing, when the
-// connection refuses it because the client has already answered the server's close
-// (websocket.ErrCloseSent): the reader then hands that close over on closed.
+// pingUnlessClosing sends a ping, as the client's flush() does, and reports false, failing
+// nothing, when the connection refuses it because the client has already answered the server's
+// close (websocket.ErrCloseSent): the reader then hands that close over on closed. Its write may
+// take as long as a wait of the test (controlDeadline).
 func (c *relaySocketClient) pingUnlessClosing() bool {
 	c.t.Helper()
 	c.writeMu.Lock()
@@ -618,12 +610,28 @@ func (c *relaySocketClient) frame(what string) relayFrameRead {
 }
 
 // nextFrame is frame's question, for a wait to ask: it puts the next frame the server sent in got
-// and holds, or fails the test, naming what, when the socket closed before one arrived. A frame the
-// reader queued before the close came first on the wire, and is the next frame: the reader puts
-// each frame on frames before it reads on, so once the close is on closed, every frame before it is
-// already on frames. The question takes a queued frame first, and on the close looks at frames once
-// more before it fails, putting the close back for closeNext.
+// and holds, or fails the test, naming what, when the socket closed before one arrived
+// (nextEvent).
 func (c *relaySocketClient) nextFrame(what string, got *relayFrameRead) func() (string, bool) {
+	var closed error
+	next := c.nextEvent(got, &closed)
+	return func() (string, bool) {
+		reading, held := next()
+		if closed != nil {
+			c.t.Fatalf("%s: the socket closed (%v) before a frame arrived", what, closed)
+		}
+		return reading, held
+	}
+}
+
+// nextEvent is a question for a wait to ask: it puts the next frame the server sent in got and
+// holds, or, when the socket closed before one arrived, puts the close in closed and holds. A frame
+// the reader queued before the close came first on the wire, and is the next frame: the reader
+// puts each frame on frames before it reads on, so once the close is on closed, every frame before
+// it is already on frames. The question takes a queued frame first, and on the close looks at
+// frames once more before it takes the close, putting the close back for closeNext when it finds
+// a frame there.
+func (c *relaySocketClient) nextEvent(got *relayFrameRead, closed *error) func() (string, bool) {
 	return func() (string, bool) {
 		select {
 		case *got = <-c.frames:
@@ -638,7 +646,8 @@ func (c *relaySocketClient) nextFrame(what string, got *relayFrameRead) func() (
 				return got.raw, true
 			default:
 			}
-			c.t.Fatalf("%s: the socket closed (%v) before a frame arrived", what, err)
+			*closed = err
+			return err.Error(), true
 		default:
 		}
 		return "no frame and no close yet", false
@@ -1359,13 +1368,7 @@ func awaitControlWriteWaiting(t *testing.T, what string) {
 // state (the word its header names in brackets, such as "select" or "chan receive") with call among
 // its frames, and whether there is one: a reading of the process's own state for a wait to ask.
 func parkedGoroutine(state, call string) (string, bool) {
-	buf := make([]byte, 1<<20)
-	n := runtime.Stack(buf, true)
-	for n == len(buf) {
-		buf = make([]byte, 2*len(buf))
-		n = runtime.Stack(buf, true)
-	}
-	for _, goroutine := range strings.Split(string(buf[:n]), "\n\n") {
+	for _, goroutine := range goroutinetest.Traces() {
 		header, _, _ := strings.Cut(goroutine, "\n")
 		if strings.Contains(header, "["+state) && strings.Contains(goroutine, call) {
 			return header, true

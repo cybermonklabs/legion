@@ -206,7 +206,7 @@ func (s *edgeScope) shows(entry session.SessionEntry) bool {
 // edgeSessionReader is what the scope's leader-read confirmations read of the session registry
 // (showsConfirmed, holderConfirmed, namesHolderConfirmed): a session's cached entry and the record
 // the bucket stream's leader holds for its key. *session.SessionRegistry is the reader every route
-// passes; a role send passes listenerDeps.confirmReaders in its place when a test set one.
+// passes; a role send passes listenerDeps.confirmReader in its place when a test set one.
 type edgeSessionReader interface {
 	Lookup(sessionID string) (session.SessionEntry, session.State)
 	StoredByWriter(ctx context.Context, sessionID string) (session.SessionEntry, bool, error)

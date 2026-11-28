@@ -199,12 +199,10 @@ type relayLiveSession struct {
 	key    *ecdsa.PrivateKey
 	signer *http.Client
 	// login is the broker client the device login ran through, credential the launcher
-	// credential its approval minted, machine its token pair, and renewed when that pair was last
-	// issued; nil on a stub rig's session.
+	// credential its approval minted, and machine its token pair; nil on a stub rig's session.
 	login      *ciphertest.Client
 	credential string
 	machine    *oauth2.Token
-	renewed    time.Time
 }
 
 // newSession is a session whose requests are signed with a key of its own, and no device login. Its
@@ -248,7 +246,6 @@ func (r *relayLiveRig) login(t *testing.T, id, person string) *relayLiveSession 
 	if err != nil {
 		t.Fatalf("redeem %s's device login: %v", person, err)
 	}
-	session.renewed = time.Now()
 	return session
 }
 
@@ -262,16 +259,15 @@ type tradeAnswer struct {
 }
 
 // trade trades the session's device login for a token of the session listing relayLiveProject,
-// renewing the login's own token first when it is near its 30 s end.
+// renewing the login's own token first: it lives relayLiveTokenLife, so the trade presents a fresh
+// one however long the row ran since the last.
 func (r *relayLiveRig) trade(t *testing.T, s *relayLiveSession) tradeAnswer {
 	t.Helper()
-	if time.Since(s.renewed) > relayLiveTokenLife/2 {
-		renewed, err := s.login.Refresh(t, s.key, s.machine)
-		if err != nil {
-			t.Fatalf("renew %s's device login: %v", s.id, err)
-		}
-		s.machine, s.renewed = renewed, time.Now()
+	renewed, err := s.login.Refresh(t, s.key, s.machine)
+	if err != nil {
+		t.Fatalf("renew %s's device login: %v", s.id, err)
 	}
+	s.machine = renewed
 	form := url.Values{
 		"grant_type":           {"urn:ietf:params:oauth:grant-type:token-exchange"},
 		"client_id":            {oauthwire.ExchangeClientID},
@@ -321,7 +317,7 @@ func (r *relayLiveRig) mustTrade(t *testing.T, s *relayLiveSession) tradeAnswer 
 func (r *relayLiveRig) revoke(t *testing.T, token string) {
 	t.Helper()
 	form := url.Values{"token": {token}, "client_id": {oauthwire.ExchangeClientID}}
-	request, err := http.NewRequest(http.MethodPost, r.broker.URL+"/v1/oauth/revoke", strings.NewReader(form.Encode()))
+	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodPost, r.broker.URL+"/v1/oauth/revoke", strings.NewReader(form.Encode()))
 	if err != nil {
 		t.Fatalf("build the revoke: %v", err)
 	}
@@ -522,11 +518,38 @@ func requireExpiry(t *testing.T, err error, what string) {
 	}
 }
 
+// pingForPongOrClose sends client a ping and waits, through testwait, for the first of its pong
+// or the socket's close, and returns the close, nil on the pong; awaited names what the wait waits
+// for. A ping the connection refuses because the client has already answered the server's close
+// waits for that close instead. between, when set, runs at each reading that finds neither.
+func pingForPongOrClose(t *testing.T, client *relaySocketClient, what, awaited string, between func()) error {
+	t.Helper()
+	if !client.pingUnlessClosing() {
+		return testwait.Receive(t, what+": the close the client answered before its ping", client.closed)
+	}
+	var closed error
+	testwait.Until(t, what+": "+awaited, func() (string, bool) {
+		select {
+		case <-client.pongs:
+			return "a pong", true
+		case closed = <-client.closed:
+			return "a close", true
+		default:
+		}
+		if between != nil {
+			between()
+		}
+		return "no pong and no close yet", false
+	})
+	return closed
+}
+
 // pongOrExpiry sends client a ping and waits, through testwait, for the first of its pong or the
-// socket's close, and reports whether the socket closed. The close must be its token's expiry
-// (requireExpiry), and a data frame fails the row at once, naming what: the row stores nothing
-// meanwhile, and the client's reader hands frames, the pong and the close over in the order the
-// connection carries them, so a frame the server wrote before either is held by then.
+// socket's close (pingForPongOrClose), and reports whether the socket closed. The close must be
+// its token's expiry (requireExpiry), and a data frame fails the row at once, naming what: the row
+// stores nothing meanwhile, and the client's reader hands frames, the pong and the close over in
+// the order the connection carries them, so a frame the server wrote before either is held by
+// then.
 func pongOrExpiry(t *testing.T, client *relaySocketClient, what string) bool {
 	t.Helper()
 	requireNoFrame := func() {
@@ -537,24 +560,7 @@ func pongOrExpiry(t *testing.T, client *relaySocketClient, what string) bool {
 		default:
 		}
 	}
-	if !client.pingUnlessClosing() {
-		err := testwait.Receive(t, what+": the close the client answered before its ping", client.closed)
-		requireNoFrame()
-		requireExpiry(t, err, what)
-		return true
-	}
-	var closed error
-	testwait.Until(t, what+": the pong of the client's ping, or the socket's close", func() (string, bool) {
-		select {
-		case <-client.pongs:
-			return "a pong", true
-		case closed = <-client.closed:
-			return "a close", true
-		default:
-		}
-		requireNoFrame()
-		return "no pong and no close yet", false
-	})
+	closed := pingForPongOrClose(t, client, what, "the pong of the client's ping, or the socket's close", requireNoFrame)
 	requireNoFrame()
 	if closed == nil {
 		return false
@@ -565,31 +571,12 @@ func pongOrExpiry(t *testing.T, client *relaySocketClient, what string) bool {
 
 // nextOrExpiry waits, through testwait, for client's next data frame and returns it, or reports
 // false when the socket closes at its token's expiry (requireExpiry) before one comes. A frame the
-// reader queued before the close came first on the wire, and is the next frame.
+// reader queued before the close came first on the wire, and is the next frame (nextEvent).
 func nextOrExpiry(t *testing.T, client *relaySocketClient, what string) (relayFrameRead, bool) {
 	t.Helper()
 	var frame relayFrameRead
 	var closed error
-	testwait.Until(t, what, func() (string, bool) {
-		select {
-		case frame = <-client.frames:
-			return frame.raw, true
-		default:
-		}
-		select {
-		case err := <-client.closed:
-			select {
-			case frame = <-client.frames:
-				client.closed <- err
-				return frame.raw, true
-			default:
-			}
-			closed = err
-			return err.Error(), true
-		default:
-		}
-		return "no frame and no close yet", false
-	})
+	testwait.Until(t, what, client.nextEvent(&frame, &closed))
 	if closed != nil {
 		requireExpiry(t, closed, what)
 		return relayFrameRead{}, false
@@ -666,27 +653,10 @@ func (r *relayLiveRig) awaitTwoChecks(t *testing.T, client *relaySocketClient, t
 	if closed != nil {
 		return closed
 	}
-	if !client.pingUnlessClosing() {
-		return testwait.Receive(t, what+": the close the client answered before its ping", client.closed)
-	}
-	testwait.Until(t, what+": the pong of a ping sent after the second answer", func() (string, bool) {
-		select {
-		case <-client.pongs:
-			return "a pong", true
-		case closed = <-client.closed:
-			return "a close", true
-		default:
-		}
-		return "no pong and no close yet", false
-	})
-	return closed
+	return pingForPongOrClose(t, client, what, "the pong of a ping sent after the second answer", nil)
 }
 
-// relayCloseMessage is the listener's own record of a relay socket's close (relaySocket.end), which
-// it logs once the close frame's write has returned.
-const relayCloseMessage = "listener: relay socket closed"
-
-// relayCloseLine is one line relayCloseMessage of a replica's output, as a row reads it: the
+// relayCloseLine is one line relaySocketClosedLine of a replica's output, as a row reads it: the
 // close's code and reason, whether the listener wrote its close frame (written), the moment the
 // listener began the close (began) and the wall-clock moment the frame's write returned
 // (writtenAt). The line's own time is the log record's, and no reading looks at it. unread names
@@ -700,7 +670,7 @@ type relayCloseLine struct {
 	record           map[string]any
 }
 
-// readRelayCloseLine reads record, a decoded line relayCloseMessage (edgeLogLines).
+// readRelayCloseLine reads record, a decoded line relaySocketClosedLine (edgeLogLines).
 func readRelayCloseLine(record map[string]any) relayCloseLine {
 	line := relayCloseLine{record: record}
 	code, _ := record["code"].(float64)
@@ -719,20 +689,20 @@ func readRelayCloseLine(record map[string]any) relayCloseLine {
 	return line
 }
 
-// closeLine waits, through testwait, for the nth line relayCloseMessage (0 for the first) that p
-// logs for session, and fails the row at once when p exits before it.
+// closeLine waits, through testwait, for the nth line relaySocketClosedLine (0 for the first)
+// that p logs for session, and fails the row at once when p exits before it.
 func (p *listenerProcess) closeLine(t *testing.T, session string, n int) relayCloseLine {
 	t.Helper()
 	var record map[string]any
-	testwait.Until(t, fmt.Sprintf("the listener's line %q number %d for %s", relayCloseMessage, n+1, session), func() (string, bool) {
-		lines := edgeSessionLogLines(p.Output.String(), "INFO", relayCloseMessage, session)
+	testwait.Until(t, fmt.Sprintf("the listener's line %q number %d for %s", relaySocketClosedLine, n+1, session), func() (string, bool) {
+		lines := edgeSessionLogLines(p.Output.String(), "INFO", relaySocketClosedLine, session)
 		if len(lines) > n {
 			record = lines[n]
 			return "logged", true
 		}
 		select {
 		case <-p.Exited:
-			t.Fatalf("the replica exited after %d lines %q for %s, before the one the row waits for:\n%s", len(lines), relayCloseMessage, session, p.Output.String())
+			t.Fatalf("the replica exited after %d lines %q for %s, before the one the row waits for:\n%s", len(lines), relaySocketClosedLine, session, p.Output.String())
 		default:
 		}
 		return fmt.Sprintf("%d such lines", len(lines)), false
@@ -783,7 +753,7 @@ func (line relayCloseLine) requireRevoked(t *testing.T, exp time.Time, what stri
 func (line relayCloseLine) require(t *testing.T, faults []string, what string) {
 	t.Helper()
 	if len(faults) > 0 {
-		t.Fatalf("%s: the listener's line %q %v: %s", what, relayCloseMessage, line.record, strings.Join(faults, "; "))
+		t.Fatalf("%s: the listener's line %q %v: %s", what, relaySocketClosedLine, line.record, strings.Join(faults, "; "))
 	}
 }
 
@@ -802,9 +772,10 @@ func (line relayCloseLine) require(t *testing.T, faults []string, what string) {
 // socket open then, or on the one opened again where it closes at its token's expiry first. The
 // server refused nothing under the rendered grants. A pong ends the row's look at the socket, so a
 // close at a later check, or the message sent again after it, is held in process on the sockets'
-// fake clock by TestARelaySocketSendsAnAnsweredFrameNoMoreThroughItsChecks, through the 65 s this
-// row once watched (bus.SessionConsumerAckWait plus 5 s), and across a reopen at the token's expiry
-// by TestAReopenedRelaySocketIsSentNoFrameAnsweredBeforeItsTokenExpired (relay_socket_test.go).
+// fake clock by TestARelaySocketSendsAnAnsweredFrameNoMoreThroughItsChecks, through
+// bus.SessionConsumerAckWait plus 5 s of checks, the span in which the message would be sent
+// again, and across a reopen at the token's expiry by
+// TestAReopenedRelaySocketIsSentNoFrameAnsweredBeforeItsTokenExpired (relay_socket_test.go).
 // Controls: the replicas rendered natsgrant.Listener, and the row fails naming the server's refusal
 // of the replica's own inbox prefix (natsgrant.EdgeInboxPrefix); the edge grant rendered without
 // its subscribe of the receipts, A never acks the message, its relay sends it again after its
@@ -860,12 +831,10 @@ func TestARelaySocketCarriesFramesAndReceiptsUnderTheEdgeGrant(t *testing.T) {
 // forwarded is publish_not_granted. Each sub is followed by a ping, and its refusal is the frame
 // the client holds once that ping's pong is in: the socket's reader handles each frame whole before
 // it reads the next (relaySocket.read), so a sub answered nothing by then is one B took. That the
-// refused subscription was never made, which a window here once watched for a frame of the other
-// session's, is read from the socket's own state in one process
+// refused subscription was never made is read from the socket's own state in one process
 // (TestARelaySocketTakesNoSubscriptionOfASubItRefuses, relay_socket_test.go). No marker on this row
 // could hold it: B forwards each subscription on a goroutine of its own, so a frame of the
-// session's own published after the other session's orders nothing between the two, and the
-// window's frame named a receipt subject that B's receipt check refuses whatever it subscribed.
+// session's own published after the other session's orders nothing between the two.
 // Control: the subject check removed; B takes the sub, which is answered nothing ahead of the
 // pong, and the row fails naming it.
 func TestARelaySocketRefusesAnotherSessionsSubjects(t *testing.T) {
@@ -876,9 +845,7 @@ func TestARelaySocketRefusesAnotherSessionsSubjects(t *testing.T) {
 	client := rig.open(t, s, rig.mustTrade(t, s).token)
 
 	for sid, subject := range map[int]string{2: bus.DeliverSubject(other), 3: "agentstream." + s.id + ".control"} {
-		client.sub(sid, subject)
-		client.ping()
-		testwait.Receive(t, "the pong of a ping sent after the sub of "+subject, client.pongs)
+		client.subscribe(sid, subject)
 		select {
 		case frame := <-client.frames:
 			if frame.Op != "err" || frame.Code != relayErrSubjectNotGranted || frame.sid(t) != int64(sid) {

@@ -251,7 +251,7 @@ type roleSend struct {
 func (s *roleSend) shownHolder(result roles.Resolution) roles.Resolution {
 	readCtx, cancel := s.d.clk().WithTimeout(s.ctx, roleHolderReadTimeout)
 	defer cancel()
-	shown, err := s.scope.holderConfirmed(readCtx, s.d.confirmReadersOr(), result)
+	shown, err := s.scope.holderConfirmed(readCtx, s.d.confirmReaderOr(), result)
 	if err != nil {
 		return roles.Resolution{State: roles.Unclaimed}
 	}
@@ -318,14 +318,14 @@ func (s *roleSend) delivered(outcome sendOutcome) {
 // otherwise answered in the listener's own words (hideHolder); a confirmation read that does not
 // answer fails closed to naming no holder, as shownHolder does.
 func (s *roleSend) deliveredHeld(ctx context.Context, recipient string, seq uint64, outcome sendOutcome) {
-	held, err := storedCopy(ctx, s.d.storedReadersOr(), contracts.LegacyAgentSubject(recipient), s.forwarded(), seq)
+	held, err := storedCopy(ctx, s.d.storedCopyReaderOr(), contracts.LegacyAgentSubject(recipient), s.forwarded(), seq)
 	if err != nil {
 		if s.unanswered {
 			err = mayBeOwnUnread{err}
 		}
 		if recipient != s.holder {
 			readCtx, cancel := s.d.clk().WithTimeout(ctx, roleHolderReadTimeout)
-			named, namedErr := s.scope.namesHolderConfirmed(readCtx, s.d.confirmReadersOr(), recipient)
+			named, namedErr := s.scope.namesHolderConfirmed(readCtx, s.d.confirmReaderOr(), recipient)
 			cancel()
 			if namedErr != nil || !named {
 				err = hideHolder(s.d.delivery.logger, "edge listener read no stored copy of a role forward to an earlier holder; its answer names no holder",
@@ -379,7 +379,7 @@ func (s *roleSend) resolve(ctx context.Context) (roles.Resolution, error) {
 	if s.keepTellsNobody() {
 		return resolveRoleHolderFromLeaders(ctx, s.d, s.role)
 	}
-	return roles.ResolveHolder(ctx, s.d.claimReadersOr(), roleHolderSessions{s.d.sessions}, s.role)
+	return roles.ResolveHolder(ctx, s.d.claimStoreOr(), roleHolderSessions{s.d.sessions}, s.role)
 }
 
 // noHolder answers a role with no live holder. A Legion role whose newest session's daemon

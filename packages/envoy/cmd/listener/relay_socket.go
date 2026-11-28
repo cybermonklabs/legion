@@ -196,6 +196,10 @@ const (
 	relayErrSubscriptionLimit = "subscription_limit"
 )
 
+// relaySocketClosedLine is the listener's own record of a relay socket's close (relaySocket.end),
+// which it logs at INFO once the close frame's write has returned.
+const relaySocketClosedLine = "listener: relay socket closed"
+
 // relaySocketCheckBuild is a test build's check interval, as time.ParseDuration reads it, which a
 // test that runs the listener's binary sets with -ldflags "-X main.relaySocketCheckBuild=1s" so a
 // socket's token is asked about again within a second (relay_socket_live_test.go). It is empty in
@@ -205,14 +209,21 @@ var relaySocketCheckBuild string
 // relaySocketCheckInterval is relaySocketCheckBuild when a build set it, and relaySocketCheckDefault
 // otherwise. A build that set it to anything but a positive duration is a broken build, and stops.
 func relaySocketCheckInterval() time.Duration {
-	if relaySocketCheckBuild == "" {
-		return relaySocketCheckDefault
+	return buildDuration("relaySocketCheckBuild", relaySocketCheckBuild, relaySocketCheckDefault)
+}
+
+// buildDuration reads value, the build variable main.<name> a test build sets with -ldflags "-X",
+// as time.ParseDuration does, and is fallback when the build left it empty. A build that set it to
+// anything but a positive duration is a broken build, and stops.
+func buildDuration(name, value string, fallback time.Duration) time.Duration {
+	if value == "" {
+		return fallback
 	}
-	every, err := time.ParseDuration(relaySocketCheckBuild)
-	if err != nil || every <= 0 {
-		panic("main.relaySocketCheckBuild is " + strconv.Quote(relaySocketCheckBuild) + ", which is no positive duration")
+	parsed, err := time.ParseDuration(value)
+	if err != nil || parsed <= 0 {
+		panic("main." + name + " is " + strconv.Quote(value) + ", which is no positive duration")
 	}
-	return every
+	return parsed
 }
 
 // relaySockets is an edge listener's relay sockets: the route that opens them and every one this
@@ -993,7 +1004,7 @@ func (socket *relaySocket) end(code int, reason string) {
 		// sockets' clock (the real clock in the binary), before it took the close's deadline,
 		// and written_at the wall-clock moment the write returned, read at once, so a listener
 		// descheduled before it logs moves neither. The line's own time is the log record's.
-		socket.sockets.logger.Info("listener: relay socket closed",
+		socket.sockets.logger.Info(relaySocketClosedLine,
 			slog.String("session_id", socket.session), slog.Int("code", code), slog.String("reason", reason),
 			slog.Bool("written", err == nil), slog.Time("began", began.UTC()), slog.Time("written_at", writtenAt.UTC()))
 	})

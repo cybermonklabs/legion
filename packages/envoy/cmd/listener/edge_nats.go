@@ -15,7 +15,6 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -69,14 +68,7 @@ var edgeStreamReadBuild string
 // a build set it, and edgeStreamReadDefault otherwise. A build that set it to anything but a
 // positive duration is a broken build, and stops.
 func edgeStreamRead() time.Duration {
-	if edgeStreamReadBuild == "" {
-		return edgeStreamReadDefault
-	}
-	bound, err := time.ParseDuration(edgeStreamReadBuild)
-	if err != nil || bound <= 0 {
-		panic("main.edgeStreamReadBuild is " + strconv.Quote(edgeStreamReadBuild) + ", which is no positive duration")
-	}
-	return bound
+	return buildDuration("edgeStreamReadBuild", edgeStreamReadBuild, edgeStreamReadDefault)
 }
 
 // edgeStreamPresent reads the stream's info within timeout and answers nil when the server holds

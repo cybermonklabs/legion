@@ -131,7 +131,7 @@ type listenerDeps struct {
 	// left of the test binary's deadline here, so the budget does not count the test's work, which
 	// a loaded machine slows as it slows the bus.
 	registrationBudget time.Duration
-	// publishAck, storedReaders, confirmReaders and claimReaders are nil in production and in
+	// publishAck, storedCopyReader, confirmReader and claimStore are nil in production and in
 	// every test that does not hold one of the publish route's reads at its call: each, when set,
 	// replaces what one call of the route reads through, and is handed exactly the context the
 	// route passes, so a row that drives the route's window on a clocktest.Fake (clock) holds that
@@ -140,18 +140,18 @@ type listenerDeps struct {
 	// publishAck stands in for the bus client's PublishAckWithin as the publish of an ordinary
 	// topic (publishHandler).
 	publishAck storedPublish
-	// storedReaders replaces the bus client as the reader of a role send's stored forward
+	// storedCopyReader replaces the bus client as the reader of a role send's stored forward
 	// (roleSend.deliveredHeld, storedCopy).
-	storedReaders storedReader
-	// confirmReaders replaces the session registry as the reader of a role send's two leader-read
+	storedCopyReader storedReader
+	// confirmReader replaces the session registry as the reader of a role send's two leader-read
 	// confirmations at the edge: its holder's (roleSend.shownHolder) and an echo's earlier holder's
 	// (roleSend.deliveredHeld), through edgeScope.holderConfirmed and namesHolderConfirmed.
-	confirmReaders edgeSessionReader
-	// claimReaders replaces the interest registry as the store a role send's resolution of its
+	confirmReader edgeSessionReader
+	// claimStore replaces the interest registry as the store a role send's resolution of its
 	// holder reads the role's claim from (roleSend.resolve, roles.ResolveHolder): its first
 	// resolution and every retry's. A send resolved from the buckets' leaders
 	// (resolveRoleHolderFromLeaders) reads it not.
-	claimReaders roles.ClaimStore
+	claimStore roles.ClaimStore
 }
 
 // registrationBudgetOr is the registration's budget (registrationBudget): sendRequestBudget unless
@@ -182,31 +182,31 @@ func (d *listenerDeps) publishAckOr() storedPublish {
 	return d.publishAck
 }
 
-// storedReadersOr is the reader of a role send's stored forward: storedReaders when a test set
-// one, and the bus client otherwise.
-func (d *listenerDeps) storedReadersOr() storedReader {
-	if d.storedReaders == nil {
+// storedCopyReaderOr is the reader of a role send's stored forward: storedCopyReader when a test
+// set one, and the bus client otherwise.
+func (d *listenerDeps) storedCopyReaderOr() storedReader {
+	if d.storedCopyReader == nil {
 		return d.client
 	}
-	return d.storedReaders
+	return d.storedCopyReader
 }
 
-// confirmReadersOr is the reader of a role send's leader-read confirmations: confirmReaders when
-// a test set one, and the session registry otherwise.
-func (d *listenerDeps) confirmReadersOr() edgeSessionReader {
-	if d.confirmReaders == nil {
+// confirmReaderOr is the reader of a role send's leader-read confirmations: confirmReader when a
+// test set one, and the session registry otherwise.
+func (d *listenerDeps) confirmReaderOr() edgeSessionReader {
+	if d.confirmReader == nil {
 		return d.sessions
 	}
-	return d.confirmReaders
+	return d.confirmReader
 }
 
-// claimReadersOr is the store a role send's resolution reads the role's claim from: claimReaders
-// when a test set one, and the interest registry otherwise.
-func (d *listenerDeps) claimReadersOr() roles.ClaimStore {
-	if d.claimReaders == nil {
+// claimStoreOr is the store a role send's resolution reads the role's claim from: claimStore when
+// a test set one, and the interest registry otherwise.
+func (d *listenerDeps) claimStoreOr() roles.ClaimStore {
+	if d.claimStore == nil {
 		return d.registry
 	}
-	return d.claimReaders
+	return d.claimStore
 }
 
 // kvCache is what the listener asks of each KV-backed cache it keeps.

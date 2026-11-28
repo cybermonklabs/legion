@@ -38,16 +38,6 @@ func (r *edgeRig) sharedRoleClaims(t *testing.T) (bare, byToken http.Handler) {
 	return bare, apiAuth(listenerAPIAuth{brokers: listenerBrokerTokens(t, r.broker), logger: logger}, bare)
 }
 
-// earlierBuildRecordRead is a reading for testwait.Until of what registry holds for sessionID,
-// which holds once it reads the record an earlier build wrote: live and naming no key. It is
-// awaitEarlierBuildRecord's condition, read through the shared wait.
-func earlierBuildRecordRead(registry *session.SessionRegistry, sessionID string) func() (string, bool) {
-	return func() (string, bool) {
-		entry, state := registry.Lookup(sessionID)
-		return fmt.Sprintf("%s %+v", state, entry), state == session.Live && entry.SessionID == "" && entry.MachineID != ""
-	}
-}
-
 // claimThrough sends sessionID's claim of role to handler, under token when it is not empty, and
 // waits until the session registry reads sessionID's record as renewed by it: naming its key, at a
 // stream sequence past the one it was stored at before. The claim's own answer is logged and not
@@ -122,7 +112,7 @@ func TestARenewalBindsNoCopiedRecord(t *testing.T) {
 	rig.requireShown(t, token, priv, "before S_peer's renewal", peer)
 
 	rewriteAsEarlierBuild(t, conn, source)
-	testwait.Until(t, "the session registry to read "+source+"'s earlier-build record", earlierBuildRecordRead(rig.deps.sessions, source))
+	awaitEarlierBuildRecord(t, rig.deps.sessions, source)
 	testnats.ServerCopiesKey(t, conn, bus.SessionBucket, pub, bus.SessionBucket, source)
 	testwait.Until(t, "the session registry to read the copy of S_source's record at S_pub's key", func() (string, bool) {
 		entry, state := rig.deps.sessions.Lookup(pub)
@@ -142,7 +132,7 @@ func TestARenewalBindsNoCopiedRecord(t *testing.T) {
 	rig.requireShown(t, token, priv, "after S_peer's renewal", peer)
 
 	rewriteAsEarlierBuild(t, conn, heir)
-	testwait.Until(t, "the session registry to read "+heir+"'s earlier-build record", earlierBuildRecordRead(rig.deps.sessions, heir))
+	awaitEarlierBuildRecord(t, rig.deps.sessions, heir)
 	rig.requireHidden(t, token, priv, "before S_heir's renewal", heir)
 	if bound := rig.claimThrough(t, byToken, rig.personToken(heir, "PRIV"), heir, "renewal-heir-reviewer"); !slices.Equal(bound.Projects, []string{"PRIV"}) {
 		t.Errorf("S_heir's renewed record names projects %v, want [PRIV], its own token's", bound.Projects)

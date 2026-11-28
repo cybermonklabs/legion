@@ -80,7 +80,7 @@ func (h *heldRead) requireEndedWith(t *testing.T, what string, want error) {
 	}
 }
 
-// heldClaims is a role send's claim store (listenerDeps.claimReaders) over claims: the reads from
+// heldClaims is a role send's claim store (listenerDeps.claimStore) over claims: the reads from
 // the from-th on, counted from 1, are held (heldRead) and then made with the ended context, so
 // the answer is the store's own.
 type heldClaims struct {
@@ -97,8 +97,8 @@ func (c *heldClaims) RoleClaim(ctx context.Context, role string) (store.RoleClai
 	return c.claims.RoleClaim(ctx, role)
 }
 
-// heldStoredReader is a role send's reader of a stored forward (listenerDeps.storedReaders) over
-// reader: each read is held (heldRead) and then made with the ended context.
+// heldStoredReader is a role send's reader of a stored forward (listenerDeps.storedCopyReader)
+// over reader: each read is held (heldRead) and then made with the ended context.
 type heldStoredReader struct {
 	reader storedReader
 	held   *heldRead
@@ -110,7 +110,7 @@ func (r heldStoredReader) NextStoredMessage(ctx context.Context, subject string,
 }
 
 // heldLeaderRead is a role send's reader of its leader-read confirmations
-// (listenerDeps.confirmReaders) over the session registry: its leader read of session
+// (listenerDeps.confirmReader) over the session registry: its leader read of session
 // (StoredByWriter) is held (heldRead) and then made with the ended context, and every other read
 // is the registry's own.
 type heldLeaderRead struct {
@@ -179,24 +179,27 @@ func pipedPublish() (*http.Request, *pipedBody) {
 	return request, piped
 }
 
-// onFakeClock hands rig's listener a clocktest.Fake standing at start until the row moves it, as
-// its clock (listenerDeps.clock) and as its delivery handler's now, which the role send's
-// resolution age and forward fence read, until the row ends.
+// onFakeClock puts rig's listener on a clocktest.Fake standing at start until the row moves it
+// (putOnFakeClock), and puts back its clock and delivery handler when the row ends.
 func (rig *senderLimitRig) onFakeClock(t *testing.T, start time.Time) *clocktest.Fake {
 	t.Helper()
 	fake := clocktest.New(start)
 	clock, delivery := rig.deps.clock, rig.deps.delivery
-	onFake := *delivery
-	onFake.now = fake.Now
-	rig.deps.clock, rig.deps.delivery = fake, &onFake
+	putOnFakeClock(rig.deps, fake)
 	t.Cleanup(func() { rig.deps.clock, rig.deps.delivery = clock, delivery })
 	return fake
 }
 
-// forwardCall is one role forward the rig's routes made: its number among them, from 1, and the
-// timeout the route handed it.
+// putOnFakeClock hands deps' listener fake as its clock (listenerDeps.clock) and as its delivery
+// handler's now, which the role send's resolution age and forward fence read.
+func putOnFakeClock(deps *listenerDeps, fake *clocktest.Fake) {
+	onFake := *deps.delivery
+	onFake.now = fake.Now
+	deps.clock, deps.delivery = fake, &onFake
+}
+
+// forwardCall is one role forward the rig's routes made: the timeout the route handed it.
 type forwardCall struct {
-	n       int
 	timeout time.Duration
 }
 
@@ -214,7 +217,8 @@ func (rig *senderLimitRig) gateForwards(answer func(forwardCall) (bus.StoredAck,
 	gate := &forwardGate{calls: make(chan forwardCall, 1024)}
 	delivery := *rig.deps.delivery
 	delivery.forwardRole = func(_ string, _ contracts.Envelope, _ string, timeout time.Duration) (func() (bus.StoredAck, error), error) {
-		call := forwardCall{n: int(gate.made.Add(1)), timeout: timeout}
+		gate.made.Add(1)
+		call := forwardCall{timeout: timeout}
 		select {
 		case gate.calls <- call:
 		default:
@@ -344,9 +348,7 @@ func TestALateForwardPastTheSendsWindowOnTheListenersClockIsStillWithdrawn(t *te
 	// The fake reads the wall clock plus what the row adds (clocktest.Held), as the rig's own
 	// clock does, so the copies and records the claim's handover dates stand where they would.
 	fake := clocktest.Held()
-	onFake := *rig.deps.delivery
-	onFake.now = fake.Now
-	rig.deps.clock, rig.deps.delivery = fake, &onFake
+	putOnFakeClock(rig.deps, fake)
 	var withdrawals atomic.Int32
 	setTakeoverFaults(t, rig.cfg(), takeoverFaultSet{beforeWithdraw: func(string, uint64) { withdrawals.Add(1) }})
 
@@ -408,7 +410,7 @@ func edgeWindowSend(t *testing.T, rig *edgeRig, fake *clocktest.Fake, token, bod
 // TestAnEdgeEchoJudgesAnUnreadStoredForwardByTheEarlierHolderItWentTo builds it, here through the
 // route on the listener's fake clock. The earlier holder is one the edge's scope shows, in the
 // cache under PRIV, so the confirmation reaches its leader read (edgeScope.showsConfirmed), which
-// the row holds at its call (listenerDeps.confirmReaders). Once the read has started, the fake
+// the row holds at its call (listenerDeps.confirmReader). Once the read has started, the fake
 // moves to the window's end at the caller's deadline: the read's context ends with the window's
 // cause, which roleHolderReadTimeout's own end, context.DeadlineExceeded, cannot give, and the
 // send answers the 503 with Retry-After of a stored copy not read, naming no holder, with the read
@@ -430,7 +432,7 @@ func TestAnEdgeEchosEarlierHolderReadEndsWithTheSendsWindow(t *testing.T) {
 	fake := clocktest.New(time.Now().Add(time.Hour))
 	read := newHeldRead()
 	rig.deps.clock = fake
-	rig.deps.confirmReaders = heldLeaderRead{edgeSessionReader: rig.deps.sessions, session: earlier, held: read}
+	rig.deps.confirmReader = heldLeaderRead{edgeSessionReader: rig.deps.sessions, session: earlier, held: read}
 
 	arrival, answered := edgeWindowSend(t, rig, fake, token,
 		fmt.Sprintf(`{"topic":%q,"source":"agent","source_session":%q,"message":"the echo","idempotency_key":%q}`, topic, sender, key))
@@ -451,7 +453,7 @@ func TestAnEdgeEchosEarlierHolderReadEndsWithTheSendsWindow(t *testing.T) {
 // A role send's confirmation of its holder (roleSend.shownHolder), the holder's record read from
 // the stream's leader under the send's window, ends with that window. The holder is one the edge's
 // scope shows, so the confirmation reaches its leader read (edgeScope.holderConfirmed), which the
-// row holds at its call (listenerDeps.confirmReaders). Once the read has started, the fake moves to
+// row holds at its call (listenerDeps.confirmReader). Once the read has started, the fake moves to
 // the window's end at the caller's deadline: the read's context ends with the window's cause, not
 // roleHolderReadTimeout's own end, and the send answers what a window that ended gives, the 504
 // delivery_failed (timedOut: no forward has time left), naming no holder, with the read never
@@ -469,7 +471,7 @@ func TestAnEdgeRoleSendsHolderReadEndsWithTheSendsWindow(t *testing.T) {
 	fake := clocktest.New(time.Now().Add(time.Hour))
 	read := newHeldRead()
 	rig.deps.clock = fake
-	rig.deps.confirmReaders = heldLeaderRead{edgeSessionReader: rig.deps.sessions, session: holder, held: read}
+	rig.deps.confirmReader = heldLeaderRead{edgeSessionReader: rig.deps.sessions, session: holder, held: read}
 
 	arrival, answered := edgeWindowSend(t, rig, fake, token,
 		fmt.Sprintf(`{"topic":%q,"source":"agent","source_session":%q,"message":"to the role"}`, contracts.RoleTopicPrefix+"PRIV."+role, reader))

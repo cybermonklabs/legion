@@ -128,10 +128,11 @@ func TestARoleClaimOnAnotherEdgeReplicaKeepsDelivery(t *testing.T) {
 	}
 }
 
-// receiveDelivered is requireEventuallyDelivered through the shared wait: it waits for the frame
-// carrying want and returns it, passing over a frame of one of allowRedelivered's events (a relay
-// handoff's legitimate redelivery), and fails the test on any other frame, which the session must
-// never see.
+// receiveDelivered waits, through testwait, for the frame carrying want to reach the stand-in and
+// returns it. A frame carrying one of allowRedelivered's events is a legitimate at-least-once
+// redelivery - a relay handoff gives the server back the frames the old relay held unacked, which
+// the new relay then delivers again, and the client dedupes - so it is passed over; any other event
+// fails the test, since it is a frame the session must never see.
 func receiveDelivered(t *testing.T, s *sessionStandIn, want contracts.Envelope, allowRedelivered ...contracts.Envelope) relayedFrame {
 	t.Helper()
 	for {

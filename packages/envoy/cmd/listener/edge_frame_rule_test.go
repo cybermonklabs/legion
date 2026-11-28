@@ -170,6 +170,17 @@ func takeScopeFrames(t *testing.T, client *relaySocketClient, n int) []scopeFram
 	return frames
 }
 
+// takeScopeFramesThrough reads the socket's msg frames as takeScopeFrames does, one at a time,
+// until the frame carrying marker, and returns them all, marker's last.
+func takeScopeFramesThrough(t *testing.T, client *relaySocketClient, marker contracts.Envelope) []scopeFrame {
+	t.Helper()
+	var frames []scopeFrame
+	for len(frames) == 0 || frames[len(frames)-1].item.EventID != marker.EventID {
+		frames = append(frames, takeScopeFrames(t, client, 1)...)
+	}
+	return frames
+}
+
 func scopeFrameTopics(frames []scopeFrame) []string {
 	topics := make([]string, len(frames))
 	for i, frame := range frames {
@@ -351,18 +362,19 @@ func TestAnEdgeRelaysOnlyItsTokensProjects(t *testing.T) {
 		// The send probes the session's relay subject (probeSessionConnection), which the
 		// socket's replica subscribes and neither forwards nor answers, so the probe ends only at
 		// its bound (connectionProbeTimeout). The routes run on a fake clock (listenerDeps.clock)
-		// from the send on, set once the registrations and the claim are answered, so the send
-		// alone runs on it: its budget, its arrival plus sendRequestBudget, and the probe's bound
-		// are armed there. A fake's context reports its parent's deadline and none of its own, so
-		// the send's request carries a context that reports the test binary's deadline
-		// (testnats.Context), and no call under the send arms a wait of its own on the wall clock
-		// for want of one: nothing but the fake's bound or the binary's end can end the probe. The
-		// row moves the clock to the probe's bound once the bound is armed and the probe is on the
-		// relay subject (a watch of the row's own sees it there), and no further: the probe ends
-		// at its second while the send's budget, a timer still pending on the fake, has not ended
-		// the send's context, and the send that stores the message under that context is answered
-		// 200. A probe bound left on the wall clock fails the row at the wait for it to be armed,
-		// naming it.
+		// from the send on, set once the registrations and the claim are answered and put back to
+		// the real clock once the send is answered, so the send alone runs on it: its budget, its
+		// arrival plus sendRequestBudget, and the probe's bound are armed there. A fake's context
+		// reports its parent's deadline and none of its own, so the send's request carries a
+		// context that reports the test binary's deadline (testnats.Context), and no call under the
+		// send arms a wait of its own on the wall clock for want of one: nothing but the fake's
+		// bound or the binary's end can end the probe. The row moves the clock to the probe's
+		// bound once the bound is armed and the probe is on the relay subject (a watch of the
+		// row's own sees it there), and no further: the probe ends at its second while the send's
+		// budget, a timer still pending on the fake, has not ended the send's context, and the
+		// send that stores the message under that context is answered 200. A probe bound left on
+		// the wall clock fails the row at the wait for it to be armed, naming it. The role publish
+		// after the send runs on the real clock.
 		routes := clocktest.New(time.Now())
 		rig.deps.clock = routes
 		arrived := routes.Now()
@@ -370,12 +382,7 @@ func TestAnEdgeRelaysOnlyItsTokensProjects(t *testing.T) {
 		request := brokerTokenRequest(t, rig.caller, http.MethodPost, "/v1/messages/send", peerToken,
 			fmt.Sprintf(`{"target_session":%q,"source_session":%q,"message":"from a peer of the project","source":"agent"}`, session, peer)).
 			WithContext(testnats.Context(t))
-		answers := make(chan *httptest.ResponseRecorder, 1)
-		go func() {
-			recorder := httptest.NewRecorder()
-			rig.handler.ServeHTTP(recorder, request)
-			answers <- recorder
-		}()
+		answers := startServing(rig.handler, request)
 		armed := routes.AwaitArmedAt(t, "the send's probe of "+session+" to arm its bound, connectionProbeTimeout past the send's arrival on the routes' clock",
 			arrived.Add(connectionProbeTimeout))
 		if budget := arrived.Add(sendRequestBudget); !slices.Contains(armed, budget) {
@@ -389,6 +396,7 @@ func TestAnEdgeRelaysOnlyItsTokensProjects(t *testing.T) {
 		}
 		routes.Advance(connectionProbeTimeout)
 		sent := testwait.Receive(t, "the send's answer once its probe's bound passed, its budget still running", answers)
+		rig.deps.clock = nil
 		requireStatus(t, sent, http.StatusOK, "the peer's send, its probe ended at its bound with the send's budget still running")
 		var send listenerwire.SendResponse
 		if err := json.Unmarshal(sent.Body.Bytes(), &send); err != nil {
@@ -410,10 +418,7 @@ func TestAnEdgeRelaysOnlyItsTokensProjects(t *testing.T) {
 		// stream order, so the socket's frames before it are the five and nothing else.
 		marker := storeScopeEvent(t, rig, ownIssue, "")
 
-		var frames []scopeFrame
-		for len(frames) == 0 || frames[len(frames)-1].item.EventID != marker.EventID {
-			frames = append(frames, takeScopeFrames(t, client, 1)...)
-		}
+		frames := takeScopeFramesThrough(t, client, marker)
 		frames = frames[:len(frames)-1]
 		var events, topics []string
 		for _, frame := range frames {
@@ -731,10 +736,7 @@ func TestAnEdgeRelaysOnlyItsTokensProjects(t *testing.T) {
 		// stream order.
 		marker := store(listenerTestEnvelope(own, "scope-marker-"+id.New()))
 
-		var received []scopeFrame
-		for len(received) == 0 || received[len(received)-1].item.EventID != marker.EventID {
-			received = append(received, takeScopeFrames(t, client, 1)...)
-		}
+		received := takeScopeFramesThrough(t, client, marker)
 		got := map[string]bool{}
 		for _, frame := range received {
 			got[frame.item.EventID] = true
@@ -909,8 +911,9 @@ func watchNaks(t *testing.T, rig *scopeRig, session string) *nakWatch {
 }
 
 // raiseAckWait raises the ack wait of the watched consumer on the server to nakRowAckWait, by an
-// update of the durable through JetStream's API on the row's connection, and reads it back from the
-// consumer's info. The bus's own setting of it (bus.SessionConsumers.ackWait) is unexported.
+// update of the durable through JetStream's API on the row's connection, and reads the ack wait
+// the server applied from the update's reply, the consumer's info. The bus's own setting of it
+// (bus.SessionConsumers.ackWait) is unexported.
 func (w *nakWatch) raiseAckWait(t *testing.T) {
 	t.Helper()
 	if deadline, bounded := t.Deadline(); bounded && !time.Now().Add(nakRowAckWait).After(deadline) {
@@ -923,10 +926,11 @@ func (w *nakWatch) raiseAckWait(t *testing.T) {
 	}
 	config := consumer.CachedInfo().Config
 	config.AckWait = nakRowAckWait
-	if _, err := w.js.UpdateConsumer(ctx, bus.Stream, config); err != nil {
+	updated, err := w.js.UpdateConsumer(ctx, bus.Stream, config)
+	if err != nil {
 		t.Fatalf("raise the ack wait of the consumer %s to %s: %v", w.consumer, nakRowAckWait, err)
 	}
-	if got := w.ackWait(t); got != nakRowAckWait {
+	if got := updated.CachedInfo().Config.AckWait; got != nakRowAckWait {
 		t.Fatalf("the consumer %s carries an ack wait of %s after the update, want %s", w.consumer, got, nakRowAckWait)
 	}
 }

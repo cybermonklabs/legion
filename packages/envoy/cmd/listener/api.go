@@ -921,8 +921,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		// rather than left to that caller's timeout. The deadline is the request's arrival plus
 		// sendRequestBudget on the listener's clock, so a test that hands the listener a
 		// clocktest.Fake holds the route to it on that clock.
-		arrived := d.clk().Now()
-		ctx, cancel := d.clk().WithDeadlineCause(r.Context(), arrived.Add(sendRequestBudget), errSendRequestBudgetSpent)
+		ctx, cancel := d.clk().WithTimeoutCause(r.Context(), sendRequestBudget, errSendRequestBudgetSpent)
 		defer cancel()
 		var body listenerwire.MessageBody
 		var targetSession string

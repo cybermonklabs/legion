@@ -383,8 +383,8 @@ func TestADuplicateVerdictThatNamesNoCopyAnswers503AtOnce(t *testing.T) {
 		fake := rig.onFakeClock(t, start)
 		rig.gateForwards(unstored)
 		read := newHeldRead()
-		rig.deps.claimReaders = &heldClaims{claims: rig.deps.registry, from: 2, held: read}
-		t.Cleanup(func() { rig.deps.claimReaders = nil })
+		rig.deps.claimStore = &heldClaims{claims: rig.deps.registry, from: 2, held: read}
+		t.Cleanup(func() { rig.deps.claimStore = nil })
 		publish := rig.startPublish(t, fake, postJSON("/v1/messages/publish", roleBody(t, "ses_window_sender_"+id.New(), heldRole(t))))
 		fake.AwaitArmedAt(t, "the pause before the role send's retry", start.Add(publishRetryPause))
 		fake.Set(start.Add(publishRetryPause))
@@ -421,8 +421,8 @@ func TestADuplicateVerdictThatNamesNoCopyAnswers503AtOnce(t *testing.T) {
 		start := time.Now().Add(time.Hour)
 		fake := rig.onFakeClock(t, start)
 		read := newHeldRead()
-		rig.deps.claimReaders = &heldClaims{claims: rig.deps.registry, from: 1, held: read}
-		t.Cleanup(func() { rig.deps.claimReaders = nil })
+		rig.deps.claimStore = &heldClaims{claims: rig.deps.registry, from: 1, held: read}
+		t.Cleanup(func() { rig.deps.claimStore = nil })
 		request, body := pipedPublish()
 		publish := rig.startPublish(t, fake, request, body.end)
 		testwait.Receive(t, "the handler's first read of the body, after its arrival", body.read)
@@ -446,8 +446,8 @@ func TestADuplicateVerdictThatNamesNoCopyAnswers503AtOnce(t *testing.T) {
 		fake := rig.onFakeClock(t, start)
 		forwards := rig.gateForwards(func(forwardCall) (bus.StoredAck, error) { return bus.StoredAck{Sequence: 7, Duplicate: true}, nil })
 		read := newHeldRead()
-		rig.deps.storedReaders = heldStoredReader{reader: rig.deps.client, held: read}
-		t.Cleanup(func() { rig.deps.storedReaders = nil })
+		rig.deps.storedCopyReader = heldStoredReader{reader: rig.deps.client, held: read}
+		t.Cleanup(func() { rig.deps.storedCopyReader = nil })
 		publish := rig.startPublish(t, fake, postJSON("/v1/messages/publish", roleBody(t, "ses_window_sender_"+id.New(), heldRole(t))))
 		read.awaitStarted(t, "the read of the copy the duplicate verdict names", publish.served)
 		fake.AwaitArmedAt(t, "the end of the role send's window, while the stored-copy read is held", start.Add(publishDeliveryWindow))

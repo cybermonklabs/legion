@@ -34,6 +34,7 @@ import (
 	"io"
 	"net/http"
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -229,9 +230,13 @@ type serverChangeSoak struct {
 
 	mu sync.Mutex
 	// order is the last place the soak gave in its own order (next).
-	order        uint64
-	messages     []*soakMessage
-	frames       []soakFrame
+	order uint64
+	// messages are in the order they were made: each takes its place (made) and is appended in one
+	// hold of mu (sendEvery).
+	messages []*soakMessage
+	frames   []soakFrame
+	// received is each message of which the stand-in has received a copy (record).
+	received     map[soakID]bool
 	requestLines map[soakID]soakRequestLine
 	strays       []string
 	outages      []soakOutage
@@ -317,6 +322,7 @@ func runServerChange(t *testing.T, run serverChangeRun) {
 		stopped:      make(chan struct{}),
 		dropped:      make(chan uint64, 1),
 		reconnected:  make(chan string, 1),
+		received:     map[soakID]bool{},
 		requestLines: map[soakID]soakRequestLine{},
 	}
 	stop := sync.OnceFunc(func() { close(s.stopped) })
@@ -510,6 +516,7 @@ func (s *serverChangeSoak) record(envelope contracts.Envelope, subject string) {
 		return
 	}
 	s.frames = append(s.frames, soakFrame{id: id, envelope: envelope, subject: subject, order: s.next()})
+	s.received[id] = true
 }
 
 // soakMessageText is the text of message number of kind, as its sender writes it and the listener
@@ -628,15 +635,11 @@ func (s *serverChangeSoak) onReconnect(server string) {
 // received no copy yet, by kind and number, and is "" when there is none. Each message's call has
 // its outcome, so its failure is final.
 func (s *serverChangeSoak) unreceived(messages []*soakMessage) string {
-	s.mu.Lock()
-	received := make(map[soakID]bool, len(s.frames))
-	for _, frame := range s.frames {
-		received[frame.id] = true
-	}
-	s.mu.Unlock()
 	var missing []string
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	for _, message := range messages {
-		if message.failure == "" && !received[message.id()] {
+		if message.failure == "" && !s.received[message.id()] {
 			missing = append(missing, fmt.Sprintf("%s %d", serverChangeKinds[message.kind].name, message.number))
 		}
 	}
@@ -812,8 +815,11 @@ func (s *serverChangeSoak) quietSending(t *testing.T) {
 		defer s.mu.Unlock()
 		phase = phase[:0]
 		var made [kindCount]int
-		for _, message := range s.messages {
-			if message.made > start && made[message.kind] < serverChangeQuietSends {
+		// The messages are in the order they were made, so the ones made after start run from the
+		// first of them to the end.
+		after := sort.Search(len(s.messages), func(i int) bool { return s.messages[i].made > start })
+		for _, message := range s.messages[after:] {
+			if made[message.kind] < serverChangeQuietSends {
 				made[message.kind]++
 				phase = append(phase, message)
 			}
@@ -911,15 +917,30 @@ func (s *serverChangeSoak) awaitHandled(t *testing.T, dropMark uint64) {
 		defer s.mu.Unlock()
 		var waiting []string
 		for kind := range kindCount {
-			if !slices.ContainsFunc(s.messages, func(message *soakMessage) bool {
-				_, handled := s.handledLocked(message)
-				return message.kind == kind && message.made > dropMark && handled
-			}) {
+			if !s.handledSinceLocked(kind, dropMark) {
 				waiting = append(waiting, serverChangeKinds[kind].name)
 			}
 		}
 		return "no message handled yet of the kinds " + strings.Join(waiting, ", "), len(waiting) == 0
 	})
+}
+
+// handledSinceLocked reports whether the senders' listener has handled a message of kind made
+// after mark (handledLocked). The messages are in the order they were made, so it reads them from
+// the newest back to the first made after mark. The caller holds mu.
+func (s *serverChangeSoak) handledSinceLocked(kind int, mark uint64) bool {
+	for _, message := range slices.Backward(s.messages) {
+		if message.made <= mark {
+			return false
+		}
+		if message.kind != kind {
+			continue
+		}
+		if _, handled := s.handledLocked(message); handled {
+			return true
+		}
+	}
+	return false
 }
 
 // drain empties a one-slot signal channel, so a wait reads only an event that comes after it.

@@ -416,10 +416,11 @@ func (r *edgeLiveRig) startShared(t *testing.T) *listenerProcess {
 	return startListenerProcess(t, r.binary, r.uri, "example-shared", bus.NkeySeedEnvVar+"="+r.seeds["shared"])
 }
 
-// connect connects to the server as the user name names.
+// connect connects to the server as the user name names, waiting out a connect that timed out
+// (testnats.AwaitConnectSeed).
 func (r *edgeLiveRig) connect(t *testing.T, name string) *natsgo.Conn {
 	t.Helper()
-	conn, err := testnats.ConnectSeed(t, r.uri, r.seeds[name])
+	conn, err := testnats.AwaitConnectSeed(t, r.uri, r.seeds[name])
 	if err != nil {
 		t.Fatalf("connect as the %s user: %v", name, err)
 	}

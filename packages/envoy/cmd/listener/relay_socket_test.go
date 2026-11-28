@@ -68,20 +68,21 @@ func TestARelaySocketForwardsAFrameAndPublishesItsReceipt(t *testing.T) {
 }
 
 // Row 1's watch, in one process: a socket whose client answered done for a frame is sent that
-// frame no more, and stays open, through 65 s of its checks, the span the live row
-// (TestARelaySocketCarriesFramesAndReceiptsUnderTheEdgeGrant) once watched for the frame again,
-// bus.SessionConsumerAckWait plus 5 s; the live row's look ends at a pong, so this row holds every
-// check after it. The owner relay runs on a fake clock of its own (withOwnerClock), which the row
-// never moves, so no receipt wait, pause or retry of the relay passes in the row, however long a
-// loaded machine takes to carry the client's answer. The client answers done and the row waits
-// until the owner's consumer has acknowledged the frame (awaitFloor): the replica has handled done
-// before any check, and the consumer delivers the frame no more, so from then on only the socket
-// could send it again, which the checks and the marker read. The socket checks its token every
-// second (withCheckEvery), and the row moves the rig's clock one check at a time through the 65 s:
-// thirteen of the five seconds a live answer is reused for (ciphertoken.AffirmativeCacheTTL), so
-// the checks read each fresh answer the live watch did. The token lives an hour, so no expiry
-// falls in the span, and the reader's own deadline, on the real clock, is past the test binary's
-// (the rig's pong floor, relaySocketPastTheBinary), so no pause between two checks ends the socket.
+// frame no more, and stays open, through 65 s of its checks, bus.SessionConsumerAckWait plus 5 s,
+// the span in which the frame would be sent again; the live row
+// (TestARelaySocketCarriesFramesAndReceiptsUnderTheEdgeGrant) ends its look at a pong, so this
+// row holds every check after it. The owner relay runs on a fake clock of its own
+// (withOwnerClock), which the row never moves, so no receipt wait, pause or retry of the relay
+// passes in the row, however long a loaded machine takes to carry the client's answer. The
+// client answers done and the row waits until the owner's consumer has acknowledged the frame
+// (awaitFloor): the replica has handled done before any check, and the consumer delivers the
+// frame no more, so from then on only the socket could send it again, which the checks and the
+// marker read. The socket checks its token every second (withCheckEvery), and the row moves the
+// rig's clock one check at a time through the 65 s: thirteen of the five seconds a live answer
+// is reused for (ciphertoken.AffirmativeCacheTTL), so the checks read a fresh answer every five
+// seconds, thirteen in all. The token lives an hour, so no expiry falls in the span, and the
+// reader's own deadline, on the real clock, is past the test binary's (the rig's pong floor,
+// relaySocketPastTheBinary), so no pause between two checks ends the socket.
 // After each check the row waits for that check's ping and for its write to end (pinging clear: a
 // check while a ping is still being written sends none), and fails on any data frame or close the
 // client holds by then: the client's reader hands frames over in the order the connection carries
@@ -122,8 +123,8 @@ func TestARelaySocketSendsAnAnsweredFrameNoMoreThroughItsChecks(t *testing.T) {
 
 // Row 1's watch across its reopen, in one process: once the client answered done for a frame and
 // the owner's consumer acknowledged it, neither the socket, closed at its token's expiry, nor its
-// replacement, opened with a fresh token, is sent that frame again, as the live row
-// (TestARelaySocketCarriesFramesAndReceiptsUnderTheEdgeGrant) once watched across its reopens.
+// replacement, opened with a fresh token, is sent that frame again, which the live row
+// (TestARelaySocketCarriesFramesAndReceiptsUnderTheEdgeGrant) leaves to this row across its reopens.
 // Each token's exp is dated on the rig's clock and the socket checks its token once a day, so its
 // expiry timer, armed at the exp, alone ends it: the 4401 credential_expired close with no frame
 // before it. A second event stored once the replacement holds its subscription must be its first
@@ -301,9 +302,7 @@ func TestARelaySocketRefusesASubjectAndAReplyItWasNotGranted(t *testing.T) {
 	// the ping's pong: a sub answered nothing by then is one the replica took.
 	refused := func(sid int, subject string) {
 		t.Helper()
-		client.sub(sid, subject)
-		client.ping()
-		testwait.Receive(t, "the pong of a ping sent after the sub of "+subject, client.pongs)
+		client.subscribe(sid, subject)
 		select {
 		case frame := <-client.frames:
 			if frame.Op != "err" || frame.Code != relayErrSubjectNotGranted || frame.sid(t) != int64(sid) {
@@ -375,10 +374,9 @@ func TestARelaySocketRefusesASubjectAndAReplyItWasNotGranted(t *testing.T) {
 // subs, read under its lock) and the replica's NATS connection holds no more subscriptions than it
 // held before the sub. The socket's reader handles each frame whole before it reads the next
 // (relaySocket.read), so once the pong of a ping sent after the sub is in, the socket has done all
-// it does for the sub, and the state read then is what the sub left. It holds what
-// TestARelaySocketRefusesAnotherSessionsSubjects (relay_socket_live_test.go) once held with a
-// window that no frame of the other session's reached the socket: that the refused subscription
-// was never made.
+// it does for the sub, and the state read then is what the sub left. It holds, for
+// TestARelaySocketRefusesAnotherSessionsSubjects (relay_socket_live_test.go), that the refused
+// subscription was never made.
 //
 // Control: a build whose subscribe makes the subscription and records it under the sid before it
 // answers the refusal; the row fails naming the subscription the socket holds.
@@ -960,7 +958,7 @@ func TestARelaySocketWhoseWriteFailsIsDroppedAtOnce(t *testing.T) {
 		return held, held == 0
 	})
 	deadlines.requireEach(t, writeWait, "the socket's data writes")
-	if closed := edgeSessionLogLines(rig.logs.String(), "INFO", "listener: relay socket closed", session); len(closed) != 0 {
+	if closed := edgeSessionLogLines(rig.logs.String(), "INFO", relaySocketClosedLine, session); len(closed) != 0 {
 		t.Fatalf("the socket whose write failed was closed with a close frame (%v), want it dropped by the failure alone", closed)
 	}
 }
@@ -992,8 +990,8 @@ func TestARelaySocketsDataWriteTakesTheDeployedWriteWait(t *testing.T) {
 // whose three intervals pass the floor) and the floor itself at an interval of a third of it or
 // less, as at the rig's (relaySocketTestCheck). The rig's sockets wait past the test binary
 // (relaySocketPastTheBinary), so this row holds the floor deployed sockets keep, which the rig's
-// rows held before. Nothing waits ten seconds. Control: newRelaySockets setting another floor; the
-// row names the reader's wait at the rig's interval.
+// rows do not reach. Nothing waits ten seconds. Control: newRelaySockets setting another floor;
+// the row names the reader's wait at the rig's interval.
 func TestARelaySocketsReaderWaitsTheDeployedPongFloor(t *testing.T) {
 	t.Parallel()
 	sockets := newRelaySockets(nil, nil, nil)
@@ -1695,9 +1693,7 @@ func TestARelaySocketCarriesEveryValueOfAHeaderInOrder(t *testing.T) {
 	rig := newRelaySocketRig(t)
 	const session = "ses_edge_headers"
 	client, _ := rig.open(t, session)
-	client.sub(7, bus.DeliverSubject(session))
-	client.ping()
-	testwait.Receive(t, "the pong of a ping sent after the sub of "+bus.DeliverSubject(session), client.pongs)
+	client.subscribe(7, bus.DeliverSubject(session))
 
 	want := natsgo.Header{"X-Repeated": {"first", "second", "third"}, "lower-case-Name": {"kept"}}
 	publishRelayFrame(t, rig.owner.url, session, want)

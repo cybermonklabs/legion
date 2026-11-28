@@ -167,7 +167,7 @@ func TestAnEdgeReadsNoScopeFromAForgedSessionRecord(t *testing.T) {
 		const legacy = "ses_forge_legacy"
 		rig.placeElsewhere(t, legacy, "PRIV")
 		rewriteAsEarlierBuild(t, conn, legacy)
-		testwait.Until(t, "the session registry to read "+legacy+"'s earlier-build record", earlierBuildRecordRead(rig.deps.sessions, legacy))
+		awaitEarlierBuildRecord(t, rig.deps.sessions, legacy)
 		testnats.ServerCopiesKey(t, conn, bus.SessionBucket, pub, bus.SessionBucket, legacy)
 		testwait.Until(t, "the session registry to read the earlier build's record copied at S_pub's key", func() (string, bool) {
 			entry, state := rig.deps.sessions.Lookup(pub)
