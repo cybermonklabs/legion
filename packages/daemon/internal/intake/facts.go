@@ -1922,8 +1922,16 @@ func (f VolumeNearFull) namedIssue() (string, bool) { return f.Issue, true }
 // already running, whose launch has no second ready (the outbox's start). Launch is the claim's
 // launch generation the ready belongs to, the running one for the second source.
 type ClaimReady struct {
-	Issue  string
-	Role   claim.Role
+	Issue string
+	Role  claim.Role
+	// Claim is the token of the claim that became ready, which each source takes from the claim
+	// itself. Two claims of one issue can hold one role - the agent of a key on a step of another
+	// role, beside that role's own claim of an earlier version of the plan - so the role does not
+	// name the claim: only the ready of the claim that works the role's step asks that step's
+	// merge forward again, holds its worker and gives it its phase's task (workflow's claimReady).
+	// It is "" on a fact built without the claim, which keeps the role's rule. The fact is built
+	// where it is applied and is never stored, so no stored fact lacks it.
+	Claim  claim.Token
 	Launch uint64
 	// Paced is the second source alone saying that the catch-up this ready writes stands in place
 	// of a launch, and so is a wake the daemon's pacing holds to its turn like the launch it

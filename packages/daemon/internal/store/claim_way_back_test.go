@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
@@ -66,9 +67,10 @@ func headerWayBackOf(t *testing.T, file string) string {
 
 // addedFields are the fields this release added to the outbox payloads the release before decodes:
 // the claim a row acts on (record.SuperviseRequest.Claim and its kin), the pod whose refusal queued
-// a start (record.SuperviseRequest.RefusedPod) and the session a start leaves
-// (record.SuperviseRequest.LeaveSession).
-var addedFields = []string{"Claim", "RefusedPod", "LeaveSession"}
+// a start (record.SuperviseRequest.RefusedPod), the session a start leaves
+// (record.SuperviseRequest.LeaveSession) and the mark of a merge-forward review whose reviewer's
+// agent works the step of the worker it would tell (record.MergeForwardMessage.OneAgent).
+var addedFields = []string{"Claim", "RefusedPod", "LeaveSession", "OneAgent"}
 
 // decodeAsTheReleaseBefore decodes payload as the release before this one decodes a row of its
 // kind: strictly (record.DecodeOutboxPayload's DisallowUnknownFields), into the payload's type as
@@ -219,5 +221,60 @@ func TestTheWayBackTakesTheRefusedPodAndTheSessionToLeaveOffAQueuedStart(t *test
 				t.Fatalf("this release reads the start after the way back as %+v, want a start naming neither key", decoded)
 			}
 		})
+	}
+}
+
+// A merge-forward review whose reviewer's agent works the step of the worker the review would tell
+// is marked so (record.MergeForwardMessage.OneAgent), and tells the architect alone: a key the
+// release before does not know and decodes strictly, so such a review left queued at a rollback
+// would fail its decode at every attempt. The way back the migration's header gives takes the key
+// off each queued merge-forward row, as it takes `claim`, and keeps every other key: the release
+// before then decodes the review, and this release still decodes it after the roll forward, as a
+// review that tells the worker of its phase beside the architect.
+func TestTheWayBackTakesTheOneAgentMarkOffAQueuedReview(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := emptyStore(t)
+	if _, err := st.Migrate(ctx); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	queued := `{"role":"reviewer","step":"review","head":"c0de","landed":"d00d","base":"main","phase":"testing","pullRequest":42,"oneAgent":true}`
+	if err := decodeAsTheReleaseBefore([]byte(queued), record.MergeForwardMessage{}); err == nil || !strings.Contains(err.Error(), `unknown field "oneAgent"`) {
+		t.Fatalf("the release before decoding a review that names oneAgent = %v, want the strict decode's refusal of the key", err)
+	}
+	var id int64
+	if err := st.Pool().QueryRow(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error, lease_token)
+		values ('merge_forward', 'LEGION-208', $1, 0, now(), '', '') returning id`, queued).Scan(&id); err != nil {
+		t.Fatalf("queue the review: %v", err)
+	}
+
+	if _, err := st.Pool().Exec(ctx, headerWayBackOf(t, planStepAgentMigrationFile), pgx.QueryExecModeSimpleProtocol); err != nil {
+		t.Fatalf("run the way back as one transaction: %v", err)
+	}
+
+	var payload []byte
+	if err := st.Pool().QueryRow(ctx, `select payload from outbox where id = $1`, id).Scan(&payload); err != nil {
+		t.Fatalf("read the review after the way back: %v", err)
+	}
+	if err := decodeAsTheReleaseBefore(payload, record.MergeForwardMessage{}); err != nil {
+		t.Fatalf("the release before decoding the review after the way back = %v, want it decoded: %s", err, payload)
+	}
+	var before, after map[string]any
+	if err := json.Unmarshal([]byte(queued), &before); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(payload, &after); err != nil {
+		t.Fatal(err)
+	}
+	delete(before, "oneAgent")
+	if !maps.EqualFunc(before, after, func(a, b any) bool { return reflect.DeepEqual(a, b) }) {
+		t.Fatalf("the review after the way back = %v, want %v: oneAgent taken off and every other key kept", after, before)
+	}
+	decoded, err := record.DecodeOutboxPayload(record.OutboxRow{ID: id, Kind: record.OutboxKindMergeForward, Payload: payload})
+	if err != nil {
+		t.Fatalf("this release decoding the review after the way back: %v", err)
+	}
+	if review, ok := decoded.(record.MergeForwardMessage); !ok || review.OneAgent || review.Tells() != claim.RoleTester {
+		t.Fatalf("this release reads the review after the way back as %+v, want a review that tells the tester beside the architect", decoded)
 	}
 }

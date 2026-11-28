@@ -2798,6 +2798,16 @@ type MergeForwardMessage struct {
 	// key off each queued row, leaving a review that tells the architect alone (docs/kubernetes.md,
 	// "Rolling back the release whose deployment defines roles").
 	Worker claim.Role `json:"worker,omitempty"`
+	// OneAgent is, on a review, that the agent asked to review works the step of the worker the
+	// review would tell beside the architect (Tells), as the steps of one key make it: the review
+	// then tells the architect alone, since that worker's step is the reviewer's own agent's and a
+	// tell to it would go to the agent's own topic. The landing reads it from the claims of the two
+	// steps when it writes the row (workflow's mergeForwardLanded, oneAgent). Every other row
+	// carries none, and a review written before the key carries none either and tells that worker.
+	// A release before the key refuses a row that carries it (DecodeOutboxPayload,
+	// DisallowUnknownFields), so the way back of 20261128145833_plan_step_agent takes the key off
+	// each queued row, leaving a review that tells the worker as that release does.
+	OneAgent bool `json:"oneAgent,omitempty"`
 }
 
 func (MergeForwardMessage) OutboxKind() OutboxKind { return OutboxKindMergeForward }
@@ -2860,7 +2870,8 @@ func mergeForwardReason(why ConflictWhy, base string) string {
 // completion, and then to tell what it decided, on their role topics, to the architect and to the
 // worker of the phase the issue stands in (Tells: phase.RoleFor, the planner in planning, the
 // tester in testing, the implementer in retro, the merger in merging, and at step the role of the
-// running step the row names; the architect alone in accepting).
+// running step the row names; the architect alone in accepting, and where the reviewer's own agent
+// works that worker's step, OneAgent).
 //
 // The withdrawal names the head, the base and the phase the issue stands in, and tells the
 // implementer that the merge forward it was asked for is no longer its work - the merger is asked
@@ -2928,9 +2939,10 @@ func (p MergeForwardMessage) Message(issue string, pr PullRequest) string {
 // the architect (Message): the role phase.RoleFor gives that phase, the planner, the tester, the
 // implementer in retro or the merger, and at step the role of the running step the row names
 // (Worker), which no phase names. It is "" where that is the architect, in accepting, or the
-// reviewer itself, and "" for every other step, which tells nobody.
+// reviewer itself, either the role or the agent that works its step (OneAgent), and "" for every
+// other step, which tells nobody.
 func (p MergeForwardMessage) Tells() claim.Role {
-	if p.Step != MergeForwardReview {
+	if p.Step != MergeForwardReview || p.OneAgent {
 		return ""
 	}
 	worker := phase.RoleFor(p.Phase)
@@ -3690,6 +3702,9 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		}
 		if value.Worker != "" && (value.Step != MergeForwardReview || value.Phase != phase.Step || !claim.IsDeploymentRole(value.Worker)) {
 			return fmt.Errorf("only a merge-forward review at step names a worker, the role of the running step, a role the deployment defines; a %s naming %q names %q", value.Step, value.Phase, value.Worker)
+		}
+		if value.OneAgent && value.Step != MergeForwardReview {
+			return fmt.Errorf("only a merge-forward review names that the reviewer's agent works the step of the worker it tells; a %s names it", value.Step)
 		}
 	// The rest of what Dispatch takes is Dispatch's to judge, and a value it refuses ends the row
 	// with a warning (the outbox's permanentRefusal). These two it would not: an empty id

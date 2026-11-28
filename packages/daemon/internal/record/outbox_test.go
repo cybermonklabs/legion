@@ -1862,6 +1862,61 @@ func TestAMergeForwardReviewTellsTheArchitectAndTheWorkerOfThePhase(t *testing.T
 	}
 }
 
+// A review whose reviewer's agent works the step of the worker the review would tell is marked so
+// (OneAgent), and tells the architect alone: that worker's step is the agent's own, so a tell to it
+// would go to the agent's own topic. The mark is stored with the row, and a review that carries
+// none, as every review an earlier daemon queued, decodes as before and tells that worker. Only a
+// review carries the mark: a landed that names it is refused where it is queued and where a stored
+// row is read.
+func TestAMergeForwardReviewOfOneAgentTellsTheArchitectAlone(t *testing.T) {
+	review := MergeForwardMessage{Role: claim.RoleReviewer, Step: MergeForwardReview, Head: "c0de", Landed: "d00d", Base: "main",
+		Phase: phase.Testing, PullRequest: 42}
+	for _, tc := range []struct {
+		name     string
+		oneAgent bool
+		tells    claim.Role
+	}{
+		{name: "a review whose reviewer's agent works the tester's step", oneAgent: true},
+		{name: "a review that carries no mark", tells: claim.RoleTester},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			message := review
+			message.OneAgent = tc.oneAgent
+			row, err := NewOutboxRow("LEGION-208", message, time.Time{})
+			if err != nil {
+				t.Fatalf("the review was refused: %v", err)
+			}
+			var fields map[string]json.RawMessage
+			must(t, json.Unmarshal(row.Payload, &fields))
+			if _, written := fields["oneAgent"]; written != tc.oneAgent {
+				t.Errorf("the payload %s writes oneAgent: %t, want %t", row.Payload, written, tc.oneAgent)
+			}
+			decoded, err := DecodeOutboxPayload(OutboxRow{ID: 90, Kind: OutboxKindMergeForward, Payload: row.Payload})
+			if err != nil {
+				t.Fatalf("the stored review was refused: %v", err)
+			}
+			got, ok := decoded.(MergeForwardMessage)
+			if !ok || got != message {
+				t.Fatalf("the stored review reads as %+v, want %+v", decoded, message)
+			}
+			if got.Tells() != tc.tells {
+				t.Errorf("the review tells %q beside the architect, want %q", got.Tells(), tc.tells)
+			}
+		})
+	}
+	landed := review
+	landed.Role, landed.Step, landed.OneAgent = claim.RoleTester, MergeForwardLanded, true
+	const reason = "only a merge-forward review names that the reviewer's agent works the step of the worker it tells"
+	if _, err := NewOutboxRow("LEGION-208", landed, time.Time{}); err == nil || !strings.Contains(err.Error(), reason) {
+		t.Fatalf("NewOutboxRow of a landed naming oneAgent = %v, want a refusal naming %q", err, reason)
+	}
+	payload, err := json.Marshal(landed)
+	must(t, err)
+	if _, err := DecodeOutboxPayload(OutboxRow{ID: 91, Kind: OutboxKindMergeForward, Payload: payload}); err == nil || !strings.Contains(err.Error(), reason) {
+		t.Fatalf("DecodeOutboxPayload of a stored landed naming oneAgent = %v, want a refusal naming %q", err, reason)
+	}
+}
+
 // The end of a step names the model its role was set to and each model that answered, with its
 // calls. Dispatch refuses a whole write that breaks a rule of those two fields (400 STEP_INPUT),
 // which ends the row, and the step's end would never land. So the record is held to Dispatch's

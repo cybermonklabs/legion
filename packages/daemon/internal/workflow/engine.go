@@ -4002,7 +4002,7 @@ func workerClaimOf(ctx context.Context, phases record.PhaseReader, tx pgx.Tx, is
 
 // workerRows is what record.WorkerClaim reads of issue: its project token and its phases rows as
 // tx reads them, failing as record.ReadWorkerClaim fails. It is for a caller that reads the claims
-// of the workers of several roles of issue from one read of the rows (askAgainAtLaunch, oneAgent).
+// of the workers of several roles of issue from one read of the rows (oneAgent).
 func (e *Engine) workerRows(ctx context.Context, tx pgx.Tx, issue record.Issue) (string, []record.PhaseRow, error) {
 	project, err := claim.ProjectToken(issue.Project)
 	if err != nil {

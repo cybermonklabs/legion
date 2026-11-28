@@ -51,6 +51,7 @@
 --   update outbox set payload = payload - 'claim'
 --   where kind in ('supervise', 'issue_bundle', 'update_ask', 'hook_prompt', 'merge_forward', 'controller_notice') and payload ? 'claim';
 --   update outbox set payload = payload - 'refusedPod' - 'leaveSession' where kind = 'supervise' and (payload ? 'refusedPod' or payload ? 'leaveSession');
+--   update outbox set payload = payload - 'oneAgent' where kind = 'merge_forward' and payload ? 'oneAgent';
 --   update claims set role = substring(token from '^legion-[^-]+-[^-]+-[0-9]+-(.+)$')
 --   where role <> substring(token from '^legion-[^-]+-[^-]+-[0-9]+-(.+)$');
 --   alter table plan_steps drop column if exists agent;
@@ -93,6 +94,14 @@
 -- the session to leave (record.SuperviseRequest.LeaveSession), keys that release does not know and
 -- decodes strictly as it decodes `claim`, so the update takes them off each queued supervise row
 -- that carries them.
+--
+-- The update of a queued merge-forward review's `oneAgent` is owed to the release before as well.
+-- This release marks a review whose reviewer's agent works the step of the worker the review would
+-- tell beside the architect (record.MergeForwardMessage.OneAgent), and that review tells the
+-- architect alone; the release before knows no such key and decodes it strictly as it decodes
+-- `claim`, so the update takes it off each queued merge-forward row that carries it. That release
+-- then delivers the review as it writes one, telling the worker of the phase beside the architect:
+-- with each claim back in the role its token names, that worker's claim is not the reviewer's.
 --
 -- The update of claims is owed to the release before too. This release moves a claim to the role of
 -- the step its key works (supervise.Machine.Rerole writes claims.role), and the release before

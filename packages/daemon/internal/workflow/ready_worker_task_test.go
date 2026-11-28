@@ -219,6 +219,48 @@ func TestAReadyWorkerThatDoesNotHoldTheIssuesPhaseIsGivenNothing(t *testing.T) {
 	}
 }
 
+// Two claims of one issue can hold one role: the agent of a key on a step of that role, and the
+// role's own claim of an earlier version of the plan, still stored (dispatch://INFRA-4112 R5). Only
+// the ready of the claim that works the role's step (record.WorkerClaim: the claim the step's
+// phases row names) is given the phase's task. Here key a's agent, `…-reviewer`, works the tester's
+// step: the ready of `…-tester`, which names its claim (intake.ClaimReady.Claim), is given nothing,
+// and the ready of key a's agent is given the phase's resume task.
+func TestOnlyTheReadyOfTheClaimThatWorksTheStepIsGivenItsPhaseTask(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		// agent is whether the claim that becomes ready is key a's agent, else the tester's own.
+		agent bool
+		want  map[string]int
+	}{
+		{name: "the tester's own claim", want: map[string]int{}},
+		{name: "key a's agent on the tester's step", agent: true, want: map[string]int{"LEGION-209/tester": 1}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := migratedPool(t)
+			seedIssue(t, pool, record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+				Tree: "LEGION-209", Project: "LEGION", Title: "a child", Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U", HandedOver: true})
+			seedSlot(t, pool, record.Slot{Issue: "LEGION-209", Index: 0})
+			agent := seedPhaseWorker(t, pool, "LEGION-209", claim.RoleReviewer, "")
+			ready := seedPhaseWorker(t, pool, "LEGION-209", claim.RoleTester, "")
+			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-209", Role: claim.RoleTester, Claim: agent, StepTask: "a", StepPlace: 2})
+			if tc.agent {
+				ready = agent
+			}
+
+			if _, err := intake.ApplyFact(t.Context(), pool, "supervise", "supervise:tester:2:ready",
+				intake.ClaimReady{Issue: "LEGION-209", Role: claim.RoleTester, Claim: ready, Launch: 2},
+				testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+				t.Fatalf("apply the ready: %v", err)
+			}
+
+			if got := superviseRequests(t, pool, "start"); !sameCounts(got, tc.want) {
+				t.Fatalf("the ready of %s queued starts %v, want %v", ready, got, tc.want)
+			}
+		})
+	}
+}
+
 // R2: a phase worker whose claim becomes ready while its issue stands at admitted is given
 // nothing. Admitted is the architect's own phase (phase.RoleFor), and the architect's ready never
 // reaches this path (claimReady sends it the catch-up instead), so a worker's ready there finds a
