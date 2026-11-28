@@ -12,10 +12,12 @@ import (
 
 // These tests serve the plan view as the Dispatch server of legion/INFRA-1253 (77e66b71) answers
 // it for an issue it converted, as INFRA-6513's tester read it live (the rig of
-// scripts/e2e/plan-tree-read.sh, build Job infra-6513-plan-tree-probe-k8wbm, 2026-11-28): each
-// block of the issue's room is keyed by the issue's tree, `<KEY>/tree#<id>`, whichever document
-// holds it, in a node's id, in a node's parent and at each end of a tuple, and a node of the
-// plan's query names its document in its `document` member.
+// scripts/e2e/plan-tree-read.sh, build Jobs infra-6513-plan-tree-probe-k8wbm and
+// infra-6513-plan-tree-r2-k5899, 2026-11-28): each block of the issue's room (its spec,
+// Verification document and plan) is keyed by the issue's tree, `<KEY>/tree#<id>`, in a node's
+// id, in a node's parent and at each end of a tuple, and names its document in its `document`
+// member; a block of another document, such as legion-plan.md or notes.md, is keyed
+// `<KEY>/<slug>#<id>` and has no `document` member.
 
 // planRoomTask is task block id of plan.md, at position in it, as Dispatch answers a block of a
 // converted issue's room.
