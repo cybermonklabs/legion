@@ -1029,8 +1029,10 @@ async function verificationRows(): Promise<void> {
 
 const PLAN = "plan-md";
 
-/** One task of the plan, by its block id, with a `needs` chip for each of `needs`. */
-function planTask(blockId: string, needs: readonly string[] = []): TreeNode {
+/** One task of the plan, by its block id, with a `needs` chip for each of `needs`, and what it
+ *  waits on and the cycle it stands in as the Plan view's read answers them (`TreeNode.needs`,
+ *  `TreeNode.cycle`), which alone place a task and form a cycle. */
+function planTask(blockId: string, needs: readonly string[] = [], cycle?: string): TreeNode {
   const ref = (id: string) => `dispatch://${KEY}/artifact/${PLAN}#b-${id}`;
   return node({
     chips: needs.map((needed) => ({
@@ -1039,7 +1041,9 @@ function planTask(blockId: string, needs: readonly string[] = []): TreeNode {
       label: BLOCK_ATTRIBUTE_LABELS.needs,
       ref: ref(needed),
     })),
+    ...(cycle === undefined ? {} : { cycle }),
     id: blockNodeId(PLAN, blockId),
+    ...(needs.length === 0 ? {} : { needs: needs.map((one) => blockNodeId(PLAN, one)) }),
     reference: ref(blockId),
     text: `Task ${blockId}`,
     type: "plan_task",
@@ -1050,7 +1054,7 @@ function planTask(blockId: string, needs: readonly string[] = []): TreeNode {
  *  other. */
 async function planRows(): Promise<void> {
   const restoreViewport = stubViewport(DESKTOP_WIDTH);
-  const tasks = [planTask("t1"), planTask("t2", ["t3"]), planTask("t3", ["t2"])];
+  const tasks = [planTask("t1"), planTask("t2", ["t3"], "c"), planTask("t3", ["t2"], "c")];
   const root = node({ children: tasks, held: tasks.length, id: KEY, text: KEY, type: "issue" });
   const published = publishedTree(root);
   const view = render(
