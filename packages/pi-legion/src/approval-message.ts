@@ -713,9 +713,11 @@ export function createApprovalMessage(deps: ApprovalMessageDeps): ApprovalMessag
     if (waiting !== undefined) texts.add(waiting.text);
     const rewritten = rewrite(payload, texts, now?.text);
     if (rewritten === undefined) return undefined;
-    const name = modelReference(model.provider, model.id);
-    if (now !== null && name !== undefined && !markedOn(branch, now.version, name)) {
-      carrying = { session, version: now.version, model: name };
+    if (now !== null) {
+      const name = modelReference(model.provider, model.id);
+      if (name !== undefined && !markedOn(branch, now.version, name)) {
+        carrying = { session, version: now.version, model: name };
+      }
     }
     return rewritten === payload ? undefined : rewritten;
   };

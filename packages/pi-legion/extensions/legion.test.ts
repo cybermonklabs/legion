@@ -8382,7 +8382,6 @@ describe("the model fallback", () => {
         url.pathname === "/legion/v1/claims/approval" ? Response.json({ approval }) : undefined,
     });
     pane.models.current = SONNET;
-    // claude-sonnet-5 takes no system message inside the conversation; claude-opus-5-5 takes one.
     const sonnet = { ...hostModel(SONNET), api: "anthropic-messages" };
     const opus = {
       ...hostModel(OPUS),

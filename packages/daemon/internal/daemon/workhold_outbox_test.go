@@ -605,6 +605,18 @@ func (r *workHoldRig) holdStops(role claim.Role) []record.SuperviseRequest {
 	return stops
 }
 
+// startsOf is every start the outbox holds for role, oldest first.
+func (r *workHoldRig) startsOf(role claim.Role) []record.SuperviseRequest {
+	r.t.Helper()
+	var starts []record.SuperviseRequest
+	for _, request := range startRequestsOf(r.t, r.pool, r.tree.key, "start") {
+		if request.Role == role {
+			starts = append(starts, request)
+		}
+	}
+	return starts
+}
+
 // newestRow is the id of the newest row the outbox holds, 0 for none.
 func (r *workHoldRig) newestRow() int64 {
 	r.t.Helper()
@@ -2793,11 +2805,7 @@ func TestWorkHoldGivesOneTaskWhenAPhaseStartMeetsAnOpeningStartWithNoPhase(t *te
 	r.drain()
 	r.wantHeld(claim.RoleImplementer, 0, "after the close")
 	r.approve(4, 12)
-	if _, err := r.pool.Exec(r.ctx, `update outbox set next_at = $2 where issue = $1 and kind = 'supervise'
-		and payload->>'op' = 'start' and payload->>'role' = $3`, r.tree.key, r.clock.Now().Add(10*time.Minute),
-		string(claim.RoleImplementer)); err != nil {
-		t.Fatalf("put the implementer's opening start on its backoff: %v", err)
-	}
+	r.startOnBackoff(claim.RoleImplementer)
 	r.runOnce()
 
 	r.apply("back", intake.BackwardMove{Issue: r.tree.key, Requester: claim.RoleTester, To: phase.Implementing,
@@ -3743,12 +3751,20 @@ func heldWithAnOperatorsTask(t *testing.T, tree holdTree, testerStopped bool) *w
 func (r *workHoldRig) openedWithItsStartOnBackoff() {
 	r.t.Helper()
 	r.approve(4, 12)
+	r.startOnBackoff(claim.RoleImplementer)
+	r.runOnce()
+}
+
+// startOnBackoff puts every start the outbox holds for role, the opening's start after an
+// approval, on a backoff that ends ten minutes after the rig's clock (outbox.next_at), so a pass
+// of the outbox before then leaves it waiting.
+func (r *workHoldRig) startOnBackoff(role claim.Role) {
+	r.t.Helper()
 	if _, err := r.pool.Exec(r.ctx, `update outbox set next_at = $2 where issue = $1 and kind = 'supervise'
 		and payload->>'op' = 'start' and payload->>'role' = $3`, r.tree.key, r.clock.Now().Add(10*time.Minute),
-		string(claim.RoleImplementer)); err != nil {
-		r.t.Fatalf("put the implementer's opening start on its backoff: %v", err)
+		string(role)); err != nil {
+		r.t.Fatalf("put the %s's opening start on its backoff: %v", role, err)
 	}
-	r.runOnce()
 }
 
 // movedBack applies a tester's move of the root back to implementing, and answers the task of the
@@ -3952,12 +3968,7 @@ func TestWorkHoldPhaseStartWithNoOpeningStartQueuedGivesTheOpeningsSentences(t *
 	if r.openingOwed() {
 		t.Fatal("the phase start that ended the hold left the opening owed, want it settled as told: its task carries the opening's sentences")
 	}
-	var waiting []record.SuperviseRequest
-	for _, start := range startRequestsOf(t, r.pool, r.tree.key, "start") {
-		if start.Role == claim.RoleImplementer {
-			waiting = append(waiting, start)
-		}
-	}
+	waiting := r.startsOf(claim.RoleImplementer)
 	if len(waiting) != 1 || !waiting[0].TookOpening || waiting[0].Opening == "" || supervise.OpeningWork(waiting[0].Task, waiting[0].Opening) != work {
 		t.Fatalf("the implementer's starts behind the operator's task are %+v, want the phase start alone, carrying the opening's sentences in front of its work %q and marked as a start that took them on",
 			waiting, work)
@@ -4017,12 +4028,7 @@ func TestWorkHoldOpeningStartsAClaimWhoseStartAMoveBackOvertook(t *testing.T) {
 			}
 			r.apply("back", intake.BackwardMove{Issue: r.tree.key, Requester: claim.RoleReviewer, To: phase.Implementing,
 				Reason: "the empty list is not covered"})
-			var reviewer []record.SuperviseRequest
-			for _, start := range startRequestsOf(t, r.pool, r.tree.key, "start") {
-				if start.Role == claim.RoleReviewer {
-					reviewer = append(reviewer, start)
-				}
-			}
+			reviewer := r.startsOf(claim.RoleReviewer)
 			if len(reviewer) != 1 || reviewer[0].Opening == "" || (reviewer[0].Phase == phase.Reviewing) != leased {
 				t.Fatalf("after the move back the reviewer's starts are %+v, want one start of the opening: the one the opening wrote where a lane holds it, else one that holds no phase",
 					reviewer)
@@ -4059,22 +4065,13 @@ func TestWorkHoldStartThatTookTheOpeningOnGivesItsOwnWorkToAClaimAnOperatorResum
 	r.wantHeld(claim.RoleImplementer, 0, "after the close")
 
 	r.approve(4, 12)
-	if _, err := r.pool.Exec(r.ctx, `update outbox set next_at = $2 where issue = $1 and kind = 'supervise'
-		and payload->>'op' = 'start' and payload->>'role' = $3`, r.tree.key, r.clock.Now().Add(10*time.Minute),
-		string(claim.RoleImplementer)); err != nil {
-		t.Fatalf("put the implementer's opening start on its backoff: %v", err)
-	}
+	r.startOnBackoff(claim.RoleImplementer)
 	r.handle(claim.RoleImplementer, supervise.RequestResume{Claim: r.token(claim.RoleImplementer), By: supervise.SuspendedByOperator})
 	if c := r.machine(claim.RoleImplementer).Claim(); c.WorkHeld() {
 		t.Fatalf("after the operator's resume the implementer is %s by %q, want the hold no longer holding it", c.State, c.SuspendedBy)
 	}
 	r.apply("restart", intake.RestartPhase{Issue: r.tree.key, Role: claim.RoleImplementer})
-	var restart []record.SuperviseRequest
-	for _, start := range startRequestsOf(t, r.pool, r.tree.key, "start") {
-		if start.Role == claim.RoleImplementer {
-			restart = append(restart, start)
-		}
-	}
+	restart := r.startsOf(claim.RoleImplementer)
 	if len(restart) != 1 || !restart[0].TookOpening || !strings.Contains(restart[0].Task, "the operator retried this phase's worker") {
 		t.Fatalf("after the restart the implementer's starts are %+v, want the restart's start alone, in the opening's start's place, with the opening taken on",
 			restart)

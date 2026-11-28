@@ -242,8 +242,7 @@ func (m *Machine) EndHold(ctx context.Context, task *RequestDeliver) (bool, erro
 // the stamp, so the launch's reading of the round reads it, and so do every sweep and a daemon that
 // restarts, whatever turns of the claim end meanwhile.
 func (m *Machine) stampHoldEnd() {
-	round := m.claim.UpdateRound
-	if !m.claim.StoppedByHold() || !IsPodRound(round) || m.claim.LeftPodRound(round) {
+	if !m.claim.StoppedByHold() || !m.claim.InPodRound() || m.claim.LeftPodRound(m.claim.UpdateRound) {
 		return
 	}
 	at := m.deps.Clock.Now()

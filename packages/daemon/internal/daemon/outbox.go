@@ -5447,11 +5447,8 @@ func (r *outbox) openingStartFindsNoHold(row record.OutboxRow, payload record.Su
 	if payload.Opening == "" {
 		return false
 	}
-	var held supervise.Claim
-	if found {
-		held = machine.Claim()
-	}
-	if held.WorkHeld() || continuesTheOpening(held, row) {
+	held, goesOn := openingGoesOn(row, machine, found)
+	if goesOn {
 		return false
 	}
 	r.log.Info("outbox start of the work hold's opening meets a claim the hold no longer holds; finished without acting",
@@ -5476,11 +5473,8 @@ func (r *outbox) openingTakenOff(row record.OutboxRow, payload record.SuperviseR
 	if !payload.TookOpening {
 		return payload
 	}
-	var held supervise.Claim
-	if found {
-		held = machine.Claim()
-	}
-	if held.WorkHeld() || continuesTheOpening(held, row) {
+	held, goesOn := openingGoesOn(row, machine, found)
+	if goesOn {
 		return payload
 	}
 	r.log.Info("outbox start that took the work hold's opening on meets a claim the hold no longer holds; it goes on with its own work, without the opening's sentences",
@@ -5502,7 +5496,7 @@ func (r *outbox) openingTakenOff(row record.OutboxRow, payload record.SuperviseR
 // other start, which the phase fence finishes without acting, and an error where the row's claim
 // token cannot be derived.
 func (r *outbox) openingOfALeftPhase(row record.OutboxRow, payload record.SuperviseRequest) (record.SuperviseRequest, bool, error) {
-	if payload.Op != "start" || payload.Opening == "" {
+	if payload.Opening == "" {
 		return payload, false, nil
 	}
 	token, err := claim.NewToken(r.project, row.Issue, payload.Role)
@@ -5525,6 +5519,20 @@ func (r *outbox) openingOfALeftPhase(row record.OutboxRow, payload record.Superv
 // (tookTheOpeningsPlace). Either way the row's task is the claim's one task of the opening.
 func continuesTheOpening(held supervise.Claim, row record.OutboxRow) bool {
 	return retriesItsStart(held, row) || tookTheOpeningsPlace(held, row)
+}
+
+// openingGoesOn is held, the claim of row's role as machine holds it, or the zero claim where this
+// daemon holds no claim of that role (found is false), and whether a start of the work hold's
+// opening on row goes on: the hold still holds held (supervise.Claim.WorkHeld), or row continues
+// the start of the opening that ended held's hold (continuesTheOpening). Both readers of a start
+// that carries the opening's sentences ask it (openingStartFindsNoHold, openingTakenOff), and each
+// names held in its line where the start does not go on.
+func openingGoesOn(row record.OutboxRow, machine *supervise.Machine, found bool) (supervise.Claim, bool) {
+	var held supervise.Claim
+	if found {
+		held = machine.Claim()
+	}
+	return held, held.WorkHeld() || continuesTheOpening(held, row)
 }
 
 // retriesItsStart is whether row is a start whose own earlier attempt recorded itself on held
@@ -5669,20 +5677,21 @@ func (r *outbox) startOfAHeldClaim(ctx context.Context, row record.OutboxRow, pa
 		return false, routineWaiting{err: wait.Errorf("start %s of %s waits for the work hold of its tree to end: the tree's record shows that version %d of the %s document (%s) of %s closed the design gate",
 			payload.Role, issue.Key, read.hold.Version, read.hold.Step, read.hold.ArtifactID, issue.Tree)}
 	}
+	takesOn := task != nil && payload.Opening == "" && held.StoppedByHold()
 	one := task
 	if task != nil {
 		work := supervise.OpeningWork(task.Task, payload.Opening)
 		opened := *task
 		opened.Task, opened.Opening = supervise.OpeningTask(opening, work), opening
 		one = &opened
-		if payload.Opening == "" && held.StoppedByHold() {
+		if takesOn {
 			if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 				return r.records.TakeOnOpening(ctx, tx, row, payload, opening)
 			}); err != nil {
 				return false, fmt.Errorf("start %s of %s takes the work hold's opening on: %w", payload.Role, issue.Key, err)
 			}
 		}
-		if payload.Opening != "" || held.StoppedByHold() {
+		if payload.Opening != "" || takesOn {
 			*task = opened
 		}
 	}
@@ -5691,7 +5700,7 @@ func (r *outbox) startOfAHeldClaim(ctx context.Context, row record.OutboxRow, pa
 		return false, fmt.Errorf("end the work hold of claim %s: %w", token, err)
 	}
 	r.log.Info("outbox: the work hold of a claim ends, and its start goes on", "row", row.ID, "issue", issue.Key, "role", payload.Role,
-		"started", started, "opening", payload.Opening != "", "tookOpening", payload.Opening == "" && held.StoppedByHold() && task != nil)
+		"started", started, "opening", payload.Opening != "", "tookOpening", takesOn)
 	return false, nil
 }
 

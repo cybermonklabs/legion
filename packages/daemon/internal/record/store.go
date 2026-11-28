@@ -3879,12 +3879,13 @@ func (s *Postgres) EnqueueStart(ctx context.Context, tx pgx.Tx, row OutboxRow) e
 // and it is marked so (SuperviseRequest.TookOpening). Where row is of another role, which the
 // opening did not stop (the issue moved to a phase of another role, and that role's start must not
 // meet a claim of its own as the opening's), it writes taken's role a start of the opening that
-// holds no phase (NoPhaseOpeningStart) beside row, due when row is: taken's phase is one the issue
-// has left, so the claim the opening stopped holds no phase of it now, and without that start the
-// claim would stay stopped by the hold after the opening. The outbox builds the sentences again
-// from the tree's record when either start runs (internal/daemon's startOfAHeldClaim), and a start
-// of the opening that took the place of one that had ended the hold already goes on as that
-// start's retry would (internal/daemon's continuesTheOpening).
+// holds no phase (NoPhaseOpeningStart) beside row, due at row.NextAt, the caller's moment, while
+// the row written in taken's place keeps taken's backoff: taken's phase is one the issue has left,
+// so the claim the opening stopped holds no phase of it now, and without that start the claim
+// would stay stopped by the hold after the opening. The outbox builds the sentences again from the
+// tree's record when either start runs (internal/daemon's startOfAHeldClaim), and a start of the
+// opening that took the place of one that had ended the hold already goes on as that start's retry
+// would (internal/daemon's continuesTheOpening).
 //
 // It keeps nothing where taken carries no opening, where row is of taken's role and carries an
 // opening of its own, which is the newer, or where the claim of taken's role was given taken's
@@ -3943,9 +3944,9 @@ func (s *Postgres) keepOpening(ctx context.Context, tx pgx.Tx, row OutboxRow, wr
 // start of the claim's task waits behind an operator's task the claim kept
 // (supervise.Machine.EndHold). The row stays one task: its task is the same work, and no claim
 // was given it under the earlier payload, since the lane writes this before that start ends the
-// hold. The write is matched on the row's id and lease token, as FinishOutbox is, so a lane whose
-// lease another took writes nothing; that is an error, and the lane does nothing more with the
-// row. The payload is validated as every row is.
+// hold. The write is matched on the row's id and lease token, as FinishLeasedOutbox is, so a lane
+// whose lease another took writes nothing; that is ErrOutboxLeaseLost, and the lane does nothing
+// more with the row. The payload is validated as every row is.
 func (s *Postgres) TakeOnOpening(ctx context.Context, tx pgx.Tx, row OutboxRow, start SuperviseRequest, opening string) error {
 	took, err := NewOutboxRow(row.Issue, tookOpening(start, opening), row.NextAt)
 	if err != nil {
@@ -3956,7 +3957,7 @@ func (s *Postgres) TakeOnOpening(ctx context.Context, tx pgx.Tx, row OutboxRow, 
 		return fmt.Errorf("write the work hold's opening on start row %d: %w", row.ID, err)
 	}
 	if tag.RowsAffected() == 0 {
-		return fmt.Errorf("write the work hold's opening on start row %d: the row is gone or its lease is no longer this lane's", row.ID)
+		return fmt.Errorf("write the work hold's opening on start row %d: %w", row.ID, ErrOutboxLeaseLost)
 	}
 	return nil
 }

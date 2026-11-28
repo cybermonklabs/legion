@@ -2115,8 +2115,9 @@ func (s *supervision) askRoundAgain(ctx context.Context, issue, round, pod strin
 // askedAgainClaims is every claim of group in round that askRoundAgain asks again: each claim the
 // round asks at the clock's now (roundAsks), each claim whose answer's hold on its tasks the work
 // hold lifted (supervise.Claim.UpdateHoldToldAt), a claim that left the round since included, whose
-// mark alone goes (supervise's Machine.PodUpdateAskedAgain), and each claim the hold's opening
-// started that the round has not asked again (openedSinceAsk), with a session yet or with none.
+// mark alone goes (supervise's Machine.PodUpdateAskedAgain), and each claim a start that ended the
+// hold started, the hold's opening or the operator's own resume or retry, that the round has not
+// asked again (openedSinceAsk), with a session yet or with none.
 func askedAgainClaims(group []supervise.Claim, round string, clock roundClock) []supervise.Claim {
 	var of []supervise.Claim
 	for _, c := range group {
