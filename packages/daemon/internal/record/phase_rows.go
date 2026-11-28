@@ -21,10 +21,11 @@ import (
 // row among an issue's that holds no walk picks it here: the state the projection writes
 // (projection.Project), the entry the admission pass weighs a claim against (admit's
 // resumeSlottedWorkers), the outbox's fence on a start whose entry its role has left
-// (internal/daemon's outbox), the claim of a role's worker (WorkerClaim). The statements that pick
-// it among many issues' rows, the fold of a new generation and the way back of the step key keep
-// the same order, each stating it again, so a change of the rule changes each of them: rowAbove
-// here; phaseRowNowOrder, which Store.PhaseEntries and the implementer's commit of
+// (internal/daemon's outbox), the claim of a role's worker (WorkerClaim), and the facts the idle
+// release's reminder hold and a backstop's writer read of a claim's role (FillIdleClaims). The
+// statements that pick it among many issues' rows, the fold of a new generation and the way back of
+// the step key keep the same order, each stating it again, so a change of the rule changes each of
+// them: rowAbove here; phaseRowNowOrder, which Store.PhaseEntries and the implementer's commit of
 // Store.HandedOffWithoutOpenOrMergedPullRequest are built from; the fold's comparison of (entry,
 // step_task, step_place) in Store.ClearGeneration (clearGeneration); internal/store's two idle
 // statements (heldMessageForNoClaimThisPodAnswers' subquery, and phasesOf, which reads the order
