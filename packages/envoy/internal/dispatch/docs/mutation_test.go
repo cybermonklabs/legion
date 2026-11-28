@@ -14,12 +14,14 @@ import (
 	"github.com/reearth/ygo/crdt"
 	ygws "github.com/reearth/ygo/provider/websocket"
 
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A write outside Join would reach no transaction to weigh it in and no ledger to record it, so
@@ -97,7 +99,7 @@ func TestSeedTextStoresTreeAndReturnsCanonicalMarkdown(t *testing.T) {
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "")
 	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour})
-	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
+	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), service) })
 	tx, err := database.Pool.Begin(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -139,7 +141,7 @@ func TestSeedTextRollsBackWithCreatingTransaction(t *testing.T) {
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "")
 	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: 20 * time.Millisecond})
-	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
+	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), service) })
 
 	tx, err := database.Pool.Begin(context.Background())
 	if err != nil {
@@ -163,15 +165,21 @@ func TestSeedTextRollsBackWithCreatingTransaction(t *testing.T) {
 	}
 }
 
+// A replacement leaves the room's settlement armed, and that settlement versions it: the version
+// credits the replacement's author alone and its event notifies no one. The settle delay is an
+// hour, so the test settles on purpose once it has read the settlement armed.
 func TestReplaceTextUpdatesLiveDocumentAndSettlesVersion(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
+	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "# First")
 	actor := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
 	if _, err := joinedReplaceText(service, artifactID, "# Replaced", actor); err != nil {
 		t.Fatalf("replace text: %v", err)
 	}
+	awaitSettlementArmed(t, service, artifactID, "the replacement to leave the room's settlement armed")
 	waitForDocumentText(t, service, artifactID, "# Replaced\n")
+	settleCurrentGeneration(t, service, artifactID)
 	version := waitForDocumentVersion(t, service.store, artifactID, 2)
 	if version.Named || len(version.Authors) != 1 || version.Authors[0] != actor {
 		t.Fatalf("settled version = %#v, want unnamed version authored by %v", version, actor)
@@ -250,8 +258,10 @@ func TestReplaceTextWithTransactionRollsBackUpdate(t *testing.T) {
 	ledger.Discard()
 	// The durable document is what is read once no room holds it.
 	if service.srv.GetDoc(artifactID) != nil {
-		if err := service.srv.CloseRoom(artifactID, true); err != nil {
-			t.Fatalf("close live document: %v", err)
+		var closed error
+		testwait.Returns(t, "the room's close to return", func() { closed = service.srv.CloseRoom(artifactID, true) })
+		if closed != nil {
+			t.Fatalf("close live document: %v", closed)
 		}
 		waitForNoLiveDocument(t, service, artifactID)
 	}
@@ -271,10 +281,14 @@ func TestReplaceTextWithTransactionRollsBackUpdate(t *testing.T) {
 		t.Fatalf("rolled-back replace left %d document updates, want 1", updates)
 	}
 }
+
+// A transactional edit committed and then scheduled leaves the room's settlement armed, and that
+// settlement credits the edit's author, whose credit the commit recorded. The settle delay is an
+// hour, so the test settles on purpose once it has read the settlement armed.
 func TestTransactionalApplySchedulesSettlementAfterCommit(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = 20 * time.Millisecond
+	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "before")
 	ctx := context.Background()
 	tx, err := service.store.Pool.Begin(ctx)
@@ -290,6 +304,8 @@ func TestTransactionalApplySchedulesSettlementAfterCommit(t *testing.T) {
 	}
 	service.ScheduleSettlement(artifactID)
 	ledger.publish()
+	awaitSettlementArmed(t, service, artifactID, "the scheduled settlement to be armed")
+	settleCurrentGeneration(t, service, artifactID)
 	version := waitForDocumentVersion(t, service.store, artifactID, 2)
 	if len(version.Authors) != 1 || version.Authors[0].ID != "session-0123456789abcdef" {
 		t.Fatalf("settled transactional version authors = %#v", version.Authors)
@@ -401,7 +417,7 @@ func TestClosedIssueTakesOnlyCommentMarksUnderWithCommentMarks(t *testing.T) {
 		if anchored, err = service.MarkQuote(ctx, artifactID, comment, "before", nil); err != nil {
 			return err
 		}
-		record := MarkRecord{Kind: "comment", By: ActorRef(actor), CreatedAt: time.Now().UTC().Format(time.RFC3339), Text: "About this."}
+		record := MarkRecord{Kind: "comment", By: ActorRef(actor), CreatedAt: "2026-10-03T00:00:00Z", Text: "About this."}
 		if err := service.ProjectMark(ctx, artifactID, comment.ID, record, actor); err != nil {
 			return err
 		}
@@ -463,9 +479,14 @@ func TestNamedVersionIncludesTrackedActorsAndResetsRoom(t *testing.T) {
 		t.Fatalf("pending authors after named version = %#v, want empty", pending)
 	}
 }
+
+// A snapshot of a document no write has changed credits nobody, so the version the next edit's
+// settlement writes credits that edit's author alone. The settle delay is an hour, so the test
+// settles on purpose once it has read the edit's settlement armed.
 func TestSnapshotVersionDoesNotAttributeUnchangedDocument(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
+	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "# First")
 	snapshotter := model.Actor{Kind: "user", ID: "alice"}
 	editor := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
@@ -492,6 +513,8 @@ func TestSnapshotVersionDoesNotAttributeUnchangedDocument(t *testing.T) {
 	if _, err := joinedReplaceText(service, artifactID, "after", editor); err != nil {
 		t.Fatalf("replace document: %v", err)
 	}
+	awaitSettlementArmed(t, service, artifactID, "the edit to leave the room's settlement armed")
+	settleCurrentGeneration(t, service, artifactID)
 	version = waitForDocumentVersion(t, service.store, artifactID, 2)
 	if len(version.Authors) != 1 || version.Authors[0] != editor {
 		t.Fatalf("settled version authors = %#v, want only %v", version.Authors, editor)
@@ -863,7 +886,7 @@ func TestColdSnapshotCapturesFirstEditAfterWarm(t *testing.T) {
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before")
 	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour})
-	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
+	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), service) })
 	seedServiceText(t, service, artifactID, "before")
 	if err := service.srv.Apply(context.Background(), artifactID, func(_ *crdt.Doc, _ func(func(*crdt.Transaction))) {}); err != nil && !errors.Is(err, ygws.ErrNoChanges) {
 		t.Fatalf("warm cold document: %v", err)
@@ -877,7 +900,7 @@ func TestColdSnapshotCapturesFirstEditAfterWarm(t *testing.T) {
 			return err
 		}()
 	}()
-	if err := <-editDone; err != nil {
+	if err := testwait.Receive(t, "the first edit to return", editDone); err != nil {
 		t.Fatalf("first edit: %v", err)
 	}
 	tx, err := service.store.Pool.Begin(context.Background())
@@ -1007,6 +1030,24 @@ func liveWritesOf(t *testing.T, service *Service, artifactID string) liveWrites 
 	return writes
 }
 
+// awaitSettlementArmed waits until artifactID's room has its settlement timer armed, as a write
+// that changed the document leaves it. A test that sets the settle delay an hour out reads it
+// armed here and then settles on purpose (settleCurrentGeneration): the version it reads is that
+// settlement's, and no wait of the test runs out a delay on the wall clock. It reads the room's
+// record without making one where the service holds none.
+func awaitSettlementArmed(t *testing.T, service *Service, artifactID, what string) {
+	t.Helper()
+	testwait.Until(t, what, func() (string, bool) {
+		state := service.lockExistingState(artifactID)
+		if state == nil {
+			return "the service holds no record of the room", false
+		}
+		armed := service.isSettleTimerArmed(state.settle)
+		service.unlockState(artifactID, state)
+		return fmt.Sprintf("the room's settlement armed: %t", armed), armed
+	})
+}
+
 func TestRefreshAnchorsClosesRowsBeforeUpdating(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -1129,10 +1170,12 @@ func TestNamedVersionIndexesServerURLDocumentReferences(t *testing.T) {
 
 // A live document edit is a reference write like any other: the settle event names the counted
 // nodes its new markdown cites, so a reader holding those nodes' batched backlink counts — an
-// Inbox row's ask — refreshes without reading the graph.
+// Inbox row's ask — refreshes without reading the graph. The settle delay is an hour, so the test
+// settles on purpose once it has read the edit's settlement armed.
 func TestSettledVersionNamesChangedReferenceTargets(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
+	service.settle = time.Hour
 	askID := uuid.NewString()
 	if _, err := service.store.Pool.Exec(context.Background(), `
 		insert into asks (id, issue_key, author, question)
@@ -1146,6 +1189,8 @@ func TestSettledVersionNamesChangedReferenceTargets(t *testing.T) {
 		artifactID, "# First\n\nWaiting on dispatch://DOC-1/ask/"+askID+".", actor); err != nil {
 		t.Fatalf("replace text: %v", err)
 	}
+	awaitSettlementArmed(t, service, artifactID, "the edit to leave the room's settlement armed")
+	settleCurrentGeneration(t, service, artifactID)
 	waitForDocumentVersion(t, service.store, artifactID, 2)
 
 	var payload []byte
