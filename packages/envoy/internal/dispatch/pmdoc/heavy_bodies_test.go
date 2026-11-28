@@ -179,7 +179,7 @@ var heavyBodySizeDivisors = map[string]struct {
 func heavyBodyLeaf(shape heavybodies.Shape, operation string, reading countedReading) countedShape {
 	leaf := linearShape(shape.Name, operation, "repeated character")
 	leaf.reading = reading
-	leaf.heavyBody, leaf.limitChildren = true, true
+	leaf.heavyBody = true
 	leaf.fixedSize = operation == "parse at the cap"
 	leaf.perCharacterGrowth = operation == "read" || operation == "whole write"
 	divisors := heavyBodySizeDivisors[shape.ID]

@@ -616,7 +616,6 @@ const (
 func alternatingShape() countedShape {
 	leaf := linearShape("replacing every other block", "Update", "block")
 	leaf.sizes = alternatingBlocks
-	leaf.limitChildren = true
 	seed := func(t *testing.T, blocks int) (*crdt.Doc, *crdt.YXmlFragment, *Node) {
 		doc, fragment := writeTree(t, repeatedBlocks(t, "#\n\na\n\n", blocks/2), crdt.WithClientID(1))
 		return doc, fragment, repeatedBlocks(t, "a\n\n", blocks)

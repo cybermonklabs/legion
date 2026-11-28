@@ -102,10 +102,6 @@ func compareCensusLines(t *testing.T, plain, counted map[string]string) {
 // runCensusChild reads one shard and rejects duplicate input, size and operation keys.
 func runCensusChild(t *testing.T, binary string, shard censusShard) map[string]string {
 	t.Helper()
-	if shard.heavy {
-		// Share the memory limit with the counted growth tests that also read large bodies.
-		defer holdCountedChildSlot(t, "a heavy census child slot")()
-	}
 	out, stderr, err := testwait.RunChild(t, binary, 0, "^TestHeavyBodiesCountedHelper$",
 		countedModeEnv+"=census",
 		censusShardIndexEnv+"="+strconv.Itoa(shard.index),

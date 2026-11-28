@@ -40,7 +40,6 @@ type countedShape struct {
 	countedLeaf
 	shape, operation string
 	sizes            [2]int
-	limitChildren    bool
 	prepare          func(t *testing.T, size int) (units, characters int, run func() string)
 	// prepareWalks prepares the ygo comparison using the same input as prepare.
 	prepareWalks func(t *testing.T, size int) (units, characters int, run func() string)
@@ -243,27 +242,11 @@ func readCountedNone(t *testing.T) (countedStatementRun, error) {
 	return countedStatementRun{statements: profile.total}, err
 }
 
-// countedChildSlots limits the number of memory-hungry leaves that may use children at once.
-var countedChildSlots = make(chan struct{}, 2)
-
 // countedBuildReady builds the counted child once and returns any build error.
 func countedBuildReady(t *testing.T) error {
 	t.Helper()
 	countedBuild.buildOnce.Do(func() { countedBuild.buildErr = buildCounted(t) })
 	return countedBuild.buildErr
-}
-
-// holdCountedChildSlot waits for room to run a child that reads a large body.
-func holdCountedChildSlot(t *testing.T, what string) (release func()) {
-	t.Helper()
-	ctx := testwait.Context(t)
-	select {
-	case countedChildSlots <- struct{}{}:
-		return func() { <-countedChildSlots }
-	case <-ctx.Done():
-		t.Fatalf("wait for %s: %v", what, ctx.Err())
-		return nil
-	}
 }
 
 // runCountedLeaf counts and judges one shape and operation in isolation.
@@ -280,9 +263,6 @@ func runCountedLeaf(t *testing.T, row string, leaf countedShape) {
 			t.Fatal(countedBuild.noneErr)
 		}
 		none = &countedBuild.none
-	}
-	if leaf.limitChildren {
-		defer holdCountedChildSlot(t, "a counted child slot for "+leaf.name)()
 	}
 	var samples [2]countedSample
 	for i, size := range leaf.sizes {
