@@ -29,11 +29,11 @@ Extends docs/solutions/testing/a-fresh-nats-cluster-member-drops-the-answer-to-i
   returns. A test whose next step needs more than one copy calls
   `Cluster.AwaitStatistics`, which waits until every running member holds every running member's,
   whichever member leads when the step lands.
-- nats-server does not export the record; `peerRecords` reads `nodeToInfo` through reflect and
-  fails by name when a nats-server upgrade renames it.
-- The product's raise is not changed: a refused raise names the setting and ends the start
-  (`internal/bus/kv_ensure.go`, `EnsureKeyValue`), and nothing shows a production raise refused
-  this way.
+- nats-server does not export the record; `nodeToInfo` reads it through reflect and fails by name
+  when a nats-server upgrade renames it.
+- The product's raise is not changed: `EnsureKeyValue` returns a refused raise at once, naming
+  the setting (`internal/bus/kv_ensure.go`), and no note in this repository records a production
+  raise refused this way.
 
 ## Evidence
 
@@ -47,3 +47,7 @@ Extends docs/solutions/testing/a-fresh-nats-cluster-member-drops-the-answer-to-i
   to 850 ms, until that peer's next STATSZ. The leader held all of them every time, and no route
   connection came or went after `AwaitReady` in 384 clusters watched for 3 s. The rows run 450
   times beside `cmd/dispatch` did not fail, so the trigger is rarer than that.
+- Forced failure (scratch run 46195554454, envoy-go leg 3, job 141138182868): with the meta
+  leader's record of every other member left as a route registration leaves it, right before the
+  command, the row's body without the wait failed 20 of 20 with the CI line, and with
+  `AwaitStatistics` after the plant passed 20 of 20.
