@@ -601,8 +601,19 @@ Each item below names a script, then what it proves.
 - `plan-tree-read.sh`
 
   `register_plan` reads a converted issue's `plan.md` from its tree and a second issue's `legion-plan.md` from its document version.
-  Both versions produce only task `a`, with the same steps and stored text.
-  The daemon's log identifies each read, and the stored text matches the body from the version of `plan.md` that the owner gives.
+  The daemon logs the read source for each version, including refused versions.
+  The driver prints these checks in order:
+
+  1. `issue-converted`: The first issue is converted. Its owner adds requirement `r1` to the spec and creates `plan.md` v1.
+  2. `plan-written`: The plan query names the artifact ID of `plan.md`.
+  3. `tree-read`: `plan.md` v1 produces only task `a`, with steps `implementer reviewer`. Its stored text matches the body from the document version.
+  4. `tree-parent-requirement`: `plan.md` v2 keeps `a` at the top and stores the written parent reference to `r1`.
+  5. `tree-needs-refused`: `plan.md` v3 is refused with `409 PLAN_REFUSED` because `b` needs `a`.
+  6. `tree-parent-heading-refused`: `plan.md` v4 is refused with `409 PLAN_REFUSED`. A reason names `a` and its parent reference to the heading written in v3.
+  7. `document-read`: `legion-plan.md` v1 produces only task `a`, with the same steps and stored text as `plan.md` v1.
+  8. `document-needs-refused`: `legion-plan.md` v2 has the task text of `plan.md` v3. Its `409 PLAN_REFUSED` gives the same reasons in the same order.
+
+  The driver uses `dispatch artifact` to create and replace documents. Each replacement uses the live document token.
   The driver builds the daemon from this checkout and builds Dispatch and runs its CLI from `PLAN_TREE_DISPATCH_ROOT`, which defaults to this checkout.
   Until #4180 is on `main`, set `PLAN_TREE_DISPATCH_ROOT` to a checkout of `legion/INFRA-1253`.
   See the script header for inputs and evidence.

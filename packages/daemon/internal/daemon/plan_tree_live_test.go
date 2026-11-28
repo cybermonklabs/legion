@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -24,23 +26,23 @@ import (
 // Only QUERY_VERSION_NOT_RECORDED permits another give.
 const planTreeReadRetryBound = 30 * time.Second
 
-// TestPlanTreeReadLive proves that register_plan takes a converted issue's plan.md from its tree
-// and another issue's legion-plan.md from its document version, with the same task and text.
-// The owner uses the real Dispatch CLI. The whole daemon and the real Dispatch server use
-// separate PostgreSQL databases. The rig stands in for GitHub, its Apps' tokens, the Envoy
-// listener and the role panes. Both issues stay admitted, with their gates closed.
-//
-// The scratch Dispatch does not need createStaged. At 1f46e50f, pmdoc/schema/blocks.json is
-// version 9 and plan_task.parent has creatable_since 9. The single server already creates it.
+// TestPlanTreeReadLive proves that register_plan reads accepted and refused versions of a
+// converted issue's plan.md from its tree, and of another issue's legion-plan.md from its document.
+// The owner uses the real Dispatch CLI for every write. The CLI at 77e66b71 supports replacements
+// with --force and --precondition-json, so no person-route uploads are needed.
+// The whole daemon and the real Dispatch server use separate PostgreSQL databases. The rig
+// stands in for GitHub, its Apps' tokens, the Envoy listener and the role panes. Both issues
+// stay admitted, with their gates closed.
 func TestPlanTreeReadLive(t *testing.T) {
 	l := newOwnerStepsLive(t, "scripts/e2e/plan-tree-read.sh", 2)
 	first, second := l.issues[0].key, l.issues[1].key
 	l.note("Dispatch %s, project %s, issues %s and %s", l.dispatch.base, l.cfg.Project, first, second)
-	const version = 1 // Both files are new documents.
-	const treeSlug = "plan-md"
-	const documentSlug = "legion-plan-md"
+	const treeName, treeSlug = "plan.md", "plan-md"
+	const documentName, documentSlug = "legion-plan.md", "legion-plan-md"
 	treeRef := dispatch.DocumentRef(first, false, treeSlug)
+	requirement := dispatch.DocumentRef(first, true, "") + "#b-r1"
 	var queryID, treeID, treeText string
+	var treeNeedsReasons []api.PlanReason
 	l.check("issue-converted", func() {
 		path := "/api/v1/issues/" + first + "/tree?view=plan"
 		var tree struct {
@@ -53,8 +55,11 @@ func TestPlanTreeReadLive(t *testing.T) {
 		if !tree.Converted {
 			t.Fatalf("%s was not born converted", first)
 		}
+		spec := l.live(l.specs[first])
+		markdown := strings.TrimRight(spec.Markdown, "\n") + "\n\n:::requirement{#r1}\n**R1.** The requirement.\n:::\n"
+		l.writePlanTreeFixture("spec.md", "spec", markdown, *spec.Version+1, spec.Token)
 		// Dispatch does not create an empty plan query at issue creation. The upload creates it.
-		l.writePlanTreeFixture("plan.md", treeRef)
+		l.writePlanTreeFixture(treeName, treeSlug, planTreeFixture(treeRef, ""), 1, "")
 		queryID = l.planTreeQueryID()
 	})
 	l.check("plan-written", func() {
@@ -65,7 +70,8 @@ func TestPlanTreeReadLive(t *testing.T) {
 		l.note("%s is artifact %s, the artifact named by the plan query", treeRef, treeID)
 	})
 	l.check("tree-read", func() {
-		generation := l.givePlanTreeFixture(treeRef, treeID, version, "tree")
+		const version = 1
+		generation := l.takePlanTreeFixture(treeRef, treeID, version, "tree")
 		client := dispatch.New(l.dispatch.base, dispatch.BearerTransport(l.dispatch.token, nil))
 		read, err := client.PlanDocument(t.Context(), treeID, version)
 		if err != nil {
@@ -86,15 +92,68 @@ func TestPlanTreeReadLive(t *testing.T) {
 			t.Fatalf("document read of %s version %d = %+v, want task a and its child block a1 on %s", treeRef, version, read, first)
 		}
 		l.note("document version %d of %s has block a with body %q and child a1 with parent %s", version, treeRef, a.Text, child.Attributes["parent"])
-		treeText = l.checkPlanTreeRows(generation, treeID, version, a.Text)
+		treeText = l.checkPlanTreeRows(generation, treeID, version, a.Text).BlockText
 	})
+	l.check("tree-parent-requirement", func() {
+		const version = 2
+		l.writePlanTreeFixture(treeName, treeSlug, planTreeFixture(treeRef, requirement), version, l.live(treeID).Token)
+		generation := l.takePlanTreeFixture(treeRef, treeID, version, "tree")
+		task := l.checkPlanTreeRows(generation, treeID, version, treeText)
+		if task.PartOf != "" || task.ParentRef != requirement {
+			t.Fatalf("%s v%d task a has part_of %q and parent_ref %q, want a top-level task with parent_ref %q", treeRef, version, task.PartOf, task.ParentRef, requirement)
+		}
+		l.note("%s v%d keeps task a at the top with parent_ref %s", treeRef, version, task.ParentRef)
+	})
+	l.check("tree-needs-refused", func() {
+		const version = 3
+		l.writePlanTreeFixture(treeName, treeSlug, planTreeNeedsFixture(treeRef), version, l.live(treeID).Token)
+		treeNeedsReasons = l.refusePlanTreeFixture(treeRef, treeID, version, "tree")
+		if !slices.ContainsFunc(treeNeedsReasons, func(reason api.PlanReason) bool {
+			return reason.Task == "b" && strings.Contains(reason.Reason, "task b needs a.")
+		}) {
+			t.Fatalf("%s v%d refusal reasons = %+v, want a reason that task b needs a", treeRef, version, treeNeedsReasons)
+		}
+	})
+	l.check("tree-parent-heading-refused", func() {
+		// Version 3 also writes the heading, so one more write makes version 4 the
+		// version whose task a names it. Legion's refusal of v3 did not undo the write.
+		doc := l.live(treeID)
+		at := slices.IndexFunc(doc.Blocks, func(block liveBlock) bool {
+			return block.Type == "heading" && block.ID != ""
+		})
+		if *doc.Version != 3 || at == -1 {
+			t.Fatalf("live read of %s = %+v, want version 3 with a heading id", treeRef, doc)
+		}
+		const version = 4
+		parent := treeRef + "#b-" + url.PathEscape(doc.Blocks[at].ID)
+		l.writePlanTreeFixture(treeName, treeSlug, planTreeHeading+planTreeTaskA(parent), version, doc.Token)
+		reasons := l.refusePlanTreeFixture(treeRef, treeID, version, "tree")
+		if !slices.ContainsFunc(reasons, func(reason api.PlanReason) bool {
+			return reason.Task == "a" && strings.Contains(reason.Reason, parent) && strings.Contains(reason.Reason, "as its parent")
+		}) {
+			t.Fatalf("%s v%d refusal reasons = %+v, want a reason naming task a's parent %s", treeRef, version, reasons, parent)
+		}
+	})
+	documentRef := dispatch.DocumentRef(second, false, documentSlug)
+	var documentID string
 	l.check("document-read", func() {
 		l.on(second)
-		ref := dispatch.DocumentRef(second, false, documentSlug)
-		l.writePlanTreeFixture("legion-plan.md", ref)
-		id := l.planTreeDocumentID(documentSlug)
-		generation := l.givePlanTreeFixture(ref, id, version, "document")
-		l.checkPlanTreeRows(generation, id, version, treeText)
+		const version = 1
+		l.writePlanTreeFixture(documentName, documentSlug, planTreeFixture(documentRef, ""), version, "")
+		documentID = l.planTreeDocumentID(documentSlug)
+		generation := l.takePlanTreeFixture(documentRef, documentID, version, "document")
+		l.checkPlanTreeRows(generation, documentID, version, treeText)
+	})
+	l.check("document-needs-refused", func() {
+		// This document has not had a requirement-parent version. The text of
+		// plan.md v3 is its second version, with its own reference for the need.
+		const version = 2
+		l.writePlanTreeFixture(documentName, documentSlug, planTreeNeedsFixture(documentRef), version, l.live(documentID).Token)
+		reasons := l.refusePlanTreeFixture(documentRef, documentID, version, "document")
+		if !slices.Equal(reasons, treeNeedsReasons) {
+			t.Fatalf("%s v%d refusal reasons = %+v, want the same reasons in order as %s v3: %+v", documentRef, version, reasons, treeRef, treeNeedsReasons)
+		}
+		l.note("%s v%d and %s v3 give the same refusal reasons", documentRef, version, treeRef)
 	})
 }
 
@@ -120,17 +179,46 @@ func (l *ownerStepsLive) planTreeQueryID() string {
 	return ""
 }
 
-func (l *ownerStepsLive) writePlanTreeFixture(name, ref string) {
+const planTreeHeading = "## Work\n\n"
+
+func planTreeTaskA(parent string) string {
+	markdown := planOf(ownerStepsPlan...)
+	if parent != "" {
+		markdown = strings.Replace(markdown, "}\n", fmt.Sprintf(" parent=%q}\n", parent), 1)
+	}
+	return markdown
+}
+
+func planTreeFixture(ref, parent string) string {
+	return planTreeTaskA(parent) + fmt.Sprintf("\n:::plan_task{#a1 parent=%q}\nKeep this detail with task a.\n:::\n", ref+"#b-a")
+}
+
+func planTreeNeedsFixture(ref string) string {
+	return planTreeHeading + planTreeTaskA("") + fmt.Sprintf("\n:::plan_task{#b needs=%q steps=%q}\nFollow task a.\n:::\n", ref+"#b-a", strings.Join(ownerStepsPlan, " "))
+}
+
+func (l *ownerStepsLive) writePlanTreeFixture(name, slug, markdown string, version int, token string) {
 	l.t.Helper()
 	owner := l.worker(claim.RoleArchitect)
 	shell := cliShell{t: l.t, dir: l.reads.cliHome, session: owner.session, base: l.dispatch.base, token: l.dispatch.token}
-	markdown := planOf(ownerStepsPlan...) + fmt.Sprintf("\n:::plan_task{#a1 parent=%q}\nKeep this detail with task a.\n:::\n", ref+"#b-a")
-	out, code := shell.bun(nil, dispatchCLI(l.reads.root), "artifact", "--issue", l.key, "--name", name, "--content", markdown)
-	printed := string(out.stdout) + string(out.stderr)
-	if code != 0 || !strings.Contains(printed, ref) {
-		l.t.Fatalf("dispatch artifact --issue %s --name %s as session %s exited %d: %s; want exit 0 and %s", l.key, name, owner.session, code, printed, ref)
+	args := []string{"artifact", "--issue", l.key, "--name", name}
+	if token == "" {
+		args = append(args, "--content", markdown)
+	} else {
+		// A Markdown file lets the server handle rendering changes on replacement.
+		path := filepath.Join(l.t.TempDir(), name)
+		if err := os.WriteFile(path, []byte(markdown), 0o600); err != nil {
+			l.t.Fatal(err)
+		}
+		args = append(args, "--path", path, "--force", "--precondition-json", fmt.Sprintf(`{"document":%q}`, token))
 	}
-	l.note("dispatch artifact as the owner's session %s wrote %s, with a1 under a", owner.session, ref)
+	out, code := shell.bun(nil, dispatchCLI(l.reads.root), args...)
+	printed := string(out.stdout) + string(out.stderr)
+	want := fmt.Sprintf("Uploaded %s as version %d (artifact slug %s; %s)", name, version, slug, dispatch.DocumentRef(l.key, false, slug))
+	if code != 0 || !strings.Contains(printed, want) {
+		l.t.Fatalf("dispatch artifact --issue %s --name %s as session %s exited %d: %s; want exit 0 and %q", l.key, name, owner.session, code, printed, want)
+	}
+	l.note("dispatch artifact as the owner's session %s wrote %s on %s at version %d", owner.session, name, l.key, version)
 }
 
 func (l *ownerStepsLive) planTreeDocumentID(slug string) string {
@@ -153,8 +241,32 @@ func (l *ownerStepsLive) planTreeDocumentID(slug string) string {
 	return ""
 }
 
-// givePlanTreeFixture gives one version before the gate opens and checks the successful read's log.
-func (l *ownerStepsLive) givePlanTreeFixture(ref, id string, version int, wantRead string) uint64 {
+func (l *ownerStepsLive) takePlanTreeFixture(ref, id string, version int, wantRead string) uint64 {
+	t := l.t
+	t.Helper()
+	generation, body := l.givePlanTreeFixture(ref, id, version, wantRead, http.StatusOK)
+	var taken api.PlanRegisterResponse
+	decodeInto(t, "register_plan answer", body, &taken)
+	if taken.Plan.Version != version || len(taken.Plan.Tasks) != 1 || taken.Plan.Tasks[0].ID != "a" || !slices.Equal(taken.Plan.Tasks[0].Steps, ownerStepsPlan) {
+		t.Fatalf("register_plan answered %s, want version %d with task a alone and steps %v", body, version, ownerStepsPlan)
+	}
+	return generation
+}
+
+func (l *ownerStepsLive) refusePlanTreeFixture(ref, id string, version int, wantRead string) []api.PlanReason {
+	t := l.t
+	t.Helper()
+	_, body := l.givePlanTreeFixture(ref, id, version, wantRead, http.StatusConflict)
+	var refusal api.PlanRefusal
+	decodeInto(t, "register_plan refusal", body, &refusal)
+	if refusal.Code != "PLAN_REFUSED" || len(refusal.Reasons) == 0 {
+		t.Fatalf("register_plan answered %s, want PLAN_REFUSED with reasons", body)
+	}
+	return refusal.Reasons
+}
+
+// givePlanTreeFixture gives one version before the gate opens and checks the final give's read log.
+func (l *ownerStepsLive) givePlanTreeFixture(ref, id string, version int, wantRead string, wantStatus int) (uint64, string) {
 	t := l.t
 	t.Helper()
 	issue := l.d.state().Issues[l.key]
@@ -175,9 +287,6 @@ func (l *ownerStepsLive) givePlanTreeFixture(ref, id string, version int, wantRe
 		}
 		status, response := l.registerPlan(id, version)
 		body = response
-		if status == http.StatusOK {
-			return true
-		}
 		if wantRead == "tree" && status == http.StatusConflict {
 			var refusal api.PlanRefusal
 			decodeInto(t, "register_plan refusal", body, &refusal)
@@ -188,20 +297,17 @@ func (l *ownerStepsLive) givePlanTreeFixture(ref, id string, version int, wantRe
 				return false
 			}
 		}
-		t.Fatalf("register_plan %s %s v%d = %d %s, want 200", l.key, id, version, status, body)
-		return false
+		if status != wantStatus {
+			t.Fatalf("register_plan %s %s v%d = %d %s, want %d", l.key, id, version, status, body, wantStatus)
+		}
+		return true
 	}
 	if !testwait.Holds(planTreeReadRetryBound, time.Second, give) {
 		t.Fatalf("register_plan %s %s v%d still refused after %s: %s", l.key, id, version, planTreeReadRetryBound, body)
 	}
-	var taken api.PlanRegisterResponse
-	decodeInto(t, "register_plan answer", body, &taken)
-	if taken.Plan.Version != version || len(taken.Plan.Tasks) != 1 || taken.Plan.Tasks[0].ID != "a" || !slices.Equal(taken.Plan.Tasks[0].Steps, ownerStepsPlan) {
-		t.Fatalf("register_plan answered %s, want version %d with task a alone and steps %v", body, version, ownerStepsPlan)
-	}
-	l.note("register_plan %s %s v%d: 200 %s", l.key, id, version, strings.TrimSpace(body))
+	l.note("register_plan %s %s v%d: %d %s", l.key, id, version, wantStatus, strings.TrimSpace(body))
 	l.checkPlanTreeReadLog(log, ref, id, version, wantRead)
-	return issue.Generation
+	return issue.Generation, body
 }
 
 func (l *ownerStepsLive) checkPlanTreeReadLog(log *os.File, ref, id string, version int, wantRead string) {
@@ -223,7 +329,7 @@ func (l *ownerStepsLive) checkPlanTreeReadLog(log *os.File, ref, id string, vers
 	l.note("%s", last)
 }
 
-func (l *ownerStepsLive) checkPlanTreeRows(generation uint64, id string, version int, wantText string) string {
+func (l *ownerStepsLive) checkPlanTreeRows(generation uint64, id string, version int, wantText string) record.PlanTask {
 	l.t.Helper()
 	stored := l.storedPlan(l.key, generation)
 	if stored == nil || stored.Version.Source != record.PlanSourceOwner || stored.Version.ArtifactID != id || stored.Version.Version != version {
@@ -233,5 +339,5 @@ func (l *ownerStepsLive) checkPlanTreeRows(generation uint64, id string, version
 		l.t.Fatalf("%s's plan_tasks = %+v, want only a at version %d with block_text %q", l.key, stored.Tasks, version, wantText)
 	}
 	l.note("%s's issue_plans holds artifact %s version %d, plan_tasks holds only a with block_text %q", l.key, id, version, stored.Tasks[0].BlockText)
-	return stored.Tasks[0].BlockText
+	return stored.Tasks[0]
 }

@@ -4,15 +4,23 @@
 # -tags e2e) boots the whole daemon from this checkout, a real Dispatch server and a real
 # dispatch CLI. It prints what each check observed between `== <name>` and `ok <name>` or
 # `FAIL <name>`:
-#   - issue-converted: the first issue's plan tree reads converted: true, and after its
-#     owner uploads plan.md with `dispatch artifact`, the issue read names a plan query.
+#   - issue-converted: the first issue reads converted: true. Its owner adds requirement r1
+#     to its spec and uploads plan.md v1 with `dispatch artifact`. The issue names a plan query.
 #   - plan-written: the plan query names the id of the uploaded plan.md.
 #   - tree-read: before the gate opens, register_plan takes only task a with steps implementer
-#     and reviewer. A PLAN_REFUSED reason of QUERY_VERSION_NOT_RECORDED permits retries once
-#     per second for 30 seconds. The daemon logs read=tree. The stored task's text equals
-#     the body from the document version, and the store has no task for child block a1.
-#   - document-read: the second issue's owner uploads the same plan as legion-plan.md.
-#     The daemon logs read=document and takes only a, with the same steps and stored text.
+#     and reviewer from plan.md v1. Its stored text matches the document block. The store
+#     has no task for child block a1.
+#   - tree-parent-requirement: plan.md v2 keeps a at the top and records its parent as r1's reference.
+#   - tree-needs-refused: plan.md v3 is refused with 409 PLAN_REFUSED because b needs a.
+#   - tree-parent-heading-refused: plan.md v4 is refused with 409 PLAN_REFUSED. A reason names
+#     a and its parent reference to the heading written in v3.
+#   - document-read: legion-plan.md v1 produces only task a, with the same steps and stored text.
+#   - document-needs-refused: legion-plan.md v2 has the task text of plan.md v3. Its 409 PLAN_REFUSED
+#     gives the same reasons in the same order.
+#
+# The daemon logs read=tree for each plan.md version and read=document for each legion-plan.md
+# version, even when it refuses a plan. For tree reads, QUERY_VERSION_NOT_RECORDED permits
+# retries once per second for 30 seconds.
 #
 # Run on Linux with Go, Git, jj (0.38 or later), Bun, awk, Python 3 and libpq, as:
 #   PLAN_TREE_DISPATCH_ROOT=/path/to/dispatch-checkout \
