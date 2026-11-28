@@ -2069,7 +2069,10 @@ func (e *Engine) sessionLost(ctx context.Context, tx pgx.Tx, fact intake.Session
 	// for a keyed agent's claim, that agent on its step, whose later steps run in the fresh session
 	// too (later).
 	subject, runner, later := fmt.Sprintf("The %s of %s", fact.Role, issue.Key), "The "+string(fact.Role), ""
-	if _, agent, ok := fact.Claim.Cut(); ok && w.keyedAgent(agent, fact.Role) {
+	// CONTROL BRANCH, never merged (dispatch://INFRA-4112, check v-key-lost, control 3): the
+	// condition of 275b75f87f80, the agent's name against the step's role.
+	_ = w
+	if _, agent, ok := fact.Claim.Cut(); ok && agent != claim.Agent(fact.Role) {
 		subject = fmt.Sprintf("The agent %s of %s, on its %s step,", agent, issue.Key, fact.Role)
 		runner, later = "The agent "+string(agent), " Each later step of that agent runs in the fresh session."
 	}
