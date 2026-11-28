@@ -737,10 +737,10 @@ each() {
 # is the order their rows print in.
 readonly row_files=(run code rbac iam pool admission become fence)
 # The same files longest first, the order their processes start in, so a file started last is not
-# the one the run waits for. The seconds are what each file's rows took in envoy-go-checks job
-# 140612446150 (artifact harness-times-140612446150), where the whole test took 475.0 s in one
-# process: rbac 109, run 101, iam 88, pool 58, fence 47, admission 45, code 17, become 9.
-readonly row_file_schedule=(rbac run iam pool fence admission code become)
+# the one the run waits for. The seconds are what each file's rows took in a run of the whole
+# harness at commit adaf0bf7629b, eight files at a time on eight CPUs, where the whole test took
+# 341 s: iam 340, rbac 278, pool 251, fence 192, run 183, admission 143, code 103, become 51.
+readonly row_file_schedule=(iam rbac pool fence run admission code become)
 on_disk=("$script_dir"/operator-token-minters/test-rows-*.sh)
 on_disk=("${on_disk[@]##*/test-rows-}")
 on_disk=("${on_disk[@]%.sh}")
