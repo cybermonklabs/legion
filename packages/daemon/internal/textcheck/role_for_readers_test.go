@@ -187,6 +187,13 @@ var roleForReaders = map[roleForSite]roleForReader{
 	{file: "internal/workflow/standing.go", fn: "reportsBefore"}: {calls: 1, tests: []string{"TestATaskNamesItsWorkingCopyItsStepAndTheReportsBeforeIt"}},
 	{file: "internal/workflow/steps.go", fn: "Engine.startAgent"}: {calls: 1, tests: []string{
 		"TestAnIssueAtAdmittedRunsNoStep", "TestTheStartOfADeploymentStepNamesItsAgent"}},
+	// The role the step's agent runs the step as, which its start compares with the role the
+	// agent's claim holds now (Engine.keepStartTotals, record.AgentLaunches.StartTotals): the
+	// issue's RoleAt, not the step's own role (standing.role), which names acceptance where the
+	// architect's claim runs accepting's step. No step stands at admitted (stepAt), so it is never
+	// asked there; at accepting it answers the architect, the role of the claim acceptingAgent names.
+	{file: "internal/workflow/steps.go", fn: "Engine.startStep"}: {calls: 1, tests: []string{
+		"TestAnIssueAtAdmittedRunsNoStep", "TestAKeyedAgentsStepOfAnotherRoleCountsOnlyThatRolesLaunch"}},
 	{file: "internal/workflow/steps.go", fn: "Engine.upgradedStart"}: {calls: 2, tests: []string{
 		"TestAnIssueAtAdmittedRunsNoStep", "TestATaskMovesToItsRowsPlaceAndCountsItsReturn"}},
 	{file: "internal/workflow/stranded.go", fn: "Stranded"}: {calls: 1, tests: []string{
