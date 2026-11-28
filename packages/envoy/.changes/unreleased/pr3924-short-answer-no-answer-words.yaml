@@ -1,0 +1,5 @@
+kind: Fixed
+body: |-
+  When the items and reads it was given do not hold the answer, the command bar's short answer
+  says only that Dispatch holds no answer to the question, and never that a read, a count or other
+  work is still going on or will come later, since it answers after every read it made has ended.
