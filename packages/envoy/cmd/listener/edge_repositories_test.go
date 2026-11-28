@@ -645,19 +645,22 @@ func requireWithheldEventGivenBackUntilMarked(t *testing.T, sessionID string, sp
 // again.
 type givenBackEvent struct {
 	consumer        func() *jetstream.ConsumerInfo
+	standIn         *sessionStandIn
 	seq             uint64
 	before          uint64
 	restore         func()
 	requireNakChain func(seq, count uint64)
+	requireAck      func(seq, attempt uint64)
 }
 
 // shortenEdgeNakLadder speeds up server redelivery without setting a limit on any wait.
 func shortenEdgeNakLadder(relay *sessionRelays) { relay.nakDelay = 20 * time.Millisecond }
 
-// watchEdgeNaks watches the relay's NAKs without answering them. A marker on the relay's
-// connection follows every NAK the relay has already sent. When the marker reaches the
-// observer, those NAKs are queued there, so a missing NAK fails without waiting for redelivery.
-func watchEdgeNaks(t *testing.T, rig *edgeRig, sessionID string) func(seq, count uint64) {
+// watchEdgeNaks watches the relay's ACKs and NAKs without answering them. A marker on the relay's
+// connection follows every acknowledgment the relay has already sent. When the marker reaches
+// the observer, those acknowledgments are queued there, so a missing one fails without waiting
+// for redelivery.
+func watchEdgeNaks(t *testing.T, rig *edgeRig, sessionID string) (requireNakChain, requireAck func(uint64, uint64)) {
 	t.Helper()
 	conn := rig.harness.client.Conn
 	name, _ := bus.SessionConsumerName(sessionID)
@@ -668,21 +671,22 @@ func watchEdgeNaks(t *testing.T, rig *edgeRig, sessionID string) func(seq, count
 	marker := conn.NewInbox()
 	markers, err := conn.SubscribeSync(marker)
 	if err != nil {
-		t.Fatalf("watch the marker after %s's NAKs: %v", sessionID, err)
+		t.Fatalf("watch the marker after %s's acknowledgments: %v", sessionID, err)
 	}
 	ctx := testwait.Context(t)
 	if err := conn.FlushWithContext(ctx); err != nil {
-		t.Fatalf("start watching %s's NAKs: %v", sessionID, err)
+		t.Fatalf("start watching %s's acknowledgments: %v", sessionID, err)
 	}
 	type delivery struct{ seq, attempt uint64 }
 	naked := make(map[delivery]bool)
-	return func(seq, count uint64) {
+	acked := make(map[uint64]uint64)
+	readThroughMarker := func() {
 		t.Helper()
 		if err := rig.deps.consumers.consumers.Publish(ctx, &natsgo.Msg{Subject: marker}); err != nil {
-			t.Fatalf("send the marker after %s's NAKs: %v", sessionID, err)
+			t.Fatalf("send the marker after %s's acknowledgments: %v", sessionID, err)
 		}
 		if _, err := markers.NextMsgWithContext(ctx); err != nil {
-			t.Fatalf("receive the marker after %s's NAKs: %v", sessionID, err)
+			t.Fatalf("receive the marker after %s's acknowledgments: %v", sessionID, err)
 		}
 		pending, _, err := acks.Pending()
 		if err != nil {
@@ -693,23 +697,44 @@ func watchEdgeNaks(t *testing.T, rig *edgeRig, sessionID string) func(seq, count
 			if err != nil {
 				t.Fatalf("read %s's observed acknowledgment: %v", sessionID, err)
 			}
-			if !strings.HasPrefix(string(msg.Data), "-NAK") {
+			isNak := strings.HasPrefix(string(msg.Data), "-NAK")
+			if !isNak && string(msg.Data) != "+ACK" {
 				continue
 			}
 			ack := *msg
-			ack.Reply = msg.Subject // Metadata reads a delivery's reply address, which is the NAK's subject.
+			ack.Reply = msg.Subject // Metadata reads the delivery's reply address.
 			meta, err := ack.Metadata()
 			if err != nil {
-				t.Fatalf("read the delivery named by NAK %q: %v", msg.Subject, err)
+				t.Fatalf("read the delivery named by acknowledgment %q: %v", msg.Subject, err)
 			}
-			naked[delivery{meta.Sequence.Stream, meta.NumDelivered}] = true
+			if isNak {
+				naked[delivery{meta.Sequence.Stream, meta.NumDelivered}] = true
+			} else {
+				acked[meta.Sequence.Stream] = meta.NumDelivered
+			}
 		}
+	}
+	requireNakChain = func(seq, count uint64) {
+		t.Helper()
+		readThroughMarker()
 		for i := uint64(1); i <= count; i++ {
 			if !naked[delivery{seq, i}] {
 				t.Fatalf("%s's relay recorded a give-back of stream seq %d delivery %d but published no NAK; the server would redeliver only after ack wait", sessionID, seq, i)
 			}
 		}
 	}
+	requireAck = func(seq, attempt uint64) {
+		t.Helper()
+		readThroughMarker()
+		got, ok := acked[seq]
+		if !ok {
+			t.Fatalf("%s's relay published no +ACK for stream seq %d; want delivery %d", sessionID, seq, attempt)
+		}
+		if got != attempt {
+			t.Fatalf("%s's relay published +ACK for stream seq %d on delivery %d; want delivery %d", sessionID, seq, got, attempt)
+		}
+	}
+	return requireNakChain, requireAck
 }
 
 func edgeGiveBacks(rig *edgeRig, sessionID string) int {
@@ -735,7 +760,7 @@ func awaitEdgeGiveBack(t *testing.T, rig *edgeRig, sessionID string, event given
 // given it back.
 func giveBackWithheldEvent(t *testing.T, rig *edgeRig, sessionID string, spoil func(bucket natsgo.KeyValue, sessionID string) error) givenBackEvent {
 	t.Helper()
-	requireNakChain := watchEdgeNaks(t, rig, sessionID)
+	requireNakChain, requireAck := watchEdgeNaks(t, rig, sessionID)
 	token := rig.personToken(sessionID, "PRIV")
 	standIn := startSessionStandIn(t, rig.url, sessionID, answerDone)
 	requireStatus(t, rig.subscribe(t, token, sessionID, "notifications.github.acme.pub.>"), http.StatusOK, "the registration")
@@ -777,12 +802,16 @@ func giveBackWithheldEvent(t *testing.T, rig *edgeRig, sessionID string, spoil f
 		got := consumer().Delivered.Consumer
 		return got, got >= before+2
 	})
-	return givenBackEvent{consumer: consumer, seq: seq, before: before, requireNakChain: requireNakChain, restore: func() {
-		t.Helper()
-		if _, err := bucket.Put(sessionID, whole.Value()); err != nil {
-			t.Fatalf("write %s's entry whole again: %v", sessionID, err)
-		}
-	}}
+	return givenBackEvent{
+		consumer: consumer, standIn: standIn, seq: seq, before: before,
+		requireNakChain: requireNakChain, requireAck: requireAck,
+		restore: func() {
+			t.Helper()
+			if _, err := bucket.Put(sessionID, whole.Value()); err != nil {
+				t.Fatalf("write %s's entry whole again: %v", sessionID, err)
+			}
+		},
+	}
 }
 
 // A withheld GitHub event the edge gives back because the session's entry cannot record its gap
@@ -899,14 +928,22 @@ func TestADropNoAnswerDecidedLeavesARunOfGiveBacksOpen(t *testing.T) {
 	item := listenerTestEnvelope(subject, "edge-github-"+id.New())
 	item.Source = "github"
 	item.Payload = `{"kind":"pr","action":"opened"}`
-	if _, err := rig.harness.client.JS().Publish(subject, marshalListenerEnvelope(t, item)); err != nil {
+	unnamed, err := rig.harness.client.JS().Publish(subject, marshalListenerEnvelope(t, item))
+	if err != nil {
 		t.Fatalf("store a GitHub event that names no repository: %v", err)
 	}
 	// The first event's first two wire NAKs account for its redeliveries, not ack wait.
 	awaitEdgeGiveBack(t, rig, sessionID, event, 2)
-	testwait.Eventually(t, "the unnamed event to be dropped and the given-back event to be delivered a third time", func() bool {
-		return event.consumer().Delivered.Consumer >= event.before+4 && rig.withheld(t, "not_in_project") == 1
+	testwait.Eventually(t, "the server to deliver the unnamed event and the given-back event's third delivery", func() bool {
+		return event.consumer().Delivered.Consumer >= event.before+4
 	})
+	// The relay handles the unnamed event before sending the later agent frame. Read the ACKs
+	// through a wire marker now, so a missing first-delivery ACK does not wait for ack wait.
+	rig.noneThroughMarker(t, event.standIn, sessionID)
+	event.requireAck(unnamed.Sequence, 1)
+	if got := rig.withheld(t, "not_in_project"); got != 1 {
+		t.Fatalf(`envoy_edge_github_withheld_total{reason="not_in_project"} = %d, want 1`, got)
+	}
 	if lines := edgeLogLines(rig.harness.logs.String(), "INFO", decided); len(lines) != 0 {
 		t.Errorf("a drop of an event that names no repository logged %d lines ending the run, want 0: no answer decided it", len(lines))
 	}
@@ -1504,13 +1541,7 @@ func TestAHungRepositoryReadStillRenewsTheEdgeSession(t *testing.T) {
 	requireStatus(t, rig.subscribe(t, token, sessionID, pub), http.StatusOK, "the registration following acme/pub")
 	_, registered := storedEdgeSessionRecord(t, rig, sessionID)
 
-	reader := newEdgeRepositories("http://broker.example", listenerBrokerAccount(edgeAccountToken), rig.projects,
-		newEdgeWithheldCounter(metrics.New()), logging.New("test"))
-	reader.client = &http.Client{Transport: edgeBrokerTransport(func(request *http.Request) (*http.Response, error) {
-		<-request.Context().Done()
-		return nil, request.Context().Err()
-	})}
-	rig.deps.repositories = reader
+	useHungEdgeRepositoryRead(rig)
 	request := brokerTokenRequest(t, rig.caller, http.MethodPost, "/v1/interests/subscribe", token, consumerRegistration(sessionID, "epoch-1", pub))
 	heartbeat := httptest.NewRecorder()
 	done := make(chan struct{})
@@ -1526,4 +1557,57 @@ func TestAHungRepositoryReadStillRenewsTheEdgeSession(t *testing.T) {
 	if _, got := storedEdgeSessionRecord(t, rig, sessionID); got <= registered {
 		t.Fatalf("the heartbeat while the broker never answers left the session entry at revision %d, the registration's %d: the entry ages out", got, registered)
 	}
+}
+
+// A repository read leaves the same reserve when the caller's deadline is sooner than the
+// listener's budget. A later caller deadline does not extend the budget.
+func TestAnEdgeRepositoryReadReservesTimeBeforeTheEarlierDeadline(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name         string
+		requestEnds  time.Duration
+		expectedEnds time.Duration
+	}{
+		{"request deadline first", sendRequestBudget - edgeRegistrationReserve, sendRequestBudget - 2*edgeRegistrationReserve},
+		{"registration budget first", sendRequestBudget + edgeRegistrationReserve, sendRequestBudget - edgeRegistrationReserve},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			rig := newEdgeRig(t)
+			rig.tick(t)
+			// The request uses a real context deadline on the fake clock's timeline. Seed the
+			// fake an hour ahead so that deadline cannot expire on the wall clock during the test.
+			start := time.Now().Add(time.Hour)
+			fake := clocktest.New(start)
+			rig.deps.clock = fake
+			useHungEdgeRepositoryRead(rig)
+			const sessionID = "ses_edge_repository_deadline"
+			request := brokerTokenRequest(t, rig.caller, http.MethodPost, "/v1/interests/subscribe",
+				rig.personToken(sessionID, "PRIV"), consumerRegistration(sessionID, "epoch-1", "notifications.github.acme.pub.>"))
+			ctx, cancel := context.WithDeadline(t.Context(), start.Add(row.requestEnds))
+			defer cancel()
+			answer := httptest.NewRecorder()
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				rig.handler.ServeHTTP(answer, request.WithContext(ctx))
+			}()
+			deadline := start.Add(row.expectedEnds)
+			fake.AwaitArmedAt(t, "the repository read deadline", deadline)
+			fake.Set(deadline)
+			testwait.Receive(t, "the registration to answer after the repository read ends", done)
+			requireEdgeRefusal(t, answer, http.StatusServiceUnavailable, "repositories_unknown", "the registration while the broker never answers")
+		})
+	}
+}
+
+// useHungEdgeRepositoryRead replaces only the registration route's reader, after the initial
+// refresh has finished. The broker stand-in returns only when the read's context ends.
+func useHungEdgeRepositoryRead(rig *edgeRig) {
+	reader := newEdgeRepositories("http://broker.example", listenerBrokerAccount(edgeAccountToken), rig.projects,
+		newEdgeWithheldCounter(metrics.New()), logging.New("test"))
+	reader.client = &http.Client{Transport: edgeBrokerTransport(func(request *http.Request) (*http.Response, error) {
+		<-request.Context().Done()
+		return nil, request.Context().Err()
+	})}
+	rig.deps.repositories = reader
 }

@@ -22,24 +22,24 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// stateClock is the registry's clock for the tests below: the real time moved on by what the test
-// advanced it, so the creation times the server stamps and the registry's own time agree until a
-// test moves a session past a window without waiting it out.
+// stateClock holds a fixed instant, seeded from JetStream's stream creation time. Put stamps
+// UpdatedAt from this same clock, to the millisecond, and StateOf compares against that stamp.
+// Advancing the clock after a registration ages the stored entry by exactly the test's advance.
 type stateClock struct {
-	mu     sync.Mutex
-	offset time.Duration
+	mu sync.Mutex
+	at time.Time
 }
 
 func (c *stateClock) Now() time.Time {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return time.Now().Add(c.offset)
+	return c.at
 }
 
 func (c *stateClock) advance(d time.Duration) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.offset += d
+	c.at = c.at.Add(d)
 }
 
 // stalledSessionsRig opens the two registries and the clock these tests cross the session windows
@@ -65,7 +65,11 @@ func stalledSessionsRigOn(t *testing.T, uri string) (*listenerDeps, *stateClock)
 		t.Fatalf("open the interest registry: %v", err)
 	}
 	waitForRegistry(t, registry)
-	now := &stateClock{}
+	stream, err := client.JS().StreamInfo(bus.Stream)
+	if err != nil {
+		t.Fatalf("read JetStream's creation time for the stream: %v", err)
+	}
+	now := &stateClock{at: stream.Created.Truncate(time.Millisecond)}
 	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn,
 		session.WithSessionReplicas(1),
 		session.WithSessionTTL(time.Hour),
