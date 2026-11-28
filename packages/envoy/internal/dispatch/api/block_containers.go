@@ -232,24 +232,24 @@ func (index *containerIndex) place(text string, left *int) (prefix string, ambig
 	if first < 0 || len(text) >= len(outer) {
 		return "", false, false
 	}
-	// later is the length of text from its first newline on, lines how many newlines it holds,
-	// want its hash and weight placementHashBase to the power later.
+	// later is the length of text from its first newline on, and lines how many newlines it holds.
 	later, lines := len(text)-first, strings.Count(text[first:], "\n")
+	// Each place's line ends at a newline of starts, and text from it would end at the line end
+	// as many lines on, at the same index of ends: text holds at least one newline, so starts holds
+	// no end of outer's last line, which no newline ends, and where outer holds fewer newlines than
+	// text, no place holds text, and place answers before it hashes text's later lines.
+	if lines >= len(index.ends) {
+		return "", false, false
+	}
+	starts, ends, hashes := index.ends[:len(index.ends)-lines], index.ends[lines:], index.hashes
+	// want is the hash of text from its first newline on, and weight placementHashBase to the
+	// power later.
 	var want uint64
 	weight := uint64(1)
 	for at := first; at < len(text); at++ {
 		want = placementHashStep(want, text[at])
 		weight = placementTimes(weight, placementHashBase)
 	}
-	// Each place's line ends at a newline of starts, and text from it would end at the line end
-	// as many lines on, at the same index of ends: text holds at least one newline, so starts
-	// holds no end of outer's last line, which no newline ends, and where outer holds fewer
-	// newlines than text, no place holds text.
-	if lines >= len(index.ends) {
-		return "", false, false
-	}
-	starts, ends, hashes := index.ends[:len(index.ends)-lines], index.ends[lines:], index.hashes
-	ends = ends[:len(starts)]
 	// found is whether the first place whose bytes are text's is found, whose lead's prefix is
 	// prefix.
 	found := false
@@ -519,9 +519,13 @@ func containerPlacements(outermost refs.Outermost, blocks []refs.DocumentBlock, 
 		}
 		held[holder] = append(held[holder], at)
 	}
+	// byText is the placement of each distinct text of one container's blocks placed so far,
+	// emptied for each container, since a text's placement in one container does not stand for
+	// its placement in another.
+	byText := map[string]blockPlacement{}
 	for _, holder := range containers {
 		index := newContainerIndex(outermost.Texts[holder])
-		byText := make(map[string]blockPlacement, len(held[holder]))
+		clear(byText)
 		for _, at := range held[holder] {
 			placement, done := byText[texts[at]]
 			if !done {

@@ -189,7 +189,8 @@ func (s *server) getReferences(w http.ResponseWriter, r *http.Request) {
 	// outside it (readGraphFootnotes). The prefixes are read first, and both reads read the
 	// documents through one footnoteDocuments, so the markdown of the version a pin names is read
 	// once in the request where both need it. The read of the footnotes sets the prefix of an
-	// ambiguous text from the parse of its document, which it reads for the text's notes too.
+	// ambiguous or an unplaced text from the parse of its document, which it reads for the text's
+	// notes too.
 	trees := wantsDisplayTrees(r)
 	var documents footnoteDocuments
 	prefixes, err := s.readGraphPrefixes(r.Context(), node, trees, &documents)
@@ -229,11 +230,11 @@ type graphFootnotes struct {
 // no document's, and its texts read no footnotes. They are read by calledFootnotes as the batched
 // reference read reads a block's stored text: the node's text and the excerpts in one call, so
 // each document is read and parsed once however many of its blocks the read draws, and only
-// where one of those texts holds a call at all (`[^`) or is ambiguous. The pin's text is read in a
-// call of its own, with the definitions of the version it pins: it is that version's text, whose
-// calls that version's definitions resolve, and a reader of the pinned version reads the note
-// that version gave, where the document as it stands may define another or none. A caller given
-// no trees reads no document.
+// where one of those texts holds a call at all (`[^`) or is ambiguous or unplaced. The pin's text
+// is read in a call of its own, with the definitions of the version it pins: it is that version's
+// text, whose calls that version's definitions resolve, and a reader of the pinned version reads
+// the note that version gave, where the document as it stands may define another or none. A caller
+// given no trees reads no document.
 //
 // prefixes is what the read of the node's containers answered (readGraphPrefixes), which this
 // read completes. Where that read found the node's text or the pin's ambiguous, its bytes at two
