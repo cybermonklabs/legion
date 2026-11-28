@@ -27,7 +27,7 @@ import (
 // store whose tag write is conditioned on held (GCP's etag) refuses a raced write instead, and
 // reads no check.
 func (s *secretSession) githubOwnersCheck(id string, held secretstore.HeldTags) secretstore.TagCheck {
-	return func(now map[string]string) error {
+	return secretstore.TagCheck{What: "another write left it a type without the GitHub owners it needs", Holds: func(now map[string]string) error {
 		secretType, owners := policy.TypeFromTags(now), now[policy.TagGitHubOwners]
 		if _, err := policy.GitHubOwnersFor(secretType, owners); err == nil {
 			return nil
@@ -37,7 +37,7 @@ func (s *secretSession) githubOwnersCheck(id string, held secretstore.HeldTags) 
 			secretstore.ErrTagsChanged, secretType, owners, tagPairs(held.Tags), tagPairs(now),
 			shellword.Command(s.backend.RerunPrefix(), "secret", "retag", name, "--type", secretType, "--github-owners", "LOGINS"),
 			shellword.Command(s.backend.RerunPrefix(), "secret", "retag", name, "--type", policy.TagRemoved))
-	}
+	}}
 }
 
 // tagPairs is tags as sorted `key=value` pairs separated by single spaces, for a message that

@@ -375,20 +375,20 @@ func tagOutcome(err error, attempts *awsAttempts) error {
 
 // readBack is how a tag write on AWS, whose tag calls take no condition, answers for a race with
 // another writer that retags the same secret between the write's read and the write itself: it
-// reads the tags back and holds them to check, the retag form's own rule (its github-owners
-// check), whose error it answers. It writes nothing: the tags it read are no more current than
+// reads the tags back and holds them to check, the retag form's own rule, whose error it answers,
+// and whose words (check.What) say what a failed read-back leaves unknown. It writes nothing: the tags it read are no more current than
 // the other writer's, so putting them back would take that writer's retag away, and more than one
 // writer is the normal case. Both of its errors come after the write landed, and are marked so
 // (secretstore.TagsLanded): check's, and a read-back that failed. With no check it reads nothing.
 func (b *writer) readBack(ctx context.Context, id string, check secretstore.TagCheck) error {
-	if check == nil {
+	if check.Holds == nil {
 		return nil
 	}
 	now, err := b.CurrentTags(ctx, id)
 	if err != nil {
-		return secretstore.TagsLanded{Err: fmt.Errorf("the retag was written, but reading its tags back failed, so whether another write left it a type without the GitHub owners it needs is unknown: %w", err)}
+		return secretstore.TagsLanded{Err: fmt.Errorf("the retag was written, but reading its tags back failed, so whether %s is unknown: %w", check.What, err)}
 	}
-	if err := check(now.Tags); err != nil {
+	if err := check.Holds(now.Tags); err != nil {
 		return secretstore.TagsLanded{Err: err}
 	}
 	return nil

@@ -99,7 +99,7 @@ func held(t *testing.T, w secretstore.Writer, prefix, id string) int {
 // refuseUnheld is a TagCheck that refuses a tag value the held read did not hold, as the CLI's
 // retag guard refuses a race.
 func refuseUnheld(held map[string]string, set map[string]string) secretstore.TagCheck {
-	return func(after map[string]string) error {
+	return secretstore.TagCheck{What: "another write changed a tag this one did not set", Holds: func(after map[string]string) error {
 		for k, v := range after {
 			if _, ours := set[k]; ours {
 				continue
@@ -109,7 +109,7 @@ func refuseUnheld(held map[string]string, set map[string]string) secretstore.Tag
 			}
 		}
 		return nil
-	}
+	}}
 }
 
 // canary is a random word no store's own text holds.

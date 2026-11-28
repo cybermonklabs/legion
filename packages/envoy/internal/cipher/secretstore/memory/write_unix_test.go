@@ -39,7 +39,7 @@ func TestEveryMemoryWriteWaitingOnTheLockEndsWithTheCallDeadline(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			return w.SetTags(context.Background(), id, held, map[string]string{"tier": "human"}, nil)
+			return w.SetTags(context.Background(), id, held, map[string]string{"tier": "human"}, secretstore.TagCheck{})
 		}},
 		{"delete", false, func(w *memory.Writer) error {
 			_, err := w.Delete(context.Background(), id)
@@ -139,10 +139,10 @@ func TestARetagOfASecretWithNoTagsIsConditional(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := other.SetTags(ctx, "test/bare", othersHeld, map[string]string{"owner": "someone-else"}, nil); err != nil {
+			if err := other.SetTags(ctx, "test/bare", othersHeld, map[string]string{"owner": "someone-else"}, secretstore.TagCheck{}); err != nil {
 				t.Fatalf("control: the other writer's retag: %v", err)
 			}
-			if err := mine.SetTags(ctx, "test/bare", held, map[string]string{"tier": "human"}, nil); err != secretstore.ErrTagsChanged {
+			if err := mine.SetTags(ctx, "test/bare", held, map[string]string{"tier": "human"}, secretstore.TagCheck{}); err != secretstore.ErrTagsChanged {
 				t.Errorf("a retag of tags another writer changed since they were read answered %v, want ErrTagsChanged", err)
 			}
 		})

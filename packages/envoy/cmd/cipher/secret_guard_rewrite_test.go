@@ -263,8 +263,9 @@ func TestALandedRetagOfASharedSecretIsNotCalledRefused(t *testing.T) {
 	broker := startSecretBroker(t, servedBy(local))
 	awstest.Use(t, &raceOnTag{WriterAPI: local, failReadBack: "tag", readBackErr: &smithy.GenericAPIError{Code: "AccessDeniedException", Message: "not authorized to perform: secretsmanager:DescribeSecret"}}, testAccount, adaSignIn)
 	_, stderr, code := runSecret("retag", "API_KEY", "--tier", "human")
-	if code != 1 || !strings.Contains(stderr, "reading its tags back failed") {
-		t.Fatalf("retag --tier human of a shared secret whose read-back IAM refused: exit %d stderr %q; want 1, saying the read-back failed", code, stderr)
+	const readBackFailed = "the retag was written, but reading its tags back failed, so whether another write left it a type without the GitHub owners it needs is unknown"
+	if code != 1 || !strings.Contains(stderr, readBackFailed) {
+		t.Fatalf("retag --tier human of a shared secret whose read-back IAM refused: exit %d stderr %q; want 1, saying %q as main did", code, stderr, readBackFailed)
 	}
 	if strings.Contains(stderr, sharedRetagRefused) {
 		t.Fatalf("stderr %q says %q, but the write landed: nothing refused it", stderr, sharedRetagRefused)

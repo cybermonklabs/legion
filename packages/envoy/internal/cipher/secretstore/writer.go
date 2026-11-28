@@ -114,8 +114,13 @@ type HeldTags struct {
 }
 
 // TagCheck checks a secret's tags after a write. A store whose tag write takes no condition reads
-// the tags back after it and answers TagsLanded{check(after)} when check refuses them.
-type TagCheck func(after map[string]string) error
+// the tags back after it and answers TagsLanded{Holds(after)} when Holds refuses them; where that
+// read fails, its error says what is then unknown in What's words ("whether <What> is unknown").
+// The zero TagCheck checks nothing.
+type TagCheck struct {
+	Holds func(after map[string]string) error
+	What  string
+}
 
 // ErrTagsChanged is a tag write another write raced: it changed the secret after the read the
 // write was made against. A store with conditional tag writes refuses the write, so nothing is

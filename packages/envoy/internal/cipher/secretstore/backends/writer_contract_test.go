@@ -255,7 +255,7 @@ func memoryWriterRig(t *testing.T) secretstoretest.WriterRig {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := other.SetTags(context.Background(), id, held, tags, nil); err != nil {
+			if err := other.SetTags(context.Background(), id, held, tags, secretstore.TagCheck{}); err != nil {
 				t.Fatalf("another writer's retag: %v", err)
 			}
 		},

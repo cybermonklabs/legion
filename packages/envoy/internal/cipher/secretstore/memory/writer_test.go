@@ -63,7 +63,7 @@ func TestTheAppliedHookRunsOnceEachWriteChangedTheFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := w.SetTags(ctx, id, held, map[string]string{"judge": "600"}, nil); err != nil {
+	if err := w.SetTags(ctx, id, held, map[string]string{"judge": "600"}, secretstore.TagCheck{}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := w.Delete(ctx, id); err != nil {
