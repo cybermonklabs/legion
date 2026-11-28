@@ -567,8 +567,10 @@ func headWriteDeliveriesSpent(logger *slog.Logger, msg *natsgo.Msg, allowed uint
 // the one failure this hands the envelope back for (delivery.ErrHeadNotStored): nothing else
 // repairs a head row that was never stored, since the reconcile's passes read the rows that
 // exist, and both statements behind that write are `on conflict … do update`, so the
-// redelivery writes the same pair. That covers the write itself and the two reads of Postgres
-// before it, the repository's canonical name and the attribution (recordPullRequestHead).
+// redelivery writes the same pair. That covers the write itself and the steps of Postgres
+// before it: the repository's canonical name, the attribution, and for an `edited` envelope of a
+// merged pull request the forget of its delivery row's attribution inputs, which the backfill
+// then reads again (recordPullRequestHead, ForgetAttributionInputs).
 // Two other failures of it are logged here and the merge handling goes on from them. A rate
 // limit the attribution hit leaves no row either, and no pass offers a row that was never
 // written, but it is acknowledged all the same: handing every rate-limited envelope back

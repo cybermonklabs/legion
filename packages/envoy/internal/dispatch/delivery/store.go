@@ -385,6 +385,28 @@ func StoreAttributionInputs(ctx context.Context, pool *store.Pool, repo string, 
 	return err
 }
 
+// ForgetAttributionInputs sets the attribution inputs of repo#number's delivery row unread, so
+// the backfill reads them from GitHub again (ListUnreadAttributionPullRequests). GitHub lets a
+// merged pull request's title and body be edited, which changes what the inputs were read from,
+// and nothing else reads a merged row's inputs again: the batch resolves the stored ones
+// (AttributePullRequests), so without this the delivery row stays credited by the text as it was
+// at the merge while the edit moves the head row (recordPullRequestHead). The row keeps its issue
+// until the backfill resolves it again. A partial row's inputs are unread already, and an
+// unfetchable row is left as it is: the backfill does not read it, and its stored inputs are
+// all the batch has to credit it by.
+func ForgetAttributionInputs(ctx context.Context, pool *store.Pool, repo string, number int) error {
+	_, err := pool.Exec(ctx, `
+		update delivery_pull_requests
+		set attribution_title_keys = null, attribution_cited_issues = null, attribution_branch_keys = null,
+			attribution_commit_keys = null, attribution_body_trailer_keys = null, attribution_commit_trailer_keys = null
+		where repo = $1 and number = $2 and not partial and unfetchable_at is null
+	`, repo, number)
+	if err != nil {
+		return fmt.Errorf("forget the attribution inputs of %s#%d: %w", repo, number, err)
+	}
+	return nil
+}
+
 // WaitingPullRequest is one pull request ListPullRequestsWaitingAt answers, with the run that
 // later shipped it and when, both nil while it still waits.
 type WaitingPullRequest struct {

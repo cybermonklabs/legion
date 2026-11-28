@@ -108,10 +108,12 @@ func PullRequestHeadState(action string, merged bool) string {
 // It marks every database failure on the way to that write and not the write alone, because
 // they all end the same way and a connection-level outage reaches the earlier ones first. The
 // envelope's path to the write is one read and the write: the attribution's own read of the
-// issues its candidates name (headAttribution, through resolveAttributionCandidates). The
-// canonical name of the repository is no read (refs.Renames.Canonical, over the pairs the boot
-// read). A head row lost because Postgres refused that read is as lost as one lost at the
-// insert, so recordPullRequestHead marks both (markHeadNotStored).
+// issues its candidates name (headAttribution, through resolveAttributionCandidates). An `edited`
+// envelope of a merged pull request makes one write before them, ForgetAttributionInputs, which
+// no reconcile pass makes either. The canonical name of the repository is no read
+// (refs.Renames.Canonical, over the pairs the boot read). A head row lost because Postgres refused
+// that read or that write is as lost as one lost at the insert, so recordPullRequestHead marks
+// them all (markHeadNotStored).
 //
 // One failure of that path is deliberately left unmarked, because no redelivery mends it. A
 // read of GitHub the App refused is answered by the reconcile's own next pass, and handing
@@ -1762,21 +1764,33 @@ func mergeLearnedOnBranch(answers HeadAnswers, repoFull, branch, sha string) boo
 // an envelope keyed by an old name carries a `head_repo` GitHub spells under the new one, and
 // comparing those two would make every such pull request a fork's (headInOwnRepository).
 //
-// The split, the attribution and the write can fail here, and each failure is marked, or left
-// bare, by what a redelivery of the envelope would do with it (markHeadNotStored,
-// ErrHeadNotStored). The attribution is a read of Postgres before any row is written, so its
-// failure loses the head row exactly as a refused insert does and is marked; the attribution's
-// own exception, a rate limit, is not. The split this function makes for itself is the one
-// failure it returns bare without asking markHeadNotStored at all: a name that is not
-// `owner/repo` is malformed in the envelope, so the next delivery of the same envelope carries
-// the same name and would fail on it again. The canonical name is no read at all
-// (refs.Renames.Canonical), so it cannot fail.
+// An `edited` envelope of a merged pull request also sets its delivery row's attribution inputs
+// unread (ForgetAttributionInputs), so the backfill reads them from GitHub again: the edit moves
+// the head row, and the delivery row, whose inputs were read once at the merge, would otherwise
+// stay credited by the text as it was. It is keyed by the name the envelope carries, as the merge
+// path writes the delivery row (handlePullRequestEnvelope), and it runs before the head write, so
+// its failure is one more on the way to that write.
+//
+// The split, the forget, the attribution and the write can fail here, and each failure is
+// marked, or left bare, by what a redelivery of the envelope would do with it
+// (markHeadNotStored, ErrHeadNotStored). The forget and the attribution are a write and a read of
+// Postgres before the head row is written, so their failures lose the head row exactly as a
+// refused insert does and are marked; the attribution's own exception, a rate limit, is not. The
+// split this function makes for itself is the one failure it returns bare without asking
+// markHeadNotStored at all: a name that is not `owner/repo` is malformed in the envelope, so the
+// next delivery of the same envelope carries the same name and would fail on it again. The
+// canonical name is no read at all (refs.Renames.Canonical), so it cannot fail.
 func (in *Intake) recordPullRequestHead(ctx context.Context, payload map[string]string, number int) ([]string, error) {
 	given := payload["repo"]
 	repoFull := in.attributor.canonical(given)
 	owner, repo, err := refs.SplitGitHubRepo(repoFull)
 	if err != nil {
 		return nil, err
+	}
+	if payload["action"] == "edited" && payload["merged"] == "true" {
+		if err := ForgetAttributionInputs(ctx, in.pool, given, number); err != nil {
+			return nil, markHeadNotStored(err)
+		}
 	}
 	// An envelope carries at most 2048 runes of the body and says so in body_truncated: a trailer
 	// or a key past the cut is not in it, and a mention before the cut would decide the issue, the
