@@ -6,6 +6,8 @@ directory, as ci_workflow_rules.directory_workflows read them once for every rul
 
 import json
 import re
+from enum import Enum
+from typing import NamedTuple
 
 from ci_filter_coverage import error, script_lines, step_label
 from ci_workflow_rules import RACE_TEST
@@ -69,40 +71,51 @@ TEST_PREFIX_VALUE_FLAGS = {
 }
 
 
-def takes_a_value(argument: str):
-    """How a word that go test reads as one of its flags that take a value holds that value:
-    "joined" for one that holds it after an =, and "next" for one whose value is the word after
-    it. None for any other word."""
+class ValueIn(Enum):
+    """Where a flag of go test that takes a value holds it."""
+    JOINED = "after an = in the flag's own word"
+    NEXT_WORD = "in the word after the flag"
+
+
+def takes_a_value(argument: str) -> ValueIn | None:
+    """How a word that go test reads as one of its flags that take a value holds that value; None
+    for any other word."""
     flag = FLAG.fullmatch(argument)
     if not flag:
         return None
     name = flag[1]
     if name not in GO_TEST_VALUE_FLAGS and not (name.startswith("test.") and name[5:] in TEST_PREFIX_VALUE_FLAGS):
         return None
-    return "joined" if flag[2] is not None else "next"
+    return ValueIn.JOINED if flag[2] is not None else ValueIn.NEXT_WORD
 
 
-def go_test_reading(arguments: list) -> list:
-    """What go test makes of each argument of a go test command, as testFlags reads them through
-    cmdflag.ParseOne (cmd/go/internal/test/testflag.go, go1.27.3): "value" for the word after a
-    flag that takes a value and holds none, whatever that word holds, a -v or -args among them;
-    "test binary" for -args or --args and each word after it; and "go test" for each other word, a
-    flag of go test or a package."""
-    roles, reading, value_next = [], "go test", False
+class Role(Enum):
+    """What go test makes of one argument of a go test command."""
+    GO_TEST = "a flag of go test or a package"
+    VALUE = "the value of the flag before it"
+    TEST_BINARY = "-args or an argument after it, which the test binary reads"
+
+
+def go_test_reading(arguments: list[str]) -> list[Role]:
+    """The Role of each argument of a go test command, as testFlags reads them through
+    cmdflag.ParseOne (cmd/go/internal/test/testflag.go, go1.27.3): VALUE for the word after a flag
+    that takes a value and holds none, whatever that word holds, a -v or -args among them;
+    TEST_BINARY for -args or --args and each word after it; and GO_TEST for each other word."""
+    roles, reading, value_next = [], Role.GO_TEST, False
     for argument in arguments:
         if value_next:
-            roles.append("value")
+            roles.append(Role.VALUE)
             value_next = False
             continue
-        if reading == "go test" and argument in TEST_BINARY_ARGUMENTS:
-            reading = "test binary"
-        elif reading == "go test":
-            value_next = takes_a_value(argument) == "next"
+        if reading is Role.GO_TEST and argument in TEST_BINARY_ARGUMENTS:
+            reading = Role.TEST_BINARY
+        elif reading is Role.GO_TEST:
+            value_next = takes_a_value(argument) is ValueIn.NEXT_WORD
         roles.append(reading)
     return roles
 
 
-def verbose_flags(arguments: list) -> list:
+def verbose_flags(arguments: list[str]) -> list[str]:
     """The arguments of a `go test` command that take the marks off its report's frame lines: a -v
     or -test.v of go test before -args, and a -test.v of the test binary after it, with one dash or
     two, bare or with any value but go's own test2json. The value of a flag that takes one is no
@@ -110,15 +123,15 @@ def verbose_flags(arguments: list) -> list:
     found = []
     for argument, role in zip(arguments, go_test_reading(arguments)):
         flag = VERBOSE.fullmatch(argument)
-        if flag and role != "value" and (flag[1] or role == "go test") and flag[2] != "test2json":
+        if flag and role is not Role.VALUE and (flag[1] or role is Role.GO_TEST) and flag[2] != "test2json":
             found.append(argument)
     return found
 
 
-def makes_a_report(arguments: list) -> bool:
+def makes_a_report(arguments: list[str]) -> bool:
     """Whether a `go test` command's arguments ask for its -json report: a -json of go test, before
     -args, bare or true, and not the value of a flag that takes one."""
-    return any(role == "go test" and JSON.fullmatch(argument)
+    return any(role is Role.GO_TEST and JSON.fullmatch(argument)
                for argument, role in zip(arguments, go_test_reading(arguments)))
 
 
@@ -132,17 +145,27 @@ ONE_WORD_EXPANSION = re.compile(r"\$(?:[A-Za-z_][A-Za-z0-9_]*|[0-9*#?$!-]|\{[^{}
 DOLLAR_EXPANDS = re.compile(r"[A-Za-z0-9_{(\[@*#?$!-]")
 
 
-def shell_tokens(line: str):
-    """The tokens of one line of bash, as (text, operator, expands, splits): a word with its quotes
-    taken off, or a run of operator characters standing together outside quotes, with the digits
-    of a descriptor that stand right before a < or > joined to it, and the "$(" that opens a
-    command substitution as an operator of its own. A word expands when bash fills in any of it: a
-    $ that DOLLAR_EXPANDS follows or a backtick, outside single quotes, the ${{ }} of a GitHub
-    expression among them, since GitHub puts its value in the text first. A $ followed by anything
-    else is a literal one. A word splits when bash or GitHub can make it more words than one, or
-    words this reader cannot see: an expansion outside double quotes, which bash splits and matches
-    to file names; a GitHub expression anywhere, whose value can close a quote; and inside double
-    quotes, every expansion but those of ONE_WORD_EXPANSION. A # that starts a word ends the line.
+class Token(NamedTuple):
+    """One token of a line of bash, as shell_tokens reads it: a word with its quotes taken off, or
+    a run of operator characters; whether bash fills in any of it; and whether bash or GitHub can
+    make it more words than one, or words this reader cannot see."""
+    text: str
+    operator: bool
+    expands: bool
+    splits: bool
+
+
+def shell_tokens(line: str) -> list[Token] | None:
+    """The Tokens of one line of bash: a word with its quotes taken off, or a run of operator
+    characters standing together outside quotes, with the digits of a descriptor that stand right
+    before a < or > joined to it, and the "$(" that opens a command substitution as an operator of
+    its own. A word expands when bash fills in any of it: a $ that DOLLAR_EXPANDS follows or a
+    backtick, outside single quotes, the ${{ }} of a GitHub expression among them, since GitHub puts
+    its value in the text first. A $ followed by anything else is a literal one. A word splits when
+    bash or GitHub can make it more words than one, or words this reader cannot see: an expansion
+    outside double quotes, which bash splits and matches to file names; a GitHub expression
+    anywhere, whose value can close a quote; and inside double quotes, every expansion but those of
+    ONE_WORD_EXPANSION. A # that starts a word ends the line.
     None for a line whose quote does not close, which no reading of it can split."""
     tokens, word, expands, splits, in_word = [], [], False, False, False
     i = 0
@@ -150,7 +173,7 @@ def shell_tokens(line: str):
     def end_word():
         nonlocal word, expands, splits, in_word
         if in_word:
-            tokens.append(("".join(word), False, expands, splits))
+            tokens.append(Token("".join(word), False, expands, splits))
         word, expands, splits, in_word = [], False, False, False
 
     while i < len(line):
@@ -167,7 +190,7 @@ def shell_tokens(line: str):
             j = i
             while j < len(line) and line[j] in OPERATOR_CHARACTERS:
                 j += 1
-            tokens.append((descriptor + line[i:j], True, False, False))
+            tokens.append(Token(descriptor + line[i:j], True, False, False))
             i = j
             continue
         elif c == "'":
@@ -211,7 +234,7 @@ def shell_tokens(line: str):
             # A command substitution, or arithmetic: the opener is an operator of its own, so the
             # check names it as bash reads it.
             end_word()
-            tokens.append(("$(", True, True, True))
+            tokens.append(Token("$(", True, True, True))
             i += 2
             continue
         else:
@@ -224,88 +247,168 @@ def shell_tokens(line: str):
     return tokens
 
 
-def go_test_commands(script: str) -> list:
-    """Each `go test` command of a run: script, as (its line, its arguments up to the end of the
-    command, what this check could not read, the xargs that runs it), with a line a backslash
-    continues read as one line and comments aside. go may be written as a path, with a -C before
-    test in any of CHDIR's spellings, and a word bash fills in where go or test stands, as "$GO"
-    test, counts as a go test command too. The command ends at a pipe, a list operator or the ")"
-    that closes it; a redirection and its target are no arguments of it. What it could not read is
-    None for a command whose every argument it read, or that holds a word bash fills in only as the
-    value of a flag that takes one (go_test_reading's "value", or the value an = joins to such a
-    flag); the first word or operator it could not read past, for one whose go or test is a word
-    bash fills in, whose -C directory splits, or that holds a word that splits (a $ or a backtick
-    outside double quotes, a GitHub expression, in any quotes or none, or in the target of a
-    redirection), a word that expands anywhere else, or an operator that opens a subshell or a
-    substitution, since any of them can carry a -v past this check; and "" for a line that holds
-    `go test` (RACE_TEST's spelling of one, -race or not) and that shell_tokens cannot split. The
-    xargs that runs it is the word, named xargs, of the simple command that holds the go, before
-    it, or None: xargs puts words of its input after the command's own, whatever they are, a -v
-    among them, and no reading of the line sees them."""
+class Reason(Enum):
+    """Why rule 26 refuses a go test command without reading its flags."""
+    UNSPLIT = "its line is one shell_tokens cannot split into words"
+    XARGS = "xargs runs it"
+    UNREAD = "it holds a word or an operator this check cannot read past"
+
+
+class Refusal(NamedTuple):
+    """A refusal of a go test command, and the word it names ("" for an UNSPLIT line)."""
+    reason: Reason
+    word: str
+
+
+class GoTest(NamedTuple):
+    """One go test command of a run: script: its line, its arguments up to the end of the command,
+    and the Refusal of it, or None for a command whose every flag this check read."""
+    line: str
+    arguments: list[str]
+    refusal: Refusal | None
+
+
+class Head(NamedTuple):
+    """The head of a go test command, its go, -C and test, as go_test_head reads it: the first word
+    of it this check cannot read, or None, and the index of the token after test."""
+    unread: str | None
+    end: int
+
+
+def go_test_head(tokens: list[Token], i: int) -> Head | None:
+    """The Head of the go test command whose go is tokens[i], or None where tokens[i] starts no go
+    test command. go may be written as a path, with a -C before test in any of CHDIR's spellings,
+    and a word bash fills in where go or test stands, as "$GO" test, counts as a go test command
+    too. What it could not read is the first of: a word bash fills in where go stands, which runs a
+    program this check cannot name; the directory of go's -C, which main's handleChdirFlag takes
+    off the command line, where it splits; and a word bash fills in where test stands, which can be
+    test."""
+    go = tokens[i]
+    unread, j = (go.text if go.expands else None), i + 1
+    chdir = CHDIR.fullmatch(tokens[j].text) if j < len(tokens) and not tokens[j].operator else None
+    if chdir:
+        if chdir[1]:
+            directory, j = tokens[j], j + 1
+        else:
+            directory, j = (tokens[j + 1] if j + 1 < len(tokens) else None), j + 2
+        if directory is None or directory.operator:
+            return None
+        if directory.splits and unread is None:
+            unread = directory.text
+    if j >= len(tokens) or tokens[j].operator:
+        return None
+    subcommand = tokens[j]
+    if subcommand.expands and not go.expands:
+        unread = subcommand.text if unread is None else unread
+    elif subcommand.text != "test" or subcommand.expands:
+        return None
+    return Head(unread, j + 1)
+
+
+class Arguments(NamedTuple):
+    """The arguments of a go test command as read_arguments reads them: each word, the first word
+    or operator it could not read past, or None, and the index of the token that ends the
+    command."""
+    words: list[str]
+    unread: str | None
+    end: int
+
+
+def read_arguments(tokens: list[Token], j: int) -> Arguments:
+    """The Arguments of a go test command from tokens[j] to the end of the command: a pipe, a list
+    operator or the ")" that closes it. A redirection and its target are no arguments of it. It
+    stops at a word that splits (a $ or a backtick outside double quotes, a GitHub expression, in
+    any quotes or none, or in the target of a redirection), a word that expands anywhere but as the
+    value of a flag that takes one (go_test_reading's VALUE, or the value an = joins to such a
+    flag), and an operator that opens a subshell or a substitution, since any of them can carry a
+    -v past this check."""
+    words, unread = [], None
+    while j < len(tokens):
+        token = tokens[j]
+        if token.operator and (token.text in COMMAND_ENDS or token.text.startswith(")")):
+            break
+        j += 1
+        if token.operator and REDIRECTION.fullmatch(token.text):
+            # bash reads the target as one word, but a GitHub expression in it can end the word,
+            # and the value after it reads as words of the command.
+            target, j = (tokens[j] if j < len(tokens) else None), j + 1
+            if target is not None and "${{" in target.text:
+                unread = target.text
+                break
+            continue
+        if token.operator or token.splits:
+            unread = token.text
+            break
+        words.append(token)
+    arguments = [word.text for word in words]
+    for word, role in zip(words, go_test_reading(arguments)):
+        if word.expands and role is not Role.VALUE and not (
+                role is Role.GO_TEST and takes_a_value(word.text) is ValueIn.JOINED):
+            unread = word.text
+            break
+    return Arguments(arguments, unread, j)
+
+
+def go_test_commands(script: str) -> list[GoTest]:
+    """Each `go test` command of a run: script, as a GoTest, with a line a backslash continues read
+    as one line and comments aside: one go_test_head reads at a go, and read_arguments to the end of
+    the command. Its refusal is XARGS for one that xargs runs, naming that xargs: the word, named
+    xargs, of the simple command that holds the go, before it, which puts words of its input after
+    the command's own, whatever they are, a -v among them, and no reading of the line sees them;
+    else UNREAD for one whose head or arguments hold what this check could not read past, naming
+    it; and UNSPLIT for a line that holds `go test` (RACE_TEST's spelling of one, -race or not) and
+    that shell_tokens cannot split."""
     commands = []
     for line in script_lines(script.replace("\\\n", " ")):
         tokens = shell_tokens(line)
         if tokens is None:
             if RACE_TEST.search(line):
-                commands.append((line, [], "", None))
+                commands.append(GoTest(line, [], Refusal(Reason.UNSPLIT, "")))
             continue
         # A token that a go test command read is no start of another: the -C directory of
         # `go -C "$dir" test`, as a word bash fills in before test, would otherwise count again.
         read_to = 0
-        for i, (text, operator, expands, splits) in enumerate(tokens):
-            if i < read_to or operator or not expands and text.rsplit("/", 1)[-1] != "go":
+        for i, token in enumerate(tokens):
+            if i < read_to or token.operator or not token.expands and token.text.rsplit("/", 1)[-1] != "go":
                 continue
-            # What it could not read before the arguments, the first of: a word bash fills in where
-            # go stands, as "$GO", which runs a program this check cannot name; the directory of
-            # go's -C, which main's handleChdirFlag takes off the command line, where it splits; and
-            # a word bash fills in where test stands, which can be test.
-            head, j = (text if expands else None), i + 1
-            chdir = CHDIR.fullmatch(tokens[j][0]) if j < len(tokens) and not tokens[j][1] else None
-            if chdir:
-                directory, j = (tokens[j], j + 1) if chdir[1] else ((tokens[j + 1:j + 2] or [None])[0], j + 2)
-                if directory is None or directory[1]:
-                    continue
-                if directory[3] and head is None:
-                    head = directory[0]
-            if j >= len(tokens) or tokens[j][1]:
+            head = go_test_head(tokens, i)
+            if head is None:
                 continue
-            subcommand, j = tokens[j], j + 1
-            if subcommand[2] and not expands:
-                head = subcommand[0] if head is None else head
-            elif subcommand[0] != "test" or subcommand[2]:
-                continue
-            words, unread = [], None
-            while j < len(tokens):
-                text, operator, expands, splits = tokens[j]
-                if operator and (text in COMMAND_ENDS or text.startswith(")")):
-                    break
-                j += 1
-                if operator and REDIRECTION.fullmatch(text):
-                    # bash reads the target as one word, but a GitHub expression in it can end the
-                    # word, and the value after it reads as words of the command.
-                    target, j = (tokens[j:j + 1] or [None])[0], j + 1
-                    if target and "${{" in target[0]:
-                        unread = target[0]
-                        break
-                    continue
-                if operator or splits:
-                    unread = text
-                    break
-                words.append((text, expands))
-            read_to = j
-            arguments = [text for text, _ in words]
-            for (text, expands), role in zip(words, go_test_reading(arguments)):
-                if expands and role != "value" and not (role == "go test" and takes_a_value(text) == "joined"):
-                    unread = text
-                    break
+            read = read_arguments(tokens, head.end)
+            read_to = read.end
             # The simple command that holds the go starts after the last operator before it that
             # ends a command or opens or closes a subshell or a substitution.
-            start = max((k + 1 for k, (t, operator, _, _) in enumerate(tokens[:i])
-                         if operator and (t in COMMAND_ENDS or "(" in t or ")" in t)), default=0)
-            xargs = next((t for t, operator, expands, _ in tokens[start:i]
-                          if not operator and not expands and t.rsplit("/", 1)[-1] == "xargs"), None)
-            commands.append((line, arguments, head if head is not None else unread, xargs))
+            start = max((k + 1 for k, before in enumerate(tokens[:i])
+                         if before.operator and (before.text in COMMAND_ENDS or "(" in before.text
+                                                 or ")" in before.text)), default=0)
+            xargs = next((before.text for before in tokens[start:i]
+                          if not before.operator and not before.expands
+                          and before.text.rsplit("/", 1)[-1] == "xargs"), None)
+            unread = head.unread if head.unread is not None else read.unread
+            refusal = (Refusal(Reason.XARGS, xargs) if xargs is not None
+                       else Refusal(Reason.UNREAD, unread) if unread is not None else None)
+            commands.append(GoTest(line, read.words, refusal))
     return commands
+
+
+def refusal_words(refusal: Refusal) -> str:
+    """What a refusal of a go test command says after the command's line: why this check cannot
+    read its flags, and what to write instead."""
+    match refusal.reason:
+        case Reason.UNSPLIT:
+            return (f"which this check cannot split into words, so it cannot read whether its go test "
+                    f"passes -v: the job runs {RESULTS_ACTION}, which reads the job's go test -json report")
+        case Reason.XARGS:
+            return (f"whose go test {json.dumps(refusal.word)} runs: xargs puts words of its input after the "
+                    f"command's own, which this check cannot read and which can be a -v, and the job runs "
+                    f"{RESULTS_ACTION}, which reads the job's go test -json report. Write each flag of the go "
+                    f"test command as a word of the line")
+        case Reason.UNREAD:
+            return (f"whose go test holds {json.dumps(refusal.word)}, which this check cannot read past: a word "
+                    f"that bash or GitHub expands, a subshell or a substitution can carry a -v, and the job "
+                    f"runs {RESULTS_ACTION}, which reads the job's go test -json report. Write each flag of "
+                    f"the go test command as a word of the line, and a value bash fills in inside double "
+                    f"quotes after the flag that takes it, as -run \"$pattern\"")
 
 
 def check_report_steps(workflows: dict, problems: list) -> list:
@@ -333,35 +436,15 @@ def check_report_steps(workflows: dict, problems: list) -> list:
             jobs += 1
             reports = False
             for step in steps:
-                for line, arguments, unread, xargs in go_test_commands(str(step.get("run", ""))):
+                for test in go_test_commands(str(step.get("run", ""))):
                     commands += 1
-                    where = f"{path} job {job_id} step \"{step_label(step)}\" runs `{line}`"
-                    if unread == "":
+                    where = f"{path} job {job_id} step \"{step_label(step)}\" runs `{test.line}`"
+                    if test.refusal is not None:
                         reports = True
-                        problems.append(error(path, f"{where}, which this check cannot split into words, so it "
-                                                    f"cannot read whether its go test passes -v: the job runs "
-                                                    f"{RESULTS_ACTION}, which reads the job's go test -json report"))
+                        problems.append(error(path, f"{where}, {refusal_words(test.refusal)}"))
                         continue
-                    if xargs is not None:
-                        reports = True
-                        problems.append(error(path, f"{where}, whose go test {json.dumps(xargs)} runs: xargs puts "
-                                                    f"words of its input after the command's own, which this check "
-                                                    f"cannot read and which can be a -v, and the job runs "
-                                                    f"{RESULTS_ACTION}, which reads the job's go test -json report. "
-                                                    f"Write each flag of the go test command as a word of the line"))
-                        continue
-                    reports = reports or makes_a_report(arguments)
-                    if unread is not None:
-                        reports = True
-                        problems.append(error(path, f"{where}, whose go test holds {json.dumps(unread)}, which this check "
-                                                    f"cannot read past: a word that bash or GitHub expands, a "
-                                                    f"subshell or a substitution can carry a -v, and the job runs "
-                                                    f"{RESULTS_ACTION}, which reads the job's go test -json "
-                                                    f"report. Write each flag of the go test command as a word of "
-                                                    f"the line, and a value bash fills in inside double quotes "
-                                                    f"after the flag that takes it, as -run \"$pattern\""))
-                        continue
-                    verbose = verbose_flags(arguments)
+                    reports = reports or makes_a_report(test.arguments)
+                    verbose = verbose_flags(test.arguments)
                     if verbose:
                         problems.append(error(path, f"{where}, which passes {', '.join(f'`{a}`' for a in verbose)}: the "
                                                     f"job runs {RESULTS_ACTION}, which reads the job's go test -json "
