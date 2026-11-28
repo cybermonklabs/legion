@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -15,17 +14,20 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
 // notDeployedRig is a listener's /v1 routes over a stream a hub move's quiesce can narrow, with
 // a sender limit of one message a minute and a burst of one (senderLimitRig), and a core
 // subscriber of every notification topic on a connection of its own: it is handed a core publish
-// of any notification topic, and the request of a JetStream publish of one too, so its silence is
-// what tells a send that went nowhere from one that went out over core NATS. The listener's client
-// reads the deployed subjects every 100 ms, so each wait for its read ends within a second.
+// of any notification topic, and the request of a JetStream publish of one too, so what it is
+// handed tells a send that went nowhere from one that went out over core NATS. The listener's
+// client reads the deployed subjects every 100 ms, and the rig waits for each such read it needs
+// through the shared wait (awaitDeployedCapture).
 type notDeployedRig struct {
 	*senderLimitRig
 	js       natsgo.JetStreamContext
@@ -56,7 +58,7 @@ func newNotDeployedRig(t *testing.T) *notDeployedRig {
 func (rig *notDeployedRig) narrow(t *testing.T, topic string) natsgo.StreamConfig {
 	t.Helper()
 	original := bustest.NarrowStream(t, rig.js, nil)
-	bustest.AwaitDeployedCapture(t, rig.harness.client, topic, false, 15*time.Second)
+	awaitDeployedCapture(t, rig.harness.client, topic, false)
 	return original
 }
 
@@ -64,7 +66,19 @@ func (rig *notDeployedRig) narrow(t *testing.T, topic string) natsgo.StreamConfi
 func (rig *notDeployedRig) restore(t *testing.T, original natsgo.StreamConfig, topic string) {
 	t.Helper()
 	bustest.RestoreStream(t, rig.js, original)
-	bustest.AwaitDeployedCapture(t, rig.harness.client, topic, true, 15*time.Second)
+	awaitDeployedCapture(t, rig.harness.client, topic, true)
+}
+
+// awaitDeployedCapture waits until client's last read of the deployed stream's subjects answers
+// captures for topic (bus.Client.DeployedStreamCaptures). It is the control that what a test does
+// next is judged on the list it just deployed: a client that still holds the list before a
+// narrowing publishes through JetStream, and a test of the refusal after a narrowing proves nothing
+// until the client has read it. The client reads the subjects every 100 ms (newNotDeployedRig).
+func awaitDeployedCapture(t *testing.T, client *bus.Client, topic string, captures bool) {
+	t.Helper()
+	testwait.Eventually(t, fmt.Sprintf("the listener's client to read a deployed list where %s is captured=%t", topic, captures), func() bool {
+		return client.DeployedStreamCaptures(topic) == captures
+	})
 }
 
 // narrowKeptLane narrows the stream as the quiesce does, but only the subjects that capture role's
@@ -76,7 +90,7 @@ func (rig *notDeployedRig) narrowKeptLane(t *testing.T, role string) (string, na
 	t.Helper()
 	kept := bus.KeptRoleSubject(role)
 	original := bustest.NarrowStream(t, rig.js, func(subject string) bool { return !bus.SubjectContains(subject, kept) })
-	bustest.AwaitDeployedCapture(t, rig.harness.client, kept, false, 15*time.Second)
+	awaitDeployedCapture(t, rig.harness.client, kept, false)
 	if !rig.harness.client.DeployedStreamCaptures(bus.LegionWakeTopic) {
 		t.Fatalf("the narrowed stream does not capture %s, so a wake the refused send raised would be refused too and the checks below could not see it", bus.LegionWakeTopic)
 	}
@@ -121,17 +135,30 @@ func (rig *notDeployedRig) lastSeq(t *testing.T) uint64 {
 	return info.State.LastSeq
 }
 
-// requireNothingSent fails unless, after a flush and 500 ms more, the core subscriber holds no
-// message and the stream's last sequence is still baseline.
+// requireNothingSent fails unless the core subscriber is handed nothing before a marker, and the
+// stream's last sequence is still baseline. The marker is a core publish of a notification topic
+// no stream captures, made over the listener's own connection once the rig's wake reporter holds
+// no report in flight (awaitNoWakeInFlight): every send the routes make goes out on that
+// connection, the wake reports the reporter publishes off the route's path among them, and the
+// server hands the subscriber one connection's messages in the order that connection sent them, so
+// a refused message that went out reaches the subscriber before the marker. The marker itself
+// stores nothing, so a last sequence past baseline is the refused message's.
 func (rig *notDeployedRig) requireNothingSent(t *testing.T, baseline uint64) {
 	t.Helper()
-	if err := rig.conn.Flush(); err != nil {
-		t.Fatalf("flush the subscriber: %v", err)
+	awaitNoWakeInFlight(t, rig.deps.wakes)
+	marker := bus.NotificationTopicPrefix + "not-deployed-marker." + id.New()
+	if bus.StreamCaptures(marker) || rig.harness.client.DeployedStreamCaptures(marker) {
+		t.Fatalf("a stream captures the marker %s, so its publish would move the stream's last sequence", marker)
 	}
-	if msg, err := rig.received.NextMsg(500 * time.Millisecond); err == nil {
-		t.Fatalf("the subscriber was handed %s (reply %q); a refused message sends nothing", msg.Subject, msg.Reply)
-	} else if !errors.Is(err, natsgo.ErrTimeout) {
-		t.Fatalf("read the subscriber: %v", err)
+	if err := rig.harness.client.Connection().Publish(marker, nil); err != nil {
+		t.Fatalf("publish the marker %s over the listener's connection: %v", marker, err)
+	}
+	msg, err := rig.received.NextMsgWithContext(testwait.Context(t))
+	if err != nil {
+		t.Fatalf("read the subscriber up to the marker %s: %v", marker, err)
+	}
+	if msg.Subject != marker {
+		t.Fatalf("the subscriber was handed %s (reply %q) before the marker; a refused message sends nothing", msg.Subject, msg.Reply)
 	}
 	if after := rig.lastSeq(t); after != baseline {
 		t.Fatalf("the stream's last sequence moved from %d to %d; a refused message stores nothing", baseline, after)
@@ -181,8 +208,7 @@ func requireNotDeployedAnswer(t *testing.T, what string, a limitedAnswer, topic 
 // listener has read that. Before the refusal the send went out over core NATS and was answered
 // 200: the six sends of a hub move that their recipients never received.
 func TestASendWhileTheDeployedStreamLacksTheAgentSubjectAnswers503AndStoresNothing(t *testing.T) {
-	// Not parallel: it holds a 500 ms quiet window in which the refused send must reach no core
-	// subscriber (requireNothingSent).
+	t.Parallel()
 	const (
 		target = "ses_not_deployed_target"
 		sender = "ses_not_deployed_sender"
@@ -219,8 +245,7 @@ func TestASendWhileTheDeployedStreamLacksTheAgentSubjectAnswers503AndStoresNothi
 // would be stored and handed to the rig's wake subscriber: the wake the send after the restore
 // raises is the control that the subscriber sees one.
 func TestASendToAStoppedSessionWhileTheDeployedStreamLacksItsSubjectCostsNothing(t *testing.T) {
-	// Not parallel: it holds a 500 ms quiet window in which the refused send must raise no wake
-	// report, which the route publishes off its path (requireNoWake).
+	t.Parallel()
 	const (
 		target = "ses_not_deployed_stopped"
 		sender = "ses_not_deployed_stopped_sender"
@@ -229,20 +254,21 @@ func TestASendToAStoppedSessionWhileTheDeployedStreamLacksItsSubjectCostsNothing
 	rig := newNotDeployedRig(t)
 	rig.recorded(t, target, nil)
 	original := bustest.NarrowStream(t, rig.js, func(subject string) bool { return bus.SubjectContains(subject, bus.LegionWakeTopic) })
-	bustest.AwaitDeployedCapture(t, rig.harness.client, agent, false, 15*time.Second)
+	awaitDeployedCapture(t, rig.harness.client, agent, false)
 	if !rig.harness.client.DeployedStreamCaptures(bus.LegionWakeTopic) {
 		t.Fatalf("the narrowed stream does not capture %s, so a wake would be refused and the check below could not see one", bus.LegionWakeTopic)
 	}
 
 	requireNotDeployedAnswer(t, "a send to a stopped session while the stream lacks its agent subject", rig.sendFrom(t, sender, target, nil), agent)
-	requireNoWake(t, rig.wakes, wakeKindAgent, target)
+	requireNoWakeBeforeMarker(t, rig.deps.wakes, rig.wakes, wakeKindAgent, target)
 
 	rig.restore(t, original, agent)
 	rig.sendFrom(t, sender, target, nil).requireStatus(t, "the same send after the restore", http.StatusOK)
 	rig.requireStoredOnce(t, agent)
-	deadline := time.Now().Add(10 * time.Second)
+	// The control: the wake the send after the restore raises reaches the wake subscriber.
+	ctx := testwait.Context(t)
 	for {
-		msg, err := rig.wakes.NextMsg(time.Until(deadline))
+		msg, err := rig.wakes.NextMsgWithContext(ctx)
 		if err != nil {
 			t.Fatalf("no agent wake report named %s after the send the stream stored (%v): the wake subscriber sees nothing, so its silence above proves nothing", target, err)
 		}
@@ -275,8 +301,7 @@ func TestASendToAStoppedSessionWhileTheDeployedStreamLacksItsSubjectCostsNothing
 // did not answer and the stream may hold the message (maybe_stored), recorded bus_unavailable,
 // which cost its sender one.
 func TestASendToAStoppedLegionAgentWhileTheDeployedStreamLacksTheHandoffSubjectAnswers503AndStoresNothing(t *testing.T) {
-	// Not parallel: it holds a 500 ms quiet window in which the refused hand-off must reach no core
-	// subscriber (requireNothingSent).
+	t.Parallel()
 	const (
 		agent  = "ses_not_deployed_handoff"
 		sender = "ses_not_deployed_handoff_sender"
@@ -286,7 +311,7 @@ func TestASendToAStoppedLegionAgentWhileTheDeployedStreamLacksTheHandoffSubjectA
 	rig := newNotDeployedRig(t)
 	withLegionAgent(t, rig.deps, legionAgentEntry(agent, "INFRA-204", "implementer"))
 	original := bustest.NarrowStream(t, rig.js, func(subject string) bool { return !bus.SubjectContains(subject, handoff) })
-	bustest.AwaitDeployedCapture(t, rig.harness.client, handoff, false, 15*time.Second)
+	awaitDeployedCapture(t, rig.harness.client, handoff, false)
 	if own := contracts.LegacyAgentSubject(agent); !rig.harness.client.DeployedStreamCaptures(own) {
 		t.Fatalf("the narrowed stream does not capture %s, so the refusal below could be the send's own subject's and not the hand-off's", own)
 	}
@@ -342,8 +367,7 @@ func TestASendToAStoppedLegionAgentWhileTheDeployedStreamLacksTheHandoffSubjectA
 // the 404 unclaimed that says nothing was kept, recorded role_unclaimed, and the wake cost its
 // sender one.
 func TestARoleSendKeptWhileTheDeployedStreamLacksTheKeptLaneAnswers503AndStoresNothing(t *testing.T) {
-	// Not parallel: it holds a 500 ms quiet window in which the refused send must reach no core
-	// subscriber (requireNothingSent).
+	t.Parallel()
 	const (
 		sender = "ses_not_deployed_kept_sender"
 		role   = "not-deployed-kept"
@@ -395,8 +419,7 @@ func markedSendFrom(t *testing.T, rig *senderLimitRig, sender, target, role stri
 // above did, and the send was answered the 503 that says the bus did not answer and the stream may
 // hold the message, recorded bus_unavailable, which cost its sender one.
 func TestARoleMarkedSendKeptWhileTheDeployedStreamLacksTheKeptLaneAnswers503AndStoresNothing(t *testing.T) {
-	// Not parallel: it holds a 500 ms quiet window in which the refused send must reach no core
-	// subscriber (requireNothingSent).
+	t.Parallel()
 	const (
 		sender = "ses_not_deployed_marked_sender"
 		target = "ses_not_deployed_marked_target"
@@ -484,8 +507,7 @@ func TestAKeepTheBusRefusesAfterTheWakeAnswers503AndCostsNothing(t *testing.T) {
 // team topic is one this build stores. Nothing goes out, and the refused publish costs its sender
 // nothing. A topic no stream captures, which this build does not store either, keeps its 400.
 func TestAPublishWhileTheDeployedStreamLacksATeamTopicAnswers503AndStoresNothing(t *testing.T) {
-	// Not parallel: it holds a 500 ms quiet window in which the refused publish must reach no core
-	// subscriber (requireNothingSent).
+	t.Parallel()
 	const (
 		topic  = "notifications.team.t"
 		adhoc  = "notifications.lxspec.probe"
