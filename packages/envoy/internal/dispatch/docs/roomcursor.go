@@ -40,6 +40,12 @@ type roomInstance struct {
 	// ends the token takes them back (residentLoad). Set once, where the instance is kept
 	// (keepInstance).
 	resident *residentLoad
+	// retired is the clients the room's history lists as retired by the rebuild that seeded it,
+	// each at the clock it had reached (retiredClientsOf), nil for a history no rebuild seeded.
+	// Set once, where the instance is kept (keepInstance): only a rebuild writes the list, and a
+	// rebuild runs only while no room of the document is open (holdRoomForRebuild). A browser
+	// update carrying any of their structs is refused (refuseRetiredClients).
+	retired map[crdt.ClientID]uint64
 
 	// issueCloseStarted is taken by the first refusal of this instance's updates the gate made
 	// because the document's issue is closed - the room's own append of one, an append of a
@@ -200,8 +206,9 @@ func (s *Service) tookResidentVersion(room string, version persistence.Version) 
 // load read, and every version this process appended while it ran (roomLoad). The load's record
 // goes with the document from here, as the listing does: until then took still reaches this
 // instance through it, which is what ygo's loading window needs it for. counted is the token of
-// the load the instance stands for, which its updates' bytes count against (classifyDrained); it
-// is set before the instance is listed, so every reader of a listed instance reads it too.
+// the load the instance stands for, which its updates' bytes count against (classifyDrained), and
+// the retired clients live's history lists (retiredClientsOf) go beside it; both are set before
+// the instance is listed, so every reader of a listed instance reads them too.
 //
 // It also schedules one catch-up of the instance (roomCatchUps.schedule), which waits for ygo to
 // publish it once this load hook returns (roomCatchUps.takeLoading): a load reads the store with
@@ -217,7 +224,7 @@ func (s *Service) keepInstance(room string, live *crdt.Doc, counted *residentLoa
 	}
 	load := value.(*roomLoad)
 	instance := load.start()
-	instance.resident = counted
+	instance.resident, instance.retired = counted, retiredClientsOf(live)
 	listResident(&s.instances, live, instance)
 	// The cleanup holds the service weakly because runtime.AddCleanup keeps a cleanup's closure
 	// alive for as long as the object it is attached to, and the service reaches every resident

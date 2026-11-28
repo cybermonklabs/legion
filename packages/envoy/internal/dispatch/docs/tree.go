@@ -16,6 +16,12 @@ import (
 const fragmentName = "prosemirror"
 const marksMapName = "marks"
 
+// retiredMapName is the root under which a rebuilt history lists the clients of the history it
+// replaced, each with the clock it had reached, so a browser still holding that history cannot
+// hand it back (rebuiltSeed, refuseRetiredClients). Only a rebuild writes it, and no rendering
+// reads it.
+const retiredMapName = "retired"
+
 // outsideSchemaRepair ends every refusal of a tree a document holds outside the Proof schema: what
 // its one repair, a replacement from markdown, discards, and that a person decides it.
 const outsideSchemaRepair = "A replacement from markdown discards every part of the document's current content that the markdown leaves out. A person decides whether to replace the document"

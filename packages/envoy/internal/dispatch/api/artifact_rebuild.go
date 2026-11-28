@@ -23,6 +23,16 @@ type rebuildArtifactInput struct {
 // changed document without them. A closed issue's document is rebuilt with the close's ask states
 // written into its seed (docs.Service.RebuildDocument), so a block whose ask the close withdrew
 // reads resolved once the rebuild commits, not open as the latest version saved it.
+//
+// One rebuild needs no person: an upload of a whole document whose live state would pass the
+// decode cap rebuilds the document's history from the upload itself, under any credential that may
+// upload (docs.Service.ReplaceText, rebuildUpload). Without it, a document rewritten many times
+// refuses its next version because of the items its earlier versions deleted, whatever its size.
+// That rebuild deletes no word the upload keeps, keeps every saved version, block id, anchor and
+// margin record, and runs only while no browser has the document open. Sami answered the question
+// whether it needs a person on 2026-11-28
+// (dispatch://INFRA-6206/ask/375ce823-6ccd-473e-b23c-9aa842486c26): "If there's a bug here, that's
+// just a straightforward bug fix. You can just make it."
 func (s *server) rebuildArtifact(w http.ResponseWriter, r *http.Request) {
 	actor, ok := s.actingPerson(w, r)
 	if !ok {

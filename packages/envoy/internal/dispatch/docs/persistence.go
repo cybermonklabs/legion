@@ -1070,7 +1070,9 @@ var _ persistence.VersionedPersistence = (*PgVersioned)(nil)
 // 131,000 items. Repeated versions can take a live state to it, so every joined write (applyLive
 // and applyMargin, through recordLiveOperation) decodes its state before appending once its clocks
 // pass this cap (refuseUndecodable, growth.go) - not settlement's own repairs, which write outside
-// both and never reach it (growth.go's own doc comment names the three).
+// both and never reach it (growth.go's own doc comment names the three). An upload's state past
+// the cap, which only the items its versions deleted take there, rebuilds the document's history
+// from the upload instead (rebuildUpload).
 //
 // It is also the pending queue every decode of document bytes takes, whether the service builds
 // the decoder (newDocumentCopy, and newCappedDocumentCopy at the cap of the instance the decode

@@ -97,6 +97,10 @@ type liveOperation struct {
 	// panicked is whether the operation's change panicked (change), which abandon releases the
 	// fork for whatever updates holds.
 	panicked bool
+	// upload is whether the operation replaces the whole document (ReplaceText, through
+	// applyLiveWritten): the one write whose live state, refused at the decode cap, is stored as a
+	// fresh history instead (rebuildUpload).
+	upload bool
 }
 
 // openLiveOperation opens an operation on artifactID's document inside the transaction the
@@ -173,34 +177,44 @@ func (op *liveOperation) change(mutate func() error) (*marginWatch, error) {
 // write's read point holds ahead of its own (Ledger.flushThrough), appends the update, refuses a
 // write whose room failed before that append, keeps the rendering on the transaction's write for a
 // version it writes later, and refreshes the document's anchors against the tree in the same
-// transaction (writeVersionTx). Only once all of that is done is op recorded, so a refusal anywhere
-// in it leaves abandon to drop the fork and the rendering. rendering and marginRoom are recorded
-// beside the update, index for index (liveWrite.renderings, liveWrite.marginRooms), so none of the
-// three can fall out of step with the others: rendering is what the room's update observer may take
-// in place of rendering the room after the update (publishedRendering), the zero value for a fork
-// read cold; marginRoom is the room a margin write's fork was warm-built from, which its publish
-// tags the update against, and the zero pointer for every other write.
+// transaction (writeVersionTx). An upload (liveOperation.upload) whose live state
+// refuseUndecodable refuses is stored as a fresh history in place of the append, unless a room of
+// the document is open (rebuildUpload). Only once all of that is done is op recorded, so a refusal
+// anywhere in it leaves abandon to drop the fork and the rendering. rendering and marginRoom are
+// recorded beside the update, index for index (liveWrite.renderings, liveWrite.marginRooms), so
+// none of the three can fall out of step with the others: rendering is what the room's update
+// observer may take in place of rendering the room after the update (publishedRendering), the
+// zero value for a fork read cold; marginRoom is the room a margin write's fork was warm-built
+// from, which its publish tags the update against, and the zero pointer for every other write.
 func (s *Service) recordLiveOperation(ctx context.Context, op *liveOperation, actor model.Actor, rendered renderedTree, contentChanged bool, rendering publishedRendering, marginRoom weak.Pointer[crdt.Doc]) error {
 	// Every write is refused when the live state it leaves could not be decoded, the one check
 	// that decodes a whole second copy of the document. The caller has let go of whatever tree it
 	// held from before the change, so the decode runs beside the fork and the tree the change left,
 	// not a third tree (LEGION-504).
-	if err := refuseUndecodable(op.fork); err != nil {
-		return err
-	}
-	update, err := mergeUpdates(op.updates)
-	if err != nil {
-		return err
-	}
-	// The room's updates the fork holds and the store does not go first, in the room's order, so
-	// this update follows in the store the state it was made on (Ledger.flushThrough). A second
-	// operation of the transaction stores nothing more: the read point never moves.
-	if err := ledgerFrom(ctx).flushThrough(ctx, op.tx, op.write.artifactID, op.write.point); err != nil {
-		return fmt.Errorf("store the room's updates ahead of a live document write: %w", err)
-	}
-	version, err := s.persistence.AppendUpdateTx(ctx, op.tx, op.write.artifactID, update, contentChanged)
-	if err != nil {
-		return fmt.Errorf("append transactional live document update: %w", err)
+	var update []byte
+	var version persistence.Version
+	if refusal := refuseUndecodable(op.fork); refusal != nil {
+		if !op.upload {
+			return refusal
+		}
+		var err error
+		if update, version, err = s.rebuildUpload(ctx, op, rendered.tree); err != nil {
+			return err
+		}
+	} else {
+		var err error
+		if update, err = mergeUpdates(op.updates); err != nil {
+			return err
+		}
+		// The room's updates the fork holds and the store does not go first, in the room's order,
+		// so this update follows in the store the state it was made on (Ledger.flushThrough). A
+		// second operation of the transaction stores nothing more: the read point never moves.
+		if err := ledgerFrom(ctx).flushThrough(ctx, op.tx, op.write.artifactID, op.write.point); err != nil {
+			return fmt.Errorf("store the room's updates ahead of a live document write: %w", err)
+		}
+		if version, err = s.persistence.AppendUpdateTx(ctx, op.tx, op.write.artifactID, update, contentChanged); err != nil {
+			return fmt.Errorf("append transactional live document update: %w", err)
+		}
 	}
 	if len(op.write.versions) == 0 {
 		s.hooks.parkLiveWrite(op.write.artifactID, PauseAfterFirstAppend)
@@ -295,13 +309,15 @@ func (s *Service) applyLive(ctx context.Context, artifactID string, actor model.
 // observer the rendering it leaves with the layout of the same render (publishedRendering), so
 // such a write records its rendering's layout too (renderTreeWithLayout). A write that put
 // another tree in the fork - an upload that marked its replacement with the anchors it carried
-// over - renders the fork here, as every other write does. written is nil for applyLive itself.
+// over - renders the fork here, as every other write does. written is nil for applyLive itself,
+// so it also says the operation is an upload (liveOperation.upload).
 func (s *Service) applyLiveWritten(ctx context.Context, artifactID string, actor model.Actor, written *renderedTree, mutate func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error) error {
 	op, err := s.openLiveOperation(ctx, artifactID)
 	if err != nil {
 		return err
 	}
 	defer op.abandon()
+	op.upload = written != nil
 	fork, write := op.fork, op.write
 	// The tree the operation starts from. One outside the Proof schema - the reader refuses it, or
 	// only the renderer does - is the document's own refusal (OutsideSchemaError), which every
@@ -791,7 +807,9 @@ func (e *textRefusalError) Unwrap() error { return e.error }
 // ReplaceText replaces the entire live document tree so connected clients
 // receive document uploads as a regular server-side transaction. The precondition names the
 // token of the version the caller believes it is replacing and is checked under the write's own
-// locks; a replacement that names none is taken unchecked (see below).
+// locks; a replacement that names none is taken unchecked (see below). A replacement whose live
+// state would pass the decode cap, because of the items earlier versions deleted, is stored as a
+// fresh history of the document while no room of it is open (rebuildUpload).
 func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, actor model.Actor, precondition *model.EditPrecondition) (string, error) {
 	if _, joined := txFromContext(ctx); !joined {
 		return "", errUnjoined

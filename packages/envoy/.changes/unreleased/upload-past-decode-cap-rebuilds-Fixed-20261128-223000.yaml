@@ -1,0 +1,15 @@
+kind: Fixed
+body: |-
+  A document that has been uploaded whole many times takes its next version again. Each version
+  deletes the items of the text before it, and the live state keeps those deleted items, so the
+  live state passed the 1,048,576 items ygo decodes in one update whatever the document's size,
+  and every later upload was refused with `CAP_EXCEEDED` and told to shorten the change. Now such
+  an upload rebuilds the document's stored history from its own text: one update that keeps every
+  block id, comment anchor and margin record the upload keeps, beside every saved version. The
+  rebuild runs only while no browser has the document open. While a room of it is open, the upload
+  is refused and says to close the document and upload again after two minutes. A browser that
+  held the document before the rebuild is closed when it sends the old history back, and loads the
+  document again.
+time: 2026-11-28T22:30:00Z
+custom:
+    Issue: upload-past-decode-cap-rebuilds

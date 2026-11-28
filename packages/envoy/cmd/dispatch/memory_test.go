@@ -917,12 +917,17 @@ func TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound(t *testing.
 
 // Versions add their structs to a document's live state, and ygo decodes at most 1,048,576 structs
 // in one update. Alternating 16,000 paragraphs and 16,000 headings, each version within both upload
-// limits, take that state past what ygo can decode at the fourteenth version. The version that would
-// leave it undecodable is refused with 413 CAP_EXCEEDED, and the stored version before it still
-// reads; without that refusal, the version is taken and every read of the document answers 500.
-func TestVersionsCannotLeaveALiveStateTooLargeToDecode(t *testing.T) {
+// limits, take that state past what ygo can decode at the fourteenth version, though that version's
+// text is no larger than the first's: the live state keeps every struct the versions before it
+// deleted. That version was refused with 413 CAP_EXCEEDED. Now the upload that would pass the cap
+// rebuilds the document's history from its own text (docs.Service.ReplaceText), so all twenty
+// versions are taken and read back, and the stored history ends with fewer rows than the versions
+// written. Settlement waits an hour here, so no settlement loads the document's room between two
+// uploads: an open room holds an upload's rebuild off until it closes.
+func TestVersionsPastTheDecodeCapRebuildTheDocument(t *testing.T) {
 	t.Parallel()
 	memory := newMemoryHarness(t)
+	memory.env = []string{"DISPATCH_TEST_HOOKS=1", "DISPATCH_TEST_SETTLE_DELAY=1h"}
 	server := memory.start(t)
 	numbered := func(format string) string {
 		var markdown strings.Builder
@@ -932,8 +937,9 @@ func TestVersionsCannotLeaveALiveStateTooLargeToDecode(t *testing.T) {
 		return markdown.String()
 	}
 	paragraphs, headings := numbered("p%d\n\n"), numbered("# h%d\n")
-	var artifactID, lastStored string
-	for upload := range 20 {
+	var artifactID string
+	const versions = 20
+	for upload := range versions {
 		markdown, marker := paragraphs, "p15999"
 		if upload%2 == 1 {
 			markdown, marker = headings, "# h15999"
@@ -943,25 +949,23 @@ func TestVersionsCannotLeaveALiveStateTooLargeToDecode(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Logf("version %d answered %d", upload+1, version.status)
-		if version.status == http.StatusCreated {
-			artifactID, lastStored = version.artifactID, marker
-			if text := server.text(t, artifactID); !strings.Contains(text, marker) {
-				t.Fatalf("version %d reads back %d bytes without %q", upload+1, len(text), marker)
-			}
-			continue
+		if version.status != http.StatusCreated {
+			t.Fatalf("version %d answered %d %.500s, want 201: an upload past the decode cap rebuilds the document's history", upload+1, version.status, version.body)
 		}
-		if upload < 2 || version.status != http.StatusRequestEntityTooLarge ||
-			!strings.Contains(string(version.body), `"code":"CAP_EXCEEDED"`) ||
-			!strings.Contains(string(version.body), "1048576 items") {
-			t.Fatalf("version %d answered %d %.500s, want 201 until 413 CAP_EXCEEDED names ygo's 1048576-item decode cap", upload+1, version.status, version.body)
+		artifactID = version.artifactID
+		if text := server.text(t, artifactID); !strings.Contains(text, marker) {
+			t.Fatalf("version %d reads back %d bytes without %q", upload+1, len(text), marker)
 		}
-		if text := server.text(t, artifactID); !strings.Contains(text, lastStored) {
-			t.Fatalf("after refused version %d, the document reads back %d bytes without the last stored version's %q", upload+1, len(text), lastStored)
-		}
-		t.Logf("version %d refused: %.300s", upload+1, version.body)
-		return
 	}
-	t.Fatal("all 20 versions were taken, want the version that would pass ygo's decode cap refused")
+	var rows int
+	if err := memory.database.Pool.QueryRow(context.Background(),
+		`select count(*) from doc_updates where artifact_id = $1`, artifactID).Scan(&rows); err != nil {
+		t.Fatalf("count the document's stored updates: %v", err)
+	}
+	t.Logf("after %d versions the document's stored history holds %d updates", versions, rows)
+	if rows >= versions {
+		t.Fatalf("after %d versions the document's stored history holds %d updates, want fewer: the version past the decode cap rebuilds it", versions, rows)
+	}
 }
 
 // An upload's parse does not count front matter, so a new spec of front matter and the 16,384
