@@ -1,6 +1,7 @@
 package bus
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -341,13 +342,107 @@ func leaderReadsBefore(t *testing.T, conn *nats.Conn, leaderReads *nats.Subscrip
 	return keys
 }
 
+// HeldEntries answers a listed key that another client deletes after the list and writes again
+// before the watch's first delivery ends, so the bucket holds the key when the read starts and
+// when it ends. The handle's watch deletes flapping as HeldEntries makes it, which is after the
+// list, and puts flapping again once the real watcher's first delivery has delivered the nil entry
+// that ends it, before that nil entry is forwarded (deleteThenRewrite). So the first delivery
+// carries flapping's delete marker, written after the list, and its new put comes after the nil
+// entry, where HeldEntries reads no more of the watch: a read that takes a delivered marker as the
+// key's newest message leaves flapping out.
+func TestHeldEntriesListsAKeyDeletedAndWrittenAgainDuringTheRead(t *testing.T) {
+	t.Parallel()
+	const bucket = "kv_held_entries_deleted_and_written_again"
+	const steady, flapping, again = "steady", "flapping", "again"
+	_, kv := leaderReadBucket(t, bucket)
+	ctx := testwait.Context(t)
+	steadyRevision, err := kv.Put(steady, []byte(steady))
+	if err != nil {
+		t.Fatalf("put %s: %v", steady, err)
+	}
+	if _, err := kv.Put(flapping, []byte(flapping)); err != nil {
+		t.Fatalf("put %s: %v", flapping, err)
+	}
+	handle := NewKeyValue(kv.Legacy(), deleteThenRewrite{KeyValue: kv.WatchHandle(), kv: kv, key: flapping, value: again, t: t}, kv.Streams())
+
+	_, entries, err := handle.HeldEntries(ctx, ">")
+	if err != nil {
+		t.Fatalf("HeldEntries: %v", err)
+	}
+	held, err := kv.Get(flapping)
+	if err != nil {
+		t.Fatalf("read %s after HeldEntries: %v", flapping, err)
+	}
+	var got []string
+	for _, entry := range entries {
+		got = append(got, fmt.Sprintf("%s@%d=%s (%v)", entry.Key(), entry.Revision(), entry.Value(), entry.Operation()))
+	}
+	// The list is sorted, so flapping comes first.
+	want := []string{
+		fmt.Sprintf("%s@%d=%s (%v)", flapping, held.Revision(), again, nats.KeyValuePut),
+		fmt.Sprintf("%s@%d=%s (%v)", steady, steadyRevision, steady, nats.KeyValuePut),
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("HeldEntries = %v, want %v: both keys, %s with the put that wrote it again during the read, which the bucket holds at revision %d after HeldEntries returned",
+			got, want, flapping, held.Revision())
+	}
+}
+
+// deleteThenRewrite is the watch handle of TestHeldEntriesListsAKeyDeletedAndWrittenAgainDuringTheRead:
+// it deletes key through kv when HeldEntries makes its watch, after HeldEntries listed the bucket,
+// and puts value under key through kv once the real watcher's first delivery has delivered its nil
+// entry, before it forwards that nil entry.
+type deleteThenRewrite struct {
+	jetstream.KeyValue
+	kv    KeyValue
+	key   string
+	value string
+	t     *testing.T
+}
+
+func (k deleteThenRewrite) Watch(ctx context.Context, keys string, opts ...jetstream.WatchOpt) (jetstream.KeyWatcher, error) {
+	if err := k.kv.Delete(k.key); err != nil {
+		k.t.Errorf("delete %s: %v", k.key, err)
+	}
+	watcher, err := k.KeyValue.Watch(ctx, keys, opts...)
+	if err != nil {
+		return nil, err
+	}
+	updates := make(chan jetstream.KeyValueEntry)
+	go func() {
+		defer close(updates)
+		initial := true
+		for entry := range watcher.Updates() {
+			if entry == nil && initial {
+				initial = false
+				if _, err := k.kv.Put(k.key, []byte(k.value)); err != nil {
+					k.t.Errorf("put %s again: %v", k.key, err)
+				}
+			}
+			updates <- entry
+		}
+	}()
+	return &forwardedWatcher{KeyWatcher: watcher, updates: updates}, nil
+}
+
+// forwardedWatcher is a watcher whose updates a test forwards from the real watcher it wraps
+// (deleteThenRewrite); a stop stops the real watcher, whose updates then close, and so do these.
+type forwardedWatcher struct {
+	jetstream.KeyWatcher
+	updates chan jetstream.KeyValueEntry
+}
+
+func (w *forwardedWatcher) Updates() <-chan jetstream.KeyValueEntry { return w.updates }
+
 // HeldEntries' answer from its list and its watch (heldInListOrder) holds each listed key that
-// holds a value, in the list's order: a put the watch delivered is taken from it and a marker it
-// delivered is left out, neither read; a key it did not deliver is read, a put answered and
-// nats.ErrKeyNotFound left out; any other error of a read ends the answer with that error; and a
-// key the watch delivered that the list does not name is not answered. The read records the keys
-// it is asked for, which are exactly the listed keys the watch left out, up to the first that
-// fails. No server is needed: the watch and the leader are given.
+// holds a value, in the list's order: a put the watch delivered is taken from it, whatever its
+// revision, and a marker it delivered at or below the list's sequence (through) is left out,
+// neither read; a marker it delivered above that sequence, written after the list, and a key it
+// did not deliver are each read once, a put answered and nats.ErrKeyNotFound left out; any other
+// error of a read ends the answer with that error; and a key the watch delivered that the list
+// does not name is not answered. The read records the keys it is asked for, which are exactly the
+// listed keys the watch left out or delivered as a marker written after the list, up to the first
+// that fails. No server is needed: the list's sequence, the watch and the leader are given.
 func TestHeldEntriesReadsOnlyTheListedKeysItsWatchLeftOut(t *testing.T) {
 	t.Parallel()
 	errRead := errors.New("the leader did not answer")
@@ -357,6 +452,7 @@ func TestHeldEntriesReadsOnlyTheListedKeysItsWatchLeftOut(t *testing.T) {
 	for _, row := range []struct {
 		name    string
 		listed  []string
+		through uint64
 		watched []watchedEntry
 		reads   map[string]error
 		want    []string
@@ -366,24 +462,28 @@ func TestHeldEntriesReadsOnlyTheListedKeysItsWatchLeftOut(t *testing.T) {
 		{
 			name:    "a put the watch delivered is taken without a read",
 			listed:  []string{"a"},
+			through: 10,
 			watched: []watchedEntry{put("a", 3)},
 			want:    []string{"a@3=w-a"},
 		},
 		{
 			name:    "a delete and a purge marker the watch delivered are left out without a read",
 			listed:  []string{"deleted", "purged"},
+			through: 10,
 			watched: []watchedEntry{{key: "deleted", revision: 4, op: jetstream.KeyValueDelete}, {key: "purged", revision: 5, op: jetstream.KeyValuePurge}},
 		},
 		{
-			name:   "a listed key the watch did not deliver is read, a put answered and a key not found left out",
-			listed: []string{"read", "gone"},
-			reads:  map[string]error{"read": nil, "gone": nats.ErrKeyNotFound},
-			want:   []string{"read@100=r-read"},
-			read:   []string{"read", "gone"},
+			name:    "a listed key the watch did not deliver is read, a put answered and a key not found left out",
+			listed:  []string{"read", "gone"},
+			through: 10,
+			reads:   map[string]error{"read": nil, "gone": nats.ErrKeyNotFound},
+			want:    []string{"read@100=r-read"},
+			read:    []string{"read", "gone"},
 		},
 		{
 			name:    "another error of a read ends the read with that error",
 			listed:  []string{"a", "broken", "after"},
+			through: 10,
 			watched: []watchedEntry{put("a", 3)},
 			reads:   map[string]error{"broken": errRead, "after": nil},
 			wantErr: errRead,
@@ -392,6 +492,7 @@ func TestHeldEntriesReadsOnlyTheListedKeysItsWatchLeftOut(t *testing.T) {
 		{
 			name:    "the answer keeps the list's order, whichever way each key was answered",
 			listed:  []string{"d", "b", "c", "a"},
+			through: 10,
 			watched: []watchedEntry{put("a", 7), put("c", 8)},
 			reads:   map[string]error{"b": nil, "d": nil},
 			want:    []string{"d@100=r-d", "b@100=r-b", "c@8=w-c", "a@7=w-a"},
@@ -400,8 +501,32 @@ func TestHeldEntriesReadsOnlyTheListedKeysItsWatchLeftOut(t *testing.T) {
 		{
 			name:    "a key the watch delivered that the list does not name is not answered",
 			listed:  []string{"a"},
+			through: 10,
 			watched: []watchedEntry{put("a", 3), put("later", 9)},
 			want:    []string{"a@3=w-a"},
+		},
+		{
+			name:    "a marker written after the list is read once: a put answered",
+			listed:  []string{"steady", "flapping"},
+			through: 10,
+			watched: []watchedEntry{put("steady", 3), {key: "flapping", revision: 11, op: jetstream.KeyValueDelete}},
+			reads:   map[string]error{"flapping": nil},
+			want:    []string{"steady@3=w-steady", "flapping@100=r-flapping"},
+			read:    []string{"flapping"},
+		},
+		{
+			name:    "a marker written after the list whose key the leader finds gone is left out",
+			listed:  []string{"deleted", "purged"},
+			through: 10,
+			watched: []watchedEntry{{key: "deleted", revision: 11, op: jetstream.KeyValueDelete}, {key: "purged", revision: 12, op: jetstream.KeyValuePurge}},
+			reads:   map[string]error{"deleted": nats.ErrKeyNotFound, "purged": nats.ErrKeyNotFound},
+			read:    []string{"deleted", "purged"},
+		},
+		{
+			name:    "a marker at the list's sequence is left out with no read",
+			listed:  []string{"deleted"},
+			through: 10,
+			watched: []watchedEntry{{key: "deleted", revision: 10, op: jetstream.KeyValueDelete}},
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -411,7 +536,7 @@ func TestHeldEntriesReadsOnlyTheListedKeysItsWatchLeftOut(t *testing.T) {
 				watched[entry.key] = entry
 			}
 			var read []string
-			entries, err := heldInListOrder(row.listed, watched, func(key string) (nats.KeyValueEntry, error) {
+			entries, err := heldInListOrder(row.listed, row.through, watched, func(key string) (nats.KeyValueEntry, error) {
 				read = append(read, key)
 				failed, scripted := row.reads[key]
 				if !scripted {
@@ -423,7 +548,7 @@ func TestHeldEntriesReadsOnlyTheListedKeysItsWatchLeftOut(t *testing.T) {
 				return leaderEntry{key: key, value: []byte("r-" + key), revision: 100, op: nats.KeyValuePut}, nil
 			})
 			if !slices.Equal(read, row.read) {
-				t.Errorf("heldInListOrder read %v, want %v: only the listed keys the watch left out", read, row.read)
+				t.Errorf("heldInListOrder read %v, want %v: only the listed keys the watch left out or delivered as a marker written after the list", read, row.read)
 			}
 			if row.wantErr != nil {
 				if !errors.Is(err, row.wantErr) || entries != nil {

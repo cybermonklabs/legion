@@ -1,9 +1,9 @@
 // The one listing of a KV bucket's keys, beside its test: every key the bucket's stream holds a
 // message on (KeyValue.StoredKeys), and the value of each such key that holds one, taken from one
-// watch of the keys and read from the stream's leader for a key the watch left out
-// (KeyValue.HeldEntries). A key another client writes again while the list is read is still
-// listed, where nats.go's Keys and the jetstream watcher's first delivery can leave it out, so a
-// read that must see the whole bucket reads through here.
+// watch of the keys and read from the stream's leader for a key the watch left out or delivered as
+// a marker written after the list (KeyValue.HeldEntries). A key another client writes again while
+// the list is read is still listed, where nats.go's Keys and the jetstream watcher's first delivery
+// can leave it out, so a read that must see the whole bucket reads through here.
 
 package bus
 
@@ -51,13 +51,18 @@ type subjectsPage struct {
 // last sequence or one written since.
 //
 // Each listed key is answered from the watch where it can be, in the list's order
-// (heldInListOrder). A key the watch delivered as a put is answered with that entry's value and
-// revision, and one it delivered as a marker is left out, neither with a read of its own. A key
-// the watch did not deliver is read from the stream's leader (GetFromLeader), which answers the
-// value the leader holds when it is read, and a key that read answers nats.ErrKeyNotFound for, one
-// whose newest message is a marker or one the leader no longer holds, is left out. A key the watch
-// delivered that the list does not name, one first written after the list's sequence, is not
-// answered: the list is the bucket as of that sequence (StoredKeys).
+// (heldInListOrder). A key the watch delivered as a put, at any revision, is answered with that
+// entry's value and revision, and one it delivered as a marker at or below that state's last
+// sequence is left out, neither with a read of its own: that marker was the key's newest message
+// when the list was read. A key the watch delivered as a marker above that sequence is read from
+// the stream's leader once (GetFromLeader): another client deleted the key after the list, and may
+// have written it again before the watch's first delivery ended, a put that then comes after the
+// nil entry, so the marker the watch delivered need not be the key's newest message. A key the
+// watch did not deliver is read from the leader too. That read answers the value the leader holds
+// when it is read, and a key it answers nats.ErrKeyNotFound for, one whose newest message is a
+// marker or one the leader no longer holds, is left out. A key the watch delivered that the list
+// does not name, one first written after the list's sequence, is not answered: the list is the
+// bucket as of that sequence (StoredKeys).
 //
 // The values come from the watch because the list names every key whose newest message is a
 // marker, and a read of each listed key from the leader costs a round trip per marker.
@@ -66,8 +71,9 @@ type subjectsPage struct {
 // marker. With 25,000 such markers one watch listed the live requests in 0.3 s, where a read of
 // each listed key from the leader, sixteen at a time, took 1.8 to 1.95 s at 10,000 and did not end
 // within RecordWait at 20,000 (dispatch://INFRA-6356/comment/294ab3e8-7eec-47ef-ac08-a5a3673d09d1).
-// So a key whose newest message is a marker costs no read of its own, however many the bucket
-// holds, and the leader is read only for the keys the watch left out, one after another.
+// So a key whose newest message is a marker when the list is read costs no read, however many the
+// bucket holds; a key another client deletes during the read costs at most one such read, as a key
+// the watch left out does; and those reads run one after another.
 //
 // The keys come from the list and not from the watch, for a read that must see every key the
 // bucket holds. A key another client writes again while the read runs is still listed here, where
@@ -76,15 +82,16 @@ type subjectsPage struct {
 // written again while that runs can lose that message before it is delivered, and its new one can
 // then come after the first delivery has ended. A probe left such a key out of 1,958 of 16,451
 // reads of Keys and 1,438 of 14,231 of the watcher, and the stream's subject list named every key
-// in 41,352 of 41,352 (INFRA-6356). Such a key is listed, left out of the watch's first delivery,
-// and read from the leader. The witness of cireconcile's tests and cistore.Writer.VerifyRequests
-// read the bucket through it.
+// in 41,352 of 41,352 (INFRA-6356). Such a key is listed, left out of the watch's first delivery or
+// delivered as a marker written after the list, and read from the leader. The witness of
+// cireconcile's tests and cistore.Writer.VerifyRequests read the bucket through it.
 //
 // The answer holds every listed key holding a value, or it is an error. A watch whose updates
 // close before its nil entry, because ctx ended or its subscription did, ends the read with an
-// error naming the bucket. A key the watch left out that this build cannot read (RefusesRead) ends
-// the read with GetFromLeader's refusal, as any error of that read but nats.ErrKeyNotFound does. A
-// list that names no key answers no entry and opens no watch.
+// error naming the bucket. A key read from the leader, one the watch left out or delivered as a
+// marker written after the list, that this build cannot read (RefusesRead) ends the read with
+// GetFromLeader's refusal, as any error of that read but nats.ErrKeyNotFound does. A list that
+// names no key answers no entry and opens no watch.
 //
 // ctx bounds the whole read, the stream's state, every page of the list, the watch and every key's
 // read included. A ctx carrying no deadline is bounded by RequestTimeout, as GetFromLeader is.
@@ -109,7 +116,7 @@ func (kv KeyValue) HeldEntries(ctx context.Context, keys string) (StreamState, [
 	if err != nil {
 		return StreamState{}, nil, err
 	}
-	entries, err := heldInListOrder(listed, watched, func(key string) (nats.KeyValueEntry, error) {
+	entries, err := heldInListOrder(listed, state.LastSeq, watched, func(key string) (nats.KeyValueEntry, error) {
 		return kv.GetFromLeader(ctx, key)
 	})
 	if err != nil {
@@ -151,21 +158,26 @@ type watchedPut struct {
 
 func (e watchedPut) Operation() nats.KeyValueOp { return nats.KeyValuePut }
 
-// heldInListOrder is HeldEntries' answer from listed, the keys StoredKeys listed, and watched, the
-// last entry the watch delivered for each key it delivered (newestWatched): each listed key that
-// holds a value, in the list's order. A put the watch delivered is taken from it and a marker it
-// delivered is left out, neither read; a key it did not deliver is read (read, GetFromLeader for
+// heldInListOrder is HeldEntries' answer from listed, the keys StoredKeys listed through sequence
+// through, and watched, the last entry the watch delivered for each key it delivered
+// (newestWatched): each listed key that holds a value, in the list's order. A put the watch
+// delivered is taken from it, whatever its revision, and a marker it delivered at or below through
+// is left out, neither read. A key whose delivered marker is above through, one deleted after the
+// list, and a key the watch did not deliver are each read once (read, GetFromLeader for
 // HeldEntries) and left out where that read answers nats.ErrKeyNotFound, and any other error of a
 // read ends the answer with that error. A key watched holds that listed does not name is not
 // answered.
-func heldInListOrder(listed []string, watched map[string]jetstream.KeyValueEntry, read func(key string) (nats.KeyValueEntry, error)) ([]nats.KeyValueEntry, error) {
+func heldInListOrder(listed []string, through uint64, watched map[string]jetstream.KeyValueEntry, read func(key string) (nats.KeyValueEntry, error)) ([]nats.KeyValueEntry, error) {
 	var entries []nats.KeyValueEntry
 	for _, key := range listed {
 		if entry, ok := watched[key]; ok {
 			if entry.Operation() == jetstream.KeyValuePut {
 				entries = append(entries, watchedPut{entry})
+				continue
 			}
-			continue
+			if entry.Revision() <= through {
+				continue
+			}
 		}
 		entry, err := read(key)
 		if errors.Is(err, nats.ErrKeyNotFound) {
@@ -189,11 +201,11 @@ func heldInListOrder(listed []string, watched map[string]jetstream.KeyValueEntry
 // and a delete or purge marker is a message, so a key whose newest message is a marker is listed
 // like any other. A caller that wants only the keys holding a value reads them through
 // HeldEntries, which takes each listed key's value from one watch that delivers the markers too
-// and reads from the stream's leader only a listed key the watch left out (GetFromLeader, which
-// answers a marker as nats.ErrKeyNotFound). A key written again while the list is read is listed
-// too: the store counts the new message on the key's subject before it removes the one that
-// message replaces (memstore.go:322-331, filestore.go:5427-5485), so no read of the index finds
-// the key without a message.
+// and reads from the stream's leader only a listed key the watch left out or delivered as a marker
+// written after the list (GetFromLeader, which answers a marker as nats.ErrKeyNotFound). A key
+// written again while the list is read is listed too: the store counts the new message on the
+// key's subject before it removes the one that message replaces (memstore.go:322-331,
+// filestore.go:5427-5485), so no read of the index finds the key without a message.
 //
 // Which copy of the stream answers is nats-server's: its leader, but also one of its members while
 // the stream has no leader, or a new member while a stream of one replica scales up
