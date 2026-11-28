@@ -7,9 +7,9 @@
  *  by its row key, the items route keeps what the read rule (M4) keeps at a view's buckets and the
  *  reading before each range, the live hub answers the bounded views and the header's daemon read,
  *  and its socket refuses a view past its limit. */
-import { spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -34,6 +34,13 @@ import {
   windowQuery,
 } from "./evals-seed";
 import { evalsSection, paintedSection } from "./evals-tab";
+import { stackIndex, stackValue } from "./harness-ports";
+import {
+  pgBinVariable,
+  pgStatementLogVariable,
+  statementLogDir,
+  statementLogFile,
+} from "./harness-postgres";
 import {
   type CapChange,
   capChange,
@@ -1359,39 +1366,162 @@ async function expectChartsKept(
   return buckets;
 }
 
-/** Runs EVALS_K28_MEASURE_CMD, where the run names one, on `views` (each written to a file of its
- *  own, as `evalbench measure items -view-file` reads one) with `budgetMs`: the command restarts
- *  the seeded server and measures each items read's database time on the first read after the
- *  restart. Answers its output, or why nothing was measured. */
-function measureItems(
+/** The last items view `record`'s page subscribed for each chart: the read each chart draws from. */
+function chartViews(record: LiveRecord): Extract<LiveView, { kind: "items" }>[] {
+  return ADMISSION_CHARTS.flatMap((chart) => {
+    const view = admissionViews(record, Number.POSITIVE_INFINITY)
+      .filter(({ view: one }) => new URLSearchParams(one.query).get("series") === chart.series)
+      .at(-1)?.view;
+    return view === undefined ? [] : [view];
+  });
+}
+
+/** What of the stack e2e/run-server.sh reads, which the measurement's server is started with as
+ *  the stack's own was; e2e/k28-measure.sh leaves out the stack's port and its bus. */
+const STACK_SERVER_VARIABLES = [
+  "DATABASE_URL",
+  "DISPATCH_E2E_FILE_STORE_BUCKET",
+  "DISPATCH_E2E_STACK_COUNT",
+  "FAKE_BROKER_PORT",
+  "FAKE_EMBEDDER_PORT",
+  "FAKE_ENVOY_PORT",
+  "FAKE_GITHUB_PORT",
+] as const;
+
+/** The line e2e/k28-measure.sh prints before a view's lines, which names it by its place among
+ *  the files it was given, and `evalbench measure items`'s line for that view's read (items.go). */
+const MEASURED_VIEW = /^K28 view (\d+) of \d+ /;
+const MEASURED_READ =
+  /^RESULT items project=\S+ slug=\S+ statements=(\d+) db_ms=([0-9.]+) budget_ms=[0-9.]+ gzip_bytes=(\d+)$/;
+
+/** One items read `evalbench measure items` measured: the series its view reads, the statements
+ *  its snapshot ran, their database time in milliseconds, and the compressed bytes of its body. */
+interface MeasuredRead {
+  readonly db_ms: number;
+  readonly gzip_bytes: number;
+  readonly series: string | null;
+  readonly statements: number;
+}
+
+/** What one measurement leaves the row: what its record keeps, and each way it failed. */
+interface Measured {
+  readonly failures: readonly string[];
+  readonly record: Readonly<Record<string, unknown>>;
+}
+
+/** What a command printed on each stream, and how it ended. */
+interface CommandRun {
+  readonly code: number | null;
+  readonly signal: NodeJS.Signals | null;
+  readonly stderr: string;
+  readonly stdout: string;
+}
+
+/** `command` run by bash with `args`, its output whole once it exits, killed past `timeoutMs`. */
+function runCommand(
+  command: string,
+  args: readonly string[],
+  env: NodeJS.ProcessEnv,
+  timeoutMs: number
+): Promise<CommandRun> {
+  const { promise, reject, resolve } = Promise.withResolvers<CommandRun>();
+  const child = spawn("bash", ["-c", `${command} "$@"`, "k28-measure", ...args], {
+    env,
+    stdio: ["ignore", "pipe", "pipe"],
+    timeout: timeoutMs,
+  });
+  let stdout = "";
+  let stderr = "";
+  child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
+    stdout += chunk;
+  });
+  child.stderr.setEncoding("utf8").on("data", (chunk: string) => {
+    stderr += chunk;
+  });
+  child.on("error", reject);
+  child.on("close", (code, signal) => resolve({ code, signal, stderr, stdout }));
+  return promise;
+}
+
+/** Measures each of `views` with `budgetMs` through EVALS_K28_MEASURE_CMD, where the run names one
+ *  (e2e/k28-measure.sh says how): each view written to a file of its own, as `evalbench measure
+ *  items -view-file` reads one, and each read's database time on the first read after a restart
+ *  of the server, read from the stack's statement log (`DISPATCH_E2E_PG_STATEMENT_LOG`,
+ *  e2e/harness-postgres.ts). Prints what the command printed, so its RESULT, PLAN and FAIL lines
+ *  are in the run's log, and answers each read's `db_ms` and `gzip_bytes`, and each way the
+ *  measurement failed: a non-zero exit, a FAIL line, a view it printed no read of. Where the run
+ *  names no command it measures nothing, and its record says so. */
+async function measureItems(
   label: string,
   views: readonly Extract<LiveView, { kind: "items" }>[],
   budgetMs: number
-): string {
+): Promise<Measured> {
   const command = process.env.EVALS_K28_MEASURE_CMD ?? "";
-  const named = views.map((view) => JSON.stringify(view));
   if (command === "") {
-    return `${label}: not measured, EVALS_K28_MEASURE_CMD is unset; the views: ${named.join(" ")}`;
+    return {
+      failures: [],
+      record: { label, measured: "not measured: EVALS_K28_MEASURE_CMD is unset", views },
+    };
+  }
+  const logDir = statementLogDir();
+  if (logDir === undefined) {
+    throw new Error(
+      `${label}: EVALS_K28_MEASURE_CMD reads each read's statements from the stack's statement ` +
+        `log, which ${pgStatementLogVariable} turns on (e2e/harness-postgres.ts), and it is unset.`
+    );
+  }
+  const pgLog = statementLogFile(logDir, stackIndex());
+  if (!existsSync(pgLog)) {
+    throw new Error(
+      `${label}: there is no statement log at ${pgLog}: the harness writes one for a Postgres it ` +
+        `starts from ${pgBinVariable}, and for no server a DATABASE_URL names.`
+    );
+  }
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  for (const name of STACK_SERVER_VARIABLES) {
+    const value = stackValue(process.env, name);
+    if (value !== undefined) env[name] = value;
   }
   const directory = mkdtempSync(join(tmpdir(), "k28-items-"));
   try {
-    const files = named.map((view, index) => {
-      const file = join(directory, `view-${index}.json`);
-      writeFileSync(file, view);
+    const files = views.map((view, index) => {
+      const file = join(directory, `view-${index + 1}.json`);
+      writeFileSync(file, JSON.stringify(view));
       return file;
     });
-    const run = spawnSync(
-      "bash",
-      ["-c", `${command} "$@"`, "k28-measure", String(budgetMs), ...files],
-      {
-        encoding: "utf8",
-        // A restart of the server and one read of each view, each bounded by the command itself.
-        timeout: 15 * 60_000,
-      }
+    // A restart of the server and one read of each view, each bounded by the command itself.
+    const run = await runCommand(
+      command,
+      ["--pg-log", pgLog, "--budget-ms", String(budgetMs), ...files],
+      env,
+      15 * 60_000
     );
-    const output = `${run.stdout ?? ""}${run.stderr ?? ""}`;
-    expect(run.status, `${label}: ${command} on ${files.length} views\n${output}`).toBe(0);
-    return `${label}: ${output.trim()}`;
+    console.log(`k28 measure ${label}:\n${run.stdout}${run.stderr}`);
+    const reads: MeasuredRead[] = [];
+    let current: Extract<LiveView, { kind: "items" }> | undefined;
+    for (const line of run.stdout.split("\n")) {
+      const view = MEASURED_VIEW.exec(line);
+      if (view !== null) current = views[Number(view[1]) - 1];
+      const read = MEASURED_READ.exec(line);
+      if (read === null) continue;
+      reads.push({
+        db_ms: Number(read[2]),
+        gzip_bytes: Number(read[3]),
+        series: current === undefined ? null : new URLSearchParams(current.query).get("series"),
+        statements: Number(read[1]),
+      });
+    }
+    const fails = run.stdout.split("\n").filter((line) => line.startsWith("FAIL"));
+    return {
+      failures: [
+        ...(run.code === 0 ? [] : [`${label}: ${command} exited ${run.code ?? run.signal}`]),
+        ...fails.map((line) => `${label}: ${line}`),
+        ...(views.length > 0 && reads.length === views.length
+          ? []
+          : [`${label}: ${reads.length} reads measured of ${views.length} views`]),
+      ],
+      record: { budget_ms: budgetMs, label, reads },
+    };
   } finally {
     rmSync(directory, { force: true, recursive: true });
   }
@@ -1546,20 +1676,9 @@ test("each signal draws its kept steps from one bounded view a series, whatever 
       inWindow.map((reading) => `${reading.rowKind}|${reading.rowKey}`).sort()
     );
 
-    const measured = [
-      measureItems(
-        "84 days with a compare range",
-        ADMISSION_CHARTS.flatMap((chart) => {
-          const view = admissionViews(atWorst.record, Number.POSITIVE_INFINITY)
-            .filter(
-              ({ view: one }) => new URLSearchParams(one.query).get("series") === chart.series
-            )
-            .at(-1)?.view;
-          return view === undefined ? [] : [view];
-        }),
-        150
-      ),
-    ];
+    // Each chart's items read, measured once the page is closed, so no reader but the
+    // measurement's own reads the eval while it is measured (e2e/k28-measure.sh).
+    const worstViews = chartViews(atWorst.record);
     record.worst = {
       buckets: Object.fromEntries(buckets),
       bytes: atWorst.bytes(),
@@ -1570,6 +1689,7 @@ test("each signal draws its kept steps from one bounded view a series, whatever 
       views: atWorst.views.length,
     };
     await atWorst.page.close();
+    const measured = [await measureItems("84 days with a compare range", worstViews, 150)];
 
     // 28 days with no compare range: its views, measured as the 84 days' were.
     const recent = await openAdmission(
@@ -1579,16 +1699,11 @@ test("each signal draws its kept steps from one bounded view a series, whatever 
       false
     );
     expect(recent.refused(), "the socket refuses no view at 28 days").toEqual([]);
-    measured.push(
-      measureItems(
-        "28 days with no compare range",
-        admissionViews(recent.record, Number.POSITIVE_INFINITY).map(({ view }) => view),
-        60
-      )
-    );
+    const recentViews = chartViews(recent.record);
     record.recent = { bytes: recent.bytes(), views: recent.views.length };
     await recent.page.close();
-    record.measured = measured;
+    measured.push(await measureItems("28 days with no compare range", recentViews, 60));
+    record.measured = measured.map(({ record: one }) => one);
 
     // No code of the page names the eval's signals.
     const files = webSourceFiles();
@@ -1599,6 +1714,10 @@ test("each signal draws its kept steps from one bounded view a series, whatever 
     record.stubReads = stub.reads().length;
     test.info().annotations.push({ description: JSON.stringify(record), type: "k28" });
     console.log(`k28 read ${JSON.stringify(record)}`);
+    expect(
+      measured.flatMap(({ failures }) => failures),
+      "each items read is measured and inside its database time"
+    ).toEqual([]);
   } finally {
     await feed.close();
     await stub.close();

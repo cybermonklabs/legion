@@ -34,10 +34,22 @@
  *
  *  With `DISPATCH_E2E_PG_STALL_DIR` set, each provider builds e2e/fsync-stall.c into that
  *  directory and starts every server with it preloaded, at the same path, so a row can make the
- *  disk stop answering (e2e/disk-stall.ts). */
+ *  disk stop answering (e2e/disk-stall.ts).
+ *
+ *  With `DISPATCH_E2E_PG_STATEMENT_LOG` set to an absolute directory, the binaries provider starts
+ *  each stack's server with Postgres's statement log on, written to `stack-<index>/postgres.json`
+ *  under that directory (`statementLogFile`): jsonlog through the logging collector, in UTC, with
+ *  each statement's duration, its backend and the parameters it was bound with, the log
+ *  evalbench/job.sh gives the bench's Postgres. `evalbench measure items` reads an items read's
+ *  statements from it and replays each under `explain (analyze, buffers)`, which is how k28's row
+ *  measures each read's database time (e2e/k28-measure.sh). There the instrument turns
+ *  `log_min_duration_statement` to 0 itself; `measure items` does not, so here it is 0 from the
+ *  start. It is off by default because every statement of the run then costs a line of log, and
+ *  the server's own messages go to that file rather than to `postgres.log`. The image provider
+ *  refuses it: its server writes as the image's own user, inside the container. */
 import { execFile } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
@@ -55,6 +67,9 @@ export const pgBinVariable = "DISPATCH_E2E_PG_BIN";
 /** The connections a stack's server must allow beyond its superuser reserve, as
  *  `connectionsArgs` prints them, given by a caller that cannot run `go`. */
 export const pgConnectionsVariable = "DISPATCH_E2E_PG_CONNECTIONS";
+/** The absolute directory each stack's server writes its statement log under, for `evalbench
+ *  measure items` (the header says what it holds and why it is off by default). */
+export const pgStatementLogVariable = "DISPATCH_E2E_PG_STATEMENT_LOG";
 
 /** The database every stack's server holds, named the same in each: the stacks are separate
  *  clusters, and nothing outside a stack reads it. */
@@ -167,6 +182,44 @@ const settings = [
 async function serverSettings(env: NodeJS.ProcessEnv): Promise<string[]> {
   maxConnections ??= readMaxConnections(env);
   return [`max_connections=${await maxConnections}`, ...settings];
+}
+/** The directory `DISPATCH_E2E_PG_STATEMENT_LOG` names, or undefined when it is unset or empty. A
+ *  relative path is refused, since Postgres reads a relative `log_directory` against its data
+ *  directory and a row reads the file against its own working directory; so is a path holding
+ *  anything but letters, digits and `/._-`, since pg_ctl hands the server's options to a shell. */
+export function statementLogDir(env: NodeJS.ProcessEnv = process.env): string | undefined {
+  const dir = (env[pgStatementLogVariable] ?? "").trim();
+  if (dir === "") return undefined;
+  if (!isAbsolute(dir) || !/^[\w/.-]+$/u.test(dir)) {
+    throw new Error(
+      `${pgStatementLogVariable}=${JSON.stringify(dir)} is not an absolute path of letters, ` +
+        "digits and `/._-` alone: Postgres reads a relative log directory against its data " +
+        "directory, and pg_ctl hands the server's options to a shell."
+    );
+  }
+  return dir;
+}
+/** The jsonlog file stack `index`'s server writes under `dir` (`statementLogDir`): Postgres names
+ *  a jsonlog file after `log_filename`, with `.json` in place of its `.log`. */
+export function statementLogFile(dir: string, index: number): string {
+  return join(dir, `stack-${index}`, "postgres.json");
+}
+/** The settings that write stack `index`'s statement log under `dir`: evalbench/job.sh's log -
+ *  jsonlog through the logging collector, one file that never rotates, timestamps in UTC (Go
+ *  reads a zone abbreviation it does not know at offset 0) and each statement's query id - with
+ *  every statement's duration and parameters logged from the start. */
+function statementLogSettings(dir: string, index: number): string[] {
+  return [
+    "logging_collector=on",
+    "log_destination=jsonlog",
+    `log_directory=${dirname(statementLogFile(dir, index))}`,
+    "log_filename=postgres.log",
+    "log_rotation_age=0",
+    "log_rotation_size=0",
+    "log_timezone=UTC",
+    "compute_query_id=on",
+    "log_min_duration_statement=0",
+  ];
 }
 /** How long a stack's server may take to answer `select 1`. */
 const readyMs = 120_000;
@@ -298,20 +351,21 @@ async function ready(
 /** Starts the cluster in `data`, with its log and its unix socket in `dir` and no TCP address
  *  (`listen_addresses` empty): its databases are `socketUrl(…, dir)`'s. Returns or throws with no
  *  postmaster of `data` left running. `server` is the environment pg_ctl, and so the postmaster,
- *  runs with. */
+ *  runs with; `logged` the statement log's settings, for a stack that writes one. */
 async function startCluster(
   bin: string,
   data: string,
   dir: string,
   what: string,
   env: NodeJS.ProcessEnv,
-  server: NodeJS.ProcessEnv
+  server: NodeJS.ProcessEnv,
+  logged: readonly string[] = []
 ): Promise<void> {
   const options = [
     `-p ${socketPort}`,
     "-c listen_addresses=",
     `-k ${dir}`,
-    ...(await serverSettings(env)).map((s) => `-c ${s}`),
+    ...[...(await serverSettings(env)), ...logged].map((s) => `-c ${s}`),
   ];
   try {
     await execFileAsync(
@@ -362,7 +416,8 @@ function binariesProvider(
   dir: string,
   bin: string,
   env: NodeJS.ProcessEnv,
-  stall: Stall | undefined
+  stall: Stall | undefined,
+  statementLog: string | undefined
 ): StackPostgres {
   for (const tool of ["initdb", "pg_ctl"]) {
     if (!existsSync(join(bin, tool))) {
@@ -422,7 +477,12 @@ function binariesProvider(
         // `cp -a` keeps the 0700 a data directory's server refuses to start without.
         await execFileAsync("cp", ["-a", await template, data]);
         const what = `stack ${index}'s Postgres`;
-        await startCluster(bin, data, stackDir, what, env, server);
+        // The logging collector makes its own directory, and not the directories above it.
+        if (statementLog !== undefined) {
+          mkdirSync(dirname(statementLogFile(statementLog, index)), { recursive: true });
+        }
+        const logged = statementLog === undefined ? [] : statementLogSettings(statementLog, index);
+        await startCluster(bin, data, stackDir, what, env, server, logged);
         const stop = async (): Promise<void> => {
           await execFileAsync(join(bin, "pg_ctl"), ["-D", data, "-m", "immediate", "-w", "stop"]);
         };
@@ -596,7 +656,7 @@ function imageProvider(
 /** The provider this run starts its stacks' Postgres from, or undefined when the caller named
  *  none, which is a run against the `DATABASE_URL` it was given. A disk stall the run asked for
  *  goes to whichever provider it names; a run against a `DATABASE_URL` starts no server to give it
- *  to (e2e/disk-stall.ts). */
+ *  to (e2e/disk-stall.ts), nor a statement log, which the binaries provider alone writes. */
 export function stackPostgres(options: {
   /** The run's own temporary directory, which it removes when it ends. */
   readonly dir: string;
@@ -615,7 +675,16 @@ export function stackPostgres(options: {
     );
   }
   const stall = stallOf(env);
+  const statementLog = statementLogDir(env);
+  if (image !== "" && statementLog !== undefined) {
+    throw new Error(
+      `${pgStatementLogVariable} is read by the binaries provider alone: the image's server ` +
+        "would write its statement log as the image's own user, inside its container. Name a " +
+        `Postgres installation's directory in ${pgBinVariable} instead, or unset ` +
+        `${pgStatementLogVariable}.`
+    );
+  }
   if (image !== "") return imageProvider(image, options.dir, options.run, env, stall);
-  if (bin !== "") return binariesProvider(options.dir, bin, env, stall);
+  if (bin !== "") return binariesProvider(options.dir, bin, env, stall, statementLog);
   return undefined;
 }

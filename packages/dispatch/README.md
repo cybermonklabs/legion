@@ -268,6 +268,32 @@ going through before the stall and waiting during it, and `<dir>`'s library in
 its memory map. A server short of any of them fails the row, naming what it
 lacks.
 
+`DISPATCH_E2E_PG_STATEMENT_LOG`, an absolute directory, makes the binaries
+provider start each stack's server with Postgres's statement log on, in
+jsonlog, at `stack-<i>/postgres.json` under it: every statement with its
+duration and the parameters it was bound with, as `evalbench/job.sh` logs the
+bench's Postgres. k28's row (`e2e/evals-admission.e2e.ts`) reads it when
+`EVALS_K28_MEASURE_CMD` names `e2e/k28-measure.sh` and a `measure` binary
+(`go build ./internal/dispatch/evals/evalbench/measure` in `packages/envoy`):
+for each chart's items view, the script starts a server of its own on the
+stack's database and `evalbench measure items` replays that view's first read
+under `explain (analyze, buffers)`, against 150 ms at 84 days with a compare
+range and 60 ms at 28 days without one. Dispatch refuses to start a process
+beside a live one that signs with other keys, so the run also sets
+`DISPATCH_E2E_DEV_SIGNIN_SHARED_KEY`, from which the stack's server and the
+script's derive one cookie key. The statement log is off by default, since
+every statement of the run then writes a line; the image provider refuses it.
+
+```bash
+cd packages/dispatch
+(cd ../envoy && go build -o "$TMPDIR/measure" ./internal/dispatch/evals/evalbench/measure)
+DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin DISPATCH_E2E_NATS_BIN=<nats-server> \
+  DISPATCH_E2E_PG_STATEMENT_LOG="$TMPDIR/pglog" \
+  DISPATCH_E2E_DEV_SIGNIN_SHARED_KEY="$(openssl rand -hex 32)" \
+  EVALS_K28_MEASURE_CMD="bash $PWD/e2e/k28-measure.sh --measure $TMPDIR/measure" \
+  bun run e2e -- --project=chromium-nats --grep '@evals k28' e2e/evals-admission.e2e.ts
+```
+
 A run of more than one worker is one stack per worker, each with a Postgres, a
 file-store bucket and ports of its own, so six variables that name one of
 those are refused before anything starts:
