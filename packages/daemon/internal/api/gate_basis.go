@@ -113,7 +113,7 @@ func (s *server) refuseFailedRead(w http.ResponseWriter, r *http.Request, err er
 // refuseDispatchRead answers a Dispatch read of what that failed: 502 DISPATCH_FAILED, nothing
 // recorded, so operation, which the refusal names, retries. It is the one text of that refusal,
 // for register_gate's reads (refuseFailedRead), the read of the document an operation names
-// (documentOfIssue) and register_plan's read of the plan's version (planAt).
+// (documentOfIssue) and register_plan's failed tree or document read (readGivenPlan).
 func (s *server) refuseDispatchRead(w http.ResponseWriter, r *http.Request, what, operation string) {
 	s.writeFailure(w, r, http.StatusBadGateway, "DISPATCH_FAILED", fmt.Sprintf("Dispatch read of %s failed; retry %s", what, operation))
 }

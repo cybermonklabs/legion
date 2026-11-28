@@ -503,10 +503,9 @@ var ErrNoPlanTree = errors.New("Dispatch serves no tree for the given plan")
 
 // PlanTree is the complete answer of the issue's plan view at one version.
 type PlanTree struct {
-	Issue   string      // Issue is the key of the issue read.
-	Version int         // Version is the version of its plan query node read.
-	Nodes   []TreeNode  // Nodes are the nodes from every page, in Dispatch's order.
-	Tuples  []TreeTuple // Tuples are the relations from every page, in Dispatch's order.
+	Issue  string      // Issue is the key of the issue read.
+	Nodes  []TreeNode  // Nodes are the nodes from every page, in Dispatch's order.
+	Tuples []TreeTuple // Tuples are the relations from every page, in Dispatch's order.
 }
 
 // TreeNode is a node Dispatch returns in the plan view, including nodes that are not plan blocks.
@@ -514,9 +513,6 @@ type TreeNode struct {
 	Kind     string         // Kind is the store kind, such as block, issue or comment.
 	ID       string         // ID is the store id, which identifies the node across documents.
 	BlockID  string         // BlockID is the wire block_id, the block's id within its document.
-	Supertag string         // Supertag is the node's type, such as plan_task.
-	Issue    string         // Issue is the owning issue, empty where it is the issue read.
-	Role     string         // Role says why the answer holds the node: tree, query or context.
 	Parent   *TreeEnd       // Parent is the node it stands under, nil where it stands under none.
 	Document string         // Document is the reference to a document of the issue read, empty for any other node.
 	Block    *DocumentBlock // Block is the typed block at this version for an own plan task or role in the query, nil otherwise.
@@ -526,7 +522,6 @@ type TreeNode struct {
 type TreeEnd struct {
 	Kind     string // Kind is the store kind of the node.
 	ID       string // ID is the store id of the node.
-	Issue    string // Issue is the owning issue of a parent from another issue, empty for tuple ends.
 	Document string // Document is the reference to a document of the issue read, empty for any other node.
 	BlockID  string // BlockID is the id within Document, empty when Document is empty.
 }
@@ -734,6 +729,17 @@ const (
 // one of them. No mechanism shares a value between this module and Dispatch's, so the spellings
 // change together.
 const IssueNotFound = "ISSUE_NOT_FOUND"
+
+// QueryVersionNotFound is Dispatch's 404 for a version that no query node holds. A caller that
+// has already checked the document version reads the document instead.
+// QueryVersionNotRecorded is Dispatch's 404 for a query version whose tree has not been recorded.
+// Both come from issueTreeCut (packages/envoy/internal/dispatch/api/issue_tree_read.go on
+// legion/INFRA-1253). No mechanism shares a value between this module and Dispatch's, so the
+// spellings change together.
+const (
+	QueryVersionNotFound    = "QUERY_VERSION_NOT_FOUND"
+	QueryVersionNotRecorded = "QUERY_VERSION_NOT_RECORDED"
+)
 
 // NoRoute is whether err is a Dispatch process's answer that it has no route for the request: its
 // router's 404 under the code NOT_FOUND whose message starts "no route for "

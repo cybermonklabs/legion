@@ -1,10 +1,10 @@
 // Package plan is the plan the owner of an issue gives Legion: its tasks, the steps of each task,
 // the roles those steps name, and the two checks a plan passes before Legion takes it — Validate,
 // what Legion cannot carry out in any release, and Supported, what this release does not carry
-// out yet. It reads the blocks of one version of the plan document, each task block in its place
-// and each need as the task it names (FromBlocks, Places), compares two versions (ChangedTasks),
-// and judges a later version's change of a running task (RunningChange); it holds no store and
-// calls nothing.
+// out yet. It reads the blocks of one version of the plan document or Dispatch's tree, each task
+// block in its place and each need as the task it names (FromBlocks, FromTree, Places). It compares
+// two versions (ChangedTasks) and judges a later version's change of a running task (RunningChange).
+// It holds no store and calls nothing.
 //
 // It imports internal/phase alone, so both the configuration loader, which reads a project's
 // default steps with this grammar and these checks, and the workflow, which walks the line they

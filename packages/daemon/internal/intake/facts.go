@@ -2111,9 +2111,10 @@ type Refusal struct {
 }
 
 // PlanRefused is the 409 PLAN_REFUSED refusal of a plan the owner gave, with its reasons:
-// register_plan answers it for a plan that plan.FromBlocks cannot read, or that plan.Supported or
-// plan.Validate refuses, each naming the first plan.MostReasons causes of each kind and counting
-// the rest, and the workflow for a version that removes a running task or changes more of it than
+// register_plan answers it when Dispatch has not recorded the tree version yet, when
+// plan.FromBlocks or plan.FromTree cannot read the plan, or when plan.Supported or plan.Validate
+// refuses it. Each check names the first plan.MostReasons causes of each kind and counts the rest.
+// The workflow answers it for a version that removes a running task or changes more of it than
 // its text (plan.RunningChange). The message holds every reason given, in its order, so a reader
 // of the sentence alone reads every reason the list holds.
 func PlanRefused(reasons []plan.Refusal) *Refusal {

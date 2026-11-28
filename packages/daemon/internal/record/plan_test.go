@@ -275,7 +275,7 @@ func TestACarriedPlanKeepsWhereEachTaskStands(t *testing.T) {
 // version's write reads back with it, a later version of the same task takes the later version's
 // parent, as it takes the rest of its block, and a carry to a new generation copies it, with or
 // without where the task stands. A later version is compared with the parent stored here
-// (workflow's heldPlan), so a write or a carry that dropped it would read as a parent removed.
+// (record.StoredPlan.Held), so a write or a carry that dropped it would read as a parent removed.
 func TestAPlanTaskKeepsItsParentAcrossAWriteAndACarry(t *testing.T) {
 	st := migratedStore(t)
 	ctx := context.Background()

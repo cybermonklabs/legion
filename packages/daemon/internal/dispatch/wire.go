@@ -179,7 +179,6 @@ type planTreeIssueResponse struct {
 		ArtifactID string `json:"artifact_id"`
 	} `json:"queries"`
 	Artifacts []struct {
-		ID      string `json:"id"`
 		Slug    string `json:"slug"`
 		Primary bool   `json:"primary"`
 	} `json:"artifacts"`

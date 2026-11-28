@@ -101,13 +101,12 @@ func TestPlanTreeReadsEveryPageAtTheVersion(t *testing.T) {
 	primaryEnd := TreeEnd{Kind: "block", ID: taskID, Document: primary, BlockID: "a"}
 	otherEnd := TreeEnd{Kind: "block", ID: roleNodeID, Document: other, BlockID: roleID}
 	foreign := TreeEnd{Kind: "block", ID: childID}
-	foreignParent := TreeEnd{Kind: "block", ID: childID, Issue: "ACME-2"}
-	want := PlanTree{Issue: issue, Version: 3, Nodes: []TreeNode{
-		{Kind: "block", ID: taskID, BlockID: "a", Supertag: "plan_task", Role: "query", Parent: &otherEnd, Document: primary, Block: &document.Blocks[0]},
-		{Kind: "block", ID: roleNodeID, BlockID: roleID, Supertag: "plan_role", Issue: issue, Role: "query", Parent: &foreignParent, Document: other,
+	want := PlanTree{Issue: issue, Nodes: []TreeNode{
+		{Kind: "block", ID: taskID, BlockID: "a", Parent: &otherEnd, Document: primary, Block: &document.Blocks[0]},
+		{Kind: "block", ID: roleNodeID, BlockID: roleID, Parent: &foreign, Document: other,
 			Block: &DocumentBlock{ID: roleID, Type: "plan_role", Text: "Own the review.", Attributes: map[string]string{}}},
-		{Kind: "block", ID: childID, BlockID: "a", Supertag: "plan_task", Issue: "ACME-2", Role: "query"},
-		{Kind: "block", ID: "ACME-1/spec-md#context", BlockID: "context", Supertag: "plan_task", Role: "context", Document: primary},
+		{Kind: "block", ID: childID, BlockID: "a"},
+		{Kind: "block", ID: "ACME-1/spec-md#context", BlockID: "context", Document: primary},
 	}, Tuples: []TreeTuple{{Kind: "part_of", From: primaryEnd, To: otherEnd}, {Kind: "needs", From: primaryEnd, To: foreign}}}
 	if !reflect.DeepEqual(tree, want) {
 		t.Errorf("tree = %+v, want %+v", tree, want)

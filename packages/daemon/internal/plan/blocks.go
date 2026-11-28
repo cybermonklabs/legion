@@ -114,18 +114,11 @@ func FromTree(artifactID string, version int, tree Tree) (Plan, error) {
 		}
 		return block.Under, missing, nil
 	}, func(word string) string {
-		if strings.HasPrefix(word, "dispatch://") {
-			at := strings.LastIndex(word, "#b-")
-			if at < 0 {
-				return ""
-			}
-			id := fragmentID(word[at+len("#b-"):])
-			if documents[id] != word[:at] {
-				return ""
-			}
-			return id
+		at := NeedAt(word, documents)
+		if documents[at.ID] != at.Document {
+			return ""
 		}
-		return word
+		return at.ID
 	})
 }
 
@@ -338,6 +331,19 @@ func neededID(word string) string {
 		return word
 	}
 	return fragmentID(word[at+len("#b-"):])
+}
+
+// NeedAt reads the document and block id a needs word names. FromTree and the route's tuple
+// merge share this read so a written word and a tuple can name the same block.
+func NeedAt(word string, documents map[string]string) BlockAt {
+	if !strings.HasPrefix(word, "dispatch://") {
+		return BlockAt{Document: documents[word], ID: word}
+	}
+	at := strings.LastIndex(word, "#b-")
+	if at < 0 {
+		return BlockAt{}
+	}
+	return BlockAt{Document: word[:at], ID: fragmentID(word[at+len("#b-"):])}
 }
 
 // fragmentID decodes the id following a reference's `#b-` and checks any version pin.

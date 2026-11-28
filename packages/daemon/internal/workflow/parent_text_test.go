@@ -13,11 +13,11 @@ import (
 const requirementOne = "dispatch://ACME-1/spec#b-r1"
 
 // A task whose block names a parent keeps that parent where the version is stored
-// (record.PlanTask.ParentRef), and a later version is compared with it (heldPlan): version 2 gives
-// a the same parent and a new text while its first step runs, and it is taken. Task a goes on at
-// its step on its steps with its counts, holds version 2's text, and keeps its parent. The control
-// is heldPlan without the stored parent: the held task then names none, so version 2 reads as a
-// parent added to a running task and is refused.
+// (record.PlanTask.ParentRef), and a later version is compared with it (record.StoredPlan.Held):
+// version 2 gives a the same parent and a new text while its first step runs, and it is taken.
+// Task a goes on at its step on its steps with its counts, holds version 2's text, and keeps
+// its parent. The control is record.StoredPlan.Held without the stored parent: the held task
+// then names none, so version 2 reads as a parent added to a running task and is refused.
 func TestARunningTaskWithAStoredParentTakesALaterText(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

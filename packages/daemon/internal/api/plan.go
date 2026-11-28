@@ -213,24 +213,13 @@ func (s *server) registerPlan(w http.ResponseWriter, r *http.Request) {
 }
 
 // runningAt is each running task of the plan of issue at generation and where it stands, as the
-// record holds it now (record.StoredPlan.Running), read in one short read-only transaction; none
-// where the generation holds no plan. The plan's version, tasks and steps are separate reads, and
-// a version taken between two of them would pair a task's place with steps it does not stand on,
-// so the transaction reads one snapshot (repeatable read), as handoffPosition does.
+// record holds it now (record.StoredPlan.Running), or none where the generation holds no plan.
 func (s *server) runningAt(ctx context.Context, issue string, generation uint64) ([]record.RunningStep, error) {
-	if s.pool == nil || s.records == nil {
-		return nil, errors.New("record dependencies are unavailable")
+	stored, err := s.planInForce(ctx, issue, generation)
+	if err != nil || stored == nil {
+		return nil, err
 	}
-	var running []record.RunningStep
-	err := store.TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead}, func(ctx context.Context, tx pgx.Tx) error {
-		stored, err := s.records.Plan(ctx, tx, issue, generation)
-		if err != nil || stored == nil {
-			return err
-		}
-		running, err = stored.Running()
-		return err
-	})
-	return running, err
+	return stored.Running()
 }
 
 // planOwner authorizes register_plan for an architect of the issue's tree, and answers the
@@ -339,7 +328,7 @@ func (s *server) readGivenPlan(ctx context.Context, issue string, generation uin
 		what := fmt.Sprintf("the plan of the tree of %s at version %d", issue, version)
 		var refusal *dispatch.Error
 		if errors.As(err, &refusal) {
-			if refusal.Code == "QUERY_VERSION_NOT_RECORDED" {
+			if refusal.Code == dispatch.QueryVersionNotRecorded {
 				reason := fmt.Sprintf("Dispatch answered %d %s for %s: %q. Give version %d again once Dispatch has recorded it.",
 					refusal.Status, refusal.Code, what, redact.URLCredentials(refusal.Message), version)
 				read.refusal = intake.PlanRefused([]plan.Refusal{{Reason: reason}})
@@ -358,7 +347,9 @@ func (s *server) readGivenPlan(ctx context.Context, issue string, generation uin
 }
 
 // planInForce reads the plan at the generation planOwner found. The version, tasks and steps
-// come from one read-only snapshot, as in runningAt, so they all describe the same plan.
+// are separate reads. A version taken between two of them could pair a task's place with steps
+// it does not stand on. The short read-only transaction reads one snapshot (repeatable read),
+// as handoffPosition does.
 func (s *server) planInForce(ctx context.Context, issue string, generation uint64) (*record.StoredPlan, error) {
 	if s.pool == nil || s.records == nil {
 		return nil, errors.New("record dependencies are unavailable")
@@ -394,7 +385,7 @@ func (s *server) planAt(ctx context.Context, artifactID, reference string, versi
 	}
 	blocks := make([]plan.Block, len(document.Blocks))
 	for i, block := range document.Blocks {
-		blocks[i] = plan.Block{ID: block.ID, Type: block.Type, Attributes: block.Attributes, Text: block.Text}
+		blocks[i] = plan.Block(block)
 	}
 	given, err := plan.FromBlocks(artifactID, reference, version, blocks)
 	if err != nil {

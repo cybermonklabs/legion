@@ -721,7 +721,7 @@ func (c *HTTPClient) PlanTree(ctx context.Context, issue, artifactID string, ver
 		documents[document.Slug] = DocumentRef(issue, document.Primary, document.Slug)
 	}
 
-	tree := PlanTree{Issue: issue, Version: version}
+	tree := PlanTree{Issue: issue}
 	query := url.Values{"view": {"plan"}, "v": {strconv.Itoa(version)}}
 	seen := map[string]bool{}
 	for {
@@ -731,7 +731,7 @@ func (c *HTTPClient) PlanTree(ctx context.Context, issue, artifactID string, ver
 			switch {
 			case NoRoute(err):
 				return PlanTree{}, fmt.Errorf("%w: no tree route: %w", ErrNoPlanTree, err)
-			case errors.As(err, &refusal) && refusal.Status == http.StatusNotFound && refusal.Code == "QUERY_VERSION_NOT_FOUND":
+			case errors.As(err, &refusal) && refusal.Status == http.StatusNotFound && refusal.Code == QueryVersionNotFound:
 				// The approval read already saw this version of artifactID. A query node keeps
 				// its document's versions, so artifactID must be a role document with no query
 				// node over it, whether or not Dispatch has converted the issue.
@@ -774,7 +774,7 @@ func (c *HTTPClient) PlanTree(ctx context.Context, issue, artifactID string, ver
 
 // planEnd resolves a store address to a document block of the issue read where it names one.
 func (r treeEndResponse) planEnd(issue, owner string, documents map[string]string) TreeEnd {
-	end := TreeEnd{Kind: r.Kind, ID: r.ID, Issue: owner}
+	end := TreeEnd{Kind: r.Kind, ID: r.ID}
 	if r.Kind != "block" || (owner != "" && owner != issue) {
 		return end
 	}
@@ -793,7 +793,7 @@ func (r treeNodeResponse) planNode(issue string, documents map[string]string) (T
 	if end.Document != "" && end.BlockID != r.BlockID {
 		return TreeNode{}, fmt.Errorf("Dispatch tree node %q has block_id %q, want %q from its id", r.ID, r.BlockID, end.BlockID)
 	}
-	node := TreeNode{Kind: r.Kind, ID: r.ID, BlockID: r.BlockID, Supertag: r.Supertag, Issue: r.Issue, Role: r.Role, Document: end.Document}
+	node := TreeNode{Kind: r.Kind, ID: r.ID, BlockID: r.BlockID, Document: end.Document}
 	if r.Parent != nil {
 		parent := r.Parent.planEnd(issue, r.Parent.Issue, documents)
 		node.Parent = &parent
