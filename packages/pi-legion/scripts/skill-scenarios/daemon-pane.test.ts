@@ -1883,6 +1883,7 @@ describe("the shapes of a label's daemon source", () => {
     decidesBySession: true,
     decidesByFooterHead: true,
     writesSteps: true,
+    writesStepModels: true,
     refusesRating: true,
     nulRefusal: NUL_REFUSED,
     servesFixAttempts: false,
@@ -1898,6 +1899,7 @@ describe("the shapes of a label's daemon source", () => {
     decidesBySession: false,
     decidesByFooterHead: false,
     writesSteps: false,
+    writesStepModels: false,
     refusesRating: false,
     nulRefusal: undefined,
     servesFixAttempts: true,
@@ -1910,12 +1912,12 @@ describe("the shapes of a label's daemon source", () => {
   // Catches: a reader whose marker is not this checkout's source (gone stale), read as an older
   // daemon that lacks the behaviour, which the head label's runs met as no sentence, no refusal,
   // no publication, a reviewer's task with no sentence of its round, a review of the review App
-  // taken from any session and one taken on its `commit_id`, no step record, a rating taken where
-  // the daemon refuses it, a body holding U+0000 taken or refused in #4488's words, a pull
-  // request counting fix attempts main's daemon keeps no count of, answers stating no contract
-  // and a completion's `ready: true` taken; and a reader that needs a file a copy (copyOf) does
-  // not hold.
-  test("this checkout's daemon source posts a backward move's sentence, refuses a reason, publishes the role holders, names the review round, takes the reviewer's session alone, holds a review to its footer's head, records each step, refuses an unasked rating and a body holding U+0000 in main's words since #4463, counts no fix attempt, states its contract and refuses ready", () => {
+  // taken from any session and one taken on its `commit_id`, no step record, a step's end that
+  // names no set model and no answers, a rating taken where the daemon refuses it, a body holding
+  // U+0000 taken or refused in #4488's words, a pull request counting fix attempts main's daemon
+  // keeps no count of, answers stating no contract and a completion's `ready: true` taken; and a
+  // reader that needs a file a copy (copyOf) does not hold.
+  test("this checkout's daemon source posts a backward move's sentence, refuses a reason, publishes the role holders, names the review round, takes the reviewer's session alone, holds a review to its footer's head, records each step with its models, refuses an unasked rating and a body holding U+0000 in main's words since #4463, counts no fix attempt, states its contract and refuses ready", () => {
     expect(DAEMON_API_VERSION).toBeGreaterThan(188);
     expect(labelShapes(CHECKOUT)).toEqual(MAIN);
     expect(labelShapes(copyOf(CHECKOUT))).toEqual(MAIN);
@@ -1923,18 +1925,14 @@ describe("the shapes of a label's daemon source", () => {
 
   // Catches: a step record written in a shape the label's daemon does not write, which `dispatch
   // steps` then lists otherwise than production (main's since #4400). Each text the stand-in and
-  // the seeds restate is held to the label's source: a field the executor stops sending, a write
-  // that sends another body, a Dispatch older than the route no longer waited for, a phase whose
-  // step moves or whose type changes (main's steps of a phase since #4488, read off the walk of
-  // its run since #4611), a result a move gives otherwise, and an id named another way each leave
-  // the source of no shape, refused naming the reader, never read as a daemon that writes none.
+  // the seeds restate is held to the label's source: a write that sends another body, a Dispatch
+  // older than the route no longer waited for, a phase whose step moves or whose type changes
+  // (main's steps of a phase since #4488, read off the walk of its run since #4611), a result a
+  // move gives otherwise, and an id named another way each leave the source of no shape, refused
+  // naming the reader, never read as a daemon that writes none. A field the executor stops
+  // sending is refused by the reader of the write's fields (`writesStepModels`).
   test("a daemon source that writes a step record otherwise than step-records.ts restates is of no shape", () => {
     for (const [file, marker, renamed] of [
-      [
-        "daemon/internal/daemon/outbox.go",
-        "ReturnedTo: payload.ReturnedTo, Report: payload.Report}",
-        "ReturnedTo: payload.ReturnedTo}",
-      ],
       [
         "daemon/internal/daemon/outbox.go",
         "r.dispatch.PutStep(ctx, row.Issue, payload.ID, stepWriteOf(payload))",
@@ -1996,6 +1994,88 @@ describe("the shapes of a label's daemon source", () => {
     ] as const)
       expect(() => labelShapes(copyOf(CHECKOUT, file, marker, renamed))).toThrow(
         "is no shape of the record of each run of a step this rig reads"
+      );
+    expect(() =>
+      labelShapes(
+        copyOf(
+          CHECKOUT,
+          "daemon/internal/daemon/outbox.go",
+          "ReturnedTo: payload.ReturnedTo, Report: payload.Report}",
+          "ReturnedTo: payload.ReturnedTo}"
+        )
+      )
+    ).toThrow("is no shape of the step write's set model and answers this rig reads");
+  });
+
+  // The executor's making of a step write and the body it sends as main's daemon held them from
+  // #4400 until #6006 (ac9e87136ea), which added the set model and the answers: b04f8805's
+  // daemon/internal/daemon/outbox.go and daemon/internal/dispatch/types.go.
+  const OUTBOX = "daemon/internal/daemon/outbox.go";
+  const TYPES = "daemon/internal/dispatch/types.go";
+  const WRITE_WITH_MODELS: readonly (readonly [string, string, string])[] = [
+    [
+      OUTBOX,
+      "dispatch.StepWrite {\n\tvar answers *[]dispatch.ModelCalls\n\tif payload.Answers != nil {\n\t\tconverted := make([]dispatch.ModelCalls, len(*payload.Answers))\n\t\tfor i, answer := range *payload.Answers {\n\t\t\tconverted[i] = dispatch.ModelCalls(answer)\n\t\t}\n\t\tanswers = &converted\n\t}\n\treturn",
+      "dispatch.StepWrite {\n\treturn",
+    ],
+    [
+      OUTBOX,
+      "Model: payload.Model, SetModel: payload.SetModel, Answers: answers, StartedAt: payload.StartedAt,\n\t\tEndedAt: payload.EndedAt, Result: payload.Result, ReturnedTo: payload.ReturnedTo, Report: payload.Report}",
+      "Model: payload.Model, StartedAt: payload.StartedAt, EndedAt: payload.EndedAt, Result: payload.Result,\n\t\tReturnedTo: payload.ReturnedTo, Report: payload.Report}",
+    ],
+  ];
+  const BODY_WITH_MODELS: readonly [string, string, string] = [
+    TYPES,
+    [
+      "type StepWrite struct {",
+      '\tTask       string        `json:"task"`',
+      '\tStep       int           `json:"step"`',
+      '\tKind       string        `json:"kind"`',
+      '\tRole       string        `json:"role"`',
+      '\tType       string        `json:"type"`',
+      '\tAgent      string        `json:"agent"`',
+      '\tGeneration uint64        `json:"generation"`',
+      '\tSession    *string       `json:"session,omitempty"`',
+      '\tModel      *string       `json:"model,omitempty"`',
+      '\tSetModel   *string       `json:"set_model,omitempty"`',
+      '\tAnswers    *[]ModelCalls `json:"answers,omitempty"`',
+      '\tStartedAt  *time.Time    `json:"started_at,omitempty"`',
+      '\tEndedAt    *time.Time    `json:"ended_at,omitempty"`',
+      '\tResult     *string       `json:"result,omitempty"`',
+      '\tReturnedTo *int          `json:"returned_to,omitempty"`',
+      '\tReport     *string       `json:"report,omitempty"`',
+      "}",
+    ].join("\n"),
+    [
+      "type StepWrite struct {",
+      '\tTask       string     `json:"task"`',
+      '\tStep       int        `json:"step"`',
+      '\tKind       string     `json:"kind"`',
+      '\tRole       string     `json:"role"`',
+      '\tType       string     `json:"type"`',
+      '\tAgent      string     `json:"agent"`',
+      '\tGeneration uint64     `json:"generation"`',
+      '\tSession    *string    `json:"session,omitempty"`',
+      '\tModel      *string    `json:"model,omitempty"`',
+      '\tStartedAt  *time.Time `json:"started_at,omitempty"`',
+      '\tEndedAt    *time.Time `json:"ended_at,omitempty"`',
+      '\tResult     *string    `json:"result,omitempty"`',
+      '\tReturnedTo *int       `json:"returned_to,omitempty"`',
+      '\tReport     *string    `json:"report,omitempty"`',
+      "}",
+    ].join("\n"),
+  ];
+
+  // Catches: a label of main from #4400 until #6006, the base label's at b04f8805, read as no
+  // shape, or as a daemon whose step ends name the set model and the answers, which its Dispatch
+  // would refuse or drop; and a source whose executor makes the write of one shape and sends it in
+  // a body of the other read as either.
+  test("a daemon source whose step write carries no set model or answers, main's from #4400 until #6006, writes none, and one that mixes the two is of no shape", () => {
+    const before = copyWith(CHECKOUT, [...WRITE_WITH_MODELS, BODY_WITH_MODELS]);
+    expect(labelShapes(before)).toEqual({ ...MAIN, writesStepModels: false });
+    for (const mixed of [WRITE_WITH_MODELS, [BODY_WITH_MODELS]])
+      expect(() => labelShapes(copyWith(CHECKOUT, mixed))).toThrow(
+        "is no shape of the step write's set model and answers this rig reads"
       );
   });
 

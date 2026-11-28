@@ -367,6 +367,7 @@ import {
   type StepRun,
   type StepWrite,
   stepEnd,
+  stepModels,
   stepReport,
   stepRun,
   stepStart,
@@ -1560,6 +1561,9 @@ function liveHolders(): { role: string; session: string }[] {
  * Dispatch serves the route it writes to (daemon-pane.ts's `labelShapes`' `writesSteps`): main's
  * since #4400 (53980e0e32). A daemon of main `ff2a10ef`'s shape writes none. */
 const WRITES_STEPS = SHAPES.writesSteps;
+/** Whether the end of each run names the model its agent was set to and each model that answered
+ * it (`labelShapes`' `writesStepModels`, main's since #6006), which the label's Dispatch takes. */
+const WRITES_STEP_MODELS = SHAPES.writesStepModels;
 /** The claim whose agent runs `phase`'s step (workflow/steps.go's `startAgent`): the phase's
  * worker, and in `accepting` the architect that owns the issue, which for the world's issue, its
  * tree's own root, is its own (`acceptingAgent`, `owningArchitect`). */
@@ -1612,9 +1616,12 @@ function queueStep(run: StepRun, write: StepWrite): void {
  * the start of the next run of `to`'s step (`startStep`), under the claim that runs it. The
  * session is the claim's as it holds it now, and the model the last its own agent's transcript
  * names (step-records.ts's `answeredModel`): this stand-in's own agent, whose stream production's
- * daemon reads the model off. Another claim's agent never answered this daemon, which booted with
- * the run, so its record names no model, as a restarted daemon's names none until the agent
- * answers again (supervise's `LastAnswer`). */
+ * daemon reads the model off. From a daemon since #6006 the end of that agent's run names its set
+ * model and the models that answered it, read off the same transcript (`stepModels`,
+ * WRITES_STEP_MODELS), whose launch began in the run's step. Another claim's agent never answered
+ * this daemon, which booted with the run, so its record names no model, as a restarted daemon's
+ * names none until the agent answers again (supervise's `LastAnswer`), and no count, since this
+ * daemon read none of its launch at the step's start (workflow/step_models.go's `writeCounts`). */
 function moveSteps(from: string, to: string, trigger: string, report: string | undefined): void {
   const now = new Date().toISOString();
   const left = runsStep(from) ? RUNS.get(from) : undefined;
@@ -1632,7 +1639,10 @@ function moveSteps(from: string, to: string, trigger: string, report: string | u
         ...(report === undefined ? {} : { report }),
         ...(session === "" ? {} : { session }),
         ...(roleFor(from) === role && session !== ""
-          ? { model: answeredModel(runDir, session) }
+          ? {
+              model: answeredModel(runDir, session),
+              ...(WRITES_STEP_MODELS ? stepModels(runDir, session) : {}),
+            }
           : {}),
       })
     );
@@ -2242,11 +2252,18 @@ function turnOutcome(body: unknown): Response {
  * claim's secret authenticates it and the claim holds the asking session, else InvalidSecret; a
  * claim a turn outcome failed is answered that it owes nothing, naming nothing, to the session it
  * records alone. Otherwise the claim owes the phase the issue stands in now (`served()`) while that
- * phase is its role's and its row holds no completion of the entry its claim was last given
- * (`completed`, ENTRIES), named as the daemon names that work, and every answer names the
- * architect that owns the claim: the run's issue is its own tree's root, so the walk ends at that
- * issue's architect. No run's world holds a production check, a merged pull request or a
- * lingering tree, the three other answers of `owedBy`. */
+ * phase is its role's and its row holds no completion (`completed`), named as the daemon names
+ * that work, and every answer names the architect that owns the claim: the run's issue is its own
+ * tree's root, so the walk ends at that issue's architect. No run's world holds a production
+ * check, a merged pull request or a lingering tree, the three other answers of `owedBy`.
+ * That is the answer of each daemon the rig runs, for every claim this stand-in answers. Main's
+ * before #4539 also owes a claim behind the entry its row stands on, and main's since #4539
+ * (f16e32b476b, record's `PhaseOwed`, read through the completion route's `claimServes`) owes
+ * none that serves no run of the issue's generation, that serves another entry than its row's,
+ * or that a merge forward holds. This claim is given each entry its role's row is raised to
+ * (`raise`, ENTRIES), so it is never behind it and serves no other; it serves generation 1, as the
+ * completion route reads it (the module doc); and no world holds a merge forward (`servedPhase`'s
+ * doc). */
 function owedAnswer(body: unknown): Response {
   const parsed = LegionOwedRequest.safeParse(body);
   if (!parsed.success) return json(400, { error: parsed.error.message });
@@ -2260,9 +2277,7 @@ function owedAnswer(body: unknown): Response {
   if (!holds) return refuse(INVALID_SECRET);
   const phase = served();
   const architect = roleToken(project, issue, "architect");
-  const entry = ENTRIES.get(role);
-  const behind = (entry?.given ?? 0) < (entry?.entry ?? 0);
-  const owes = roleFor(phase) === role && (behind || !completed(role));
+  const owes = roleFor(phase) === role && !completed(role);
   const answer: LegionOwed = LegionOwedResponse.parse({
     owes,
     work: owes ? `the ${phase} phase of ${issue}` : "",

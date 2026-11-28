@@ -2033,16 +2033,22 @@ move, the end of the run it leaves (failed for a request for changes or a worker
 each naming the step the work returns to, and passed for an approval), its report the
 completion of the move's own role, its session the claim's and its model the last its own
 agent's transcript names, and the start of the next run of the step it enters, under that step's
-claim (the architect's in `accepting`). No move ends a run stopped: main's daemon since #4464
+claim (the architect's in `accepting`). For a label whose daemon is main's since #6006, the end of
+the stand-in's own agent's run also names the model that agent was set to and each model that
+answered it with its calls, counted off its transcript as the daemon's shim counts them
+(`step-records.ts`'s `stepModels`). The seeds' runs and another claim's run name neither, as a
+daemon that read no counts of their launches writes neither, so `dispatch steps` prints them
+`set -` and `answered unknown`. No move ends a run stopped: main's daemon since #4464
 moves no issue for a head that conflicts with its base. A taken completion of a phase the issue
 has left writes its record onto the ended run. Each record's id is the one the daemon derives, so
 the seeds' and the stand-in's writes of one run are one record. `dispatch steps` and `GET
 /api/v1/issues/{key}/steps` are the run's own Dispatch server's answer, the label's own build, so
 no read of them is faked. What the stand-in and the seeds write is read off the label's source by
-marker (`daemon-pane.ts`'s `labelShapes`, `writesSteps`): the outbox's `step_record` kind, the
-executor's write of every field of the row through the client's route (`stepWriteOf`), the wait
-`execute` makes of a Dispatch that has no route for it yet (`waitsForTheRoute`), the body that
-route takes (`dispatch/types.go`'s `StepWrite`), the steps of the task and the step of each
+marker (`daemon-pane.ts`'s `labelShapes`, `writesSteps`, and `writesStepModels` for the fields of
+a write): the outbox's `step_record` kind, the executor's write of every field of the row through
+the client's route (`stepWriteOf`), the wait `execute` makes of a Dispatch that has no route for
+it yet (`waitsForTheRoute`), the body that route takes (`dispatch/types.go`'s `StepWrite`, with
+`set_model` and `answers` since #6006), the steps of the task and the step of each
 phase (`workflow/plan.go`'s `DefaultSteps`, `stepWork` and `stepIn`, which `workflow/steps.go`'s
 `stepOf` reads since #4488), the result of each move (`steps.go`'s `endOf`), the id's namespace
 and name, which fields each of the three writes carries, and the route's row in Dispatch's

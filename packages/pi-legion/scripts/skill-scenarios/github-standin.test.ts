@@ -1427,9 +1427,12 @@ test.skipIf(pg === undefined)(
     expect({ code, stderr }).toMatchObject({ code: 0 });
     const read = (name: string) => readFileSync(path.join(scratch, name), "utf8");
     const at = "\\d{4}-\\d\\d-\\d\\dT[0-9:.]+Z";
+    // Each line ends with the set model and the answers (main's since #6006): none of the runs
+    // names a set model, and each ended run's answers are not known, since the seeds' writes
+    // carry none and the stand-in holds no transcript of its agent to count them off.
     const line = (step: string, role: string, type: string, attempt: number, end: string) =>
       new RegExp(
-        `^default ${step} step ${role} ${type} attempt ${attempt} legion-proj-wid-\\d+-${role} - ${at} ${end}$`
+        `^default ${step} step ${role} ${type} attempt ${attempt} legion-proj-wid-\\d+-${role} - ${at} ${end} set - answered ${end === "running running" ? "running" : "unknown"}$`
       );
     const before = read("before.txt").trimEnd().split("\n");
     expect(before[0]).toMatch(/^WID-\d+: 3 steps in 1 tasks$/);

@@ -56,6 +56,7 @@ import { Refused } from "./run-records";
 import {
   DEFAULT_STEPS,
   FAILED_TRIGGERS,
+  STEP_MODEL_FIELDS,
   STEP_NAMESPACE_NAME,
   STEP_TASK,
   STEP_WRITE_FIELDS,
@@ -929,10 +930,20 @@ export interface LabelShapes {
    * own session (outbox.go's `publishStepRecord` and `stepWriteOf`, workflow/steps.go's
    * `startStep`, `endStep` and `reportEndedStep`, main's since #4400, 53980e0e32, the steps of a
    * phase read off workflow/plan.go's `DefaultSteps` from #4488 and off the walk of the run since
-   * #4611, 5dfd9cdbb0a), in the fields, the words, the places and the id step-records.ts restates
-   * (`WRITES_STEPS` and `STEP_PUT`, with `STEPS_OF_PHASE` or `STEPS_ON_WALK`). False for main
-   * `ff2a10ef`'s daemon, whose outbox has no such kind. */
+   * #4611, 5dfd9cdbb0a), in the words, the places and the id step-records.ts restates
+   * (`WRITES_STEPS` and `STEP_PUT`, with `STEPS_OF_PHASE` or `STEPS_ON_WALK`), each field of its
+   * write held to the label's source by `writesStepModels`. False for main `ff2a10ef`'s daemon,
+   * whose outbox has no such kind. */
   readonly writesSteps: boolean;
+  /** The end of each run of a step names the model its agent's launches were set to and each
+   * model that answered them, with its calls (`set_model` and `answers`, workflow/
+   * step_models.go's `writeCounts`, outbox.go's `stepWriteOf`, main's since #6006, ac9e87136ea),
+   * in the fields step-records.ts restates (STEP_WRITE_FIELDS, `STEP_WRITE_WITH_MODELS`). False
+   * for a daemon from #4400 until #6006, whose write sends every other field of STEP_WRITE_FIELDS
+   * and neither of those (`STEP_WRITE_BEFORE_MODELS`), and for main `ff2a10ef`'s, which writes no
+   * step. A source whose write is neither is of no shape, so this is also where the fields of a
+   * step write are held to the label's source. */
+  readonly writesStepModels: boolean;
   /** A completion that carries a rating of the plan (`planRating` with `planReason`) and does not
    * end the retro is refused 400 PLAN_RATING_UNEXPECTED, in the words `PLAN_RATING_UNEXPECTED`
    * restates, by the workflow past HANDOFF_NOT_NEW, its fact left unspent (workflow/plan.go's
@@ -1184,26 +1195,24 @@ const kindConstant = (kind: string) => goConstant("steprecord.Kind", kind);
 const STEP_RUNS = Object.values(STEPS).filter(({ kind }) => kind === "step");
 const ACT_RUNS = Object.values(STEPS).filter(({ kind }) => kind !== "step");
 /** The texts every daemon that records each run of a step holds, each built from step-records.ts's
- * tables where one restates it, so a daemon that writes another field, word, result or id is of no
- * shape the rig reads: the outbox's kind, its executor's write of every field of the row
- * (`stepWriteOf`) through the client's route and the body that route takes, and the wait `execute`
- * makes of the router's 404 of a Dispatch older than the route (`waitsForTheRoute`, for the record
- * lane and the role holders' publication); the result of each move (`endOf`, which ends no step
- * stopped since #4464: a head that conflicts with its base moves no issue); the id's namespace and
- * name. The client's call of the route under the daemon's actor is in `STEP_PUT`, as each shape's
- * client spells that actor. The identity every write carries (`stepWrite`), the moment alone at
- * the start and the report alone after the end are in `STEPS_WITHOUT_VARIANT` (before #5014) or
- * `STEPS_WITH_VARIANT` (since #5014, where each write carries the issue's experiment and variant,
- * nil for an issue of no group). Where the task, its steps and a phase's place are read, and how
- * the end is written, are each shape's own (`STEPS_OF_PHASE`, `STEPS_ON_WALK`). */
+ * tables where one restates it, so a daemon that writes another word, result or id is of no shape
+ * the rig reads: the outbox's kind, its executor's send of the row's write through the client's
+ * route, and the wait `execute` makes of the router's 404 of a Dispatch older than the route
+ * (`waitsForTheRoute`, for the record lane and the role holders' publication); the result of each
+ * move (`endOf`, which ends no step stopped since #4464: a head that conflicts with its base moves
+ * no issue); the id's namespace and name. The client's call of the route under the daemon's actor
+ * is in `STEP_PUT`, as each shape's client spells that actor. The identity every write carries
+ * (`stepWrite`), the moment alone at the start and the report alone after the end are in
+ * `STEPS_WITHOUT_VARIANT` (before #5014) or `STEPS_WITH_VARIANT` (since #5014, where each write
+ * carries the issue's experiment and variant, nil for an issue of no group). Where the task, its
+ * steps and a phase's place are read, and how the end is written, are each shape's own
+ * (`STEPS_OF_PHASE`, `STEPS_ON_WALK`). The making of the write of every field of the row
+ * (`stepWriteOf`) and the body that route takes are `writesStepModels`' markers
+ * (`STEP_WRITE_BEFORE_MODELS`, `STEP_WRITE_WITH_MODELS`), since #6006 changed them alone. */
 const WRITES_STEPS: readonly Marker[] = [
   {
     file: "daemon/internal/record/outbox.go",
     text: 'OutboxKindStepRecord OutboxKind = "step_record"',
-  },
-  {
-    file: DAEMON_OUTBOX,
-    text: "func stepWriteOf(payload record.StepRecord) dispatch.StepWrite {\n\treturn dispatch.StepWrite{Task: payload.Task, Step: payload.Step, Kind: payload.Kind, Role: payload.Role,\n\t\tType: payload.Type, Agent: payload.Agent, Generation: payload.Generation, Session: payload.Session,\n\t\tModel: payload.Model, StartedAt: payload.StartedAt, EndedAt: payload.EndedAt, Result: payload.Result,\n\t\tReturnedTo: payload.ReturnedTo, Report: payload.Report}",
   },
   {
     file: DAEMON_OUTBOX,
@@ -1218,10 +1227,6 @@ const WRITES_STEPS: readonly Marker[] = [
     text: "return record.LaneOf(kind) == record.LaneRecord || kind == record.OutboxKindRoleHoldersPublish",
   },
   {
-    file: "daemon/internal/dispatch/types.go",
-    text: `type StepWrite struct {\n${STEP_WRITE_FIELDS.map(([name, type, key]) => `\t${name.padEnd(11)}${type.padEnd(11)}\`json:"${key}"\``).join("\n")}\n}`,
-  },
-  {
     file: STEPS_GO,
     text: `\tswitch trigger {\n\tcase ${FAILED_TRIGGERS.join(", ")}:\n\t\treturn ResultFailed, true\n\t}\n\treturn ResultPassed, false`,
   },
@@ -1232,6 +1237,38 @@ const WRITES_STEPS: readonly Marker[] = [
   {
     file: STEPS_GO,
     text: 'name := fmt.Sprintf("%s/%d/%s/%s/%d/%d", issue, generation, place.Task, place.Kind, place.Place, starts)',
+  },
+];
+/** The body of a step write as types.go declares it, `fields` of STEP_WRITE_FIELDS in their order,
+ * each name and type padded as gofmt aligns them. */
+function stepWriteStruct(fields: readonly (readonly [string, string, string])[]): string {
+  const width = Math.max(...fields.map(([, type]) => type.length)) + 1;
+  return `type StepWrite struct {\n${fields.map(([name, type, key]) => `\t${name.padEnd(11)}${type.padEnd(width)}\`json:"${key}"\``).join("\n")}\n}`;
+}
+/** The executor's making of a step write and the body it sends, from #4400 until #6006: every
+ * field of the row but the set model and the answers, which no write of it carries. */
+const STEP_WRITE_BEFORE_MODELS: readonly Marker[] = [
+  {
+    file: DAEMON_OUTBOX,
+    text: "func stepWriteOf(payload record.StepRecord) dispatch.StepWrite {\n\treturn dispatch.StepWrite{Task: payload.Task, Step: payload.Step, Kind: payload.Kind, Role: payload.Role,\n\t\tType: payload.Type, Agent: payload.Agent, Generation: payload.Generation, Session: payload.Session,\n\t\tModel: payload.Model, StartedAt: payload.StartedAt, EndedAt: payload.EndedAt, Result: payload.Result,\n\t\tReturnedTo: payload.ReturnedTo, Report: payload.Report}",
+  },
+  {
+    file: "daemon/internal/dispatch/types.go",
+    text: stepWriteStruct(STEP_WRITE_FIELDS.filter(([name]) => !STEP_MODEL_FIELDS.includes(name))),
+  },
+];
+/** The same since #6006 (ac9e87136ea): the end of a step names its set model and the models that
+ * answered its agent, each `{model, calls}` (types.go's `ModelCalls`), which the executor carries
+ * into the write, an empty list kept as one, a step with no call. */
+const STEP_WRITE_WITH_MODELS: readonly Marker[] = [
+  {
+    file: DAEMON_OUTBOX,
+    text: "func stepWriteOf(payload record.StepRecord) dispatch.StepWrite {\n\tvar answers *[]dispatch.ModelCalls\n\tif payload.Answers != nil {\n\t\tconverted := make([]dispatch.ModelCalls, len(*payload.Answers))\n\t\tfor i, answer := range *payload.Answers {\n\t\t\tconverted[i] = dispatch.ModelCalls(answer)\n\t\t}\n\t\tanswers = &converted\n\t}\n\treturn dispatch.StepWrite{Task: payload.Task, Step: payload.Step, Kind: payload.Kind, Role: payload.Role,\n\t\tType: payload.Type, Agent: payload.Agent, Generation: payload.Generation, Session: payload.Session,\n\t\tModel: payload.Model, SetModel: payload.SetModel, Answers: answers, StartedAt: payload.StartedAt,\n\t\tEndedAt: payload.EndedAt, Result: payload.Result, ReturnedTo: payload.ReturnedTo, Report: payload.Report}",
+  },
+  { file: "daemon/internal/dispatch/types.go", text: stepWriteStruct(STEP_WRITE_FIELDS) },
+  {
+    file: "daemon/internal/dispatch/types.go",
+    text: 'type ModelCalls struct {\n\tModel string `json:"model"`\n\tCalls uint64 `json:"calls"`\n}',
   },
 ];
 /** The client's call of the route of a step record (client.go's `PutStep`), under the actor the
@@ -2104,6 +2141,19 @@ export function labelShapes(checkout: string): LabelShapes {
           STEP_ROUTE,
         ],
         value: true,
+      },
+      {
+        name: "main ff2a10ef's daemon, whose outbox kinds end at gated_steps_publish",
+        markers: [OUTBOX_WITHOUT_HOLDERS],
+        value: false,
+      },
+    ]),
+    writesStepModels: sourceShape(checkout, "the step write's set model and answers", [
+      { name: "main's daemon since #6006", markers: STEP_WRITE_WITH_MODELS, value: true },
+      {
+        name: "main's daemon from #4400 until #6006, whose step write ends at its report",
+        markers: STEP_WRITE_BEFORE_MODELS,
+        value: false,
       },
       {
         name: "main ff2a10ef's daemon, whose outbox kinds end at gated_steps_publish",

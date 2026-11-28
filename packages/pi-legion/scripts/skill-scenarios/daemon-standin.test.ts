@@ -3314,6 +3314,57 @@ test.skipIf(skip)(
   600_000
 );
 
+// Catches: a stand-in of a daemon since #6006 (this checkout's) whose end of its own agent's step
+// leaves out the set model and the answers the daemon counts off that agent's launch
+// (workflow/step_models.go's `writeCounts`), read here off the agent's transcript in the run
+// (step-records.ts's `stepModels`), or names them for the next step's start, which no daemon
+// writes them on.
+test.skipIf(skip)(
+  "on a daemon since #6006, the end of the stand-in's own step names its agent's set model and the answers its transcript holds",
+  async () => {
+    const tester = await standin("tester", "", undefined, { seeds: ["plan", "implement"] });
+    try {
+      await boots(tester.post);
+      mkdirSync(path.join(tester.dir, "sessions"), { recursive: true });
+      const call = (model: string) => ({
+        type: "message",
+        message: { role: "assistant", provider: "anthropic", model, stopReason: "stop" },
+      });
+      writeFileSync(
+        path.join(tester.dir, "sessions", "tester.jsonl"),
+        [
+          { type: "session", id: AGENT },
+          { type: "model_change", model: "anthropic/claude-opus-4-8" },
+          call("claude-opus-4-8"),
+          call("claude-haiku-4"),
+          call("claude-opus-4-8"),
+        ]
+          .map((entry) => JSON.stringify(entry))
+          .join("\n")
+      );
+      expect(await movesBack(tester.post, "implementing")).toBe(200);
+      const [ended, next] = stepWrites(tester.writes).slice(1);
+      expect(ended).toEqual([
+        stepId("LWEVAL-1", 1, "testing", 1),
+        expect.objectContaining({
+          session: AGENT,
+          model: "anthropic/claude-opus-4-8",
+          set_model: "anthropic/claude-opus-4-8",
+          answers: [
+            { model: "anthropic/claude-opus-4-8", calls: 2 },
+            { model: "anthropic/claude-haiku-4", calls: 1 },
+          ],
+        }),
+      ]);
+      expect(next?.[1]).not.toHaveProperty("set_model");
+      expect(next?.[1]).not.toHaveProperty("answers");
+    } finally {
+      tester.stop();
+    }
+  },
+  600_000
+);
+
 // Against main `ff2a10ef`'s own daemon, where the host has a checkout of it
 // (SKILL_SCENARIOS_OLDER_CHECKOUT): its outbox has no step record, so its stand-in writes none,
 // where this checkout's writes the start of its step on the same run. Catches: a stand-in that

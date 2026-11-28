@@ -9,13 +9,13 @@
 // so the world fakes the write alone: the world's seeds write the history's runs
 // (seed-handoffs.ts's `stepsSeed`), and the daemon stand-in each run it starts or ends
 // (daemon-standin.ts's `queueStep`). Every table here restates the label daemon's source, which
-// daemon-pane.ts's `labelShapes` holds it to by marker (`writesSteps`), so a daemon that writes
-// otherwise is of no shape the rig reads.
+// daemon-pane.ts's `labelShapes` holds it to by marker (`writesSteps`, and `writesStepModels` for
+// the fields of a write), so a daemon that writes otherwise is of no shape the rig reads.
 import { createHash } from "node:crypto";
 import { existsSync, readdirSync } from "node:fs";
 import path from "node:path";
-import { STEP_AGENT_TEXT_PATTERN } from "@legion/contracts/dispatch-tools";
-import { sessionId, transcriptEntries } from "./transcript";
+import { STEP_AGENT_TEXT_PATTERN, STEP_ANSWERS_MAX } from "@legion/contracts/dispatch-tools";
+import { type SessionEntry, sessionId, transcriptEntries } from "./transcript";
 
 /** The task every step of a world's issue is a step of: the task of an issue whose owner gives no
  * plan (workflow/steps.go's `defaultTask`, plan's `DefaultTask` since main's #4611). */
@@ -149,7 +149,10 @@ export function stepId(
 
 /** The fields of a step write as the daemon's executor sends them, in the order its body declares
  * them (daemon/internal/dispatch/types.go's `StepWrite`): the Go name, its type and its JSON key.
- * The first seven, the run's identity, every write carries; each other a write may leave out. */
+ * The first seven, the run's identity, every write carries; each other a write may leave out.
+ * `SetModel` and `Answers` (STEP_MODEL_FIELDS) are main's since #6006 (ac9e87136ea) alone: the
+ * end of a step names the model its agent's launches were set to and each model that answered
+ * them, and a daemon before it declares neither (daemon-pane.ts's `writesStepModels`). */
 export const STEP_WRITE_FIELDS = [
   ["Task", "string", "task"],
   ["Step", "int", "step"],
@@ -160,12 +163,22 @@ export const STEP_WRITE_FIELDS = [
   ["Generation", "uint64", "generation"],
   ["Session", "*string", "session,omitempty"],
   ["Model", "*string", "model,omitempty"],
+  ["SetModel", "*string", "set_model,omitempty"],
+  ["Answers", "*[]ModelCalls", "answers,omitempty"],
   ["StartedAt", "*time.Time", "started_at,omitempty"],
   ["EndedAt", "*time.Time", "ended_at,omitempty"],
   ["Result", "*string", "result,omitempty"],
   ["ReturnedTo", "*int", "returned_to,omitempty"],
   ["Report", "*string", "report,omitempty"],
 ] as const;
+/** The fields of STEP_WRITE_FIELDS main's #6006 added. */
+export const STEP_MODEL_FIELDS: readonly string[] = ["SetModel", "Answers"];
+
+/** One model that answered a step's agent and the calls it answered (types.go's `ModelCalls`). */
+export interface ModelCalls {
+  readonly model: string;
+  readonly calls: number;
+}
 
 /** One write of a run's record, the body of `PUT /api/v1/issues/{key}/steps/{id}` but its actor:
  * the run's identity, and each field the write knows. */
@@ -179,6 +192,8 @@ export interface StepWrite {
   readonly generation: number;
   readonly session?: string;
   readonly model?: string;
+  readonly set_model?: string;
+  readonly answers?: ModelCalls[];
   readonly started_at?: string;
   readonly ended_at?: string;
   readonly result?: StepResult;
@@ -216,8 +231,10 @@ export function stepStart(run: StepRun, startedAt: string): StepWrite {
 
 /** The end of `run` (workflow/steps.go's `endStep`): its identity, the moment its start wrote where
  * it is known, the moment now, the result, the step the work returns to, the report its ending
- * completion named, and the session and the model of one read of its agent, each left out where
- * it is not known or outside the form Dispatch holds a step's agent text to (`agentText`). */
+ * completion named, the session and the model of one read of its agent, each left out where it is
+ * not known or outside the form Dispatch holds a step's agent text to (`agentText`), and, from a
+ * daemon since #6006, the model its agent's launches were set to and each model that answered
+ * them (workflow/step_models.go's `writeCounts`), each left out where it is not known. */
 export function stepEnd(
   run: StepRun,
   end: {
@@ -228,10 +245,13 @@ export function stepEnd(
     readonly report?: string;
     readonly session?: string;
     readonly model?: string;
+    readonly setModel?: string;
+    readonly answers?: ModelCalls[];
   }
 ): StepWrite {
   const session = agentText(end.session);
   const model = agentText(end.model);
+  const setModel = agentText(end.setModel);
   return {
     ...run.identity,
     ...(end.startedAt === undefined ? {} : { started_at: end.startedAt }),
@@ -241,6 +261,8 @@ export function stepEnd(
     ...(end.report === undefined || end.report === "" ? {} : { report: end.report }),
     ...(session === undefined ? {} : { session }),
     ...(model === undefined ? {} : { model }),
+    ...(setModel === undefined ? {} : { set_model: setModel }),
+    ...(end.answers === undefined ? {} : { answers: end.answers }),
   };
 }
 
@@ -257,14 +279,10 @@ export function agentText(text: string | undefined): string | undefined {
   return text !== undefined && STEP_AGENT_TEXT_PATTERN.test(text) ? text : undefined;
 }
 
-/** The model that answered last in `session`, as the daemon reads it off the agent's stream
- * (internal/stream's `Answered`, supervise's `LastAnswer`): the `provider` and `model` of the last
- * assistant message of the session's transcript, `<provider>/<model>`, or the model alone where it
- * names no provider; undefined where the transcript names none, as no message a model wrote or
- * Claude Code's `<synthetic>` names none. The transcript is the one under `<run>/sessions`, the
+/** The entries of the transcript of `session` among the run's: the one under `<run>/sessions`, the
  * run's first agent's, or `<run>/sessions/<role>`, a later one's (rig.sh's worker_boot), whose
- * header names `session`. */
-export function answeredModel(runDir: string, session: string): string | undefined {
+ * header names `session`; undefined where none does. */
+function sessionEntries(runDir: string, session: string): SessionEntry[] | undefined {
   const sessions = path.join(runDir, "sessions");
   const files: string[] = [];
   const collect = (dir: string, depth: number) => {
@@ -277,17 +295,77 @@ export function answeredModel(runDir: string, session: string): string | undefin
   collect(sessions, 1);
   for (const file of files) {
     const entries = transcriptEntries(file);
-    if (sessionId(entries) !== session) continue;
-    let model: string | undefined;
-    for (const entry of entries) {
-      const message = entry.message as Record<string, unknown> | undefined;
-      if (message?.role !== "assistant") continue;
-      const named = typeof message.model === "string" ? message.model : "";
-      if (named === "" || named === "<synthetic>") continue;
-      const provider = typeof message.provider === "string" ? message.provider : "";
-      model = provider === "" ? named : `${provider}/${named}`;
-    }
-    return model;
+    if (sessionId(entries) === session) return entries;
   }
   return undefined;
+}
+
+/** Claude Code's name for a message no model wrote (shimwire's `SyntheticModel`). */
+const SYNTHETIC = "<synthetic>";
+
+/** The assistant message of `entry`: the model that wrote it as its harness names it (`model`),
+ * that model's name, `<provider>/<model>` or the model alone where it names no provider (the
+ * daemon's `shimwire.ModelName`), and its stop reason; undefined for an entry that is no
+ * assistant message, or one no model wrote (no model, or Claude Code's `<synthetic>`). */
+function assistantModel(entry: SessionEntry): { name: string; stop: string } | undefined {
+  const message = entry.message;
+  if (message?.role !== "assistant") return undefined;
+  const model = typeof message.model === "string" ? message.model : "";
+  if (model === "" || model === SYNTHETIC) return undefined;
+  const provider = typeof message.provider === "string" ? message.provider : "";
+  return { name: provider === "" ? model : `${provider}/${model}`, stop: message.stopReason ?? "" };
+}
+
+/** The model that answered last in `session`, as the daemon reads it off the agent's stream
+ * (internal/stream's `Answered`, supervise's `LastAnswer`): the name of the last assistant
+ * message a model wrote in the session's transcript (`sessionEntries`, `assistantModel`);
+ * undefined where the transcript names none. */
+export function answeredModel(runDir: string, session: string): string | undefined {
+  let model: string | undefined;
+  for (const entry of sessionEntries(runDir, session) ?? [])
+    model = assistantModel(entry)?.name ?? model;
+  return model;
+}
+
+/** The set model and the answers the end of a step of `session`'s agent names, as a daemon since
+ * #6006 counts them off the agent's launch (daemon/internal/shim/totals.go, workflow/
+ * step_models.go's `countStep`), read from the session's transcript at the end, which holds each
+ * message the agent's harness ended before it. The launch started during the step, at the move
+ * that started the agent's phase, so it counts from zero. A call is an assistant message a model
+ * wrote (`assistantModel`) whose stop reason is no `error`, counted under its model's name. The
+ * answers are each model with its calls, most first, then by model; none where a call's name is
+ * outside a step's agent text (the shim's `outsideForm`), or where more models answered than a
+ * step record names (STEP_ANSWERS_MAX, which an overflow of the shim's count passes too). The set
+ * model is the one the session started on, its first `model_change` entry where no call came
+ * before it, the model Oh My Pi answers the shim's `get_state` with; none where it is not known or
+ * outside the form. Both are none for a session the run holds no transcript of: a daemon that read
+ * no totals writes neither. */
+export function stepModels(
+  runDir: string,
+  session: string
+): { setModel?: string; answers?: ModelCalls[] } {
+  const entries = sessionEntries(runDir, session);
+  if (entries === undefined) return {};
+  let setModel: string | undefined;
+  let decided = false;
+  let outsideForm = false;
+  const calls = new Map<string, number>();
+  for (const entry of entries) {
+    if (!decided && entry.type === "model_change") {
+      decided = true;
+      setModel = typeof entry.model === "string" ? agentText(entry.model) : undefined;
+    }
+    const answered = assistantModel(entry);
+    if (answered === undefined || answered.stop === "error") continue;
+    decided = true;
+    if (agentText(answered.name) === undefined) outsideForm = true;
+    else calls.set(answered.name, (calls.get(answered.name) ?? 0) + 1);
+  }
+  const answers = [...calls]
+    .map(([model, count]) => ({ model, calls: count }))
+    .sort((a, b) => b.calls - a.calls || (a.model < b.model ? -1 : a.model > b.model ? 1 : 0));
+  return {
+    ...(setModel === undefined ? {} : { setModel }),
+    ...(outsideForm || answers.length > STEP_ANSWERS_MAX ? {} : { answers }),
+  };
 }
