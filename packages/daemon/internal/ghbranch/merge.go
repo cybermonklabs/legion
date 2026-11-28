@@ -40,8 +40,9 @@ func (m MergeResult) String() string {
 // Merge merges head into base on repo, whose REST API github calls, with message as the merge
 // commit's message (POST /repos/{owner}/{repo}/merges). GitHub's 201 is MergeJoined, its 204
 // MergeNothing and its 409 MergeConflict, none of them an error. Every other answer is an error
-// naming the repository and both branches and wrapping GitHub's *githubrest.Answer, a 404 for a base
-// or head GitHub does not have among them.
+// naming the repository and both branches: an answer other than 2xx wraps GitHub's
+// *githubrest.Answer (a 404 for a base or head GitHub does not have among them), and any other 2xx
+// names its status.
 //
 // The message is published on GitHub as a created ref's name is, so it passes the deployment's
 // private-name rules before anything is sent, as Create's ref name does: rules, the rule set the

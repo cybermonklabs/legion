@@ -243,6 +243,19 @@ func (p *StoredPlan) Task() (PlanTask, error) {
 	return p.Tasks[0], nil
 }
 
+// TaskOf is the task of p whose id is id, and whether p holds one: a nil plan, of a generation with
+// no plan rows, holds none.
+func (p *StoredPlan) TaskOf(id string) (PlanTask, bool) {
+	if p == nil {
+		return PlanTask{}, false
+	}
+	at := slices.IndexFunc(p.Tasks, func(task PlanTask) bool { return task.Task == id })
+	if at < 0 {
+		return PlanTask{}, false
+	}
+	return p.Tasks[at], true
+}
+
 // RunningStep is where one running task of a plan stands, as register_plan's answer names it: the
 // task, the act it stands at (a step of the task from place 1, its retro or its merge), and the
 // role whose agent works that act, the role of the phase it runs as (phase.RoleFor). It is the

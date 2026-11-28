@@ -8,7 +8,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -16,6 +15,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
+	"github.com/sjawhar/legion/daemon/internal/testkernel"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // The working copy of a task of an issue's plan is a jj workspace of the clone the issue's own
@@ -149,9 +150,11 @@ const (
 // lock (CloneLock), as a pane's shim or the daemon does for the length of what it adds, keeps a
 // second process's ProvisionTask of the same clone waiting until it lets go. The second is read as
 // waiting from the kernel's own list of waiting locks (/proc/locks), so the row does not rest on a
-// time the second could take under load. A kernel with no such list (gVisor's) fails the row: it
-// runs where the kernel keeps one.
+// time the second could take under load. A kernel with no such list (gVisor's) cannot run the row:
+// it skips there outside CI and fails under CI, before it provisions or starts any process
+// (testkernel.RequireFlockList).
 func TestTwoProvisionsOfOneCloneTakeTurns(t *testing.T) {
+	testkernel.RequireFlockList(t)
 	t.Parallel()
 	run := newLocalRunner(t)
 	req := provisionRequest(t)
@@ -186,7 +189,7 @@ func TestTwoProvisionsOfOneCloneTakeTurns(t *testing.T) {
 	// fails.
 	waitForLog(t, log, "the second waiting on a lock or ended", func(lines []string) bool {
 		return slices.ContainsFunc(lines, func(line string) bool { return line == "second added" || strings.HasPrefix(line, "second failed") }) ||
-			slices.Contains(lines, "second asks") && waitsOnALock(t, second.Process.Pid)
+			slices.Contains(lines, "second asks") && testwait.WaitsOnAFlock(t, second.Process.Pid)
 	})
 	if err := os.WriteFile(release, nil, 0o600); err != nil {
 		t.Fatal(err)
@@ -273,38 +276,16 @@ func appendLine(t *testing.T, log, line string) {
 	}
 }
 
-// waitForLog waits until done answers true of the lines log holds, for at most two minutes, the
-// time a child process of a loaded machine may take to start; what names what it waits for.
+// waitForLog waits until done answers true of the lines log holds, as long as testwait's bound
+// lets a wait last; what names what it waits for, and a failure shows the lines last read.
 func waitForLog(t *testing.T, log, what string, done func(lines []string) bool) {
 	t.Helper()
-	deadline := time.Now().Add(2 * time.Minute)
-	var lines []string
-	for time.Now().Before(deadline) {
+	testwait.Until(t, what, func() ([]string, bool) {
 		written, err := os.ReadFile(log)
 		if err != nil && !errors.Is(err, fs.ErrNotExist) {
 			t.Fatal(err)
 		}
-		if lines = OutputLines(string(written)); done(lines) {
-			return
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
-	t.Fatalf("waited two minutes for %s; the log holds %q", what, lines)
-}
-
-// waitsOnALock is whether the process pid waits for a flock, as the kernel lists it: a line of
-// /proc/locks whose lock is marked `->`, a request blocked behind another's.
-func waitsOnALock(t *testing.T, pid int) bool {
-	t.Helper()
-	locks, err := os.ReadFile("/proc/locks")
-	if err != nil {
-		t.Fatalf("read the kernel's list of locks: %v", err)
-	}
-	for _, line := range strings.Split(string(locks), "\n") {
-		fields := strings.Fields(line)
-		if len(fields) > 5 && fields[1] == "->" && fields[2] == "FLOCK" && fields[5] == strconv.Itoa(pid) {
-			return true
-		}
-	}
-	return false
+		lines := OutputLines(string(written))
+		return lines, done(lines)
+	})
 }

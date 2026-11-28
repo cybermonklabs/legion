@@ -48,6 +48,6 @@ func (s *shim) readWorkspaceWork(request shimwire.WorkspaceWork) (head string, c
 	if err := workspace.SnapshotTaskWorkingCopies(runIn, opened.jj, opened.dir, request.Issue, nil); err != nil {
 		return "", false, nil, err
 	}
-	run := func(args ...string) (string, error) { return opened.run(nil, args...) }
+	run := func(args ...string) (string, error) { return runIn(opened.dir, args...) }
 	return workspace.ReadWork(run, opened.jj, opened.dir)
 }

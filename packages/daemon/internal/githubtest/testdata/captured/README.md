@@ -11,7 +11,7 @@ The planner of INFRA-4113 captured the answers on 2026-11-28, between 18:54Z and
 The requests went through `gh` with a GitHub App installation token, at the REST API version `2022-11-28`.
 The source is dispatch://INFRA-4113/artifact/github-captures-md version 1.
 Each file holds the HTTP status, the `Content-Type` and `X-Github-Api-Version-Selected` headers, and the body exactly as GitHub sent it, compacted with `jq -c`.
-In the four compare captures, the GitHub App identity of the commits' author and committer is replaced by `example-legion-implementer`, and that of a second App in their `Co-authored-by` trailers by `example-legion-reviewer`, since this repository is public; no field the test compares changes.
+In the four compare captures, the GitHub App identity of the commits' author and committer is replaced by `example-legion-implementer`, and that of a second App in their `Co-authored-by` trailers by `example-legion-reviewer`, since the repository these files are kept in is public; no field the test compares changes.
 The answer of `merge-204` has no body and no `Content-Type`, so its file has neither.
 Every other header was dropped.
 No request carried a credential, and no answer holds one.

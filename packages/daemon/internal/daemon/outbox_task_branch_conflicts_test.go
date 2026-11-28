@@ -25,7 +25,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
@@ -63,16 +62,11 @@ func newWindowRig(t *testing.T, during func(rig *taskBranchRig), tasks ...planne
 }
 
 // asAFact runs write in a transaction of its own that first takes the lock every fact applies
-// under (intake.SerializeFacts), as each fact whose store writes it makes does. It runs on the
-// fake GitHub's goroutine, so a failure is reported, not fatal.
+// under (serializedTx), as each fact whose store writes it makes does. It runs on the fake
+// GitHub's goroutine, so a failure is reported, not fatal.
 func asAFact(t *testing.T, rig *taskBranchRig, what string, write func(ctx context.Context, tx pgx.Tx) error) {
 	t.Helper()
-	if err := store.Transact(context.Background(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := intake.SerializeFacts(ctx, tx); err != nil {
-			return err
-		}
-		return write(ctx, tx)
-	}); err != nil {
+	if err := serializedTx(context.Background(), rig.pool, "take the fact lock", write); err != nil {
 		t.Errorf("%s: %v", what, err)
 	}
 }
@@ -96,15 +90,13 @@ func laterVersionDropsC(ctx context.Context, rig *taskBranchRig, tx pgx.Tx) erro
 // readmitted is the store writes of admission's re-admission of the issue as an orphan root of
 // its own (admit's readmit): the record at the next generation, then the plan carried there, with
 // its run (carried) or from its start.
-func readmitted(carried bool) func(ctx context.Context, rig *taskBranchRig, tx pgx.Tx) error {
-	return func(ctx context.Context, rig *taskBranchRig, tx pgx.Tx) error {
-		next := taskBranchIssue
-		next.Generation++
-		if err := rig.records.PutIssue(ctx, tx, next); err != nil {
-			return err
-		}
-		return rig.records.CarryPlan(ctx, tx, next.Key, taskBranchIssue.Generation, next.Generation, carried)
+func readmitted(ctx context.Context, rig *taskBranchRig, tx pgx.Tx, carried bool) error {
+	next := taskBranchIssue
+	next.Generation++
+	if err := rig.records.PutIssue(ctx, tx, next); err != nil {
+		return err
 	}
+	return rig.records.CarryPlan(ctx, tx, next.Key, taskBranchIssue.Generation, next.Generation, carried)
 }
 
 // conflictingNeeds gives tasks a and c work that conflicts, so the join of c into d's branch, which
@@ -193,7 +185,7 @@ func TestTheJoinsConflictsReachTheGenerationTheRunGoesOnAt(t *testing.T) {
 		conflictingNeeds(t, rig)
 		rig.run(t, "d")
 		asAFact(t, rig, "re-admit the orphan with its run", func(ctx context.Context, tx pgx.Tx) error {
-			return readmitted(true)(ctx, rig, tx)
+			return readmitted(ctx, rig, tx, true)
 		})
 		if got := rig.taskAt(t, next, "d").JoinConflicts; !slices.Equal(got, []string{"c"}) {
 			t.Fatalf("task d at generation %d holds join conflicts %v, want [c]", next, got)
@@ -202,7 +194,7 @@ func TestTheJoinsConflictsReachTheGenerationTheRunGoesOnAt(t *testing.T) {
 	t.Run("the re-admission that carries the run inside the row's window", func(t *testing.T) {
 		rig := newWindowRig(t, func(rig *taskBranchRig) {
 			asAFact(t, rig, "re-admit the orphan with its run", func(ctx context.Context, tx pgx.Tx) error {
-				return readmitted(true)(ctx, rig, tx)
+				return readmitted(ctx, rig, tx, true)
 			})
 		}, twoNeeds...)
 		conflictingNeeds(t, rig)
@@ -215,7 +207,7 @@ func TestTheJoinsConflictsReachTheGenerationTheRunGoesOnAt(t *testing.T) {
 	t.Run("control: the re-admission that starts the plan from its start inside the row's window", func(t *testing.T) {
 		rig := newWindowRig(t, func(rig *taskBranchRig) {
 			asAFact(t, rig, "re-admit the orphan without its run", func(ctx context.Context, tx pgx.Tx) error {
-				return readmitted(false)(ctx, rig, tx)
+				return readmitted(ctx, rig, tx, false)
 			})
 		}, twoNeeds...)
 		conflictingNeeds(t, rig)

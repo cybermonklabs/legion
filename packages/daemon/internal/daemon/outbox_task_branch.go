@@ -10,7 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghbranch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/wait"
@@ -76,7 +75,7 @@ func (r *outbox) taskBranch(ctx context.Context, row record.OutboxRow, payload r
 	}); err != nil {
 		return fmt.Errorf("read the plan of %s for the branch of its task %s: %w", issue.Key, payload.Task, err)
 	}
-	task, ok := planTaskOf(stored, payload.Task)
+	task, ok := stored.TaskOf(payload.Task)
 	if !ok {
 		r.log.Info("outbox task branch of a task the plan no longer holds; finished without acting", "row", row.ID, "issue", issue.Key,
 			"task", payload.Task, "generation", payload.Generation)
@@ -84,7 +83,7 @@ func (r *outbox) taskBranch(ctx context.Context, row record.OutboxRow, payload r
 	}
 	needs := make([]record.PlanTask, 0, len(task.Needs))
 	for _, id := range task.Needs {
-		need, ok := planTaskOf(stored, id)
+		need, ok := stored.TaskOf(id)
 		if !ok {
 			return fmt.Errorf("make the branch of task %s of %s: it needs %s, which its plan holds no task of", task.Task, issue.Key, id)
 		}
@@ -103,8 +102,8 @@ func (r *outbox) taskBranch(ctx context.Context, row record.OutboxRow, payload r
 // the GitHub calls of the join, which hold no transaction, so a fact can land while they run: the
 // owner's stop of the task and a later version that changes it, or admission's re-admission of the
 // issue, which carries its run to a new generation. The write therefore runs in a transaction of
-// its own that first takes the lock every fact applies under (intake.SerializeFacts), and judges
-// there the issue's generation and the task at it, by its branch, its version and its needs:
+// its own that first takes the lock every fact applies under (serializedTx), and judges there the
+// issue's generation and the task at it, by its branch, its version and its needs:
 //   - The task as joined: the conflicts are written onto it. At the row's own generation that is
 //     the task the row read. At a later one it is the task of the run admission carried there
 //     (record.Store.CarryPlan, carried), in the same branch at the same version: the run goes on
@@ -119,10 +118,7 @@ func (r *outbox) taskBranch(ctx context.Context, row record.OutboxRow, payload r
 func (r *outbox) writeJoinConflicts(ctx context.Context, row record.OutboxRow, joined record.PlanTask, conflicts []string) error {
 	var generation uint64
 	var written bool
-	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := intake.SerializeFacts(ctx, tx); err != nil {
-			return fmt.Errorf("serialize the write with every fact: %w", err)
-		}
+	if err := serializedTx(ctx, r.pool, "serialize the write with every fact", func(ctx context.Context, tx pgx.Tx) error {
 		issue, err := r.records.Issue(ctx, tx, joined.Issue)
 		if err != nil {
 			return err
@@ -135,7 +131,7 @@ func (r *outbox) writeJoinConflicts(ctx context.Context, row record.OutboxRow, j
 		if err != nil {
 			return err
 		}
-		now, holds := planTaskOf(stored, joined.Task)
+		now, holds := stored.TaskOf(joined.Task)
 		switch {
 		case holds && sameJoin(now, joined):
 			written = true
@@ -197,17 +193,4 @@ func (r *outbox) joinBranch(ctx context.Context, issue record.Issue, branch stri
 		}
 	}
 	return conflicts, nil
-}
-
-// planTaskOf is the task of stored whose id is id, and whether it holds one: a nil plan, of a
-// generation with no plan rows, holds none.
-func planTaskOf(stored *record.StoredPlan, id string) (record.PlanTask, bool) {
-	if stored == nil {
-		return record.PlanTask{}, false
-	}
-	at := slices.IndexFunc(stored.Tasks, func(task record.PlanTask) bool { return task.Task == id })
-	if at < 0 {
-		return record.PlanTask{}, false
-	}
-	return stored.Tasks[at], true
 }

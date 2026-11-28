@@ -387,14 +387,11 @@ func stateDirOf(dir string) string {
 // no slug may be, such as `removing`, which would put the working copy where Remove renames a
 // working copy aside (removingSuffix) before it deletes it.
 func Name(branch string) (string, error) {
-	issue, part, ok := claim.BranchTask(branch)
+	_, name, ok := claim.BranchName(branch)
 	if !ok {
 		return "", fmt.Errorf("%q is no branch of an issue or of a task of one", branch)
 	}
-	if part == "" {
-		return issue, nil
-	}
-	return issue + "." + part, nil
+	return name, nil
 }
 
 // TaskDir is the directory of the working copy of the task whose branch is branch, derived from

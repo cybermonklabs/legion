@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
 // The workspace read: whether the workspace every role of an issue shares holds work that no
@@ -110,7 +112,7 @@ func SnapshotTaskWorkingCopies(run func(dir string, args ...string) (string, err
 		if !ok {
 			continue
 		}
-		branch := Bookmark(issue) + "." + part
+		branch := claim.TaskBranch(issue, part)
 		taskDir, err := TaskDir(dir, branch)
 		if err != nil || filepath.Base(taskDir) != name {
 			continue

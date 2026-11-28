@@ -187,22 +187,11 @@ func (pod *taskPod) shim(t *testing.T, warm func(context.Context, procgroup.Star
 }
 
 // adopt sends one adoption of branch under the fixture's App identity and answers the shim's
-// result. Making a working copy fetches and checks out, so its answer is waited for longer than a
-// frame the shim answers at once.
+// result (peer.next, which waits as every wait of the test does).
 func (pod *taskPod) adopt(t *testing.T, p *peer, branch string) shimwire.AdoptWorkingCopyResult {
 	t.Helper()
 	p.send(t, shimwire.AdoptWorkingCopy{ID: "adopt " + branch, JJUser: adoptUser, JJEmail: adoptEmail, TimeoutMs: 120_000, Branch: branch})
-	if err := p.conn.SetReadDeadline(time.Now().Add(2 * time.Minute)); err != nil {
-		t.Fatal(err)
-	}
-	line, err := p.r.ReadLine()
-	if err != nil {
-		t.Fatalf("read the shim's answer to the adoption of %q: %v", branch, err)
-	}
-	frame, err := shimwire.Decode(line)
-	if err != nil {
-		t.Fatal(err)
-	}
+	frame := p.next(t)
 	got, ok := frame.(shimwire.AdoptWorkingCopyResult)
 	if !ok {
 		t.Fatalf("the shim answered the adoption of %q with %#v", branch, frame)

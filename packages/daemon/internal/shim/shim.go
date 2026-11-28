@@ -341,17 +341,15 @@ type shim struct {
 	// again, not for a later frame and not when a redialled connection finds the child already
 	// running. The working copy of each task the shim adopts in is warmed once more, on its first
 	// adoption (warmCodegraphOf). warmUps is those goroutines, which Run waits for (drainWarmUp)
-	// before returning. warmStarted is set by warmCodegraphOf before its first goroutine starts
-	// and read by drainWarmUp, which otherwise returns at once, so a shim that never warmed
-	// registers no wait on its clock. warmMu holds warmedDirs, each directory a warm-up was
-	// started for, and warmsOver, which drainWarmUp sets before it waits, so no warm-up starts
-	// once that wait has begun.
-	warmed      sync.Once
-	warmUps     sync.WaitGroup
-	warmStarted atomic.Bool
-	warmMu      sync.Mutex
-	warmedDirs  map[string]bool
-	warmsOver   bool
+	// before returning. warmMu holds warmedDirs, each directory a warm-up was started for, which
+	// drainWarmUp reads so that a shim that never warmed registers no wait on its clock, and
+	// warmsOver, which drainWarmUp sets before it waits, so no warm-up starts once that wait has
+	// begun.
+	warmed     sync.Once
+	warmUps    sync.WaitGroup
+	warmMu     sync.Mutex
+	warmedDirs map[string]bool
+	warmsOver  bool
 
 	once sync.Once
 	code int
@@ -799,7 +797,6 @@ func (s *shim) warmCodegraphOf(dir string) {
 		s.warmedDirs = map[string]bool{}
 	}
 	s.warmedDirs[dir] = true
-	s.warmStarted.Store(true)
 	s.warmUps.Add(1)
 	go func() {
 		defer s.warmUps.Done()
@@ -807,7 +804,7 @@ func (s *shim) warmCodegraphOf(dir string) {
 	}()
 }
 
-// drainWarmUp waits for the warm-up warmCodegraph started, if any, to return — its codegraph
+// drainWarmUp waits for each warm-up warmCodegraphOf started, if any, to return — its codegraph
 // child ended by s.warm's end, its lease released — before Run returns the agent's exit status,
 // so a role stopped mid-build leaves no lease its relaunch would read as a live build. The wait is
 // bounded by warmUpDrain — what the role's stop grace leaves, never under MinWarmUpDrain: a
@@ -817,8 +814,9 @@ func (s *shim) warmCodegraphOf(dir string) {
 func (s *shim) drainWarmUp() {
 	s.warmMu.Lock()
 	s.warmsOver = true
+	started := len(s.warmedDirs) > 0
 	s.warmMu.Unlock()
-	if !s.warmStarted.Load() {
+	if !started {
 		return
 	}
 	drained := make(chan struct{})

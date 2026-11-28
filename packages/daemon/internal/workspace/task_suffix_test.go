@@ -27,13 +27,13 @@ var besideWorkingCopies = map[string]bool{
 // task's branch without legion/ (`<key>` or `<key>.<part>`), and this package renames a working copy
 // it removes to a sibling, its directory and a suffix. A task whose branch were another task's
 // branch and that suffix would have its working copy at the other's renamed path, and the removal
-// of the other would delete the task's work. A task with several needs joins them on a branch of
-// its own beside its branch, its branch and claim.JoinBranchSuffix, and a task whose branch were
-// that join branch would work on the other's join. So claim.BranchTask takes no such branch, from
-// the issue's own branch, a slug's first give or a later give. Each suffix constant is read from
-// this package's source, so a new one is either put to this rule or named in besideWorkingCopies
-// as one that lands beside no working copy, and the join suffix is read from claim, its one
-// source.
+// of the other would delete the task's work. A task with several needs will join them on a branch
+// of its own beside its branch, its branch and claim.JoinBranchSuffix, a name reserved though no
+// release makes that branch yet, and a task whose branch were that join branch would then work on
+// the other's join. So claim.BranchTask takes no such branch, from the issue's own branch, a
+// slug's first give or a later give. Each suffix constant is read from this package's source, so a
+// new one is either put to this rule or named in besideWorkingCopies as one that lands beside no
+// working copy, and the join suffix is read from claim, its one source.
 func TestNoTaskBranchIsAnotherWithASuffixOfAWorkingCopy(t *testing.T) {
 	t.Parallel()
 	suffixes := suffixConstants(t)

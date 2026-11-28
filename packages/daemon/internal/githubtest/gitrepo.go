@@ -373,26 +373,25 @@ func (g *GitRepo) changedFiles(from, head string) ([]map[string]string, error) {
 // commitOf is the commit name names, a branch first and else a commit id, or "" where the
 // repository has neither.
 func (g *GitRepo) commitOf(name string) (string, error) {
-	commit, err := g.head(name)
-	if err != nil || commit != "" {
+	if commit, err := g.head(name); err != nil || commit != "" {
 		return commit, err
 	}
-	commit, err = g.git("rev-parse", "--verify", "--quiet", name+"^{commit}")
+	return g.verify(name)
+}
+
+// head is branch's head commit, or "" where the repository has no such branch.
+func (g *GitRepo) head(branch string) (string, error) {
+	return g.verify("refs/heads/" + branch)
+}
+
+// verify is the commit rev names, or "" where the repository has no such commit.
+func (g *GitRepo) verify(rev string) (string, error) {
+	commit, err := g.git("rev-parse", "--verify", "--quiet", rev+"^{commit}")
 	var exit *exec.ExitError
 	if errors.As(err, &exit) && exit.ExitCode() == 1 {
 		return "", nil
 	}
 	return commit, err
-}
-
-// head is branch's head commit, or "" where the repository has no such branch.
-func (g *GitRepo) head(branch string) (string, error) {
-	head, err := g.git("rev-parse", "--verify", "--quiet", "refs/heads/"+branch+"^{commit}")
-	var exit *exec.ExitError
-	if errors.As(err, &exit) && exit.ExitCode() == 1 {
-		return "", nil
-	}
-	return head, err
 }
 
 // exitsZero runs git with args and answers whether it exited 0, where it exited 0 or 1.
@@ -429,14 +428,13 @@ func (g *GitRepo) gitWith(env []string, stdin string, args ...string) (string, e
 	return strings.TrimSpace(string(out)), nil
 }
 
-// answer writes status and body, as JSON.
+// answer writes status and body, as JSON, under the JSON content type Server sets.
 func (g *GitRepo) answer(w http.ResponseWriter, status int, body any) {
 	encoded, err := json.Marshal(body)
 	if err != nil {
 		g.failed(w, "encode an answer", err)
 		return
 	}
-	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_, _ = w.Write(encoded)
 }

@@ -82,9 +82,9 @@ describe("exportJjSessionAttribution", () => {
     expect(unscoped).not.toContain("Legion-Role");
     expect(unscoped).not.toContain("Dispatch");
   }
-  /** A real directory to stand for the repository an overlay is scoped to, under a scratch
-   * directory the afterEach removes. */
-  async function workspace(name = "ws"): Promise<string> {
+  /** A real directory named `name`, as its real path, under a scratch directory the afterEach
+   * removes: the repository an overlay is scoped to, or the root of a layout a case lays out. */
+  async function realDirectory(name = "ws"): Promise<string> {
     const dir = path.join(await stateDir("jj-attribution-ws-"), name);
     await mkdir(dir, { recursive: true });
     return await realpath(dir);
@@ -144,10 +144,10 @@ describe("exportJjSessionAttribution", () => {
 
   it("scopes the pair, then the Dispatch line, to the pane's repository", async () => {
     const dir = await stateDir();
-    const ws = await workspace();
+    const repo = await realDirectory();
     await exportJjSessionAttribution(ROOT_ID, dir, {
       issueKey: "ACME-7",
-      repository: ws,
+      repository: repo,
       role: "tester",
       env: {},
       resolveBase: async () => "/u/base.toml",
@@ -161,7 +161,7 @@ describe("exportJjSessionAttribution", () => {
     expect(scope).toBe(
       [
         "[[--scope]]",
-        `--when.repositories = ["${ws}"]`,
+        `--when.repositories = ["${repo}"]`,
         "[--scope.templates]",
         `commit_trailers = '"Omp-Session: ${ROOT_ID}\\nLegion-Role: tester\\nDispatch: ACME-7"'`,
         "",
@@ -223,18 +223,18 @@ describe("exportJjSessionAttribution", () => {
 
   it("scopes the Dispatch line to the pane's repository for a key of the accepted shape", async () => {
     const dir = await stateDir();
-    const ws = await workspace();
+    const repo = await realDirectory();
     const env: NodeJS.ProcessEnv = {};
     await exportJjSessionAttribution(ROOT_ID, dir, {
       issueKey: "ACME-7",
-      repository: ws,
+      repository: repo,
       env,
       resolveBase: async () => "/u/base.toml",
     });
     const [unscoped, scope] = await overlayTables(dir);
     expect(unscoped).not.toContain("Dispatch");
     const scoped = scope?.split("\n");
-    expect(scoped).toContain(`--when.repositories = ["${ws}"]`);
+    expect(scoped).toContain(`--when.repositories = ["${repo}"]`);
     expect(scoped).toContain(`commit_trailers = '"Omp-Session: ${ROOT_ID}\\nDispatch: ACME-7"'`);
   });
 
@@ -256,7 +256,7 @@ describe("exportJjSessionAttribution", () => {
   // writes it, scopes to the clone's real store.
   it("scopes to the clone's real store when the workspace is reached through a symlink", async () => {
     const dir = await stateDir();
-    const root = await workspace("layout");
+    const root = await realDirectory("layout");
     const store = path.join(root, "repos", "widgets", ".jj", "repo");
     await mkdir(store, { recursive: true });
     const ws = path.join(root, "workspaces", "acme-7");
@@ -290,18 +290,18 @@ describe("exportJjSessionAttribution", () => {
   // and a raw backslash would open an escape, leaving jj a file it refuses.
   it("escapes a repository path holding a double quote and a backslash", async () => {
     const dir = await stateDir();
-    const ws = await workspace('ws "quoted\\odd');
+    const repo = await realDirectory('ws "quoted\\odd');
     const env: NodeJS.ProcessEnv = {};
     await exportJjSessionAttribution(ROOT_ID, dir, {
       issueKey: "ACME-7",
-      repository: ws,
+      repository: repo,
       env,
       resolveBase: async () => "/u/base.toml",
     });
     // The last name of the path, `ws "quoted\odd`, with its `"` and its `\` escaped for TOML.
     const [, scope] = await overlayTables(dir);
     expect(scope?.split("\n")).toContain(
-      `--when.repositories = ["${path.dirname(ws)}/ws \\"quoted\\\\odd"]`
+      `--when.repositories = ["${path.dirname(repo)}/ws \\"quoted\\\\odd"]`
     );
   });
 
@@ -311,12 +311,12 @@ describe("exportJjSessionAttribution", () => {
     ["a newline", "/ws/line\nbreak"],
     ["a tab", "/ws/tab\there"],
     ["a DEL", "/ws/del\u007fhere"],
-  ])("writes no scope for a repository path holding %s", async (_name, ws) => {
+  ])("writes no scope for a repository path holding %s", async (_name, repo) => {
     const dir = await stateDir();
     const env: NodeJS.ProcessEnv = {};
     await exportJjSessionAttribution(ROOT_ID, dir, {
       issueKey: "ACME-7",
-      repository: ws,
+      repository: repo,
       env,
       resolveBase: async () => "/u/base.toml",
     });
@@ -340,7 +340,7 @@ describe("exportJjSessionAttribution", () => {
     const env: NodeJS.ProcessEnv = {};
     await exportJjSessionAttribution(ROOT_ID, dir, {
       issueKey,
-      repository: await workspace(),
+      repository: await realDirectory(),
       env,
       resolveBase: async () => "/u/base.toml",
     });
@@ -349,11 +349,11 @@ describe("exportJjSessionAttribution", () => {
 
   it("carries a state directory holding a space and a single quote whole", async () => {
     const dir = path.join(await stateDir(), "state 'dir");
-    const ws = await workspace();
+    const repo = await realDirectory();
     const env: NodeJS.ProcessEnv = {};
     const chain = await exportJjSessionAttribution(ROOT_ID, dir, {
       issueKey: "ACME-7",
-      repository: ws,
+      repository: repo,
       env,
       resolveBase: async () => "/u/base.toml",
     });
@@ -459,9 +459,44 @@ describe("exportJjSessionAttribution", () => {
    *  row holds the count to the commands it ran. A fixed 60 s for the whole row once decided it at
    *  a load of about 1,400, where its jj work took 46 s and more. */
   const TEMPLATE_ROW_JJ_COMMANDS = 34;
-  /** Each jj command's hang guard in that row: far above one command on a loaded machine, so a
-   *  jj that never ends fails naming its command. */
+  /** Each jj command's hang guard in the rows that run jj: far above one command on a loaded
+   *  machine, so a jj that never ends fails naming its command. */
   const JJ_COMMAND_MS = 60_000;
+  /** A runner of the real jj, `jj`, under `env`, that counts its commands for a row's bound: `run`
+   *  runs one in `cwd` under its hang guard (JJ_COMMAND_MS) and answers its standard output, and
+   *  `ran` is how many it ran. A command past `limit`, one past its guard and one that exits
+   *  other than 0 each throw, naming the command. */
+  function countedJj(jj: string, env: NodeJS.ProcessEnv, limit: number) {
+    let count = 0;
+    return {
+      run: async (cwd: string, ...args: string[]): Promise<string> => {
+        count += 1;
+        if (count > limit) {
+          throw new Error(`jj ${args.join(" ")} is past the ${limit} commands this row counts`);
+        }
+        const child = Bun.spawn([jj, ...args], {
+          cwd,
+          env,
+          stdin: "ignore",
+          stdout: "pipe",
+          stderr: "pipe",
+          timeout: JJ_COMMAND_MS,
+          killSignal: "SIGKILL",
+        });
+        const [code, stdout, stderr] = await Promise.all([
+          child.exited,
+          new Response(child.stdout).text(),
+          new Response(child.stderr).text(),
+        ]);
+        if (child.signalCode === "SIGKILL") {
+          throw new Error(`jj ${args.join(" ")} in ${cwd} ran past its ${JJ_COMMAND_MS} ms guard`);
+        }
+        if (code !== 0) throw new Error(`jj ${args.join(" ")} in ${cwd} exited ${code}: ${stderr}`);
+        return stdout;
+      },
+      ran: () => count,
+    };
+  }
 
   // The first of the two cases here that run the real jj, which is not on every host: each skips
   // where PATH has none, except on GitHub Actions, where the pi-shared job installs one and a
@@ -492,34 +527,8 @@ describe("exportJjSessionAttribution", () => {
       expect(chain).toBe(`${base}:${path.join(state, `omp-attribution-${ROOT_ID}.toml`)}`);
       const repo = path.join(root, "repo");
       await mkdir(repo);
-      let ran = 0;
-      const jj = async (...args: string[]): Promise<string> => {
-        ran += 1;
-        if (ran > TEMPLATE_ROW_JJ_COMMANDS) {
-          throw new Error(
-            `jj ${args.join(" ")} is past the ${TEMPLATE_ROW_JJ_COMMANDS} commands this row counts`
-          );
-        }
-        const child = Bun.spawn([JJ, ...args], {
-          cwd: repo,
-          env,
-          stdin: "ignore",
-          stdout: "pipe",
-          stderr: "pipe",
-          timeout: JJ_COMMAND_MS,
-          killSignal: "SIGKILL",
-        });
-        const [code, stdout, stderr] = await Promise.all([
-          child.exited,
-          new Response(child.stdout).text(),
-          new Response(child.stderr).text(),
-        ]);
-        if (child.signalCode === "SIGKILL") {
-          throw new Error(`jj ${args.join(" ")} ran past its ${JJ_COMMAND_MS} ms guard`);
-        }
-        if (code !== 0) throw new Error(`jj ${args.join(" ")} exited ${code}: ${stderr}`);
-        return stdout;
-      };
+      const counted = countedJj(JJ, env, TEMPLATE_ROW_JJ_COMMANDS);
+      const jj = (...args: string[]): Promise<string> => counted.run(repo, ...args);
       const description = (revision: string) =>
         jj("log", "--no-graph", "-r", revision, "-T", "description");
       const pair = `Omp-Session: ${ROOT_ID}\nLegion-Role: tester\n`;
@@ -567,7 +576,7 @@ describe("exportJjSessionAttribution", () => {
       );
       expect(await duplicateOf(undefined)).toBe("");
       // The count the row's bound is made of is the commands it ran.
-      expect(ran).toBe(TEMPLATE_ROW_JJ_COMMANDS);
+      expect(counted.ran()).toBe(TEMPLATE_ROW_JJ_COMMANDS);
     },
     // Each counted command's guard, and room for the row's own file work around them.
     TEMPLATE_ROW_JJ_COMMANDS * JJ_COMMAND_MS + 30_000
@@ -594,34 +603,7 @@ describe("exportJjSessionAttribution", () => {
         ...versionControlEnvironment(path.join(root, "home")),
       };
       const base = env.JJ_CONFIG;
-      let ran = 0;
-      const jj = async (cwd: string, ...args: string[]): Promise<string> => {
-        ran += 1;
-        if (ran > COPIES_ROW_JJ_COMMANDS) {
-          throw new Error(
-            `jj ${args.join(" ")} is past the ${COPIES_ROW_JJ_COMMANDS} commands this row counts`
-          );
-        }
-        const child = Bun.spawn([JJ, ...args], {
-          cwd,
-          env,
-          stdin: "ignore",
-          stdout: "pipe",
-          stderr: "pipe",
-          timeout: JJ_COMMAND_MS,
-          killSignal: "SIGKILL",
-        });
-        const [code, stdout, stderr] = await Promise.all([
-          child.exited,
-          new Response(child.stdout).text(),
-          new Response(child.stderr).text(),
-        ]);
-        if (child.signalCode === "SIGKILL") {
-          throw new Error(`jj ${args.join(" ")} in ${cwd} ran past its ${JJ_COMMAND_MS} ms guard`);
-        }
-        if (code !== 0) throw new Error(`jj ${args.join(" ")} in ${cwd} exited ${code}: ${stderr}`);
-        return stdout;
-      };
+      const { run: jj, ran } = countedJj(JJ, env, COPIES_ROW_JJ_COMMANDS);
 
       // The issue's clone, the issue's working copy and a task's beside it, both jj workspaces of
       // that clone, and a second clone of the same repository, which is no clone of the pane's.
@@ -667,7 +649,7 @@ describe("exportJjSessionAttribution", () => {
         );
       }
       // The count the row's bound is made of is the commands it ran.
-      expect(ran).toBe(COPIES_ROW_JJ_COMMANDS);
+      expect(ran()).toBe(COPIES_ROW_JJ_COMMANDS);
     },
     // Each counted command's guard, and room for the row's own file work around them.
     COPIES_ROW_JJ_COMMANDS * JJ_COMMAND_MS + 30_000

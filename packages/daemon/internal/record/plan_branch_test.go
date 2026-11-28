@@ -45,16 +45,11 @@ func removeTask(t *testing.T, tx pgx.Tx, issue string, generation uint64, task s
 // taskOf is task of the plan of issue at generation as Plan reads it.
 func taskOf(t *testing.T, tx pgx.Tx, issue string, generation uint64, task string) PlanTask {
 	t.Helper()
-	plan := readPlan(t, tx, issue, generation)
-	if plan != nil {
-		for _, stored := range plan.Tasks {
-			if stored.Task == task {
-				return stored
-			}
-		}
+	stored, ok := readPlan(t, tx, issue, generation).TaskOf(task)
+	if !ok {
+		t.Fatalf("the plan of %s at generation %d holds no task %s", issue, generation, task)
 	}
-	t.Fatalf("the plan of %s at generation %d holds no task %s", issue, generation, task)
-	return PlanTask{}
+	return stored
 }
 
 // The first task of an issue to start takes the issue's own branch, so an issue whose plan has one

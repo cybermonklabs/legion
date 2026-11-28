@@ -42,7 +42,7 @@ type CloneLocker struct {
 // Lock waits for the clone's lock and takes it.
 func (l *CloneLocker) Lock() {
 	l.mu.Lock()
-	l.fd = l.flock(unix.LOCK_EX)
+	l.fd, _ = l.flock(unix.LOCK_EX)
 }
 
 // TryLock takes the clone's lock when no one holds it, and reports whether it did, waiting for
@@ -51,8 +51,8 @@ func (l *CloneLocker) TryLock() bool {
 	if !l.mu.TryLock() {
 		return false
 	}
-	fd := l.flock(unix.LOCK_EX | unix.LOCK_NB)
-	if fd == heldElsewhere {
+	fd, busy := l.flock(unix.LOCK_EX | unix.LOCK_NB)
+	if busy {
 		l.mu.Unlock()
 		return false
 	}
@@ -60,16 +60,13 @@ func (l *CloneLocker) TryLock() bool {
 	return true
 }
 
-// heldElsewhere is flock's answer to a lock that waits for nothing when another holder has it.
-const heldElsewhere = -2
-
 // flock opens the git directory and flocks it with how, and returns the descriptor it holds the
-// flock through: -1 when it holds none (CloneLock says when), and heldElsewhere when how waits for
+// flock through, or -1 when it holds none (CloneLock says when); busy says that how waits for
 // nothing and another holder has the flock.
-func (l *CloneLocker) flock(how int) int {
+func (l *CloneLocker) flock(how int) (fd int, busy bool) {
 	fd, err := unix.Open(l.gitDir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {
-		return -1
+		return -1, false
 	}
 	for {
 		err = unix.Flock(fd, how)
@@ -78,13 +75,10 @@ func (l *CloneLocker) flock(how int) int {
 		}
 	}
 	if err == nil {
-		return fd
+		return fd, false
 	}
 	_ = unix.Close(fd)
-	if errors.Is(err, unix.EWOULDBLOCK) {
-		return heldElsewhere
-	}
-	return -1
+	return -1, errors.Is(err, unix.EWOULDBLOCK)
 }
 
 // Unlock closes the descriptor the flock was taken through, which lets the flock go.

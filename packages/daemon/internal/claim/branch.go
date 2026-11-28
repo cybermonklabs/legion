@@ -10,10 +10,10 @@ import (
 // issueBranchPrefix begins the GitHub branch of every issue Legion works.
 const issueBranchPrefix = "legion/"
 
-// JoinBranchSuffix ends the join branch of a task that needs several tasks, its branch and this
-// suffix: the branch the work of its needs is joined on, from which the task's branch starts, so
-// that the task's pull request shows its own work alone. A join branch is no task's branch
-// (notSlugs), and this is the one source of its name.
+// JoinBranchSuffix is reserved for the join branch of a task that needs several tasks, its branch
+// and this suffix, which no release makes yet: the task_branch row merges each need into the
+// task's own branch (joinBranch in internal/daemon). notSlugs keeps it from any slug now, so that
+// no task holds that branch later, and this is the one source of its name.
 const JoinBranchSuffix = ".join"
 
 // IssueBranch is the GitHub branch issue is worked on, legion/<KEY>: the jj bookmark of its
@@ -45,8 +45,9 @@ var notSlugs = []string{
 	// copy of a task of this slug, `<key>.removing`, is the path the issue's own working copy is
 	// renamed to and deleted from.
 	"removing",
-	// The join branch of the task that holds the issue's own branch is legion/<KEY>.join
-	// (JoinBranchSuffix), so a task of this slug would work on that task's join.
+	// The join branch of the task that holds the issue's own branch would be legion/<KEY>.join
+	// (JoinBranchSuffix), a name reserved though no release makes it yet, so no task of this slug
+	// may hold it.
 	strings.TrimPrefix(JoinBranchSuffix, "."),
 }
 
@@ -83,20 +84,31 @@ func TaskBranchOfGive(issue, slug string, give int) string {
 }
 
 // BranchTask is the issue of a task's branch and the task's part of it, and whether branch is one:
-// slug is "" for the issue's own branch, the slug for a slug's first give (TaskBranch) and the
-// slug, a dot and the number for a later give (TaskBranchOfGive), so TaskBranch(issue, slug) is
+// part is "" for the issue's own branch, the slug for a slug's first give (TaskBranch) and the
+// slug, a dot and the number for a later give (TaskBranchOfGive), so TaskBranch(issue, part) is
 // branch again. An issue key holds no dot, so the first dot after legion/<KEY> ends the key; a
 // branch whose part after it is neither a slug (IsTaskSlug) nor a later give of one is no task's.
-func BranchTask(branch string) (issue, slug string, ok bool) {
+func BranchTask(branch string) (issue, part string, ok bool) {
 	name, ok := strings.CutPrefix(branch, issueBranchPrefix)
 	if !ok {
 		return "", "", false
 	}
-	key, slug, dotted := strings.Cut(name, ".")
-	if !IsIssueKey(key) || dotted && !isTaskPart(slug) {
+	key, part, dotted := strings.Cut(name, ".")
+	if !IsIssueKey(key) || dotted && !isTaskPart(part) {
 		return "", "", false
 	}
-	return key, slug, true
+	return key, part, true
+}
+
+// BranchName is the issue of a task's branch (BranchTask) and the name of the task's working copy,
+// the branch without legion/: <KEY> for the issue's own branch and <KEY>.<part> for a task's; and
+// whether branch is a task's branch.
+func BranchName(branch string) (issue, name string, ok bool) {
+	issue, _, ok = BranchTask(branch)
+	if !ok {
+		return "", "", false
+	}
+	return issue, strings.TrimPrefix(branch, issueBranchPrefix), true
 }
 
 // isTaskPart reports whether part, a task's branch after legion/<KEY>., is a slug (IsTaskSlug) or

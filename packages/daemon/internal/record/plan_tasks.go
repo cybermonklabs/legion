@@ -89,9 +89,9 @@ func (s *Postgres) AssignTaskBranch(ctx context.Context, tx pgx.Tx, issue string
 			given[r.branch] = true
 		}
 	}
-	branch := claim.IssueBranch(issue)
+	branch, slug := claim.IssueBranch(issue), plan.TaskSlug(task)
 	for give := 1; given[branch]; give++ {
-		branch = claim.TaskBranchOfGive(issue, plan.TaskSlug(task), give)
+		branch = claim.TaskBranchOfGive(issue, slug, give)
 	}
 	// The one name the generation can give again is the issue's branch, to the task a plan of one
 	// holds alone, so that name keeps its first row.
