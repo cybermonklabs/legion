@@ -2,7 +2,7 @@ import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
-import { defineConfig, type Plugin } from "vite";
+import { build, defineConfig, type Plugin } from "vite";
 import {
   type GeneratedCode,
   packageRoot,
@@ -95,9 +95,63 @@ function thirdPartyNoticesFile(): { page: Plugin; worker: () => Plugin } {
 
 const notices = thirdPartyNoticesFile();
 
+/** The element index.html holds where the head script is written. */
+const HEAD_SCRIPT = "<script data-head-script></script>";
+
+/**
+ * The page's head script, web/src/head.ts, which opens the Evals tab's live socket while the
+ * page's scripts load (dispatch://INFRA-2918, T33): a module script runs only once the document is
+ * parsed and the modules it imports have loaded, so the head script is bundled on its own, with
+ * every module it imports, into one classic script (an IIFE), and written whole into index.html in
+ * place of HEAD_SCRIPT, in a build and in the dev server alike. Its modules are the app's own, so
+ * THIRD_PARTY_NOTICES.txt lists nothing of it; a module of a package it came to import would need
+ * its notice there.
+ */
+function headScript(): Plugin {
+  const entry = fileURLToPath(new URL("src/head.ts", import.meta.url));
+  let bundled: Promise<string> | undefined;
+  const bundle = async () => {
+    const result = await build({
+      build: {
+        minify: true,
+        rollupOptions: { input: entry, output: { format: "iife" } },
+        write: false,
+      },
+      configFile: false,
+      logLevel: "warn",
+      publicDir: false,
+    });
+    const chunks = (Array.isArray(result) ? result : [result]).flatMap((one) =>
+      "output" in one ? one.output : []
+    );
+    const [chunk] = chunks;
+    if (chunks.length !== 1 || chunk?.type !== "chunk") {
+      throw new Error(`${entry} bundled into ${chunks.length} files, not one script`);
+    }
+    if (chunk.code.includes("</script")) {
+      throw new Error(`${entry} bundled into a script that holds "</script", which ends it early`);
+    }
+    return chunk.code.trim();
+  };
+  return {
+    name: "head-script",
+    transformIndexHtml: {
+      order: "pre",
+      async handler(html) {
+        if (!html.includes(HEAD_SCRIPT)) {
+          throw new Error(`index.html holds no ${HEAD_SCRIPT} to write ${entry} in`);
+        }
+        bundled ??= bundle();
+        const code = await bundled;
+        return html.replace(HEAD_SCRIPT, () => `<script>${code}</script>`);
+      },
+    },
+  };
+}
+
 export default defineConfig({
   root: "web",
-  plugins: [react(), tailwindcss(), notices.page],
+  plugins: [react(), tailwindcss(), notices.page, headScript()],
   // The Mermaid worker (features/refs/mermaid-render.worker.ts) is created with
   // `{ type: "module" }`, so it is bundled as an ES module.
   worker: { format: "es", plugins: () => [notices.worker()] },

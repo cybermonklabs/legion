@@ -16,6 +16,7 @@ import { compareTimestamps, isTimestamp } from "../lib/timestamps";
 
 import { api, REFERENCE_TARGETS_MAX, REFERENCE_TARGETS_MAX_QUERY_CHARS } from "./client";
 import { liveSocketFor } from "./live-socket";
+import { EVALS_VIEW_LIMIT, evalsLiveView, itemsLiveView, legionReadLiveView } from "./live-views";
 import type {
   DeliveryLiveView,
   DeliveryLiveWindow,
@@ -558,15 +559,11 @@ export const legionReadViewQuery = (project: string) =>
   queryOptions({
     ...LIVE,
     queryKey: ["legion-read", project],
-    queryFn: (context) => subscribeLive(context, { kind: "legion-read", project }),
+    queryFn: (context) => subscribeLive(context, legionReadLiveView(project)),
   });
 
 /** The kinds of eval, each read by a view of its own on the Evals tab. */
 export type EvalKind = "delivery" | "legion" | "ci" | "experiment";
-
-/** How many evals one evals view answers: the eval list's most (`evalPageMax`, api/evals.go). A
- *  kind with more is read by a second view at the next offset. */
-export const EVALS_VIEW_LIMIT = 200;
 
 /** One evals view of a project's Evals tab: its window, the compare range (null for none), the
  *  repositories whose day rows every number folds (none: the project's own), the merge timeline's
@@ -594,30 +591,13 @@ export const evalsProjectKey = (project: string) => ["evals", project] as const;
 
 /** One project's evals of one kind, live (dispatch://INFRA-2918/artifact/plan-md, D3): the body of
  *  `GET /api/v1/projects/{key}/evals` for the window, sent as the view's window, and the rest of
- *  its query, sent as the view's query, a page of EVALS_VIEW_LIMIT at `offset`. Keyed under the
- *  project's evals (`evalsProjectKey`) by the view, so a change of the window, the compare
- *  range, the repositories or the narrowing subscribes its own entry. Only a delivery view carries
- *  the narrowing: the evals it narrows are delivery evals (D7a), so a view of another kind answers
- *  the same with or without it, and a facet change subscribes no such view again. */
+ *  its query, sent as the view's query, a page of EVALS_VIEW_LIMIT at `offset` (`evalsLiveView`).
+ *  Keyed under the project's evals (`evalsProjectKey`) by the view, so a change of the window,
+ *  the compare range, the repositories or the narrowing subscribes its own entry. Only a delivery
+ *  view carries the narrowing: the evals it narrows are delivery evals (D7a), so a view of another
+ *  kind answers the same with or without it, and a facet change subscribes no such view again. */
 export const evalsViewQuery = (params: EvalsViewParams) => {
-  const query = new URLSearchParams();
-  if (params.compare !== null) {
-    query.set("compare_from", params.compare.from);
-    query.set("compare_to", params.compare.to);
-  }
-  for (const repo of params.repos) query.append("repo", repo);
-  if (params.kind === "delivery") {
-    for (const [key, value] of new URLSearchParams(params.narrowing)) query.append(key, value);
-  }
-  query.set("kind", params.kind);
-  query.set("limit", String(EVALS_VIEW_LIMIT));
-  if (params.offset > 0) query.set("offset", String(params.offset));
-  const view = {
-    kind: "evals",
-    project: params.project,
-    window: params.window,
-    query: query.toString(),
-  } as const;
+  const view = evalsLiveView(params);
   return queryOptions({
     ...LIVE,
     queryKey: [...evalsProjectKey(params.project), "view", view],
@@ -650,33 +630,10 @@ export interface ItemsViewParams {
 
 /** The rows behind one eval's numbers, live (dispatch://INFRA-2918/artifact/plan-md, D9): the body
  *  of `GET /api/v1/projects/{key}/evals/{slug}/items` for the window, sent as the view's window, and
- *  the rest of its query, sent as the view's query. Keyed under the project's evals by the view,
- *  as `evalsViewQuery` is, so a change of any of them subscribes its own entry. */
+ *  the rest of its query, sent as the view's query (`itemsLiveView`). Keyed under the project's
+ *  evals by the view, as `evalsViewQuery` is, so a change of any of them subscribes its own entry. */
 export const itemsViewQuery = (params: ItemsViewParams) => {
-  const query = new URLSearchParams();
-  if (params.compare !== null) {
-    query.set("compare_from", params.compare.from);
-    query.set("compare_to", params.compare.to);
-  }
-  if (params.series !== undefined) query.set("series", params.series);
-  if (params.rowKind !== undefined) query.set("row_kind", params.rowKind);
-  if (params.row !== undefined) query.set("row", params.row);
-  for (const repo of params.repos) query.append("repo", repo);
-  if (params.sort !== undefined) query.set("sort", params.sort);
-  for (const source of params.sources ?? []) query.append("source", source);
-  if (params.buckets !== undefined) {
-    query.set("buckets", String(params.buckets));
-    if (params.group !== undefined) query.set("group", params.group);
-  }
-  if (params.limit !== undefined) query.set("limit", String(params.limit));
-  if (params.offset !== undefined && params.offset > 0) query.set("offset", String(params.offset));
-  const view = {
-    kind: "items",
-    project: params.project,
-    slug: params.slug,
-    window: params.window,
-    query: query.toString(),
-  } as const;
+  const view = itemsLiveView(params);
   return queryOptions({
     ...LIVE,
     queryKey: [...evalsProjectKey(params.project), "items", view],

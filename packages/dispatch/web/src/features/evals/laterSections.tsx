@@ -1,0 +1,55 @@
+// What the Evals tab's sections but the target cards draw of their views, in a module of its own:
+// the tab loads it only once it has committed its first render (`LaterSection`, EvalsTab.tsx), so
+// the code the route loads and runs before the target cards draw is the cards' and the tab's frame
+// alone (dispatch://INFRA-2918, T33).
+import type { ReactNode } from "react";
+
+import { CiHealth } from "./CiHealth";
+import { DeploysSection } from "./DeploysSection";
+import { LoggedEvals, UnnamedEvals } from "./EveryEval";
+import { LegionSection } from "./LegionSection";
+import type { EvalsScope, EvalsViewState } from "./useEvalsViews";
+
+/** The sections this module draws. */
+export type LaterSectionId = "legion" | "ci" | "deploys" | "logged";
+
+/** What section `id` draws of its views: its own charts and lists, then, for a kind's section,
+ *  the computed evals of that kind it does not draw by name; the Logged section, every logged
+ *  eval. */
+export function LaterSectionContent({
+  id,
+  project,
+  scope,
+  views,
+}: {
+  id: LaterSectionId;
+  project: string;
+  scope: EvalsScope;
+  views: readonly EvalsViewState[];
+}): ReactNode {
+  switch (id) {
+    case "legion":
+      return (
+        <>
+          <LegionSection project={project} repos={scope.repos} views={views} />
+          <UnnamedEvals kind="legion" scope={scope} views={views} />
+        </>
+      );
+    case "ci":
+      return (
+        <>
+          <CiHealth scope={scope} views={views} />
+          <UnnamedEvals kind="ci" scope={scope} views={views} />
+        </>
+      );
+    case "deploys":
+      return (
+        <>
+          <DeploysSection project={project} views={views} />
+          <UnnamedEvals kind="delivery" scope={scope} views={views} />
+        </>
+      );
+    case "logged":
+      return <LoggedEvals scope={scope} views={views} />;
+  }
+}

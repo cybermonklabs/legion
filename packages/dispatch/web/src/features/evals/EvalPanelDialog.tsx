@@ -17,6 +17,7 @@ import {
 import { useDialog } from "../shell/useDialog";
 import { evalName, primarySeries } from "./chart-model";
 import { EvalRows } from "./EvalRows";
+import { isLogged } from "./logged";
 import { type EvalsScope, useEvalsViews } from "./useEvalsViews";
 
 /** How many rows the panel lists a page. */
@@ -61,8 +62,7 @@ function PanelBody({ item, scope }: { item: EvalListItem; scope: EvalsScope }): 
         <EvalRows
           label={`Rows behind ${evalName(item)}`}
           limit={PANEL_ROWS}
-          // `isLogged`'s test (EveryEval.tsx), which imports this module and so is not imported.
-          logged={item.definition.source === "logged"}
+          logged={isLogged(item)}
           scope={scope}
           slug={slug}
         />

@@ -1,5 +1,5 @@
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useEffect, useMemo } from "react";
+import { type ReactNode, useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 
 import {
@@ -10,16 +10,14 @@ import {
 } from "../../api/queries";
 import type { EvalListResponse } from "../../api/types";
 import { linkText, textMutedOnCanvas } from "../../theme/classes";
-import { CiHealth } from "./CiHealth";
-import { DeploysSection } from "./DeploysSection";
 import { EvalPanelHost } from "./EvalPanel";
 import { EvalsHeader } from "./EvalsHeader";
 import { EvalsSection } from "./EvalsSection";
-import { keepLogged, LoggedEvals, UnnamedEvals } from "./EveryEval";
 import { type EvalsUrlState, useEvalsUrlState } from "./evals-url";
 import { releaseFirstPaint, releaseJobLists } from "./firstPaint";
-import { LegionSection } from "./LegionSection";
-import { SectionDrawing } from "./sectionDraw";
+import type * as Later from "./laterSections";
+import { keepLogged } from "./logged";
+import { SectionDrawing, useHoldBox } from "./sectionDraw";
 import { TargetCards } from "./TargetCards";
 import { TimelineSection } from "./TimelineSection";
 import { narrowingQuery, useSettledSearch, useTimelineUrlState } from "./timeline-url";
@@ -173,10 +171,66 @@ function LiveHeader({
   );
 }
 
-/** What a section draws of its views: its own charts and lists, then, for a kind's section, the
- *  computed evals of that kind it does not draw by name; the Logged section, every logged eval.
- *  The target cards name the brushed days they read, while the merge timeline's brush is set
- *  (`days`). */
+/** The code of every section but the target cards (`laterSections.tsx`). */
+type LaterSections = typeof Later;
+let loadingLaterSections: Promise<LaterSections> | undefined;
+
+/** Loads the code of every section but the target cards, once: a load that fails is tried again
+ *  by the next section that asks. */
+function loadLaterSections(): Promise<LaterSections> {
+  loadingLaterSections ??= import("./laterSections").catch((error: unknown) => {
+    loadingLaterSections = undefined;
+    throw error;
+  });
+  return loadingLaterSections;
+}
+
+/**
+ * What a section but the target cards draws of its views (`LaterSectionContent`), from code the
+ * tab loads only once it has committed its first render, the target cards' among it: before the
+ * cards draw, the route loads and runs the cards' code and the tab's frame alone
+ * (dispatch://INFRA-2918, T33). Until its code is in, the section holds its box back
+ * (`useHoldBox`), so it shows its header and its box only at the size it draws at. The code comes
+ * in through a state update, not `lazy()`: React commits a Suspense boundary's retry no sooner
+ * than 300 ms after the last fallback it showed, which would hold each of these boxes back that
+ * long. A load that fails is thrown from here, as `lazy()` throws it.
+ */
+function LaterSection({
+  id,
+  project,
+  scope,
+  views,
+}: {
+  id: Later.LaterSectionId;
+  project: string;
+  scope: EvalsScope;
+  views: readonly EvalsViewState[];
+}): ReactNode {
+  const [code, setCode] = useState<LaterSections>();
+  const [failure, setFailure] = useState<{ error: unknown }>();
+  useHoldBox(code === undefined);
+  useEffect(() => {
+    let mounted = true;
+    void loadLaterSections().then(
+      (loaded) => {
+        if (mounted) setCode(loaded);
+      },
+      (error: unknown) => {
+        if (mounted) setFailure({ error });
+      }
+    );
+    return () => {
+      mounted = false;
+    };
+  }, []);
+  if (failure !== undefined) throw failure.error;
+  if (code === undefined) return null;
+  return <code.LaterSectionContent id={id} project={project} scope={scope} views={views} />;
+}
+
+/** What a section draws of its views: the target cards their cards, naming the brushed days they
+ *  read while the merge timeline's brush is set (`days`); every other section what its code,
+ *  loaded after the cards', draws (`LaterSection`). */
 function drawSection(
   id: Exclude<Section["id"], "timeline">,
   project: string,
@@ -184,35 +238,12 @@ function drawSection(
   delivery: boolean,
   days: { from: string; to: string } | null
 ): (views: readonly EvalsViewState[]) => ReactNode {
-  switch (id) {
-    case "cards":
-      return (views) => (
-        <TargetCards days={days} delivery={delivery} project={project} views={views} />
-      );
-    case "legion":
-      return (views) => (
-        <>
-          <LegionSection project={project} repos={scope.repos} views={views} />
-          <UnnamedEvals kind="legion" scope={scope} views={views} />
-        </>
-      );
-    case "ci":
-      return (views) => (
-        <>
-          <CiHealth scope={scope} views={views} />
-          <UnnamedEvals kind="ci" scope={scope} views={views} />
-        </>
-      );
-    case "deploys":
-      return (views) => (
-        <>
-          <DeploysSection project={project} views={views} />
-          <UnnamedEvals kind="delivery" scope={scope} views={views} />
-        </>
-      );
-    case "logged":
-      return (views) => <LoggedEvals scope={scope} views={views} />;
+  if (id === "cards") {
+    return (views) => (
+      <TargetCards days={days} delivery={delivery} project={project} views={views} />
+    );
   }
+  return (views) => <LaterSection id={id} project={project} scope={scope} views={views} />;
 }
 
 /**
@@ -239,7 +270,9 @@ function drawSection(
  * server of the release before (`useUnservedViews`), each section says so, and the rest of the
  * app works. Its sections draw by one plan (`SectionDrawing`): those in the first screen draw
  * their charts in the first paint, each other one its header and a box of its drawn size, and
- * its charts after (INFRA-979's ruling (A) on where the first paint ends).
+ * its charts after (INFRA-979's ruling (A) on where the first paint ends). The code of every
+ * section but the target cards loads once the tab has committed its first render
+ * (`LaterSection`).
  *
  * The compare range a preset's default names moves at each UTC midnight the tab stays open past,
  * with the window the server moves (`useEvalsScope`).

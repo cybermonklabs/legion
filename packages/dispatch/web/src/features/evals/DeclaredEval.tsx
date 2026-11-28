@@ -15,7 +15,8 @@ import {
   useState,
 } from "react";
 
-import { EVALS_VIEW_LIMIT, evalDetailQuery, itemsViewQuery } from "../../api/queries";
+import { EVALS_VIEW_LIMIT } from "../../api/live-views";
+import { evalDetailQuery, itemsViewQuery } from "../../api/queries";
 import type { EvalItemsResponse, EvalListItem, EvalListResponse } from "../../api/types";
 import { QueryError } from "../../components/QueryError";
 import { textMutedOnSurface, textPrimaryOnSurface } from "../../theme/classes";

@@ -24,7 +24,8 @@ import bandFixture from "./charts/__fixtures__/band-readings.json";
 import numberFixture from "./charts/__fixtures__/number-readings.json";
 import xyFixture from "./charts/__fixtures__/xy-readings.json";
 import type { DeclaredSpec } from "./charts/kind";
-import { keepLogged, LoggedEvals } from "./EveryEval";
+import { LoggedEvals } from "./EveryEval";
+import { keepLogged } from "./logged";
 import { type EvalsScope, useEvalsViews } from "./useEvalsViews";
 
 // A declared eval on the Evals tab (dispatch://INFRA-2918/artifact/plan-md, D10, D11a, T20): its

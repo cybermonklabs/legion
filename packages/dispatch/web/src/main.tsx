@@ -4,6 +4,7 @@ import { createRoot } from "react-dom/client";
 import { BrowserRouter } from "react-router-dom";
 
 import { keepPageSession } from "./api/agent-session";
+import { adoptLiveBoot } from "./api/live-socket";
 import { DispatchQueryClient, queryRetry, queryRetryDelay } from "./api/query-client";
 import { App } from "./app";
 import { KeepNewIssuePage } from "./features/issue-page/new-page-parameter";
@@ -43,6 +44,10 @@ installChunkFailureRecovery();
 // An agent's browser may name the session its writes are made as on the address it opens the
 // dashboard at (`?session=`), which the first move inside the app leaves behind.
 keepPageSession(window.location.search);
+// The live socket the page's head opened for the Evals tab's first views, where it opened one
+// (`api/live-boot.ts`), is the page's from here on, with every frame that has arrived on it, before
+// anything subscribes: the tab's queries take the head's subscriptions over.
+adoptLiveBoot(queryClient);
 
 createRoot(root).render(
   <StrictMode>

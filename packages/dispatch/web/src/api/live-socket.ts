@@ -11,7 +11,10 @@
 // change it applied with the revisions it holds and the event feed from the last event it applied,
 // and Dispatch answers what changed since. Dispatch rotates every socket once it reaches its age,
 // or, behind Identity-Aware Proxy, once the assertion its upgrade carried expires (close 4001); the
-// page reopens at once, with a fresh assertion, and shows nothing of it.
+// page reopens at once, with a fresh assertion, and shows nothing of it. A page of the Evals tab
+// opens its socket from its head, before its code has loaded, and subscribes the tab's first views
+// there (`live-boot.ts`); the page's socket takes that socket over as the page starts
+// (`adoptLiveBoot`), and gives each view's query the head's subscription of it.
 import { type AgentStreamResponder, LIVE_SOCKET_MAX_AGE_CLOSE } from "@legion/contracts";
 import { hashKey, type QueryClient, type QueryKey, useQueryClient } from "@tanstack/react-query";
 import { useSyncExternalStore } from "react";
@@ -19,6 +22,7 @@ import { useSyncExternalStore } from "react";
 import { applyDelta, applyRevs } from "../features/delivery/lib/applyDelta";
 import type { DeliveryFreshness } from "../features/delivery/lib/freshness";
 import { ApiError } from "./client";
+import { type LiveBoot, liveSocketUrl, takeLiveBoot } from "./live-boot";
 import { askSignInAgain } from "./query-client";
 import { reachable, unreachable } from "./reachability";
 import type {
@@ -158,6 +162,9 @@ export interface LiveSocket {
   subscribeEvents(handlers: EventsHandlers): () => void;
   /** Subscribes session `sessionId`'s agent stream; returns the unsubscribe. */
   subscribeAgent(sessionId: string, handlers: AgentHandlers): () => void;
+  /** Unsubscribes every view the page's head subscribed (`adoptLiveBoot`) that no query has taken
+   *  over (`subscribe`): the route whose views they were has subscribed its own. */
+  releaseUnclaimed(): void;
   state(): LiveSocketState;
   /** Whether the event feed is up: the socket open, and an events subscription on it started by
    *  Dispatch (`events_start`) since the page last sent it, with no send of it waiting. Dispatch
@@ -194,6 +201,23 @@ interface DeliverySubscription {
   pending: PendingLoad | null;
 }
 
+/** A view the page's head subscribed (`live-boot.ts`) that no query has taken over yet: what
+ *  Dispatch has sent of it, for the query of the same view, which takes it over (`subscribe`). */
+interface UnclaimedSubscription {
+  readonly kind: "unclaimed";
+  readonly id: string;
+  /** Its view's hash (`viewKey`), by which a query of the same view finds it. */
+  readonly key: string;
+  readonly view: DeliveryLiveView;
+  seq: string | null;
+  revs: DeliveryLiveRevs | null;
+  /** Its body as its snapshot and every delta since left it; undefined before its snapshot. */
+  body: DeliveryLiveBody | undefined;
+  /** Dispatch's refusal of it before any snapshot, which the query that takes it over fails with,
+   *  as it would have failed its own subscribe. */
+  refusal: ApiError | undefined;
+}
+
 interface EventsSubscription {
   readonly kind: "events";
   readonly id: string;
@@ -220,13 +244,14 @@ interface AgentSubscription {
   readonly handlers: AgentHandlers;
 }
 
-type Subscription = DeliverySubscription | EventsSubscription | AgentSubscription;
+type Subscription =
+  | DeliverySubscription
+  | UnclaimedSubscription
+  | EventsSubscription
+  | AgentSubscription;
 
-/** The live route on this page's own origin, as the document socket builds its own. */
-function liveSocketUrl(): string {
-  const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
-  return `${protocol}//${window.location.host}/ws/live`;
-}
+/** The key a view is found by, whatever order its members were written in. */
+const viewKey = (view: DeliveryLiveView): string => hashKey([view]);
 
 /** The performance mark a delivery subscription's snapshot sets once its frame is parsed
  *  (`onSnapshot`), which a browser measurement of the page reads (packages/envoy's
@@ -252,10 +277,15 @@ function resubscribeDelayMs(refusals: number): number {
   return ceiling * (0.75 + Math.random() * 0.5);
 }
 
-export function createLiveSocket(queryClient: QueryClient): LiveSocket {
+export function createLiveSocket(
+  queryClient: QueryClient,
+  boot: LiveBoot | null = null
+): LiveSocket {
   const cache = queryClient.getQueryCache();
   const subs = new Map<string, Subscription>();
   const byHash = new Map<string, DeliverySubscription>();
+  /** The views the head subscribed that no query has taken over, by `viewKey`. */
+  const unclaimed = new Map<string, UnclaimedSubscription>();
   const listeners = new Set<(state: LiveSocketState) => void>();
   let current: LiveSocketState = {
     state: "closed",
@@ -288,6 +318,7 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
   const subscribeFrame = (sub: Subscription): LiveSubscribe => {
     switch (sub.kind) {
       case "delivery":
+      case "unclaimed":
         return sub.seq !== null && sub.revs !== null
           ? {
               type: "subscribe",
@@ -346,6 +377,15 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
     return sub as Extract<Subscription, { kind: K }>;
   };
 
+  /** The delivery subscription `id` names: a query's, or one the head sent that no query has taken
+   *  over. A frame for one the page already dropped was in flight when it did. */
+  const viewHeld = (id: string): DeliverySubscription | UnclaimedSubscription | undefined => {
+    const sub = subs.get(id);
+    if (sub === undefined || sub.kind === "delivery" || sub.kind === "unclaimed") return sub;
+    console.error(`live socket: a delivery frame for a ${sub.kind} subscription`, id);
+    return undefined;
+  };
+
   const noteChange = (seq: string, changedAt: string | null) => {
     const position = BigInt(seq);
     if (changedSeq !== null && position < changedSeq) return;
@@ -354,30 +394,40 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
   };
 
   const onSnapshot = (frame: DeliveryLiveSnapshot) => {
-    const sub = held(frame.sub, "delivery");
+    const sub = viewHeld(frame.sub);
     if (sub === undefined) return;
     // The frame's parse has ended (`receive`): its mark says when.
     performance.clearMarks(snapshotMark(sub.id));
     performance.mark(snapshotMark(sub.id));
     sub.seq = frame.seq;
     sub.revs = frame.revs;
-    queryClient.setQueryData(sub.queryKey, frame.body);
-    sub.pending?.resolve(frame.body);
-    sub.pending = null;
+    if (sub.kind === "unclaimed") {
+      sub.body = frame.body;
+      sub.refusal = undefined;
+    } else {
+      queryClient.setQueryData(sub.queryKey, frame.body);
+      sub.pending?.resolve(frame.body);
+      sub.pending = null;
+    }
     noteChange(frame.seq, frame.changed_at);
   };
 
   const onDelta = (frame: DeliveryLiveDelta) => {
-    const sub = held(frame.sub, "delivery");
+    const sub = viewHeld(frame.sub);
     if (sub === undefined) return;
     if (sub.revs === null) {
       console.error("live socket: a delta arrived before its subscription's snapshot", frame);
       return;
     }
-    queryClient.setQueryData<DeliveryLiveBody>(
-      sub.queryKey,
-      (data: DeliveryLiveBody | undefined) => (data === undefined ? data : applyDelta(data, frame))
-    );
+    if (sub.kind === "unclaimed") {
+      if (sub.body !== undefined) sub.body = applyDelta(sub.body, frame);
+    } else {
+      queryClient.setQueryData<DeliveryLiveBody>(
+        sub.queryKey,
+        (data: DeliveryLiveBody | undefined) =>
+          data === undefined ? data : applyDelta(data, frame)
+      );
+    }
     sub.seq = frame.seq;
     sub.revs = applyRevs(sub.revs, frame.revs);
     noteChange(frame.seq, frame.changed_at);
@@ -423,11 +473,12 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
     sendSubscribe(sub);
   };
 
+  /** The error a GET route answers with where Dispatch refused a delivery view with `frame`. */
+  const refusalOf = (frame: LiveError) =>
+    new ApiError(ERROR_STATUS[frame.code] ?? 500, { code: frame.code, error: frame.message });
+
   const failDelivery = (sub: DeliverySubscription, frame: LiveError) => {
-    const failure = new ApiError(ERROR_STATUS[frame.code] ?? 500, {
-      code: frame.code,
-      error: frame.message,
-    });
+    const failure = refusalOf(frame);
     if (sub.pending !== null) {
       sub.pending.reject(failure);
       sub.pending = null;
@@ -455,6 +506,13 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
     switch (sub.kind) {
       case "delivery":
         failDelivery(sub, frame);
+        break;
+      case "unclaimed":
+        // Refused before its snapshot, it fails the query that takes it over, as that query's own
+        // subscribe would have failed. Refused after it, it is let go: the query of its view
+        // subscribes it on its own, and is answered as Dispatch answers then.
+        if (sub.body === undefined) sub.refusal = refusalOf(frame);
+        else remove(sub, true);
         break;
       case "agent":
         // Dispatch holds no subscription it refused, so the page lets it go without telling it.
@@ -567,6 +625,9 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
     // `reachable` before it sends the feed again, and `eventsUp` reads the feed down until Dispatch
     // starts it there.
     for (const sub of subs.values()) if (sub.kind === "events") sub.started = false;
+    // A view the head subscribed that no query has taken over goes with the socket it was sent on:
+    // a query of it subscribes it on the next.
+    for (const sub of [...subs.values()]) if (sub.kind === "unclaimed") remove(sub, false);
     stopSilenceCheck?.();
     stopSilenceCheck = undefined;
     return detached;
@@ -610,9 +671,9 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
     open();
   };
 
-  const open = () => {
-    cancelReconnect = undefined;
-    const next = new WebSocket(liveSocketUrl());
+  /** Makes `next` the page's socket, read until the page lets it go and checked for silence until
+   *  then; once it opens, every subscription is sent on it. */
+  const attach = (next: WebSocket) => {
     socket = next;
     isOpen = false;
     // A handshake that never ends is as silent as an open socket that carries nothing.
@@ -623,14 +684,7 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
     // Each listener ignores a socket the page has already let go, whose events still arrive.
     next.addEventListener("open", () => {
       if (socket !== next) return;
-      isOpen = true;
-      lastFrameAt = Date.now();
-      cancelStuck?.();
-      cancelStuck = undefined;
-      update({ since: null, state: "open", stuck: false });
-      // Dispatch is reachable again, if the socket had been lost: a write waiting out its backoff
-      // starts it over and is asked again now (`reachability.ts`).
-      reachable("socket");
+      opened();
       for (const sub of subs.values()) sendSubscribe(sub);
     });
     next.addEventListener("message", (event) => {
@@ -645,6 +699,23 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
     next.addEventListener("close", (event) => {
       if (socket === next) lost(event.code);
     });
+  };
+
+  /** The page's socket has opened. */
+  const opened = () => {
+    isOpen = true;
+    lastFrameAt = Date.now();
+    cancelStuck?.();
+    cancelStuck = undefined;
+    update({ since: null, state: "open", stuck: false });
+    // Dispatch is reachable again, if the socket had been lost: a write waiting out its backoff
+    // starts it over and is asked again now (`reachability.ts`).
+    reachable("socket");
+  };
+
+  const open = () => {
+    cancelReconnect = undefined;
+    attach(new WebSocket(liveSocketUrl()));
   };
 
   const lost = (code: number) => {
@@ -703,15 +774,21 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
   };
   reportAgentSubscriptions();
 
+  /** Listens for the page's visibility and its network, from the first socket since nothing was
+   *  subscribed until the page lets the socket go (`shutDown`). */
+  const watchPage = () => {
+    document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("offline", onOffline);
+    window.addEventListener("online", onOnline);
+  };
+
   const add = (sub: Subscription) => {
     subs.set(sub.id, sub);
     if (sub.kind === "agent") reportAgentSubscriptions();
     if (socket !== null) {
       sendSubscribe(sub);
     } else if (cancelReconnect === undefined) {
-      document.addEventListener("visibilitychange", onVisibility);
-      window.addEventListener("offline", onOffline);
-      window.addEventListener("online", onOnline);
+      watchPage();
       update({ since: null, state: "connecting", stuck: false });
       open();
     }
@@ -723,8 +800,9 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
     subs.delete(sub.id);
     if (sub.kind === "agent") reportAgentSubscriptions();
     if (sub.kind === "events") sub.cancelRetry?.();
-    if (sub.kind === "delivery") {
-      if (byHash.get(sub.hash) === sub) byHash.delete(sub.hash);
+    if (sub.kind === "delivery" && byHash.get(sub.hash) === sub) byHash.delete(sub.hash);
+    if (sub.kind === "unclaimed" && unclaimed.get(sub.key) === sub) unclaimed.delete(sub.key);
+    if (sub.kind === "delivery" || sub.kind === "unclaimed") {
       performance.clearMarks(snapshotMark(sub.id));
     }
     // Told even for a feed waiting out a backoff: Dispatch holds a subscription whose events
@@ -770,24 +848,67 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
     }
   });
 
+  /** Takes the head's socket over (`live-boot.ts`): each view it subscribed, held for the query of
+   *  that view (`subscribe`), the socket, and every frame that has arrived on it, read now, in
+   *  order. The head sent its subscribes as the socket opened; where it saw no open, the socket's
+   *  open sends them here, with every other subscription. */
+  const adopt = (head: LiveBoot) => {
+    for (const { sub, view } of head.subs) {
+      const held: UnclaimedSubscription = {
+        body: undefined,
+        id: sub,
+        key: viewKey(view),
+        kind: "unclaimed",
+        refusal: undefined,
+        revs: null,
+        seq: null,
+        view,
+      };
+      subs.set(held.id, held);
+      unclaimed.set(held.key, held);
+    }
+    watchPage();
+    update({ since: null, state: "connecting", stuck: false });
+    attach(head.socket);
+    if (head.sent) opened();
+    for (const data of head.frames) receive(data);
+  };
+  if (boot !== null) adopt(boot);
+
   return {
     subscribe(queryKey, view) {
       const hash = hashKey(queryKey);
       const previous = byHash.get(hash);
       if (previous !== undefined) remove(previous, true);
       const pending = Promise.withResolvers<DeliveryLiveBody>();
+      const head = unclaimed.get(viewKey(view));
       const sub: DeliverySubscription = {
         kind: "delivery",
         hash,
-        id: newId(),
+        id: head?.id ?? newId(),
         pending,
         queryKey,
-        revs: null,
-        seq: null,
+        revs: head?.revs ?? null,
+        seq: head?.seq ?? null,
         view,
       };
       byHash.set(hash, sub);
-      add(sub);
+      if (head === undefined) {
+        add(sub);
+        return pending.promise;
+      }
+      // The head's subscription of this view becomes this query's: Dispatch holds it already, so
+      // nothing is sent, and what Dispatch has sent of it settles the first load.
+      unclaimed.delete(head.key);
+      subs.set(sub.id, sub);
+      if (head.body !== undefined) {
+        sub.pending = null;
+        return Promise.resolve(head.body);
+      }
+      if (head.refusal !== undefined) {
+        sub.pending = null;
+        return Promise.reject(head.refusal);
+      }
       return pending.promise;
     },
     grow(queryKey, view) {
@@ -815,6 +936,9 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
       add(sub);
       return () => remove(sub, true);
     },
+    releaseUnclaimed() {
+      for (const sub of [...subs.values()]) if (sub.kind === "unclaimed") remove(sub, true);
+    },
     state: () => current,
     eventsUp() {
       if (!isOpen) return false;
@@ -836,6 +960,7 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
       subs.clear();
       reportAgentSubscriptions();
       byHash.clear();
+      unclaimed.clear();
       shutDown();
     },
   };
@@ -851,6 +976,26 @@ export function liveSocketFor(queryClient: QueryClient): LiveSocket {
     sockets.set(queryClient, live);
   }
   return live;
+}
+
+/** Makes the live socket the page's head opened (`live-boot.ts`), where it opened one that is
+ *  still up, `queryClient`'s, with every view the head subscribed and every frame that has
+ *  arrived on it: the page calls it once as it starts, before anything subscribes (`main.tsx`). */
+export function adoptLiveBoot(queryClient: QueryClient): void {
+  const boot = takeLiveBoot();
+  if (boot === null) return;
+  if (sockets.has(queryClient)) {
+    // The client has a socket of its own already: the head's has nothing to give it.
+    boot.socket.close(1000);
+    return;
+  }
+  sockets.set(queryClient, createLiveSocket(queryClient, boot));
+}
+
+/** Unsubscribes every view the page's head subscribed that no query of `queryClient` has taken
+ *  over (`LiveSocket.releaseUnclaimed`). Asking opens no socket. */
+export function releaseLiveBoot(queryClient: QueryClient): void {
+  sockets.get(queryClient)?.releaseUnclaimed();
 }
 
 /** Whether `queryClient`'s live feed is up: its socket open and the event feed's subscription on

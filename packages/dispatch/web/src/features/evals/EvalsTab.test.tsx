@@ -1224,10 +1224,11 @@ bunTest.each(everySourceMissingRows)(
       await waitFor(() => expect(queryClient.isFetching()).toBe(0));
       expect(sectionsDrawn()).toEqual([]);
 
-      // An experiment is logged: the Logged section draws it, under the line.
+      // An experiment is logged: the Logged section draws it, under the line, once its code has
+      // loaded, which the tab loads only once the section has mounted (`LaterSection`).
       serve(socket, deltaFrame(sub, [evalItem("widget-size", "experiment")]));
       await waitFor(() => expect(sectionsDrawn()).toEqual(["logged"]));
-      expect(listed("Logged")).toEqual(["widget-size"]);
+      await waitFor(() => expect(listed("Logged")).toEqual(["widget-size"]));
       expect(
         line.compareDocumentPosition(region("Logged")) & Node.DOCUMENT_POSITION_FOLLOWING
       ).toBeTruthy();

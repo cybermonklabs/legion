@@ -19,8 +19,10 @@ import {
   timelineSnapshot,
 } from "../__tests__/timeline-fixture";
 import { ApiError, isDeliveryNotConfigured } from "./client";
+import { startLiveBoot, takeLiveBoot } from "./live-boot";
 import {
   type AgentHandlers,
+  adoptLiveBoot,
   createLiveSocket,
   type EventsHandlers,
   LIVE_SOCKET_STUCK_MS,
@@ -31,6 +33,7 @@ import {
   onLiveFeedBack,
   RECONNECT_SPREAD_MS,
   reconnectDelayMs,
+  releaseLiveBoot,
   useLiveSocketPill,
 } from "./live-socket";
 import { refreshQueries } from "./query-refresh";
@@ -158,6 +161,7 @@ beforeEach(() => {
 
 afterEach(() => {
   live.close();
+  takeLiveBoot()?.socket.close();
   queryClient.clear();
   sockets.restore();
   if (jest.isFakeTimers()) realClock();
@@ -2011,6 +2015,169 @@ test("the connection pill holds its value through a delta with a new change time
   } finally {
     pill.unmount();
     stopObserver();
+    shared.close();
+    client.clear();
+  }
+});
+
+// The page's head subscribes its route's first views before the page's code has loaded
+// (dispatch://INFRA-2918, T33; live-boot.ts). The page's socket takes the head's socket over as the
+// page starts, and the query of each view the head subscribed takes the head's subscription of it,
+// with what Dispatch has sent of it, so nothing is subscribed twice and no frame is lost.
+
+const readView: DeliveryLiveView = { kind: "legion-read", project: "ACME" };
+const readKey = ["legion-read", "ACME"] as const;
+
+/** The head's socket subscribing `views`, opened by Dispatch unless `open` is false, given the
+ *  frames `arrive` sends, and then taken over by the page's socket, made now. */
+function adoptHead(
+  views: DeliveryLiveView[],
+  arrive: (socket: FakeLiveSocket) => void,
+  open = true
+): FakeLiveSocket {
+  startLiveBoot(views);
+  const socket = sockets.latest();
+  if (open) socket.open();
+  arrive(socket);
+  live.close();
+  live = createLiveSocket(queryClient, takeLiveBoot());
+  return socket;
+}
+
+test("a query of a view the head subscribed takes the head's subscription over, with every frame that came before the page started", async () => {
+  const socket = adoptHead([view], (head) => {
+    head.receive(snapshot("h1"));
+    head.receive(merged("h1"));
+  });
+  expect(live.state().state).toBe("open");
+  const { observer, unsubscribe } = observe();
+  try {
+    await settle();
+    expect(observer.getCurrentResult().status).toBe("success");
+    expect(queryClient.getQueryData<DeliveryTimelineWithMeasures>(key)?.prs).toEqual([pr]);
+    expect(performance.getEntriesByName("dispatch:live-snapshot:h1", "mark")).toHaveLength(1);
+    // A frame that comes once the page has started reaches the query as any frame does.
+    socket.receive(snapshot("h1", "50"));
+    await settle();
+    expect(queryClient.getQueryData<DeliveryTimelineWithMeasures>(key)?.prs).toEqual([]);
+    // One socket, and the head's subscribe the one frame sent on it.
+    expect(sockets.sockets).toHaveLength(1);
+    expect(socket.sent).toEqual([{ sub: "h1", type: "subscribe", view }]);
+  } finally {
+    unsubscribe();
+  }
+});
+
+test("a query of a view the head subscribed waits for a snapshot that has not come, and fails as its own subscribe would where Dispatch refused the view first", async () => {
+  const socket = adoptHead([view, readView], (head) => {
+    head.receive({
+      code: "DELIVERY_NOT_CONFIGURED",
+      message: "delivery is not configured",
+      sub: "h2",
+      type: "error",
+    });
+  });
+  const timeline = observe();
+  const read = observe(readView, readKey);
+  try {
+    await settle();
+    expect(timeline.observer.getCurrentResult().status).toBe("pending");
+    const refused = read.observer.getCurrentResult();
+    expect(refused.status).toBe("error");
+    expect(refused.error).toBeInstanceOf(ApiError);
+    expect(isDeliveryNotConfigured(refused.error)).toBe(true);
+
+    socket.receive(snapshot("h1"));
+    await settle();
+    expect(timeline.observer.getCurrentResult().status).toBe("success");
+    expect(socket.subscribes()).toHaveLength(2);
+  } finally {
+    timeline.unsubscribe();
+    read.unsubscribe();
+  }
+});
+
+test("a view the head subscribed that Dispatch refuses after its snapshot is let go, and a query of it subscribes it on its own", async () => {
+  const socket = adoptHead([view, readView], (head) => head.receive(snapshot("h2")));
+  socket.receive({ code: "INTERNAL", message: "the read failed", sub: "h2", type: "error" });
+  expect(socket.unsubscribes()).toEqual([{ sub: "h2", type: "unsubscribe" }]);
+  const { unsubscribe } = observe(readView, readKey);
+  try {
+    await settle();
+    expect(socket.subscribes().at(-1)).toEqual({ sub: "s1", type: "subscribe", view: readView });
+  } finally {
+    unsubscribe();
+  }
+});
+
+test("the views the head subscribed that no query took over are unsubscribed as the route lets them go", async () => {
+  const socket = adoptHead([view, readView], () => {});
+  const { unsubscribe } = observe();
+  try {
+    await settle();
+    live.releaseUnclaimed();
+    expect(socket.unsubscribes()).toEqual([{ sub: "h2", type: "unsubscribe" }]);
+    expect(socket.subscribes()).toHaveLength(2);
+  } finally {
+    unsubscribe();
+  }
+});
+
+test("a socket the head has not seen open sends, as it opens, each view a query holds, the head's by its sub, and none no query took over", async () => {
+  const socket = adoptHead([view, readView], () => {}, false);
+  expect(live.state().state).toBe("connecting");
+  const { unsubscribe } = observe();
+  try {
+    await settle();
+    live.releaseUnclaimed();
+    socket.open();
+    expect(live.state().state).toBe("open");
+    expect(socket.sent).toEqual([{ sub: "h1", type: "subscribe", view }]);
+  } finally {
+    unsubscribe();
+  }
+});
+
+test("a view the head subscribed goes with a socket lost before any query took it over, and the next socket subscribes what the queries hold", async () => {
+  const socket = adoptHead([view, readView], (head) => head.receive(snapshot("h1")));
+  const timeline = observe();
+  try {
+    await settle();
+    socket.drop(LIVE_SOCKET_MAX_AGE_CLOSE);
+    const next = sockets.latest();
+    expect(next).not.toBe(socket);
+    next.open();
+    expect(next.subscribes()).toEqual([
+      { resume: { revs, seq: "40" }, sub: "h1", type: "subscribe", view },
+    ]);
+    // A query of the view that went subscribes it on its own.
+    const read = observe(readView, readKey);
+    await settle();
+    expect(next.subscribes().at(-1)).toEqual({ sub: "s1", type: "subscribe", view: readView });
+    read.unsubscribe();
+  } finally {
+    timeline.unsubscribe();
+  }
+});
+
+test("the page takes the head's socket over as it starts, and letting the head's views go opens no socket", () => {
+  const client = new QueryClient();
+  // No head socket, and no page socket: nothing to take over, and nothing opened.
+  adoptLiveBoot(client);
+  releaseLiveBoot(client);
+  expect(sockets.sockets).toHaveLength(0);
+
+  startLiveBoot([view]);
+  const head = sockets.latest();
+  head.open();
+  adoptLiveBoot(client);
+  const shared = liveSocketFor(client);
+  try {
+    expect(sockets.sockets).toHaveLength(1);
+    expect(shared.state().state).toBe("open");
+    releaseLiveBoot(client);
+    expect(head.unsubscribes()).toEqual([{ sub: "h1", type: "unsubscribe" }]);
+  } finally {
     shared.close();
     client.clear();
   }

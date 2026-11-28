@@ -1,11 +1,7 @@
 import { useQueries } from "@tanstack/react-query";
 
-import {
-  EVALS_VIEW_LIMIT,
-  type EvalKind,
-  type EvalsViewParams,
-  evalsViewQuery,
-} from "../../api/queries";
+import { EVALS_VIEW_LIMIT } from "../../api/live-views";
+import { type EvalKind, type EvalsViewParams, evalsViewQuery } from "../../api/queries";
 import type { EvalListItem, EvalListResponse } from "../../api/types";
 
 /** What every view of the tab shares: everything of a view but its kind and its page. */

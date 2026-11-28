@@ -1,46 +1,17 @@
 import { type QueryClient, QueryObserver } from "@tanstack/react-query";
 
-import {
-  type EvalKind,
-  evalsViewQuery,
-  itemsViewQuery,
-  legionReadViewQuery,
-} from "../../api/queries";
-import { compareRange, liveWindow, readCompare, readWindow } from "../delivery/lib/window";
-import { JOB_LISTS, type JobListId, jobListView } from "./jobLists";
+import { releaseLiveBoot } from "../../api/live-socket";
+import { evalsViewQuery, itemsViewQuery, legionReadViewQuery } from "../../api/queries";
+import { firstPaintViews } from "./firstPaintViews";
+import { JOB_LISTS, type JobListId } from "./jobLists";
 
-/**
- * The kinds whose evals views the Evals tab's first render opens: every kind, since the reads that
- * hide the Legion or the delivery and CI sections (the project's Legion daemon and its delivery
- * settings) have not answered yet (`EvalsTab`, `sectionsOf`).
- */
-const FIRST_PAINT_KINDS: readonly EvalKind[] = ["delivery", "legion", "ci", "experiment"];
-
-/**
- * The live views the Evals tab of `project` opens for its first paint at an address whose query is
- * `search`, at `now`: one evals view of each of FIRST_PAINT_KINDS over the header's window, its
- * compare range and the repositories the address names, none narrowed, since the first paint is
- * never narrowed (plan D25 step 2, `useTabScopes`), and the header's legion-read view (plan D23),
- * which its first render opens; and the CI section's two job lists' items views, which the lists
- * open only once the CI evals view has answered (`CiHealth`). They are the views `useEvalsScope`,
- * `useEvalsViews` and the job lists build from the same address, so the tab takes over their
- * subscriptions rather than opening its own.
- */
-function firstPaintViews(project: string, search: URLSearchParams, now: number) {
-  const choice = readWindow(search);
-  const scope = {
-    project,
-    window: liveWindow(choice),
-    compare: compareRange(readCompare(search), choice, now),
-    repos: [...new Set(search.getAll("repo").filter((name) => name !== ""))],
-    narrowing: "",
-  };
+/** The queries of the views the Evals tab's first paint reads (`firstPaintViews`). */
+function firstPaintQueries(project: string, search: URLSearchParams, now: number) {
+  const views = firstPaintViews(project, search, now);
   return {
-    evals: FIRST_PAINT_KINDS.map((kind) => evalsViewQuery({ ...scope, kind, offset: 0 })),
-    jobLists: JOB_LISTS.map(
-      (id) => [id, itemsViewQuery(jobListView(id, project, scope.window, scope.repos))] as const
-    ),
-    legionRead: legionReadViewQuery(project),
+    evals: views.evals.map(evalsViewQuery),
+    jobLists: views.jobLists.map(([id, params]) => [id, itemsViewQuery(params)] as const),
+    legionRead: legionReadViewQuery(views.legionRead),
   };
 }
 
@@ -71,6 +42,12 @@ function letGo(stops: (() => void)[]): void {
  * mounted (`releaseJobList`), or until the tab draws no CI section (`releaseJobLists`); and every
  * one until the returned release, which the route calls as it leaves. Where one of the views of the
  * tab's first render is observed already, the tab is mounted, and nothing is held.
+ *
+ * Where the page's head subscribed these views as the document was parsed (`bootFirstPaint`), each
+ * observer's query takes the head's subscription of its view over, with what Dispatch has sent of
+ * it, and nothing is subscribed again; a view the head subscribed that none of them reads (an
+ * address the head read otherwise, or a day that turned between the two reads) is unsubscribed
+ * then (`releaseLiveBoot`).
  */
 export function holdFirstPaint(
   queryClient: QueryClient,
@@ -78,12 +55,15 @@ export function holdFirstPaint(
   search: URLSearchParams,
   now: number
 ): () => void {
-  const { evals, jobLists, legionRead } = firstPaintViews(project, search, now);
+  const { evals, jobLists, legionRead } = firstPaintQueries(project, search, now);
   const cache = queryClient.getQueryCache();
   const observed = [...evals.map((view) => view.queryKey), legionRead.queryKey].some(
     (queryKey) => (cache.find({ exact: true, queryKey })?.getObserversCount() ?? 0) > 0
   );
-  if (observed) return () => {};
+  if (observed) {
+    releaseLiveBoot(queryClient);
+    return () => {};
+  }
   const previous = holds.get(queryClient);
   if (previous !== undefined) {
     letGo(previous.views);
@@ -99,6 +79,7 @@ export function holdFirstPaint(
     ),
   };
   holds.set(queryClient, hold);
+  releaseLiveBoot(queryClient);
   return () => {
     if (holds.get(queryClient) !== hold) return;
     letGo(hold.views);

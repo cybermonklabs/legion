@@ -20,6 +20,7 @@ import { DEPLOY_CHARTS } from "./DeploysSection";
 import { EvalChart } from "./EvalChart";
 import { EvalTitle } from "./EvalPanel";
 import { LEGION_CHARTS } from "./LegionSection";
+import { isLogged } from "./logged";
 import { useChartsDrawn } from "./sectionDraw";
 import { TARGET_CARDS } from "./TargetCards";
 import type { EvalsScope, EvalsViewState } from "./useEvalsViews";
@@ -34,12 +35,6 @@ const EvalRows = lazy(() => import("./EvalRows").then((module) => ({ default: mo
 
 /** How many of a logged eval's rows its box lists a page. */
 const LOGGED_ROWS = 10;
-
-/** Whether an eval's values are readings an agent or a job logs, rather than numbers Dispatch
- *  computes (its source is `logged`, the one source a register write gives). */
-export function isLogged(item: EvalListItem): boolean {
-  return item.definition.source === "logged";
-}
 
 /** The evals each kind's section draws by name: its own charts, and the target cards of its kind.
  *  No section draws an experiment by name; the Logged section draws every one. */
@@ -57,18 +52,6 @@ const NAMED: Readonly<Record<EvalKind, ReadonlySet<string>>> = {
     )
   ),
 };
-
-/** What the Logged section keeps of each page of a view (plan D7): every logged eval, whatever
- *  its kind (a register write may give one kind `ci`, `legion` or `delivery`), and every eval of
- *  kind `experiment`, which no other section draws. */
-export function keepLogged(answer: EvalListResponse): EvalListResponse {
-  return {
-    ...answer,
-    items: (answer.items ?? []).filter(
-      (item) => isLogged(item) || item.definition.kind === "experiment"
-    ),
-  };
-}
 
 /** What draws one eval's box. */
 interface EvalBoxProps {

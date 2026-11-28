@@ -5,7 +5,7 @@ import { lazy, type ReactNode } from "react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 
 import { deliverySettings } from "../../__tests__/delivery-settings";
-import { evalsAnswer } from "../../__tests__/evals-fixture";
+import { evalsAnswer, itemsPage } from "../../__tests__/evals-fixture";
 import {
   type FakeLiveSocket,
   type FakeLiveSockets,
@@ -13,15 +13,25 @@ import {
   snapshotFrame,
 } from "../../__tests__/live-socket-harness";
 import { api } from "../../api/client";
-import type { LegionSetting, ProjectDeliverySettings } from "../../api/types";
+import { takeLiveBoot } from "../../api/live-boot";
+import { adoptLiveBoot } from "../../api/live-socket";
+import type {
+  DeliveryLiveBody,
+  LegionSetting,
+  LiveSubscribe,
+  ProjectDeliverySettings,
+} from "../../api/types";
 import { EvalsTab } from "./EvalsTab";
 import { EvalsTabRoute } from "./EvalsTabRoute";
+import { bootFirstPaint } from "./firstPaintViews";
 
 // The Evals tab's layout route opens the views of the tab's first paint as its child route
 // matches, while the page's code loads (dispatch://INFRA-2918, T33: the tab's first subscribe came
 // 225 ms after the navigation, and its job lists' after the CI evals view's frame was drawn), and
 // the tab and its job lists take them over once they mount (holdFirstPaint, releaseFirstPaint,
-// releaseJobList). Each row draws the routes as app.tsx's router declares them.
+// releaseJobList). Before either, the page's head subscribes the same views as the document is
+// parsed (bootFirstPaint), and the route's queries take the head's subscriptions over. Each row
+// draws the routes as app.tsx's router declares them.
 
 let sockets: FakeLiveSockets;
 const spies: { mockRestore: () => void }[] = [];
@@ -29,6 +39,7 @@ beforeEach(() => {
   sockets = installFakeLiveSockets();
 });
 afterEach(() => {
+  takeLiveBoot()?.socket.close();
   sockets.restore();
   for (const spy of spies.splice(0)) spy.mockRestore();
 });
@@ -60,11 +71,14 @@ function stubReads(
   );
 }
 
-/** `routes` at the Evals tab's address of ACME, at SEARCH. */
-function renderRoutes(routes: ReactNode): void {
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+/** `routes` at the Evals tab's address of ACME, at `search`, reading through `queryClient`. */
+function renderRoutes(
+  routes: ReactNode,
+  search = SEARCH,
+  queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+): void {
   render(
-    <MemoryRouter initialEntries={[`/projects/ACME/evals${SEARCH}`]}>
+    <MemoryRouter initialEntries={[`/projects/ACME/evals${search}`]}>
       <QueryClientProvider client={queryClient}>
         <Routes>{routes}</Routes>
       </QueryClientProvider>
@@ -74,12 +88,31 @@ function renderRoutes(routes: ReactNode): void {
 
 /** `page` at the Evals tab's route, under the tab's layout route, as app.tsx's router declares
  *  them. */
-function renderRoute(page: ReactNode): void {
+function renderRoute(page: ReactNode, search = SEARCH, queryClient?: QueryClient): void {
   renderRoutes(
     <Route element={<EvalsTabRoute fallback={<p>Loading…</p>} />}>
       <Route element={page} path="/projects/:key/evals" />
-    </Route>
+    </Route>,
+    search,
+    queryClient
   );
+}
+
+/** The live socket the page's head opens on ACME's Evals tab at `search` (`bootFirstPaint`),
+ *  opened as Dispatch accepts it: the head has sent its subscribes. */
+function headSocket(search = SEARCH): FakeLiveSocket {
+  bootFirstPaint({ pathname: "/projects/ACME/evals", search }, Date.now());
+  const socket = sockets.latest();
+  socket.open();
+  return socket;
+}
+
+/** Dispatch's first answer to `frame`'s view: an evals view's evals, an items view's rows or the
+ *  daemon's read, none holding anything. */
+function emptyAnswer(frame: LiveSubscribe): DeliveryLiveBody {
+  if (frame.view.kind === "items") return itemsPage([]);
+  if (frame.view.kind === "legion-read") return { error: null, ok: true, read_at: null };
+  return evalsAnswer([]);
 }
 
 /** The live socket a render opened after the `before` sockets the row's earlier renders opened,
@@ -191,4 +224,97 @@ test("a tab that draws no CI section lets go of the job lists' views the route o
       expect.arrayContaining(itemsSubs(socket))
     )
   );
+});
+
+/** Addresses of the tab that each read the window, the compare range and the repositories
+ *  another way: the default ones, a preset with repositories, the compare range off, a custom
+ *  compare range, a custom window with a repository named twice and an empty one, and a facet and
+ *  a search, which the first paint does not read. */
+const ADDRESSES = [
+  "",
+  SEARCH,
+  "?compare=off",
+  "?window=7d&compare_from=2026-09-01&compare_to=2026-09-08",
+  "?from=2026-10-01&to=2026-10-15&repo=acme%2Fwidgets&repo=acme%2Fwidgets&repo=",
+  "?window=84d&author=alice&q=fix",
+];
+
+test("the page's head subscribes, as the document is parsed, the views the route opens at every address of the tab", async () => {
+  const pending = (): Promise<never> => Promise.withResolvers<never>().promise;
+  stubReads(pending(), pending());
+  const NeverLoaded = lazy(() => Promise.withResolvers<{ default: () => ReactNode }>().promise);
+  for (const search of ADDRESSES) {
+    const head = headSocket(search);
+    takeLiveBoot();
+    // With no head to take over, the route subscribes the views on a socket of its own.
+    const before = sockets.sockets.length;
+    renderRoute(<NeverLoaded />, search);
+    const route = await subscribed(7, before);
+    expect(viewsOf(head), search).toEqual(viewsOf(route));
+    cleanup();
+  }
+});
+
+test("the route's views take the head's subscriptions over: nothing is subscribed again, and a frame that came before the page started paints its section", async () => {
+  stubReads(
+    Promise.withResolvers<LegionSetting | null>().promise,
+    Promise.resolve(deliverySettings("ACME"))
+  );
+  const head = headSocket();
+  expect(head.subscribes()).toHaveLength(7);
+  const ci = evalsSubscribe(head, "ci");
+  head.receive(snapshotFrame(ci?.sub ?? "none", evalsAnswer([])));
+
+  // The page starts: its socket is the head's, and its route, then its tab once the tab's code has
+  // loaded, open the views the head did.
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  adoptLiveBoot(queryClient);
+  const page = Promise.withResolvers<{ default: () => ReactNode }>();
+  const Later = lazy(() => page.promise);
+  renderRoute(<Later />, SEARCH, queryClient);
+  await act(async () => {
+    page.resolve({ default: () => <EvalsTab project="ACME" /> });
+    await page.promise;
+  });
+  await waitFor(() =>
+    expect(document.querySelector('[data-section="ci"]')).toHaveAttribute("data-state", "painted")
+  );
+  await waitFor(() => expect(document.querySelectorAll("[data-job-list]")).toHaveLength(2));
+  expect(sockets.sockets).toHaveLength(1);
+  expect(head.subscribes()).toHaveLength(7);
+  expect(head.unsubscribes()).toHaveLength(0);
+});
+
+test("with the first paint's views answered before the tab's code loads, the target cards draw in the tab's first commit, and each other section's code loads, and its box shows, only after", async () => {
+  stubReads(
+    Promise.withResolvers<LegionSetting | null>().promise,
+    Promise.resolve(deliverySettings("ACME"))
+  );
+  const page = Promise.withResolvers<{ default: () => ReactNode }>();
+  const Later = lazy(() => page.promise);
+  renderRoute(<Later />);
+  const socket = await subscribed(7);
+  for (const frame of socket.subscribes()) {
+    act(() => socket.receive(snapshotFrame(frame.sub, emptyAnswer(frame))));
+  }
+
+  const marks: string[] = [];
+  const mark = performance.mark.bind(performance);
+  spies.push(
+    spyOn(performance, "mark").mockImplementation((name, options) => {
+      marks.push(name);
+      return mark(name, options);
+    })
+  );
+  await act(async () => {
+    page.resolve({ default: () => <EvalsTab project="ACME" /> });
+    await page.promise;
+  });
+  const later = ["legion", "ci", "deploys", "logged"].map(
+    (id) => `dispatch:evals-section-box:${id}`
+  );
+  await waitFor(() => expect(marks).toEqual(expect.arrayContaining(later)));
+  const cards = marks.indexOf("dispatch:evals-section:cards");
+  expect(cards).toBeGreaterThan(-1);
+  for (const box of later) expect(marks.indexOf(box), box).toBeGreaterThan(cards);
 });

@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 
+import { EVALS_VIEW_LIMIT } from "./live-views";
 import {
-  EVALS_VIEW_LIMIT,
   type EvalKind,
   type EvalsViewParams,
   evalsViewQuery,
