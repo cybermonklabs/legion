@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // rollSession is the agent session whose conversation the stand-in for the release before this
@@ -422,9 +423,7 @@ func requireTheRollTicksObjectPassLockOrder(t *testing.T) {
 	// transaction of its own: what the pass must let go of before it takes an owner lock. The
 	// horizon observes through a pool of its own (blockIndexHorizon), so the one connection stays
 	// the tick's.
-	awaited, cancelAwait := context.WithTimeout(ctx, time.Minute)
-	defer cancelAwait()
-	if _, err := service.blockIndexHorizon().Await(awaited); err != nil {
+	if _, err := service.blockIndexHorizon().Await(testwait.Context(t)); err != nil {
 		t.Fatalf("await the event log's safe horizon: %v", err)
 	}
 
@@ -453,10 +452,10 @@ func requireTheRollTicksObjectPassLockOrder(t *testing.T) {
 	project := lockstep.HoldRow(t, database, &lockstep.Hold{Name: "project CORE's row", Step: lockstep.StepEvent},
 		`select 1 from projects where key = $1 for update`, "CORE")
 
-	// A tick that waits on its own connection never answers on its own; its context ends it
-	// after the holds are let go, so a failed run lets the test's pool close.
-	running, stop := context.WithTimeout(ctx, 2*lockstep.Wait)
-	defer stop()
+	// A tick that waits on its own connection never answers on its own; its context, which ends
+	// with the test (testwait.Context), ends it after the holds are let go, so a failed run lets the
+	// test's pool close.
+	running := testwait.Context(t)
 	done := make(chan error, 1)
 	var tick BlockIndexTick
 	go func() {

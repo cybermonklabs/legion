@@ -18,12 +18,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-// storeStepWait bounds how long a run waits for the write under test to queue behind a hold, and
-// how long a write that was let go is given to finish. Both are far above what the work takes; a
-// run that passes either is the write waiting on something it should not, not a slow machine.
-const storeStepWait = 30 * time.Second
 
 // TestEveryDocsStoreWriterTakesTheStoreLockOrder is this package's half of the check
 // c-lock-order. graphstore's TestEveryStoreWriteCallSiteIsListed lists every call site of the node
@@ -75,7 +71,8 @@ const storeStepWait = 30 * time.Second
 // document_block_versions row before any node, tuple or projection row it writes. Each path lists
 // the steps it takes in the order it takes them, and a path that takes fewer steps than the order
 // lists declares only those; the list is checked against the order (requireTheDocsOrderAdmits).
-// Then each step is held, with one run of the path per step: another transaction holds what the
+// Then each step is held, with one run of the path per step, each run a subtest of the path's
+// named by its step, in the order the path takes the steps: another transaction holds what the
 // step takes, and once the path's backend has queued behind it the test reads the statement that
 // backend waits at, which has to be the statement that takes the step, and the table locks its
 // transaction holds, which have to include every earlier step's and none of a later step's
@@ -85,6 +82,11 @@ const storeStepWait = 30 * time.Second
 // (requireNothingBetweenTheStepsAndTheFence). These writers run on the service's own pool, so the
 // backend a run waits on is read from the holder: the one backend queued behind it. Every run is
 // then held to leaving no node or tuple row with a negative cause (storetest.RequireNoMarkedCause).
+// The paths share one rig (docsWriterRig) and run in turn: a hold of one run is a lock another
+// run's write would queue behind. A rig of each path's own would let them run in parallel, but it
+// costs each a clone of the template database, whose copy forces two checkpoints of the server
+// (storetest), and a document service whose connections start cold, more than the parallel runs
+// save on a busy machine.
 //
 // On a tick that owes it, the tick also runs the backfill's object pass, whose batch,
 // graphcensus's writeObjectBatch, is listed beside graphcensus's
@@ -300,11 +302,9 @@ func (r *docsWriterRig) tick() docsWriter {
 // transaction inserted and has not committed; the tuple append and the comments row are held as
 // their tables.
 func (r *docsWriterRig) tickEvents() docsWriter {
-	awaitHorizon := func(t *testing.T, ctx context.Context) {
+	awaitHorizon := func(t *testing.T) {
 		t.Helper()
-		awaited, cancel := context.WithTimeout(ctx, storeStepWait)
-		defer cancel()
-		if _, err := r.service.blockIndexHorizon().Await(awaited); err != nil {
+		if _, err := r.service.blockIndexHorizon().Await(testwait.Context(t)); err != nil {
 			t.Fatalf("await the event log's safe horizon: %v", err)
 		}
 	}
@@ -347,7 +347,7 @@ func (r *docsWriterRig) tickEvents() docsWriter {
 			},
 		},
 		ready: func(t *testing.T, ctx context.Context) docsRun {
-			awaitHorizon(t, ctx)
+			awaitHorizon(t)
 			if _, _, err := r.service.readEventsAfterCursor(ctx, &BlockIndexTick{}); err != nil {
 				t.Fatalf("read the events before the run's: %v", err)
 			}
@@ -370,7 +370,7 @@ func (r *docsWriterRig) tickEvents() docsWriter {
 			}
 			r.recordEvent(t, ctx, "comment.created", map[string]any{"id": comment, "issue_key": "CORE-1", "author": author})
 			r.awaitDurable(t, document)
-			awaitHorizon(t, ctx)
+			awaitHorizon(t)
 			return docsRun{
 				document: document,
 				made: graphstore.Node{
@@ -772,14 +772,17 @@ func requireTheDocsOrderAdmits(t *testing.T, writer docsWriter) {
 	}
 }
 
-// requireEachDocsStepIsWaitedAtInTurn runs the path once per step with that step held, and holds
-// the stopped write to the statement that takes the step, to the locks of the steps before it,
-// and to no lock of a later step, as api's requireEachStepIsWaitedAtInTurn does. A lock several
-// steps show is read for the first of them, the one that takes it. A later step is read by its
-// rows (rowsLocked) and by its table locks of every mode but the two a batch's preparation takes
-// (docsParseTimeMode). Every event these paths append is an issue's, so none of them locks a
-// projects row. Held at the revision fence, the write is held to taking no lock besides those
-// as well (requireNothingBetweenTheStepsAndTheFence).
+// requireEachDocsStepIsWaitedAtInTurn runs the path once per step with that step held, each run a
+// subtest named by its step, in the order the path takes the steps, and holds the stopped write to
+// the statement that takes the step, to the locks of the steps before it, and to no lock of a
+// later step, as api's requireEachStepIsWaitedAtInTurn does. A lock several steps show is read for
+// the first of them, the one that takes it. A later step is read by its rows (rowsLocked) and by
+// its table locks of every mode but the two a batch's preparation takes (docsParseTimeMode). Every
+// event these paths append is an issue's, so none of them locks a projects row. Held at the
+// revision fence, the write is held to taking no lock besides those as well
+// (requireNothingBetweenTheStepsAndTheFence). A run that stops at a fatal failure - a write that
+// never queues, or one that fails or never finishes once let go - ends the path there: its write
+// may still stand on the rig, and a later run would read that write's locks as its own.
 func requireEachDocsStepIsWaitedAtInTurn(t *testing.T, ctx context.Context, rig *docsWriterRig, writer docsWriter) {
 	t.Helper()
 	first := map[docsTableLock]int{}
@@ -791,66 +794,76 @@ func requireEachDocsStepIsWaitedAtInTurn(t *testing.T, ctx context.Context, rig 
 		}
 	}
 	for index, step := range writer.steps {
-		run := writer.ready(t, ctx)
-		holder, release := rig.beginHolder(t, ctx)
-		step.hold(t, ctx, holder, run)
-		done := make(chan error, 1)
-		go func() { done <- run.write() }()
-		backend := rig.queuedBackend(t, ctx, holder, done, writer.name+" held at "+step.name)
-
-		running := rig.runningStatement(t, ctx, backend)
-		held := rig.locksHeld(t, ctx, backend)
-		t.Logf("held at %s, %s waits at: %s", step.name, writer.name, running)
-		t.Logf("held at %s, %s holds: %v", step.name, writer.name, held)
-		if !strings.HasPrefix(running, docsNormalizedStatement(step.at)) {
-			t.Errorf("%s held at %s waits at %q, which is not the statement that takes %s (%q)",
-				writer.name, step.name, running, step.name, step.at)
+		ran := false
+		t.Run(step.name, func(t *testing.T) {
+			requireTheDocsStepIsWaitedAt(t, ctx, rig, writer, index, first)
+			ran = true
+		})
+		if !ran {
+			return
 		}
-		for position, other := range writer.steps {
-			for _, lock := range other.takes {
-				if first[lock] != position || position == index {
-					continue
-				}
-				switch {
-				case position < index && !slices.Contains(held, lock):
-					t.Errorf("%s held at %s holds no %s, which %s takes, an earlier step: it reached %s before it took %s (it holds %v)",
-						writer.name, step.name, lock, other.name, step.name, other.name, held)
-				case position > index:
-					// A table lock of a mode no writer's lock conflicts with is taken when pgx
-					// prepares the batch, so it says nothing of order (docsParseTimeMode); any
-					// stronger mode held before its step still fails.
-					if !docsParseTimeMode(lock.mode) && slices.Contains(held, lock) {
-						t.Errorf("%s held at %s already holds %s, which %s takes, a later step: it took %s before %s (it holds %v)",
-							writer.name, step.name, lock, other.name, other.name, step.name, held)
-					}
-					if locked := rig.rowsLocked(t, ctx, backend, []string{lock.table}); len(locked) > 0 {
-						t.Errorf("%s held at %s has locked %v, which %s takes, a later step: it took %s before %s",
-							writer.name, step.name, locked, other.name, other.name, step.name)
-					}
-				}
-			}
-		}
-		// An event's append moves its owner's last_seq in one statement whose arms update issues,
-		// artifacts and projects, so every append holds the row exclusive lock of projects with
-		// no row of it. What an issue's event must not take is a projects row.
-		if locked := rig.rowsLocked(t, ctx, backend, []string{"projects"}); len(locked) > 0 {
-			t.Errorf("%s held at %s has locked %v: it took the project of its event, which an issue's event does not name",
-				writer.name, step.name, locked)
-		}
-		if step.order == docsFenceStep {
-			rig.requireNothingBetweenTheStepsAndTheFence(t, ctx, writer, index, backend, held)
-		}
-		release()
-		select {
-		case err := <-done:
-			if err != nil {
-				t.Fatalf("%s, once let go at %s: %v", writer.name, step.name, err)
-			}
-		case <-time.After(storeStepWait):
-			t.Fatalf("%s did not finish within %s of being let go at %s", writer.name, storeStepWait, step.name)
-		}
-		storetest.RequireNoMarkedCause(t, rig.database, writer.name+" let go at "+step.name)
 	}
+}
+
+// requireTheDocsStepIsWaitedAt is the run of requireEachDocsStepIsWaitedAtInTurn that holds the
+// path's step index, where first is the step that takes each lock of the path first.
+func requireTheDocsStepIsWaitedAt(t *testing.T, ctx context.Context, rig *docsWriterRig, writer docsWriter, index int, first map[docsTableLock]int) {
+	t.Helper()
+	step := writer.steps[index]
+	run := writer.ready(t, ctx)
+	holder, release := rig.beginHolder(t, ctx)
+	step.hold(t, ctx, holder, run)
+	done := make(chan error, 1)
+	go func() { done <- run.write() }()
+	backend := rig.queuedBackend(t, ctx, holder, done, writer.name+" held at "+step.name)
+
+	running := rig.runningStatement(t, ctx, backend)
+	held := rig.locksHeld(t, ctx, backend)
+	t.Logf("held at %s, %s waits at: %s", step.name, writer.name, running)
+	t.Logf("held at %s, %s holds: %v", step.name, writer.name, held)
+	if !strings.HasPrefix(running, docsNormalizedStatement(step.at)) {
+		t.Errorf("%s held at %s waits at %q, which is not the statement that takes %s (%q)",
+			writer.name, step.name, running, step.name, step.at)
+	}
+	for position, other := range writer.steps {
+		for _, lock := range other.takes {
+			if first[lock] != position || position == index {
+				continue
+			}
+			switch {
+			case position < index && !slices.Contains(held, lock):
+				t.Errorf("%s held at %s holds no %s, which %s takes, an earlier step: it reached %s before it took %s (it holds %v)",
+					writer.name, step.name, lock, other.name, step.name, other.name, held)
+			case position > index:
+				// A table lock of a mode no writer's lock conflicts with is taken when pgx
+				// prepares the batch, so it says nothing of order (docsParseTimeMode); any
+				// stronger mode held before its step still fails.
+				if !docsParseTimeMode(lock.mode) && slices.Contains(held, lock) {
+					t.Errorf("%s held at %s already holds %s, which %s takes, a later step: it took %s before %s (it holds %v)",
+						writer.name, step.name, lock, other.name, other.name, step.name, held)
+				}
+				if locked := rig.rowsLocked(t, ctx, backend, []string{lock.table}); len(locked) > 0 {
+					t.Errorf("%s held at %s has locked %v, which %s takes, a later step: it took %s before %s",
+						writer.name, step.name, locked, other.name, other.name, step.name)
+				}
+			}
+		}
+	}
+	// An event's append moves its owner's last_seq in one statement whose arms update issues,
+	// artifacts and projects, so every append holds the row exclusive lock of projects with
+	// no row of it. What an issue's event must not take is a projects row.
+	if locked := rig.rowsLocked(t, ctx, backend, []string{"projects"}); len(locked) > 0 {
+		t.Errorf("%s held at %s has locked %v: it took the project of its event, which an issue's event does not name",
+			writer.name, step.name, locked)
+	}
+	if step.order == docsFenceStep {
+		rig.requireNothingBetweenTheStepsAndTheFence(t, ctx, writer, index, backend, held)
+	}
+	release()
+	if err := testwait.Receive(t, writer.name+" to finish once let go at "+step.name, done); err != nil {
+		t.Fatalf("%s, once let go at %s: %v", writer.name, step.name, err)
+	}
+	storetest.RequireNoMarkedCause(t, rig.database, writer.name+" let go at "+step.name)
 }
 
 // docsParseTimeMode says a table lock of mode tells nothing of the order a write ran its
@@ -935,6 +948,9 @@ type docsWriterRig struct {
 	askedLiveRefKey string
 	// named counts the fresh names the rig has handed out.
 	named int
+	// keys is, for each table rowsLocked has read, the expression that names a row of it by its
+	// primary key (primaryKey).
+	keys map[string]string
 }
 
 func newDocsWriterRig(t *testing.T) *docsWriterRig {
@@ -965,11 +981,10 @@ func (r *docsWriterRig) fresh(prefix string) string {
 }
 
 // awaitDurable waits until every live update of document has reached the service's persistence
-// and landed, so no append of the room's own runs while a step is held.
+// and landed, so no append of the room's own runs while a step is held (waitForLandedAppends).
 func (r *docsWriterRig) awaitDurable(t *testing.T, document string) {
 	t.Helper()
-	awaitRoomAppends(t, r.service, document, "reach persistence", r.service.waitForPendingUpdates)
-	awaitRoomAppends(t, r.service, document, "become durable", r.service.waitForDurableAppends)
+	waitForLandedAppends(t, r.service, document)
 }
 
 // settle runs the document's settlement as its timer does, at the generation its room stands at
@@ -1074,12 +1089,14 @@ func (r *docsWriterRig) beginHolder(t *testing.T, ctx context.Context) (pgx.Tx, 
 // queuedBackend waits for the write to queue behind holder and answers its backend: the one
 // backend waiting on a lock holder's transaction owns, read through holder's own connection. The
 // rig's service runs nothing else while a step is held, so a second backend queued there is a
-// failure of the test's own reading, named with what each runs. A write that answers first never
-// waited at the step, and one that never queues is waiting somewhere the step is not.
+// failure of the test's own reading, named with what each runs. A backend of another test's
+// database never queues behind the holder: an advisory lock, a table lock and a row lock are each
+// their database's own. A write that answers first never waited at the step, and one that never
+// queues is waiting somewhere the step is not.
 func (r *docsWriterRig) queuedBackend(t *testing.T, ctx context.Context, holder pgx.Tx, done <-chan error, what string) uint32 {
 	t.Helper()
-	deadline := time.Now().Add(storeStepWait)
-	for {
+	var backend uint32
+	testwait.Until(t, what+" to queue behind the holder", func() (string, bool) {
 		select {
 		case err := <-done:
 			t.Fatalf("%s finished without waiting there: %v", what, err)
@@ -1097,20 +1114,19 @@ func (r *docsWriterRig) queuedBackend(t *testing.T, ctx context.Context, holder 
 		}
 		switch len(waiting) {
 		case 0:
+			return "no backend waits on the holder", false
 		case 1:
-			return waiting[0]
-		default:
-			statements := make([]string, len(waiting))
-			for index, pid := range waiting {
-				statements[index] = fmt.Sprintf("%d: %s", pid, r.runningStatement(t, ctx, pid))
-			}
-			t.Fatalf("%s: %d backends wait on the holder, want the write's alone: %v", what, len(waiting), statements)
+			backend = waiting[0]
+			return fmt.Sprintf("backend %d waits on the holder", backend), true
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("%s never queued there within %s", what, storeStepWait)
+		statements := make([]string, len(waiting))
+		for index, pid := range waiting {
+			statements[index] = fmt.Sprintf("%d: %s", pid, r.runningStatement(t, ctx, pid))
 		}
-		time.Sleep(2 * time.Millisecond)
-	}
+		t.Fatalf("%s: %d backends wait on the holder, want the write's alone: %v", what, len(waiting), statements)
+		return "", false
+	})
+	return backend
 }
 
 // docsStatementSpace is a run of whitespace in a statement, which docsNormalizedStatement folds.
@@ -1168,7 +1184,7 @@ func (r *docsWriterRig) locksHeld(t *testing.T, ctx context.Context, backend uin
 // backend_xid). A transaction is given that id by its first row lock or write, so one with none
 // has locked no row. A row two open transactions lock at once carries a multixact rather than
 // either id, which no run of these paths holds at its fence. A table with no primary key names a
-// row by its ctid.
+// row by its ctid (primaryKey).
 func (r *docsWriterRig) rowsLocked(t *testing.T, ctx context.Context, backend uint32, tables []string) []docsRowLock {
 	t.Helper()
 	var xid *string
@@ -1181,26 +1197,7 @@ func (r *docsWriterRig) rowsLocked(t *testing.T, ctx context.Context, backend ui
 	}
 	var locked []docsRowLock
 	for _, table := range tables {
-		rows, err := r.database.Pool.Query(ctx, `
-			select a.attname::text from pg_index i
-			join pg_attribute a on a.attrelid = i.indrelid and a.attnum = any(i.indkey)
-			where i.indrelid = $1::text::regclass and i.indisprimary
-			order by array_position(i.indkey::int2[], a.attnum)`, table)
-		if err != nil {
-			t.Fatalf("read the primary key of %s: %v", table, err)
-		}
-		columns, err := pgx.CollectRows(rows, pgx.RowTo[string])
-		if err != nil {
-			t.Fatalf("read the primary key of %s: %v", table, err)
-		}
-		key := "locked.ctid::text"
-		if len(columns) > 0 {
-			for index, column := range columns {
-				columns[index] = "locked." + pgx.Identifier{column}.Sanitize()
-			}
-			key = "concat_ws(', ', " + strings.Join(columns, ", ") + ")"
-		}
-		rows, err = r.database.Pool.Query(ctx, "select "+key+" from "+pgx.Identifier{table}.Sanitize()+
+		rows, err := r.database.Pool.Query(ctx, "select "+r.primaryKey(t, ctx, table)+" from "+pgx.Identifier{table}.Sanitize()+
 			" locked where locked.xmax::text = $1 order by 1", *xid)
 		if err != nil {
 			t.Fatalf("read the rows of %s backend %d has locked: %v", table, backend, err)
@@ -1214,4 +1211,38 @@ func (r *docsWriterRig) rowsLocked(t *testing.T, ctx context.Context, backend ui
 		}
 	}
 	return locked
+}
+
+// primaryKey is the expression rowsLocked names a row of table by, the table read as locked: its
+// primary key's columns' values joined by ", ", or its ctid for a table with no primary key. It
+// reads a table's key once for the rig, since no run changes it.
+func (r *docsWriterRig) primaryKey(t *testing.T, ctx context.Context, table string) string {
+	t.Helper()
+	if key, read := r.keys[table]; read {
+		return key
+	}
+	rows, err := r.database.Pool.Query(ctx, `
+		select a.attname::text from pg_index i
+		join pg_attribute a on a.attrelid = i.indrelid and a.attnum = any(i.indkey)
+		where i.indrelid = $1::text::regclass and i.indisprimary
+		order by array_position(i.indkey::int2[], a.attnum)`, table)
+	if err != nil {
+		t.Fatalf("read the primary key of %s: %v", table, err)
+	}
+	columns, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read the primary key of %s: %v", table, err)
+	}
+	key := "locked.ctid::text"
+	if len(columns) > 0 {
+		for index, column := range columns {
+			columns[index] = "locked." + pgx.Identifier{column}.Sanitize()
+		}
+		key = "concat_ws(', ', " + strings.Join(columns, ", ") + ")"
+	}
+	if r.keys == nil {
+		r.keys = map[string]string{}
+	}
+	r.keys[table] = key
+	return key
 }
