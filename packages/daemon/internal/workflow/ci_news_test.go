@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -383,6 +385,88 @@ func TestASettlementOfSkippedRunsAloneIsReportedToNobody(t *testing.T) {
 	assertStrings(t, "the CI news of the skipped runs", r.receivers(record.CINewsRuns), nil)
 	r.settles(settledRunsAt(fixHead, 3, append([]record.AttemptRun{wordedRun("build", 6, "failure"), wordedRun("pr-title", 3, "success")}, lanes...), "build"))
 	assertStrings(t, "the reports of the failed run", r.reportedRuns(), []string{"architect [6]", "implementer [6]", "reviewer [6]"})
+}
+
+// skippedBesideSucceeded is the listener's settlement at fixHead of four runs, as intake's decoder
+// reads them, interleaved in name order: build and lint, which GitHub concluded success, and
+// envoy-go and pi-envoy, which it concluded skipped.
+var skippedBesideSucceeded = settledRunsAt(fixHead, 1, []record.AttemptRun{wordedRun("build", 1, "success"),
+	skippedRun("envoy-go", 2), wordedRun("lint", 3, "success"), skippedRun("pi-envoy", 4)})
+
+// passWords are the words no report names a skipped run by: GitHub's word for a run that
+// succeeded, the daemon's conclusion of one (record.RunSucceeded), and a pass.
+var passWords = []string{"success", "succeeded", "passed"}
+
+// reportedWord is the word body, a report's (runsBody), names run by in the run's own clause,
+// `CI run "<name>" <id> <word>`, read to the comma or the full stop that ends that clause, so no
+// word of another run's clause or of the sentences after the runs is read. It fails t unless body
+// holds that clause once, and ended.
+func reportedWord(t *testing.T, body string, run record.CIRun) string {
+	t.Helper()
+	opening := fmt.Sprintf("CI run %s %d ", strconv.Quote(run.Name), run.ID)
+	if n := strings.Count(body, opening); n != 1 {
+		t.Fatalf("the report %q opens %d clauses of run %q %d, want one", body, n, run.Name, run.ID)
+	}
+	_, clause, _ := strings.Cut(body, opening)
+	end := strings.IndexAny(clause, ",.")
+	if end < 0 {
+		t.Fatalf("the report %q never ends the clause of run %q %d", body, run.Name, run.ID)
+	}
+	return clause[:end]
+}
+
+// The CI news names a skipped run skipped beside a succeeded one, as main's fix of a skipped check
+// names it (cybermonklabs/legion#4541, dispatch://INFRA-4135 R1): one settlement at fixHead of runs
+// GitHub concluded success and runs it concluded skipped, interleaved in name order, gives each
+// receiver one report, beside a running review and at the end hold, whose runs and whose body name
+// each skipped run skipped and each succeeded run success, in that one report, and no skipped run
+// success, succeeded or passed: a skipped check ran nothing on the head, and its reader must not
+// take it for a pass. Its red is a skipped run given the word success (shownAs): each report then
+// names envoy-go and pi-envoy success.
+func TestTheCINewsNamesASkippedRunSkippedBesideASucceededOne(t *testing.T) {
+	t.Parallel()
+	named := []record.CIRun{
+		{Name: "build", ID: 1, Head: fixHead, Conclusion: "success"},
+		{Name: "envoy-go", ID: 2, Head: fixHead, Conclusion: "skipped"},
+		{Name: "lint", ID: 3, Head: fixHead, Conclusion: "success"},
+		{Name: "pi-envoy", ID: 4, Head: fixHead, Conclusion: "skipped"},
+	}
+	for _, tc := range []struct {
+		name      string
+		rig       func(t *testing.T) *fixRig
+		receivers []string
+	}{
+		{"beside a running review", reviewing, []string{"architect", "implementer", "reviewer"}},
+		{"at the end hold", heldAtTheEnd, []string{"architect", "implementer"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := tc.rig(t)
+			r.delivered()
+			r.settles(skippedBesideSucceeded)
+			assertStrings(t, "the reports' receivers", r.receivers(record.CINewsRuns), tc.receivers)
+			for _, n := range r.newsOf() {
+				if n.Purpose != record.CINewsRuns {
+					continue
+				}
+				role := roleOf(t, n.Role)
+				if len(n.Runs) != len(named) {
+					t.Fatalf("the %s's report carries the runs %+v, want %+v", role, n.Runs, named)
+				}
+				for i, run := range named {
+					if got := n.Runs[i]; got != run {
+						t.Errorf("the %s's report carries run %q %d as %+v, want %q", role, run.Name, run.ID, got, run.Conclusion)
+					}
+					word := reportedWord(t, n.Body, run)
+					switch {
+					case run.Conclusion == "skipped" && slices.Contains(passWords, word):
+						t.Errorf("the %s's report names the skipped run %q %d %q, a pass: %q", role, run.Name, run.ID, word, n.Body)
+					case word != run.Conclusion:
+						t.Errorf("the %s's report names run %q %d %q, want %q: %q", role, run.Name, run.ID, word, run.Conclusion, n.Body)
+					}
+				}
+			}
+		})
+	}
 }
 
 // acceptedChangeCases is the table every rule of an accepted change of a check's state is held

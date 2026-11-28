@@ -29,6 +29,17 @@ import "github.com/sjawhar/legion/daemon/internal/record"
 // the new answers. `FIX_RUNNING` and `CI_PENDING` are values of the refusal's `code`, which no
 // reader enumerates. A plugin of a release before this entry is relaunched at the daemon's boot on
 // this contract (refreshStalePlugins), so no plugin before it completes a fix.
+// `POST /legion/v1/claims/owed` answers `owes` true for the implementer while a fix of its task
+// runs, whatever phase the issue stands in, with `work` naming the fix, "fix 1 of task a of
+// LEGION-208" (`owedBy`): in a phase another role works, or none does, it answered `owes` false
+// before this entry. The fix's completion or its move back ends that, and the implementer then
+// owes as before. No key, type or enumerated value of the body changes: `work` is a phrase the
+// end-of-turn reminder renders as it is given (`OwedResponse`), so the owed answer's record does
+// not move at this entry, and this entry's fixture names no change of it. A plugin of a release
+// before this entry, until its relaunch at the daemon's boot (refreshStalePlugins, above), is
+// refused here as a stale caller, as before, but where the route serves it, in a turn or out of
+// any relaunch's reach (staleClaim): there it reads the body whose keys it knows, and its
+// reminder names the fix as the work its claim owes.
 //
 // FixBesideReviewContract is the id of this entry, at whose number
 // (entryNumber(FixBesideReviewContract)) a failed CI check starts a fix beside the other steps:
