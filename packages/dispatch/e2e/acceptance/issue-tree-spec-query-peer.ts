@@ -136,6 +136,8 @@ function receive(data: ArrayBuffer): void {
 function element(node: Y.XmlElement | Y.XmlFragment, block: string): Y.XmlElement | undefined {
   for (const child of node.toArray()) {
     if (!(child instanceof Y.XmlElement)) continue;
+    // A Yjs element's attribute in this socket's own in-memory document, never a page's state:
+    // the room synced before this read, so one instant's answer is the answer.
     if (child.getAttribute("blockId") === block) return child;
     const found = element(child, block);
     if (found !== undefined) return found;

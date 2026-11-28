@@ -79,9 +79,14 @@ func (r *daemonThreadRig) requireApprovalChangedSince(t *testing.T, key, artifac
 	if approval.CarriedFrom != nil {
 		carried = strconv.Itoa(*approval.CarriedFrom)
 	}
-	if approval.State == "approved" {
+	if approval.State == "approved" && version == newest {
 		t.Errorf("the approval read of the spec of %s reads approved at version %d by %s, carried from version %s, beside latest version %d, the version the step wrote: the step carried it, and no person approved that version",
 			key, version, by, carried, approval.LatestVersion)
+		return
+	}
+	if approval.State == "approved" {
+		t.Errorf("the approval read of the spec of %s reads approved at version %d by %s, carried from version %s, beside latest version %d, which the step wrote: alice's approval of version %d reads standing across the step's version, want it changed since",
+			key, version, by, carried, approval.LatestVersion, approved)
 		return
 	}
 	if version != approved || approval.By == nil || approval.By.ID != "alice" || approval.CarriedFrom != nil ||
