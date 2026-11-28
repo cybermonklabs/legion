@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
-	"sort"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -20,6 +19,7 @@ import (
 	"github.com/reearth/ygo/persistence"
 	ygsync "github.com/reearth/ygo/sync"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // storedOrderRounds is how many rounds TestStoredOrderSoak runs. The default fits the package in
@@ -96,21 +97,37 @@ func (h *craftedHistory) edit(edit func(*pmdoc.Node) *pmdoc.Node) []byte {
 	})
 }
 
+// store stores update at the history's next version, dated by the database as an append's row is
+// (the column's default, the transaction's now()).
 func (h *craftedHistory) store(update []byte, contentChanged bool) int64 {
 	h.t.Helper()
-	return h.storeAt(update, contentChanged, time.Now())
+	return h.storeAged(update, contentChanged, 0)
 }
 
-func (h *craftedHistory) storeAt(update []byte, contentChanged bool, createdAt time.Time) int64 {
+// storeAged stores update at the history's next version, dated age before the database's now(),
+// as ageUpdatesThrough ages a stored row.
+func (h *craftedHistory) storeAged(update []byte, contentChanged bool, age time.Duration) int64 {
 	h.t.Helper()
 	version := h.next
 	h.next++
 	if _, err := h.database.Pool.Exec(context.Background(), `
-		insert into doc_updates (artifact_id, version, update, content_changed, created_at) values ($1, $2, $3, $4, $5)
-	`, h.artifactID, version, update, contentChanged, createdAt); err != nil {
+		insert into doc_updates (artifact_id, version, update, content_changed, created_at)
+		values ($1, $2, $3, $4, now() - make_interval(secs => $5))
+	`, h.artifactID, version, update, contentChanged, age.Seconds()); err != nil {
 		h.t.Fatalf("store update %d: %v", version, err)
 	}
 	return version
+}
+
+// now is the database's clock, which dates the history's rows and versions: a since time the
+// check compares with them is read from it, not from the test process's clock.
+func (h *craftedHistory) now() time.Time {
+	h.t.Helper()
+	var now time.Time
+	if err := h.database.Pool.QueryRow(context.Background(), `select clock_timestamp()`).Scan(&now); err != nil {
+		h.t.Fatalf("read the database's clock: %v", err)
+	}
+	return now
 }
 
 // markdown is what the history's document renders now.
@@ -195,7 +212,7 @@ func TestStoredOrderChecker(t *testing.T) {
 			t.Fatalf("report of a history holding only its base = %+v, want unchecked and not clean", report)
 		}
 		history.version(history.markdown(), history.store(history.edit(replaceRun("Second.", "Second, edited.")), true))
-		if report := history.check(time.Now().Add(time.Hour)); report.Checked() || report.Clean() || report.UpdatesSkipped != 1 {
+		if report := history.check(history.now().Add(time.Hour)); report.Checked() || report.Clean() || report.UpdatesSkipped != 1 {
 			t.Fatalf("report with every row before since = %+v, want one update skipped, unchecked and not clean", report)
 		}
 	})
@@ -294,7 +311,7 @@ func TestStoredOrderChecker(t *testing.T) {
 
 	t.Run("versions on both sides of a base compacted inside the window", func(t *testing.T) {
 		history := newCraftedHistory(t, seed)
-		since := time.Now().Add(-time.Minute)
+		since := history.now().Add(-time.Minute)
 		history.version(history.markdown(), 1)
 		edited := history.store(history.edit(replaceRun("Second.", "Second, edited.")), true)
 		history.version(history.markdown(), edited)
@@ -312,7 +329,7 @@ func TestStoredOrderChecker(t *testing.T) {
 
 	t.Run("every version inside the window below the base", func(t *testing.T) {
 		history := newCraftedHistory(t, seed)
-		since := time.Now().Add(-time.Minute)
+		since := history.now().Add(-time.Minute)
 		history.version(history.markdown(), 1)
 		folded := history.store(history.edit(replaceRun("Second.", "Second, edited.")), true)
 		history.store(history.edit(replaceRun("First.", "First, edited.")), true)
@@ -361,9 +378,9 @@ func TestStoredOrderChecker(t *testing.T) {
 
 	t.Run("rows before the since time", func(t *testing.T) {
 		history := newCraftedHistory(t, seed)
-		old := history.storeAt(history.edit(replaceRun("Second.", "Second, edited.")), false, time.Now().Add(-time.Hour))
+		old := history.storeAged(history.edit(replaceRun("Second.", "Second, edited.")), false, time.Hour)
 		history.store(history.edit(replaceRun("First.", "First, edited.")), true)
-		if report := history.check(time.Now().Add(-time.Minute)); !report.Clean() || report.UpdatesSkipped != 1 || report.UpdatesChecked != 1 {
+		if report := history.check(history.now().Add(-time.Minute)); !report.Clean() || report.UpdatesSkipped != 1 || report.UpdatesChecked != 1 {
 			t.Fatalf("report = %+v, want a clean check that skipped update %d", report, old)
 		}
 		if mismatch := onlyMismatch(t, history.check(time.Time{}), StoredOrderClass); mismatch.Update != old {
@@ -465,7 +482,7 @@ func heldAppendService(t *testing.T) (service *Service, artifactID string, enter
 	}
 	testcleanup.Add(t, release)
 	testcleanup.Add(t, func() {
-		if err := service.Shutdown(context.Background()); err != nil {
+		if err := docstest.Shutdown(t, context.Background(), service); err != nil {
 			t.Errorf("shutdown document service: %v", err)
 		}
 	})
@@ -474,14 +491,11 @@ func heldAppendService(t *testing.T) (service *Service, artifactID string, enter
 	return service, artifactID, enteredCh, release
 }
 
-// awaitHeldAppend returns once the held append has reached the store.
+// awaitHeldAppend returns once the held append has reached the store. Its one bound is the test
+// binary's deadline less testwait's margin (testwait.Receive).
 func awaitHeldAppend(t *testing.T, entered <-chan struct{}) {
 	t.Helper()
-	select {
-	case <-entered:
-	case <-time.After(roomWait(t)):
-		t.Fatal("bob's append never reached the store")
-	}
+	testwait.Receive(t, "bob's append to reach the store", entered)
 }
 
 // onFirst returns a hook for room that runs do the first time it is called for it.
@@ -676,7 +690,10 @@ func TestStoredOrderTwoBrowsersOutOfOrder(t *testing.T) {
 	before := head()
 	releaseFirst := holdPeerEdit(t, service, artifactID, &service.beforeObserveUpdate, replaceRun("Second.", "Second, bob."))
 	editAsPeer(t, service, artifactID, replaceRun("bob", "bob and carol"))
-	waitFor(t, roomWait(t), "the second peer's update to be stored", func() bool { return head() > before })
+	testwait.Until(t, "the second peer's update to be stored", func() (persistence.Version, bool) {
+		stored := head()
+		return stored, stored > before
+	})
 	releaseFirst()
 	assertStoredOrder(t, service, artifactID)
 }
@@ -700,7 +717,7 @@ func TestStoredOrderAcceptWithABrowserEditBetweenItsOperations(t *testing.T) {
 			return fmt.Errorf("accept: %w", err)
 		}
 		editAsPeer(t, service, artifactID, replaceRun("Second.", "Second, bob."))
-		record := MarkRecord{Kind: "suggestion", By: storedOrderAgent.ID, CreatedAt: time.Now().UTC().Format(time.RFC3339), Text: "Primary", Resolved: true}
+		record := MarkRecord{Kind: "suggestion", By: storedOrderAgent.ID, CreatedAt: "2026-11-28T00:00:00Z", Text: "Primary", Resolved: true}
 		if err := service.ProjectMark(ctx, artifactID, "s1", record, alice); err != nil {
 			return fmt.Errorf("project the margin record: %w", err)
 		}
@@ -736,6 +753,12 @@ func TestStoredOrderRemeasuredClassMovesCreditAndSettlement(t *testing.T) {
 // lead of the room - that sends nothing while paused is set. Every stored row costs the check
 // more than the one before it, so a soak pauses its peers while it checks, and the rows a round
 // stores do not grow with the time its checks take.
+//
+// gap is the stand-in browser's own cadence, not a bound on any wait: how fast a person types,
+// as typeIntoDocument's gap is. A paused peer looks again every millisecond for the same reason:
+// it stands in for a browser that is not typing, and nothing the product does says when the
+// soak's check has finished. The cleanup's waits end on their facts, under the test binary's
+// deadline less testwait's margin.
 func soakTyping(t *testing.T, service *Service, serverURL, artifactID string, gap time.Duration, paused *atomic.Bool) {
 	t.Helper()
 	peer := connectPeer(t, serverURL, artifactID, "alice")
@@ -795,14 +818,13 @@ func soakTyping(t *testing.T, service *Service, serverURL, artifactID string, ga
 	// last peer of the room waits for every update to be stored, before the connection closes.
 	testcleanup.Add(t, func() {
 		close(stopped)
-		done.Wait()
+		testwait.Returns(t, "the peer to stop typing", done.Wait)
 		awaitPeerApplied(t, service, artifactID, peer)
 		if typing.Add(-1) > 0 {
 			return
 		}
 		typists.Delete(artifactID)
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
+		ctx := testwait.Context(t)
 		if err := service.waitForPendingUpdates(ctx, artifactID); err != nil {
 			t.Errorf("wait for the peer's updates to reach persistence: %v", err)
 		}
@@ -867,25 +889,45 @@ func soakWrite(service *Service, write func(ctx context.Context) error) error {
 
 // The soak: two documents, each with two peers typing as browsers do (soakTyping), take an agent
 // write per round - a replace and a snapshot, an anchored comment, an ask block, a two-operation
-// edit and a snapshot - while settlements run on a short delay, and every document's stored history
-// is checked after every round, the peers paused. It counts the rounds in which an agent write
-// appended while its room held a browser update it had not stored, logs them with the mismatching
-// rounds and the per-write latency, and fails on any mismatch.
+// edit and a snapshot - while settlements run on a short delay, which the soak's clock passes as
+// a round's writes run and again once they are done, and every document's stored history is
+// checked after every round, the peers paused. Each write starts once its room has taken a
+// keystroke this round and holds one it has not stored; the two documents are written, and
+// checked, beside each other. The soak counts the rounds in which an agent write appended while
+// its room held a browser update it had not stored, logs them with the mismatching rounds, and
+// fails on any mismatch.
 func TestStoredOrderSoak(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	watched := &soakStore{VersionedStore: NewPgVersioned(database)}
+	// The rooms' settlement timers run on a fake clock, which the soak moves past their delay as a
+	// round's writes run and again beside its check (settleRooms below), so the rooms settle amid
+	// the round's typing, writes and check however fast the machine runs it.
+	const settle = 30 * time.Millisecond
+	settleClock := clocktest.New(time.Date(2026, 11, 28, 9, 0, 0, 0, time.UTC))
 	service := New(Deps{
 		Store:       database,
 		Persistence: watched,
 		Events:      events.NewBroker(),
 		Identity:    headerIdentity(database),
 		Origins:     testOrigins,
-		Settle:      30 * time.Millisecond,
+		Settle:      settle,
+		Clock:       settleClock,
 	})
 	watched.service.Store(service)
+	// observed holds, by document, the channel its room's update observer signals as it takes an
+	// update (beforeObserveUpdate), set before any room runs: a round's write waits on that event.
+	var observed sync.Map
+	service.beforeObserveUpdate = func(room string) {
+		if signal, ok := observed.Load(room); ok {
+			select {
+			case signal.(chan struct{}) <- struct{}{}:
+			default:
+			}
+		}
+	}
 	testcleanup.Add(t, func() {
-		if err := service.Shutdown(context.Background()); err != nil {
+		if err := docstest.Shutdown(t, context.Background(), service); err != nil {
 			t.Errorf("shutdown document service: %v", err)
 		}
 	})
@@ -895,16 +937,19 @@ func TestStoredOrderSoak(t *testing.T) {
 	type soakDocument struct {
 		id             string
 		alpha, charlie string
+		observed       chan struct{}
 	}
 	var paused atomic.Bool
 	paused.Store(true)
 	documents := make([]*soakDocument, 2)
 	for index := range documents {
 		document := &soakDocument{
-			id:      createIssueDocument(t, database, index+1, "# Soak"),
-			alpha:   "Alpha line.",
-			charlie: "Charlie line.",
+			id:       createIssueDocument(t, database, index+1, "# Soak"),
+			alpha:    "Alpha line.",
+			charlie:  "Charlie line.",
+			observed: make(chan struct{}, 1),
 		}
+		observed.Store(document.id, document.observed)
 		seedServiceText(t, service, document.id, "# Soak\n\nAlpha line.\n\nBravo line.\n\nCharlie line.\n")
 		documents[index] = document
 		for range 2 {
@@ -912,25 +957,70 @@ func TestStoredOrderSoak(t *testing.T) {
 		}
 	}
 
-	var latencies []time.Duration
-	write := func(write func(ctx context.Context) error) {
-		t.Helper()
-		started := time.Now()
-		if err := soakWrite(service, write); err != nil {
-			t.Fatalf("agent write: %v", err)
+	// write runs round's agent write on document, whose number is index+1. It runs beside the
+	// other document's, so it reports its error rather than failing the test.
+	write := func(round, index int, document *soakDocument) error {
+		switch round % 4 {
+		case 0:
+			next := fmt.Sprintf("Alpha line %d.", round)
+			if err := soakWrite(service, func(ctx context.Context) error {
+				if _, err := service.ApplyOps(ctx, document.id, []model.EditOp{{Op: "replace", Find: document.alpha, With: next}}, storedOrderAgent, nil); err != nil {
+					return err
+				}
+				_, err := service.SnapshotVersion(ctx, document.id, storedOrderAgent)
+				return err
+			}); err != nil {
+				return err
+			}
+			document.alpha = next
+		case 1:
+			return soakWrite(service, func(ctx context.Context) error {
+				_, err := service.MarkQuote(ctx, document.id, MarkSpec{Kind: MarkComment, ID: fmt.Sprintf("soak-%d-%d", index, round), By: storedOrderAgent}, "Bravo line.", nil)
+				return err
+			})
+		case 2:
+			ask := fmt.Sprintf(":::ask{#soak-ask-%d urgency=\"med\" multiple=\"false\"}\nWhich option in round %d?\n:::\n", round, round)
+			return soakWrite(service, func(ctx context.Context) error {
+				_, err := service.ApplyOps(ctx, document.id, []model.EditOp{{Op: "insert", After: "end", Markdown: ask}}, storedOrderAgent, nil)
+				return err
+			})
+		case 3:
+			charlie, alpha := fmt.Sprintf("Charlie line %d.", round), fmt.Sprintf("Alpha line %d, again.", round)
+			if err := soakWrite(service, func(ctx context.Context) error {
+				if _, err := service.ApplyOps(ctx, document.id, []model.EditOp{{Op: "replace", Find: document.charlie, With: charlie}}, storedOrderAgent, nil); err != nil {
+					return err
+				}
+				if _, err := service.ApplyOps(ctx, document.id, []model.EditOp{{Op: "replace", Find: document.alpha, With: alpha}}, storedOrderAgent, nil); err != nil {
+					return err
+				}
+				_, err := service.SnapshotVersion(ctx, document.id, storedOrderAgent)
+				return err
+			}); err != nil {
+				return err
+			}
+			document.charlie, document.alpha = charlie, alpha
 		}
-		latencies = append(latencies, time.Since(started))
+		return nil
 	}
 	rounds := *storedOrderRounds
 	seen := map[string]bool{}
 	var mismatches []string
-	// check checks every document's rows created at or after since, and reports whether it found
-	// a mismatch no earlier check had.
+	// check checks every document's rows created at or after since, the documents beside each
+	// other, and reports whether it found a mismatch no earlier check had.
 	check := func(when string, since time.Time) bool {
 		t.Helper()
+		reports := make([]StoredOrderReport, len(documents))
+		failed := make([]error, len(documents))
+		var checking sync.WaitGroup
+		for index, document := range documents {
+			checking.Go(func() {
+				reports[index], failed[index] = CheckStoredOrder(context.Background(), database.Pool, document.id, since)
+			})
+		}
+		testwait.Returns(t, when+": the documents' checks to return", checking.Wait)
 		found := false
-		for _, document := range documents {
-			report, err := CheckStoredOrder(context.Background(), database.Pool, document.id, since)
+		for index, document := range documents {
+			report, err := reports[index], failed[index]
 			if err != nil {
 				t.Fatalf("check the stored order: %v", err)
 			}
@@ -952,50 +1042,73 @@ func TestStoredOrderSoak(t *testing.T) {
 		}
 		return found
 	}
+	// checkFrom is where the check after the next round starts: the start of the oldest
+	// transaction open on the soak's database, or the database's clock when none is open. A row is
+	// dated by its transaction's start (now()), so a row the check about to run cannot see, one
+	// committed after that check began, is dated at or after this moment, and the next round's
+	// check takes it in; a row dated before it is in this check. So each round checks the rows its
+	// check has not seen, on the database's clock, whatever the machine's speed; the fold still
+	// reads the whole history, and the full check after the last round reads every row again.
+	checkFrom := func() time.Time {
+		t.Helper()
+		var from time.Time
+		if err := database.Pool.QueryRow(context.Background(), `
+			select coalesce(min(xact_start), clock_timestamp()) from pg_stat_activity
+			where datname = current_database() and pid <> pg_backend_pid()
+		`).Scan(&from); err != nil {
+			t.Fatalf("read where the next round's check starts: %v", err)
+		}
+		return from
+	}
 	var counted, mismatching, mismatchingCounted int
-	started := time.Now()
 	checkedFrom := time.Time{}
+	// settleRooms moves the rooms' clock past the settle delay on a goroutine of its own, so the
+	// settlement of every room whose timer is armed runs beside what the soak does next, and a
+	// settlement still running when the next move starts runs on beside that one too. The moves are
+	// joined before the check after the last round, and by a cleanup, before the service shuts
+	// down, when the body ends first.
+	var moves []func(testing.TB)
+	joinSettlements := func() {
+		for _, join := range moves {
+			join(t)
+		}
+	}
+	testcleanup.Add(t, joinSettlements)
+	settleRooms := func(what string) {
+		moves = append(moves, settleClock.StartMove(what, settleClock.Now().Add(settle)))
+	}
 	for round := range rounds {
+		// An update a room took before the round began is no keystroke of this round's.
+		for _, document := range documents {
+			select {
+			case <-document.observed:
+			default:
+			}
+		}
 		watched.unstored.Store(false)
 		paused.Store(false)
-		// The peers' first keystrokes are in flight when the round's first write starts.
-		time.Sleep(5 * time.Millisecond)
+		// Each write meets the peers' keystrokes in flight: it starts once its room's observer
+		// has taken an update since the round began and the room holds one it has not stored.
 		for index, document := range documents {
-			switch round % 4 {
-			case 0:
-				next := fmt.Sprintf("Alpha line %d.", round)
-				write(func(ctx context.Context) error {
-					if _, err := service.ApplyOps(ctx, document.id, []model.EditOp{{Op: "replace", Find: document.alpha, With: next}}, storedOrderAgent, nil); err != nil {
-						return err
-					}
-					_, err := service.SnapshotVersion(ctx, document.id, storedOrderAgent)
-					return err
-				})
-				document.alpha = next
-			case 1:
-				write(func(ctx context.Context) error {
-					_, err := service.MarkQuote(ctx, document.id, MarkSpec{Kind: MarkComment, ID: fmt.Sprintf("soak-%d-%d", index, round), By: storedOrderAgent}, "Bravo line.", nil)
-					return err
-				})
-			case 2:
-				ask := fmt.Sprintf(":::ask{#soak-ask-%d urgency=\"med\" multiple=\"false\"}\nWhich option in round %d?\n:::\n", round, round)
-				write(func(ctx context.Context) error {
-					_, err := service.ApplyOps(ctx, document.id, []model.EditOp{{Op: "insert", After: "end", Markdown: ask}}, storedOrderAgent, nil)
-					return err
-				})
-			case 3:
-				charlie, alpha := fmt.Sprintf("Charlie line %d.", round), fmt.Sprintf("Alpha line %d, again.", round)
-				write(func(ctx context.Context) error {
-					if _, err := service.ApplyOps(ctx, document.id, []model.EditOp{{Op: "replace", Find: document.charlie, With: charlie}}, storedOrderAgent, nil); err != nil {
-						return err
-					}
-					if _, err := service.ApplyOps(ctx, document.id, []model.EditOp{{Op: "replace", Find: document.alpha, With: alpha}}, storedOrderAgent, nil); err != nil {
-						return err
-					}
-					_, err := service.SnapshotVersion(ctx, document.id, storedOrderAgent)
-					return err
-				})
-				document.charlie, document.alpha = charlie, alpha
+			testwait.Receive(t, fmt.Sprintf("round %d: document %d's room to take a keystroke", round, index+1), document.observed)
+			testwait.Until(t, fmt.Sprintf("round %d: document %d's room to hold a keystroke it has not stored", round, index+1), func() (int, bool) {
+				unstored := service.unstoredRoomUpdates(document.id)
+				return unstored, unstored > 0
+			})
+		}
+		// The documents' rooms, peers and writes are independent, so their writes run beside each
+		// other. The rooms settle beside the writes and the peers' typing, and again beside the
+		// round's check once the writes are done.
+		failed := make([]error, len(documents))
+		var writing sync.WaitGroup
+		for index, document := range documents {
+			writing.Go(func() { failed[index] = write(round, index, document) })
+		}
+		settleRooms(fmt.Sprintf("round %d: the settlements beside the writes", round))
+		testwait.Returns(t, fmt.Sprintf("round %d: the agent writes to return", round), writing.Wait)
+		for index, err := range failed {
+			if err != nil {
+				t.Fatalf("agent write on document %d: %v", index+1, err)
 			}
 		}
 		paused.Store(true)
@@ -1003,30 +1116,20 @@ func TestStoredOrderSoak(t *testing.T) {
 		if unstored {
 			counted++
 		}
-		// Each round checks the rows created since a little before the last round's check, which
-		// covers a row whose transaction began before that check and committed after it; the
-		// fold still reads the whole history. The full check after the last round covers the rest.
-		checking := time.Now()
+		settleRooms(fmt.Sprintf("round %d: the settlements beside the check", round))
+		next := checkFrom()
 		if check(fmt.Sprintf("round %d", round), checkedFrom) {
 			mismatching++
 			if unstored {
 				mismatchingCounted++
 			}
 		}
-		checkedFrom = checking.Add(-2 * time.Second)
+		checkedFrom = next
 	}
+	joinSettlements()
 	check("after the last round", time.Time{})
-	elapsed := time.Since(started)
-	sorted := slices.Clone(latencies)
-	sort.Slice(sorted, func(i, j int) bool { return sorted[i] < sorted[j] })
-	percentile := func(p float64) time.Duration {
-		if len(sorted) == 0 {
-			return 0
-		}
-		return sorted[min(len(sorted)-1, int(p*float64(len(sorted))))]
-	}
-	t.Logf("stored-order soak: rounds=%d counted=%d mismatching_rounds=%d mismatching_counted_rounds=%d mismatches=%d writes=%d write_p50=%s write_p99=%s elapsed=%s",
-		rounds, counted, mismatching, mismatchingCounted, len(mismatches), len(latencies), percentile(0.50), percentile(0.99), elapsed.Round(time.Millisecond))
+	t.Logf("stored-order soak: rounds=%d counted=%d mismatching_rounds=%d mismatching_counted_rounds=%d mismatches=%d",
+		rounds, counted, mismatching, mismatchingCounted, len(mismatches))
 	for index, line := range mismatches {
 		if index == 20 {
 			t.Logf("... and %d more", len(mismatches)-index)
