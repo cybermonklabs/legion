@@ -20,8 +20,10 @@
 #               (verification.md and notes.md); a message the Legion daemon's session
 #               legion-daemon:<PROJECT> posts; a message thread that session began, with a reply the
 #               person wrote and one an agent wrote; the person's own message with an agent's reply
-#               in its thread; the person's approval of the spec; and a child issue. It reads back
-#               from the store that the issue carries a node of each of those kinds.
+#               in its thread; a pre-mortem lens on the requirement, with a finding and a risk under
+#               it, and a constraint of the issue; the person's approval of the spec; and a child
+#               issue. It reads back from the store that the issue carries a node of each of those
+#               kinds.
 #   kinds       the read with no view answers, as nodes, the comments, the replies, the agent's reply
 #               in the person's thread, the ask with its answer held on its node, the result and the
 #               reading, the remark, the criterion, the requirement, the decision, the check and the
@@ -31,8 +33,8 @@
 #               kind=message, while both reads answer the person's own message and its reply and the
 #               issue's messages hold all four of the daemon's; not the agent's status comment, while
 #               the issue's comments hold it and the reply; the agent's comment on the requirement's
-#               text under the requirement as context, with no node under it; and the memo callout
-#               first.
+#               text under the requirement as context, with no node under it; the memo callout
+#               first; and the lens, its finding, its risk and the constraint, once each.
 #   memo        ?view=spec answers the memo first as a node of the query and not the second callout;
 #               a change to one of the memo's three sentences moves the digest the spec approval
 #               recorded, and an edit of the second callout moves no digest; a third issue whose
@@ -41,15 +43,18 @@
 #   large       a second issue of at least the size of the largest of the ten issues R8 measures,
 #               which seed-corpus.sh's corpus_large_issue writes with its corpus_measured_*
 #               constants, the counts the pull request body records, its comments raised past two
-#               comment pages: its read with no view is followed by its node cursor to the end, each
-#               page at most 2,000,000 uncompressed bytes, answering the skeleton - each typed block
-#               of its role documents, no block of another document - with its conversation's
-#               messages and its newest 200 comments; its older comments are read through
-#               comments_before until null, each page the next older 200, and the pages hold each
-#               comment the walk takes once; and each document document_nodes lists, each other
-#               document of the issue, is read through GET /api/v1/artifacts/{id}/blocks, which
-#               lists as many blocks as its block_count. It prints the page size, the node count,
-#               the number of comment pages and the number of blocks it read.
+#               comment pages, and its blocks split between its role documents and its other
+#               documents as the driver's role split states: its read with no view is followed by
+#               its node cursor to the end, each page at most 2,000,000 uncompressed bytes,
+#               answering the skeleton - each typed block of its role documents, no block of another
+#               document - with its conversation's messages and its newest 200 comments; its older
+#               comments are read through comments_before until null, each page the next older 200,
+#               and the pages hold each comment the walk takes once; and each document
+#               document_nodes lists, each other document of the issue, is read through
+#               GET /api/v1/artifacts/{id}/blocks, which lists as many blocks as its block_count,
+#               the spec, verification.md and plan.md each the blocks the split states and the other
+#               documents the rest. It prints the page size, the node count, the number of comment
+#               pages and the number of blocks it read.
 #   child       the child issue's ask is a conversation node of the child's tree.
 #
 # A node the tree must leave out, if it is in the answer, is printed with its kind and its id, and
@@ -310,6 +315,34 @@ tree_want 201 seed "an agent comments on the requirement's text"
 tree_field seed "an agent comments on the requirement's text" .id
 readonly on_text="$tree_value"
 
+# The reasoning nodes this model holds beside the discussion: the person invokes a pre-mortem lens
+# on the requirement, adds a finding to it and writes a risk under it, and writes a constraint
+# under the issue. Each is project-visible, so the agent's reads below see it. The lens looks at
+# the requirement's block node, so the block index has stated it first.
+corpus_wait_settled seed
+tree_person_send POST "/api/v1/issues/$key/lenses" "$(jq -cn --arg on "dispatch://$key/spec#b-r-discussion" \
+  '{on: $on, kind: "pre-mortem", visibility: "project"}')"
+tree_want 201 seed "$person_login invokes a pre-mortem lens on the requirement"
+tree_field seed "$person_login invokes a pre-mortem lens on the requirement" .id
+readonly seeded_lens="$tree_value"
+tree_person_send POST "/api/v1/issues/$key/nodes/$(q "lens/$seeded_lens")/findings" \
+  "$(jq -cn '{text: "The conversation may leave out a reply a person wrote."}')"
+tree_want 201 seed "$person_login adds a finding to the lens lens/$seeded_lens"
+tree_field seed "$person_login adds a finding to the lens lens/$seeded_lens" .id
+readonly seeded_finding="$tree_value"
+tree_person_send POST "/api/v1/issues/$key/risks" "$(jq -cn --arg l "lens/$seeded_lens" \
+  '{lens: $l, heading: "The conversation drops a reply", early_warning: "A reply is missing from the read",
+    prevention: "The read walks every thread", visibility: "project"}')"
+tree_want 201 seed "$person_login writes a risk under the lens lens/$seeded_lens"
+tree_field seed "$person_login writes a risk under the lens lens/$seeded_lens" .id
+readonly seeded_risk="$tree_value"
+tree_person_send POST "/api/v1/issues/$key/constraints" \
+  '{"standard": "Every read of the conversation answers within a second", "reference": "The latency budget", "visibility": "project"}'
+tree_want 201 seed "$person_login writes a constraint under $key"
+tree_field seed "$person_login writes a constraint under $key" .id
+readonly seeded_constraint="$tree_value"
+pass seed "wrote the lens lens/$seeded_lens with its finding $seeded_finding and the risk risk/$seeded_risk, and the constraint constraint/$seeded_constraint"
+
 # The daemon's own message, and the thread its session began with a person's and an agent's reply.
 conversation_view_message "$daemon_session" seed "$key" "READY: the conversation's seed is written."
 readonly daemon_message="$corpus_item"
@@ -343,21 +376,25 @@ readonly child="$corpus_key"
 pass seed "the person approved version $approved_version of the spec $spec; the child $child stands under $key"
 # The seed carries every node kind this model holds, each read back from the store: the issue's
 # documents and their versions, its blocks of each typed kind the seed writes and its prose, the
-# comments and a comment's blocks, the ask, the messages, the result recorded on the check, and
-# the child issue. Each kind is printed as `<kind>`, a block's as `block:<supertag>`. A comment's
-# block (comment_block, `comment/<comment uuid>#<block id>`) has no graph_nodes row: the store
-# holds it as its comment_blocks row (graphstore.KindCommentBlock).
-readonly seeded_kinds='artifact ask block:block block:callout block:check block:criterion block:decision block:plan_task block:reading block:requirement comment comment_block issue message result version'
+# comments and a comment's blocks, the ask, the messages, the result recorded on the check, the
+# lens, its finding and its risk, the constraint, and the child issue. Each kind is printed as
+# `<kind>`, a block's as `block:<supertag>`, and a finding, a block node whose id names its lens
+# (graphstore.FindingID), as `finding`. A comment's block (comment_block,
+# `comment/<comment uuid>#<block id>`) has no graph_nodes row: the store holds it as its
+# comment_blocks row (graphstore.KindCommentBlock).
+readonly seeded_kinds='artifact ask block:block block:callout block:check block:criterion block:decision block:plan_task block:reading block:requirement comment comment_block constraint finding issue lens message result risk version'
 with_vars seed "read the node kinds the seed holds" "select coalesce(string_agg(distinct held, ' ' order by held), '') from (
-    select case when n.kind = 'block' then 'block:' || n.supertag else n.kind end as held
+    select case when n.kind = 'block' and starts_with(n.id, 'lens/') then 'finding'
+                when n.kind = 'block' then 'block:' || n.supertag else n.kind end as held
     from graph_nodes n
     where (n.kind in ('block', 'artifact', 'version') and starts_with(n.id, :'key' || '/'))
        or (n.kind = 'issue' and n.id = :'child')
-       or (n.kind in ('comment', 'ask', 'message', 'result') and n.id = any(string_to_array(:'items', ' ')))
+       or (n.kind in ('comment', 'ask', 'message', 'result', 'lens', 'risk', 'constraint') and n.id = any(string_to_array(:'items', ' ')))
+       or (n.kind = 'block' and n.id = :'finding')
     union all
     select 'comment_block' from comment_blocks b where starts_with(b.node_id, 'comment/' || :'head' || '#')
-  ) kinds" key="$key" child="$child" head="$head" \
-  items="$head $person_reply $agent_reply $status_comment $remark $on_text $ask $daemon_message $daemon_root $daemon_person_reply $daemon_agent_reply $own_message $own_message_reply $check_result"
+  ) kinds" key="$key" child="$child" head="$head" finding="$seeded_finding" \
+  items="$head $person_reply $agent_reply $status_comment $remark $on_text $ask $daemon_message $daemon_root $daemon_person_reply $daemon_agent_reply $own_message $own_message_reply $check_result $seeded_lens $seeded_risk $seeded_constraint"
 kinds_missing=""
 for wanted in $seeded_kinds; do
   [[ " $answer " == *" $wanted "* ]] || kinds_missing+=" $wanted"
@@ -477,6 +514,19 @@ tree_kept_expect "$work/tree.json" kinds "no node of the read but the comment's 
     | select((.kind == "comment_block" and (.id | startswith("comment/" + $i + "#"))) | not) | {kind, id}]'
 tree_kept_expect "$work/tree.json" kinds "the read answers the memo callout first, before any conversation node" \
   '["memo","callout"]' '[.nodes[] | select(.role != "context" and .parent != null)][0] | [.block_id, .supertag]'
+# The reasoning nodes are nodes of the issue that the read with no view answers too, each once as a
+# node of the tree: the lens under the requirement it looks at, its finding and its risk under the
+# lens, and the constraint under the issue.
+for node in "lens|$seeded_lens|the pre-mortem lens on the requirement|block|$requirement_node" \
+  "block|$seeded_finding|the lens's finding|lens|$seeded_lens" "risk|$seeded_risk|the risk under the lens|lens|$seeded_lens" \
+  "constraint|$seeded_constraint|the constraint of the issue|issue|$key"; do
+  IFS='|' read -r kind id what parent_kind parent_id <<<"$node"
+  held="$(jq -c --arg k "$kind" --arg i "$id" '[.nodes[] | select(.kind == $k and .id == $i) | {role, parent: {kind: .parent.kind, id: .parent.id}}]' "$work/tree.json")"
+  [[ "$held" == "$(jq -cn --arg k "$parent_kind" --arg i "$parent_id" '[{role: "tree", parent: {kind: $k, id: $i}}]')" ]] ||
+    fail kinds "the read with no view answers $what once, as a node of the tree under the $parent_kind $parent_id" \
+      "the answer holds the $kind node $id as $held"
+  pass kinds "the read with no view answers $what once, as a node of the tree under the $parent_kind $parent_id"
+done
 
 # --- the memo and the spec query ---------------------------------------------------------------
 
@@ -533,11 +583,26 @@ tree_section large
 # read follows comments_before more than once. Every other count is the measured one.
 readonly comment_page_size=200
 readonly large_comments=$((corpus_measured_comments > 630 ? corpus_measured_comments : 630))
+# The split of the largest issue's blocks between its role documents and its other documents. R8's
+# table counts the blocks of every document of that issue, INFRA-1308, the memory experiment's
+# measurement job (10,842 blocks over 243 documents at 2026-11-16T09:11Z), and no split.
+# dispatch://INFRA-5574/artifact/load-measure-md, section 1, records of INFRA-1308 (at 2026-11-23)
+# its largest document, plan-md, at 187 blocks; it records no count of its spec or its Verification
+# document, so this split states them as Dispatch's API read them at 2026-11-28T20:26Z: the spec
+# holds 52 blocks in its one version (2026-11-05), and plan-md's newest version (7, 2026-11-05)
+# predates the measurement; verification-md holds 24 in version 7 (2026-11-16T02:19Z), the newest
+# at the measurement - its 26 blocks now less the check c12 and its paragraph, which version 9
+# added. INFRA-1308 holds no decisions document. Its 240 other documents hold the rest.
+readonly large_spec_blocks=52 large_verification_blocks=24 large_plan_blocks=187
+readonly large_role_blocks=$((large_spec_blocks + large_verification_blocks + large_plan_blocks))
 printf 'the large issue holds the measured counts the pull request body records: %s blocks over %s documents, %s messages and %s asks (measured %s), and %s comments, the measured %s raised past two comment pages of %s\n' \
   "$corpus_measured_blocks" "$corpus_measured_documents" "$corpus_measured_messages" "$corpus_measured_asks" \
   "$corpus_measured_at" "$large_comments" "$corpus_measured_comments" "$comment_page_size"
+printf 'the large issue splits its blocks as the role split states: %s blocks of role documents (spec %s, verification.md %s, plan.md %s) and %s of other documents\n' \
+  "$large_role_blocks" "$large_spec_blocks" "$large_verification_blocks" "$large_plan_blocks" \
+  "$((corpus_measured_blocks - large_role_blocks))"
 corpus_large_issue large "$corpus_measured_blocks" "$corpus_measured_documents" "$large_comments" \
-  "$corpus_measured_messages" "$corpus_measured_asks"
+  "$corpus_measured_messages" "$corpus_measured_asks" "$large_spec_blocks $large_verification_blocks $large_plan_blocks"
 readonly large="$corpus_key"
 keys+=("$large")
 # corpus_large_issue writes the spec, verification.md and plan.md, the three role documents, first,
@@ -550,6 +615,7 @@ if ((large_other_documents == 0)); then
   corpus_wait_settled large
 fi
 readonly large_others_held=$((large_other_documents > 0 ? large_other_documents : 1))
+readonly large_other_blocks=$((large_other_documents > 0 ? corpus_measured_blocks - large_role_blocks : 1000))
 # The skeleton, page by page through its node cursor, its comment cursor never changed.
 cursor="" pages=0 nodes=0 largest_page=0 largest_bytes=0
 : >"$work/large-comments.txt"
@@ -666,7 +732,8 @@ pass large "the $comment_pages comment pages hold each of the $taken_count comme
 # The blocks of each document document_nodes lists, through the blocks read. document_nodes lists
 # each document of the issue, the role documents among them; every other document, whose blocks
 # the skeleton leaves out, must be among them (R8).
-listed=0 others_listed=0 blocks_read=0
+listed=0 others_listed=0 blocks_read=0 other_blocks_read=0
+declare -A role_blocks_read=()
 while IFS=$'\t' read -r document block_count slug; do
   tree_send GET "/api/v1/artifacts/$document/blocks"
   tree_want 200 large "read the blocks of the document $document of $large"
@@ -675,13 +742,30 @@ while IFS=$'\t' read -r document block_count slug; do
     fail large "the blocks read of each document lists as many blocks as its block_count" \
       "the document $document ($slug) lists $count blocks, and document_nodes answers block_count $block_count"
   listed=$((listed + 1))
-  [[ "$slug" == spec || "$slug" == verification-md || "$slug" == plan-md ]] || others_listed=$((others_listed + 1))
+  case "$slug" in
+    spec | verification-md | plan-md) role_blocks_read["$slug"]=$((${role_blocks_read[$slug]:-0} + count)) ;;
+    *)
+      others_listed=$((others_listed + 1))
+      other_blocks_read=$((other_blocks_read + count))
+      ;;
+  esac
   blocks_read=$((blocks_read + count))
 done < <(LC_ALL=C sort -u "$work/large-documents.tsv")
 ((others_listed == large_others_held)) ||
   fail large "the read with no view lists each other document of $large in document_nodes" \
     "it lists $listed documents, $others_listed of them other than the spec, verification.md and plan.md, want $large_others_held"
 pass large "the blocks read of each of the $listed documents document_nodes lists, the $others_listed other documents among them, answers its block_count"
+# Each part of the role split, as the blocks reads of the documents document_nodes lists count it.
+for part in "spec:$large_spec_blocks" "verification-md:$large_verification_blocks" "plan-md:$large_plan_blocks"; do
+  [[ "${role_blocks_read[${part%%:*}]:-0}" == "${part#*:}" ]] ||
+    fail large "the role document ${part%%:*} of $large holds the ${part#*:} blocks the role split states" \
+      "its blocks read lists ${role_blocks_read[${part%%:*}]:-0} (role documents: spec ${role_blocks_read[spec]:-0}, verification-md ${role_blocks_read[verification-md]:-0}, plan-md ${role_blocks_read[plan-md]:-0})"
+done
+pass large "the role documents of $large hold the $large_role_blocks blocks the role split states: spec $large_spec_blocks, verification.md $large_verification_blocks, plan.md $large_plan_blocks"
+((other_blocks_read == large_other_blocks)) ||
+  fail large "the other documents of $large hold the $large_other_blocks blocks the role split leaves them" \
+    "the blocks reads of its $others_listed other documents list $other_blocks_read"
+pass large "the $others_listed other documents of $large hold the $large_other_blocks blocks the role split leaves them"
 printf 'large issue %s: page size %s nodes (largest page), %s bytes at most, %s node pages, %s nodes, %s comment pages, %s blocks read through the blocks read\n' \
   "$large" "$largest_page" "$largest_bytes" "$pages" "$nodes" "$comment_pages" "$blocks_read"
 
