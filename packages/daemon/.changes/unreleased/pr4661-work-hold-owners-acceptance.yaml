@@ -14,5 +14,5 @@ body: |-
   closed, and the start that it makes waits for the opening, as every phase start of the tree but
   the merger's does. Under `work`, the architect's close message ends `Your own work goes on, and
   a step that you report starts nothing until every gated step stands open again.` Under `start`,
-  nothing of this changes. Under `work`, the end-of-turn reminder tells a worker the hold holds
-  that it has nothing to do.
+  nothing of this changes. Under `work`, the daemon answers that a worker the hold holds owes
+  nothing, so it gets no end-of-turn reminder.

@@ -26,9 +26,15 @@ import (
 // owedSecret is the secret the implementer's registration was issued in these cases.
 const owedSecret = "secret-of-the-implementer"
 
-// workingWithASecret is working, with role's registration issued secret: the claim records the
-// hash the daemon's register route stores of it (sha256, api's capabilityHash), so the owed
-// route takes the claim's session with that secret as the one that holds the claim.
+// owedTask is the task of the root's phase, of its run and at entry 1, that the implementer's turn
+// took in these cases.
+const owedTask = "Implement entry 1 of LEGION-208."
+
+// workingWithASecret is working on owedTask, with role's registration issued secret: the claim
+// records the hash the daemon's register route stores of it (sha256, api's capabilityHash), so the
+// owed route takes the claim's session with that secret as the one that holds the claim. The turn
+// takes the task, so the claim serves the root's run, as the owed answer reads it
+// (supervise.Claim.ServingAt), and owes its phase by that answer's rule (record.PhaseOwed).
 func (r *workHoldRig) workingWithASecret(role claim.Role, secret string) {
 	r.t.Helper()
 	machine := r.create(role, supervise.Claim{State: supervise.StateQueued})
@@ -40,7 +46,12 @@ func (r *workHoldRig) workingWithASecret(role claim.Role, secret string) {
 	r.handle(role, supervise.RequestRegister{Claim: token, Generation: generation, Session: session,
 		SessionFile: "/tmp/" + string(role) + ".jsonl", CapabilityHash: capability[:]})
 	r.handle(role, supervise.RequestReady{Claim: token, Generation: generation, Session: session})
+	r.handle(role, supervise.RequestDeliver{Claim: token, Task: owedTask, ID: "outbox:9001", Row: 9001, Phase: r.tree.at,
+		Generation: 1, Entry: 1})
 	r.handle(role, supervise.StreamTurnStart{Claim: token})
+	if c := machine.Claim(); c.Pending == nil || c.Pending.Task != owedTask || c.Pending.ConfirmedAt.IsZero() {
+		r.t.Fatalf("the %s holds %+v, want its turn to have taken its phase's task", role, c.Pending)
+	}
 }
 
 // owed is the answer of the daemon's owed route, as its API serves it over the rig's supervisor,
@@ -67,11 +78,11 @@ func (r *workHoldRig) owed(role claim.Role, secret string) api.OwedResponse {
 	return answer
 }
 
-// The root's implementer is at work in its implementing phase, with the root's architect live.
-// Before the close it owes that phase, and the route names it and the architect that owns it.
-// The close under `work` publishes its close message and holds its stop for the turn that
-// message reached (supervise.Claim.WorkHeld): asked at that turn's end, the route answers that it
-// owes nothing, names no work, and still names the owning architect.
+// The root's implementer is at work on its implementing phase's task of the root's run (owedTask),
+// with the root's architect live. Before the close it owes that phase, and the route names it and
+// the architect that owns it. The close under `work` publishes its close message and holds its
+// stop for the turn that message reached (supervise.Claim.WorkHeld): asked at that turn's end, the
+// route answers that it owes nothing, names no work, and still names the owning architect.
 //
 // A claim the hold has suspended is no case here: its process is stopped and it holds no
 // capability (supervise.NormalizeClaim), so no reminder can run in it and nothing asks the route
