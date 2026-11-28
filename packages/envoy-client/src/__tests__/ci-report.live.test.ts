@@ -73,7 +73,10 @@ const FOUR = ["probe-a-passes", "probe-b-passes", "probe-c-passes", "probe-d-pas
  *  once, and each later one waits for the row's `release`. */
 const GATED_CLI = join(import.meta.dir, "..", "..", "test", "gated-cli.ts");
 /** The guard of each row that gates its calls: Bun's kill of the row (`test`'s third argument)
- *  and the deadline of its waits (`useRowGuard`), which ends the wait for the stack's log lines. */
+ *  and the deadline of its waits (`useRowGuard`). The row-deadline preload, which the stall job's
+ *  command loads, counts that deadline from the row's start, so it ends the wait for the stack's
+ *  log lines before Bun's kill; with no preload it counts from the wait's start, and the kill can
+ *  come first. */
 const GATED_ROW_GUARD_MS = 180_000;
 
 /** The branch every run below is a push of: two segments, which the result entry's pattern

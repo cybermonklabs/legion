@@ -157,9 +157,12 @@ jobs:
       # ci-report-long-output.live.test.ts checks that the stored text of an output over 64 KiB
       # keeps the start of that output. Each file builds ./cmd/ci-report from this tree, and
       # ci-report.live.test.ts builds ./cmd/spec-check too. The two files are one suite of the
-      # pool, run one after the other by one bun test.
+      # pool, run one after the other by one bun test. It loads the row-deadline preload, as
+      # packages/envoy-client's own test script does, so a wait of @legion/test-fixtures/wait
+      # counts from the start of its row: the gated rows' wait for the stack's log lines then ends
+      # before Bun's kill of the row, and prints what it waited for.
       - name: The fixture CI job's results through ci-report, the real broker and a real Dispatch
-        run: ../../.github/scripts/harness-pool.sh start packages/envoy-client/src/__tests__/ci-report.live.test.ts bun test src/__tests__/ci-report.live.test.ts src/__tests__/ci-report-long-output.live.test.ts
+        run: ../../.github/scripts/harness-pool.sh start packages/envoy-client/src/__tests__/ci-report.live.test.ts bun test --preload @legion/test-fixtures/row-deadline src/__tests__/ci-report.live.test.ts src/__tests__/ci-report-long-output.live.test.ts
         working-directory: packages/envoy-client
       # Through the package's own test script, so the file's hooks get the one --timeout that
       # packages/pi-envoy/package.json sets, as the pi-envoy job's run gives them.
