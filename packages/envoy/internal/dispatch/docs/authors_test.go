@@ -13,9 +13,12 @@ import (
 
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // An edit a browser makes after a settlement has read the document it versions is not in that
@@ -47,20 +50,25 @@ func TestSettlementCreditsNoAuthorOfAnEditMadeAfterItsRead(t *testing.T) {
 	if release == nil {
 		t.Fatal("settlement never reached the window after its read")
 	}
-	requireLatestVersionMarkdown(t, service, artifactID, "First, alice.\n\nSecond.\n")
-	versioned := latestVersionNumber(t, service, artifactID)
-	if authors := latestVersionAuthors(t, service, artifactID); !slices.Equal(authors, []model.Actor{alice}) {
+	versioned, markdown, authors := latestDocumentVersion(t, service.store, artifactID)
+	if want := "First, alice.\n\nSecond.\n"; markdown != want {
+		t.Fatalf("latest version markdown = %q, want %q", markdown, want)
+	}
+	if !slices.Equal(authors, []model.Actor{alice}) {
 		t.Fatalf("version %d authors = %#v, want alice alone: bob's edit is not in it", versioned, authors)
 	}
 
 	service.afterSettleRead = nil
 	release()
 	settleCurrentGeneration(t, service, artifactID)
-	requireLatestVersionMarkdown(t, service, artifactID, "First, alice.\n\nSecond, bob.\n")
-	if latest := latestVersionNumber(t, service, artifactID); latest != versioned+1 {
+	latest, markdown, authors := latestDocumentVersion(t, service.store, artifactID)
+	if want := "First, alice.\n\nSecond, bob.\n"; markdown != want {
+		t.Fatalf("latest version markdown = %q, want %q", markdown, want)
+	}
+	if latest != versioned+1 {
 		t.Fatalf("latest version = %d, want %d, the edit's own", latest, versioned+1)
 	}
-	if authors := latestVersionAuthors(t, service, artifactID); !slices.Equal(authors, []model.Actor{bob}) {
+	if !slices.Equal(authors, []model.Actor{bob}) {
 		t.Fatalf("version %d authors = %#v, want bob, whose edit it holds", versioned+1, authors)
 	}
 }
@@ -94,9 +102,11 @@ func TestSettlementCreditsAnEditMadeBetweenItsCreditBoundAndReadOnce(t *testing.
 		t.Fatal("settlement never reached the window between its credit bound and its read")
 	}
 	const both = "First, alice.\n\nSecond, bob.\n"
-	requireLatestVersionMarkdown(t, service, artifactID, both)
-	versioned := latestVersionNumber(t, service, artifactID)
-	if authors := latestVersionAuthors(t, service, artifactID); !slices.Equal(authors, []model.Actor{alice, bob}) {
+	versioned, markdown, authors := latestDocumentVersion(t, service.store, artifactID)
+	if markdown != both {
+		t.Fatalf("latest version markdown = %q, want %q", markdown, both)
+	}
+	if !slices.Equal(authors, []model.Actor{alice, bob}) {
 		t.Fatalf("version %d authors = %#v, want alice and bob: the settlement stored bob's edit with his credit", versioned, authors)
 	}
 
@@ -143,21 +153,25 @@ func TestSettlementKeepsTheCreditOfAnEditItsAuthorMakesBeforeItCommits(t *testin
 	if release == nil {
 		t.Fatal("settlement never reached the window between its authors and its commit")
 	}
-	requireLatestVersionMarkdown(t, service, artifactID, "First, edited.\n\nSecond.\n")
-	first := latestVersionNumber(t, service, artifactID)
-	if authors := latestVersionAuthors(t, service, artifactID); !slices.Contains(authors, bob) {
+	first, markdown, authors := latestDocumentVersion(t, service.store, artifactID)
+	if want := "First, edited.\n\nSecond.\n"; markdown != want {
+		t.Fatalf("latest version markdown = %q, want %q", markdown, want)
+	}
+	if !slices.Contains(authors, bob) {
 		t.Fatalf("version %d authors = %#v, want bob, whose first edit it holds", first, authors)
 	}
 
 	service.afterSettleReconcile = nil
 	release()
 	settleCurrentGeneration(t, service, artifactID)
-	requireLatestVersionMarkdown(t, service, artifactID, "First, edited.\n\nSecond, edited.\n")
-	second := latestVersionNumber(t, service, artifactID)
+	second, markdown, authors := latestDocumentVersion(t, service.store, artifactID)
+	if want := "First, edited.\n\nSecond, edited.\n"; markdown != want {
+		t.Fatalf("latest version markdown = %q, want %q", markdown, want)
+	}
 	if second != first+1 {
 		t.Fatalf("latest version = %d, want %d, the second edit's own", second, first+1)
 	}
-	if authors := latestVersionAuthors(t, service, artifactID); !slices.Contains(authors, bob) {
+	if !slices.Contains(authors, bob) {
 		t.Fatalf("version %d authors = %#v, want bob, whose second edit it holds", second, authors)
 	}
 }
@@ -186,9 +200,11 @@ func TestAnEditReadBeforeItsObserverRunsIsCreditedOnTheVersionThatStoresIt(t *te
 	// credits him, stores the edit and versions it.
 	settleCurrentGeneration(t, service, artifactID)
 	const both = "First, alice.\n\nSecond, bob.\n"
-	requireLatestVersionMarkdown(t, service, artifactID, both)
-	versioned := latestVersionNumber(t, service, artifactID)
-	if authors := latestVersionAuthors(t, service, artifactID); !slices.Equal(authors, []model.Actor{alice, bob}) {
+	versioned, markdown, authors := latestDocumentVersion(t, service.store, artifactID)
+	if markdown != both {
+		t.Fatalf("latest version markdown = %q, want %q", markdown, both)
+	}
+	if !slices.Equal(authors, []model.Actor{alice, bob}) {
 		t.Fatalf("version %d authors = %#v, want alice and bob: the settlement stored bob's edit with his credit", versioned, authors)
 	}
 
@@ -204,10 +220,12 @@ func TestAnEditReadBeforeItsObserverRunsIsCreditedOnTheVersionThatStoresIt(t *te
 		t.Fatalf("carol's edit: %v", err)
 	}
 	settleCurrentGeneration(t, service, artifactID)
-	requireLatestVersionMarkdown(t, service, artifactID, both+"\nThird, carol.\n")
-	if authors := latestVersionAuthors(t, service, artifactID); slices.Contains(authors, bob) {
-		t.Fatalf("version %d authors = %#v, want no bob, whom version %d listed",
-			latestVersionNumber(t, service, artifactID), authors, versioned)
+	latest, markdown, authors := latestDocumentVersion(t, service.store, artifactID)
+	if want := both + "\nThird, carol.\n"; markdown != want {
+		t.Fatalf("latest version markdown = %q, want %q", markdown, want)
+	}
+	if slices.Contains(authors, bob) {
+		t.Fatalf("version %d authors = %#v, want no bob, whom version %d listed", latest, authors, versioned)
 	}
 }
 
@@ -281,6 +299,7 @@ func TestANewAskIsAttributedToTheUpdateThatIntroducedIt(t *testing.T) {
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 			service, artifactID := newTestService(t)
 			service.settle = time.Hour
 			seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
@@ -370,6 +389,7 @@ func currentLiveMarkdown(t *testing.T, service *Service, artifactID string) stri
 // room - and its update observer has reached hook, one of the observer's test hooks, held there -
 // so write is in the live document but not yet reflected in the room's rendered replica or its
 // ask-block bookkeeping. release lets the held observer go on and returns once write has finished.
+// Both waits use the shared test deadline.
 func holdObserver(t *testing.T, service *Service, artifactID string, hook *func(room string), write func() error) (release func()) {
 	t.Helper()
 	held := make(chan struct{})
@@ -386,21 +406,12 @@ func holdObserver(t *testing.T, service *Service, artifactID string, hook *func(
 	}
 	done := make(chan error, 1)
 	go func() { done <- write() }()
-	select {
-	case <-held:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the held write never reached its observer hook")
-	}
+	testwait.Receive(t, "the held write to reach its observer hook", held)
 	return func() {
 		t.Helper()
 		let()
-		select {
-		case err := <-done:
-			if err != nil {
-				t.Fatalf("held write: %v", err)
-			}
-		case <-time.After(10 * time.Second):
-			t.Fatal("the held write never finished applying")
+		if err := testwait.Receive(t, "the held write to finish applying", done); err != nil {
+			t.Fatalf("held write: %v", err)
 		}
 	}
 }
@@ -423,15 +434,14 @@ func TestAServiceWriteAndABrowserEditLandTogetherEachAskGoesToItsOwnAuthor(t *te
 	settleCurrentGeneration(t, service, artifactID)
 	service.addConnection(artifactID, 1, bob)
 
-	current := currentLiveMarkdown(t, service, artifactID)
+	current, token, err := service.TextWithToken(testwait.Context(t), artifactID)
+	if err != nil {
+		t.Fatalf("read the document and its token: %v", err)
+	}
 	agentAsk := "\n:::ask{#agent-ask urgency=\"high\" multiple=\"false\"}\nWhich database?\n:::\n"
 	release := holdObserver(t, service, artifactID, &service.beforeObserveUpdate, func() error {
 		return joinedWrite(service, func(ctx context.Context) error {
-			precondition, err := replacementPrecondition(ctx, service, artifactID)
-			if err != nil {
-				return err
-			}
-			_, err = service.ReplaceText(ctx, artifactID, current+agentAsk, session, precondition)
+			_, err := service.ReplaceText(ctx, artifactID, current+agentAsk, session, &model.EditPrecondition{Document: token})
 			return err
 		})
 	})
@@ -464,7 +474,10 @@ func TestAPublishedAgentWriteAndABrowserEditLandTogetherEachAskGoesToItsOwnAutho
 	settleCurrentGeneration(t, service, artifactID)
 	service.addConnection(artifactID, 1, bob)
 
-	current := currentLiveMarkdown(t, service, artifactID)
+	current, token, err := service.TextWithToken(testwait.Context(t), artifactID)
+	if err != nil {
+		t.Fatalf("read the document and its token: %v", err)
+	}
 	agentAsk := "\n:::ask{#agent-ask urgency=\"high\" multiple=\"false\"}\nWhich database?\n:::\n"
 	tx, err := service.store.Pool.Begin(context.Background())
 	if err != nil {
@@ -473,7 +486,7 @@ func TestAPublishedAgentWriteAndABrowserEditLandTogetherEachAskGoesToItsOwnAutho
 	defer tx.Rollback(context.Background())
 	joined, ledger := service.Join(context.Background(), tx)
 	defer ledger.Discard()
-	if _, err := service.ReplaceText(joined, artifactID, current+agentAsk, session, liveDocumentToken(t, service, artifactID)); err != nil {
+	if _, err := service.ReplaceText(joined, artifactID, current+agentAsk, session, &model.EditPrecondition{Document: token}); err != nil {
 		t.Fatalf("agent joined edit: %v", err)
 	}
 	release := holdObserver(t, service, artifactID, &service.beforeObserveUpdate, func() error {
@@ -713,7 +726,8 @@ func TestARefusedGrowthDoesNotLeaveACarriedAskAuthorPending(t *testing.T) {
 	editAsPeer(t, service, artifactID, appendBlockWithCraftedID(t,
 		":::ask{urgency=\"high\" multiple=\"false\"}\nWhich transport?\n:::\n", "x\x00"))
 
-	huge := strings.Repeat("word ", 1_100_000/5) + "\n"
+	// The inserted paragraph alone just exceeds the rendered document's byte limit.
+	huge := strings.Repeat("word ", pmdoc.MaxDocumentBytes/len("word ")) + "word\n"
 	_, err := joinedApplyOps(service, artifactID, []model.EditOp{
 		{Op: "insert", After: "end", Markdown: huge},
 	}, session, nil)
@@ -774,8 +788,11 @@ func TestASettlementThatAbandonsAfterWritingItsVersionReleasesWhatItRemembered(t
 
 	service.afterSettleVersionWrite = nil
 	settleCurrentGeneration(t, service, artifactID)
-	requireLatestVersionMarkdown(t, service, artifactID, "First, edited.\n\nSecond.\n")
-	if authors := latestVersionAuthors(t, service, artifactID); !slices.Contains(authors, alice) {
+	_, markdown, authors := latestDocumentVersion(t, service.store, artifactID)
+	if want := "First, edited.\n\nSecond.\n"; markdown != want {
+		t.Fatalf("latest version markdown = %q, want %q", markdown, want)
+	}
+	if !slices.Contains(authors, alice) {
 		t.Fatalf("the settlement's version lists %+v, want alice", authors)
 	}
 }
@@ -789,7 +806,13 @@ func TestACopiedAskBlocksAuthorIsKeptForTheAskItOpensOnceItsSourceIsRetracted(t 
 	t.Parallel()
 	session := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
 	bob := model.Actor{Kind: "user", ID: "bob"}
-	service, original := newTestService(t)
+	database := storetest.Open(t)
+	original := createDocument(t, database, "# First")
+	fake := clocktest.New(time.Date(2026, 11, 28, 9, 0, 0, 0, time.UTC))
+	deps := testServiceDeps(database)
+	deps.Clock = fake
+	service := newSeamService(t, deps)
+	service.SetFormGate(formKept)
 	shared := ":::ask{#shared urgency=\"med\" multiple=\"false\"}\nWhich region?\n:::\n"
 	seedServiceText(t, service, original, "Context\n\n"+shared)
 	settleCurrentGeneration(t, service, original)
@@ -823,19 +846,26 @@ func TestACopiedAskBlocksAuthorIsKeptForTheAskItOpensOnceItsSourceIsRetracted(t 
 		t.Fatalf("the copy's room owes the block to %#v (recorded %v), want the session", owed, recorded)
 	}
 
+	// Separate the deadline the retraction should arm from any timer left by Bob's edit.
+	fake.Advance(time.Nanosecond)
 	editLiveTree(t, service, original, func(tree *pmdoc.Node) *pmdoc.Node {
 		tree.Children = tree.Children[:1]
 		return tree
 	})
 	settleCurrentGeneration(t, service, original)
-	requireOneOpenAskOn(t, service, "shared", copied)
-	// The ask row is visible once the copy's settlement commits, and that settlement forgets the
-	// room's owed author as it commits, under the room's lock (consumeAskAuthorsLocked); the room
-	// is read once the settlement has ended, so its count is read after the forgetting.
-	waitFor(t, 10*time.Second, "the copy's settlement that opened its ask to end", func() bool {
+	fake.Advance(deps.Settle - time.Nanosecond)
+	if open := openAsksUnder(t, service, "shared"); len(open) != 0 {
+		t.Fatalf("open asks under shared before the retraction's timer fires = %v, want none", open)
+	}
+	fake.Advance(time.Nanosecond)
+	testwait.Until(t, "the only open ask under shared to be on the copy "+copied, func() ([]string, bool) {
+		open := openAsksUnder(t, service, "shared")
+		return open, len(open) == 1 && open[0] == copied
+	})
+	testwait.Until(t, "the copy's settlement that opened its ask to end", func() (int, bool) {
 		state.mu.Lock()
 		defer state.mu.Unlock()
-		return state.settling == 0
+		return state.settling, state.settling == 0
 	})
 	if author := blockAskAuthor(t, service, copied, "shared"); author != session {
 		t.Errorf("the copy's own ask names %#v, want the session that wrote the block", author)
@@ -843,14 +873,11 @@ func TestACopiedAskBlocksAuthorIsKeptForTheAskItOpensOnceItsSourceIsRetracted(t 
 	if opener := blockAskOpenedActor(t, service, copied, "shared"); opener != session {
 		t.Errorf("the copy's ask.opened names %#v, want the session", opener)
 	}
-	// The settlement forgets the author after the transaction that opened the ask has committed
-	// (consumeAskAuthorsLocked, which runs after commitSettlement), so the open ask above can be
-	// read before the room has let the author go.
-	waitFor(t, 10*time.Second, "the copy's room to forget the block's author once its ask has opened", func() bool {
+	testwait.Until(t, "the copy's room to forget the block's author once its ask has opened", func() (model.Actor, bool) {
 		state.mu.Lock()
 		defer state.mu.Unlock()
-		_, still := state.askAuthors["shared"]
-		return !still
+		author, still := state.askAuthors["shared"]
+		return author, !still
 	})
 	if author := blockAskAuthor(t, service, original, "shared"); author != sourceAuthor {
 		t.Errorf("the source's ask names %#v, want its own author %#v", author, sourceAuthor)
