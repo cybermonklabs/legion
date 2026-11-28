@@ -591,7 +591,8 @@ func readAgentSecrets(value *yaml.Node) (*AgentSecretsConfig, error) {
 }
 
 // audienceShape reports whether a refusal may name audience, a token audience the file writes
-// where the reader holds it to no grammar (agent_secrets' audience and exchange_audience), as
+// where the reader holds it to no grammar (agent_secrets' audience and exchange_audience) or the
+// metadata's workload_pool a broker audience repeats (checkSandboxAgainstTheBlock), as
 // written: one of a key's shape (keyShape, as the default audience `cipher` has), a Workload
 // Identity pool whose project, the part before `.svc.id.goog`, is a project id
 // (gcpProjectID) holding no token's run (tokenShaped), or a session database writer audience
@@ -1261,9 +1262,11 @@ func readMetadata(value *yaml.Node) (*MetadataConfig, error) {
 // the pod's launcher sets to that endpoint, and a broker audience (agent_secrets.audience or
 // exchange_audience) that is the Workload Identity pool, since the cluster projects one volume
 // per audience, so the two tokens would be one, and the broker's, which every role of an issue pod
-// reads, would be the token the endpoint exchanges. Each refusal names the operator's key. With
-// no issue pod in a microVM it refuses nothing, so a microvm block kept for a revert changes
-// nothing.
+// reads, would be the token the endpoint exchanges. Each refusal names the operator's key, and the
+// broker audience's names the pool as written only where a refusal may name an audience
+// (audienceShape): the pool's grammar (workloadPool) takes a token of mixed case before
+// `.svc.id.goog`. With no issue pod in a microVM it refuses nothing, so a microvm block kept for a
+// revert changes nothing.
 func checkSandboxAgainstTheBlock(block *Kubernetes) error {
 	sandbox := block.Sandbox
 	if !sandbox.AnyMicroVM() {
@@ -1293,8 +1296,12 @@ func checkSandboxAgainstTheBlock(block *Kubernetes) error {
 			{"audience", secrets.Audience}, {"exchange_audience", secrets.ExchangeAudience},
 		} {
 			if member.audience == pool {
-				return fmt.Errorf("%s.%s must differ from %s.workload_pool (both %s) while an issue pod runs in a microVM: the cluster projects one volume per audience, so the two tokens would be one",
-					agentSecretsKey, member.name, metadataKey, pool)
+				values := "the two are one value"
+				if audienceShape(pool) {
+					values = "both " + pool
+				}
+				return fmt.Errorf("%s.%s must differ from %s.workload_pool (%s) while an issue pod runs in a microVM: the cluster projects one volume per audience, so the two tokens would be one",
+					agentSecretsKey, member.name, metadataKey, values)
 			}
 		}
 	}
