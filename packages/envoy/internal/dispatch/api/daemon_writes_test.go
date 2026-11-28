@@ -19,9 +19,13 @@ import (
 // states DaemonWrites, read from the table so a route that states it later is held here too, is
 // built into the chain register mounts it behind (routeHandler) with its handler replaced by a
 // stand-in, so only the gate can refuse. Its person's calls - a browser sign-in, a personal token
-// holding person that names its own session or the daemon's, and a broker token acting for its
-// person - are each answered 403 with the code the declaration's gate names (daemonWrite.code),
-// naming the daemon's session, and the stand-in does not run; the daemon's calls run it once.
+// holding person that names its own session or the daemon's, a personal token holding no scope
+// that names the daemon's session, a broker token acting for its person, and a broker token
+// holding person that proves the daemon's session - are each answered 403 with the code the
+// declaration's gate names (daemonWrite.code), naming the daemon's session, and the stand-in does
+// not run; the daemon's calls run it once. The personal token holding no scope is refused for the
+// owner it names alone, and the broker token proving the daemon's session for holding person
+// alone (isIssueDaemon).
 // That holds with DISPATCH_LEGION_STATUS_SCOPE off, where the daemon writes with the shared token
 // naming its session or with its own broker token, and on, where it writes with its own broker
 // token, which holds legion-status and proves its session.
@@ -51,8 +55,12 @@ func TestADaemonRouteRefusesAPersonAheadOfItsHandler(t *testing.T) {
 			personScoped := liveNamedToken(caller.jkt)
 			personScoped.ProjectScope, personScoped.Projects = ciphertoken.ProjectScopePerson, nil
 			rig.broker.Says("a-person-scoped-token", personScoped)
+			personScopedDaemon := personScoped
+			personScopedDaemon.Session = legionDaemonSessionPrefix + brokerTestProject
+			rig.broker.Says("a-person-scoped-token-of-the-daemons-session", personScopedDaemon)
 			rig.broker.Says("the-daemon-token", liveDaemonToken(caller.jkt))
 			personal := personalTokenHolding(t, rig.database, model.ScopePerson)
+			scopeless := personalTokenHolding(t, rig.database)
 
 			// credential is one caller of the walk: its name, and the request it sends a path.
 			type credential struct {
@@ -72,8 +80,18 @@ func TestADaemonRouteRefusesAPersonAheadOfItsHandler(t *testing.T) {
 				{"a personal token holding person, naming the daemon's session", func(t *testing.T, method, path string) *http.Request {
 					return brokerRequest(t, method, path, map[string]any{"actor": daemonSessionOf(brokerTestProject)}, "Bearer "+personal, "")
 				}},
+				// A token holding no scope still names its owner, so the gate refuses it for acting
+				// for a person, not for the person scope it does not hold.
+				{"a personal token holding no scope, naming the daemon's session", func(t *testing.T, method, path string) *http.Request {
+					return brokerRequest(t, method, path, map[string]any{"actor": daemonSessionOf(brokerTestProject)}, "Bearer "+scopeless, "")
+				}},
 				{"a broker token acting for its person", func(t *testing.T, method, path string) *http.Request {
 					return caller.presenting(t, method, path, "a-person-scoped-token", map[string]any{})
+				}},
+				// It proves the session the daemon's own broker token proves, so the gate refuses it for
+				// the person scope it holds alone.
+				{"a broker token holding person, proving the daemon's session", func(t *testing.T, method, path string) *http.Request {
+					return caller.presenting(t, method, path, "a-person-scoped-token-of-the-daemons-session", map[string]any{})
 				}},
 			}
 			daemons := []credential{

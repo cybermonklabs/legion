@@ -19,7 +19,9 @@ body: |-
   which a daemon with no broker token writes with). A credential that acts for a person - a
   sign-in, a personal agent token whatever its scopes, or a broker token that holds `person` - is
   refused the route's `403` whatever session it names, where a personal token that named the
-  daemon's session wrote a step record or an issue's role holders before. The `STEP_WRITER`
-  message, and the `ROLE_HOLDER_FORBIDDEN` one with `DISPATCH_LEGION_STATUS_SCOPE` off, name that
-  rule. A daemon whose `dispatch_token_file` holds a personal token is refused these writes: give
-  it the shared token, or its own broker token (`dispatch_token_broker`).
+  daemon's session, or a broker token holding `person` that proved it, wrote a step record, its
+  rating or its experiment, a run's plan, or (with `DISPATCH_LEGION_STATUS_SCOPE` off) an issue's
+  role holders before. The `STEP_WRITER` message, and the `ROLE_HOLDER_FORBIDDEN` one with
+  `DISPATCH_LEGION_STATUS_SCOPE` off, name that rule. A daemon whose `dispatch_token_file` holds
+  a personal token is refused these writes: give it the shared token, or its own broker token
+  (`dispatch_token_broker`).
