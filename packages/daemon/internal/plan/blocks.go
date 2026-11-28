@@ -310,6 +310,76 @@ func ChangedTasks(held, next Plan) []string {
 	return changed
 }
 
+// OwnershipRefusals is why giver may not give next over held: one reason for each task of changed,
+// the tasks next changes over held (ChangedTasks, which the caller computes once for its own
+// rules too), whose writer (WriterOf) is not giver, in held where held has the task or in next
+// where next has it, in the order of the ids, and none when giver writes each. The owner of the
+// issue writes the tasks of the top level, and the sub-owner of a task writes its parts, so a
+// change of a part's text alone is the sub-owner's, as any change of the part is. Each reason
+// names the task and its writer: a part, of a part among them, is its own task's sub-owner's, and
+// a task of the top level the owner's. The owner's reason also says what the owner can do instead.
+// A first version is compared with an empty held plan, so the owner's first version that writes a
+// part is refused as a later one is. A task that next removes together with the task it is a part
+// of, directly or through its tasks, is no change of that task's parts but goes with it, since a
+// part cannot outlive its task, so it is refused nothing.
+func OwnershipRefusals(held, next Plan, changed []string, giver Giver) []Refusal {
+	before := make(map[string]Task, len(held.Tasks))
+	for _, task := range held.Tasks {
+		before[task.ID] = task
+	}
+	// after is the writer of each task of next (WriterOf), by its id.
+	after := make(map[string]string, len(next.Tasks))
+	for _, task := range next.Tasks {
+		after[task.ID] = task.PartOf
+	}
+	var refusals []Refusal
+	for _, id := range changed {
+		was, inHeld := before[id]
+		writer, inNext := after[id]
+		switch {
+		case !inNext && removedWithItsTask(was, before, after):
+			// It goes with its task, which no part outlives.
+		case inHeld && was.PartOf != string(giver):
+			refusals = append(refusals, ownershipRefusal(id, was.PartOf, giver))
+		case inNext && writer != string(giver):
+			refusals = append(refusals, ownershipRefusal(id, writer, giver))
+		}
+	}
+	return refusals
+}
+
+// ownershipRefusal is the reason giver may not change task, whose writer (WriterOf) is writer: it
+// names the task and who writes it, and the owner's reason says what the owner can do instead.
+func ownershipRefusal(task, writer string, giver Giver) Refusal {
+	if writer == "" {
+		return Refusal{Task: task, Reason: fmt.Sprintf("task %s is a task of the top level, and only the owner of the issue changes it. "+
+			"The sub-owner of task %s changes only the parts of %s.", task, giver, giver)}
+	}
+	reason := fmt.Sprintf("task %s is a part of task %s, and only the sub-owner of task %s changes the parts of %s.", task, writer, writer, writer)
+	if giver == "" {
+		reason += fmt.Sprintf(" Leave the parts of %s to its sub-owner, which writes them, or write this work as tasks of your own, with needs, outside task %s.",
+			writer, writer)
+	}
+	return Refusal{Task: task, Reason: reason}
+}
+
+// removedWithItsTask says whether a held task that the next version lacks is a part of a task the
+// next version lacks too, directly or through its tasks: before is the held plan's tasks by id,
+// and after the next version's writers by id.
+func removedWithItsTask(task Task, before map[string]Task, after map[string]string) bool {
+	seen := map[string]bool{}
+	for above := task.PartOf; above != "" && !seen[above]; above = before[above].PartOf {
+		seen[above] = true
+		if _, held := before[above]; !held {
+			return false
+		}
+		if _, kept := after[above]; !kept {
+			return true
+		}
+	}
+	return false
+}
+
 // sameBlock says whether two tasks of one id say the same thing: their needs are compared as the
 // tasks they name. Neither side holds a word that names no task: the held plan is read from stored
 // rows, and a later version passed Validate, which refuses each such word.

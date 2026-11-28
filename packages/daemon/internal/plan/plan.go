@@ -3,7 +3,8 @@
 // what Legion cannot carry out in any release, and Supported, what this release does not carry
 // out yet. It reads the blocks of one version of the plan document, each task block in its place
 // and each need as the task it names (FromBlocks, Places), compares two versions (ChangedTasks),
-// and judges a later version's change of a running task (RunningChange); it holds no store and
+// judges a later version's change of a running task (RunningChange), and judges whether the one
+// that gives a version writes each task it changes (OwnershipRefusals); it holds no store and
 // calls nothing.
 //
 // It imports internal/phase alone, so both the configuration loader, which reads a project's
@@ -146,6 +147,11 @@ type Deployment struct{ Roles map[string]RoleDef }
 // whole plan, and the reason as the owner reads it.
 type Refusal struct{ Task, Reason string }
 
+// Giver is who gives a version of a plan: "" for the owner of the issue, the architect of its
+// tree, else the id of the task whose sub-owner gives it. Each may change only the tasks it writes
+// (OwnershipRefusals, WriterOf).
+type Giver string
+
 // Element is a `plan_task` block that stands under a task with no sub-owner, or under an element
 // (Places). A planner writes it as the guide of the steps after it, and Legion does not carry it
 // out, so it names no `steps`, `owner` or `merges` (Validate).
@@ -211,6 +217,18 @@ func StepsOf(t Task, defaults []Step) []Step {
 		return defaults
 	}
 	return nil
+}
+
+// WriterOf is the writer of task in p, who alone changes it: "" for a task of the top level,
+// which the owner of the issue writes, else its PartOf, the task whose sub-owner writes it. A
+// task p does not hold answers "".
+func (p Plan) WriterOf(task string) string {
+	for _, t := range p.Tasks {
+		if t.ID == task {
+			return t.PartOf
+		}
+	}
+	return ""
 }
 
 // Line is the phases a task walks in this release, where each step runs as the phase of its

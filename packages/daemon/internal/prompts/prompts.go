@@ -7,6 +7,7 @@ import (
 	"embed"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -126,31 +127,93 @@ func (c *Composer) Part(name string) string {
 	return filepath.Join(c.goDir, name)
 }
 
+// composition is the parts Compose gives one role, each by its path below its directory: the
+// shared role parts, then this daemon's parts, the role's own and then the part its kind shares.
+// isRoot changes the architect's alone.
+type composition struct {
+	shared, daemon func(isRoot bool) []string
+}
+
+// compositions are the roles Compose takes, each with its composition. It is the one list of those
+// roles: Compose reads a role's parts here and ComposedRoles lists its roles, so a role added here
+// is composed and listed with no second edit.
+var compositions = map[claim.Role]composition{
+	claim.RoleArchitect: {
+		shared: func(isRoot bool) []string { return []string{architectPart(isRoot)} },
+		daemon: func(isRoot bool) []string { return []string{architectPart(isRoot), "architect-common.md"} },
+	},
+	claim.RolePlanner:     stepComposition(claim.RolePlanner),
+	claim.RoleImplementer: stepComposition(claim.RoleImplementer),
+	claim.RoleTester:      stepComposition(claim.RoleTester),
+	claim.RoleReviewer:    stepComposition(claim.RoleReviewer),
+	claim.RoleMerger: {
+		shared: func(bool) []string { return []string{"mechanics/headless.md", "merger.md"} },
+		daemon: func(bool) []string { return []string{"merger.md", "worker-common.md"} },
+	},
+}
+
+// architectPart is the architect's own part, of the shared parts and of this daemon's alike: the
+// root architect's at a tree's root, else the sub-architect's.
+func architectPart(isRoot bool) string {
+	if isRoot {
+		return "architect-root.md"
+	}
+	return "architect.md"
+}
+
+// stepComposition is the composition of one of Legion's step roles: the phase workers' common
+// core, the role's own core, the headless mechanics and the role's own shared part, then this
+// daemon's part of the role and worker-common.md.
+func stepComposition(role claim.Role) composition {
+	name := string(role)
+	return composition{
+		shared: func(bool) []string {
+			return []string{"core/common.md", filepath.Join("core", name+".md"), "mechanics/headless.md", name + ".md"}
+		},
+		daemon: func(bool) []string { return []string{name + ".md", "worker-common.md"} },
+	}
+}
+
+// ComposedRoles are the roles Compose takes, in lexical order.
+func ComposedRoles() []claim.Role {
+	return slices.Sorted(maps.Keys(compositions))
+}
+
 // Compose returns the shared role parts followed by this daemon's parts: the role's own, then the
-// text every architect (architect-common.md) or every phase worker (worker-common.md) shares. The
-// runtime appends addressing and deployment instructions after these paths.
+// text every owner (architect-common.md, which ComposeSubOwner joins for a sub-owner too) or every
+// phase worker (worker-common.md) shares. The runtime appends addressing and deployment
+// instructions after these paths.
 func (c *Composer) Compose(role claim.Role, isRoot bool) (Parts, error) {
 	if c == nil {
 		return Parts{}, fmt.Errorf("compose role prompt: nil composer")
 	}
-	var shared, daemonParts []string
-	switch role {
-	case claim.RoleArchitect:
-		name := "architect.md"
-		if isRoot {
-			name = "architect-root.md"
-		}
-		shared, daemonParts = []string{name}, []string{name, "architect-common.md"}
-	case claim.RolePlanner, claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer:
-		name := string(role)
-		shared = []string{"core/common.md", filepath.Join("core", name+".md"), "mechanics/headless.md", name + ".md"}
-		daemonParts = []string{name + ".md", "worker-common.md"}
-	case claim.RoleMerger:
-		shared, daemonParts = []string{"mechanics/headless.md", "merger.md"}, []string{"merger.md", "worker-common.md"}
-	default:
+	composed, ok := compositions[role]
+	if !ok {
 		return Parts{}, fmt.Errorf("compose role prompt: unsupported role %q", role)
 	}
+	return c.parts(composed.shared(isRoot), composed.daemon(isRoot)), nil
+}
 
+// ComposeSubOwner returns the prompt parts of the sub-owner of a task whose `owner` names role:
+// the shared parts Compose gives that role, the sub-architect's for architect, then the owners'
+// part (architect-common.md), then the sub-owner's own (sub-owner.md). The role is architect or one
+// of Legion's step roles, and any other role answers an error that names it. Neither the role's
+// own part of this daemon nor worker-common.md is joined: a sub-owner writes the parts of its task
+// and works no step.
+func (c *Composer) ComposeSubOwner(role string) (Parts, error) {
+	if c == nil {
+		return Parts{}, fmt.Errorf("compose sub-owner prompt: nil composer")
+	}
+	switch claim.Role(role) {
+	case claim.RoleArchitect, claim.RolePlanner, claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer:
+	default:
+		return Parts{}, fmt.Errorf("compose sub-owner prompt: role %q is neither architect nor one of Legion's step roles", role)
+	}
+	return c.parts(compositions[claim.Role(role)].shared(false), []string{"architect-common.md", "sub-owner.md"}), nil
+}
+
+// parts is the snapshot path of each shared part, then of each of this daemon's parts, in order.
+func (c *Composer) parts(shared, daemonParts []string) Parts {
 	paths := make([]string, 0, len(shared)+len(daemonParts))
 	for _, part := range shared {
 		paths = append(paths, filepath.Join(c.sharedDir, part))
@@ -158,5 +221,5 @@ func (c *Composer) Compose(role claim.Role, isRoot bool) (Parts, error) {
 	for _, part := range daemonParts {
 		paths = append(paths, filepath.Join(c.goDir, part))
 	}
-	return Parts{RolePromptPaths: slices.Clone(paths)}, nil
+	return Parts{RolePromptPaths: paths}
 }
