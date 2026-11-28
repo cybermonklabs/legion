@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A repeat is stored once the stream forgets its id even when the purge of remembered ids runs at
@@ -78,7 +79,7 @@ func TestForcedOrderARepeatIsStoredThoughThePurgeRanAtTheCut(t *testing.T) {
 			reached, purged)
 	}
 	hold.Release()
-	if err := <-cut; err != nil {
+	if err := testwait.Receive(t, "the cut's two stream updates to return once the hold is released", cut); err != nil {
 		t.Fatal(err)
 	}
 	awaitARepeatStoredOnceForgotten(t, rig, sender, subject, key, first)

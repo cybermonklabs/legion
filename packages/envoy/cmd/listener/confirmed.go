@@ -25,6 +25,29 @@ import (
 // did not acknowledge storing is made again.
 const publishDeliveryWindow = 4 * time.Second
 
+// errPublishDeliveryWindowEnded is the cause a role send's context ends with at the end of its
+// window (publishWindowEnd), on the listener's clock (publishHandler), so every read the window
+// bounds ends with a cause no read's own bound gives.
+var errPublishDeliveryWindowEnded = errors.New("the role send's window (publishDeliveryWindow) ended")
+
+// errFirstResolutionBudgetSpent is the cause a role send's first resolution ends with once
+// sendRequestBudget has passed since the request arrived, on the listener's clock (sendToRole).
+var errFirstResolutionBudgetSpent = errors.New("the role send's first resolution's budget (sendRequestBudget) was spent")
+
+// publishWindowEnd is where a role send's window ends: publishDeliveryWindow past arrived, the
+// request's arrival on the listener's clock, or the caller's own deadline that ctx reports when that
+// is earlier, so the request's earlier deadline still ends the send. The route ends the send's
+// context there (publishHandler), and each forward reads what is left of it from there
+// (roleSend.forwardWindow). A context a clocktest.Fake made reports its parent's deadline and never
+// its own, so on the request's context and on the send's alike this is the same moment.
+func publishWindowEnd(ctx context.Context, arrived time.Time) time.Time {
+	end := arrived.Add(publishDeliveryWindow)
+	if deadline, ok := ctx.Deadline(); ok && deadline.Before(end) {
+		return deadline
+	}
+	return end
+}
+
 // publishRetryPause is the wait between one failed attempt of a confirmed send and the next, so a
 // recipient whose connection is down is not sent a burst of forwards that reach nobody.
 const publishRetryPause = 100 * time.Millisecond
@@ -88,16 +111,16 @@ func (o sendOutcome) deliveryStatus() string {
 }
 
 // forwardWindow is one forward's wait for the stream's acknowledgement that it stored it:
-// roleForwardTimeout, or what is left of the send when that is less.
-func forwardWindow(ctx context.Context) time.Duration {
-	deadline, _ := ctx.Deadline()
-	return min(roleForwardTimeout, time.Until(deadline))
+// roleForwardTimeout, or what is left of the send's window on the listener's clock when that is
+// less.
+func (s *roleSend) forwardWindow() time.Duration {
+	return min(roleForwardTimeout, s.windowEnds.Sub(s.d.clk().Now()))
 }
 
-// pauseBeforeRetry waits publishRetryPause, or until ctx ends, and reports whether the send has time
-// left for another attempt.
-func pauseBeforeRetry(ctx context.Context) bool {
-	return waitUnlessDone(ctx, publishRetryPause) == nil && ctx.Err() == nil
+// pauseBeforeRetry waits publishRetryPause on the listener's clock, or until ctx ends, and
+// reports whether the send has time left for another attempt.
+func (s *roleSend) pauseBeforeRetry(ctx context.Context) bool {
+	return s.d.clk().Sleep(ctx, publishRetryPause) == nil && ctx.Err() == nil
 }
 
 // forwardAndWait forwards item to subject, under msgID as its Nats-Msg-Id when that is not empty,
@@ -190,6 +213,9 @@ type roleSend struct {
 	optedOut bool
 	arrived  time.Time
 	holder   string
+	// windowEnds is where the send's window ends (publishWindowEnd), which each forward's wait is
+	// cut to (forwardWindow).
+	windowEnds time.Time
 	// shown is the resolution that named holder as this send's answers name it (shownHolder,
 	// edgeScope.holderConfirmed): the resolution itself on every listener but the edge, and at the
 	// edge the resolution of a role no claim holds for a holder the scope does not show, which the
@@ -223,9 +249,9 @@ type roleSend struct {
 // did not answer fails closed to naming no holder rather than refusing a delivery that still happens.
 // A nil scope names result as it is, at no read's cost.
 func (s *roleSend) shownHolder(result roles.Resolution) roles.Resolution {
-	readCtx, cancel := context.WithTimeout(s.ctx, roleHolderReadTimeout)
+	readCtx, cancel := s.d.clk().WithTimeout(s.ctx, roleHolderReadTimeout)
 	defer cancel()
-	shown, err := s.scope.holderConfirmed(readCtx, s.d.sessions, result)
+	shown, err := s.scope.holderConfirmed(readCtx, s.d.confirmReadersOr(), result)
 	if err != nil {
 		return roles.Resolution{State: roles.Unclaimed}
 	}
@@ -260,7 +286,7 @@ func (s *roleSend) settle(outcome sendOutcome) {
 		slog.String("reason", string(outcome)),
 		slog.String("dedupe_key", s.item.DedupeKey),
 		slog.Int("attempts", s.attempts),
-		slog.String("elapsed", time.Since(s.arrived).String()))
+		slog.String("elapsed", s.d.clk().Now().Sub(s.arrived).String()))
 }
 
 // delivered answers 200 with the envelope, the holder it was stored for and the state that
@@ -292,14 +318,14 @@ func (s *roleSend) delivered(outcome sendOutcome) {
 // otherwise answered in the listener's own words (hideHolder); a confirmation read that does not
 // answer fails closed to naming no holder, as shownHolder does.
 func (s *roleSend) deliveredHeld(ctx context.Context, recipient string, seq uint64, outcome sendOutcome) {
-	held, err := storedCopy(ctx, s.d.client, contracts.LegacyAgentSubject(recipient), s.forwarded(), seq)
+	held, err := storedCopy(ctx, s.d.storedReadersOr(), contracts.LegacyAgentSubject(recipient), s.forwarded(), seq)
 	if err != nil {
 		if s.unanswered {
 			err = mayBeOwnUnread{err}
 		}
 		if recipient != s.holder {
-			readCtx, cancel := context.WithTimeout(ctx, roleHolderReadTimeout)
-			named, namedErr := s.scope.namesHolderConfirmed(readCtx, s.d.sessions, recipient)
+			readCtx, cancel := s.d.clk().WithTimeout(ctx, roleHolderReadTimeout)
+			named, namedErr := s.scope.namesHolderConfirmed(readCtx, s.d.confirmReadersOr(), recipient)
 			cancel()
 			if namedErr != nil || !named {
 				err = hideHolder(s.d.delivery.logger, "edge listener read no stored copy of a role forward to an earlier holder; its answer names no holder",
@@ -353,7 +379,7 @@ func (s *roleSend) resolve(ctx context.Context) (roles.Resolution, error) {
 	if s.keepTellsNobody() {
 		return resolveRoleHolderFromLeaders(ctx, s.d, s.role)
 	}
-	return roles.ResolveHolder(ctx, s.d.registry, roleHolderSessions{s.d.sessions}, s.role)
+	return roles.ResolveHolder(ctx, s.d.claimReadersOr(), roleHolderSessions{s.d.sessions}, s.role)
 }
 
 // noHolder answers a role with no live holder. A Legion role whose newest session's daemon
@@ -828,13 +854,13 @@ func (s *roleSend) settledBeforeForward(ctx context.Context, entry session.Sessi
 func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, record *requestRecord, d *listenerDeps, item contracts.Envelope, sender requestSender, request listenerwire.PublishRequest, role string, arrived time.Time, warnings []string) {
 	send := &roleSend{w: w, record: record, d: d, ctx: ctx, scope: scope, item: item, sender: sender,
 		expectsReply: request.ExpectsReply, role: role, keep: request.Keep == nil || *request.Keep,
-		optedOut: optedOutOfHandoff(request.MessageBody), arrived: arrived, warnings: warnings}
+		optedOut: optedOutOfHandoff(request.MessageBody), arrived: arrived, windowEnds: publishWindowEnd(ctx, arrived), warnings: warnings}
 	// The sender is stamped before the holder is resolved, so the copy a keep stores carries the
 	// sender's title, roles and directory exactly as the forward of a live delivery does: the
 	// envelope is kept as it is here (keepRoleMessage), and the holder that is handed it later
 	// reads the same stamp this send's own 202 names.
 	send.item.Sender = senderStamp(ctx, d.registry, d.sessions, item.SourceSession)
-	firstCtx, cancelFirst := context.WithDeadline(ctx, arrived.Add(sendRequestBudget))
+	firstCtx, cancelFirst := d.clk().WithDeadlineCause(ctx, arrived.Add(sendRequestBudget), errFirstResolutionBudgetSpent)
 	resolvedAt := d.delivery.now()
 	first, err := send.resolve(firstCtx)
 	cancelFirst()
@@ -881,7 +907,7 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, re
 					return
 				}
 			}
-			window := forwardWindow(ctx)
+			window := send.forwardWindow()
 			if window <= 0 {
 				send.windowEnded(inProcess)
 				return
@@ -932,7 +958,7 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, re
 		}
 		// Any resolution not answered above (a holder past the live window, which keeps its
 		// claim, or a read that failed) fails this attempt only.
-		if !pauseBeforeRetry(ctx) {
+		if !send.pauseBeforeRetry(ctx) {
 			break
 		}
 	}

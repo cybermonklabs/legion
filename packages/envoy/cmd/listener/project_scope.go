@@ -203,6 +203,15 @@ func (s *edgeScope) shows(entry session.SessionEntry) bool {
 	return s == nil || (entry.SessionID != "" && slices.ContainsFunc(entry.Projects, func(project string) bool { return slices.Contains(s.projects, project) }))
 }
 
+// edgeSessionReader is what the scope's leader-read confirmations read of the session registry
+// (showsConfirmed, holderConfirmed, namesHolderConfirmed): a session's cached entry and the record
+// the bucket stream's leader holds for its key. *session.SessionRegistry is the reader every route
+// passes; a role send passes listenerDeps.confirmReaders in its place when a test set one.
+type edgeSessionReader interface {
+	Lookup(sessionID string) (session.SessionEntry, session.State)
+	StoredByWriter(ctx context.Context, sessionID string) (session.SessionEntry, bool, error)
+}
+
 // showsConfirmed is shows, and for a session it would show, confirmed by sessionID's newest message
 // on the bucket's stream, read from the stream's leader with the headers stored with it
 // (session.SessionRegistry.StoredByWriter). sessionID is the key the decision is about - the list
@@ -217,7 +226,7 @@ func (s *edgeScope) shows(entry session.SessionEntry) bool {
 // answer, never the 404 of a session it does not show nor a silent drop from a list; that error
 // names no session (confirmUnanswered). A nil scope shows every session, and an entry the cache
 // would not show, both cost no read.
-func (s *edgeScope) showsConfirmed(ctx context.Context, sessions *session.SessionRegistry, sessionID string, entry session.SessionEntry) (bool, error) {
+func (s *edgeScope) showsConfirmed(ctx context.Context, sessions edgeSessionReader, sessionID string, entry session.SessionEntry) (bool, error) {
 	if s == nil {
 		return true, nil
 	}
@@ -393,7 +402,7 @@ func sessionInProject(ctx context.Context, sessions *session.SessionRegistry, se
 // record names. A read that did not answer is returned as an error that names no session
 // (confirmUnanswered), so the role read answers the bus-unavailable 503. A nil scope, and a role no
 // claim holds, both cost no read.
-func (s *edgeScope) holderConfirmed(ctx context.Context, sessions *session.SessionRegistry, result roles.Resolution) (roles.Resolution, error) {
+func (s *edgeScope) holderConfirmed(ctx context.Context, sessions edgeSessionReader, result roles.Resolution) (roles.Resolution, error) {
 	if result.State == roles.Unclaimed {
 		return result, nil
 	}
@@ -415,7 +424,7 @@ func (s *edgeScope) holderConfirmed(ctx context.Context, sessions *session.Sessi
 // each name no holder. holderID is the id the claim names, the key the decision is about. A read
 // that did not answer is returned as an error that names no session (confirmUnanswered). A nil
 // scope names every holder with no read.
-func (s *edgeScope) namesHolderConfirmed(ctx context.Context, sessions *session.SessionRegistry, holderID string) (bool, error) {
+func (s *edgeScope) namesHolderConfirmed(ctx context.Context, sessions edgeSessionReader, holderID string) (bool, error) {
 	entry, _ := sessions.Lookup(holderID)
 	return s.showsConfirmed(ctx, sessions, holderID, entry)
 }

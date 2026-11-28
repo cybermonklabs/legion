@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/webhook"
@@ -47,7 +48,8 @@ type listenerDeps struct {
 	sessions *session.SessionRegistry
 	// clock is what the bounds this listener holds in its own process are measured on: the
 	// budget each /v1 route gives its bus work (sendRequestBudget and the read timeouts beside
-	// it). It is nil in production and in every test that does not drive time, and clk reads it
+	// it), and a role send's window through the publish route (publishDeliveryWindow). It is nil
+	// in production and in every test that does not drive time, and clk reads it
 	// as clock.Real then; a test that asserts one of those bounds hands a clocktest.Fake here,
 	// reads the bound armed on it (clocktest.Fake.Armed, or SetWhen, which reads and moves under
 	// one hold of the fake's lock) and moves the fake past it, rather than waiting the bound out
@@ -129,6 +131,27 @@ type listenerDeps struct {
 	// left of the test binary's deadline here, so the budget does not count the test's work, which
 	// a loaded machine slows as it slows the bus.
 	registrationBudget time.Duration
+	// publishAck, storedReaders, confirmReaders and claimReaders are nil in production and in
+	// every test that does not hold one of the publish route's reads at its call: each, when set,
+	// replaces what one call of the route reads through, and is handed exactly the context the
+	// route passes, so a row that drives the route's window on a clocktest.Fake (clock) holds that
+	// call until its context ends and reads the cause it ended with.
+	//
+	// publishAck stands in for the bus client's PublishAckWithin as the publish of an ordinary
+	// topic (publishHandler).
+	publishAck storedPublish
+	// storedReaders replaces the bus client as the reader of a role send's stored forward
+	// (roleSend.deliveredHeld, storedCopy).
+	storedReaders storedReader
+	// confirmReaders replaces the session registry as the reader of a role send's two leader-read
+	// confirmations at the edge: its holder's (roleSend.shownHolder) and an echo's earlier holder's
+	// (roleSend.deliveredHeld), through edgeScope.holderConfirmed and namesHolderConfirmed.
+	confirmReaders edgeSessionReader
+	// claimReaders replaces the interest registry as the store a role send's resolution of its
+	// holder reads the role's claim from (roleSend.resolve, roles.ResolveHolder): its first
+	// resolution and every retry's. A send resolved from the buckets' leaders
+	// (resolveRoleHolderFromLeaders) reads it not.
+	claimReaders roles.ClaimStore
 }
 
 // registrationBudgetOr is the registration's budget (registrationBudget): sendRequestBudget unless
@@ -148,6 +171,42 @@ func (d *listenerDeps) clk() clock.Clock {
 		return clock.Real()
 	}
 	return d.clock
+}
+
+// publishAckOr is the publish of an ordinary topic: publishAck when a test set one, and the bus
+// client's PublishAckWithin otherwise.
+func (d *listenerDeps) publishAckOr() storedPublish {
+	if d.publishAck == nil {
+		return d.client.PublishAckWithin
+	}
+	return d.publishAck
+}
+
+// storedReadersOr is the reader of a role send's stored forward: storedReaders when a test set
+// one, and the bus client otherwise.
+func (d *listenerDeps) storedReadersOr() storedReader {
+	if d.storedReaders == nil {
+		return d.client
+	}
+	return d.storedReaders
+}
+
+// confirmReadersOr is the reader of a role send's leader-read confirmations: confirmReaders when
+// a test set one, and the session registry otherwise.
+func (d *listenerDeps) confirmReadersOr() edgeSessionReader {
+	if d.confirmReaders == nil {
+		return d.sessions
+	}
+	return d.confirmReaders
+}
+
+// claimReadersOr is the store a role send's resolution reads the role's claim from: claimReaders
+// when a test set one, and the interest registry otherwise.
+func (d *listenerDeps) claimReadersOr() roles.ClaimStore {
+	if d.claimReaders == nil {
+		return d.registry
+	}
+	return d.claimReaders
 }
 
 // kvCache is what the listener asks of each KV-backed cache it keeps.
