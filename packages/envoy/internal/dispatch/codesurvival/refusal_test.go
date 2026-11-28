@@ -257,13 +257,13 @@ func TestAFilesListOfGitHubsLimitBlocksTheDaysWhoseThirtyDaysHoldIt(t *testing.T
 }
 
 // A files[] whose files add and delete fewer lines than the commit's stats count blocks the days
-// whose 30 days hold the commit (R9), though every patch it lists is there: the listing holds
-// only part of the commit, and no answer names how many files it left out. Day 3's commit of 12
-// files and 24 lines, which merged no pull request, refuses on the diff route, and its files[]
-// lists its first 10 files, 20 lines, while its stats count all 24. Days 0 to 3 are blocked by it,
-// each naming the commit, no file withheld, files left unlisted in a number no answer names, and
-// the lines it holds of the commit's; every window that holds one reads "no data", never 0; days 4
-// to 27 read what a run whose diff route answered reads.
+// whose 30 days hold the commit (R9), though every patch it lists is there: the listing may not
+// hold the whole commit, and no answer names how many files, if any, it left out. Day 3's commit
+// of 12 files and 24 lines, which merged no pull request, refuses on the diff route, and its
+// files[] lists its first 10 files, 20 lines, while its stats count all 24. Days 0 to 3 are
+// blocked by it, each naming the commit, no file withheld, that its listing may not hold the whole
+// commit, and the lines it holds of the commit's; every window that holds one reads "no data",
+// never 0; days 4 to 27 read what a run whose diff route answered reads.
 func TestAFilesListShortOfTheCommitsStatsBlocksTheDaysWhoseThirtyDaysHoldIt(t *testing.T) {
 	t.Parallel()
 	set := refusalBranch(t)

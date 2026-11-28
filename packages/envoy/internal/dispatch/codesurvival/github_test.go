@@ -601,8 +601,9 @@ func serveFiles(t *testing.T, fake *fakeGitHub, sha string, diff func(w http.Res
 // MiB is read once through the commit's files[], every page of it, in the replay's form with the
 // files GitHub withheld counted (survival.FilesPatch), and its reason names them. The refused
 // route is not asked again. The two pages hold only part of the captured page's commit of 414
-// files, 41,674 of the 50,488 lines its stats count, so the patch is also marked as leaving out
-// files whose number no answer names, and its reason names the lines it holds of the commit's.
+// files, 41,674 of the 50,488 lines its stats count, so the patch is also marked Unlisted, a
+// listing that may not hold the whole commit, and its reason names the lines it holds of the
+// commit's.
 func TestARefusalOrAnOversizeAnswerReadsFilesOnce(t *testing.T) {
 	_, _, entries := filesPages(t)
 	files, withheld := survival.FilesPatch(entries)

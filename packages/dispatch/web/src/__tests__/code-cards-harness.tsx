@@ -362,8 +362,9 @@ function absentRow(
 const BLOCKED_SHA = "1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d";
 const BLOCKED_HREF = `https://github.com/acme/widgets/commit/${BLOCKED_SHA}`;
 
-/** The absent row of the blocking commit: GitHub listed `files` of its files with no patch, and,
- *  where `unlisted`, its files[] listing may not hold the whole commit (`reason` says why). */
+/** The absent row of the blocking commit: GitHub listed `files` of its files with changes and no
+ *  whole patch, and, where `unlisted`, its files[] listing may not hold the whole commit (`reason`
+ *  says why). */
 function blockedRow(files: number, unlisted: boolean, reason: string): EvalItemRow {
   return absentRow(
     `blocked@acme/widgets@${BLOCKED_SHA}`,
@@ -934,7 +935,7 @@ export function codeCardRows(card: CodeCardCase): [string, () => Promise<void>][
       }),
     ],
     [
-      '19 no data | the blocking commit\'s listing reached GitHub\'s 3,000 files and listed none with no patch | "No data" with the commit and "GitHub\'s file list may not hold the whole commit", and no count',
+      '19 no data | the blocking commit\'s listing reached GitHub\'s 3,000 files and listed none with no whole patch | "No data" with the commit and "GitHub\'s file list may not hold the whole commit", and no count',
       row(async (context) => {
         const { socket } = await painted(
           context,
@@ -957,7 +958,7 @@ export function codeCardRows(card: CodeCardCase): [string, () => Promise<void>][
             "No data: GitHub did not give the whole patch of commit 1a2b3c4 (GitHub's file list may not hold the whole commit)",
           ])
         );
-        // A listing cut at GitHub's 3,000 files can leave out thousands: no count is the run's.
+        // A listing of GitHub's 3,000 files may not hold the whole commit: no count is the run's.
         expect(cardOf(card).textContent ?? "").not.toMatch(/\(\d+ files?\)/);
         expect(within(cardOf(card)).getByRole("link", { name: "1a2b3c4" })).toHaveAttribute(
           "href",
@@ -991,7 +992,7 @@ export function codeCardRows(card: CodeCardCase): [string, () => Promise<void>][
             "No data: GitHub did not give the whole patch of commit 1a2b3c4 (at least 3 files)",
           ])
         );
-        // The 3 files are those GitHub listed with no patch, not all the commit withheld.
+        // The 3 are files listed with no whole patch, and the list may not hold the whole commit.
         expect(cardOf(card).textContent ?? "").not.toMatch(/\(\d+ files?\)/);
         expectNoNumber(card);
       }),

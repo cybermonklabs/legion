@@ -1065,15 +1065,15 @@ func TestAnOwnRowOfAProjectWithNoDefaultRepositoryNamesItsIssuesRepository(t *te
 	}
 }
 
-// TestABlockedCommitWhoseListingLeftFilesOutStatesNoCountItDoesNotKnow (R9): a files[] that lists
-// GitHub's limit of 3,000 files, every listed patch there, withholds no file it lists and may not
-// hold the whole commit, and the absent row of the commit it blocks days by states the count it
+// TestABlockedCommitWhoseListingReachedGitHubsLimitStatesNoCountItDoesNotKnow (R9): a files[] that
+// lists GitHub's limit of 3,000 files, every listed patch there, withholds no file it lists and may
+// not hold the whole commit, and the absent row of the commit it blocks days by states the count it
 // knows and that the listing may not hold the whole commit, never a count of files it does not
 // know. In newCodeStrayRig's seed, day 1's commit adds 3,000 files and the double refuses its patch
 // with a 406 and serves all 3,000 on files[]. Over days 0 to 8, HOME and LONE answer in both code
 // evals that commit's row with files 0 and unlisted true, and GitHub's limit as its reason, beside
 // the marked day.
-func TestABlockedCommitWhoseListingLeftFilesOutStatesNoCountItDoesNotKnow(t *testing.T) {
+func TestABlockedCommitWhoseListingReachedGitHubsLimitStatesNoCountItDoesNotKnow(t *testing.T) {
 	t.Parallel()
 	r := newCodeStrayRig(t, codesurvivaltest.FilesLimit, codesurvivaltest.Refusal{Status: 406, Body: "Sorry, the diff exceeded the maximum number of files"})
 	day := func(n int) string { return codeItemsDay(n).Format(time.DateOnly) }

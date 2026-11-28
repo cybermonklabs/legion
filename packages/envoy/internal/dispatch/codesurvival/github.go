@@ -834,9 +834,9 @@ func (l *filesListing) reason() string {
 // filesPatch reads the files[] of commit sha, every page of it
 // (`GET /repos/{owner}/{repo}/commits/{sha}?per_page=100&page=n`, following each page's Link
 // header), into the replay's form, a page at a time (filesListing), so no page's patch text is
-// held past its own. The patch withholds what the listing withheld and says where it left files
-// out (filesListing.patch), and the read's Reason names it (filesListing.reason), for Patch to put
-// the refusal before.
+// held past its own. The patch withholds what the listing withheld and marks it Unlisted where
+// the listing may not hold the whole commit (filesListing.patch), and the read's Reason names it
+// (filesListing.reason), for Patch to put the refusal before.
 func (g *GitHub) filesPatch(ctx context.Context, r Repository, sha string) (PatchRead, error) {
 	files, read := []survival.FileDiff{}, 0
 	var listing filesListing

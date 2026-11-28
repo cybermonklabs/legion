@@ -288,7 +288,7 @@ func TestTheSelectedDaysAreReplacedWholeOrNotAtAll(t *testing.T) {
 			constraint: "code_pairs_lines_check",
 		},
 		// The days are written after every change and pair, so this one fails on the last statement.
-		"the last day is blocked by a commit with no file": {
+		"the last day is blocked with no file withheld and blocked_unlisted false": {
 			days: []time.Time{dayN(0), dayN(1)},
 			build: func(out *survival.MeasureOutput) {
 				out.Days = []survival.DayResult{measured(0), {Day: dayN(1), State: survival.DayBlocked, BlockedSHA: shaOf(25)}}
@@ -759,13 +759,13 @@ func TestTheResultsTablesRefuseARowThatBreaksTheirRules(t *testing.T) {
 		{"a measured day that names a blocking commit", "", fmt.Sprintf(day, "measured_at, tried_at, blocked_sha", `'measured', now(), now(), repeat('a', 40)`), "23514", "code_days_measured_columns"},
 		{"a marked day with no mark", "", fmt.Sprintf(day, "measured_at, tried_at", `'marked', now(), now()`), "23514", "code_days_marked_columns"},
 		{"a blocked day with no file count", "", fmt.Sprintf(day, "blocked_sha, tried_at", `'blocked', repeat('a', 40), now()`), "23514", "code_days_blocked_columns"},
-		{"a blocked day with no file withheld and none unlisted", "", fmt.Sprintf(day, "blocked_sha, blocked_files, tried_at", `'blocked', repeat('a', 40), 0, now()`), "23514", "code_days_blocked_columns"},
+		{"a blocked day with no file withheld and blocked_unlisted false", "", fmt.Sprintf(day, "blocked_sha, blocked_files, tried_at", `'blocked', repeat('a', 40), 0, now()`), "23514", "code_days_blocked_columns"},
 		{"a blocked day with a negative count of files", "", fmt.Sprintf(day, "blocked_sha, blocked_files, blocked_unlisted, tried_at", `'blocked', repeat('a', 40), -1, true, now()`), "23514", "code_days_blocked_files_check"},
 		{"a blocked day with a measured time", "", fmt.Sprintf(day, "blocked_sha, blocked_files, tried_at, measured_at", `'blocked', repeat('a', 40), 2, now(), now()`), "23514", "code_days_blocked_columns"},
 		{"a blocked day with no commit", "", fmt.Sprintf(day, "blocked_files, tried_at", `'blocked', 2, now()`), "23514", "code_days_blocked_columns"},
-		{"a replayed day that holds files unlisted", "", fmt.Sprintf(day, "blocked_unlisted", `'replayed', true`), "23514", "code_days_replayed_holds_a_fingerprint_only"},
-		{"a measured day that holds files unlisted", "", fmt.Sprintf(day, "measured_at, tried_at, blocked_unlisted", `'measured', now(), now(), true`), "23514", "code_days_measured_columns"},
-		{"a marked day that holds files unlisted", "", fmt.Sprintf(day, "measured_at, tried_at, marked_at, blocked_unlisted", `'marked', now(), now(), now(), true`), "23514", "code_days_marked_columns"},
+		{"a replayed day that holds blocked_unlisted", "", fmt.Sprintf(day, "blocked_unlisted", `'replayed', true`), "23514", "code_days_replayed_holds_a_fingerprint_only"},
+		{"a measured day that holds blocked_unlisted", "", fmt.Sprintf(day, "measured_at, tried_at, blocked_unlisted", `'measured', now(), now(), true`), "23514", "code_days_measured_columns"},
+		{"a marked day that holds blocked_unlisted", "", fmt.Sprintf(day, "measured_at, tried_at, marked_at, blocked_unlisted", `'marked', now(), now(), now(), true`), "23514", "code_days_marked_columns"},
 		{"a project digest of 16 bytes", project, `insert into code_projects (project_key, groups_digest, built_at) values ('ALPHA', decode(repeat('ab', 16), 'hex'), now())`, "23514", "code_projects_groups_digest_check"},
 		{"a project digest with no time", project, `insert into code_projects (project_key, groups_digest) values ('ALPHA', decode(repeat('ab', 32), 'hex'))`, "23514", "code_projects_digest_and_time_together"},
 		{"a row of no project", "", `insert into code_projects (project_key) values ('NOSUCH')`, "23503", "code_projects_project_key_fkey"},
