@@ -379,19 +379,12 @@ func handed(listener net.Listener) func(network, address string) (net.Listener, 
 	return func(string, string) (net.Listener, error) { return listener, nil }
 }
 
-// bootBudget is a budget of bootTimeout for the boot's next steps, on ctx's values but not its
-// cancellation: the steps between the store's open and the daemon's readiness that wait on no
-// other service, except openWorkflow's, end on this bound rather than on the signal, so a signal
-// that arrives once the store is open still leaves a daemon without the workflow a recorded,
-// stamped boot (Run), and the steps after readiness end on the signal through starting, which run
-// derives from it. openWorkflow runs on ctx, outside this budget, and a daemon with the workflow
-// records its boot there (workflowRuntime.recordBoot, store.Store.RecordWorkflowBoot): a signal
-// during that record rolls it back, and run returns with no boot row.
-// The store's open itself runs on ctx and outside any budget (storeOpenRetry). It carries the
-// boot's hold mark (store.WithTransactionTracking), since the boot's steps run one after another
-// on it: a step that asks the pool for a connection while one of its own transactions holds one
-// is refused at that call (store.ErrNestedAcquire) rather than waiting out a boot that can no
-// longer finish.
+// bootBudget is a budget of bootTimeout for a step of the boot, on ctx's values but not its
+// cancellation: a step run on it ends at that bound and not on the signal. It carries the boot's
+// hold mark (store.WithTransactionTracking), since the boot's steps run one after another on it: a
+// step that asks the pool for a connection while one of its own transactions holds one is refused
+// at that call (store.ErrNestedAcquire) rather than waiting out a boot that can no longer finish.
+// Which context each step of the boot runs on, this budget or ctx, is said where run calls it.
 func bootBudget(ctx context.Context) (context.Context, context.CancelFunc) {
 	return context.WithTimeout(store.WithTransactionTracking(context.WithoutCancel(ctx)), bootTimeout)
 }
@@ -755,7 +748,8 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		// supervision opened and the worker image passed its probe, so the runtime answers which
 		// issues' pods it holds, and before the consumers open, so no fact and no launch reads a
 		// record while the pass writes it. Each write is bounded by its own budget, and nothing the
-		// pass meets stops the boot. dispatch://INFRA-3532's own change removes it.
+		// pass meets stops the boot. It runs on ctx: a stop ends the pass, and the boot stops at its
+		// next step. dispatch://INFRA-3532's own change removes it.
 		workflow.renameAtBoot(store.WithTransactionTracking(ctx), s.runtime)
 		// The durable consumers exist before the listing is read: a consumer created now delivers
 		// only what is published after it, so everything earlier is the listing's, and what the
