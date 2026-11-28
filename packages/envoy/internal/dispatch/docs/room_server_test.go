@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -151,12 +150,13 @@ func TestACancelledEvictionLeavesTheFailedRoomForItsOwnEviction(t *testing.T) {
 	// wall clock inside ygo (provider/websocket's idle sweep), so no clock of the test's reaches it.
 	server.RoomIdleTimeout = stagedAhead
 	service := &Service{srv: newRoomServer(server)}
-	// attempts counts the closes of the room the service tries (roomServer.closeHeld runs
+	// tried closes at the first close of the room the service tries (roomServer.closeHeld runs
 	// beforeClose ahead of each attempt, a refused one included).
-	var attempts atomic.Int32
+	tried := make(chan struct{})
+	var triedOnce sync.Once
 	service.srv.beforeClose = func(room string) {
 		if room == "room" {
-			attempts.Add(1)
+			triedOnce.Do(func() { close(tried) })
 		}
 	}
 	entered, release, applied := make(chan struct{}), make(chan struct{}), make(chan struct{})
@@ -204,10 +204,7 @@ func TestACancelledEvictionLeavesTheFailedRoomForItsOwnEviction(t *testing.T) {
 	defer cancel()
 	eviction := make(chan error, 1)
 	go func() { eviction <- service.Evict(ctx, "room") }()
-	testwait.Until(t, "the eviction to try the close of the room the Apply is inside", func() (string, bool) {
-		tried := attempts.Load()
-		return fmt.Sprintf("%d close attempts", tried), tried >= 1
-	})
+	testwait.Receive(t, "the eviction to try the close of the room the Apply is inside", tried)
 	evictClock.Advance(10 * time.Millisecond)
 	if err := testwait.Receive(t, "the eviction to return once its deadline passed", eviction); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("cancelled eviction = %v, want %v", err, context.DeadlineExceeded)

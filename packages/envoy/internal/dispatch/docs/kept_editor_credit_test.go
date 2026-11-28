@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -110,18 +111,19 @@ func sweepAfterAClosedEdit(t *testing.T, requestBeforeClose bool) keptEditorSwee
 
 // settleOwed runs the resumption over what f's document owes and waits until it owes nothing,
 // what naming that settlement, and answers the id of the newest event before the resumption ran.
-// The resumption arms the settlement at the service's settle window, and SettleNow arms it again
-// to run at once, through the same timer. Every write before and after it leaves its settlement to
-// the next call, since the settle window is a day (stagedAhead) and only the test asks for a
-// settlement.
+// The settlement runs only from the resumption's arm, at a settle window of 20 milliseconds the
+// test passes, since every write before and after it arms its settlement at a day (stagedAhead),
+// which the test never reaches: a resumption that skipped the document leaves it owed, and the
+// wait fails naming what.
 func (f keptEditorSweep) settleOwed(t *testing.T, what string) int64 {
 	t.Helper()
 	lastEvent := latestEventID(t, f.service.store)
+	f.service.settle = 20 * time.Millisecond
 	if err := f.service.resumeOwedSettlements(context.Background(), 0); err != nil {
 		t.Fatalf("resume %s: %v", what, err)
 	}
-	f.service.SettleNow(f.artifactID)
 	waitForNoPendingSettlement(t, f.service, f.artifactID, what)
+	f.service.settle = stagedAhead
 	return lastEvent
 }
 

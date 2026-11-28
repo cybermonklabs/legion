@@ -810,6 +810,7 @@ func requireTheAnnouncementListsTheArmsKinds(t *testing.T, database *store.Store
 	}
 	defer func() { _ = registration.Deregister(context.Background()) }()
 	running, stop := context.WithCancel(ctx)
+	defer stop()
 	stopped := make(chan struct{})
 	go func() {
 		defer close(stopped)

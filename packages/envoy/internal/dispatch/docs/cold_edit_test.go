@@ -5,11 +5,11 @@ import (
 	"fmt"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/reearth/ygo/persistence"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
-	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -33,21 +33,12 @@ func TestAColdWriteLoadsNoRoom(t *testing.T) {
 			service, artifactID := newTestService(t)
 			service.settle = stagedAhead
 			seedServiceText(t, service, artifactID, "Alpha paragraph.\n\nBravo paragraph.\n")
-			closeRoom := func() {
-				if service.srv.GetDoc(artifactID) == nil {
-					return
-				}
-				if err := closeRoomJoined(t, service, artifactID, true); err != nil {
-					t.Fatalf("close the document's room: %v", err)
-				}
-				waitForNoLiveDocument(t, service, artifactID)
-			}
-			closeRoom()
+			closeDocumentRoom(t, service, artifactID)
 			ops := []model.EditOp{{Op: "replace", Find: "Bravo", With: "Charlie"}}
 			var precondition *model.EditPrecondition
 			if conditional {
 				token := documentToken(t, service, artifactID)
-				closeRoom()
+				closeDocumentRoom(t, service, artifactID)
 				precondition = &model.EditPrecondition{Document: token}
 			}
 			var write *liveWrite
@@ -93,12 +84,11 @@ func TestAColdWriteLoadsNoRoom(t *testing.T) {
 // settled before the next, loads the document once. Only the room a late departure's settlement
 // loads is retired as that settlement ends (retireSettlementRoom). The test's rooms are held
 // resident (holdRoomsResident), so its result does not depend on how long the machine takes to
-// settle. Each write's settlement runs when the test asks (SettleNow), not after a settle window:
-// the service's window is a day (stagedAhead), so no settlement runs that the test did not ask for.
+// settle.
 func TestColdWritesSettledOneAfterAnotherLoadTheDocumentOnce(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = stagedAhead
+	service.settle = 20 * time.Millisecond
 	holdRoomsResident(t, service)
 	var loads atomic.Int32
 	service.bootstrapping = func(room string, _ []byte) {
@@ -114,7 +104,6 @@ func TestColdWritesSettledOneAfterAnotherLoadTheDocumentOnce(t *testing.T) {
 		if _, err := joinedReplaceText(service, artifactID, fmt.Sprintf("Write %d of an agent, with no browser open.\n", i), model.Actor{Kind: "user", ID: "alice"}); err != nil {
 			t.Fatalf("write %d: %v", i, err)
 		}
-		service.SettleNow(artifactID)
 		testwait.Until(t, fmt.Sprintf("write %d to settle and its settlement to end", i), func() (string, bool) {
 			owed, err := settlementPending(context.Background(), service.store.Pool, artifactID)
 			underway := settlementUnderway(service, artifactID)
@@ -168,14 +157,9 @@ func TestABrowserOpeningADocumentMidColdWriteKeepsBothEdits(t *testing.T) {
 			database := storetest.Open(t)
 			artifactID := createDocument(t, database, "# First")
 			store := &insideFirstLoadStore{VersionedStore: NewPgVersioned(database), room: artifactID}
-			service := New(Deps{
-				Store:       database,
-				Persistence: store,
-				Events:      events.NewBroker(),
-				Identity:    headerIdentity(database),
-				Origins:     testOrigins,
-				Settle:      stagedAhead,
-			})
+			deps := testServiceDeps(database)
+			deps.Persistence, deps.Settle = store, stagedAhead
+			service := New(deps)
 			testcleanup.Add(t, func() {
 				if err := docstest.Shutdown(t, context.Background(), service); err != nil {
 					t.Errorf("shutdown document service: %v", err)

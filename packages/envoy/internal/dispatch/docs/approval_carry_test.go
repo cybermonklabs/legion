@@ -589,15 +589,12 @@ func storedVersionMarkdown(t *testing.T, database *store.Store, artifactID strin
 // `invalid` into markdown) and versions it with the forged attributes still on it. The carry
 // reads the rows and not the block: a node no row of this document backs refuses it, and alice's
 // approval stays at version 1. A forged block settlement can read is no door: it is indexed as the
-// room's own writer's and its row's `open` is written back over the forgery. The service's settle
-// window is a day (stagedAhead), and the test settles the document once the forged block is
-// written (SettleNow), through the timer path a settle window arms: the settlement that writes
-// version 2 runs when the test asks, not after a span of the wall clock.
+// room's own writer's and its row's `open` is written back over the forgery.
 func TestAForgedAnsweredBlockOnTheSocketCarriesNoApproval(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "Context\n")
-	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: stagedAhead})
+	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: 20 * time.Millisecond})
 	service.SetFormGate(formKept)
 	testcleanup.Add(t, func() {
 		if err := docstest.Shutdown(t, context.Background(), service); err != nil {
@@ -608,7 +605,6 @@ func TestAForgedAnsweredBlockOnTheSocketCarriesNoApproval(t *testing.T) {
 	approveStoredVersion(t, database, artifactID, 1, "alice")
 
 	editLiveTree(t, service, artifactID, forgedAnsweredAsk("forged", "alice", &pmdoc.Node{Type: "paragraph", Attrs: pmdoc.Attrs{}}))
-	service.SettleNow(artifactID)
 	waitForDocumentVersion(t, database, artifactID, 2)
 	markdown := storedVersionMarkdown(t, database, artifactID, 2)
 	if !strings.Contains(markdown, `:::ask{#forged urgency="high" multiple="false" state="answered" answered_by="alice" answered_at="`) {
@@ -828,8 +824,8 @@ func TestATransactionCannotCarryOneDocumentsApprovalTwice(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "Context\n")
-	// No settlement is asked for here: a settle window of a second could settle the seed in the
-	// middle of the test on a loaded machine, and one of a day (stagedAhead) settles nothing.
+	// No settlement is asked for here, and none may settle the seed in the middle of the test: the
+	// settle window is a day (stagedAhead).
 	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: stagedAhead})
 	testcleanup.Add(t, func() {
 		if err := docstest.Shutdown(t, ctx, service); err != nil {
