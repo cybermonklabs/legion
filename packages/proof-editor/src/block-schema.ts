@@ -182,20 +182,28 @@ function parseAttribute(typeName: string, name: string, attribute: BlockAttribut
   }
 }
 
+type TypedAttributeValue = string | boolean | readonly string[] | null | undefined;
+
 /**
- * A block that names no value for an attribute holds its default, unless an editor of schema
- * version `version` may not create the attribute yet: that one is left out, so the editor never
- * writes it.
+ * y-prosemirror omits null attributes from new Yjs elements, but writes undefined ones.
+ * Omit a staged attribute until it is creatable, and keep omitting it afterward if it
+ * has no default. An older reader that does not know the attribute rejects even an unset key.
  */
-function schemaAttrs(type: BlockTypeSchema, version: number): Record<string, { default?: string | boolean | readonly string[] }> {
-  return Object.fromEntries(Object.entries(type.attributes).map(([name, attribute]) => [name, { default: creatable(version, attribute) ? attribute.default : undefined }]));
+function defaultAttributeValue(attribute: BlockAttributeSchema, version: number): TypedAttributeValue {
+  if (!creatable(version, attribute)) return null;
+  if (attribute.default === undefined && (attribute.creatable_since ?? 1) > (attribute.since ?? 1)) return null;
+  return attribute.default;
 }
 
-function directiveAttrs(type: BlockTypeSchema, attrs: Record<string, string> | undefined, version: number): Record<string, string | boolean | readonly string[] | undefined> {
-  const parsed: Record<string, string | boolean | readonly string[] | undefined> = {};
+function schemaAttrs(type: BlockTypeSchema, version: number): Record<string, { default: TypedAttributeValue }> {
+  return Object.fromEntries(Object.entries(type.attributes).map(([name, attribute]) => [name, { default: defaultAttributeValue(attribute, version) }]));
+}
+
+function directiveAttrs(type: BlockTypeSchema, attrs: Record<string, string> | undefined, version: number): Record<string, TypedAttributeValue> {
+  const parsed: Record<string, TypedAttributeValue> = {};
   for (const [name, attribute] of Object.entries(type.attributes)) {
     const value = attrs?.[name];
-    parsed[name] = value === undefined ? (creatable(version, attribute) ? attribute.default : undefined) : parseAttribute(type.name, name, attribute, value);
+    parsed[name] = value === undefined ? defaultAttributeValue(attribute, version) : parseAttribute(type.name, name, attribute, value);
   }
   for (const name of Object.keys(attrs ?? {})) {
     if (name !== 'id' && name !== 'className' && !(name in type.attributes)) {
@@ -223,7 +231,7 @@ function markdownAttrs(type: BlockTypeSchema, node: ProseMirrorNode): Record<str
   attributes.id = blockId;
   for (const [name, definition] of Object.entries(type.attributes)) {
     const value = node.attrs[name];
-    if (value === undefined) continue;
+    if (value === undefined || value === null) continue;
     attributes[name] = attributeText(definition, value);
   }
   return attributes;

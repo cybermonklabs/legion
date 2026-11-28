@@ -98,7 +98,20 @@ func (t Task) NamesSteps() bool { return len(t.Steps) > 0 }
 // Sinks is the ids of the tasks of tasks that no task needs, in id order: the tasks whose work
 // ends the plan, where it merges. A need is a task id (FromBlocks).
 func Sinks(tasks []Task) []string {
-	return sinksOf(tasks, firstNeeders(tasks))
+	needed := map[string]bool{}
+	for _, task := range tasks {
+		for _, id := range task.Needs {
+			needed[id] = true
+		}
+	}
+	var sinks []string
+	for _, task := range tasks {
+		if !needed[task.ID] {
+			sinks = append(sinks, task.ID)
+		}
+	}
+	slices.Sort(sinks)
+	return sinks
 }
 
 // firstNeeders maps each needed task's id to the first task in plan order that needs it.
@@ -112,17 +125,6 @@ func firstNeeders(tasks []Task) map[string]string {
 		}
 	}
 	return needed
-}
-
-func sinksOf(tasks []Task, needed map[string]string) []string {
-	var sinks []string
-	for _, task := range tasks {
-		if _, needs := needed[task.ID]; !needs {
-			sinks = append(sinks, task.ID)
-		}
-	}
-	slices.Sort(sinks)
-	return sinks
 }
 
 // RoleDef is a role a step can name: its name, its type, and the phase of today's line it runs as

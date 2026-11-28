@@ -7,7 +7,7 @@ paths: [packages/envoy/internal/dispatch/pmdoc]
 Parse, render and search over the Proof document tree: the typed-block schema (`schema/blocks.json`), block-id minting and repair, and the fixtures generated from the fork's headless engine (`gen`). It imports three other packages of the server: `model`, `text` and the small byte-bounded cache `bytelru`.
 
 A `plan_task` names `parent`, which version 7 reads and version 8 creates, and `merges`, an enum of `"true"` and `"false"` that version 11 reads and version 12 creates.
-A build creates an element only from the version after the one that first reads it, so a release that creates `merges` follows a deployed release that reads it.
+This stages `merges` so a release that creates it follows a deployed release that reads it (see “Stored documents” in `packages/envoy/cmd/dispatch/README.md`).
 
 The display trees a read shows beside stored text (`DisplayJSON`) are kept in one cache per process (`displayCache`, a `bytelru`), bounded at `DisplayCacheBytes`, 64 MiB. Each tree is charged what it holds: its array, its key and its entry (`displayCacheEntrySize`).
 

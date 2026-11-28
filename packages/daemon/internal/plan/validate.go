@@ -467,8 +467,7 @@ func Supported(p Plan) []Refusal {
 			return fmt.Sprintf("the plan has %d tasks (%s), and this release runs one task for each issue.", len(p.Tasks), listed(ids))
 		})
 	}
-	needed := firstNeeders(p.Tasks)
-	if sinks := sinksOf(p.Tasks, needed); len(sinks) > 1 {
+	if sinks := Sinks(p.Tasks); len(sinks) > 1 {
 		found.yet(manySinks, "", func() string {
 			return fmt.Sprintf("the plan has %d tasks that no task needs (%s), and the work of each would merge by itself.", len(sinks), listed(sinks))
 		})
@@ -476,6 +475,7 @@ func Supported(p Plan) []Refusal {
 	for _, role := range p.RoleBlocks {
 		found.yet(roleBlock, "", func() string { return "the plan defines the role " + quoted(role) + "." })
 	}
+	needed := firstNeeders(p.Tasks)
 	for _, task := range p.Tasks {
 		taskReasons(task, needed[task.ID], &found)
 	}

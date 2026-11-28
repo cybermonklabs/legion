@@ -182,9 +182,7 @@ func TestFromBlocksReadsTaskAndRoleBlocks(t *testing.T) {
 	}
 }
 
-// A task block's `merges` is read as taskOf reads it, by its presence, and only the word false says
-// the task does not merge: "true" and a bare attribute merge, "false" does not, and a block that
-// leaves `merges` out does not.
+// A task block's `merges` is true unless the block leaves the attribute out or writes `false`.
 func TestTheBlockReadsMergesByItsValue(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
