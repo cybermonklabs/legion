@@ -14,11 +14,11 @@ import (
 //
 // Control: Sendable without its claim's age, and the row with the old claim reads sendable, named.
 //
-// A verdict that needs the claim inside its window gives Sendable openClaimWindow, so the claim is
-// still younger than it when Sendable reads, however long a loaded machine takes after the claim,
-// and only the claim's generation can refuse the last one. The verdict that needs it past its
-// window ages tried_at 26 s back on the database's clock against a pass's 25 s window, which more
-// time only ages further.
+// On the database's clock (judgeAt nil, as every deployment runs), the claim just made is inside
+// openClaimWindow however long a loaded machine takes after it, and once aged 26 s back it is past a
+// pass's 25 s window, which more time only ages further. At the instants the row names (judgeAt),
+// from that aged claim, it is sendable 1 s before the 25 s window has passed and not 1 s after; and
+// 1 s before, only the claim's generation can refuse the last one.
 func TestAClaimedMachineLoginRevocationIsSendableWithinItsWindow(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -51,11 +51,20 @@ func TestAClaimedMachineLoginRevocationIsSendableWithinItsWindow(t *testing.T) {
 		t.Errorf("Sendable with the claim 26 s old and a 25 s window = %t, %v; want not sendable", sendable, err)
 	}
 
-	if _, err := database.Pool.Exec(ctx, `update machine_login_revocations set tried_at = clock_timestamp() where email = $1`, email); err != nil {
-		t.Fatal(err)
+	aged := claimed[0].ClaimedAt.Add(-26 * time.Second)
+	inside, past := aged.Add(24*time.Second), aged.Add(26*time.Second)
+	revocations.judgeAt = &inside
+	if sendable, err := revocations.Sendable(ctx, claimed[0], 25*time.Second); err != nil || !sendable {
+		t.Fatalf("Sendable at the instant the claim is 24 s old, with a 25 s window = %t, %v; want sendable", sendable, err)
 	}
+	revocations.judgeAt = &past
+	if sendable, err := revocations.Sendable(ctx, claimed[0], 25*time.Second); err != nil || sendable {
+		t.Errorf("Sendable at the instant the claim is 26 s old, with a 25 s window = %t, %v; want not sendable", sendable, err)
+	}
+
+	revocations.judgeAt = &inside
 	record(email)
-	if sendable, err := revocations.Sendable(ctx, claimed[0], openClaimWindow); err != nil || sendable {
+	if sendable, err := revocations.Sendable(ctx, claimed[0], 25*time.Second); err != nil || sendable {
 		t.Errorf("Sendable under the claim's generation after a removal recorded it again = %t, %v; want not sendable", sendable, err)
 	}
 }
