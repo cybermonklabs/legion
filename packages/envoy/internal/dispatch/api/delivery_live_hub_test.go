@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
@@ -2408,6 +2409,119 @@ func TestAPresetViewSendsItsOldestPullRequestLeavingWithoutAReadingTheDatabase(t
 	requireLandsOnGET(t, rig.handler, deliveryLiveTimeline, held, delta, "")
 }
 
+// TestRowsStampedPastAPresetTimelinesReadJoinItAsTheClockPassesThem (dispatch://INFRA-2918): the
+// timeline and measures views of the 28-day preset read [now-28d, now) on the hub's clock, so a
+// deploy run started three seconds past that now and a pull request merged five seconds past it,
+// both written before the read and so marking nothing after its position, are in neither answer
+// (the run is read, as an apply run created after the window's start, and listed and counted by no
+// view while it started past the end). Each read finds the earliest of them past its window's end,
+// and the view expires just past it: as the clock passes the run's start and then the merge, with no
+// further change, each view is read again and sends a delta, which lands on the GET route's body of
+// the window then, and the timeline's adds that row. Red where a preset view expires only as a row
+// leaves its window and at the next UTC midnight.
+func TestRowsStampedPastAPresetTimelinesReadJoinItAsTheClockPassesThem(t *testing.T) {
+	t.Parallel()
+	clock := newStillHubClock()
+	rig := newClockedHubRig(t, clock)
+	seedHubSettings(t, rig.database)
+	now := clock.Now()
+	started, merged := now.Add(3*time.Second), now.Add(5*time.Second)
+	upsertDeploy(t, rig.database, 691, started, started.Add(time.Minute))
+	upsertPR(t, rig.database, hubPR(691, merged))
+
+	views := map[string]DeliveryLiveView{"t": presetView(deliveryLiveTimeline, 28, ""), "m": presetView(deliveryLiveMeasures, 28, "")}
+	kinds := map[string]string{"t": deliveryLiveTimeline, "m": deliveryLiveMeasures}
+	keys := map[string]string{}
+	conn := newFakeLiveConn()
+	for _, sub := range []string{"t", "m"} {
+		spec, refusal := parseDeliveryLiveView(views[sub])
+		if refusal != nil {
+			t.Fatalf("read the view of %s: %+v", sub, refusal)
+		}
+		keys[sub] = spec.key
+		rig.hub.Subscribe(conn, subscribeFrame(sub, views[sub]))
+	}
+	held := map[string]json.RawMessage{}
+	for sub, snapshot := range conn.firstSnapshots(t, "t", "m") {
+		held[sub] = snapshot.Body
+	}
+	var timeline struct {
+		PRs  []delivery.DeliveryPRView  `json:"prs"`
+		Runs []delivery.DeliveryRunView `json:"runs"`
+	}
+	if err := json.Unmarshal(held["t"], &timeline); err != nil {
+		t.Fatalf("decode the timeline's snapshot: %v", err)
+	}
+	if len(timeline.PRs) != 0 || len(timeline.Runs) != 0 {
+		t.Fatalf("the timeline's snapshot holds %d pull requests and %d runs, want none: each was stamped past the end of the window it read", len(timeline.PRs), len(timeline.Runs))
+	}
+	// deltas reads the frames conn is sent until it holds one delta of each sub, past the freshness
+	// frames, and applies each to the body of its sub, which must then be the GET route's.
+	deltas := func(what string) map[string]DeliveryLiveDelta {
+		t.Helper()
+		got := map[string]DeliveryLiveDelta{}
+		for len(got) < len(views) {
+			switch frame := conn.next(t, what).(type) {
+			case DeliveryLiveFreshness:
+			case DeliveryLiveDelta:
+				if _, twice := got[frame.Sub]; twice {
+					t.Fatalf("%s: a second delta of %s", what, frame.Sub)
+				}
+				got[frame.Sub] = frame
+				held[frame.Sub] = requireLandsOnGET(t, rig.handler, kinds[frame.Sub], held[frame.Sub], frame, "")
+			default:
+				raw, _ := json.Marshal(frame)
+				t.Fatalf("%s: frame = %s, want a delta", what, raw)
+			}
+		}
+		return got
+	}
+	expiries := func(want time.Time, what string) {
+		t.Helper()
+		rig.hub.mu.Lock()
+		defer rig.hub.mu.Unlock()
+		for sub, key := range keys {
+			if got := rig.hub.generation.views[key].expiry; !got.Equal(want) {
+				t.Fatalf("the view of %s expires at %s, want %s, just past %s", sub, got.Format(time.RFC3339Nano), want.Format(time.RFC3339Nano), what)
+			}
+		}
+	}
+	rig.settle(t)
+	// A delivery change the snapshots did not hold may have marked the views, and on this clock,
+	// standing still, their recomputes are due only once the clock moves: moving it by less than the
+	// three seconds to the run's start runs them first, and their deltas, if any, are applied here.
+	clock.Advance(2 * viewQuiet)
+	rig.settle(t)
+	for drained := false; !drained; {
+		select {
+		case sent := <-conn.frames:
+			switch frame := sent.frame.(type) {
+			case DeliveryLiveFreshness:
+			case DeliveryLiveDelta:
+				held[frame.Sub] = requireLandsOnGET(t, rig.handler, kinds[frame.Sub], held[frame.Sub], frame, "")
+			default:
+				raw, _ := json.Marshal(frame)
+				t.Fatalf("frame before the run's start = %s, want a delta of a change the snapshots did not hold", raw)
+			}
+		default:
+			drained = true
+		}
+	}
+	expiries(started.Add(time.Nanosecond), "the run's start")
+
+	clock.Advance(started.Sub(clock.Now()) + time.Second)
+	if got := liveUpsertIDs(t, deltas("the deltas once the clock passed the run's start")["t"], "runs"); !slices.Equal(got, []string{"691"}) {
+		t.Fatalf("the timeline's delta once the clock passed the run's start upserts runs %v, want 691", got)
+	}
+	expiries(merged.Add(time.Nanosecond), "the merge")
+
+	clock.Advance(merged.Sub(clock.Now()) + time.Second)
+	if got := liveUpsertIDs(t, deltas("the deltas once the clock passed the merge")["t"], "prs"); !slices.Equal(got, []string{"acme/widgets#691"}) {
+		t.Fatalf("the timeline's delta once the clock passed the merge upserts pull requests %v, want acme/widgets#691", got)
+	}
+	rig.requireNothingSent(t, conn, "the merge's deltas")
+}
+
 // The clock reads noon UTC (newNoonHubClock) and runs on from there, so the row's run itself
 // crossing a real UTC midnight, which would move the days before the row's own Advance, decides
 // nothing.
@@ -2441,6 +2555,91 @@ func TestAPipelineViewMovesItsDaysAtMidnightWithoutReadingTheDatabase(t *testing
 	}
 	if !slices.Equal(days, want.Days) {
 		t.Fatalf("after midnight the delta's days = %v, GET /pipeline answers %v", days, want.Days)
+	}
+}
+
+// TestARunStampedInTheNextDayJoinsAPipelineViewAtMidnight (dispatch://INFRA-2918): a pipeline view
+// of the present shows the seven UTC days ending on its day, each read whole, so its read ends at the
+// next UTC midnight, and a PR-checks run started an hour past that midnight, written before the read
+// and so marking nothing after its position, is in no day it shows. The read finds that start past
+// its days' end, so at the midnight, when the run's day becomes the view's today, the view is read
+// again rather than narrowed as read, and its delta lands on the GET route's body of that moment,
+// whose today counts the run. Red where the midnight narrows the population as read: the run's day
+// is shown without the run until another change marks the view.
+func TestARunStampedInTheNextDayJoinsAPipelineViewAtMidnight(t *testing.T) {
+	t.Parallel()
+	clock := newStillHubClock()
+	rig := newClockedHubRig(t, clock)
+	seedHubSettings(t, rig.database)
+	ctx := t.Context()
+	midnight := nextUTCMidnight(clock.Now())
+	started := midnight.Add(time.Hour)
+	completed := started.Add(10 * time.Minute)
+	success, jobSuccess := delivery.DeliveryRunConclusionSuccess, delivery.DeliveryJobConclusionSuccess
+	if err := delivery.UpsertRun(ctx, rig.database.Pool, delivery.DeliveryRun{
+		Repo: "acme/widgets", RunID: 691, Kind: delivery.DeliveryRunKindPRChecks, HeadSHA: "sha691", HeadCommitAt: started.Add(-time.Minute),
+		StartedAt: started, CompletedAt: &completed, Conclusion: &success, PRNumber: new(7),
+		URL: "https://github.com/acme/widgets/actions/runs/691", HeadBranch: new("feature"), Event: new("pull_request"),
+	}); err != nil {
+		t.Fatalf("upsert PR-checks run 691: %v", err)
+	}
+	if err := delivery.UpsertRunJobs(ctx, rig.database.Pool, "acme/widgets", 691, []delivery.DeliveryRunJob{
+		{Repo: "acme/widgets", RunID: 691, Name: "build / unit", StartedAt: &started, CompletedAt: &completed, Conclusion: &jobSuccess},
+	}, true); err != nil {
+		t.Fatalf("upsert PR-checks run 691's job: %v", err)
+	}
+	at := func() string { return "at=" + clock.Now().Format(time.RFC3339Nano) }
+
+	conn := newFakeLiveConn()
+	rig.hub.Subscribe(conn, subscribeFrame("p", livePipelineView(nil)))
+	held := conn.snapshot(t, "p").Body
+	rig.settle(t)
+	// A delivery change the snapshot did not hold may have marked the view, and on this clock,
+	// standing still, its recompute is due only once the clock moves: moving it by less than the
+	// hours to midnight runs that recompute first, and its delta, if any, is applied here.
+	clock.Advance(2 * viewQuiet)
+	rig.settle(t)
+	for drained := false; !drained; {
+		select {
+		case sent := <-conn.frames:
+			switch frame := sent.frame.(type) {
+			case DeliveryLiveFreshness:
+			case DeliveryLiveDelta:
+				held = requireLandsOnGET(t, rig.handler, deliveryLivePipeline, held, frame, at())
+			default:
+				raw, _ := json.Marshal(frame)
+				t.Fatalf("frame before midnight = %s, want a delta of a change the snapshot did not hold", raw)
+			}
+		default:
+			drained = true
+		}
+	}
+
+	clock.Advance(midnight.Sub(clock.Now()) + time.Second)
+	var delta DeliveryLiveDelta
+	for {
+		frame := conn.next(t, "the delta at midnight")
+		if _, verdict := frame.(DeliveryLiveFreshness); verdict {
+			continue
+		}
+		var ok bool
+		if delta, ok = frame.(DeliveryLiveDelta); !ok || delta.Sub != "p" {
+			raw, _ := json.Marshal(frame)
+			t.Fatalf("frame at midnight = %s, want a delta of p", raw)
+		}
+		break
+	}
+	applied := requireLandsOnGET(t, rig.handler, deliveryLivePipeline, held, delta, at())
+	var body struct {
+		PRChecks struct {
+			Run measures.Timing `json:"run"`
+		} `json:"pr_checks"`
+	}
+	if err := json.Unmarshal(applied, &body); err != nil {
+		t.Fatalf("decode the pipeline body at midnight: %v", err)
+	}
+	if days := body.PRChecks.Run.Days; len(days) == 0 || days[len(days)-1].Day != started.Format(time.DateOnly) || days[len(days)-1].N != 1 {
+		t.Fatalf("at midnight the pipeline's PR-checks days are %+v, want the run counted on %s, its last", days, started.Format(time.DateOnly))
 	}
 }
 

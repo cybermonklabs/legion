@@ -880,6 +880,108 @@ func TestTheProjectTimelineViewParsesAsItsRoute(t *testing.T) {
 	}
 }
 
+// projectTimelinePreset is a project-timeline view of project over the last days days, ending at
+// the hub's now.
+func projectTimelinePreset(project string, days int) DeliveryLiveView {
+	view := presetView(deliveryLiveProjectTimeline, days, "")
+	view.Project = &project
+	return view
+}
+
+// requireProjectTimelineLandsOnRoute applies delta to the project-timeline body held as a page
+// applies it and requires the route's body for project over the window the applied body names.
+func requireProjectTimelineLandsOnRoute(t *testing.T, handler http.Handler, project string, held json.RawMessage, delta DeliveryLiveDelta) json.RawMessage {
+	t.Helper()
+	applied := applyLiveDelta(t, deliveryLiveProjectTimeline, held, delta)
+	var shape struct {
+		Window delivery.DeliveryWindowView `json:"window"`
+	}
+	if err := json.Unmarshal(applied, &shape); err != nil {
+		t.Fatalf("read the body's window: %v", err)
+	}
+	route := getBody(t, handler, projectTimelineTarget(project, shape.Window.From, shape.Window.To, nil))
+	if got, want := liveComparable(t, mustEncodeLive(t, deliveryLiveProjectTimeline, applied)), liveComparable(t, mustEncodeLive(t, deliveryLiveProjectTimeline, route)); !reflect.DeepEqual(got, want) {
+		t.Fatalf("the delta does not land on the route's body:\napplied: %v\nroute:   %v", got, want)
+	}
+	return applied
+}
+
+// TestAMergeStampedPastAPresetProjectTimelinesReadJoinsItAsTheClockPassesIt (dispatch://INFRA-2918):
+// a project-timeline view of the 28-day preset reads [now-28d, now) on the hub's clock, so a pull
+// request of HUB's published default repository naming no issue, whose merge is stamped five
+// seconds past that now and which was written before the read, so its change marks nothing after
+// the read's position, is no row of the read. The read finds that merge past its window's end and
+// the view expires just past it; when the clock passes it, with no further change, the view is read
+// again, and its delta adds the row and lands on the route's body of the window then. Red where a
+// preset view expires only as a row leaves its window and at the next UTC midnight: the row never
+// reached the page, the flake of e2e/delivery-live.e2e.ts's "a production job's success shows the
+// deploy before its run ends", whose view read no pull request and the run beside it.
+func TestAMergeStampedPastAPresetProjectTimelinesReadJoinsItAsTheClockPassesIt(t *testing.T) {
+	t.Parallel()
+	clock := newStillHubClock()
+	rig := newClockedHubRig(t, clock)
+	createTestProject(t, rig.handler, "HUB")
+	if _, err := rig.database.Pool.Exec(t.Context(), `update projects set default_repo = 'acme/widgets' where key = 'HUB'`); err != nil {
+		t.Fatalf("make acme/widgets HUB's default repository: %v", err)
+	}
+	// HUB's one source names no repository, so it reads the default repository, as published.
+	saveProjectRules(t, rig.database, "HUB", deployRule("acme/widgets", "release / release"))
+	publishDefaultRepos(t, rig.database.Pool)
+	merged := clock.Now().Add(5 * time.Second)
+	upsertPR(t, rig.database, hubPR(691, merged))
+	const row = "acme/widgets#691"
+
+	view := projectTimelinePreset("HUB", 28)
+	spec, refusal := parseDeliveryLiveView(view)
+	if refusal != nil {
+		t.Fatalf("read the project-timeline view: %+v", refusal)
+	}
+	conn := newFakeLiveConn()
+	rig.hub.Subscribe(conn, subscribeFrame("t", view))
+	held := nextProjectTimelineFrame(t, conn, "t").(DeliveryLiveSnapshot).Body
+	if items := liveByID(t, projectTimelineBody(t, held)["items"]); items[row] != nil {
+		t.Fatalf("the snapshot holds %s, merged past the end of the window it read", row)
+	}
+	rig.settle(t)
+	// A delivery change the snapshot did not hold may have marked the view, and on this clock,
+	// standing still, its recompute is due only once the clock moves: moving it by less than the
+	// five seconds to the merge runs that recompute first, and its delta, if any, is applied here.
+	clock.Advance(2 * viewQuiet)
+	rig.settle(t)
+	for drained := false; !drained; {
+		select {
+		case sent := <-conn.frames:
+			switch frame := sent.frame.(type) {
+			case DeliveryLiveFreshness:
+			case DeliveryLiveDelta:
+				if slices.Contains(liveUpsertIDs(t, frame, "items"), row) {
+					t.Fatalf("a recompute before the merge's moment upserted %s", row)
+				}
+				held = requireProjectTimelineLandsOnRoute(t, rig.handler, "HUB", held, frame)
+			default:
+				raw, _ := json.Marshal(frame)
+				t.Fatalf("frame before the merge's moment = %s, want a delta of a change the snapshot did not hold", raw)
+			}
+		default:
+			drained = true
+		}
+	}
+	rig.hub.mu.Lock()
+	expiry := rig.hub.generation.views[spec.key].expiry
+	rig.hub.mu.Unlock()
+	if want := merged.Add(time.Nanosecond); !expiry.Equal(want) {
+		t.Fatalf("the view expires at %s, want %s, just past the merge it read past its window's end", expiry.Format(time.RFC3339Nano), want.Format(time.RFC3339Nano))
+	}
+
+	clock.Advance(merged.Sub(clock.Now()) + time.Second)
+	delta := nextProjectTimelineFrame(t, conn, "t").(DeliveryLiveDelta)
+	if got := liveUpsertIDs(t, delta, "items"); !slices.Equal(got, []string{row}) {
+		t.Fatalf("the delta once the clock passed the merge upserts %v, want %s", got, row)
+	}
+	requireProjectTimelineLandsOnRoute(t, rig.handler, "HUB", held, delta)
+	rig.requireNothingSent(t, conn, "the merge's one delta")
+}
+
 // TestTheDefaultsPublishingMarksTheProjectTimeline: a project timeline counts a row no issue
 // attributes, and a deploy that ships nothing, under the published default repositories
 // (evals.Attribution), so the refresher's commit that publishes them marks its views: the commit's

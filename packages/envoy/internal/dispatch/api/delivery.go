@@ -487,6 +487,15 @@ type deliveryPopulation struct {
 	components map[string]delivery.DeliveryComponentView
 	// unfetchable is how many population pull requests can no longer be fetched from GitHub.
 	unfetchable int
+	// enters is, for a live view's read of a window ending at the present, the first moment after
+	// the read at which a row the read left out joins the window: just past the earliest merge of
+	// a population pull request, or start of a deploy run on main of a source repository, at or
+	// after the window's end (readPresetEntry). Such a row was stored before the read, or its
+	// change would mark the view after it, and no later change marks it; a narrowing holds only
+	// what the read found, so the view is read again from that moment on (nextExpiry,
+	// deliveryView.entered). Zero where no such row is stored, and for every other read; a
+	// narrowed population keeps it.
+	enters time.Time
 }
 
 // labeled is whether titles, issues and components were read: the session titles, the facts of
@@ -891,20 +900,26 @@ func runsWhere(runs []delivery.DeliveryRun, jobs map[int64][]delivery.DeliveryRu
 }
 
 // nextExpiry is the first moment after now at which a preset window of length n, ending at the
-// present, loses something the population holds or its daily series moves: just past the oldest
-// row's merge + n, the oldest run start (each list that filters on starts) + n, the oldest creation
-// among the apply runs delivery.ReadWindowRuns read + n, and each waiting entry's ship time + n;
-// and the next UTC midnight (measures.DailySeries's days, which measures' windowDays lays out),
-// where a whole-day window's first and last days move together. Nothing else in the timeline or
-// the measures reads the present (the LEGION-690 PR's Task 0 checks, Step 17).
+// present, loses something the population holds, takes in a row its read left out, or its daily
+// series moves: just past the oldest row's merge + n, the oldest run start (each list that filters
+// on starts) + n, the oldest creation among the apply runs delivery.ReadWindowRuns read + n, and
+// each waiting entry's ship time + n; the moment the earliest row stored past the read's end joins
+// the window (deliveryPopulation.enters), when the view is read again rather than narrowed
+// (deliveryView.entered); and the next UTC midnight (measures.DailySeries's days, which measures'
+// windowDays lays out), where a whole-day window's first and last days move together. Nothing
+// else in the timeline or the measures reads the present (the LEGION-690 PR's Task 0 checks, Step
+// 17).
 func nextExpiry(pop deliveryPopulation, n time.Duration, now time.Time) time.Time {
 	next := nextUTCMidnight(now)
+	candidate := func(at time.Time) {
+		if at.After(now) && at.Before(next) {
+			next = at
+		}
+	}
 	consider := func(leaves time.Time) {
 		// A row is in the window while its time is at or after the start, so it leaves just past
 		// its time + n.
-		if at := leaves.Add(n).Add(time.Nanosecond); at.After(now) && at.Before(next) {
-			next = at
-		}
+		candidate(leaves.Add(n).Add(time.Nanosecond))
 	}
 	for _, pr := range pop.prs {
 		consider(*pr.MergedAt)
@@ -921,7 +936,50 @@ func nextExpiry(pop deliveryPopulation, n time.Duration, now time.Time) time.Tim
 			consider(*waiting.DeployedAt)
 		}
 	}
+	candidate(pop.enters)
 	return next
+}
+
+// readPresetEntry is deliveryPopulation.enters of a read of a window ending at the present, end:
+// just past the earliest row stored at or after end (readDeliveryEntry), which is in the window
+// once its time is before the end; zero where no such row is stored.
+func readPresetEntry(ctx context.Context, pool *store.Pool, rules *delivery.SourceRules, end time.Time) (time.Time, error) {
+	first, err := readDeliveryEntry(ctx, pool, rules, end, false)
+	if err != nil || first == nil {
+		return time.Time{}, err
+	}
+	return first.Add(time.Nanosecond), nil
+}
+
+// readDeliveryEntry is the time of the earliest row a delivery read of a window ending at end
+// leaves out past that end, nil where none is stored: the first merge at or after end of a
+// population pull request (delivery_pull_requests_merged_at), and the first start at or after end
+// of a deploy run on main of each source repository of rules (one probe of
+// delivery_runs_kind_started_at for each), the rows ListPullRequestsInWindow and the window's lists
+// of runs cut at the end; with checks, the first start of each one's PR-checks pull_request runs
+// too, which the Pipeline reads (delivery.ReadCIRows). A live view whose end moves on with the
+// present takes such a row in once its end passes the row's time, and no change marks the view
+// then: the row was stored before the view's read, whose position took its change over.
+func readDeliveryEntry(ctx context.Context, pool *store.Pool, rules *delivery.SourceRules, end time.Time, checks bool) (*time.Time, error) {
+	sources := rules.All()
+	repos := make([]string, len(sources))
+	for i, rule := range sources {
+		repos[i] = rule.DeployRepo
+	}
+	var first *time.Time
+	if err := pool.QueryRow(ctx, `
+		select least(
+			(select min(merged_at) from delivery_pull_requests where merged_at >= $1),
+			(select min(runs.first) from unnest($2::text[]) as source(repo)
+				cross join lateral (select least(
+					(select min(started_at) from delivery_runs
+						where repo = source.repo and kind = $3 and head_branch = 'main' and started_at >= $1),
+					case when $5 then (select min(started_at) from delivery_runs
+						where repo = source.repo and kind = $4 and event = 'pull_request' and started_at >= $1) end) as first) runs))
+	`, end, repos, string(delivery.DeliveryRunKindDeploy), string(delivery.DeliveryRunKindPRChecks), checks).Scan(&first); err != nil {
+		return nil, fmt.Errorf("read the first delivery row at or after %s: %w", end.Format(time.RFC3339Nano), err)
+	}
+	return first, nil
 }
 
 // nextUTCMidnight is the first UTC midnight after t.

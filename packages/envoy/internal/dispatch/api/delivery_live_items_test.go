@@ -550,6 +550,166 @@ func TestTheFailuresItemsViewDropsAJobWhenItLeavesThe24Hours(t *testing.T) {
 	conns["custom"].none(t, 100*time.Millisecond, "the preset view's expiry")
 }
 
+// TestAFailureCompletedPastAPresetFailuresViewsReadJoinsItAsTheClockPassesIt (dispatch://INFRA-2918):
+// pr-ci's failures list (sort=failures) counts the jobs of the PR-checks runs that completed in the
+// 24 hours up to its range's end, and a preset's range ends at now, so a run that failed with its
+// completion stamped five seconds past the read's now, written and counted by the CI day rows before
+// the read and so marking nothing after its position, is no run of the list. The read finds that
+// completion past its range's end, and the preset view expires at it, the moment a timed run's
+// completion enters the 24 hours (failingJobsNextExpiry); when the clock reaches it, with no further
+// change, the view reads its list again and its delta lists the job. Red where the view expires only
+// by the runs the list read, none of which completed past its end.
+func TestAFailureCompletedPastAPresetFailuresViewsReadJoinsItAsTheClockPassesIt(t *testing.T) {
+	t.Parallel()
+	clock := newStillHubClock()
+	rig := newClockedHubRig(t, clock)
+	seedHubSettings(t, rig.database)
+	key := createHubIssue(t, rig.handler, map[string]any{"title": "Checks"})
+	ctx := t.Context()
+	at := clock.Now()
+	completed := at.Add(5 * time.Second)
+	started := at.Add(-30 * time.Minute)
+	upsertPR(t, rig.database, prNaming(7, at.Add(-time.Hour), key))
+	const runID = 711
+	failure, jobFailure := delivery.DeliveryRunConclusionFailure, delivery.DeliveryJobConclusionFailure
+	if err := delivery.UpsertRun(ctx, rig.database.Pool, delivery.DeliveryRun{
+		Repo: "acme/widgets", RunID: runID, Kind: delivery.DeliveryRunKindPRChecks, HeadSHA: "sha711", HeadCommitAt: started.Add(-time.Minute),
+		StartedAt: started, CompletedAt: &completed, Conclusion: &failure, PRNumber: new(7),
+		URL: "https://github.com/acme/widgets/actions/runs/711", HeadBranch: new("feature"), Event: new("pull_request"),
+	}); err != nil {
+		t.Fatalf("upsert PR-checks run %d: %v", runID, err)
+	}
+	if err := delivery.UpsertRunJobs(ctx, rig.database.Pool, "acme/widgets", runID, []delivery.DeliveryRunJob{
+		{Repo: "acme/widgets", RunID: runID, Name: "checks / flaky", StartedAt: &started, CompletedAt: &completed, Conclusion: &jobFailure},
+	}, true); err != nil {
+		t.Fatalf("upsert PR-checks run %d's job: %v", runID, err)
+	}
+	refreshEvalDays(t, rig.hub.server.registry(), rig.database, at)
+	const query = "sort=failures"
+	job := failingJobKey("acme/widgets", "checks / flaky")
+
+	view := itemsLiveView("HUB", evals.SlugPRCI, DeliveryLiveWindow{Preset: new(7)}, query)
+	spec, refusal := parseDeliveryLiveView(view)
+	if refusal != nil {
+		t.Fatalf("read the failures view: %+v", refusal)
+	}
+	conn := newFakeLiveConn()
+	rig.hub.Subscribe(conn, subscribeFrame("f", view))
+	held := conn.snapshot(t, "f").Body
+	if got := itemsRowKeys(t, held); len(got) != 0 {
+		t.Fatalf("the snapshot lists %v, want no job: the run completed past the end of the range it read", got)
+	}
+	held = settleItemsView(t, rig, conn, "f", held, func(applied json.RawMessage) {
+		if got := itemsRowKeys(t, applied); len(got) != 0 {
+			t.Fatalf("a recompute before the completion lists %v, want no job", got)
+		}
+	})
+	if expiry := itemsViewExpiry(rig, spec.key); !expiry.Equal(completed) {
+		t.Fatalf("the failures view expires at %s, want %s, the completion it read past its range's end", expiry.Format(time.RFC3339Nano), completed.Format(time.RFC3339Nano))
+	}
+
+	clock.Advance(completed.Sub(clock.Now()) + time.Second)
+	delta := conn.delta(t, "f")
+	applied := requireTheDeltaLandsOnTheItemsRead(t, rig.handler, "HUB", evals.SlugPRCI, held, delta, query)
+	if got := itemsRowKeys(t, applied); !slices.Equal(got, []string{job}) {
+		t.Fatalf("once the clock passed the completion the failures view lists %v, want %s", got, job)
+	}
+	rig.requireNothingSent(t, conn, "the completion's one delta")
+}
+
+// TestAReadingMeasuredPastAPresetBoundedViewsReadJoinsItAsTheClockPassesIt (dispatch://INFRA-2918):
+// a bounded items view (buckets) of a preset reads the readings measured in [now-7d, now) on the
+// hub's clock, and a producer's clock may run a day ahead of the server's (evals.MeasuredAtLead),
+// so a reading measured five seconds past the read's now, logged before the read and so marking
+// nothing after its position, is no row of it. The read finds that reading at or after its window's
+// end (bucketedItems; TestTheBoundedReadsEntryProbeReadsTheStepReadsIndex holds how), and the view
+// expires just past it; when the clock passes it, with no further change, the view is read again,
+// and its delta holds the reading and lands on the route's body of the window then. Red where a
+// bounded view sets no expiry.
+func TestAReadingMeasuredPastAPresetBoundedViewsReadJoinsItAsTheClockPassesIt(t *testing.T) {
+	t.Parallel()
+	clock := newStillHubClock()
+	rig := newClockedHubRig(t, clock)
+	createTestProject(t, rig.handler, "EVL")
+	registerLastSeries(t, rig.handler, "EVL", "steps", []string{"queue"}, chartList(stepChart("queue", "queue", "")))
+	measured := clock.Now().Add(5 * time.Second)
+	late := stepReading("queue", "value", "late", new(3.0), measured)
+	late["measured_at"] = measured.Format(time.RFC3339Nano)
+	logReadings(t, rig.handler, "EVL", "steps", "late-reading", late)
+	const query = "buckets=160&series=queue"
+
+	view := itemsLiveView("EVL", "steps", DeliveryLiveWindow{Preset: new(7)}, query)
+	spec, refusal := parseDeliveryLiveView(view)
+	if refusal != nil {
+		t.Fatalf("read the bounded view: %+v", refusal)
+	}
+	conn := newFakeLiveConn()
+	rig.hub.Subscribe(conn, subscribeFrame("b", view))
+	held := conn.snapshot(t, "b").Body
+	if got := itemsRowKeys(t, held); slices.Contains(got, "late") {
+		t.Fatalf("the snapshot holds the rows %v, the reading measured past the end of the window it read among them", got)
+	}
+	held = settleItemsView(t, rig, conn, "b", held, func(applied json.RawMessage) {
+		if got := itemsRowKeys(t, applied); slices.Contains(got, "late") {
+			t.Fatalf("a recompute before the reading's measure holds the rows %v, the reading among them", got)
+		}
+	})
+	if expiry, want := itemsViewExpiry(rig, spec.key), measured.Add(time.Nanosecond); !expiry.Equal(want) {
+		t.Fatalf("the bounded view expires at %s, want %s, just past the reading it read past its window's end", expiry.Format(time.RFC3339Nano), want.Format(time.RFC3339Nano))
+	}
+
+	clock.Advance(measured.Sub(clock.Now()) + time.Second)
+	delta := conn.delta(t, "b")
+	applied := applyLiveDelta(t, evalItemsView, held, delta)
+	if got := itemsRowKeys(t, applied); !slices.Contains(got, "late") {
+		t.Fatalf("once the clock passed the reading's measure the bounded view holds the rows %v, want the reading", got)
+	}
+	now := clock.Now()
+	route := url.Values{"from": {now.Add(-7 * 24 * time.Hour).Format(time.RFC3339Nano)}, "to": {now.Format(time.RFC3339Nano)}, "buckets": {"160"}, "series": {"queue"}}
+	want := getBody(t, rig.handler, evalItemsPath("EVL", "steps")+"?"+route.Encode())
+	if got, wantBody := liveComparable(t, mustEncodeLive(t, evalItemsView, applied)), liveComparable(t, mustEncodeLive(t, evalItemsView, want)); !reflect.DeepEqual(got, wantBody) {
+		t.Fatalf("the delta does not land on the route's body of the window then:\napplied: %v\nroute:   %v", got, wantBody)
+	}
+	rig.requireNothingSent(t, conn, "the reading's one delta")
+}
+
+// settleItemsView waits until the hub owes conn nothing for sub, whose snapshot it holds: on a clock
+// standing still a change the snapshot did not hold may have marked the view, and its recompute is
+// due only once the clock moves, so the clock moves by two quiet periods and every delta that
+// recompute sends is applied and held to check; it answers the body conn then holds.
+func settleItemsView(t *testing.T, rig *hubRig, conn *fakeLiveConn, sub string, held json.RawMessage, check func(applied json.RawMessage)) json.RawMessage {
+	t.Helper()
+	rig.settle(t)
+	rig.clock.Advance(2 * viewQuiet)
+	rig.settle(t)
+	for {
+		select {
+		case sent := <-conn.frames:
+			switch frame := sent.frame.(type) {
+			case DeliveryLiveFreshness:
+			case DeliveryLiveDelta:
+				if frame.Sub != sub {
+					t.Fatalf("a delta of %s, want one of %s", frame.Sub, sub)
+				}
+				held = applyLiveDelta(t, evalItemsView, held, frame)
+				check(held)
+			default:
+				raw, _ := json.Marshal(frame)
+				t.Fatalf("frame before the clock reached the row = %s, want a delta of a change the snapshot did not hold", raw)
+			}
+		default:
+			return held
+		}
+	}
+}
+
+// itemsViewExpiry is when the hub's view under key expires.
+func itemsViewExpiry(rig *hubRig, key string) time.Time {
+	rig.hub.mu.Lock()
+	defer rig.hub.mu.Unlock()
+	return rig.hub.generation.views[key].expiry
+}
+
 // TestTheItemsViewParsesAsTheItemsRoute: an items view is read as the items route reads its query,
 // so a query the route takes is held, with the project and the eval it names and a key of its own,
 // and a query the route refuses is refused with the route's code and words. The view's own shape

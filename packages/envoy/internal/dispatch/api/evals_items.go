@@ -130,16 +130,20 @@ const (
 
 // evalItemsRequest is one items read: what every eval read reads of its query (the window and
 // compare range, the repositories and the page), the filters, the sources it keeps (sources, nil
-// for every source) and the order.
+// for every source) and the order; and entering, which no query names: whether the read also finds
+// when the first row it leaves out past its window's end joins a window whose end is a later
+// moment, a live preset view's, whose end moves with the present (readEvalItemsView,
+// evalItemsAnswer.enters).
 type evalItemsRequest struct {
 	evalReadQuery
-	series  string
-	rowKind string
-	row     string
-	sources []string
-	sort    string
-	buckets int
-	group   string
+	series   string
+	rowKind  string
+	row      string
+	sources  []string
+	sort     string
+	buckets  int
+	group    string
+	entering bool
 }
 
 // parseEvalItemsQuery reads the items route's query; a key the route does not take
@@ -239,15 +243,18 @@ type evalRequestReads struct {
 // each family's day rows of the range counted (counted), the eval's day rows of the range, which
 // pr-ci's jobs and its day rows both read, and the record's rows behind a failure measure, which
 // its deploys and its failures both read. failing is the pull-request checks runs pr-ci's failures
-// list of the range was read from (failingJobRows), which the items read answers beside its body
-// for the window (evalItemsAnswer).
+// list of the range was read from (failingJobRows), and failingEnters, where the request is
+// entering, the first completion past the window's end of a run that list would read, zero where
+// none is stored, both of which the items read answers beside its body for the window
+// (evalItemsAnswer).
 type evalRangeReads struct {
-	counted      map[string]map[string]bool
-	days         []evals.DayRow
-	read         bool
-	failures     []evals.FailureItem
-	failuresRead bool
-	failing      []delivery.DeliveryRun
+	counted       map[string]map[string]bool
+	days          []evals.DayRow
+	read          bool
+	failures      []evals.FailureItem
+	failuresRead  bool
+	failing       []delivery.DeliveryRun
+	failingEnters time.Time
 }
 
 // evalItemKind is one row kind a computed eval answers, and its reader: read answers the kind's
@@ -315,7 +322,7 @@ func (s *server) listProjectEvalItems(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
-	answer, err := s.readProjectEvalItems(r.Context(), r.URL.Query(), r.PathValue("key"), r.PathValue("slug"))
+	answer, err := s.readProjectEvalItems(r.Context(), r.URL.Query(), r.PathValue("key"), r.PathValue("slug"), false)
 	if err != nil {
 		s.writeHandlerError(w, err)
 		return
@@ -323,13 +330,18 @@ func (s *server) listProjectEvalItems(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, answer.body)
 }
 
-// evalItemsAnswer is one items read: the body of GET /api/v1/projects/{key}/evals/{slug}/items, and
-// the pull-request checks runs its window's failures list was read from, none where it read no
-// such list. The live hub's items view expires by those runs as the Pipeline's failing-jobs table
-// does (readEvalItemsView, failingJobsNextExpiry).
+// evalItemsAnswer is one items read: the body of GET /api/v1/projects/{key}/evals/{slug}/items, the
+// pull-request checks runs its window's failures list was read from, none where it read no such
+// list, and, for an entering request, when the first row the window leaves out past its end joins
+// a window ending later, zero where none is stored: the first completion past the end of a run its
+// failures list would read (failingJobRows), which the list counts from that moment on, or just
+// past the first reading measured at or after the end of a bounded read (bucketedItems). The live
+// hub's items view expires by those runs as the Pipeline's failing-jobs table does, and at that
+// moment (readEvalItemsView, failingJobsNextExpiry).
 type evalItemsAnswer struct {
 	body    evalItemsResponse
 	failing []delivery.DeliveryRun
+	enters  time.Time
 }
 
 // readProjectEvalItems is the body of GET /api/v1/projects/{key}/evals/{slug}/items for query: one
@@ -337,12 +349,14 @@ type evalItemsAnswer struct {
 // series, row_kind, row and repo, and for pr-ci's jobs ranked by sort (readEvalItems), after the
 // query is read (parseEvalItemsQuery). 404 PROJECT_NOT_FOUND and EVAL_NOT_FOUND as the detail read
 // answers them. The live hub's items view reads its body through this too, so the two answer one
-// query alike.
-func (s *server) readProjectEvalItems(ctx context.Context, query url.Values, project, slug string) (evalItemsAnswer, error) {
+// query alike; entering is the request's (evalItemsRequest), which moves no body, and the route's
+// read is never entering.
+func (s *server) readProjectEvalItems(ctx context.Context, query url.Values, project, slug string, entering bool) (evalItemsAnswer, error) {
 	request, err := parseEvalItemsQuery(query)
 	if err != nil {
 		return evalItemsAnswer{}, err
 	}
+	request.entering = entering
 	return s.readEvalItems(ctx, project, slug, request)
 }
 
@@ -377,8 +391,9 @@ func (s *server) readEvalItems(ctx context.Context, project, slug string, reques
 		Window: newEvalRange(request.ranges.window), Compare: evalCompareRange(request.ranges.compare),
 	}
 	window := &evalRangeReads{}
+	var enters time.Time
 	if request.buckets != 0 {
-		if err := bucketedItems(ctx, tx, project, entry, request, &answer); err != nil {
+		if enters, err = bucketedItems(ctx, tx, project, entry, request, &answer); err != nil {
 			return evalItemsAnswer{}, err
 		}
 	} else {
@@ -389,11 +404,12 @@ func (s *server) readEvalItems(ctx context.Context, project, slug string, reques
 			floor := slowestJobsFloor(entry.Series[index])
 			answer.MinN = &floor
 		}
+		enters = window.failingEnters
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return evalItemsAnswer{}, fmt.Errorf("end the read of the items of eval %s: %w", evalID, err)
 	}
-	return evalItemsAnswer{body: answer, failing: window.failing}, nil
+	return evalItemsAnswer{body: answer, failing: window.failing, enters: enters}, nil
 }
 
 func (s *server) pageEvalItems(ctx context.Context, tx pgx.Tx, project string, entry evals.Entry, request evalItemsRequest, window *evalRangeReads, answer *evalItemsResponse) error {
@@ -426,10 +442,43 @@ type bucketedReading struct {
 	Kept []string
 }
 
+// readingCols is the recursive CTE `cols (series, col)` of every col of each series of $2::text[]
+// of eval $1's standing readings: one probe of eval_readings_series (eval_id, series, col,
+// measured_at desc, id) where superseded_at is null for each col, and once a series' cols are done
+// a row of its series with a null col, which each reader of it leaves out.
+const readingCols = `cols (series, col) as (
+			select s.series, (
+				select r.col from eval_readings r
+				where r.eval_id = $1 and r.series = s.series and r.superseded_at is null
+				order by r.col limit 1)
+			from unnest($2::text[]) as s(series)
+			union all
+			select c.series, (
+				select r.col from eval_readings r
+				where r.eval_id = $1 and r.series = c.series and r.superseded_at is null and r.col > c.col
+				order by r.col limit 1)
+			from cols c where c.col is not null
+		)`
+
+// readingsEntryQuery is the first measured_at at or after $3 of eval $1's standing readings of the
+// series $2::text[], null where none is: each col's (readingCols), read through the same index
+// from $3 on in measured order up to its first reading, one row a col.
+const readingsEntryQuery = `
+		with recursive ` + readingCols + `
+		select min(first.measured_at) from cols c
+		cross join lateral (
+			select r.measured_at from eval_readings r
+			where r.eval_id = $1 and r.series = c.series and r.col = c.col and r.superseded_at is null and r.measured_at >= $3
+			order by r.measured_at
+			limit 1
+		) first
+		where c.col is not null`
+
 // bucketedReadingsIn reads both ranges in one statement. It probes the series index for each
-// column, then scans that column's standing readings within each range. M4 ranks the rows inside
-// each time bucket and group. Minima, maxima and gaps use the first reading in time and ID order
-// in case of a tie. Only a band series needs the extra sorts for its confidence interval edges.
+// column (readingCols), then scans that column's standing readings within each range. M4 ranks the
+// rows inside each time bucket and group. Minima, maxima and gaps use the first reading in time and
+// ID order in case of a tie. Only a band series needs the extra sorts for its confidence interval
+// edges.
 func bucketedReadingsIn(ctx context.Context, q delivery.Querier, evalID string, series, bands []string, repos []string, ranges []evals.Range, request evalItemsRequest) ([][]bucketedReading, error) {
 	answer := make([][]bucketedReading, len(ranges))
 	if len(series) == 0 || len(ranges) == 0 {
@@ -470,19 +519,7 @@ func bucketedReadingsIn(ctx context.Context, q delivery.Querier, evalID string, 
 			case when series = any(` + bandSeries + `) and ci_high is not null and highs = 1 then 'max_high' end`
 	}
 	query := `
-		with recursive cols (series, col) as (
-			select s.series, (
-				select r.col from eval_readings r
-				where r.eval_id = $1 and r.series = s.series and r.superseded_at is null
-				order by r.col limit 1)
-			from unnest($2::text[]) as s(series)
-			union all
-			select c.series, (
-				select r.col from eval_readings r
-				where r.eval_id = $1 and r.series = c.series and r.superseded_at is null and r.col > c.col
-				order by r.col limit 1)
-			from cols c where c.col is not null
-		),
+		with recursive ` + readingCols + `,
 		bucketed as (
 			select r.*, b.nth,
 				width_bucket(extract(epoch from r.measured_at - b.start_at), 0,
@@ -553,19 +590,23 @@ func (request evalItemsRequest) itemRanges() []evalItemsRange {
 }
 
 // bucketedItems answers only the readings, with no page or count query. The requested grouping
-// applies to both the bucket and the before-window read, which share the answer's snapshot.
-func bucketedItems(ctx context.Context, tx pgx.Tx, project string, entry evals.Entry, request evalItemsRequest, answer *evalItemsResponse) error {
+// applies to both the bucket and the before-window read, which share the answer's snapshot. An
+// entering request (evalItemsRequest) also answers just past the first reading of the series read
+// measured at or after the window's end (readingsEntryQuery), which a window ending later holds
+// once its end passes it, zero where none is stored: a producer's clock may run a day ahead of the
+// server's (evals.MeasuredAtLead), so such a reading can stand before the read began.
+func bucketedItems(ctx context.Context, tx pgx.Tx, project string, entry evals.Entry, request evalItemsRequest, answer *evalItemsResponse) (time.Time, error) {
 	if !request.reads(evalSourceReadings) {
-		return nil
+		return time.Time{}, nil
 	}
 	repos, err := evals.StoredRepos(ctx, tx, []string{project}, request.repos)
 	if err != nil {
-		return err
+		return time.Time{}, err
 	}
 	evalID := entry.Definition.EvalID
 	steps, bands, err := bucketedChartInfo(ctx, tx, evalID, request)
 	if err != nil {
-		return err
+		return time.Time{}, err
 	}
 	ranges := request.itemRanges()
 	befores := make([]time.Time, len(ranges))
@@ -576,7 +617,7 @@ func bucketedItems(ctx context.Context, tx pgx.Tx, project string, entry evals.E
 	}
 	before, err := evals.BeforeWindowIn(ctx, tx, evalID, steps, request.rowKind, request.row, repos, befores)
 	if err != nil {
-		return err
+		return time.Time{}, err
 	}
 	var series []string
 	if request.series != "" {
@@ -588,7 +629,7 @@ func bucketedItems(ctx context.Context, tx pgx.Tx, project string, entry evals.E
 	}
 	kept, err := bucketedReadingsIn(ctx, tx, evalID, series, bands, repos, instants, request)
 	if err != nil {
-		return err
+		return time.Time{}, err
 	}
 	for i, rng := range ranges {
 		for _, reading := range before[i] {
@@ -603,7 +644,19 @@ func bucketedItems(ctx context.Context, tx pgx.Tx, project string, entry evals.E
 		}
 		answer.Total += len(kept[i])
 	}
-	return nil
+	if !request.entering || len(series) == 0 {
+		return time.Time{}, nil
+	}
+	var first *time.Time
+	end := request.ranges.to
+	if err := tx.QueryRow(ctx, readingsEntryQuery, evalID, series, end.UTC()).Scan(&first); err != nil {
+		return time.Time{}, fmt.Errorf("read the first reading of %s at or after %s: %w", evalID, end.Format(time.RFC3339Nano), err)
+	}
+	if first == nil {
+		return time.Time{}, nil
+	}
+	// A range holds a reading measured before its end, so the reading joins just past its measure.
+	return first.Add(time.Nanosecond), nil
 }
 
 // bucketedChartInfo reads the current declaration once for the step anchors and band edges.
@@ -1502,7 +1555,11 @@ func slowestJobsFloor(jobs evals.Series) int {
 // when the range starts on the first of the seven days that at shows; the Pipeline tallies the
 // jobs of one name of every repository as one. The runs it counts, of every repository, are kept
 // for the range (evalRangeReads.failing), so the live view of the list expires as each run's
-// failures leave the 24 hours (failingJobsNextExpiry).
+// failures leave the 24 hours (failingJobsNextExpiry). An entering request's window also keeps the
+// first completion past its end of a run the list would read (delivery.FirstPRChecksCompletionAfter,
+// one probe of one row a repository; evalRangeReads.failingEnters): a live preset's end is the
+// present, which takes that run in once it reaches the completion, with no change to mark the view
+// then, since the run was stored before the read.
 func (s *server) failingJobRows(ctx context.Context, read evalItemsRead) ([]evalItemRow, error) {
 	end := read.rng.end
 	span := read.rng.days
@@ -1515,11 +1572,21 @@ func (s *server) failingJobRows(ctx context.Context, read evalItemsRead) ([]eval
 		checks delivery.RunsWithJobs
 	}
 	var repos []repoChecks
+	var enters time.Time
 	first := span.To
 	for _, rule := range rules {
 		checks, err := delivery.ReadPRChecksCompletedIn(ctx, read.tx, rule.DeployRepo, span.From, span.To, end.Add(-measures.FailingWindow), end)
 		if err != nil {
 			return nil, err
+		}
+		if read.request.entering && read.rng.label == evals.RangeWindow {
+			later, err := delivery.FirstPRChecksCompletionAfter(ctx, read.tx, rule.DeployRepo, span.From, span.To, end)
+			if err != nil {
+				return nil, fmt.Errorf("read the first completion of %s's pull-request checks runs past %s: %w", rule.DeployRepo, end.Format(time.RFC3339Nano), err)
+			}
+			if later != nil && (enters.IsZero() || later.Before(enters)) {
+				enters = *later
+			}
 		}
 		if len(checks.Runs) == 0 {
 			continue
@@ -1529,6 +1596,9 @@ func (s *server) failingJobRows(ctx context.Context, read evalItemsRead) ([]eval
 			first = day
 		}
 		repos = append(repos, repoChecks{rule: rule, checks: checks})
+	}
+	if read.rng.label == evals.RangeWindow {
+		read.shared.failingEnters = enters
 	}
 	if len(repos) == 0 {
 		return nil, nil

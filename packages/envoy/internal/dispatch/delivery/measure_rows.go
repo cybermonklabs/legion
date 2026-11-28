@@ -3,6 +3,7 @@ package delivery
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -578,6 +579,34 @@ func ReadPRChecksCompletedIn(ctx context.Context, q Querier, deployRepo string, 
 		return RunsWithJobs{}, err
 	}
 	return RunsWithJobs{Runs: runs, Jobs: jobs}, nil
+}
+
+// firstPRChecksCompletionQuery is FirstPRChecksCompletionAfter's probe: the PR-checks runs of a
+// window as prChecksCompletedInQuery names them (repo $1, kind $2, event $3, started in [$4, $5)),
+// the first one completed after $6, read through delivery_runs_kind_completed_at (repo, kind,
+// completed_at) from $6 on in its order, which stops at the first run that holds.
+const firstPRChecksCompletionQuery = `
+		select completed_at from delivery_runs
+		where repo = $1 and kind = $2 and event = $3 and completed_at > $6 and started_at >= $4 and started_at < $5
+		order by completed_at
+		limit 1`
+
+// FirstPRChecksCompletionAfter is the first completion after after of the PR-checks workflow's
+// pull_request runs of the deploy repository in q that started in [from, to), the runs
+// ReadPRChecksCompletedIn reads of that window, nil where none completed after it: the run a read of
+// the completions up to after leaves out that a later end takes in first. ReadPRChecksCompletedIn
+// counts a completion at its end, so this reads past it alone. It is one probe of one row
+// (firstPRChecksCompletionQuery), however many runs the window holds.
+func FirstPRChecksCompletionAfter(ctx context.Context, q Querier, deployRepo string, from, to, after time.Time) (*time.Time, error) {
+	var first time.Time
+	err := q.QueryRow(ctx, firstPRChecksCompletionQuery, deployRepo, string(DeliveryRunKindPRChecks), "pull_request", from, to, after).Scan(&first)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &first, nil
 }
 
 // The reads of several UTC days at once, the day-row refresher's read of the days a page names

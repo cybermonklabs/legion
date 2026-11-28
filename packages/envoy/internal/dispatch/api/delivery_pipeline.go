@@ -122,11 +122,22 @@ func parsePipelineAt(query url.Values, fallback time.Time) (time.Time, error) {
 // each with its jobs and carrying its repository, the population pull requests merged in them
 // (their lead times), and the evals of evals.PipelineSlugs the answer judges by (deliveryEvals):
 // the targets the page states and its lead-time cards are judged by, and pr-ci, whose job series'
-// min_n its slowest jobs are ranked by (evals.PipelineMinN).
+// min_n its slowest jobs are ranked by (evals.PipelineMinN). A live view of the present also holds
+// enters: the UTC midnight at which the earliest row its read left out past the shown days' end
+// joins them (readPipelineView), zero where none is stored.
 type pipelinePopulation struct {
 	checks, deploys delivery.RunsWithJobs
 	leadTimes       deliveryPopulation
 	deployRepoEvals map[string]evals.Entry
+	enters          time.Time
+}
+
+// pipelineShownDays is the instants the Pipeline's shown days ending on at's UTC day cover, [from,
+// to): from the first shown day's midnight (measures.WindowStart) to the midnight after at's day,
+// today read whole past at.
+func pipelineShownDays(at time.Time) (from, to time.Time) {
+	from = measures.WindowStart(at)
+	return from, from.AddDate(0, 0, measures.ShownDayCount)
 }
 
 // readPipelinePopulation reads the Pipeline page's runs and pull requests for the shown days
@@ -139,8 +150,7 @@ type pipelinePopulation struct {
 // none of each other, and are read side by side; the repositories' runs are held together, each in
 // start order as one repository's are.
 func (s *server) readPipelinePopulation(ctx context.Context, rules *delivery.SourceRules, at time.Time) (pipelinePopulation, error) {
-	from := measures.WindowStart(at)
-	to := from.AddDate(0, 0, measures.ShownDayCount)
+	from, to := pipelineShownDays(at)
 	var pop pipelinePopulation
 	sources := rules.All()
 	ci := make([]delivery.CIRows, len(sources))

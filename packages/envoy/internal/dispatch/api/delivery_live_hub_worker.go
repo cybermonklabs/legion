@@ -60,14 +60,16 @@ func (h *deliveryHub) work(g *hubGeneration) {
 // whose lane has room (canStartLocked), and is false when none is or g has ended. An evals view is
 // read again whatever it is due for, its expiry among them, since its expiry is the moment the
 // refresher's age it states moves a step (readEvalsView), which no narrowing reads. A delivery
-// view's expiry narrows the population it holds without a read (expire); any other view holds no
-// population, so its expiry reads it again: pr-ci's failures items view, whose list loses a job as
-// the job's failure leaves the 24 hours (readEvalItemsView). It sets the view computing and takes
-// its lane's room before the lock is let go, so no later pass picks it, and the recompute's
-// goroutine gives the room back and wakes the worker once it has ended. A view is computed by one
-// recompute at a time, which sends its frames in the hold of the lock that ends it, so the deltas
-// of one view go out in the order of its reads; each recompute's read takes a pool mark of its own
-// (readContext), so the reads that run at once refuse each other no connection.
+// view's expiry narrows the population it holds without a read (expire), unless a row its read
+// left out past its window's end has joined the window by then (entered), which no narrowing
+// holds: that expiry reads it again. Any other view holds no population, so its expiry reads it
+// again: pr-ci's failures items view, whose list loses a job as the job's failure leaves the 24
+// hours (readEvalItemsView). It sets the view computing and takes its lane's room before the lock
+// is let go, so no later pass picks it, and the recompute's goroutine gives the room back and wakes
+// the worker once it has ended. A view is computed by one recompute at a time, which sends its
+// frames in the hold of the lock that ends it, so the deltas of one view go out in the order of its
+// reads; each recompute's read takes a pool mark of its own (readContext), so the reads that run at
+// once refuse each other no connection.
 func (h *deliveryHub) runDue(g *hubGeneration) bool {
 	now := h.clock.Now()
 	h.mu.Lock()
@@ -86,6 +88,7 @@ func (h *deliveryHub) runDue(g *hubGeneration) bool {
 	}
 	picked := time.Now()
 	evals := besideSerial(due.spec)
+	narrows := !evals && cause == deliveryCauseExpiry && due.spec.classes().reads == viewReadsDelivery && !due.entered(now)
 	due.computing = true
 	if evals {
 		g.evalsRunning++
@@ -96,7 +99,7 @@ func (h *deliveryHub) runDue(g *hubGeneration) bool {
 	h.running.Add(1)
 	go func() {
 		defer h.running.Done()
-		if !evals && cause == deliveryCauseExpiry && due.spec.classes().reads == viewReadsDelivery {
+		if narrows {
 			h.expire(g, due, picked)
 		} else {
 			h.recompute(g, due, cause, picked)
@@ -111,6 +114,17 @@ func (h *deliveryHub) runDue(g *hubGeneration) bool {
 		signal(g.wakeWork)
 	}()
 	return true
+}
+
+// entered is whether a row the view's last read left out past its window's end has joined the
+// window by now (deliveryPopulation.enters, a pipeline's pipelinePopulation.enters), which a
+// narrowing of what that read holds cannot answer; mu is held.
+func (view *deliveryView) entered(now time.Time) bool {
+	enters := view.pop.enters
+	if view.spec.kind == deliveryLivePipeline {
+		enters = view.pipe.enters
+	}
+	return !enters.IsZero() && !now.Before(enters)
 }
 
 // canStartLocked is whether view's lane has room for its recompute: an evals or items view's
@@ -583,19 +597,25 @@ func (h *deliveryHub) readEvalsView(ctx context.Context, spec deliveryLiveSpec, 
 // It names no issue and no session, and reads the settings its rows stand built under in the items
 // read's own snapshot: what moves it is a write of its eval's readings, versions or day rows and,
 // for pr-ci's run and job rows, a change of a pull-request checks run of its ranges, each of which
-// the change log carries (touchedBy). The one list the clock moves is pr-ci's failures
-// (sort=failures), which counts the jobs that failed in the 24 hours before the range's end, and a
-// preset's range ends at now: a preset failures view expires by the Pipeline's failing-jobs rule
+// the change log carries (touchedBy). The lists the clock moves are those of a preset, whose range
+// ends at now. pr-ci's failures (sort=failures) counts the jobs that failed in the 24 hours before
+// the range's end: a preset failures view expires by the Pipeline's failing-jobs rule
 // (failingJobsNextExpiry) over the runs the window's list was read from, of every deploy
-// repository it reads, and its expiry reads it again (runDue). Every other items view sets no
-// expiry.
+// repository it reads. A preset's read is entering (evalItemsRequest), so it also expires when the
+// first row it left out past its window's end joins the window (evalItemsAnswer.enters): a run of
+// the failures list completed past the end, or a reading of a bounded read (buckets) measured at
+// or after it, each stored before the read and so marking the view no more. Its expiry reads it
+// again (runDue). Every other items view sets no expiry.
 func (h *deliveryHub) readEvalItemsView(ctx context.Context, spec deliveryLiveSpec, now time.Time, read *deliveryViewRead) (any, error) {
-	answer, err := h.server.readProjectEvalItems(ctx, spec.evalsQuery(now), spec.project, spec.slug)
+	answer, err := h.server.readProjectEvalItems(ctx, spec.evalsQuery(now), spec.project, spec.slug, spec.preset > 0)
 	if err != nil {
 		return nil, err
 	}
 	if spec.preset > 0 && spec.query.Get("sort") == evalSortFailures {
 		read.expiry = failingJobsNextExpiry(answer.failing, now)
+	}
+	if enters := answer.enters; enters.After(now) && (read.expiry.IsZero() || enters.Before(read.expiry)) {
+		read.expiry = enters
 	}
 	return answer.body, nil
 }
@@ -604,7 +624,11 @@ func (h *deliveryHub) readEvalItemsView(ctx context.Context, spec deliveryLiveSp
 // under (readDeliveryRules) and the runs, jobs and merges of the seven days ending on its at, or on
 // the present for a view that names none, with the min_n its slowest jobs are ranked by, through
 // the GET route's own read and compute (readPipelinePopulation, deliveryPipelineCompute), so the
-// view ranks them as the route does.
+// view ranks them as the route does. A view of the present reads its days through the midnight
+// after its today, so it also finds the earliest row it left out past that midnight
+// (readDeliveryEntry): the days are read whole, so the row joins them at the midnight its day
+// becomes the view's today (pipelinePopulation.enters), always one of its expiries
+// (failingJobsNextExpiry), and that expiry reads it again (deliveryView.entered).
 func (h *deliveryHub) readPipelineView(ctx context.Context, spec deliveryLiveSpec, now time.Time, read *deliveryViewRead) (any, error) {
 	pool := h.server.deps.Store.Pool
 	var err error
@@ -620,6 +644,14 @@ func (h *deliveryHub) readPipelineView(ctx context.Context, spec deliveryLiveSpe
 	}
 	body := deliveryPipelineCompute(read.rules, read.pipe, read.at, now)
 	if spec.at == nil {
+		_, end := pipelineShownDays(read.at)
+		first, err := readDeliveryEntry(ctx, pool, read.rules, end, true)
+		if err != nil {
+			return nil, err
+		}
+		if first != nil {
+			read.pipe.enters = measures.Midnight(*first)
+		}
 		read.expiry = failingJobsNextExpiry(read.pipe.checks.Runs, now)
 	}
 	read.from = measures.WindowStart(read.at)
@@ -630,7 +662,9 @@ func (h *deliveryHub) readPipelineView(ctx context.Context, spec deliveryLiveSpe
 
 // readDeliveryView is a timeline or measures view's read: the delivery rules the stored day rows
 // stand built under (readDeliveryRules), the population of its window and facets, and, where that
-// population is labeled, the ancestors of every issue it names.
+// population is labeled, the ancestors of every issue it names. A preset's read also finds when the
+// earliest row it left out past its window's end, the present, joins the window
+// (readPresetEntry), which its expiry reads it again at (nextExpiry).
 func (h *deliveryHub) readDeliveryView(ctx context.Context, spec deliveryLiveSpec, now time.Time, read *deliveryViewRead) (any, error) {
 	pool := h.server.deps.Store.Pool
 	var err error
@@ -649,6 +683,9 @@ func (h *deliveryHub) readDeliveryView(ctx context.Context, spec deliveryLiveSpe
 	}
 	body := deliveryLiveCompute(spec, read.rules, read.pop, from, to, now)
 	if spec.preset > 0 {
+		if read.pop.enters, err = readPresetEntry(ctx, pool, read.rules, to); err != nil {
+			return nil, err
+		}
 		read.expiry = nextExpiry(read.pop, spec.days(), now)
 	}
 	read.from = from

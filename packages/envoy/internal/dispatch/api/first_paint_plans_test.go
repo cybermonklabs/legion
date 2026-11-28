@@ -3,9 +3,10 @@ package api
 // first_paint_plans_test.go holds R12 of dispatch://INFRA-2918 (check k12) to the plans of the
 // statements the Evals tab's first paint reads with: no plan reads a session title out of the event
 // log, the deploy run-jobs read names the jobs it reads, the failures list reads only the runs that
-// completed in the 24 hours before its range's end, and no plan scans the issues table; and the
-// first paint's database time (R4, T33) to two of them: the slowest-jobs list reads pr-ci's stored
-// range figures and no day row, and the stored day figures' read reads its cut's rows alone.
+// completed in the 24 hours before its range's end, past which its live view probes one row alone,
+// and no plan scans the issues table; and the first paint's database time (R4, T33) to two of them:
+// the slowest-jobs list reads pr-ci's stored range figures and no day row, and the stored day
+// figures' read reads its cut's rows alone.
 
 import (
 	"context"
@@ -124,10 +125,13 @@ const (
 // but its completion in the 24 hours before the range's end (its read of delivery_runs bounds
 // completed_at by those 24 hours in its index condition, sent as the two ends of them, and its read
 // of delivery_run_jobs names those runs alone, every job of each, as measures.FailingJobs tallies
-// each job's results); when any plan has a Seq Scan on issues; when no plan of the evals views reads
-// the step series' readings through eval_readings_series; when no plan of the daemon's read reads
-// legion_reads; when a plan of the slowest-jobs read reads eval_days, or none reads
-// eval_range_figures, whose pr-ci row of the range holds each job's cell over it
+// each job's results), but for the one probe a repository the live view adds of the first run
+// completed past the range's end, which must be a Limit of one row over an index scan of
+// delivery_runs_kind_completed_at bounded below by that end (requireOneRowCompletionProbe); when
+// any plan has a Seq Scan on issues; when no plan of the evals views reads the step series'
+// readings through eval_readings_series; when no plan of the daemon's read reads legion_reads; when
+// a plan of the slowest-jobs read reads eval_days, or none reads eval_range_figures, whose pr-ci row
+// of the range holds each job's cell over it
 // (evals.StoredJobsIn, dispatch://INFRA-2918 T33: the read of every job row of the range was 122.8
 // of the first paint's 224.1 ms of database time at ten times INFRA's rate); when a plan of the
 // evals views reads eval_day_figures through any index but eval_day_figures_cut_eval_day, or through
@@ -206,7 +210,7 @@ func TestTheFirstPaintsReadsReadNoEventsAndScanNoIssues(t *testing.T) {
 		tallies[paint.name] = &tally{}
 	}
 	relations := map[string]int{}
-	var deployJobReads, failureRunReads, failureJobReads, stepLastReads, daemonReadReads, slowestFigureReads, dayFigureReads int
+	var deployJobReads, failureRunReads, completionProbes, failureJobReads, stepLastReads, daemonReadReads, slowestFigureReads, dayFigureReads int
 	for _, statement := range ran {
 		counts := tallies[statement.read]
 		counts.sent++
@@ -267,7 +271,11 @@ func TestTheFirstPaintsReadsReadNoEventsAndScanNoIssues(t *testing.T) {
 			}
 		}
 		if statement.read == paintFailedJobs {
-			if read["delivery_runs"] {
+			switch {
+			case read["delivery_runs"] && completionProbe.MatchString(sql):
+				completionProbes++
+				requireOneRowCompletionProbe(t, statement, plan, end)
+			case read["delivery_runs"]:
 				failureRunReads++
 				requireReadByCompletion(t, statement, plan, horizon, end)
 			}
@@ -289,6 +297,9 @@ func TestTheFirstPaintsReadsReadNoEventsAndScanNoIssues(t *testing.T) {
 	}
 	if failureRunReads == 0 || failureJobReads == 0 {
 		t.Errorf("the failures read sent %d reads of delivery_runs and %d of delivery_run_jobs, want its runs read and their jobs", failureRunReads, failureJobReads)
+	}
+	if completionProbes != failureRunReads {
+		t.Errorf("the failures view sent %d probes of the first run completed past its range's end, want one for each of its %d reads of a repository's runs", completionProbes, failureRunReads)
 	}
 	if stepLastReads == 0 {
 		t.Error("no plan of the evals views reads eval_readings through eval_readings_series, so the step series' value at each range's end was read by no statement the test explained")
@@ -317,10 +328,57 @@ func TestTheFirstPaintsReadsReadNoEventsAndScanNoIssues(t *testing.T) {
 		read = append(read, fmt.Sprintf("%s %d", relation, relations[relation]))
 	}
 	t.Logf("the first paint's %d reads sent %d statements, %d of them queries explained; the plans read %s; reads of events %d, of issues %d; "+
-		"%d reads of delivery_run_jobs outside the failures read (a deploy run-jobs read), each naming its jobs; the failures read sent %d reads of delivery_runs, each by completion in %s..%s, and %d of delivery_run_jobs; "+
+		"%d reads of delivery_run_jobs outside the failures read (a deploy run-jobs read), each naming its jobs; the failures read sent %d reads of delivery_runs, each by completion in %s..%s, %d one-row probes of the first completion past %s, and %d of delivery_run_jobs; "+
 		"%d plans of the evals views read the step series' readings through eval_readings_series; %d plans of the daemon's read read legion_reads",
 		len(reads), len(ran), explained, strings.Join(read, ", "), relations["events"], relations["issues"],
-		deployJobReads, failureRunReads, horizon.Format(time.RFC3339), end.Format(time.RFC3339), failureJobReads, stepLastReads, daemonReadReads)
+		deployJobReads, failureRunReads, horizon.Format(time.RFC3339), end.Format(time.RFC3339), completionProbes, end.Format(time.RFC3339), failureJobReads, stepLastReads, daemonReadReads)
+}
+
+// completionProbe matches the live failures view's probe of the first run completed past its
+// range's end (delivery.FirstPRChecksCompletionAfter): one bound of completed_at from below, ordered
+// by it, one row.
+var completionProbe = regexp.MustCompile(`(?i)\bcompleted_at > \$\d+.*\border by completed_at limit 1$`)
+
+// requireOneRowCompletionProbe holds the live failures view's probe past its range's end to one row
+// of delivery_runs_kind_completed_at. The rule requireReadByCompletion keeps, that no read of
+// delivery_runs scans a range of runs past the window, is what this holds the probe to: a preset's
+// end is the present, so a run stored before the view's read and completed after its end joins the
+// list once the present reaches the completion, with no change to mark the view, and the view
+// expires at the first such completion (readEvalItemsView). The probe bounds completed_at from below
+// by the range's end alone, sent as that end, and its plan is a Limit of at most one row over an
+// index scan of delivery_runs through delivery_runs_kind_completed_at whose condition holds that
+// bound, so it reads the index from the end up to the first run that answers and stops there,
+// whatever the window and the hours after it hold.
+func requireOneRowCompletionProbe(t *testing.T, statement paintStatement, plan json.RawMessage, end time.Time) {
+	t.Helper()
+	sql := strings.Join(strings.Fields(statement.sql), " ")
+	match := regexp.MustCompile(`completed_at > \$(\d+)`).FindStringSubmatch(sql)
+	if match == nil {
+		t.Fatalf("the failures view's probe bounds no completed_at from below: %s", sql)
+	}
+	position, _ := strconv.Atoi(match[1])
+	if at, ok := statement.args[position-1].(time.Time); !ok || !at.Equal(end) {
+		t.Errorf("the failures view's probe sends completed_at > $%d = %v, want the range's end %s", position, statement.args[position-1], end.Format(time.RFC3339))
+	}
+	var root struct {
+		Type  string  `json:"Node Type"`
+		Rows  float64 `json:"Plan Rows"`
+		Plans []struct {
+			Type      string `json:"Node Type"`
+			Relation  string `json:"Relation Name"`
+			Index     string `json:"Index Name"`
+			IndexCond string `json:"Index Cond"`
+		} `json:"Plans"`
+	}
+	if err := json.Unmarshal(plan, &root); err != nil {
+		t.Fatalf("decode the failures view's probe's plan: %v", err)
+	}
+	probe := len(root.Plans) == 1 && strings.HasPrefix(root.Plans[0].Type, "Index") && root.Plans[0].Relation == "delivery_runs" &&
+		root.Plans[0].Index == "delivery_runs_kind_completed_at" && strings.Contains(root.Plans[0].IndexCond, "completed_at >")
+	if root.Type != "Limit" || root.Rows > 1 || !probe {
+		t.Errorf("the failures view's probe past its range's end is no Limit of one row over an index scan of delivery_runs_kind_completed_at bounded by completed_at:\n%s\n%s",
+			sql, explaintest.Outline(t, plan))
+	}
 }
 
 // requireReadByCompletion holds the failures read's statement of delivery_runs to reading runs by

@@ -365,7 +365,10 @@ func (spec deliveryLiveSpec) projectTimelineLimit() int {
 // byte. A project no row holds is refused as the route refuses it (viewReads.refusal), and so is a
 // deployment with no project with delivery on. It holds the rules and the population the body was
 // computed from, as a timeline view does: they judge the freshness, the issues and sessions its
-// rows name mark it (deliveryHub.nameShown), and an expiry narrows the population (expire).
+// rows name mark it (deliveryHub.nameShown), and an expiry narrows the population (expire). A
+// preset's read also finds when the earliest row it left out past its window's end, the present,
+// joins the window (readPresetEntry), which its expiry reads it again at (nextExpiry), as a timeline
+// view's does.
 func (h *deliveryHub) readProjectTimelineView(ctx context.Context, spec deliveryLiveSpec, now time.Time, read *deliveryViewRead) (any, error) {
 	from, to := spec.from, spec.to
 	if spec.preset > 0 {
@@ -380,6 +383,9 @@ func (h *deliveryHub) readProjectTimelineView(ctx context.Context, spec delivery
 		return nil, err
 	}
 	if spec.preset > 0 {
+		if read.pop.enters, err = readPresetEntry(ctx, h.server.deps.Store.Pool, read.rules, to); err != nil {
+			return nil, err
+		}
 		read.expiry = nextExpiry(read.pop, spec.days(), now)
 	}
 	read.from = from

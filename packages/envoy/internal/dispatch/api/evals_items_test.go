@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
 // The tests of GET /api/v1/projects/{key}/evals/{slug}/items (evals_items.go). The tests of the
@@ -1157,6 +1158,52 @@ func TestThePagedAndTheBoundedReadsAnswerOneReadingBeforeARange(t *testing.T) {
 		}
 	}
 	t.Logf("window %s to %s, compare %s to %s: both reads start them at %q", window.From, window.To, compare.From, compare.To, want)
+}
+
+// TestTheBoundedReadsEntryProbeReadsTheStepReadsIndex (dispatch://INFRA-2918): a live preset view of
+// a bounded read (buckets) expires just past the first reading of its series measured at or after
+// its window's end (bucketedItems), which readingsEntryQuery finds through eval_readings_series,
+// the index the step reads read (evals.StepLastIn): the cols of each series by one descent of it a
+// col, and each col's first reading from the end on by one more, and eval_readings through no
+// other index. Of readings in two cols on either side of the end, it answers the earliest one at or
+// after the end, whichever col holds it.
+func TestTheBoundedReadsEntryProbeReadsTheStepReadsIndex(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	createTestProject(t, handler, "EVL")
+	registerLastSeries(t, handler, "EVL", "steps", []string{"queue"}, chartList(stepChart("queue", "queue", "")))
+	end := measures.Midnight(time.Now().UTC()).AddDate(0, 0, -2).Add(12 * time.Hour)
+	measuredAt := func(col, rowKey string, at time.Time) map[string]any {
+		reading := stepReading("queue", col, rowKey, new(1.0), at)
+		reading["measured_at"] = at.Format(time.RFC3339)
+		return reading
+	}
+	logReadings(t, handler, "EVL", "steps", "probe-readings",
+		measuredAt("value", "before", end.Add(-2*time.Hour)), measuredAt("value", "later", end.Add(3*time.Hour)),
+		measuredAt("other", "first", end.Add(time.Hour)), measuredAt("other", "last", end.Add(5*time.Hour)))
+	evalID := evals.EvalID("EVL", "steps")
+	var first *time.Time
+	if err := database.Pool.QueryRow(t.Context(), readingsEntryQuery, evalID, []string{"queue"}, end).Scan(&first); err != nil {
+		t.Fatalf("probe the first reading at or after %s: %v", end.Format(time.RFC3339), err)
+	}
+	if want := end.Add(time.Hour); first == nil || !first.Equal(want) {
+		t.Errorf("the probe answers %v, want %s, the other col's first reading after the end", first, want.Format(time.RFC3339))
+	}
+	plan := planWithoutSeqScans(t, database, readingsEntryQuery, evalID, []string{"queue"}, end)
+	read := 0
+	for _, scan := range explaintest.Scans(t, plan) {
+		if scan.Relation != "eval_readings" {
+			continue
+		}
+		read++
+		if scan.Index != "eval_readings_series" {
+			t.Errorf("the probe reads eval_readings by %+v, want eval_readings_series alone:\n%s", scan, explaintest.Outline(t, plan))
+		}
+	}
+	if read == 0 {
+		t.Errorf("the probe's plan reads no eval_readings:\n%s", explaintest.Outline(t, plan))
+	}
+	t.Logf("the probe answers %v through %d reads of eval_readings_series:\n%s", first, read, explaintest.Outline(t, plan))
 }
 
 // TestARowsReadOfReadingsAloneCountsReadings (dispatch://INFRA-2918, D21, `source`): the rows
