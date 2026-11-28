@@ -229,15 +229,23 @@ func (s *Store) stopVerify(key string, generation uint64, hash string, now int64
 	})
 }
 
-// streamIdentity is the identity of the stream kv's bucket is held in: its creation time in Unix
+// streamIdentityOf is the identity of the stream whose state is state: its creation time in Unix
 // nanoseconds, which a bucket deleted and created again does not keep (kvwatch compares streams
-// the same way).
+// the same way). streamIdentity and VerifyRequests both take it here because MarkVerified compares
+// the two: an identity one of them took by another rule would refuse every answer as read in a
+// changed stream (errStreamChanged).
+func streamIdentityOf(state bus.StreamState) int64 {
+	return state.Created.UnixNano()
+}
+
+// streamIdentity reads the stream state of kv's bucket and takes the identity of the stream the
+// bucket is held in through streamIdentityOf.
 func streamIdentity(ctx context.Context, kv bus.KeyValue) (int64, error) {
 	state, err := kv.ReadStreamState(ctx)
 	if err != nil {
 		return 0, err
 	}
-	return state.Created.UnixNano(), nil
+	return streamIdentityOf(state), nil
 }
 
 // VerifyRequests lists every verify request the bucket holds, each with the revision it holds it
@@ -247,8 +255,8 @@ func streamIdentity(ctx context.Context, kv bus.KeyValue) (int64, error) {
 // request goes unanswered for verifyTimeout, is still listed and is read in this pass: the
 // jetstream watcher's first delivery could leave it out until the next pass, one
 // cireconcile.VerifyInterval (five seconds) later. HeldEntries reads the stream's state before
-// it lists the keys and answers that state, so the stream's identity is taken from it, as
-// streamIdentity takes it, and the stream is read once.
+// it lists the keys and answers that state, so the stream's identity is taken from it through
+// streamIdentityOf, as streamIdentity takes it, and the stream is read once.
 func (w *Writer) VerifyRequests(ctx context.Context) ([]contracts.CIVerifyRequest, error) {
 	ctx, cancel := context.WithTimeout(ctx, RecordWait)
 	defer cancel()
@@ -257,7 +265,7 @@ func (w *Writer) VerifyRequests(ctx context.Context) ([]contracts.CIVerifyReques
 	if err != nil {
 		return nil, err
 	}
-	stream := state.Created.UnixNano()
+	stream := streamIdentityOf(state)
 	var requests []contracts.CIVerifyRequest
 	for _, entry := range entries {
 		var request verifyRequest
