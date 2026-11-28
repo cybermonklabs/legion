@@ -3295,9 +3295,9 @@ async function expectFirstLabelWhole(page: Page, width: number): Promise<FirstLa
 // SLOW(>=2s): two loads of the issue, and its header's labels read at 446 widths - 441 of them a
 // pixel apart - each until two reads a poll apart agree.
 test("the header draws its first label whole at every width", async ({ page }) => {
-  // Not measured in a browser yet: 240_000 holds for now, the bound of part P's walk of 261
-  // widths (about 37 s); the caller replaces it with one set from a measured run of this row.
-  test.setTimeout(240_000);
+  // Measured in an e2e-rows Job (e2e-rows-8bj2g), alone on chromium: 1.8 min. The bound is about
+  // three times that, for a slow leg of the browser lane.
+  test.setTimeout(330_000);
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "One line, three labels" });
   await patchIssue(issue.key, { labels: [...THREE_LABELS] });
