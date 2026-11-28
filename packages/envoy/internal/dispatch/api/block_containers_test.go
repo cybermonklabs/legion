@@ -679,15 +679,15 @@ func BenchmarkARequestPlacingBlocksWithManyCopiesInOneContainer(b *testing.B) {
 // after a lead that writes the paragraphs' own prefix, `  > `. The block index records a
 // container for each paragraph, and their outermost container's stored text is the list. One
 // request names the 256 paragraphs in order, with trees. Placed in that order with one budget for
-// the request, as the read places them (requestPlacements), each paragraph's placement is charged
-// at each of the 62,208 copies and the 256 paragraphs, whichever paragraph's bytes they hold, so
-// the budget places the first 4 and leaves the other 252 unplaced, with the prefix of a block
-// whose containers the block index does not record, which is none. The read hands each unplaced
-// paragraph to its document's parse (calledFootnotes), which gives it the prefix `  > ` that the
-// lead of its range writes (rangedPrefix). So each of the 256 paragraphs, placed or unplaced,
-// answers the tree of its text with `  > ` taken off its later line, one paragraph of `aNNN`, a
-// hard break and `b`, and not the tree of its text as it stands, a paragraph `aNNN\` and then a
-// quote of `b`.
+// the request, as the read places them (requestPlacements), each paragraph's placement would be
+// charged at each of the 62,208 copies and the 256 paragraphs, whichever paragraph's bytes they
+// hold, so the budget places the first 4, runs out in the fifth, and leaves it and the 251 after
+// it unplaced, with the prefix of a block whose containers the block index does not record, which
+// is none. The read hands each unplaced paragraph to its document's parse (calledFootnotes), which
+// gives it the prefix `  > ` that the lead of its range writes (rangedPrefix). So each of the 256
+// paragraphs, placed or unplaced, answers the tree of its text with `  > ` taken off its later
+// line, one paragraph of `aNNN`, a hard break and `b`, and not the tree of its text as it stands, a
+// paragraph `aNNN\` and then a quote of `b`.
 func TestTheReferenceTargetsReadDrawsAnUnplacedBlockAsItsDocumentsParseDoes(t *testing.T) {
 	t.Parallel()
 	list, texts := listWithDistinctQuotedCopies()
@@ -707,21 +707,6 @@ func TestTheReferenceTargetsReadDrawsAnUnplacedBlockAsItsDocumentsParseDoes(t *t
 	}
 
 	ctx := context.Background()
-	rows, err := database.Pool.Query(ctx, `select block_id, coalesce(parent_block_id, '') from document_blocks where artifact_id = $1`, uploaded.ID)
-	if err != nil {
-		t.Fatalf("read the document's rows of document_blocks: %v", err)
-	}
-	parents := map[string]string{}
-	for rows.Next() {
-		var id, parent string
-		if err := rows.Scan(&id, &parent); err != nil {
-			t.Fatalf("scan document_blocks: %v", err)
-		}
-		parents[id] = parent
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("iterate document_blocks: %v", err)
-	}
 	ids := blockIDsByText(t, handler, uploaded.ID)
 	blocks := make([]refs.DocumentBlock, len(texts))
 	references := make([]string, len(texts))
@@ -733,9 +718,6 @@ func TestTheReferenceTargetsReadDrawsAnUnplacedBlockAsItsDocumentsParseDoes(t *t
 		if stored := storedBlockText(t, database, uploaded.ID, id); stored != text {
 			t.Fatalf("paragraph %d's stored text is %q, want %q, its later line carrying its item's and its quote's `  > `", index, stored, text)
 		}
-		if parents[id] == "" {
-			t.Fatalf("paragraph %d, %q, has a row of document_blocks recording no container (parent_block_id), want the block that holds it", index, text)
-		}
 		blocks[index] = refs.DocumentBlock{ArtifactID: uploaded.ID, BlockID: id}
 		references[index] = refs.BlockRef("dispatch://"+issue.Key+"/artifact/"+uploaded.Slug, id)
 	}
@@ -744,9 +726,13 @@ func TestTheReferenceTargetsReadDrawsAnUnplacedBlockAsItsDocumentsParseDoes(t *t
 		t.Fatalf("read the paragraphs' outermost container: %v", err)
 	}
 	for index, block := range blocks {
-		if outer, held := outermost.Of(block); !held || outer != list {
-			t.Fatalf("paragraph %d's outermost container is %d bytes (held %t), want the list, the document's %d bytes but its last newline",
-				index, len(outer), held, len(list))
+		outer, held := outermost.Of(block)
+		if !held {
+			t.Fatalf("paragraph %d, %q, has no outermost container in the block index, which records no container for it, want the list", index, texts[index])
+		}
+		if outer != list {
+			t.Fatalf("paragraph %d's outermost container is %d bytes, want the list, the document's %d bytes but its last newline",
+				index, len(outer), len(list))
 		}
 	}
 
