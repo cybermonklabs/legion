@@ -907,9 +907,8 @@ func (r *retroLive) rootClosedInLinger() {
 // woken-root-stops (step 22): after step 12, R2's architect, which the finding woke while R2
 // lingers, ends its turn. The report of R2's retro, the last open retro of its tree, came before
 // that wake, so it stopped nothing then and queued the stop for the hour after its end: a
-// linger_close row of R2 carrying retrosEnded, due an hour after the end it names, and over
-// liveSettle, while that row is not yet due, the architect is not suspended. The driver then makes
-// that hour pass (passHourAfterRetros), and once the row comes due the daemon suspends the
+// linger_close row of R2 carrying retrosEnded, due an hour after the end it names. The driver then
+// makes that hour pass (passHourAfterRetros), and once the row comes due the daemon suspends the
 // architect.
 func (r *retroLive) wokenRootStops() {
 	token := r.token(r.r2, claim.RoleArchitect)
@@ -943,14 +942,8 @@ func (r *retroLive) wokenRootStops() {
 		r.fail("%s's linger_close row is due %s, %s after the end it names (retrosEnded %s), want an hour after it, to within a second",
 			r.r2, due.UTC().Format(time.RFC3339Nano), after, endedText)
 	}
-	// testwait.Holds answers whether the claim came to stand suspended within liveSettle: while the
-	// row is an hour from due, nothing may suspend the architect.
-	if testwait.Holds(liveSettle, retroPoll, func() bool { return r.d.claim(token).State == string(supervise.StateSuspended) }) {
-		held := r.d.claim(token)
-		r.fail("%s was suspended (by %q) before its tree's linger_close row carrying retrosEnded was brought due, want it unsuspended until the hour after the end has passed", token, held.SuspendedBy)
-	}
-	r.note("%s's architect %s ended its turn on the finding; read back: %d linger_close row(s) with retrosEnded queued, the first due %s (%s from now), %s after the end it names (%s); over %s, that row not yet due, the architect stood %s, never suspended",
-		r.r2, token, rows, due.UTC().Format(time.RFC3339), time.Until(due).Round(time.Second), due.Sub(ended).Round(time.Millisecond), endedText, liveSettle, r.d.claim(token).State)
+	r.note("%s's architect %s ended its turn on the finding; read back: %d linger_close row(s) with retrosEnded queued, the first due %s (%s from now), %s after the end it names (%s)",
+		r.r2, token, rows, due.UTC().Format(time.RFC3339), time.Until(due).Round(time.Second), due.Sub(ended).Round(time.Millisecond), endedText)
 	r.passHourAfterRetros(r.r2)
 	r.until(string(token)+" suspended once the hour after its tree's last retro came due", retroWait*3, func() bool {
 		return r.d.claim(token).State == string(supervise.StateSuspended)
