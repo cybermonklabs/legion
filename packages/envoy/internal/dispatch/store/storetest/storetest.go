@@ -11,9 +11,10 @@
 // Open's template is the server's (serverTemplate): its name, dispatch_shared_v1_<16 hex>_<12 hex>
 // (templateName), holds the digest of the embedded migration files and of the steps storetest
 // adds to them (templateDigest), and the login's key (loginKey). The first test process to look
-// for a template no process has made makes it, with this tree's runner, under a lock the server
-// holds; every other finds it. Each process holds the template it resolved for as long as it runs
-// (templateConn), and resolves it again where it lost that hold and a sweep dropped the template
+// for a template no process has made makes it, with this tree's runner, under the build lock, an
+// exclusive advisory lock in the server's postgres database; every other finds it. Each process
+// keeps the hold, a shared advisory lock, on the template it resolved for as long as it runs
+// (templateConn), and resolves it again where it lost the hold and a sweep dropped the template
 // (createFrom). A test process drops a server template in two places only. A process that made one
 // then sweeps: it drops each other template of its scheme and login that no running process holds,
 // so a server that outlives runs keeps the templates in use plus the newest. And a maker drops,
@@ -80,7 +81,7 @@ const DatabaseURLEnv = "DISPATCH_TEST_DATABASE_URL"
 
 var shared struct {
 	// main is set by Run before the package's tests run; Open refuses to run without it, since
-	// only Run drops the templates and waits for the per-test drops.
+	// only Run drops the binary's own templates and waits for the per-test drops.
 	main   bool
 	once   sync.Once
 	err    error
@@ -1023,11 +1024,11 @@ const (
 	dropPause  = 200 * time.Millisecond
 )
 
-// teardownKey marks teardown, the context of every drop: dropDatabase's, which a test's cleanup
-// starts and Run waits for after the tests, and Run's template drops. A connection the admin pool
-// makes for a statement under it takes testdb.NoDeadlineConnectTimeout, not the tests' bound
-// (openAdmin). pgxpool hands BeforeConnect a context with the values of the call that asked for
-// the connection (puddle's constructor context, at pgx v5.13.0 and puddle v2.2.3).
+// teardownKey marks teardown, the context of every drop on the admin pool: dropDatabase's, which a
+// test's cleanup starts and Run waits for after the tests, and Run's template drops. A connection
+// the admin pool makes for a statement under it takes testdb.NoDeadlineConnectTimeout, not the
+// tests' bound (openAdmin). pgxpool hands BeforeConnect a context with the values of the call that
+// asked for the connection (puddle's constructor context, at pgx v5.13.0 and puddle v2.2.3).
 type teardownKey struct{}
 
 var teardown = context.WithValue(context.Background(), teardownKey{}, true)

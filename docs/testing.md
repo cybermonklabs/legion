@@ -1093,22 +1093,23 @@ A template that cannot be made does not stop the binary, and each test that asks
 A run of one test by name looks for the template even where that test opens no database, and makes the template where the server does not have it.
 
 A process that finds the template uses it at once.
-A process that does not find it takes an advisory lock in the server's `postgres` database, whatever database the URL names.
+A process that does not find it takes the build lock, an exclusive advisory lock, in the server's `postgres` database, whatever database the URL names.
 It then looks again, so two processes that start together make the template once.
 The process that makes it builds it under a temporary name, migrates it, closes it to connections and then renames it, so a database of the template's name is always complete.
 Each test process keeps one connection to the server's `postgres` database for its whole run (its `application_name` is `storetest template <pid>`).
-On that connection it holds a shared advisory lock on the template it uses.
+On that connection it keeps the hold: a shared advisory lock on the template it uses.
 
-A test process drops a server template only when it builds one.
-A process counts a template that a drop stopped before its end left invalid (`datconnlimit = -2` in `pg_database`) as missing, and drops it under the lock before it builds the template again.
-That drop is safe: Postgres refuses to clone or connect to an invalid database, so no process can still clone it.
-Before it builds, a process also drops each unfinished build of its own login, which only a process that stopped during its build can leave.
+A test process drops a server template in two places only, both around a build of its own.
+A process counts a template that a drop stopped before its end left invalid (`datconnlimit = -2` in `pg_database`) as missing, and drops it under the build lock before it builds the template again.
+That drop is safe though running processes may still keep the hold on it: Postgres refuses to clone or connect to an invalid database, so no process can still clone it.
+Before it builds, a process also drops each unfinished build of its own login: one whose process stopped during the build, or one that a failed step left, since a process whose build fails leaves the build on the server and goes on running.
+While it holds the build lock no other process is building, so no unfinished build is still being built.
 After it builds, it sweeps: it drops each other template of its own login that no running process holds, and writes `storetest: swept <name>, which no running test process holds` for each.
 So a server that outlives runs, such as the container of `packages/envoy/scripts/dev-postgres.sh` or a pod's test server, keeps the templates in use and the newest one.
 In CI the server of a job ends with the job.
 After its tests, where every drop ended, `Run` writes `storetest: shared templates on <host:port> after this binary's tests: <names>`, with each `dispatch_shared_v1_` database on the server.
 
-A process can lose its connection, and with it its lock, while it runs, and a sweep can then drop the template.
+A process can lose its connection, and with it the hold, while it runs, and a sweep can then drop the template.
 The next clone of Open's template in that process, or its next copy of the template for a `Filled`, then finds the template gone.
 The process then finds or makes the template again, once, and writes its stderr line again, so no test fails for that.
 

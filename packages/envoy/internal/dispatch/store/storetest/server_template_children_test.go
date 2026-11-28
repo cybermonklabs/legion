@@ -206,13 +206,14 @@ func TestACopyOpensOneStoreChild(t *testing.T) {
 // TestTwoProcessesThatStartTogetherMakeOneTemplate: two test processes that start together against
 // one server make its template once, and both clone it (R1; D3, the look again under the build
 // lock). Copy A starts first, and its fake migrate waits on a gate file while A holds the build
-// lock; the row waits until pg_locks grants A's template connection that lock, then starts copy B,
-// and waits until B's template connection queues on it; then it writes the gate. Afterwards the
-// row's scheme must hold exactly one database, every name under its prefix counted (templates and
-// builds), the template; A must have printed made and B found for it; and each copy's test must
-// have cloned it. Without the look under the lock, B builds again once it has the lock, its rename
-// fails on the name A made, B prints "could not be made", and the row fails naming both databases
-// of the set, the template and B's build: each failure names every database under the prefix.
+// lock; the row waits until pg_locks grants A's template connection the build lock, then starts
+// copy B, and waits until B's template connection queues on the build lock; then it writes the
+// gate. Afterwards the row's scheme must hold exactly one database, every name under its prefix
+// counted (templates and builds), the template; A must have printed made and B found for it; and
+// each copy's test must have cloned it. Without the look under the build lock, B builds again once
+// it has the build lock, its rename fails on the name A made, B prints "could not be made", and
+// the row fails naming both databases of the set, the template and the build B's failed rename
+// left: each failure names every database under the prefix.
 //
 // It does not take t.Parallel: it acts between its copies' events rather than only waiting on
 // them.
@@ -306,8 +307,9 @@ func openRowFilled(t *testing.T, key string) {
 }
 
 // TestRunLeavesOpensTemplateAndDropsTheBinarysOwn: Run leaves Open's template, the server's, for
-// the next test process, and drops what the binary made for itself (R1: each test's clone, and a
-// template its own test code makes or fills). A copy opens a store of each kind (Open, OpenFrom,
+// the next test process, and what the binary made for itself is dropped by the time it exits (R1:
+// each test's clone, which the test's cleanup drops and Run waits for, and a template its own test
+// code makes or fills, which Run drops). A copy opens a store of each kind (Open, OpenFrom,
 // OpenFilled) and exits. Afterwards the set's template must be on the server; the three clones, the
 // OpenFrom template and the Filled template, which the copy's clone lines name, must not be; the
 // Filled template must be a database other than the shared one; and the copy's last listing must
@@ -443,7 +445,7 @@ func TestACloneAfterItsHoldIsLostRemakesASweptTemplateChild(t *testing.T) {
 // A makes the set's template in its TestMain and clones it in its first test, then waits on a gate
 // file in its second. Once A's clone line is written, the row ends A's template connection
 // (pg_terminate_backend of the backend named "storetest template <A's pid>"), as a lost connection
-// ends, waits until its backend has let its locks go, and builds the other set of the same scheme
+// ends, waits until its backend has let its hold go, and builds the other set of the same scheme
 // on a template connection of its own, which must sweep the set's template, which no process holds
 // now; the set's template is then gone. The row writes the gate: A's second test, which opens a
 // store of the subtest's kind, must pass, A must have written a second made line for the set's

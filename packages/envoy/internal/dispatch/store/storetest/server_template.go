@@ -41,9 +41,9 @@ type scheme struct {
 
 // openScheme is production's scheme, the one Open's template takes (openSet). v1 is the form of the
 // names, the build lock and the hold together: a change to any of them is v2, whose sweeps then
-// never match a template a binary of v1 holds. Both locks take the two-key form, which never meets
-// a one-key lock: Dispatch's own migration lock (8150001), or the one-key lock #5938 (INFRA-6295)
-// gives the broker's storetest, hashtext('envoy broker storetest template').
+// never match a template a binary of v1 holds. The build lock and the hold take the two-key form,
+// which never meets a one-key lock: Dispatch's own migration lock (8150001), or the one-key lock
+// #5938 (INFRA-6295) gives the broker's storetest, hashtext('envoy broker storetest template').
 var openScheme = scheme{
 	prefix:     "dispatch_shared_v1_",
 	buildClass: "envoy dispatch storetest template build",
@@ -103,7 +103,8 @@ func (s scheme) templateName(digest, login string) string {
 }
 
 // buildPrefix begins the name of each of login's builds under s, which 16 random hex end: the one
-// function that writes it, for the build and for the drop of a dead maker's (serverTemplate).
+// function that writes it, for the build (buildUnderLock) and for the drop of each unfinished one
+// (dropUnfinishedBuilds).
 func (s scheme) buildPrefix(login string) string {
 	return s.prefix + "build_" + loginKey(login) + "_"
 }
@@ -214,12 +215,14 @@ func (c *templateConn) reconnectWhereLost(end time.Time, bounded bool) error {
 // counts as none (exists). Where it finds none it takes the build lock
 // (pg_advisory_lock(hashtext(s.buildClass), 0), a session lock, since create database cannot run
 // in a transaction and the hold must outlast any) and looks again, since another process may have
-// made it meanwhile. Where the template is still missing it drops the invalid database of its name
-// where there is one, and its login's unfinished builds (builds happen only under the lock, so one
-// found there is a dead maker's), creates a build named s.buildPrefix and 16 random hex, a file
+// made it meanwhile. Where the template is still missing it drops the database of its name that a
+// drop left invalid, where there is one: running processes may still keep the hold on it, but none
+// can clone it. It drops its login's unfinished builds too: each is a build that did not finish,
+// since its process stopped during it or one of its steps failed, and under the build lock no
+// other process is building. It then creates a build named s.buildPrefix and 16 random hex, a file
 // copy of template1 with JIT off, has migrate bring it to the schema through a connection string
 // bounded by end (testdb.WithConnectEnd), ends any session still on it, closes it to connections,
-// renames it to the template's name and releases the lock.
+// renames it to the template's name and releases the build lock.
 //
 // A maker that built then sweeps, outside the build lock, since each drop forces a checkpoint and
 // waits on every backend's barrier, which no waiting builder should pay: it drops each of s's
@@ -235,7 +238,7 @@ func (c *templateConn) reconnectWhereLost(end time.Time, bounded bool) error {
 // The wait for the build lock ends by end, or a second from now where less is left
 // (testdb.TimeoutUntil, the rule adminExecUntil's wait follows), or lockTimeoutMax from now where
 // more is left, through the connection's lock_timeout, which ends the wait and leaves the
-// connection, and with it the hold, open; its error names the lock. Without bounded it has no
+// connection, and with it the hold, open; its error names the build lock. Without bounded it has no
 // bound. Every other statement runs with no bound of this package's, as each admin statement does
 // (adminExecUntil says why), and the wait for the build's last sessions to end is testwait's
 // (InHelper).
@@ -274,7 +277,7 @@ func serverTemplate(c *templateConn, s scheme, digest string, migrate func(datab
 // before its end leaves the database listed in pg_database, marked invalid (datconnlimit -2), and
 // each clone of it then fails ("cannot use invalid database … as template", not SQLSTATE 3D000, so
 // createFrom does not resolve it again): an invalid template counts as none, and the next process
-// that asks for it makes it again (buildUnderLock).
+// that asks for it drops it under the build lock and makes it again (buildUnderLock).
 func (c *templateConn) exists(name string) (bool, error) {
 	var found bool
 	if err := c.conn.QueryRow(context.Background(), "select exists (select from pg_database where datname = $1 and datconnlimit <> -2)", name).Scan(&found); err != nil {
@@ -283,9 +286,11 @@ func (c *templateConn) exists(name string) (bool, error) {
 	return found, nil
 }
 
-// buildUnderLock is serverTemplate's part under the build lock: it waits for the lock, looks for
-// the template again, and where it is still missing drops an invalid database of its name and
-// builds it, and answers whether it did. It releases the lock before it returns.
+// buildUnderLock is serverTemplate's part under the build lock: it waits for the build lock, looks
+// for the template again, and where it is still missing drops an invalid database of its name and
+// its login's unfinished builds (dropUnfinishedBuilds), builds it, and answers whether it did. A
+// step that fails returns its error and leaves its build on the server, for the next maker to drop.
+// It releases the build lock before it returns.
 func (c *templateConn) buildUnderLock(s scheme, name, login string, migrate func(databaseURL string) error, end time.Time, bounded bool) (made bool, err error) {
 	if err := c.waitForBuildLock(s, end, bounded); err != nil {
 		return false, err
@@ -300,7 +305,9 @@ func (c *templateConn) buildUnderLock(s scheme, name, login string, migrate func
 	}
 	ctx := context.Background()
 	// Under the build lock a database of the template's name that is not a valid one is one a drop
-	// left invalid (exists), and the rename that ends the build would fail on it.
+	// left invalid (exists), and the rename that ends the build would fail on it. Running processes
+	// may still keep the hold on its name, but Postgres clones no invalid database, so none of them
+	// can still clone it.
 	if _, err := c.conn.Exec(ctx, "drop database if exists "+pgx.Identifier{name}.Sanitize()+" with (force)"); err != nil {
 		return false, fmt.Errorf("drop the invalid template %s: %w", name, err)
 	}
@@ -342,14 +349,14 @@ func (c *templateConn) buildUnderLock(s scheme, name, login string, migrate func
 	return true, nil
 }
 
-// buildLock is the statement that takes s's build lock, as an error names the lock.
+// buildLock is the statement that takes s's build lock, as an error names the build lock.
 func buildLock(s scheme) string {
 	return "pg_advisory_lock(hashtext('" + s.buildClass + "'), 0)"
 }
 
 // buildLockTake and buildLockRelease take and release a scheme's build lock, whose class is their
-// one parameter: the build's (waitForBuildLock, releaseBuildLock), and a row's that holds the lock
-// itself.
+// one parameter: the build's (waitForBuildLock, releaseBuildLock), and a row's that holds the build
+// lock itself.
 const (
 	buildLockTake    = "select pg_advisory_lock(hashtext($1), 0)"
 	buildLockRelease = "select pg_advisory_unlock(hashtext($1), 0)"
@@ -385,7 +392,7 @@ func (c *templateConn) waitForBuildLock(s scheme, end time.Time, bounded bool) e
 	waited := time.Since(began)
 	if bounded {
 		if _, resetErr := c.conn.Exec(ctx, "reset lock_timeout"); resetErr != nil && err == nil {
-			// The lock is held: release it, since no build follows.
+			// The build lock is held: release it, since no build follows.
 			_ = c.releaseBuildLock(s)
 			err = fmt.Errorf("reset lock_timeout after the wait: %w", resetErr)
 		}
@@ -403,7 +410,9 @@ func (c *templateConn) waitForBuildLock(s scheme, end time.Time, bounded bool) e
 const lockTimeoutMax = 2147483647 * time.Millisecond
 
 // dropUnfinishedBuilds drops each database of c's login whose name begins with s.buildPrefix for
-// that login: under the build lock no other process is building, so each is a dead maker's. Only
+// that login. Each is a build that did not finish: its process stopped during it, or one of its
+// steps failed, and buildUnderLock returned that error and left the build while the process went
+// on. Under the build lock no other process is building, so none of them is still being built. Only
 // the login's own are read (datdba), since only a database's owner or a superuser may drop it, and
 // another login's builds are that login's to drop when it next builds.
 func (c *templateConn) dropUnfinishedBuilds(s scheme, login string) error {

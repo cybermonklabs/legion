@@ -28,9 +28,10 @@ import (
 // template, and no real build or listing meets one of its own; and it drops every database it made
 // once it ends (rowAdmin).
 
-// rowScheme is a scheme of the row's own: the prefix storetest_row_ and 8 random hex, and lock
-// classes that carry the same hex, so the row's templates, builds and locks meet no real template's
-// and no other row's, and a sweep of the row's drops only the row's own.
+// rowScheme is a scheme of the row's own: the prefix storetest_row_ and 8 random hex, and a build
+// lock class and a hold class that carry the same hex, so the row's templates, builds, build lock
+// and holds meet no real template's and no other row's, and a sweep of the row's drops only the
+// row's own.
 func rowScheme(t *testing.T) scheme {
 	t.Helper()
 	tag := randomHex(t, 4)
@@ -193,9 +194,10 @@ func rowTemplateConn(t *testing.T, server url.URL) *templateConn {
 	return c
 }
 
-// closeTemplateConn closes c, and with it every hold it took, once no call of serverTemplate holds
-// it. A row that takes the build lock itself registers its release after its template connections
-// (holdBuildLock), so the release runs first and no call still waits on it here.
+// closeTemplateConn closes c, and with it every hold it took, once no call of serverTemplate has
+// c's mutex. A row that takes the build lock itself registers its release after its template
+// connections (holdBuildLock), so the release runs first and no call still waits on the build lock
+// here.
 func closeTemplateConn(c *templateConn) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -342,12 +344,12 @@ func TestAnotherMigrationSetMakesATemplateOfItsOwn(t *testing.T) {
 }
 
 // TestATemplateAProcessHoldsIsNotSwept: a template is never dropped while a test process may still
-// clone it (R1), and a sweep is what drops one (D5). Three sets of one scheme, each made by a
-// connection of its own: the held set's, whose connection keeps its hold, as a running process
-// does; the unheld set's, whose connection then closes, as a process that exits does, so no process
-// holds it (the held set's is made first, since each build sweeps); and the next set's, which
-// sweeps. The sweep must drop the unheld set's template alone, which shows it ran, and leave the
-// held set's, which a clone of then succeeds.
+// clone it (R1), and a sweep drops only a template that no running process holds (D5). Three sets
+// of one scheme, each made by a connection of its own: the held set's, whose connection keeps its
+// hold, as a running process does; the unheld set's, whose connection then closes, as a process
+// that exits does, so no process holds it (the held set's is made first, since each build sweeps);
+// and the next set's, which sweeps. The sweep must drop the unheld set's template alone, which
+// shows it ran, and leave the held set's, which a clone of then succeeds.
 func TestATemplateAProcessHoldsIsNotSwept(t *testing.T) {
 	t.Parallel()
 	s := rowScheme(t)
@@ -372,7 +374,7 @@ func TestATemplateAProcessHoldsIsNotSwept(t *testing.T) {
 
 // TestATemplateNoProcessHoldsIsSweptByTheNextBuild: a server that outlives runs keeps the templates
 // in use plus the newest (D5). The connection that made the first set's template closes, as a
-// process that exits does; once its backend has let its locks go, a build of the second set by
+// process that exits does; once its backend has let its hold go, a build of the second set by
 // another connection must drop the first set's template, report it among the swept, and leave the
 // second set's.
 func TestATemplateNoProcessHoldsIsSweptByTheNextBuild(t *testing.T) {
@@ -398,11 +400,13 @@ func TestATemplateNoProcessHoldsIsSweptByTheNextBuild(t *testing.T) {
 	t.Logf("the second set's build made %s and swept %s", second, first)
 }
 
-// TestAnUnfinishedBuildIsSweptUnderTheLock: builds happen only under the build lock, so a build of
-// this login's that a maker finds under the lock is a dead maker's, which it drops before it builds
-// (D5); another login's builds are that login's to drop. The row makes by hand a database named
-// like a build of its login (buildPrefix) and one named like a build of another login's key, both
-// owned by its login; the next build must drop the first and leave the second.
+// TestAnUnfinishedBuildIsSweptUnderTheLock: under the build lock, before it builds, a maker drops
+// each build of its login (D5). Such a build did not finish: its process stopped during it, or one
+// of its steps failed and the process went on. Under the build lock no other process is building,
+// so none of them is still being built. Another login's builds are that login's to drop. The row
+// makes by hand a database named like a build of its login (buildPrefix) and one named like a
+// build of another login's key, both owned by its login; the next build must drop the first and
+// leave the second.
 func TestAnUnfinishedBuildIsSweptUnderTheLock(t *testing.T) {
 	t.Parallel()
 	s := rowScheme(t)
@@ -425,8 +429,8 @@ func TestAnUnfinishedBuildIsSweptUnderTheLock(t *testing.T) {
 // build lock (D3), so a process never waits on a maker of another set, or on one that made the
 // template a moment before. One connection makes the template; another connection of the row's
 // takes the build lock and keeps it; a third connection then asks for the template, with no bound
-// on any wait of its own, and must answer it, found. A look that took the lock first never returns,
-// and the row's wait for it fails by name.
+// on any wait of its own, and must answer it, found. A look that took the build lock first never
+// returns, and the row's wait for it fails by name.
 func TestAFoundTemplateIsUsedWithoutTheLock(t *testing.T) {
 	t.Parallel()
 	s := rowScheme(t)
@@ -454,10 +458,10 @@ func TestAFoundTemplateIsUsedWithoutTheLock(t *testing.T) {
 // database, so two processes whose URLs name different databases meet on the build lock only where
 // each takes it in one database: the server's postgres database, whatever database the URL names
 // (D3). The row holds the build lock on a connection to postgres, then has a template connection
-// whose URL names a database of the row's own make the template: the build must wait on the lock,
-// its request in postgres (pg_locks.database), and make the template once the row lets it go. A
-// lock taken in the URL's database would not meet the row's, and the build would return without
-// waiting, which fails the row by name.
+// whose URL names a database of the row's own make the template: the build must wait on the build
+// lock, its request in postgres (pg_locks.database), and make the template once the row lets the
+// build lock go. A build lock taken in the URL's database would not meet the row's, and the build
+// would return without waiting, which fails the row by name.
 func TestTheTemplateLockIsTheServersWhateverDatabaseTheURLNames(t *testing.T) {
 	t.Parallel()
 	s := rowScheme(t)
@@ -570,11 +574,11 @@ func TestASecondLoginMakesAndCopiesItsOwnTemplate(t *testing.T) {
 }
 
 // TestAWaitForTheTemplateLockEndsByItsEnd: a maker's wait for the build lock ends by its end (D3),
-// so a binary whose TestMain cannot get the lock fails its tests with the error, by name, rather
-// than holding the job. Another connection of the row's holds the build lock; a make whose end the
-// row sets 300 ms ahead must return an error that names the lock wait, Postgres's lock_timeout
-// (SQLSTATE 55P03), make nothing, and leave its connection open with its hold on the template. The
-// verdict is the error; testwait bounds the row's wait for it.
+// so a binary whose TestMain cannot get the build lock fails its tests with the error, by name,
+// rather than holding the job. Another connection of the row's holds the build lock; a make whose
+// end the row sets 300 ms ahead must return an error that names the wait for the build lock,
+// Postgres's lock_timeout (SQLSTATE 55P03), make nothing, and leave its connection open with its
+// hold on the template. The verdict is the error; testwait bounds the row's wait for it.
 func TestAWaitForTheTemplateLockEndsByItsEnd(t *testing.T) {
 	t.Parallel()
 	s := rowScheme(t)

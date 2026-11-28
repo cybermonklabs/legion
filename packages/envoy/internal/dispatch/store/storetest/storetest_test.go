@@ -32,8 +32,9 @@ func TestMain(m *testing.M) {
 }
 
 // rowOpenSet is STORETEST_OPEN_SET's object: the scheme a row's templates take (Prefix, BuildClass,
-// HoldClass), so the row and its copies take the same locks; the digest of the row's fake set
-// (Digest, 64 hex); and Gate, a file the fake migrate waits for before it migrates, or "".
+// HoldClass), so the row and its copies take the same build lock and holds; the digest of the
+// row's fake set (Digest, 64 hex); and Gate, a file the fake migrate waits for before it migrates,
+// or "".
 type rowOpenSet struct {
 	Prefix     string `json:"prefix"`
 	BuildClass string `json:"buildClass"`
@@ -45,8 +46,9 @@ type rowOpenSet struct {
 // useRowOpenSet puts the set raw holds in place of Open's (openSet): its scheme, its digest, and a
 // migrate that waits for its gate where it names one (testwait.InMain) and then creates one table,
 // storetest_row_set. It refuses a set whose prefix is not a row's (storetest_row_), which a sweep
-// of the row's could then share with a real template's; one that names no lock class, or
-// production's, whose builds the row's would then wait on or hold; and a digest that is not 64 hex.
+// of the row's could then share with a real template's; one that leaves out its build lock class
+// or its hold class, or names production's, whose build lock the row's builds would then wait on
+// or hold; and a digest that is not 64 hex.
 func useRowOpenSet(raw string) error {
 	decoder := json.NewDecoder(strings.NewReader(raw))
 	decoder.DisallowUnknownFields()
