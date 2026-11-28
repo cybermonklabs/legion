@@ -1,49 +1,102 @@
 ---
 title: Admission and workflow
 parent: daemon
+paths: [packages/daemon/internal/admit, packages/daemon/internal/intake, packages/daemon/internal/workflow, packages/daemon/internal/classify, packages/daemon/internal/dispatch, packages/daemon/internal/notify, packages/daemon/internal/phase]
 ---
-Planned: the issue-cap admission line, durable Dispatch and GitHub event intake, classification, the transition table, status and notice effects, and the Go Dispatch client
-— `internal/admit`, `internal/intake`, `internal/workflow`, `internal/classify`, `internal/dispatch`, `internal/notify`, `internal/phase`.
-LEGION-219 (Stage 3) carries them; none exists on `main` yet, so this component has no paths.
-The planned workflow advances phases from facts the coordinator observes; agents do not choose the next phase.
+This component is the issue-cap admission line, durable Dispatch and GitHub event intake, classification, the transition table, status and notice effects, and the Go Dispatch client:
+`internal/admit`, `internal/intake`, `internal/workflow`, `internal/classify`, `internal/dispatch`, `internal/notify` and `internal/phase`.
+Each of these packages is on `main`, and they are the paths of this component. LEGION-219 (Stage 3) planned them.
+The workflow advances phases from facts that the coordinator observes.
+The table of the issue's line, not an agent, gives the phase that a move on enters.
+Agents choose a phase in three ways.
+The architect's plan sets the phases that each task walks.
+The role that runs the issue's phase can send the issue back to an earlier phase of its line (`request_backward_move`), and the workflow refuses a target that no backward row of that line serves.
+A step that reports a fail can name an earlier step of its task to return to (`returnTo`).
 
-Admission and the workflow read the deployment's repository equivalence (`repository_renames`, `config.Config.RepositoryRenames`, a `ghrepo.Renames`) wherever they compare a repository's name, so a transfer that renames a repository leaves the trees already recorded under the old name running:
+Admission and the workflow read the deployment's repository equivalence (`repository_renames`, `config.Config.RepositoryRenames`, a `ghrepo.Renames`) at the sites below, so a transfer that renames a repository leaves the trees already recorded under the old name running:
 in intake, `ConsumerSpec.Renames` carries the pair into the consumer's `recordedPullRequest` read;
 in `workflow`, one `Engine.sameRepository` stands where `strings.EqualFold` stood, at `issueForBranch`, `ownPullRequest`, the opened handler's redelivery test, `check.go`'s comparison of a recorded check, and `Engine.ApplyRepositoryChange`, which therefore corrects nothing when Dispatch re-points an issue at the repository the one it is recorded on moved to, or still names the old name after the rename pass wrote the new one.
-`ApplyRepositoryChange` makes a recorded issue's repository follow the one Dispatch resolves the issue to, in each pass that reads that resolution
-— a live Dispatch event (`Engine.dispatchIssue`), the boot listing (admission's reconcile), admission's hand-over of a recorded child as a root of its own, and `internal/daemon`'s `followRecorded`, which runs over every recorded issue once a boot is over, for the changes that boot's listing found and read GitHub for none of, over each recorded issue whose event's or hand-over's reads GitHub did not answer, at once unless a follow already owed covers it and otherwise on the refresher's backoff, until GitHub answers, over each record the refresher's backfill filled, once the fill has committed (`backfillLater`), and over each issue whose correction the engine skipped because its record moved after the fact was prepared.
-Each correction is written from what the fact's own preparation read of GitHub for the repository it moves onto (`intake.DispatchIssue.RepositoryRead`: both role Apps' installations, GitHub's spelling and the default branch), never from a read the daemon kept, and a fact no preparation read GitHub for, or whose reads GitHub did not answer, writes nothing.
+Some comparisons of a repository's name do not read the equivalence.
+Intake matches an event's repository to the heard set by `strings.EqualFold` alone, because that set holds both names of each pair.
+Intake's `settleObserved` compares two Dispatch resolutions of one issue by `strings.EqualFold` alone.
+The engine's `basePush` lists the open pull requests on a base under the push's own name alone, with an exact match (`record.Store.OpenPullRequestsOnBase`).
+`ApplyRepositoryChange` makes a recorded issue's repository follow the one Dispatch resolves the issue to, in each pass that reads that resolution: a live Dispatch event (`Engine.dispatchIssue`), the boot listing (admission's reconcile), admission's hand-over of a recorded child as a root of its own, and `internal/daemon`'s `followRecorded`.
+Once a boot is over, `followRecorded` runs over every recorded issue if that boot's listing found a recorded issue that Dispatch resolves to another repository, because that listing reads GitHub for none.
+It runs over each recorded issue whose event's or hand-over's reads GitHub did not answer, at once unless a follow already owed covers it and otherwise on the refresher's backoff, until GitHub answers.
+It also runs over each issue whose correction the engine skipped because its record moved after the fact was prepared.
+It also runs over each issue whose fact has an empty `PreparedAgainst`, names a repository other than the record's, and carries neither a read of GitHub nor a refusal: for example, an event prepared while the issue had no record, or while its record held no repository, and applied after a listing recorded the issue or the refresher's backfill filled the record (`backfillLater`).
+The engine asks for each of these last two follows when the apply commits.
+Each correction is written from what the fact's own preparation read of GitHub for the repository it moves onto (`intake.DispatchIssue.RepositoryRead`: both role Apps' installations, GitHub's spelling and the default branch), never from a read the daemon kept.
+A fact whose preparation made no read of GitHub for that repository, or whose reads GitHub did not answer, writes no correction.
 It applies the correction with one statement of the caller's transaction (`record.(*Postgres).CorrectIssueRepository`), which writes the new repository, its default branch and GitHub's spelling of it, keeps the repository the record held and the moment of the correction, and clears whatever change was waiting.
 A fact also carries the repository its record held at its preparation (`intake.DispatchIssue.PreparedAgainst`, `intake.Handover.PreparedAgainst`), and `ApplyRepositoryChange` writes nothing from one whose record holds another repository now: two reads of Dispatch at one sequence cannot be ordered and a correction moves no sequence, so such a fact would put the record back on an older resolution.
 The engine asks for a follow of that issue on its transaction's commit instead (`workflow.Config.FollowIssue`, the daemon's `requestFollowOf`), and the next boot's listing covers a process that stopped between the commit and the ask.
 A repository a role App is not installed on is not written onto the record:
-the record keeps what it has, the issue is told once, and the change waits on the record (`record.Store.NoteIssueRepositoryChange`) for the issue's next event or the next boot, whose preparation reads GitHub again.
-Since dispatch://INFRA-4401 (#4493) the daemon reads no repository mapping, so nothing else reads such a repository again, and every waiting change waits for one of those two.
-No deploy run is matched any more: the production check a merge opens is woken only by the `wake_at` its own agent
-— the role the project's `production_check` names
-— gave on a `pending` report, by the retry of a look nobody reported, or by the check's own bound, so `projects.<KEY>.deploys` is read for nothing and only warned about.
-The reads keyed on the `pull_requests` table's `repo` column
-— the engine's `pullRequest` and `pullRequestByBranch`, `internal/daemon`'s `reviewedRepository` and intake's `recordedPullRequest` — ask under each name `Renames.Lookups` gives, the fact's own first and the pair's other name only when the first finds nothing, which is what lets a pull request already open at the transfer go on taking its CI, its review and its merge.
-The equivalence writes no record but for one pass of this release, `internal/daemon`'s rename pass (`record.RenameIssueRepository`), which writes each pair's `to` over its `from` on the stored rows of each issue with no live pod, at boot and when the issue's pod ends;
-until it writes a record, the record keeps the repository it was written under, so the pair must stay configured until no row names the old repository.
+the record keeps what it has, the issue is told once, and the change waits on the record (`record.Store.NoteIssueRepositoryChange`).
+The preparation of the issue's next event or of admission's hand-over of the issue reads GitHub again for the change, and so does the follow that the next boot's listing asks for, since that listing reads GitHub for no repository.
+Since dispatch://INFRA-4401 (#4493) the daemon reads no repository mapping, so a waiting change is applied only from one of those three passes, or from a follow that one of them asks for.
+No deploy run is matched any more.
+The merge that opens a production check starts its first look.
+After that, only three things wake the check: the `wake_at` that its own agent gave on a `pending` report, the retry of a look nobody reported, and the check's own bound.
+The check's own agent is the role that the project's `production_check` named when the check opened (`record.ProductionCheck.Role`).
+So `projects.<KEY>.deploys` is read for nothing and only warned about.
+The reads that look up one pull request by its repository in the `pull_requests` table (the engine's `pullRequest`, `pullRequestByBranch`, `pullRequestRow` and `pullRequestRowByBranch`, `internal/daemon`'s `reviewedRepository` and intake's `recordedPullRequest`) ask under each name that `ghrepo.Under` gives.
+The fact's own name is first, and the pair's other name is read only when the first finds nothing.
+This lets a pull request already open at the transfer go on taking its CI, its review and its merge.
+Only one pass of this release writes a pair's `to` over its `from` on stored rows: `internal/daemon`'s rename pass (`record.RenameIssueRepository`).
+It runs at boot over every issue of the project, and when an issue's pod ends over that issue.
+It writes a pair only after GitHub shows the transfer: both role Apps are installed on the `to` and neither is on the `from`.
+It leaves the rows of an issue as they are while the runtime keeps the issue's volume for its next pod.
+At boot it also leaves them while the runtime holds the issue's Sandbox or pod, or cannot say whether it holds a pod of the issue.
+Under tmux it leaves them while a workspace directory of the issue is under the old name or cannot be read.
+Admission and a correction also read the equivalence: where neither role App is installed on the name that Dispatch resolves, they write the pair's other name onto the record if both role Apps are installed on the other name.
+Until the pass writes a record, the record keeps the repository it was written under, so the pair must stay configured until no row names the old repository.
 The pass writes beside `CorrectIssueRepository` and is no correction: the pair names one repository, so it records no repository the issue left, and its statement matches the old name rather than a copy read earlier.
-It serves no repository of its own either
-— a name is served when GitHub answers that both role Apps are installed on it, and until GitHub has answered for a pair's names its `to` counts as served and its `from` does not
-— so a pair may be configured before the transfer and simply answers nothing until the events arrive under the new name.
+A name is served when GitHub answers that both role Apps are installed on it.
+A name of a pair that GitHub has not answered for counts as served where it is the pair's `to`, and as not served where it is the pair's `from`.
+So while GitHub has answered for neither name, the rename rule (`ghrepo.Renames.Serving`) addresses a recorded `from` as the `to`.
+Once GitHub has answered for both names, the rule addresses a recorded `from` as the `to` only while the `to` is served and the `from` is not, so a pair may be configured before the transfer.
 What moves a record onto another repository is Dispatch's own resolution of the issue, which `ApplyRepositoryChange` applies, and nothing else moves it.
 
-News of an approved new version reaches the holders of a tree's work from the record, never from a message composed when the gate moved.
-Migration `20261119203047_design_news` adds the told record, `design_news_told`, one row per issue and audience: the `holder` row is what the session holding that issue's phase took, the `architect` row of a tree root what that tree's root architect took, `versions` maps each gated step to the approved version taken, and `opening_owed` says the gate's opening is owed to that audience.
+News that a holder is owed of an approved new version (`record.OwedNews`) reaches that holder from the record at send.
+The opened role message is composed when the gate opens, and only a holder that is owed no news gets it (`openingDelivery`).
+Migration `20261119203047_design_news` adds the told record, `design_news_told`, one row per issue and audience: the `holder` row is what the session holding that issue's phase took, and the `architect` row of a tree root what that tree's root architect took.
+`versions` maps a gated step to the approved version taken.
+A step that `versions` does not name is a version that the record does not know, and the value 0 is a step taken while no approved version of its document stood.
+`opening_owed` says the gate's opening is owed to that audience.
 A confirmed delivery's copy of the news its prompt carried (`pending_task_deliveries.carried_news`) is a credit, not a write to the row: every reader reads the told rows through `design_news_told_in`, which adds each standing credit, and a credit counts only in the run it was rendered in (`design_news_current`).
 The write that records `carried_ran`, once the turn's result says the turn ran, folds the credit into the row (`store.settleDesignNews`).
 A take-back or a retirement writes nothing to the told rows: the delivery written without its copy, or deleted, ends its credit.
 `Engine.enter` writes a member's baseline at its first working entry (`record.Store.BaselineTold`), so a delivery retired before its turn ran leaves its news owed.
-`record.OwedNews` is the one rule over it: news is owed while the standing gate is open and a step's approved version is above the told one, `spec` and `decisions` concerning every member and `criteria` the tree root alone, and never to a member whose pull request merged, which `Engine.backward` also refuses to move back (`BACKWARD_REFUSED`).
-The change set is Dispatch's, read from `GET /api/v1/artifacts/{id}/changes` and kept in `design_changes` once per document and version pair, `read` or `unavailable` with its reason, since two stored versions never change.
-The outbox kind `design_changes` (`record.DesignNewsReconcile`, one unrun row per tree) runs on a lane of its own, `record.LaneDocuments`, so its Dispatch read holds back no start, stop or suspend of the lifecycle lane and waits behind no architect notice of the board lane;
-its executor, the daemon's `designChanges`, records each pair, raises the told versions of a change that changed nothing of the work (decision blocks alone, or a version Dispatch answers `unchanged`: `record.DesignChanges.WorkUnchanged`), and queues a news-only start (`record.SuperviseRequest.News`) for each holder owed news.
+`record.OwedNews` is the one rule over it.
+A member is owed news of a step only when all of these are true:
+
+- The tree is gated on the step.
+- The standing gate is open and the tree does not linger.
+- The step's approved version is above the told one, or the record does not know the told one.
+- The step concerns the member: `spec` and `decisions` concern every member, and `criteria` only the tree root.
+- The member is in the workflow, in a phase that has a holder.
+- The member's pull request has not merged.
+
+`Engine.backward` also refuses to move back a member whose pull request merged: with `WAITING_ON_CHILDREN` where it waits in `awaiting_children`, and otherwise with `BACKWARD_REFUSED`.
+The change set of a pair whose earlier version is above 0 is Dispatch's, read from `GET /api/v1/artifacts/{id}/changes` and kept in `design_changes` once per document and version pair, `read` or `unavailable` with its reason, since two stored versions never change.
+A pair from version 0 has no earlier approved version: the daemon records it `read` with no change and does not ask Dispatch.
+The outbox kind `design_changes` (`record.DesignNewsReconcile`, one unrun row per tree) runs on a lane of its own, `record.LaneDocuments`, so its Dispatch read holds back no start, stop or suspend of the lifecycle lane and waits behind no architect notice of the board lane.
+Its executor, the daemon's `designChanges`, records each pair.
+For a told row whose items each name a pair that changed nothing of the work (decision blocks alone, or a version Dispatch answers `unchanged`: `record.DesignChanges.WorkUnchanged`) and that owes no opening, it raises the row's told versions and sends nothing.
+For each other told row owed news, it queues a news-only start (`record.SuperviseRequest.News`) for the claim that holds the row, where it can name that claim.
+It queues no start for a claim that already has a news-only start queued, holds a task that its worker did not take, or cannot take news now.
+A row with an item that the record cannot tell yet, such as a pair whose change set is not recorded, waits.
 `putGateTold` queues that row when an approved version rises or the standing gate opens, `Engine.queueMovedNews` when a move leaves its holder owed news, and the entry sweep's tick (`queueOwedDesignNews`) is the backstop.
-Every phase start and every news-only start carries the news, which `workflow.RenderNews` renders at send from the record as it stands then, and a merger's start waits while its change set is not recorded (`mergerWaitsForTheDesignGate`).
-The opening is decided for each holder in one function, `openingDelivery`, which `tellGateMoved` calls: a holder owed news is sent no role message, its `opening_owed` is set, and the news task leads with the opened sentence;
-every other holder is sent the opened role message, with the clause that nothing its issue holds changed where its told row shows it.
-The closed message goes to every holder as before.
+Every start that delivers a phase entry's work, and every news-only start, carries the news its role is owed, which `workflow.RenderNews` renders at send from the record as it stands then.
+An item whose change set is not recorded yet stays owed, and a merger's start waits while its change set is not recorded (`mergerWaitsForTheDesignGate`).
+A start that names no entry and is not a news-only start, a resume among them, carries its own text alone.
+A start that brings back a failed or retired claim delivers no task where the claim still holds a task of its phase that it will work (`keepsStartTask`), so that start carries no news.
+The opening is decided for each holder in one function, `openingDelivery`, which `tellGateMoved` calls.
+A gate that moves in a tree that lingers tells nobody.
+Otherwise `tellGateMoved` addresses the root architect and each member whose phase names a role other than the architect (`RoleFor`).
+A holder owed news is sent no role message, its `opening_owed` is set, and the news task leads with the opened sentence.
+Each other holder that it addresses is sent the opened role message.
+Where its told row shows it, that message adds that nothing its issue holds changed, or, for the root architect, that nothing the tree holds changed.
+A child's own architect is sent no role message of the root's gate: it gets the opening only through the news that it is owed for a member in accepting that it holds.
+The closed message goes, as before, to the root architect and to each member whose phase names a role other than the architect.
