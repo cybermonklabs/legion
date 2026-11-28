@@ -452,10 +452,10 @@ func requireTheRollTicksObjectPassLockOrder(t *testing.T) {
 	project := lockstep.HoldRow(t, database, &lockstep.Hold{Name: "project CORE's row", Step: lockstep.StepEvent},
 		`select 1 from projects where key = $1 for update`, "CORE")
 
-	// A tick that waits on its own connection never answers on its own; its context, which ends
-	// with the test (testwait.Context), ends it after the holds are let go, so a failed run lets the
-	// test's pool close.
-	running := testwait.Context(t)
+	// The tick can wait on its own connection. Cancel it on return from this helper so
+	// the test can close its pool even when the lock-order check fails.
+	running, stop := context.WithCancel(testwait.Context(t))
+	defer stop()
 	done := make(chan error, 1)
 	var tick BlockIndexTick
 	go func() {
