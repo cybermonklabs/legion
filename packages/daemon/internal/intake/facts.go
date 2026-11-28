@@ -1281,9 +1281,8 @@ func (f CloseChecksRead) namedIssue() (string, bool) { return f.Issue, true }
 // back as a fact: never decoded from an event. Issue and Generation are the pending row's. Merge is
 // the newest merged pull request that names the issue, as GitHub answered it, in the snapshot's
 // fields (record.Store.PutMergeSnapshot), with a field GitHub did not answer left zero. The
-// executor posts no fact for a read with no answering candidate: an unread merge is no merge. No
-// handler has a case for it, the workflow's included, so applying it changes nothing of the issue
-// (daemon's answerMergeRead).
+// executor posts no fact for a read with no answering candidate: an unread merge is no merge. The
+// workflow applies it under the fact lock, where it rereads who asked from the standing row.
 type MergeRead struct {
 	Issue      string
 	Generation uint64
@@ -1291,6 +1290,19 @@ type MergeRead struct {
 }
 
 func (f MergeRead) namedIssue() (string, bool) { return f.Issue, true }
+
+// MergeUnread is the outbox's read of an older issue's merge (record.MergeRead) ending with no
+// candidate that answers it, or stopping after its third failed attempt, carried back once as a
+// fact: never decoded from an event. Issue and Generation are the pending row's, and Cause is what
+// the read waits on. The workflow tells the project's controller (merge-unread) while the request
+// still stands, since a person ends that wait.
+type MergeUnread struct {
+	Issue      string
+	Generation uint64
+	Cause      string
+}
+
+func (f MergeUnread) namedIssue() (string, bool) { return f.Issue, true }
 
 // ConflictConfirmDone is the outbox's second read of a conflicting head (record.ConflictConfirm)
 // finishing with no answer that decides: never decoded from an event. GitHub answered UNKNOWN for

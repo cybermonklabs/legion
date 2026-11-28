@@ -279,14 +279,11 @@ func (r *mergeReadRig) queue() {
 	}
 }
 
-// doorRefresh is a door's ask for one more read of the issue's links, written into the row's stored
-// progress as a door writes it, in a transaction of its own, with the row due at the rig's clock.
-// Nothing in the daemon asks one yet, so the rig writes the ask itself.
+// doorRefresh is a door's ask for one more read of the issue's links (record.Store.RefreshMergeRead),
+// in a transaction of its own, at the rig's clock.
 func (r *mergeReadRig) doorRefresh() error {
 	return store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, `update outbox set payload = jsonb_set(payload, '{progress}', coalesce(payload->'progress', '{}'::jsonb)
-				|| jsonb_build_object('refreshes', coalesce((payload->'progress'->>'refreshes')::int, 0) + 1)),
-			next_at = least(next_at, $3) where issue = $1 and kind = $2`, mergeReadIssue, string(record.OutboxKindMergeRead), r.clock())
+		_, err := r.records.RefreshMergeRead(ctx, tx, mergeReadIssue, r.clock())
 		return err
 	})
 }

@@ -146,17 +146,20 @@ func putStoredWait(issue *record.Issue, stored record.StoredWait) error {
 
 // waitOf is the stored wait of view: each item the close waits for, with since when it stands.
 // An item that stood in old in the same state keeps its since. Every other item stands from now.
-// Entered is old's: only an entry into verifying sets it (enterVerifying, endChange). Ended and
-// Closed are set by the change's end and the close alone, so each is said in one version.
+// Entered is old's: only an entry into verifying sets it (enterVerifying, endChange). Closed is
+// set by the close alone, so it is said in one version.
 //
 // Withdrawn is old's, whole: a withdrawal stays in the wait until a version of close-wait.md
 // holding it is uploaded, which is what says it once (daemon's closeWaitPublish clears exactly
 // what its version showed). Every writer of the wait goes through this, the entry into verifying
 // and a lingering tree's merge among them, so a withdrawal made before a merge reaches the first
-// version written after it. A caller with one to add appends it to this.
+// version written after it. A caller with one to add appends it to this. Ended is old's on the
+// same rule: the change's end sets it, and it stays until an uploaded version has said it
+// (record.Store.ClearWaitEnded), so a write of the wait between the end and that upload loses no
+// end of a change from the document.
 func (e *Engine) waitOf(issue record.Issue, view closeView, old record.StoredWait, now time.Time) record.StoredWait {
 	wait := view.wait
-	stored := record.StoredWait{Entered: old.Entered, Withdrawn: slices.Clone(old.Withdrawn)}
+	stored := record.StoredWait{Entered: old.Entered, Ended: old.Ended, Withdrawn: slices.Clone(old.Withdrawn)}
 	blocks := map[string]dispatch.CheckBlock{}
 	if view.answer != nil {
 		for _, block := range view.answer.Results.Checks {
@@ -1029,8 +1032,9 @@ func standingTerms(issue record.Issue, stored record.StoredWait, lingers bool) [
 	return terms
 }
 
-// waitedFor is what a person's done on an issue in verifying closed past: each item of its stored
-// wait, in the words of close-wait.md's headings, for the close's message.
+// waitedFor is what a person's done on an issue in verifying, or on one whose next change is open,
+// closed past: each item of its stored wait, in the words of close-wait.md's headings, for the
+// close's message.
 func waitedFor(issue record.Issue) []string {
 	stored, err := storedWaitOf(issue)
 	if err != nil {
@@ -1051,6 +1055,9 @@ func waitedFor(issue record.Issue) []string {
 	}
 	for _, defect := range stored.Defects {
 		items = append(items, fmt.Sprintf("defect %d", defect.ID))
+	}
+	if stored.NextChange != nil {
+		items = append(items, fmt.Sprintf("its open change %d", stored.NextChange.Generation))
 	}
 	if stored.Unread != nil {
 		items = append(items, "a read of its checks")
