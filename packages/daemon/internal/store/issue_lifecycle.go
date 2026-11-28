@@ -10,7 +10,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/wait"
@@ -35,15 +34,16 @@ func (s *Store) OpenIssueLifecycle(ctx context.Context, project, issue string, a
 // ReserveIssueCleanup records the workflow's cleanup of issue at the close of its run generation,
 // before any resource snapshot. A retry of an unconfirmed reservation resumes it whatever the
 // issue has done since; a retry after the cleanup confirmed reserves nothing; and a fresh
-// reservation first proves the issue is still at that generation and out of Legion's work, so a
-// cleanup naming a generation the issue never had, or no generation, or one of an issue that came
-// back to work, reserves nothing either, and the outbox's ordinary fences finish it. So does a
-// cleanup of an issue that never had a lifecycle, which holds nothing a cleanup releases.
-// inLegionsWork is the workflow's rule for the phase and the status of an issue in Legion's work
-// (record.InLegionsWork), which the store does not restate. The record read is the project's own
-// (lower(project) = project), as AdmitClaim reads it.
+// reservation first proves the issue is still at that generation and that keeps answers false for
+// its status, so a cleanup naming a generation the issue never had, or no generation, or one of an
+// issue whose status keeps its lifecycle, reserves nothing either, and the outbox's ordinary fences
+// finish it. So does a cleanup of an issue that never had a lifecycle, which holds nothing a
+// cleanup releases. keeps is the caller's rule for a status that keeps the issue's lifecycle open
+// (the outbox's: every status but done, and every status while the issue's production check is
+// open, whose look still starts a role), which the store does not restate. The record read is the
+// project's own (lower(project) = project), as AdmitClaim reads it.
 func (s *Store) ReserveIssueCleanup(ctx context.Context, project, issue string, generation uint64,
-	inLegionsWork func(at phase.Phase, status string) bool) (treelifecycle.Lifecycle, bool, error) {
+	keeps func(status string) bool) (treelifecycle.Lifecycle, bool, error) {
 	var lifecycle treelifecycle.Lifecycle
 	var reserved bool
 	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -71,16 +71,16 @@ func (s *Store) ReserveIssueCleanup(ctx context.Context, project, issue string, 
 			return nil
 		}
 		var stored int64
-		var issuePhase, status string
-		err = tx.QueryRow(ctx, `select generation, phase, status from issues
-			where key = $1 and lower(project) = $2 for update`, issue, project).Scan(&stored, &issuePhase, &status)
+		var status string
+		err = tx.QueryRow(ctx, `select generation, status from issues
+			where key = $1 and lower(project) = $2 for update`, issue, project).Scan(&stored, &status)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}
 		if err != nil {
 			return fmt.Errorf("read workflow issue %s: %w", issue, err)
 		}
-		if uint64(stored) != generation || inLegionsWork(phase.Phase(issuePhase), status) {
+		if uint64(stored) != generation || keeps(status) {
 			return nil
 		}
 		lifecycle, err = treelifecycle.Issues.ReserveCleanup(ctx, tx, project, issue, treelifecycle.AuthorityWorkflow)

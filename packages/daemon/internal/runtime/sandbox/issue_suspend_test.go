@@ -234,8 +234,9 @@ func issueSecrets(sandbox string) []string {
 	return secrets
 }
 
-// A Sandbox under the issue's name whose labels name another project or issue is not the issue's
-// to end. The close (SuspendIssue) and the release (ReleaseIssue) refuse it, and they do so before
+// A Sandbox under the issue's name whose labels name another project or issue, or that carries the
+// image probe's label, is not the issue's to end (issueOwns, the check the issue's cleanup makes
+// too). The close (SuspendIssue) and the release (ReleaseIssue) refuse it, and they do so before
 // they ask authorize. The daemon's authorize of a release commits the release where it acts
 // (store.Store.CommitIssueRelease), and a committed release is never cancelled. A refusal after
 // that commit would come on every attempt, and the release would never end. The refusal leaves the
@@ -243,7 +244,7 @@ func issueSecrets(sandbox string) []string {
 // (decision 14 of dispatch://INFRA-4730; TestEveryDecisionIsTheSameWithEveryStoredTreeWrong). The
 // control is each end of the issue's own Sandbox: it asks authorize once, and where authorize
 // answers false it acts on nothing.
-func TestASandboxOfAnotherProjectOrIssueIsRefusedBeforeAuthorize(t *testing.T) {
+func TestASandboxNotTheIssuesOwnIsRefusedBeforeAuthorize(t *testing.T) {
 	t.Parallel()
 	for _, end := range []struct {
 		name string
@@ -262,6 +263,7 @@ func TestASandboxOfAnotherProjectOrIssueIsRefusedBeforeAuthorize(t *testing.T) {
 		}{
 			{name: "another project", labels: map[string]string{labelProject: "other"}},
 			{name: "another issue", labels: map[string]string{labelIssue: labelValue("LEGION-210")}},
+			{name: "the image probe", labels: map[string]string{labelProbe: "image"}},
 		} {
 			t.Run(end.name+" of a Sandbox of "+other.name, func(t *testing.T) {
 				g := newRig(t, nil)

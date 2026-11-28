@@ -31,7 +31,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/notify"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -152,11 +151,10 @@ type outbox struct {
 	// pod update's ReplacePod, which starts the next pod at once. Set by attach after newOutbox; a
 	// test that builds the outbox by hand leaves it nil, and the end of a pod then runs nothing.
 	podEnded func(context.Context, []string)
-	// noteUnknownChain has R16's re-read read a key's Dispatch chain (admit.Admission's
-	// NoteUnknownChain, which wakes rereadChains): a re-parent seed that waits on its parent's
-	// chain notes that parent (seedReparent), and a notice whose owner walk waits on an unknown
-	// chain notes its issue (deliverNotice). attach sets it; nil, in an outbox a test builds by
-	// hand, notes nothing.
+	// noteUnknownChain has R16's re-read read a key's Dispatch chain (the runtime's unknownChains,
+	// which wakes rereadChains): a re-parent seed that waits on its parent's chain notes that parent
+	// (seedReparent), and a notice whose owner walk waits on an unknown chain notes its issue
+	// (deliverNotice). attach sets it; nil, in an outbox a test builds by hand, notes nothing.
 	noteUnknownChain func(key string)
 	// now is the moment a row is listed, claimed, renewed and retried at; clock arms the lanes'
 	// timers — the sweep's, a lane's wait for its next due row, a running row's lease renewal.
@@ -281,7 +279,7 @@ type outboxTrees interface {
 	Pool() *store.Pool
 	IssueSuspension(ctx context.Context, project string, closing store.IssueClose, outOfWorkflow func(status string) bool) (bool, error)
 	ReserveIssueCleanup(ctx context.Context, project, issue string, generation uint64,
-		inLegionsWork func(at phase.Phase, status string) bool) (treelifecycle.Lifecycle, bool, error)
+		keeps func(status string) bool) (treelifecycle.Lifecycle, bool, error)
 	CleanupReservedIssue(ctx context.Context, project, issue string, epoch uint64, releaser store.IssueReleaser) error
 	IssueRelease(ctx context.Context, project string, release store.IssueReleased, outOfWorkflow func(status string) bool) (store.ReleaseDecision, error)
 	CommitIssueRelease(ctx context.Context, project string, release store.IssueReleased, outOfWorkflow func(status string) bool) (store.ReleaseDecision, error)
@@ -3465,7 +3463,7 @@ func (r *outbox) cleanupClosedIssue(ctx context.Context, row record.OutboxRow, v
 	// still start a role, or while it is not done: an issue a stop took out of work keeps its
 	// lifecycle (above).
 	open := check != nil && check.Open()
-	lifecycle, reserved, err := r.trees.ReserveIssueCleanup(ctx, r.project, row.Issue, value.Generation, func(_ phase.Phase, status string) bool {
+	lifecycle, reserved, err := r.trees.ReserveIssueCleanup(ctx, r.project, row.Issue, value.Generation, func(status string) bool {
 		return open || status != record.DoneStatus
 	})
 	if err != nil {

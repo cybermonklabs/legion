@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
@@ -27,17 +28,18 @@ type IssueClose struct {
 
 // IssueSuspension decides whether a workflow close may suspend its issue's Sandbox now, in one
 // short transaction under the shared serializer: false, finishing the close without acting, once
-// the run it closed is over (the issue is in the workflow again, by its own status and phase, or
-// at another generation), a start that will start the issue was written, or the issue's own
-// cleanup is reserved, which deletes the Sandbox this close would; a wait while one of the close's
-// role stops (a suspend, an issue close, or a role stop of an idle release) is unfinished or a
-// stored claim of the issue may still hold a process. The close deletes the issue's Sandbox once
-// its pod is gone, which costs a claim of the issue nothing it still holds: the role Secrets go
-// with it and the issue's next launch writes its own, and no session lives there — an issue pod's
-// disk goes with the pod. The caller holds the runtime's launch turn of the issue's pod through
-// this check and its Sandbox patch, never this transaction. outOfWorkflow is the workflow's rule
-// for a status that takes an issue out of it (record.OutOfWorkflow), which the store does not
-// restate. The record read is the project's own (lower(project) = project), as AdmitClaim reads it.
+// the run it closed is over (the issue is in the workflow again by its own standing,
+// pods.Standing.InWorkflow, or at another generation), a start that will start the issue was
+// written, or the issue's own cleanup is reserved, which deletes the Sandbox this close would; a
+// wait while one of the close's role stops (a suspend, an issue close, or a role stop of an idle
+// release) is unfinished or a stored claim of the issue may still hold a process. The close deletes
+// the issue's Sandbox once its pod is gone, which costs a claim of the issue nothing it still
+// holds: the role Secrets go with it and the issue's next launch writes its own, and no session
+// lives there — an issue pod's disk goes with the pod. The caller holds the runtime's launch turn
+// of the issue's pod through this check and its Sandbox patch, never this transaction.
+// outOfWorkflow is the workflow's rule for a status that takes an issue out of it
+// (record.OutOfWorkflow), which the store does not restate. The record read is the project's own
+// (lower(project) = project), as AdmitClaim reads it.
 //
 // A start that will start the issue is one a claim has already run (claims.last_start_row) or a
 // queued look of a production check. Every other queued start row is one the outbox's own start
@@ -75,8 +77,8 @@ func (s *Store) IssueSuspension(ctx context.Context, project string, close Issue
 		if err != nil {
 			return err
 		}
-		stopped := phase.Phase(issuePhase) == phase.Done || outOfWorkflow(status)
-		if uint64(generation) != close.Generation || !stopped {
+		live := pods.Standing{Phase: phase.Phase(issuePhase), Status: status}.InWorkflow(outOfWorkflow)
+		if uint64(generation) != close.Generation || live {
 			return nil
 		}
 		var restarted bool

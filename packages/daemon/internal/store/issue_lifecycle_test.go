@@ -12,7 +12,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -24,9 +23,10 @@ import (
 // of dispatch://INFRA-4730), the barrier a claim of this release binds and its issue's cleanup
 // reserves.
 
-// inLegionsWork is the workflow's rule a workflow cleanup is given (record.InLegionsWork).
-func inLegionsWork(at phase.Phase, status string) bool {
-	return record.InLegionsWork(record.Issue{Phase: at, Status: status})
+// keepsUndone is the rule the outbox gives a workflow cleanup of an issue whose production check is
+// not open (the daemon's cleanupClosedIssue): every status but done keeps the issue's lifecycle.
+func keepsUndone(status string) bool {
+	return status != record.DoneStatus
 }
 
 // openIssueLifecycle opens issue's own lifecycle under the workflow, as admission's promotion does.
@@ -78,7 +78,7 @@ func TestAnIssueCleanupFencesADelayedClaimOfThatIssueUntilAFreshOpen(t *testing.
 	seedIssue(t, store, childIssue, rootIssue, 1, "done", "done")
 	openIssueLifecycle(t, store, rootIssue)
 	openIssueLifecycle(t, store, childIssue)
-	lifecycle, reserved, err := store.ReserveIssueCleanup(ctx, "legion", childIssue, 1, inLegionsWork)
+	lifecycle, reserved, err := store.ReserveIssueCleanup(ctx, "legion", childIssue, 1, keepsUndone)
 	if err != nil || !reserved || lifecycle.Epoch != 1 || lifecycle.Tree != childIssue {
 		t.Fatalf("reserve before any claim = %+v, reserved %t, err %v; want %s's epoch 1 reserved", lifecycle, reserved, err, childIssue)
 	}
@@ -117,12 +117,12 @@ func TestAnIssueCleanupOfAnotherGenerationOrOfAnIssueInWorkReservesNothing(t *te
 	seedIssue(t, store, childIssue, rootIssue, 1, "done", "done")
 	openIssueLifecycle(t, store, childIssue)
 	for _, generation := range []uint64{0, 2, 1 << 63} {
-		if lifecycle, reserved, err := store.ReserveIssueCleanup(ctx, "legion", childIssue, generation, inLegionsWork); err != nil || reserved {
+		if lifecycle, reserved, err := store.ReserveIssueCleanup(ctx, "legion", childIssue, generation, keepsUndone); err != nil || reserved {
 			t.Fatalf("reserve at generation %d = %+v, reserved %t, err %v; want nothing reserved and no error", generation, lifecycle, reserved, err)
 		}
 	}
 	seedIssue(t, store, childIssue, rootIssue, 1, "implementing", "in_progress")
-	if lifecycle, reserved, err := store.ReserveIssueCleanup(ctx, "legion", childIssue, 1, inLegionsWork); err != nil || reserved {
+	if lifecycle, reserved, err := store.ReserveIssueCleanup(ctx, "legion", childIssue, 1, keepsUndone); err != nil || reserved {
 		t.Fatalf("reserve of %s back in work = %+v, reserved %t, err %v; want nothing reserved and no error", childIssue, lifecycle, reserved, err)
 	}
 	if bound, err := store.AdmitClaim(ctx, issueClaim(childIssue, claim.RoleImplementer)); err != nil || bound.IssueEpoch != 1 {
@@ -142,10 +142,10 @@ func TestAMalformedWorkflowCleanupCannotSelectTheOperatorsIssue(t *testing.T) {
 		t.Fatal(err)
 	}
 	seedIssue(t, store, childIssue, rootIssue, 1, "done", "done")
-	if _, reserved, err := store.ReserveIssueCleanup(ctx, "legion", childIssue, 1, inLegionsWork); err == nil || reserved || !strings.Contains(err.Error(), "authority") {
+	if _, reserved, err := store.ReserveIssueCleanup(ctx, "legion", childIssue, 1, keepsUndone); err == nil || reserved || !strings.Contains(err.Error(), "authority") {
 		t.Fatalf("workflow reserve of the operator's issue: reserved %t, err %v", reserved, err)
 	}
-	if _, reserved, err := store.ReserveIssueCleanup(ctx, "legion", childIssue, 0, inLegionsWork); err != nil || reserved {
+	if _, reserved, err := store.ReserveIssueCleanup(ctx, "legion", childIssue, 0, keepsUndone); err != nil || reserved {
 		t.Fatalf("workflow reserve with generation 0: reserved %t, err %v", reserved, err)
 	}
 	releaser := &issueReleaser{}
@@ -253,7 +253,7 @@ func TestARestartRetainsTheIssueCleanupReservation(t *testing.T) {
 	ctx := context.Background()
 	seedIssue(t, store, childIssue, rootIssue, 1, "done", "done")
 	openIssueLifecycle(t, store, childIssue)
-	lifecycle, reserved, err := store.ReserveIssueCleanup(ctx, "legion", childIssue, 1, inLegionsWork)
+	lifecycle, reserved, err := store.ReserveIssueCleanup(ctx, "legion", childIssue, 1, keepsUndone)
 	if err != nil || !reserved {
 		t.Fatalf("reserve = %+v, reserved %t, err %v", lifecycle, reserved, err)
 	}
@@ -265,7 +265,7 @@ func TestARestartRetainsTheIssueCleanupReservation(t *testing.T) {
 	if _, err := restarted.AdmitClaim(ctx, issueClaim(childIssue, claim.RoleImplementer)); !errors.Is(err, treelifecycle.ErrCleanupReserved) {
 		t.Fatalf("delayed claim after restart = %v, want the reservation's wait", err)
 	}
-	retry, resumed, err := restarted.ReserveIssueCleanup(ctx, "legion", childIssue, 1, inLegionsWork)
+	retry, resumed, err := restarted.ReserveIssueCleanup(ctx, "legion", childIssue, 1, keepsUndone)
 	if err != nil || !resumed || retry.Epoch != lifecycle.Epoch {
 		t.Fatalf("reservation retry after restart = %+v, resumed %t, err %v", retry, resumed, err)
 	}
@@ -298,7 +298,7 @@ func TestAReservedIssueCleanupWaitsForEveryClaimOfItsIssueAndTheNextEpochRebinds
 			t.Fatalf("hold the pod of %s: %v", issue, err)
 		}
 	}
-	lifecycle, reserved, err := store.ReserveIssueCleanup(ctx, "legion", childIssue, 1, inLegionsWork)
+	lifecycle, reserved, err := store.ReserveIssueCleanup(ctx, "legion", childIssue, 1, keepsUndone)
 	if err != nil || !reserved {
 		t.Fatalf("reserve = reserved %t, err %v", reserved, err)
 	}
@@ -342,7 +342,7 @@ func TestIssueCleanupStepsTakeTheSerializerBeforeTheirRows(t *testing.T) {
 		seedIssue(t, store, rootIssue, rootIssue, 1, "done", "done")
 		openIssueLifecycle(t, store, rootIssue)
 		holdSerializerThenLock(t, store, lifecycleRow, func() error {
-			_, reserved, err := store.ReserveIssueCleanup(ctx, "legion", rootIssue, 1, inLegionsWork)
+			_, reserved, err := store.ReserveIssueCleanup(ctx, "legion", rootIssue, 1, keepsUndone)
 			if err == nil && !reserved {
 				return errors.New("reserved nothing")
 			}
@@ -354,7 +354,7 @@ func TestIssueCleanupStepsTakeTheSerializerBeforeTheirRows(t *testing.T) {
 		ctx := context.Background()
 		seedIssue(t, store, rootIssue, rootIssue, 1, "done", "done")
 		openIssueLifecycle(t, store, rootIssue)
-		lifecycle, reserved, err := store.ReserveIssueCleanup(ctx, "legion", rootIssue, 1, inLegionsWork)
+		lifecycle, reserved, err := store.ReserveIssueCleanup(ctx, "legion", rootIssue, 1, keepsUndone)
 		if err != nil || !reserved {
 			t.Fatalf("reserve = reserved %t, err %v", reserved, err)
 		}
@@ -371,7 +371,7 @@ func TestAWorkflowCleanupOfAnIssueNeverOpenedReservesNothing(t *testing.T) {
 	ctx := context.Background()
 	store := migratedStore(t)
 	seedIssue(t, store, childIssue, rootIssue, 1, "done", "done")
-	lifecycle, reserved, err := store.ReserveIssueCleanup(ctx, "legion", childIssue, 1, inLegionsWork)
+	lifecycle, reserved, err := store.ReserveIssueCleanup(ctx, "legion", childIssue, 1, keepsUndone)
 	if err != nil || reserved {
 		t.Fatalf("ReserveIssueCleanup of an issue never opened = %+v, %t, %v; want nothing reserved and no error", lifecycle, reserved, err)
 	}

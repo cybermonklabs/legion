@@ -143,9 +143,10 @@ func TestALateCreationOfARecordedRootWakesNobody(t *testing.T) {
 	}
 }
 
-// Legion admits only an issue handed to it. A root or an orphan in todo without the legion label is
-// someone else's work in a project Legion shares: it is not recorded, takes no slot, and nothing is
-// written or started for it. The label, in any case and among any others, hands it over.
+// Legion admits only an issue handed to it. A root in todo without the legion label is someone
+// else's work in a project Legion shares: it is not recorded, takes no slot, and nothing is written
+// or started for it. Neither is a todo child without the label whose parent the copy holds no row
+// of. The label, in any case and among any others, hands a root over.
 func TestOnlyAnIssueCarryingTheLegionLabelIsAdmitted(t *testing.T) {
 	pool := migratedPool(t)
 	admission := newAdmission(t, 2, slog.New(slog.NewTextHandler(io.Discard, nil)))

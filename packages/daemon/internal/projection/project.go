@@ -106,23 +106,27 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 	// the database (the issue slots migration, "shared by every daemon of the database").
 	own := make([]record.Issue, 0, len(issues))
 	keys := make([]string, 0, len(issues))
-	ownKeys := make([]string, 0, len(issues))
 	for _, issue := range issues {
 		knownIssues[issue.Key] = struct{}{}
 		keys = append(keys, issue.Key)
 		if issue.Project == in.Project {
 			own = append(own, issue)
-			ownKeys = append(ownKeys, issue.Key)
 		}
 	}
-	// The pass's one reading of the Dispatch chains of the project (record.ReadChains over the
-	// project's own records, as the admission pass's facts read them), read before any view is
-	// built: each issue's `tree` is the tree the chain names for it (record.Chains.StateTree, R22
-	// of dispatch://INFRA-3320), and whether it holds its own gate (record.Chains.HoldsOwnGate)
-	// decides the handshake it carries and the gated steps it answers. Nothing of the stored tree is
-	// read. The gates and the rest of the facts the line is judged from are the admission
-	// judgement's own (blockers.JudgeAdmission, below).
-	chains, err := record.ReadChains(ctx, in.Tx, in.Store, in.Project, ownKeys)
+	// The state's reading of the Dispatch chains of the project (stateChains), read before any view
+	// is built: each issue's `tree` is the tree the chain names for it (record.Chains.StateTree, R22
+	// of dispatch://INFRA-3320); whether it holds its own gate (record.Chains.HoldsOwnGate) decides
+	// the handshake it carries, the gated steps it answers and whether it carries `treeRuns`; and
+	// each tree's members and its quiet are read on it (record.TreeMember, quietTrees). Nothing of
+	// the stored tree is read. It is one of the state's two readings of the chains. The admission
+	// judgement reads the other (blockers.JudgeAdmission, below, through record.ReadLineFacts),
+	// walked from the project's live records alone, as the admission pass reads it: the block, the
+	// line and each member's place, the running gate roots and each issue's `why` are read from that
+	// one (its facts' Chains), so they are the pass's own answers. The two are kept apart: this one
+	// walks from the done records too, so that a done issue shows its tree, and a walk from more
+	// keys can read more of a chain that a stale row made longer than record.MaxChainLinks, so a line
+	// judged over this one could differ from the pass's.
+	chains, err := stateChains(ctx, in.Tx, in.Store, in.Project, issues)
 	if err != nil {
 		return api.State{}, err
 	}
@@ -588,23 +592,17 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 // (blockers.JudgeAdmission) over the same reads, unfiltered and in the same order. The issues are
 // every issue the full state lists, each with the members the definition of the full state's views
 // decides (listIssues), its tree read from the same reading of the Dispatch chains as the full
-// state's (record.ReadChains over the project's own records, record.Chains.StateTree), put on
-// by the function that puts them on the full state's issues (putListed), and each claim view as
-// api.ClaimViewOf builds it. Every other member of an issue is empty. It reads the issues, the
-// project's phase rows in one statement, the slots, the chains and what the admission judgement
-// reads, and it makes no statement for any one issue.
+// state's (stateChains, record.Chains.StateTree), put on by the function that puts them on the
+// full state's issues (putListed), and each claim view as api.ClaimViewOf builds it. Every other
+// member of an issue is empty. It reads the issues, the project's phase rows in one statement, the
+// slots, the chains and what the admission judgement reads, and it makes no statement for any one
+// issue.
 func Observe(ctx context.Context, in ObservedInputs) (api.State, error) {
 	issues, err := in.Store.Issues(ctx, in.Tx)
 	if err != nil {
 		return api.State{}, err
 	}
-	ownKeys := make([]string, 0, len(issues))
-	for _, issue := range issues {
-		if issue.Project == in.Project {
-			ownKeys = append(ownKeys, issue.Key)
-		}
-	}
-	chains, err := record.ReadChains(ctx, in.Tx, in.Store, in.Project, ownKeys)
+	chains, err := stateChains(ctx, in.Tx, in.Store, in.Project, issues)
 	if err != nil {
 		return api.State{}, err
 	}
@@ -632,6 +630,21 @@ func Observe(ctx context.Context, in ObservedInputs) (api.State, error) {
 		observed.Issues[key] = view
 	}
 	return observed, nil
+}
+
+// stateChains is the state's reading of the Dispatch chains of project, which both views of the
+// state take (Project, Observe): record.ReadChains walked from every record of project among
+// issues, the done ones included, so that each issue the state lists shows the tree its chain
+// names (record.Chains.StateTree, R22 of dispatch://INFRA-3320). The admission judgement reads
+// the chains apart from it (blockers.JudgeAdmission), as Project says.
+func stateChains(ctx context.Context, tx pgx.Tx, store record.Store, project string, issues []record.Issue) (*record.Chains, error) {
+	own := make([]string, 0, len(issues))
+	for _, issue := range issues {
+		if issue.Project == project {
+			own = append(own, issue.Key)
+		}
+	}
+	return record.ReadChains(ctx, tx, store, project, own)
 }
 
 // listedIssue is one issue the state lists, as both views of the state show what Dispatch observes
@@ -665,8 +678,8 @@ type shownWorker struct {
 // listIssues is the one definition of what both views of the state show of each issue Dispatch
 // observes (Project, Observe): every issue of issues, by key, and every issue a claim names that
 // issues does not hold, whose keys unrecorded lists in the order of their first claim. chains is
-// the reading of the project's Dispatch chains each view takes over the project's own records
-// (record.ReadChains), phases each issue's phases rows (record.Store.AllPhases), slots every
+// the state's reading of the project's Dispatch chains, which each view takes over the project's
+// own records (stateChains), phases each issue's phases rows (record.Store.AllPhases), slots every
 // slot the store holds and claims the project's claims, all read in the caller's one snapshot.
 //
 // The rule, in the order it is applied:
@@ -927,11 +940,11 @@ func memoryOf(views []api.AssignmentView) (string, string, *time.Time) {
 
 // quietTrees is the state's measure of its trees: how long each gate root of the project and
 // the issues whose gate root it is have been still and whether any claim of them is at work
-// (record.QuietTrees). It makes no query of its own. chains is the pass's reading of Dispatch's
-// chains, own is the project's records, the same list the waiting line is judged from; claims are
-// the claims Project was handed, read in its one snapshot with those records, which carry each
-// agent's state and step times already (record.TreeClaimsOf), so the state never reads the claims
-// a second time; now is the instant the rest of the state is measured at.
+// (record.QuietTrees). It makes no query of its own. chains is the state's reading of Dispatch's
+// chains (stateChains), own is the project's records, the same list the waiting line is judged
+// from; claims are the claims Project was handed, read in its one snapshot with those records,
+// which carry each agent's state and step times already (record.TreeClaimsOf), so the state never
+// reads the claims a second time; now is the instant the rest of the state is measured at.
 //
 // Where it is called from: Project, which writes each tree's measure onto every issue of that tree
 // (`treeMovedAt`, `quietHours`). It stays a function of its own rather than a line of Project

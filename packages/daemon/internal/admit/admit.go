@@ -29,7 +29,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// Admission assigns root issues and orphans to the configured number of architect slots.
+// Admission gives the issues of one Dispatch project's waiting line (record.Waiting) the
+// configured number of admission slots: a root's first start, an issue's first phase, work that
+// came back, an issue whose wait on another issue ended, and a root a person answered. A P0 issue
+// takes its slot outside that number, up to the P0 bound.
 // All work occurs in the transaction supplied by intake or daemon boot reconciliation.
 type Admission struct {
 	store   record.Store
@@ -52,12 +55,12 @@ type Admission struct {
 	// names none (config.Config.StalledTreeNotice).
 	stalledTreeNotice time.Duration
 
-	// mu guards pending, stamps, target, catchingUp, the catch-up releases, unknownChains,
-	// retroHeldReads and retroHeldPass, the only Admission state a caller outside its own
-	// transactions touches: the daemon's boot-owned poll calls Held on every tick, outside any
-	// transaction and the database's own advisory fact lock, concurrently with whatever release
-	// call currently holds both while it clears them, and a commit hook that runs late clears or
-	// writes them on the commit watcher's goroutine (clearReleased, rememberHeldRetro).
+	// mu guards pending, stamps, target, catchingUp, the catch-up releases, retroHeldReads and
+	// retroHeldPass, the only Admission state a caller outside its own transactions touches: the
+	// daemon's boot-owned poll calls Held on every tick, outside any transaction and the database's
+	// own advisory fact lock, concurrently with whatever release call currently holds both while it
+	// clears them, and a commit hook that runs late clears or writes them on the commit watcher's
+	// goroutine (clearReleased, rememberHeldRetro).
 	mu sync.Mutex
 	// pending holds, for every key Reconcile found the Dispatch consumer still needs to catch up
 	// before an admission decision on it is safe, the boot listing's own summary of that key —
@@ -87,14 +90,11 @@ type Admission struct {
 	// has applied its window and releases it (ReleaseCatchUp). Unlike pending, a release's own
 	// pass does not lift it.
 	catchingUp map[string]struct{}
-	// unknownChains is every key noted on a Dispatch chain the copy cannot read to its top since
-	// the daemon last took them (NoteUnknownChain, UnknownChains): an issue a pass found on one
-	// (noteUnknownChain), the parent a waiting re-parent seed waits on, and the issue of a notice
-	// whose owner walk waits on one, which the outbox notes (the daemon's seedReparent and
-	// deliverNotice). It is guarded by mu, and unknownWake is what the daemon wakes its re-read
-	// with when a key is noted (OnUnknownChain), nil for none.
-	unknownChains map[string]struct{}
-	unknownWake   func()
+	// noteChain hands a key on a Dispatch chain the copy cannot read to its top to the daemon's
+	// re-read of such chains (UseChainReread): the issue a pass found on one, once the pass's fact
+	// commits (noteUnknownChain). Nil, as an admission a test builds by hand leaves it, notes
+	// nothing.
+	noteChain func(key string)
 	// keeper keeps the tree lifecycles the stored trees name open for the release before, once a
 	// pass (record.TreeKeeper, promoteHolds).
 	keeper *record.TreeKeeper
@@ -216,6 +216,16 @@ func (a *Admission) UseP0Bound(configured *int) {
 	a.p0Configured = configured
 }
 
+// UseChainReread registers note, which takes each key a pass finds on a Dispatch chain the copy
+// cannot read to its top once the pass's fact commits (noteUnknownChain): the daemon's re-read of
+// such chains, which reads Dispatch again for the key until its chain is known (R16 of
+// dispatch://INFRA-3320). note must not block. It is a setter rather than a parameter of New for the
+// reason UseWorkerSilence is: every test that admits anything builds an admission, and most of them
+// read no such note.
+func (a *Admission) UseChainReread(note func(key string)) {
+	a.noteChain = note
+}
+
 // p0BoundAt is the P0 bound this pass admits under, read through tx: the value the controller or
 // the operator set while the daemon runs where one stands, a number or none, else legion.yaml's
 // (store.EffectiveP0Bound). nil is no bound. It is read on every pass rather than held, so a change
@@ -270,7 +280,7 @@ func New(store record.Store, engine *workflow.Engine, cap int, project string, l
 	}
 	return &Admission{store: store, engine: engine, cap: cap, project: project, log: log, now: time.Now,
 		pending: make(map[string]heldSummary), unclassifiedLogged: make(map[string]uint64),
-		unknownChains: make(map[string]struct{}), keeper: record.NewTreeKeeper(log), retroHeldReads: make(map[string]retroHeldRead)}
+		keeper: record.NewTreeKeeper(log), retroHeldReads: make(map[string]retroHeldRead)}
 }
 
 // takeTreeDraw settles the tree-unit experiments of key at its first start (R17 of
@@ -531,7 +541,7 @@ func (a *Admission) applyFact(ctx context.Context, tx pgx.Tx, fact intake.Fact) 
 	}
 	// An unrecorded todo issue on a chain the copy cannot read to its top starts nothing and is
 	// recorded by nothing (R16 of dispatch://INFRA-3320): its key is noted for the daemon to read
-	// Dispatch again (UnknownChains), and a later reading that makes the chain known decides it.
+	// Dispatch again (noteUnknownChain), and a later reading that makes the chain known decides it.
 	chains, err := record.ReadChainsOf(ctx, tx, a.store, a.project, []string{observation.Key})
 	if err != nil {
 		return nil, err
@@ -648,28 +658,11 @@ func passFact(fact intake.Fact) bool {
 	return false
 }
 
-// noteUnknownChain notes key for the daemon's re-read (NoteUnknownChain) once the fact that found
-// it commits: a fact rolled back found nothing.
+// noteUnknownChain hands key to the daemon's re-read (UseChainReread) once the fact that found it
+// commits: a fact rolled back found nothing.
 func (a *Admission) noteUnknownChain(ctx context.Context, key string) {
-	store.OnCommit(ctx, func() { a.NoteUnknownChain(key) })
-}
-
-// NoteUnknownChain adds key to the keys whose Dispatch chain the copy cannot read to its top
-// (UnknownChains) and wakes the daemon's re-read (OnUnknownChain). A pass notes the issue it found
-// on such a chain once its fact commits (noteUnknownChain). The outbox notes the parent that a
-// waiting re-parent seed waits on (the daemon's seedReparent, workflow's ReparentChainPending)
-// after the read-only transaction that found the wait: the seed's issue can stand where no pass
-// reaches that parent, at phase done after the close that landed with its move. A seed a later
-// move superseded, one made out of Legion's work among them, waits on no parent. The outbox also
-// notes the issue of a notice whose owner walk waits on such a chain (the daemon's deliverNotice):
-// that issue can stand at phase done, where no pass reaches it.
-func (a *Admission) NoteUnknownChain(key string) {
-	a.mu.Lock()
-	a.unknownChains[key] = struct{}{}
-	wake := a.unknownWake
-	a.mu.Unlock()
-	if wake != nil {
-		wake()
+	if note := a.noteChain; note != nil {
+		store.OnCommit(ctx, func() { note(key) })
 	}
 }
 
@@ -678,36 +671,14 @@ func (a *Admission) NoteUnknownChain(key string) {
 // from every one of them), holds unknown, in Legion's work or out of it: R16 of
 // dispatch://INFRA-3320 reads Dispatch again for an issue on an unknown chain until the chain is
 // known, whatever the issue's phase. It sends no statement. A re-parent seed's wait parent need not
-// be on the chain of any of issues, so the outbox notes that parent itself (NoteUnknownChain).
+// be on the chain of any of issues, so the daemon's outbox notes that parent to the same re-read
+// itself.
 func (a *Admission) noteUnknownChains(ctx context.Context, issues []record.Issue, chains *record.Chains) {
 	for _, issue := range issues {
 		if !chains.Chain(issue.Key).Known() {
 			a.noteUnknownChain(ctx, issue.Key)
 		}
 	}
-}
-
-// OnUnknownChain sets what a noted key wakes (NoteUnknownChain): the daemon's re-read of the
-// chains the copy cannot read to their top, which takes them (UnknownChains). wake must not block.
-func (a *Admission) OnUnknownChain(wake func()) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	a.unknownWake = wake
-}
-
-// UnknownChains takes every key noted since the last take (NoteUnknownChain) on a Dispatch chain
-// the copy cannot read to its top (R16 of dispatch://INFRA-3320: a row missing, a key repeated, or
-// more than 32 links), an issue an admission pass found, a parent a waiting re-parent seed waits
-// on, or the issue of a notice whose owner walk waits on one (the daemon's deliverNotice), in key
-// order, and empties the set: the daemon reads Dispatch again for each, the key and each link of
-// its chain, outside any decision, until the chain is known. A key noted again after a take is
-// taken again.
-func (a *Admission) UnknownChains() []string {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	keys := slices.Sorted(maps.Keys(a.unknownChains))
-	clear(a.unknownChains)
-	return keys
 }
 
 // wakeForFreeSlot wakes the controller when this transaction released a slot that promotion left
@@ -1313,16 +1284,15 @@ func (a *Admission) putNewRoot(ctx context.Context, tx pgx.Tx, observation intak
 		return fmt.Errorf("record admitted root %s: %w", observation.Key, err)
 	}
 	a.engine.HearRepository(ctx, issue.GitHubRepo)
-	return a.drawExperiments(ctx, tx, issue.Key, config.ExperimentIssue)
+	return a.drawExperiments(ctx, tx, issue.Key)
 }
 
-// drawExperiments draws every experiment the project declares over unit (UseExperiments) and
-// records the answers against key, in the caller's transaction (experiment.DrawAndRecord), with
-// the engine's random source: the issue-unit experiments of an issue against its own key when the
-// daemon first records it (putNewRoot). The tree-unit ones are settled at an issue's first start
-// (takeTreeDraw).
-func (a *Admission) drawExperiments(ctx context.Context, tx pgx.Tx, key string, unit config.ExperimentUnit) error {
-	return experiment.DrawAndRecord(ctx, tx, a.store, key, a.experiments, unit, a.engine.ExperimentSource(), a.now())
+// drawExperiments draws every issue-unit experiment the project declares (UseExperiments) for the
+// issue key and records the answers against it, in the caller's transaction
+// (experiment.DrawAndRecord), with the engine's random source, when the daemon first records the
+// issue (putNewRoot). The tree-unit ones are settled at an issue's first start (takeTreeDraw).
+func (a *Admission) drawExperiments(ctx context.Context, tx pgx.Tx, key string) error {
+	return experiment.DrawAndRecord(ctx, tx, a.store, key, a.experiments, config.ExperimentIssue, a.engine.ExperimentSource(), a.now())
 }
 
 // applySummary applies one Dispatch boot-listing summary to admission's own record of the issue
@@ -1444,7 +1414,6 @@ func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.D
 	if err := a.engine.ApplyRepositoryChange(ctx, tx, *stored, summary); err != nil {
 		return err
 	}
-	seq := max(stored.LastDispatchSeq, summary.Seq)
 	status := stored.Status
 	if summary.Status != stored.Status && stored.Behind(summary.Seq) {
 		// A snapshot that changes a recorded issue's status, strictly newer than what is stored
@@ -1479,16 +1448,7 @@ func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.D
 		}
 		stored, status = refreshed, summary.Status
 	}
-	// A summary with no sequence is no newer than the record, so it keeps the priorities the
-	// record holds, the own and the resolved alike.
-	priority, resolved := summary.Priority, summary.Resolved
-	if summary.Seq == 0 && stored.LastDispatchSeq > 0 {
-		priority, resolved = stored.Priority, stored.Resolved
-	}
-	o := observed{
-		Title: summary.Title, Parent: summary.Parent, Rank: summary.Rank, Priority: priority, Resolved: resolved,
-		Status: status, Shown: summary.Status, HandedOver: summary.HandedOver, Seq: seq,
-	}
+	o := observedOf(*stored, summary, status)
 	// A todo echo of an issue the record shows running is the boot listing catching a status the
 	// daemon itself wrote and Dispatch had not shown yet. Its status is taken only while the issue
 	// is out of Legion's work: an issue in it keeps the status the record says, because its own
@@ -1547,14 +1507,7 @@ func (a *Admission) applyObservation(ctx context.Context, tx pgx.Tx, stored reco
 	if stored.Outdates(record.EventSeq, observation.Seq) {
 		return nil
 	}
-	priority, resolved := observation.Priority, observation.Resolved
-	if observation.Seq == 0 && stored.LastDispatchSeq > 0 {
-		priority, resolved = stored.Priority, stored.Resolved
-	}
-	return a.recordObservation(ctx, tx, stored, observed{
-		Title: observation.Title, Parent: observation.Parent, Rank: observation.Rank, Priority: priority, Resolved: resolved,
-		Status: observation.Status, Shown: observation.Status, HandedOver: observation.HandedOver, Seq: max(observation.Seq, stored.LastDispatchSeq),
-	})
+	return a.recordObservation(ctx, tx, stored, observedOf(stored, observation, observation.Status))
 }
 
 // observed is what one Dispatch observation of an issue says about it, from a live event or from
@@ -1568,6 +1521,20 @@ type observed struct {
 	Resolved                           record.Resolved
 	HandedOver                         bool
 	Seq                                int64
+}
+
+// observedOf is what fact says of stored's issue, the record taking status. Its sequence is the
+// later of the fact's and the record's. A fact with no sequence is no newer than the record, so it
+// keeps the priorities the record holds, the own and the resolved alike.
+func observedOf(stored record.Issue, fact intake.DispatchIssue, status string) observed {
+	priority, resolved := fact.Priority, fact.Resolved
+	if fact.Seq == 0 && stored.LastDispatchSeq > 0 {
+		priority, resolved = stored.Priority, stored.Resolved
+	}
+	return observed{
+		Title: fact.Title, Parent: fact.Parent, Rank: fact.Rank, Priority: priority, Resolved: resolved,
+		Status: status, Shown: fact.Status, HandedOver: fact.HandedOver, Seq: max(fact.Seq, stored.LastDispatchSeq),
+	}
 }
 
 // recordObservation is where admission writes a Dispatch observation to an issue record: a live
@@ -1806,17 +1773,6 @@ func (a *Admission) childrenWaits(ctx context.Context, tx pgx.Tx, issues []recor
 	return wrote, nil
 }
 
-// dueCloses asks the engine, of every issue of the pass that carries a close the daemon queued or
-// awaits its merge (workflow.ClosePassCandidate), whether its close is due on this pass's copy
-// (workflow.Engine.WriteDueCloses, R24 of dispatch://INFRA-3320), and answers whether it queued
-// one. issues are this project's own (readShared's LiveIssues). A close it queues is a status write
-// and moves no issue into or out of any slot or line, but it marks the issue's record
-// (record.Issue.PendingClose), so the pass reads the records again before any later step writes
-// one.
-func (a *Admission) dueCloses(ctx context.Context, tx pgx.Tx, issues []record.Issue, facts record.LineFacts) (bool, error) {
-	return a.engine.WriteDueCloses(ctx, tx, issues, facts.Chains)
-}
-
 // retroHeldRead is what one pass's facts show of a parent held before its retro: the movement of
 // its record (record.Issue.MovedAt), which the move that enters its hold and the release that ends
 // it each write, and the three holds on its acceptance (record.RetroHolds).
@@ -1904,8 +1860,8 @@ func (a *Admission) logOnCommit(ctx context.Context, msg string, args ...any) {
 // or the line empties, and reports how many candidates it promoted and the slots it released.
 // Before it promotes any, every admitted root that now waits only on a person enters that wait
 // (workflow's ReconcileAwaiting), every issue that no longer needs its slot gives it back
-// (releaseSlots), and every root left in the workflow that nothing will ever start leaves it
-// (releaseUnslotted), so each pass of admission — each the pass rule (Apply) runs, and the boot
+// (releaseSlots), and every root waiting on a person that may not resume leaves Legion's work
+// (releaseUnresumable), so each pass of admission — each the pass rule (Apply) runs, and the boot
 // read's — repairs that state rather than keeping it. The pass stops at the first candidate
 // either hold holds: one a.pending still names, since the Dispatch consumer has not yet reached
 // the stream position Reconcile captured when it deferred that key, or one the boot's catch-up
@@ -1934,10 +1890,12 @@ func (a *Admission) promote(ctx context.Context, tx pgx.Tx) (int, []string, erro
 // record.Store.LiveIssues, one record.Store.Slots, the pass's one reading of the Dispatch chains
 // with the gates on them and one read of the starts the project owes its workers
 // (record.ReadLineFacts), and one read of the Dispatch mirror rows of everything it judges
-// (blockers.Judged, blockers.Load). The release, the waiting line, the INFRA-129 safety net, the
-// promotion and the two repair passes all judge from those, so no path reads per slot, per chain
-// or per issue under the one fact lock every fact takes (intake.ApplyFact). A read is made again
-// only where this pass has itself written something that would make it stale (readPass).
+// (blockers.Judged, blockers.Load). The releases, the waiting line, the promotion and the two
+// repair passes all judge from those, so no path reads per slot, per chain or per issue under the
+// one fact lock every fact takes (intake.ApplyFact). A read is made again only where this pass has
+// itself written something that would make it stale: the pass's reads after its own writes
+// (readPass), and the chains after each root the release of the roots that may not resume takes
+// out of Legion's work (releaseUnresumable).
 //
 // Every path that promotes comes through here — each pass the pass rule (Apply) runs, and the
 // boot's Reconcile — so each of them is also a look at every issue a blocker holds, at every slot
@@ -2019,9 +1977,13 @@ func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 		issues, slots, facts = read.issues, read.slots, read.facts
 	}
 	// A close the daemon owes once each Dispatch child of its issue is done is queued on the first
-	// pass whose copy shows them so (dueCloses): a close Dispatch refused, and a merged issue that
-	// waits in merging for a child the daemon records nothing of, whose done no departure reads.
-	closed, err := a.dueCloses(ctx, tx, issues, facts)
+	// pass whose copy shows them so (workflow.Engine.WriteDueCloses, R24 of dispatch://INFRA-3320):
+	// a close Dispatch refused, and a merged issue that waits in merging for a child the daemon
+	// records nothing of, whose done no departure reads. A close it queues is a status write and
+	// moves no issue into or out of any slot or line, but it marks the issue's record
+	// (record.Issue.PendingClose), so the pass reads the records again before any later step writes
+	// one.
+	closed, err := a.engine.WriteDueCloses(ctx, tx, issues, facts.Chains)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -2043,7 +2005,7 @@ func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 	// The rows the fence repair ends are decided before the line is judged, so an issue whose
 	// owed start it ends is offered no slot on this pass and the slot goes to the issue behind
 	// it (finishFencedStarts, record.Waiting). The records are read again where it ended one,
-	// as they are after releaseUnslotted below, since the line is built from the starts the
+	// as they are after releaseUnresumable below, since the line is built from the starts the
 	// project owes and this pass has just taken some of them away.
 	fenced, err := a.finishFencedStarts(ctx, tx, issues, facts)
 	if err != nil {
@@ -2077,13 +2039,13 @@ func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 		return 0, append(released, waiting...), err
 	}
 	released = append(released, waiting...)
-	unslotted, err := a.releaseUnslotted(ctx, tx, issues, facts, respectHolds)
+	unresumable, err := a.releaseUnresumable(ctx, tx, issues, facts.Chains, respectHolds)
 	if err != nil {
 		return 0, released, err
 	}
 	// One re-read and one second judgement answer for both releases: each took rows away, and
 	// what the promotion loop and record.OwnSlots must read is the state after the last of them.
-	if len(waiting) > 0 || unslotted {
+	if len(waiting) > 0 || unresumable {
 		if read, err = a.readPass(ctx, tx); err != nil {
 			return 0, released, err
 		}
@@ -2119,6 +2081,12 @@ func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 	}
 	if a.cap <= 0 {
 		return 0, released, nil
+	}
+	// Claims, issue lifecycles and the runtime key an issue by the normalized project token, not
+	// the Dispatch project key the issue record carries.
+	project, err := claim.ProjectToken(a.project)
+	if err != nil {
+		return 0, released, fmt.Errorf("open admission lifecycles: %w", err)
 	}
 	admitted := 0
 	for {
@@ -2191,7 +2159,7 @@ func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 			if candidate.Kind == record.LineAnswered {
 				// The root's tree already runs: only a reason it may not resume in its own
 				// session holds it here (its label gone, a foreign Dispatch claim), which
-				// releaseUnslotted takes out of the workflow on this same pass. Its links hold
+				// releaseUnresumable takes out of the workflow on this same pass. Its links hold
 				// nothing here: a root waiting on a person keeps its row through a wait
 				// (blockers.waitsOf).
 				reason, err := workflow.Unresumable(ctx, a.store, tx, a.project, facts.Chains, issue)
@@ -2202,12 +2170,6 @@ func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 					a.log.Warn("admission skips an answered root it may not resume", "issue", issue.Key, "reason", reason)
 					continue
 				}
-			}
-			// Claims, issue lifecycles and the runtime key an issue by the normalized project
-			// token, not the Dispatch project key the issue record carries.
-			project, err := claim.ProjectToken(a.project)
-			if err != nil {
-				return admitted, released, fmt.Errorf("open admission lifecycle of %s: %w", issue.Key, err)
 			}
 			// Every issue the pass starts opens its own lifecycle (R17 of dispatch://INFRA-3320):
 			// each claim of it binds that lifecycle's epoch (store.Store.AdmitClaim), and a cleanup
@@ -2609,8 +2571,8 @@ func (a *Admission) catchingUpFor(key string) bool {
 // generation, tells it anew, because that run's architect has not heard it.
 //
 // The run is the parent's own generation (R17: a run is a fact of the issue), and the mark is
-// keyed on the parent as its own tree, so a change of parent neither tells it again nor keeps it
-// from being told. The mark's own table says so (20261104004500_children_first_notices).
+// keyed on the parent alone, so a change of parent neither tells it again nor keeps it from being
+// told. The mark's own table says so (20261104004500_children_first_notices).
 //
 // The parents are told in key order so that one pass's rows read the same whatever order the
 // judgement's map iterated in.
@@ -2628,7 +2590,7 @@ func (a *Admission) tellChildrenFirst(ctx context.Context, tx pgx.Tx, issues []r
 		if !recorded {
 			continue
 		}
-		told, err := a.store.TellChildrenFirst(ctx, tx, key, key, parent.Generation, now)
+		told, err := a.store.TellChildrenFirst(ctx, tx, key, parent.Generation, now)
 		if err != nil {
 			return err
 		}
@@ -2645,8 +2607,8 @@ func (a *Admission) tellChildrenFirst(ctx context.Context, tx pgx.Tx, issues []r
 	return nil
 }
 
-// releaseUnslotted takes every root waiting on a person that may not resume out of Legion's work:
-// its hand-over label or its current Dispatch claim makes a resume unsafe (workflow's
+// releaseUnresumable takes every root waiting on a person that may not resume out of Legion's
+// work: its hand-over label or its current Dispatch claim makes a resume unsafe (workflow's
 // Unresumable), so nothing would ever start it again while its record went on saying it waits.
 // Legion starts nothing for it — it is someone else's work now, or a person's move to make — and
 // tells nobody: the controller re-admits nothing for it, and reads it from the state, a root at
@@ -2654,28 +2616,28 @@ func (a *Admission) tellChildrenFirst(ctx context.Context, tx pgx.Tx, issues []r
 // happened before you started"). The log line names why it left. A key Reconcile holds is left for
 // release to apply first, when respectHolds is set. It reports whether it released any.
 //
-// A root here is the gate root of itself on the pass's chains (record.Chains.GateRoot), which is
-// in Legion's work, waiting on a person. It asks nothing of the slots because a row answers none of
-// what it asks: the question is whether the root may come back at all, which its label and its
-// Dispatch claim decide, and the root keeps its row through the whole wait either way
-// (record.KeepsSlot). Unresumable reads who stands in the root's tree on trees, the pass's chains
-// until a leave here takes a root out of Legion's work, which changes the trees, and the chains
-// read again after each such leave.
+// A root here is the gate root of itself on chains (record.Chains.GateRoot), which is in Legion's
+// work, waiting on a person. It asks nothing of the slots because a row answers none of what it
+// asks: the question is whether the root may come back at all, which its label and its Dispatch
+// claim decide, and the root keeps its row through the whole wait either way (record.KeepsSlot).
+// Whether an issue is such a root and who stands in its tree (Unresumable) are read on one reading
+// of the chains: chains, the pass's, until a leave here takes a root out of Legion's work, which
+// changes who stands above and under the issues of its chain, and the chains read again after each
+// such leave.
 //
 // No other issue in Legion's work is taken out here (R21 of dispatch://INFRA-3320): every issue in
 // it has one place, and a recorded issue at phase admitted whose status is in work and that holds
 // no slot waits in the line among the first starts (record.Waiting) rather than leaving it.
-func (a *Admission) releaseUnslotted(ctx context.Context, tx pgx.Tx, issues []record.Issue, facts record.LineFacts, respectHolds bool) (bool, error) {
+func (a *Admission) releaseUnresumable(ctx context.Context, tx pgx.Tx, issues []record.Issue, chains *record.Chains, respectHolds bool) (bool, error) {
 	released := false
-	trees := facts.Chains
 	for _, issue := range issues {
 		if respectHolds && a.held(issue.Key) {
 			continue
 		}
-		if facts.Chains.GateRoot(issue.Key) != issue.Key || !issue.AwaitingPerson() {
+		if chains.GateRoot(issue.Key) != issue.Key || !issue.AwaitingPerson() {
 			continue
 		}
-		why, err := workflow.Unresumable(ctx, a.store, tx, a.project, trees, issue)
+		why, err := workflow.Unresumable(ctx, a.store, tx, a.project, chains, issue)
 		if err != nil {
 			return released, fmt.Errorf("check whether awaiting root %s can resume: %w", issue.Key, err)
 		}
@@ -2683,9 +2645,9 @@ func (a *Admission) releaseUnslotted(ctx context.Context, tx pgx.Tx, issues []re
 			continue
 		}
 		if err := a.engine.LeaveUnslotted(ctx, tx, issue); err != nil {
-			return released, fmt.Errorf("release unslotted root %s: %w", issue.Key, err)
+			return released, fmt.Errorf("release awaiting root %s, which may not resume: %w", issue.Key, err)
 		}
-		if trees, err = record.ReadChains(ctx, tx, a.store, a.project, nil); err != nil {
+		if chains, err = record.ReadChains(ctx, tx, a.store, a.project, nil); err != nil {
 			return released, err
 		}
 		reason := fmt.Sprintf("%s awaits a person, but %s", issue.Key, why)

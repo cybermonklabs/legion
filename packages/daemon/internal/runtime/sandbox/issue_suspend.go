@@ -65,25 +65,25 @@ func (r *Runtime) ReleaseIssue(ctx context.Context, issue, podUID string, author
 // endIssuePod is SuspendIssue, and ReleaseIssue where keep is true: the issue's pod ended under
 // its launch turn, and then the issue's Sandbox deleted, or kept where keep is true and the
 // Sandbox owns a kept volume. Under the turn, the Sandbox is read first, and the steps after act
-// on that read. One labelled with another project or issue is refused, and authorize is not
-// asked: the daemon's authorize of a release commits the release where it acts (store's
-// CommitIssueRelease), and a committed release is never cancelled. A refusal after that commit
-// would come on every attempt, and the release would never end. The Sandbox is the issue's own by
-// its identity alone: its tree label is its creation's, read by no decision (decision 14 of
-// dispatch://INFRA-4730), so a Sandbox made under another gate root is still this issue's. Then
-// authorize is asked, and false acts on nothing. A Sandbox already gone, and a kept Sandbox an
-// earlier release already released (releasedKept), are done once authorize has answered, because
-// the caller acts on that answer as on any other. One whose pod is not podUID, where both name one
-// (runtime.OutlivesPod), holds a later launch's pod, and nothing of it is ended (R17 of
-// dispatch://INFRA-3320); that read comes after authorize, which for a release reads the same pod
-// under the same turn and cancels the release before it commits (the daemon's podStands), so no
-// committed release meets it. The Sandbox is set Suspended in the one write of its mode here
-// (suspendOver), and its pod is waited out. That write is setMode's JSON patch for a Sandbox that
-// is not Suspended yet, and nothing for one that is. A release reads the stored pod for that write
-// and a close reads none, so a release whose pod failed on the kept volume (volumeFault) sends one
-// merge patch of the mode and the reset mark in its place, or of the mark alone for a Sandbox
-// already Suspended that does not carry it. A release that keeps the Sandbox sends one merge patch
-// more once it has deleted the Secrets, which records that delete (annotate,
+// on that read. One that is not the issue's own (issueOwns: labelled with another project or issue,
+// or the image probe's) is refused, and authorize is not asked: the daemon's authorize of a release
+// commits the release where it acts (store's CommitIssueRelease), and a committed release is never
+// cancelled. A refusal after that commit would come on every attempt, and the release would never
+// end. The Sandbox is the issue's own by its identity alone: its tree label is its creation's, read
+// by no decision (decision 14 of dispatch://INFRA-4730), so a Sandbox made under another gate root
+// is still this issue's. Then authorize is asked, and false acts on nothing. A Sandbox already
+// gone, and a kept Sandbox an earlier release already released (releasedKept), are done once
+// authorize has answered, because the caller acts on that answer as on any other. One whose pod is
+// not podUID, where both name one (runtime.OutlivesPod), holds a later launch's pod, and nothing of
+// it is ended (R17 of dispatch://INFRA-3320); that read comes after authorize, which for a release
+// reads the same pod under the same turn and cancels the release before it commits (the daemon's
+// podStands), so no committed release meets it. The Sandbox is set Suspended in the one write of
+// its mode here (suspendOver), and its pod is waited out. That write is setMode's JSON patch for a
+// Sandbox that is not Suspended yet, and nothing for one that is. A release reads the stored pod
+// for that write and a close reads none, so a release whose pod failed on the kept volume
+// (volumeFault) sends one merge patch of the mode and the reset mark in its place, or of the mark
+// alone for a Sandbox already Suspended that does not carry it. A release that keeps the Sandbox
+// sends one merge patch more once it has deleted the Secrets, which records that delete (annotate,
 // secretsReleasedAnnotation) and changes no mode.
 //
 // It answers true once it has deleted or kept the Sandbox it found, and false where it acted on
@@ -127,7 +127,7 @@ func (r *Runtime) endIssuePod(ctx context.Context, issue, podUID string, authori
 	if err != nil {
 		return false, err
 	}
-	if s.Labels[labelProject] != r.project || s.Labels[labelIssue] != labelValue(issue) {
+	if !issueOwns(object, r.project, issue) {
 		return false, fmt.Errorf("%s issue %s: Sandbox %s does not belong to this issue", act, issue, s.Name)
 	}
 	authorized, err := authorize(ctx)

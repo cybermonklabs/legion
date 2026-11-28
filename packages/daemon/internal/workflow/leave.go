@@ -212,7 +212,7 @@ func (e *Engine) releaseParkedClaim(ctx context.Context, tx pgx.Tx, issue record
 }
 
 // LeaveUnslotted ends the run of a root admission found in Legion's work with no way to run
-// (admit's releaseUnslotted): its phase is done, so it is out of Legion's work and nothing starts
+// (admit's releaseUnresumable): its phase is done, so it is out of Legion's work and nothing starts
 // for it, its claims stop as a stop at the status the root stands at stops them (leave), and a
 // person's todo on it opens a new run (NewRun), as for any issue at phase done. That status is the
 // move, so no status write the daemon queued before it lands over it, as for any move out of

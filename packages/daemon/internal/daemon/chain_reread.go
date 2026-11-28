@@ -37,12 +37,11 @@ type chainReread struct {
 
 // rereadChains reads Dispatch again, until ctx ends, for every key noted on a chain the copy cannot
 // read to its top — a row missing, a key repeated, more than record.MaxChainLinks links (R16 of
-// dispatch://INFRA-3320, admit.Admission.UnknownChains): an issue an admission pass found on one,
-// the parent a waiting re-parent seed waits on, which the outbox notes (seedReparent), and the
-// issue of a notice whose owner walk waits on one, which the outbox notes too (deliverNotice) —
-// outside any transaction, until each chain is known: woken by each note (chainWake), and again at
-// the due time of the first key it holds, each key on a backoff of its own from chainRereadFirst
-// to chainRereadMost (rereadDue).
+// dispatch://INFRA-3320): an issue an admission pass found on one, the parent a waiting re-parent
+// seed waits on, which the outbox notes (seedReparent), and the issue of a notice whose owner walk
+// waits on one, which the outbox notes too (deliverNotice) — outside any transaction, until each
+// chain is known: woken by each note (unknownChains), and again at the due time of the first key it
+// holds, each key on a backoff of its own from chainRereadFirst to chainRereadMost (rereadDue).
 func (w *workflowRuntime) rereadChains(ctx context.Context) {
 	pending := map[string]*chainReread{}
 	timer := time.NewTimer(time.Hour)
@@ -56,19 +55,19 @@ func (w *workflowRuntime) rereadChains(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			return
-		case <-w.chainWake:
+		case <-w.unknownChains.wake:
 		case <-timer.C:
 		}
 		timer.Stop()
 	}
 }
 
-// rereadDue is one turn of the re-read: it takes the keys noted since the last turn
-// (admit.Admission.UnknownChains) into pending, holding each key once, reads again each key due by
-// now (rereadChain), drops each whose chain is known after its read, and puts each other one off
-// by its backoff. It answers when the next key is due, the zero time for none.
+// rereadDue is one turn of the re-read: it takes the keys noted since the last turn (unknownChains)
+// into pending, holding each key once, reads again each key due by now (rereadChain), drops each
+// whose chain is known after its read, and puts each other one off by its backoff. It answers when
+// the next key is due, the zero time for none.
 func (w *workflowRuntime) rereadDue(ctx context.Context, pending map[string]*chainReread, now time.Time) time.Time {
-	for _, key := range w.admission.UnknownChains() {
+	for _, key := range w.unknownChains.drain() {
 		if _, held := pending[key]; !held {
 			pending[key] = &chainReread{due: now, delay: chainRereadFirst, logged: map[string]bool{}}
 		}

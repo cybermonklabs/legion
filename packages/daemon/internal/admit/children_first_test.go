@@ -327,7 +327,7 @@ func TestTheChildrenFirstNoticeIsToldOncePerIssueAndGeneration(t *testing.T) {
 	var told bool
 	inTx(t, pool, func(tx pgx.Tx) {
 		var err error
-		if told, err = record.NewStore().TellChildrenFirst(context.Background(), tx, cfRoot, cfRoot, issue(t, pool, cfRoot).Generation+1, fixedNow); err != nil {
+		if told, err = record.NewStore().TellChildrenFirst(context.Background(), tx, cfRoot, issue(t, pool, cfRoot).Generation+1, fixedNow); err != nil {
 			t.Fatalf("mark the next generation told: %v", err)
 		}
 	})

@@ -279,11 +279,11 @@ type workflowRuntime struct {
 	heldMu                                                             sync.Mutex
 	heldReads                                                          map[string]limitedRead
 	backfillPending                                                    atomic.Bool
-	// chainWake is the re-read of the Dispatch chains the copy cannot read to their top
-	// (rereadChains), one wake held at most: a note of such a chain sends it
-	// (admit.Admission.OnUnknownChain), the admission pass's, the waiting re-parent seed's and the
-	// waiting notice's (outbox.noteUnknownChain) alike.
-	chainWake chan struct{}
+	// unknownChains is each key on a Dispatch chain the copy cannot read to its top that the re-read
+	// of such chains (rereadChains) has not taken yet: the issue an admission pass found on one,
+	// once its fact commits (admit.Admission.UseChainReread), the parent a waiting re-parent seed
+	// waits on and the issue of a waiting notice (outbox.noteUnknownChain) alike.
+	unknownChains *wakeSet[string]
 	// heard is what GitHub intake hears (heardRepositories): the boot's set (heardAtBoot), each
 	// repository a record first names, a launch works or the refresher's backfill writes on a
 	// record added to it with no read of the records (hearOrPend, hearRepository), and the whole set
@@ -837,9 +837,9 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 		tokens: tokens, apps: tokens, forget: forget, installs: installs, dispatch: client, repositories: repos,
 		grants: credential.New(nil), projectID: projectID, dispatchProject: cfg.Project, stateDir: cfg.StateDir, log: log,
 		failed:     make(chan error, 1),
-		rereadWake: make(chan struct{}, 1), recoverWake: make(chan struct{}, 1), heardWake: make(chan struct{}, 1), chainWake: make(chan struct{}, 1),
+		rereadWake: make(chan struct{}, 1), recoverWake: make(chan struct{}, 1), heardWake: make(chan struct{}, 1),
 		heldWake: make(chan struct{}, 1), liveWake: make(chan struct{}, 1), followWake: make(chan struct{}, 1),
-		readied: newWakeSet[claim.Token](), handedOff: newWakeSet[string](), mergeStates: newWakeSet[string](),
+		readied: newWakeSet[claim.Token](), handedOff: newWakeSet[string](), mergeStates: newWakeSet[string](), unknownChains: newWakeSet[string](),
 		mergeStateRunning: map[string]*mergeStateRun{}, baseWake: newWakeSet[string](), etags: githubrest.NewETags(etagBytes),
 		controllerWake: cfg.ControllerWakeInterval, githubAPI: githubAPI, now: clock, graphQLShare: cfg.GitHubGraphQLShare, appCalls: appCalls,
 		defaultBranches: newDefaultBranches(tokens, repos, githubAPI, defaultBranchTTL, time.Now),
@@ -900,7 +900,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 	// A chain the copy cannot read to its top is read again from Dispatch by a wake of its own
 	// (rereadChains, decision 20 of dispatch://INFRA-4730), as soon as the pass that found it
 	// commits, or the outbox's re-parent seed that waits on it notes it (attach).
-	w.admission.OnUnknownChain(func() { wake(w.chainWake) })
+	w.admission.UseChainReread(w.unknownChains.add)
 	// The mirror runs before both deciders, and that order is load-bearing. The engine decides
 	// whether to start a child and admission whether to admit a root inside this same
 	// transaction, from the mirror's rows, so the row an event carries must already be written
@@ -2440,7 +2440,7 @@ func (w *workflowRuntime) applySweepFacts(ctx context.Context, facts []sweptFact
 // (queueMergeStateFollow). The outbox's branch create runs the private-name rules boot compiled
 // (privateNameRules). A re-parent seed that waits on its parent's chain notes that parent, and a
 // notice whose owner walk waits on an unknown chain notes its issue, for this runtime's re-read
-// (noteUnknownChain, admission's NoteUnknownChain). All are set before the
+// (noteUnknownChain, unknownChains). All are set before the
 // records' wake can reach the outbox (outboxWake). Whether an issue still holds its workspace,
 // which a repository kept for an unrecorded issue is answered while (keptRepository), is read
 // from the runtime (workspaceHeldBy), and so is the rule the end of an issue's pod runs the rename
@@ -2457,7 +2457,7 @@ func (w *workflowRuntime) attach(supervision *supervision) {
 	w.outbox.readPullRequest, w.outbox.applyMergeability, w.outbox.mergeStateWait = w.readPullRequest, w.applyMergeability, w.mergeStateWait
 	w.outbox.queueMergeStateFollow = w.queueMergeStateFollow
 	w.outbox.prepare = w.prepareObserved
-	w.outbox.noteUnknownChain = w.admission.NoteUnknownChain
+	w.outbox.noteUnknownChain = w.unknownChains.add
 	w.outbox.privateNameRules = supervision.plan.privateNameRules
 	w.outbox.podEnded = w.podEndsOn(supervision.supervisor.deps.Runtime)
 	w.outbox.sweepEvery = w.outboxSweep

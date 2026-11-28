@@ -51,7 +51,8 @@ func (r *Runtime) CleanupIssue(ctx context.Context, issue string) error {
 }
 
 // issueOwns is whether object, the Sandbox by issue's name, is issue's own: labelled with project
-// and with issue, and not the image probe's. Its tree label decides nothing.
+// and with issue, and not the image probe's. Its tree label decides nothing. It is the one check of
+// it, which the issue's cleanup (CleanupIssue) and the end of its pod (endIssuePod) both make.
 func issueOwns(object *unstructured.Unstructured, project, issue string) bool {
 	labels := object.GetLabels()
 	return labels[labelProject] == project && labels[labelIssue] == labelValue(issue) && labels[labelProbe] == ""

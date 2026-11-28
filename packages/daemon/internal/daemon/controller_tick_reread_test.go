@@ -327,15 +327,19 @@ func tickRecords() record.Store {
 }
 
 // tickRuntime is a runtime whose turn reads client, with the production handler chain — the
-// mirror first, then the two handlers that judge from its rows — and one admission slot.
+// mirror first, then the two handlers that judge from its rows — and one admission slot. The
+// admission notes each key it finds on a chain the copy cannot read to its top to the runtime's
+// re-read (unknownChains), as openWorkflow wires it.
 func tickRuntime(t *testing.T, pool *store.Pool, client dispatch.Client) *workflowRuntime {
 	t.Helper()
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	records := tickRecords()
 	engine := workflow.New(records, workflow.Config{Project: "CAPTURE", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log)
 	admission := admit.New(records, engine, 1, "CAPTURE", log)
+	unknownChains := newWakeSet[string]()
+	admission.UseChainReread(unknownChains.add)
 	return &workflowRuntime{
-		pool: pool, records: records, admission: admission,
+		pool: pool, records: records, admission: admission, unknownChains: unknownChains,
 		handlers:        []intake.Handler{blockers.NewMirror(records, "CAPTURE"), engine, admission},
 		dispatch:        client,
 		dispatchProject: "CAPTURE", bootID: "test-boot", log: log,

@@ -725,7 +725,7 @@ func (c closeAuthority) EndPausePodHold(context.Context, string, string, store.P
 // ReserveIssueCleanup: the stand-in holds no lifecycle of the issue, as the records the test
 // seeds hold none, so the close's cleanup reserves nothing, which is the store's own answer for an
 // issue that never had a lifecycle (store.Store.ReserveIssueCleanup), and the close ends there.
-func (c closeAuthority) ReserveIssueCleanup(context.Context, string, string, uint64, func(phase.Phase, string) bool) (treelifecycle.Lifecycle, bool, error) {
+func (c closeAuthority) ReserveIssueCleanup(context.Context, string, string, uint64, func(string) bool) (treelifecycle.Lifecycle, bool, error) {
 	return treelifecycle.Lifecycle{}, false, nil
 }
 

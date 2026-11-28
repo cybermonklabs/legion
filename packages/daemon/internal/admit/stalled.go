@@ -562,18 +562,13 @@ type lineHolds struct {
 	// keeps it.
 	words map[string]record.HeldReason
 	// pass is the pass's own facts, which tell a root waiting for its first start
-	// (record.LineFacts.Queued) from one the daemon has already started.
+	// (record.LineFacts.Queued) from one the daemon has already started, and which hold the two
+	// judgements of a parent's open children waitsOnWorkOutsideItsTree reads, by parent key, each
+	// child with whether the daemon has released it (record.OpenChild.Released): the children-first
+	// waits (record.LineFacts.ChildWaits), the open Dispatch children each parent's own first phase
+	// waits for, and the started parents' (record.LineFacts.StartedParentWaits), the open Dispatch
+	// children a parent in awaiting_children waits on.
 	pass record.LineFacts
-	// childWaits is the pass's children-first judgement, by parent key
-	// (record.LineFacts.ChildWaits): the open Dispatch children each parent's own first phase
-	// waits for, each with whether the daemon has released it (record.OpenChild.Released), which
-	// waitsOnWorkOutsideItsTree reads.
-	childWaits map[string]record.ChildWait
-	// startedWaits is the pass's judgement of the started parents' open children, by parent key
-	// (record.LineFacts.StartedParentWaits): for a parent in awaiting_children, the open Dispatch
-	// children it waits on, each with whether the daemon has released it, which
-	// waitsOnWorkOutsideItsTree reads as it reads a children-first wait.
-	startedWaits map[string]record.ChildWait
 }
 
 // lineHoldsOf puts by key what the caller handed over. It is built once per pass, at step 4 of
@@ -585,8 +580,7 @@ func lineHoldsOf(facts record.LineFacts, slots []record.Slot, line []record.Line
 ) lineHolds {
 	holds := lineHolds{line: make(map[string]record.LineEntry, len(line)),
 		holders: make(map[string]struct{}, len(slots)),
-		words:   make(map[string]record.HeldReason, len(dropped)), pass: facts,
-		childWaits: facts.ChildWaits, startedWaits: facts.StartedParentWaits}
+		words:   make(map[string]record.HeldReason, len(dropped)), pass: facts}
 	for _, entry := range line {
 		holds.line[entry.Issue.Key] = entry
 	}
@@ -701,7 +695,7 @@ func (h lineHolds) waitsByDesign(issue record.Issue) bool {
 func (h lineHolds) waitsOnWorkOutsideItsTree(issue record.Issue) bool {
 	var open []record.OpenChild
 	if issue.Phase == phase.AwaitingChildren {
-		open = h.startedWaits[issue.Key].Open
+		open = h.pass.StartedParentWaits[issue.Key].Open
 		if len(open) == 0 {
 			return false
 		}
@@ -710,7 +704,7 @@ func (h lineHolds) waitsOnWorkOutsideItsTree(issue record.Issue) bool {
 		if !stands || entry.Kind != record.LineWaitingOnIssue || len(entry.Waits) == 0 {
 			return false
 		}
-		open = h.childWaits[issue.Key].Open
+		open = h.pass.ChildWaits[issue.Key].Open
 	}
 	for _, child := range open {
 		if !child.Released {

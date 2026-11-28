@@ -293,8 +293,7 @@ func TestABlockerAddedToAWaitingRootStopsItAndTakenOffLetsItThrough(t *testing.T
 }
 
 // A blocked root is still the live tree of its children: it keeps its place in the waiting line
-// (record.Waiting), so a child of it is recorded under its tree rather than as an orphan admitted
-// as a root of its own.
+// (record.Waiting), so a child of it is recorded under it rather than as a root of its own.
 func TestAChildOfABlockedRootIsRecordedUnderItAndNotAsARootOfItsOwn(t *testing.T) {
 	pool := migratedPool(t)
 	admission := quiet(t, 1)

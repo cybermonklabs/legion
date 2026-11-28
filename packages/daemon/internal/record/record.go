@@ -2926,18 +2926,17 @@ type Store interface {
 	DropReadmittedApproval(ctx context.Context, tx pgx.Tx, root string) error
 	// ReadmittedApproval is the pair root keeps, in any state, zeros when it keeps none.
 	ReadmittedApproval(ctx context.Context, tx pgx.Tx, root string) (approved, latest int, err error)
-	// TellChildrenFirst marks that the architect that owns issue has been told, for the run
-	// generation of tree, that the issue's own first phase waits for the Dispatch children under
-	// it, and reports whether this call is the telling. That architect is the root's own for a
-	// root. For a child it is the architect above it, since the child's own starts only with that
-	// first phase, unless a person set the child back to todo while it ran or was held: that
-	// re-entry starts and stops nothing (workflow's backInWork), so a child's own architect that
-	// held its role still holds it and is the one told. The wait itself is never stored, so that a
-	// stale mirror row costs one pass; the telling is, so that the next pass (the pass rule on
-	// admit's Admission.Apply, and the boot's) does not tell it again. A new run of the issue
-	// opens a new generation and so tells it anew; a change of its Dispatch parent neither tells
-	// it again nor keeps it from being told.
-	TellChildrenFirst(ctx context.Context, tx pgx.Tx, issue, tree string, generation uint64, at time.Time) (bool, error)
+	// TellChildrenFirst marks that the architect that owns issue has been told, for the issue's run
+	// generation, that the issue's own first phase waits for the Dispatch children under it, and
+	// reports whether this call is the telling. That architect is the root's own for a root. For a
+	// child it is the architect above it, since the child's own starts only with that first phase,
+	// unless a person set the child back to todo while it ran or was held: that re-entry starts and
+	// stops nothing (workflow's backInWork), so a child's own architect that held its role still
+	// holds it and is the one told. The wait itself is never stored, so that a stale mirror row costs
+	// one pass; the telling is, so that the next pass (the pass rule on admit's Admission.Apply, and
+	// the boot's) does not tell it again. A new run of the issue opens a new generation and so tells
+	// it anew; a change of its Dispatch parent neither tells it again nor keeps it from being told.
+	TellChildrenFirst(ctx context.Context, tx pgx.Tx, issue string, generation uint64, at time.Time) (bool, error)
 	// TellArchitectsStalled marks that the project's controller has been told each of stalls,
 	// for the run of its root its generation names, and answers, at each index of stalls,
 	// whether this call is the telling of that one: a stall already marked, or one an earlier

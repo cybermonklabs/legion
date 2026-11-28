@@ -31,7 +31,7 @@ const (
 	// nothing is kept, since only a person decides, and nobody is told.
 	RelayNoPersonWaiting
 	// RelayNotParked is a decision on a root out of Legion's work that someone has since moved to a
-	// status of the workflow, a root at phase done (admission's releaseUnslotted leaves one at
+	// status of the workflow, a root at phase done (admission's releaseUnresumable leaves one at
 	// in_progress): it is nobody's parked tree, so nothing is kept and nobody is told.
 	RelayNotParked
 )

@@ -63,7 +63,7 @@ func landCloseBy(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, d
 	factLeft(t, pool)
 }
 
-// closePass is the decision pass's reading of the closes the project owes (admit's dueCloses):
+// closePass is the decision pass's reading of the closes the project owes (admit's promoteHolds):
 // each issue that carries a close the daemon queued or awaits its merge is handed to
 // Engine.WriteDueClose with the pass's chains, in one transaction (store.Transact).
 func closePass(t *testing.T, pool *pgxpool.Pool, engine *Engine) {

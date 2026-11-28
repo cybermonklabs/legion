@@ -15,9 +15,12 @@ import (
 // key recorded twice before the taker reaches it is one piece of work rather than two, which is
 // what makes a second handoff of the same issue one read and a second fact one ladder.
 //
-// Three readers have one each: the architects whose waiting notices are released
-// (workflowRuntime.readied), the issues whose pull request is read after a handoff (handedOff),
-// and the issues GitHub's merge state is read for (mergeStates).
+// Each reader has one: the architects whose waiting notices are released
+// (workflowRuntime.readied), the issues whose pull request is read after a handoff (handedOff), the
+// issues GitHub's merge state is read for (mergeStates), the bases whose owed pull requests are
+// read in a batch (baseWake), and the keys on a Dispatch chain the copy cannot read to its top
+// (unknownChains). The re-read of those chains wakes at a due time of its own too, so it waits on
+// wake beside its timer and takes each turn's keys with drain (rereadChains).
 type wakeSet[K cmp.Ordered] struct {
 	mu   sync.Mutex
 	keys map[K]bool
@@ -55,11 +58,21 @@ func (s *wakeSet[K]) take(ctx context.Context) ([]K, bool) {
 		return nil, false
 	case <-s.wake:
 	}
+	return s.drain(), true
+}
+
+// drain answers every key recorded since the last take, in order, and waits for nothing: a wake
+// still pending stays, and the taker's next wait meets it and drains an empty batch. A nil set has
+// recorded nothing.
+func (s *wakeSet[K]) drain() []K {
+	if s == nil {
+		return nil
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	keys := slices.Sorted(maps.Keys(s.keys))
 	clear(s.keys)
-	return keys, true
+	return keys
 }
 
 // waiting is how many keys are recorded and not yet taken. Only a test asks, to see that nothing

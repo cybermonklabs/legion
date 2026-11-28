@@ -72,7 +72,7 @@ func TestAReparentSeedOfAnIssueItsCloseTookToDoneHasItsParentRead(t *testing.T) 
 	if slices.ContainsFunc(live, func(issue record.Issue) bool { return issue.Key == seedWaitIssue }) {
 		t.Fatalf("premise: %s, at phase done, is among the live issues an admission pass reads", seedWaitIssue)
 	}
-	if noted := w.admission.UnknownChains(); len(noted) != 0 {
+	if noted := w.unknownChains.drain(); len(noted) != 0 {
 		t.Fatalf("premise: the pass of the close's answer noted %v for the re-read, want nothing", noted)
 	}
 

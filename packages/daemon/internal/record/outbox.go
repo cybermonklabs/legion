@@ -1171,7 +1171,7 @@ func (ControllerNotice) OutboxKind() OutboxKind { return OutboxKindControllerNot
 //
 // The daemon tells the controller no notice its skill says to do nothing on (#4065).
 // So a root that waits on a person (workflow's enterAwaiting) and a root admission took out
-// of the workflow (admit's releaseUnslotted) are told to nobody: the controller does nothing for
+// of the workflow (admit's releaseUnresumable) are told to nobody: the controller does nothing for
 // the first, and reads the second from the state, a root at `phase: done` whose status is one
 // only a running tree has. Their two kinds, `awaiting-person` and `unslotted`, went with their
 // notices, and the migration 20261115121838_drop_controller_wakes_for_nothing deletes the rows an
