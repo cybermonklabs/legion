@@ -156,6 +156,8 @@ func writeCensus(t *testing.T) {
 
 // writeCensusTexts visits fixtures in file order and corpus paths in lexical order within each
 // directory, so both builds give each shard the same texts.
+// It compares each text at its own size because no counted leaf runs a fixture or corpus
+// text at another size. writeCensusHeavyBodies compares heavy bodies at their leaves' sizes.
 func writeCensusTexts(t *testing.T, out *bufio.Writer, index, count int) {
 	t.Helper()
 	next := 0
@@ -165,8 +167,7 @@ func writeCensusTexts(t *testing.T, out *bufio.Writer, index, count int) {
 		return match
 	}
 	text := func(name, markdown string) {
-		censusText(t, out, name, "1x", markdown)
-		censusText(t, out, name, fmt.Sprintf("%dx", checkLength), strings.Repeat(markdown, checkLength))
+		censusText(t, out, name, "its size", markdown)
 	}
 	fixtures := loadFixtures(t)
 	if len(fixtures) == 0 {
