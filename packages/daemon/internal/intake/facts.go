@@ -2142,6 +2142,13 @@ func (f PodBackstopDue) namedIssue() (string, bool) { return f.Issue, true }
 // is the claim the sweep read: two claims of one issue can hold one role, and the handler judges
 // only the one that works the role's step, so a fact of the other is passed over; "" on a fact
 // from before the claim was carried, which the handler reads as the step's worker's.
+//
+// Waiting marks the wait notice: a fact the sweep mints for a claim of an issue the daemon
+// records as waiting on another issue (record.Issue.ReleasedForWaitAt) once its last step is
+// older than workflow.WaitSilenceBound. Its handler writes the architect's one `worker-silent`
+// notice of that silence and no start row, and it has an id of its own
+// (internal/daemon's workerSilentWaitEventID). A fact without it is the repair, which writes the
+// start row and the notice, and which its handler leaves unspent while that record stands.
 type WorkerSilent struct {
 	Issue      string
 	Role       claim.Role
@@ -2149,6 +2156,7 @@ type WorkerSilent struct {
 	Generation uint64
 	LastStep   time.Time
 	Bound      time.Duration
+	Waiting    bool
 }
 
 func (f WorkerSilent) namedIssue() (string, bool) { return f.Issue, true }

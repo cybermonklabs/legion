@@ -57,8 +57,11 @@ func TestTheReleaseOfAWaitingParentsPodArmsNoBackstop(t *testing.T) {
 			}
 			// The backstop an earlier release of this pod armed for the implementer's claim, still
 			// open. Every release arms a backstop for the claim it released (outbox.armBackstops).
+			// The store refuses a backstop with no arm time (store.armPodBackstop), so the seed
+			// carries one.
+			armed := time.Now().UTC()
 			if err := st.ArmPodBackstop(ctx, store.PodWakeBackstop{Project: "legion", Issue: issue.Key, Claim: implementer,
-				Role: claim.RoleImplementer, DueAt: time.Now().UTC().Add(30 * time.Minute)}); err != nil {
+				Role: claim.RoleImplementer, ArmedAt: armed, DueAt: armed.Add(30 * time.Minute)}); err != nil {
 				t.Fatalf("arm the earlier release's backstop: %v", err)
 			}
 			runner := &outbox{pool: pool, records: records, project: "legion", dispatchProject: "LEGION", trees: st,
