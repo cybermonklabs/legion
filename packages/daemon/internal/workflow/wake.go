@@ -931,7 +931,9 @@ func RetroWakeOf(ctx context.Context, records record.Store, tx pgx.Tx, issue rec
 // reads: the role a release may arm a backstop for, which armBackstops then asks getsBackstop
 // about (internal/daemon) — an architect gets none, because nothing of its own is due and a
 // sub-architect woken for nothing would hold a pod open for the backstop period — which role a
-// CI settlement wakes, and which live claim of a pod has a phase reminder armed in it.
+// CI settlement wakes, and which live claim's phase reminder holds a pod (idlePhaseOpen). The agent
+// of a retro after a close arms a reminder too, but its issue is done, so this names no role for
+// it and its reminder holds no pod.
 func OpenPhaseRole(p phase.Phase) claim.Role {
 	if role := phase.RoleFor(p); role != claim.RoleArchitect {
 		return role

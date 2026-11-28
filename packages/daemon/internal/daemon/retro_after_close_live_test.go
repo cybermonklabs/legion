@@ -33,17 +33,19 @@
 // it is the one component that sees a message published to a role topic no live session holds and
 // reports the wake the daemon acts on, so the root's retro agent sends its finding through it.
 //
-// The driver names no symbol of this change: it reads what the daemon records of a retro through
-// the Dispatch stand-in's step rows, the daemon's HTTP routes, the prompts the agents were given
-// and the claims the runtime launched, and three tables through SQL: run_retros, for an issue's
-// retros after a close (retrosAfterClose, which reads none where the table does not exist, as on
-// main), tree_lifecycles, for a lifecycle's epoch (lifecycleEpoch) and whether its cleanup is
+// The driver names no production symbol of this change: it reads what the daemon records of a retro
+// through the Dispatch stand-in's step rows, the daemon's HTTP routes, the prompts the agents were
+// given and the claims the runtime launched, and three tables through SQL: run_retros, for an
+// issue's retros after a close (retrosAfterClose, which reads none where the table does not exist,
+// as on main), tree_lifecycles, for a lifecycle's epoch (lifecycleEpoch) and whether its cleanup is
 // reserved (treeCleanup), and outbox, for the linger_close row a park queues, which it brings due
 // with the issue's linger_until (endLinger), for the linger_close rows that name the end of a
 // tree's last retro after a close (retrosEndedRows), which it brings due with that end and the
 // tree's run_retros ends moved an hour back (passHourAfterRetros), and for a retro phase's start
-// row still queued (queuedRetroStarts).
-// So the same file builds and runs on main. That is what the script's negative control needs.
+// row still queued (queuedRetroStarts). So the same file builds and runs on main beside this
+// branch's linger_end_test.go (endLinger) and its change of the Dispatch stand-in
+// (dispatch_board_test.go), which the script's negative control lays over main with it
+// (scripts/e2e/README.md, "retro-after-close.sh").
 //
 // Each step runs on its own and prints `== <step>`, then `ok <step>` or `FAIL <step> at
 // <assertion>`; a step that fails does not stop the next, and the test fails at the end if any
