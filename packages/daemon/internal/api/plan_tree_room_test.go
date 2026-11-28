@@ -3,6 +3,7 @@ package api
 import (
 	"net/http"
 	"net/url"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -87,5 +88,32 @@ func TestRegisterPlanReadsANeedOfTheIssuesRoomAsTheDocumentReadDoes(t *testing.T
 		assertPlanRefused(t, registerPlan(h, architect.grant(t), issue, planDoc, 1),
 			PlanReason{Reason: "the plan has 2 tasks (a, b), and this release runs one task for each issue. This release of Legion does not carry it out yet."},
 			PlanReason{Task: "b", Reason: "task b needs a. This release of Legion does not carry it out yet."})
+	}
+}
+
+// TestRegisterPlanHoldsARoomParentOfATaskOfAnotherDocument catches a written parent refused as
+// one the tree does not hold where the only plan block of the answer is a block of
+// legion-plan.md, which Dispatch keys `<KEY>/legion-plan-md#<id>` with no `document` member,
+// and the requirement of the spec it stands under is keyed by the issue's room. Observed live in
+// build Job infra-6513-plan-tree-r2-k5899 (2026-11-28) against the head f8a1979b: plan.md holds
+// no task block, and register_plan of it refused task t of legion-plan.md, which stands under r1.
+func TestRegisterPlanHoldsARoomParentOfATaskOfAnotherDocument(t *testing.T) {
+	const issue = "LEGION-208"
+	const specDoc = "8c3f2e5a-4d9b-4f7c-a1e2-5b6c7d8e9f01"
+	h, _, statuses := planHarness(t)
+	statuses.approvals[planDoc] = dispatch.Approval{State: "none", LatestVersion: 1, Slug: "plan-md"}
+	architect := newLiveClaim(t, h, issue, claim.RoleArchitect)
+	details := planQueryDetails(planDoc, planTreeJSON{"id": specDoc, "slug": "spec", "primary": true},
+		planTreeJSON{"id": childDoc, "slug": "legion-plan-md", "primary": false})
+	root := planTreeEnd("issue", issue, "issue")
+	statuses.tree = servePlanTree(t, issue, details, func(q url.Values) (int, planTreeJSON) {
+		return 200, planTreePage(issue, 1, nil, root,
+			planTreeTask(issue, "legion-plan-md", "t", ` steps="implementer reviewer" parent="dispatch://`+issue+`/spec#b-r1"`,
+				"Do task t.", planTreeEnd("block", issue+"/tree#r1", "requirement")))
+	})
+	response := registerPlan(h, architect.grant(t), issue, planDoc, 1)
+	want := `{"plan":{"version":1,"tasks":[{"id":"t","steps":["implementer","reviewer"]}]}}`
+	if response.Code != http.StatusOK || strings.TrimSpace(response.Body.String()) != want {
+		t.Fatalf("task t of legion-plan.md under the spec's r1 = %d %s, want 200 %s", response.Code, response.Body, want)
 	}
 }
