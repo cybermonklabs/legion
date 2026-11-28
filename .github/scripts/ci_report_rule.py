@@ -150,6 +150,24 @@ DOLLAR_EXPANDS = re.compile(r"[A-Za-z0-9_{(\[@*#?$!-]")
 _CHDIR_TEXT = r"(?:\s+--?C(?:=\S*|\s+\S+))?"
 UNSPLIT_GO_TEST = re.compile(
     rf"(?:(?<![^\s;&|(`])(?:\S*/)?go{_CHDIR_TEXT}\s+(?:test\b|[\"']?[$`])|\S*[$`]\S*{_CHDIR_TEXT}\s+test\b)")
+# What bash expands outside quotes into words of its own: a glob character, or a brace expansion,
+# a list `{a,b}` or a sequence `{1..3}`, `{a..c}`. The words keep the text before it, so they can
+# start with a - only where that text is empty or starts with a - and holds no = (-[v], ?v,
+# {./...,-v}); after `./mod/` or `-run=` they cannot.
+GLOB_OR_BRACE = re.compile(
+    r"[*?\[]|(?<!\$)\{(?:[^{}]*,[^{}]*|-?\d+\.\.-?\d+(?:\.\.-?\d+)?|[A-Za-z]\.\.[A-Za-z](?:\.\.-?\d+)?)\}")
+
+
+def can_make_a_flag(text: str, bare: str) -> bool:
+    """Whether bash's glob or brace expansion of a word can give a word that starts with a -: text
+    is the word with its quotes taken off, and bare the same text with each character that was
+    inside quotes or behind a backslash put as "\\0", so only what bash expands matches."""
+    found = GLOB_OR_BRACE.search(bare)
+    if found is None:
+        return False
+    before = text[:found.start()]
+    return before == "" or before.startswith("-") and "=" not in before
+
 
 
 class Token(NamedTuple):
@@ -169,22 +187,29 @@ def shell_tokens(line: str) -> list[Token] | None:
     its own. A word expands when bash fills in any of it: a $ that DOLLAR_EXPANDS follows or a
     backtick, outside single quotes. A $ followed by anything else is a literal one. A word splits
     when bash or GitHub can make it more words than one, or words this reader cannot see: an
-    expansion outside double quotes, which bash splits and matches to file names; and inside double
-    quotes, every expansion but those of ONE_WORD_EXPANSION. A word that holds a GitHub expression's
+    expansion outside double quotes, which bash splits and matches to file names; inside double
+    quotes, every expansion but those of ONE_WORD_EXPANSION; and a glob or a brace expansion outside
+    quotes whose words can start with a - (can_make_a_flag). A word that holds a GitHub expression's
     ${{ expands and splits, whatever its quotes and behind a backslash too: GitHub puts the value in
     the text before bash reads it, so `\\${{ inputs.f }}` gives bash `\\-v` for a value of -v, which it
     reads as -v, and a value can close a quote. Each quote and each backslash keeps the $ and the
     {{ in the word's text, so the text holds ${{ wherever the line does. A # that starts a word ends
     the line. None for a line whose quote does not close, which no reading of it can split."""
-    tokens, word, expands, splits, in_word = [], [], False, False, False
+    tokens, word, bare, expands, splits, in_word = [], [], [], False, False, False
     i = 0
 
     def end_word():
-        nonlocal word, expands, splits, in_word
+        nonlocal word, bare, expands, splits, in_word
         if in_word:
             text = "".join(word)
-            tokens.append(Token(text, False, expands or "${{" in text, splits or "${{" in text))
-        word, expands, splits, in_word = [], False, False, False
+            github = "${{" in text
+            tokens.append(Token(text, False, expands or github,
+                                splits or github or can_make_a_flag(text, "".join(bare))))
+        word, bare, expands, splits, in_word = [], [], False, False, False
+
+    def quoted(text: str):
+        word.append(text)
+        bare.append("\0" * len(text))
 
     while i < len(line):
         c = line[i]
@@ -195,7 +220,7 @@ def shell_tokens(line: str) -> list[Token] | None:
         elif c in OPERATOR_CHARACTERS:
             descriptor = "".join(word) if in_word and not expands and "".join(word).isdigit() and c in "<>" else ""
             if descriptor:
-                word, in_word = [], False
+                word, bare, in_word = [], [], False
             end_word()
             j = i
             while j < len(line) and line[j] in OPERATOR_CHARACTERS:
@@ -207,32 +232,32 @@ def shell_tokens(line: str) -> list[Token] | None:
             close = line.find("'", i + 1)
             if close < 0:
                 return None
-            word.append(line[i + 1:close])
+            quoted(line[i + 1:close])
             in_word, i = True, close + 1
             continue
         elif c == '"':
             i += 1
             while i < len(line) and line[i] != '"':
                 if line[i] == "\\" and i + 1 < len(line) and line[i + 1] in '$`"\\':
-                    word.append(line[i + 1])
+                    quoted(line[i + 1])
                     i += 2
                     continue
                 one = ONE_WORD_EXPANSION.match(line, i)
                 if one:
                     expands = True
-                    word.append(one[0])
+                    quoted(one[0])
                     i = one.end()
                     continue
                 if line[i] == "`" or line[i] == "$" and DOLLAR_EXPANDS.match(line, i + 1):
                     expands = splits = True
-                word.append(line[i])
+                quoted(line[i])
                 i += 1
             if i >= len(line):
                 return None
             in_word = True
         elif c == "\\":
             if i + 1 < len(line):
-                word.append(line[i + 1])
+                quoted(line[i + 1])
             in_word = True
             i += 2
             continue
@@ -247,6 +272,7 @@ def shell_tokens(line: str) -> list[Token] | None:
             if c == "`" or c == "$" and (DOLLAR_EXPANDS.match(line, i + 1) or line[i + 1:i + 2] in ("'", '"')):
                 expands = splits = True
             word.append(c)
+            bare.append(c)
             in_word = True
         i += 1
     end_word()

@@ -6235,14 +6235,16 @@ done
 # rule cannot see, so a go test command that holds one is refused, naming the word or the operator
 # it stopped at: a command substitution in either spelling, a variable bare or quoted, a GitHub
 # expression bare, in single quotes and behind a backslash, bare or in double quotes, where GitHub
-# puts its value in the text before bash reads it, and so in the target of a redirection, and a
-# process substitution. Each row's -v after it shows what the rule could not see.
+# puts its value in the text before bash reads it, and so in the target of a redirection, a process
+# substitution, and a glob or a brace expansion outside quotes whose words can start with a -. Each
+# row's -v after it shows what the rule could not see.
 tick='`'
 for row in '$(go list ./mod/...)|$(' "${tick}go list ./mod/...${tick}|${tick}go" '$GO_TEST_FLAGS|$GO_TEST_FLAGS' \
   '"$GO_TEST_FLAGS"|$GO_TEST_FLAGS' '${{ inputs.go-test-flags }}|${{' \
   "./mod/... '\${{ inputs.go-test-flags }}'|\${{ inputs.go-test-flags }}" \
   './mod/... \${{ inputs.go-test-flags }}|${{' './mod/... "\${{ inputs.go-test-flags }}"|${{ inputs.go-test-flags }}' \
-  "./mod/... > '\${{ inputs.report }}'|\${{ inputs.report }}" '<(echo ./mod/...)|<('; do
+  "./mod/... > '\${{ inputs.report }}'|\${{ inputs.report }}" '<(echo ./mod/...)|<(' \
+  '{./mod/...,-v}|{./mod/...,-v}' './mod/... ?v|?v' './mod/... -[v]|-\[v\]' './mod/... -{race,v}|-{race,v}'; do
   word=${row%|*} named=${row##*|}
   replace "$root/.github/workflows/results.yaml" "./mod/... |" "$word -v |"
   run_check "$root"
@@ -6275,9 +6277,12 @@ done
 # holds. So such a word passes as that value, before -args, as a sharded job's -run of the pattern
 # it computes; joined by an = too. A $ that bash keeps, as the $ of an anchored pattern in double
 # quotes or bare, fills in nothing. The value of a flag that takes one is no flag, a -v among them.
+# A glob or a brace expansion whose words keep text that cannot start a flag passes, after a
+# directory or a flag's =, and so does one inside quotes.
 run_flag="-run '^(TestA|TestB)\$'"
 for honest in '-run "$pattern"' '-run="$pattern"' '--run "$pattern"' '-test.run "$pattern"' '-skip "${skipped}"' \
-  '"-ldflags=-X=main.version=$version"' '-run "^(TestA|TestB)$"' '-run ^TestA$' '-run -v'; do
+  '"-ldflags=-X=main.version=$version"' '-run "^(TestA|TestB)$"' '-run ^TestA$' '-run -v' \
+  "$run_flag ./mod/*" "$run_flag ./mod/{a,b}" '-run=TestA*' "-run 'Test*'" '-run "{TestA,TestB}"'; do
   replace "$root/.github/workflows/results.yaml" "$run_flag" "$honest"
   run_check "$root"
   check "passes with go test -json $honest" "$(is "$status" 0)"
