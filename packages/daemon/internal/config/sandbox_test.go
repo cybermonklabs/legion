@@ -40,7 +40,9 @@ const computeClassRequired = "runtime.kubernetes.sandbox.microvm.compute_class i
 // `legion config check` reads a whole file (LoadForValidation, cmd/legion's checkConfig), so each
 // refusal is what the operator reads there. Every message names the whole dotted key at fault, and
 // a value it refuses only where the value has a key's shape, which no canary entry and no metadata
-// member here has: a canary entry is named by its number, a metadata member by its key.
+// member here has: a canary entry is named by its number, a metadata member by its key. The
+// Workload Identity pool a broker audience repeats is named only where it has an audience's shape
+// (audienceShape), as testWorkloadPool has.
 // The rules that read scheduling, pod and the broker's block too fire only while an issue pod runs
 // in a microVM.
 func TestTheSandboxBlockRefusesEachShapeNamingItsKey(t *testing.T) {
@@ -52,7 +54,10 @@ func TestTheSandboxBlockRefusesEachShapeNamingItsKey(t *testing.T) {
 	const poolRefusal = "runtime.kubernetes.sandbox.microvm.metadata.workload_pool must be the cluster's Workload Identity pool, <PROJECT_ID>.svc.id.goog"
 	const providerRefusal = "runtime.kubernetes.sandbox.microvm.metadata.identity_provider must be the cluster's identity provider," +
 		" https://container.googleapis.com/v1/projects/<PROJECT_ID>/locations/<LOCATION>/clusters/<CLUSTER>"
-	// audienceRefusal is the refusal of a broker audience that is the Workload Identity pool.
+	// audienceRefusal is the refusal of a broker audience that is the Workload Identity pool,
+	// testWorkloadPool, which it names as written since the pool has an audience's shape
+	// (audienceShape); TestATokenWhereAWordANameOrAPathGoesIsNeverPrinted tries a pool that has
+	// none, whose refusal says "(the two are one value)" in place of the pool.
 	audienceRefusal := func(member string) string {
 		return "runtime.kubernetes.agent_secrets." + member + " must differ from runtime.kubernetes.sandbox.microvm.metadata.workload_pool (both " + testWorkloadPool + ")" +
 			" while an issue pod runs in a microVM: the cluster projects one volume per audience, so the two tokens would be one"
