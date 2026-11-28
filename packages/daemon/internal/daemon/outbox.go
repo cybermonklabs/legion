@@ -2313,7 +2313,7 @@ func (r *outbox) ownerStepTold(ctx context.Context, issue string, step record.No
 }
 
 // ownerToldMark is the one rule of whom an owner-step reached (record.OwnerTold): recipient, the
-// session the listener says it forwarded the publish to (notify.HTTPPublisher.PublishTo), where
+// session the listener says it forwarded the publish to (notify.HTTPPublisher.Publish), where
 // it names one. told, the owner's claim as it was read before the publish, adds its launch only
 // where that claim runs in recipient's session: a relaunch into a fresh session during the
 // publish can hand the role to the fresh session before the listener forwards, and the claim read

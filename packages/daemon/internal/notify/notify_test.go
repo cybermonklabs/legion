@@ -406,3 +406,56 @@ func TestHTTPPublisherTellsTheConfirmedSendAnswersApart(t *testing.T) {
 		})
 	}
 }
+
+// Every publish of the daemon opts out of the listener's hand-off (dispatch://INFRA-4382, part
+// P1): its body carries "handoff": false, so the listener hands no notice to a stopped agent's
+// daemon (optedOutOfHandoff, packages/envoy/cmd/listener). A handed-off notice answers 200, and the
+// outbox records an owner-step that a 200 answers as told (ownerStepTold), although no turn of the
+// owner heard it. The daemon's publishers are Publish, which answers the holder the listener
+// stored the message for (the PublishTo of #5162 at ed23d08a), and PublishKept. A stand-in
+// listener records each request body as it came, so a body with no handoff field fails as a body
+// with handoff: true does.
+func TestEveryPublishOfTheDaemonOptsOutOfTheHandOff(t *testing.T) {
+	const topic = "notifications.role.legion-demo-architect"
+	for _, tc := range []struct {
+		name    string
+		publish func(*HTTPPublisher) error
+	}{
+		{"Publish", func(p *HTTPPublisher) error {
+			_, err := p.Publish(context.Background(), topic, "owner-step on DEMO-1", "owner-step on DEMO-1", "legion-outbox:12")
+			return err
+		}},
+		{"PublishKept", func(p *HTTPPublisher) error {
+			_, err := p.PublishKept(context.Background(), topic, "owner-step on DEMO-1", "owner-step on DEMO-1", "legion-outbox:12")
+			return err
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var bodies []map[string]json.RawMessage
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var body map[string]json.RawMessage
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				bodies = append(bodies, body)
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte(`{"event_id":"evt-1","topic":"` + topic + `","holder":"ses_a","holder_state":"live"}`))
+			}))
+			defer server.Close()
+
+			if err := tc.publish(New(server.URL, "")); err != nil {
+				t.Fatalf("%s: %v", tc.name, err)
+			}
+			if len(bodies) != 1 {
+				t.Fatalf("%s sent %d requests, want one", tc.name, len(bodies))
+			}
+			handoff, ok := bodies[0]["handoff"]
+			if !ok || string(handoff) != "false" {
+				t.Fatalf("%s sent handoff %q (present %t), want false: the listener hands a body without it to a stopped agent's daemon, and its 200 reads as told",
+					tc.name, handoff, ok)
+			}
+		})
+	}
+}

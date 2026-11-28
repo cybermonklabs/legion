@@ -13,7 +13,9 @@ body: |-
     wait is told only after that report's next reminder. A child's own architect that fails at its
     acceptance is started again at once, each time, until the architect above stops the task.
     Each telling again logs `workflow: the owner of an acceptance that no turn heard is told it
-    again`. Migration `20261128211638_step_owner_told` adds `step_starts.owner_told_launch` and
+    again`. Every publish of the daemon sends `"handoff": false`, so the Envoy listener hands no
+    notice to a stopped agent's daemon, whose 200 would read as a notice its owner heard.
+    Migration `20261128211638_step_owner_told` adds `step_starts.owner_told_launch` and
     `step_starts.owner_told_session`; a rollback runs the steps of "Rolling back below the release
     whose owner does a step" in docs/kubernetes.md.
 time: 2026-11-28T22:45:00Z
