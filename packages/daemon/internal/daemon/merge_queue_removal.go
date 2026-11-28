@@ -191,9 +191,9 @@ type heldMessage struct {
 // the row until a session of that role takes it: the delivery a merge-queue removal, a merge holds
 // change and a merge-forward message share (mergeQueueRemoval, mergeHoldsChanged,
 // mergeForwardMessage), once each has read what ends its row on its own terms. It stops nothing it
-// reaches, as a hook prompt stops nothing. A released role is woken (wakeForDelivery, whose fence
-// holds a role whose start waits for the hold: startWaitsForTheHold), and the row waits on its
-// backoff until the woken session holds the role, or, while the wake pacing holds that resume, for
+// reaches, as a hook prompt stops nothing. A released role is woken (wakeReleasedFor) unless the
+// fence that holds its start holds it (startWaitsForTheHold), and the row waits on its backoff
+// until the woken session holds the role, or, while the wake pacing holds that resume, for
 // its turn, reading the claim again at most parkedWakeBound apart (parkedWait), as it waits while
 // the listener answers that nobody holds the role (notify.ErrNoHolder) or that its holder is
 // unresponsive (notify.ErrHolderUnresponsive). A role with no claim yet, its start still owed, or
@@ -203,19 +203,22 @@ type heldMessage struct {
 //
 // It reads, in this order, what ends or holds the row. The row finishes undelivered, logging
 // m.claimEnded, once the role's claim has failed or retired, since that launch will not hold its
-// role again. A released merger is held by the rule that holds its start (mergerWaitsForItsNews:
-// the news of the approved design it is owed), and a released role of another kind while the
-// root's standing design gate is closed (record.TreeGate.Standing, the one predicate the hold's
-// fence reads, treeGate): such a role is neither woken nor told, and the row waits, since a role
-// the gate holds may not know the gate closed, and woken by this message it would work against the
-// gate. Both are read before the wake (wakeReleasedFor), which skips the hold's fence for a role
-// read here. Nor is a role the work hold holds (supervise.Claim.WorkHeld) woken: the row waits for
-// the hold's opening, which starts the role (wakeReleasedFor). A role whose session holds it, and
-// that the work hold does not hold, is told at once, gate or none, and m.delivered is logged. The
-// three other answers of the confirmed publish route keep the ordinary retry, as they do for a
-// hook prompt: a holder that did not confirm in time (notify.ErrNotDelivered), one that does not
-// advertise the delivery mode (notify.ErrRefusedByHolder), and a forward the listener's own NATS
-// grant denies (notify.ErrPublishDenied).
+// role again. A released role is held by the one fence that holds its start (startWaitsForTheHold),
+// so no such message brings back a role that its own start would hold. Under `start` that fence
+// holds no role for the gate, since every running phase goes on, a merge forward asked of a
+// released implementer before merging among them. Under `work`, while the root's standing design
+// gate is closed, it holds every role the work hold holds (claim.HeldByWorkHold: every role but the
+// architect's, the controller's and the merger's). Under either value it holds a merger while the
+// news of the approved design that the merger is owed is not recorded (mergerWaitsForItsNews). A
+// role the fence holds is neither woken nor told, and the row waits. The fence is read before the
+// wake (wakeReleasedFor), which skips it for a role read here. Nor is a role the work hold holds
+// (supervise.Claim.WorkHeld) woken: the row waits for the hold's opening, which starts the role
+// (wakeReleasedFor). A role whose session holds it, and that the work hold does not hold, is told
+// at once, gate or none, and m.delivered is logged. The three other answers of the confirmed
+// publish route keep the ordinary retry, as they do for a hook prompt: a holder that did not
+// confirm in time (notify.ErrNotDelivered), one that does not advertise the delivery mode
+// (notify.ErrRefusedByHolder), and a forward the listener's own NATS grant denies
+// (notify.ErrPublishDenied).
 //
 // Each message is for the session of the role's current launch, and the listener's word is the one
 // evidence of who took it: its 200 names the session it stored the message for
@@ -247,21 +250,15 @@ func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMe
 		return nil
 	}
 	if held.Released() {
-		if m.role == claim.RoleMerger {
-			if err := r.mergerWaitsForItsNews(ctx, m.issue, m.role); err != nil {
-				return err
-			}
-		} else if gate, err := r.treeGate(ctx, m.issue.Tree); err != nil {
-			return err
-		} else if _, closed := gate.Standing(); closed {
-			return wait.Errorf("%s waits for the design gate of %s to open before it wakes the released %s", m.what, m.issue.Tree, m.role)
+		if err := r.startWaitsForTheHold(ctx, m.issue, m.role, 0); err != nil {
+			return fmt.Errorf("%s does not wake the released %s: %w", m.what, m.role, err)
 		}
 	}
 	// This runs before the publish, which would otherwise answer ErrNoHolder for the released
 	// role on every attempt and wait for a session nothing brings back. A launch the wake pacing
 	// holds is waited for until it runs, the claim read again at its turn or parkedWakeBound on,
-	// whichever comes first (parkedWait). A released role's wake skips the hold's fence where its
-	// reads were made above in this attempt (wakeReleasedFor).
+	// whichever comes first (parkedWait). A released role's wake skips the hold's fence, which this
+	// attempt read above (wakeReleasedFor).
 	if waits, turn, err := r.wakeReleasedFor(ctx, m.token, m.what, row.HeldByPause, held.Released()); err != nil {
 		return err
 	} else if !turn.IsZero() {

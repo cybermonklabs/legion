@@ -13,11 +13,14 @@ body: |-
   that a merge the closed gate held is released. No message of the gate's close is sent when the
   gate opened again before the daemon could send it, the architect's message included, so no role
   reads "closed" after the gate opened. `start` holds the first phase of each issue that has not
-  started, and every running phase goes on. Its close message ends `Your phase goes on.`, without
-  the sentence that the merge waits. `work` also holds the tree's running work. No phase of the
-  tree but `merging` starts, and each phase worker of the tree but the merger is told to end its
-  turn and is stopped, with its session kept, when its turn ends or 2 minutes after the message
-  reached it. The 2 minutes count from the delivery of the message that the daemon confirmed. A
+  started, and every running phase goes on: a merge-forward message to a released worker that is
+  not a merger wakes the worker while the gate is closed, where before the closed gate held that
+  message. Its close message ends `Your phase goes on.`, without the sentence that the merge waits.
+  `work` also holds the tree's running work. No phase of the tree but `merging` starts, a
+  merge-forward message to a released worker that is not a merger waits until the gate opens, and
+  each phase worker of the tree but the merger is told to end its turn and is stopped, with its
+  session kept, when its turn ends or 2 minutes after the message reached it. The 2 minutes count
+  from the delivery of the message that the daemon confirmed. A
   daemon restart or a late confirmation can make the stop later, by the length of the restart or
   of a retry's backoff, but never earlier. A project pause can release a worker before its close
   message runs. The pause's resume then relaunches the worker, the worker gets the close message,

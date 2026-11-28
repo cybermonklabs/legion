@@ -1251,6 +1251,143 @@ func TestWorkHoldWakesAReleasedMergerForItsWork(t *testing.T) {
 	mergerGoesOnWhileTheGateIsClosed(t, config.HoldWork)
 }
 
+// askedOfTheImplementer records r's pull request #42 at head1 with the merge forward of head1 onto
+// main asked of the implementer in testing, and answers that ask's message as the workflow queues
+// it (workflow's mergeForward).
+func askedOfTheImplementer(r *workHoldRig) record.MergeForwardMessage {
+	r.t.Helper()
+	r.inTx(func(tx pgx.Tx) error {
+		return r.records.PutPullRequest(r.ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: r.tree.key, Repo: "acme/widgets",
+			Number: 42, Branch: "legion/" + r.tree.key, HeadSHA: "head1", Failing: []string{},
+			MergeForward: &record.MergeForward{Head: "head1", Base: "main", Phase: phase.Testing, Why: record.ConflictCheckNotGreen, AskedAt: r.clock.Now()}})
+	})
+	return record.MergeForwardMessage{Role: claim.RoleImplementer, Step: record.MergeForwardAsk, Head: "head1", Base: "main",
+		Phase: phase.Testing, PullRequest: 42, Why: record.ConflictCheckNotGreen}
+}
+
+// toldOnly fails the test unless role's topic was told message and nothing else.
+func (r *workHoldRig) toldOnly(role claim.Role, message string) {
+	r.t.Helper()
+	if got := r.published(role); len(got) != 1 || got[0] != message {
+		r.t.Fatalf("the %s was told %q, want %q alone", role, got, message)
+	}
+}
+
+// Decision 28: a held message (deliverHeld: a merge forward's message, a merge-queue removal and a
+// merge-holds change) reads the gate through the one fence that holds its role's start
+// (startWaitsForTheHold), so it holds a released role as that role's own start is held, and no
+// other. Under `start` the fence holds no role for the gate, since every running phase goes on:
+// with the gate closed, a merge forward's ask to a released implementer wakes it, and the ask
+// reaches the woken implementer's session. Under `work` that ask waits while the gate is closed:
+// its attempt before the hold's stop of the released implementer is made meets the fence's routine
+// wait and wakes nothing, and its row then waits through the stop. The opening starts the
+// implementer, and the ask reaches the session of that launch. Under both values a merge-queue
+// removal to a released merger, a row that goes to the merger alone, wakes it and reaches its
+// session, as the merger's own start goes on, and so does a held message to a released architect,
+// whose start no value holds. No row's message goes to an architect, so the test hands the
+// architect's message to deliverHeld as each of those rows' executors hands its own.
+func TestStartHoldWakesAReleasedWorkerForAHeldMessageAndWorkHoldsItUntilTheOpening(t *testing.T) {
+	t.Parallel()
+	for _, hold := range []config.Hold{config.HoldStart, config.HoldWork} {
+		t.Run(string(hold)+": a merge forward's ask to a released implementer", func(t *testing.T) {
+			implementer := claim.RoleImplementer
+			r := newWorkHoldRig(t, legionTree(phase.Testing, hold))
+			r.released(implementer)
+			// The listener names the session it stored each publish for, as its 200 does
+			// (notify.Publisher.Publish): the implementer's, which each launch of it registers. So
+			// the ask's end reads the launch it reached, and asks that launch nothing again
+			// (workflow.MergeForwardAskEnded).
+			r.publisher.holdBy(func() string { return "ses-implementer" })
+			ask := askedOfTheImplementer(r)
+			r.close(4)
+			if hold == config.HoldWork {
+				// The hold's stop of the released implementer is queued and not made yet, so this
+				// attempt reads the implementer released, and the fence itself holds it.
+				want := fmt.Sprintf("the merge-forward ask of %[1]s does not wake the released implementer: the implementer of %[1]s "+
+					"waits for the work hold of its tree to end: version 4 of the spec document (%[2]s) of %[1]s closed the design gate",
+					r.tree.key, r.tree.document)
+				if err := r.runner.execute(r.ctx, mustOutboxRow(t, r.tree.key, ask, r.clock.Now())); !routineWait(err) || err.Error() != want {
+					t.Fatalf("the ask's attempt before the hold's stop = %v, want the work hold's routine wait %q", err, want)
+				}
+				if got := r.launches(implementer); got != 0 {
+					t.Fatalf("the ask's attempt before the hold's stop started the implementer %d times, want none", got)
+				}
+			}
+			r.drain()
+			r.enqueue(ask)
+			r.runOnce()
+			if hold == config.HoldWork {
+				r.drain()
+				r.wantHeld(implementer, 0, "while the gate is closed")
+				if got := r.published(implementer); len(got) != 0 {
+					t.Fatalf("the implementer was told %q while the gate is closed, want nothing", got)
+				}
+				if got := r.rows(record.OutboxKindMergeForward, "", ""); got != 1 {
+					t.Fatalf("the outbox holds %d merge-forward rows while the gate is closed, want the ask waiting", got)
+				}
+				r.approve(4, 12)
+				r.drain()
+			}
+			if got := r.launches(implementer); got != 1 {
+				t.Fatalf("the runtime started the released implementer %d times, want once", got)
+			}
+			r.clock.advance(65 * time.Second)
+			readyClaimAs(t, r.sup, r.token(implementer), implementer, "ses-implementer")
+			r.drain()
+			r.toldOnly(implementer, ask.Message(r.tree.key, record.PullRequest{Repo: "acme/widgets"}))
+			if got := r.rows(record.OutboxKindMergeForward, "", ""); got != 0 {
+				t.Fatalf("the outbox still holds %d merge-forward rows, want the ask delivered and finished", got)
+			}
+		})
+		t.Run(string(hold)+": a merge-queue removal to a released merger", func(t *testing.T) {
+			merger := claim.RoleMerger
+			r := mergingWithAReleasedMerger(t, hold)
+			r.close(4)
+			r.drain()
+			removal := record.MergeQueueRemoval{Number: 42, Head: "head1"}
+			r.enqueue(removal)
+			r.runOnce()
+			if got := r.launches(merger); got != 1 {
+				t.Fatalf("the removal started the released merger %d times with the gate closed, want once", got)
+			}
+			r.clock.advance(65 * time.Second)
+			readyClaimAs(t, r.sup, r.token(merger), merger, "ses-merger")
+			r.drain()
+			r.toldOnly(merger, removal.Message(r.tree.key, "acme/widgets"))
+		})
+		t.Run(string(hold)+": a held message to a released architect", func(t *testing.T) {
+			architect := claim.RoleArchitect
+			r := newWorkHoldRig(t, legionTree(phase.Testing, hold))
+			r.released(architect)
+			r.close(4)
+			r.drain()
+			if got := r.launches(architect); got != 0 {
+				t.Fatalf("the close started the released architect %d times, want none", got)
+			}
+			m := heldMessage{issue: r.issue(), token: r.token(architect), role: architect, what: "the held message of " + r.tree.key,
+				message: r.tree.key + ": a message the daemon holds for the architect's session.", attributes: []any{"issue", r.tree.key},
+				claimEnded: "the held message finished undelivered: the architect's claim has failed or retired",
+				delivered:  "the held message delivered to the architect"}
+			// deliverHeld reads two things of its row: the id, which keys the publish, and the pause
+			// that held the row (record.OutboxRow.HeldByPause), which held none of this one.
+			row := record.OutboxRow{ID: 9002, Issue: r.tree.key}
+			want := "the held message of " + r.tree.key + " waits for its architect's released pod to come back"
+			if err := r.runner.deliverHeld(r.ctx, row, m); err == nil || err.Error() != want {
+				t.Fatalf("the message's first attempt with the gate closed = %v, want the wake's wait %q", err, want)
+			}
+			if got := r.launches(architect); got != 1 {
+				t.Fatalf("the message started the released architect %d times with the gate closed, want once", got)
+			}
+			r.clock.advance(65 * time.Second)
+			readyClaimAs(t, r.sup, r.token(architect), architect, "ses-architect")
+			if err := r.runner.deliverHeld(r.ctx, row, m); err != nil {
+				t.Fatalf("the message's attempt once the woken architect is ready = %v, want it delivered", err)
+			}
+			r.toldOnly(architect, m.message)
+		})
+	}
+}
+
 // Spec step 4: a project's pause and its resume end no work hold. The resume posts the end of
 // the pause to every machine, resumes each spawn the pause owed, wakes every lane and applies an
 // admission pass; the claims the hold stopped stay stopped through all of it, and the opening

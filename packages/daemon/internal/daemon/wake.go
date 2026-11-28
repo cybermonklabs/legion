@@ -347,8 +347,8 @@ func (r *outbox) wakeForDelivery(ctx context.Context, token claim.Token, detail 
 }
 
 // wakeReleasedFor is wakeForDelivery, with the hold's fence (startWaitsForTheHold) left out where
-// fenced is set: a delivery that waited on that fence's reads itself in this attempt before it
-// asked for the wake (deliverHeld), so they are read once per attempt.
+// fenced is set: a delivery that read that fence itself in this attempt before it asked for the
+// wake (deliverHeld), so it is read once per attempt.
 func (r *outbox) wakeReleasedFor(ctx context.Context, token claim.Token, detail string, mark int64, fenced bool) (waits bool, turn time.Time, err error) {
 	wake, err := r.claimWakeOf(ctx, token)
 	if err != nil {

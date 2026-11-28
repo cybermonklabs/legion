@@ -35,8 +35,12 @@ import (
 // leftMergeForwardAt lists each case). Role-message rows run in no order of the issue's, so a hold
 // still queued behind its landed would otherwise tell the worker to wait for a head that already
 // came.
-// What follows - a claim that failed or retired, the design gate, the wake and the publish - is
-// deliverHeld's, as it is a merge-queue removal's.
+// What follows - a claim that failed or retired, the hold's fence on a released role
+// (startWaitsForTheHold), the wake and the publish - is deliverHeld's, as it is a merge-queue
+// removal's. Under `start` a closed design gate holds none of these messages, an ask of a released
+// implementer before merging among them, since every running phase goes on. Under `work` it holds
+// a message to a released role that the work hold holds (claim.HeldByWorkHold) until the gate
+// opens.
 //
 // A row of an ask ends in a transaction of its own that holds the fact lock (endMergeForwardAsk),
 // whether it ends undelivered or delivered, because the ready of a launch of the asked role sends
