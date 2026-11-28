@@ -24,7 +24,9 @@ import (
 // process computes it with 1 s, so their waits on the database's clock pass it sooner. It is a
 // span on the database's clock, which no clock of the module reaches, and no verdict reads it:
 // each test waits until that clock has passed it (pastTheMargin), and then asserts which
-// transaction or event holds the reach back.
+// transaction or event holds the reach back. That the store and the fill compute the reach with
+// it, and not with the 1 s a margin they ignored would leave, reachFixture checks for every
+// reach test before it runs.
 const reachMargin = 50 * time.Millisecond
 
 // TestTheReachStaysBeforeAnOpenTransactionThatWroteAnEvent holds the reach before the start of a
@@ -260,7 +262,15 @@ func TestTheReachHoldsForATransactionWhoseStartItCannotRead(t *testing.T) {
 
 // reachFixture is a database holding textversionstest.Issue and otherIssue, a broker, and a fill
 // on it caught up with one event, so it has stored a reach from a cursor at the log's newest
-// event. The store and the fill compute the reach with reachMargin.
+// event. The store and the fill compute the reach with reachMargin, which the fixture checks: once
+// the database's clock is past the event's start by 1.1 × reachMargin (pastTheMargin), one batch
+// of the fill stores a reach after that start, and a read of the reach then
+// (store.TextVersionsReach) answers one after the stored one, which it computes itself. A fill
+// that ignored its margin would store a reach at least 1 s before the batch's T0, so before the
+// event's start, and a store that ignored its own would compute one at least 1 s before the
+// read's T0, so before the stored one, which the read then answers: either fails here, unless the
+// batch runs 1 s or more after the event's start, or the read 950 ms or more after the batch. The
+// check waits only on the margin every reach test waits on.
 func reachFixture(t *testing.T) (*store.Store, *events.Broker, *filler) {
 	t.Helper()
 	database := storetest.Open(t)
@@ -269,9 +279,22 @@ func reachFixture(t *testing.T) (*store.Store, *events.Broker, *filler) {
 	seedOtherIssue(t, database)
 	broker := events.NewBroker()
 	fill := testFiller(database, events.NewHorizon(database.Pool), io.Discard)
-	commitComment(t, database, broker, textversionstest.Issue)
+	committed := commitComment(t, database, broker, textversionstest.Issue)
 	if err := fill.toHorizon(t.Context()); err != nil {
 		t.Fatalf("catch the fill up: %v", err)
+	}
+	pastTheMargin(t, database, committed.startedAt)
+	if _, err := fill.batch(t.Context(), committed.id); err != nil {
+		t.Fatalf("a batch of the caught-up fill: %v", err)
+	}
+	stored := readCursorRow(t, database).reach
+	if stored == nil || !stored.After(committed.startedAt) {
+		t.Fatalf("past %v after the start %s of the fixture's event, a batch of the fill stored the reach %v; want one after that start, as the fill's margin of %v gives",
+			reachMargin*11/10, committed.startedAt, stored, reachMargin)
+	}
+	if read := reachAs(t, database); !read.After(*stored) {
+		t.Fatalf("after the batch stored the reach %s, a read of the reach answers %s; want one after it, which the read computes with the store's margin of %v",
+			stored, read, reachMargin)
 	}
 	return database, broker, fill
 }

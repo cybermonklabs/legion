@@ -96,8 +96,9 @@ type Config struct {
 	awaitingServing func()
 	// reachMargin is the margin the reach each batch stores is computed with
 	// (store.ComputeTextVersionsReach), which newFiller gives the filler. Zero, as every serving
-	// process leaves it, is the store's 1 s; a test that reads the reach through a store with a
-	// shorter margin (store.Store.TextVersionsReachMargin) sets the same one here.
+	// process leaves it, is the store's 1 s. No test sets it: the reach tests build their filler
+	// with testFiller, which passes the store's margin (store.Store.TextVersionsReachMargin) to
+	// newFiller.
 	reachMargin time.Duration
 }
 
