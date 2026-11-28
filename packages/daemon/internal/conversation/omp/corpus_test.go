@@ -412,6 +412,64 @@ func TestCorpusExcludesOnlyNewRequestNoticesFromHistoryCheck(t *testing.T) {
 	}
 }
 
+func TestCorpusExcludesOnlyTheCurrentRequestControlMarker(t *testing.T) {
+	// A marker replayed for an earlier request, before that request's assistant turn.
+	const earlier = `{"role":"user","content":[{"type":"text","text":"Earlier request."}]},` +
+		`{"role":"system","content":[],"output_config":{"effort":"xhigh"}},` +
+		`{"role":"assistant","content":[{"type":"text","text":"Answer."}]}`
+	prompt := `{"role":"user","content":[{"type":"text","text":` + quote(corpusFollowUp) + `}]}`
+	for _, tc := range []struct {
+		name, beforePrompt string
+		kept               bool
+	}{
+		// A saved developer turn with text and an effort, and a control with tool changes and an
+		// effort, also carry output_config (anthropic.ts:5953–5957,6325–6331).
+		{name: "current request marker", beforePrompt: `{"role":"system","content":[],"output_config":{"effort":"high"}}`},
+		{name: "system text", beforePrompt: `{"role":"system","content":[{"type":"text","text":"Notice."}],"output_config":{"effort":"high"}}`, kept: true},
+		{name: "tool change", beforePrompt: `{"role":"system","content":[{"type":"tool_addition","tool":{"type":"tool_reference","name":"read"}}],"output_config":{"effort":"high"}}`, kept: true},
+		{name: "another field", beforePrompt: `{"role":"system","content":[],"output_config":{"effort":"high"},"clear_at":"next_user_message"}`, kept: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := `{"model":"claude-opus-5-5","messages":[` + earlier + `,` + tc.beforePrompt + `,` + prompt + `]}`
+			route := target{api: conversation.AnthropicMessages, model: "claude-opus-5-5"}
+			got, ok := corpusRequest([]byte(body), route, reminderJournal{prefixes: map[string]int{}, controls: map[string]int{}})
+			if !ok {
+				t.Fatal("cannot reduce the request")
+			}
+			wantJSON := `[` + earlier
+			if tc.kept {
+				wantJSON += `,` + tc.beforePrompt
+			}
+			var want []corpusObject
+			if err := json.Unmarshal([]byte(wantJSON+`]`), &want); err != nil {
+				t.Fatal(err)
+			}
+			if difference := corpusDifference(got, want); difference != "" {
+				t.Error(difference)
+			}
+		})
+	}
+}
+
+// A saved effort-only developer message reads as a system turn without blocks.
+func TestCorpusRendersATurnWithoutBlocksAsTheWireDoes(t *testing.T) {
+	f := newFixture()
+	f.add(`{"type":"message","message":{"role":"developer","content":[],"attribution":"user","providerPayload":{"type":"anthropicMessage","effort":"high"}}}`)
+	f.add(claudeEntry("stop", `[{"type":"text","text":"Answer."}]`))
+	got, ok := corpusAnthropicInput(read(t, f.bytes()).Messages)
+	if !ok {
+		t.Fatal("cannot reduce the rebuilt messages")
+	}
+	var wire []corpusObject
+	if err := json.Unmarshal([]byte(`[{"role":"system","content":[],"output_config":{"effort":"high"}},`+
+		`{"role":"assistant","content":[{"type":"text","text":"Answer."}]}]`), &wire); err != nil {
+		t.Fatal(err)
+	}
+	if difference := corpusDifference(wire, got); difference != "" {
+		t.Error(difference)
+	}
+}
+
 // Use the contract tests' journal matching rules without printing invalid records.
 func corpusReminders(content []byte) (reminderJournal, bool) {
 	j := reminderJournal{prefixes: map[string]int{}, controls: map[string]int{}}
@@ -457,8 +515,9 @@ func corpusTurn(role string, parts ...any) corpusObject {
 	return corpusObject{"role": role, "content": parts}
 }
 
-// corpusRequest removes request-only fields, journaled controls, and the new prompt.
-// Keep historical developer messages, tool I/O, and native compaction and reasoning.
+// corpusRequest removes request-only fields, journaled controls, the control marker for the
+// current request, and the new prompt. Keep historical developer messages, tool I/O, replayed
+// control markers, and native compaction and reasoning.
 func corpusRequest(body []byte, route target, journal reminderJournal) ([]corpusObject, bool) {
 	var request struct {
 		Model    string         `json:"model"`
@@ -514,11 +573,33 @@ func corpusRequest(body []byte, route target, journal reminderJournal) ([]corpus
 	if prompt["type"] != textType || prompt["text"] != corpusFollowUp {
 		return nil, false
 	}
+	// planAnthropicEffortControls puts the current request's own effort change at
+	// anthropicEffortInsertIndex for the end of the request: the new prompt's own index
+	// (anthropic.ts:4823–4839,4967–4973). insertAnthropicControlMarkers adds a marker there
+	// (anthropic.ts:5024–5048), and the encoder sends it as a bare system turn
+	// (anthropic.ts:5951–5961). Check 3610ab6e compares the request "without what R5 leaves to
+	// the answer loop (the system prompt, the tools, the control markers for the current
+	// request)", so leave out that turn. A marker replayed for an earlier request goes before
+	// one of that request's turns (anthropic.ts:4899–4904,4955–4966,6365–6385), so it stays
+	// unless the encoder drops every turn between it and the new prompt. Compaction file notes
+	// flushed at the prompt (anthropic.ts:5989–5991) would come between the current marker and
+	// the prompt; that marker then stays and the row shows a difference.
+	if n := len(kept); n > 1 && route.api == conversation.AnthropicMessages && corpusControlMarker(kept[n-2]) {
+		kept = append(kept[:n-2], last)
+	}
 	if len(parts) == 1 {
 		return kept[:len(kept)-1], true
 	}
 	last["content"] = parts[:len(parts)-1]
 	return kept, true
+}
+
+// corpusControlMarker is a turn the encoder renders from a control marker with no tool change:
+// a system turn with no blocks that carries only output_config (anthropic.ts:5953–5957).
+func corpusControlMarker(item corpusObject) bool {
+	content, isList := item["content"].([]any)
+	_, effort := item["output_config"]
+	return item["role"] == "system" && isList && len(content) == 0 && effort && len(item) == 3
 }
 
 func corpusReaderInput(messages []conversation.Message, api string) ([]corpusObject, bool) {
@@ -532,7 +613,9 @@ func corpusAnthropicInput(messages []conversation.Message) ([]corpusObject, bool
 	var items []corpusObject
 	previousTool := false
 	for _, m := range messages {
-		var parts []any
+		// A turn without blocks, such as a saved effort-only developer message, goes out as
+		// "content":[] (anthropic.ts:6019–6020,6325–6331). A nil slice would compare as null.
+		parts := []any{}
 		if m.Native != nil && m.Native.Kind == conversation.AnthropicCompaction {
 			var payload corpusObject
 			if json.Unmarshal(m.Native.Payload, &payload) != nil {
