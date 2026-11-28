@@ -278,18 +278,17 @@ func (e *Engine) ownerBackstopFired(ctx context.Context, tx pgx.Tx, issue *recor
 		return nil
 	}
 	now := e.now()
-	owner := released
+	nextReminder, since := released.ActivityNextReminderAt, released.Step.LastStep()
 	run, err := e.store.RoleRun(ctx, tx, released.Token, issue.Key, claim.RoleArchitect, issue.Generation)
 	if err != nil {
 		return err
 	}
 	if run.Claim != nil {
-		owner = *run.Claim
+		nextReminder, since = run.Claim.ActivityNextReminderAt, run.Claim.Step.LastStep()
 	}
-	if owner.ActivityNextReminderAt.After(now) {
-		return e.armOwnerBackstopAgain(ctx, tx, *issue, owner.ActivityNextReminderAt, "its last report explains its wait")
+	if nextReminder.After(now) {
+		return e.armOwnerBackstopAgain(ctx, tx, *issue, nextReminder, "its last report explains its wait")
 	}
-	since := owner.Step.LastStep()
 	if owed.run.StartedAt.After(since) {
 		since = owed.run.StartedAt
 	}
