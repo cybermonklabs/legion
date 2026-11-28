@@ -887,20 +887,20 @@ func TestCloseWaitsForTheSyncItLeftRunning(t *testing.T) {
 //
 // The meeting is forced rather than left to chance. Process A's projection is held at the point
 // right after it took the lock (afterSourcesLocked), and process B's sync starts only then, so
-// B's projection comes to the lock while A holds it. The test waits for whichever comes first of
-// the two things B can then do: queue behind A's lock, which is what the lock is for, or pass the
-// lock and reach the same point itself, which it can only do when the projection takes no lock.
-// Then it lets both go on. A projection that reaches that point while A is held waits there for
-// A to be let go: one that went on alone would write and commit its whole projection while A
-// had written nothing, and A, let go after it, would delete those components and insert its own
-// without a conflict, so a missing lock would pass.
+// B's projection comes to the lock while A holds it. The test waits for B to queue behind A's
+// lock (storetest.LockWaiters), and only then lets A go. With the lock, queueing is all B can do
+// there: it cannot reach afterSourcesLocked until A's transaction ends. Without it, B's projection
+// has nothing to queue behind: it passes the lock and reaches afterSourcesLocked while A is held,
+// and the wait fails the test there, in every run and before either projection writes, so the
+// result does not depend on which of the two would have committed first.
 //
-// With the lock, B waits, A commits, and B finds the row written since its load, is superseded,
-// and retries from the load: both syncs succeed and no failure is dropped. Without it, both
-// projections write the same component ids at once, and the second to insert one fails on
-// components_pkey. That failure would not show in either sync's answer: recordFailure finds the
-// row superseded by the other's commit and drops it, and the flight retries. So both importers
-// count each failure recordFailure drops (afterFailureSuperseded), and the test wants none.
+// With the lock, A commits, and B finds the row written since its load, is superseded, and
+// retries from the load: both syncs succeed, and the source holds one snapshot's components at
+// its last commit. The wait shows only that B queued at the lock, not that nothing failed once A
+// was let go. A failure in either sync whose load the other process's commit overtook, a
+// projection's among them, would show in neither sync's answer: recordFailure finds the row
+// superseded by that commit and drops the failure, and the flight retries. So both importers count
+// each failure recordFailure drops (afterFailureSuperseded), and the test wants none.
 func TestSyncAcrossProcessesSerializesOnTheSourceRow(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -955,15 +955,17 @@ func TestSyncAcrossProcessesSerializesOnTheSourceRow(t *testing.T) {
 	answeredA := syncInBackground(a)
 	holder := testwait.Receive(t, "process A's projection to hold the lock of the source rows", held)
 	answeredB := syncInBackground(b)
-	met := testwait.Until(t, "process B's projection to queue behind A's lock of the source rows, or to pass that lock (what was last read)", func() (string, bool) {
+	met := testwait.Until(t, "process B's projection to queue behind A's lock of the source rows (what was last read)", func() (string, bool) {
 		select {
 		case answer := <-answeredB:
-			t.Fatalf("process B's sync answered %+v (err %v) while A held the lock of the source rows; want it queued behind that lock or held past it",
+			t.Fatalf("process B's sync answered %+v (err %v) while A held the lock of the source rows; want it queued behind that lock",
 				answer.source, answer.err)
 		default:
 		}
+		// With the lock, no projection but A's reaches afterSourcesLocked until A is let go, so a
+		// second arrival is B's, past a lock A still holds.
 		if locks.Load() >= 2 {
-			return "B passed the lock while A held it", true
+			t.Fatalf("process B's projection passed the lock of the source rows while A held it: the projection takes no lock")
 		}
 		waiters, err := storetest.LockWaiters(ctx, holder)
 		if err != nil {

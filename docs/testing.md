@@ -836,8 +836,8 @@ A test stays serial when it, or a helper it calls, changes something the whole t
 shares: the environment (`t.Setenv`, and the S3 helpers `filestest.ServeS3` and `tests3.Start`
 through it), the default logger or the log package's output (`logtest.SetDefault`), or a package
 variable (`fixJitter`'s `duty.JitterN`, `redeliver.FixJitter`, processes' `HeartbeatInterval`,
-`PruneInterval` and `LiveWindow` through `setInterval` and `quickRegistry`, architecture's
-`syncTimeout`, contracts' `githubEventKinds`). It also stays serial when it holds a wall-clock
+`PruneInterval` and `LiveWindow` through `setInterval` and `quickRegistry`, contracts'
+`githubEventKinds`). It also stays serial when it holds a wall-clock
 bound, a quiet window or a step a sleep orders, which the parallel tests' load could make it miss
 on a correct product or pass with the defect present; the comment names the span. A seam that
 takes the deciding clock out lets the test run beside the others. A wait for an
