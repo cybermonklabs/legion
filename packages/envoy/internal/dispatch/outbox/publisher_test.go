@@ -61,9 +61,12 @@ func (publishOnly) Connected() bool { return true }
 func (publishOnly) ConnectionChanged() <-chan struct{} { return nil }
 
 // deadlineWindow is the window of a stand-in publisher, as a bus window with no window clock is.
-// Every row that sends through one runs its hold on the default clock (Outbox.holdClock unset),
-// so passed compares the hold's deadline with that clock. Tests that send under a fake hold use
-// a bus.Client with its window clock set to the hold's clock.
+// passed compares the deadline with the default hold clock. That is right for the two kinds of
+// row that send through one: a row that runs its hold on the default clock (Outbox.holdClock
+// unset), whose deadline is on that clock, and a row that sends under a stub fence and runs no
+// hold (unfenced, fenceAfterFirstSend and their kin), whose fixed deadline, passedDeadline or
+// openDeadline, is passed or open on any clock that reads the present. Tests that send under a
+// fake hold use a bus.Client with its window clock set to the hold's clock.
 type deadlineWindow struct {
 	bus.Sender
 	deadline func() time.Time

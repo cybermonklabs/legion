@@ -205,8 +205,9 @@ func observeWithin(ctx context.Context, conn *nats.Conn) (connState, bool) {
 // fail the publish as unconfirmed, as a read that finds the connection not connected does. A
 // window's request runs its flush beside the wait for the answer. It passes context.Background()
 // unless the client has a window clock, in which case the context carries the request's wall
-// deadline. If the request times out before the flush returns, it waits for the flush's result
-// (window.request). In production the request's wall deadline sets the flush's time budget.
+// deadline. If the request times out before the flush returns, it waits for the flush's result,
+// unless a reply already settled the request or the window's connection is lost (window.request).
+// In production the request's wall deadline sets the flush's time budget.
 // A test's requestExpiry or acknowledgement clock can end the answer wait before that deadline.
 //
 // One change goes unseen: the last error set to a shared nats.go value (ErrSlowConsumer,
