@@ -2,6 +2,7 @@ package cireconcile
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -537,8 +538,12 @@ func TestARateLimitLeavesTheCursorAtTheHeadItCutShort(t *testing.T) {
 // boundRecordLimits ends the pass's own bound when a REST limit is recorded, using the caller
 // context captured by Wait. With refuse set, Record checks that the client detached the ledger
 // write from the pass and bounded it at githubapp.LimitRecordTimeout on recordClock, the clock the
-// stand-in's client bounds that write on (fakeGitHub.recordClock), and returns refuse without
-// touching the ledger; otherwise it records the limit through the real shared ledger.
+// stand-in's client bounds that write on (fakeGitHub.recordClock): a timer is armed there at
+// exactly the write's moment plus that timeout, and once Record moves recordClock to it, the
+// context the write was given ends with DeadlineExceeded. The second half is what shows that bound
+// is the write's own, since a client that armed it and then gave the write a context detached from
+// it (context.WithoutCancel) passes the first. Record then returns refuse without touching the
+// ledger; otherwise it records the limit through the real shared ledger.
 type boundRecordLimits struct {
 	githubapp.Limits
 	t           *testing.T
@@ -568,12 +573,20 @@ func (l *boundRecordLimits) Record(ctx context.Context, scope string, wait time.
 	}
 	if l.refuse != nil {
 		// The write's bound falls LimitRecordTimeout after the moment of the write on the clock
-		// that bounds it, which no test moves: a timer pending there at exactly that moment. A
-		// deadline context of a clocktest.Fake answers Deadline from its parent, so the bound is
-		// read off that clock rather than off ctx.
+		// that bounds it, which nothing moves before this check: a timer pending there at exactly
+		// that moment. A deadline context of a clocktest.Fake answers Deadline from its parent, so
+		// the bound is read off that clock rather than off ctx, and then shown to be ctx's own by
+		// moving the clock to it: ctx ends there with DeadlineExceeded, which a context beside
+		// the timer rather than under it (context.WithoutCancel) never does. Nothing else is
+		// armed on that clock, so the move ends this write's bound and no other.
 		l.recordClock.AwaitArmedAt(l.t, "the bound of the REST ledger write", l.recordClock.Now().Add(githubapp.LimitRecordTimeout))
 		if err := ctx.Err(); err != nil {
 			l.t.Fatalf("the REST ledger write inherited the ended pass's context: %v", err)
+		}
+		l.recordClock.Advance(githubapp.LimitRecordTimeout)
+		testwait.Receive(l.t, "the REST ledger write's context to end at its bound, LimitRecordTimeout on recordClock", ctx.Done())
+		if err := ctx.Err(); !errors.Is(err, context.DeadlineExceeded) {
+			l.t.Fatalf("the REST ledger write's context ended at its bound with %v, want %v", err, context.DeadlineExceeded)
 		}
 		return l.refuse
 	}

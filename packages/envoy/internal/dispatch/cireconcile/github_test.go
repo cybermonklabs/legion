@@ -46,14 +46,15 @@ type fakeGitHub struct {
 	// the time GitHub takes over it (everyQueryTakes).
 	clock *clocktest.Fake
 	// recordClock is the clock the stand-in's client bounds each write of a limit GitHub answered
-	// on (githubapp.LimitRecordTimeout): a fake of its own, which no test here moves, so that
-	// write's bound never falls while a test holds it. On clock it would fall at every move a test
-	// makes past it while the write is in flight -- to a wait the pass armed, or to the pass's own
-	// bound -- and a limit GitHub answered as that bound fell would not reach the ledger
-	// (TestALimitAnsweredAsTheBoundFallsIsALimit). The client's rate-limit clock is recordClock
-	// with clock's moment (clocktest.WithNow, client): two fakes in one, sound only for the two
-	// uses githubapp makes of it, WithTimeout for that bound (limitRecordContext, client.go),
-	// reckoned from recordClock's own moment, and Now for a limit's wait (limitNow,
+	// on (githubapp.LimitRecordTimeout): a fake of its own, which only boundRecordLimits's refuse
+	// branch moves, to end the one write it holds once it has checked it, with nothing else armed
+	// on it then, so that write's bound never falls while a test holds it. On clock it would fall
+	// at every move a test makes past it while the write is in flight -- to a wait the pass armed,
+	// or to the pass's own bound -- and a limit GitHub answered as that bound fell would not reach
+	// the ledger (TestALimitAnsweredAsTheBoundFallsIsALimit). The client's rate-limit clock is
+	// recordClock with clock's moment (clocktest.WithNow, client): two fakes in one, sound only
+	// for the two uses githubapp makes of it, WithTimeout for that bound (limitRecordContext,
+	// client.go), reckoned from recordClock's own moment, and Now for a limit's wait (limitNow,
 	// deliveries.go), which clock answers. A use that mixed the two -- a deadline taken from Now
 	// and armed through WithDeadline, or a span reckoned from Now and armed as a timer -- would
 	// set one fake's moment against the other's, so a new use of that clock in githubapp needs
