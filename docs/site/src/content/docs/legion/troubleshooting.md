@@ -601,10 +601,12 @@ JSON log names the issue and the root on each of these lines but one, which the 
 - `supervise: the root of this task's tree has no architect to hear it; the task stays pending`: a
   root architect's start task met a parked, lingering or waiting tree. It is sent when the tree's
   next start runs; nothing to do.
-- `supervise: a decision this held task named is owed to another tree now; the task is sent without
-  it`, or `supervise: everything this held task named is owed to another tree now; it is retired
-  rather than sent`: while the task waited, an issue it named left this tree. What left is owed to
-  the tree it stands in now, whose architect is written a catch-up naming it at once; nothing to do.
+- `supervise: an item this held task named no longer stands or is owed to another tree; the task is
+  sent without it`, or `supervise: nothing this held task named still stands or is owed to this
+  tree; it is retired rather than sent`: while the task waited, each item it dropped either stands
+  no longer (the person's later word superseded it, or the step's gate now stands open on the kept
+  approval it named) or was decided on an issue that left this tree. What left is owed to the tree
+  it stands in now, whose architect is written a catch-up naming it at once; nothing to do.
 - `workflow: a session's reply on a parked tree is not relayed`, `workflow: a session's answer or
   resolution on a parked tree is not relayed`, or `workflow: a session's decision on a tree waiting
   for its slot is not kept`: an agent wrote it. It stays on the ask for the person who asked.

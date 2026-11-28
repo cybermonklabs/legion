@@ -1584,7 +1584,9 @@ func (w *workflowRuntime) rootHears(ctx context.Context, c supervise.Claim, _ su
 // person's word — a changes request a later approval answered, or an approval a later approval
 // replaced or a later changes request cleared — would tell or ask them what they have since
 // decided otherwise, so the sentence is dropped (workflow.KeptDecisionsTask), and the row of such a
-// decision is deleted in the same write (workflow.ForgetSuperseded).
+// decision is deleted in the same write (workflow.ForgetSuperseded). A kept approval the step's
+// gate now stands open on is dropped and its row deleted the same way: the person's approval opened
+// the step, so nothing is owed for it.
 func (w *workflowRuntime) rootTask(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, []byte, []byte, error) {
 	if len(d.Resume) > 0 {
 		task, err := w.resumeTaskNow(ctx, c, d)

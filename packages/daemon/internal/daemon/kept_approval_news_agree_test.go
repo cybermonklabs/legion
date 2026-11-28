@@ -12,16 +12,21 @@ import (
 // A kept approval (the start's and the catch-up's, workflow.KeptDecisionsTask) and a news item
 // (each send's, itemStands) both name a person's approval of a version of a document, and one
 // predicate decides whether that approval is still the person's word (workflow.SupersedingApproval,
-// dispatch://INFRA-3136/spec R2). Driven through the same gate states, the two agree on every
-// state of the person's word: a changes request that cleared the approval, a later approved
-// version, and a move of the step to another document each end it; the same version approved
-// again under a new mark, and a new version that closed the gate, which keeps the approval below
-// the latest, leave it standing.
+// dispatch://INFRA-3136/spec R2). Driven through the same gate states, each at or above the pair's
+// latest version 3, so the gate reads closed (record.GateOpen) and the predicate decides, the two
+// agree on every state of the person's word: a changes request that cleared the approval, a later
+// approved version, and a move of the step to another document each end it; the same version
+// approved again under a new mark, a new version that closed the gate, which keeps the approval
+// below the latest, and an approval Dispatch reports not current for the latest leave it standing.
 //
-// The last row is a fact of the tree, not a second rule of the person's word. A clear of the
-// generation deleted the gate row: nothing recorded since can be the person's later word, so the
-// kept approval is named and the news's ask of the predicate stands too, but the news drops the
-// item, since a gate that is gone holds no approval to tell an audience of.
+// Two rows diverge, and neither is a second rule of the person's word. One is a fact of the gate:
+// a step whose gate stands open on the approval, here the approval of version 2 that Dispatch
+// reports current for version 3, needs no request to approve the latest again (R5 of
+// dispatch://INFRA-6065, dispatch://INFRA-6065/comment/31a2c0de-ff24-4a40-a654-ba6a2537cdbb), so
+// the kept approval is not named while the news tells the item. The other is a fact of the tree. A
+// clear of the generation deleted the gate row: nothing recorded since can be the person's later
+// word, so the kept approval is named and the news's ask of the predicate stands too, but the news
+// drops the item, since a gate that is gone holds no approval to tell an audience of.
 func TestAKeptApprovalAndANewsItemAgreeOnThePersonsWord(t *testing.T) {
 	t.Parallel()
 	const (
@@ -31,28 +36,40 @@ func TestAKeptApprovalAndANewsItemAgreeOnThePersonsWord(t *testing.T) {
 	)
 	gate := record.DesignGate{Issue: tree, Step: record.DesignStepSpec, ArtifactID: document, LatestVersion: 2}
 	approved := classify.ApplyDesignGateEvent(gate, classify.DesignGateApproved, 2, record.EventMark{Seq: 10})
-	cleared := classify.ApplyDesignGateEvent(approved, classify.DesignGateChangesRequested, 2, record.EventMark{Seq: 11})
 	closed := classify.ApplyDesignGateEvent(approved, classify.DesignGateVersion, 3, record.EventMark{})
-	moved := approved
+	cleared := classify.ApplyDesignGateEvent(closed, classify.DesignGateChangesRequested, 3, record.EventMark{Seq: 11})
+	moved := closed
 	moved.ArtifactID = "artifact-209"
+	// In hash mode the gate holds the approval of 2 at version 3 with Dispatch's verdict on it.
+	notCurrent, current := closed, closed
+	notCurrent.Verdict = &record.GateVerdict{Version: 3, Current: false}
+	current.Verdict = &record.GateVerdict{Version: 3, Current: true}
 	for _, tc := range []struct {
 		name string
 		gate *record.DesignGate
 		// word is the predicate's answer for both: the approval of version 2 of document stands.
 		word bool
+		// named is whether the kept approval's task names it: the word stands and the step's gate
+		// does not stand open.
+		named bool
 		// told is whether the news tells the item: the word stands and the tree holds a gate row.
 		told bool
 	}{
-		{name: "the gate still holds the approval", gate: &approved, word: true, told: true},
+		{name: "the gate still holds the approval, which Dispatch reports not current for version 3", gate: &notCurrent,
+			word: true, named: true, told: true},
 		{name: "a later changes request cleared it", gate: &cleared},
 		{name: "a later approval of a new version replaced it",
-			gate: new(classify.ApplyDesignGateEvent(closed, classify.DesignGateApproved, 3, record.EventMark{Seq: 12}))},
+			gate: new(classify.ApplyDesignGateEvent(classify.ApplyDesignGateEvent(closed, classify.DesignGateApproved, 3, record.EventMark{Seq: 12}),
+				classify.DesignGateVersion, 4, record.EventMark{}))},
 		{name: "the person approved the same version again under a new mark",
 			gate: new(classify.ApplyDesignGateEvent(cleared, classify.DesignGateApproved, 2, record.EventMark{Seq: 12})),
-			word: true, told: true},
+			word: true, named: true, told: true},
 		{name: "the step's gate moved to another document", gate: &moved},
-		{name: "a new version closed the gate, which keeps the approval below the latest", gate: &closed, word: true, told: true},
-		{name: "a fact of the tree: a clear of the generation left no gate row", word: true},
+		{name: "a new version closed the gate, which keeps the approval below the latest", gate: &closed,
+			word: true, named: true, told: true},
+		{name: "a fact of the gate: it stands open on the approval, which Dispatch reports current for version 3", gate: &current,
+			word: true, told: true},
+		{name: "a fact of the tree: a clear of the generation left no gate row", word: true, named: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			gates := map[record.DesignStep]record.DesignGate{}
@@ -63,12 +80,9 @@ func TestAKeptApprovalAndANewsItemAgreeOnThePersonsWord(t *testing.T) {
 				Approved: 2, Latest: 3}}
 			task, kept := workflow.KeptDecisionsTask(workflow.KeptGates{tree: gates}, []record.DesignStep{record.DesignStepSpec},
 				tree, owed)
-			// The task names the kept approval while the person's word stands and the step's gate does not stand open; the
-			// news reads the person's word alone (dispatch://INFRA-6065/comment/31a2c0de-ff24-4a40-a654-ba6a2537cdbb).
-			want := tc.word && !record.GateOpen(gates[record.DesignStepSpec])
-			if named := strings.Contains(task, sentence); named != want || (kept.Approved > 0) != want {
+			if named := strings.Contains(task, sentence); named != tc.named || (kept.Approved > 0) != tc.named {
 				t.Fatalf("the kept approval's task %q names %q = %t and keeps approval %d, want named %t",
-					task, sentence, named, kept.Approved, want)
+					task, sentence, named, kept.Approved, tc.named)
 			}
 			if word := workflow.StepApprovalStands(gates, record.DesignStepSpec, document, 2, true); word != tc.word {
 				t.Fatalf("the news asks the predicate of the item and hears %t, want %t, as the kept approval hears it", word, tc.word)

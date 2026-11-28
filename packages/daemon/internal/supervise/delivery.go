@@ -1134,13 +1134,16 @@ func (m *Machine) rootHears(ctx context.Context, d Delivery) (bool, error) {
 }
 
 // currentRootTask writes the held task back to what it says now (Deps.RootTask) and answers
-// whether there is still a task to send. Such a task names decisions this delivery holds, and an
-// issue one of them was decided on can have left this claim's tree while the task waited: the tree
-// it stands in now owes the person that answer, so the answer drops it from the task, releases
-// this delivery's hold on it and writes that tree's architect a catch-up naming it. This is where
-// the task stops naming it, because it is the machine that owns the pending delivery: the
-// hand-over commits in a transaction of the admission's own, with no lock on this claim, and a
-// task rewritten there would be overwritten by the machine's next write of what memory still held.
+// whether there is still a task to send. Such a task names decisions this delivery holds, and each
+// item it names can stop being this task's to tell while the task waited. It can stand no longer:
+// the person's later word superseded a decision or the kept approval, or the step's gate now stands
+// open on the kept approval, so the answer drops it from the task. Or an issue one of the decisions
+// was decided on can have left this claim's tree: the tree it stands in now owes the person that
+// answer, so the answer drops it from the task, releases this delivery's hold on it and writes that
+// tree's architect a catch-up naming it. This is where the task stops naming it, because it is the
+// machine that owns the pending delivery: the hand-over commits in a transaction of the
+// admission's own, with no lock on this claim, and a task rewritten there would be overwritten by
+// the machine's next write of what memory still held.
 //
 // A task left naming nothing is retired rather than sent: there is nothing to tell this architect,
 // and the start row that queued it is recorded on the claim (Claim.DeliveredRows), so no retry
@@ -1165,7 +1168,7 @@ func (m *Machine) currentRootTask(ctx context.Context) (bool, error) {
 		return true, nil
 	}
 	if task == "" {
-		m.log.Info("supervise: everything this held task named is owed to another tree now; it is retired rather than sent",
+		m.log.Info("supervise: nothing this held task named still stands or is owed to this tree; it is retired rather than sent",
 			"delivery", p.ID, "issue", m.claim.Issue, "run", p.Generation)
 		return false, m.retirePending(ctx)
 	}
@@ -1179,7 +1182,7 @@ func (m *Machine) currentRootTask(ctx context.Context) (bool, error) {
 			"delivery", id, "was", was, "issue", m.claim.Issue, "run", p.Generation)
 		return true, nil
 	}
-	m.log.Info("supervise: a decision this held task named is owed to another tree now; the task is sent without it",
+	m.log.Info("supervise: an item this held task named no longer stands or is owed to another tree; the task is sent without it",
 		"delivery", id, "was", was, "issue", m.claim.Issue, "run", p.Generation)
 	return true, nil
 }
