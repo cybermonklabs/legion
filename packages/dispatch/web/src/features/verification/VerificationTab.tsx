@@ -22,6 +22,7 @@ import {
   textSecondaryOnSurface,
 } from "../../theme/classes";
 import { ReplacingUploadNote } from "../artifacts/ArtifactUpload";
+import { resultRoleWords } from "../issue-page/check-facts";
 import { AgentName } from "../refs/AgentName";
 import { BlockReferences } from "../refs/ReferencedBy";
 import { ReferenceLink } from "../refs/ReferenceLink";
@@ -224,15 +225,7 @@ function Result({
             Retracted
           </span>
         )}
-        {/* The role is the one the recording session holds on the issue it recorded on, and
-            empty where it holds none there: a result recorded on another issue names it. */}
-        <span data-testid="verification-result-role">
-          {result.role !== ""
-            ? result.role
-            : result.issue_key === result.check_issue_key
-              ? "no role of this issue"
-              : `no role of ${result.issue_key}`}
-        </span>
+        <span data-testid="verification-result-role">{resultRoleWords(result)}</span>
         <span aria-hidden="true">·</span>
         <Timestamp at={result.created_at} />
       </div>

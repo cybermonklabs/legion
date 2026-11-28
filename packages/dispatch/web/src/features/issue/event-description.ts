@@ -69,6 +69,13 @@ export function blockInvalidDescription(payload: BlockInvalidEventPayload): stri
   return `marked decision ${payload.block_id} malformed: ${payload.reason}`;
 }
 
+/** Who recorded a `result.recorded` whose role is empty, in the issue log and the Activity tab
+ *  alike: a person, or a session that holds no role of the issue it recorded on. The stored role
+ *  is the one the recording session holds on that issue, and empty where it holds none there. */
+export function noRoleRecorder(actorKind: string, issue: string): string {
+  return `${actorKind === "user" ? "a person who holds" : "a session that holds"} no role of ${issue}`;
+}
+
 /**
  * A delivery receipt's line, a message's and a comment mention's alike. A queued attempt reads as
  * queued, a queued repeat included: the listener holds it for a session that is not running. Any
@@ -272,14 +279,13 @@ function describe(event: DispatchEvent): string | SentencePart[] {
     case "block.invalid":
       return blockInvalidDescription(event.payload);
     case "result.recorded": {
-      // The role is the one the recording session holds on the issue it recorded on, and empty
-      // where it holds none there. That line names the recording issue, so it adds no " on".
+      // That line names the recording issue, so it adds no " on".
       const { issue, role } = event.payload;
       const outcome = `Check ${event.payload.check_block_id} ${event.payload.verdict === "pass" ? "passed" : "failed"} at ${event.payload.commit_sha}`;
       if (role !== "") {
         return `${outcome}, recorded by ${role}${issue === event.payload.check_issue ? "" : ` on ${issue}`}`;
       }
-      return `${outcome}, recorded by ${event.actor.kind === "user" ? "a person who holds" : "a session that holds"} no role of ${issue}`;
+      return `${outcome}, recorded by ${noRoleRecorder(event.actor.kind, issue)}`;
     }
     case "result.retracted":
       // The reason is shown as the characters it is, as the result it withdraws is: the reading

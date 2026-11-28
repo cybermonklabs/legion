@@ -49,9 +49,21 @@ export function checkFacts(check: CheckBlock): NodeFact[] {
   return facts;
 }
 
+/** The role a result's body and the Verification tab draw for it: the role its recording session
+ *  holds on the issue it was recorded on, and, where it holds none there, that it holds no role of
+ *  that issue, named where it is another issue than the check's. Every reader draws a result with
+ *  no role in words, never as a blank. */
+export function resultRoleWords(result: CheckResult): string {
+  if (result.role !== "") return result.role;
+  return result.issue_key === result.check_issue_key
+    ? "no role of this issue"
+    : `no role of ${result.issue_key}`;
+}
+
 /** What one recorded result says of itself: its verdict, whether it still speaks for the work,
  *  who ran it where and how, the commit it ran at, what it counted, and its screenshots. The
- *  result's own `observed` is the node's text and is no fact of its own. */
+ *  result's own `observed` is the node's text and is no fact of its own. The role is drawn always,
+ *  in words where the recording session held none (`resultRoleWords`). */
 export function resultFacts(result: CheckResult): NodeFact[] {
   // "Up to date" means both halves: at the commit the work stands at, and against the words the
   // result proved. A check reworded since the result ran keeps the first and loses the second,
@@ -69,12 +81,8 @@ export function resultFacts(result: CheckResult): NodeFact[] {
     { draw: "word", name: "verdict", value: verdicts[result.verdict] ?? result.verdict },
   ];
   if (stands !== undefined) facts.push({ draw: "word", name: "stands", value: stands });
-  for (const [name, value] of [
-    ["role", result.role],
-    ["surface", result.surface],
-  ] as const) {
-    if (value !== "") facts.push({ draw: "text", name, value });
-  }
+  facts.push({ draw: "text", name: "role", value: resultRoleWords(result) });
+  if (result.surface !== "") facts.push({ draw: "text", name: "surface", value: result.surface });
   if (result.run !== "") facts.push({ draw: "command", name: "run", value: result.run });
   for (const [name, value] of [
     ["commit", result.commit_sha],

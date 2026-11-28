@@ -40,6 +40,10 @@ const VERIFICATION =
   ":::\n";
 /** What a role notice ends with, whichever role the call named. */
 const LATER = "A later release refuses a result that names a role.";
+/** What the answer tells a session whose result Dispatch stored with no role, on a project that
+ *  does not record proven sessions. */
+const DAEMON =
+  "If the Legion daemon started this session, its role has not reached Dispatch yet. Record the result again in one minute.";
 
 /** A result as the server stores it, the fields a row reads. */
 interface StoredResult {
@@ -47,9 +51,10 @@ interface StoredResult {
   readonly session: string;
 }
 
-/** A result's record as the route answers it, the field a row reads. */
+/** A result's record as the route answers it, the fields a row reads. */
 interface RecordedResult {
   readonly result: StoredResult;
+  readonly role_notice?: string;
 }
 
 /** The checks of an issue with the results recorded against each, the fields a row reads. */
@@ -122,7 +127,7 @@ describe.skipIf(!dispatchStackEnabled)(
       );
       const notice =
         "Dispatch did not take the role tester that this call named. It recorded the role that " +
-        `the session holds on ${issue}: no role. ${LATER}`;
+        `the session holds on ${issue}: no role. ${DAEMON} ${LATER}`;
       expect(run.stdout).toContain(notice);
       expect(run.stdout.indexOf(notice)).toBeLessThan(
         run.stdout.indexOf("Pull request body line:")
@@ -141,8 +146,8 @@ describe.skipIf(!dispatchStackEnabled)(
         commit: COMMIT,
       });
       expect(recorded.result).toMatchObject({ role: "", session: NO_ROLE });
-      // A call that names no role is told nothing about one: the answer carries no notice.
-      expect(recorded).not.toHaveProperty("role_notice");
+      // A call that names no role is told why the session holds none, and nothing of a named role.
+      expect(recorded.role_notice).toBe(DAEMON);
       expect(recorded).not.toHaveProperty("role_not_taken");
 
       const run = await runAs(NO_ROLE, "results", ["--issue", issue]);

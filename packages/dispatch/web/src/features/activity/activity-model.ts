@@ -2,7 +2,7 @@ import { DELETED_POST_DELIVERY_ERROR } from "@legion/contracts";
 
 import type { Actor, DispatchEvent } from "../../api/types";
 import { queuedWait } from "../conversation/delivery";
-import { blockInvalidDescription } from "../issue/event-description";
+import { blockInvalidDescription, noRoleRecorder } from "../issue/event-description";
 import { textSourceOf } from "../refs/text-references";
 import { askQuestionProse, askResolvedParts, eventProse, type SentencePart } from "./SentenceParts";
 
@@ -288,13 +288,8 @@ function describe(
     case "block.invalid":
       return blockInvalidDescription(event.payload);
     case "result.recorded": {
-      // The role is the one the recording session holds on the issue it recorded on, and empty
-      // where it holds none there, as the issue log's line reads it (`event-description.ts`).
       const { issue, role } = event.payload;
-      const recorder =
-        role !== ""
-          ? role
-          : `${event.actor.kind === "user" ? "a person who holds" : "a session that holds"} no role of ${issue}`;
+      const recorder = role !== "" ? role : noRoleRecorder(event.actor.kind, issue);
       return `recorded ${event.payload.verdict} for check ${event.payload.check_block_id} at ${event.payload.commit_sha} as ${recorder}`;
     }
     case "result.retracted":

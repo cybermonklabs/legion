@@ -8,13 +8,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// A project's proven-sessions setting (model.Project.ProvenSessions) makes two checks take a
+// A project's proven-sessions setting (model.Project.ProvenSessions) makes three checks take a
 // session's name only from a credential that proves that session: the spec-writer check
 // (refuseSpecWriter, spec_writer.go), where an architect's write of an issue's spec or
-// Verification document then passes only on a credential that proves the architect's session,
-// and the role-holder publication (putIssueRoleHolders), which then passes only on a credential
+// Verification document then passes only on a credential that proves the architect's session;
+// the role-holder publication (putIssueRoleHolders), which then passes only on a credential
 // that proves legion-daemon:<project>, or legion-daemon:<P> of another project's daemon on a
-// broker token that names P (isIssueDaemon).
+// broker token that names P (isIssueDaemon); and the role a recorded result stores
+// (resultRoleOf), which is then the session's role only on a credential that proves the session,
+// and no role on any other.
 //
 // The two routes are not alike, on purpose. Turning the setting on makes a check stronger, so any
 // credential that may write the project's issues may turn it on: the PUT is scopeProject and
@@ -25,8 +27,9 @@ import (
 // turns the setting off.
 //
 // Turning it on before the project's daemon writes with a credential that proves its session
-// stops every architect write and every role-holder publication on the shared token, until a
-// person turns it off. That costs time and loses no data.
+// stops every architect write and every role-holder publication on the shared token, and stores
+// every result recorded on the shared token with no role, until a person turns it off. That costs
+// time and loses no data.
 
 // putProjectProvenSessions turns the project's setting on. A bearer names its session in actor;
 // a cookie caller sends no body.

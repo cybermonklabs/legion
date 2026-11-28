@@ -2,9 +2,12 @@ kind: Changed
 body: |-
     Dispatch stores, as the role of a recorded result, the role that the recording session holds
     on the recording issue, as the Legion daemon published it, and the empty string for a session
-    or a person that holds none. A role the request names is never stored and refuses nothing: the
-    answer of `POST /api/v1/issues/{key}/results` says what Dispatch recorded instead
-    (`role_notice`, `role_not_taken`), and each such write is counted in
+    or a person that holds none. While the issue's project records proven sessions, the role is
+    taken only from a credential that proves the session, and a credential that proves none, such
+    as the shared token, records with no role whatever session it names. A role the request names
+    is never stored and refuses nothing: the answer of `POST /api/v1/issues/{key}/results` says
+    what Dispatch recorded instead (`role_notice`, `role_not_taken`), and why a session's result
+    has no role, and each write that names a role is counted in
     `envoy_dispatch_result_roles_named_total` by `held` and logged. `pass_stands` names a pass of a
     session with no role in `no_role`, and the pull-request line reads "recorded by a session that
     holds no role of the issue." Migration `20261128161114_check_results_no_role` widens the role

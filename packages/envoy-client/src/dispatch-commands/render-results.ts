@@ -245,15 +245,15 @@ function readingLines(result: CheckResult, brief: boolean, indent = "    "): str
   return [`${indent}Reading: ${observed}`];
 }
 
-/** Who recorded a result, as its line names them: the role its session holds on the issue it was
- *  recorded on, or, where it holds none there, that session and that it holds no role of the
- *  issue, closed by a comma so the commit after it reads apart from the issue. A person holds no
- *  role, and is named as the actor they are. */
-function recorderText(result: CheckResult): string {
+/** Who recorded a result, with no punctuation of its own: the role its session holds on the issue
+ *  it was recorded on, or, where it holds none there, that session and that it holds no role of
+ *  the issue. A person holds no role, and is named as the actor they are. `dispatch results` and
+ *  the answer of `dispatch result` both name the recorder with it, each with its own punctuation. */
+export function recorderPhrase(result: CheckResult): string {
   if (result.role !== "") return result.role;
   return result.session === ""
-    ? `${actorText(result.actor)}, who holds no role of ${result.issue_key},`
-    : `session ${result.session}, which holds no role of ${result.issue_key},`;
+    ? `${actorText(result.actor)}, who holds no role of ${result.issue_key}`
+    : `session ${result.session}, which holds no role of ${result.issue_key}`;
 }
 
 /** One result, in the order the API served it: the verdict, who recorded it, the whole commit,
@@ -264,8 +264,11 @@ function resultLines(
   brief: boolean,
   asOf: string | undefined
 ): string[] {
+  // A recorder phrase that names an issue is closed by a comma, so the commit after it reads apart
+  // from the issue.
+  const recorder = result.role === "" ? `${recorderPhrase(result)},` : recorderPhrase(result);
   const lines = [
-    `  - ${result.verdict} by ${recorderText(result)} at ${result.commit_sha}. ${commitStandsText(result.commit_stands, asOf)}. ${checkWordsText(check, result, asOf)}. Recorded ${result.created_at}. Result ${result.id}.`,
+    `  - ${result.verdict} by ${recorder} at ${result.commit_sha}. ${commitStandsText(result.commit_stands, asOf)}. ${checkWordsText(check, result, asOf)}. Recorded ${result.created_at}. Result ${result.id}.`,
   ];
   const retracted = result.retracted;
   if (retracted !== undefined) {

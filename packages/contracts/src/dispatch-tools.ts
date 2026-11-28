@@ -3248,7 +3248,9 @@ export const dispatchToolSpecs = [
       "issue's spec or Verification document passes only on a credential that proves the " +
       "architect's session. A role-holder publication then passes only on a credential that " +
       "proves legion-daemon:<project>, or legion-daemon:<P> of another project's daemon on a " +
-      "broker token that names P. on sends PUT /api/v1/projects/{key}/proven-sessions, which " +
+      "broker token that names P. A result recorded on an issue of the project then stores the " +
+      "role its session holds only on a credential that proves that session, and no role on any " +
+      "other. on sends PUT /api/v1/projects/{key}/proven-sessions, which " +
       "any credential that may write the project's issues may send. off sends DELETE on the same " +
       "path, which needs the person scope: a credential without it is refused with 403 " +
       "OAUTH_SCOPE_REQUIRED, and the shared token and a pod's token hold none. A token scoped to " +
@@ -3257,7 +3259,8 @@ export const dispatchToolSpecs = [
       "does not exist and for a private project that it does not name. Only the project's " +
       "roll-out issue turns it on, once the project's daemon and pods write with their own " +
       "tokens. Turned on before that, it stops every architect write and every role-holder " +
-      "publication on the shared token, until a person turns it off. The answer names the " +
+      "publication on the shared token, and stores every result recorded on the shared token " +
+      "with no role, until a person turns it off. The answer names the " +
       "project and the setting as Dispatch stored it.",
     arguments: (z) => ({
       project: z.string().describe("Project key whose setting to change, such as CORE."),

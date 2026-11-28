@@ -9103,9 +9103,9 @@ describe("executeDispatchTool", () => {
   });
 
   // Dispatch records the role the recording session holds on the issue, never the role the call
-  // names. The answer prints the role it stored, names a session that holds none with what to do
-  // when the Legion daemon's roles have not arrived yet, and prints the server's role_notice as a
-  // paragraph of its own before the pull-request body line.
+  // names. The answer prints the role it stored, or the session or person that holds none, as
+  // `dispatch results` names them, and prints the server's role_notice, which says why a session
+  // holds none and what to do, as a paragraph of its own before the pull-request body line.
   test("dispatch_result prints the role Dispatch stored, no role, and the role notice", async () => {
     const commit = "1".repeat(40);
     const record = async (answer: { role: string; session: string; notice?: string }) => {
@@ -9162,8 +9162,10 @@ describe("executeDispatchTool", () => {
     expect(await record({ role: "tester", session: "ses-tester" })).toBe(
       `Recorded pass for check k1 of DSP-40 at ${commit}, as tester.${line}`
     );
-    expect(await record({ role: "", session: "ses-none" })).toBe(
-      `Recorded pass for check k1 of DSP-40 at ${commit}, as session ses-none, which holds no role of DSP-42. If the Legion daemon started this session, its role has not reached Dispatch yet. Record the result again in one minute.${line}`
+    const daemon =
+      "If the Legion daemon started this session, its role has not reached Dispatch yet. Record the result again in one minute.";
+    expect(await record({ role: "", session: "ses-none", notice: daemon })).toBe(
+      `Recorded pass for check k1 of DSP-40 at ${commit}, as session ses-none, which holds no role of DSP-42.\n\n${daemon}${line}`
     );
     // A person holds no role, and no session recorded the result: the actor is named.
     expect(await record({ role: "", session: "" })).toBe(
