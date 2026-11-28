@@ -27,7 +27,7 @@ writes it for them. For each step, a fresh agent or the agent of an earlier step
   The agent of the step whose role your `Production check` line names keeps its session past the close, for that check, and where two steps of the task have that role, the agent of the one that ran last; where no step of the task has that role, the check starts a fresh agent of it.
   Write in the task's text whether each step needs a fresh agent or an earlier one, and why.
   Retro rates the plan's steps, and the agent that worked each, against that choice.
-  The issue's one pod holds about one slot per step with no key of each role in its tasks that are not stopped, and one per key, and every slot shares the pod's reservation (2 CPU and 8Gi at the defaults).
+  Under `runtime: kubernetes` the issue's one pod holds one slot per role of the deployment and one per agent name of the plan in force, over every task, stopped ones too (`PlanAgents` reads every `plan_steps` row), and each slot shares the pod's reservation (2 CPU and 8Gi at the defaults).
   A later version's agent names: `skill://legion-architect/references/plan-changes.md`.
 
 ## The roles and their order

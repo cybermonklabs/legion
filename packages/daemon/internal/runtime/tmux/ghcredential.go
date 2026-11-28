@@ -67,6 +67,15 @@ func (r *Runtime) refreshGitHubCredentialsEvery(ctx context.Context, interval ti
 // (Options.GitHubCredential nil: a daemon with no GitHub Apps) wrote no pane any gh files, so it
 // has nothing to refresh.
 //
+// A pane whose role names no App on its claim's issue — a role that neither Legion, the deployment
+// nor that issue's plan defines, such as one the deployment no longer defines, of a claim whose
+// pane still runs — is passed over without a word too, and its lease expires without another
+// mint, as the sandbox runtime leaves such a slot's (its refreshGitHubCredential). The walk's
+// memo reads the pane's App on that issue (appauth.RoleApps.Of, over Options.RoleApps, the reader
+// the daemon's credential function reads too) and refuses that role (appauth.ErrRoleNotDefined)
+// before it asks GitHub for anything; logged, the refusal would recur at every tick for the
+// pane's life. A pane of a role that issue's plan defines names the App of its type there.
+//
 // The walk builds each bundle once (appauth.Bundles), held by the App role the pane's claim role
 // runs as on its issue (appauth.AppRoleFor), the role itself where it is none of Legion's, and the
 // pane's repository, and each build opens with a live read of every page of its App's
@@ -111,6 +120,9 @@ func (r *Runtime) refreshGitHubCredentials(ctx context.Context) {
 		}
 		bundle, err := bundles.Bundle(ctx, issue, role, repo, entry.ghDefault)
 		if role == claim.RoleController && errors.Is(err, runtime.ErrNoGitHubOwner) {
+			continue
+		}
+		if errors.Is(err, appauth.ErrRoleNotDefined) {
 			continue
 		}
 		if err != nil {

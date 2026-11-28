@@ -1654,6 +1654,24 @@ func (r *Runtime) gitHubBundles(ctx context.Context, l *launch) (map[claim.Role]
 	// and each one's next launch writes its slot's credential for its role, as the refresher does
 	// within a minute. A slot of an agent of the plan that no stored claim runs in holds the App of
 	// that agent's first step (l.agentRoles), since its name is no role's.
+	//
+	// A stored claim of another slot whose role names no App on the launch's issue (namesApp: a
+	// role that neither Legion, the deployment nor that issue's plan defines, such as a keyed
+	// agent's claim held at a step of the checker, which the deployment no longer defines) does not
+	// hold its slot here: it can never start, so no process of that role ever reads the slot's
+	// files. Its launch is refused before any child starts, on one of four paths: in a new pod, by
+	// this build (the launching claim's own slot, below); in a pod a launch keeps, by the pod's lack
+	// of that role where the pod was built after the role was dropped (runtime.PodLacks), and in
+	// one built with it by slotAppChanges for a launcher that waits for no start's credential, or by
+	// writeLaunchCredential for one that does, both asking the App of the launch's role on its
+	// issue. The slot is built as one no claim runs in: a role's slot holds its own name's App, and
+	// an agent's slot that of its agent's first step, which names an App (agentSlots). Without
+	// that, the one claim would fail the build of every pod of its issue, whichever claim the
+	// launch was for. A stored claim of a role the issue's plan defines holds its slot as the App
+	// of that role's type there, and a read of that plan that fails fails the build, naming the
+	// slot, as the slot's own bundle would. The launching claim's own slot is never built so: a
+	// launch of a role that names no App is refused here, naming the role, and never runs as its
+	// slot's other App.
 	holders, err := r.slotHolders(ctx)
 	if err != nil {
 		r.log.Warn("sandbox runtime: a pod's build cannot read the stored claims; its other slots hold their own names' Apps until their launches",
@@ -1676,6 +1694,14 @@ func (r *Runtime) gitHubBundles(ctx context.Context, l *launch) (map[claim.Role]
 			holds, first = l.agentRoles[role]
 			if _, runs := holders[slotKey{sandbox: l.name, slot: slot}]; runs || !first {
 				holds, err = r.slotAppRole(minting, holders, l.name, slot, "")
+				if err == nil && slot != launching {
+					var names bool
+					if names, err = r.namesApp(minting, l.spec.Issue, holds); err == nil && !names {
+						if holds, first = l.agentRoles[role]; !first {
+							holds, err = r.slotAppRole(minting, nil, l.name, slot, "")
+						}
+					}
+				}
 			}
 		}
 		if err == nil {
