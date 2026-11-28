@@ -9163,13 +9163,13 @@ describe("executeDispatchTool", () => {
       `Recorded pass for check k1 of DSP-40 at ${commit}, as tester.${line}`
     );
     const daemon =
-      "If the Legion daemon started this session, its role has not reached Dispatch yet. Record the result again in one minute.";
+      "Session ses-none is not among the role holders of DSP-42 that the Legion daemon last published. If the daemon started this session for a claim that is still live, the publication may not have reached Dispatch yet: record the result again in one minute. A session whose claim ended, and a session the daemon did not start, record with no role.";
     expect(await record({ role: "", session: "ses-none", notice: daemon })).toBe(
-      `Recorded pass for check k1 of DSP-40 at ${commit}, as session ses-none, which holds no role of DSP-42.\n\n${daemon}${line}`
+      `Recorded pass for check k1 of DSP-40 at ${commit}, as session ses-none, with no role of DSP-42.\n\n${daemon}${line}`
     );
     // A person holds no role, and no session recorded the result: the actor is named.
     expect(await record({ role: "", session: "" })).toBe(
-      `Recorded pass for check k1 of DSP-40 at ${commit}, as user alice, who holds no role of DSP-42.${line}`
+      `Recorded pass for check k1 of DSP-40 at ${commit}, as user alice, with no role of DSP-42.${line}`
     );
     const notTaken =
       "Dispatch did not take the role tester that this call named. It recorded the role that the session holds on DSP-42: implementer. A later release refuses a result that names a role.";

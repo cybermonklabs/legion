@@ -42,8 +42,8 @@ const VERIFICATION =
 const LATER = "A later release refuses a result that names a role.";
 /** What the answer tells a session whose result Dispatch stored with no role, on a project that
  *  does not record proven sessions. */
-const DAEMON =
-  "If the Legion daemon started this session, its role has not reached Dispatch yet. Record the result again in one minute.";
+const daemon = (issue: string): string =>
+  `Session ${NO_ROLE} is not among the role holders of ${issue} that the Legion daemon last published. If the daemon started this session for a claim that is still live, the publication may not have reached Dispatch yet: record the result again in one minute. A session whose claim ended, and a session the daemon did not start, record with no role.`;
 
 /** A result as the server stores it, the fields a row reads. */
 interface StoredResult {
@@ -123,11 +123,11 @@ describe.skipIf(!dispatchStackEnabled)(
 
       expect(run).toMatchObject({ code: 0 });
       expect(run.stdout).toContain(
-        `Recorded pass for check k1 of ${issue} at ${COMMIT}, as session ${NO_ROLE}, which holds no role of ${issue}.`
+        `Recorded pass for check k1 of ${issue} at ${COMMIT}, as session ${NO_ROLE}, with no role of ${issue}.`
       );
       const notice =
         "Dispatch did not take the role tester that this call named. It recorded the role that " +
-        `the session holds on ${issue}: no role. ${DAEMON} ${LATER}`;
+        `the session holds on ${issue}: no role. ${daemon(issue)} ${LATER}`;
       expect(run.stdout).toContain(notice);
       expect(run.stdout.indexOf(notice)).toBeLessThan(
         run.stdout.indexOf("Pull request body line:")
@@ -146,15 +146,15 @@ describe.skipIf(!dispatchStackEnabled)(
         commit: COMMIT,
       });
       expect(recorded.result).toMatchObject({ role: "", session: NO_ROLE });
-      // A call that names no role is told why the session holds none, and nothing of a named role.
-      expect(recorded.role_notice).toBe(DAEMON);
+      // A call that names no role is told why the session has none, and nothing of a named role.
+      expect(recorded.role_notice).toBe(daemon(issue));
       expect(recorded).not.toHaveProperty("role_not_taken");
 
       const run = await runAs(NO_ROLE, "results", ["--issue", issue]);
 
       expect(run).toMatchObject({ code: 0 });
       expect(run.stdout).toContain(
-        `  - pass by session ${NO_ROLE}, which holds no role of ${issue}, at ${COMMIT}.`
+        `  - pass by session ${NO_ROLE}, with no role of ${issue}, at ${COMMIT}.`
       );
     }, 120_000);
 

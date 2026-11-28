@@ -9,8 +9,8 @@ body: |-
     what Dispatch recorded instead (`role_notice`, `role_not_taken`), and why a session's result
     has no role, and each write that names a role is counted in
     `envoy_dispatch_result_roles_named_total` by `held` and logged. `pass_stands` names a pass of a
-    session with no role in `no_role`, and the pull-request line reads "recorded by a session that
-    holds no role of the issue." Migration `20261128161114_check_results_no_role` widens the role
+    session with no role in `no_role`, and the pull-request line reads "recorded with no role of
+    the issue." Migration `20261128161114_check_results_no_role` widens the role
     check of `check_results` to take the empty string; it reads and rewrites no row.
 time: 2026-11-28T17:50:30Z
 custom:

@@ -8,15 +8,17 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// A project's proven-sessions setting (model.Project.ProvenSessions) makes three checks take a
+// A project's proven-sessions setting (model.Project.ProvenSessions) makes four checks take a
 // session's name only from a credential that proves that session: the spec-writer check
 // (refuseSpecWriter, spec_writer.go), where an architect's write of an issue's spec or
 // Verification document then passes only on a credential that proves the architect's session;
 // the role-holder publication (putIssueRoleHolders), which then passes only on a credential
 // that proves legion-daemon:<project>, or legion-daemon:<P> of another project's daemon on a
-// broker token that names P (isIssueDaemon); and the role a recorded result stores
-// (resultRoleOf), which is then the session's role only on a credential that proves the session,
-// and no role on any other.
+// broker token that names P (isIssueDaemon); the P0 check of a new child
+// (refuseNewChildP0WithoutScope, p0_scope.go), where the parent's architect then counts only on a
+// credential that proves its session; and the role a recorded result stores (resultRoleOf),
+// which is then the session's role only on a credential that proves the session, and no role on
+// any other.
 //
 // The two routes are not alike, on purpose. Turning the setting on makes a check stronger, so any
 // credential that may write the project's issues may turn it on: the PUT is scopeProject and

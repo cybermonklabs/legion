@@ -70,10 +70,11 @@ export function blockInvalidDescription(payload: BlockInvalidEventPayload): stri
 }
 
 /** Who recorded a `result.recorded` whose role is empty, in the issue log and the Activity tab
- *  alike: a person, or a session that holds no role of the issue it recorded on. The stored role
- *  is the one the recording session holds on that issue, and empty where it holds none there. */
+ *  alike: a person, or a session, with no role of the issue it recorded on. "With no role" is true
+ *  whether the session holds no role there or its credential did not prove it on a project that
+ *  records proven sessions, and for a person. */
 export function noRoleRecorder(actorKind: string, issue: string): string {
-  return `${actorKind === "user" ? "a person who holds" : "a session that holds"} no role of ${issue}`;
+  return `${actorKind === "user" ? "a person" : "a session"} with no role of ${issue}`;
 }
 
 /**

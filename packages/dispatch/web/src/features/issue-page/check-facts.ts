@@ -50,9 +50,10 @@ export function checkFacts(check: CheckBlock): NodeFact[] {
 }
 
 /** The role a result's body and the Verification tab draw for it: the role its recording session
- *  holds on the issue it was recorded on, and, where it holds none there, that it holds no role of
- *  that issue, named where it is another issue than the check's. Every reader draws a result with
- *  no role in words, never as a blank. */
+ *  holds on the issue it was recorded on, and, where the result stores no role, "no role of" that
+ *  issue, named where it is another issue than the check's: true whether the session holds no role
+ *  there or its credential did not prove it on a proven-sessions project, and for a person. Every
+ *  reader draws a result with no role in words, never as a blank. */
 export function resultRoleWords(result: CheckResult): string {
   if (result.role !== "") return result.role;
   return result.issue_key === result.check_issue_key

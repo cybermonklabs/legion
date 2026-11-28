@@ -5,7 +5,7 @@ body: |-
   and takes it only from a credential that proves the session while the project records proven
   sessions. Its answer, `CheckResultRecorded`, gains `role_notice`, which also says why a
   session's result has no role, and `role_not_taken`; `pass_stands`, on the issue's results and on
-  each head, gains `no_role`: a pass of a session that holds no role of the issue stands. The
+  each head, gains `no_role`: a pass recorded with no role of the issue stands. The
   description of `dispatch_project_update` and of the proven-sessions route say what the setting
   does to a result's role.
 time: 2026-11-28T17:50:30Z

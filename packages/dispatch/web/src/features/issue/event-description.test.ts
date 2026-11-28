@@ -111,7 +111,7 @@ test("a recorded deploy names its program and build without claiming a check pas
 // A result's role is the one the recording session holds on the issue it recorded on, and empty
 // where it holds none there. The line names that issue in place of a role named "", and a
 // person, who holds no role, reads as a person. The Activity tab's line: activity-model.test.ts.
-test("eventDescription says a session or a person with no role holds no role of the issue", () => {
+test("eventDescription says a session or a person with no role recorded with no role of the issue", () => {
   const payload = {
     result_id: "res-1",
     issue: "CORE-9",
@@ -137,10 +137,10 @@ test("eventDescription says a session or a person with no role holds no role of 
     `Check k1 passed at ${payload.commit_sha}, recorded by tester on CORE-9`,
   ]);
   expect(eventDescription(recorded("", session))).toEqual([
-    `Check k1 passed at ${payload.commit_sha}, recorded by a session that holds no role of CORE-9`,
+    `Check k1 passed at ${payload.commit_sha}, recorded by a session with no role of CORE-9`,
   ]);
   expect(eventDescription(recorded("", person))).toEqual([
-    `Check k1 passed at ${payload.commit_sha}, recorded by a person who holds no role of CORE-9`,
+    `Check k1 passed at ${payload.commit_sha}, recorded by a person with no role of CORE-9`,
   ]);
 });
 

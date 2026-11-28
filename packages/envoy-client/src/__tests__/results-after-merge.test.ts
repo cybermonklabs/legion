@@ -224,7 +224,7 @@ test("a before-merge check names a pass of a session with no role, with and with
   });
   expect(alone).toContain(`${headLine} yes, from a session with no role of the issue.`);
   expect(alone).toContain(
-    `  - pass by session ses-none, which holds no role of DSP-1, at ${commit}. That commit is one of the compared commits.`
+    `  - pass by session ses-none, with no role of DSP-1, at ${commit}. That commit is one of the compared commits.`
   );
 });
 
@@ -232,6 +232,6 @@ test("a before-merge check names a pass of a session with no role, with and with
 // the line names the person as the actor they are.
 test("a person's result with no role names the person", () => {
   expect(render({ results: [{ ...pass, role: "" }] })).toContain(
-    `  - pass by user alice, who holds no role of DSP-1, at ${commit}.`
+    `  - pass by user alice, with no role of DSP-1, at ${commit}.`
   );
 });

@@ -54,8 +54,9 @@ func readRoleHolders(t *testing.T, handler http.Handler, issueKey string) issueR
 	return decodeBody[issueRoleHolders](t, response)
 }
 
-// requireHeldRole fails unless heldRole, the read the results route makes in its own write
-// transaction, answers want for session on issueKey.
+// requireHeldRole fails unless heldRole answers want for session on issueKey: the role the stored
+// set gives the session, which is the role a result stores (resultRoleOf) wherever the project
+// records no proven sessions or the credential proves the session.
 func requireHeldRole(t *testing.T, database *store.Store, issueKey, session, want string) {
 	t.Helper()
 	got, err := heldRole(context.Background(), database.Pool, issueKey, session)

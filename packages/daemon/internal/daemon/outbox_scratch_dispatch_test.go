@@ -405,7 +405,7 @@ func TestAnEndedClaimRecordsWithNoRoleInScratchDispatch(t *testing.T) {
 	}
 	publish()
 	role, line := recordPass("after the retirement was published")
-	if role != "" || !strings.Contains(line, "recorded by a session that holds no role of the issue.") {
+	if role != "" || !strings.Contains(line, "recorded with no role of the issue.") {
 		t.Fatalf("after the retirement was published, the pass was stored with role %q under the line %q, want no role and a line that says so", role, line)
 	}
 }

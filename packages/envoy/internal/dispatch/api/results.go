@@ -39,7 +39,7 @@ import (
 // is answered in results_comparison.go.
 
 // checkResultRole bounds the role a request may still name: a word of a-z and -. The role is never
-// stored (resultRoleOf), and the answer echoes it (roleNotice), so a role outside this bound is
+// stored (resultRoleOf), and the answer echoes it (answerRole), so a role outside this bound is
 // refused as before.
 var checkResultRole = regexp.MustCompile(`^[a-z-]{1,32}$`)
 
@@ -100,9 +100,10 @@ type resolvedCheck struct {
 }
 
 // checkResultInput is the body POST /api/v1/issues/{key}/results takes. Role is optional and never
-// stored: the stored role is the one the recording session holds on {key} (resultRoleOf), and a
-// named role only earns the answer's notice (roleNotice), the count and the log line of
-// noteResultRoleNamed. A later release refuses a body that names it (dispatch://INFRA-3994).
+// stored: the stored role is the one the recording session holds on {key}, taken only from a
+// credential that proves the session while the project records proven sessions (resultRoleOf),
+// and a named role only earns the answer's notice, the count and the log line (answerRole). A
+// later release refuses a body that names it (dispatch://INFRA-3994).
 type checkResultInput struct {
 	Actor           *model.Actor `json:"actor"`
 	Check           string       `json:"check" required:"true"`
@@ -226,10 +227,11 @@ func (s *server) answerRole(issueKey, named string, stored resultRole, session s
 	switch {
 	case stored.role != "" || session == "":
 	case stored.unproven:
-		reason = fmt.Sprintf("Project %s records proven sessions, and the credential of this call does not prove session %s, so the call holds no role of %s. A credential that proves the session, such as its broker token, records the role that the session holds.",
+		reason = fmt.Sprintf("Project %s records proven sessions, and the credential of this call does not prove session %s, so Dispatch took no role of %s for this call. A credential that proves the session, such as its broker token, records the role that the session holds.",
 			stored.project, session, issueKey)
 	default:
-		reason = "If the Legion daemon started this session, its role has not reached Dispatch yet. Record the result again in one minute."
+		reason = fmt.Sprintf("Session %s is not among the role holders of %s that the Legion daemon last published. If the daemon started this session for a claim that is still live, the publication may not have reached Dispatch yet: record the result again in one minute. A session whose claim ended, and a session the daemon did not start, record with no role.",
+			session, issueKey)
 	}
 	if named == "" {
 		return reason, ""
@@ -1508,15 +1510,17 @@ func blockContent(node *pmdoc.Node) string {
 // would read as a reading nobody recorded, and a reading of which nothing is left after the cut
 // says that, whether words kept nothing of it or the cut's second judging dropped what it kept.
 //
-// A result whose session held no role of its recording issue (Role "") says so in place of a
-// role. The line names neither the session nor the issue: the issue's key is a word the reading
-// leaves out, for the reason the reading does.
+// A result stored with no role (Role "") reads "recorded with no role of the issue" in place of
+// "recorded by <role>", which is true for a session that holds no role, for a session whose
+// credential does not prove it on a proven-sessions project, and for a person. The line names
+// neither the session nor the issue: the issue's key is a word the reading leaves out, for the
+// reason the reading does.
 func checkResultLine(check resolvedCheck, result model.CheckResult, words lineWords) string {
-	recorder := result.Role
-	if recorder == "" {
-		recorder = "a session that holds no role of the issue"
+	recorder := "by " + result.Role
+	if result.Role == "" {
+		recorder = "with no role of the issue"
 	}
-	line := fmt.Sprintf("- Check %s (%s): %s at %s, recorded by %s.",
+	line := fmt.Sprintf("- Check %s (%s): %s at %s, recorded %s.",
 		check.BlockID, check.Attributes.When, result.Verdict, result.CommitSHA, recorder)
 	if strings.TrimSpace(result.Observed) == "" {
 		return line + " The role recorded no reading."

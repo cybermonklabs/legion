@@ -246,14 +246,16 @@ function readingLines(result: CheckResult, brief: boolean, indent = "    "): str
 }
 
 /** Who recorded a result, with no punctuation of its own: the role its session holds on the issue
- *  it was recorded on, or, where it holds none there, that session and that it holds no role of
- *  the issue. A person holds no role, and is named as the actor they are. `dispatch results` and
- *  the answer of `dispatch result` both name the recorder with it, each with its own punctuation. */
+ *  it was recorded on, or, where the result stores no role, that session or person and that it
+ *  was recorded with no role of the issue. "With no role" is true whether the session holds no
+ *  role there or its credential did not prove it on a project that records proven sessions, and
+ *  for a person. `dispatch results` and the answer of `dispatch result` both name the recorder
+ *  with it, each with its own punctuation. */
 export function recorderPhrase(result: CheckResult): string {
   if (result.role !== "") return result.role;
   return result.session === ""
-    ? `${actorText(result.actor)}, who holds no role of ${result.issue_key}`
-    : `session ${result.session}, which holds no role of ${result.issue_key}`;
+    ? `${actorText(result.actor)}, with no role of ${result.issue_key}`
+    : `session ${result.session}, with no role of ${result.issue_key}`;
 }
 
 /** One result, in the order the API served it: the verdict, who recorded it, the whole commit,

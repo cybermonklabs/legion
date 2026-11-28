@@ -830,7 +830,7 @@ The result read back under this check is the one that was recorded.
     `${a2Issue} check a2 (${check.when}) holds ${check.results.length} result(s): ${check.results
       .map(
         (row) =>
-          `${row.verdict} at ${row.commit_sha.slice(0, 12)} ${row.role === "" ? `by session ${row.session}, which holds no role of ${row.issue_key}` : `by ${row.role}`} (${standsOf(row)})`
+          `${row.verdict} at ${row.commit_sha.slice(0, 12)} ${row.role === "" ? `by session ${row.session}, with no role of ${row.issue_key}` : `by ${row.role}`} (${standsOf(row)})`
       )
       .join(", ")}`
   );

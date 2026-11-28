@@ -69,13 +69,18 @@ func named(check, verdict, commit, role string) map[string]any {
 	return body
 }
 
-// noRoleLine is the part of the pull-request body line of a result whose session holds no role of
-// its recording issue. The line is public, so it names neither the session nor the issue.
-const noRoleLine = "recorded by a session that holds no role of the issue."
+// noRoleLine is the part of the pull-request body line of a result stored with no role. The line
+// is public, so it names neither the session nor the issue.
+const noRoleLine = "recorded with no role of the issue."
 
-// daemonRoleNotice is what the answer tells a session whose result was stored with no role, on a
-// project that does not record proven sessions or on a credential that proves the session.
-const daemonRoleNotice = "If the Legion daemon started this session, its role has not reached Dispatch yet. Record the result again in one minute."
+// daemonRoleNotice is what the answer tells session, whose result on issue was stored with no
+// role, on a project that does not record proven sessions or on a credential that proves the
+// session: that it is not among the issue's published role holders, and when a second record helps.
+func daemonRoleNotice(session, issue string) string {
+	return "Session " + session + " is not among the role holders of " + issue + " that the Legion daemon last published. " +
+		"If the daemon started this session for a claim that is still live, the publication may not have reached Dispatch yet: record the result again in one minute. " +
+		"A session whose claim ended, and a session the daemon did not start, record with no role."
+}
 
 // A session that holds a role records with no role named, and the stored role is its own. It
 // names that role, and the result is stored the same, with a notice that a later release refuses
@@ -120,7 +125,7 @@ func TestANamedRoleThatTheSessionDoesNotHoldIsNotTaken(t *testing.T) {
 	for _, recorder := range []struct {
 		session, held, notice string
 	}{
-		{session: "ses-none", held: "", notice: "no role. " + daemonRoleNotice},
+		{session: "ses-none", held: "", notice: "no role. " + daemonRoleNotice("ses-none", issue)},
 		{session: "ses-impl", held: "implementer", notice: "implementer."},
 		{session: "", held: "", notice: "no role."},
 	} {
@@ -168,10 +173,10 @@ func TestANamedRoleThatTheSessionDoesNotHoldIsNotTaken(t *testing.T) {
 
 // A session that holds no role records its result with no role: the stored role is the empty
 // string, the answer carries the stored row's role and session (which the command prints) and
-// tells it to record again once the daemon's roles arrive, the pull-request body line says the
-// session holds no role of the issue, and the read says that a pass of a session with no role
-// stands, in no_role and not as a role named "". A person's result is stored with no role too, and
-// its answer says nothing of a role.
+// says that the session is not among the issue's role holders and when to record again, the
+// pull-request body line says the result was recorded with no role of the issue, and the read says
+// that a pass of a session with no role stands, in no_role and not as a role named "". A person's
+// result is stored with no role too, and its answer says nothing of a role.
 func TestASessionWithNoRoleRecordsItsResultWithNoRole(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{})
@@ -184,8 +189,8 @@ func TestASessionWithNoRoleRecordsItsResultWithNoRole(t *testing.T) {
 	if !strings.Contains(answer.Line, noRoleLine) {
 		t.Fatalf("the line = %q, want it to say %q", answer.Line, noRoleLine)
 	}
-	if answer.RoleNotice != daemonRoleNotice || answer.RoleNotTaken != "" {
-		t.Fatalf("a session with no role that named none got role_notice %q, role_not_taken %q, want %q and none", answer.RoleNotice, answer.RoleNotTaken, daemonRoleNotice)
+	if want := daemonRoleNotice("ses-none", issue); answer.RoleNotice != want || answer.RoleNotTaken != "" {
+		t.Fatalf("a session with no role that named none got role_notice %q, role_not_taken %q, want %q and none", answer.RoleNotice, answer.RoleNotTaken, want)
 	}
 	if person := recordAs(t, handler, issue, "", unnamed("k1", "pass", headCommit)); person.Result.Role != "" || person.RoleNotice != "" {
 		t.Fatalf("a person's result: stored role %q, role_notice %q, want no role and no notice", person.Result.Role, person.RoleNotice)
@@ -380,7 +385,7 @@ func TestAProvenSessionsProjectTakesARoleOnlyFromACredentialThatProvesTheSession
 			unproven.Result.Role, unproven.Result.Session, brokerTestSession)
 	}
 	reason := "Project " + brokerTestProject + " records proven sessions, and the credential of this call does not prove session " +
-		brokerTestSession + ", so the call holds no role of " + issue + ". A credential that proves the session, such as its broker token, records the role that the session holds."
+		brokerTestSession + ", so Dispatch took no role of " + issue + " for this call. A credential that proves the session, such as its broker token, records the role that the session holds."
 	if !strings.Contains(unproven.Line, noRoleLine) || unproven.RoleNotice != reason || unproven.RoleNotTaken != "" {
 		t.Fatalf("the answer to the unproven call = %+v, want the no-role line and role_notice %q", unproven, reason)
 	}
