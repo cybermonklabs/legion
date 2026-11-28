@@ -1,6 +1,9 @@
 package api
 
 import (
+	"bytes"
+	"context"
+	"encoding/json"
 	"fmt"
 	"math"
 	"slices"
@@ -9,6 +12,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
@@ -468,6 +472,42 @@ func listWithDistinctCopies() (list string, texts []string) {
 	return "- ```\n" + copies.String() + "  ```" + items.String(), texts
 }
 
+// listWithDistinctQuotedCopies is the shape distinct-copies of check c-placed-crafted-cost
+// (listWithDistinctCopies) with each paragraph in a quote inside its item: a top-level list whose
+// first item is a fenced code block of 62,208 copies of the texts of 256 distinct paragraphs, 243
+// of each, in turn, each the code lines `> aNNN\` and `> b`, which the item writes two columns
+// in, where NNN runs from 001 to 256, followed by 256 items, the item of NNN a quote of the
+// paragraph `aNNN\` and `b`, written `- > aNNN\` and `  > b`, and the stored texts of those 256
+// paragraphs, each as the block index stores it, from the first byte after its item's `- > ` to
+// its last: `aNNN\` and `  > b`. Each copy stands after the lead `  > `, the code block's two
+// columns and the copy's own `> `, which writes the prefix `  > ` that each paragraph's item and
+// quote write, and ends where its second line ends. The later line of each copy and of each
+// paragraph is `  > b`, so each copy of every paragraph is a place whose hashes agree with each
+// paragraph's later line, which a placement tests and charges to its request's placementWorkMax
+// (containerIndex.place), and every place's lead writes the one prefix `  > `, so no placement
+// is ambiguous.
+//
+// The quote is what makes a paragraph's prefix tell in its tree. In a list item alone, a
+// paragraph's later line drops its leading spaces in the parse, so `aNNN\` and `  b` read as
+// `aNNN\` and `b` do. Here a paragraph's text with no prefix taken off reads as a paragraph
+// `aNNN\` and then a quote of `b`, and with `  > ` taken off as one paragraph of `aNNN`, a hard
+// break and `b`.
+//
+// As an upload measures the list's document (pmdoc.MeasureDocument), the list and the newline the
+// renderer writes after a document's last line, it is 999,436 bytes and 4,364 elements.
+func listWithDistinctQuotedCopies() (list string, texts []string) {
+	texts = make([]string, 256)
+	var copies, items strings.Builder
+	for index := range texts {
+		texts[index] = fmt.Sprintf("a%03d\\\n  > b", index+1)
+		items.WriteString("\n- > " + texts[index])
+	}
+	for index := range 243 * len(texts) {
+		copies.WriteString("  > " + texts[index%len(texts)] + "\n")
+	}
+	return "- ```\n" + copies.String() + "  ```" + items.String(), texts
+}
+
 // placeRequestAsDocument is the prefix each of texts takes where one request of the batched
 // reference read names their blocks, where markdown is their document's markdown and outer the
 // stored text of their one outermost container: the prefix one request places each at
@@ -628,5 +668,143 @@ func BenchmarkARequestPlacingBlocksWithManyCopiesInOneContainer(b *testing.B) {
 				}
 			}
 		})
+	}
+}
+
+// The batched reference read answers each document block that its request's placement leaves
+// unplaced the tree that the block's document's parse gives it. The document is the list of
+// listWithDistinctQuotedCopies and the newline the renderer writes after a document's last line,
+// which an upload stores as it stands: 256 paragraphs, each in a quote inside an item of one
+// top-level list, whose first item holds a code block of copies of the paragraphs' bytes, each
+// after a lead that writes the paragraphs' own prefix, `  > `. The block index records a
+// container for each paragraph, and their outermost container's stored text is the list. One
+// request names the 256 paragraphs in order, with trees. Placed in that order with one budget for
+// the request, as the read places them (requestPlacements), each paragraph's placement is charged
+// at each of the 62,208 copies and the 256 paragraphs, whichever paragraph's bytes they hold, so
+// the budget places the first 4 and leaves the other 252 unplaced, with the prefix of a block
+// whose containers the block index does not record, which is none. The read hands each unplaced
+// paragraph to its document's parse (calledFootnotes), which gives it the prefix `  > ` that the
+// lead of its range writes (rangedPrefix). So each of the 256 paragraphs, placed or unplaced,
+// answers the tree of its text with `  > ` taken off its later line, one paragraph of `aNNN`, a
+// hard break and `b`, and not the tree of its text as it stands, a paragraph `aNNN\` and then a
+// quote of `b`.
+func TestTheReferenceTargetsReadDrawsAnUnplacedBlockAsItsDocumentsParseDoes(t *testing.T) {
+	t.Parallel()
+	list, texts := listWithDistinctQuotedCopies()
+	document := list + "\n"
+	size := pmdoc.MeasureDocument(document)
+	t.Logf("the document is %d bytes and %d elements (counted %t)", size.Bytes, size.Elements, size.Counted)
+	if size.TooLong() || size.TooHeavy() {
+		t.Fatalf("the document is %d bytes and %d elements (counted %t), past the %d bytes and %d elements one upload may send",
+			size.Bytes, size.Elements, size.Counted, pmdoc.MaxDocumentBytes, pmdoc.MaxDocumentElements)
+	}
+	handler, database := blockIndexHandler(t)
+	createReferenceAPIProject(t, handler, "TBU")
+	issue := createReferenceAPIIssue(t, handler, "TBU")
+	uploaded := uploadIssueDocument(t, handler, issue.Key, "unplaced-quoted-copies.md", document)
+	if stored := versionText(t, database, uploaded.ID, 1); stored != document {
+		t.Fatalf("the document's version 1 stores %d bytes that are not the %d bytes it was sent", len(stored), len(document))
+	}
+
+	ctx := context.Background()
+	rows, err := database.Pool.Query(ctx, `select block_id, coalesce(parent_block_id, '') from document_blocks where artifact_id = $1`, uploaded.ID)
+	if err != nil {
+		t.Fatalf("read the document's rows of document_blocks: %v", err)
+	}
+	parents := map[string]string{}
+	for rows.Next() {
+		var id, parent string
+		if err := rows.Scan(&id, &parent); err != nil {
+			t.Fatalf("scan document_blocks: %v", err)
+		}
+		parents[id] = parent
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("iterate document_blocks: %v", err)
+	}
+	ids := blockIDsByText(t, handler, uploaded.ID)
+	blocks := make([]refs.DocumentBlock, len(texts))
+	references := make([]string, len(texts))
+	for index, text := range texts {
+		id := ids[text]
+		if id == "" {
+			t.Fatalf("the document lists no block for paragraph %d, %q", index, text)
+		}
+		if stored := storedBlockText(t, database, uploaded.ID, id); stored != text {
+			t.Fatalf("paragraph %d's stored text is %q, want %q, its later line carrying its item's and its quote's `  > `", index, stored, text)
+		}
+		if parents[id] == "" {
+			t.Fatalf("paragraph %d, %q, has a row of document_blocks recording no container (parent_block_id), want the block that holds it", index, text)
+		}
+		blocks[index] = refs.DocumentBlock{ArtifactID: uploaded.ID, BlockID: id}
+		references[index] = refs.BlockRef("dispatch://"+issue.Key+"/artifact/"+uploaded.Slug, id)
+	}
+	outermost, err := refs.OutermostContainers(ctx, database.Pool, blocks)
+	if err != nil {
+		t.Fatalf("read the paragraphs' outermost container: %v", err)
+	}
+	for index, block := range blocks {
+		if outer, held := outermost.Of(block); !held || outer != list {
+			t.Fatalf("paragraph %d's outermost container is %d bytes (held %t), want the list, the document's %d bytes but its last newline",
+				index, len(outer), held, len(list))
+		}
+	}
+
+	placements := requestPlacements(list, texts)
+	unplaced := make([]bool, len(texts))
+	placedCount, unplacedCount := 0, 0
+	for index, placement := range placements {
+		if placement.ambiguous {
+			t.Fatalf("the request's placement answers paragraph %d, %q, ambiguous, want every place's lead to write `  > `", index, texts[index])
+		}
+		if unplaced[index] = placement.unplaced; unplaced[index] {
+			unplacedCount++
+		} else {
+			placedCount++
+		}
+	}
+	t.Logf("the request's placement places %d paragraphs and leaves %d unplaced", placedCount, unplacedCount)
+	if placedCount == 0 || unplacedCount == 0 {
+		t.Fatalf("the request's placement places %d paragraphs and leaves %d unplaced, want at least one of each", placedCount, unplacedCount)
+	}
+
+	read := decodeBody[model.ReferenceTargets](t, treesRequest(t, handler, referenceTargetsOf(references...), true)).Targets
+	if len(read) != len(texts) {
+		t.Fatalf("the read answered %d members, want one for each of the %d paragraphs", len(read), len(texts))
+	}
+	for index, member := range read {
+		if member.Gone || member.TextTree == nil {
+			t.Fatalf("paragraph %d, %q: the member %#v, want one that is not gone, with a text_tree", index, texts[index], member)
+		}
+	}
+
+	nested := footnoteParseOf(document, uploaded.ID, true).Nested
+	for index, text := range texts {
+		what := "placed"
+		if unplaced[index] {
+			what = "unplaced"
+		}
+		prefix, found := rangedPrefix(document, nested, text)
+		if !found || prefix != "  > " {
+			t.Fatalf("the parse gives paragraph %d, %q, the prefix %q (found %t), want %q, its item's and its quote's", index, text, prefix, found, "  > ")
+		}
+		number := fmt.Sprintf("a%03d", index+1)
+		content := withoutPrefix(text, prefix)
+		if content != number+"\\\nb" {
+			t.Fatalf("paragraph %d, %q, with %q taken off is %q, want %q", index, text, prefix, content, number+"\\\nb")
+		}
+		want := pmdoc.DisplayJSON(content, pmdoc.DisplayLatest)
+		var root footnotedTreeNode
+		if err := json.Unmarshal(want, &root); err != nil {
+			t.Fatalf("decode the tree %s: %v", want, err)
+		}
+		if len(root.Content) != 1 || root.Content[0].Type != "paragraph" || len(root.Content[0].Content) != 3 ||
+			root.Content[0].Content[0].Text != number || root.Content[0].Content[1].Type != "hardbreak" || root.Content[0].Content[2].Text != "b" {
+			t.Fatalf("the tree of %q is\n\t%s\nwant one paragraph of %q, a hard break and %q", content, want, number, "b")
+		}
+		if got := json.RawMessage(read[index].TextTree); !bytes.Equal(sameShape(t, got), sameShape(t, want)) {
+			t.Errorf("paragraph %d, %q, %s by the request, answers the text_tree\n\t%s\nwant the tree its document's parse gives it, of %q\n\t%s",
+				index, text, what, got, content, want)
+		}
 	}
 }
