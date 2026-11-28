@@ -23,6 +23,9 @@ const heldRoomIdleTimeout = time.Hour
 // that minute, and the room is then gone under the test: Server.GetDoc answers nil. ygo's sweeper
 // starts with the first room the service loads and reads the timeout on every pass from then on,
 // so the hold must come before any room loads, and it refuses a service that already holds one.
+// The hold is a window and not a clock the test moves, because ygo's sweep reads the wall clock
+// inside ygo (provider/websocket/idle_sweep.go, sweepIdleRooms), which no clock of the test
+// reaches; and an hour lengthens the window, so it never shortens the sweep's interval.
 // newRoomPeer refuses a service that is not held.
 func holdRoomsResident(t *testing.T, service *Service) {
 	t.Helper()
@@ -89,11 +92,14 @@ func (p *roomPeer) sync() {
 
 // room is the room's document. The service no longer holding the room fails the test by name:
 // a nil document would panic in ygo and end the test binary, every other test's result with it.
+// The failure reads the server's RoomIdleTimeout, which shows whether the rooms were held
+// (holdRoomsResident).
 func (p *roomPeer) room() *crdt.Doc {
 	p.t.Helper()
 	room := p.service.srv.GetDoc(p.artifactID)
 	if room == nil {
-		p.t.Fatalf("the room of %s is not resident, so the peer has no room to sync from or send to", p.artifactID)
+		p.t.Fatalf("the room of %s is not resident (RoomIdleTimeout %v), so the peer has no room to sync from or send to",
+			p.artifactID, p.service.srv.RoomIdleTimeout)
 	}
 	return room
 }

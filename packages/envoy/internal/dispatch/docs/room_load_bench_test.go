@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -20,6 +21,10 @@ const roomLoadComments = 25
 // roomLoadYoung is how many versions the compacted+15young layout appends after compaction and
 // leaves as rows of their own.
 const roomLoadYoung = 15
+
+// roomLoadCommentCreatedAt is the time every benchmark comment's projection carries: the
+// projection stores it, and nothing reads it against a clock.
+const roomLoadCommentCreatedAt = "2026-10-28T00:00:00Z"
 
 var roomLoadActor = model.Actor{Kind: "user", ID: "alice"}
 
@@ -76,12 +81,11 @@ type roomLoadFixture struct {
 // appends young more versions, and evicts its room.
 func newRoomLoadFixture(tb testing.TB, versions, young int) *roomLoadFixture {
 	tb.Helper()
-	started := time.Now()
 	database := storetest.Open(tb)
 	ctx := context.Background()
 	service := New(Deps{Store: database, Events: events.NewBroker(), Origins: testOrigins, Settle: time.Hour})
 	testcleanup.Add(tb, func() {
-		if err := service.Shutdown(context.Background()); err != nil {
+		if err := docstest.Shutdown(tb, context.Background(), service); err != nil {
 			tb.Errorf("shutdown room load benchmark service: %v", err)
 		}
 	})
@@ -128,7 +132,6 @@ func newRoomLoadFixture(tb testing.TB, versions, young int) *roomLoadFixture {
 	if fixture.rows != 1+young {
 		tb.Fatalf("document holds %d rows after %d young versions, want %d", fixture.rows, young, 1+young)
 	}
-	tb.Logf("setup of %d versions + %d young: %v", versions, young, time.Since(started).Round(time.Millisecond))
 	return fixture
 }
 
@@ -198,7 +201,7 @@ func writeRoomLoadComment(tb testing.TB, service *Service, artifactID string, in
 		return service.ProjectMark(ctx, artifactID, markID, MarkRecord{
 			Kind:      "comment",
 			By:        ActorRef(roomLoadActor),
-			CreatedAt: time.Now().UTC().Format(time.RFC3339),
+			CreatedAt: roomLoadCommentCreatedAt,
 			Text:      fmt.Sprintf("Comment %d on this paragraph.", index),
 			Replies:   []MarkReply{},
 		}, roomLoadActor)
