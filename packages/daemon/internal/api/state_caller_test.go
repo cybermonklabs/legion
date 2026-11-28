@@ -1291,7 +1291,9 @@ func withoutLowestContract(t *testing.T, body []byte) string {
 // (withoutStateMachineFields); and a caller below causeTimesContract is served each claim view
 // without `lastDeathAt` and `lastStartFailureAt` (withoutCauseTimes), and a caller below
 // p0BoundContract the admission without `p0Holders` and `p0Bound` (withoutP0Start): every row of
-// those tables but the three served this daemon's own body is below both. Every other key of the settings block is
+// those tables but the three served this daemon's own body is below both. A caller below the
+// production-checks entry is served no `productionChecks` on an issue and none in its close wait
+// (withoutProductionChecks). Every other key of the settings block is
 // served as this contract writes it, since no reader types it (answers.go's typedSettings). One
 // contract decides the stand-ins, because the two sides of a caller's shaping part only below
 // ServingFloor, which is below fixAttemptsContract as every number this is called with is.
@@ -1306,6 +1308,15 @@ func servedShape(want map[string]any, contract int) {
 			for _, issue := range issues {
 				delete(issue.(map[string]any), "resolvedPriority")
 				delete(issue.(map[string]any), "priorityFrom")
+			}
+		}
+	}
+	if contract < entryNumber(productionChecksContract) {
+		for _, issue := range want["issues"].(map[string]any) {
+			issue := issue.(map[string]any)
+			delete(issue, "productionChecks")
+			if wait, waits := issue["closeWait"].(map[string]any); waits {
+				delete(wait, "productionChecks")
 			}
 		}
 	}
