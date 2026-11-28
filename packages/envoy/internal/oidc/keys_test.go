@@ -164,7 +164,9 @@ func TestAKeysDeadlineCutsTheReadOfAnOldSetToTheCachedKey(t *testing.T) {
 	keys.Lifetime, keys.MinRefresh = time.Millisecond, time.Millisecond
 	time.Sleep(10 * time.Millisecond)
 	issuer.DelayKeys(time.Second)
-	ctx := WithKeysDeadline(context.Background(), time.Now().Add(50*time.Millisecond))
+	deadline, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	ctx := WithKeysDeadline(context.Background(), deadline)
 	start := time.Now()
 	key, err := keys.Key(ctx, "exchange-key", testAlgorithm)
 	if err != nil || key == nil {
@@ -364,7 +366,9 @@ func TestCallersWithAKeysDeadlineShareOneReadThatIsKept(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			<-start
-			ctx := WithKeysDeadline(context.Background(), time.Now().Add(100*time.Millisecond))
+			deadline, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+			defer cancel()
+			ctx := WithKeysDeadline(context.Background(), deadline)
 			_, errs[i] = keys.Key(ctx, "exchange-key", testAlgorithm)
 			live[i] = ctx.Err()
 		}()
@@ -406,7 +410,9 @@ func TestAStaleSetThatHoldsTheKeyAnswersAtOnceAndRefreshesInTheBackground(t *tes
 	keys.Lifetime = time.Millisecond
 	time.Sleep(5 * time.Millisecond)
 	issuer.DelayKeys(500 * time.Millisecond)
-	ctx := WithKeysDeadline(context.Background(), time.Now().Add(time.Second))
+	budget, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	ctx := WithKeysDeadline(context.Background(), budget)
 	start := time.Now()
 	key, err := keys.Key(ctx, "exchange-key", testAlgorithm)
 	if err != nil || key == nil {
@@ -555,13 +561,15 @@ func hungUpCaller(t *testing.T, issuer *oidctest.Issuer, jwksURI string, readEnd
 func TestAWaitThatEndedBeforeItBeganIsErrKeySetThoughItsReadHasEnded(t *testing.T) {
 	hungUp, cancel := context.WithCancel(context.Background())
 	cancel()
+	passed, cancelPassed := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer cancelPassed()
 	for _, ended := range []struct {
 		name   string
 		caller context.Context
 		cause  error
 	}{
 		{"a caller that hung up", hungUp, context.Canceled},
-		{"a live caller whose keys deadline has passed", WithKeysDeadline(context.Background(), time.Now().Add(-time.Second)), context.DeadlineExceeded},
+		{"a live caller whose keys deadline has passed", WithKeysDeadline(context.Background(), passed), context.DeadlineExceeded},
 	} {
 		t.Run(ended.name, func(t *testing.T) {
 			keys := NewKeysAt("https://keys.example/keys")
@@ -760,7 +768,9 @@ func TestAKeysDeadlineEndsTheWaitAsUnavailable(t *testing.T) {
 	sound := issuer.Mint(t, signing, issuer.Claims(testSubject, testAudience))
 	issuer.DelayKeys(3 * time.Second)
 
-	ctx := WithKeysDeadline(context.Background(), time.Now().Add(200*time.Millisecond))
+	deadline, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	ctx := WithKeysDeadline(context.Background(), deadline)
 	start := time.Now()
 	_, err := verifier.Verify(ctx, sound)
 	elapsed := time.Since(start)

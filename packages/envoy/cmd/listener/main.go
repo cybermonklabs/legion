@@ -1216,13 +1216,13 @@ func runListener(credentialWait time.Duration) {
 	// a shutdown has to stop.
 	var apiVerifier *oidc.LazyVerifier
 	if oidcIssuer != "" {
-		apiVerifier = oidc.NewLazyVerifier(oidcIssuer, oidcAudience)
+		apiVerifier = oidc.NewLazyVerifier(oidcIssuer, oidcAudience, listenerDiscoveryOptions...)
 		go apiVerifier.Run(context.Background())
 	}
 	// A Google identity token's issuer is Google itself, so only its audience is a setting.
 	var googleCallers *googleIdentities
 	if googleAudience != "" {
-		googleVerifier := oidc.NewLazyVerifier(oidc.GoogleIssuer, googleAudience)
+		googleVerifier := oidc.NewLazyVerifier(oidc.GoogleIssuer, googleAudience, listenerDiscoveryOptions...)
 		go googleVerifier.Run(context.Background())
 		googleCallers = &googleIdentities{audience: googleAudience, verifier: googleVerifier, accounts: googleAccounts}
 	}

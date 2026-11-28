@@ -90,11 +90,13 @@ type Issuer struct {
 	issuerClaim       string
 	discoveryStatus   int
 	discoveryDelay    time.Duration
+	discoveryHold     <-chan struct{}
 	discoveryRequests int
 	served            []jose.JSONWebKey
 	jwksRequests      int
 	keysStatus        int
 	keysDelay         time.Duration
+	keysHold          <-chan struct{}
 	omitCodeFlow      bool
 	omitRevocation    bool
 	// tokenAuthMethods is the discovery document's token_endpoint_auth_methods_supported, no such
@@ -344,6 +346,44 @@ func (i *Issuer) DelayKeys(d time.Duration) {
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	i.keysDelay = d
+}
+
+// HoldDiscovery makes the discovery document, from now on, wait until the test
+// calls release or the client hangs up: an issuer slow to answer whose answer
+// comes at the moment the test chooses, on a fake clock of its own, rather
+// than once a span of the machine's clock has passed (DelayDiscovery). release
+// lets every held answer go and every later one answer at once; the test's
+// end calls it too, so no held answer outlives the test, and a second call
+// does nothing. Each held read is counted as it arrives (DiscoveryRequests).
+func (i *Issuer) HoldDiscovery(t TB) (release func()) {
+	t.Helper()
+	hold, release := newHold(t)
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	i.discoveryHold = hold
+	return release
+}
+
+// HoldKeys is HoldDiscovery for the key-set endpoint: every read from now on
+// waits until the test calls release or the client hangs up, and is counted
+// as it arrives (JWKSFetches), so a test sees a read under way and lets it
+// land when it chooses.
+func (i *Issuer) HoldKeys(t TB) (release func()) {
+	t.Helper()
+	hold, release := newHold(t)
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	i.keysHold = hold
+	return release
+}
+
+// newHold is a channel an endpoint's answer waits on and release, which closes it once, also
+// when the test ends.
+func newHold(t TB) (<-chan struct{}, func()) {
+	hold := make(chan struct{})
+	release := sync.OnceFunc(func() { close(hold) })
+	t.Cleanup(release)
+	return hold, release
 }
 
 // FailKeys makes the key-set endpoint answer with an HTTP status instead of
@@ -792,9 +832,9 @@ func (i *Issuer) handleDiscovery(w http.ResponseWriter, r *http.Request) {
 	i.mu.Lock()
 	i.discoveryRequests++
 	status, issuer, omitCodeFlow, omitRevocation, delay := i.discoveryStatus, i.issuerClaim, i.omitCodeFlow, i.omitRevocation, i.discoveryDelay
-	tokenAuthMethods := i.tokenAuthMethods
+	tokenAuthMethods, hold := i.tokenAuthMethods, i.discoveryHold
 	i.mu.Unlock()
-	if !wait(r, delay) {
+	if !wait(r, delay) || !held(r, hold) {
 		return
 	}
 	if status != 0 {
@@ -940,6 +980,20 @@ func wait(r *http.Request, delay time.Duration) bool {
 	}
 }
 
+// held holds an answer back until hold closes, or until the client hangs up, and reports whether
+// the client is still there to answer. A nil hold holds nothing.
+func held(r *http.Request, hold <-chan struct{}) bool {
+	if hold == nil {
+		return true
+	}
+	select {
+	case <-hold:
+		return true
+	case <-r.Context().Done():
+		return false
+	}
+}
+
 func randomValue() string {
 	buf := make([]byte, 18)
 	if _, err := rand.Read(buf); err != nil {
@@ -966,14 +1020,17 @@ func randomUserCode() string {
 	return string(code)
 }
 
-func (i *Issuer) handleKeys(w http.ResponseWriter, _ *http.Request) {
+func (i *Issuer) handleKeys(w http.ResponseWriter, r *http.Request) {
 	i.mu.Lock()
 	i.jwksRequests++
 	set := jose.JSONWebKeySet{Keys: append([]jose.JSONWebKey(nil), i.served...)}
-	delay, status := i.keysDelay, i.keysStatus
+	delay, status, hold := i.keysDelay, i.keysStatus, i.keysHold
 	i.mu.Unlock()
 	if delay > 0 {
 		time.Sleep(delay)
+	}
+	if !held(r, hold) {
+		return
 	}
 	if status != 0 {
 		http.Error(w, "key set unavailable", status)

@@ -17,6 +17,7 @@ import (
 	"unicode"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/fold"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -92,6 +93,20 @@ type listenerAPIAuth struct {
 	route func(*http.Request) string
 	// now is the clock the once-a-minute warnings read; nil is time.Now.
 	now func() time.Time
+	// clock is what identityBudget is armed on (identityCheck): nil in production and in every
+	// test that does not drive time, read as clock.Real then (clk). A test that asserts the budget
+	// hands a clocktest.Fake here, reads the budget armed on it as the request arrives and moves
+	// the fake to it, rather than waiting 4 s on the machine's own clock.
+	clock clock.Clock
+}
+
+// clk is the clock identityBudget is armed on: the one a test gave the auth, and clock.Real for
+// an auth built without one, which every production build is.
+func (a listenerAPIAuth) clk() clock.Clock {
+	if a.clock == nil {
+		return clock.Real()
+	}
+	return a.clock
 }
 
 // requiresBearer reports whether /v1 takes a bearer, which is what closes it to a caller that
@@ -115,19 +130,16 @@ type googleIdentities struct {
 	accounts []string
 }
 
-// admits judges raw as a Google identity token of a listed account, and answers that account, in
-// lower case, the principal the request is admitted as (withVerifiedPrincipal), with a nil error.
-// It logs the one line that says why when it is not: the class, the account when the token names
-// one, and the path, never the token. The classes are oidc.Reason's for a token that does not
-// verify, no_email for one minted without format=full (it names no account), email_not_verified,
-// and not_listed. Its error is the verifier's own, which matches oidc.ErrIssuerUnavailable when no
-// verdict was reached (refuseIdentityToken).
-func (g *googleIdentities) admits(r *http.Request, raw string, logger *logging.Logger) (string, error) {
-	var claims oidc.Claims
-	check, err := identityCheck(r, g.verifier)
-	if err == nil {
-		claims, err = g.verifier.VerifyGoogleIdentity(check, raw)
-	}
+// admits judges raw as a Google identity token of a listed account, with identityBudget armed on
+// clk (identityCheck), and answers that account, in lower case, the principal the request is
+// admitted as (withVerifiedPrincipal), with a nil error. It logs the one line that says why when
+// it is not: the class, the account when the token names one, and the path, never the token. The
+// classes are oidc.Reason's for a token that does not verify, no_email for one minted without
+// format=full (it names no account), email_not_verified, and not_listed. Its error is the
+// verifier's own, which matches oidc.ErrIssuerUnavailable when no verdict was reached
+// (refuseIdentityToken).
+func (g *googleIdentities) admits(r *http.Request, raw string, logger *logging.Logger, clk clock.Clock) (string, error) {
+	claims, err := identityCheck(r, clk, g.verifier, g.verifier.VerifyGoogleIdentity, raw)
 	account := fold.ASCII(claims.Email)
 	var reason string
 	switch {
@@ -158,11 +170,7 @@ func (g *googleIdentities) admits(r *http.Request, raw string, logger *logging.L
 // is the verifier's own, which matches oidc.ErrIssuerUnavailable when no verdict was reached
 // (refuseIdentityToken).
 func (a listenerAPIAuth) admitsServiceAccount(r *http.Request, raw string) (string, error) {
-	var claims oidc.Claims
-	check, err := identityCheck(r, a.verifier)
-	if err == nil {
-		claims, err = a.verifier.Verify(check, raw)
-	}
+	claims, err := identityCheck(r, a.clk(), a.verifier, a.verifier.Verify, raw)
 	if err != nil {
 		a.logger.Warn("listener: service-account token rejected",
 			slog.String("reason", oidc.Reason(err)),
@@ -181,33 +189,67 @@ func (a listenerAPIAuth) admitsServiceAccount(r *http.Request, raw string) (stri
 
 // identityBudget bounds the whole of an identity token's check against its issuer, from the moment
 // the check begins, as the request arrives: the wait for the issuer's discovery document and then
-// the wait for its key set,
-// together. Each read can take longer on its own (an issuer that accepts the connection and never
-// answers holds a discovery attempt for 10 s and a key-set read for oidc.DefaultKeysFetchTimeout,
-// 10 s too), and one after the other they can pass the 10 s newHTTPServer gives a route to write
-// its answer, which would cut the request off with no answer at all rather than the 503
-// refuseIdentityToken gives. It is below the 5 s Dispatch's client gives a call to the listener,
-// so Dispatch reads the 503 rather than its own timeout. A read the budget cuts short carries on
-// in the background and is kept for the next request.
+// the wait for its key set, together. Each read can take longer on its own (an issuer that accepts
+// the connection and never answers holds a discovery attempt for 10 s and a key-set read for
+// oidc.DefaultKeysFetchTimeout, 10 s too), and one after the other they can pass the 10 s
+// newHTTPServer gives a route to write its answer, which would cut the request off with no answer
+// at all rather than the 503 refuseIdentityToken gives. It is below the 5 s Dispatch's client
+// gives a call to the listener, so Dispatch reads the 503 rather than its own timeout. A read the
+// budget cuts short carries on in the background and is kept for the next request. It is armed on
+// the auth's clock (listenerAPIAuth.clk), the machine's own in production.
 const identityBudget = 4 * time.Second
 
-// identityCheck waits, until identityBudget after it begins at the latest, for verifier
-// to have read its issuer's discovery document, reading it if no attempt is under way, and answers
-// the context to verify the token on: the request's own, with the rest of that budget as its keys
-// deadline (oidc.WithKeysDeadline). Its error matches oidc.ErrIssuerUnavailable. The budget never
-// ends that context itself: a verification whose context ends is oidc.ErrCancelled, which is a
-// 401, while a key read cut short by the keys deadline is oidc.ErrIssuerUnavailable, the 503.
-func identityCheck(r *http.Request, verifier *oidc.LazyVerifier) (context.Context, error) {
-	deadline := time.Now().Add(identityBudget)
+// discoveryRetrySpacingBuild and discoveryRetryFirstBuild are a test build's discovery timings
+// for each identity token verifier the listener builds, as time.ParseDuration reads them, which a
+// test that runs the listener's binary sets with -ldflags (-X main.discoveryRetrySpacingBuild=10ms
+// -X main.discoveryRetryFirstBuild=20ms; discoveryRetryListenerBinary builds that binary), as
+// relaySocketCheckBuild is set. They are empty in every other build, whose verifiers keep oidc's
+// own: 5 s between two failed attempts (oidc.WithDiscoveryRetrySpacing), and a first wait of 1 s
+// in the background loop after a failed one (oidc.WithDiscoveryRetryFirst). With them, a test
+// whose issuer cannot be read and then answers again sees the listener's background loop fail
+// round after round, and a token admitted, within milliseconds rather than seconds.
+var (
+	discoveryRetrySpacingBuild string
+	discoveryRetryFirstBuild   string
+)
+
+// listenerDiscoveryOptions is what every identity token verifier the listener builds takes
+// (oidc.NewLazyVerifier): the timings of a test build that set them, and none in every other
+// build. A build that set either to no positive duration stops at package init.
+var listenerDiscoveryOptions = discoveryOptions(
+	listenerBuildDuration("discoveryRetrySpacingBuild", discoveryRetrySpacingBuild, 0),
+	listenerBuildDuration("discoveryRetryFirstBuild", discoveryRetryFirstBuild, 0))
+
+// discoveryOptions is the verifier options of a build's discovery timings, each left out where
+// it is zero, oidc's own then.
+func discoveryOptions(spacing, first time.Duration) []oidc.LazyOption {
+	var options []oidc.LazyOption
+	if spacing > 0 {
+		options = append(options, oidc.WithDiscoveryRetrySpacing(spacing))
+	}
+	if first > 0 {
+		options = append(options, oidc.WithDiscoveryRetryFirst(first))
+	}
+	return options
+}
+
+// identityCheck arms identityBudget on clk as the check begins, waits until the budget ends at the
+// latest for verifier to have read its issuer's discovery document, reading it if no attempt is
+// under way, and then verifies raw with verify on the request's own context, carrying the rest of
+// that budget as its keys deadline (oidc.WithKeysDeadline). It disarms the budget once verify has
+// returned, before its caller answers. An error of the discovery wait matches
+// oidc.ErrIssuerUnavailable. The budget never ends the context verify runs on: a verification
+// whose context ends is oidc.ErrCancelled, which is a 401, while a key read cut short by the keys
+// deadline is oidc.ErrIssuerUnavailable, the 503.
+func identityCheck(r *http.Request, clk clock.Clock, verifier *oidc.LazyVerifier, verify func(context.Context, string) (oidc.Claims, error), raw string) (oidc.Claims, error) {
+	budget, release := clk.WithTimeout(r.Context(), identityBudget)
+	defer release()
 	if !verifier.Discovered() {
-		wait, cancel := context.WithDeadline(r.Context(), deadline)
-		err := verifier.Discover(wait)
-		cancel()
-		if err != nil {
-			return nil, err
+		if err := verifier.Discover(budget); err != nil {
+			return oidc.Claims{}, err
 		}
 	}
-	return oidc.WithKeysDeadline(r.Context(), deadline), nil
+	return verify(oidc.WithKeysDeadline(r.Context(), budget), raw)
 }
 
 // identityRefusal is the error an identity token that was judged and not admitted reads as: the
@@ -484,7 +526,7 @@ func apiAuth(auth listenerAPIAuth, next http.Handler) http.Handler {
 		if raw, ok := strings.CutPrefix(authorization, bearerPrefix); ok && oidc.LooksLikeJWT(raw) {
 			switch {
 			case auth.google != nil && (auth.verifier == nil || auth.google.verifier.Issues(raw)):
-				account, err := auth.google.admits(r, raw, auth.logger)
+				account, err := auth.google.admits(r, raw, auth.logger, auth.clk())
 				if err == nil {
 					admit(w, r.WithContext(withVerifiedPrincipal(r.Context(), account)), credentialGoogle)
 					return

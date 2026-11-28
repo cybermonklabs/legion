@@ -37,3 +37,12 @@ func shortBudgetListenerBinary(t testing.TB) string {
 	t.Helper()
 	return listenerTestBinary(t, " -X main.sendRequestBudgetBuild=350ms")
 }
+
+// discoveryRetryListenerBinary builds the listener with promptReconnectBuild=1,
+// durableBindIntervalBuild=100ms, discoveryRetrySpacingBuild=10ms and discoveryRetryFirstBuild=20ms,
+// so its identity token verifiers try a failed issuer again within milliseconds. Tests must not
+// decide their verdict by these values.
+func discoveryRetryListenerBinary(t testing.TB) string {
+	t.Helper()
+	return listenerTestBinary(t, " -X main.discoveryRetrySpacingBuild=10ms -X main.discoveryRetryFirstBuild=20ms")
+}
