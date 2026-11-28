@@ -77,6 +77,7 @@ const StepRecordsRollForward = 20261117064152
 //   - 20261125023041_idle_release_declines_told_pod.up.sql
 //   - 20261125023100_pod_replacements.up.sql
 //   - 20261125163328_message_wake_pacing.up.sql
+//   - 20261125171320_launch_model_totals.up.sql
 //   - 20261126011110_memory_kills.up.sql
 //   - 20261126020201_queue_events.up.sql
 //   - 20261126025927_approval_asks.up.sql

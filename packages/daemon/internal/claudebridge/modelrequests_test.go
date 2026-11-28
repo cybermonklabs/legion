@@ -220,11 +220,11 @@ func compareRows(t *testing.T, what string, got, want []requestRow) {
 	}
 }
 
-// The recorded subagent turn (testdata/subagent-turn.jsonl, Claude Code 2.1.311 in the bridge's
-// print mode against an Anthropic-shaped stand-in that answered a Task call, the subagent's request
-// and the main conversation's answer): the main conversation's two requests, each with
-// parent_tool_use_id null and the session's id, and the subagent's, with parent_tool_use_id the
-// Task call and the subagent's agent_id.
+// The recorded subagent turn (testdata/model-requests-subagent-turn.jsonl, Claude Code 2.1.311 in
+// the bridge's print mode against an Anthropic-shaped stand-in that answered a Task call, the
+// subagent's request and the main conversation's answer): the main conversation's two requests,
+// each with parent_tool_use_id null and the session's id, and the subagent's, with
+// parent_tool_use_id the Task call and the subagent's agent_id.
 const (
 	capturedSession  = "9af5775d-fd05-42bb-9c9b-8244a87ff114"
 	capturedSubagent = "a9d39748b3c5ba11e"
@@ -246,7 +246,7 @@ func TestBridgeReportsModelRequests(t *testing.T) {
 		// The window is due from the replay's own times, which each of its requests' lines names:
 		// place the bridge's clock at the first request's, as a live bridge's is.
 		r.clock.set(time.Date(2026, time.November, 26, 5, 13, 16, 266_000_000, time.UTC))
-		r.prompt("p1", "replay subagent-turn.jsonl")
+		r.prompt("p1", "replay model-requests-subagent-turn.jsonl")
 		r.expect("agent_start", nil)
 		r.untilAnswer()
 		r.untilAnswer()
@@ -268,7 +268,7 @@ func TestBridgeReportsModelRequests(t *testing.T) {
 	// sends nothing more, and the turn's own outcome is reported exactly as before.
 	t.Run("end", func(t *testing.T) {
 		r := newRequestsRig(t)
-		r.prompt("p1", "replay subagent-turn.jsonl")
+		r.prompt("p1", "replay model-requests-subagent-turn.jsonl")
 		r.expect("agent_start", nil)
 		r.open()
 		r.untilTurnEnds()
@@ -296,7 +296,7 @@ func TestBridgeReportsModelRequests(t *testing.T) {
 	// the time Run returns.
 	t.Run("exit", func(t *testing.T) {
 		r := newRequestsRig(t)
-		r.prompt("p1", "replay subagent-turn.jsonl")
+		r.prompt("p1", "replay model-requests-subagent-turn.jsonl")
 		r.expect("agent_start", nil)
 		r.untilAnswer()
 		r.untilAnswer()
@@ -369,7 +369,7 @@ func TestBridgeReportsModelRequests(t *testing.T) {
 	// alone, never a credential of the subagent's (rows).
 	t.Run("session-inventory", func(t *testing.T) {
 		r := newRequestsRig(t)
-		r.prompt("p1", "replay subagent-turn.jsonl")
+		r.prompt("p1", "replay model-requests-subagent-turn.jsonl")
 		r.expect("agent_start", nil)
 		r.open()
 		r.untilTurnEnds()

@@ -49,8 +49,9 @@ var errRequestReportTimeout = fmt.Errorf("the daemon gave no answer within the r
 // packages/pi-legion/src/model-requests.ts.
 //
 // What the stream says of a request, measured on Claude Code 2.1.311 in this bridge's print mode
-// against an Anthropic-shaped stand-in (testdata/subagent-turn.jsonl, testdata/api-retry-answered.jsonl)
-// and on 2.1.310 (testdata/api-error-429.jsonl, testdata/background-turn.jsonl):
+// against an Anthropic-shaped stand-in (testdata/model-requests-subagent-turn.jsonl,
+// testdata/api-retry-answered.jsonl) and on 2.1.310 (testdata/api-error-429.jsonl,
+// testdata/background-turn.jsonl):
 //
 //   - an answered request is one or more `assistant` lines with the same `message.id`, one for
 //     each content block. Each carries the request's `usage` and the time the block was written,
