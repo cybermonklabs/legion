@@ -201,7 +201,19 @@ func TestAClaimWhoseRoleStoreStopsAnsweringIsAnsweredInsideTheBudget(t *testing.
 		claimant     = "ses_role_store_claimant"
 		path         = "/v1/roles/set"
 		callerBudget = 500 * time.Millisecond
+		writeTrigger = "PUB $KV." + bus.RoleClaimBucket + ".role-store-write"
+		writeBody    = `{"session_id":"` + claimant + `","role":"role-store-write"}`
+		route        = "POST " + path
 	)
+	newRig := func(t *testing.T, clk clock.Clock) *writeRouteRig {
+		t.Helper()
+		rig := newWriteRouteRig(t, clk)
+		rig.register(t, claimant)
+		if recorder := testwait.Receive(t, "the control role claim to answer", rig.answer(t, http.MethodPost, path, `{"session_id":"`+claimant+`","role":"role-store-control"}`)); recorder.Code != http.StatusOK {
+			t.Fatalf("POST /v1/roles/set with the bus answering: status %d, body %s; want 200", recorder.Code, recorder.Body.String())
+		}
+		return rig
+	}
 	for _, freeze := range []struct {
 		name, trigger, body string
 		soft                bool
@@ -209,24 +221,23 @@ func TestAClaimWhoseRoleStoreStopsAnsweringIsAnsweredInsideTheBudget(t *testing.
 	}{
 		{"the claim's read", "role-store-read", `{"session_id":"` + claimant + `","role":"role-store-read"}`, false, false},
 		{"a soft claim's read", "role-store-soft", `{"session_id":"` + claimant + `","role":"role-store-soft","soft":true}`, true, false},
-		{"the claim's write", "PUB $KV." + bus.RoleClaimBucket + ".role-store-write", `{"session_id":"` + claimant + `","role":"role-store-write"}`, false, true},
+		{"the claim's write", writeTrigger, writeBody, false, true},
 	} {
 		t.Run(freeze.name, func(t *testing.T) {
 			t.Parallel()
 			fake := clocktest.New(time.Unix(0, 0))
 			var clk clock.Clock = fake
 			if freeze.waitForRollback {
-				// The rollback ignores caller cancellation and waits on the reported wall-clock
-				// deadline with the bus still silent (INFRA-6348).
+				// The store's claimCleanupContext detaches cancellation and uses a wall-clock
+				// timer at the caller's deadline (or claimCleanupWindow without a deadline).
+				// INFRA-3149 allows the 500 ms deadline if every placement gives the same
+				// named 503: dispatch://INFRA-3149/comment/8670979e-7665-4a69-8550-45a86ff8653f.
+				// The caller may expire before the write. Check the response first and log
+				// whether the relay swallowed the write without waiting for that event.
 				clk = clock.Real()
 			}
-			rig := newWriteRouteRig(t, clk)
-			rig.register(t, claimant)
-			if recorder := testwait.Receive(t, "the control role claim to answer", rig.answer(t, http.MethodPost, path, `{"session_id":"`+claimant+`","role":"role-store-control"}`)); recorder.Code != http.StatusOK {
-				t.Fatalf("POST /v1/roles/set with the bus answering: status %d, body %s; want 200", recorder.Code, recorder.Body.String())
-			}
+			rig := newRig(t, clk)
 			rig.relay.arm(freeze.trigger, 1)
-			const route = "POST " + path
 			if freeze.soft {
 				deadline := fake.Now().Add(sendRequestBudget)
 				answered := rig.answer(t, http.MethodPost, path, freeze.body)
@@ -240,15 +251,35 @@ func TestAClaimWhoseRoleStoreStopsAnsweringIsAnsweredInsideTheBudget(t *testing.
 				defer cancel()
 				rig.mux.ServeHTTP(w, r.WithContext(ctx))
 			}, request)
-			testwait.Receive(t, "the relay to swallow "+freeze.name, rig.relay.swallowed)
 			if !freeze.waitForRollback {
+				testwait.Receive(t, "the relay to swallow "+freeze.name, rig.relay.swallowed)
 				// The swallowed read is in flight. Expiring the caller also ends the store's tries.
 				fake.Advance(callerBudget)
 			}
 			recorder := testwait.Receive(t, "the hard claim to refuse the unanswered role store", answered)
 			wantWriteBusUnanswered(t, route, recorder)
+			if freeze.waitForRollback {
+				select {
+				case <-rig.relay.swallowed:
+					t.Logf("%s: the relay swallowed the write", freeze.name)
+				default:
+					t.Logf("%s: the caller deadline expired before the relay reported swallowing the write", freeze.name)
+				}
+			}
 		})
 	}
+	t.Run("the claim's write, with the caller's deadline gone before it", func(t *testing.T) {
+		t.Parallel()
+		rig := newRig(t, clock.Real())
+		rig.relay.arm(writeTrigger, 1)
+		request := httptest.NewRequest(http.MethodPost, path, strings.NewReader(writeBody))
+		answered := routeAnswer(t, func(w http.ResponseWriter, r *http.Request) {
+			ctx, cancel := context.WithDeadline(r.Context(), time.Unix(0, 0))
+			defer cancel()
+			rig.mux.ServeHTTP(w, r.WithContext(ctx))
+		}, request)
+		wantWriteBusUnanswered(t, route, testwait.Receive(t, "the claim with an already expired caller deadline to answer", answered))
+	})
 }
 
 // store.Registry.SetRoleWithPrevious joins a claim that lost its conditional write
