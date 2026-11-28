@@ -288,9 +288,16 @@ function passStandsText(check: CheckBlock, pass: CheckPassStands, repository?: s
   }
   if (pass.answer === "yes") return yes;
   if (pass.answer === "no") return "A pass stands: no";
-  return pass.reason === "pass_and_fail"
-    ? "A pass stands: not known, as a pass and a fail count at one commit"
-    : "A pass stands: not known";
+  switch (pass.reason) {
+    case "pass_and_fail":
+      return "A pass stands: not known, as a pass and a fail count at one commit";
+    case "read_failed":
+      // A read with no subjects, such as one that names a commit: the check's own `ci` is the
+      // read that did not answer, and the head line above names it and why.
+      return "A pass stands: not known, as a read Dispatch made did not answer";
+    default:
+      return "A pass stands: not known";
+  }
 }
 
 /** R9 to R11 under a check's head line: the line of each head a pass of the check must stand at,

@@ -3,8 +3,8 @@
 // pull request of the issue, that head is the one whose CI run the check reads" (ciHeadsOf). The
 // first cases are red at main ac9e87136e, where the read takes the open pull request of the
 // highest number whatever commit the reader named. It also holds the heads both kinds of read
-// take from one walk (headsOf), and the gate's answer at a named commit that heads a pull request
-// in each of two repositories (unreadWithNoSubject).
+// take from one walk (headsOf), and the check's own read at a named commit that heads a pull
+// request in each of two repositories (ownCI).
 package api
 
 import (
@@ -12,7 +12,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -54,8 +54,8 @@ func TestCIResultAtANamedHeadIsReadAtThatHead(t *testing.T) {
 }
 
 // TestANamedHeadIsDecidedByItsOwnCIRead: with ?at= there are no subjects, so the gate's answer
-// turns on the reads at the named commit (unreadWithNoSubject). The read that decides must be the
-// named head's, never the read of the open pull request of the highest number.
+// turns on the check's own CI read (ownCI). That read must be the named head's, never the read of
+// the open pull request of the highest number.
 func TestANamedHeadIsDecidedByItsOwnCIRead(t *testing.T) {
 	t.Parallel()
 	t.Run("another head unread", func(t *testing.T) {
@@ -89,22 +89,26 @@ func TestANamedHeadIsDecidedByItsOwnCIRead(t *testing.T) {
 // TestANamedCommitOfTwoRepositoriesIsDecidedByTheReadOfEach: R8 where the named commit is the head
 // of acme/widgets#70 and of a pull request of acme/infra. Each head is read in its own repository,
 // and go-checks passed at acme/widgets'. Where GitHub cannot be read for acme/infra's, a pass at
-// the named commit does not stand: ?at= reads unknown for read_failed, as the read that names no
-// commit reads unknown, and it does so whichever pull request's number is higher. The control:
-// where acme/infra's head holds no run of go-checks, its read derives nothing and both reads read
-// yes.
+// the named commit does not stand, whichever pull request's number is higher: ?at= and the read
+// that names no commit both read unknown, and ?at= says why, for read_failed, with the check's own
+// read naming acme/infra's head, which has no subject to name it in. The control: where
+// acme/infra's head holds no run of go-checks, its read derives nothing, both reads read yes, and
+// the check's own read is acme/widgets' pass.
 func TestANamedCommitOfTwoRepositoriesIsDecidedByTheReadOfEach(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name                  string
-		infraNumber           int
-		infraRuns             []map[string]any
-		wantNamed, wantReason string
-		wantUnnamed           string
+		name                   string
+		infraNumber            int
+		infraRuns              []map[string]any
+		wantAnswer, wantReason string
+		wantCI                 map[string]any
 	}{
-		{"acme/infra#9 unread beside acme/widgets#70's pass", 9, nil, "unknown", "read_failed", "unknown"},
-		{"acme/infra#90 unread beside acme/widgets#70's pass", 90, nil, "unknown", "read_failed", "unknown"},
-		{"the control: acme/infra#9 holds no run of go-checks", 9, []map[string]any{completedRun(65, "lint", "success")}, "yes", "", "yes"},
+		{"acme/infra#9 unread beside acme/widgets#70's pass", 9, nil, "unknown", "read_failed",
+			map[string]any{"state": "unread", "case": "github_unreadable", "commit": ciRepositoryShared, "repo": "acme/infra", "result": nil}},
+		{"acme/infra#90 unread beside acme/widgets#70's pass", 90, nil, "unknown", "read_failed",
+			map[string]any{"state": "unread", "case": "github_unreadable", "commit": ciRepositoryShared, "repo": "acme/infra", "result": nil}},
+		{"the control: acme/infra#9 holds no run of go-checks", 9, []map[string]any{completedRun(65, "lint", "success")}, "yes", "",
+			map[string]any{"state": "pass", "case": "success", "commit": ciRepositoryShared, "repo": "acme/widgets", "result": "ci-run:63"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -116,53 +120,53 @@ func TestANamedCommitOfTwoRepositoriesIsDecidedByTheReadOfEach(t *testing.T) {
 				rig.github.set("acme/infra", ciRepositoryShared, row.infraRuns...)
 			}
 			named := rig.readAt(t, ciRepositoryShared)
-			if named.PassStands.Answer != row.wantNamed || named.PassStands.Reason != row.wantReason {
+			if named.PassStands.Answer != row.wantAnswer || named.PassStands.Reason != row.wantReason {
 				t.Errorf("%s: ?at= the shared head reads %q (%q), want %q (%q)",
-					row.name, named.PassStands.Answer, named.PassStands.Reason, row.wantNamed, row.wantReason)
+					row.name, named.PassStands.Answer, named.PassStands.Reason, row.wantAnswer, row.wantReason)
 			}
-			if unnamed := rig.read(t); unnamed.PassStands.Answer != row.wantUnnamed {
+			ciReadWants(t, row.name+": c1's own read at ?at= the shared head", named.CI, row.wantCI)
+			if unnamed := rig.read(t); unnamed.PassStands.Answer != row.wantAnswer {
 				t.Errorf("%s: the read that names no commit reads %q (%q), want %q",
-					row.name, unnamed.PassStands.Answer, unnamed.PassStands.Reason, row.wantUnnamed)
+					row.name, unnamed.PassStands.Answer, unnamed.PassStands.Reason, row.wantAnswer)
 			}
 		})
 	}
 }
 
-// TestTheGateReadsEveryHeadAtANamedCommit: the gate's rule alone (passStandsOf), for a case a route
-// read cannot set up: at a named commit that heads a pull request in two repositories, the check's
-// own `ci` is the read of acme/widgets', which passed, and acme/infra's read is unread, by a read
-// of GitHub that did not answer (github_unreadable) or by Dispatch's own read of the repository
-// the issue resolves to, which says whether the CI job's result there takes the run's place
-// (read_failed, jobAtHeadUnresolved). Either leaves the check unknown for read_failed. The
-// control: acme/infra's read holds no result, and the pass stands.
-func TestTheGateReadsEveryHeadAtANamedCommit(t *testing.T) {
+// TestTheOwnCIOfANamedReadIsItsFirstUnreadRead: ownCI alone, for a case a route read cannot set
+// up. At a named commit that heads acme/widgets#70, whose run passed, and acme/infra#9, the
+// check's own read is acme/infra's where that read did not answer: GitHub's (github_unreadable),
+// or Dispatch's own read of the repository the issue resolves to, which says whether the CI job's
+// result there takes the run's place (read_failed, jobAtHeadUnresolved). Where acme/infra's read
+// answered no result, the check's own read is acme/widgets' pass. A read that names no commit
+// keeps the read of the first head whatever another head read, since each head is a subject that
+// carries its own.
+func TestTheOwnCIOfANamedReadIsItsFirstUnreadRead(t *testing.T) {
 	t.Parallel()
-	moved := false
-	pass := model.CheckResult{ID: "ci-run:63", Verdict: "pass", CommitSHA: ciRepositoryShared, Role: ciResultRole,
-		CommitStands: &model.ResultCommitStands{Answer: model.CommitAtBasis}, CheckWordsMoved: &moved}
+	heads := []delivery.NewestHead{
+		{Repo: "acme/widgets", Number: 70, HeadSHA: ciRepositoryShared},
+		{Repo: "acme/infra", Number: 9, HeadSHA: ciRepositoryShared},
+	}
 	widgets := &model.CheckCI{Run: "go-checks", State: model.CIStatePass, Case: ciConclusionSuccess,
-		Commit: ciRepositoryShared, Repo: "acme/widgets", Result: pass.ID}
+		Commit: ciRepositoryShared, Repo: "acme/widgets", Result: "ci-run:63"}
 	for _, row := range []struct {
-		state, ciCase      string
-		answer, wantReason string
+		state, ciCase string
+		named         bool
+		wantRepo      string
 	}{
-		{model.CIStateUnread, ciCaseUnreadable, model.PassStandsUnknown, model.PassStandsReasonReadFailed},
-		{model.CIStateUnread, ciCaseReadFailed, model.PassStandsUnknown, model.PassStandsReasonReadFailed},
-		{model.CIStateNoResult, ciCaseAbsent, model.PassStandsYes, ""},
+		{model.CIStateUnread, ciCaseUnreadable, true, "acme/infra"},
+		{model.CIStateUnread, ciCaseReadFailed, true, "acme/infra"},
+		{model.CIStateNoResult, ciCaseAbsent, true, "acme/widgets"},
+		{model.CIStateUnread, ciCaseUnreadable, false, "acme/widgets"},
 	} {
 		infra := &model.CheckCI{Run: "go-checks", State: row.state, Case: row.ciCase, Commit: ciRepositoryShared, Repo: "acme/infra"}
-		check := model.CheckBlock{BlockID: "c1", When: docs.CheckWhenBeforeMerge, CI: widgets, Results: []model.CheckResult{pass}}
-		compared := comparison{
-			bases: []model.CheckBasis{{Kind: model.CheckBasisNamed, Commit: ciRepositoryShared}},
-			ci: map[ciHeadKey]*model.CheckCI{
-				ciHeadKeyOf("acme/widgets", ciRepositoryShared): widgets,
-				ciHeadKeyOf("acme/infra", ciRepositoryShared):   infra,
-			},
+		atHead := map[ciHeadKey]*model.CheckCI{
+			ciHeadKeyOf("acme/widgets", ciRepositoryShared): widgets,
+			ciHeadKeyOf("acme/infra", ciRepositoryShared):   infra,
 		}
-		stands := passStandsOf(check, compared)
-		if stands.Answer != row.answer || stands.Reason != row.wantReason {
-			t.Errorf("acme/infra's read %s (%s) at the named commit: pass_stands %q (%q), want %q (%q)",
-				row.state, row.ciCase, stands.Answer, stands.Reason, row.answer, row.wantReason)
+		if got := ownCI(atHead, heads, row.named); got.Repo != row.wantRepo {
+			t.Errorf("acme/infra's read %s (%s), named %v: the check's own read is %s's, want %s's",
+				row.state, row.ciCase, row.named, got.Repo, row.wantRepo)
 		}
 	}
 }
