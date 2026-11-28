@@ -128,6 +128,19 @@ check "refuses UNKNOWN quoting the line" \
   "$(has_line "UNKNOWN: LINUX daemonImage ${daemon_label}: ${worker_a}'s /opt/legion/bin/legion version prints \"plugins @sjawhar/pi-legion 19.28.1\" as its second line, which names no @sjawhar/pi-envoy version")"
 check "the verdict is UNKNOWN, never GATE OPEN" "$(last_line_is "UNKNOWN")"
 
+# The image's legion prints whatever bytes it holds, and the gate quotes each of them. Under a
+# UTF-8 locale, a control byte after a byte that is no UTF-8 must reach the gate as the image
+# printed it: the line below ends in \x01, and a fake that read it as text would drop that byte.
+echo "case: --clients, a daemonImage whose legion version's second line holds control bytes and a byte that is no UTF-8"
+new_case clients-daemon-plugins-control-bytes
+clients_open
+plugins_line "$worker_a" "$(printf 'plugins \001 \342\001')"
+run_gate LC_ALL=C.UTF-8 -- --clients "$commit"
+check "exits 3" "$(is "$status" 3)"
+check "refuses UNKNOWN quoting every byte of the line" \
+  "$(has_line "UNKNOWN: LINUX daemonImage ${daemon_label}: ${worker_a}'s /opt/legion/bin/legion version prints \"plugins \\x01 \\udce2\\x01\" as its second line, which names no @sjawhar/pi-envoy version")"
+check "the verdict is UNKNOWN, never GATE OPEN" "$(last_line_is "UNKNOWN")"
+
 echo "case: --clients, a project with no daemonImage runs its daemon from its image"
 new_case clients-image-runs-daemon
 clients_open
