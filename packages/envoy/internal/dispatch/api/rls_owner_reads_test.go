@@ -42,6 +42,7 @@ var ownerReadRules = []ownerReadRule{
 	}},
 	{"the session ties written inside a request", []string{"internal/dispatch/access TieSession"}},
 	{"the reached projects written inside a request", []string{"internal/dispatch/store RecordReachedProjects"}},
+	{"a group write's sweep of every access list that names the group, hidden lists included", []string{"internal/dispatch/api server.writeAccessGroup"}},
 	{"the document removal's refusal over citations and what points at the document", []string{"internal/dispatch/api artifactIsUntouched", "internal/dispatch/refs DocumentIsCited"}},
 }
 

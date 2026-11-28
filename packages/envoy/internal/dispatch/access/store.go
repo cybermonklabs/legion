@@ -193,6 +193,15 @@ func ReadProject(ctx context.Context, q Querier, key string, viewer any) (model.
 	return readProject(ctx, q, key, `p.key = $1 and `+ProjectClause("p.key", "$2"), key, viewer)
 }
 
+// ReadVisibleProject reads the access list on the request pool. Row security makes a hidden
+// project indistinguishable from a missing one.
+func ReadVisibleProject(ctx context.Context, pool *store.Pool, key string) (model.ProjectAccess, error) {
+	if !pool.IsRequest() {
+		return model.ProjectAccess{}, errors.New("read visible project access: a request pool is required")
+	}
+	return readProjectWritten(ctx, pool, key)
+}
+
 // readProjectWritten is ReadProject for an access write's own answer: it runs inside the write,
 // after the owner's check under the project's lock, and answers what the write left whoever may
 // see the project now, so a writer who gave the project away is still told what they wrote.

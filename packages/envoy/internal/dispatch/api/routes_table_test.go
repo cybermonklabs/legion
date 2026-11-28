@@ -737,6 +737,16 @@ func TestEveryRouteThatWasABrowsersAloneNamesThePersonScope(t *testing.T) {
 		// The scope edit is the one route that was no row at all before INFRA-1017: it is the
 		// person's own, as the mint and the revoke beside it are.
 		"PATCH /api/v1/me/agent-tokens/{id}",
+		// The access routes name people or change who may see a project.
+		"GET /api/v1/projects/{key}/access",
+		"PATCH /api/v1/projects/{key}/access",
+		"PUT /api/v1/projects/{key}/access/people/{email}",
+		"DELETE /api/v1/projects/{key}/access/people/{email}",
+		"PUT /api/v1/projects/{key}/access/groups/{name}",
+		"DELETE /api/v1/projects/{key}/access/groups/{name}",
+		"GET /api/v1/access-groups",
+		"PUT /api/v1/access-groups/{name}",
+		"DELETE /api/v1/access-groups/{name}",
 	}
 	for _, name := range browserOnly {
 		route, declared := declaredRoute(name)
