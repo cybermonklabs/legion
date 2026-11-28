@@ -836,8 +836,11 @@ func idleStateReleasable(c pods.IdleClaim) bool {
 
 // idlePhaseOpen is whether the claim is the worker of the issue's open phase (OpenPhaseRole),
 // serving the current generation as the owed answer reads the run a claim serves
-// (pods.IdleClaim.ServingGeneration, supervise.Claim.ServingAt): the one shape of claim a phase
-// reminder is armed in.
+// (pods.IdleClaim.ServingGeneration, supervise.Claim.ServingAt): the one shape of claim whose
+// phase reminder holds a pod. A retro after a close arms the reminder too (api's owedBy owes "the
+// retro after the close of <KEY>"), but its issue is done, so OpenPhaseRole names no role and its
+// reminder holds no pod: its agent is released once its turn ends, for a message to its role to
+// wake it.
 func idlePhaseOpen(view pods.IdleView, c pods.IdleClaim) bool {
 	return OpenPhaseRole(view.Phase) == c.Role && c.ServingGeneration == view.Generation
 }
