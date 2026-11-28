@@ -183,6 +183,9 @@ test("arrowing past the last rendered row renders and focuses the next, and Home
     const next = (drawn + 1 - 10) * ROW_HEIGHT_PX;
     expect(box.scrollTop).toBe(next);
     scrolledTo(next);
+    // Each scroll ends on the table's own timer: inside `act`, before the row reads on
+    // (`endWindowScroll`), as at the Home below.
+    await endWindowScroll();
     // The row after the last one of the first window: the table scrolled to it, drew it, and
     // put focus there.
     expect(document.activeElement?.getAttribute("data-pr-row")).toBe(`acme/widgets#${drawn + 1}`);
@@ -194,6 +197,7 @@ test("arrowing past the last rendered row renders and focuses the next, and Home
     const foot = (200 - 10) * ROW_HEIGHT_PX;
     expect(box.scrollTop).toBe(foot);
     scrolledTo(foot);
+    await endWindowScroll();
     expect(document.activeElement?.getAttribute("data-pr-row")).toBe("acme/widgets#200");
     await user.keyboard("{Home}");
     expect(box.scrollTop).toBe(0);
