@@ -71,7 +71,7 @@ type roleForReader struct {
 // restores only past the refusal of a plan's own hold, which is the one hold an issue at admitted
 // takes (Engine.retryOrEscalate, for the retry of a named claim), or reads the roles of the retro
 // and the merge alone, the places that stand after every step, and gives a task at no act, as at
-// admitted, its role's first place (record.RolePlace), or never reads admitted at all because a
+// admitted, its role's first place (record's rolePlace), or never reads admitted at all because a
 // check before it refuses that phase, which is what each named test holds it to. A parent's wait
 // on its open children (awaiting_children.go, dispatch://INFRA-3320) is of the last kind: each of
 // its readers runs only past record.OpenChildHolds, which refuses admitted, or on the start a hold
@@ -127,9 +127,15 @@ var roleForReaders = map[roleForSite]roleForReader{
 	// (MergeForwardMessage.Worker), since the review is delivered with no issue to read it from.
 	{file: "internal/record/outbox.go", fn: "MergeForwardMessage.Tells"}: {calls: 1, tests: []string{
 		"TestAMergeForwardTellsTheWorkerOfThePhaseInEveryOrder", "TestTheReviewOfAMergeForwardAtAStepTellsTheStepsRole"}},
+	// The role that works the step where the issue stands, compared with the role an ask made at
+	// the task's implementation step asked (MergeForward.Own): it is read only while the issue
+	// stands in the phase that ask was made in, implementing or step, so never at admitted, where no
+	// merge forward is asked (classify.MergeForwardStands: admitted stands on no task's line).
+	{file: "internal/record/outbox.go", fn: "MergeForwardOwedAt"}: {calls: 1, tests: []string{
+		"TestAMergeForwardAtTheImplementationStepAsksItsAgentAlone", "TestAnAskAtTheImplementationStepIsAskedAgainOnceTheTaskMovesOn"}},
 	// The retro's role and the merge's, each compared with the role whose place it reads; a task at
 	// no act reads the role's first place.
-	{file: "internal/record/phase_rows.go", fn: "RolePlace"}: {calls: 2, tests: []string{
+	{file: "internal/record/phase_rows.go", fn: "rolePlace"}: {calls: 2, tests: []string{
 		"TestPhaseRowAtIsTheRowOfARolesStepWhereTheTaskStands", "TestTwoCompletionsOfOneRoleInOnePassAreTwoFacts"}},
 	{file: "internal/record/plan.go", fn: "StoredPlan.Running"}: {calls: 1, tests: []string{
 		"TestALaterVersionChangesTheTextOfARunningTaskAlone", "TestRunningNamesTheRoleOfEachRunningActAndRefusesAPlaceNoRoleWorks"}},
@@ -179,13 +185,6 @@ var roleForReaders = map[roleForSite]roleForReader{
 	// issue with none.
 	{file: "internal/workflow/line.go", fn: "Walk.endingRole"}: {calls: 2, tests: []string{
 		"TestThePhaseFinishedNoticeOutOfAdmittedCarriesNoRole", "TestAHeldStepOfTheDeploymentNamesItsRole"}},
-	// The role that works the step where the issue stands, compared with the role an ask made at
-	// the task's implementation step asked (record.MergeForward.Own): it is read only while the
-	// issue stands in the phase that ask was made in, implementing or step, so never at admitted,
-	// where no merge forward is asked (classify.MergeForwardStands: admitted stands on no task's
-	// line).
-	{file: "internal/workflow/merge_forward.go", fn: "owedTo"}: {calls: 1, tests: []string{
-		"TestAMergeForwardAtTheImplementationStepAsksItsAgentAlone", "TestAnAskAtTheImplementationStepIsAskedAgainOnceTheTaskMovesOn"}},
 	{file: "internal/workflow/plan_stop.go", fn: "Engine.restartTask"}: {calls: 1, tests: []string{
 		"TestATodoOnAStoppedRootStartsItsTaskAtStepOne", "TestARetryOfADeploymentStepRestartsItsRole"}},
 	{file: "internal/workflow/plan_stop.go", fn: "Engine.taskStopped"}: {calls: 1, tests: []string{

@@ -3251,7 +3251,7 @@ func startFenceOf(issue record.Issue, payload record.SuperviseRequest, rows func
 	if err != nil {
 		return fenceHolds, err
 	}
-	if _, left := record.StartLeft(read, payload.Role, payload.Entry); left {
+	if record.StartLeft(read, payload.Role, payload.Entry) {
 		return fenceEntry, nil
 	}
 	return fenceHolds, nil
@@ -3574,7 +3574,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// under the machine's lock judges it again there and commits the start, since a move or a
 		// later entry can commit between that read and that lock; a later act judges nothing
 		// (supervise.Standing).
-		step := r.stepStanding(ctx, row, payload)
+		standing := r.stepStanding(ctx, row, payload)
 		// The agent this start is a run of (startAgent), one value for every act of the start that
 		// reads it: the one that makes the claim ready for the step, the record of the agent on a
 		// running claim, and the decision that brings the claim back.
@@ -3601,7 +3601,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// claim for: the machine refuses it under its lock, and the row finishes without acting,
 		// since the start of the step the issue stands in now readies the claim for that one.
 		if found {
-			if err := r.prepareClaimForStep(step, machine, row, issue, token, payload, agent, work); errors.Is(err, supervise.ErrStepLeft) {
+			if err := r.prepareClaimForStep(standing, machine, row, issue, token, payload, work); errors.Is(err, supervise.ErrStepLeft) {
 				r.log.Info("outbox start serves a step its issue left before its claim was readied for it; finished without acting", "row", row.ID,
 					"issue", issue.Key, "phase", payload.Phase, "entry", payload.Entry, "role", payload.Role, "claim", token, "agent", agent)
 				return nil
@@ -3721,7 +3721,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// and a move or a later entry that committed since the fences above leaves the claim
 		// recording no agent, and the start finishes here without acting: its task would be
 		// refused at its delivery in any case.
-		if err := machine.TakeSessionFor(step, agent); errors.Is(err, supervise.ErrStepLeft) {
+		if err := machine.TakeSessionFor(standing, agent); errors.Is(err, supervise.ErrStepLeft) {
 			r.log.Info("outbox start serves a step its issue left before the running claim took its agent; finished without acting", "row", row.ID,
 				"issue", issue.Key, "phase", payload.Phase, "entry", payload.Entry, "role", payload.Role, "claim", token, "agent", agent)
 			return nil
@@ -4142,19 +4142,27 @@ func keepsStartTask(held supervise.Claim, payload record.SuperviseRequest) bool 
 }
 
 // claimsOfIssue is the machine of every claim of issue the daemon supervises, whatever its role
-// (one of Legion's six, a role the deployment defines or a role the issue's plan defines), in token order, read from each claim's
-// view, which waits on no decision a claim has in flight and reads no store. A claim that can
-// still run a process is a supervised one, so this is every claim a start or a removal of the
-// issue's workspace waits on.
+// (one of Legion's six, a role the deployment defines or a role the issue's plan defines), in token
+// order (claimsOfIssueWhere). A claim that can still run a process is a supervised one, so this is
+// every claim a start or a removal of the issue's workspace waits on.
 func (r *outbox) claimsOfIssue(issue string) []*supervise.Machine {
+	return r.claimsOfIssueWhere(issue, func(supervise.Claim) bool { return true })
+}
+
+// claimsOfIssueWhere is the machine of each claim of issue the daemon supervises for which keeps
+// answers true, in token order, read from each claim as its machine last published it
+// (supervise.Machine.Published), which waits on no decision a claim has in flight, reads no store
+// and copies no claim. The claims are kept before they are sorted, so a sort orders only the
+// claims kept.
+func (r *outbox) claimsOfIssueWhere(issue string, keeps func(supervise.Claim) bool) []*supervise.Machine {
 	var machines []*supervise.Machine
 	for _, machine := range r.supervisor.supervised() {
-		if machine.View().Claim.Issue == issue {
+		if held := machine.Published(); held.Issue == issue && keeps(held) {
 			machines = append(machines, machine)
 		}
 	}
 	slices.SortFunc(machines, func(a, b *supervise.Machine) int {
-		return strings.Compare(string(a.View().Claim.Token), string(b.View().Claim.Token))
+		return strings.Compare(string(a.Published().Token), string(b.Published().Token))
 	})
 	return machines
 }
@@ -4170,12 +4178,7 @@ func (r *outbox) claimsOfIssue(issue string) []*supervise.Machine {
 // finished at those fences. left is whether the issue was read and stands no longer; an issue with
 // no such claim is not read.
 func (r *outbox) retireUnstartedOfLeftIssue(ctx context.Context, row record.OutboxRow, issue string) (left bool, err error) {
-	var unstarted []*supervise.Machine
-	for _, machine := range r.claimsOfIssue(issue) {
-		if machine.View().Claim.Unstarted() {
-			unstarted = append(unstarted, machine)
-		}
-	}
+	unstarted := r.claimsOfIssueWhere(issue, supervise.Claim.Unstarted)
 	if len(unstarted) == 0 {
 		return false, nil
 	}
@@ -4192,7 +4195,7 @@ func (r *outbox) retireUnstartedOfLeftIssue(ctx context.Context, row record.Outb
 		return false, nil
 	}
 	for _, machine := range unstarted {
-		token := machine.View().Claim.Token
+		token := machine.Published().Token
 		if err := machine.Handle(ctx, supervise.RequestTreeClose{Claim: token}); err != nil {
 			return false, fmt.Errorf("retire claim %s, stored after %s left the workflow: %w", token, issue, err)
 		}
@@ -4955,19 +4958,22 @@ func (r *outbox) issueSandboxName(issue string) string {
 // A cancel while the project is paused queues no resume: the store records each role the release
 // had stopped as stopped by the pause, holds the pod, and arms the open phase's worker's backstop
 // as the stop transaction arms one (decision 12 of dispatch://INFRA-3759). The backstop is the
-// idle release's own (outbox.backstop), and the open phase's worker is the claim the record gives
-// the open phase's step (workflow.OpenWorker, openWorker), read in the cancel's transaction. A wake
-// that a claim took after the release recorded it is then left as the launch the pause owes that
-// claim, and the pause's resume runs its start. The task of that start becomes the task of a wake
-// of a role the pause stopped (workflow.PausedWakeTask), since the release took no pod. While the
-// project runs, the cancel drops that wake and its start instead, and the claim's resume carries
-// what the role must still read of it (releaseResume). Two kinds of claim the release stopped keep
-// their wake's start, whose task becomes the task of the same wake in the words of a release that
-// did not finish (workflow.TakenOverWakeTask), paused or not: a claim a close, a linger or an
-// operator took over, which no cancel resumes, and a claim whose stop the release's mark does not
-// record, which that start brings back. A claim of that second kind with no start queued, as where
-// no wake of it was taken, is resumed, or recorded stopped by the pause, as a claim the mark
-// records is (store.CancelIssueRelease).
+// idle release's own (outbox.backstop), the open phase's worker is the claim the record gives
+// the open phase's step (workflow.OpenWorker, openWorker), read in the cancel's transaction, and
+// whether that worker gets a backstop is the rule a release's backstop reads (outbox.getsBackstop,
+// getsBackstop, its one statement), told the issue's phase and the role of its running step: a
+// worker that owes its phase nothing gets none, but for the two kinds of claim that rule keeps. A
+// wake that a claim took after the release recorded it is then left as the launch the pause owes
+// that claim, and the pause's resume runs its start. The task of that start becomes the task of a
+// wake of a role the pause stopped (workflow.PausedWakeTask), since the release took no pod. While
+// the project runs, the cancel drops that wake and its start instead, and the claim's resume
+// carries what the role must still read of it (releaseResume). Two kinds of claim the release
+// stopped keep their wake's start, whose task becomes the task of the same wake in the words of a
+// release that did not finish (workflow.TakenOverWakeTask), paused or not: a claim a close, a
+// linger or an operator took over, which no cancel resumes, and a claim whose stop the release's
+// mark does not record, which that start brings back. A claim of that second kind with no start
+// queued, as where no wake of it was taken, is resumed, or recorded stopped by the pause, as a
+// claim the mark records is (store.CancelIssueRelease).
 //
 // The hold the cancel records (store.RecordPodHoldTx) commits in the cancel's own transaction,
 // which CancelIssueRelease joins under its lifecycle serializer, so it is ordered with every other
@@ -4978,8 +4984,7 @@ func (r *outbox) issueSandboxName(issue string) string {
 func (r *outbox) cancelRelease(ctx context.Context, issue, tree string, hold workflow.IdleHold, why string) error {
 	return store.Transact(ctx, r.trees.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		cancelled, err := r.trees.CancelIssueRelease(ctx, r.project, issue, r.releaseResume(issue, tree), record.OutOfWorkflow,
-			store.ReleaseCancelPause{At: r.now(), Backstop: r.backstop, OpenWorker: r.openWorker, WakeTask: workflow.PausedWakeTask,
-				TakenOverWakeTask: workflow.TakenOverWakeTask})
+			r.pausedCancel())
 		if err != nil {
 			return err
 		}
@@ -5017,6 +5022,17 @@ func (r *outbox) openWorker(ctx context.Context, tx pgx.Tx, key string) (claim.T
 		return "", err
 	}
 	return workflow.OpenWorker(ctx, r.records, tx, r.project, *issue)
+}
+
+// pausedCancel is what a cancel of a release and a decline of one need for the case where the
+// project is paused (store.ReleaseCancelPause, cancelRelease says what each part is): the moment
+// by the outbox's clock, the idle release's backstop, the claim of the workflow's open phase's
+// worker (openWorker), the rule of who gets a backstop, and the workflow's words for the task of a
+// wake the cancel keeps.
+// Both build it here alone, so neither can leave a rule out.
+func (r *outbox) pausedCancel() store.ReleaseCancelPause {
+	return store.ReleaseCancelPause{At: r.now(), Backstop: r.backstop, OpenWorker: r.openWorker, GetsBackstop: r.getsBackstop,
+		WakeTask: workflow.PausedWakeTask, TakenOverWakeTask: workflow.TakenOverWakeTask}
 }
 
 // releaseResume is the outbox row that brings one claim a cancelled release suspended back: the

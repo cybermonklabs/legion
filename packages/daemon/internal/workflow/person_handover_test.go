@@ -503,13 +503,7 @@ func TestARefusedPersonsHandoverIsWarnedAndRelayedToTheControllerOnce(t *testing
 			if queued := slices.Contains(statusWrites(t, pool, "LEGION-208"), personHandoverWrite("icebox")); queued != tc.queued {
 				t.Fatalf("the approval at sequence 9 queued the person's handover = %v, want %v", queued, tc.queued)
 			}
-			var warnings []map[string]any
-			for _, line := range strings.Split(strings.TrimSpace(logged.String()), "\n") {
-				var entry map[string]any
-				if json.Unmarshal([]byte(line), &entry) == nil && entry["msg"] == warning {
-					warnings = append(warnings, entry)
-				}
-			}
+			warnings := jsonLogLines(&logged, func(entry map[string]any) bool { return entry["msg"] == warning })
 			switch {
 			case tc.warned == 0 && len(warnings) != 0:
 				t.Fatalf("the approval logged the refusal %v, want no warning", warnings)

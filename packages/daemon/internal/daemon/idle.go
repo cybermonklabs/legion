@@ -366,7 +366,7 @@ func (w *workflowRuntime) releaseUnownedPod(ctx context.Context, issue string) (
 		return workflow.IdleHoldUnownedSandboxGone, false
 	}
 	var decision workflow.IdleDecision
-	var quiet, holding bool
+	var quiet bool
 	var seen pods.IdleView
 	podUID := w.runningPod(issue)
 	// The mark's line and the wake of its lane are hooks of its commit, as the idle pass's are. The
@@ -394,7 +394,7 @@ func (w *workflowRuntime) releaseUnownedPod(ctx context.Context, issue string) (
 			}
 			since, found := view.QuietSince()
 			quiet = found && now.Sub(since) >= w.idlePeriod
-			holding, seen = view.Holding, view
+			seen = view
 			if !decision.Release {
 				return store.IdleReleaseMark{}, nil
 			}
@@ -428,7 +428,7 @@ func (w *workflowRuntime) releaseUnownedPod(ctx context.Context, issue string) (
 		}
 		// This rule names one reason per pass and no kinds beside it, so its holds carry no
 		// detail, as the teardown's do not.
-		w.recordKeptPod(ctx, issue, decision.Hold, "", quiet, holding, now)
+		w.recordKeptPod(ctx, issue, decision.Hold, "", quiet, seen.Holding, now)
 		return decision.Hold, false
 	}
 	return workflow.IdleHoldNone, true
@@ -904,13 +904,12 @@ func idleReleaseRows(view pods.IdleView, decision workflow.IdleDecision, now tim
 }
 
 // checkClaim is the claim a workspace check reads through and tells of unpushed work: the open
-// phase's worker (record.WorkerClaim over view.Phases), if live, else the first live claim. Two
-// live claims may hold one role, but only the phases row's worker is doing its current step.
+// phase's worker (record.WorkerClaim over view.Phases, record.IdlePhaseRows), if live, else the
+// first live claim. Two live claims may hold one role, but only the phases row's worker is doing
+// its current step.
 func checkClaim(view pods.IdleView, live []store.ReleasedClaim) store.ReleasedClaim {
 	if open := workflow.OpenRoleAt(view.Phase, view.StepRole); open != "" {
-		row := view.Phases[open]
-		worker, err := record.WorkerClaim(view.Project, view.Issue, open,
-			[]record.PhaseRow{{Issue: view.Issue, Role: open, Claim: row.Claim, StepTask: row.StepTask}})
+		worker, err := record.WorkerClaim(view.Project, view.Issue, open, record.IdlePhaseRows(view))
 		if i := slices.IndexFunc(live, func(c store.ReleasedClaim) bool { return c.Token == worker }); err == nil && i >= 0 {
 			return live[i]
 		}

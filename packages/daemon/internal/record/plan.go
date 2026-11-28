@@ -171,7 +171,7 @@ func (p TaskPlace) Rank() int {
 // NearestPlace is the place of places, in line order, nearest at: the latest at or before at
 // (Rank), else the first after it; ok false where places is empty. A role can stand at two places
 // of a task, and the one a reader with no run to go by means is the one the task stands at or left
-// last, or, before the first, the first: where a role's row is read and written (RolePlace) and
+// last, or, before the first, the first: where a role's row is read and written (rolePlace) and
 // which acceptance the task stands at (workflow's acceptedRoleOn).
 func NearestPlace(places []TaskPlace, at TaskPlace) (TaskPlace, bool) {
 	if len(places) == 0 {
@@ -288,7 +288,7 @@ func (s PlanStep) PlanAgent() plan.Agent {
 // none for a step of the key owner, since its agent is the tree's architect, whose token names the
 // tree and no name on the issue, and the stored name otherwise.
 func (s PlanStep) AgentName() claim.Agent {
-	return claim.Agent(plan.StoredAgentName(s.AgentKey, string(s.Agent)))
+	return plan.StoredAgentName(s.AgentKey, s.Agent)
 }
 
 // StepToken is the claim token of the agent of step, a step of issue, whose tree is tree, in

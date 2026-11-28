@@ -527,6 +527,61 @@ func TestAMoveBackToAPhaseThatRunsTwiceReachesTheNearest(t *testing.T) {
 	assertWalksAt(t, pool, engine, root.Key, phase.Implementing, stepPlace(3))
 }
 
+// A move back between two steps of one phase is a move back like any other: in
+// `implementer:a reviewer implementer:a`, the implementer at step 3 moves back to implementing,
+// which reaches step 1, the nearest earlier step that runs as implementing. The move is taken, the
+// task's counts hold it under its own pair, implementing-implementing, and it fires a hook of the
+// deployment that names no moves and an every of 1, which watches every move back as the shipped
+// work-back hook does, so the outbox holds that hook's prompt of the move for each role it names.
+// Before, phase.MovePairs held no implementing-implementing, so the outbox refused the hook prompt
+// of that move (record's validateOutboxPayload), the fact's transaction rolled back whole, the
+// task stayed at step 3, and the route answered 500 FACT_APPLY_FAILED on every retry.
+func TestAMoveBackBetweenTwoStepsOfOnePhaseFiresTheHookThatWatchesIt(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := textEngine()
+	engine.cfg.Hooks = []Hook{{Name: "work-back", On: HookEventWorkBack, Every: 1,
+		Roles: []claim.Role{claim.RoleImplementer, claim.RoleReviewer}, Prompt: "Say what is in your way."}}
+	root := stepRoot(t, pool, phase.Admitted)
+	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer:a", "reviewer", "implementer:a")
+	implementer := agentToken(t, "implementer")
+	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+	completesAs(t, pool, engine, claim.RoleImplementer, implementer, "implement", 1, "head")
+	completesAs(t, pool, engine, claim.RoleReviewer, agentToken(t, "reviewer"), "review", 1, "head")
+	move(t, pool, engine, root.Key, TriggerReviewApproved, record.TaskPlace{}, record.PhaseRow{})
+	assertWalksAt(t, pool, engine, root.Key, phase.Implementing, stepPlace(3))
+	if prompts := hookPrompts(t, pool); len(prompts) != 0 {
+		t.Fatalf("the outbox holds the hook prompts %+v before any move back, want none: the case's premise", prompts)
+	}
+
+	bootBefore(t, pool, engine)
+	result, err := intake.ApplyFact(context.Background(), pool, "api", "implementer-back", intake.BackwardMove{Issue: root.Key,
+		Requester: claim.RoleImplementer, To: phase.Implementing, Reason: "step 1's schema cannot hold what the review asks", By: implementer}, engine, admissionStub{})
+	if err != nil {
+		t.Fatalf("the implementer's move back from step 3 to implementing did not apply, which the route answers 500 FACT_APPLY_FAILED: %v", err)
+	}
+	if result.Refusal != nil {
+		t.Fatalf("the implementer's move back from step 3 to implementing was refused: %+v", result.Refusal)
+	}
+	factLeft(t, pool)
+
+	assertWalksAt(t, pool, engine, root.Key, phase.Implementing, stepPlace(1))
+	if counts := taskOf(t, pool, engine, root.Key).Counts.BackwardMoves; len(counts) != 1 || counts["implementing-implementing"] != 1 {
+		t.Fatalf("the task counts the moves back %v, want one implementing-implementing", counts)
+	}
+	prompts := hookPrompts(t, pool)
+	if want := []string{"implementer", "reviewer"}; !slices.Equal(promptRoles(prompts), want) {
+		t.Fatalf("the hook prompts of the move are addressed to %v, want %v", promptRoles(prompts), want)
+	}
+	for _, prompt := range prompts {
+		if prompt.Hook != "work-back" || prompt.From != phase.Implementing || prompt.To != phase.Implementing || prompt.Count != 1 ||
+			len(prompt.Counts) != 1 || prompt.Counts["implementing-implementing"] != 1 {
+			t.Fatalf("the %s's hook prompt = %+v, want the work-back hook's firing at 1 move back from implementing to implementing, counted under implementing-implementing",
+				prompt.Role, prompt)
+		}
+	}
+}
+
 // The claim of a role's worker read with no walk (record.WorkerClaim) is the claim of the row the
 // engine reads where the task stands (record.PhaseRowAt): in `implementer:a tester:b implementer:b
 // reviewer`, where key a is named implementer and key b tester, the implementer's worker is key a

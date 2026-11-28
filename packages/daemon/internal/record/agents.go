@@ -122,6 +122,8 @@ type KeyName struct {
 // The steps of one key are one agent (PlanStep.PlanAgent), so they share one name in every task.
 func NameAgents(earlier []PlanStep, held []KeyName, claims NameClaims, steps []PlanStep) []PlanStep {
 	named := slices.Clone(steps)
+	// keyNames is the name each key holds. Each write of it names a key, so it holds no "" key, and
+	// an agent with no key finds no name in it (pass 2).
 	keyNames := map[string]claim.Agent{}
 	// lastHolder is the key that holds each name a key holds: the key of the latest earlier row of
 	// the name that names a key, else the key the lasting record holds it for, else the key whose
@@ -149,14 +151,18 @@ func NameAgents(earlier []PlanStep, held []KeyName, claims NameClaims, steps []P
 		}
 		heldOn[name][role] = true
 	}
+	// A row of the key owner holds no name (PlanStep.AgentName), so a row that names a key here
+	// names one of the other keys.
 	for _, row := range earlier {
-		if agent := row.PlanAgent(); agent.Key != "" && !agent.Owner() && row.AgentName() != "" {
-			keyNames[agent.Key] = row.AgentName()
-			lastHolder[row.AgentName()] = agent.Key
+		name := row.AgentName()
+		if name == "" {
+			continue
 		}
-		if name := row.AgentName(); name != "" {
-			holdOn(name, row.Role)
+		if agent := row.PlanAgent(); agent.Key != "" {
+			keyNames[agent.Key] = name
+			lastHolder[name] = agent.Key
 		}
+		holdOn(name, row.Role)
 	}
 	heldOnAnotherRole := func(name claim.Agent, role string) bool {
 		for held := range heldOn[name] {
@@ -195,7 +201,7 @@ func NameAgents(earlier []PlanStep, held []KeyName, claims NameClaims, steps []P
 		}
 		if agent.Owner() {
 			give(agent, "")
-		} else if name, ok := keyNames[agent.Key]; ok && agent.Key != "" && lastHolder[name] == agent.Key {
+		} else if name, ok := keyNames[agent.Key]; ok && lastHolder[name] == agent.Key {
 			give(agent, name)
 		}
 	}

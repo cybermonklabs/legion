@@ -19,9 +19,7 @@ package api
 // stranded at failed`, for any other claim of the role. No plugin parses that sentence, and its
 // key is unchanged, so every contract is served it.
 //
-// startWaitTokenContract is the entry's id. A plugin below it reads the list as strings and
-// refuses the whole body for an entry that is an object, so a caller below it is served the role
-// of each start, each role once, as before (withoutStartWaitTokens).
+// startWaitTokenContract is the entry's id.
 const startWaitTokenContract = 20261126055536
 
 func init() {

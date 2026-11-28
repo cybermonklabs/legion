@@ -1771,7 +1771,7 @@ func (e *Engine) mergeStateOwed(ctx context.Context, tx pgx.Tx, pr *record.PullR
 	// settlement that concludes the head's last check under a recorded `blocked` leaves in
 	// reviewing an approval the round now ends on, and GitHub's answer for the head, given with its
 	// checks concluded, is the fact that ends it (mergeability, then settleRound).
-	reviewer, err := e.phaseRow(ctx, tx, *issue, claim.RoleReviewer)
+	reviewer, err := e.phaseRowOn(ctx, tx, *issue, w, claim.RoleReviewer)
 	if err != nil {
 		return false, err
 	}

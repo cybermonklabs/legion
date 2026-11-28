@@ -117,26 +117,13 @@ func (w Walk) PlaceOf(p phase.Phase) (record.TaskPlace, bool) {
 	return record.TaskPlace{}, false
 }
 
-// AgentAt is the name of the agent that does the work of place on w (record.PlanStep.AgentName),
-// read from the step stepAt gives, the one rule of which agent works a place, as Engine.stepToken
-// reads the claim and agentIDAt the identity of that agent: so the steps of one key name one agent
-// and the retro names the agent that runs it. It is "" for the merge, for a walk with no plan rows,
-// for a step of the key owner, whose claim is no name on the issue, and for a place the task does
-// not hold: there the role stands for the agent (Engine.stepToken).
-func (w Walk) AgentAt(place record.TaskPlace) claim.Agent {
-	if step, ok := w.stepAt(place); ok {
-		return step.AgentName()
-	}
-	return ""
-}
-
 // stepAt is the step whose agent does the work of place on w, the one rule of which agent works a
-// place: the workflow reads a step's agent from it alone (Engine.stepToken, AgentAt, agentIDAt),
-// so the claim a start of the place's work runs on and the identity the start names are always one
-// agent. For a step, that step, so the steps of one key are one agent; for the retro, the task's
-// last step of the type implementation (implementationPlace), which runs it. A walk with no plan
-// rows holds none, and neither does the merge or a place the task does not hold: there the role
-// stands for the agent.
+// place: the workflow reads a step's agent from it alone (Engine.stepToken, agentIDAt), so the
+// claim a start of the place's work runs on and the identity the start names are always one agent,
+// the one the step names (record.PlanStep.AgentName). For a step, that step, so the steps of one
+// key are one agent; for the retro, the task's last step of the type implementation
+// (implementationPlace), which runs it. A walk with no plan rows holds none, and neither does the
+// merge or a place the task does not hold: there the role stands for the agent.
 func (w Walk) stepAt(place record.TaskPlace) (record.PlanStep, bool) {
 	if !w.Stored {
 		return record.PlanStep{}, false
@@ -153,11 +140,12 @@ func (w Walk) stepAt(place record.TaskPlace) (record.PlanStep, bool) {
 }
 
 // agentIDAt is the identity of the agent that does the work of place on w (plan.Agent.ID), the
-// agent AgentAt names, of the same step (stepAt): the agent of its key or of its own task and
-// place (record.PlanStep.PlanAgent). It is "" where AgentAt is: for the merge, for a walk with no
-// plan rows, for a step of the key owner and for a place the task does not hold. A start of the
-// work of place names it (record.SuperviseRequest.Agent), and the claim it reaches starts in a new
-// session where its session is another agent's (supervise.Claim.SessionAgent).
+// agent of the step stepAt gives, whose name is that step's (record.PlanStep.AgentName): the agent
+// of its key or of its own task and place (record.PlanStep.PlanAgent). It is "" where that step
+// names no agent: for the merge, for a walk with no plan rows, for a step of the key owner and for
+// a place the task does not hold. A start of the work of place names it
+// (record.SuperviseRequest.Agent), and the claim it reaches starts in a new session where its
+// session is another agent's (supervise.Claim.SessionAgent).
 func (w Walk) agentIDAt(place record.TaskPlace) plan.AgentID {
 	step, ok := w.stepAt(place)
 	if agent := step.PlanAgent(); ok && !agent.Owner() {
@@ -541,13 +529,15 @@ func (w Walk) returnOf(issue record.Issue, trigger TriggerKind, target record.Ta
 }
 
 // returnAct is what names a step to go back to: a failed step's report (failReport) or a move back
-// (backwardMove). This is the act as a refusal names it, Again what the caller sends again, and
-// Verb what the step at its place did.
-type returnAct struct{ This, Again, Verb string }
+// (backwardMove). This is the act as a refusal names it, Again what the caller sends again, Verb
+// what the step at its place did, and Left what the refusal says the act changed. A fail's
+// refusal is kept under its report's key (intake.ApplyFact, returnToOf), so it says the report
+// moved nothing rather than that nothing was recorded.
+type returnAct struct{ This, Again, Verb, Left string }
 
 var (
-	failReport   = returnAct{This: "this fail", Again: "the fail", Verb: "failed"}
-	backwardMove = returnAct{This: "this move", Again: "the move", Verb: "moves back"}
+	failReport   = returnAct{This: "this fail", Again: "the fail", Verb: "failed", Left: "this report moved nothing"}
+	backwardMove = returnAct{This: "this move", Again: "the move", Verb: "moves back", Left: "nothing was recorded"}
 )
 
 // returnStep is the one judge of a named place: the place of step n of w's task, which the report
@@ -562,22 +552,22 @@ var (
 // (leftItsPhase), and the route takes returnTo on every fail of a step's worker.
 func returnStep(issue record.Issue, w Walk, from stepSite, n int, act returnAct) (record.TaskPlace, string) {
 	if !w.Stored {
-		return record.TaskPlace{}, fmt.Sprintf("returnTo is %d, and %s has no plan of tasks in Legion's record, so it has no step to name; send %s again without returnTo; nothing was recorded",
-			n, issue.Key, act.Again)
+		return record.TaskPlace{}, fmt.Sprintf("returnTo is %d, and %s has no plan of tasks in Legion's record, so it has no step to name; send %s again without returnTo; %s",
+			n, issue.Key, act.Again, act.Left)
 	}
 	at, ok := w.resolveSite(from)
 	if _, step := w.planStepAt(at); !ok || !step {
-		return record.TaskPlace{}, fmt.Sprintf("returnTo is %d, and task %s of %s has no step that runs as %s now (its steps are %s), so %s names no step of the task to return to; send %s again without returnTo; nothing was recorded",
-			n, w.Task, issue.Key, from.at, strings.Join(plan.Words(record.NamedSteps(w.Steps)), " "), act.This, act.Again)
+		return record.TaskPlace{}, fmt.Sprintf("returnTo is %d, and task %s of %s has no step that runs as %s now (its steps are %s), so %s names no step of the task to return to; send %s again without returnTo; %s",
+			n, w.Task, issue.Key, from.at, strings.Join(plan.Words(record.NamedSteps(w.Steps)), " "), act.This, act.Again, act.Left)
 	}
 	role := w.Steps[at.Position-1].Role
 	switch {
 	case n > len(w.Steps):
-		return record.TaskPlace{}, fmt.Sprintf("returnTo is %d, and task %s of %s has steps 1 to %d, so it names no step of the task whose step %d (%s) %s; send %s again naming an earlier step of that task, or without returnTo; nothing was recorded",
-			n, w.Task, issue.Key, len(w.Steps), at.Position, role, act.Verb, act.Again)
+		return record.TaskPlace{}, fmt.Sprintf("returnTo is %d, and task %s of %s has steps 1 to %d, so it names no step of the task whose step %d (%s) %s; send %s again naming an earlier step of that task, or without returnTo; %s",
+			n, w.Task, issue.Key, len(w.Steps), at.Position, role, act.Verb, act.Again, act.Left)
 	case n >= at.Position:
-		return record.TaskPlace{}, fmt.Sprintf("returnTo is %d, and step %d (%s) of task %s of %s is not before step %d (%s), the step that %s; send %s again naming an earlier step, or without returnTo; nothing was recorded",
-			n, n, w.Steps[n-1].Role, w.Task, issue.Key, at.Position, role, act.Verb, act.Again)
+		return record.TaskPlace{}, fmt.Sprintf("returnTo is %d, and step %d (%s) of task %s of %s is not before step %d (%s), the step that %s; send %s again naming an earlier step, or without returnTo; %s",
+			n, n, w.Steps[n-1].Role, w.Task, issue.Key, at.Position, role, act.Verb, act.Again, act.Left)
 	}
 	return record.TaskPlace{Kind: record.PlaceStep, Position: n}, ""
 }

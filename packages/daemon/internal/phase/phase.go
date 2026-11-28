@@ -60,9 +60,10 @@ var All = []Phase{
 // MovesBack answers false for it.
 //
 // Both internal/config and internal/workflow read this set. The loader takes a hook's move as a
-// pair of MovePairs (all 42 ordered pairs of the seven, and the 15 pairs of step) that some task's
-// line makes as a move back (plan.CanMoveBack, 44 of them), since it reads the file with no plan,
-// and refuses the other 13, which would never fire. The engine counts the pair of each
+// pair of MovePairs (all 42 ordered pairs of the seven, the 15 pairs of step, and the self-pair of
+// each of the five phases of stepPhases) that some task's line makes as a move back
+// (plan.CanMoveBack, 49 of them), since it reads the file with no plan, and refuses the other 13,
+// which would never fire. The engine counts the pair of each
 // move back the task's own line reads (Walk.MovesBack), and a pass. It
 // lives here, not in internal/workflow, because internal/config cannot import internal/workflow.
 // Measured with
@@ -98,26 +99,18 @@ func BackwardPairs() []string {
 	return slices.Clone(backwardPairs)
 }
 
-// StepPhases is every phase a step of a plan runs as but step itself: the phases of Legion's five
-// step roles (plan.RunsAs), which are Order without retro and merging, the two Legion runs after
-// every line's steps. A role may stand at two steps of one task, so a task's line can hold one of
-// these phases two times and move back from the later to the earlier; retro and merging stand
-// once each, at the end, so neither can.
-func StepPhases() []Phase {
-	return slices.Clone(stepPhases)
-}
-
 // MovePairs is every move the daemon counts, each written "<from>-<to>": BackwardPairs first, in
 // their order, then the 21 forward pairs, each phase of Order paired with every phase after it,
 // then the pairs of step: step to each phase of Order, each phase of Order to step, and step-step,
-// and last the self-pair of each phase of StepPhases.
+// and last the self-pair of each phase of stepPhases.
 // A task in another order than today's moves back by its own order (workflow's Walk.MovesBack),
 // so the move back of one task, testing to reviewing, is a forward pair of Order. A step of a role
 // the deployment defines runs as step wherever it stands in its task, so a move back may leave or
 // reach step, and one from such a step to an earlier one is step-step. A role of Legion's own may
 // also stand at two steps, so a move back from the later to the earlier is that phase's self-pair:
-// in `implementer reviewer implementer`, a move back from step 3 to step 1 is
-// implementing-implementing. Those six self-pairs are the only pairs of a phase with itself.
+// in `implementer reviewer implementer`, whose two implementer steps are two agents, and in
+// `implementer:a reviewer implementer:a`, whose two are one agent, a move back from step 3 to step
+// 1 is implementing-implementing. Those six self-pairs are the only pairs of a phase with itself.
 // It is the whole vocabulary the readers of a move share: the engine counts a move
 // back under its pair, the config loader refuses a hook naming a pair outside it, and the outbox
 // refuses a hook prompt of a move outside it (record.HookPrompt). A pair missing here is not a
@@ -129,13 +122,13 @@ func MovePairs() []string {
 }
 
 // IsMovePair says whether from-to is a pair MovePairs holds: two different phases of Order and
-// step, step-step, or the self-pair of a phase of StepPhases.
+// step, step-step, or the self-pair of a phase of stepPhases.
 func IsMovePair(from, to Phase) bool {
 	return movePairSet[Pair(from, to)]
 }
 
 // ParsePair reads one "<from>-<to>" pair and answers ok only for a pair MovePairs holds: two
-// different phases of Order and step, step-step, or the self-pair of a phase of StepPhases.
+// different phases of Order and step, step-step, or the self-pair of a phase of stepPhases.
 // Phase words hold "_" and never "-", so the one "-" of a pair in the set splits it.
 func ParsePair(text string) (from, to Phase, ok bool) {
 	if !movePairSet[text] {
@@ -162,11 +155,15 @@ var backwardPairs = buildBackwardPairs()
 
 // movePairs is built once: backwardPairs, then each phase of Order paired with every phase after
 // it, then step to each phase of Order, each phase of Order to step, step-step, and the self-pair
-// of each phase of StepPhases, 62 pairs.
+// of each phase of stepPhases, 62 pairs.
 var movePairs = buildMovePairs()
 
-// stepPhases is Order without retro and merging: the phases a step of a plan runs as.
-var stepPhases = []Phase{Planning, Implementing, Testing, Reviewing, Accepting}
+// stepPhases is every phase a step of a plan runs as but step itself: the phases of Legion's five
+// step roles (plan.RunsAs), which are Order without retro and merging, the two Legion runs after
+// every line's steps. A role may stand at two steps of one task, so a task's line can hold one of
+// these phases two times and move back from the later to the earlier; retro and merging stand
+// once each, at the end, so neither can.
+var stepPhases = slices.DeleteFunc(slices.Clone(Order), func(p Phase) bool { return p == Retro || p == Merging })
 
 // movePairSet is movePairs keyed for the lookups ParsePair and IsMovePair make.
 var movePairSet = buildMovePairSet()
