@@ -28,21 +28,30 @@ body: |-
     The first push of a new branch is now judged on the commits its destination does not hold, as
     the destination itself says: `git ls-remote` of the push's URL and a fetch negotiation with it,
     which fetches nothing. Before, a stale or missing remote-tracking ref made the guard read, and
-    refuse the push over, commits the destination already held. Both reads run in the push's own
-    repository, with its configuration and its environment, so they connect the way the push
-    does, and they use no credential helper and no prompt; what the push's transport sends without
-    either, such as a `.netrc` credential, an `http.extraHeader` or a user and password in the
-    URL, goes with them to the push's own server alone. The negotiation runs with git's
-    `consecutive` algorithm and no bundle URI, whatever `fetch.negotiationAlgorithm`,
+    refuse the push over, commits the destination already held. Where the negotiation answers, the
+    remote-tracking refs bound nothing, so a ref filed before a `git remote set-url`, or by a push
+    to a local path that the hook cleared, leaves no commit unread. Where the negotiation fails
+    and a plain `git ls-remote` of the URL lists no ref at all, as for a new repository, the
+    destination holds no commit, and the guard reads every commit of the push. Where it fails
+    against a destination that lists any ref, such as one served on protocol v0 or v1, the
+    remote-tracking refs still bound the push, with the commits of the destination's branches and
+    tags that the repository holds added to them. The plain `git ls-remote` runs only where the
+    negotiation failed and the read of the destination's branches and tags listed nothing, so a
+    push whose negotiation answers, as one to GitHub does, makes the two reads alone. The reads run
+    in the push's own repository, with its configuration and its environment, so they connect the
+    way the push does, and they use no credential helper and no prompt; what the push's transport
+    sends without either, such as a `.netrc` credential, an `http.extraHeader` or a user and
+    password in the URL, goes with them to the push's own server alone. The negotiation runs with
+    git's `consecutive` algorithm and no bundle URI, whatever `fetch.negotiationAlgorithm`,
     `feature.experimental` or `fetch.bundleURI` the configuration sets, so it names the newest of
-    the branch's commits that the destination holds and downloads nothing. The guard makes neither
-    read where the reads might not reach the repository the push writes to, and such a push keeps
-    the remote-tracking refs as its bound. It makes them only for a URL whose transport git serves
-    itself, `https://`, `http://`, `git://`, `file://` or a local path, and so none for a push over
-    ssh (`ssh://`, `git+ssh://`, `ssh+git://` or the scp-like `host:path`), which goes through an
-    `ssh` program, the one `core.sshCommand`, `GIT_SSH_COMMAND` or `GIT_SSH` names or else the
-    first `ssh` on `PATH`, and none for any other `<scheme>://`, which git serves through a
-    `git-remote-<scheme>` found on `PATH`: such a program sees whether it serves a read or the
+    the branch's commits that the destination holds and downloads nothing. The guard makes none of
+    these reads where the reads might not reach the repository the push writes to, and such a push
+    keeps the remote-tracking refs as its bound. It makes them only for a URL whose transport git
+    serves itself, `https://`, `http://`, `git://`, `file://` or a local path, and so none for a
+    push over ssh (`ssh://`, `git+ssh://`, `ssh+git://` or the scp-like `host:path`), which goes
+    through an `ssh` program, the one `core.sshCommand`, `GIT_SSH_COMMAND` or `GIT_SSH` names or
+    else the first `ssh` on `PATH`, and none for any other `<scheme>://`, which git serves through
+    a `git-remote-<scheme>` found on `PATH`: such a program sees whether it serves a read or the
     push, and can send the two to different repositories. Within those URLs, it makes none for a
     push that names its own receive-pack program, its own transport (`remote.<name>.vcs`, a URL
     with `::`) or an exec path that is not git's own; a push with a `GIT_` name or a `remote.` key
