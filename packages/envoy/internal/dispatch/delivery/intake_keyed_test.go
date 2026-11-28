@@ -799,10 +799,12 @@ func TestAnIntakeSubscribesAtTheDeliverSubjectItIsGiven(t *testing.T) {
 // again, as a process that lost and regained the durable does, binds it and handles its messages.
 // The server's own subscription list is read for the rebind, after a round trip on the client's
 // connection, which the server answers only once it has processed every SUB the reconnect sent.
-// A rebind that came and went before that read is caught too: a message for the stopped durable
-// waits on it, published before the reconnect while nothing was bound to it, and the server hands
-// it to the first subscription on the durable's deliver subject and counts that delivery, so the
-// durable must still read it pending and delivered to nobody once the list reads none.
+// A rebind that went before that read is caught too when it lasted until the server pushed to it:
+// a message for the stopped durable waits on it, published before the reconnect while nothing was
+// bound to it, and interest on the durable's deliver subject makes the server push that message to
+// the subscription and count the delivery (nats-server's consumer.updateDeliveryInterest), so the
+// durable must still read it pending and delivered to nobody once the list reads none. A rebind
+// that went before that push handed nothing, and no read of the row sees it.
 func TestAStoppedIntakeStaysStoppedAcrossAReconnectAndSubscribesAgain(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -862,8 +864,10 @@ func TestAStoppedIntakeStaysStoppedAcrossAReconnectAndSubscribesAgain(t *testing
 		t.Fatalf("a round trip on the reconnected connection: %v", err)
 	}
 	testnats.AwaitNoSubscription(t, natsClient.Conn, stoppedDurable.DeliverSubject)
-	// None is listed now; the durable's count says none was there in between: a subscription the
-	// reconnect bound and that went again was handed the message waiting on the durable.
+	// None is listed now. The durable's counts also show a rebind that lasted until the server
+	// pushed to it: interest on the deliver subject makes the consumer push the message waiting on
+	// it (nats-server's consumer.updateDeliveryInterest), so such a subscription was handed that
+	// message. A rebind that went before that push handed nothing, and this read does not see it.
 	if info := deliveryConsumerInfo(t, natsClient); info.PushBound || info.Delivered.Consumer != 0 || info.NumPending != 1 {
 		t.Fatalf("the reconnect bound the stopped intake's subscription to the durable again: push-bound %t, delivered %d, pending %d; want false, 0 and 1, the message published for the stopped durable handed to nobody",
 			info.PushBound, info.Delivered.Consumer, info.NumPending)
