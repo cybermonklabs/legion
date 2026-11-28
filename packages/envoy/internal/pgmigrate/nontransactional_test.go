@@ -6,12 +6,16 @@ import (
 	"strings"
 	"testing"
 	"testing/fstest"
+	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testpg"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestLoadNonTransactionalMigration(t *testing.T) {
+	t.Parallel()
 	for name, sql := range map[string]string{
 		"one index":         "create index concurrently if not exists things_kind on things (kind);",
 		"literal semicolon": "create index concurrently if not exists things_kind on things ((kind || ';')); -- ;\n",
@@ -32,6 +36,7 @@ func TestLoadNonTransactionalMigration(t *testing.T) {
 // ordinary migration. The marker as a comment of its own on any line but the first is refused
 // (TestLoadRefusesTheNonTransactionalMarkerBelowTheFirstLine).
 func TestLoadDoesNotReadAMarkerInsideSQLAsAnExecutionMode(t *testing.T) {
+	t.Parallel()
 	for _, sql := range []string{
 		"-- see `-- pgmigrate:non-transactional` in the README\nselect 1; select 2;",
 		"select $$\n-- pgmigrate:non-transactional\n$$;",
@@ -50,6 +55,7 @@ func TestLoadDoesNotReadAMarkerInsideSQLAsAnExecutionMode(t *testing.T) {
 // control is the same file with the marker first and the replaces line after it, which loads as
 // non-transactional and declares the line.
 func TestLoadRefusesTheNonTransactionalMarkerBelowTheFirstLine(t *testing.T) {
+	t.Parallel()
 	index := "create index concurrently if not exists things_kind on things (kind);\n"
 	replaces := "-- replaces: 0001_index.up.sql sha256:" + strings.Repeat("0", 64) + "\n"
 	for name, sql := range map[string]string{
@@ -76,6 +82,7 @@ func TestLoadRefusesTheNonTransactionalMarkerBelowTheFirstLine(t *testing.T) {
 }
 
 func TestLoadRefusesUnsafeNonTransactionalMigrations(t *testing.T) {
+	t.Parallel()
 	for name, sql := range map[string]string{
 		"two statements":      "create index concurrently if not exists i on things (kind); select 1;",
 		"not idempotent":      "create index concurrently i on things (kind);",
@@ -94,6 +101,7 @@ func TestLoadRefusesUnsafeNonTransactionalMigrations(t *testing.T) {
 }
 
 func TestLoadRefusesUniqueConcurrentIndex(t *testing.T) {
+	t.Parallel()
 	set := fstest.MapFS{
 		"migrations/0001_first.up.sql":  {Data: []byte("select 1")},
 		"migrations/0002_unique.up.sql": {Data: []byte("-- pgmigrate:non-transactional\ncreate unique index concurrently if not exists things_kind on things (kind)")},
@@ -107,6 +115,7 @@ func TestLoadRefusesUniqueConcurrentIndex(t *testing.T) {
 // LoadBuilt keeps every check of Load's that reads no statement: a marker below the first line is
 // refused there too, and a marker on the first line selects execution outside a transaction.
 func TestLoadBuiltKeepsTheMarkerChecks(t *testing.T) {
+	t.Parallel()
 	index := "create index concurrently if not exists things_kind on things (kind);\n"
 	got, err := LoadBuilt(fstest.MapFS{"migrations/0001_index.up.sql": {Data: []byte("-- ordinary header\n-- pgmigrate:non-transactional\n" + index)}}, "migrations")
 	if err == nil || len(got) != 0 || !strings.Contains(err.Error(), "migration 0001_index.up.sql line 2") {
@@ -125,6 +134,7 @@ func TestLoadBuiltKeepsTheMarkerChecks(t *testing.T) {
 // The control is the one statement Load admits, which the same call builds, so the check that
 // the relation is absent can see one that is there.
 func TestExecNonTransactionalRefusesWhatLoadRefuses(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, sql string
 		// relations are the relations the statement would make if it ran.
@@ -196,6 +206,7 @@ func connect(t *testing.T, ctx context.Context, url string) *pgx.Conn {
 // other and role to group, a role that other is a member of. Each role takes the name of the
 // test's own database, which is random, since a role spans the cluster that every test shares.
 func TestExecNonTransactionalBuildsAnIndexAndRestoresTimeout(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	url := testpg.URL(t)
 	config, err := pgx.ParseConfig(url)
@@ -282,6 +293,7 @@ func TestExecNonTransactionalBuildsAnIndexAndRestoresTimeout(t *testing.T) {
 // with role first, or one select with role first) and this row fails: session_user stays the login,
 // but current_user falls back to it.
 func TestExecNonTransactionalRestoresSessionAuthorizationBeforeRole(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	url := testpg.URL(t)
 	config, err := pgx.ParseConfig(url)
@@ -374,7 +386,16 @@ func leaveInvalidIndex(t *testing.T, ctx context.Context, conn *pgx.Conn, name, 
 
 // A build the runner itself started and lost to lock_timeout leaves an INVALID index of the
 // migration's own name on the migration's own table. The next attempt must drop it and build again.
+//
+// The first attempt builds under a Locking of 300 ms, so Postgres cancels the build behind the
+// held write at 300 ms rather than at production's 5 s; the second builds under production's
+// Timeout, since it waits on nothing the test holds. Both run on a fake clock, as the retry's pause
+// does: the test moves the fake past the pause once RetryLockTimeouts has armed it
+// LockTimeoutRetryPause past the fake's moment, so a pause of another length fails the row. The
+// fake is never moved to a lock watch's tick, so no watch dials the test's database: a concurrent
+// build waits for each backend there that holds an older snapshot, and a watch's would be one.
 func TestExecNonTransactionalRebuildsAfterATimedOutBuild(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	url := testpg.URL(t)
 	conn := connect(t, ctx, url)
@@ -392,32 +413,46 @@ func TestExecNonTransactionalRebuildsAfterATimedOutBuild(t *testing.T) {
 		t.Fatal(err)
 	}
 	migration := indexMigration()
-	var attempts int
-	var leftover uint32
-	runErr := RetryLockTimeouts(ctx, migration.Name, func(ctx context.Context) error {
-		attempts++
-		err := ExecNonTransactional(ctx, conn, migration, nil)
-		if attempts == 1 {
-			got := indexState(t, ctx, conn, "things_kind")
-			// The oid is the leftover's, read here and compared after the rebuild.
-			if want := (relation{OID: got.OID, Index: true, Table: "things"}); got != want {
-				t.Fatalf("after attempt 1: things_kind = %+v, want %+v", got, want)
+	fake := clocktest.New(time.Unix(0, 0).UTC())
+	start := fake.Now()
+	// errs holds each attempt's error. The retry's goroutine appends to it, and this one reads it
+	// once the armed pause, or the retry's return, says that attempt is done.
+	var errs []error
+	done := make(chan error, 1)
+	go func() {
+		done <- Locking{Clock: fake}.RetryLockTimeouts(ctx, migration.Name, func(ctx context.Context) error {
+			locking := Locking{Clock: fake}
+			if len(errs) == 0 {
+				locking.Timeout = 300 * time.Millisecond
 			}
-			t.Logf("after attempt 1: things_kind = %+v; error %v", got, err)
-			leftover = got.OID
-			if rollback := tx.Rollback(ctx); rollback != nil {
-				t.Fatal(rollback)
-			}
-		}
-		return err
-	})
+			err := locking.ExecNonTransactional(ctx, conn, migration, nil)
+			errs = append(errs, err)
+			return err
+		})
+	}()
+	awaitRetryPause(t, fake, done, "RetryLockTimeouts' pause after the first attempt", start.Add(LockTimeoutRetryPause))
+	if len(errs) != 1 {
+		t.Fatalf("attempts before the pause = %d, want 1", len(errs))
+	}
+	got := indexState(t, ctx, conn, "things_kind")
+	// The oid is the leftover's, read here and compared after the rebuild.
+	if want := (relation{OID: got.OID, Index: true, Table: "things"}); got != want {
+		t.Fatalf("after attempt 1: things_kind = %+v, want %+v", got, want)
+	}
+	t.Logf("after attempt 1: things_kind = %+v; error %v", got, errs[0])
+	leftover := got.OID
+	if rollback := tx.Rollback(ctx); rollback != nil {
+		t.Fatal(rollback)
+	}
+	fake.Advance(LockTimeoutRetryPause)
+	runErr := testwait.Receive(t, "RetryLockTimeouts to return after the attempt that follows its pause", done)
 	if runErr != nil {
 		t.Fatalf("RetryLockTimeouts = %v, want nil after the leftover is dropped and the index built again", runErr)
 	}
-	if attempts != 2 {
+	if attempts := len(errs); attempts != 2 {
 		t.Fatalf("attempts = %d, want 2", attempts)
 	}
-	got := indexState(t, ctx, conn, "things_kind")
+	got = indexState(t, ctx, conn, "things_kind")
 	if want := (relation{OID: got.OID, Index: true, Valid: true, Table: "things"}); got != want {
 		t.Fatalf("things_kind = %+v, want %+v", got, want)
 	}
@@ -429,6 +464,7 @@ func TestExecNonTransactionalRebuildsAfterATimedOutBuild(t *testing.T) {
 // A build killed outside the runner leaves the same INVALID index of the migration's own name;
 // one ExecNonTransactional drops it and builds again.
 func TestExecNonTransactionalDropsTheLeftoverOfAKilledBuild(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	conn := connect(t, ctx, testpg.URL(t))
 	if _, err := conn.Exec(ctx, "create table things (kind text); insert into things values ('same'), ('same')"); err != nil {
@@ -451,6 +487,7 @@ func TestExecNonTransactionalDropsTheLeftoverOfAKilledBuild(t *testing.T) {
 // that name is a relation it did not build, and it refuses, naming the relation and the way out
 // that relation leaves: another table's index can be dropped concurrently, a table cannot.
 func TestExecNonTransactionalRefusesAnIndexItDidNotBuild(t *testing.T) {
+	t.Parallel()
 	// Every refusal names the relation; the remedy is each case's own, so the subtest brings it.
 	refusal := func(t *testing.T, conn *pgx.Conn, remedy ...string) {
 		t.Helper()
@@ -513,6 +550,7 @@ func TestExecNonTransactionalRefusesAnIndexItDidNotBuild(t *testing.T) {
 // An INVALID index of another name is another migration's or another operator's business: the
 // runner neither drops it nor refuses over it, and its own build goes through.
 func TestExecNonTransactionalLeavesAnIndexOfAnotherNameAlone(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	conn := connect(t, ctx, testpg.URL(t))
 	if _, err := conn.Exec(ctx, "create table things (kind text, other text); insert into things values ('a', 'same'), ('b', 'same')"); err != nil {
@@ -533,8 +571,13 @@ func TestExecNonTransactionalLeavesAnIndexOfAnotherNameAlone(t *testing.T) {
 
 // The DROP of the runner's own leftover takes locks too. One that outlasts lock_timeout must come
 // back as a *LockTimeoutError, which is what RetryLockTimeouts finds with errors.As and retries,
-// and it must be the drop's own: the error carries the wrapping only the drop adds.
+// and it must be the drop's own: the error carries the wrapping only the drop adds. The error names
+// the Timeout of the Locking it ran under, here 300 ms, at which Postgres cancels the drop behind
+// the holder rather than at production's 5 s. The Locking's clock is a fake the row never moves,
+// so the lock watch never dials the test's database, whose backend would be one more that a
+// concurrent drop waits for.
 func TestExecNonTransactionalReportsADropTimeoutAsALockTimeoutError(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	url := testpg.URL(t)
 	conn := connect(t, ctx, url)
@@ -552,12 +595,19 @@ func TestExecNonTransactionalReportsADropTimeoutAsALockTimeoutError(t *testing.T
 	if _, err := tx.Exec(ctx, "lock table things in share update exclusive mode"); err != nil {
 		t.Fatal(err)
 	}
-	err = ExecNonTransactional(ctx, conn, indexMigration(), nil)
+	short := Locking{Timeout: 300 * time.Millisecond, Clock: clocktest.New(time.Unix(0, 0).UTC())}
+	err = short.ExecNonTransactional(ctx, conn, indexMigration(), nil)
 	var timedOut *LockTimeoutError
 	if !errors.As(err, &timedOut) {
 		t.Fatalf("ExecNonTransactional = %v, want a *LockTimeoutError from the DROP of the leftover", err)
 	}
 	if !strings.HasPrefix(err.Error(), "drop the INVALID index") {
 		t.Fatalf("error %q is not the one the DROP of the leftover wraps; it came from elsewhere", err)
+	}
+	if timedOut.Timeout != short.Timeout {
+		t.Errorf("the error's Timeout is %v, want %v, the Locking's the drop ran under", timedOut.Timeout, short.Timeout)
+	}
+	if want := "(300ms unless the migration sets its own)"; !strings.Contains(err.Error(), want) {
+		t.Errorf("error %q does not name the Locking's timeout as %q", err, want)
 	}
 }

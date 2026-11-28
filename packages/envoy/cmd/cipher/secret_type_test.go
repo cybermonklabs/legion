@@ -9,10 +9,11 @@ import (
 	"github.com/sjawhar/envoy/internal/buildversion"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
-	"github.com/sjawhar/envoy/internal/cipher/secrets"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/aws/awstest"
 )
 
 func TestSecretTypeWritesAndDisplaysBothStores(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process (main.onEachStore, main.startSecretBrokerWith, t.Setenv at secret_test.go:293); it signals the test process or changes its signal handling (main.onEachStore, main.useGCPIdentity, main.userinfoOf, (gcloudToken).Token, main.runGcloud, main.runRecorded, main.watchSignalsWhileGcloudRuns, signal.Notify at secret_gcp.go:558); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:385).
 	onEachStore(t, func(t *testing.T, store typeStore, _ *secretBroker) {
 		useStdin(t, policytest.TypeValue(policy.TypeGoogleLogin))
 		if _, stderr, code := runSecret("create", "TYPE_NOT_A_SECRET", "--owner", "me", "--tier", "agent", "--type", "google-login"); code != 0 {
@@ -67,6 +68,7 @@ func TestSecretTypeWritesAndDisplaysBothStores(t *testing.T) {
 }
 
 func TestSecretOldClassifierFlagIsUnknown(t *testing.T) {
+	t.Parallel()
 	for _, form := range []string{"create", "retag", "set", "show", "list", "delete", "restore"} {
 		for _, old := range [][]string{{"--kind", "google-login"}, {"--kind=google-login"}} {
 			args := append([]string{form, "TYPE_NOT_A_SECRET"}, old...)
@@ -90,6 +92,7 @@ func TestSecretOldClassifierFlagIsUnknown(t *testing.T) {
 // and a write that leaves no type goes ahead. Against a broker that answers secret_type_tag, every
 // row is written and exits 0, so the refusal is the setting's and not the row's.
 func TestATypedWriteIsRefusedByABrokerThatDoesNotReadTheTypeTag(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process (main.onEachStore, main.startSecretBrokerWith, t.Setenv at secret_test.go:293); it signals the test process or changes its signal handling (main.onEachStore, main.useGCPIdentity, main.userinfoOf, (gcloudToken).Token, main.runGcloud, main.runRecorded, main.watchSignalsWhileGcloudRuns, signal.Notify at secret_gcp.go:558); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:385).
 	login := policytest.TypeValue(policy.TypeGoogleLogin)
 	rotated := appValue(t, map[string]string{"type": "authorized_user", "client_id": "client", "client_secret": "secret", "refresh_token": "rotated"})
 	tags := func(extra ...string) map[string]string {
@@ -168,10 +171,11 @@ func TestATypedWriteIsRefusedByABrokerThatDoesNotReadTheTypeTag(t *testing.T) {
 // value stands, and the refusal names the type served, the type written and the retag that asks
 // for a reread; the reread naming the type written exits 0.
 func TestACreateOrSetExitsOneWhileTheBrokerServesAnotherType(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process (main.useAWS, t.Setenv at secret_test.go:372); it sets a package variable the package's other tests read (main.useAWS, awsClients set at secret_test.go:375).
 	login := policytest.TypeValue(policy.TypeGoogleLogin)
 	for _, row := range []struct {
 		name, served string
-		held         *secrets.LocalSecret // nil: create
+		held         *awstest.LocalSecret // nil: create
 		args         []string
 		code         int
 		refusal      string // what a refused row's stderr names, beside the retag it asks for
@@ -182,16 +186,16 @@ func TestACreateOrSetExitsOneWhileTheBrokerServesAnotherType(t *testing.T) {
 		{"create: served as written", policy.TypeGoogleLogin, nil, []string{"--type", policy.TypeGoogleLogin}, 0, "", ""},
 		{"create of a stored secret: served as a type", policy.TypeGoogleLogin, nil, nil, 1, "serves LOGIN_KEY as " + policy.TypeGoogleLogin + ", not a stored secret", "--type none"},
 		{"create of a stored secret: served as stored", "", nil, nil, 0, "", ""},
-		{"set: served as stored", "", new(policytest.TypeSecret("LOGIN_KEY", "ada@example.com", policy.TierAgent, policy.TypeGoogleLogin, login)), nil, 1, "serves LOGIN_KEY as a stored secret, not " + policy.TypeGoogleLogin, "--type " + policy.TypeGoogleLogin},
-		{"set: served as written", policy.TypeGoogleLogin, new(policytest.TypeSecret("LOGIN_KEY", "ada@example.com", policy.TierAgent, policy.TypeGoogleLogin, login)), nil, 0, "", ""},
-		{"set of a stored secret: served as a type", policy.TypeGoogleLogin, new(policytest.Secret("LOGIN_KEY", "ada@example.com", policy.TierAgent, "v1")), nil, 1, "serves LOGIN_KEY as " + policy.TypeGoogleLogin + ", not a stored secret", "--type none"},
-		{"set of a stored secret: served as stored", "", new(policytest.Secret("LOGIN_KEY", "ada@example.com", policy.TierAgent, "v1")), nil, 0, "", ""},
+		{"set: served as stored", "", new(awstest.TypeSecret("LOGIN_KEY", "ada@example.com", policy.TierAgent, policy.TypeGoogleLogin, login)), nil, 1, "serves LOGIN_KEY as a stored secret, not " + policy.TypeGoogleLogin, "--type " + policy.TypeGoogleLogin},
+		{"set: served as written", policy.TypeGoogleLogin, new(awstest.TypeSecret("LOGIN_KEY", "ada@example.com", policy.TierAgent, policy.TypeGoogleLogin, login)), nil, 0, "", ""},
+		{"set of a stored secret: served as a type", policy.TypeGoogleLogin, new(awstest.Secret("LOGIN_KEY", "ada@example.com", policy.TierAgent, "v1")), nil, 1, "serves LOGIN_KEY as " + policy.TypeGoogleLogin + ", not a stored secret", "--type none"},
+		{"set of a stored secret: served as stored", "", new(awstest.Secret("LOGIN_KEY", "ada@example.com", policy.TierAgent, "v1")), nil, 0, "", ""},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			local := secrets.NewLocal()
+			local := awstest.NewLocal()
 			args := []string{"set", "LOGIN_KEY"}
 			if row.held != nil {
-				local = secrets.NewLocal(*row.held)
+				local = awstest.NewLocal(*row.held)
 			} else {
 				args = append([]string{"create", "LOGIN_KEY", "--owner", "me", "--tier", "agent"}, row.args...)
 			}

@@ -57,11 +57,7 @@ type settlement struct {
 	ledger *Ledger
 	tx     pgx.Tx
 	owner  artifactOwner
-	latest struct {
-		model.Version
-		markdown         string
-		docUpdateVersion int64
-	}
+	latest latestVersionRow
 	// issueClosed is the document's issue row as this settlement's transaction read it under the
 	// issue's owner lock (lockArtifactOwner): true for a closed issue, false for an open one and
 	// for a document of no issue, so its zero value is open. A closed issue's document settles as
@@ -248,7 +244,22 @@ func (s *Service) settleRoomWithin(parent context.Context, room string, generati
 	if err != nil {
 		return settle.stoppedShort(fmt.Errorf("begin document transaction: %w", err))
 	}
+	// Registered ahead of the rollback, so it runs once the transaction has ended: committed below
+	// or rolled back by the deferred call that follows.
+	if s.afterSettleTransaction != nil {
+		defer s.afterSettleTransaction(room)
+	}
 	defer tx.Rollback(ctx)
+	// Where the test hooks are on, the transaction names itself in pg_stat_activity for as long as
+	// it runs (set_config's is_local: the pooled connection's own name, none, comes back when it
+	// ends), so a test reading the database's sessions can tell a settlement from the other
+	// document writes that wait on the same owner lock with the same statement: the block-index
+	// pass, an edit, a rebuild. Production sends no such statement.
+	if s.hooks != nil {
+		if _, err := tx.Exec(ctx, `select set_config('application_name', $1, true)`, SettlementApplicationName); err != nil {
+			return settle.stoppedShort(fmt.Errorf("name the settlement transaction: %w", err))
+		}
+	}
 	// Settlement decides everything before it writes anything: every write of the stages below
 	// goes through write and queues on this ledger, and the queue runs back to back right before
 	// the commit, so the transaction holds a transaction id only for those statements, not while
@@ -431,6 +442,12 @@ func (st *settlement) abandon(err error) settleOutcome {
 // the update from the room's queue, so no flush of this settlement stores or refuses it, and the
 // settlement ends here on the mark (roomRefusedUpdate). Whichever meets the refusal first takes
 // that mark and starts the room's close; the call here starts nothing when the mark is taken.
+//
+// The same mark is taken when the gate refuses the room's parked bytes (storeParked, on the
+// peer's apply path, not the persistence worker's). Those bytes carry no observed time, so the
+// refusal can come at any time after the close, and they are in no tree. The settlement ends here
+// on that mark too (roomRefusedUpdate): the room closes for its issue all the same, and the
+// document settles from the store as above.
 func (st *settlement) endOnRefusedUpdate() settleOutcome {
 	s := st.service
 	s.discardSuppressedPersistence(st.room, st.slots...)
@@ -440,10 +457,10 @@ func (st *settlement) endOnRefusedUpdate() settleOutcome {
 	return settleOutcome{}
 }
 
-// roomRefusedUpdate is whether the room instance this settlement holds took an update the append
-// gate refused because the document's issue closed (roomInstance.issueCloseStarted): the second
+// roomRefusedUpdate is whether the room instance this settlement holds took a refusal of the
+// append gate because the document's issue closed (roomInstance.issueCloseStarted): the second
 // order of a refused update (endOnRefusedUpdate), in which the room's persistence worker met the
-// refusal first.
+// refusal first, or a refusal of the room's parked bytes (storeParked).
 //
 // The settlement reads it twice: once it holds the document's advisory lock (readLocked, after
 // lockSettlementCursor), and after its last store write, before its commit (commitVersion,
@@ -454,7 +471,9 @@ func (st *settlement) endOnRefusedUpdate() settleOutcome {
 // mark before it drops the update from the room's queue (StoreUpdateContext, finishUpdateClass).
 // So when the settlement stores the room's updates, either that update is still queued, and the
 // gate refuses the settlement's own write (the first order), or it has gone, and its mark was
-// taken before, which the second read finds.
+// taken before, which the second read finds. A refusal of the room's parked bytes can take the
+// mark at any time; those bytes are in no tree, so a version the settlement commits holds none of
+// them, whether or not it found the mark.
 func (st *settlement) roomRefusedUpdate() bool {
 	instance := st.service.instanceOf(st.doc)
 	return instance != nil && instance.issueCloseStarted.Load()
@@ -686,13 +705,14 @@ func (st *settlement) commitRepairs(ctx context.Context) (settleStep, settleOutc
 // An ask event that names thread_logins has its insert read them (settlementEventLogins), after
 // the ask writes queued before it.
 //
-// caused holds, by an event's place in events, a write of the node and tuple store that event is
-// the cause of (graphstore.Uncaused): the version's block index, or the follow of an ask the
-// settlement opened. Its append is queued right after the event's and its stamp, naming the
-// event's id as the id sequence left it (graphstore.LatestEvent), so nothing between the two
-// appends another event. A held write is read when the step runs, in the write phase, so one an
-// earlier step fills then (createAskBlock) is read as that step left it.
-func (st *settlement) appendEvents(ctx context.Context, events []model.Event, caused map[int]*graphstore.Uncaused) error {
+// caused holds, by an event's place in events, the writes of the node and tuple store that event
+// is the cause of (graphstore.Uncaused), in the order they are stated: the version's block index,
+// or the node of an ask the settlement opened and its author's follow. Their appends are queued
+// right after the event's and its stamp, naming the event's id as the id sequence left it
+// (graphstore.LatestEvent), so nothing between the two appends another event. A held write is
+// read when the step runs, in the write phase, so one an earlier step fills then (createAskBlock)
+// is read as that step left it.
+func (st *settlement) appendEvents(ctx context.Context, events []model.Event, caused map[int][]*graphstore.Uncaused) error {
 	if len(events) == 0 {
 		return nil
 	}
@@ -705,7 +725,7 @@ func (st *settlement) appendEvents(ctx context.Context, events []model.Event, ca
 			if sourceKind, sourceID, ok := referenceSource(planned, st.room); ok {
 				refs.QueueStamp(b, sourceKind, sourceID)
 			}
-			if stated := caused[index]; stated != nil {
+			for _, stated := range caused[index] {
 				graphstore.QueueCaused(b, *stated, graphstore.LatestEvent)
 			}
 		}
@@ -785,16 +805,20 @@ func (st *settlement) commitVersion(ctx context.Context) (settleStep, settleOutc
 	// an agent had just written; carryApproval now carries that approval to such a version
 	// instead, an event nothing in the log would explain). Its tree writes - stamping block ids,
 	// restoring an ask block's server-owned attributes - move the stored Proof state and often
-	// render the same markdown,
-	// and a version for one of those would repeat the version before it too (LEGION-229
-	// requirement 2).
+	// render the same markdown, and a version for one of those would repeat the version before it
+	// too (LEGION-229 requirement 2).
 	// contentChanged stays the first half of the test: a version an older renderer wrote is not
-	// this settlement's to canonicalise when nothing has touched the document since.
+	// this settlement's to canonicalise when nothing has touched the document since. The second
+	// half is whether the latest version holds this rendering (latestVersionRow.holds): byte for
+	// byte, or, for a version another renderer version wrote or none stamped, as markdown that
+	// reads as it. So a renderer change leaves no version behind it either where an edit was made
+	// and undone since, which changed the content and changed it back: the version holds the
+	// same tree in the spelling its renderer wrote.
 	contentChanged, err := contentChangedSinceVersion(ctx, tx, room, st.latest.docUpdateVersion)
 	if err != nil {
 		return settleDone, st.abandon(err)
 	}
-	versioning := contentChanged && markdown != st.latest.markdown
+	versioning := contentChanged && !st.latest.holds(markdown)
 	settledVersion := st.latest.Number
 	if versioning {
 		settledVersion++
@@ -822,8 +846,11 @@ func (st *settlement) commitVersion(ctx context.Context) (settleStep, settleOutc
 	// editor, so the reopen still finds the editor of the text the closed issue's versions hold.
 	// So does one on a closed issue that saved nothing (savedNothing): it credits SettlementActor
 	// only because it found nothing to credit, and its commit deletes the pending row alone,
-	// whatever arming ran it after the settlement that kept the editor. The delete and the keep
-	// are queued, as every write of this settlement is, for its write phase.
+	// whatever arming ran it after the settlement that kept the editor. Each of these acts on the
+	// kept editor only with the row it deletes: a settlement that finds the row already gone, a
+	// second one of the same updates the resumption armed while the first was committing, leaves
+	// the kept editor as the first left it (clearSettlementPending). The delete and the keep are
+	// queued, as every write of this settlement is, for its write phase.
 	var kept *model.Actor
 	if st.issueClosed && !st.credit.actor.SameAs(SettlementActor) {
 		kept = &st.credit.actor
@@ -868,18 +895,9 @@ func (st *settlement) commitVersion(ctx context.Context) (settleStep, settleOutc
 				return settleDone, st.abandon(err)
 			}
 		}
-		// A person's version opens or moves on the document's edit notice, under the owner lock
-		// this settlement took first (lockArtifactOwner above): the sweep takes the two in that
-		// order too (sendEditNotice). A closed issue's version opens none, and deletes in that
-		// same order the notice a person's version opened before the close, due or held
-		// (holdEditNotice): neither a reopen inside its quiet time nor the first notice after the
-		// reopen, which would start from that row's from_version (openEditNotice), carries the
-		// edits this version saves.
-		if st.issueClosed {
-			if err := writeExec(ctx, tx, "delete the closed issue's document's edit notice", dropEditNotice, room); err != nil {
-				return settleDone, st.abandon(err)
-			}
-		} else if err := s.recordEditNotice(ctx, tx, room, result.version.Number, st.credit.authors, st.credit.capture.latest); err != nil {
+		// A person's version opens or moves on the document's edit notice, and a closed issue's
+		// deletes it (settledEditNotice).
+		if err := s.settledEditNotice(ctx, tx, room, st.issueClosed, result.version.Number, st.credit.authors, st.credit.capture.latest); err != nil {
 			return settleDone, st.abandon(err)
 		}
 		// A document body cites nodes whose rows carry a backlink count, so the version event
@@ -896,12 +914,12 @@ func (st *settlement) commitVersion(ctx context.Context) (settleStep, settleOutc
 		// What this settlement's block index stated waits for that event: its id is the cause
 		// every node and tuple of the pass carries, and it exists only once the event's insert has
 		// run, so it is stated right after it (appendEvents).
-		if err := st.appendEvents(ctx, []model.Event{versionEvent}, map[int]*graphstore.Uncaused{0: &result.blocks}); err != nil {
+		if err := st.appendEvents(ctx, []model.Event{versionEvent}, map[int][]*graphstore.Uncaused{0: {&result.blocks}}); err != nil {
 			return settleDone, st.abandon(err)
 		}
 	}
-	// The follows of the asks this settlement opened wait for those asks' ask.opened events, each
-	// stated right after its own (followsByEvent).
+	// The nodes and the follows of the asks this settlement opened wait for those asks' ask.opened
+	// events, each stated right after its own (followsByEvent).
 	follows, err := st.reconciliation.followsByEvent(st.reconciliation.events)
 	if err != nil {
 		return settleDone, st.abandon(err)
@@ -960,4 +978,20 @@ func (st *settlement) commitVersion(ctx context.Context) (settleStep, settleOutc
 		s.sweepUnrecordedMarks(room, st.versioned)
 	}
 	return settleDone, settleOutcome{}
+}
+
+// settledEditNotice is what a settlement's version does to the document's edit notice, under the
+// owner lock the settlement took first: the sweep takes the two in that order too
+// (sendEditNotice). A person's version on an open issue opens or moves on the notice
+// (recordEditNotice). A closed issue's version opens none, and deletes in that same order the
+// notice a person's version opened before the close, due or held (holdEditNotice): neither a
+// reopen inside its quiet time nor the first notice after the reopen, which would start from that
+// row's from_version (openEditNotice), carries the edits this version saves. The version a joined
+// transaction writes as the settlement would (SettleVersion) does the same, and a snapshot's,
+// whose closedIssue is false.
+func (s *Service) settledEditNotice(ctx context.Context, tx pgx.Tx, room string, closedIssue bool, version int, authors []model.Actor, latest *model.Actor) error {
+	if closedIssue {
+		return writeExec(ctx, tx, "delete the closed issue's document's edit notice", dropEditNotice, room)
+	}
+	return s.recordEditNotice(ctx, tx, room, version, authors, latest)
 }

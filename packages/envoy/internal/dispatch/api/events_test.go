@@ -84,15 +84,16 @@ func TestEventPayloadsAreServedAsStoredForEveryEventKind(t *testing.T) {
 
 	eventTypes := []string{
 		"issue.created", "issue.updated", "issue.closed", "issue.reopened", "issue.claimed", "issue.released", "issue.deployed",
-		"issue.pull_request_attribution_changed",
+		"issue.pull_request_attribution_changed", "issue.role_holders_changed",
 		"child.added", "child.removed", "child.status",
 		"artifact.created", "artifact.version", "artifact.human_edited", "artifact.approved", "artifact.changes_requested",
 		"ask.opened", "ask.anchor_refreshed", "ask.answered", "ask.resolved", "ask.edited", "ask.handed_back", "ask.asked_of",
 		"ask.follower_added", "ask.follower_removed",
 		"comment.created", "comment.delivery", "comment.answered", "comment.resolved", "comment.reopened",
-		"comment.edited", "comment.anchor_refreshed", "suggestion.accepted", "suggestion.rejected",
+		"comment.edited", "comment.deleted", "comment.anchor_refreshed", "suggestion.accepted", "suggestion.rejected",
 		"subscription.remove_requested", "subscription.removed",
-		"message.created", "message.answered", "message.delivery", "message.accepted", "handoff.recorded",
+		"message.created", "message.answered", "message.edited", "message.deleted", "message.delivery",
+		"message.accepted", "handoff.recorded", "role.undelivered",
 		"block.repaired", "block.invalid", "result.recorded", "result.retracted",
 		"project.created", "project.updated", "settings.repo_project.updated", "settings.architecture_source.updated",
 		"settings.project_default_assignee.updated",
@@ -199,7 +200,7 @@ func TestEventPayloadsAreServedAsStoredForEveryEventKind(t *testing.T) {
 		if read == len(stored)+20 {
 			t.Fatalf("the event feed's replay held %d of %d inserted events after %d frames", len(frames), len(stored), read)
 		}
-		frame := client.event(t, eventFeedWait, "events")
+		frame := client.event(t, "events")
 		var event servedEvent
 		if err := json.Unmarshal(frame.Event, &event); err != nil {
 			t.Fatalf("decode event frame %+v: %v", frame, err)
@@ -296,9 +297,11 @@ func TestIssueEventsSayWhatTheWriteChanged(t *testing.T) {
 	if want := []model.ChangedReference{{Kind: "issue", ID: child.Key}}; !reflect.DeepEqual(retitled.ReferencesChanged, want) {
 		t.Fatalf("a retitle's references_changed = %#v, want the parent whose panel shows the title, %#v", retitled.ReferencesChanged, want)
 	}
+	// The tree holds no priority, so the grandchild resolved none: its own priority of 1 moves the
+	// priority it resolves to with it, and priority_from stays none (dispatch://INFRA-5793, J1).
 	patch(map[string]any{"priority": 1})
-	if reprioritised := newestEventPayload[issueEventFields](t, database, "issue.updated", grandchild.Key); !slices.Equal(reprioritised.Changed, []string{"priority"}) || reprioritised.ReferencesChanged != nil {
-		t.Fatalf("a priority-only PATCH's issue.updated = %#v, want changed [priority] naming no reference", reprioritised)
+	if reprioritised := newestEventPayload[issueEventFields](t, database, "issue.updated", grandchild.Key); !slices.Equal(reprioritised.Changed, []string{"priority", "resolved_priority"}) || reprioritised.ReferencesChanged != nil {
+		t.Errorf("a priority-only PATCH's issue.updated = %#v, want changed [priority resolved_priority] naming no reference", reprioritised)
 	}
 
 	// Alice writes in the thread of one of the issue's open asks, the rows a close or reopen moves

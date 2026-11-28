@@ -34,6 +34,7 @@ var podImageNames = map[runtime.PodImage]string{
 // Sandbox's decode's. The informer's store never answers GetByKey with an error, so a test cannot
 // make that failure; a Sandbox that the daemon cannot decode is the failed read this test can make.
 func TestTheImageReadAnswersThreeWays(t *testing.T) {
+	t.Parallel()
 	images := func(init, own string) func(*corev1.Pod) {
 		return func(p *corev1.Pod) {
 			for i := range p.Spec.InitContainers {

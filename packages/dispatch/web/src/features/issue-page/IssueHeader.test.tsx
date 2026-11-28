@@ -1,19 +1,30 @@
-import { beforeEach, expect, jest, type Mock, setSystemTime, spyOn, test } from "bun:test";
+import {
+  beforeAll,
+  beforeEach,
+  expect,
+  jest,
+  type Mock,
+  setSystemTime,
+  spyOn,
+  test,
+} from "bun:test";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: user-event has no form for the presses and events the title's and the actions group's cases send: a press the browser cancels as it turns into a drag (its pointercancel and dragend, with no mouseup), a right press whose context menu takes its release (its contextmenu, with no pointerup), a tap's order (its pointer up before the mousedown that moves the focus, where user-event moves the focus as its pointer goes down), a blur of the window and its focus as the reader comes back, and a key pressed during an IME composition or, as Safari sends it, just after one.
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { http } from "msw";
 import type { ReactNode } from "react";
-import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
+import { MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 
 import { realClock, tick } from "../../__tests__/fake-clock";
+import { nextFrame } from "../../__tests__/frames";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerRequests } from "../../__tests__/network";
 import {
   artifactRecordHandler,
   decisionsAndReadMarkHandlers,
 } from "../../__tests__/proof-document";
+import { installResizeObserver } from "../../__tests__/scroll-box";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
@@ -25,19 +36,35 @@ import type {
   IssueCoverage,
   IssueDetails,
   Project,
+  StatusChangeAnswer,
   UserIssueState,
 } from "../../api/types";
 import { subsetRanges } from "../../fonts/inter/subset-script";
+import {
+  answerStatusChanges,
+  fixtureAnswer,
+  fixtureRefusal,
+} from "../issue/parent-status/status-change-fixtures";
+import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildDispatchReference, DECISIONS_DOCUMENT_SLUG, parseIssuePath } from "../refs/routes";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap, useKeymapScope } from "../shell/keymap";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { writesOf } from "../writes/write-store";
 import { ACTION_WORDS } from "./approval-chip-box";
+import { LABELS_MEASURE } from "./IssuePropertiesRow";
+import { HEADER_SCROLLS_QUERY } from "./identity-block";
 import { CONTROL_LABELS } from "./page-words";
+import { PULL_REQUEST_STATE_WORDS } from "./page-words-n";
 import { ShellNavigationContext } from "./shell-navigation";
 import { HeaderSlot } from "./slots/header";
 import { titleWrittenElsewhere } from "./title-elsewhere-fixture";
+
+// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
+// random order, so the file loads the engine before its first row, whichever row that is.
+beforeAll(async () => {
+  await warmMarkdownRenderer();
+});
 
 /**
  * The header's cases of `features/issue/IssuePage.test.tsx` at the new page's checkpoint, each
@@ -97,6 +124,8 @@ const issue = {
   resolved_repo: null,
   status: "todo",
   priority: null,
+  priority_from: null,
+  resolved_priority: null,
   rank: "U",
   title: "Review the spec",
   updated_at: "2026-09-09T00:00:00Z",
@@ -126,7 +155,7 @@ const openIssueAsk: Ask = {
   state: "open",
   waiting_on: "human",
   // The person the server resolved the question to: the reader these tests sign in as, so the
-  // header's count of what waits on the reader counts it (`waiting.ts`).
+  // header's count of what waits on the reader counts it (`dashboard/useWaitingItems.ts`).
   waiting_on_person: "alice",
   urgency: "med",
 };
@@ -174,7 +203,10 @@ function stubHeader(
 }
 
 /** The header's other reads, each answered with the API's empty shape: the coverage, whose
- *  statements the count's decisions are read against, the decisions and the document's record. */
+ *  statements the count's decisions are read against, the decisions and the document's record;
+ *  and the issue's open asks, which the count reads as Dashboard does (`useWaitingItems`,
+ *  dispatch://INFRA-5702/spec#b-r-header-count), answered with the open asks of the issue the
+ *  file's stub answers for. */
 function answerHeaderReads(): void {
   answerRequests(
     http.get("/api/v1/issues/:key/coverage", ({ params }) =>
@@ -185,6 +217,9 @@ function answerHeaderReads(): void {
         requirements: [],
         spec_artifact_id: "",
       } satisfies IssueCoverage)
+    ),
+    http.get("/api/v1/issues/:key/asks", () =>
+      Response.json((stubbedIssue.open_asks ?? []).filter((ask) => ask.state === "open"))
     ),
     artifactRecordHandler((id) => (stubbedIssue.artifacts ?? []).find((each) => each.id === id)),
     ...decisionsAndReadMarkHandlers()
@@ -278,6 +313,11 @@ test("the header updates whose turn when a human clarification is latest", async
           },
         ],
       });
+      // The reply's event refreshes the open asks the header's count reads too.
+      queryClient.setQueryData(
+        ["asks", "CORE-1", "open"],
+        queryClient.getQueryData<IssueDetails>(["issue", "CORE-1"])?.open_asks
+      );
     });
     await waitFor(() =>
       expect(screen.getByTestId("issue-whose-turn").textContent).toBe("Waiting on agents (1)")
@@ -309,7 +349,7 @@ test("the header hides whose turn when the server sent open asks without waiting
 // projects for its gated steps, under the key the shell's sidebar reads them by. The header mounts
 // again each time the reader comes back to the issue's page, and under the app's `staleTime` a
 // read is stale 30 s after it answered (`main.tsx`), each observer judging it by its own options:
-// read with the app's defaults, the header mounted again past that would send all five and the
+// read with the app's defaults, the header mounted again past that would send all six and the
 // projects read again, although the feed's events keep them fresh (decision 180).
 test("the header mounted again past 30 s sends none of its count's reads, nor the projects read, again", async () => {
   const decisionsDocument = {
@@ -322,11 +362,13 @@ test("the header mounted again past 30 s sends none of its count's reads, nor th
   };
   const restore = stubHeader({ ...issue, artifacts: [...issue.artifacts, decisionsDocument] });
   // The issue's own read keeps the app's 30 s, so the header mounted again reads it again: that is
-  // what says the mount came past the age the five and the projects read would go stale at.
+  // what says the mount came past the age the six and the projects read would go stale at.
   const getIssue = spyOn(api, "getIssue");
-  // The login, the decisions and the blocks answered here, and the coverage and the comments by
-  // what the file already answers them with; the decisions name the issue's decisions document,
-  // so its blocks are read too.
+  // The count's reads are Dashboard's (`useWaitingItems`, dispatch://INFRA-5702/spec#b-r-header-count):
+  // the login and the decisions answered here, and the coverage, the decisions document's
+  // comments, the open asks and the reader's unread threads by what the file and the suite
+  // already answer them with. The decisions name the issue's decisions document, so its comments
+  // are read, and no blocks are.
   const reads = [
     spyOn(api, "whoAmI").mockResolvedValue({ event_head: "0", kind: "user", login: "alice" }),
     spyOn(api, "getIssueDecisions").mockResolvedValue({
@@ -336,7 +378,8 @@ test("the header mounted again past 30 s sends none of its count's reads, nor th
     }),
     spyOn(api, "getIssueCoverage"),
     spyOn(api, "listComments"),
-    spyOn(api, "getArtifactBlocks").mockResolvedValue([]),
+    spyOn(api, "listIssueAsks"),
+    spyOn(api, "listMyReplies"),
   ];
   // The issue has no parent, so its header reads the projects, answered by `stubHeader`'s list.
   const listProjects = spyOn(api, "listProjects");
@@ -349,7 +392,7 @@ test("the header mounted again past 30 s sends none of its count's reads, nor th
 
   try {
     // The login is the one the shell already holds, and each other read is sent once.
-    await waitFor(() => expect(sent()).toEqual([0, 1, 1, 1, 1]));
+    await waitFor(() => expect(sent()).toEqual([0, 1, 1, 1, 1, 1]));
     await waitFor(() => expect(listProjects).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(queryClient.isFetching()).toBe(0));
     const issueReads = getIssue.mock.calls.length;
@@ -362,7 +405,7 @@ test("the header mounted again past 30 s sends none of its count's reads, nor th
     await waitFor(() => expect(getIssue.mock.calls.length).toBeGreaterThan(issueReads));
     await waitFor(() => expect(queryClient.isFetching()).toBe(0));
     expect(sent(), "the header mounted again sent a read of its count's again").toEqual([
-      0, 1, 1, 1, 1,
+      0, 1, 1, 1, 1, 1,
     ]);
     expect(listProjects.mock.calls.length, "the header mounted again read the projects again").toBe(
       1
@@ -373,6 +416,186 @@ test("the header mounted again past 30 s sends none of its count's reads, nor th
     for (const read of reads) read.mockRestore();
     listProjects.mockRestore();
     getIssue.mockRestore();
+    restore();
+  }
+});
+
+/** The address the page is on, drawn where a case can read it, with the key of its history entry
+ *  (`data-entry`), which a press that pushes an address changes and one that writes none leaves. */
+function Address(): ReactNode {
+  const { key, pathname } = useLocation();
+  return (
+    <output aria-label="address" data-entry={key}>
+      {pathname}
+    </output>
+  );
+}
+
+/** The browser's Back, which leaves the entry the last press pushed. */
+function Back(): ReactNode {
+  const navigate = useNavigate();
+  return (
+    <button onClick={() => navigate(-1)} type="button">
+      back
+    </button>
+  );
+}
+
+/** The issue the count holds an unread thread and a stale approval of, and nothing else: neither is
+ *  a question, a decision or a request. */
+function stubThreadAndStaleApproval(): () => void {
+  const restore = stubHeader({
+    ...issue,
+    artifacts: [
+      {
+        ...issue.artifacts[0],
+        approval: {
+          at: "2026-09-10T00:00:00Z",
+          by: { id: "alice", kind: "user" as const },
+          latest_version: 3,
+          state: "stale",
+          version: 2,
+        },
+      },
+    ],
+  });
+  answerRequests(
+    http.get("/api/v1/me/replies", () =>
+      Response.json({
+        limit: 0,
+        offset: 0,
+        rows: [
+          {
+            issue: { key: "CORE-1", title: issue.title },
+            kind: "comment",
+            project: "CORE",
+            read_through: "2026-09-10T00:00:00Z",
+            ref: "/issues/CORE-1/comments/comment-thread",
+            reply: {
+              author: { id: "session-1", kind: "session" },
+              created_at: "2026-09-11T00:00:00Z",
+              first_line: "A reply the reader has not read.",
+              id: "comment-reply",
+              kind: "reply",
+            },
+            root_author: { id: "alice", kind: "user" },
+            subject: "A thread the reader began.",
+            thread_id: "comment-thread",
+            unread: true,
+            unread_count: 1,
+            version: 1,
+          },
+        ],
+        total: 1,
+      })
+    )
+  );
+  return restore;
+}
+
+/** The header at `path`, with a thread and a stale approval waiting, once its count reads two. */
+async function drawCountOfTwo(path: string) {
+  const restore = stubThreadAndStaleApproval();
+  const queryClient = headerClient();
+  queryClient.setQueryData(["whoami"], { kind: "user", login: "alice" });
+  const view = render(
+    <MemoryRouter initialEntries={[path]}>
+      <QueryClientProvider client={queryClient}>
+        <KeymapProvider>
+          <IssueScope />
+          <Routes>
+            <Route path="/issues/:key/*" element={<HeaderAlone />} />
+          </Routes>
+          <Address />
+          <Back />
+        </KeymapProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    const count = await screen.findByTestId("issue-whose-turn");
+    await waitFor(() => expect(count.textContent).toBe("Waiting on you (2)"));
+    return { count, restore, view };
+  } catch (error) {
+    view.unmount();
+    restore();
+    throw error;
+  }
+}
+
+/** The address the page is on and the entry it is in. */
+function whereTheReaderIs(): { readonly entry: string | undefined; readonly path: string } {
+  const where = screen.getByRole("status", { name: "address" });
+  return { entry: where.dataset.entry, path: where.textContent ?? "" };
+}
+
+// dispatch://INFRA-3940 R5, the plan's ST-3: the count is Dashboard's list's length, so a thread the
+// reader has not read and an approval of theirs a newer version made stale are counted, though
+// neither is a question, a decision or a request, and a press of the count from another view
+// pushes Dashboard's explicit address, as a link does, so the browser's Back returns to the view.
+test("a press of the count from another view pushes Dashboard's address, where only a thread and a stale approval wait", async () => {
+  const user = userEvent.setup();
+  const { count, restore, view } = await drawCountOfTwo("/issues/CORE-1/conversation");
+  try {
+    const before = whereTheReaderIs();
+    expect(before.path).toBe("/issues/CORE-1/conversation");
+    await user.click(count);
+    const after = whereTheReaderIs();
+    expect(after.path).toBe("/issues/CORE-1/dashboard");
+    expect(after.entry, "the press wrote no history entry").not.toBe(before.entry);
+    await user.click(screen.getByRole("button", { name: "back" }));
+    expect(whereTheReaderIs().path, "the press replaced the view's entry").toBe(
+      "/issues/CORE-1/conversation"
+    );
+  } finally {
+    view.unmount();
+    restore();
+  }
+});
+
+test("Enter on the count from another view pushes Dashboard's address as the pointer does", async () => {
+  const user = userEvent.setup();
+  const { count, restore, view } = await drawCountOfTwo("/issues/CORE-1/decisions");
+  try {
+    await act(async () => count.focus());
+    await user.keyboard("{Enter}");
+    expect(whereTheReaderIs().path).toBe("/issues/CORE-1/dashboard");
+    await user.click(screen.getByRole("button", { name: "back" }));
+    expect(whereTheReaderIs().path).toBe("/issues/CORE-1/decisions");
+  } finally {
+    view.unmount();
+    restore();
+  }
+});
+
+// Where the address already draws Dashboard - its own, or the issue's bare one - the press moves
+// the focus and writes no history entry (`waiting-walk.test.tsx` reads the focus).
+for (const path of ["/issues/CORE-1", "/issues/CORE-1/dashboard"]) {
+  test(`a press of the count at ${path} writes no history entry`, async () => {
+    const user = userEvent.setup();
+    const { count, restore, view } = await drawCountOfTwo(path);
+    try {
+      const before = whereTheReaderIs();
+      await user.click(count);
+      expect(whereTheReaderIs()).toEqual(before);
+    } finally {
+      view.unmount();
+      restore();
+    }
+  });
+}
+
+test("the count draws no control where nothing waits", async () => {
+  const restore = stubHeader(issue);
+  const queryClient = headerClient();
+  const view = renderHeader("/issues/CORE-1/conversation", queryClient);
+  try {
+    await screen.findByRole("heading", { level: 1, name: issue.title });
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    expect(screen.queryByTestId("issue-whose-turn")).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Waiting on you/ })).toBeNull();
+  } finally {
+    view.unmount();
     restore();
   }
 });
@@ -431,6 +654,7 @@ test("the header draws a gated root issue's steps where the header's one chip sa
     open_asks: 0,
     key: "CORE",
     name: "Core",
+    proven_sessions: false,
   };
   const listProjects = spyOn(api, "listProjects").mockResolvedValue([gated]);
   const view = renderHeader("/issues/CORE-1/conversation");
@@ -473,6 +697,7 @@ test("the header draws the steps of a root whose parent is in another project", 
     open_asks: 0,
     key: "CORE",
     name: "Core",
+    proven_sessions: false,
   };
   const listProjects = spyOn(api, "listProjects").mockResolvedValue([gated]);
   const view = renderHeader("/issues/CORE-1/conversation");
@@ -512,6 +737,7 @@ test("the header keeps the primary document's chip when no gated step reviews it
     open_asks: 0,
     key: "CORE",
     name: "Core",
+    proven_sessions: false,
   };
   const listProjects = spyOn(api, "listProjects").mockResolvedValue([gated]);
   const view = renderHeader("/issues/CORE-1/conversation");
@@ -917,15 +1143,15 @@ test("the approval chip's keys press its own actions, and only while those take 
     );
 
   try {
-    const heading = await screen.findByRole("heading", { level: 1, name: issue.title });
+    await screen.findByRole("heading", { level: 1, name: issue.title });
     const stateActions = screen.getByTestId("issue-state-actions");
     const approve = await within(stateActions).findByRole("button", { name: "Approve v2" });
     const requestChanges = within(stateActions).getByRole("button", { name: "Request changes" });
     const chip = stateActions.querySelector<HTMLElement>("[data-approval-artifact]");
     if (chip === null) throw new Error("the header draws no approval chip");
 
-    // Off the chip neither key applies, and `a` sends no review.
-    act(() => heading.focus());
+    // Off the chip, on Edit title, neither key applies, and `a` sends no review.
+    act(() => editTitleButton().focus());
     expect(bothApply()).toEqual([false, false]);
     await user.keyboard("a");
     expect(createArtifactReview).not.toHaveBeenCalled();
@@ -1293,96 +1519,227 @@ test("a change request closed by Escape while its write is out leaves the focus 
 // draws no request: the header's two actions go and the dialog stays. The reader then shuts it, by
 // its Cancel, pressed by Enter, or by Escape in its text box. Nothing was sent, so the chip has no
 // hand-over of its own to make, and the header's keeper alone puts the focus anywhere.
-test.each([
-  "Cancel",
-  "Escape",
-])("the Request changes dialog shut by %s after its request was answered elsewhere leaves the focus on the document's chip", async (shutBy) => {
-  const user = userEvent.setup();
-  const restore = stubHeader(awaitingApprovalIssue());
-  const queryClient = headerClient();
-  const view = renderHeader("/issues/CORE-1", queryClient);
+test.each(["Cancel", "Escape"])(
+  "the Request changes dialog shut by %s after its request was answered elsewhere leaves the focus on the document's chip",
+  async (shutBy) => {
+    const user = userEvent.setup();
+    const restore = stubHeader(awaitingApprovalIssue());
+    const queryClient = headerClient();
+    const view = renderHeader("/issues/CORE-1", queryClient);
 
-  try {
-    const { dialog, stateActions } = await openRequestChanges(user);
-    expect(headerReviewActions(stateActions).length).toBe(2);
-    act(() => {
-      queryClient.setQueryData<IssueDetails>(
-        ["issue", "CORE-1"],
-        answeredApprovalIssue("approved")
-      );
-    });
-    await waitFor(() => expect(headerReviewActions(stateActions)).toEqual([]));
-    expect(dialog).toBeInTheDocument();
+    try {
+      const { dialog, stateActions } = await openRequestChanges(user);
+      expect(headerReviewActions(stateActions).length).toBe(2);
+      act(() => {
+        queryClient.setQueryData<IssueDetails>(
+          ["issue", "CORE-1"],
+          answeredApprovalIssue("approved")
+        );
+        // The ask's event refreshes the open asks the header's count and its actions read too.
+        queryClient.setQueryData(["asks", "CORE-1", "open"], []);
+      });
+      await waitFor(() => expect(headerReviewActions(stateActions)).toEqual([]));
+      expect(dialog).toBeInTheDocument();
 
-    if (shutBy === "Cancel") {
-      const cancel = within(dialog).getByRole("button", { name: "Cancel" });
-      act(() => cancel.focus());
-      await user.keyboard("{Enter}");
-    } else {
-      expect(within(dialog).getByRole("textbox", { name: "Reason" })).toHaveFocus();
-      await user.keyboard("{Escape}");
+      if (shutBy === "Cancel") {
+        const cancel = within(dialog).getByRole("button", { name: "Cancel" });
+        act(() => cancel.focus());
+        await user.keyboard("{Enter}");
+      } else {
+        expect(within(dialog).getByRole("textbox", { name: "Reason" })).toHaveFocus();
+        await user.keyboard("{Escape}");
+      }
+
+      await waitFor(() => expect(dialog).not.toBeInTheDocument());
+      await waitFor(() => expect(documentChip(stateActions)).toHaveFocus());
+    } finally {
+      view.unmount();
+      restore();
     }
-
-    await waitFor(() => expect(dialog).not.toBeInTheDocument());
-    await waitFor(() => expect(documentChip(stateActions)).toHaveFocus());
-  } finally {
-    view.unmount();
-    restore();
   }
-});
+);
 
 // The keeper finds the document's chip from where the lost control stood (`chipOfLostAction`):
 // the box `ApprovalChip` draws the chip in holds only the chip, its two actions and the dialogs it
 // opens. The Status select stands on the same line but outside that box, so when the issue's read
 // turns closed and disables it, the focus goes on to "Issue actions", not to the chip, whether the
 // document's request still waits on the reader or not.
-test.each([
-  "waits on the reader",
-  "is answered",
-])("the Status select disabled as the issue turns closed while the document's request %s leaves the focus on Issue actions, not on the chip", async (request) => {
-  const open =
-    request === "is answered" ? answeredApprovalIssue("approved") : awaitingApprovalIssue();
-  const restore = stubHeader(open);
-  const queryClient = headerClient();
-  const view = renderHeader("/issues/CORE-1", queryClient);
+test.each(["waits on the reader", "is answered"])(
+  "the Status select disabled as the issue turns closed while the document's request %s leaves the focus on Issue actions, not on the chip",
+  async (request) => {
+    const open =
+      request === "is answered" ? answeredApprovalIssue("approved") : awaitingApprovalIssue();
+    const restore = stubHeader(open);
+    const queryClient = headerClient();
+    const view = renderHeader("/issues/CORE-1", queryClient);
+
+    try {
+      const stateActions = await screen.findByTestId("issue-state-actions");
+      const status = within(stateActions).getByRole("combobox", { name: "Status" });
+      const chip = documentChip(stateActions);
+      expect(headerReviewActions(stateActions).length).toBe(request === "is answered" ? 0 : 2);
+      act(() => status.focus());
+      act(() => {
+        queryClient.setQueryData<IssueDetails>(["issue", "CORE-1"], {
+          ...open,
+          closed_at: "2026-09-12T10:00:00Z",
+          status: "done",
+        });
+      });
+      await waitFor(() => expect(status).toBeDisabled());
+
+      const issueActions = screen.getByRole("button", { name: "Issue actions" });
+      await waitFor(() => expect(issueActions).toHaveFocus());
+      expect(chip).toBeInTheDocument();
+      expect(chip).not.toHaveFocus();
+    } finally {
+      view.unmount();
+      restore();
+    }
+  }
+);
+
+/** Edit title, the button laid over the title's heading that opens its editor, as the header
+ *  draws it while the issue is open and its title is not being edited. */
+function editTitleButton(): HTMLElement {
+  return screen.getByRole("button", { name: CONTROL_LABELS.edit_title });
+}
+
+/** Opens the title's editor by a click on Edit title, laid over the heading, which reads `title`,
+ *  as a reader does, and answers the heading and the editor, which holds the focus. */
+async function openTitleEditor(
+  user: UserEvent,
+  title = issue.title
+): Promise<{ editor: HTMLElement; heading: HTMLElement }> {
+  const heading = await screen.findByRole("heading", { level: 1, name: title });
+  await user.click(editTitleButton());
+  const editor = await screen.findByRole("textbox", { name: "Issue title" });
+  await waitFor(() => expect(editor).toHaveFocus());
+  return { editor, heading };
+}
+
+// The heading holds the title and is no control: it takes no Tab stop. Edit title, the button laid
+// over the heading's box, is the control: Tab reaches it, it is named for what it does with the
+// title as its description, it draws no words of its own, and it opens the editor on its own
+// activation - a click, Enter or Space - and never as it takes the focus. A heading that took a
+// Tab stop and opened the editor itself was a control with no role and no name (WCAG 2.2, 4.1.2).
+test("the title's heading takes no Tab stop, and Tab reaches Edit title, a button described by the title whose activation opens the editor", async () => {
+  const user = userEvent.setup();
+  const restore = stubHeader(issue);
+  const view = renderHeader();
 
   try {
-    const stateActions = await screen.findByTestId("issue-state-actions");
-    const status = within(stateActions).getByRole("combobox", { name: "Status" });
-    const chip = documentChip(stateActions);
-    expect(headerReviewActions(stateActions).length).toBe(request === "is answered" ? 0 : 2);
-    act(() => status.focus());
-    act(() => {
-      queryClient.setQueryData<IssueDetails>(["issue", "CORE-1"], {
-        ...open,
-        closed_at: "2026-09-12T10:00:00Z",
-        status: "done",
-      });
+    const heading = await screen.findByRole("heading", { level: 1, name: issue.title });
+    expect(heading).not.toHaveAttribute("tabindex");
+    const status = within(screen.getByTestId("issue-state-actions")).getByRole("combobox", {
+      name: "Status",
     });
-    await waitFor(() => expect(status).toBeDisabled());
+    // Every Tab stop from the page's start to the Status, which the header draws after the title.
+    const stops: Element[] = [];
+    for (let press = 0; press < 30 && document.activeElement !== status; press += 1) {
+      await user.tab();
+      if (document.activeElement !== null) stops.push(document.activeElement);
+    }
+    expect(status).toHaveFocus();
+    expect(stops).not.toContain(heading);
+    const edit = editTitleButton();
+    expect(stops).toContain(edit);
+    expect(edit).toHaveAccessibleName(CONTROL_LABELS.edit_title);
+    expect(edit).toHaveAccessibleDescription(issue.title);
+    expect(edit).toHaveAttribute("type", "button");
+    expect(edit.textContent).toBe("");
+    expect(heading).toHaveAccessibleName(issue.title);
 
-    const issueActions = screen.getByRole("button", { name: "Issue actions" });
-    await waitFor(() => expect(issueActions).toHaveFocus());
-    expect(chip).toBeInTheDocument();
-    expect(chip).not.toHaveFocus();
+    const activations: Record<string, () => Promise<void>> = {
+      click: () => user.click(editTitleButton()),
+      Enter: () => user.keyboard("{Enter}"),
+      Space: () => user.keyboard(" "),
+    };
+    for (const [by, activate] of Object.entries(activations)) {
+      act(() => editTitleButton().focus());
+      expect(editTitleButton(), by).toHaveFocus();
+      expect(
+        screen.queryByRole("textbox", { name: "Issue title" }),
+        `the focus on Edit title before its ${by} opened the editor`
+      ).not.toBeInTheDocument();
+      await activate();
+      const editor = await screen.findByRole("textbox", { name: "Issue title" });
+      await waitFor(() => expect(editor, by).toHaveFocus());
+      expect(editor, by).toHaveValue(issue.title);
+      await user.keyboard("{Escape}");
+      await waitFor(() => expect(editTitleButton(), by).toHaveFocus());
+    }
   } finally {
     view.unmount();
     restore();
   }
 });
 
-/** Opens the title's editor by a click on the heading, which reads `title`, as a reader does, and
- *  answers the heading and the editor, which holds the focus. */
-async function openTitleEditor(
-  user: UserEvent,
-  title = issue.title
-): Promise<{ editor: HTMLElement; heading: HTMLElement }> {
-  const heading = await screen.findByRole("heading", { level: 1, name: title });
-  await user.click(heading);
-  const editor = await screen.findByRole("textbox", { name: "Issue title" });
-  await waitFor(() => expect(editor).toHaveFocus());
-  return { editor, heading };
-}
+// Escape and Enter end the title's edit from the keyboard and give the focus back to Edit title,
+// the button the reader opened the editor from, so the keyboard reader is where they were: the
+// heading takes none. The header's `e` clicks Edit title, from the page's body and from the button
+// once the focus is back on it. Escape keeps the issue's title, and Enter sends what was typed.
+test("Escape and Enter each end the title's edit with the focus back on Edit title, from which e opens it again", async () => {
+  const user = userEvent.setup();
+  const restore = stubHeader(issue);
+  const patchIssue = answerIssuePatches().mockResolvedValue({ ...issue, title: "Review the plan" });
+  const view = renderHeader();
+  const editor = () => screen.getByRole("textbox", { name: "Issue title" });
+
+  try {
+    const heading = await screen.findByRole("heading", { level: 1, name: issue.title });
+    expect(document.activeElement).toBe(document.body);
+    await user.keyboard("e");
+    await waitFor(() => expect(editor()).toHaveFocus());
+    expect(editor()).toHaveValue(issue.title);
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(editTitleButton()).toHaveFocus());
+    expect(screen.queryByRole("textbox", { name: "Issue title" })).not.toBeInTheDocument();
+    expect(heading).toHaveTextContent(issue.title);
+    expect(patchIssue).not.toHaveBeenCalled();
+
+    await user.keyboard("e");
+    await waitFor(() => expect(editor()).toHaveFocus());
+    expect(editor()).toHaveValue(issue.title);
+    await user.clear(editor());
+    await user.keyboard("Review the plan");
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(editTitleButton()).toHaveFocus());
+    expect(screen.queryByRole("textbox", { name: "Issue title" })).not.toBeInTheDocument();
+    await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(1));
+    expect(patchIssue).toHaveBeenCalledWith("CORE-1", { title: "Review the plan" }, keyedAttempt);
+  } finally {
+    view.unmount();
+    patchIssue.mockRestore();
+    restore();
+  }
+});
+
+// A closed issue's title edits nothing: it is the heading alone, with no Edit title, no Tab stop
+// and nothing a press on it opens, and the header's `e` is not offered.
+test("a closed issue's title is its heading alone, with no Edit title", async () => {
+  const user = userEvent.setup();
+  const restore = stubHeader({ ...issue, closed_at: "2026-09-12T10:00:00Z", status: "done" });
+  const view = renderHeader();
+
+  try {
+    const heading = await screen.findByRole("heading", { level: 1, name: issue.title });
+    expect(heading).not.toHaveAttribute("tabindex");
+    expect(
+      screen.queryByRole("button", { name: CONTROL_LABELS.edit_title })
+    ).not.toBeInTheDocument();
+    await user.click(heading);
+    expect(screen.queryByRole("textbox", { name: "Issue title" })).not.toBeInTheDocument();
+    expect(
+      appKeymap.describe().find((key) => key.scope === "issue" && key.id === "title")?.enabled
+    ).toBe(false);
+    await user.keyboard("e");
+    expect(screen.queryByRole("textbox", { name: "Issue title" })).not.toBeInTheDocument();
+  } finally {
+    view.unmount();
+    restore();
+  }
+});
 
 // A press of the primary button that the browser turns into a drag, as when the reader drags the
 // words they selected in the editor, sends no mouseup: Chromium sends dragstart, pointercancel and
@@ -1407,7 +1764,7 @@ test("a press a drag takes leaves the title clamped once Enter ends the edit", a
     fireEvent.dragEnd(editor);
     expect(editor).toHaveFocus();
     await user.keyboard("{Enter}");
-    await waitFor(() => expect(heading).toHaveFocus());
+    await waitFor(() => expect(editTitleButton()).toHaveFocus());
     expect(heading.className).toContain("line-clamp-2");
   } finally {
     view.unmount();
@@ -1472,7 +1829,7 @@ test("a right press whose context menu takes its release leaves the title clampe
     fireEvent.contextMenu(document.body, { button: 2 });
     expect(editor).toHaveFocus();
     await user.keyboard("{Enter}");
-    await waitFor(() => expect(heading).toHaveFocus());
+    await waitFor(() => expect(editTitleButton()).toHaveFocus());
     expect(heading.className).toContain("line-clamp-2");
   } finally {
     view.unmount();
@@ -1836,7 +2193,7 @@ test("a draft a switch queued behind a title's write that Dispatch then refuses 
     await user.keyboard("{Enter}");
     await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(1));
     expect(patchIssue).toHaveBeenCalledWith("CORE-1", { title: "Review the plan" }, keyedAttempt);
-    await waitFor(() => expect(heading).toHaveFocus());
+    await waitFor(() => expect(editTitleButton()).toHaveFocus());
 
     const { editor } = await openTitleEditor(user, "Review the plan");
     await user.clear(editor);
@@ -1885,10 +2242,10 @@ test("a draft a switch queued that went as the write ahead of it landed, and tha
   const view = renderHeader("/issues/CORE-1", queryClient);
 
   try {
-    const { heading } = await editTitle(user, "Review the plan");
+    await editTitle(user, "Review the plan");
     await user.keyboard("{Enter}");
     await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(1));
-    await waitFor(() => expect(heading).toHaveFocus());
+    await waitFor(() => expect(editTitleButton()).toHaveFocus());
 
     const { editor } = await openTitleEditor(user, "Review the plan");
     await user.clear(editor);
@@ -1939,11 +2296,11 @@ test("a draft a switch queued behind a title's write that Dispatch then refuses 
   const view = renderHeader("/issues/CORE-1", queryClient);
 
   try {
-    const { heading } = await editTitle(user, "Review the plan");
+    await editTitle(user, "Review the plan");
     await user.keyboard("{Enter}");
     await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(1));
     expect(patchIssue).toHaveBeenCalledWith("CORE-1", { title: "Review the plan" }, keyedAttempt);
-    await waitFor(() => expect(heading).toHaveFocus());
+    await waitFor(() => expect(editTitleButton()).toHaveFocus());
 
     const { editor } = await openTitleEditor(user, "Review the plan");
     await user.clear(editor);
@@ -2044,7 +2401,7 @@ test("an Escape after the reader typed more while a switch's write of the title 
     await user.keyboard(" today");
     expect(editor).toHaveValue("Review the plan today");
     await user.keyboard("{Escape}");
-    await waitFor(() => expect(heading).toHaveFocus());
+    await waitFor(() => expect(editTitleButton()).toHaveFocus());
     expect(heading).toHaveTextContent(/^Review the plan$/);
 
     await act(async () => {
@@ -2088,7 +2445,7 @@ test("an Escape after a switch's write landed, another write changed the title a
     await user.keyboard(" today");
     expect(editor).toHaveValue("Plan the review today");
     await user.keyboard("{Escape}");
-    await waitFor(() => expect(heading).toHaveFocus());
+    await waitFor(() => expect(editTitleButton()).toHaveFocus());
     expect(heading).toHaveTextContent(/^Plan the review$/);
 
     await openTitleEditor(user, "Plan the review");
@@ -2110,30 +2467,33 @@ test.each([
   ["the title as it stands", issue.title],
   ["the title with a space after it", `${issue.title} `],
   ["an empty draft", ""],
-])("a switch to another window with %s sends no write and keeps the title's editor open", async (_draftName, draft) => {
-  const user = userEvent.setup();
-  const restore = stubHeader(issue);
-  const patchIssue = answerIssuePatches().mockResolvedValue(issue);
-  const view = renderHeader();
+])(
+  "a switch to another window with %s sends no write and keeps the title's editor open",
+  async (_draftName, draft) => {
+    const user = userEvent.setup();
+    const restore = stubHeader(issue);
+    const patchIssue = answerIssuePatches().mockResolvedValue(issue);
+    const view = renderHeader();
 
-  try {
-    const { editor } = await editTitle(user, draft);
-    blurWindow(editor);
-    expect(editor).toBeInTheDocument();
-    expect(editor).toHaveValue(draft);
-    expect(editor).toHaveFocus();
+    try {
+      const { editor } = await editTitle(user, draft);
+      blurWindow(editor);
+      expect(editor).toBeInTheDocument();
+      expect(editor).toHaveValue(draft);
+      expect(editor).toHaveFocus();
 
-    returnToWindow();
-    await waitFor(() => expect(editor).toHaveFocus());
-    expect(editor).toHaveValue(draft);
-    expect(screen.queryByText("Title is required.")).not.toBeInTheDocument();
-    expect(patchIssue).not.toHaveBeenCalled();
-  } finally {
-    view.unmount();
-    patchIssue.mockRestore();
-    restore();
+      returnToWindow();
+      await waitFor(() => expect(editor).toHaveFocus());
+      expect(editor).toHaveValue(draft);
+      expect(screen.queryByText("Title is required.")).not.toBeInTheDocument();
+      expect(patchIssue).not.toHaveBeenCalled();
+    } finally {
+      view.unmount();
+      patchIssue.mockRestore();
+      restore();
+    }
   }
-});
+);
 
 // The reader saves a new title, and while its write is out opens the edit again and types the
 // issue's title back, to undo the change. The draft then equals the title the issue still has, so
@@ -2151,14 +2511,14 @@ test("a title typed back to the issue's title while a write of another is out st
   const view = renderHeader("/issues/CORE-1", queryClient);
 
   try {
-    const { heading } = await editTitle(user, "Review the plan");
+    await editTitle(user, "Review the plan");
     await user.keyboard("{Enter}");
     await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(1));
     expect(patchIssue).toHaveBeenCalledWith("CORE-1", { title: "Review the plan" }, keyedAttempt);
-    await waitFor(() => expect(heading).toHaveFocus());
+    await waitFor(() => expect(editTitleButton()).toHaveFocus());
 
     // The write is out. The reader opens the edit again and types the issue's title back.
-    await user.click(heading);
+    await user.click(editTitleButton());
     const reopened = await screen.findByRole("textbox", { name: "Issue title" });
     await waitFor(() => expect(reopened).toHaveFocus());
     await user.clear(reopened);
@@ -2200,11 +2560,11 @@ test("a space typed after a saved title while its write is out stays in the open
   const view = renderHeader("/issues/CORE-1", queryClient);
 
   try {
-    const { heading } = await editTitle(user, "a");
+    await editTitle(user, "a");
     await user.keyboard("{Enter}");
     await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(1));
     expect(patchIssue).toHaveBeenCalledWith("CORE-1", { title: "a" }, keyedAttempt);
-    await waitFor(() => expect(heading).toHaveFocus());
+    await waitFor(() => expect(editTitleButton()).toHaveFocus());
 
     // The write is out. The reader opens the edit again and types a space after the title.
     const { editor } = await openTitleEditor(user, "a");
@@ -2249,7 +2609,7 @@ test("a title typed back to the issue's title and ended while a write of another
     await user.keyboard("{Enter}");
     await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(1));
     expect(patchIssue).toHaveBeenCalledWith("CORE-1", { title: "Review the plan" }, keyedAttempt);
-    await waitFor(() => expect(heading).toHaveFocus());
+    await waitFor(() => expect(editTitleButton()).toHaveFocus());
 
     // The write is out. The reader opens the edit again, types the issue's title back and ends
     // the edit.
@@ -2257,7 +2617,7 @@ test("a title typed back to the issue's title and ended while a write of another
     await user.clear(reopened);
     await user.keyboard(issue.title);
     await user.keyboard("{Enter}");
-    await waitFor(() => expect(heading).toHaveFocus());
+    await waitFor(() => expect(editTitleButton()).toHaveFocus());
     // One write of the issue's fields at a time: the title typed back waits for the first.
     expect(patchIssue).toHaveBeenCalledTimes(1);
 
@@ -2295,13 +2655,13 @@ test("an edit ended with nothing typed while a title's write is out leaves the h
     await user.keyboard("{Enter}");
     await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(1));
     expect(patchIssue).toHaveBeenCalledWith("CORE-1", { title: "Review the plan" }, keyedAttempt);
-    await waitFor(() => expect(heading).toHaveFocus());
+    await waitFor(() => expect(editTitleButton()).toHaveFocus());
 
     // The write is out. The reader opens the edit again and ends it with nothing typed.
     const { editor: reopened } = await openTitleEditor(user, "Review the plan");
     expect(reopened).toHaveValue("Review the plan");
     await user.keyboard("{Enter}");
-    await waitFor(() => expect(heading).toHaveFocus());
+    await waitFor(() => expect(editTitleButton()).toHaveFocus());
     expect(heading).toHaveTextContent(/^Review the plan$/);
     expect(patchIssue).toHaveBeenCalledTimes(1);
 
@@ -2350,10 +2710,10 @@ test("a title an edit ended with nothing typed while its write was out stays the
     const { heading } = await editTitle(user, "Review the plan");
     await user.keyboard("{Enter}");
     await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(1));
-    await waitFor(() => expect(heading).toHaveFocus());
+    await waitFor(() => expect(editTitleButton()).toHaveFocus());
     await openTitleEditor(user, "Review the plan");
     await user.keyboard("{Enter}");
-    await waitFor(() => expect(heading).toHaveFocus());
+    await waitFor(() => expect(editTitleButton()).toHaveFocus());
 
     await act(async () => {
       landing.reject(new ApiError(400, { code: "INVALID_ISSUE", error: "the write was refused" }));
@@ -2448,7 +2808,7 @@ test("a status pick that lands while a title saved after it waits behind it leav
     );
     const { heading } = await editTitle(user, "Review the plan");
     await user.keyboard("{Enter}");
-    await waitFor(() => expect(heading).toHaveFocus());
+    await waitFor(() => expect(editTitleButton()).toHaveFocus());
     // The title's write waits behind the pick in the issue's line.
     expect(patchIssue).toHaveBeenCalledTimes(1);
 
@@ -2580,50 +2940,56 @@ test("a focus moved while the window is away ends the title's edit as the reader
 test.each([
   ["while the window is away", false],
   ["after the reader came back and typed more", true],
-] as const)("an issue closed %s ends the title's edit and keeps only the draft the switch sent", async (_when, typedMore) => {
-  const user = userEvent.setup();
-  const restore = stubHeader(issue);
-  const patchIssue = answerIssuePatches().mockResolvedValue({ ...issue, title: "Review the plan" });
-  const queryClient = headerClient();
-  const view = renderHeader("/issues/CORE-1", queryClient);
-  // The issue as Dispatch has it once the switch's write went and the issue was closed elsewhere.
-  const closeIssue = () =>
-    act(() => {
-      queryClient.setQueryData<IssueDetails>(["issue", "CORE-1"], {
-        ...issue,
-        closed_at: "2026-09-12T10:00:00Z",
-        status: "done",
-        title: "Review the plan",
-      });
+] as const)(
+  "an issue closed %s ends the title's edit and keeps only the draft the switch sent",
+  async (_when, typedMore) => {
+    const user = userEvent.setup();
+    const restore = stubHeader(issue);
+    const patchIssue = answerIssuePatches().mockResolvedValue({
+      ...issue,
+      title: "Review the plan",
     });
+    const queryClient = headerClient();
+    const view = renderHeader("/issues/CORE-1", queryClient);
+    // The issue as Dispatch has it once the switch's write went and the issue was closed elsewhere.
+    const closeIssue = () =>
+      act(() => {
+        queryClient.setQueryData<IssueDetails>(["issue", "CORE-1"], {
+          ...issue,
+          closed_at: "2026-09-12T10:00:00Z",
+          status: "done",
+          title: "Review the plan",
+        });
+      });
 
-  try {
-    const { editor, heading } = await editTitle(user, "Review the plan");
-    const comeBack = leaveWindow(editor);
     try {
-      await titleLanded(queryClient, "Review the plan");
-      if (!typedMore) closeIssue();
+      const { editor, heading } = await editTitle(user, "Review the plan");
+      const comeBack = leaveWindow(editor);
+      try {
+        await titleLanded(queryClient, "Review the plan");
+        if (!typedMore) closeIssue();
+      } finally {
+        comeBack();
+      }
+      if (typedMore) {
+        returnToWindow();
+        await user.keyboard(" today");
+        expect(editor).toHaveValue("Review the plan today");
+        closeIssue();
+      }
+      await waitFor(() =>
+        expect(screen.queryByRole("textbox", { name: "Issue title" })).not.toBeInTheDocument()
+      );
+      expect(heading).toHaveTextContent(/^Review the plan$/);
+      expect(patchIssue).toHaveBeenCalledTimes(1);
+      expect(patchIssue).toHaveBeenCalledWith("CORE-1", { title: "Review the plan" }, keyedAttempt);
     } finally {
-      comeBack();
+      view.unmount();
+      patchIssue.mockRestore();
+      restore();
     }
-    if (typedMore) {
-      returnToWindow();
-      await user.keyboard(" today");
-      expect(editor).toHaveValue("Review the plan today");
-      closeIssue();
-    }
-    await waitFor(() =>
-      expect(screen.queryByRole("textbox", { name: "Issue title" })).not.toBeInTheDocument()
-    );
-    expect(heading).toHaveTextContent(/^Review the plan$/);
-    expect(patchIssue).toHaveBeenCalledTimes(1);
-    expect(patchIssue).toHaveBeenCalledWith("CORE-1", { title: "Review the plan" }, keyedAttempt);
-  } finally {
-    view.unmount();
-    patchIssue.mockRestore();
-    restore();
   }
-});
+);
 
 // The issue can be closed elsewhere while a switch's write of the title is out, and Dispatch then
 // refuses that title. The close ends the edit, and while the write is out the heading reads its
@@ -2675,49 +3041,59 @@ test("a title a switch sent that Dispatch refuses because the issue was closed m
 // method's keys: the editor stays open with the reader's draft and sends nothing, where an Enter
 // would write the title mid-word. Chromium and Firefox mark such a key `isComposing`; Safari sends
 // it after the composition's end, unmarked, with keyCode 229. A plain key after it still ends the
-// edit and gives the focus back to the heading: Escape restores the title and sends nothing, and
+// edit and gives the focus back to Edit title: Escape restores the title and sends nothing, and
 // Enter writes the title, once.
 test.each([
   ["Escape", "isComposing"],
   ["Enter", "isComposing"],
   ["Escape", "keyCode 229"],
   ["Enter", "keyCode 229"],
-] as const)("an %s that ends an IME composition, marked by %s, leaves the title's editor open with its draft and sends no write", async (key, mark) => {
-  const user = userEvent.setup();
-  const restore = stubHeader(issue);
-  const patchIssue = answerIssuePatches().mockResolvedValue({ ...issue, title: "Review the plan" });
-  const view = renderHeader();
+] as const)(
+  "an %s that ends an IME composition, marked by %s, leaves the title's editor open with its draft and sends no write",
+  async (key, mark) => {
+    const user = userEvent.setup();
+    const restore = stubHeader(issue);
+    const patchIssue = answerIssuePatches().mockResolvedValue({
+      ...issue,
+      title: "Review the plan",
+    });
+    const view = renderHeader();
 
-  try {
-    const { editor, heading } = await editTitle(user, "Review the plan");
-    // user-event has no form for this: it cannot mark a key as an IME composition.
-    fireEvent.keyDown(
-      editor,
-      mark === "isComposing"
-        ? { isComposing: true, key }
-        : { isComposing: false, key, keyCode: 229 }
-    );
-    expect(editor).toBeInTheDocument();
-    expect(editor).toHaveValue("Review the plan");
-    expect(editor).toHaveFocus();
-    expect(patchIssue).not.toHaveBeenCalled();
-
-    await user.keyboard(`{${key}}`);
-    await waitFor(() => expect(heading).toHaveFocus());
-    expect(screen.queryByRole("textbox", { name: "Issue title" })).not.toBeInTheDocument();
-    if (key === "Escape") {
-      expect(heading).toHaveTextContent(issue.title);
+    try {
+      const { editor, heading } = await editTitle(user, "Review the plan");
+      // user-event has no form for this: it cannot mark a key as an IME composition.
+      fireEvent.keyDown(
+        editor,
+        mark === "isComposing"
+          ? { isComposing: true, key }
+          : { isComposing: false, key, keyCode: 229 }
+      );
+      expect(editor).toBeInTheDocument();
+      expect(editor).toHaveValue("Review the plan");
+      expect(editor).toHaveFocus();
       expect(patchIssue).not.toHaveBeenCalled();
-    } else {
-      await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(1));
-      expect(patchIssue).toHaveBeenCalledWith("CORE-1", { title: "Review the plan" }, keyedAttempt);
+
+      await user.keyboard(`{${key}}`);
+      await waitFor(() => expect(editTitleButton()).toHaveFocus());
+      expect(screen.queryByRole("textbox", { name: "Issue title" })).not.toBeInTheDocument();
+      if (key === "Escape") {
+        expect(heading).toHaveTextContent(issue.title);
+        expect(patchIssue).not.toHaveBeenCalled();
+      } else {
+        await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(1));
+        expect(patchIssue).toHaveBeenCalledWith(
+          "CORE-1",
+          { title: "Review the plan" },
+          keyedAttempt
+        );
+      }
+    } finally {
+      view.unmount();
+      patchIssue.mockRestore();
+      restore();
     }
-  } finally {
-    view.unmount();
-    patchIssue.mockRestore();
-    restore();
   }
-});
+);
 
 // The open actions group hangs over the header's first rows, and at 390 px it covers the title
 // and the properties line whole. A reader who Tabs on past its last action puts the focus on a
@@ -2831,5 +3207,1268 @@ test("the actions group closes once a focus moved by code goes to a control outs
   } finally {
     view.unmount();
     restore();
+  }
+});
+
+// The rule's question on the new page's header (INFRA-4731): the header draws what the dry run of a
+// status write answers, so a write the rule would refuse never leaves the status pending with
+// nothing on the screen and every later pick refused as one too many.
+
+/** The issue under a parent, so the rule judges each write of its status. */
+const issueUnderAParent: IssueDetails = { ...issue, parent: "CORE-9" };
+
+test("a status pick the rule would refuse asks the question, and Keep as it is puts the status back for the next pick", async () => {
+  const user = userEvent.setup();
+  const restore = stubHeader(issueUnderAParent);
+  const statusChanges = answerStatusChanges().mockImplementation(async (_key, input) => {
+    // Each choice's own dry run is held: the question is about to be closed unanswered.
+    if (input.include_children === true || input.unlink_children === true) {
+      return new Promise<StatusChangeAnswer>(() => {});
+    }
+    if (input.status === "in_progress") throw fixtureRefusal("conflict");
+    return fixtureAnswer("dry-run");
+  });
+  const patchIssue = answerIssuePatches().mockResolvedValue({
+    ...issueUnderAParent,
+    status: "backlog",
+  });
+  const view = renderHeader();
+
+  try {
+    const status = await screen.findByRole("combobox", { name: "Status" });
+    await user.selectOptions(status, "in_progress");
+    const question = await screen.findByRole("dialog", { name: "Move CORE-1 to In progress?" });
+    expect(status).toHaveValue("in_progress");
+    expect(patchIssue).not.toHaveBeenCalled();
+
+    await user.click(within(question).getByRole("button", { name: "Keep as it is" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(status).toHaveValue("todo");
+    expect(patchIssue).not.toHaveBeenCalled();
+
+    // The next pick is taken: its dry run asks nothing, and its PATCH goes.
+    await user.selectOptions(status, "backlog");
+    await waitFor(() =>
+      expect(patchIssue).toHaveBeenCalledWith("CORE-1", { status: "backlog" }, keyedAttempt)
+    );
+    expect(statusChanges).toHaveBeenCalledWith(
+      "CORE-1",
+      { dry_run: true, status: "backlog" },
+      expect.anything()
+    );
+  } finally {
+    view.unmount();
+    patchIssue.mockRestore();
+    restore();
+  }
+});
+
+test("a status pick whose dry run is refused for another reason says why, and the status goes back", async () => {
+  const user = userEvent.setup();
+  const restore = stubHeader(issueUnderAParent);
+  const refusal = fixtureRefusal("stale");
+  answerStatusChanges().mockRejectedValue(refusal);
+  const patchIssue = answerIssuePatches();
+  const view = renderHeader();
+
+  try {
+    const status = await screen.findByRole("combobox", { name: "Status" });
+    await user.selectOptions(status, "in_progress");
+    expect(
+      await screen.findByText(`Couldn't change the status of CORE-1 — ${refusal.message}`)
+    ).toHaveAttribute("role", "alert");
+    expect(status).toHaveValue("todo");
+    expect(patchIssue).not.toHaveBeenCalled();
+  } finally {
+    view.unmount();
+    patchIssue.mockRestore();
+    restore();
+  }
+});
+
+// The page takes a pick while an earlier one is out (its select is never disabled), and writes
+// each in the order they came. A pick of an issue under a parent sends the rule's dry run first:
+// a second pick made while that dry run is out shows at once and goes once the first has made its
+// write, as a pick made while a write is out waits behind it in the issue's line.
+test("a second status pick while the first one's dry run is out shows at once, and both are written in order", async () => {
+  const user = userEvent.setup();
+  const restore = stubHeader(issueUnderAParent);
+  const firstCheck = Promise.withResolvers<StatusChangeAnswer>();
+  const statusChanges = answerStatusChanges().mockImplementation(async (_key, input) =>
+    input.status === "testing" ? firstCheck.promise : fixtureAnswer("dry-run")
+  );
+  const patchIssue = answerIssuePatches().mockImplementation(async (_key, input) => ({
+    ...issueUnderAParent,
+    status: input.status ?? issueUnderAParent.status,
+  }));
+  const view = renderHeader();
+
+  try {
+    const status = await screen.findByRole("combobox", { name: "Status" });
+    await user.selectOptions(status, "testing");
+    expect(status).toHaveValue("testing");
+    await user.selectOptions(status, "needs_review");
+    expect(status).toHaveValue("needs_review");
+    expect(statusChanges).toHaveBeenCalledTimes(1);
+    expect(patchIssue).not.toHaveBeenCalled();
+
+    await act(async () => {
+      firstCheck.resolve(fixtureAnswer("dry-run"));
+    });
+    await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(2));
+    expect(patchIssue.mock.calls.map(([, input]) => input)).toEqual([
+      { status: "testing" },
+      { status: "needs_review" },
+    ]);
+    expect(statusChanges.mock.calls.map(([, input]) => input.status)).toEqual([
+      "testing",
+      "needs_review",
+    ]);
+    await waitFor(() => expect(status).toHaveValue("needs_review"));
+  } finally {
+    view.unmount();
+    patchIssue.mockRestore();
+    restore();
+  }
+});
+
+// Part N's R22: where the issue's read carries `pull_request`, the properties line draws one link
+// after the assignee, before the children's progress and the count of what waits on the reader,
+// named by its number and its state in the page's own words, and linking to its address.
+test("the header links the issue's pull request by its number and its state", async () => {
+  for (const [state, word] of [
+    ["open", PULL_REQUEST_STATE_WORDS.open],
+    ["merged", PULL_REQUEST_STATE_WORDS.merged],
+    ["closed", PULL_REQUEST_STATE_WORDS.closed],
+  ] as const) {
+    const url = `https://github.com/cybermonklabs/legion/pull/5545`;
+    const restore = stubHeader({
+      ...issue,
+      children: [
+        {
+          active_at: "2026-09-09T00:00:00Z",
+          external_links: null,
+          key: "CORE-2",
+          status: "done",
+          subtree_done: 1,
+          subtree_total: 1,
+          title: "Child",
+        },
+      ],
+      open_asks: [{ ...openIssueAsk, last_reply: null, waiting_on: "human" }],
+      pull_request: { number: 5545, repo: "cybermonklabs/legion", state, url },
+    });
+    const view = renderHeader("/issues/CORE-1");
+    try {
+      const line = await screen.findByTestId("issue-state-actions");
+      const links = within(line).getAllByRole("link");
+      expect(links).toHaveLength(1);
+      const link = links[0];
+      expect(link).toHaveAttribute("href", url);
+      expect(link).toHaveTextContent(`#5545`);
+      expect(link).toHaveTextContent(word);
+      const assignee = within(line).getByRole("combobox", { name: "Assignee of CORE-1" });
+      const progress = within(line).getByTestId("issue-progress-children");
+      const count = within(line).getByTestId("issue-whose-turn");
+      expect(
+        assignee.compareDocumentPosition(link) & Node.DOCUMENT_POSITION_FOLLOWING
+      ).toBeTruthy();
+      expect(
+        link.compareDocumentPosition(progress) & Node.DOCUMENT_POSITION_FOLLOWING
+      ).toBeTruthy();
+      expect(link.compareDocumentPosition(count) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    } finally {
+      view.unmount();
+      restore();
+    }
+  }
+});
+
+test("an issue with no pull request draws no link", async () => {
+  const restore = stubHeader({ ...issue, pull_request: undefined });
+  const view = renderHeader("/issues/CORE-1");
+  try {
+    const line = await screen.findByTestId("issue-state-actions");
+    expect(within(line).queryAllByRole("link")).toEqual([]);
+  } finally {
+    view.unmount();
+    restore();
+  }
+});
+
+// R22 of dispatch://INFRA-3940 (`c-title-edge`): from 761 px, where the title block stays at the
+// top of the screen, it draws its lower line, 1 px in the page's line colour, from the first
+// pixel the page scrolls, and its soft shadow under that line past 40 px, as the prototype does,
+// so the properties line passes under an edge and not under a cut. At the page's top it draws
+// neither, nor where the header scrolls away with the page, at 760 px and below. The header's
+// `data-condensed`, which part P's rows read, keeps its 40 px rule. happy-dom applies no style
+// sheet, so the cases read the class the block draws its edge with, and its window is 1024 px
+// wide, where the block stays.
+
+/** The class the title block draws its lower line with. */
+const LOWER_LINE = "shadow-[0_1px_0_var(--color-page-line)]";
+
+/** The class the title block draws that line and the soft shadow under it with. */
+const LINE_AND_SOFT_SHADOW =
+  "shadow-[0_1px_0_var(--color-page-line),0_6px_14px_rgba(28,25,23,0.06)]";
+
+/** Leaves the page `y` pixels down, as a scroll leaves `window.scrollY`. */
+function placePage(y: number): void {
+  Object.defineProperty(window, "scrollY", { configurable: true, value: y, writable: true });
+}
+
+/** Scrolls the page to `y` and says so, as the browser does: the block's listener sets its state
+ *  from the event, so the event is sent inside `act`. */
+function scrollPageTo(y: number): void {
+  act(() => {
+    placePage(y);
+    window.dispatchEvent(new Event("scroll"));
+  });
+}
+
+/** Puts back the `scrollY` a case found, which `placePage` replaced. */
+function restoreScrollY(found: PropertyDescriptor | undefined): void {
+  if (found === undefined) Reflect.deleteProperty(window, "scrollY");
+  else Object.defineProperty(window, "scrollY", found);
+}
+
+/** The classes the title block in `container` draws an edge with: its `shadow-` ones. */
+function titleBlockEdges(container: HTMLElement): string[] {
+  const block = container.querySelector("[data-identity-block]");
+  if (block === null) throw new Error("the header draws no title block");
+  return [...block.classList].filter((name) => name.startsWith("shadow-"));
+}
+
+/** The header's `data-condensed` in `container`, as part P's rows read it. */
+function headerCondensed(container: HTMLElement): string | null {
+  return container.querySelector("[data-issue-header]")?.getAttribute("data-condensed") ?? null;
+}
+
+test("the title block draws no edge at the page's top", async () => {
+  const scrollY = Object.getOwnPropertyDescriptor(window, "scrollY");
+  placePage(0);
+  const restore = stubHeader(issue);
+  const queryClient = headerClient();
+  const view = renderHeader("/issues/CORE-1/conversation", queryClient);
+  try {
+    await screen.findByRole("heading", { level: 1, name: issue.title });
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    expect(titleBlockEdges(view.container), "the block draws an edge as it opens").toEqual([]);
+    // Scrolled down and back to the top, it draws none again.
+    scrollPageTo(320);
+    expect(titleBlockEdges(view.container)).toEqual([LINE_AND_SOFT_SHADOW]);
+    scrollPageTo(0);
+    expect(titleBlockEdges(view.container), "the block draws an edge back at the top").toEqual([]);
+    expect(headerCondensed(view.container)).toBe("false");
+  } finally {
+    view.unmount();
+    restore();
+    restoreScrollY(scrollY);
+  }
+});
+
+test("from the first pixel scrolled it draws its lower line, and past 40 px the soft shadow too", async () => {
+  const scrollY = Object.getOwnPropertyDescriptor(window, "scrollY");
+  placePage(0);
+  const restore = stubHeader(issue);
+  const queryClient = headerClient();
+  const view = renderHeader("/issues/CORE-1/conversation", queryClient);
+  try {
+    await screen.findByRole("heading", { level: 1, name: issue.title });
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    for (const [y, edge, condensed] of [
+      [1, LOWER_LINE, "false"],
+      [20, LOWER_LINE, "false"],
+      [40, LOWER_LINE, "false"],
+      [41, LINE_AND_SOFT_SHADOW, "true"],
+      [320, LINE_AND_SOFT_SHADOW, "true"],
+    ] as const) {
+      scrollPageTo(y);
+      expect(titleBlockEdges(view.container), `the block's edge at ${y} px scrolled`).toEqual([
+        edge,
+      ]);
+      expect(headerCondensed(view.container), `data-condensed at ${y} px scrolled`).toBe(condensed);
+    }
+  } finally {
+    view.unmount();
+    restore();
+    restoreScrollY(scrollY);
+  }
+});
+
+test("where the header scrolls away it draws neither", async () => {
+  const scrollY = Object.getOwnPropertyDescriptor(window, "scrollY");
+  const originalMatchMedia = window.matchMedia;
+  // happy-dom answers every media query against its own 1024 px window, where the block stays:
+  // here `HEADER_SCROLLS_QUERY` answers as a width of 760 px or less does, and every other query
+  // as happy-dom answers it.
+  const narrow = {
+    addEventListener: () => {},
+    addListener: () => {},
+    dispatchEvent: () => true,
+    matches: true,
+    media: HEADER_SCROLLS_QUERY,
+    onchange: null,
+    removeEventListener: () => {},
+    removeListener: () => {},
+  } as MediaQueryList;
+  window.matchMedia = (query: string) =>
+    query === HEADER_SCROLLS_QUERY ? narrow : originalMatchMedia.call(window, query);
+  placePage(0);
+  const restore = stubHeader(issue);
+  const queryClient = headerClient();
+  const view = renderHeader("/issues/CORE-1/conversation", queryClient);
+  try {
+    await screen.findByRole("heading", { level: 1, name: issue.title });
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    for (const y of [0, 1, 20, 40, 41, 320]) {
+      scrollPageTo(y);
+      expect(
+        titleBlockEdges(view.container),
+        `the block draws an edge at ${y} px scrolled`
+      ).toEqual([]);
+      expect(headerCondensed(view.container), `data-condensed at ${y} px scrolled`).toBe("false");
+    }
+  } finally {
+    view.unmount();
+    restore();
+    window.matchMedia = originalMatchMedia;
+    restoreScrollY(scrollY);
+  }
+});
+
+/** Twenty labels, the most Dispatch lets an issue hold, as part P's rows write them
+ *  (`e2e/issue-page-p.ts`): more than the header's line holds. */
+const TWENTY_LABELS = [
+  "dispatch",
+  "layout",
+  "redesign",
+  "header",
+  "details",
+  "keyboard",
+  "phone",
+  "typeface",
+  "accessibility",
+  "approval",
+  "outline",
+  "presets",
+  "contents",
+  "composer",
+  "decisions",
+  "verification",
+  "plan",
+  "children",
+  "routing",
+  "web",
+] as const;
+
+/** The header's properties line as `labelsLaidOut` lays it out: a character of a chip's or the
+ *  count's words 7 px wide, a chip 16 px wider for its padding and its border, the chips 6 px
+ *  apart (`gap-1.5`) on lines 26 px apart, the line's items 12 px apart on rows 30 px apart, and
+ *  the line 600 px across inside 14 px of padding. */
+const LINE = {
+  across: 600,
+  character: 7,
+  chipGap: 6,
+  chipPadding: 16,
+  itemGap: 12,
+  padding: 14,
+  row: 30,
+} as const;
+
+/**
+ * Where a browser lays the header's labels out, which the unit DOM does not, on a properties line
+ * whose first row has `room` px left after its other properties: the labels' box, which grows
+ * into them from no width, unless it holds a least width wider than that (`min-width`) and so
+ * goes on to the next row, first on it; the count after the box on its row where it fits there,
+ * and on the next row where it does not; and the box's chips, which wrap inside it, the first
+ * chip of the box's first line wrapping too, after the empty item that begins it. Answers the
+ * box of the line, of the labels' box, of the count and of each chip.
+ */
+function labelsLaidOut(room: number, narrowWhenDrawn = 0): Map<Element, DOMRect> {
+  const laid = new Map<Element, DOMRect>();
+  const line = document.querySelector('[data-testid="issue-state-actions"]');
+  const box = document.querySelector<HTMLElement>('[data-testid="issue-header-labels"]');
+  if (line === null || box === null) return laid;
+  const count = document.querySelector<HTMLElement>('[data-testid="issue-labels-left"]');
+  const { across, character, chipGap, chipPadding, itemGap, padding, row } = LINE;
+  const words = (element: Element) => (element.textContent ?? "").length * character;
+  const least = (element: HTMLElement) => {
+    const capped = /^min\(([\d.]+)px, 100%\)$/u.exec(element.style.minWidth);
+    return capped === null
+      ? Number.parseFloat(element.style.minWidth) || 0
+      : Math.min(Number(capped[1]), across);
+  };
+  const boxLeast = least(box);
+  const moved = boxLeast > room;
+  const left = moved ? 0 : across - room;
+  const top = (moved ? row : 0) + 2;
+  const space = moved ? across : room;
+  const countWidth = count === null ? 0 : Math.max(words(count), least(count));
+  const beside = count !== null && boxLeast + itemGap + countWidth <= space;
+  const narrowing = box.classList.contains("invisible") ? 0 : narrowWhenDrawn;
+  const width = Math.max(0, (beside ? space - itemGap - countWidth : space) - narrowing);
+  laid.set(line, new DOMRect(-padding, 0, across + 2 * padding, 3 * row));
+  laid.set(box, new DOMRect(left, top, width, 20));
+  if (count !== null) {
+    laid.set(
+      count,
+      beside
+        ? new DOMRect(left + width + itemGap, top - 2, countWidth, 24)
+        : new DOMRect(0, top - 2 + row, countWidth, 24)
+    );
+  }
+  let x = 0;
+  let y = 0;
+  for (const chip of box.querySelectorAll("[data-header-label]")) {
+    const chipWidth = words(chip) + chipPadding;
+    if (x + chipWidth > width && (y === 0 || x > 0)) {
+      x = 0;
+      y += 20 + chipGap;
+    }
+    laid.set(chip, new DOMRect(left + x, top + y, chipWidth, 20));
+    x += chipWidth + chipGap;
+  }
+  return laid;
+}
+
+/** Has `getBoundingClientRect` answer the header's labels where `labelsLaidOut` places them at
+ *  `room.width`, read at each call, and every other element with the empty box the DOM gives it,
+ *  and `getComputedStyle` answer the gaps and the padding `LINE` gives the labels' box and the
+ *  line. Counts the reads of a chip's box. */
+function layOutLabels(room: { width: number; narrowWhenDrawn?: number }): {
+  readonly chipReads: () => number;
+  readonly restore: () => void;
+} {
+  let chipReads = 0;
+  // Stubbed on Element, the prototype that owns the method: patching HTMLElement would leave an
+  // own property behind that shadows every later spy on Element.
+  const boxes = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ) {
+    if (this.matches("[data-header-label]")) chipReads += 1;
+    return labelsLaidOut(room.width, room.narrowWhenDrawn).get(this) ?? new DOMRect();
+  });
+  const computed = window.getComputedStyle;
+  const styles = spyOn(window, "getComputedStyle").mockImplementation((element, pseudo) => {
+    if (element.matches('[data-testid="issue-header-labels"]')) {
+      return { columnGap: `${LINE.chipGap}px` } as CSSStyleDeclaration;
+    }
+    if (element.matches('[data-testid="issue-state-actions"]')) {
+      return {
+        borderLeftWidth: "0px",
+        borderRightWidth: "0px",
+        columnGap: `${LINE.itemGap}px`,
+        paddingLeft: `${LINE.padding}px`,
+        paddingRight: `${LINE.padding}px`,
+      } as CSSStyleDeclaration;
+    }
+    return computed(element, pseudo);
+  });
+  return {
+    chipReads: () => chipReads,
+    restore: () => {
+      boxes.mockRestore();
+      styles.mockRestore();
+    },
+  };
+}
+
+interface DrawnLabels {
+  readonly count: string | null;
+  readonly hidden: readonly string[];
+  readonly shown: readonly string[];
+}
+
+/** The header's labels as drawn at `room` px of room (`labelsLaidOut`): the chips, by their
+ *  words; those of them not wholly on the box's first line and inside its end; and the count's
+ *  words, null where no count is drawn. */
+function labelsDrawn(room: number, narrowWhenDrawn = 0): DrawnLabels {
+  const laid = labelsLaidOut(room, narrowWhenDrawn);
+  const box = screen.getByTestId("issue-header-labels");
+  const outer = laid.get(box) ?? new DOMRect();
+  const chips = [...box.querySelectorAll("[data-header-label]")];
+  return {
+    count: screen.queryByTestId("issue-labels-left")?.textContent ?? null,
+    hidden: chips
+      .filter((chip) => {
+        const drawn = laid.get(chip);
+        return drawn === undefined || drawn.top !== outer.top || drawn.right > outer.right;
+      })
+      .map((chip) => chip.textContent ?? ""),
+    shown: chips.map((chip) => chip.textContent ?? ""),
+  };
+}
+
+// Part P's rules for the labels (dispatch://INFRA-3940 R21's c-header-labels, the plan's g24):
+// the line draws the chips its box's first line holds whole beside the count and no other, and
+// the count names every chip it leaves out, in a room that holds five chips beside the count, in
+// one that holds one, and in one that holds no chip and not the count either, where the labels go
+// on to the count's row. The unit DOM lays nothing out, so the labels are laid out as a browser
+// lays them (`labelsLaidOut`), and each `ResizeObserver` notification a frame brings is sent by
+// hand.
+test("with 20 labels the line draws no chip it hides and the count names every chip left out", async () => {
+  const sizes = installResizeObserver();
+  const room = { width: 480 };
+  const layout = layOutLabels(room);
+  const restore = stubHeader({ ...issue, labels: [...TWENTY_LABELS] });
+  const view = renderHeader();
+  try {
+    const box = await screen.findByTestId("issue-header-labels");
+    // The frame that lays the chips out notifies the observer, which reads them.
+    sizes.resize(box);
+    expect(labelsDrawn(room.width), "in 480 px of room").toEqual({
+      count: "+15 labels",
+      hidden: [],
+      shown: TWENTY_LABELS.slice(0, 5),
+    });
+    // The count keeps the width it had in the reading, where it read "+20 labels".
+    expect(screen.getByTestId("issue-labels-left").style.minWidth).toBe("70px");
+
+    // The room narrows: the frame it narrows in notifies the box's new width, and the next frame,
+    // which lays the chips out again, notifies the observer, which reads them.
+    await act(nextFrame);
+    room.width = 200;
+    sizes.resize(box);
+    sizes.resize(box);
+    expect(labelsDrawn(room.width), "in 200 px of room").toEqual({
+      count: "+19 labels",
+      hidden: [],
+      shown: TWENTY_LABELS.slice(0, 1),
+    });
+
+    await act(nextFrame);
+    room.width = 60;
+    sizes.resize(box);
+    sizes.resize(box);
+    expect(labelsDrawn(room.width), "in 60 px of room").toEqual({
+      count: "+13 labels",
+      hidden: [],
+      shown: TWENTY_LABELS.slice(0, 7),
+    });
+    expect(box.style.minWidth, "the labels did not go on to the count's row").toBe(
+      "min(72px, 100%)"
+    );
+  } finally {
+    view.unmount();
+    restore();
+    layout.restore();
+    sizes.restore();
+  }
+});
+
+/** Sends the box's size as a browser would in a ResizeObserver entry. */
+function installLabelResizeObserver(reportFreshInFrame = false) {
+  const original = globalThis.ResizeObserver;
+  const live = new Set<ObserverStub>();
+
+  class ObserverStub implements ResizeObserver {
+    readonly targets = new Map<Element, boolean>();
+
+    constructor(readonly callback: ResizeObserverCallback) {
+      live.add(this);
+    }
+
+    observe(target: Element): void {
+      if (!this.targets.has(target)) this.targets.set(target, true);
+    }
+
+    unobserve(target: Element): void {
+      this.targets.delete(target);
+    }
+
+    disconnect(): void {
+      live.delete(this);
+    }
+  }
+
+  function depth(target: Element): number {
+    let level = 0;
+    for (let parent = target.parentElement; parent !== null; parent = parent.parentElement) {
+      level += 1;
+    }
+    return level;
+  }
+
+  function entryFor(target: Element): ResizeObserverEntry {
+    const contentRect = target.getBoundingClientRect();
+    const size = [{ inlineSize: contentRect.width, blockSize: contentRect.height }];
+    return {
+      target,
+      borderBoxSize: size,
+      contentBoxSize: size,
+      devicePixelContentBoxSize: [],
+      contentRect,
+    };
+  }
+
+  globalThis.ResizeObserver = ObserverStub;
+  return {
+    newlyObserved(target: Element) {
+      return [...live].some((observer) => observer.targets.get(target) === true);
+    },
+    resize(target: Element) {
+      const root = document.documentElement;
+      const first = new Set([target]);
+      if (reportFreshInFrame && [...live].some((observer) => observer.targets.get(root) === true)) {
+        first.add(root);
+      }
+      act(() => {
+        let targets = first;
+        while (targets.size > 0) {
+          const entries = [...targets].map(entryFor);
+          for (const observer of [...live]) {
+            const observed = entries.filter((entry) => observer.targets.has(entry.target));
+            if (observed.length === 0) continue;
+            for (const entry of observed) observer.targets.set(entry.target, false);
+            observer.callback(observed, observer);
+          }
+          if (!reportFreshInFrame) break;
+          // The browser reports fresh observations of deeper targets in this frame's next
+          // gather round. A newly observed root waits for the next frame.
+          const shallowest = Math.min(...entries.map((entry) => depth(entry.target)));
+          targets = new Set<Element>();
+          for (const observer of live) {
+            for (const [element, fresh] of observer.targets) {
+              if (fresh && depth(element) > shallowest) targets.add(element);
+            }
+          }
+        }
+      });
+    },
+    restore() {
+      globalThis.ResizeObserver = original;
+    },
+  };
+}
+
+function labelMeasureDetails(): unknown[] {
+  return performance
+    .getEntriesByName(LABELS_MEASURE, "measure")
+    .map((entry) => (entry as PerformanceMeasure).detail);
+}
+
+const WIDE_FIRST_LABELS = ["w".repeat(75), "needs-design-review", "api"];
+
+// The older code used by the controls did not tag its measures. Those were all readings.
+function fullLabelReadings(): number {
+  return labelMeasureDetails().filter((detail) => detail !== "check").length;
+}
+
+interface LabelGridLine extends DrawnLabels {
+  readonly place: "none" | "below" | "beside";
+  readonly boxRow: number;
+  readonly boxInvisible: boolean;
+  readonly countInvisible: boolean;
+}
+
+function labelGridLine(room: number, box: HTMLElement, narrowWhenDrawn: number): LabelGridLine {
+  const drawn = labelsDrawn(room, narrowWhenDrawn);
+  const laid = labelsLaidOut(room, narrowWhenDrawn);
+  const count = screen.queryByTestId("issue-labels-left");
+  const outer = laid.get(box) ?? new DOMRect();
+  const counter = count === null ? undefined : laid.get(count);
+  const place = counter === undefined ? "none" : counter.top > outer.bottom ? "below" : "beside";
+  return {
+    ...drawn,
+    place,
+    boxRow: outer.top > LINE.row ? 1 : 0,
+    boxInvisible: box.classList.contains("invisible"),
+    countInvisible: count?.classList.contains("invisible") === true,
+  };
+}
+
+type LabelGridDrive = "stub" | "depth";
+
+async function driveLabelGrid(
+  drive: LabelGridDrive,
+  labels: readonly string[],
+  before: number,
+  after: number,
+  ownMove: boolean,
+  narrowWhenDrawn = 0
+) {
+  performance.clearMeasures(LABELS_MEASURE);
+  const sizes = installLabelResizeObserver(drive === "depth");
+  const room = { width: before, narrowWhenDrawn: before === after ? narrowWhenDrawn : 0 };
+  const layout = layOutLabels(room);
+  const nextIssue = { ...issue, labels: [...labels] };
+  const restore = stubHeader(nextIssue);
+  const client = headerClient();
+  client.setQueryData(["issue", "CORE-1"], nextIssue);
+  const view = renderHeader("/issues/CORE-1", client);
+  try {
+    const box = view.getByTestId("issue-header-labels");
+    const line = () => labelGridLine(room.width, box, room.narrowWhenDrawn);
+    const frame = async () => {
+      await act(nextFrame);
+      sizes.resize(box);
+      // In the stub drive, also notify the box after the fit's draw in this frame.
+      if (drive === "stub") sizes.resize(box);
+    };
+    sizes.resize(box);
+    const read = line();
+    const afterReading = fullLabelReadings();
+    if (ownMove) sizes.resize(box);
+
+    room.width = after;
+    room.narrowWhenDrawn = narrowWhenDrawn;
+    // Inspect the old fit in the new room before the observer can hide or replace it.
+    const atNewWidth = line();
+    const breaksRule = atNewWidth.hidden.length > 0 || atNewWidth.place !== read.place;
+    if (before !== after) sizes.resize(box);
+    const changed = line();
+    await frame();
+    const between = line();
+    await frame();
+    const settled = line();
+    const settledAt = fullLabelReadings();
+    await frame();
+    await frame();
+    return {
+      read,
+      changed,
+      between,
+      settled,
+      breaksRule,
+      afterReading,
+      settledAt,
+      final: fullLabelReadings(),
+    };
+  } finally {
+    view.unmount();
+    view.container.remove();
+    client.clear();
+    restore();
+    layout.restore();
+    sizes.restore();
+    performance.clearMeasures(LABELS_MEASURE);
+  }
+}
+
+function labelGridBrief(line: LabelGridLine): string {
+  const cut = line.hidden.length > 0 ? ` (${line.hidden.length} cut)` : "";
+  const visibility = `${line.boxInvisible ? ", box hidden" : ""}${line.countInvisible ? ", count hidden" : ""}`;
+  return `${line.shown.length} shown${cut}, count ${line.count ?? "none"} ${line.place}, box row ${line.boxRow}${visibility}`;
+}
+
+async function labelGrid(
+  drive: LabelGridDrive,
+  sets: Record<string, readonly string[]>,
+  narrowWhenDrawn = 0
+) {
+  const rooms = [30, 45, 60, 75, 90, 115, 150, 200, 260, 330, 430, 480, 600];
+  const countWords = (left: number) =>
+    left === 0 ? null : `+${left} label${left === 1 ? "" : "s"}`;
+  const emptyBelow = (line: LabelGridLine) => line.shown.length === 0 && line.place === "below";
+  const fit = ({ shown, count, place, boxRow }: LabelGridLine) =>
+    JSON.stringify([shown, count, place, boxRow]);
+  const failures: string[] = [];
+  const kinds = new Map<string, number>();
+  // The depth drive already notifies the box after the fit's draw.
+  const ownMoves = drive === "stub" ? [true, false] : [true];
+  let states = 0;
+  for (const [name, labels] of Object.entries(sets)) {
+    const freshFits = new Map<number, LabelGridLine>();
+    for (const room of rooms) {
+      freshFits.set(
+        room,
+        (await driveLabelGrid(drive, labels, room, room, true, narrowWhenDrawn)).settled
+      );
+    }
+    for (const before of rooms) {
+      for (const [after, fresh] of freshFits) {
+        if (before === after) continue;
+        for (const ownMove of ownMoves) {
+          states += 1;
+          const { read, changed, between, settled, breaksRule, afterReading, settledAt, final } =
+            await driveLabelGrid(drive, labels, before, after, ownMove, narrowWhenDrawn);
+          const fail = (kind: string) => {
+            kinds.set(kind, (kinds.get(kind) ?? 0) + 1);
+            const variant = ownMove ? "" : " (no own-move notification)";
+            failures.push(
+              `${drive} | ${kind} | ${name} ${before}->${after}${variant}, ${narrowWhenDrawn} px drawn-only narrowing | read ${labelGridBrief(read)}; changed ${labelGridBrief(changed)}; between ${labelGridBrief(between)}; settled ${labelGridBrief(settled)}; fresh ${labelGridBrief(fresh)}; readings ${afterReading}/${settledAt}/${final}`
+            );
+          };
+          for (const [line, phase] of [
+            [changed, "before paint"],
+            [between, "in the next frame"],
+            [settled, "once settled"],
+          ] as const) {
+            if (!line.boxInvisible && line.hidden.length > 0) {
+              fail(phase === "once settled" ? "settled cut" : `cut ${phase}`);
+            }
+            if (!line.countInvisible) {
+              const visible = line.boxInvisible ? 0 : line.shown.length - line.hidden.length;
+              if (line.count !== countWords(labels.length - visible)) fail(`count wrong ${phase}`);
+            }
+            if (line.boxInvisible !== line.countInvisible) fail(`partly hidden ${phase}`);
+          }
+          if (breaksRule && !changed.boxInvisible) fail("visible while a reading is owed");
+          if (settled.boxInvisible) fail("still hidden once settled");
+          const trimmedEmptyBelow = narrowWhenDrawn > 0 && settledAt === afterReading + 1;
+          if (emptyBelow(settled) && !trimmedEmptyBelow) {
+            fail(
+              changed.shown.length < read.shown.length
+                ? "empty box, count below"
+                : "empty box, count below, no chip taken out"
+            );
+          }
+          if (breaksRule && fit(settled) !== fit(fresh)) fail("differs from a fresh reading");
+          if (breaksRule && settledAt === afterReading) fail("missing reading after a broken fit");
+          if (final - afterReading > 1) fail("more than one reading after the fit's own");
+          if (final !== settledAt) fail("a reading after the line settled");
+        }
+      }
+    }
+  }
+  return { states, failures, kinds };
+}
+
+async function expectLabelGrid() {
+  const sets = { one: ["api"], three: ["api", "web", "docs"], twenty: TWENTY_LABELS };
+  const wide = { wide: WIDE_FIRST_LABELS };
+  const failures: string[] = [];
+  for (const drive of ["stub", "depth"] as const) {
+    const grids = [
+      await labelGrid(drive, sets),
+      await labelGrid(drive, wide),
+      await labelGrid(drive, { ...sets, ...wide }, 40),
+    ];
+    let states = 0;
+    let failureCount = 0;
+    const kinds = new Map<string, number>();
+    for (const grid of grids) {
+      states += grid.states;
+      failureCount += grid.failures.length;
+      failures.push(...grid.failures);
+      for (const [kind, count] of grid.kinds) {
+        kinds.set(kind, (kinds.get(kind) ?? 0) + count);
+      }
+    }
+    console.log(
+      `GRID ${drive}: ${states} states, ${failureCount} failures: ${JSON.stringify(Object.fromEntries(kinds))}`
+    );
+  }
+  expect(
+    failures.length,
+    `${failures.length} grid failures\n${failures.slice(0, 20).join("\n")}`
+  ).toBe(0);
+}
+
+async function expectWideMovedBox() {
+  for (const width of [30, 45, 60]) {
+    const { read, settled, afterReading, final } = await driveLabelGrid(
+      "depth",
+      WIDE_FIRST_LABELS,
+      width,
+      width,
+      true
+    );
+    const expected: LabelGridLine = {
+      boxRow: 1,
+      boxInvisible: false,
+      count: "+2 labels",
+      countInvisible: false,
+      hidden: [],
+      place: "below",
+      shown: [WIDE_FIRST_LABELS[0]],
+    };
+    expect(read, `the count should be under the moved box at ${width} px`).toEqual(expected);
+    expect(final, `the count below the moved box at ${width} px should take only one reading`).toBe(
+      1
+    );
+    expect(afterReading, `the first fit at ${width} px takes one reading`).toBe(1);
+    expect(settled, `the moved box should stay drawn at ${width} px`).toEqual(expected);
+  }
+}
+
+async function expectLabelsFitAfterInFrameChange() {
+  performance.clearMeasures(LABELS_MEASURE);
+  const sizes = installLabelResizeObserver();
+  const room = { width: 150, narrowWhenDrawn: 0 };
+  const layout = layOutLabels(room);
+  const shortLabels = ["api", "web", "docs"];
+  const restore = stubHeader({ ...issue, labels: shortLabels });
+  const queryClient = headerClient();
+  const view = renderHeader("/issues/CORE-1", queryClient);
+  try {
+    const box = await screen.findByTestId("issue-header-labels");
+    const setRoom = (width: number) => {
+      room.width = width;
+      sizes.resize(box);
+    };
+    const labelsHidden = () =>
+      box.classList.contains("invisible") &&
+      screen.queryByTestId("issue-labels-left")?.classList.contains("invisible") === true;
+    const readFrame = (boxChanged = false) => {
+      const before = box.getBoundingClientRect().width;
+      // The root notifies first. The box reports a width change or a fresh observation.
+      sizes.resize(document.documentElement);
+      const reobserved = sizes.newlyObserved(box);
+      if (boxChanged || reobserved || box.getBoundingClientRect().width !== before) {
+        sizes.resize(box);
+      }
+      return reobserved;
+    };
+    const nextReadingFrame = async (boxChanged = false) => {
+      await act(nextFrame);
+      return readFrame(boxChanged);
+    };
+    const expectAfterTwoFrames = async (readings: number, fit: DrawnLabels) => {
+      await nextReadingFrame();
+      await nextReadingFrame();
+      expect(fullLabelReadings(), `another reading followed at ${room.width} px`).toBe(readings);
+      expect(labelsDrawn(room.width), `the fit changed at ${room.width} px`).toEqual(fit);
+    };
+
+    const allThree = { count: null, hidden: [], shown: shortLabels };
+    readFrame();
+    expect(labelsDrawn(room.width), "all three chips fit without a count at 150 px").toEqual(
+      allThree
+    );
+    expect(fullLabelReadings(), "the first fit takes one reading").toBe(1);
+
+    // At 30 px, the first row cannot hold a chip or the count. The box moves to the next row.
+    setRoom(30);
+    const hiddenAt30 = labelsHidden();
+    await nextReadingFrame();
+    expect(
+      { ...labelsDrawn(room.width), readings: fullLabelReadings() },
+      "narrowing to 30 px should take one more reading and move the chips to the count's line"
+    ).toEqual({ ...allThree, readings: 2 });
+    expect(hiddenAt30, "the box and count should be hidden before the reading at 30 px").toBe(true);
+    const expectMovedBox = () => {
+      expect(box.style.minWidth, "the box needs the width of the first chip").toBe(
+        "min(37px, 100%)"
+      );
+      expect(box.getBoundingClientRect().top, "the box should be on the count's line").toBe(
+        LINE.row + 2
+      );
+    };
+    expectMovedBox();
+    await expectAfterTwoFrames(2, allThree);
+    expectMovedBox();
+
+    const readAllThreeAgain = async (readings: number) => {
+      setRoom(150);
+      await nextReadingFrame();
+      expect(labelsDrawn(room.width), "all three chips fit again without a count").toEqual(
+        allThree
+      );
+      expect(fullLabelReadings(), "widening outside the reading's frame takes one reading").toBe(
+        readings
+      );
+    };
+    await readAllThreeAgain(3);
+
+    // At 115 px, only the first chip fits once the count comes back beside the box.
+    setRoom(115);
+    expect(labelsHidden(), "the box and count should be hidden before the reading at 115 px").toBe(
+      true
+    );
+    await nextReadingFrame();
+    const oneChip = { count: "+2 labels", hidden: [], shown: ["api"] };
+    expect(labelsDrawn(room.width), "one whole chip fits beside the count at 115 px").toEqual(
+      oneChip
+    );
+    expect(
+      screen.getByTestId("issue-labels-left").style.minWidth,
+      "the count keeps the width it had for three labels"
+    ).toBe("63px");
+    expect(fullLabelReadings(), "narrowing to 115 px did not take one more reading").toBe(4);
+    await expectAfterTwoFrames(4, oneChip);
+
+    await readAllThreeAgain(5);
+
+    // At 70 px, the first chip still fits, but the count goes below the box.
+    setRoom(70);
+    expect(labelsHidden(), "the box and count should be hidden before the reading at 70 px").toBe(
+      true
+    );
+    await nextReadingFrame();
+    expect(labelsDrawn(room.width), "one whole chip fits above the count at 70 px").toEqual(
+      oneChip
+    );
+    expect(
+      screen.getByTestId("issue-labels-left").getBoundingClientRect().top,
+      "the count should be on the row below the box"
+    ).toBeGreaterThan(box.getBoundingClientRect().bottom);
+    expect(fullLabelReadings(), "narrowing to 70 px did not take one more reading").toBe(6);
+    await expectAfterTwoFrames(6, oneChip);
+
+    // At 100 px, the count is beside the box but leaves no room for a chip. At 70 px the
+    // count moves below the box. No chip came out, but the count's move still needs a reading.
+    setRoom(100);
+    await nextReadingFrame();
+    expect(labelsDrawn(room.width), "the count leaves no room for a chip at 100 px").toEqual({
+      count: "+3 labels",
+      hidden: [],
+      shown: [],
+    });
+    expect(
+      screen.getByTestId("issue-labels-left").getBoundingClientRect().top,
+      "the count starts beside the box"
+    ).toBeLessThan(box.getBoundingClientRect().bottom);
+    expect(fullLabelReadings(), "the fit at 100 px takes one reading").toBe(7);
+
+    setRoom(70);
+    expect(
+      labelsHidden(),
+      "moving the count should hide the box and count before the reading"
+    ).toBe(true);
+    await nextReadingFrame();
+    expect(labelsDrawn(room.width), "a chip fits when the count moves below the box").toEqual(
+      oneChip
+    );
+    expect(
+      screen.getByTestId("issue-labels-left").getBoundingClientRect().top,
+      "the count should stay below the box after the reading"
+    ).toBeGreaterThan(box.getBoundingClientRect().bottom);
+    expect(fullLabelReadings(), "moving the count without removing a chip takes one reading").toBe(
+      8
+    );
+    await expectAfterTwoFrames(8, oneChip);
+
+    room.width = 480;
+    act(() => {
+      queryClient.setQueryData<IssueDetails>(["issue", "CORE-1"], {
+        ...issue,
+        labels: [...TWENTY_LABELS],
+      });
+    });
+    expect(await nextReadingFrame(), "the box should report again even at the same width").toBe(
+      true
+    );
+    expect(labelsDrawn(room.width), "five whole chips fit beside the count at 480 px").toEqual({
+      count: "+15 labels",
+      hidden: [],
+      shown: TWENTY_LABELS.slice(0, 5),
+    });
+    expect(fullLabelReadings(), "changing the labels takes one reading").toBe(9);
+
+    setRoom(430);
+    expect(labelsHidden(), "the box and count should be hidden before the reading at 430 px").toBe(
+      true
+    );
+    await nextReadingFrame();
+    const fourChips = { count: "+16 labels", hidden: [], shown: TWENTY_LABELS.slice(0, 4) };
+    expect(labelsDrawn(room.width), "four whole chips fit beside the count at 430 px").toEqual(
+      fourChips
+    );
+    expect(fullLabelReadings(), "narrowing to 430 px did not take one more reading").toBe(10);
+    await expectAfterTwoFrames(10, fourChips);
+
+    setRoom(400);
+    await nextReadingFrame();
+    expect(labelsDrawn(room.width), "four whole chips still fit at 400 px").toEqual(fourChips);
+    expect(fullLabelReadings(), "narrowing outside a reading's frame takes one reading").toBe(11);
+
+    // Five chips would fit at 480 px, but a widening in the reading's frame keeps the four.
+    setRoom(480);
+    await nextReadingFrame();
+    await nextReadingFrame();
+    expect(
+      fullLabelReadings(),
+      "widening in the reading's frame should not take another reading"
+    ).toBe(11);
+    expect(labelsDrawn(room.width), "widening in the reading's frame should keep the fit").toEqual(
+      fourChips
+    );
+
+    // Both readings find room for all three chips. Only drawing the box narrows it.
+    performance.clearMeasures(LABELS_MEASURE);
+    room.width = 150;
+    room.narrowWhenDrawn = 45;
+    act(() => {
+      queryClient.setQueryData<IssueDetails>(["issue", "CORE-1"], {
+        ...issue,
+        labels: shortLabels,
+      });
+    });
+    await nextReadingFrame();
+    expect(fullLabelReadings(), "the first fit takes one reading").toBe(1);
+    expect(labelsHidden(), "the first break hides the box for another reading").toBe(true);
+    await nextReadingFrame();
+    expect(fullLabelReadings(), "the first break takes one more reading").toBe(2);
+    const afterRereading = labelsDrawn(room.width, room.narrowWhenDrawn);
+
+    // The trim changes the box's width. Its notification must not start another reading.
+    await nextReadingFrame(true);
+    await nextReadingFrame();
+    expect(fullLabelReadings(), "a break after the second reading must not start another").toBe(2);
+    expect(box.classList.contains("invisible"), "the labels' box is drawn").toBe(false);
+    const settled = { count: "+3 labels", hidden: [], shown: [] };
+    expect(afterRereading, "the trim and count are right before paint").toEqual(settled);
+    expect(labelsDrawn(room.width, room.narrowWhenDrawn)).toEqual(settled);
+  } finally {
+    view.unmount();
+    restore();
+    layout.restore();
+    sizes.restore();
+    performance.clearMeasures(LABELS_MEASURE);
+  }
+  await expectWideMovedBox();
+  await expectLabelGrid();
+}
+
+test(
+  "a box that narrows in the frame of a reading draws no chip it hides, and its count names every chip left out",
+  expectLabelsFitAfterInFrameChange,
+  300_000
+);
+
+// Each full reading has one measure and reads each chip once. A notification in that frame can
+// check the count's place in its own measure without taking another full reading.
+test("each reading of the labels is one `issue-header-labels` measure", async () => {
+  performance.clearMeasures(LABELS_MEASURE);
+  const sizes = installLabelResizeObserver();
+  // A room that holds no chip and not the count either, so the first fit moves the box on to the
+  // count's row, where it is 518 px wide.
+  const room = { width: 60 };
+  const layout = layOutLabels(room);
+  const restore = stubHeader({ ...issue, labels: [...TWENTY_LABELS] });
+  const queryClient = headerClient();
+  const view = renderHeader("/issues/CORE-1", queryClient);
+  try {
+    const box = await screen.findByTestId("issue-header-labels");
+    expect(labelMeasureDetails(), "the commit that laid the chips out read them").toEqual([]);
+    sizes.resize(box);
+    expect(labelMeasureDetails(), "the first reading has one measure").toEqual(["reading"]);
+    expect(layout.chipReads(), "the first reading read each chip's box once").toBe(20);
+    // The box moves to the count's row. Check that they still share a row.
+    sizes.resize(box);
+    expect(labelMeasureDetails(), "checking the count does not take another full reading").toEqual([
+      "reading",
+      "check",
+    ]);
+    expect(layout.chipReads(), "checking the count does not read the chips again").toBe(20);
+    expect(box.querySelectorAll("[data-header-label]"), "the fit was let go").toHaveLength(7);
+
+    await act(nextFrame);
+    room.width = 480;
+    sizes.resize(box);
+    expect(labelMeasureDetails(), "the chips were read before they were laid out again").toEqual([
+      "reading",
+      "check",
+    ]);
+    sizes.resize(box);
+    expect(labelMeasureDetails(), "the reading after the room changed has one measure").toEqual([
+      "reading",
+      "check",
+      "reading",
+    ]);
+    expect(layout.chipReads(), "the second reading read each chip's box once").toBe(40);
+
+    await act(nextFrame);
+    act(() => {
+      queryClient.setQueryData<IssueDetails>(["issue", "CORE-1"], {
+        ...issue,
+        labels: TWENTY_LABELS.slice(0, 19),
+      });
+    });
+    expect(labelMeasureDetails(), "the commit that laid the new labels out read them").toEqual([
+      "reading",
+      "check",
+      "reading",
+    ]);
+    sizes.resize(box);
+    expect(labelMeasureDetails(), "the reading after the labels changed has one measure").toEqual([
+      "reading",
+      "check",
+      "reading",
+      "reading",
+    ]);
+    expect(layout.chipReads(), "the third reading read each chip's box once").toBe(59);
+
+    await act(nextFrame);
+    sizes.resize(box);
+    expect(labelMeasureDetails(), "a frame where nothing changed read the labels").toEqual([
+      "reading",
+      "check",
+      "reading",
+      "reading",
+    ]);
+  } finally {
+    view.unmount();
+    restore();
+    layout.restore();
+    sizes.restore();
+    performance.clearMeasures(LABELS_MEASURE);
+  }
+});
+
+// A commit that lays the line out for a reading draws neither the labels' box nor the count until
+// the `ResizeObserver` notification that takes the reading draws its fit: both carry `invisible`
+// (`visibility: hidden`, which keeps every box where it is laid out), so a check of the page run
+// before that notification, as `e2e/layout-check.ts`'s runs as soon as the fonts have loaded,
+// finds no chip the line does not hold and no count of the wrong number. So for the first
+// reading, for one after the room changes, and for one after the document's fonts finish loading,
+// which the unit DOM has none of: the case gives it a font set of its own.
+test("the labels' box and count are hidden from the commit that lays them out for a reading until its fit is drawn", async () => {
+  const sizes = installResizeObserver();
+  const room = { width: 480 };
+  const layout = layOutLabels(room);
+  // Before the header is drawn: the line listens to the font set it finds as it first lays out.
+  const fonts = new EventTarget();
+  Object.defineProperty(document, "fonts", { configurable: true, value: fonts });
+  const restore = stubHeader({ ...issue, labels: [...TWENTY_LABELS] });
+  const view = renderHeader();
+  const both = ["issue-header-labels", "issue-labels-left"];
+  /** Which of the labels' box and the count carry `invisible`. */
+  const invisible = () =>
+    both.filter((testId) => screen.getByTestId(testId).classList.contains("invisible"));
+  try {
+    const box = await screen.findByTestId("issue-header-labels");
+    expect(invisible(), "the first commit drew the line before its reading").toEqual(both);
+    expect(labelsDrawn(room.width), "the first commit laid the line out for a reading").toEqual(
+      expect.objectContaining({ count: "+20 labels", shown: [...TWENTY_LABELS] })
+    );
+    // The frame that lays the chips out notifies the observer, which reads them.
+    sizes.resize(box);
+    expect(invisible(), "the first reading's fit was drawn hidden").toEqual([]);
+    expect(labelsDrawn(room.width), "in 480 px of room").toEqual({
+      count: "+15 labels",
+      hidden: [],
+      shown: TWENTY_LABELS.slice(0, 5),
+    });
+
+    // The room narrows: the frame it narrows in notifies the box's new width, which lays the
+    // line out for a reading again, and the next frame notifies the observer, which reads it.
+    await act(nextFrame);
+    room.width = 200;
+    sizes.resize(box);
+    expect(invisible(), "the line was drawn before the reading after the room changed").toEqual(
+      both
+    );
+    sizes.resize(box);
+    expect(invisible(), "the fit read after the room changed was drawn hidden").toEqual([]);
+    expect(labelsDrawn(room.width), "in 200 px of room").toEqual({
+      count: "+19 labels",
+      hidden: [],
+      shown: TWENTY_LABELS.slice(0, 1),
+    });
+
+    // The fonts finish loading, which lays the line out for a reading again.
+    await act(nextFrame);
+    act(() => {
+      fonts.dispatchEvent(new Event("loadingdone"));
+    });
+    expect(invisible(), "the line was drawn before the reading after the fonts loaded").toEqual(
+      both
+    );
+    sizes.resize(box);
+    expect(invisible(), "the fit read after the fonts loaded was drawn hidden").toEqual([]);
+    expect(labelsDrawn(room.width), "in 200 px of room, once the fonts loaded").toEqual({
+      count: "+19 labels",
+      hidden: [],
+      shown: TWENTY_LABELS.slice(0, 1),
+    });
+  } finally {
+    view.unmount();
+    restore();
+    Reflect.deleteProperty(document, "fonts");
+    layout.restore();
+    sizes.restore();
   }
 });

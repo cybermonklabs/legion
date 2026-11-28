@@ -1,12 +1,11 @@
 import type { Locator, Page } from "@playwright/test";
 
 import type { Actor } from "../web/src/api/types";
-import { FOLD_AFTER } from "../web/src/features/issue-page/details-leaves";
 import type { MarginSection } from "../web/src/features/issue-page/page-structure";
 import { CONTROL_LABELS } from "../web/src/features/issue-page/page-words";
+import { PAGE_SIZE } from "../web/src/features/issue-page/show-more-fixture";
 import { setLiveSessions } from "./agents";
 import {
-  baseUrlOf,
   claimIssue,
   createAsk,
   createComment,
@@ -16,6 +15,7 @@ import {
   createProject,
   getIssueEvents,
   getMyState,
+  handAskOn,
   patchIssue,
   putArchitectureSource,
   putIssueState,
@@ -23,13 +23,12 @@ import {
   requestApproval,
   reviewArtifact,
   syncArchitectureSource,
-  userHeaders,
 } from "./api";
 import { seedFakeGithub } from "./fake-github-helpers";
 
 /**
  * What the browser rows of `issue-page-h.e2e.ts` read of Details: the locators of its panel and
- * the one seed its rows open. No other row reads this file.
+ * the one seed its rows open. The rows of `issue-page-m.e2e.ts` read its locators too.
  *
  * `e2e/issue-page.ts` opens the new page and Details (`phase`, `gotoIssue`, `openDetails`,
  * `closeDetails`); this file adds what reads the panel inside it.
@@ -113,10 +112,9 @@ export const QUESTION = "Which width does Details open at?";
 export const PINNED_FIRST_LINE = "The pinned comment's first line.";
 /** The reason bob gave for the changes he asked of THREE's spec. */
 export const CHANGES_REASON = "Name the limits";
-export { FOLD_AFTER };
 /** How many issues wait on ONE, and how many documents ONE holds: one more than Details draws
- *  before it folds a list behind Show all. */
-export const ONE_PAST_FOLD = FOLD_AFTER + 1;
+ *  of a list before the Show more under it (`PAGE_SIZE`). */
+export const ONE_PAST_PAGE = PAGE_SIZE + 1;
 
 export interface DetailsSeed {
   /** Every key `seedDetailsIssue` names, by its part in the rows. */
@@ -138,11 +136,11 @@ export interface DetailsSeed {
  * `main`'s helpers.
  *
  * - **ONE** has a parent, the twenty labels, a repository, a pull request and one other link, a
- *   component, the planner's claim, the route `role:architect`, an advanced priority, eleven
- *   documents, eleven issues it blocks, a spec approval request handed on to bob and a task list
- *   of two items, one checked, an unpinned comment, a question waiting on alice, a pinned
- *   comment whose first line starts with a mark and a pinned line of its history, and it is
- *   blocked by THREE.
+ *   component, the planner's claim, the route `role:architect`, an advanced priority,
+ *   twenty-one documents (its spec and twenty more), twenty-one issues it blocks, a spec
+ *   approval request handed on to bob and a task list of two items, one checked, an unpinned
+ *   comment, a question waiting on alice, a pinned comment whose first line starts with a mark
+ *   and a pinned line of its history, and it is blocked by THREE.
  * - **TWO** has no parent, route, label, blocker or priority, and an approval request waiting on
  *   alice, the project's default assignee.
  * - **THREE**'s spec carries bob's request for changes with the reason `CHANGES_REASON`.
@@ -208,8 +206,8 @@ export async function seedDetailsIssue(): Promise<DetailsSeed> {
     route: "role:architect",
   });
   await claimIssue(one.key, asPlanner);
-  // The spec and ten documents more: eleven.
-  for (let index = 1; index < ONE_PAST_FOLD; index += 1) {
+  // The spec and `PAGE_SIZE` documents more: `ONE_PAST_PAGE`.
+  for (let index = 1; index < ONE_PAST_PAGE; index += 1) {
     await createIssueArtifact(one.key, {
       content: `Notes ${index} of ONE.\n`,
       name: `notes-${String(index).padStart(2, "0")}.md`,
@@ -217,25 +215,25 @@ export async function seedDetailsIssue(): Promise<DetailsSeed> {
   }
   const blocks: string[] = [];
   const blockTitles: string[] = [];
-  for (let index = 1; index <= ONE_PAST_FOLD; index += 1) {
+  for (let index = 1; index <= ONE_PAST_PAGE; index += 1) {
     const waiter = await createIssue({
+      blocked_by: [one.key],
       force: true,
       project: PROJECT,
       title: `Waits on ONE (${index})`,
     });
-    await patchIssue(waiter.key, { blocked_by: [one.key] });
     blocks.push(waiter.key);
     blockTitles.push(waiter.title);
   }
   // The spec's request waits on ONE's assignee, alice, until she hands it on to bob, who has
-  // signed in (`PUT /api/v1/asks/{id}/asked-of`, which `e2e/api.ts` has no wrapper for).
+  // signed in (`PUT /api/v1/asks/{id}/asked-of`).
   const requested = await requestApproval(
     one.primary_artifact_id ?? "",
     { summary: "Read it back." },
     asPlanner
   );
   if (requested.ask === null) throw new Error("ONE's approval request opened no ask");
-  await handOn(requested.ask.id, "bob");
+  await handAskOn(requested.ask.id, "bob");
   await createComment(one.key, { body: UNPINNED_COMMENT });
   await createAsk(one.key, { question: QUESTION }, asPlanner);
   const pinned = await createComment(one.key, {
@@ -268,20 +266,4 @@ export async function seedDetailsIssue(): Promise<DetailsSeed> {
     priorityId: priority.id,
     titles: { blocks: blockTitles, three: three.title },
   };
-}
-
-/** Hands the open ask `id` to `login`, as alice does from its card. */
-async function handOn(id: string, login: string): Promise<void> {
-  // The person it is handed to has signed in, which the route requires of them.
-  await userHeaders(login);
-  const response = await fetch(new URL(`/api/v1/asks/${id}/asked-of`, baseUrlOf()), {
-    body: JSON.stringify({ asked_of: login }),
-    headers: { ...(await userHeaders("alice")), "Content-Type": "application/json" },
-    method: "PUT",
-  });
-  if (!response.ok) {
-    throw new Error(
-      `handing ${id} on to ${login} failed: ${response.status} ${await response.text()}`
-    );
-  }
 }

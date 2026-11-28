@@ -7,6 +7,8 @@ import (
 	"slices"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -62,6 +64,46 @@ func IssueSteps(ctx context.Context, q Queryer, issue string) ([]StepRead, error
 	return steps, nil
 }
 
+// NewestPlan answers the plan of one issue's newest run: the plan node of the issue of the highest
+// generation, as ProjectPlans picks it (MadePlan.newerThan), nil where the issue has none. It reads
+// the `part_of` tuples into the issue as IssueSteps does, so it costs the issue's own plans alone.
+func NewestPlan(ctx context.Context, q Queryer, issue string) (*Plan, error) {
+	rows, err := q.Query(ctx, `
+		select n.id, n.attributes, n.made_at
+		from workflow_tuples t
+		join workflow_nodes n on n.kind = t.from_kind and n.id = t.from_id
+		where t.to_kind = '`+KindIssue+`' and t.to_id = $1 and t.kind = '`+RelationPartOf+`'
+			and t.from_kind = '`+KindPlan+`' and t.asserted
+	`, issue)
+	if err != nil {
+		return nil, fmt.Errorf("read the plan of %s: %w", issue, err)
+	}
+	defer rows.Close()
+	var newest *MadePlan
+	for rows.Next() {
+		var id string
+		var attributes []byte
+		var made time.Time
+		if err := rows.Scan(&id, &attributes, &made); err != nil {
+			return nil, fmt.Errorf("read the plan of %s: %w", issue, err)
+		}
+		plan, err := planFrom(id, attributes)
+		if err != nil {
+			return nil, err
+		}
+		if candidate := (MadePlan{Plan: plan, Made: made}); candidate.newerThan(newest) {
+			newest = &candidate
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read the plan of %s: %w", issue, err)
+	}
+	if newest == nil {
+		return nil, nil
+	}
+	return &newest.Plan, nil
+}
+
 // compareRuns is the order the runs of an issue happened in: by generation, then by start, a run
 // whose start never arrived first, then by id.
 func compareRuns(left, right Step) int {
@@ -81,12 +123,56 @@ func compareRuns(left, right Step) int {
 	return cmp.Compare(left.ID, right.ID)
 }
 
+// IssueRunsRevision answers the revision of one issue's runs: the count of the workflow_tuples rows
+// of every run a `part_of` tuple ties to the issue, 0 for an issue Legion never ran. Nothing updates
+// a tuple and nothing deletes one, and every write that moves a run appends one or more (putNode),
+// so the count rises with each commit of such a write and never falls. The live view of the issue's
+// Legion state carries it, and moves on RunsChannel, which the same writes signal.
+//
+// It is a count and not the newest seq of those tuples, which would miss a run: two writes of one
+// issue's runs hold the issue's owner lock shared (api/steps.go's lockRecordedIssue), so neither
+// waits for the other, and seq is a bigserial drawn before the commit, so the write that drew the
+// earlier seq can commit after the one that drew the later. A read between the two commits sees
+// the later seq, and the newest seq then stays where it was when the other write lands.
+//
+// It reads the `part_of` tuples into the issue through workflow_tuples_inbound, as IssueSteps
+// does, and each run's own tuples through the two partial indexes that key a node's tuples by the
+// node: workflow_tuples_values its attributes and workflow_tuples_current its relations, the
+// literal to_kind of each half implying its index's predicate. A join that named no to_kind would
+// imply neither predicate and read the whole table. So it costs the issue's own runs' tuples and
+// nothing else.
+func IssueRunsRevision(ctx context.Context, q Queryer, issue string) (int64, error) {
+	rows, err := q.Query(ctx, `
+		select count(*)
+		from workflow_tuples t, lateral (
+			select 1 from workflow_tuples v
+			where v.from_kind = t.from_kind and v.from_id = t.from_id and v.to_kind = '`+KindValue+`'
+			union all
+			select 1 from workflow_tuples r
+			where r.from_kind = t.from_kind and r.from_id = t.from_id and r.to_kind <> '`+KindValue+`'
+		) tuples
+		where t.to_kind = '`+KindIssue+`' and t.to_id = $1 and t.kind = '`+RelationPartOf+`'
+			and t.from_kind = '`+KindStep+`' and t.asserted
+	`, issue)
+	if err != nil {
+		return 0, fmt.Errorf("read the runs' revision of %s: %w", issue, err)
+	}
+	revision, err := pgx.CollectExactlyOneRow(rows, pgx.RowTo[int64])
+	if err != nil {
+		return 0, fmt.Errorf("read the runs' revision of %s: %w", issue, err)
+	}
+	return revision, nil
+}
+
 // ProjectPlans answers each finished issue of project, an issue whose status is done and whose
 // closed_at is set, newest close first, its close within window ([Since, Until), each nil for no
 // bound, each rounded up to the microsecond). Each issue carries its plan (the node of its newest
 // generation, nil where it has none), the rating of each retro in the order the retros ran, the
-// earliest start and the latest end its runs hold (nil where none holds one), and its count of
-// runs of kind step that failed. A finished issue Legion never ran is listed with none of these.
+// earliest start and the latest end its runs hold (nil where none holds one), its count of runs of
+// kind step that failed, and the experiment and the variant the runs of its newest generation name
+// (nil where none of them names one). It also carries the counts of its runs that name an agent
+// against their set model (SetModelSteps). A finished issue Legion never ran is listed with none
+// of these.
 //
 // It is one statement for the whole project, whatever the number of issues: the project's
 // finished issues, each left-joined through the `part_of` tuples into it (workflow_tuples_inbound,
@@ -159,7 +245,16 @@ func ProjectPlans(ctx context.Context, q Queryer, project string, window Window)
 			issue.Plan = &gathered.plan.Plan
 		}
 		slices.SortFunc(gathered.runs, compareRuns)
+		// The runs come in the order of their generation, so a run of a newer generation than the
+		// one read so far drops the variant an older generation named.
+		var newest int64
 		for _, step := range gathered.runs {
+			if step.Generation > newest {
+				newest, issue.Experiment = step.Generation, nil
+			}
+			if issue.Experiment == nil {
+				issue.Experiment = step.Experiment
+			}
 			if step.StartedAt != nil && (issue.StartedAt == nil || step.StartedAt.Before(*issue.StartedAt)) {
 				issue.StartedAt = step.StartedAt
 			}
@@ -168,6 +263,17 @@ func ProjectPlans(ctx context.Context, q Queryer, project string, window Window)
 			}
 			if step.Kind == StepKindStep && step.Result == ResultFailed {
 				issue.FailedSteps++
+			}
+			// A run that names an agent falls in one count (SetModelSteps). A node that holds no
+			// answers does not know them, so its run is unknown, never on.
+			switch {
+			case step.Agent == "":
+			case step.SetModel == "" || step.Answers == nil:
+				issue.SetModelSteps.Unknown++
+			case slices.ContainsFunc(*step.Answers, func(answer StepAnswer) bool { return answer.Model != step.SetModel }):
+				issue.SetModelSteps.Off++
+			default:
+				issue.SetModelSteps.On++
 			}
 			if step.Rating != nil {
 				issue.Ratings = append(issue.Ratings, Rating{Rating: step.Rating.Rating, Reason: step.Rating.Reason, StepID: step.ID, EndedAt: step.EndedAt})
@@ -178,31 +284,28 @@ func ProjectPlans(ctx context.Context, q Queryer, project string, window Window)
 	return finished, nil
 }
 
-// MadePlan is a plan with the moment its node was made, which is when the run's work started and
-// which picks between two plans of one generation.
+// MadePlan is a plan with a moment: when its node was made in ProjectPlans, and when its version
+// was written in IssuesPlans. The moment picks between two plans of one generation (compare).
 type MadePlan struct {
 	Plan Plan
 	Made time.Time
 }
 
-// newerThan answers whether candidate is newer than held (nil for none): of a higher generation,
-// or of the same generation and made later, or made at the same moment with the greater id, so the
-// read picks one plan whatever order the rows came in.
+// newerThan answers whether candidate is newer than held (nil for none), in compare's order.
 func (candidate MadePlan) newerThan(held *MadePlan) bool {
-	if held == nil {
-		return true
-	}
-	if order := cmp.Compare(candidate.Plan.Generation, held.Plan.Generation); order != 0 {
-		return order > 0
-	}
-	if order := candidate.Made.Compare(held.Made); order != 0 {
-		return order > 0
-	}
-	return candidate.Plan.ID > held.Plan.ID
+	return held == nil || candidate.compare(*held) > 0
+}
+
+// compare orders candidate before other when it is older: of a lower generation, or of the same
+// generation and made earlier, or made at the same moment with the smaller id, so a read picks
+// one plan whatever order the rows came in.
+func (candidate MadePlan) compare(other MadePlan) int {
+	return cmp.Or(cmp.Compare(candidate.Plan.Generation, other.Plan.Generation), candidate.Made.Compare(other.Made),
+		cmp.Compare(candidate.Plan.ID, other.Plan.ID))
 }
 
 // IssuesPlans answers, by issue, each version of the plan of each run of each issue of keys, with
-// the moment that version's write made it, oldest first in newerThan's order. One run keeps one
+// the moment that version's write made it, oldest first in compare's order. One run keeps one
 // plan node, whose made_at is its first write's, and a later version replaces the node's tasks
 // whole (planFact); every write of the tasks appends a value tuple of them, stamped with the
 // write's moment (putNode). So each version is read from its tuple, with its document version from
@@ -247,15 +350,7 @@ func IssuesPlans(ctx context.Context, q Queryer, keys []string) (map[string][]Ma
 		return nil, fmt.Errorf("read the plans of %d issues: %w", len(keys), err)
 	}
 	for _, held := range plans {
-		slices.SortFunc(held, func(a, b MadePlan) int {
-			switch {
-			case b.newerThan(&a):
-				return -1
-			case a.newerThan(&b):
-				return 1
-			}
-			return 0
-		})
+		slices.SortFunc(held, MadePlan.compare)
 	}
 	return plans, nil
 }

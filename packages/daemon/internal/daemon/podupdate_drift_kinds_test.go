@@ -110,7 +110,8 @@ func TestABreakingDriftOpensARoundAtOnce(t *testing.T) {
 }
 
 // A pod drifted on its image, which drains, and on its account, which breaks, opens a round whose
-// reasons hold both phrases, the account's starting with the marker and the image's carrying none,
+// reasons hold both phrases, the account's first and starting with the marker and the image's
+// carrying none (runtime.RoundReasons: the record opens on the mark exactly where a reason breaks),
 // and the line that opens it names both kinds.
 func TestAMixedDriftOpensARoundWithEveryReason(t *testing.T) {
 	t.Parallel()
@@ -118,7 +119,7 @@ func TestAMixedDriftOpensARoundWithEveryReason(t *testing.T) {
 	image, account := driftOf(runtime.DriftImage), driftOf(runtime.DriftAccount)
 	rig.driftsBy(image, account)
 	rig.tick()
-	want := image.Text + ", " + runtime.BreakingDrift + account.Text
+	want := runtime.BreakingDrift + account.Text + ", " + image.Text
 	c := rig.awaitRound(claim.RoleImplementer, podUpdateRound)
 	if c.UpdateReasons != want {
 		t.Errorf("the round records reasons %q, want both, the breaking one marked, %q", c.UpdateReasons, want)
@@ -208,8 +209,8 @@ func TestARoundOpenAtBootOverDrainingDriftEnds(t *testing.T) {
 		rig.driftsBy(image, account)
 		rig.sweepsSettled(2)
 		// The round goes on, and its reasons are written again from the first reading since the
-		// boot, the marker on the reason of the kind that breaks.
-		want := image.Text + ", " + runtime.BreakingDrift + account.Text
+		// boot, the reason of the kind that breaks first and marked.
+		want := runtime.BreakingDrift + account.Text + ", " + image.Text
 		if c := rig.claimOf(claim.RoleImplementer); c.UpdateRound != podUpdateRound || c.UpdateReasons != want {
 			t.Errorf("the implementer records round %q for %q, want the open round %q kept, its reasons written again as %q",
 				c.UpdateRound, c.UpdateReasons, podUpdateRound, want)
@@ -226,7 +227,7 @@ func TestARoundOpenAtBootOverDrainingDriftEnds(t *testing.T) {
 func TestTheStalePluginLaneRelaunchesAClaimInAPodOnAnOlderImage(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t,
-		podUpdateRole{role: claim.RoleImplementer, state: supervise.StateReady, session: true, inPod: true, contract: api.DaemonAPIVersion - 1},
+		podUpdateRole{role: claim.RoleImplementer, state: supervise.StateReady, session: true, inPod: true, contract: api.DaemonAPIVersion() - 1},
 		readyWorker(claim.RoleTester),
 	)
 	rig.driftsBy(driftOf(runtime.DriftImage))
@@ -238,7 +239,7 @@ func TestTheStalePluginLaneRelaunchesAClaimInAPodOnAnOlderImage(t *testing.T) {
 	}
 	rig.s.refreshStalePlugins(claims, "sweep")
 	rig.awaitClaim(claim.RoleImplementer, "the stale claim to be relaunched onto the daemon's plugins", func(c supervise.Claim) bool {
-		return c.State == supervise.StateLaunching || c.PluginContract == api.DaemonAPIVersion
+		return c.State == supervise.StateLaunching || c.PluginContract == api.DaemonAPIVersion()
 	})
 	if resumes := rig.launchesOf(claim.RoleImplementer); len(resumes) == 0 {
 		t.Errorf("the lane started no process for the stale implementer")
@@ -263,7 +264,7 @@ func TestTheStalePluginLaneRelaunchesAClaimInAPodOnAnOlderImage(t *testing.T) {
 func TestAClaudeCodeClaimOnAnotherContractKeepsItsPod(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t,
-		podUpdateRole{role: claim.RoleReviewer, state: supervise.StateReady, session: true, inPod: true, contract: api.DaemonAPIVersion - 1},
+		podUpdateRole{role: claim.RoleReviewer, state: supervise.StateReady, session: true, inPod: true, contract: api.DaemonAPIVersion() - 1},
 	)
 	rig.s.cfg.WorkerBackends = map[claim.Role]runtime.Backend{claim.RoleReviewer: runtime.BackendClaude}
 	rig.driftsBy(driftOf(runtime.DriftImage))
@@ -392,7 +393,7 @@ func TestAPodlessRoundGoingOnAtTheBootIsReplacedWithTheMarkedReasons(t *testing.
 	if replace == nil {
 		t.Fatal("the first sweep since the boot decided no replacement by issue of a round over drift that breaks its pod, which nothing holds")
 	}
-	if want := recorded(podUpdateDrift); replace.reasons != want {
+	if want := recordedReasons(podUpdateDrift); replace.reasons != want {
 		t.Errorf("the replacement by issue names reasons %q, want the reasons written again with the marker, %q", replace.reasons, want)
 	}
 }
@@ -555,7 +556,7 @@ func TestALaunchBeforeTheFirstSweepWritesABreakingRoundsReasonsAgain(t *testing.
 	rig.intoPod(claim.RoleImplementer, podUpdatePod)
 	rig.sup.post(token, supervise.RequestResume{Claim: token})
 	rig.awaitClaim(claim.RoleImplementer, "its launch to record its process", func(c supervise.Claim) bool { return c.Locator != nil })
-	want := recorded(podUpdateDrift)
+	want := recordedReasons(podUpdateDrift)
 	rig.awaitClaim(claim.RoleTester, "the round's reasons written again with the marker", func(c supervise.Claim) bool {
 		return c.UpdateRound == podUpdateRound && c.UpdateReasons == want
 	})

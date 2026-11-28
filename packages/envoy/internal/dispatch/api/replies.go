@@ -14,8 +14,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -110,10 +110,11 @@ const (
 // shows: who wrote the newest write someone else made and its text (last_reply_id: a comment for
 // an ask or a comment thread, a message for a message thread, or the ask itself when that write is
 // its answer, read as the answerer and the answer's options and text), what the thread is about
-// (the ask's question, or its root's text), where it lives (the row's own owner columns, its
-// issue's priority and its project), how far the caller has read it, whether it is still unread,
-// how many writes in it they have not read, the document mark its root is anchored to, and the
-// version a dismissal of the row is held to (user_threads.version, migration 20261105093500).
+// (the ask's question, or its root's text) and who wrote it (the ask's asker, or its root's
+// author, as stored), where it lives (the row's own owner columns, its issue's own priority and
+// the one it resolves to, and its project), how far the caller has read it, whether it is still
+// unread, how many writes in it they have not read, the document mark its root is anchored to, and
+// the version a dismissal of the row is held to (user_threads.version, migration 20261105093500).
 // Its ref always names the thread's root, never the reply: a reply carries no anchor, so a link
 // to it would skip the document redirect an anchored root takes.
 //
@@ -177,8 +178,17 @@ const myRepliesDismissedCut = `
 		order by u.dismissed_at desc, u.thread_id desc
 		limit $4`
 
-// myRepliesPageRest is what every state selects over the rows the cut kept.
-const myRepliesPageRest = `
+// myRepliesPageRest is what every state selects over the rows the cut kept. A row carries the
+// priority its issue resolves to and its source beside the issue's own (refs.IssuePriorityTerms),
+// climbed once for the page from the issues of its rows (`subjects`), never once per row. The
+// subjects keep the issue of every row, an issue twice where two of its threads are on the page:
+// the terms answer one row per issue whatever they start from, and a distinct here is a sort the
+// planner may put over the page, which no Reply read may make (replies_plan_test.go). It is a
+// variable, as the terms are, so the four page reads below it are too.
+var myRepliesPageRest = `
+	subjects as (
+		select p.issue_key as key from page p where p.issue_key is not null
+	), ` + refs.IssuePriorityTerms + `,
 	message_replies as (
 		select p.thread_id as root_id, m.id, m.created_at, m.author
 		from page p join messages m on m.in_reply_to = p.thread_id
@@ -198,14 +208,17 @@ const myRepliesPageRest = `
 	       end,
 	       i.key, i.title, ar.project_key, ar.slug, ar.name,
 	       coalesce(a.question, root.body, mroot.body, ''),
+	       coalesce(root.edited_at, mroot.edited_at),
+	       coalesce(root.deleted_at, mroot.deleted_at), coalesce(root.deleted_by, mroot.deleted_by),
 	       p.last_reply_id::text, answered.id is not null,
 	       coalesce(rc.author, rm.author,
 	         case when answered.id is not null then jsonb_build_object('kind', 'user', 'id', answered.answer->>'user') end),
 	       coalesce(rc.body, rm.body, answered.text, ''),
+	       coalesce(rc.deleted_at, rm.deleted_at), coalesce(rc.deleted_by, rm.deleted_by),
 	       coalesce(rc.created_at, rm.created_at, p.replied_at),
-	       i.priority, p.project_key, p.read_through, p.unread,
+	       i.priority, ` + refs.IssuePriorityColumns + `, p.project_key, p.read_through, p.unread,
 	       coalesce(counted.unread_count, 0), coalesce(root.anchor, a.anchor), p.dismissed_at,
-	       p.version
+	       p.version, coalesce(a.author, root.author, mroot.author)
 	from page p
 	-- The thread's own root and the reply the row shows, each read by its id. They are laterals
 	-- with an offset-0 fence rather than joins because a join leaves the planner free to hash the
@@ -213,27 +226,27 @@ const myRepliesPageRest = `
 	-- comments and two of 20,120 messages, 100 ms of the Inbox read's 154, to answer 1,540 rows
 	-- whose ids it already holds.
 	left join lateral (
-		select a.id, a.question, a.anchor, a.answer
+		select a.id, a.question, a.anchor, a.answer, a.author
 		from asks a where p.kind = 'ask' and a.id = p.thread_id
 		offset 0
 	) a on true
 	left join lateral (
-		select root.body, root.anchor
+		select root.body, root.anchor, root.edited_at, root.deleted_at, root.deleted_by, root.author
 		from comments root where p.kind = 'comment' and root.id = p.thread_id
 		offset 0
 	) root on true
 	left join lateral (
-		select mroot.body
+		select mroot.body, mroot.edited_at, mroot.deleted_at, mroot.deleted_by, mroot.author
 		from messages mroot where p.kind = 'message' and mroot.id = p.thread_id
 		offset 0
 	) mroot on true
 	left join lateral (
-		select rc.author, rc.body, rc.created_at
+		select rc.author, rc.body, rc.created_at, rc.deleted_at, rc.deleted_by
 		from comments rc where p.kind <> 'message' and rc.id = p.last_reply_id
 		offset 0
 	) rc on true
 	left join lateral (
-		select rm.author, rm.body, rm.created_at
+		select rm.author, rm.body, rm.created_at, rm.deleted_at, rm.deleted_by
 		from messages rm where p.kind = 'message' and rm.id = p.last_reply_id
 		offset 0
 	) rm on true
@@ -269,12 +282,13 @@ const myRepliesPageRest = `
 		  and not (w.author->>'kind' = 'user' and user_threads_login(w.author->>'id') = $1)
 	) counted on true
 	left join issues i on i.key = p.issue_key
+	` + refs.IssuePriorityJoin + `
 	left join artifacts ar on ar.id = p.artifact_id`
 
-const (
+var (
 	myRepliesPageQuery      = myRepliesPage + myRepliesUnread + myRepliesPageCut + myRepliesPageRows + myRepliesPageRest
 	myRepliesInboxPageQuery = myRepliesPage + myRepliesInbox + myRepliesPageCut + myRepliesPageRows + myRepliesPageRest
-	// The Dismissed view's first page and the page that follows a cursor, two constants for the
+	// The Dismissed view's first page and the page that follows a cursor, two statements for the
 	// reason the states are three: a cursor behind a parameter is a filter, not an index
 	// condition.
 	myRepliesDismissedPageQuery = myRepliesPage + myRepliesDismissed +
@@ -622,6 +636,17 @@ func (s *server) listMyReplies(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	response.Rows = append(response.Rows, rows...)
+	// Each row's subject carries the reading of its own line, for the caller that asked for the
+	// trees. The Inbox draws that line through the one renderer every body is drawn with
+	// (web/src/features/inbox/ThreadTitle.tsx), so the reading goes out beside it and no browser
+	// parses it. A subject is the thread root's first line cut by refs.FirstLine, which no writer
+	// stores a tree of, so each is read where it stands (shapeBuilt), neither asked of the table nor
+	// stored in it.
+	shapeBuilt(wantsDisplayTrees(r), func(reader *displayTreeReader) {
+		for index := range response.Rows {
+			reader.text(&response.Rows[index].SubjectTree, response.Rows[index].Subject)
+		}
+	})
 	WriteJSON(w, http.StatusOK, response)
 }
 
@@ -678,7 +703,8 @@ func (s *server) readMyReplyRows(
 		var row model.MyReplyRow
 		var issueKey, issueTitle, project, slug, name, replyID *string
 		var subject, body string
-		var author, anchor []byte
+		var author, rootAuthor, anchor, subjectDeletedBy, replyDeletedBy []byte
+		var subjectEditedAt, subjectDeletedAt, replyDeletedAt *time.Time
 		var isAnswer bool
 		var readThrough time.Time
 		var projectKey string
@@ -688,11 +714,23 @@ func (s *server) readMyReplyRows(
 		if err := rows.Scan(
 			&row.ThreadID, &row.Kind, &row.Ref,
 			&issueKey, &issueTitle, &project, &slug, &name,
-			&subject, &replyID, &isAnswer, &author, &body, &row.Reply.CreatedAt,
-			&row.Priority, &projectKey, &readThrough, &row.Unread, &row.UnreadCount, &anchor,
-			&row.DismissedAt, &version,
+			&subject, &subjectEditedAt, &subjectDeletedAt, &subjectDeletedBy,
+			&replyID, &isAnswer, &author, &body, &replyDeletedAt, &replyDeletedBy, &row.Reply.CreatedAt,
+			&row.Priority, &row.ResolvedPriority, &row.PriorityFrom, &projectKey, &readThrough, &row.Unread, &row.UnreadCount, &anchor,
+			&row.DismissedAt, &version, &rootAuthor,
 		); err != nil {
 			return nil, fmt.Errorf("scan my reply: %w", err)
+		}
+		// The thread's root post carries the time its author last edited it, and the root and the
+		// reply the row shows each carry the mark of a delete, so a row whose text a delete cleared
+		// says that the post is deleted and not an empty line.
+		row.EditedAt = subjectEditedAt
+		var err error
+		if row.DeletedAt, row.DeletedBy, err = model.DeletedPostMark(subjectDeletedAt, subjectDeletedBy); err != nil {
+			return nil, err
+		}
+		if row.Reply.DeletedAt, row.Reply.DeletedBy, err = model.DeletedPostMark(replyDeletedAt, replyDeletedBy); err != nil {
+			return nil, err
 		}
 		row.Reply.Kind = "reply"
 		if isAnswer {
@@ -706,13 +744,19 @@ func (s *server) readMyReplyRows(
 		row.Project = &projectKey
 		row.ReadThrough = &readThrough
 		row.Version = &version
-		row.Subject = contracts.OneLineSummary(subject)
+		row.Subject = refs.FirstLine(subject, s.deps.Origins)
 		if replyID != nil {
 			row.Reply.ID = *replyID
 		}
 		if author != nil {
 			if err := json.Unmarshal(author, &row.Reply.Author); err != nil {
 				return nil, fmt.Errorf("decode my reply author: %w", err)
+			}
+		}
+		if rootAuthor != nil {
+			row.RootAuthor = &model.Actor{}
+			if err := json.Unmarshal(rootAuthor, row.RootAuthor); err != nil {
+				return nil, fmt.Errorf("decode my reply root author: %w", err)
 			}
 		}
 		if len(anchor) > 0 {
@@ -722,7 +766,7 @@ func (s *server) readMyReplyRows(
 			}
 			row.Anchor = &value
 		}
-		row.Reply.FirstLine = contracts.OneLineSummary(body)
+		row.Reply.FirstLine = refs.FirstLine(body, s.deps.Origins)
 		read = append(read, row)
 	}
 	if err := rows.Err(); err != nil {

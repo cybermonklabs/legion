@@ -8,15 +8,22 @@
 //
 // The Legion daemon writes a run twice, at its start and at its end, under one id, and the two
 // writes can arrive in either order, or more than once; the rating of a retro is a third write of
-// the retro's run, in any order with the other two. It writes a run's plan under one id too, when
+// the retro's run, in any order with the other two. For an issue a draw put in an experiment's
+// group, it also writes the run's identity with the experiment and the variant after each of the
+// run's own writes, in any order with them too. It writes a run's plan under one id too, when
 // the work starts and again at each later version of the owner's plan that Legion takes. So a
 // write never refuses for its order, and makes the node when none exists. A run's write sets each
 // field the node does not hold yet, but returned_to, which only the write that sets the result
-// sets, and leaves each field it holds (PutStep). A plan's source, document, version and tasks are
-// one fact, which a write of a higher version replaces whole and any other write leaves (PutPlan).
-// The read of an issue (IssueSteps) answers each run with its attempt, which no write stores, and
-// the read of a project (ProjectPlans) answers each of its finished issues with its plan, its
-// ratings, its time and its count of failed steps.
+// sets, and leaves each field it holds (PutStep); it sets the experiment and the variant together
+// or neither. A plan's source, document, version and tasks are one fact, which a write of a higher
+// version replaces whole and any other write leaves (PutPlan). The reads of an issue answer each
+// run with its attempt, which no write stores (IssueSteps), and the plan of its newest run
+// (NewestPlan); the read of a project (ProjectPlans) answers each of its finished issues with its
+// plan, its ratings, its time, its count of failed steps, and the experiment and the variant the
+// step records of its newest run name, nil where they name none. That read also counts each
+// issue's runs against their set model. A run's write that appends a tuple signals its issue on
+// RunsChannel at its commit, and IssueRunsRevision counts the tuples of an issue's runs, which each
+// such commit raises.
 //
 // The vocabulary is the graph's node and tuple store's, which this tree does not hold yet, as
 // internal/dispatch/prioritystore's is: the rows copy into that store's tables column for column
@@ -86,7 +93,12 @@ const (
 
 // The attributes of a step, each the name of its value tuples and of its key in the node row's
 // `attributes`. A retro's run alone also holds AttributeRating and AttributeRatingReason: the
-// rating, 1 to 5, the agent that did the retro gave the plan the issue ran, and its reason.
+// rating, 1 to 5, the agent that did the retro gave the plan the issue ran, and its reason. A run of
+// an issue that a draw put in an experiment also holds AttributeExperiment and AttributeVariant:
+// the experiment and the variant drawn. A run's end states AttributeSetModel, the model its role
+// set its agent to. It also states AttributeAnswers, each model that answered the agent during the
+// run with its count of calls. The answers' value tuple holds them as JSON text, as a plan's tasks
+// are held.
 const (
 	AttributeIssue        = "issue"
 	AttributeProject      = "project"
@@ -99,6 +111,8 @@ const (
 	AttributeAgent        = "agent"
 	AttributeSession      = "session"
 	AttributeModel        = "model"
+	AttributeSetModel     = "set_model"
+	AttributeAnswers      = "answers"
 	AttributeStartedAt    = "started_at"
 	AttributeEndedAt      = "ended_at"
 	AttributeResult       = "result"
@@ -106,6 +120,8 @@ const (
 	AttributeReport       = "report"
 	AttributeRating       = "rating"
 	AttributeRatingReason = "rating_reason"
+	AttributeExperiment   = "experiment"
+	AttributeVariant      = "variant"
 )
 
 // The attributes of a plan beside its issue, its project and its generation: its source, the
@@ -145,14 +161,26 @@ var (
 // Step is one run of one step, as its node holds it. Place is the step's place in its task, the
 // attribute `step`: from 1 for kind step, 0 for a retro and a merge; it is not named Step, which
 // StepRead's embedded Step would shadow. A text field the node does not hold reads "", Place 0,
-// and a time, ReturnedTo or Rating nil; a ReturnedTo of 0 is place 0 (StepWrite).
+// and a time, ReturnedTo, Rating or Experiment nil; a ReturnedTo of 0 is place 0 (StepWrite).
+// Answers is nil where the node holds none, and an empty list is a run whose agent made no call.
 type Step struct {
-	ID, Issue, Project, Task, Kind, Role, Type, Agent, Session, Model, Result, Report string
-	Generation                                                                        int64
-	Place                                                                             int
-	ReturnedTo                                                                        *int
-	Rating                                                                            *StepRating
-	StartedAt, EndedAt                                                                *time.Time
+	ID, Issue, Project, Task, Kind, Role, Type, Agent, Session, Model, SetModel, Result, Report string
+	Generation                                                                                  int64
+	Place                                                                                       int
+	ReturnedTo                                                                                  *int
+	Rating                                                                                      *StepRating
+	Experiment                                                                                  *StepExperiment
+	Answers                                                                                     *[]StepAnswer
+	StartedAt, EndedAt                                                                          *time.Time
+}
+
+// StepAnswer is one model that answered a run's agent, with its count of calls, 1 or more. Its
+// JSON names are the ones the node row holds. It has the fields of model.StepAnswer and of the
+// step write's body, which the routes convert between. So a field added to one alone fails the
+// build rather than being dropped.
+type StepAnswer struct {
+	Model string `json:"model"`
+	Calls int64  `json:"calls"`
 }
 
 // StepRating is the rating the agent that did a retro gave the plan its issue ran, 1 to 5, with
@@ -163,19 +191,30 @@ type StepRating struct {
 	Reason string
 }
 
+// StepExperiment is the experiment a draw put a run's issue in and the variant it drew there: one
+// value, so a run never holds or is written one without the other. Each is a name of 1 to 32
+// characters of a-z, 0-9 and `-`, the daemon's rule for the names its settings declare.
+type StepExperiment struct {
+	Experiment string
+	Variant    string
+}
+
 // StepWrite is one write of a run: the id and the issue it writes, and each field it states, nil
 // where it states nothing. An empty text states nothing either, so a write that knows no model
 // leaves the model to a later write that knows it. ReturnedTo is the place a run returned its task
 // to, and 0 is a place: the retro's and the merge's, which a place alone does not tell apart.
 // Nothing moves back to the merge, the last phase, so a ReturnedTo of 0 is a return to the retro.
-// Only a retro takes a Rating.
+// Only a retro takes a Rating. Any run takes an Experiment. Answers pointing to an empty list
+// states a run whose agent made no call, which a nil Answers does not: it states nothing.
 type StepWrite struct {
-	ID, Issue                                                              string
-	Project, Task, Kind, Role, Type, Agent, Session, Model, Result, Report *string
-	Generation                                                             *int64
-	Place, ReturnedTo                                                      *int
-	Rating                                                                 *StepRating
-	StartedAt, EndedAt                                                     *time.Time
+	ID, Issue                                                                        string
+	Project, Task, Kind, Role, Type, Agent, Session, Model, SetModel, Result, Report *string
+	Generation                                                                       *int64
+	Place, ReturnedTo                                                                *int
+	Rating                                                                           *StepRating
+	Experiment                                                                       *StepExperiment
+	Answers                                                                          *[]StepAnswer
+	StartedAt, EndedAt                                                               *time.Time
 }
 
 // StepRead is a run as the read of its issue answers it: its node, and its attempt, the place of
@@ -191,6 +230,11 @@ type StepRead struct {
 type PlanTask struct {
 	ID    string   `json:"id"`
 	Steps []string `json:"steps"`
+	// Needs are the tasks of the plan this task needs, each by its id, as the daemon resolved
+	// them when it took the plan; [] for a task that needs none, and nil where the write carried
+	// no needs (a daemon of the release before), which stores no member and reads as not recorded.
+	// A Dispatch of the release before ignores the member, so a node it stored reads the same.
+	Needs *[]string `json:"needs,omitempty"`
 }
 
 // Plan is the plan one run of an issue ran from, as its node holds it: its source, the owner's
@@ -226,7 +270,9 @@ type PlanWrite struct {
 // IssuePlan is one finished issue of a project as the read of the project answers it: its plan
 // (the node of its newest run, nil where it has none), the rating of each retro of its runs (nil
 // where no retro rated it; the route answers that as []), the earliest start and the latest end its
-// runs hold (each nil where none holds one), and its count of runs of kind step that failed.
+// runs hold (each nil where none holds one), its count of runs of kind step that failed, and the
+// experiment and the variant the records of its newest run name (nil where they name none).
+// SetModelSteps counts its runs that name an agent against their set model.
 type IssuePlan struct {
 	Issue, Title       string
 	ClosedAt           time.Time
@@ -234,6 +280,17 @@ type IssuePlan struct {
 	Ratings            []Rating
 	StartedAt, EndedAt *time.Time
 	FailedSteps        int
+	Experiment         *StepExperiment
+	SetModelSteps      SetModelSteps
+}
+
+// SetModelSteps counts the runs of one finished issue that name an agent, each run in one count.
+// On holds a run that names its set model, knows its answers and names no other model, an empty
+// list included. Off holds a run that names its set model, knows its answers and names another
+// model. Unknown holds every other run. It has the fields of model.SetModelSteps, which the route
+// converts it to. So a field added to one alone fails the build rather than being dropped.
+type SetModelSteps struct {
+	On, Off, Unknown int
 }
 
 // Rating is the rating of one retro: the rating and its reason, the id of the retro's run and the

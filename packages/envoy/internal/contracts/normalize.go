@@ -62,6 +62,13 @@ func GithubEnvelopes(input GithubEnvelopeInput, trigger string) []Envelope {
 		// as poison.
 		return nil
 	}
+	if copied, ok := githubDefaultBranchWorkflowCopy(input, item); ok {
+		// The copy goes first and keeps the envelope's dedupe key, as a mention copy does below: a
+		// session that follows both topics takes the copy first, and its client writes one event id
+		// and dedupe key once, so the session is handed the run once, on the topic that names its
+		// event.
+		return []Envelope{copied, item}
+	}
 	if !githubCommentEvent(input.Event) {
 		return []Envelope{item}
 	}
@@ -91,6 +98,41 @@ func GithubEnvelopes(input GithubEnvelopeInput, trigger string) []Envelope {
 	mention.Topic = GithubSubject(owner, repo, githubMentionKind)
 	mentions = append(mentions, mention)
 	return append(mentions, item)
+}
+
+// githubDefaultBranchWorkflowCopy is item, the envelope of a workflow_run, on its default-branch
+// topic (GithubDefaultBranchWorkflowSubject), and whether the run has one. It has one when the run's
+// event, its head branch, the repository's default branch and the run's head repository are all
+// named, the head branch is the default branch exactly, and the head repository is the repository
+// itself, compared without case as GitHub compares names: a fork's run on a branch of the fork
+// named as the default branch (a pull_request run that names no pull request) is no run of the
+// default branch. A copy whose topic is past SubjectMaxBytes is dropped with one line naming the
+// run: the webhook handler publishes a delivery's envelopes in order and stops at the first that
+// fails, so a copy the bus refuses, which goes first, would keep the workflow envelope from the bus
+// on every redelivery.
+func githubDefaultBranchWorkflowCopy(input GithubEnvelopeInput, item Envelope) (Envelope, bool) {
+	if input.Event != "workflow_run" {
+		return Envelope{}, false
+	}
+	body := input.Body
+	event := nestedString(body, "workflow_run", "event")
+	headBranch := nestedString(body, "workflow_run", "head_branch")
+	defaultBranch := nestedString(body, "repository", "default_branch")
+	headRepository := nestedString(body, "workflow_run", "head_repository", "full_name")
+	if event == "" || headBranch == "" || defaultBranch == "" || headRepository == "" ||
+		headBranch != defaultBranch || !strings.EqualFold(headRepository, nestedString(body, "repository", "full_name")) {
+		return Envelope{}, false
+	}
+	owner, repo := githubRepo(body)
+	filename := githubWorkflowFilename(body)
+	topic := GithubDefaultBranchWorkflowSubject(owner, repo, filename, stringValue(body["action"]), event)
+	if len(topic) > SubjectMaxBytes {
+		log.Printf("github default branch workflow copy dropped: its subject is past the subject limit repo=%s/%s run_id=%s workflow=%q event=%q subject_bytes=%d subject_max_bytes=%d",
+			owner, repo, nestedNumberString(body, "workflow_run", "id"), first(filename, 100), first(event, 100), len(topic), SubjectMaxBytes)
+		return Envelope{}, false
+	}
+	item.Topic = topic
+	return item, true
 }
 
 // CIHead names one pull request head of the CI state aggregator: the identity a record's key is
@@ -147,13 +189,10 @@ type CIObservation struct {
 // one place a webhook's CI observations are built (the webhook route's only source of them), so
 // the CI store takes a check suite only once it completes, as Dispatch's CI reconcile records
 // only completed suites.
-func GithubCIObservations(event string, body map[string]any) []CIObservation {
-	if event == "check_suite" {
-		switch stringValue(body["action"]) {
-		case "requested", "rerequested":
-			return nil
-		}
-	}
+//
+// A check suite the verdict App created (VerdictAppsOwnSuite) maps to nothing, in every action,
+// and the listener logs a line for each one left out, a requested suite's too.
+func GithubCIObservations(event string, body map[string]any, verdictAppID string) []CIObservation {
 	numbers := githubCIPullRequests(event, body)
 	if len(numbers) == 0 {
 		// A check suite GitHub runs on a pull request's head carries that head's ref even when it
@@ -172,12 +211,47 @@ func GithubCIObservations(event string, body map[string]any) []CIObservation {
 	if !ok {
 		return nil
 	}
+	if VerdictAppsOwnSuite(obs, verdictAppID) {
+		log.Printf("ci: left out the verdict App's own check suite suite=%s app_id=%s action=%s repo=%s/%s sha=%s pr=%s",
+			obs.SuiteID, obs.AppID, stringValue(body["action"]), owner, repo, obs.SHA, strings.Join(numbers, ","))
+		return nil
+	}
+	if event == "check_suite" {
+		switch stringValue(body["action"]) {
+		case "requested", "rerequested":
+			return nil
+		}
+	}
 	out := make([]CIObservation, 0, len(numbers))
 	for _, number := range numbers {
 		obs.Number = number
 		out = append(out, obs)
 	}
 	return out
+}
+
+// VerdictAppsOwnSuite reports whether an observation is a check suite the verdict App created,
+// in any state, which is no CI result: GitHub makes the App a check suite on every push, queued
+// until the App writes a run in it, and a head's record that kept it would never settle. With no
+// verdict App id nothing is the App's own.
+func VerdictAppsOwnSuite(observation CIObservation, verdictAppID string) bool {
+	return verdictAppID != "" && observation.CheckName == "" && observation.AppID == verdictAppID
+}
+
+// IsGithubAppID reports whether id is a GitHub App's id as GitHub's JSON gives it and an
+// observation's AppID writes it (nestedNumberString): a whole number above 0, in decimal digits
+// with no leading zero. Any other id would match no App's suite, so a verdict App setting of one
+// is refused rather than read as a filter that leaves nothing out.
+func IsGithubAppID(id string) bool {
+	if id == "" || id[0] == '0' {
+		return false
+	}
+	for _, digit := range []byte(id) {
+		if digit < '0' || digit > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 // GithubCIObservation maps one GitHub check-run or check-suite object (event is "check_run" or
@@ -456,6 +530,7 @@ func SlackEnvelopes(input SlackEnvelopeInput) []Envelope {
 // Push to branch main:    push.branch.main
 // Push to tag v1.0.0:     push.tag.v1_0_0 (dots sanitized to underscores)
 // workflow_run:            workflow.<filename>.<action>
+// Its default-branch copy: default_branch.workflow.<filename>.<action>.<event> (GithubEnvelopes)
 // Actions job finished:   job.<run_id>.completed (a check_run on the default branch, of a run with no pull request)
 // Returns empty string for events that should not be routed (e.g. push to refs that aren't heads or tags).
 func githubTopic(owner string, repo string, event string, body map[string]any) string {
@@ -578,14 +653,18 @@ const githubJobKind = "job"
 // the mentioning resource.
 const githubMentionKind = "mention"
 
+// githubDefaultBranchKind is the token a run's default-branch copy is published under after the
+// repository (GithubDefaultBranchWorkflowSubject, githubDefaultBranchWorkflowCopy).
+const githubDefaultBranchKind = "default_branch"
+
 // GithubTopicKinds are the tokens that follow a GitHub topic's owner and name, sorted: every kind
-// and parent kind the two tables name, githubMentionKind and githubJobKind (the push, workflow and
-// checks topics begin `push`, `workflow` and `pr`). A token there that is none of these is not a
-// GitHub topic kind.
+// and parent kind the two tables name, githubMentionKind, githubJobKind and githubDefaultBranchKind
+// (the push, workflow and checks topics begin `push`, `workflow` and `pr`). A token there that is
+// none of these is not a GitHub topic kind.
 var GithubTopicKinds = githubTopicKinds()
 
 func githubTopicKinds() []string {
-	kinds := []string{githubMentionKind, githubJobKind}
+	kinds := []string{githubMentionKind, githubJobKind, githubDefaultBranchKind}
 	for _, kind := range githubEventKinds {
 		kinds = append(kinds, kind)
 	}
@@ -1010,8 +1089,12 @@ func githubPayload(event string, body map[string]any) string {
 			"base_ref":         nestedString(body, "pull_request", "base", "ref"),
 			"merged":           strconv.FormatBool(boolValue(nested(body, "pull_request", "merged"))),
 			"merge_commit_sha": nestedString(body, "pull_request", "merge_commit_sha"),
-			"merged_by":        nestedString(body, "pull_request", "merged_by", "login"),
-			"updated_at":       nestedString(body, "pull_request", "updated_at"),
+			// merged_at is when GitHub merged the pull request, null and so absent until it has:
+			// Dispatch orders two merges of one issue by it, since updated_at moves with every
+			// later edit (delivery's MergeOfIssue).
+			"merged_at":  nestedString(body, "pull_request", "merged_at"),
+			"merged_by":  nestedString(body, "pull_request", "merged_by", "login"),
+			"updated_at": nestedString(body, "pull_request", "updated_at"),
 		}
 		addCappedBody(data, nestedString(body, "pull_request", "body"))
 	case "issues":
@@ -1056,7 +1139,7 @@ func githubPayload(event string, body map[string]any) string {
 			"pusher": nestedString(body, "pusher", "name"),
 			// sender is the account that pushed, as a pull request's synchronize names it.
 			"sender":       nestedString(body, "sender", "login"),
-			"head_subject": firstNonEmptyLine(nestedString(body, "head_commit", "message")),
+			"head_subject": FirstNonEmptyLine(nestedString(body, "head_commit", "message")),
 			"commit_count": strconv.Itoa(len(sliceValue(body["commits"]))),
 			"compare_url":  stringValue(body["compare"]),
 		}
@@ -1072,6 +1155,7 @@ func githubPayload(event string, body map[string]any) string {
 			"head_branch":    headBranch,
 			"status":         nestedString(body, "workflow_run", "status"),
 			"conclusion":     nestedString(body, "workflow_run", "conclusion"),
+			"event":          nestedString(body, "workflow_run", "event"),
 			"run_id":         nestedNumberString(body, "workflow_run", "id"),
 			"run_attempt":    nestedNumberString(body, "workflow_run", "run_attempt"),
 			"head_sha":       nestedString(body, "workflow_run", "head_sha"),
@@ -1647,10 +1731,13 @@ func stringValue(value any) string {
 }
 
 func first(s string, maxRunes int) string {
-	return truncateWithEllipsis(firstNonEmptyLine(s), maxRunes)
+	return truncateWithEllipsis(FirstNonEmptyLine(s), maxRunes)
 }
 
-func firstNonEmptyLine(s string) string {
+// FirstNonEmptyLine is the first line of s that holds more than whitespace, without its leading
+// spaces, tabs and carriage returns: the line OneLineSummary cuts, and the line Dispatch cuts
+// where no reference crosses the cut (refs.FirstLine).
+func FirstNonEmptyLine(s string) string {
 	for line := range strings.SplitSeq(s, "\n") {
 		line = strings.TrimLeft(line, " \t\r")
 		if strings.TrimSpace(line) != "" {
@@ -1664,7 +1751,7 @@ func firstNonEmptyLine(s string) string {
 // including its ellipsis. It is the common human-facing summary contract for
 // normalized webhooks, listener API messages, and settled CI notifications.
 func OneLineSummary(s string) string {
-	line := firstNonEmptyLine(s)
+	line := FirstNonEmptyLine(s)
 	runes := []rune(line)
 	if len(runes) <= 160 {
 		return line

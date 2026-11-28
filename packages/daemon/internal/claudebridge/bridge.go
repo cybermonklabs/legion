@@ -39,10 +39,17 @@ const (
 	// 4.1 s, which leaves 0.9 s of the 5 s the shim gives it before killing it (shim.DefaultGrace)
 	// for the process to exit on a loaded machine; its inbox is gone 0.5 s before that.
 	flushTimeout = 500 * time.Millisecond
-	// Busy is the refusal of a prompt that arrives during a turn. It begins with Oh My Pi's own
-	// words, which the daemon reads as a turn of the agent's own (supervise's agentBusy): the task
-	// goes back unread, uncharged, and is sent again when the turn ends.
-	Busy = "Agent is already processing a turn; the Claude Code bridge takes a prompt only between turns"
+	// busyWords is the words of the bridge's refusal of a prompt that arrives during a turn. They
+	// are the words the release before this one wrote, kept so a daemon rolled back to that release
+	// still reads the refusal as a turn of the agent's own: it reads a busy agent from the words'
+	// opening, which is Oh My Pi's own. This release's daemon reads only the code the refusal
+	// carries beside them, shimwire.CodeSessionBusy, from which its stream mints the agent's answer
+	// that it is in a turn of its own, so the task goes back unread, uncharged, and is sent again
+	// when the turn ends. They are unexported, so no other package can name them to match a
+	// refusal against; supervise's outcome source test holds what the compiler cannot: that
+	// supervise, the stream and the runtime do not write them out, and that the bridge uses them
+	// only to write this refusal.
+	busyWords = "Agent is already processing a turn; the Claude Code bridge takes a prompt only between turns"
 )
 
 var (
@@ -125,6 +132,11 @@ type bridge struct {
 	// queue is the Envoy deliveries waiting for the next step or turn; taking is those sent to
 	// Claude Code that it has yet to re-emit, each answered when it does.
 	queue, taking []delivery
+	// lastResponse is the message id of the newest assistant line of the main conversation. A line
+	// with the same id is a later block of that response, which ends no response (assistant).
+	lastResponse string
+	// setModelNamed is the launch's set model having been named to the shim (systemInit).
+	setModelNamed bool
 	// heldBack is the shim having once fallen framesHighWater frames behind, which is logged once.
 	heldBack bool
 }
@@ -430,12 +442,13 @@ func (b *bridge) fromDaemon(line []byte) {
 }
 
 // prompt is the daemon's task. Between turns it starts one; during a turn, the bridge's own or one
-// Claude Code started by itself, it is acknowledged and then refused as Oh My Pi refuses it, so the
-// daemon sends it again once the turn ends.
+// Claude Code started by itself, it is acknowledged and then refused busy, with the code Oh My Pi
+// gives that refusal, so the daemon sends it again once the turn ends.
 func (b *bridge) prompt(p shimwire.Prompt) {
 	b.respond(shimwire.Response{ID: p.ID, Command: shimwire.TypePrompt, Success: true})
 	if b.inRun {
-		b.respond(shimwire.Response{ID: p.ID, Command: shimwire.TypePrompt, Success: false, Error: Busy})
+		b.respond(shimwire.Response{ID: p.ID, Command: shimwire.TypePrompt, Success: false, Error: busyWords,
+			Code: shimwire.CodeSessionBusy})
 		return
 	}
 	b.startRun(p.Message, nil, p.ID)
@@ -519,6 +532,8 @@ func (b *bridge) fromClaude(line []byte) {
 		// cost the status alone: a result line the decode refused whole would be a turn whose
 		// end the daemon never learns.
 		APIErrorStatus json.RawMessage `json:"api_error_status"`
+		// Model is what an init line names: the model the launch runs on (systemInit).
+		Model string `json:"model"`
 	}
 	if err := json.Unmarshal(line, &head); err != nil {
 		b.log.Printf("ignoring a line from Claude Code that is not JSON (%d bytes)", len(line))
@@ -535,7 +550,7 @@ func (b *bridge) fromClaude(line []byte) {
 		}
 	case "system":
 		if head.Subtype == "init" {
-			b.systemInit()
+			b.systemInit(head.Model)
 		}
 	case "command_lifecycle":
 		b.commandLifecycle(head.CommandUUID, head.State)
@@ -635,7 +650,15 @@ func (b *bridge) commandLifecycle(command, state string) {
 // and a turn reported for it would be one the daemon never sees end. Once that one init is spent,
 // the next is a turn's again, so a `started` whose `completed` was lost leaves every turn after
 // it reported.
-func (b *bridge) systemInit() {
+//
+// model is the model the line names, which is the model the launch runs on. The first init that
+// names one, other than `<synthetic>`, tells the shim the launch's set model, once. A command's
+// init counts too, since it names the launch's model.
+func (b *bridge) systemInit(model string) {
+	if !b.setModelNamed && model != "" && model != shimwire.SyntheticModel {
+		b.setModelNamed = true
+		b.emit(shimwire.LegionSetModel{Provider: "anthropic", ID: model})
+	}
 	if b.commandInit {
 		b.commandInit = false
 		b.log.Printf("ignoring the init of the command Claude Code is running")
@@ -672,12 +695,18 @@ func blocksOf(message json.RawMessage) []contentBlock {
 // beside the worker's conversation, possibly on another model, and the step's model is the
 // worker's. Nothing else of the message is read: the phase machine runs in the pane's `legion` MCP
 // server, driven by Claude Code's own hooks, and the bridge is transport.
+//
+// Claude Code writes one assistant line for each content block of a response, and each line has
+// the response's id. testdata/background-turn.jsonl holds three responses in seven lines. So the
+// shim is told of each response once, at its first line. A line with no id is a response of its
+// own.
 func (b *bridge) assistant(message json.RawMessage, subagent bool) {
 	// One decode for both: an error leaves what did decode, as blocksOf's does, so the model a
 	// message names is read even where its content is not a list of blocks.
 	var m struct {
 		Content []contentBlock `json:"content"`
 		Model   string         `json:"model"`
+		ID      string         `json:"id"`
 	}
 	_ = json.Unmarshal(message, &m)
 	for _, block := range m.Content {
@@ -690,7 +719,12 @@ func (b *bridge) assistant(message json.RawMessage, subagent bool) {
 		}
 		b.emitRaw(map[string]any{"type": "tool_execution_start", "toolName": block.Name, "args": args})
 	}
-	if m.Model != "" && m.Model != shimwire.SyntheticModel && !subagent {
+	if subagent {
+		return
+	}
+	again := m.ID != "" && m.ID == b.lastResponse
+	b.lastResponse = m.ID
+	if !again && m.Model != "" && m.Model != shimwire.SyntheticModel {
 		b.emitRaw(map[string]any{"type": "message_end", "message": map[string]any{
 			"role": "assistant", "provider": "anthropic", "model": m.Model}})
 	}
@@ -809,7 +843,10 @@ func (b *bridge) result(res resultLine) {
 	refusal := b.refusal
 	b.inRun, b.refusal = false, ""
 	b.emit(shimwire.AgentEnd{})
-	b.reports.turnEnded(refusal)
+	// The turn is the daemon's prompt's while promptRun names it, which the prompt_result below
+	// says to the daemon; a turn with none ran no prompt of the daemon's, and its report alone is
+	// what the daemon judges it by (turnReports).
+	b.reports.turnEnded(refusal, res.httpStatus, b.promptRun != "")
 	if prompt := b.promptRun; prompt != "" {
 		// The turn that ran the daemon's prompt is over, and this is what says it was that
 		// prompt's: an agent_end names no prompt, and a turn Claude Code started by itself when a
@@ -824,7 +861,7 @@ func (b *bridge) result(res resultLine) {
 		// words, the same the message_end above carries, and the status is the one Claude Code
 		// named in api_error_status, zero when it named none — a content filter's refusal names
 		// none (testdata/refusal-turn.jsonl:5). Retryable stays false: the daemon decides from
-		// the status alone (supervise's holdsTheIssue).
+		// the status alone (supervise's classifyProviderError).
 		b.promptRun = ""
 		result := shimwire.PromptResult{ID: prompt, AgentInvoked: true}
 		if providerFailed(res) {

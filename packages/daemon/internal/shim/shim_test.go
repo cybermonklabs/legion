@@ -5,7 +5,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -14,17 +16,21 @@ import (
 	"reflect"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
+	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/shim"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
@@ -40,9 +46,13 @@ const fakeOMPEnv = "LEGION_SHIM_FAKE_OMP"
 const (
 	bootToken = "boot-token-for-the-pane"
 	grace     = 3 * time.Second
-	waitLimit = 10 * time.Second
 )
 
+// TestMain runs this binary as the fake OMP where fakeOMPEnv is set, and runs the tests otherwise.
+// Only TestMain makes the fake of a copy a test starts: in a build of these tests without it, such
+// a copy runs the tests, each of which starts copies that run them again. fakeOMPCopy refuses to
+// start a copy in such a process (fakeOMPCopyRefusal), and
+// TestACopyStartedAsTheFakeOMPRunsAsTheFake fails in such a build by name.
 func TestMain(m *testing.M) {
 	if os.Getenv(fakeOMPEnv) == "1" {
 		os.Exit(fakeOMP())
@@ -52,15 +62,72 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
+// fakeOMPCopy is the path of this test binary, which a test runs as the fake OMP with fakeOMPEnv=1
+// in the copy's environment. It fails t where fakeOMPCopyRefusal refuses.
+func fakeOMPCopy(t *testing.T) string {
+	t.Helper()
+	if err := fakeOMPCopyRefusal(); err != nil {
+		t.Fatal(err)
+	}
+	return os.Args[0]
+}
+
+// fakeOMPCopyRefusal is why this process may start no copy of this test binary, nil when it may. A
+// process that has fakeOMPEnv=1 was started as the fake OMP, and TestMain runs such a process as
+// the fake, so one that runs the tests runs in a build without TestMain, and a copy started there
+// would run the tests again.
+func fakeOMPCopyRefusal() error {
+	if os.Getenv(fakeOMPEnv) == "1" {
+		return fmt.Errorf("this process has %s=1, so a test started it as the fake OMP, but it runs the tests: this build of the tests has no TestMain that runs the fake, and a copy started here would run the tests again", fakeOMPEnv)
+	}
+	return nil
+}
+
+// fakeOMPCopyRefusal, which fakeOMPCopy asks before any copy starts, refuses a process that has
+// fakeOMPEnv=1 and no other. While TestMain is in the build no copy reaches it, so this test is
+// what holds the refusal.
+func TestAProcessStartedAsTheFakeOMPStartsNoCopy(t *testing.T) {
+	fixtureenv.Unset(t, fakeOMPEnv)
+	if err := fakeOMPCopyRefusal(); err != nil {
+		t.Fatalf("with %s unset: %v, want no refusal", fakeOMPEnv, err)
+	}
+	t.Setenv(fakeOMPEnv, "1")
+	if err := fakeOMPCopyRefusal(); err == nil || !strings.Contains(err.Error(), fakeOMPEnv+"=1") {
+		t.Fatalf("with %s=1: %v, want a refusal that names it", fakeOMPEnv, err)
+	}
+}
+
+// A copy started with fakeOMPEnv=1 runs as the fake OMP: it says it is ready, with its pid. The
+// fake does not read -h. In a build without TestMain, the testing package reads -h before any test
+// runs, prints its own flag usage and exits, so this test fails there by name and its copy starts
+// no copy of its own.
+func TestACopyStartedAsTheFakeOMPRunsAsTheFake(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	cmd := exec.Command(fakeOMPCopy(t), "-h")
+	cmd.Env = append(os.Environ(), fakeOMPEnv+"=1", "FAKE_OMP_MARKER="+filepath.Join(dir, "marker"), "FAKE_OMP_LOG="+filepath.Join(dir, "log"))
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil || string(out) != fmt.Sprintf(`{"type":"fake_ready","pid":%d}`+"\n", cmd.Process.Pid) {
+		t.Fatalf("a copy started as the fake OMP with -h: %v, printed %q, want exit 0 and its ready line alone\n%s", err, out, stderr.String())
+	}
+}
+
 // fakeOMP answers a prompt with OMP's own sequence — the ack, then the turn — records every line
 // it reads, and reports on its stdout what the tests need to see from inside the child: that it
-// started, that a SIGTERM reached it, and a burst of frames on SIGUSR1.
+// started, that a SIGTERM reached it, and a burst of frames on SIGUSR1. With FAKE_OMP_SCRIPT it
+// also runs a script of frames once it is ready (runScript).
 func fakeOMP() int {
 	var mu sync.Mutex
-	emit := func(line string) {
+	// emit writes its lines under one lock, so no other frame lands inside a chunk sequence, as
+	// none does in Oh My Pi's own writer.
+	emit := func(lines ...string) {
 		mu.Lock()
 		defer mu.Unlock()
-		_, _ = os.Stdout.WriteString(line + "\n")
+		for _, line := range lines {
+			_, _ = os.Stdout.WriteString(line + "\n")
+		}
 	}
 	// The marker holds the child's whole environment, so a test can read what the shim started
 	// it with (omp.environment) as well as that it started at all (omp.started).
@@ -103,6 +170,14 @@ func fakeOMP() int {
 			time.Sleep(5 * time.Millisecond)
 		}
 	}
+	script, err := readScript(os.Getenv("FAKE_OMP_SCRIPT"))
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "fake omp: %v\n", err)
+		return 3
+	}
+	holds := &fakeHolds{left: script.holds}
+	holds.changed = sync.NewCond(&holds.mu)
+	stateBytes, _ := strconv.Atoi(os.Getenv("FAKE_OMP_STATE_BYTES"))
 	emit(fmt.Sprintf(`{"type":"fake_ready","pid":%d}`, os.Getpid()))
 	if message := os.Getenv("FAKE_OMP_EXTENSION_ERROR"); message != "" {
 		emit(fmt.Sprintf(`{"type":"extension_error","extensionPath":"/opt/legion/pi-legion/dist/legion.js","event":"session_start","error":%q}`, message))
@@ -113,6 +188,14 @@ func fakeOMP() int {
 	}
 	if os.Getenv("FAKE_OMP_HUGE_LINE") == "1" {
 		emit(`{"type":"fake_huge","pad":"` + strings.Repeat("x", 2<<20) + `"}`)
+	}
+	if len(script.actions) > 0 {
+		go func() {
+			if err := runScript(script.actions, holds, emit); err != nil {
+				fmt.Fprintf(os.Stderr, "fake omp: %v\n", err)
+				os.Exit(4)
+			}
+		}()
 	}
 
 	lines := bufio.NewScanner(os.Stdin)
@@ -131,26 +214,330 @@ func fakeOMP() int {
 			}
 		case "fake_end_turn":
 			emit(`{"type":"agent_end"}`)
+		case "fake_end_turn_chunked":
+			emit(chunkedAgentEnd()...)
+		case "fake_go":
+			holds.wentOn()
 		case "get_state":
-			emit(fmt.Sprintf(`{"type":"response","id":%q,"command":"get_state","success":true,"data":{"isStreaming":false}}`, frame.ID))
+			if !holds.hold(frame.ID) {
+				emit(stateAnswer(frame.ID, os.Getenv("FAKE_OMP_MODEL"), stateBytes)...)
+			}
+		// fake_orphan runs, as a tool call's bash does, a shell that starts a sleep of Message
+		// seconds in the background and exits, so the sleep is orphaned while it runs, and reports
+		// its pid. fake_exit exits with the status Message names, and fake_die is killed by
+		// SIGKILL: the agent's own end, as its shim must report it.
+		case "fake_orphan":
+			out, err := exec.Command("/bin/sh", "-c", "/bin/sleep "+frame.Message+" </dev/null >/dev/null 2>&1 & echo $!").Output()
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "fake omp: leave an orphan: %v\n", err)
+				return 3
+			}
+			emit(fmt.Sprintf(`{"type":"fake_orphan","pid":%s}`, strings.TrimSpace(string(out))))
+		case "fake_exit":
+			code := 0
+			_, _ = fmt.Sscan(frame.Message, &code)
+			return code
+		case "fake_die":
+			_ = syscall.Kill(os.Getpid(), syscall.SIGKILL)
 		}
 	}
 	return 0
 }
 
+// fakeScript is the script FAKE_OMP_SCRIPT names: one action a line, which runScript runs in
+// order once the fake is ready. holds is how many get_states its await-get-state actions hold.
+type fakeScript struct {
+	actions []string
+	holds   int
+}
+
+func readScript(path string) (fakeScript, error) {
+	if path == "" {
+		return fakeScript{}, nil
+	}
+	body, err := os.ReadFile(path)
+	if err != nil {
+		return fakeScript{}, fmt.Errorf("read the script: %w", err)
+	}
+	var script fakeScript
+	for line := range strings.Lines(string(body)) {
+		if line = strings.TrimSpace(line); line != "" {
+			script.actions = append(script.actions, line)
+			if line == "await-get-state" {
+				script.holds++
+			}
+		}
+	}
+	return script, nil
+}
+
+// fakeHolds is what the script and the fake's reader of stdin share: the get_states the script
+// holds, and the fake_go lines it waits for. Each await-get-state of the script holds one
+// get_state, counted from the first the fake reads. So a get_state that arrives before its
+// action runs is held too, whatever the timing.
+type fakeHolds struct {
+	mu      sync.Mutex
+	changed *sync.Cond
+	left    int      // get_states still to hold
+	held    []string // the ids held and not answered, oldest first
+	taken   int      // how many get_states have been held
+	goes    int      // how many fake_go lines have been read
+}
+
+// hold keeps the get_state id unanswered where the script holds one more, and reports whether it
+// did.
+func (h *fakeHolds) hold(id string) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.left == 0 {
+		return false
+	}
+	h.left--
+	h.held = append(h.held, id)
+	h.taken++
+	h.changed.Broadcast()
+	return true
+}
+
+func (h *fakeHolds) wentOn() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.goes++
+	h.changed.Broadcast()
+}
+
+// await waits until done holds, which it reads under h.mu.
+func (h *fakeHolds) await(done func() bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for !done() {
+		h.changed.Wait()
+	}
+}
+
+// runScript runs the script's actions in order. It writes each action it has done as a line of
+// FAKE_OMP_PROGRESS, which a test reads to know how far the script has got (omp.awaitProgress).
+//
+//	ready                                        Oh My Pi's ready frame
+//	end <provider> <model> [error]               one assistant message_end, which ended in an error where asked
+//	end-as <role> <provider> <model>             one message_end of a message of that role
+//	set-model <provider> <id>                    the bridge's legion_set_model frame
+//	end-chunked <provider> <model> <bytes>       one message_end of that size, as a whole rpc_chunk sequence
+//	end-chunked-half <provider> <model> <bytes>  the first half of that sequence
+//	agent-end-chunked-half                       the first half of chunkedAgentEnd's sequence
+//	end-chunked-rest                             the rest of the sequence a half began
+//	await-get-state                              hold the next get_state unanswered
+//	answer-held <provider>/<id> | none           answer the oldest get_state held, naming that model or none
+//	await-go                                     wait for the next fake_go line on stdin
+//	models <n>                                   one end for each of n models
+//	noise <n>                                    n lines that are not JSON, noiseLine(1) to noiseLine(n)
+//	exit <code>                                  exit with that code
+//
+// A get_state the fake does not hold is answered at once with the model FAKE_OMP_MODEL names.
+func runScript(actions []string, holds *fakeHolds, emit func(...string)) error {
+	progress, err := os.OpenFile(os.Getenv("FAKE_OMP_PROGRESS"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		return fmt.Errorf("open the progress file: %w", err)
+	}
+	awaited, went := 0, 0
+	var rest []string
+	for _, action := range actions {
+		f := strings.Fields(action)
+		switch {
+		case f[0] == "ready" && len(f) == 1:
+			emit(`{"type":"ready","protocolVersion":1}`)
+		case f[0] == "end" && (len(f) == 3 || len(f) == 4 && f[3] == "error"):
+			stopReason := "stop"
+			if len(f) == 4 {
+				stopReason = "error"
+			}
+			emit(string(messageEnd(f[1], f[2], stopReason, 0)))
+		case f[0] == "end-as" && len(f) == 4:
+			emit(string(roleMessageEnd(f[1], f[2], f[3], "stop", 0)))
+		case f[0] == "set-model" && len(f) == 3:
+			emit(fmt.Sprintf(`{"type":"legion_set_model","provider":%q,"id":%q}`, f[1], f[2]))
+		case (f[0] == "end-chunked" || f[0] == "end-chunked-half") && len(f) == 4:
+			size, err := strconv.Atoi(f[3])
+			if err != nil {
+				return fmt.Errorf("%q: %w", action, err)
+			}
+			chunks := chunkLines(messageEnd(f[1], f[2], "stop", size))
+			if f[0] == "end-chunked" {
+				emit(chunks...)
+				break
+			}
+			emit(chunks[:len(chunks)/2]...)
+			rest = chunks[len(chunks)/2:]
+		case f[0] == "agent-end-chunked-half" && len(f) == 1:
+			chunks := chunkedAgentEnd()
+			emit(chunks[:len(chunks)/2]...)
+			rest = chunks[len(chunks)/2:]
+		case f[0] == "end-chunked-rest" && len(f) == 1:
+			emit(rest...)
+			rest = nil
+		case f[0] == "await-get-state" && len(f) == 1:
+			awaited++
+			holds.await(func() bool { return holds.taken >= awaited })
+		case f[0] == "answer-held" && len(f) == 2:
+			holds.mu.Lock()
+			if len(holds.held) == 0 {
+				holds.mu.Unlock()
+				return fmt.Errorf("%q: no get_state is held", action)
+			}
+			id := holds.held[0]
+			holds.held = holds.held[1:]
+			holds.mu.Unlock()
+			emit(stateAnswer(id, f[1], 0)...)
+		case f[0] == "await-go" && len(f) == 1:
+			went++
+			holds.await(func() bool { return holds.goes >= went })
+		case f[0] == "models" && len(f) == 2:
+			n, err := strconv.Atoi(f[1])
+			if err != nil {
+				return fmt.Errorf("%q: %w", action, err)
+			}
+			for i := range n {
+				emit(string(messageEnd("acme", fmt.Sprintf("model-%02d", i), "stop", 0)))
+			}
+		case f[0] == "noise" && len(f) == 2:
+			n, err := strconv.Atoi(f[1])
+			if err != nil {
+				return fmt.Errorf("%q: %w", action, err)
+			}
+			for i := 1; i <= n; i++ {
+				emit(noiseLine(i))
+			}
+		case f[0] == "exit" && len(f) == 2:
+			code, err := strconv.Atoi(f[1])
+			if err != nil {
+				return fmt.Errorf("%q: %w", action, err)
+			}
+			os.Exit(code)
+		default:
+			return fmt.Errorf("the script's action %q is not one the fake knows", action)
+		}
+		if _, err := fmt.Fprintln(progress, action); err != nil {
+			return fmt.Errorf("record the action %q: %w", action, err)
+		}
+	}
+	return nil
+}
+
+// noiseLine is the nth line of a noise action: a line a harness can print that is not JSON.
+func noiseLine(n int) string {
+	return fmt.Sprintf("fake noise %d: a line that is not JSON", n)
+}
+
+// messageEnd is an assistant message_end as Oh My Pi writes one. Where size is not 0, its text
+// fills the frame to size bytes.
+func messageEnd(provider, model, stopReason string, size int) []byte {
+	return roleMessageEnd("assistant", provider, model, stopReason, size)
+}
+
+// roleMessageEnd is messageEnd of a message of role.
+func roleMessageEnd(role, provider, model, stopReason string, size int) []byte {
+	head := fmt.Sprintf(`{"type":"message_end","message":{"role":%q,"provider":%q,"model":%q,"stopReason":%q,"content":[{"type":"text","text":"`, role, provider, model, stopReason)
+	const tail = `"}]}}`
+	text := "done"
+	if size > 0 {
+		text = strings.Repeat("x", size-len(head)-len(tail))
+	}
+	return []byte(head + text + tail)
+}
+
+// stateAnswer is Oh My Pi's answer to get_state id. It names the session's model where model names
+// a provider and an id, and none where it does not. Where size is more than the answer's own, a pad
+// fills it to size bytes. An answer over the line limit is an rpc_chunk sequence.
+func stateAnswer(id, model string, size int) []string {
+	data := map[string]any{"isStreaming": false}
+	if provider, name, ok := strings.Cut(model, "/"); ok {
+		data["model"] = map[string]string{"provider": provider, "id": name}
+	}
+	answer := map[string]any{"type": "response", "id": id, "command": "get_state", "success": true, "data": data}
+	line, err := json.Marshal(answer)
+	if err != nil {
+		panic(err)
+	}
+	if size > len(line) {
+		data["pad"] = ""
+		bare, err := json.Marshal(answer)
+		if err != nil {
+			panic(err)
+		}
+		data["pad"] = strings.Repeat("x", size-len(bare))
+		if line, err = json.Marshal(answer); err != nil {
+			panic(err)
+		}
+	}
+	if len(line) < shimwire.MaxFrameBytes {
+		return []string{string(line)}
+	}
+	return chunkLines(line)
+}
+
+// chunkedAgentEnd is an agent_end of over 2 MiB, as the rpc_chunk lines that carry it. An agent_end
+// carries the whole transcript, so Oh My Pi chunks a long one. Its 9 chunks are about 3 MB of
+// lines, and its first 4 are more than a pipe holds.
+func chunkedAgentEnd() []string {
+	return chunkLines([]byte(`{"type":"agent_end","messages":[{"pad":"` + strings.Repeat("x", 2<<20) + `"}]}`))
+}
+
+var fakeChunkIDs atomic.Int64
+
+// chunkLines is frame as the rpc_chunk lines that carry it (shimwire.SplitChunks).
+func chunkLines(frame []byte) []string {
+	chunks, err := shimwire.SplitChunks(fmt.Sprintf("fake-chunk-%d", fakeChunkIDs.Add(1)), frame)
+	if err != nil {
+		panic(err)
+	}
+	lines := make([]string, len(chunks))
+	for i, chunk := range chunks {
+		line, err := json.Marshal(chunk)
+		if err != nil {
+			panic(err)
+		}
+		lines[i] = string(line)
+	}
+	return lines
+}
+
 // omp is one fake OMP child's configuration and what it leaves behind.
 type omp struct {
-	marker, log string
-	env         []string
+	marker, log, progress string
+	env                   []string
 }
 
 func newOMP(t *testing.T, env ...string) *omp {
 	t.Helper()
 	dir := t.TempDir()
-	o := &omp{marker: filepath.Join(dir, "started"), log: filepath.Join(dir, "stdin.ndjson")}
-	o.env = append(os.Environ(), fakeOMPEnv+"=1", "FAKE_OMP_MARKER="+o.marker, "FAKE_OMP_LOG="+o.log)
+	o := &omp{marker: filepath.Join(dir, "started"), log: filepath.Join(dir, "stdin.ndjson"), progress: filepath.Join(dir, "progress")}
+	o.env = append(os.Environ(), fakeOMPEnv+"=1", "FAKE_OMP_MARKER="+o.marker, "FAKE_OMP_LOG="+o.log, "FAKE_OMP_PROGRESS="+o.progress)
 	o.env = append(o.env, env...)
 	return o
+}
+
+// scripted is a fake OMP that runs actions once it is ready (runScript), and answers a get_state
+// it does not hold with model.
+func scripted(t *testing.T, model string, actions ...string) *omp {
+	t.Helper()
+	script := filepath.Join(t.TempDir(), "script")
+	if err := os.WriteFile(script, []byte(strings.Join(actions, "\n")+"\n"), 0o600); err != nil {
+		t.Fatalf("write the fake OMP's script: %v", err)
+	}
+	return newOMP(t, "FAKE_OMP_SCRIPT="+script, "FAKE_OMP_MODEL="+model)
+}
+
+// awaitProgress waits until the fake's script has done n actions.
+func (o *omp) awaitProgress(t *testing.T, n int) {
+	t.Helper()
+	done := func() int {
+		body, _ := os.ReadFile(o.progress)
+		return strings.Count(string(body), "\n")
+	}
+	testwait.Until(t, fmt.Sprintf("the fake OMP's script to do %d actions", n), func() (string, bool) {
+		got := done()
+		return fmt.Sprintf("%d actions done", got), got >= n
+	})
 }
 
 func (o *omp) started() bool {
@@ -163,9 +550,7 @@ func (o *omp) started() bool {
 // since a test that reads it is asking what the spawn did.
 func (o *omp) environment(t *testing.T) map[string]string {
 	t.Helper()
-	if !testwait.Holds(waitLimit, 5*time.Millisecond, o.started) {
-		t.Fatal("the fake OMP never started, so it recorded no environment")
-	}
+	testwait.Eventually(t, "the fake OMP to start and record its environment", o.started)
 	body, err := os.ReadFile(o.marker)
 	if err != nil {
 		t.Fatalf("read the fake OMP's environment: %v", err)
@@ -232,13 +617,7 @@ func (c *fakeClock) After(d time.Duration) <-chan time.Time {
 // already knows (drainCommands' bound, which is what is left of a span).
 func (c *fakeClock) nextAny(t *testing.T, what string) clockWait {
 	t.Helper()
-	select {
-	case w := <-c.waits:
-		return w
-	case <-time.After(waitLimit):
-		t.Fatalf("the shim never waited %s", what)
-		return clockWait{}
-	}
+	return testwait.Receive(t, "the shim to wait "+what, c.waits)
 }
 
 // next is the shim's next wait, which must be of d.
@@ -277,23 +656,12 @@ func (c *fakeClock) idle(t *testing.T) {
 	}
 }
 
-// syncBuffer is the shim's log: what the pane shows. changed signals each write so tests wait on
-// a real event rather than polling the log on a wall clock.
+// syncBuffer is the shim's log: what the pane shows.
 type syncBuffer struct {
 	testlog.Buffer
-	changed chan struct{}
 }
 
-func newSyncBuffer() *syncBuffer { return &syncBuffer{changed: make(chan struct{}, 1)} }
-
-func (b *syncBuffer) Write(p []byte) (int, error) {
-	n, err := b.Buffer.Write(p)
-	select {
-	case b.changed <- struct{}{}:
-	default:
-	}
-	return n, err
-}
+func newSyncBuffer() *syncBuffer { return &syncBuffer{} }
 
 // count is how many log lines contain substr.
 func (b *syncBuffer) count(substr string) int {
@@ -306,31 +674,26 @@ func (b *syncBuffer) count(substr string) int {
 	return n
 }
 
+// await waits for n log lines that contain substr; a failure prints the log.
 func (b *syncBuffer) await(t *testing.T, substr string, n int) {
 	t.Helper()
-	for b.count(substr) < n {
-		select {
-		case <-b.changed:
-		case <-time.After(waitLimit):
-			t.Fatalf("the shim never logged %q %d time(s); log:\n%s", substr, n, b)
-		}
-	}
+	testwait.Until(t, fmt.Sprintf("the shim to log %q %d time(s)", substr, n), func() (string, bool) {
+		return "log: " + b.String(), b.count(substr) >= n
+	})
 }
 
 // awaitLine waits for n log lines that are exactly line: the pane's one-line frame summaries.
 func (b *syncBuffer) awaitLine(t *testing.T, line string, n int) {
 	t.Helper()
-	if !testwait.Holds(waitLimit, 5*time.Millisecond, func() bool {
+	testwait.Until(t, fmt.Sprintf("the shim to log the line %q %d time(s)", line, n), func() (string, bool) {
 		got := 0
 		for l := range strings.Lines(b.String()) {
 			if strings.TrimSpace(l) == line {
 				got++
 			}
 		}
-		return got >= n
-	}) {
-		t.Fatalf("the shim never logged the line %q %d time(s); log:\n%s", line, n, b)
-	}
+		return "log: " + b.String(), got >= n
+	})
 }
 
 // running is one shim.Run in a goroutine.
@@ -356,13 +719,17 @@ func run(t *testing.T, cfg shim.Config, clock *fakeClock) *running {
 	t.Cleanup(func() {
 		clock.release()
 		r.cancel()
-		select {
-		case <-r.done:
-		case <-time.After(waitLimit):
-			t.Errorf("the shim never exited; log:\n%s", r.log)
-		}
+		r.awaitExit(t)
 	})
 	return r
+}
+
+// awaitExit waits for the shim to exit; a failure prints its log.
+func (r *running) awaitExit(t *testing.T) {
+	t.Helper()
+	testwait.Until(t, "the shim to exit", func() (string, bool) {
+		return "log: " + r.log.String(), r.exited()
+	})
 }
 
 // stop ends the shim's own context and waits for it to exit, without wait's refusal of a
@@ -371,11 +738,7 @@ func run(t *testing.T, cfg shim.Config, clock *fakeClock) *running {
 func (r *running) stop(t *testing.T) {
 	t.Helper()
 	r.cancel()
-	select {
-	case <-r.done:
-	case <-time.After(waitLimit):
-		t.Fatalf("the shim never exited; log:\n%s", r.log)
-	}
+	r.awaitExit(t)
 }
 
 // err is r.failure's text once the shim has ended (r.done is closed by then), or "" when it
@@ -389,11 +752,7 @@ func (r *running) err() string {
 
 func (r *running) wait(t *testing.T) int {
 	t.Helper()
-	select {
-	case <-r.done:
-	case <-time.After(waitLimit):
-		t.Fatalf("the shim never exited; log:\n%s", r.log)
-	}
+	r.awaitExit(t)
 	if r.failure != nil {
 		t.Fatalf("shim.Run: %v; log:\n%s", r.failure, r.log)
 	}
@@ -449,36 +808,140 @@ func (s *stub) accept(t *testing.T) *peer {
 			accepted <- conn
 		}
 	}()
-	select {
-	case conn := <-accepted:
-		t.Cleanup(func() { _ = conn.Close() })
-		return &peer{conn: conn, r: shimwire.NewReader(conn), w: shimwire.NewWriter(conn)}
-	case <-time.After(waitLimit):
-		t.Fatal("the shim never dialled the listener")
-		return nil
-	}
+	conn := testwait.Receive(t, "the shim to dial the listener", accepted)
+	t.Cleanup(func() { _ = conn.Close() })
+	return &peer{conn: conn, r: shimwire.NewReader(conn), w: shimwire.NewWriter(conn)}
 }
 
 type peer struct {
 	conn net.Conn
 	r    *shimwire.Reader
 	w    *shimwire.Writer
+	// chunks joins the rpc_chunk sequences nextWhole reads, as the daemon's reader does.
+	chunks shimwire.Reassembler
+	// last is the line read last, as the shim wrote it.
+	last []byte
+	// ahead carries the lines readAhead read, once it runs.
+	ahead chan []byte
 }
 
 func (p *peer) next(t *testing.T) shimwire.Frame {
 	t.Helper()
-	if err := p.conn.SetReadDeadline(time.Now().Add(waitLimit)); err != nil {
-		t.Fatalf("set a read deadline: %v", err)
+	frame, ok := p.read(t)
+	if !ok {
+		t.Fatal("the shim closed the stream before its next frame")
 	}
-	line, err := p.r.ReadLine()
-	if err != nil {
-		t.Fatalf("read a frame from the shim: %v", err)
+	return frame
+}
+
+// readAhead reads every line the shim writes from now on, as the daemon's reader does, whether
+// the test has asked for it yet or not. So no write of the shim waits on the test. Each read then
+// waits on the test's side until the shared wait gives up, and the connection's own read has no
+// deadline.
+func (p *peer) readAhead(t *testing.T) {
+	t.Helper()
+	if err := p.conn.SetReadDeadline(time.Time{}); err != nil {
+		t.Fatalf("clear the read deadline: %v", err)
 	}
+	lines := make(chan []byte, 1<<12)
+	p.ahead = lines
+	go func() {
+		defer close(lines)
+		for {
+			line, err := p.r.ReadLine()
+			if err != nil {
+				return
+			}
+			lines <- bytes.Clone(line)
+		}
+	}()
+}
+
+// read is the next frame, or false where the shim closed the stream.
+func (p *peer) read(t *testing.T) (shimwire.Frame, bool) {
+	t.Helper()
+	line, ok := p.readLine(t)
+	if !ok {
+		return nil, false
+	}
+	p.last = bytes.Clone(line)
 	frame, err := shimwire.Decode(line)
 	if err != nil {
 		t.Fatalf("decode a frame from the shim: %v", err)
 	}
+	return frame, true
+}
+
+func (p *peer) readLine(t *testing.T) ([]byte, bool) {
+	t.Helper()
+	if p.ahead != nil {
+		// The read waits until the shared wait gives up, as every wait does.
+		select {
+		case line, ok := <-p.ahead:
+			return line, ok
+		case <-testwait.Context(t).Done():
+			t.Fatal("the shim wrote no frame before the shared wait gave up")
+			return nil, false
+		}
+	}
+	// The read's deadline is the one every wait has: the moment the shared wait gives up.
+	deadline, _ := testwait.Context(t).Deadline()
+	if err := p.conn.SetReadDeadline(deadline); err != nil {
+		t.Fatalf("set a read deadline: %v", err)
+	}
+	line, err := p.r.ReadLine()
+	if errors.Is(err, io.EOF) {
+		return nil, false
+	}
+	if err != nil {
+		t.Fatalf("read a frame from the shim: %v", err)
+	}
+	return line, true
+}
+
+// nextWhole is the next whole frame, as the daemon's reader takes it (internal/stream's read): an
+// rpc_chunk sequence is joined first. A frame the shim wrote inside a sequence fails the test,
+// since the daemon's reader then drops the sequence.
+func (p *peer) nextWhole(t *testing.T) shimwire.Frame {
+	t.Helper()
+	frame, ok := p.readWhole(t)
+	if !ok {
+		t.Fatal("the shim closed the stream before its next frame")
+	}
 	return frame
+}
+
+// readWhole is nextWhole, or false where the shim closed the stream.
+func (p *peer) readWhole(t *testing.T) (shimwire.Frame, bool) {
+	t.Helper()
+	for {
+		frame, ok := p.read(t)
+		if !ok {
+			if err := p.chunks.Interrupt(); err != nil {
+				t.Fatalf("the shim closed the stream inside a chunk sequence: %v", err)
+			}
+			return nil, false
+		}
+		chunk, isChunk := frame.(shimwire.RPCChunk)
+		if !isChunk {
+			if err := p.chunks.Interrupt(); err != nil {
+				t.Fatalf("the shim wrote a %s frame inside a chunk sequence, so the daemon's reader drops it: %v", frame.FrameType(), err)
+			}
+			return frame, true
+		}
+		whole, err := p.chunks.Push(chunk)
+		if err != nil {
+			t.Fatalf("the shim wrote a chunk sequence the daemon's reader drops: %v", err)
+		}
+		if whole == nil {
+			continue
+		}
+		joined, err := shimwire.Decode(whole)
+		if err != nil {
+			t.Fatalf("decode a frame of %d bytes joined from chunks: %v", len(whole), err)
+		}
+		return joined, true
+	}
 }
 
 func (p *peer) expect(t *testing.T, want shimwire.Frame) {
@@ -547,7 +1010,7 @@ func config(t *testing.T, path string, o *omp) shim.Config {
 		Network:   "unix",
 		Address:   path,
 		BootToken: bootToken,
-		Argv:      []string{os.Args[0]},
+		Argv:      []string{fakeOMPCopy(t)},
 		Env:       o.env,
 		Grace:     grace,
 	}
@@ -631,8 +1094,7 @@ func installedCheck(t *testing.T, tag string) string {
 		t.Fatal(err)
 	}
 	dir := filepath.Join(t.TempDir(), "leak-check")
-	ctx, cancel := context.WithTimeout(context.Background(), waitLimit)
-	defer cancel()
+	ctx := testwait.Context(t)
 	if err := leakguard.InstallServed(ctx, leakguard.ServedInstall{Dir: dir, Tag: tag, Body: body, Start: procgroup.NoReaper}); err != nil {
 		t.Fatal(err)
 	}
@@ -704,9 +1166,7 @@ func TestAnInstallThatIsNotThePinsStartsNoAgent(t *testing.T) {
 			p := daemon.accept(t)
 			p.expectHello(t)
 			p.send(t, shimwire.HelloAck{})
-			if !testwait.Holds(waitLimit, 5*time.Millisecond, sh.exited) {
-				t.Fatalf("the shim kept running with no install of its pin; log:\n%s", sh.log)
-			}
+			sh.awaitExit(t)
 			if sh.code != 1 {
 				t.Errorf("the shim ended %d, want 1", sh.code)
 			}
@@ -772,7 +1232,7 @@ func TestTheCodegraphWarmUpStartsOnTheChildsFirstFrameOnce(t *testing.T) {
 		return slices.Clone(warmed)
 	}
 	cfg := config(t, path, child)
-	cfg.WarmCodegraph = func(_ context.Context, dir string, _ time.Time) {
+	cfg.WarmCodegraph = func(_ context.Context, _ procgroup.Starter, dir string, _ time.Time) {
 		mu.Lock()
 		defer mu.Unlock()
 		warmed = append(warmed, dir)
@@ -783,9 +1243,7 @@ func TestTheCodegraphWarmUpStartsOnTheChildsFirstFrameOnce(t *testing.T) {
 	p.expectHello(t)
 	p.send(t, shimwire.HelloAck{})
 	sh.log.await(t, "[worker-shim] spawned ", 1)
-	for deadline := time.Now().Add(200 * time.Millisecond); time.Now().Before(deadline) && !child.started(); {
-		time.Sleep(5 * time.Millisecond)
-	}
+	testwait.Eventually(t, "the fake OMP to start, held before its first line", child.started)
 	if got := calls(); len(got) != 0 {
 		t.Fatalf("the warm-up started at the spawn, before the child wrote anything: %v", got)
 	}
@@ -793,12 +1251,9 @@ func TestTheCodegraphWarmUpStartsOnTheChildsFirstFrameOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	p.expectRaw(t, "fake_ready")
-	for deadline := time.Now().Add(waitLimit); len(calls()) == 0; {
-		if time.Now().After(deadline) {
-			t.Fatalf("the warm-up never started after the child's first frame; log:\n%s", sh.log)
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
+	testwait.Until(t, "the warm-up to start after the child's first frame", func() (string, bool) {
+		return "log: " + sh.log.String(), len(calls()) > 0
+	})
 	if got := calls(); !slices.Equal(got, []string{workspace}) {
 		t.Fatalf("the warm-up was started with %v, want once with %q", got, workspace)
 	}
@@ -852,7 +1307,7 @@ func TestTheShimEndsOnlyOnceAnInFlightWarmUpHasReturned(t *testing.T) {
 	var returned time.Time
 	ended := make(chan struct{})
 	cfg := config(t, path, child)
-	cfg.WarmCodegraph = func(ctx context.Context, _ string, _ time.Time) {
+	cfg.WarmCodegraph = func(ctx context.Context, _ procgroup.Starter, _ string, _ time.Time) {
 		<-ctx.Done()
 		close(ended)
 		// What a real warm-up does here: its codegraph child ends on the same context, it logs the
@@ -871,11 +1326,7 @@ func TestTheShimEndsOnlyOnceAnInFlightWarmUpHasReturned(t *testing.T) {
 	p.expectRaw(t, "fake_sigterm")
 	expired := clock.next(t, grace)
 	// The child is ignoring its SIGTERM and still running; the warm-up has already been ended.
-	select {
-	case <-ended:
-	case <-time.After(waitLimit):
-		t.Fatalf("the warm-up's context did not end when the child was told to stop; log:\n%s", sh.log)
-	}
+	testwait.Receive(t, "the warm-up's context to end when the child was told to stop", ended)
 	expired.elapse()
 	if code := sh.wait(t); code != 128+int(syscall.SIGKILL) {
 		t.Fatalf("the shim exited %d, want the child's %d", code, 128+int(syscall.SIGKILL))
@@ -904,7 +1355,7 @@ func TestTheWaitForTheWarmUpIsBoundedByTheStopGrace(t *testing.T) {
 	// floor exercised by hand, not a stop any launcher runs.
 	cfg.StopGrace = grace + 500*time.Millisecond
 	never := make(chan struct{})
-	cfg.WarmCodegraph = func(ctx context.Context, _ string, _ time.Time) { <-never }
+	cfg.WarmCodegraph = func(ctx context.Context, _ procgroup.Starter, _ string, _ time.Time) { <-never }
 	defer close(never)
 	clock := newClock()
 	sh := run(t, cfg, clock)
@@ -1019,7 +1470,7 @@ func TestFramesFromADroppedConnectionReplayInOrderAfterTheNextAck(t *testing.T) 
 		}
 		p.expect(t, shimwire.AgentEnd{})
 	}
-	if got := sh.log.count("dropping oldest frames beyond the last 1000"); got != 1 {
+	if got := sh.log.count("the oldest frames beyond the newest 1000 lines that wait for the daemon are dropped"); got != 1 {
 		t.Fatalf("the backlog overflow was logged %d times, want once for the shim's life; log:\n%s", got, sh.log)
 	}
 	clock.idle(t)
@@ -1099,7 +1550,7 @@ fail) echo "Error: the working copy is stale" >&2; exit 3 ;;
 hang) exec sleep 30 ;;
 esac
 `
-	if err := os.WriteFile(filepath.Join(bin, "jj"), []byte(script), 0o700); err != nil {
+	if err := execfile.Write(filepath.Join(bin, "jj"), []byte(script), 0o700); err != nil {
 		t.Fatalf("write the fake jj: %v", err)
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
@@ -1266,7 +1717,7 @@ func TestAdoptWorkingCopyRunsTheJJOnPATHWithNoLEGIONJJPATH(t *testing.T) {
 			record := filepath.Join(t.TempDir(), "jj-invocation")
 			if tc.jjOnPath {
 				script := "#!/bin/sh\nprintf '%s\\n' \"$@\" >> \"$FAKE_JJ_RECORD\"\nprintf 'JJ_USER=%s\\nJJ_EMAIL=%s\\n' \"$JJ_USER\" \"$JJ_EMAIL\" >> \"$FAKE_JJ_RECORD\"\n"
-				if err := os.WriteFile(filepath.Join(bin, "jj"), []byte(script), 0o700); err != nil {
+				if err := execfile.Write(filepath.Join(bin, "jj"), []byte(script), 0o700); err != nil {
 					t.Fatalf("write the fake jj: %v", err)
 				}
 			}
@@ -1381,7 +1832,7 @@ func TestAdoptWorkingCopyStartsTheIncomingRoleOnAFreshCommitOverADescribedOne(t 
 			// wrapper looking jj up on PATH never finds this one again.
 			record := filepath.Join(t.TempDir(), "jj-commands")
 			bin := t.TempDir()
-			if err := os.WriteFile(filepath.Join(bin, "jj"), []byte("#!/bin/sh\nprintf '%s\\n' \"$1\" >> "+record+"\nPATH=\"${PATH#*:}\" exec "+jj+" \"$@\"\n"), 0o700); err != nil {
+			if err := execfile.Write(filepath.Join(bin, "jj"), []byte("#!/bin/sh\nprintf '%s\\n' \"$1\" >> "+record+"\nPATH=\"${PATH#*:}\" exec "+jj+" \"$@\"\n"), 0o700); err != nil {
 				t.Fatal(err)
 			}
 			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
@@ -1554,7 +2005,7 @@ func TestAdoptWorkingCopyNamesTheStaleGitLockItFailedOn(t *testing.T) {
 				t.Fatal(err)
 			}
 			bin := t.TempDir()
-			if err := os.WriteFile(filepath.Join(bin, "jj"), []byte(tc.script(jj, lock)), 0o700); err != nil {
+			if err := execfile.Write(filepath.Join(bin, "jj"), []byte(tc.script(jj, lock)), 0o700); err != nil {
 				t.Fatal(err)
 			}
 			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
@@ -1598,7 +2049,7 @@ func TestAdoptWorkingCopyNamesTheStaleGitLockItFailedOn(t *testing.T) {
 // connection and send that line first again at each reconnect, so the role's stream would stay
 // down (ASVS v5.0.0-15.2.2). The answer keeps the start of the reason, which names the command and
 // its exit, and its end, where the note about a stale git lock goes, which tells the role what to
-// do; it says that the shim cut the bytes between. The connection then carries the next answer.
+// do; it says how many bytes were cut between. The connection then carries the next answer.
 func TestAdoptWorkingCopyFailureOverOneLineKeepsItsStartAndItsLockNote(t *testing.T) {
 	workspace := t.TempDir()
 	lock := filepath.Join(workspace, ".git", "index.lock")
@@ -1615,7 +2066,7 @@ func TestAdoptWorkingCopyFailureOverOneLineKeepsItsStartAndItsLockNote(t *testin
 	bin := t.TempDir()
 	script := fmt.Sprintf("#!/bin/sh\necho 'Error: the working copy is stale' >&2\nhead -c %d /dev/zero | tr '\\0' x >&2\n"+
 		"echo >&2\necho \"fatal: Unable to create '%s': File exists.\" >&2\nexit 1\n", 2*shimwire.MaxFrameBytes, lock)
-	if err := os.WriteFile(filepath.Join(bin, "jj"), []byte(script), 0o700); err != nil {
+	if err := execfile.Write(filepath.Join(bin, "jj"), []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
@@ -1634,14 +2085,14 @@ func TestAdoptWorkingCopyFailureOverOneLineKeepsItsStartAndItsLockNote(t *testin
 	if !ok || got.ID != "adopt" || got.OK {
 		t.Fatalf("the shim answered %#v, want the failed adoption", got)
 	}
-	// The shim keeps 4 KiB of a reason and a line that says what it cut (shim's cutAnswerError).
+	// The shim keeps 4 KiB of a reason and a line that says what it cut (shimwire.CutAnswerError).
 	if len(got.Error) > 8<<10 {
 		t.Fatalf("the failed adoption's reason has %d bytes, want it cut to about 4 KiB", len(got.Error))
 	}
 	for _, want := range []string{
 		"Command failed (exit 1)",
 		"the working copy is stale",
-		"The shim cut",
+		"bytes of this error were cut here",
 		"git lock " + lock + " was last written 31m",
 		"Run the command again in about 16 minutes.",
 	} {
@@ -1665,7 +2116,8 @@ func TestAdoptWorkingCopyFailureOverOneLineKeepsItsStartAndItsLockNote(t *testin
 // the small repositories tests build, the two read alike. The variable tells them apart: the
 // patched mapping refuses a value that is not a budget at every pack open
 // (lib/chunked-mmap/src/chunked.rs, open), and an unpatched jj never reads it. So on a git
-// repository whose one commit sits in its one pack, the jj on PATH lists the commit's file under
+// repository whose one commit sits in its one pack, the pinned jj (fixturegit.PinnedJJ, the jj on
+// PATH with the pin's sha256, whatever jj stands in front of it) lists the commit's file under
 // JJ_PACK_MAPPED_LIMIT=512m and fails under JJ_PACK_MAPPED_LIMIT=not-a-number, where jj
 // 0.45.1-sami.20260910-043938 and v0.46.0-sami.20261008-234600 list the file both times. The
 // crate's own refusal names the variable, but it never reaches the user: gix-odb takes the pack it
@@ -1676,7 +2128,7 @@ func TestThePinnedJJCarriesTheChunkedPackPatch(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skipf("the chunked pack mapping is Linux's alone: on %s the patched jj reads no JJ_PACK_MAPPED_LIMIT", runtime.GOOS)
 	}
-	jj := fixturegit.CompiledJJ(t)
+	jj := fixturegit.PinnedJJ(t)
 	const file = "README.md"
 	home := t.TempDir()
 	repository := t.TempDir()
@@ -1815,7 +2267,8 @@ func TestTheShimLogsAnExtensionError(t *testing.T) {
 // any (redact.Runes), and the URL rule runs on them before the cut: a cut inside a userinfo, before
 // its "@", would leave a start of the user name that no rule after it reads as a userinfo. Wherever
 // the cut of the arguments as written falls, inside the userinfo or inside the query, the summary
-// holds no part of either: it is the cut of the arguments the rule left.
+// holds no part of either: it is the cut of what the rule leaves of the arguments
+// (redact.URLCredentials, read from the rule, never written out here).
 func TestAToolCallSummaryCutsTheArgumentsAfterTheURLRule(t *testing.T) {
 	const url = "https://legion-reader@github.com/o/r.git?token=planted-query-token-4463"
 	for _, tc := range []struct {
@@ -1840,7 +2293,7 @@ func TestAToolCallSummaryCutsTheArgumentsAfterTheURLRule(t *testing.T) {
 					t.Fatalf("the summary %q holds a part of the URL's user name or of its query", line)
 				}
 			}
-			left := []rune(head + `https://github.com/o/r.git"}`)
+			left := []rune(redact.URLCredentials(head + url + `"}`))
 			summary := string(left)
 			if len(left) > 80 {
 				summary = string(left[:79]) + "…"
@@ -1848,4 +2301,37 @@ func TestAToolCallSummaryCutsTheArgumentsAfterTheURLRule(t *testing.T) {
 			sh.log.awaitLine(t, shimwire.TypeToolExecutionStart+" bash "+summary, 1)
 		})
 	}
+}
+
+// jjRun runs one jj command in the workspace it reads, as every jj a test starts must
+// (docs/testing.md).
+func jjRun(t *testing.T, home, dir string, args ...string) string {
+	t.Helper()
+	return workspaceCommand(t, home, dir, append([]string{"jj"}, args...))
+}
+
+// jjGit runs one git command in the workspace it reads, as jjRun runs a jj.
+func jjGit(t *testing.T, home, dir string, args ...string) string {
+	t.Helper()
+	return workspaceCommand(t, home, dir, append([]string{"git"}, args...))
+}
+
+// workspaceCommand runs one jj or git of a fixture's workspace under the isolated environment
+// this package's fixtures use (fixtureenv.Isolated), so no command of a test reads the git or jj
+// configuration, the credentials or the LEGION_ variables of whoever runs the tests — in a pod, of
+// the role whose live workspace this binary stands in. Isolated's own JJ_CONFIG names a file that
+// does not exist, which is what keeps the host's jj configuration out; the fixture writes none of
+// its own.
+//
+// home is the fixture's, and the shim under test is given the same one, so the two read one
+// configuration (docs/testing.md). It is outside the workspace: a fixture asserts on what the
+// workspace holds, and a home under it would put jj's and git's own files into the very change
+// under test.
+func workspaceCommand(t *testing.T, home, dir string, args []string) string {
+	t.Helper()
+	return fixturegit.Isolated(t, home).With(
+		"JJ_USER=tester", "JJ_EMAIL=tester@example.test",
+		"GIT_AUTHOR_NAME=tester", "GIT_AUTHOR_EMAIL=tester@example.test",
+		"GIT_COMMITTER_NAME=tester", "GIT_COMMITTER_EMAIL=tester@example.test",
+	).Run(dir, args...)
 }

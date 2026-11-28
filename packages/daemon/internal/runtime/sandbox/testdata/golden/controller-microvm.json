@@ -129,8 +129,7 @@
         ],
         "enableServiceLinks": false,
         "nodeSelector": {
-          "cloud.google.com/compute-class": "example-microvm",
-          "legion.dev/pool": "legion"
+          "cloud.google.com/compute-class": "example-microvm"
         },
         "priorityClassName": "legion",
         "restartPolicy": "Always",
@@ -142,14 +141,9 @@
           "runAsNonRoot": true,
           "runAsUser": 1000
         },
+        "serviceAccountName": "legion-controller",
         "terminationGracePeriodSeconds": 30,
         "tolerations": [
-          {
-            "effect": "NoSchedule",
-            "key": "legion.dev/pool",
-            "operator": "Equal",
-            "value": "legion"
-          },
           {
             "effect": "NoSchedule",
             "key": "cloud.google.com/compute-class",

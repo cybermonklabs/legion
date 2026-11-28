@@ -8,8 +8,8 @@ import (
 	"log/slog"
 	"math"
 	"net/http"
-	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -19,6 +19,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"golang.org/x/text/unicode/norm"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -239,17 +241,19 @@ func (s *server) readResultRequest(w http.ResponseWriter, r *http.Request) (resu
 	// whole seventeen seconds the lock was held (store/pool.go). Nothing the lock protects is
 	// settled here — the check's words and its `when` are the document's, not the issue's — and
 	// what it does protect, the block's indexed version and digest, is read again under it
-	// below.
-	check, err := s.resolveCheck(r.Context(), pool, issueKey, input.Check)
+	// below. A credential scoped to one project does not see a check of a private project that it
+	// does not name, which resolveCheck leaves out before it counts the matches: a private check
+	// alone is 400 UNKNOWN_CHECK there, the answer of a check that does not exist.
+	callerProject, _ := s.callerProject(r)
+	check, err := s.resolveCheck(r.Context(), pool, issueKey, callerProject, input.Check)
 	if err != nil {
 		return refused(err)
 	}
 	// The check may be on an issue of another project, which a parent of another project puts
 	// above the recording issue, and the result is appended to that issue. The pre-handler
-	// check read only the path's issue, so a credential scoped to one project is refused such a
-	// check here, before anything is written.
-	callerProject, _ := s.callerProject(r)
-	if err := refuseCheckOutsideCallerProject(r.Context(), pool, callerProject, check.IssueKey); err != nil {
+	// check read only the path's issue, so a credential scoped to one project is asked about
+	// such a check here, before anything is written (refuseUncoveredCheck).
+	if err := refuseUncoveredCheck(r.Context(), pool, callerProject, check.IssueKey, input.Check); err != nil {
 		return refused(err)
 	}
 	// A check CI proves takes no result from a role, refused here, before refuseUnknownCommit,
@@ -323,6 +327,29 @@ func (s *server) readResultRequest(w http.ResponseWriter, r *http.Request) (resu
 		issueKey: issueKey, input: input, actor: actor, check: check,
 		repo: checkRepo, linkedCommitRepo: linkedCommitRepo, words: words,
 	}, true
+}
+
+// refuseUncoveredCheck asks, for a result on a check of the issue checkIssue, whether the
+// request's credential covers that issue's project, with the visibility of that project read in
+// the same statement (checkIssueProject). caller is the one project the credential names, empty
+// for a credential that names none, which is refused nothing here. A credential that names one
+// project records on the check of every project that access.CredentialCovers covers. A check of a
+// private project that the credential does not name answers as a check that does not exist,
+// unknownCheck of check, the value the body names, for the record and its dry run. resolveCheck
+// has left out such a check already, so this check refuses one only where its project became
+// private between the two reads.
+func refuseUncoveredCheck(ctx context.Context, q queryer, caller, checkIssue, check string) error {
+	if caller == "" {
+		return nil
+	}
+	project, private, err := checkIssueProject(ctx, q, caller, checkIssue)
+	if err != nil {
+		return err
+	}
+	if !access.CredentialCovers(access.Credential{Listed: []string{caller}}, project, private) {
+		return unknownCheck(check)
+	}
+	return nil
 }
 
 // checkContended is the code of a results write whose check a document version moved at every
@@ -478,6 +505,7 @@ func (s *server) recordResultUnderOwnerLocks(
 		ID: uuid.NewString(), IssueKey: issueKey, CheckIssueKey: check.IssueKey,
 		CheckArtifactID: check.ArtifactID, CheckBlockID: check.BlockID,
 		CheckVersion: resolved.Version, CheckSHA256: resolved.SHA256,
+		CheckSubject: resolved.Attributes.Subject, CheckProgram: resolved.Attributes.Program,
 		Role: input.Role, Surface: input.Surface, Run: input.Run, Observed: input.Observed,
 		CommitSHA: input.Commit, CommitRepo: linkedCommitRepo, NegativeControl: input.NegativeControl,
 		Failed: input.Failed, Skipped: input.Skipped, Excluded: input.Excluded,
@@ -519,19 +547,28 @@ type issueCheckResults struct {
 // The checks of the issue's Verification document in document order, each with what its
 // results are compared with and whether a pass of it stands, and every result recorded
 // against it from any issue, newest first, each with where its commit stands and whether the
-// check's words moved since. An issue with no Verification document has no checks and no
-// error.
+// check's words moved since. Each check names the statements its block serves, as its `serves`
+// attribute writes them (docs.CheckBlockOf). An issue with no Verification document has no checks
+// and no error.
 //
-// A check CI proves carries `ci` too, read from GitHub at the issue's newest pull request
-// head, and its one result is the one derived from the run its `ci_check` names
-// (deriveCIResults), which is judged as a recorded result is.
+// A check CI proves carries `ci` too, read from GitHub at each open pull request head, or where
+// none is open at the final head of the merged one that merged last, and its results are the one
+// derived from the run its `ci_check` names at each head (deriveCIResults), each judged as a
+// recorded result is. A reader of one result of such a check finds the derived one by its id
+// (ci-run:<check run id>).
 //
 // ?at=<commit> replaces what every check is compared with by the one commit the reader names.
-// The only read of GitHub it leaves is the check runs of a check CI proves, read at the issue's
-// newest pull request head as on every read: the derived result is that head's, and stands at
-// the named commit only where that commit is the head.
+// The only read of GitHub it leaves is the check runs of a check CI proves, read at each open pull
+// request head as on every read: the derived result of each is that head's, and stands at the named
+// commit only where that commit is the head.
+//
+// At a cut the read reads the checks of the Verification document's version then, makes no read
+// of GitHub and writes nothing (results_as_of.go), and refuses ?at=.
 func (s *server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
+		return
+	}
+	if refuseResultsCommitAtCut(w, r) {
 		return
 	}
 	at := r.URL.Query().Get("at")
@@ -556,7 +593,13 @@ func (s *server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	trees := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
-	checks, err := s.checkBlocksOf(r.Context(), s.deps.Store.Pool, artifact, trees)
+	_, atCut := asof.CutFrom(r.Context())
+	var checks []model.CheckBlock
+	if atCut {
+		checks, err = s.checkBlocksAtTheCut(r.Context(), artifact, trees)
+	} else {
+		checks, err = s.checkBlocksOf(r.Context(), s.deps.Store.Pool, artifact, trees)
+	}
 	if err != nil {
 		s.writeHandlerError(w, err)
 		return
@@ -583,9 +626,19 @@ func (s *server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 		}
 		checks[index].Results = results
 	}
-	if err := s.deriveCIResults(r.Context(), issueKey, checks); err != nil {
-		s.writeHandlerError(w, err)
-		return
+	// Learn heads before deriving CI, so both reads use the same stored or request-local heads.
+	// The reader shares one merge-time fill across the comparison and every CI head. A read at a
+	// cut reads nothing from GitHub and derives nothing.
+	var reader *comparisonReader
+	if !atCut {
+		reader = newComparisonReader(r.Context(), s, at)
+		reader.learn(r.Context(), checks)
+		headCI, err := s.deriveCIResults(r.Context(), reader, issueKey, checks)
+		if err != nil {
+			s.writeHandlerError(w, err)
+			return
+		}
+		reader.headCI = headCI
 	}
 	// Each result's observed text is registered for its tree once no check's results are replaced
 	// any more (deriveCIResults), since what is registered is a pointer into the row.
@@ -594,15 +647,14 @@ func (s *server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 			trees.text(&checks[index].Results[result].ObservedTree, checks[index].Results[result].Observed)
 		}
 	}
-	// Every head GitHub has to be asked for is learned before the first check is answered, so
-	// two `before_merge` checks of one issue name one list of bases and not two
-	// (comparisonReader.learn).
-	reader := newComparisonReader(s, at)
-	reader.learn(r.Context(), checks)
-	for index := range checks {
-		reader.answer(r.Context(), &checks[index])
+	if atCut {
+		checksAtTheCut(r.Context(), checks)
+	} else {
+		for index := range checks {
+			reader.answer(r.Context(), &checks[index])
+		}
+		answerCompatibilityCurrency(checks, at)
 	}
-	answerCompatibilityCurrency(checks, at)
 	body.Checks = checks
 	trees.resolve()
 	WriteJSON(w, http.StatusOK, body)
@@ -701,8 +753,8 @@ func (s *server) requireIssueExists(ctx context.Context, key string) error {
 // this package goes through here — the results routes, the check resolver and the approval
 // request's second document.
 func (s *server) verificationDocument(ctx context.Context, q queryer, issueKey, slug string) (model.Artifact, bool, error) {
-	artifact, err := scanArtifact(q.QueryRow(ctx, `
-		select `+artifactColumns+` from artifacts
+	artifact, err := docs.ScanArtifact(q.QueryRow(ctx, `
+		select `+docs.ArtifactColumns+` from artifacts
 		where issue_key = $1 and `+verificationRolePredicate+` and ($2 = '' or slug = $2)
 		limit 1
 	`, issueKey, slug))
@@ -721,7 +773,13 @@ func (s *server) verificationDocument(ctx context.Context, q queryer, issueKey, 
 // not unique in that set: an id two documents share is 409 CHECK_AMBIGUOUS, and an id no
 // Verification document of the set holds — or one that is not a `check` block — is 400
 // UNKNOWN_CHECK.
-func (s *server) resolveCheck(ctx context.Context, q queryer, issueKey, value string) (resolvedCheck, error) {
+//
+// caller is the one project the request's credential names, empty for a credential that names
+// none. Such a caller does not see a check of an issue of a private project that the credential
+// does not name, so resolveCheck leaves out each such check before it counts the matches (seenBy):
+// a private check alone is 400 UNKNOWN_CHECK, the answer of a check that does not exist, and a
+// 409 CHECK_AMBIGUOUS names no issue that the caller does not see.
+func (s *server) resolveCheck(ctx context.Context, q queryer, issueKey, caller, value string) (resolvedCheck, error) {
 	ancestors, err := refs.IssueAncestors(ctx, q, issueKey)
 	if err != nil {
 		return resolvedCheck{}, err
@@ -747,9 +805,12 @@ func (s *server) resolveCheck(ctx context.Context, q queryer, issueKey, value st
 	}
 
 	rows, err := q.Query(ctx, `
-		select a.issue_key, a.slug, d.artifact_id::text, d.changed_version, d.text_sha256
+		select a.issue_key, a.slug, d.artifact_id::text, d.changed_version, d.text_sha256,
+		       i.project_key, p.visibility = 'private'
 		from document_blocks d
 		join artifacts a on a.id = d.artifact_id
+		join issues i on i.key = a.issue_key
+		join projects p on p.key = i.project_key
 		where `+aliasedVerificationRole+`
 		  and a.issue_key = any($1) and d.type = 'check' and d.block_id = $2
 		  and ($3 = '' or d.artifact_id = $3::uuid)
@@ -758,38 +819,44 @@ func (s *server) resolveCheck(ctx context.Context, q queryer, issueKey, value st
 	if err != nil {
 		return resolvedCheck{}, fmt.Errorf("resolve check %q of %s: %w", value, issueKey, err)
 	}
-	defer rows.Close()
-	var found []resolvedCheck
-	var references []string
-	for rows.Next() {
-		check := resolvedCheck{checkBlockRef: checkBlockRef{BlockID: blockID}}
-		var slug string
-		if err := rows.Scan(&check.IssueKey, &slug, &check.ArtifactID, &check.Version, &check.SHA256); err != nil {
-			return resolvedCheck{}, fmt.Errorf("resolve check %q of %s: %w", value, issueKey, err)
-		}
-		found = append(found, check)
-		if reference, ok := text.FormatBlockRef(text.Ref{
-			Kind: "block", IssueKey: check.IssueKey, ID: slug, Block: blockID,
-		}); ok {
-			references = append(references, reference)
-		}
+	// matchedCheck is one check the value matches, with its document's slug, which its reference
+	// names, and its issue's project and whether that project is private.
+	type matchedCheck struct {
+		check         resolvedCheck
+		slug, project string
+		private       bool
 	}
-	if err := rows.Err(); err != nil {
+	found, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (matchedCheck, error) {
+		match := matchedCheck{check: resolvedCheck{checkBlockRef: checkBlockRef{BlockID: blockID}}}
+		err := row.Scan(&match.check.IssueKey, &match.slug, &match.check.ArtifactID, &match.check.Version, &match.check.SHA256,
+			&match.project, &match.private)
+		return match, err
+	})
+	if err != nil {
 		return resolvedCheck{}, fmt.Errorf("resolve check %q of %s: %w", value, issueKey, err)
+	}
+	if caller != "" {
+		found = seenBy(caller, found, func(match matchedCheck) (string, bool) { return match.project, match.private })
 	}
 	if len(found) == 0 {
 		return resolvedCheck{}, unknownCheck(value)
 	}
 	if len(found) > 1 {
 		issues := make([]string, len(found))
-		for index, check := range found {
-			issues[index] = check.IssueKey
+		var references []string
+		for index, match := range found {
+			issues[index] = match.check.IssueKey
+			if reference, ok := text.FormatBlockRef(text.Ref{
+				Kind: "block", IssueKey: match.check.IssueKey, ID: match.slug, Block: blockID,
+			}); ok {
+				references = append(references, reference)
+			}
 		}
 		return resolvedCheck{}, errorf(http.StatusConflict, "CHECK_AMBIGUOUS",
 			"check %s is a check of the Verification document of %s: name one with its reference, %s",
 			blockID, strings.Join(issues, " and "), strings.Join(references, " or "))
 	}
-	check := found[0]
+	check := found[0].check
 	if check.Attributes, err = s.checkBlockAttributes(ctx, check.ArtifactID, check.BlockID); err != nil {
 		return resolvedCheck{}, err
 	}
@@ -889,8 +956,9 @@ func refuseCheckProvedByCI(ctx context.Context, q queryer, check resolvedCheck) 
 // in document order, with its block id. The markdown is read live and parsed; nothing is
 // written. A rendering can repeat an id; the block index keys one row per id, and so does this,
 // so only the first holder of an id is visited. Both readers of a live document's typed blocks
-// come through here: the checks of a Verification document (checkBlocksIn) and the requirements
-// of a spec (requirementBlocksIn).
+// read it by this rule: the checks of a Verification document (checkBlocksIn, which takes its
+// two halves, typedBlockMarkdown and visitTypedBlocks, one at a time, so that a read at a cut
+// parses a stored version with the second) and the requirements of a spec (requirementBlocksIn).
 //
 // When trees is true, visit is handed as content the markdown the block's text_tree is read
 // from, and "" otherwise. That markdown is blockTextContent of the block's text as the block
@@ -907,6 +975,14 @@ func (s *server) typedBlocksIn(ctx context.Context, artifactID, blockType string
 	if err != nil {
 		return err
 	}
+	return visitTypedBlocks(artifactID, blockType, markdown, texts, trees, visit)
+}
+
+// visitTypedBlocks parses markdown, a rendering of document artifactID, and hands visit each block
+// of blockType in it as typedBlocksIn says. texts is the text the block index stores for each
+// block, by id, which visit is handed the tree's content of when trees is true; a block it holds
+// no text for answers its own content.
+func visitTypedBlocks(artifactID, blockType, markdown string, texts map[string]string, trees bool, visit func(node *pmdoc.Node, id, content string)) error {
 	tree, err := pmdoc.ParseRendering(markdown)
 	if err != nil {
 		return fmt.Errorf("read the %s blocks of document %s: %w", blockType, artifactID, err)
@@ -970,14 +1046,25 @@ func (s *server) typedBlockMarkdown(ctx context.Context, artifactID, blockType s
 }
 
 // checkBlocksIn is every `check` block of one document, in document order, with its attributes
-// and its words (typedBlocksIn). trees is the request's own reader, nil for a caller that asked
-// for no tree: each check registers with it, as its text_tree, the markdown typedBlocksIn reads
-// the block's tree from (the rule GET /api/v1/reference-targets reads the same block by), once
-// the slice has stopped growing, since what is registered is a pointer into the row.
+// and the references its `serves` attribute names (docs.CheckBlockOf), and its words
+// (typedBlocksIn). trees is the request's own reader, nil for a caller that asked for no tree:
+// each check registers with it, as its text_tree, the markdown typedBlocksIn reads the block's
+// tree from (the rule GET /api/v1/reference-targets reads the same block by), once the slice has
+// stopped growing, since what is registered is a pointer into the row.
 func (s *server) checkBlocksIn(ctx context.Context, artifactID string, trees *displayTreeReader) ([]model.CheckBlock, error) {
+	markdown, texts, err := s.typedBlockMarkdown(ctx, artifactID, "check", trees != nil)
+	if err != nil {
+		return nil, err
+	}
+	return checkBlocksOfRendering(artifactID, markdown, texts, trees)
+}
+
+// checkBlocksOfRendering is checkBlocksIn of markdown, a rendering of document artifactID, with
+// texts the text the block index stores for each block, by id (visitTypedBlocks).
+func checkBlocksOfRendering(artifactID, markdown string, texts map[string]string, trees *displayTreeReader) ([]model.CheckBlock, error) {
 	var checks []model.CheckBlock
 	var contents []string
-	err := s.typedBlocksIn(ctx, artifactID, "check", trees != nil, func(node *pmdoc.Node, _, content string) {
+	err := visitTypedBlocks(artifactID, "check", markdown, texts, trees != nil, func(node *pmdoc.Node, _, content string) {
 		check := docs.CheckBlockOf(node)
 		check.ArtifactID, check.Text, check.Results = artifactID, blockWords(node), []model.CheckResult{}
 		checks = append(checks, check)
@@ -994,10 +1081,12 @@ func (s *server) checkBlocksIn(ctx context.Context, artifactID string, trees *di
 	return checks, nil
 }
 
-// checkBlocksOf is checkBlocksIn with each block's reference, issue and indexed version and
-// digest filled in. The reference is built from the document's own slug, which is a property of
-// the artifacts row and not of a block row, so a Verification document whose blocks the index
-// does not hold yet still answers a reference every check can be addressed by.
+// checkBlocksOf is checkBlocksIn with each block's reference and issue filled in (addressChecks),
+// and from the block index the version its words last changed in and their digest. A check that
+// the index does not hold keeps neither. The reference is built from the document's own slug,
+// which is a property of the artifacts row and not of a block row, so a Verification document
+// whose blocks the index does not hold yet still answers a reference every check can be
+// addressed by.
 func (s *server) checkBlocksOf(ctx context.Context, q queryer, artifact model.Artifact, trees *displayTreeReader) ([]model.CheckBlock, error) {
 	checks, err := s.checkBlocksIn(ctx, artifact.ID, trees)
 	if err != nil {
@@ -1005,10 +1094,6 @@ func (s *server) checkBlocksOf(ctx context.Context, q queryer, artifact model.Ar
 	}
 	if len(checks) == 0 {
 		return []model.CheckBlock{}, nil
-	}
-	issueKey := ""
-	if artifact.IssueKey != nil {
-		issueKey = *artifact.IssueKey
 	}
 	indexed := make(map[string]model.CheckBlock, len(checks))
 	rows, err := q.Query(ctx, `
@@ -1030,15 +1115,27 @@ func (s *server) checkBlocksOf(ctx context.Context, q queryer, artifact model.Ar
 		return nil, fmt.Errorf("read the indexed checks of %s: %w", artifact.ID, err)
 	}
 	for index := range checks {
-		checks[index].IssueKey = issueKey
-		checks[index].Ref, _ = text.FormatBlockRef(text.Ref{
-			Kind: "block", IssueKey: issueKey, ID: artifact.Slug, Block: checks[index].BlockID,
-		})
 		if block, ok := indexed[checks[index].BlockID]; ok {
 			checks[index].Version, checks[index].SHA256 = block.Version, block.SHA256
 		}
 	}
+	addressChecks(checks, artifact)
 	return checks, nil
+}
+
+// addressChecks fills in each of checks, the check blocks of artifact, its issue and its
+// reference.
+func addressChecks(checks []model.CheckBlock, artifact model.Artifact) {
+	issueKey := ""
+	if artifact.IssueKey != nil {
+		issueKey = *artifact.IssueKey
+	}
+	for index := range checks {
+		checks[index].IssueKey = issueKey
+		checks[index].Ref, _ = text.FormatBlockRef(text.Ref{
+			Kind: "block", IssueKey: issueKey, ID: artifact.Slug, Block: checks[index].BlockID,
+		})
+	}
 }
 
 // blockWords is a block's text as a reader sees it: every text node under it, joined by single
@@ -1081,17 +1178,18 @@ func holdsLink(word string) bool {
 // recorded result's line carries (checkResultLine) and the check's words a CI result's line
 // carries (ciVerdictLine). The line is written into a pull request unchanged, and a pull request
 // can be public, so it keeps only a plain word (plainWord), and drops every word that holds `://`
-// (holdsLink), a private host (privateHost, tailnetHost), this Dispatch's own host, or an issue key
-// of a project this Dispatch holds. No line is stored: each is written when the record, its dry run
-// or the results read answers it, by the projects Dispatch holds then.
+// (holdsLink), a private host (privateHost, tailnetHost), a host of this Dispatch's own, or an
+// issue key of a project this Dispatch holds. No line is stored: each is written when the record,
+// its dry run or the results read answers it, by the projects Dispatch holds then.
 type lineWords struct {
 	// issueKey matches a word holding an issue key of a project this Dispatch holds; nil when it
 	// holds no project (lineWordsFor).
 	issueKey *regexp.Regexp
-	// host is the host name of this Dispatch's own URL in lower case, so a link to it written
-	// without its scheme is dropped too; "" when the configured URL names no host (none is
-	// configured, or it does not parse).
-	host string
+	// hosts are the host names of this Dispatch's own origins in lower case (text.Origins.Hosts:
+	// DISPATCH_SERVER_URL's and each of DISPATCH_SERVED_ORIGINS' and DISPATCH_FORMER_ORIGINS'), so
+	// a link to any of them written without its scheme is dropped too; none when no origin is
+	// configured.
+	hosts []string
 	// punctuation is the punctuation a plain word may hold: plainPunctuation, which lineWordsFor
 	// sets, and which a test widens by one rune to show its property can fail.
 	punctuation string
@@ -1155,7 +1253,7 @@ var (
 	tailnetHost = regexp.MustCompile(`(?i)[[:alnum:]-]+[.]ts[.]net([^[:alnum:]]|$)`)
 )
 
-// readLineWords is lineWords for every project q reads and for this Dispatch's own URL.
+// readLineWords is lineWords for every project q reads and for this Dispatch's own origins.
 func (s *server) readLineWords(ctx context.Context, q queryer) (lineWords, error) {
 	rows, err := q.Query(ctx, `select key from projects`)
 	if err != nil {
@@ -1165,10 +1263,10 @@ func (s *server) readLineWords(ctx context.Context, q queryer) (lineWords, error
 	if err != nil {
 		return lineWords{}, err
 	}
-	return lineWordsFor(keys, s.deps.ServerURL), nil
+	return lineWordsFor(keys, s.deps.Origins), nil
 }
 
-// lineWordsFor is lineWords for the projects keys names and the Dispatch at serverURL. A word
+// lineWordsFor is lineWords for the projects keys names and the Dispatch at origins. A word
 // holds an issue key where one of those keys stands in it, in any case, at the word's start or
 // after a character that is neither a letter nor a digit, followed by `-` and a number that ends
 // there: at the word's end, or before a character that is neither a letter, a digit, nor a `.`
@@ -1178,11 +1276,8 @@ func (s *server) readLineWords(ctx context.Context, q queryer) (lineWords, error
 // project bears that name, and `kernel-6.8` holds none even where a project KERNEL exists, since a
 // number running on into a decimal part is a version. A shape alone, such as [A-Z]+-[0-9]+, would
 // drop UTF-8 and SHA-256 too, which is why the keys are the projects Dispatch holds.
-func lineWordsFor(keys []string, serverURL string) lineWords {
-	words := lineWords{punctuation: plainPunctuation}
-	if parsed, err := url.Parse(serverURL); err == nil {
-		words.host = strings.ToLower(parsed.Hostname())
-	}
+func lineWordsFor(keys []string, origins text.Origins) lineWords {
+	words := lineWords{punctuation: plainPunctuation, hosts: origins.Hosts()}
 	if len(keys) == 0 {
 		return words
 	}
@@ -1202,12 +1297,21 @@ func (w lineWords) drops(word string) bool {
 	return !plainWord(word, w.punctuation) || w.holds(word) || w.holds(norm.NFKC.String(word))
 }
 
-// holds reports whether word holds `://`, a private host, this Dispatch's own host or an issue
-// key of a project this Dispatch holds.
+// holds reports whether word holds `://`, a private host, a host of this Dispatch's own or an
+// issue key of a project this Dispatch holds.
 func (w lineWords) holds(word string) bool {
 	return holdsLink(word) || privateHost.MatchString(word) || tailnetHost.MatchString(word) ||
-		(w.host != "" && strings.Contains(strings.ToLower(word), w.host)) ||
-		(w.issueKey != nil && w.issueKey.MatchString(word))
+		w.holdsHost(word) || (w.issueKey != nil && w.issueKey.MatchString(word))
+}
+
+// holdsHost reports whether word holds a host of this Dispatch's own, in any case: none with no
+// hosts, so the word is lowered only where one can match.
+func (w lineWords) holdsHost(word string) bool {
+	if len(w.hosts) == 0 {
+		return false
+	}
+	lower := strings.ToLower(word)
+	return slices.ContainsFunc(w.hosts, func(host string) bool { return host != "" && strings.Contains(lower, host) })
 }
 
 // keep is text's words joined by single blanks, less every word the line drops.
@@ -1328,7 +1432,7 @@ func nonNilStrings(values []string) []string {
 // issue or of the check's issue, named by their dispatch:// reference.
 func (s *server) refuseResultScreenshots(ctx context.Context, q queryer, issueKey, checkIssueKey string, screenshots []string) error {
 	for _, screenshot := range screenshots {
-		ref, ok := text.ParseRef(screenshot, "")
+		ref, ok := text.ParseRef(screenshot, text.Origins{})
 		if !ok || ref.Kind != "artifact" || ref.IssueKey == "" ||
 			(ref.IssueKey != issueKey && ref.IssueKey != checkIssueKey) {
 			return errorf(http.StatusBadRequest, "RESULT_INPUT",
@@ -1360,15 +1464,15 @@ func insertCheckResult(ctx context.Context, tx pgx.Tx, result *model.CheckResult
 		insert into check_results (
 			id, issue_key, check_issue_key, check_artifact_id, check_block_id, check_version,
 			check_sha256, role, surface, run, observed, commit_sha, negative_control,
-			failed, skipped, excluded, verdict, screenshots, session, actor, event_seq, commit_repo
+			failed, skipped, excluded, verdict, screenshots, session, actor, event_seq, commit_repo, check_subject, check_program
 		)
-		values ($1::uuid, $2, $3, $4::uuid, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22)
+		values ($1::uuid, $2, $3, $4::uuid, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24)
 		returning created_at
 	`,
 		result.ID, result.IssueKey, result.CheckIssueKey, result.CheckArtifactID, result.CheckBlockID,
 		result.CheckVersion, result.CheckSHA256, result.Role, result.Surface, result.Run, result.Observed,
 		result.CommitSHA, result.NegativeControl, result.Failed, result.Skipped, result.Excluded,
-		result.Verdict, result.Screenshots, result.Session, actorJSON, result.EventSeq, result.CommitRepo,
+		result.Verdict, result.Screenshots, result.Session, actorJSON, result.EventSeq, result.CommitRepo, result.CheckSubject, result.CheckProgram,
 	).Scan(&result.CreatedAt)
 }
 

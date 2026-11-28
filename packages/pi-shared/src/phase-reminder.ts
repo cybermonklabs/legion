@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { ROLE_TOPIC_PREFIX, roleForPhase, roleToken } from "@legion/contracts";
-import type { LegionIssue } from "@legion/contracts/legion-api";
+import { roleToken, roleTopic } from "@legion/contracts";
+import type { LegionOwed } from "@legion/contracts/legion-api";
 import { messageFor } from "@legion/envoy-client/errors";
 import {
   EnvoyApiError,
@@ -8,6 +8,7 @@ import {
   type PublishInput,
   type PublishResult,
 } from "@legion/envoy-client/transport";
+import { createFailureLogGate, type OwedInput, withBound } from "./daemon-client";
 import type { ClaimCapability } from "./legion-phase-ops";
 import {
   LAST_MESSAGE_LIMIT,
@@ -28,6 +29,12 @@ import type { StallLimits } from "./stall-limits";
  * run of reminders changes nothing. It imports nothing of Oh My Pi — every collaborator is a
  * field, so a unit test drives it without a host, and `extensions/legion.ts` is the only place
  * that knows what `pi` and the daemon client are.
+ *
+ * Whether a reminder goes out at all is the daemon's answer (`POST /legion/v1/claims/owed`),
+ * asked as each one is due: the reminder keeps no model of the issue's phase, so a process the
+ * daemon restarts or a pod it replaces asks again and reads the same answer. A check that cannot
+ * read that answer reminds no one (`UNREAD_CHECK`), and a timer whose check decides not to remind
+ * clears the session's reminder wake (`armReminder`).
  *
  * The first reminder of a run is the `session_stop` continuation, which the host turns into one
  * more turn of the same session, and it is the only one of that run: every one after it is a
@@ -76,29 +83,45 @@ export interface PhaseReminderDeps {
   readonly saveEntry: (entry: PhaseStallEntry) => void;
   /** This session's own claim, or undefined before it has registered one. */
   readonly claim: () => ClaimCapability | undefined;
-  /** One issue's record, read as the `legion` tool's `read_record` reads it
-   * (`LegionDaemonClient.record`): the record, or `undefined` for an issue the daemon records
-   * nothing of. Every other refusal rejects, so the check's `undefined` is the absent record
-   * and its `catch` is the read that failed. `signal` is aborted once the record check's bound
-   * passes without an answer, and the read is to abort with it, so a daemon that hangs is left
-   * no open request. */
-  readonly readRecord: (issue: string, signal: AbortSignal) => Promise<LegionIssue | undefined>;
+  /** What this session's claim owes now (`LegionDaemonClient.owed`): the one answer that decides
+   * whether a due reminder goes out, the name of the work the reminder and the architect notice
+   * give, and the architect that owns the claim, which the architect notice goes to. `signal` is
+   * aborted once `OWED_READ_BOUND_MS` passes without an answer, and the request is to abort with
+   * it, so a daemon that hangs is left no open request. An answer that does not arrive is
+   * `UNREAD_CHECK`'s to decide, and no host decides it again. */
+  readonly readOwed: (input: OwedInput, signal: AbortSignal) => Promise<LegionOwed>;
+  /** Reports the session's activity to the daemon as the host's own rules let it
+   * (`src/session-activity.ts`). The runner calls it when a timer's check decided not to remind:
+   * that check has cleared the reminder wake, so `phaseWake` answers `nextReminderAt: null`, and no
+   * turn starts whose settle would carry the change to the daemon. Oh My Pi wires it to its
+   * `reportActivity` (`packages/pi-legion/extensions/legion.ts`), which sends the change at once
+   * unless a report between turns is still open: then it sends nothing, and the first 5 s reading
+   * after that report ends sends the change, unless a turn's end has reported it first. Claude
+   * Code wires it to its `sendActivity`, which otherwise reports only at `Stop`; it sends the report
+   * at once, with what its launch last read of its own background work (`readingOf`,
+   * `packages/claude-envoy/src/legion-phase-hook.ts`). */
+  readonly wakeChanged: () => void;
   /** The Envoy listener the architect notice goes to, or undefined when Envoy is off for this
    * session. Built lazily and once by the caller. */
-  readonly publisher: () => EnvoyPublish | undefined;
+  readonly publisher: () => Promise<EnvoyPublish | undefined>;
   /** `LEGION_PROJECT`: the project token every role topic carries. */
   readonly project: string | undefined;
   readonly limits: StallLimits;
   readonly log: PhaseReminderLog;
-  /** The bound on one daemon read; `RECORD_READ_BOUND_MS` when it is left out. */
-  readonly recordBoundMs?: number;
+  /** The bound on the owed read; `OWED_READ_BOUND_MS` when it is left out. Only a test, whose
+   * daemon hangs on purpose, passes one. */
+  readonly owedBoundMs?: number;
+  /** The clock the runner reads, for the wake it reports and for the hour of its log of failed
+   * reads; `Date.now` when it is left out. Only a test, which moves the hour on, passes one. */
+  readonly now?: () => number;
 }
 
 export interface PhaseReminder {
   /** `session_start`: the record this host persisted, or undefined when it holds none yet. */
   readonly restore: (entry: PhaseStallEntry | undefined) => void;
-  /** `session_start`, once the claim bootstrap has returned: the resume reminder, for a worker
-   * the daemon relaunched into an open phase that nothing else will wake. */
+  /** `session_start`, once the claim bootstrap has returned: the resume reminder, armed at every
+   * phase worker's boot, for a worker that owes work nothing else will wake it for. The daemon's
+   * answer when it is due decides whether it goes out. */
   readonly armResumeReminder: () => void;
   /** `message_start`: a turn is running, and every armed timer is now stale. */
   readonly turnStarted: () => void;
@@ -120,16 +143,39 @@ export interface PhaseReminder {
   /** The phase half of the session's activity report (`src/session-activity.ts`): when the
    * reminder this session armed last is due. This is the one statement of that moment — the
    * delay each arming picks comes from the limits here, so nothing outside recomputes it.
-   * `nextReminderAt` is null when no armed timer is still live: none was armed, the phase has
-   * closed, or something has happened since that made it stale, which is the same generation
-   * guard the armed callback applies to itself. */
+   * `nextReminderAt` is null when no armed timer is still live: none was armed, something has
+   * happened since that made it stale, which is the same generation guard the armed callback
+   * applies to itself, or its timer fired and its check decided not to remind (`armReminder`). */
   readonly phaseWake: () => SessionActivityPhase;
 }
 
-/** How long the record check waits for the daemon. `createLegionDaemonClient` puts no deadline on
- * its fetch, and `session_stop` is a hook the host awaits, so the check bounds the read itself and
- * aborts it at the bound. */
-export const RECORD_READ_BOUND_MS = 5_000;
+/**
+ * How long a due reminder waits for the daemon's answer of what this claim owes
+ * (`POST /legion/v1/claims/owed`) before it reads that answer as unread (`UNREAD_CHECK`).
+ * `createLegionDaemonClient` puts no deadline on its fetch, and `session_stop` is a hook the host
+ * awaits, so the check bounds the read itself and aborts it at the bound. It is a constant, with
+ * no setting and no switch: a value nobody measures is worse than a line somebody edits, so the
+ * measurement it was sized against is written here.
+ *
+ * Measured on 2026-11-12. The INFRA daemon answered a cheap route (`GET /healthz`) in 4.4 ms to
+ * 6.7 ms, with one first connection at 1.0 s, while its `GET /legion/v1/state` answered in 9.2 s
+ * to 9.6 s (4,121,439 bytes), which is why the check reads no whole state. The owed route reads
+ * the asking claim, its issue's record and its tree root's, and that issue's own phase, pull
+ * request and check rows (`claimOwed` in `packages/daemon/internal/api/owed.go`, `handoffPosition`
+ * in `handoff.go`), each by key, so its time does not grow with the deployment: through the real
+ * handler over the test PostgreSQL, with 2,300 issues and 300 live claims seeded, 600 requests
+ * answered at a median of 1.9 ms to 2.0 ms and a maximum of 9.7 ms to 25.8 ms over two runs. The
+ * route has since also come to read, for the architect that owns the claim, the issues of the
+ * claim's tree and their architect claims (`owningArchitect` in `owed.go`), which grow with the
+ * tree and not with the deployment; that read was not part of the measurement.
+ *
+ * The worst answer those numbers predict is about 1.03 s: a first connection of 1.0 s, INFRA's
+ * network of about 5 ms, and the route's own 26 ms. 3 s is about three times that, which leaves
+ * room for a daemon whose database is busy with many turns ending at once, while a daemon that is
+ * really down costs a worker's turn end 3 s, not 5 s, and stays well inside the 30 s Claude Code
+ * gives the `Stop` hook that awaits it (`packages/claude-envoy/scripts/build.ts`).
+ */
+export const OWED_READ_BOUND_MS = 3_000;
 
 /**
  * The listener's "no live session holds that role, and nothing was kept": a 404 whose body names
@@ -157,47 +203,58 @@ function roleUnheld(error: unknown): boolean {
   return body.reason === "unclaimed" || body.reason === "holder_lapsed";
 }
 
-/** `work`'s answer, or a rejection once `ms` have passed without one, when the signal `work` was
- * handed is aborted so what it started does not outlive the bound (`withinBudget` in
- * `src/capability-report.ts` is the same shape, with a fallback answer in place of the throw).
- * The stall watch's own notice bounds its record read with this (`pi-legion/src/stall-evidence.ts`). */
-export async function withBound<T>(
-  work: (signal: AbortSignal) => Promise<T>,
+/** What `claim` owes, asked through `readOwed` with the claim's own credential and bounded by
+ * `ms` (`withBound` in `src/daemon-client.ts`, which also bounds the turn-end activity report).
+ * The phase reminder's owed check and the stall watch's notice
+ * (`pi-legion/src/stall-evidence.ts`) both ask it this way, so the two ask the same question.
+ * Each catches its own failure and logs its own line, because a read that fails means something
+ * different to each: the reminder reminds no one, and the notice goes to the tree's architect. */
+export function readOwedWithin(
+  readOwed: PhaseReminderDeps["readOwed"],
+  claim: ClaimCapability,
   ms: number
-): Promise<T> {
-  const controller = new AbortController();
-  const deadline = Promise.withResolvers<T>();
-  const timer = setTimeout(() => {
-    const late = new Error(`no answer within ${ms}ms`);
-    deadline.reject(late);
-    controller.abort(late);
-  }, ms);
-  try {
-    return await Promise.race([work(controller.signal), deadline.promise]);
-  } finally {
-    clearTimeout(timer);
-  }
+): Promise<LegionOwed> {
+  return withBound(
+    (signal) =>
+      readOwed(
+        { claimToken: claim.claimToken, sessionId: claim.sessionID, secret: claim.secret },
+        signal
+      ),
+    ms
+  );
 }
 
-/** Whether an issue's own architect claim is live: a record the daemon holds, whose architect is
- * neither retired nor failed. An issue whose own architect is not live is one whose tree's
- * architect owns the worker, which is what decides the topic both this reminder (`tellArchitect`)
- * and the stall notice (`pi-legion/src/stall-evidence.ts`) publish to. */
-export function architectLive(record: LegionIssue | undefined): boolean {
-  const architect = record?.architect;
-  return architect !== undefined && architect.state !== "retired" && architect.state !== "failed";
-}
+/** What the owed check decided, for the reminder and the architect notice that may follow it: the
+ * same reminder never asks the daemon twice. `work` is the daemon's name for what is owed, which
+ * only an answer that the claim owes work carries. */
+type OwedCheck = { readonly reminds: false } | { readonly reminds: true; readonly work: string };
 
-/** What the record check decided, and the record it read, for the architect notice that may
- * follow it: the same reminder never reads the daemon twice. */
-interface RecordCheck {
-  readonly reminds: boolean;
-  readonly record?: LegionIssue;
-}
+/**
+ * The owed check's decision when the daemon's answer of what this claim owes could not be read:
+ * the session holds no claim yet, or the read failed — the daemon unreachable, a refusal, an
+ * answer the contract does not describe, or no answer inside `OWED_READ_BOUND_MS`. This is the
+ * one place that choice is made. Both hosts build their reminder here (`createPhaseReminder`: Oh
+ * My Pi in `packages/pi-legion/extensions/legion.ts`, Claude Code in
+ * `packages/claude-envoy/src/legion-phase-hook.ts`), and neither decides it again.
+ *
+ * It reminds no one. A reminder sent on a read that failed goes to a role that may owe nothing:
+ * on INFRA the whole-state read the reminder made before this route ran past its bound at every
+ * turn end, so every finished role was reminded at every turn end (dispatch://INFRA-2746, the
+ * spec's Problem). A stalled worker is still nudged, by the daemon and not by this read: the
+ * silence sweep (`tellSilentPhaseWorkers`, `packages/daemon/internal/daemon/silence.go`,
+ * dispatch://INFRA-3163) sends a silent phase worker its task again from the daemon's own record.
+ * The decision, and the gaps it accepts, are dispatch://INFRA-2746/artifact/decisions-md. The
+ * check logs the cause once per claim per hour (`FAILURE_LOG_INTERVAL_MS` in
+ * `src/daemon-client.ts`), and a timer whose check ends here clears its wake, as an answer that
+ * the claim owes nothing does (`armReminder`). So a failed read counts no reminder toward the
+ * architect notice either.
+ */
+const UNREAD_CHECK: OwedCheck = { reminds: false };
 
 export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
-  const boundMs = deps.recordBoundMs ?? RECORD_READ_BOUND_MS;
-  let stall: PhaseStallState = { state: "closed", count: 0 };
+  const boundMs = deps.owedBoundMs ?? OWED_READ_BOUND_MS;
+  const now = deps.now ?? Date.now;
+  let stall: PhaseStallState = { state: "active", count: 0 };
   let reported = false;
   let reportKey: string | undefined;
   /** Bumped by everything that makes an armed timer stale. */
@@ -205,9 +262,9 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
   let turnRunning = false;
   /** Whether a continuation has already been delivered in the run that is now settling. The count
    * cannot say so: the continuation's own turn is one the worker is being told to call a tool in,
-   * so a `tool-call` or an `inbound-event` puts the count back to 0 mid-run. At most one
-   * continuation per run: the run then settles, the daemon sees the turn end, and the next
-   * reminder comes from the timer with its delay. */
+   * so a `tool-call` or an `inbound` puts the count back to 0 mid-run. At most one continuation
+   * per run: the run then settles, the daemon sees the turn end, and the next reminder comes from
+   * the timer with its delay. */
   let continued = false;
   /** The head of what the worker said as its last turn settled: the architect notice quotes it,
    * and it rides the record, so a notice the resume reminder of a relaunched worker earns still
@@ -219,6 +276,14 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
    * armed at, so a stale one is reported as no wake at all. The host's timer cannot be cancelled,
    * so this is dropped by the same guard the callback is. */
   let armed: { readonly at: number; readonly generation: number } | undefined;
+  /** The architect claim the newest owed answer that named one says owns this claim
+   * (`LegionOwed.architect`), which the architect notice goes to; undefined until an answer has
+   * named one, when the notice goes to the tree's architect. */
+  let owner: string | undefined;
+  /** Whether the owed check may log a failed read now, by the claim token it was about; `""` keys
+   * a check that found no claim. One line per claim per hour: a worker ends many turns in an
+   * hour, and each turn end can read (`createFailureLogGate`, `src/daemon-client.ts`). */
+  const mayLogUnread = createFailureLogGate(now);
 
   const entryOf = (): PhaseStallEntry => ({
     // The machine's own wait that the record does not hold (`recordedPhaseStall`): a session
@@ -239,7 +304,7 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
   };
   recorded = JSON.stringify(entryOf());
 
-  const advance = (input: PhaseStallInput): string | undefined => {
+  const advance = (input: PhaseStallInput): boolean => {
     const step = stepPhaseStall(stall, input);
     stall = step.state;
     // A count back at zero is a worker that has done something: the next run of reminders reports
@@ -249,73 +314,84 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
       reportKey = undefined;
     }
     writeEntry();
-    return step.reminder;
+    return step.remind === true;
+  };
+
+  /** One warn line for a failed read of `claim`'s answer, naming `cause`, unless such a line was
+   * written for the same claim less than `FAILURE_LOG_INTERVAL_MS` ago. */
+  const logUnread = (claim: ClaimCapability | undefined, cause: string): void => {
+    if (!mayLogUnread(claim?.claimToken ?? "")) return;
+    deps.log.warn(
+      "legion: the daemon did not say what this claim owes; no reminder is sent",
+      claim === undefined ? { cause } : { claimToken: claim.claimToken, issue: claim.issue, cause }
+    );
   };
 
   /**
-   * D5: this session's own issue record, read as `read_record` reads it, bounded. The reminder is
-   * dropped when the record says this role no longer works this phase — the shape of a worker
-   * that completed its phase from the shell instead of the tool — and when the daemon has failed
-   * this role's claim, which is the daemon's own word that this process is finished: a claim the
+   * What this session's claim owes, asked of the daemon and bounded. The reminder is dropped when
+   * the daemon answers that the claim owes nothing — a worker whose phase has finished, whether
+   * through the tool, from the shell, or by a move of the issue it did not make, and a claim the
+   * daemon has failed, which is the daemon's own word that this process is finished: a claim the
    * daemon failed runs no further turn in this process — its retry relaunches this session in a
    * new process, or starts a new session once the daemon's `forgetSession` (its supervise package)
    * has dropped this one — and a reminder written now reaches nobody who can act on it. That is
-   * what stops Claude Code's reminder, which has no
-   * refused-turn settle of its own for a turn the provider never answered. Everything else fails
-   * open and is logged at debug: an unreachable daemon is exactly when a stalled worker must still
-   * be nudged.
+   * what ends the reminding of a session whose provider refuses a turn with a status that cannot
+   * clear (dispatch://INFRA-4508); a refusal that can clear fails no claim, so its reminders keep
+   * their pace. An answer that could not be read is `UNREAD_CHECK`: it reminds no one, and its
+   * cause goes to the log (`logUnread`). The cause of a read past the bound is `withBound`'s, `no
+   * answer within 3000ms`.
    */
-  const recordCheck = async (): Promise<RecordCheck> => {
+  const owedCheck = async (): Promise<OwedCheck> => {
     const claim = deps.claim();
-    if (claim === undefined) return { reminds: true };
-    let record: LegionIssue | undefined;
+    if (claim === undefined) {
+      logUnread(undefined, "no claim yet");
+      return UNREAD_CHECK;
+    }
+    let answer: LegionOwed;
     try {
-      record = await withBound((signal) => deps.readRecord(claim.issue, signal), boundMs);
+      answer = await readOwedWithin(deps.readOwed, claim, boundMs);
     } catch (error) {
-      deps.log.debug("legion: the daemon did not answer the phase reminder's record check", {
-        issue: claim.issue,
-        error: messageFor(error),
-      });
-      return { reminds: true };
+      logUnread(claim, messageFor(error));
+      return UNREAD_CHECK;
     }
-    if (record === undefined) {
-      deps.log.debug("legion: the daemon holds no record for this phase reminder's issue", {
-        issue: claim.issue,
-      });
-      return { reminds: true };
-    }
-    if (roleForPhase(record.phase) !== claim.role) {
-      deps.log.debug("legion: this role no longer works this phase; no reminder is sent", {
-        issue: claim.issue,
-        phase: record.phase,
-        role: claim.role,
-      });
-      return { reminds: false, record };
-    }
-    const state = record.workers?.[claim.role]?.claim?.state;
-    if (state === "failed") {
-      deps.log.debug("legion: the daemon has failed this claim; no reminder is sent", {
+    // The architect the daemon names as the claim's owner is kept from every answer that names
+    // one, owed or not, so the notice a later reminder earns reaches it even when that
+    // reminder's own answer names none.
+    if (answer.architect !== undefined) owner = answer.architect;
+    if (!answer.owes) {
+      deps.log.debug("legion: the daemon says this claim owes nothing; no reminder is sent", {
         issue: claim.issue,
         role: claim.role,
       });
-      return { reminds: false, record };
+      return { reminds: false };
     }
-    return { reminds: true, record };
+    return { reminds: true, work: answer.work };
   };
 
+  /** Whether the run has reached the threshold and its architect has not been told yet. */
+  const architectDue = (): boolean => !reported && stall.count >= deps.limits.architectAfter;
+
   /**
-   * D6: one Envoy message to the issue's architect, when a delivered reminder brought the count to
-   * the threshold. `reportKey` is minted at the first attempt of a run of reminders and kept until
-   * the count resets, so a publish that timed out after the listener accepted it is not delivered
-   * twice, and a failure leaves `reported` false for the next reminder to try again. A kept answer
-   * from a listener that names no `keptUntil` clears it early, so the next attempt mints a new
-   * one (below). The key also names the run an acceptance belongs to: one that lands after the
-   * run ended acknowledges nothing.
+   * D6: one Envoy message to the architect that owns this worker, when a delivered reminder
+   * brought the count to the threshold. It names the work the daemon answered was owed, as the
+   * reminder did: only a check that read that answer delivers a reminder (`UNREAD_CHECK`), so
+   * every reminder the count holds named work. `reportKey` is minted at the first attempt of a
+   * run of reminders and kept until the count resets, so a publish that timed out after the
+   * listener accepted it is not delivered twice, and a failure leaves `reported` false for the
+   * next reminder to try again. A kept answer from a listener that names no `keptUntil` clears it
+   * early, so the next attempt mints a new one (below). The key also names the run an acceptance
+   * belongs to: one that lands after the run ended acknowledges nothing.
    */
-  const tellArchitect = async (record: LegionIssue | undefined): Promise<void> => {
+  const tellArchitect = async (work: string): Promise<void> => {
+    // A run whose claim has ended builds no publisher: its first build can run Envoy's token
+    // command, which would trade a broker token for a notice that is not sent.
+    if (deps.claim() === undefined) return;
+    // The worker's own turn may end the run, or its claim may end, while the publisher is built.
+    // What is read after it is the run as it stands, which may need no notice any more.
+    const publish = await deps.publisher();
+    if (!architectDue()) return;
     const claim = deps.claim();
     if (claim === undefined) return;
-    const publish = deps.publisher();
     if (publish === undefined) {
       deps.log.debug("legion: Envoy is off for this session; the architect is not told", {
         issue: claim.issue,
@@ -326,26 +402,24 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
     reportKey ??= randomUUID();
     const key = reportKey;
     writeEntry();
-    const phase = record?.phase ?? "unknown";
     const reminders = stall.count;
     try {
-      // An issue whose own architect claim is live owns this worker; otherwise the tree's does.
-      const live = architectLive(record);
-      const topic =
-        ROLE_TOPIC_PREFIX +
-        roleToken(deps.project ?? "", live ? claim.issue : claim.tree, "architect");
+      // The architect the daemon named as this claim's owner in its newest owed answer that named
+      // one: the issue's own architect while its claim holds its role, else the nearest one above
+      // it, else the tree root's. Before any answer has named one, the tree's architect, named
+      // from the claim's tree and LEGION_PROJECT as the daemon names that role.
+      const topic = roleTopic(owner ?? roleToken(deps.project ?? "", claim.tree, "architect"));
       const answer = await publish({
         topic,
         message:
-          `The ${claim.role} of ${claim.issue} has let ${reminders} phase reminders go unanswered: ` +
-          `its turns keep ending with the phase ${phase} still open and no successful ` +
-          `handoff_complete, and nothing it does clears the reminder. ` +
-          `What it last said was: ${lastMessage}`,
+          `The ${claim.role} of ${claim.issue} has let ${reminders} reminders go unanswered: ` +
+          `its turns keep ending with ${work} still owed, and nothing it does clears the ` +
+          `reminder. What it last said was: ${lastMessage}`,
         // The listener refuses an object here: the facts travel as a JSON string.
         payload: JSON.stringify({
           issue: claim.issue,
           role: claim.role,
-          phase,
+          work,
           reminders,
           lastMessage,
         }),
@@ -414,7 +488,7 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
     }
   };
 
-  const deliver = async (reminder: string, record: LegionIssue | undefined): Promise<void> => {
+  const deliver = async (lastText: string, work: string): Promise<void> => {
     // Counted before it is sent, so a reminder the worker was given is never uncounted: a host
     // whose turn starts inside `sendReminder` saves the count before the turn can move it.
     const uncounted = stall;
@@ -423,7 +497,7 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
     generation += 1;
     const sentAt = generation;
     try {
-      await deps.sendReminder(reminder);
+      await deps.sendReminder(reminderText(lastText, work));
     } catch (error) {
       deps.log.warn("legion: a phase reminder did not reach this worker; it comes again later", {
         error: messageFor(error),
@@ -435,27 +509,51 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
         stall = uncounted;
         writeEntry();
       }
-      if (generation === sentAt) armReminder(reminder, deps.limits.reminderMs);
+      if (generation === sentAt) armReminder(lastText, deps.limits.reminderMs);
       return;
     }
-    if (reported || stall.count < deps.limits.architectAfter) return;
-    await tellArchitect(record);
+    if (!architectDue()) return;
+    await tellArchitect(work);
   };
 
   /**
-   * D4: the one guard. A timer fires only while nothing has happened since it was armed, the phase
-   * is still open, no turn is running, and the record check passes. The check awaits the daemon, so
-   * the generation and the turn are read again after it.
+   * D4: the one guard. A timer fires only while nothing has happened since it was armed, no turn
+   * is running, and the daemon answers that the claim owes work. The check awaits the daemon, so
+   * the generation and the turn are read again after it: whatever happened meanwhile owns the wake
+   * now, and a timer it armed stays live. `lastText` is what the worker said as the turn that
+   * armed it settled, which decides whether the reminder leads with the tool call written as text.
+   *
+   * A check that decides not to remind — the daemon answers that the claim owes nothing, or the
+   * read failed (`UNREAD_CHECK`) — sends nothing and arms nothing, and it clears the wake: it
+   * bumps `generation`, so `phaseWake` answers `nextReminderAt: null`, and it asks the host to
+   * report that (`wakeChanged`), as the host's own rules let it, since no turn starts whose
+   * settle would. No timer of this session is left to remind at that wake, and a reported wake
+   * that is due and past holds the issue's pod from its idle release while the claim owes its
+   * phase (`IdleHoldReminder`, `packages/daemon/internal/workflow/idle.go`), so a wake left
+   * reported after a read that failed would hold the pod with no reminder coming. The daemon holds
+   * no pod on a past-due wake of a claim that owes nothing either: its idle release holds a pod for
+   * a reminder only of a claim that owes its phase (`record.PhaseOwed`, read in `IdleRelease`),
+   * since no reminder comes to a claim that owes nothing and the silence sweep passes over a role
+   * whose completion the record holds (`PhaseWorkerOwedTurn`, `workflow/effects.go`). A cleared
+   * wake holds no pod, and `ReportExplainsQuiet` (`workflow/effects.go`) then answers false, so
+   * the sweep still sends a worker that owes its phase its task. A timer armed again on a failed
+   * read would report a wake in the future, which the sweep reads as a reason for the quiet (D3 of
+   * dispatch://INFRA-2746/artifact/plan-md). When a timer is armed does not change: a wake armed
+   * before any answer was read stands until its timer fires and reads one.
    */
-  const armReminder = (reminder: string, delayMs: number): void => {
+  const armReminder = (lastText: string, delayMs: number): void => {
     const armedAt = generation;
-    armed = { at: Date.now() + delayMs, generation: armedAt };
+    armed = { at: now() + delayMs, generation: armedAt };
     deps.armTimer(async () => {
-      if (generation !== armedAt || stall.state === "closed" || turnRunning) return;
-      const check = await recordCheck();
-      if (!check.reminds) return;
       if (generation !== armedAt || turnRunning) return;
-      await deliver(reminder, check.record);
+      const check = await owedCheck();
+      if (generation !== armedAt || turnRunning) return;
+      if (!check.reminds) {
+        generation += 1;
+        deps.wakeChanged();
+        return;
+      }
+      await deliver(lastText, check.work);
     }, delayMs);
   };
 
@@ -463,7 +561,7 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
     restore: (entry) => {
       stall =
         entry === undefined
-          ? { state: "closed", count: 0 }
+          ? { state: "active", count: 0 }
           : { state: entry.state, count: entry.count };
       // The run of reminders the restored count belongs to keeps its notice: a relaunch mid-run
       // neither repeats one the listener accepted nor mints a second key for one it refused. No
@@ -476,15 +574,13 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
       recorded = JSON.stringify(entryOf());
     },
     armResumeReminder: () => {
-      if (stall.state === "closed") return;
-      armReminder(reminderText(""), deps.limits.resumeMs);
+      armReminder("", deps.limits.resumeMs);
     },
     turnStarted: () => {
       generation += 1;
       turnRunning = true;
     },
     apply: (input) => {
-      if (input.kind === "phase-closed") generation += 1;
       advance(input);
     },
     settle: async (turn) => {
@@ -494,46 +590,42 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
         // The provider refused this turn, so the worker read nothing and said nothing: the state
         // stands, and this settle returns no continuation, because the host would turn it into
         // one more turn at once and the provider would refuse that one too. One timer is armed
-        // all the same: the task the refused turn carried ended with it, the daemon counts the
-        // turn rather than failing the claim while the run is short of `launch_failure_limit`,
-        // and nothing else would wake this worker, so a single transient refusal would leave its
-        // issue idle. By the time the timer fires the daemon has had every refusal of the run
-        // reported (`POST /legion/v1/claims/turn-outcome`): at the limit it has failed the claim,
-        // and the record check the timer runs drops the reminder, which is what stops the
-        // reminding of a session the provider refuses for ever — the whole of
-        // dispatch://INFRA-264.
+        // all the same: the task the refused turn carried ended with it, and nothing else would
+        // wake this worker, so a single transient refusal would leave its issue idle. What ends
+        // the reminders is the daemon failing the claim, after which the owed check the timer
+        // runs reads that the claim owes nothing and drops the reminder: the daemon judges a
+        // reminder's own turn, which no prompt of its ran, from its turn-outcome report, as it
+        // judges a prompt's turn from that prompt's result (dispatch://INFRA-4508), so a refusal
+        // whose status cannot clear (a 4xx other than 401, 403, 408 and 429), or whose report
+        // carries `code: "cyber_policy"` (Oh My Pi's own class for OpenAI's cyber-policy refusal,
+        // whatever the status), fails the claim at once and holds the issue for its architect,
+        // and the next reminder is dropped. Any other refusal, or one whose report carries no
+        // status and no code, fails nothing, so the reminders keep this pace for as long as the
+        // provider refuses — the whole of dispatch://INFRA-264 — and the daemon sends the
+        // `provider-errors` notice once when the worker's turns that ended in a provider error,
+        // reminders' and prompts' alike, reach six in a row (`providerErrorRunReached` in the
+        // daemon says to whom).
         advance(turn);
         continued = false;
-        armReminder(reminderText(""), deps.limits.reminderMs);
+        armReminder("", deps.limits.reminderMs);
         return undefined;
       }
       const text = turn.lastAssistantText;
-      // Only a phase that is not closed can earn the notice that quotes these words, so a closed
-      // one records none: a finished worker's chatter writes nothing.
-      if (stall.state !== "closed") lastMessage = text.slice(0, LAST_MESSAGE_LIMIT);
+      lastMessage = text.slice(0, LAST_MESSAGE_LIMIT);
       const before = stall.count;
-      const reminder = advance(turn);
+      const remind = advance(turn);
       // Every outcome but the continuation ends the run here, so the next one may continue again.
 
-      // The wait a `ready_for_update` answer created is the daemon's to end, so nothing is armed
-      // in it: the round replaces the pod, and the task it held behind the round reaches the
-      // worker in the process that comes back on the new pod, while a reminder steered in
-      // meanwhile starts a turn of work the replacement throws away, and before the round's bound
-      // a running turn holds that replacement back (`awaiting-update` in `./phase-stall`).
-      if (stall.state === "awaiting-update") {
+      // Neither wait earns a reminder now. The wait a `ready_for_update` answer created is the
+      // daemon's to end, so nothing is armed in it: the round replaces the pod, and the task it
+      // held behind the round reaches the worker in the process that comes back on the new pod,
+      // while a reminder steered in meanwhile starts a turn of work the replacement throws away,
+      // and before the round's bound a running turn holds that replacement back (`awaiting-update`
+      // in `./phase-stall`). The machine sends no reminder into a quiet wait either, so the timer
+      // carries the one this settling message earned, for when the wait has been long enough.
+      if (!remind) {
         continued = false;
-        return undefined;
-      }
-      // The machine sends no reminder into a quiet wait, so the timer carries the one this
-      // settling message earned, for when the wait has been long enough.
-      if (stall.state === "waiting") {
-        continued = false;
-        armReminder(reminderText(text), deps.limits.waitingMs);
-        return undefined;
-      }
-      // A closed phase earns none.
-      if (reminder === undefined) {
-        continued = false;
+        if (stall.state === "waiting") armReminder(text, deps.limits.waitingMs);
         return undefined;
       }
       // The continuation is the first reminder of a run and the only one of it: the worker has
@@ -542,23 +634,24 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
       // end, and the next reminder comes with its delay.
       if (before !== 0 || continued) {
         continued = false;
-        armReminder(reminder, deps.limits.reminderMs);
+        armReminder(text, deps.limits.reminderMs);
         return undefined;
       }
-      if (!(await recordCheck()).reminds) {
+      const check = await owedCheck();
+      if (!check.reminds) {
         continued = false;
         return undefined;
       }
       advance({ kind: "reminded" });
       generation += 1;
       continued = true;
-      return reminder;
+      return reminderText(text, check.work);
     },
     sessionChanged: () => {
       generation += 1;
     },
     phaseWake: () => {
-      if (stall.state === "closed" || armed === undefined || armed.generation !== generation) {
+      if (armed === undefined || armed.generation !== generation) {
         return { nextReminderAt: null };
       }
       return { nextReminderAt: new Date(armed.at).toISOString() };

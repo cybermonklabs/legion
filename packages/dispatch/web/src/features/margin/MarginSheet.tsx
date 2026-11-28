@@ -1,7 +1,8 @@
-import { type ReactNode, type RefObject, useRef } from "react";
+import { type ReactNode, type RefObject, useLayoutEffect, useRef } from "react";
 
 import type { Artifact, Ask, DispatchEvent } from "../../api/types";
 import { QueryError } from "../../components/QueryError";
+import { FOOT_COMPOSER_FRAME_BOUND, useFootInset } from "../../hooks/useFootInset";
 import {
   activeTabIndicatorBorder,
   activeTabIndicatorText,
@@ -69,6 +70,10 @@ export interface MarginSheetModel {
   items: {
     actionFailure: CommentActionFailure | undefined;
     answeredAsksPending: boolean;
+    /** The margin has not yet arrived on the open document (`useMarginSheet`): its threads are
+     *  not in, or it has not yet shown again what it holds there, a compose that comes back with
+     *  the arrival included. The margin's card list (`CommentsTab`) is `aria-busy` until then. */
+    arriving: boolean;
     asksPending: boolean;
     commentsError: boolean;
     commentsPending: boolean;
@@ -154,6 +159,27 @@ interface MarginSheetProps {
   model: MarginSheetModel;
 }
 
+/**
+ * The document's review margin. Its groups, in this order (the layout rule of
+ * `packages/dispatch/web/src/AGENTS.md`, dispatch://INFRA-5200):
+ *
+ * 1. Compact toggle: below `xl`, the sheet's handle and its Open / Close review panel button,
+ *    one row at the foot of the screen while the sheet is collapsed.
+ * 2. Tabs and desktop control: the margin's tabs, then the control that collapses the margin to
+ *    its rail. The control is drawn from `xl` up only; below it the tabs have the row alone.
+ * 3. Filter and Clear: while a reader has filtered the margin to one block from the document,
+ *    "References for this block" and Clear filter, on a row of their own under the tabs; the
+ *    words wrap inside their item, and Clear keeps its place at the row's end.
+ * 4. Composer and content: the margin's compose, then the cards of the open tab, one per line.
+ * 5. Phone thread: on a phone an opened thread is a full-screen view in place of the body, with
+ *    its own composer at the foot; Back returns to the list.
+ *
+ * Below `xl` the margin is a sheet fixed at the foot of the screen, collapsed to its toggle or
+ * expanded as a modal dialog up to 85dvh; from `xl` up it is a sticky column beside the
+ * document. While it is expanded it publishes its height as `--margin-sheet-height`, and the
+ * editor's selection bar docks 12 px above the sheet's top edge (`styles.css`), so the bar
+ * neither covers the sheet's controls nor leaves the reader's reach.
+ */
 export function MarginSheet({
   collapsed = false,
   desktopControl,
@@ -166,6 +192,7 @@ export function MarginSheet({
     items: {
       actionFailure,
       answeredAsksPending,
+      arriving,
       asksPending,
       commentsError,
       commentsPending,
@@ -224,6 +251,36 @@ export function MarginSheet({
   });
   // What the margin's own tabs give way to: the rail it collapses to, or a phone margin thread.
   const covered = collapsed || (isPhoneViewport && phoneThread !== undefined);
+  // Collapsed below `xl`, the sheet is a bar fixed at the foot of the screen, in the foot's page
+  // layer (`hooks/useFootInset.ts` lists the foot's layers and the elements in each), so the hook
+  // holds its band, its box on the screen, and the floats keep clear of it. Expanded, it is a
+  // modal sheet over the page, and adds nothing. The dialog's container is this same `<aside>`.
+  useFootInset(dialog.containerRef, compactSheet && owner !== undefined && !sheet.expanded, "page");
+  // How tall the sheet stands while it is the modal one, on the document element as
+  // `--margin-sheet-height`. The editor's selection bar is no element of ours - the library
+  // fixes it at the foot of a touch screen, where this sheet is - so `styles.css` lifts the bar
+  // above the sheet by this height, and the reader can still send a selection of the document to
+  // the margin's view while the panel is open (dispatch://INFRA-5200). A ResizeObserver on the
+  // sheet publishes it, since the sheet's height follows its content up to 85dvh with no render
+  // of this component: a card's own state, a picture loading, or the dvh changing as a phone's
+  // toolbar collapses all change it.
+  const modalSheet = compactSheet && sheet.expanded;
+  useLayoutEffect(() => {
+    const root = document.documentElement;
+    const element = dialog.containerRef.current;
+    if (!modalSheet || element === null) return;
+    const publish = () => {
+      const height = Math.round(element.getBoundingClientRect().height);
+      root.style.setProperty("--margin-sheet-height", `${height}px`);
+    };
+    publish();
+    const sizes = new ResizeObserver(publish);
+    sizes.observe(element);
+    return () => {
+      sizes.disconnect();
+      root.style.removeProperty("--margin-sheet-height");
+    };
+  }, [dialog.containerRef, modalSheet]);
 
   return (
     <>
@@ -410,6 +467,7 @@ export function MarginSheet({
             <CommentsTab
               actionFailure={actionFailure}
               answeredAsksPending={answeredAsksPending}
+              arriving={arriving}
               artifactSlug={visibleArtifact.slug}
               asksPending={asksPending}
               commentsError={commentsError}
@@ -471,7 +529,7 @@ export function MarginSheet({
                 actionFailure={actionFailure?.id === phoneThread.key ? actionFailure : undefined}
                 artifactSlug={visibleArtifact.slug}
                 className="min-h-full pb-32"
-                composerClassName={`fixed inset-x-0 bottom-0 z-10 border-t px-4 pt-4 pb-2 ${card} ${borderDefault}`}
+                composerClassName={`fixed inset-x-0 bottom-0 z-10 border-t px-4 pt-4 pb-2 ${FOOT_COMPOSER_FRAME_BOUND} ${card} ${borderDefault}`}
                 expanded
                 hovered={selection.hoveredMarkId === phoneThread.anchor?.mark_id}
                 editingCommentId={selection.editingCommentId}

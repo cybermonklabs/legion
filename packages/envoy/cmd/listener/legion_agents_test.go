@@ -31,6 +31,14 @@ type legionListener struct {
 	mux  http.Handler
 }
 
+// newLegionAgentRegistry serves store, a registry whose bucket is open: the registry a test's
+// listener holds, where the listener itself opens its own (openLegionAgentRegistry).
+func newLegionAgentRegistry(store *legionagents.Store) *legionAgentRegistry {
+	r := &legionAgentRegistry{}
+	r.state.Store(&legionAgentState{store: store})
+	return r
+}
+
 func newLegionListener(t *testing.T, client *bus.Client) *legionListener {
 	t.Helper()
 	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1))
@@ -88,6 +96,7 @@ type legionAnswer struct {
 	StartedAt     string  `json:"started_at"`
 	RecordedAt    string  `json:"recorded_at"`
 	Live          bool    `json:"live"`
+	Answering     bool    `json:"answering"`
 	ReplacedBy    *string `json:"replaced_by"`
 	ReplacedAt    *string `json:"replaced_at"`
 }
@@ -121,6 +130,7 @@ func deref(value *string) string {
 // One entry written through PUT /v1/legion/agents/sessions/<id> is answered whole by each read,
 // with live following the session registry as it stands at the read.
 func TestLegionAgentRoutesRoundTripAnEntry(t *testing.T) {
+	t.Parallel()
 	l := newLegionListener(t, setupPublishTestClient(t))
 	stored := decodeLegion[legionAnswer](t, l.want(t, http.StatusOK, http.MethodPut, "/v1/legion/agents/sessions/ses-tester",
 		legionEntry("ses-tester", "INFRA-448", "tester", "2026-10-26T03:15:00Z")))
@@ -151,6 +161,7 @@ func TestLegionAgentRoutesRoundTripAnEntry(t *testing.T) {
 // A batch is recorded in order, and each listing filters its issue or role token, orders an issue
 // by role then newest first, and derives who replaced whom within a role token.
 func TestLegionAgentBatchRouteRecordsEveryEntry(t *testing.T) {
+	t.Parallel()
 	l := newLegionListener(t, setupPublishTestClient(t))
 	body := `{"entries":[` + strings.Join([]string{
 		legionEntry("ses-old-reviewer", "INFRA-448", "reviewer", "2026-10-26T01:00:00Z"),
@@ -182,16 +193,21 @@ func TestLegionAgentBatchRouteRecordsEveryEntry(t *testing.T) {
 }
 
 // An absence is answered as one: an unknown session is a 404 naming it, and a listing with nothing
-// in it is an empty list.
+// in it is an empty list, a role's beside its project's answering flag, false here, since infra has
+// stated none.
 func TestLegionAgentRoutesAnswerAnAbsence(t *testing.T) {
+	t.Parallel()
 	l := newLegionListener(t, setupPublishTestClient(t))
 	l.want(t, http.StatusOK, http.MethodPut, "/v1/legion/agents/sessions/ses-tester", legionEntry("ses-tester", "INFRA-448", "tester", "2026-10-26T03:15:00Z"))
 	if got := l.want(t, http.StatusNotFound, http.MethodGet, "/v1/legion/agents/sessions/ses-unknown", ""); strings.TrimSpace(got) != `{"error":"unknown legion agent ses-unknown"}` {
 		t.Fatalf("404 body = %s", got)
 	}
-	for _, target := range []string{"/v1/legion/agents/roles/legion-infra-infra-448-reviewer", "/v1/legion/agents?issue=INFRA-1"} {
-		if got := l.want(t, http.StatusOK, http.MethodGet, target, ""); strings.TrimSpace(got) != `{"entries":[]}` {
-			t.Fatalf("GET %s = %s, want an empty list", target, got)
+	for target, want := range map[string]string{
+		"/v1/legion/agents/roles/legion-infra-infra-448-reviewer": `{"entries":[],"answering":false}`,
+		"/v1/legion/agents?issue=INFRA-1":                         `{"entries":[]}`,
+	} {
+		if got := l.want(t, http.StatusOK, http.MethodGet, target, ""); strings.TrimSpace(got) != want {
+			t.Fatalf("GET %s = %s, want %s", target, got, want)
 		}
 	}
 	if got := l.want(t, http.StatusOK, http.MethodPut, "/v1/legion/agents", `{"entries":[]}`); strings.TrimSpace(got) != `{"entries":[]}` {
@@ -202,6 +218,7 @@ func TestLegionAgentRoutesAnswerAnAbsence(t *testing.T) {
 // Each request the registry refuses is a 400 (a 413 past a bound, a 405 for a method no route
 // takes) and writes nothing.
 func TestLegionAgentRoutesRefuseWhatTheRegistryDoesNotTake(t *testing.T) {
+	t.Parallel()
 	l := newLegionListener(t, setupPublishTestClient(t))
 	good := legionEntry("ses-good", "INFRA-448", "tester", "2026-10-26T03:15:00Z")
 	badRole := strings.Replace(legionEntry("ses-bad", "INFRA-448", "tester", "2026-10-26T03:15:00Z"), `"role":"tester"`, `"role":"controller"`, 1)
@@ -231,7 +248,7 @@ func TestLegionAgentRoutesRefuseWhatTheRegistryDoesNotTake(t *testing.T) {
 		{"a batch with a bad member", http.MethodPut, "/v1/legion/agents", `{"entries":[` + good + `,` + badRole + `]}`, http.StatusBadRequest, "entries[1]"},
 		{"a batch without entries", http.MethodPut, "/v1/legion/agents", `{}`, http.StatusBadRequest, "entries is required"},
 		{"a batch past its bound", http.MethodPut, "/v1/legion/agents", `{"entries":[` + strings.Join(many, ",") + `]}`, http.StatusRequestEntityTooLarge, "at most 256"},
-		{"a body past 1 MiB", http.MethodPut, "/v1/legion/agents", `{"entries":[],"pad":"` + strings.Repeat("x", 1<<20) + `"}`, http.StatusRequestEntityTooLarge, "past 1048576 bytes"},
+		{"a body past the /v1 body limit", http.MethodPut, "/v1/legion/agents", `{"entries":[],"pad":"` + strings.Repeat("x", apiBodyLimit) + `"}`, http.StatusRequestEntityTooLarge, apiBodyTooLarge},
 		{"a role token read by PUT", http.MethodPut, "/v1/legion/agents/roles/legion-infra-infra-448-tester", good, http.StatusMethodNotAllowed, "method not allowed"},
 		{"a delete", http.MethodDelete, "/v1/legion/agents/sessions/ses-good", "", http.StatusMethodNotAllowed, "method not allowed"},
 	} {
@@ -248,6 +265,7 @@ func TestLegionAgentRoutesRefuseWhatTheRegistryDoesNotTake(t *testing.T) {
 // A session belongs to one issue and role for good: a write moving it, alone or in a batch, is a
 // 409 naming what it is recorded for, and nothing changes.
 func TestLegionAgentRoutesRefuseMovingASession(t *testing.T) {
+	t.Parallel()
 	l := newLegionListener(t, setupPublishTestClient(t))
 	l.want(t, http.StatusOK, http.MethodPut, "/v1/legion/agents/sessions/ses-tester", legionEntry("ses-tester", "INFRA-448", "tester", "2026-10-26T03:15:00Z"))
 	got := l.want(t, http.StatusConflict, http.MethodPut, "/v1/legion/agents/sessions/ses-tester", legionEntry("ses-tester", "INFRA-449", "tester", "2026-10-26T03:15:00Z"))
@@ -268,8 +286,10 @@ func TestLegionAgentRoutesRefuseMovingASession(t *testing.T) {
 	}
 }
 
-// The project.<legion_project> key is the daemon's own (INFRA-204), and no route reads it.
+// The project.<legion_project> key is the daemon's own (INFRA-204), and no read answers it as an
+// entry.
 func TestLegionAgentRoutesIgnoreAProjectKey(t *testing.T) {
+	t.Parallel()
 	client := setupPublishTestClient(t)
 	l := newLegionListener(t, client)
 	l.want(t, http.StatusOK, http.MethodPut, "/v1/legion/agents/sessions/ses-tester", legionEntry("ses-tester", "INFRA-448", "tester", "2026-10-26T03:15:00Z"))
@@ -288,9 +308,100 @@ func TestLegionAgentRoutesIgnoreAProjectKey(t *testing.T) {
 	l.want(t, http.StatusOK, http.MethodGet, "/v1/legion/agents/sessions/ses-tester", "")
 }
 
+// Every read answers each entry's `answering` from its project's answering record as it stands at
+// the read, the condition the hand-off reads on the project (answeringAgent): false while the
+// project has stated none, then the flag it last stated. A listing whose entries are of two
+// projects answers each entry its own project's flag.
+func TestLegionAgentReadsAnswerTheirProjectsAnsweringFlag(t *testing.T) {
+	l := newLegionListener(t, setupPublishTestClient(t))
+	other := strings.NewReplacer(`"legion_project":"infra"`, `"legion_project":"other"`, "legion-infra-", "legion-other-").
+		Replace(legionEntry("ses-other", "INFRA-448", "reviewer", "2026-10-26T04:00:00Z"))
+	l.want(t, http.StatusOK, http.MethodPut, "/v1/legion/agents", `{"entries":[`+
+		legionEntry("ses-tester", "INFRA-448", "tester", "2026-10-26T03:15:00Z")+`,`+other+`]}`)
+	reads := []string{
+		"/v1/legion/agents/sessions/ses-tester", "/v1/legion/agents/sessions/ses-other",
+		"/v1/legion/agents/roles/legion-infra-infra-448-tester", "/v1/legion/agents/roles/legion-other-infra-448-reviewer",
+		"/v1/legion/agents?issue=INFRA-448",
+	}
+	answers := func(t *testing.T, state string, want map[string]bool) {
+		t.Helper()
+		seen := map[string]int{}
+		for _, target := range reads {
+			body := l.want(t, http.StatusOK, http.MethodGet, target, "")
+			entries := decodeLegion[struct{ Entries []legionAnswer }](t, body).Entries
+			if strings.Contains(target, "/sessions/") {
+				entries = []legionAnswer{decodeLegion[legionAnswer](t, body)}
+			}
+			for _, entry := range entries {
+				seen[entry.SessionID]++
+				if entry.Answering != want[entry.SessionID] {
+					t.Fatalf("%s: GET %s answered %s answering %t, want %t", state, target, entry.SessionID, entry.Answering, want[entry.SessionID])
+				}
+			}
+		}
+		// Each session is answered by its own key, its role token's listing and its issue's.
+		if seen["ses-tester"] != 3 || seen["ses-other"] != 3 {
+			t.Fatalf("%s: the reads answered %v, want each session three times", state, seen)
+		}
+	}
+	project := func(answering bool) {
+		l.want(t, http.StatusOK, http.MethodPut, "/v1/legion/projects/infra",
+			fmt.Sprintf(`{"answering":%t,"updated_at":"2026-10-26T05:00:00Z"}`, answering))
+	}
+
+	answers(t, "no project record", map[string]bool{"ses-tester": false, "ses-other": false})
+	project(true)
+	answers(t, "infra answering: true", map[string]bool{"ses-tester": true, "ses-other": false})
+	project(false)
+	answers(t, "infra answering: false", map[string]bool{"ses-tester": false, "ses-other": false})
+}
+
+// The role read answers, beside its entries, the flag its role token's project last stated in its
+// answering record (`answering`), an empty list's included, so a reader learns whether a daemon
+// answers for a role the registry holds no entry for (Dispatch keeps a message for such a role only
+// while one does, unheldRoleTarget): false while the project has stated none, then the flag it last
+// stated, written out either way. Its control is a role token of another project, which reads that
+// project's flag rather than infra's: the flag is the token's own project's, whichever entries the
+// read holds.
+func TestTheRoleReadAnswersItsProjectsAnsweringFlagWithOrWithoutAnEntry(t *testing.T) {
+	l := newLegionListener(t, setupPublishTestClient(t))
+	l.want(t, http.StatusOK, http.MethodPut, "/v1/legion/agents/sessions/ses-tester", legionEntry("ses-tester", "INFRA-448", "tester", "2026-10-26T03:15:00Z"))
+	// Each role token read, and how many entries its read holds.
+	reads := map[string]int{
+		"legion-infra-infra-448-tester":   1,
+		"legion-infra-infra-448-reviewer": 0,
+		"legion-other-infra-448-reviewer": 0,
+	}
+	answers := func(t *testing.T, state string, want map[string]bool) {
+		t.Helper()
+		for role, entries := range reads {
+			body := l.want(t, http.StatusOK, http.MethodGet, "/v1/legion/agents/roles/"+role, "")
+			read := decodeLegion[struct {
+				Entries   []legionAnswer `json:"entries"`
+				Answering *bool          `json:"answering"`
+			}](t, body)
+			if len(read.Entries) != entries || read.Answering == nil || *read.Answering != want[role] {
+				t.Fatalf("%s: GET the role read of %s = %s, want %d entries and answering %t written out", state, role, body, entries, want[role])
+			}
+		}
+	}
+	project := func(answering bool) {
+		l.want(t, http.StatusOK, http.MethodPut, "/v1/legion/projects/infra",
+			fmt.Sprintf(`{"answering":%t,"updated_at":"2026-10-26T05:00:00Z"}`, answering))
+	}
+
+	none := map[string]bool{"legion-infra-infra-448-tester": false, "legion-infra-infra-448-reviewer": false, "legion-other-infra-448-reviewer": false}
+	answers(t, "no project record", none)
+	project(true)
+	answers(t, "infra answering: true", map[string]bool{"legion-infra-infra-448-tester": true, "legion-infra-infra-448-reviewer": true, "legion-other-infra-448-reviewer": false})
+	project(false)
+	answers(t, "infra answering: false", none)
+}
+
 // The registry is the bucket's: a listener started again over a restarted NATS answers what the
 // one before it recorded, and a read the bucket cannot answer is a 503, never an absence.
 func TestLegionAgentsSurviveAListenerRestart(t *testing.T) {
+	t.Parallel()
 	server, uri := testnats.Start(t)
 	connect := func() *bus.Client {
 		client, err := bus.Connect([]string{uri}, bus.WithReplicas(1))
@@ -329,6 +440,7 @@ func TestLegionAgentsSurviveAListenerRestart(t *testing.T) {
 // without end; a session another write claimed is a 409; and only a write the bucket did not answer
 // is a 503 to retry.
 func TestABatchFailureAnswersItsOwnStatusWithWhatItWrote(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		cause  error
@@ -377,6 +489,7 @@ authorization {
 // the server applies the grant and the listener reconnects, its reconnect hook wakes the retry,
 // which opens the bucket, and the routes serve.
 func TestAListenerWithoutTheRegistryGrantServesAndAnswersItsRoutes503(t *testing.T) {
+	t.Parallel()
 	bucket := "KV_" + bus.LegionAgentBucket
 	server, uri := testnats.StartConfig(t, listenerGrant(
 		"$JS.API.STREAM.*."+bucket, "$JS.API.STREAM.*.*."+bucket,
@@ -411,7 +524,7 @@ func TestAListenerWithoutTheRegistryGrantServesAndAnswersItsRoutes503(t *testing
 	}
 
 	server.Restart(t, listenerGrant())
-	deadline := time.Now().Add(30 * time.Second)
+	deadline := time.Now().Add(listenerWaitBound(t))
 	for {
 		status, answer := callListener(t, listener.port, http.MethodPut, "/v1/legion/agents/sessions/ses-tester", entry)
 		if status == http.StatusOK {
@@ -435,6 +548,7 @@ func TestAListenerWithoutTheRegistryGrantServesAndAnswersItsRoutes503(t *testing
 // once an open succeeds, with no NATS connection event in between, the routes serve and one INFO
 // says the registry opened.
 func TestALegionAgentRegistryWhoseFirstOpenFailsServesOnceItsRetryOpensIt(t *testing.T) {
+	t.Parallel()
 	l := newLegionListener(t, setupPublishTestClient(t))
 	var failing atomic.Bool
 	failing.Store(true)
@@ -463,7 +577,7 @@ func TestALegionAgentRegistryWhoseFirstOpenFailsServesOnceItsRetryOpensIt(t *tes
 	}
 
 	failing.Store(false)
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(listenerWaitBound(t))
 	for l.do(t, http.MethodGet, "/v1/legion/agents?issue=INFRA-448", "").Code != http.StatusOK {
 		if time.Now().After(deadline) {
 			t.Fatalf("the registry still answers 503 after its open recovered\n%s", logs.String())
@@ -496,6 +610,7 @@ func TestALegionAgentRegistryWhoseFirstOpenFailsServesOnceItsRetryOpensIt(t *tes
 // connection: it answers 503 naming the move and opens the bucket again on the latest connection,
 // with no further event owed.
 func TestALegionAgentRegistryWhoseMoveToANewConnectionFailsOpensAgainOnTheLatest(t *testing.T) {
+	t.Parallel()
 	l := newLegionListener(t, setupPublishTestClient(t))
 	closed, err := natsgo.Connect(testnats.URL(t))
 	if err != nil {
@@ -533,7 +648,7 @@ func TestALegionAgentRegistryWhoseMoveToANewConnectionFailsOpensAgainOnTheLatest
 	t.Cleanup(func() { started.close(context.Background()) })
 	l.deps.legionAgents = started
 
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(listenerWaitBound(t))
 	for !strings.Contains(logs.String(), "legion agent registry did not move to the new NATS connection") {
 		if time.Now().After(deadline) {
 			t.Fatalf("the registry did not report the failed move\n%s", logs.String())
@@ -567,6 +682,8 @@ func TestALegionAgentRegistryWhoseMoveToANewConnectionFailsOpensAgainOnTheLatest
 // context and can run its 10 s. close ends the retry and returns at once, an open under way or not;
 // that open, ending later, opens nothing more.
 func TestClosingALegionAgentRegistryDoesNotWaitForAnOpenUnderWay(t *testing.T) {
+	// Not parallel: it requires the registry's close to return within 1 s while an open is under
+	// way (legionAgentRegistry.close).
 	l := newLegionListener(t, setupPublishTestClient(t))
 	var opens atomic.Int32
 	inOpen := make(chan struct{})
@@ -587,7 +704,7 @@ func TestClosingALegionAgentRegistryDoesNotWaitForAnOpenUnderWay(t *testing.T) {
 	})
 	select {
 	case <-inOpen:
-	case <-time.After(10 * time.Second):
+	case <-time.After(listenerWaitBound(t)):
 		t.Fatal("the retry did not open again")
 	}
 
@@ -602,7 +719,7 @@ func TestClosingALegionAgentRegistryDoesNotWaitForAnOpenUnderWay(t *testing.T) {
 	close(release)
 	select {
 	case <-registry.retried:
-	case <-time.After(10 * time.Second):
+	case <-time.After(listenerWaitBound(t)):
 		t.Fatal("the retry did not end once its open returned")
 	}
 	if n := opens.Load(); n != 2 {

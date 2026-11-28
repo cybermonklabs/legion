@@ -205,6 +205,9 @@ func (p *relayProcess) coalesceAwareness(flush func()) { p.flushes = append(p.fl
 
 func (p *relayProcess) awarenessWindows() awarenessWindows { return p.windows }
 
+// countAwarenessChange counts nothing: a schedule runs no test hooks.
+func (p *relayProcess) countAwarenessChange(string, uint64, awarenessChange) {}
+
 // holds is what p's room holds of client now, and whether it holds a state of it at all.
 func (p *relayProcess) holds(client uint64) (awareness.ClientState, bool) {
 	state, held := p.aw.GetStates()[client]
@@ -865,6 +868,7 @@ func playRelaySchedule(seed uint64) string {
 // and what it no longer holds is gone from both (check). The seeds that once broke that run
 // first, then as many randomized ones as scheduleCountEnv asks for.
 func TestEveryInterleavingOfARoomsAwarenessSettlesOnBothProcesses(t *testing.T) {
+	t.Parallel()
 	for _, seed := range relayScheduleRegressions {
 		if report := playRelaySchedule(seed); report != "" {
 			t.Fatalf("a schedule that once broke an invariant breaks it again:\n%s", report)

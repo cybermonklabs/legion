@@ -1,10 +1,8 @@
 package workflow
 
 import (
-	"os"
-	"path/filepath"
 	"regexp"
-	"strconv"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -121,10 +119,10 @@ func firstApprovalHolderNews() News {
 }
 
 // acceptingHolderNews is the news of a child standing in accepting, whose holder is the
-// sub-architect that owns it.
+// sub-architect that owns it, on the default steps.
 func acceptingHolderNews() News {
 	return News{Audience: record.AudienceHolder, Tree: newsTree, Issue: "LEGION-210", Phase: phase.Accepting,
-		Steps: newsSteps, Gates: newsGates(), Items: []NewsChange{specChanges(4)}}
+		Steps: newsSteps, Gates: newsGates(), Items: []NewsChange{specChanges(4)}, Back: phase.Order[:4]}
 }
 
 // plannerHolderNews is the news of a child's planner, which took spec version 4.
@@ -167,11 +165,12 @@ func treeSummaryNews() News {
 			{Issue: newsTree, Phase: phase.AwaitingPerson, State: NewsAwaitingPerson},
 			{Issue: "LEGION-209", Phase: phase.Implementing, State: NewsSentNow, Items: []NewsChange{specChanges(3)}},
 			{Issue: "LEGION-210", Phase: phase.Testing, State: NewsAtNextStart, Items: []NewsChange{specChanges(4)}},
-			{Issue: "LEGION-211", Phase: phase.Accepting, State: NewsYouAnswer, Items: []NewsChange{specChanges(4)}},
+			{Issue: "LEGION-211", Phase: phase.Accepting, State: NewsYouAnswer, Items: []NewsChange{specChanges(4)}, Back: phase.Order[:4]},
 			{Issue: "LEGION-212", Phase: phase.Reviewing, State: NewsWorkUnchanged},
 			{Issue: "LEGION-213", Phase: phase.Planning, State: NewsAlreadyTaken},
 			{Issue: "LEGION-214", Phase: phase.Admitted, State: NewsAdmitted},
 			{Issue: "LEGION-215", Phase: phase.Held, State: NewsStopped},
+			{Issue: "LEGION-217", Phase: phase.AwaitingChildren, State: NewsAwaitingChildren},
 			{Issue: "LEGION-216", Phase: phase.Done, State: NewsDone},
 		}}
 }
@@ -236,21 +235,6 @@ func everyNewsForm() map[string]string {
 	}
 }
 
-// mergerQuote is the gate sentence prompts/roles/merger.md quotes as the message that moves a
-// merge, opened or closed, with its placeholders filled in: the words a merger reads for.
-func mergerQuote(t *testing.T, move, step, document string, version int) string {
-	t.Helper()
-	prompt, err := os.ReadFile(filepath.Join("..", "prompts", "roles", "merger.md"))
-	if err != nil {
-		t.Fatalf("read the merger's prompt: %v", err)
-	}
-	quoted := regexp.MustCompile("`(The design gate of <tree> " + move + ":[^`]*)`").FindStringSubmatch(string(prompt))
-	if quoted == nil {
-		t.Fatalf("the merger's prompt quotes no gate sentence that says %q", move)
-	}
-	return strings.NewReplacer("<tree>", newsTree, "<n>", strconv.Itoa(version), "<step>", step, "<id>", document).Replace(quoted[1])
-}
-
 // newsItem is the item of a news list whose first line opens with opening, that line and the
 // lines indented under it.
 func newsItem(t *testing.T, text, opening string) string {
@@ -284,15 +268,15 @@ func newsLine(t *testing.T, text, opening string) string {
 	return ""
 }
 
-// A holder owed the opening reads the gate sentence first, in the words the merger's prompt
-// quotes as what releases a merge, so a merger released by its news task reads the release it
-// waits for. A holder that was told the opening already reads no gate sentence.
+// A holder owed the opening reads the gate sentence first: the opened sentence
+// (gateOpenedMessage) of the approval that opened the gate, the spec's version 5, which Dispatch
+// recorded last. A holder that was told the opening already reads no gate sentence.
 func TestNewsOwedTheOpeningLeadsWithTheSentenceThatReleasesAMerge(t *testing.T) {
+	t.Parallel()
 	text := RenderNews(rootHolderNews())
 	t.Logf("the root holder's news:\n%s", text)
-	opened := mergerQuote(t, "opened", "spec", "artifact-spec", 5)
-	if !strings.HasPrefix(text, opened) {
-		t.Fatalf("the news opens %q, want the merger prompt's quoted opening %q first", firstLine(text), opened)
+	if first := firstParagraph(text); first != gateOpenedMessage(newsTree, record.DesignStepSpec, "artifact-spec", 5, nil) {
+		t.Fatalf("the news opens %q, want the opened gate sentence of the spec's version 5 (artifact-spec) first", first)
 	}
 	told := rootHolderNews()
 	told.OpeningOwed = false
@@ -305,11 +289,11 @@ func TestNewsOwedTheOpeningLeadsWithTheSentenceThatReleasesAMerge(t *testing.T) 
 // naming the version with its reviewer, and never the opening that no longer stands: the gate
 // sentence is said of the gate at send.
 func TestNewsSentAfterALaterVersionClosedTheGateSaysClosed(t *testing.T) {
+	t.Parallel()
 	text := RenderNews(closedHolderNews())
 	t.Logf("the news sent after version 6 closed the gate:\n%s", text)
-	closed := mergerQuote(t, "closed", "spec", "artifact-spec", 6)
-	if !strings.HasPrefix(text, closed) {
-		t.Fatalf("the news opens %q, want the merger prompt's quoted close at version 6 %q first", firstLine(text), closed)
+	if first := firstParagraph(text); first != gateClosedSentence(newsTree, record.DesignStepSpec, "artifact-spec", 6) {
+		t.Fatalf("the news opens %q, want the closed gate sentence of the spec's version 6 (artifact-spec), the one with its reviewer, first", first)
 	}
 	if strings.Contains(text, "opened") {
 		t.Fatalf("news sent while the gate is closed says it opened:\n%s", text)
@@ -325,6 +309,7 @@ func TestNewsSentAfterALaterVersionClosedTheGateSaysClosed(t *testing.T) {
 // prove, and none of its other blocks. Each item ends with the command that prints its new version,
 // and the news ends with the rule the holder's prompt carries.
 func TestNewsNamesEachStepsSectionsAndBlocksWithItsVersionPair(t *testing.T) {
+	t.Parallel()
 	text := RenderNews(rootHolderNews())
 	spec := newsItem(t, text, "The spec document (artifact-spec)")
 	for _, want := range []string{"version 5, since version 3, which your phase last took",
@@ -366,6 +351,7 @@ func TestNewsNamesEachStepsSectionsAndBlocksWithItsVersionPair(t *testing.T) {
 // A pair Dispatch could not read names the versions, says the change list could not be read and
 // why, and still names the command that prints the new version.
 func TestNewsOfAnUnreadPairNamesTheReasonAndTheCommandThatPrintsIt(t *testing.T) {
+	t.Parallel()
 	text := RenderNews(unreadHolderNews())
 	t.Logf("the news of an unread pair:\n%s", text)
 	item := newsItem(t, text, "The spec document (artifact-spec)")
@@ -388,6 +374,7 @@ func TestNewsOfAnUnreadPairNamesTheReasonAndTheCommandThatPrintsIt(t *testing.T)
 // way, and lists the item as an entry of its own beside the first approval of the same version,
 // which another member read from the history, so the one is never folded into the other.
 func TestNewsOfAnItemWhoseReviewHistoryCouldNotBeReadSaysSoAndNotAFirstApproval(t *testing.T) {
+	t.Parallel()
 	text := RenderNews(unreadBaselineHolderNews())
 	t.Logf("the news of an item whose review history could not be read:\n%s", text)
 	item := newsItem(t, text, "The spec document (artifact-spec)")
@@ -428,12 +415,14 @@ func TestNewsOfAnItemWhoseReviewHistoryCouldNotBeReadSaysSoAndNotAFirstApproval(
 }
 
 // The architect holding a child in accepting answers its news as its prompt says it answers
-// accepting: by its sign-off, or by a move back to planning, implementing or testing.
+// accepting: by its sign-off, or by a move back. The phases the move back names are
+// MoveBackTargets's (TestMoveBackTargetsAreThePhasesOfTheStepsBeforeTheAcceptance).
 func TestNewsToTheArchitectHoldingAnAcceptingIssueEndsWithItsAnswer(t *testing.T) {
+	t.Parallel()
 	text := RenderNews(acceptingHolderNews())
 	t.Logf("the news of an accepting child:\n%s", text)
 	rule := lastParagraph(text)
-	for _, want := range []string{"sign LEGION-210 off with `sign_off`", "`request_backward_move`", "planning, implementing or testing"} {
+	for _, want := range []string{"sign LEGION-210 off with `sign_off`", "`request_backward_move`"} {
 		if !strings.Contains(rule, want) {
 			t.Errorf("the accepting holder's closing rule %q does not say %q", rule, want)
 		}
@@ -447,6 +436,7 @@ func TestNewsToTheArchitectHoldingAnAcceptingIssueEndsWithItsAnswer(t *testing.T
 // answer, as its prompt gives it (prompts/go/planner.md): a stale plan is revised in place and its
 // plan review run again, and a current one gets a comment. No move back is named.
 func TestNewsToAPlannerEndsWithThePlannersAnswer(t *testing.T) {
+	t.Parallel()
 	text := RenderNews(plannerHolderNews())
 	t.Logf("the news of a planner:\n%s", text)
 	rule := lastParagraph(text)
@@ -464,14 +454,68 @@ func TestNewsToAPlannerEndsWithThePlannersAnswer(t *testing.T) {
 	}
 }
 
+// A holder's news (record.AudienceHolder) is of one issue of the tree, for the session that holds
+// that issue's phase: the line over its list of changed documents names the tree, the issue and
+// the phase, here a child's, whose key is not the tree's. The words around them are the daemon's,
+// for the holder; this holds the values.
+func TestAHoldersNewsNamesTheTreeTheIssueAndThePhaseItHolds(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		issue string
+		held  phase.Phase
+		named string
+	}{
+		{"LEGION-209", phase.Reviewing, "reviewing"},
+		{"LEGION-218", phase.Planning, "planning"},
+	} {
+		text := RenderNews(News{Audience: record.AudienceHolder, Tree: newsTree, Issue: tc.issue, Phase: tc.held,
+			Steps: newsSteps, Gates: newsGates(), Items: []NewsChange{specChanges(4)}})
+		header := firstLine(text)
+		if strings.HasPrefix(header, "- ") {
+			t.Fatalf("the news to %s's %s holder opens with an item, want the line over its list:\n%s", tc.issue, tc.named, text)
+		}
+		values := newsValues(header)
+		for _, want := range []string{newsTree, tc.issue, tc.named} {
+			if !slices.Contains(values, want) {
+				t.Errorf("the header of the news to %s's %s holder = %q, want it to name %s", tc.issue, tc.named, header, want)
+			}
+		}
+	}
+}
+
+// The planner's news, and no other holder's, names the plan document, `plan.md`, in its closing
+// paragraph: a stale plan is the planner's own work. The words around the name are the daemon's,
+// for the planner; this holds the value and whom it goes to.
+func TestOnlyThePlannersNewsNamesThePlanDocument(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		held    phase.Phase
+		planner bool
+	}{
+		{phase.Planning, true},
+		{phase.Implementing, false},
+		{phase.Testing, false},
+		{phase.Reviewing, false},
+		{phase.Accepting, false},
+	} {
+		text := RenderNews(News{Audience: record.AudienceHolder, Tree: newsTree, Issue: "LEGION-218", Phase: tc.held,
+			Steps: newsSteps, Gates: newsGates(), Items: []NewsChange{specChanges(4)}})
+		rule := lastParagraph(text)
+		if named := slices.Contains(newsValues(rule), "plan.md"); named != tc.planner {
+			t.Errorf("the closing paragraph of the news to the %s holder names plan.md: %t, want %t: %q", tc.held, named, tc.planner, rule)
+		}
+	}
+}
+
 // A version whose only difference is decision blocks, owed only for its opening, tells the holder
 // the gate opened and that nothing its issue holds changed since the version its phase took: no
 // change list, no command and no rule, since nothing asks for an answer.
 func TestADecisionOnlyVersionOwedTheOpeningSaysNothingChanged(t *testing.T) {
+	t.Parallel()
 	text := RenderNews(decisionOnlyHolderNews())
 	t.Logf("the news of a decision-only version:\n%s", text)
-	if opened := mergerQuote(t, "opened", "spec", "artifact-spec", 5); !strings.HasPrefix(text, opened) {
-		t.Fatalf("the news opens %q, want the opening %q first", firstLine(text), opened)
+	if first := firstParagraph(text); first != gateOpenedMessage(newsTree, record.DesignStepSpec, "artifact-spec", 5, nil) {
+		t.Fatalf("the news opens %q, want the opened gate sentence of the spec's version 5 (artifact-spec) first", first)
 	}
 	if !strings.Contains(text, "Nothing your issue holds changed since version 4, which your phase took.") {
 		t.Fatalf("the news does not say that nothing the issue holds changed since version 4:\n%s", text)
@@ -489,10 +533,11 @@ func TestADecisionOnlyVersionOwedTheOpeningSaysNothingChanged(t *testing.T) {
 // blocks, which did not change either, and no command and no rule, since nothing asks for an
 // answer.
 func TestAnUnchangedVersionOwedTheOpeningSaysItHoldsTheSameText(t *testing.T) {
+	t.Parallel()
 	text := RenderNews(unchangedHolderNews())
 	t.Logf("the news of an unchanged version:\n%s", text)
-	if opened := mergerQuote(t, "opened", "spec", "artifact-spec", 5); !strings.HasPrefix(text, opened) {
-		t.Fatalf("the news opens %q, want the opening %q first", firstLine(text), opened)
+	if first := firstParagraph(text); first != gateOpenedMessage(newsTree, record.DesignStepSpec, "artifact-spec", 5, nil) {
+		t.Fatalf("the news opens %q, want the opened gate sentence of the spec's version 5 (artifact-spec) first", first)
 	}
 	if want := "Nothing your issue holds changed since version 4, which your phase took. " +
 		"Version 5 of its spec document (artifact-spec) holds the same text as version 4."; !strings.Contains(text, want) {
@@ -512,6 +557,7 @@ func TestAnUnchangedVersionOwedTheOpeningSaysItHoldsTheSameText(t *testing.T) {
 // true of a version that holds the same text. The control is the changed pair, whose change list
 // each form still names.
 func TestAnUnchangedPairIsNamedWithNoChangeListInEveryForm(t *testing.T) {
+	t.Parallel()
 	unchangedChecks := NewsChange{Step: record.DesignStepCriteria, Changes: record.DesignChanges{
 		VersionPair: record.VersionPair{ArtifactID: "artifact-checks", From: 2, To: 3}, State: record.DesignChangesRead, Unchanged: true}}
 	holder := RenderNews(News{Audience: record.AudienceHolder, Tree: newsTree, Issue: newsTree, Phase: phase.Implementing,
@@ -557,6 +603,7 @@ func TestAnUnchangedPairIsNamedWithNoChangeListInEveryForm(t *testing.T) {
 // heading has no words is a section, never the text outside every section. Each unit keeps
 // Dispatch's word for how it changed.
 func TestNewsNamesEachRunOfTheTextOutsideTheSectionsWhereItStands(t *testing.T) {
+	t.Parallel()
 	text := RenderNews(News{Audience: record.AudienceHolder, Tree: newsTree, Issue: newsTree, Phase: phase.Reviewing,
 		Steps: newsSteps, Gates: newsGates(),
 		Items: []NewsChange{{Step: record.DesignStepSpec, Changes: record.DesignChanges{
@@ -587,6 +634,7 @@ func TestNewsNamesEachRunOfTheTextOutsideTheSectionsWhereItStands(t *testing.T) 
 // of versions it names comes once with its change list, the architect's own marked as what it
 // last took.
 func TestTheArchitectsSummaryNamesEveryMemberWithItsStateAndReason(t *testing.T) {
+	t.Parallel()
 	text := RenderNews(treeSummaryNews())
 	t.Logf("the root architect's summary:\n%s", text)
 	for opening, want := range map[string]string{
@@ -598,6 +646,8 @@ func TestTheArchitectsSummaryNamesEveryMemberWithItsStateAndReason(t *testing.T)
 		"- LEGION-214, in admitted: ":        "told nothing: it has not started, and its first phase starts from the approved version.",
 		"- LEGION-215, in held: ":            "told nothing while it is held: the release that moves it back into a phase carries what it is owed then.",
 		"- LEGION-216, in done: ":            "told nothing: its work is done.",
+		"- LEGION-217, in awaiting_children: ": "told nothing while it waits on its open children: the return that moves it back into its phase " +
+			"once no child of it is open carries what it is owed then.",
 	} {
 		if line := newsLine(t, text, opening); !strings.Contains(line, want) {
 			t.Errorf("the summary's line %q does not say %q", line, want)
@@ -619,16 +669,66 @@ func TestTheArchitectsSummaryNamesEveryMemberWithItsStateAndReason(t *testing.T)
 	}
 }
 
+// The root architect's summary (record.AudienceArchitect), where no opening is owed, is two lists,
+// each under a header line naming the tree: the pairs of versions it tells of, each pair once in
+// the order distinctPairs gives (the architect's own spec and Verification document pairs, then
+// the spec pair only its members took), and then every member of the tree, in the order the send
+// hands them. The words of each line are the daemon's, for the architect; this holds what each
+// line is about.
+func TestTheRootSummaryNamesItsTreeThenItsPairsAndItsMembers(t *testing.T) {
+	t.Parallel()
+	news := treeSummaryNews()
+	text := RenderNews(news)
+	paragraphs := strings.Split(text, "\n\n")
+	if len(paragraphs) != 2 {
+		t.Fatalf("the summary has %d paragraphs, want the pairs and the members:\n%s", len(paragraphs), text)
+	}
+	var members []string
+	for _, member := range news.Members {
+		members = append(members, "- "+member.Issue+",")
+	}
+	// Each list, in the order of the paragraphs, with what each of its items must hold: a pair's
+	// item names its document, and a member's item opens with the member's key.
+	for i, list := range []struct {
+		name  string
+		want  []string
+		holds func(item, want string) bool
+	}{
+		{"the pairs", []string{"(artifact-spec)", "(artifact-checks)", "(artifact-spec)"}, strings.Contains},
+		{"the members", members, strings.HasPrefix},
+	} {
+		header, body, _ := strings.Cut(paragraphs[i], "\n")
+		if strings.HasPrefix(header, "- ") || !strings.Contains(header, " "+newsTree) {
+			t.Errorf("the header of %s = %q, want a line naming the tree %s", list.name, header, newsTree)
+		}
+		var items []string
+		for _, line := range strings.Split(body, "\n") {
+			if strings.HasPrefix(line, "- ") {
+				items = append(items, line)
+			}
+		}
+		if len(items) != len(list.want) {
+			t.Fatalf("%s has %d items, want %d, one for each of %q:\n%s", list.name, len(items), len(list.want), list.want, paragraphs[i])
+		}
+		for j, item := range items {
+			if !list.holds(item, list.want[j]) {
+				t.Errorf("item %d of %s = %q, want it to hold %q", j+1, list.name, item, list.want[j])
+			}
+		}
+	}
+}
+
 // A member whose pull request has merged takes no new work, so the summary hands the architect
 // the duty that follows: the work goes to an issue of the tree whose pull request is still open,
 // or to a person. A change to the checks alone still reaches the architect of a merged root, which
 // owes no member anything, and names why each other member is told nothing. Its opening names the
 // approval that opened the gate, the Verification document's, which Dispatch recorded last.
 func TestTheSummaryGivesTheArchitectTheDutyOfAMergedMember(t *testing.T) {
+	t.Parallel()
 	text := RenderNews(mergedRootSummaryNews())
 	t.Logf("the summary of a merged root:\n%s", text)
-	if opened := mergerQuote(t, "opened", "criteria", "artifact-checks", 3); !strings.HasPrefix(text, opened) {
-		t.Fatalf("the summary owed the opening opens %q, want %q first", firstLine(text), opened)
+	if first := firstParagraph(text); first != gateOpenedMessage(newsTree, record.DesignStepCriteria, "artifact-checks", 3, nil) {
+		t.Fatalf("the summary owed the opening opens %q, want the opened gate sentence of the criteria's version 3 (artifact-checks) first", first)
 	}
 	merged := newsLine(t, text, "- LEGION-208, in merging: ")
 	for _, want := range []string{"its pull request has merged", "never moves back",
@@ -649,12 +749,13 @@ func TestTheSummaryGivesTheArchitectTheDutyOfAMergedMember(t *testing.T) {
 }
 
 // A member in accepting that the root architect owns is named as the architect's own to answer:
-// what it is owed, then its sign-off or a move back to planning, implementing or testing.
+// what it is owed, then its sign-off or a move back.
 func TestTheSummaryNamesAnAcceptingMemberTheArchitectAnswersItself(t *testing.T) {
+	t.Parallel()
 	text := RenderNews(treeSummaryNews())
 	line := newsLine(t, text, "- LEGION-211, in accepting: ")
 	for _, want := range []string{"owed version 5 of the spec document, since version 4", "you answer it yourself", "`sign_off`",
-		"`request_backward_move`", "planning, implementing or testing"} {
+		"`request_backward_move`"} {
 		if !strings.Contains(line, want) {
 			t.Errorf("the accepting member's line %q does not say %q", line, want)
 		}
@@ -665,6 +766,7 @@ func TestTheSummaryNamesAnAcceptingMemberTheArchitectAnswersItself(t *testing.T)
 // its news was owed to is told nothing yet, and why: no task carries that news and no start will
 // while the gate is closed, so no line says a task or a start carries it.
 func TestTheSummarySentAfterTheGateClosedAgainTellsAnOwedMemberNothingYet(t *testing.T) {
+	t.Parallel()
 	text := RenderNews(closedSummaryNews())
 	line := newsLine(t, text, "- LEGION-209, in implementing: ")
 	if want := "told nothing yet: the gate closed again before this was sent; what it is owed goes once a person approves " +
@@ -683,6 +785,7 @@ func TestTheSummarySentAfterTheGateClosedAgainTellsAnOwedMemberNothingYet(t *tes
 // the news waits for that task, naming the role that holds it. It never says that a task tells the
 // member now, that its next start carries the news, or that the root architect answers it.
 func TestTheSummarySaysAMembersNewsWaitsWhileItsHolderHoldsATaskItHasNotTaken(t *testing.T) {
+	t.Parallel()
 	text := RenderNews(waitingSummaryNews())
 	t.Logf("the summary of waiting news:\n%s", text)
 	const owed = "owed version 5 of the spec document, since version 4, which its phase last took; "
@@ -710,6 +813,7 @@ func TestTheSummarySaysAMembersNewsWaitsWhileItsHolderHoldsATaskItHasNotTaken(t 
 // The kinds are the record's own, asked of its validation one word at a time (noticeKind), so a
 // kind added to the record is held here with no list to keep.
 func TestNewsNamesNoNoticeKind(t *testing.T) {
+	t.Parallel()
 	if !noticeKind("phase-finished") || !noticeKind("triage") || noticeKind("approved") {
 		t.Fatal("the record's validation no longer tells a notice kind from another word, so this test cannot read the kinds")
 	}
@@ -738,14 +842,28 @@ func noticeKind(word string) bool {
 	return err == nil || !strings.Contains(err.Error(), "unknown controller notice kind")
 }
 
-// firstLine is the first line of text.
 func firstLine(text string) string {
 	line, _, _ := strings.Cut(text, "\n")
 	return line
+}
+
+func firstParagraph(text string) string {
+	first, _, _ := strings.Cut(text, "\n\n")
+	return first
 }
 
 // lastParagraph is the last paragraph of text.
 func lastParagraph(text string) string {
 	paragraphs := strings.Split(text, "\n\n")
 	return paragraphs[len(paragraphs)-1]
+}
+
+// newsValues is the values a line of news names: its words, each without the backticks, quotes
+// and punctuation around it.
+func newsValues(text string) []string {
+	var values []string
+	for _, word := range strings.Fields(text) {
+		values = append(values, strings.Trim(word, "`\"'.,:;()"))
+	}
+	return values
 }

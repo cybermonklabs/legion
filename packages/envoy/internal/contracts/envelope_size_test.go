@@ -12,12 +12,12 @@ import (
 	"os"
 	"strings"
 	"testing"
-	"time"
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/internal/webhook"
 )
 
@@ -50,6 +50,7 @@ func (c noCI) RecordSuite(context.Context, contracts.CIObservation) error {
 // name, a segment of its subject, is the longest a filesystem keeps (255 bytes); a checks
 // settlement has its own bound, which the CI store's tests publish at.
 func TestTheLargestEnvelopeOfEachKindTheDaemonReadsIsStored(t *testing.T) {
+	t.Parallel()
 	owner, repo := strings.Repeat("o", 39), strings.Repeat("r", 100)
 	repository := object{"name": repo, "full_name": owner + "/" + repo, "owner": object{"login": owner}}
 	for _, filler := range []struct{ name, rune string }{{"4-byte runes", "𝔸"}, {"<", "<"}} {
@@ -64,9 +65,9 @@ func TestTheLargestEnvelopeOfEachKindTheDaemonReadsIsStored(t *testing.T) {
 				body: object{"action": over, "repository": repository, "pull_request": object{
 					"number": 42, "title": over, "body": over, "html_url": over, "user": object{"login": over},
 					"head": object{"sha": over, "ref": over}, "base": object{"ref": over},
-					"merged": true, "merge_commit_sha": over, "merged_by": object{"login": over}, "updated_at": over,
+					"merged": true, "merge_commit_sha": over, "merged_at": over, "merged_by": object{"login": over}, "updated_at": over,
 				}},
-				capped: []string{"action", "title", "body", "author", "url", "head_sha", "head_ref", "base_ref", "merge_commit_sha", "merged_by", "updated_at"},
+				capped: []string{"action", "title", "body", "author", "url", "head_sha", "head_ref", "base_ref", "merge_commit_sha", "merged_at", "merged_by", "updated_at"},
 			},
 			{
 				event: "pull_request_review",
@@ -92,12 +93,12 @@ func TestTheLargestEnvelopeOfEachKindTheDaemonReadsIsStored(t *testing.T) {
 			{
 				event: "workflow_run",
 				body: object{"action": "completed", "repository": repository, "workflow_run": object{
-					"id": 900, "run_attempt": 1, "name": over,
+					"id": 900, "run_attempt": 1, "name": over, "event": over,
 					"path":        ".github/workflows/" + strings.Repeat(filler.rune, (255-len(".yml"))/len(filler.rune)) + ".yml",
 					"head_branch": over, "status": over, "conclusion": over, "head_sha": over,
 					"run_started_at": over, "updated_at": over, "html_url": over, "pull_requests": []any{},
 				}},
-				capped: []string{"workflow", "branch", "head_branch", "status", "conclusion", "head_sha", "run_started_at", "updated_at", "url"},
+				capped: []string{"workflow", "event", "branch", "head_branch", "status", "conclusion", "head_sha", "run_started_at", "updated_at", "url"},
 			},
 		} {
 			t.Run(filler.name+"/"+tc.event, func(t *testing.T) {
@@ -122,14 +123,12 @@ func TestTheLargestEnvelopeOfEachKindTheDaemonReadsIsStored(t *testing.T) {
 				req.Header.Set("X-GitHub-Event", tc.event)
 				req.Header.Set("X-Hub-Signature-256", "sha256="+hex.EncodeToString(mac.Sum(nil)))
 				rr := httptest.NewRecorder()
-				webhook.GitHubHandler(secret, "@legion", "", client, noCI{t}, webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil)).ServeHTTP(rr, req)
+				webhook.GitHubHandler(secret, "@legion", "", "", client, noCI{t}, webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil)).ServeHTTP(rr, req)
 				if rr.Code != http.StatusOK {
 					t.Fatalf("status = %d, want 200; body = %s", rr.Code, rr.Body.String())
 				}
 
-				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-				defer cancel()
-				stored, err := client.NextStoredMessage(ctx, contracts.GithubSubject(owner, repo, ">"), 0)
+				stored, err := client.NextStoredMessage(testwait.Context(t), contracts.GithubSubject(owner, repo, ">"), 0)
 				if err != nil {
 					t.Fatalf("read the stored %s: %v", tc.event, err)
 				}

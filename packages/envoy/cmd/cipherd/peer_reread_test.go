@@ -8,37 +8,36 @@ import (
 	"testing"
 	"time"
 
-	"github.com/aws/aws-sdk-go-v2/service/secretsmanager"
-
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
-	"github.com/sjawhar/envoy/internal/cipher/secrets"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 )
 
-// abandoningCall is a secrets.Local behind which the caller of one kind of call goes away while
-// it is in flight: once cut names it ("GetSecretValue" or "DescribeSecret"), that call ends its
-// caller's context through cancel and fails as the AWS SDK does once a context has ended. Every
-// other call is Local's.
+// abandoningCall is a memory store behind which the caller of one kind of call goes away while it
+// is in flight: once cut names it ("Read" or "Describe"), that call ends its caller's context
+// through cancel and fails as the AWS SDK does once a context has ended. Every other call is the
+// store's own.
 type abandoningCall struct {
-	*secrets.Local
+	*memory.Store
 	cut    string
 	cancel context.CancelFunc
 }
 
-func (s *abandoningCall) GetSecretValue(ctx context.Context, in *secretsmanager.GetSecretValueInput, opts ...func(*secretsmanager.Options)) (*secretsmanager.GetSecretValueOutput, error) {
-	if s.cut == "GetSecretValue" {
+func (s *abandoningCall) Read(ctx context.Context, source string) (string, error) {
+	if s.cut == "Read" {
 		s.cancel()
-		return nil, fmt.Errorf("operation error Secrets Manager: GetSecretValue, %w", ctx.Err())
+		return "", fmt.Errorf("operation error Secrets Manager: GetSecretValue, %w", ctx.Err())
 	}
-	return s.Local.GetSecretValue(ctx, in, opts...)
+	return s.Store.Read(ctx, source)
 }
 
-func (s *abandoningCall) DescribeSecret(ctx context.Context, in *secretsmanager.DescribeSecretInput, opts ...func(*secretsmanager.Options)) (*secretsmanager.DescribeSecretOutput, error) {
-	if s.cut == "DescribeSecret" {
+func (s *abandoningCall) Describe(ctx context.Context, id string) (secretstore.Listing, error) {
+	if s.cut == "Describe" {
 		s.cancel()
-		return nil, fmt.Errorf("operation error Secrets Manager: DescribeSecret, %w", ctx.Err())
+		return secretstore.Listing{}, fmt.Errorf("operation error Secrets Manager: DescribeSecret, %w", ctx.Err())
 	}
-	return s.Local.DescribeSecret(ctx, in, opts...)
+	return s.Store.Describe(ctx, id)
 }
 
 // TestAPeersRereadThatMergedTheTagsItReadRan: the reread listener's Refresh (peerReread) answers
@@ -63,15 +62,14 @@ func TestAPeersRereadThatMergedTheTagsItReadRan(t *testing.T) {
 		// dropped is what the reread drops from the airlock proxy's cache.
 		dropped []string
 	}{
-		{"its value read", "GetSecretValue", true, []string{"APP_KEY"}},
-		{"its metadata read", "DescribeSecret", false, nil},
+		{"its value read", "Read", true, []string{"APP_KEY"}},
+		{"its metadata read", "Describe", false, nil},
 	} {
 		t.Run("ended during "+row.name, func(t *testing.T) {
 			driven++
-			local := secrets.NewLocal(policytest.TypeSecret("APP_KEY", "ada@example.com", policy.TierAgent, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp)))
-			store := &abandoningCall{Local: local}
-			loader := policytest.Loader(local)
-			loader.Store = policytest.StoreThrough(local, store)
+			local := memory.New(policytest.TypeSecret("APP_KEY", "ada@example.com", policy.TierAgent, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp)))
+			store := &abandoningCall{Store: local}
+			loader := policytest.Loader(store)
 			loader.Profiles = policytest.Profiles(t, policytest.ProfilesFile(policytest.AppProfile("APP_KEY")))
 			current, err := policy.NewCurrent(t.Context(), loader, time.Hour)
 			if err != nil {
@@ -108,19 +106,21 @@ func TestAPeersRereadThatMergedTheTagsItReadRan(t *testing.T) {
 // peer's reread of a source drops that source's profiles from the proxy's cache too, and a reread
 // of a profile drops its source and its sibling profiles, which are served from the one stored
 // value the reread read (policy.Current.RereadNames). Dropping the reread name alone left the
-// source's old value in every request of a profile of another name until its grant ended.
+// source's old value in every request of a profile of another name until its grant ended. The
+// source is behind a kind (policytest.Proxied), so its profiles are behind it too, as the names the
+// proxy holds values of are.
 func TestAPeersRereadDropsEveryNameServedFromTheValueItRead(t *testing.T) {
-	local := secrets.NewLocal(policytest.Secret("STORED_TOKEN", "ada@example.com", policy.TierAgent, "stored-v1"))
+	local := memory.New(policytest.Proxied(policytest.Secret("STORED_TOKEN", "ada@example.com", policy.TierAgent, "stored-v1"), "example"))
 	loader := policytest.Loader(local)
-	loader.Profiles = policytest.Profiles(t, policytest.ProfilesFile(
-		`{"name": "STORED_TOKEN_READ", "source": "STORED_TOKEN", "proxy": {"hosts": ["api.example.com"]}}`,
-		`{"name": "STORED_TOKEN_SECOND", "source": "STORED_TOKEN", "proxy": {"hosts": ["second.example.com"]}}`,
+	loader.Profiles = policytest.Profiles(t, policytest.KindsFile(
+		`{"name": "STORED_TOKEN_READ", "source": "STORED_TOKEN"}`,
+		`{"name": "STORED_TOKEN_SECOND", "source": "STORED_TOKEN"}`,
 	))
 	current, err := policy.NewCurrent(t.Context(), loader, time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}
-	local.Put(policytest.Secret("STORED_TOKEN", "ada@example.com", policy.TierAgent, "stored-v2"))
+	local.Put(policytest.Proxied(policytest.Secret("STORED_TOKEN", "ada@example.com", policy.TierAgent, "stored-v2"), "example"))
 	want := []string{"STORED_TOKEN", "STORED_TOKEN_READ", "STORED_TOKEN_SECOND"}
 	for _, name := range []string{"STORED_TOKEN", "STORED_TOKEN_READ"} {
 		var dropped []string
@@ -140,19 +140,20 @@ func TestAPeersRereadDropsEveryNameServedFromTheValueItRead(t *testing.T) {
 // the live policy held drops nothing, and the proxy goes on spending the token it holds, rather
 // than minting again for every held grant of every profile at one public call. A reread that
 // moved it drops every profile of it. A stored value has no version the policy tracks, so its
-// reread is the only signal of a new value, and drops every name served from it each time.
+// reread is the only signal of a new value, and drops every name served from it each time. The
+// stored value is behind a kind (policytest.Proxied), as the names the proxy holds values of are.
 //
 // The named revert: peerReread drops current.RereadNames(name) whatever the version did; the two
 // rows of an unmoved github-app source then drop its names and this test fails.
 func TestAPeersRereadDropsAMintedSourcesNamesOnlyWhenItMovedTheValueVersion(t *testing.T) {
-	local := secrets.NewLocal(
+	local := memory.New(
 		policytest.TypeSecret("APP_KEY", "ada@example.com", policy.TierAgent, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp)),
-		policytest.Secret("STORED_TOKEN", "ada@example.com", policy.TierAgent, "stored-v1"))
+		policytest.Proxied(policytest.Secret("STORED_TOKEN", "ada@example.com", policy.TierAgent, "stored-v1"), "example"))
 	loader := policytest.Loader(local)
-	loader.Profiles = policytest.Profiles(t, policytest.ProfilesFile(
+	loader.Profiles = policytest.Profiles(t, policytest.KindsFile(
 		policytest.AppProfile("APP_KEY"),
 		`{"name": "APP_READ", "source": "APP_KEY", "github": {"accounts": ["acme"], "permissions": {"contents": "read", "metadata": "read"}}}`,
-		`{"name": "STORED_TOKEN_READ", "source": "STORED_TOKEN", "proxy": {"hosts": ["api.example.com"]}}`,
+		`{"name": "STORED_TOKEN_READ", "source": "STORED_TOKEN"}`,
 	))
 	current, err := policy.NewCurrent(t.Context(), loader, time.Hour)
 	if err != nil {

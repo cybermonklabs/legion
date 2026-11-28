@@ -25,7 +25,7 @@ import (
 //
 // PodDrift reads loc's Sandbox and the pod of the same name from r's informer stores. A write gets
 // to those stores through the watch, after the API has it. Thus driftOf first waits until r's
-// stores hold the Sandbox and the pod that g's trackers hold, within Eventually's bound. Where
+// stores hold the Sandbox and the pod that g's trackers hold, within a minute (testwait.Bounded). Where
 // the tracker holds no such pod, the wait holds until the store holds none too. Without
 // the wait, a test that reads a write from the tracker can ask PodDrift about the Sandbox before
 // that write (TestAKeptPodRecordsAndTellsTheManifestItsReconnectedLauncherWasServed). The wait
@@ -111,11 +111,11 @@ func shapedOptions(o *Options) {
 	o.Resources = PodResources{
 		Issue: corev1.ResourceRequirements{
 			Requests: corev1.ResourceList{
-				corev1.ResourceCPU: resource.MustParse("2"), corev1.ResourceMemory: resource.MustParse("8Gi"),
+				corev1.ResourceCPU: resource.MustParse("4"), corev1.ResourceMemory: resource.MustParse("12Gi"),
 				corev1.ResourceEphemeralStorage: resource.MustParse("6Gi"),
 			},
 			Limits: corev1.ResourceList{
-				corev1.ResourceCPU: resource.MustParse("2"), corev1.ResourceMemory: resource.MustParse("8Gi"),
+				corev1.ResourceCPU: resource.MustParse("4"), corev1.ResourceMemory: resource.MustParse("12Gi"),
 				corev1.ResourceEphemeralStorage: resource.MustParse("80Gi"),
 			},
 		},
@@ -135,12 +135,12 @@ func shapedOptions(o *Options) {
 // which names no storage class: its disk stays on runtime.kubernetes.storage_class.
 const (
 	shapedGVisorShape = `{"image":"` + testImage + `",` +
-		`"resources":{"limits":{"cpu":"2","ephemeral-storage":"80Gi","memory":"8Gi"},"requests":{"cpu":"2","ephemeral-storage":"6Gi","memory":"8Gi"}},` +
+		`"resources":{"limits":{"cpu":"4","ephemeral-storage":"80Gi","memory":"12Gi"},"requests":{"cpu":"4","ephemeral-storage":"6Gi","memory":"12Gi"}},` +
 		`"volumes":[{"name":"operator-extra","configMap":{"name":"legion-operator-extra"}}],` +
 		`"mounts":[{"name":"operator-extra","readOnly":true,"mountPath":"/etc/legion-operator-extra"}],` +
 		`"disk":"200Gi"}`
 	shapedMicroVMShape = `{"image":"` + testImage + `",` +
-		`"resources":{"limits":{"cpu":"2","ephemeral-storage":"80Gi","memory":"8Gi"},"requests":{"cpu":"2","ephemeral-storage":"6Gi","memory":"8Gi"}},` +
+		`"resources":{"limits":{"cpu":"4","ephemeral-storage":"80Gi","memory":"12Gi"},"requests":{"cpu":"4","ephemeral-storage":"6Gi","memory":"12Gi"}},` +
 		`"volumes":[{"name":"operator-extra","configMap":{"name":"legion-operator-extra"}}],` +
 		`"mounts":[{"name":"operator-extra","readOnly":true,"mountPath":"/etc/legion-operator-extra"}],` +
 		`"disk":"200Gi",` +
@@ -148,13 +148,13 @@ const (
 		`"metadata":{"workload_pool":"example-project.svc.id.goog",` +
 		`"identity_provider":"https://container.googleapis.com/v1/projects/example-project/locations/us-central1/clusters/example-cluster"}}}`
 	shapedMicroVMShapeWithoutMetadata = `{"image":"` + testImage + `",` +
-		`"resources":{"limits":{"cpu":"2","ephemeral-storage":"80Gi","memory":"8Gi"},"requests":{"cpu":"2","ephemeral-storage":"6Gi","memory":"8Gi"}},` +
+		`"resources":{"limits":{"cpu":"4","ephemeral-storage":"80Gi","memory":"12Gi"},"requests":{"cpu":"4","ephemeral-storage":"6Gi","memory":"12Gi"}},` +
 		`"volumes":[{"name":"operator-extra","configMap":{"name":"legion-operator-extra"}}],` +
 		`"mounts":[{"name":"operator-extra","readOnly":true,"mountPath":"/etc/legion-operator-extra"}],` +
 		`"disk":"200Gi",` +
 		`"sandbox":{"runtime_class":"microvm","compute_class":"example-microvm","storage_class":"example-microvm-rwo"}}`
 	shapedKeptMicroVMShape = `{"image":"` + testImage + `",` +
-		`"resources":{"limits":{"cpu":"2","ephemeral-storage":"80Gi","memory":"8Gi"},"requests":{"cpu":"2","ephemeral-storage":"6Gi","memory":"8Gi"}},` +
+		`"resources":{"limits":{"cpu":"4","ephemeral-storage":"80Gi","memory":"12Gi"},"requests":{"cpu":"4","ephemeral-storage":"6Gi","memory":"12Gi"}},` +
 		`"volumes":[{"name":"operator-extra","configMap":{"name":"legion-operator-extra"}}],` +
 		`"mounts":[{"name":"operator-extra","readOnly":true,"mountPath":"/etc/legion-operator-extra"}],` +
 		`"disk":"200Gi",` +
@@ -206,6 +206,7 @@ func sandboxBlock(kind SandboxType, canaries ...string) func(*Options) {
 // whole because it is what every later daemon compares a running pod against: a change of
 // spelling here reads as drift on every pod of the fleet at once.
 func TestPodShapeRecordsTheConfigurationAPodIsBuiltFrom(t *testing.T) {
+	t.Parallel()
 	withoutMetadata := testMicroVM()
 	withoutMetadata.Metadata = nil
 	for name, tc := range map[string]struct {
@@ -258,6 +259,7 @@ func TestPodShapeRecordsTheConfigurationAPodIsBuiltFrom(t *testing.T) {
 // and one configuration encodes the same every time it is asked. Equal shapes are read as no
 // drift, whichever spelling each side was written in.
 func TestPodShapeEncodesEqualConfigurationsIdentically(t *testing.T) {
+	t.Parallel()
 	spelled := func(cpu, memory, storage, disk string, keys ...corev1.ResourceName) *Runtime {
 		t.Helper()
 		opts := testOptions()
@@ -315,6 +317,7 @@ func TestPodShapeEncodesEqualConfigurationsIdentically(t *testing.T) {
 // configured has drifted from nothing. Were they recorded, the deploy that configured them would
 // read every pod of the fleet as drifted at once and replace it.
 func TestPodShapeIgnoresTheCacheTrimmersSettings(t *testing.T) {
+	t.Parallel()
 	shaped := func(trim *shimwire.LauncherVolumeTrim) *Runtime {
 		t.Helper()
 		opts := testOptions()
@@ -352,6 +355,7 @@ func TestPodShapeIgnoresTheCacheTrimmersSettings(t *testing.T) {
 // once. It holds for a pod of either kind, and for an issue pod with the operator's own volumes and
 // mounts on it.
 func TestPodDriftIsNothingForAPodALaunchJustCreated(t *testing.T) {
+	t.Parallel()
 	for name, options := range map[string][]rigOption{
 		"a bare deployment":                 nil,
 		"with the operator's volume":        {withOptions(withOperatorVolume)},
@@ -374,6 +378,7 @@ func TestPodDriftIsNothingForAPodALaunchJustCreated(t *testing.T) {
 // added, or another disk size, over the pod the release before it left running. A deployment
 // restarted on the configuration it already ran has drifted from nothing.
 func TestPodDriftNamesEachConfigurationKeyThatMoved(t *testing.T) {
+	t.Parallel()
 	for name, tc := range map[string]struct {
 		before, now func(*Options)
 		key         string
@@ -408,6 +413,7 @@ func TestPodDriftNamesEachConfigurationKeyThatMoved(t *testing.T) {
 // A moved reservation, operator volume or mount, or disk size on it is no drift — a guess there
 // would replace pods no operator changed — and a moved image is.
 func TestPodDriftComparesASandboxWithoutAPodShapeByImageAlone(t *testing.T) {
+	t.Parallel()
 	for name, tc := range map[string]struct {
 		before, now func(*Options)
 		drifted     bool
@@ -481,6 +487,7 @@ func holdPodShape(t *testing.T, g *rig, r *Runtime, name, shape string) {
 // one whose gVisor project names a microvm block no issue's pod runs in (what a canary reverted
 // leaves in place).
 func TestAGVisorPodRecordedBeforeThisReleaseReadsNoDrift(t *testing.T) {
+	t.Parallel()
 	for name, block := range map[string]func(*Options){
 		"the gVisor default":                   func(*Options) {},
 		"gvisor beside an inert microvm block": sandboxBlock(SandboxGVisor),
@@ -509,6 +516,7 @@ func TestAGVisorPodRecordedBeforeThisReleaseReadsNoDrift(t *testing.T) {
 // microVM one. The pod of an issue the list does not name still runs where its issue does, and has
 // drifted from nothing.
 func TestPuttingAnIssueOnTheCanaryListDriftsThatIssuesPodAlone(t *testing.T) {
+	t.Parallel()
 	g := newRig(t, nil)
 	canary, other := g.spawn(workerSpec(t)), g.spawn(childSpec(t))
 	r2 := secondRuntime(t, g, sandboxBlock(SandboxGVisor, testTree))()
@@ -523,6 +531,7 @@ func TestPuttingAnIssueOnTheCanaryListDriftsThatIssuesPodAlone(t *testing.T) {
 // A project whose sandbox becomes microvm runs every issue's pod in a microVM from then on, so
 // every gVisor issue pod it has running reads the sandbox as drifted, and nothing else.
 func TestSettingTheProjectToMicroVMDriftsEveryGVisorIssuePod(t *testing.T) {
+	t.Parallel()
 	g := newRig(t, nil)
 	locs := []runtime.Locator{g.spawn(workerSpec(t)), g.spawn(childSpec(t))}
 	r2 := secondRuntime(t, g, sandboxBlock(SandboxMicroVM))()
@@ -539,6 +548,7 @@ func TestSettingTheProjectToMicroVMDriftsEveryGVisorIssuePod(t *testing.T) {
 // under the same microvm block, so the pod reads nothing, and no round replaces the pod the canary
 // proved. The gVisor pod of an issue the list never named moves with the project.
 func TestTheSwitchLeavesCanaryMicroVMPodsUndrifted(t *testing.T) {
+	t.Parallel()
 	g := newRig(t, nil, withOptions(sandboxBlock(SandboxGVisor, testTree)))
 	canary, other := g.spawn(workerSpec(t)), g.spawn(childSpec(t))
 	if held, built := g.sandbox(canary.Sandbox.Name).Spec.PodTemplate.Metadata.Annotations[podShapeAnnotation], g.r.podShapes[issueInMicroVM]; held != built {
@@ -557,6 +567,7 @@ func TestTheSwitchLeavesCanaryMicroVMPodsUndrifted(t *testing.T) {
 // pod reads the sandbox as drifted, from the microVM it runs in to none, and the microVM pod of
 // another issue of the project reads nothing.
 func TestACanaryIssueOfAMicroVMProjectDriftsToGVisor(t *testing.T) {
+	t.Parallel()
 	g := newRig(t, nil, withOptions(sandboxBlock(SandboxMicroVM)))
 	canary, other := g.spawn(workerSpec(t)), g.spawn(childSpec(t))
 	r2 := secondRuntime(t, g, sandboxBlock(SandboxMicroVM, testTree))()
@@ -574,6 +585,7 @@ func TestACanaryIssueOfAMicroVMProjectDriftsToGVisor(t *testing.T) {
 // not touch, and read nothing. The block's metadata endpoint is the other setting a microVM pod
 // alone is built from (the launcher's flags and its projected token), and drifts the same pods.
 func TestAMicroVMStorageClassChangeDriftsMicroVMPodsAlone(t *testing.T) {
+	t.Parallel()
 	for name, tc := range map[string]struct {
 		move func(*MicroVM)
 		now  string
@@ -610,6 +622,7 @@ func TestAMicroVMStorageClassChangeDriftsMicroVMPodsAlone(t *testing.T) {
 // volumes. The setting off is written nowhere, so a microVM pod's shape with it off is the one the
 // release before the setting recorded, byte for byte, and the setting's arrival opens no round.
 func TestAKeepVolumeChangeDriftsMicroVMPodsAlone(t *testing.T) {
+	t.Parallel()
 	kept := strings.Replace(testMicroVMSandboxShape, `"storage_class":"example-microvm-rwo"`, `"storage_class":"example-microvm-rwo","keep_volume":true`, 1)
 	keeping := func(on bool) func(*Options) {
 		return func(o *Options) {
@@ -661,6 +674,7 @@ func TestAKeepVolumeChangeDriftsMicroVMPodsAlone(t *testing.T) {
 // so it was handed no AGENT_SECRETS_URL and is handed none now (Runtime.enrollsIn,
 // movedEnvironment). Each role of such a pod is Alive until its round replaces the pod.
 func TestPodDriftReadsTheFacetsThatAreNoLongerStaleAddresses(t *testing.T) {
+	t.Parallel()
 	const overlay = "/etc/legion-operator-extra/fallback.yml"
 	for name, tc := range map[string]struct {
 		now  func(*Options)
@@ -710,13 +724,21 @@ func TestPodDriftReadsTheFacetsThatAreNoLongerStaleAddresses(t *testing.T) {
 // under a configuration naming none has drifted, with `default` read into the configured half of
 // its reason. The account is the only thing each case changes, so it is the only reason PodDrift
 // has to give: a pod drifted in the account alone is named for the account and for nothing else.
+//
+// The reason's kind is runtime.DriftAccount, which breaks the pod (R7 of #5285, spec v23: the
+// spec's architect ruled at 04:00Z on 2026-11-24 that a pod's account is such a drift), so the
+// round records it opening on runtime.BreakingDrift, and the daemon's update round over it replaces
+// the pod after the read of its workspace, whatever the read finds, and tells the issue's architect
+// what it took (runtime.Breaks).
 func TestPodDriftNamesTheServiceAccountThePodRunsAs(t *testing.T) {
-	// The phrase drift.go's PodDrift builds, "account "+<the account the pod runs as>+", now "+
-	// <the configured account>, pinned whole and spelled out: it is what an operator reads of
-	// the round, so a change of it there is read beside this test of what it means. Its two
-	// halves here are defaultServiceAccount, which the rig's pods run as, and otherAccount; the
-	// row that configures no account pins those two halves the other way round, and reads
-	// `default` in the configured one, which is what serviceAccountOr makes of an unset account.
+	t.Parallel()
+	// The phrase drift.go's PodDrift builds, "account "+<the account the pod runs as>+", now "+<the
+	// configured account>, of the kind runtime.DriftAccount, pinned whole and spelled out: it is what an
+	// operator reads of the round, so a change of it there is read beside this test of what it
+	// means. Its two halves here are defaultServiceAccount, which the rig's pods run as, and
+	// otherAccount; the row that configures no account pins those two halves the other way round,
+	// and reads `default` in the configured one, which is what serviceAccountOr makes of an unset
+	// account.
 	const says = "account default, now legion-worker"
 	for name, tc := range map[string]struct {
 		account string            // what the restarted daemon is configured with
@@ -735,12 +757,12 @@ func TestPodDriftNamesTheServiceAccountThePodRunsAs(t *testing.T) {
 				g.update(g.pod(loc.Sandbox.Name), tc.stored)
 			}
 			r2 := restartedOver(t, g, loc, func(o *Options) { o.Pod.ServiceAccount = tc.account })
-			drifted := driftOf(t, g, r2, loc)
+			drifted := driftReasonsOf(t, g, r2, loc)
 			switch {
 			case tc.says == "" && len(drifted) > 0:
-				t.Errorf("PodDrift = %q of a pod on the configured account, want nothing", drifted)
-			case tc.says != "" && !slices.Equal(drifted, []string{tc.says}):
-				t.Errorf("PodDrift = %q, want %q and nothing beside it", drifted, tc.says)
+				t.Errorf("PodDrift = %+v of a pod on the configured account, want nothing", drifted)
+			case tc.says != "" && !slices.Equal(drifted, runtime.DriftReasons{{Kind: runtime.DriftAccount, Text: tc.says}}):
+				t.Errorf("PodDrift = %+v, want %q of the account's kind and nothing beside it", drifted, tc.says)
 			}
 		})
 	}
@@ -757,6 +779,7 @@ func TestPodDriftNamesTheServiceAccountThePodRunsAs(t *testing.T) {
 // TestALaunchKeepsAnAccountDriftedPodARoundCoversAndReplacesOneNoRoundCovers): a pod neither
 // covers would run on for ever against a configuration it cannot carry.
 func TestPodDriftIsNothingForTheControllersPod(t *testing.T) {
+	t.Parallel()
 	g := newRig(t, nil)
 	loc := g.spawn(controllerSpec(t))
 	r2 := secondRuntime(t, g, func(o *Options) {
@@ -767,6 +790,39 @@ func TestPodDriftIsNothingForTheControllersPod(t *testing.T) {
 	})()
 	if drifted := driftOf(t, g, r2, loc); len(drifted) > 0 {
 		t.Errorf("PodDrift = %q of the controller's pod, want nothing", drifted)
+	}
+}
+
+// PodRepository is the repository the pod's own workspace fetch clones, which is the repository
+// its launch named: the one every role in that pod works, and the owner whose gh directories and
+// token the pod holds, until the pod is replaced. The daemon reads it against the issue's record
+// and replaces a pod the record has moved away from (internal/daemon's groupDrift), so what is
+// read here is the pod's statement and nothing else.
+//
+// The controller's pod clones no repository and answers "", as does a claim that records no
+// process: an unknown, which says nothing about what anything was built from.
+func TestPodRepositoryIsWhatThePodsWorkspaceFetchClones(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil)
+	worker := workerSpec(t)
+	loc := g.spawn(worker)
+	repositoryOf := func(k runtime.Known) string {
+		t.Helper()
+		repo, err := g.r.PodRepository(g.ctx, k)
+		if err != nil {
+			t.Fatalf("PodRepository %s: %v", k.Claim, err)
+		}
+		return repo
+	}
+	if got, want := repositoryOf(runtime.Known{Claim: loc.Claim, Locator: &loc}), worker.Repository.String(); got != want {
+		t.Errorf("PodRepository = %q, want %q: the pod was built from the repository its launch named", got, want)
+	}
+	if got := repositoryOf(runtime.Known{Claim: workerToken}); got != "" {
+		t.Errorf("PodRepository of a claim running nowhere = %q, want nothing", got)
+	}
+	controller := g.spawn(controllerSpec(t))
+	if got := repositoryOf(runtime.Known{Claim: controller.Claim, Locator: &controller}); got != "" {
+		t.Errorf("PodRepository of the controller's pod = %q, want nothing: it clones no repository", got)
 	}
 }
 
@@ -781,6 +837,7 @@ func TestPodDriftIsNothingForTheControllersPod(t *testing.T) {
 // A claim running nowhere records no pod at all, so nothing of it is gone and nothing of it has
 // drifted.
 func TestPodDriftSaysThePodTheLocatorRecordsIsNotThere(t *testing.T) {
+	t.Parallel()
 	moved := func(o *Options) { o.Image = nextImage }
 
 	g := newRig(t, nil)
@@ -824,6 +881,7 @@ func TestPodDriftSaysThePodTheLocatorRecordsIsNotThere(t *testing.T) {
 // is another uid; and once the Sandbox itself is gone it is no pod at all, though the store was
 // read. An issue no Sandbox was ever made for reads the same as one whose Sandbox is gone.
 func TestIssuePodIsThePodTheIssuesSandboxHoldsNow(t *testing.T) {
+	t.Parallel()
 	g := newRig(t, nil)
 	loc := g.spawn(workerSpec(t))
 	if pod, read := g.r.IssuePod(testTree); !read || pod != loc.Sandbox.PodUID {
@@ -872,6 +930,7 @@ func TestIssuePodIsThePodTheIssuesSandboxHoldsNow(t *testing.T) {
 // The configuration has moved here, so a pod answered for at all answers the moved image: an
 // empty answer is this reading and nothing else.
 func TestPodDriftReadsASuspendedSandboxAsItsOwnReplacementOrAsAGonePod(t *testing.T) {
+	t.Parallel()
 	g := newRig(t, nil)
 	// The pod of a suspended Sandbox stays terminating, which is the window every reading below
 	// is taken in: the suspension has landed and the pod has not ended.
@@ -950,6 +1009,7 @@ func TestPodDriftReadsASuspendedSandboxAsItsOwnReplacementOrAsAGonePod(t *testin
 // moved in both cases, which is drift a round does answer: a pod read for at all answers it, so
 // the empty answer the round's own replacement reads as is that reading and nothing else.
 func TestPodDriftTellsTheRoundsOwnReplacementFromALaunchs(t *testing.T) {
+	t.Parallel()
 	for name, tc := range map[string]struct {
 		moved   func(*Options)
 		replace func(*rig, *Runtime, runtime.Locator, runtime.SpawnSpec) error
@@ -1043,6 +1103,7 @@ func TestPodDriftTellsTheRoundsOwnReplacementFromALaunchs(t *testing.T) {
 // — the role that resumes next provisions a pod from the current configuration — and every role
 // still running in the pod is reported ended by the daemon's own act, never dead.
 func TestReplacePodNamesTheDisplacedPodAndWaitsItOut(t *testing.T) {
+	t.Parallel()
 	g := newRig(t, nil)
 	tester, reviewer := workerSpec(t), testSpec(t, otherToken, claim.RoleReviewer, testTree)
 	testerLoc, reviewerLoc := g.spawn(tester), g.spawn(reviewer)
@@ -1093,6 +1154,7 @@ func TestReplacePodNamesTheDisplacedPodAndWaitsItOut(t *testing.T) {
 // have pushed, and the role that resumes next comes up in a pod holding the new identity, with
 // nothing of the old account left for a launch to replace.
 func TestTheLaunchAfterAReplacementProvisionsAPodOnTheConfiguredAccount(t *testing.T) {
+	t.Parallel()
 	g := newRig(t, nil)
 	loc := g.spawn(workerSpec(t))
 	r2 := restartedOver(t, g, loc, func(o *Options) { o.Pod.ServiceAccount = otherAccount })
@@ -1125,6 +1187,7 @@ func TestTheLaunchAfterAReplacementProvisionsAPodOnTheConfiguredAccount(t *testi
 // ordering is the whole point of asking here — the launch turn is where this call waits minutes,
 // and a round that completed before the wait is a round a worker can start a turn in during it.
 func TestReplacePodAsksWhetherItIsStillDueBeforeItSuspends(t *testing.T) {
+	t.Parallel()
 	g := newRig(t, nil)
 	loc := g.spawn(workerSpec(t))
 	name := loc.Sandbox.Name
@@ -1167,6 +1230,7 @@ func TestReplacePodAsksWhetherItIsStillDueBeforeItSuspends(t *testing.T) {
 // already suspended, or for a locator whose pod is no longer the Sandbox's own: each answers nil
 // having written nothing, so a round whose pod went on its own finishes rather than failing.
 func TestReplacePodIsANoOpWithoutThePodTheLocatorRecords(t *testing.T) {
+	t.Parallel()
 	g := newRig(t, nil)
 	loc := g.spawn(workerSpec(t))
 	name := loc.Sandbox.Name
@@ -1211,6 +1275,7 @@ func TestReplacePodIsANoOpWithoutThePodTheLocatorRecords(t *testing.T) {
 // before the pod ends tells this replacement from a launch's by (PodDrift), and the call returns
 // once the pod is gone, with the issue's Sandbox holding no pod.
 func TestReplaceIssuePodEndsTheRoundsPodUnderItsLaunchTurn(t *testing.T) {
+	t.Parallel()
 	g := newRig(t, nil)
 	asked := 0
 	notAsked := func(context.Context) error {
@@ -1288,6 +1353,7 @@ func TestReplaceIssuePodEndsTheRoundsPodUnderItsLaunchTurn(t *testing.T) {
 // The runtime answers neither question about a locator it did not mint: a tmux pane's, or one
 // naming another namespace or another claim's Sandbox, is refused rather than acted on.
 func TestPodDriftAndReplacePodRefuseALocatorTheRuntimeDidNotMint(t *testing.T) {
+	t.Parallel()
 	g := newRig(t, nil)
 	loc := g.spawn(workerSpec(t))
 	elsewhere := loc

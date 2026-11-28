@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, beforeAll, expect, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -18,6 +18,13 @@ import { answerAgentStates } from "./send-answers";
 import "../features/agent-view/AgentConversationPage";
 import "../features/issue-page/IssuePage";
 import "../features/margin/Margin";
+import { warmMarkdownRenderer } from "../features/refs/markdown-engine";
+
+// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
+// random order, so the file loads the engine before its first row, whichever row that is.
+beforeAll(async () => {
+  await warmMarkdownRenderer();
+});
 
 const issue: IssueDetails = {
   route_status: null,
@@ -72,6 +79,8 @@ const issue: IssueDetails = {
   resolved_repo: null,
   status: "todo",
   priority: null,
+  priority_from: null,
+  resolved_priority: null,
   rank: "U",
   title: "Responsive shell",
   updated_at: "2026-09-10T00:00:00Z",
@@ -148,6 +157,8 @@ function renderShellAt(
       components: issue.components,
       status: issue.status,
       priority: issue.priority,
+      priority_from: issue.priority_from,
+      resolved_priority: issue.resolved_priority,
       rank: issue.rank,
       title: issue.title,
       updated_at: issue.updated_at,
@@ -168,6 +179,7 @@ function renderShellAt(
       name: "Core",
       open_asks: 0,
       gated_steps: [],
+      proven_sessions: false,
     },
   ];
   api.listIssueAsks = async () => [];
@@ -270,6 +282,8 @@ test("compact top bar shows only asks waiting on the viewer", async () => {
         route_status_reason: null,
       },
       priority: null,
+      priority_from: null,
+      resolved_priority: null,
       snoozed_until: null,
       question: "Choose a direction",
       state: "open",
@@ -306,6 +320,8 @@ test("compact top bar shows only asks waiting on the viewer", async () => {
         route_status_reason: null,
       },
       priority: null,
+      priority_from: null,
+      resolved_priority: null,
       snoozed_until: null,
       question: "Clarify this",
       state: "open",

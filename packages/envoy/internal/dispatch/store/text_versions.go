@@ -25,13 +25,27 @@ type TextVersions struct {
 	Cut time.Time
 }
 
+// TextVersionsRules is the version of the fill's event rules that the relation needs
+// (textversions' RulesVersion): version 2 reads the edit of an issue message and the delete of a
+// comment or a message, which version 1 passed. A cursor row that an earlier version wrote lacks
+// the rows of those events below its cursor until the fill reads them again, and only that read
+// raises the row's rules, so no time is reached while the cursor row records an earlier version.
+const TextVersionsRules = 2
+
 // SQL is the relation as one parenthesised select, for a statement to join as `from <SQL> v`
 // and match, filter, rank, page and cut snippets in itself, as the present search's arms do over
 // the items' own tables. Its columns, in this order, are a contract its readers build on
 // (TestTheKeywordRelationAnswersTheContractColumns): kind text, id text, issue_key text,
 // project_key text, event_id bigint, event_seq integer, started_at timestamptz, body text,
-// spec_artifact_id uuid, spec_version integer, search tsvector and deleted_at timestamptz, which
-// is null until the posts carry a deleted_at of their own.
+// spec_artifact_id uuid, spec_version integer, search tsvector and deleted_at timestamptz.
+//
+// deleted_at is the post's own delete mark as it stands now (comments.deleted_at for a comment,
+// messages.deleted_at for a message), on every version of a deleted post whatever the cut, and
+// null on every version of a post that stands and of an issue or an ask: no read gives a deleted
+// post's words (R3 of dispatch://INFRA-1523), the words it held before its delete included, so a
+// reader leaves out or marks each version that carries it, as the present search stamps a
+// deleted post's hit. It is read by the post's primary key, only for a row the reader takes, and
+// an id that is no uuid, which names no post, answers null rather than failing the cast.
 //
 // A version holds at the cut when it started at or before the cut and no later version of the
 // same item, in its owner's seq order, started at or before the cut; so an item has at most one
@@ -42,7 +56,13 @@ type TextVersions struct {
 func (v TextVersions) SQL() string {
 	cut := "'" + textVersionsTime(v.Cut) + "'::timestamptz"
 	return `(select v.kind, v.id, v.issue_key, v.project_key, v.event_id, v.event_seq, v.started_at, v.body,
-        v.spec_artifact_id, v.spec_version, v.search, null::timestamptz as deleted_at
+        v.spec_artifact_id, v.spec_version, v.search,
+        case v.kind
+          when 'comment' then (select c.deleted_at from public.comments c
+                                where c.id = case when pg_input_is_valid(v.id, 'uuid') then v.id::uuid end)
+          when 'message' then (select m.deleted_at from public.messages m
+                                where m.id = case when pg_input_is_valid(v.id, 'uuid') then v.id::uuid end)
+        end as deleted_at
    from public.search_text_versions v
   where v.started_at <= ` + cut + `
     and not exists (select from public.search_text_versions l
@@ -66,11 +86,14 @@ func (e *TextVersionsNotReachedError) Error() string {
 	return "the keyword table's fill has reached " + textVersionsTime(e.Reach) + ", before the cut " + textVersionsTime(e.Cut)
 }
 
-// textVersionsCursorQuery reads the fill's one row: its cursor and the reach it stored.
-const textVersionsCursorQuery = `select event_id, reach from public.search_text_versions_fill where id = 1`
+// textVersionsCursorQuery reads the fill's one row, its cursor and the reach it stored, where
+// the rules that wrote it are at least $1 (TextVersionsRules): a row an earlier version of the
+// rules wrote reads as no row, a fill that has reached no time.
+const textVersionsCursorQuery = `select event_id, reach from public.search_text_versions_fill where id = 1 and rules >= $1`
 
 // scanTextVersionsCursor scans textVersionsCursorQuery's row. found is false when the fill has
-// written no row yet; reach is nil while it has stored none.
+// written no row yet, and while the row records rules earlier than TextVersionsRules; reach is
+// nil while it has stored none.
 func scanTextVersionsCursor(row pgx.Row) (cursor int64, reach *time.Time, found bool, err error) {
 	if err := row.Scan(&cursor, &reach); errors.Is(err, pgx.ErrNoRows) {
 		return 0, nil, false, nil
@@ -84,19 +107,20 @@ func scanTextVersionsCursor(row pgx.Row) (cursor int64, reach *time.Time, found 
 // has not reached cut, so a search at a past time never reads a table that lacks a version that
 // held then. The cut is judged as SQL writes it, cut to the microsecond.
 //
-// With no cursor row the fill has reached no time, and the error says so (Reached false). A cut
-// at or before the stored reach is answered from that row alone. A cut past it has the reach
-// computed again (TextVersionsReach), so a database whose fill is caught up and quiet is not
-// refused a cut it has reached merely because no batch has stored a later reach since; the cut
-// is answered when it is at or before the greater of the two, and refused naming that reach
-// otherwise.
+// With no cursor row the fill has reached no time, and the error says so (Reached false); so too
+// while the row records rules earlier than TextVersionsRules, until the fill has read again the
+// events those rules passed. A cut at or before the stored reach is answered from that row alone.
+// A cut past it has the reach computed again (TextVersionsReach), so a database whose fill is
+// caught up and quiet is not refused a cut it has reached merely because no batch has stored a
+// later reach since; the cut is answered when it is at or before the greater of the two, and
+// refused naming that reach otherwise.
 //
 // Its statements decide whether a cut can be answered, so they read the present tables and never
 // the database as it stood at a past time: the fill's row, public.events, pg_stat_activity and
 // pg_locks, each table of Dispatch's named with its schema.
 func (s *Store) TextVersionsAt(ctx context.Context, cut time.Time) (TextVersions, error) {
 	at := cut.Truncate(time.Microsecond)
-	_, stored, found, err := scanTextVersionsCursor(s.Pool.QueryRow(ctx, textVersionsCursorQuery))
+	_, stored, found, err := scanTextVersionsCursor(s.Pool.QueryRow(ctx, textVersionsCursorQuery, TextVersionsRules))
 	if err != nil {
 		return TextVersions{}, err
 	}
@@ -118,8 +142,8 @@ func (s *Store) TextVersionsAt(ctx context.Context, cut time.Time) (TextVersions
 
 // TextVersionsReach answers how far the keyword table's fill has reached: the latest time at or
 // before which every event, one a transaction still open will commit included, has its rows.
-// reached is false while the fill has written no cursor row, and while it has stored no reach and
-// none can be computed now.
+// reached is false while the fill has written no cursor row, while that row records rules earlier
+// than TextVersionsRules, and while it has stored no reach and none can be computed now.
 //
 // It reads the cursor row and computes the reach again (ComputeTextVersionsReach) in one
 // read-only READ COMMITTED transaction, and answers the greater of the stored reach and the
@@ -130,7 +154,7 @@ func (s *Store) TextVersionsReach(ctx context.Context) (reach time.Time, reached
 		return time.Time{}, false, fmt.Errorf("begin the keyword table's reach read: %w", err)
 	}
 	defer tx.Rollback(ctx)
-	cursor, stored, found, err := scanTextVersionsCursor(tx.QueryRow(ctx, textVersionsCursorQuery))
+	cursor, stored, found, err := scanTextVersionsCursor(tx.QueryRow(ctx, textVersionsCursorQuery, TextVersionsRules))
 	if err != nil || !found {
 		return time.Time{}, false, err
 	}

@@ -18,6 +18,7 @@ import (
 // push cache-b's. The key is a claim token's issue, the same key every time the run asks for it,
 // and of the shape a later run's sweep takes a killed run's leftover by.
 func TestEachRunsPodUpdateIssueNamesABranchOfItsOwn(t *testing.T) {
+	t.Parallel()
 	runs := []string{"s4a-20261019144300-4108", "s4a-20261019144300-4109", "s4a-20261019145627-1308"}
 	branches := map[string]string{}
 	for _, project := range runs {
@@ -54,6 +55,7 @@ func TestEachRunsPodUpdateIssueNamesABranchOfItsOwn(t *testing.T) {
 // answer to one reason: a pod so recorded gives exactly one reason, of the floor's kind, which
 // breaks, under the floor every daemon of this release holds at the least, the first floor.
 func TestThePodUpdateChecksRecordReadsBelowTheFloorAlone(t *testing.T) {
+	t.Parallel()
 	if belowTheFloor >= api.DaemonAPIFirstFloor {
 		t.Fatalf("the checks write contract %d, want one below the first floor %d", belowTheFloor, api.DaemonAPIFirstFloor)
 	}
@@ -71,6 +73,7 @@ func TestThePodUpdateChecksRecordReadsBelowTheFloorAlone(t *testing.T) {
 // keys must therefore be two, neither of them cache-b's, and each of the shape a later run's sweep
 // takes a killed run's leftover by.
 func TestTheFleetRoundsTwoIssuesNameBranchesOfTheirOwn(t *testing.T) {
+	t.Parallel()
 	runs := []string{"s4a-20261030101500-4108", "s4a-20261030101500-4109", "s4a-20261030112233-1308"}
 	branches := map[string]string{}
 	for _, project := range runs {

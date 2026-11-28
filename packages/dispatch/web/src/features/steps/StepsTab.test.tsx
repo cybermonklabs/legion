@@ -36,15 +36,16 @@ function bodyRows(table: HTMLElement): string[][] {
     );
 }
 
-// One table per task, in the server's order, each run one row with nine columns: step, role,
-// type, agent, model, attempt, start, end and result. A review that failed says where it sent the
-// task back to, a run that has not ended says it runs, and a field the record does not hold reads
-// as a dash rather than as an empty cell.
+// One table per task, in the server's order, each run one row with eleven columns: step, role,
+// type, agent, last model, attempt, start, end, result, set model and the models that answered. A
+// review that failed says where it sent the task back to, a run that has not ended says it runs,
+// and a field the record does not hold reads as a dash rather than as an empty cell.
 test("the Steps tab draws each task's runs as a table, a running run as running", async () => {
   const tab = renderTab(async () => ({
     issue: "CORE-1",
     tasks: [
       {
+        needs: null,
         steps: [
           defaultRuns.implement1,
           defaultRuns.review1,
@@ -63,7 +64,19 @@ test("the Steps tab draws each task's runs as a table, a running run as running"
       within(table)
         .getAllByRole("columnheader")
         .map((header) => header.textContent)
-    ).toEqual(["Step", "Role", "Type", "Agent", "Model", "Attempt", "Started", "Ended", "Result"]);
+    ).toEqual([
+      "Step",
+      "Role",
+      "Type",
+      "Agent",
+      "Last model",
+      "Attempt",
+      "Started",
+      "Ended",
+      "Result",
+      "Set model",
+      "Answered by",
+    ]);
     const rows = bodyRows(table);
     expect(rows.map((cells) => [cells[0], cells[1], cells[5], cells[8]])).toEqual([
       ["2", "implementer", "1", "passed"],
@@ -88,6 +101,90 @@ test("the Steps tab draws each task's runs as a table, a running run as running"
   }
 });
 
+// The five records the route's test writes and reads back, as `dispatch steps` prints them, with
+// the tab's own dash for no set model: one with only the fields a record held before the set model
+// and the answers, and the model X, one still running, and three set to the model A, with no
+// counts, with 41 calls of A and 3 of B, and with no call.
+test("the Steps tab names each run's last model, its set model and the models that answered", async () => {
+  const tab = renderTab(async () => ({
+    issue: "CORE-1",
+    tasks: [
+      {
+        needs: null,
+        steps: [
+          record({ id: "last-model-only", model: "X" }),
+          record({ ended_at: null, id: "running", model: "", result: "" }),
+          record({ attempt: 2, id: "no-counts", model: "A", set_model: "A" }),
+          record({
+            answers: [
+              { calls: 41, model: "A" },
+              { calls: 3, model: "B" },
+            ],
+            attempt: 3,
+            id: "counts",
+            model: "A",
+            set_model: "A",
+          }),
+          record({ answers: [], attempt: 4, id: "no-call", model: "", set_model: "A" }),
+        ],
+        task: "default",
+      },
+    ],
+  }));
+
+  try {
+    const table = await screen.findByRole("table", { name: "Steps of task default" });
+    const rows = bodyRows(table);
+    expect(rows.map((cells) => [cells[4], cells[9], cells[10]])).toEqual([
+      ["X", "—", "unknown"],
+      ["—", "—", "running"],
+      ["A", "A", "unknown"],
+      ["A", "A", "A=41(93%),B=3(7%)"],
+      ["—", "A", "none"],
+    ]);
+  } finally {
+    tab.restore();
+  }
+});
+
+// The cell names each model with its calls and its share whole, and a narrow column breaks the
+// list only after a comma, as a model id breaks only at its hyphens and before its slash.
+test("the Steps tab breaks the models that answered only after a comma", async () => {
+  const tab = renderTab(async () => ({
+    issue: "CORE-1",
+    tasks: [
+      {
+        needs: null,
+        steps: [
+          record({
+            answers: [
+              { calls: 41, model: "anthropic/claude-opus-5-5" },
+              { calls: 3, model: "anthropic/claude-opus-5" },
+            ],
+            id: "implement-1",
+            set_model: "anthropic/claude-opus-5-5",
+          }),
+        ],
+        task: "default",
+      },
+    ],
+  }));
+  try {
+    const table = await screen.findByRole("table", { name: "Steps of task default" });
+    const answered = within(table).getAllByRole("cell")[10];
+    expect(answered?.textContent).toBe(
+      "anthropic/claude-opus-5-5=41(93%),anthropic/claude-opus-5=3(7%)"
+    );
+    expect(answered?.querySelectorAll("wbr")).toHaveLength(1);
+    expect(answered?.querySelector("wbr")?.previousSibling?.textContent).toBe(",");
+    for (const whole of ["anthropic/claude-opus-5-5=41(93%)", "anthropic/claude-opus-5=3(7%)"]) {
+      expect(within(table).getByText(whole).className).toContain("whitespace-nowrap");
+    }
+  } finally {
+    tab.restore();
+  }
+});
+
 // Two tasks are two tables under two headings, in the server's order, and each table holds its own
 // task's runs and none of the other's.
 test("the Steps tab draws each of two tasks as its own table, with its own runs", async () => {
@@ -95,6 +192,7 @@ test("the Steps tab draws each of two tasks as its own table, with its own runs"
     issue: "CORE-1",
     tasks: [
       {
+        needs: null,
         steps: [
           record({ id: "docs-implement-1", task: "docs" }),
           record({
@@ -110,6 +208,7 @@ test("the Steps tab draws each of two tasks as its own table, with its own runs"
         task: "docs",
       },
       {
+        needs: null,
         steps: [record({ id: "default-plan-1", role: "planner", step: 1, type: "plan" })],
         task: "default",
       },
@@ -143,6 +242,49 @@ test("the Steps tab draws each of two tasks as its own table, with its own runs"
   }
 });
 
+// An issue a draw put in an experiment shows the experiment and the variant its records name, once,
+// above its tasks; an issue whose records name none shows no such line.
+test("the Steps tab shows the variant of the issue above its tasks, and none where none is named", async () => {
+  const drawn = renderTab(async () => ({
+    issue: "CORE-1",
+    tasks: [
+      {
+        needs: null,
+        steps: [
+          record({ experiment: "planning", id: "implement-1", variant: "b" }),
+          record({
+            experiment: "planning",
+            id: "review-1",
+            role: "reviewer",
+            step: 3,
+            variant: "b",
+          }),
+        ],
+        task: "default",
+      },
+    ],
+  }));
+  try {
+    const line = await screen.findByText("Experiment planning: variant b");
+    const table = screen.getByRole("table");
+    expect(line.compareDocumentPosition(table) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.getAllByText(/^Experiment /)).toHaveLength(1);
+  } finally {
+    drawn.restore();
+  }
+
+  const plain = renderTab(async () => ({
+    issue: "CORE-1",
+    tasks: [{ needs: null, steps: [record({ id: "implement-1" })], task: "default" }],
+  }));
+  try {
+    await screen.findByRole("table");
+    expect(screen.queryByText(/^Experiment /)).toBeNull();
+  } finally {
+    plain.restore();
+  }
+});
+
 // A run's start and end are what a person reads off the row, so the cells show the clock time
 // and day of each instant, not only carry it in `datetime`. The instants are built from local
 // components, so the hour and minute each cell must show hold in any time zone, and differ in day
@@ -152,6 +294,7 @@ test("the Steps tab shows each run's own start and end, as a clock and calendar 
     issue: "CORE-1",
     tasks: [
       {
+        needs: null,
         steps: [
           record({
             ended_at: new Date(2026, 10, 17, 14, 40).toISOString(),
@@ -181,6 +324,7 @@ test("the Steps tab keeps the step a run returned to whole, with its number", as
     issue: "CORE-1",
     tasks: [
       {
+        needs: null,
         steps: [record({ id: "docs-1", result: "stopped", returned_to: 1, step: 1 })],
         task: "docs",
       },
@@ -195,7 +339,7 @@ test("the Steps tab keeps the step a run returned to whole, with its number", as
   }
 });
 
-// An agent token breaks at its hyphens, and a model id after its slash too, but a number or a
+// An agent token breaks at its hyphens, and a model id before its slash too, but a number or a
 // single letter stays with the part before it: at 1440 px with the margin open, the Agent column
 // put "2-" of `legion-core-core-2-implementer` on a line alone and tore the key `core-2` in two.
 test("the Steps tab never leaves a number or a single letter of an id on a line alone", async () => {
@@ -203,6 +347,7 @@ test("the Steps tab never leaves a number or a single letter of an id on a line 
     issue: "CORE-1",
     tasks: [
       {
+        needs: null,
         steps: [
           record({
             agent: "legion-core-core-2-implementer-with-a-long-name",
@@ -229,15 +374,75 @@ test("the Steps tab never leaves a number or a single letter of an id on a line 
   }
 });
 
+// Each task of the plan shows the tasks it needs and each step the plan gives it, with where the
+// step stands, before its runs; a task none of whose steps ran yet says so in place of a table. A
+// task that needs none shows no needs, and one whose plan node recorded no needs says so. The
+// fault is a task of the plan, or a step or the needs of one, that a person cannot see; the control
+// is the tab that draws the runs alone, under which task b has no section and step 2 of a no line.
+test("the Steps tab draws each step of the plan with its state, and each task's needs", async () => {
+  const tab = renderTab(async () => ({
+    issue: "CORE-1",
+    tasks: [
+      {
+        needs: [],
+        planned: [
+          { name: "implementer", state: "running", step: 1 },
+          { name: "reviewer", state: "not started", step: 2 },
+        ],
+        steps: [record({ ended_at: null, id: "a-1", result: "", step: 1, task: "a" })],
+        task: "a",
+      },
+      {
+        needs: ["a"],
+        planned: [{ name: "tester", state: "not started", step: 1 }],
+        steps: [],
+        task: "b",
+      },
+      {
+        needs: null,
+        planned: [{ name: "tester", state: "not started", step: 1 }],
+        steps: [],
+        task: "c",
+      },
+    ],
+  }));
+  try {
+    const planned = await screen.findByRole("list", { name: "Planned steps of task a" });
+    expect(
+      within(planned)
+        .getAllByRole("listitem")
+        .map((item) => item.textContent)
+    ).toEqual(["1 implementer running", "2 reviewer not started"]);
+    expect(
+      bodyRows(screen.getByRole("table", { name: "Steps of task a" })).map((row) => row[0])
+    ).toEqual(["1"]);
+
+    const b = screen.getByRole("region", { name: "Task b" });
+    expect(within(b).getByText("Needs a")).toBeDefined();
+    expect(
+      within(within(b).getByRole("list", { name: "Planned steps of task b" }))
+        .getAllByRole("listitem")
+        .map((item) => item.textContent)
+    ).toEqual(["1 tester not started"]);
+    expect(within(b).queryByRole("table")).toBeNull();
+    expect(within(b).getByText("No step of task b has run yet.")).toBeDefined();
+    expect(within(screen.getByRole("region", { name: "Task a" })).queryByText(/^Needs/)).toBeNull();
+    expect(
+      within(screen.getByRole("region", { name: "Task c" })).getByText("Needs not recorded")
+    ).toBeDefined();
+  } finally {
+    tab.restore();
+  }
+});
+
 // At 390 px the table is twice as wide as its card and scrolls sideways inside it, and the column
-// cut at the card's edge read as clipped text. The table wears the trailing fade the tablist and
-// the details rail wear, on the same terms: while columns lie past the edge, not where the table
-// fits, and not at the end of the scroll.
+// cut at the card's edge read as clipped text. The table wears a trailing fade while columns lie
+// past the edge, not where the table fits, and not at the end of the scroll.
 test("a Steps table wider than its box wears the trailing fade, and one that fits or is scrolled to its end does not", async () => {
   const sizes = installResizeObserver();
   const tab = renderTab(async () => ({
     issue: "CORE-1",
-    tasks: [{ steps: [record({ id: "implement-1" })], task: "default" }],
+    tasks: [{ needs: null, steps: [record({ id: "implement-1" })], task: "default" }],
   }));
   try {
     const table = await screen.findByRole("table", { name: "Steps of task default" });
@@ -274,8 +479,9 @@ test("a Steps table wider than its box wears the trailing fade, and one that fit
   }
 });
 
-// An issue Legion never ran - or ran before the release that records steps - has no task.
-test("the Steps tab says so when no step of the issue has run in Legion", async () => {
+// An issue with no plan and no run - or one that ran before the release that records steps - has
+// no task.
+test("the Steps tab says so when the issue has no plan and no step of it has run in Legion", async () => {
   const tab = renderTab(async () => ({ issue: "CORE-1", tasks: [] }));
   try {
     const empty = await screen.findByRole("region", { name: "Steps empty state" });
@@ -306,7 +512,7 @@ test("the Steps tab says what failed when the read fails, and reads again on Ret
 
       answer = async () => ({
         issue: "CORE-1",
-        tasks: [{ steps: [record({ id: "implement-1" })], task: "default" }],
+        tasks: [{ needs: null, steps: [record({ id: "implement-1" })], task: "default" }],
       });
       await user.click(within(alert).getByRole("button", { name: "Retry" }));
       await tick(0);

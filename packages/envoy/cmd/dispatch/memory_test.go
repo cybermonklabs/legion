@@ -90,9 +90,11 @@ func TestEveryUploadAtTheCapStaysWithinTheMemoryBound(t *testing.T) {
 // settlement - and then reading it - its text, its blocks, and a websocket load of its room - each
 // hold at most the bound, a read on a server that has not loaded the document. Escaped syntax is
 // among them (escapedAdmittedShapes): a stored document of `\)\_`, which weighed four elements
-// before an escape weighed one, held 256 MiB to read cold.
+// before an escape weighed one, held 256 MiB to read cold. Each row runs its writer and its reader
+// at once, so the test reserves both slots before its first start (dispatchSlots.reserve).
 func TestTheHeaviestStoredDocumentsStayWithinTheMemoryBound(t *testing.T) {
 	t.Parallel()
+	dispatchSlots.reserve(t, 2)
 	memory := newMemoryHarness(t)
 	for _, shape := range append(heaviestAdmittedShapes(t), escapedAdmittedShapes(t)...) {
 		t.Run(shape.name, func(t *testing.T) {
@@ -263,7 +265,7 @@ func TestColdReadCacheEvictionPlateaus(t *testing.T) {
 	reader := memory.start(t)
 	memory.env = nil
 	var listening []string
-	testwait.Holds(30*time.Second, 20*time.Millisecond, func() bool {
+	testwait.Eventually(t, "the reader's line naming its profiler's address, or its exit", func() bool {
 		listening = pprofListening.FindStringSubmatch(reader.output.String())
 		select {
 		case <-reader.exited:
@@ -343,7 +345,10 @@ func TestTwoUploadsAtOnceStayWithinTheMemoryBound(t *testing.T) {
 				for index := range uploads {
 					group.Go(func() { uploads[index], failures[index] = server.tryUpload("json", memory.issue, pair.markdown) })
 				}
-				group.Wait()
+				// Each upload carries trySend's 20-minute client timeout, which can outlast the
+				// test binary's deadline, so the join goes through the shared wait, which is
+				// their bound.
+				testwait.Returns(t, "the two uploads at once to return", group.Wait)
 				if err := errors.Join(failures[:]...); err != nil {
 					t.Fatal(err)
 				}

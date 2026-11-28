@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/ghroute"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/programbound"
 )
@@ -20,6 +21,10 @@ import (
 // the wait and the reads after it, and this bound has room for none. It is a variable so that
 // this package's tests can give it their own deadline (programbound).
 var visibilityAnswerBound = 15 * time.Second
+
+func init() {
+	programbound.Register(&visibilityAnswerBound)
+}
 
 // sharedCheckVisibilityRead is the repository the shared public leak check's own visibility read
 // names, and whether argv is that read: exactly leakguard.VisibilityReadArgs of the repository
@@ -78,7 +83,7 @@ func answerVisibilityRead(ctx context.Context, repo ghrepo.Repository, stdout, s
 		return status
 	}
 	if err != nil {
-		fmt.Fprintf(stderr, "legion gh: %v\n", err)
+		ghroute.PrintRefusal(stderr, err)
 		return 1
 	}
 	fmt.Fprintln(stdout, visibility)

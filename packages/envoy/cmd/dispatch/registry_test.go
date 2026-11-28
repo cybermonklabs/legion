@@ -33,6 +33,10 @@ const bootProbeDialDelay = 3 * time.Second
 const bootProbeDeadline = `msg="dispatch: register this server process" ` +
 	`error="probe the database: context deadline exceeded"`
 
+// registryRefusalLine is what a process logs when a live server process refuses its signing keys
+// and it waits for that process's heartbeat to lapse (processes.Register).
+const registryRefusalLine = "a live server process refuses this one's signing keys; waiting for its heartbeat to lapse"
+
 // The boot's one probe of the database outlasts the bound /healthz's probe reads within, and it
 // leaves that pool warm for the first /healthz a prober makes. Why that read is the one that is
 // always cold, and why the warm bound is no bound for it, is on store.Pool.HealthyWithin; the
@@ -55,6 +59,7 @@ const bootProbeDeadline = `msg="dispatch: register this server process" ` +
 // redden, since the first poll logged its failure. Step five reads the registration line for
 // the log it names, so a reader of a later failure sees which step the boot got past.
 func TestTheBootProbeOutlastsTheWarmProbesBoundAndLeavesTheFirstHealthzWarm(t *testing.T) {
+	t.Parallel()
 	migrated := storetest.Open(t)
 	dsn, err := url.Parse(migrated.Pool.Config().ConnString())
 	if err != nil {
@@ -100,12 +105,15 @@ func TestTheBootProbeOutlastsTheWarmProbesBoundAndLeavesTheFirstHealthzWarm(t *t
 // process with a key set of its own, so its row keeps heartbeating and the wait does not end on
 // its own before the signal.
 func TestAProcessStoppedWhileWaitingForAdmissionExitsCleanly(t *testing.T) {
+	t.Parallel()
+	// Two Dispatch processes at once: the live peer, and the one waiting for admission beside it.
+	dispatchSlots.reserve(t, 2)
 	database := storetest.Open(t)
 	peer := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{SigningKey: "the-live-peers-key"})
 	peer.waitHealthy(t)
 
 	waiting := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{SigningKey: "a-key-the-peer-does-not-share"})
-	waiting.WaitForOutput(t, "a live server process refuses this one's signing keys; waiting for its heartbeat to lapse")
+	waiting.WaitForOutput(t, registryRefusalLine)
 	waiting.Terminate(t)
 	waiting.WaitExit(t, "SIGTERM")
 

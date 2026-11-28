@@ -9,14 +9,19 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-var _ runtime.IssuePodReplacer = (*Runtime)(nil)
+var (
+	_ runtime.IssuePodReplacer = (*Runtime)(nil)
+	_ runtime.ActReader        = (*Runtime)(nil)
+)
 
 // A running issue pod whose configuration has drifted is not replaced where it is found: every
 // role of the issue runs in that one pod, and ending it ends each of their processes mid-turn and
@@ -24,16 +29,17 @@ var _ runtime.IssuePodReplacer = (*Runtime)(nil)
 // kind (runtime.DriftKind), declared as one the pod's roles keep working under, which drains, or
 // one they cannot, which breaks. A pod whose drift only drains — its image, its reservation, the
 // operator's volumes and mounts, its disk, its sandbox, a role's overlays, its leak check digest,
-// an owner the daemon newly serves — keeps working on what it was made with, however long, until
-// a release of it builds the next pod from the configuration then. For a kind that breaks the
-// daemon opens an update round over the pod. The round asks each role in it to do the steps of
-// its update message (supervise.UpdateTask) and answer (api's claims/ready-for-update), and
-// replaces the pod once every asked role has answered, no turn runs and no claim's activity
-// report holds it (internal/daemon's roundEnd.holding), or at the round's bound
-// (pod_update_grace_minutes) whatever the roles answered and whatever runs, an operator's
-// suspension excepted. PodDrift is what the round is opened on, and ReplacePod what ends the
-// round, or ReplaceIssuePod where no role process is left in the pod to name it through; the round
-// itself, its ask and its sweep are the daemon's (internal/daemon).
+// an owner the daemon newly serves, an exchange identity its roles still trade with — keeps
+// working on what it was made with, however long, until a release of it builds the next pod from
+// the configuration then. For a kind that breaks the daemon opens an update round over the pod.
+// The round asks each role in it to do the steps of its update message (supervise.UpdateTask) and
+// answer (api's claims/ready-for-update), and replaces the pod once every asked role has
+// answered, no turn runs and no claim's activity report holds it (internal/daemon's
+// roundEnd.holding), or at the round's bound (pod_update_grace_minutes) whatever the roles
+// answered and whatever runs, a holding suspension excepted. PodDrift is what the round is opened
+// on, and ReplacePod what ends the round, or ReplaceIssuePod where no role process is left in the
+// pod to name it through; the round itself, its ask and its sweep are the daemon's
+// (internal/daemon).
 //
 // A launch never replaces a live pod a round covers for one of these reasons (relaunch,
 // roundCovers): it keeps the pod and starts its role in it, whatever kind the drift is and however
@@ -499,15 +505,19 @@ func (r *Runtime) drift(name, podUID string, roles []claim.Role, of string) (run
 	// sides go through serviceAccountOr, so a configured account left unset matches a pod on
 	// `default` rather than reading every pod of the deployment as drifted (accountDrift). The
 	// kind gate in PodDrift (!roundCovers) is what keeps the controller's pod out of this reason,
-	// as it does of every other.
+	// as it does of every other. Its kind breaks (runtime.DriftAccount): no role can keep working
+	// in a pod on an account the operator replaced, so the round over it replaces the pod after the
+	// read of its workspace whatever the read finds (R7 of #5285, spec v23).
 	if account, accountDrifted := accountDrift(pod, r.pod.ServiceAccount); accountDrifted {
 		drifted = append(drifted, runtime.DriftReason{Kind: runtime.DriftAccount, Text: "account " + account + ", now " + serviceAccountOr(r.pod.ServiceAccount)})
 	}
+	// The facets that are a role's own, for each role read. The exchange identity's kind breaks
+	// only where a launch of that role into this pod is refused until a round replaces it
+	// (driftedFacets, runtime.DriftExchangeIdentity), and a phrase two roles read under different
+	// kinds is one reason, of the kind that breaks (runtime.DriftReasons.Union).
 	for _, role := range roles {
 		for _, facet := range r.driftedFacets(pod, role) {
-			if reason := (runtime.DriftReason{Kind: facet.kind, Text: facet.moved.String()}); !slices.Contains(drifted, reason) {
-				drifted = append(drifted, reason)
-			}
+			drifted = drifted.Union(runtime.DriftReason{Kind: facet.kind, Text: facet.moved.String()})
 		}
 	}
 	if reason, below := r.floorDrift(annotations); below {
@@ -517,13 +527,13 @@ func (r *Runtime) drift(name, podUID string, roles []claim.Role, of string) (run
 }
 
 // contractAnnotation records on a pod template's metadata the daemon API contract of the daemon
-// that made the pod (Contracts.Daemon, api.DaemonAPIVersion). It is written where the template is
+// that made the pod (Contracts.Daemon, api.DaemonAPIVersion()). It is written where the template is
 // built (podTemplate), so every pod this release makes carries it, and read against the floor
 // (floorDrift). A template that carries none was made by a daemon before the record existed.
 const contractAnnotation = "legion.dev/daemon-api-version"
 
 // Contracts is what a pod's record of its maker is read against (floorDrift). Daemon is the
-// contract this daemon speaks (api.DaemonAPIVersion), which each pod it makes records
+// contract this daemon speaks (api.DaemonAPIVersion()), which each pod it makes records
 // (contractAnnotation). Floor is the oldest contract whose pods it can still run roles in
 // (api.DaemonAPIFloor). FirstFloor is the contract a pod that records none counts as made at
 // (api.DaemonAPIFirstFloor): it stands for every daemon before the record existed.
@@ -554,6 +564,41 @@ func (r *Runtime) floorDrift(annotations map[string]string) (runtime.DriftReason
 		return runtime.DriftReason{}, false
 	}
 	return runtime.DriftReason{Kind: runtime.DriftFloor, Text: fmt.Sprintf("contract %d, below the floor %d", made, floor)}, true
+}
+
+// PodRepository satisfies runtime.Runtime: the repository the pod k's process runs in was built
+// from, as that pod's own workspace fetch names it (fetchRepository, the `--repo` this runtime
+// wrote into the fetch container when it created the pod). A pod clones one repository into the
+// issue's workspace and is built with the gh owner directories and the token of that
+// repository's owner, and none of the three can be changed under a running pod, so this is the
+// repository every role in it works until the pod is replaced.
+//
+// It answers "" for a claim with no process, for a pod this runtime no longer holds, and for a
+// pod whose fetch names no repository — the project controller's, which clones none. Each of
+// those is an unknown rather than a statement, and the daemon adds no reason for an unknown
+// (internal/daemon's groupDrift). A pod that is not there is PodDrift's to report as
+// runtime.ErrPodGone, which is what ends the round open over it; read here it would say that
+// same pod twice, in two voices.
+//
+// It compares nothing. The repository an issue works now is the daemon's record, and the daemon
+// is what reads this against it: the pod's shape record (podShapeRecord) is computed once per
+// pod kind at this runtime's construction and holds nothing of any one issue, so the repository
+// cannot live there.
+func (r *Runtime) PodRepository(_ context.Context, k runtime.Known) (string, error) {
+	if err := k.Validate(); err != nil {
+		return "", fmt.Errorf("sandbox runtime: pod repository: %w", err)
+	}
+	if k.Locator == nil {
+		return "", nil
+	}
+	if err := r.checkLocator(*k.Locator); err != nil {
+		return "", err
+	}
+	pod := r.storedPod(k.Locator.Sandbox.Name)
+	if pod == nil || string(pod.UID) != k.Locator.Sandbox.PodUID {
+		return "", nil
+	}
+	return fetchRepositoryName(pod), nil
 }
 
 // ReplacePod satisfies runtime.Runtime: it ends the pod k's process runs in, once its update round
@@ -618,6 +663,108 @@ func (r *Runtime) ReplaceIssuePod(ctx context.Context, issue, podUID string, due
 	return r.replaceRoundPod(ctx, name, podUID, due, "issue", issue)
 }
 
+// ReadAct satisfies runtime.ActReader: whether a recorded act on issue's pod was made, read from
+// the API server under the pod's launch turn (GPT-6.1 Sol's point 2 on #5285 at fa9deb04,
+// the Legion reviewer's point A). The turn is taken without waiting (tryLockPod): a launch, a
+// replacement or a release that holds it may be making the act now, so ReadAct answers
+// runtime.ErrTurnBusy and reads nothing. Under the turn no act of this daemon on the pod runs, and
+// the Sandbox and its pod are read from the API server, never from the stores: a store whose feed
+// fails holds what it last heard, a Sandbox Running over a pod whose suspension landed among it.
+// decide runs under the turn. A Sandbox name no issue key builds, and a read that fails, are
+// errors, and decide is not called.
+//
+// An act that takes the pod (runtime.TakesPod, the pod's uid its target) is made where the pod is
+// taken (podTaken): the issue has no Sandbox, its Sandbox is Suspended — the suspension landed,
+// whether or not the pod is still there to see — or the Sandbox's own pod is another or none; it is
+// not made where the Sandbox runs the target as its own pod. ReplacePod writes its suspension before it waits for the
+// pod to go (replaceRoundPod), so a call whose wait ran out has taken the pod all the same.
+//
+// An act that takes the kept volume (runtime.TakesVolume, the uid of the Sandbox that owns it its
+// target) is made only where no Sandbox of that uid is left: the delete is foreground, so the
+// Sandbox's absence is the API server's confirmation that the volume it owned is gone
+// (deleteSandbox; GPT-6.1 Sol's point 4 on #5285 at fa9deb04). A Suspended Sandbox of that uid, or
+// one that runs no pod of its own, says only that the pod was taken, and the act reads uncertain.
+// A Sandbox of that uid Running with a live pod of its own, which is not being deleted, uses the
+// volume again: the act was not made.
+func (r *Runtime) ReadAct(ctx context.Context, issue string, act runtime.RecordedAct, decide func(context.Context, runtime.ActState) error) error {
+	name, err := issueSandboxName(r.project, issue)
+	if err != nil {
+		return fmt.Errorf("sandbox runtime: read an act on the pod of %s: %w", issue, err)
+	}
+	release, free := r.tryLockPod(name)
+	if !free {
+		return runtime.ErrTurnBusy
+	}
+	defer release()
+	state, err := r.actState(ctx, name, act)
+	if err != nil {
+		return fmt.Errorf("sandbox runtime: read an act on the pod of %s: %w", issue, err)
+	}
+	return decide(ctx, state)
+}
+
+// actState is what the API server holds now of act on the Sandbox named name (ReadAct).
+func (r *Runtime) actState(ctx context.Context, name string, act runtime.RecordedAct) (runtime.ActState, error) {
+	s, err := r.readSandbox(ctx, name)
+	if err != nil {
+		return runtime.ActUncertain, fmt.Errorf("read sandbox %s: %w", name, err)
+	}
+	if s == nil {
+		return runtime.ActMade, nil
+	}
+	switch act.Takes {
+	case runtime.TakesPod:
+		var pod *corev1.Pod
+		if s.mode() != modeSuspended {
+			if pod, err = r.apiPod(ctx, name); err != nil {
+				return runtime.ActUncertain, err
+			}
+		}
+		if podTaken(s, pod, act.Target) {
+			return runtime.ActMade, nil
+		}
+		return runtime.ActNotMade, nil
+	case runtime.TakesVolume:
+		if string(s.UID) != act.Target {
+			return runtime.ActMade, nil
+		}
+		if s.mode() == modeSuspended || s.DeletionTimestamp != nil {
+			return runtime.ActUncertain, nil
+		}
+		pod, err := r.apiPod(ctx, name)
+		if err != nil {
+			return runtime.ActUncertain, err
+		}
+		if ownedBy(pod, s.UID) && pod.DeletionTimestamp == nil {
+			return runtime.ActNotMade, nil
+		}
+		return runtime.ActUncertain, nil
+	}
+	return runtime.ActUncertain, fmt.Errorf("no act takes %q", act.Takes)
+}
+
+// podTaken is whether the pod of uid is taken from the issue's Sandbox s, read from the stores or
+// from the API server: there is no Sandbox, the Sandbox is Suspended — a suspension that landed
+// takes the pod, whether or not the pod is still there to see — or the pod the Sandbox owns is
+// another or none (pod, a same-named pod the Sandbox does not own being none). It is the one test of
+// a taken pod: a round's replacement makes nothing of a pod that is taken (replaceRoundPod), and a
+// recorded act that takes the pod is made once the pod is taken (actState).
+func podTaken(s *sandbox, pod *corev1.Pod, uid string) bool {
+	return s == nil || s.mode() == modeSuspended || !ownedBy(pod, s.UID) || string(pod.UID) != uid
+}
+
+// apiPod is the pod named name as the API server holds it now, nil where it holds none.
+func (r *Runtime) apiPod(ctx context.Context, name string) (*corev1.Pod, error) {
+	pod, err := r.kube.CoreV1().Pods(r.namespace).Get(ctx, name, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read pod %s: %w", name, err)
+	}
+	return pod, nil
+}
+
 // replaceRoundPod is the act ReplacePod and ReplaceIssuePod share: under the launch turn of the
 // Sandbox named name, it ends that Sandbox's pod podUID as a finished update round's own
 // replacement and waits until the cluster no longer has it. It answers nil having written nothing
@@ -635,13 +782,10 @@ func (r *Runtime) replaceRoundPod(ctx context.Context, name, podUID string, due 
 	if err != nil {
 		return fmt.Errorf("replace %s's pod: %w", of, err)
 	}
-	if s == nil || s.mode() == modeSuspended {
-		return nil
-	}
 	// The pod the Sandbox owns, as every other reader of the two together takes it (viewOf): a
 	// same-named pod it does not own is some earlier Sandbox's, and no pod of this round.
 	v := r.viewOf(name, s)
-	if v.pod == nil || string(v.pod.UID) != podUID {
+	if podTaken(s, v.pod, podUID) {
 		return nil
 	}
 	if err := due(ctx); err != nil {

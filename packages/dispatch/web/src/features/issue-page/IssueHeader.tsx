@@ -11,6 +11,7 @@ import {
   pageMutedText,
   pagePaperBg,
 } from "../../theme/classes";
+import { IssueStatusNotes } from "../issue/parent-status/IssueStatusNotes";
 import type { IssuePriorityWrite } from "../issue/useIssuePriority";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { stoppedNote } from "../writes/useKeyedWrite";
@@ -20,7 +21,7 @@ import type { IssueAction } from "./IssueActionsMenu";
 import type { IssueField } from "./IssueFieldForms";
 import { IssueIdentityRow } from "./IssueIdentityRow";
 import { IssuePropertiesRow } from "./IssuePropertiesRow";
-import { IssueTitleRow } from "./IssueTitleRow";
+import { EDIT_TITLE_BUTTON, IssueTitleRow } from "./IssueTitleRow";
 import { useIdentityBlock } from "./identity-block";
 import { pageChrome } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS, STATE_LINES } from "./page-words";
@@ -36,15 +37,16 @@ import { useIssuePalette } from "./useIssuePalette";
  * the dialog shuts once its change request is read, so the reader stays on the document they
  * just reviewed rather than being sent to the top of the header. "Issue actions" comes next: the
  * header draws it in every state and no write disables it, and it opens the actions a reader
- * goes on with. The title's heading comes last, as the field the issue's refusal line stands for,
- * which is the place the decision names; it stands in the same block as "Issue actions", so it
- * is reached only should that control ever be missing.
+ * goes on with. The title's Edit title button comes last, as the control of the field the
+ * issue's refusal line stands for, which is the place the decision names: the heading itself
+ * takes no focus, as it is no control (`IssueTitleRow.tsx`). It stands in the same block as
+ * "Issue actions", so it is reached only should that control ever be missing.
  */
 const HEADER_FOCUS_FALLBACKS: readonly FocusFallback[] = [
   chipOfLostAction,
   ({ root }) =>
     root.querySelector<HTMLElement>(`button[aria-label="${CONTROL_LABELS.issue_actions}"]`),
-  ({ root }) => root.querySelector<HTMLElement>("h1"),
+  ({ root }) => root.querySelector<HTMLElement>(EDIT_TITLE_BUTTON),
 ];
 
 /**
@@ -101,13 +103,13 @@ export function IssueHeader({
 }): ReactNode {
   const { drafts, pendingStatus, updateIssue } = writes;
   const block = useRef<HTMLDivElement | null>(null);
-  const { condensed } = useIdentityBlock(block);
+  const { condensed, scrolled } = useIdentityBlock(block);
   const header = useRef<HTMLElement | null>(null);
   useFocusKeeper(header, HEADER_FOCUS_FALLBACKS);
   useIssuePalette({
-    drafts,
     isClosed,
     priorityWrite,
+    requestStatus: writes.requestStatus,
     saving: updateIssue.isPending,
   });
 
@@ -126,7 +128,7 @@ export function IssueHeader({
       ? {
           disabled: updateIssue.isPending,
           id: "reopen",
-          run: () => drafts.requestStatusSubmit("backlog"),
+          run: () => writes.requestStatus("backlog"),
           text:
             pendingStatus === "backlog"
               ? ANSWER_LINES.saving_reopen
@@ -135,7 +137,7 @@ export function IssueHeader({
       : {
           disabled: updateIssue.isPending,
           id: "close",
-          run: () => drafts.requestStatusSubmit("done"),
+          run: () => writes.requestStatus("done"),
           text: pendingStatus === "done" ? ANSWER_LINES.saving_close : CONTROL_LABELS.close_issue,
         },
     {
@@ -163,10 +165,16 @@ export function IssueHeader({
     >
       {/* The band stays from 761 px up and scrolls away at 760 px and below: `min-[761px]`
           and no `max-[760px]`, which Tailwind builds as `width < 760px` and so leaves 760 px
-          itself sticky. */}
+          itself sticky. Where it stays it draws its lower line, 1 px in the page's line colour,
+          from the first pixel the page scrolls, and its soft shadow under it past 40 px; at the
+          page's top, and where it scrolls away, neither (`useIdentityBlock`). */}
       <div
         className={`z-20 flex min-w-0 flex-col px-3.5 pt-2 pb-0.5 min-[761px]:sticky min-[761px]:top-0 min-[761px]:px-7 min-[761px]:pt-[7px] min-[761px]:pb-px ${pagePaperBg} ${pageInkText} ${
-          condensed ? "shadow-[0_1px_0_var(--color-page-line),0_6px_14px_rgba(28,25,23,0.06)]" : ""
+          condensed
+            ? "shadow-[0_1px_0_var(--color-page-line),0_6px_14px_rgba(28,25,23,0.06)]"
+            : scrolled
+              ? "shadow-[0_1px_0_var(--color-page-line)]"
+              : ""
         }`}
         data-identity-block=""
         ref={block}
@@ -240,6 +248,11 @@ export function IssueHeader({
           }
           onRetry={drafts.retry}
           pending={updateIssue.isPending}
+        />
+        <IssueStatusNotes
+          issueKey={issue.key}
+          noteClassName={`text-sm ${pageFailedText}`}
+          statusMove={writes.statusMove}
         />
       </div>
     </header>

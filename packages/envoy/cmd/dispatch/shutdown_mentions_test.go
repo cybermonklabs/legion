@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // deliverySweepInterval is how often the maintenance loop runs the delivery sweep
@@ -34,6 +35,7 @@ const sweepMargin = deliverySweepInterval + 15*time.Second
 // Dispatch waits for the send in flight to settle before it closes its pool, so the outcome the
 // listener answered is recorded rather than lost with the process.
 func TestSIGTERMSettlesTheMentionSendInFlightAndLeavesTheQueuedOnePending(t *testing.T) {
+	t.Parallel()
 	var sends atomic.Int32
 	arrived := make(chan struct{}, 2)
 	answer := make(chan struct{})
@@ -64,11 +66,7 @@ func TestSIGTERMSettlesTheMentionSendInFlightAndLeavesTheQueuedOnePending(t *tes
 	process.waitHealthy(t)
 	key, _ := process.createIssue(t)
 	inFlight := process.mention(t, key, "In flight at SIGTERM.", "session:s1")
-	select {
-	case <-arrived:
-	case <-time.After(10 * time.Second):
-		t.Fatalf("the mention's send never reached the listener:\n%s", process.Output.String())
-	}
+	testwait.Receive(t, "the mention's send to reach the listener", arrived)
 	queued := process.mention(t, key, "Queued behind it.", "session:s1")
 
 	process.Terminate(t)
@@ -290,8 +288,8 @@ func waitForSent(
 // process's registry row is still live when the next starts, and a key the next minted in its own
 // data dir would hold its start up to a live window, until that row lapsed (processes.Register).
 //
-// The claim is the real minute. The test marks itself parallel once the second process runs, so
-// that minute passes beside the tests that run after it rather than after them; the bound is read
+// The claim is the real minute. The test pauses at t.Parallel once the next process runs
+// (dispatchSlots.parallelHoldingItsProcesses), so the minute passes while the serial tests run; the bound is read
 // off when the listener took the last resend, which a pause does not move.
 func TestSIGKILLWithMentionSendsInFlightHandsEachRecipientTheCommentOnceTheClaimLapses(t *testing.T) {
 	listener := newHandoverListener(t)
@@ -312,7 +310,7 @@ func TestSIGKILLWithMentionSendsInFlightHandsEachRecipientTheCommentOnceTheClaim
 	listener.letAnswer()
 	next := startDispatchProcessWith(t, database.Pool.Config().ConnString(), options)
 	next.waitHealthy(t)
-	t.Parallel()
+	dispatchSlots.parallelHoldingItsProcesses(t)
 
 	waitForSent(t, database, next, []string{inFlight, queued}, 4,
 		killedAt.Add(model.DeliveryClaimLapse+deliverySweepInterval+sweepMargin))
@@ -347,10 +345,12 @@ func TestSIGKILLWithMentionSendsInFlightHandsEachRecipientTheCommentOnceTheClaim
 // take one DISPATCH_SIGNING_KEY, as every process of a deployment does: a live server process
 // refuses a successor whose signing keys it does not hold (processes.Register).
 //
-// The test marks itself parallel once the old process has exited, so the sweep interval passes
-// beside the tests that run after it rather than after them; the bound is read off when the
-// listener took the last send, which a pause does not move.
+// The old process and its successor run at once, so the test reserves both slots before its first
+// start. It pauses at t.Parallel once the old process has exited (dispatchSlots.parallelHoldingItsProcesses), so
+// the claim lease and the sweep interval pass while the serial tests run; the bound is read off
+// when the listener took the last send, which a pause does not move.
 func TestARollingUpdatesSuccessorHandsEachMentionTheOldProcessLeftOnce(t *testing.T) {
+	dispatchSlots.reserve(t, 2)
 	listener := newHandoverListener(t)
 	database := storetest.Open(t)
 	options := dispatchOptions{SigningKey: "rolling-update-mentions-key", Env: map[string]string{"ENVOY_URL": listener.url}}
@@ -375,9 +375,12 @@ func TestARollingUpdatesSuccessorHandsEachMentionTheOldProcessLeftOnce(t *testin
 		id, err := old.postMention(key, "Accepted during the HTTP drain.", "session:s2")
 		answered <- posted{id, err}
 	}()
-	if waiting := storetest.WaitForLockWaiters(t, holder, 1, 10*time.Second); waiting < 1 {
-		t.Fatalf("the comment never queued behind the issue lock:\n%s", old.Output.String())
-	}
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("the old process's output:\n%s", old.Output.String())
+		}
+	})
+	storetest.WaitForLockWaiters(t, holder, 1)
 
 	old.Terminate(t)
 	old.WaitForOutput(t, `msg="dispatch: shutting down"`)
@@ -398,7 +401,7 @@ func TestARollingUpdatesSuccessorHandsEachMentionTheOldProcessLeftOnce(t *testin
 	listener.letAnswer()
 	old.WaitExit(t, "SIGTERM")
 	exited := time.Now()
-	t.Parallel()
+	dispatchSlots.parallelHoldingItsProcesses(t)
 
 	waitForSent(t, database, successor, []string{inFlight, queued, drained}, 3,
 		exited.Add(model.DeliveryClaimLapse+deliverySweepInterval+sweepMargin))

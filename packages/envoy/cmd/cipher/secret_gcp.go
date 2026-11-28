@@ -41,6 +41,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"cloud.google.com/go/auth/credentials"
+	"cloud.google.com/go/auth/oauth2adapt"
 	secretmanager "cloud.google.com/go/secretmanager/apiv1"
 	"cloud.google.com/go/secretmanager/apiv1/secretmanagerpb"
 	"golang.org/x/oauth2"
@@ -54,7 +56,7 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/sjawhar/envoy/internal/cipher/policy"
-	"github.com/sjawhar/envoy/internal/cipher/secrets"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/googleidentity"
 	"github.com/sjawhar/envoy/internal/redact"
@@ -63,21 +65,21 @@ import (
 // checkSettingsKMSKeyName refuses, before any GCP call, settings whose secrets_prefix is not a
 // Secret Manager prefix, whose gcp_project does not match the project number secrets_prefix
 // itself names (the broker derives gcp_project from secrets_prefix the same way,
-// internal/cipher/api handlers_secrets.go, secrets.GCPProject), or whose kms_key_name is not a
-// global-location CMEK key name (secrets.ValidGCPKeyName: automatic replication, the only
+// internal/cipher/api handlers_secrets.go, gcp.Project), or whose kms_key_name is not a
+// global-location CMEK key name (gcp.ValidKeyName: automatic replication, the only
 // replication the store serves, takes a global key). This is the GCP counterpart of
 // checkSettingsKeyARN: it ties the project a write lands in to the resource-name prefix the
 // broker itself derived it from, not to a separately-sent field a spoofed or plain-http broker
 // could set on its own to steer a write. Each field a refusal names, and each validator's words,
 // which quote the field, print as the broker's address lets its answer print (Settings.words).
 func checkSettingsKMSKeyName(settings Settings) error {
-	if err := secrets.ValidGCPPrefix(settings.SecretsPrefix); err != nil {
+	if err := gcp.ValidPrefix(settings.SecretsPrefix); err != nil {
 		return fmt.Errorf("the broker's settings name an invalid secrets_prefix: %s", settings.words(err.Error()))
 	}
-	if project := secrets.GCPProject(settings.SecretsPrefix); settings.GCPProject != project {
+	if project := gcp.Project(settings.SecretsPrefix); settings.GCPProject != project {
 		return fmt.Errorf("the broker's settings name project %s, but its secrets prefix %s is in project %s: the broker's settings are inconsistent", settings.words(settings.GCPProject), settings.words(settings.SecretsPrefix), settings.words(project))
 	}
-	if err := secrets.ValidGCPKeyName(settings.KMSKeyName); err != nil {
+	if err := gcp.ValidKeyName(settings.KMSKeyName); err != nil {
 		return fmt.Errorf("the broker's settings name an invalid KMS key name: %s", settings.words(err.Error()))
 	}
 	return nil
@@ -85,19 +87,29 @@ func checkSettingsKMSKeyName(settings Settings) error {
 
 // gcpCredentialsFile loads the credentials file at path, of whatever type it names, scoped for
 // Secret Manager: the file GOOGLE_APPLICATION_CREDENTIALS names and the well-known credentials
-// file. A file it cannot read is the os error, and one it cannot load errUnloadableCredentials,
-// never x/oauth2's or encoding/json's error, which quote the file's fields (credentialsFileRefusal).
-// Tests replace it.
+// file. The file is checked first, in the machine source's words, before any reader reads it
+// (cipherclient.CredentialsFileFailure): one that repeats a key, or an X.509 certificate's whose
+// files cannot be used, is refused before Google's library reads a configuration that would make
+// it start an enterprise certificate proxy's signer. An external_account file is loaded by
+// externalAccountCredentials. A file it cannot read is the os error, one the check refuses a
+// fileRefusal, and one it cannot load errUnloadableCredentials, never a library's or
+// encoding/json's error, which quote the file's fields (credentialsFileRefusal). Tests replace it.
 var gcpCredentialsFile = func(ctx context.Context, path string) (*google.Credentials, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
+	}
+	if reason := cipherclient.CredentialsFileFailure(data); reason != "" {
+		return nil, fileRefusal(reason)
 	}
 	var file struct {
 		Type string `json:"type"`
 	}
 	if json.Unmarshal(data, &file) != nil {
 		return nil, errUnloadableCredentials
+	}
+	if file.Type == string(google.ExternalAccount) {
+		return externalAccountCredentials(data)
 	}
 	creds, err := google.CredentialsFromJSONWithType(ctx, data, google.CredentialsType(file.Type), secretmanager.DefaultAuthScopes()...)
 	if err != nil {
@@ -106,18 +118,47 @@ var gcpCredentialsFile = func(ctx context.Context, path string) (*google.Credent
 	return creds, nil
 }
 
+// externalAccountCredentials loads an external_account credentials file (workload identity
+// federation) that gcpCredentialsFile checked, with cloud.google.com/go/auth, which reads every
+// credential_source, an X.509 certificate's among them (golang.org/x/oauth2 reads none), as the
+// x/oauth2 credentials the Secret Manager client and gcpUserinfo take. The file's own exchange and
+// its impersonation URL mint the account's access token. The library logs nothing, whatever
+// GOOGLE_SDK_GO_LOGGING_LEVEL says: its log of the exchange and the impersonation holds both
+// tokens.
+func externalAccountCredentials(data []byte) (*google.Credentials, error) {
+	creds, err := credentials.NewCredentialsFromJSON(credentials.ExternalAccount, data, &credentials.DetectOptions{
+		Scopes: secretmanager.DefaultAuthScopes(),
+		Logger: slog.New(slog.DiscardHandler),
+	})
+	if err != nil {
+		return nil, errUnloadableCredentials
+	}
+	return oauth2adapt.Oauth2CredentialsFromAuthCredentials(creds), nil
+}
+
+// fileRefusal is why a credentials file must not be loaded, in words that print no path and no part
+// of it (cipherclient.CredentialsFileFailure).
+type fileRefusal string
+
+func (r fileRefusal) Error() string { return string(r) }
+
 // errUnloadableCredentials is a credentials file gcpCredentialsFile read but could not load: not
 // JSON, or no credential Google's libraries make a token source of.
 var errUnloadableCredentials = errors.New("holds no Google Cloud credential this command can load")
 
 // credentialsFileRefusal is the refusal of the credentials file file names (a phrase, such as
 // "the credentials file GOOGLE_APPLICATION_CREDENTIALS names") whose load failed with err
-// (gcpCredentialsFile): fixed text for a file it could not load, else the system's reason alone
-// (redact.File), which drops the path. The file holds a credential, and a variable meant for its
-// path is where a person who pasted the credential itself puts it.
+// (gcpCredentialsFile): fixed text for a file it could not load, the check's reason for one it
+// refused, else the system's reason alone (redact.File), which drops the path. The file holds a
+// credential, and a variable meant for its path is where a person who pasted the credential itself
+// puts it.
 func credentialsFileRefusal(file string, err error) error {
-	if errors.Is(err, errUnloadableCredentials) {
+	var refusal fileRefusal
+	switch {
+	case errors.Is(err, errUnloadableCredentials):
 		return fmt.Errorf("%s %w", file, errUnloadableCredentials)
+	case errors.As(err, &refusal):
+		return fmt.Errorf("%s: %w", file, refusal)
 	}
 	return fmt.Errorf("read %s: %w", file, redact.File(err))
 }
@@ -192,7 +233,7 @@ var gcpUserinfo = func(ctx context.Context, creds *google.Credentials) (string, 
 // option.WithLogger discards the SDK's own debug log (GOOGLE_SDK_GO_LOGGING_LEVEL): at debug
 // level the SDK logs every request as protojson, which for AddSecretVersion includes the secret's
 // value, base64-encoded, in Payload.Data (the broker's own GCP store takes the same precaution,
-// internal/cipher/secrets/gcp.go).
+// internal/cipher/secretstore/gcp/store.go's NewClient).
 var gcpClientDial = func(ctx context.Context, creds *google.Credentials, interceptor grpc.UnaryClientInterceptor) (*secretmanager.Client, error) {
 	return secretmanager.NewClient(ctx, option.WithCredentials(creds), option.WithLogger(slog.New(slog.DiscardHandler)),
 		option.WithGRPCDialOption(grpc.WithChainUnaryInterceptor(interceptor)))
@@ -871,6 +912,12 @@ func (b *gcpBackend) displayName(id string) string { return displayName(b.settin
 // make.
 func (b *gcpBackend) requireAccount(context.Context) error { return nil }
 
+// checkTagValues refuses nothing: Secret Manager holds tags as annotations, whose values take any
+// character and no per-value limit, only one of under 16 KiB for every key and value of the secret
+// together (https://cloud.google.com/secret-manager/docs/reference/rest/v1/projects.secrets, field
+// annotations), which the API holds an update to itself.
+func (b *gcpBackend) checkTagValues(map[string]string) error { return nil }
+
 // personEmail answers, for --owner me, the lowercased email of the person this sign-in is, as
 // Google's userinfo endpoint (gcpUserinfo) names the account behind its token. It is the one
 // userinfo call any form makes. It refuses a token userinfo does not answer, which is any token
@@ -1057,7 +1104,7 @@ func (b *gcpBackend) currentTags(ctx context.Context, slug string) (heldTags, er
 
 // readValue reads the secret's value with AccessSecretVersion on versions/latest, the version the
 // broker serves, and refuses one that is empty or not valid UTF-8, as the broker's own read does
-// (secrets.GCP.Read). Its error never holds the value's bytes.
+// (gcp.Store.Read). Its error never holds the value's bytes.
 func (b *gcpBackend) readValue(ctx context.Context, slug string) (string, error) {
 	latest := b.id(slug) + "/versions/latest"
 	out, err := b.client.AccessSecretVersion(ctx, &secretmanagerpb.AccessSecretVersionRequest{Name: latest})

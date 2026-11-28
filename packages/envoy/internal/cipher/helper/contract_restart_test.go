@@ -6,6 +6,7 @@ package helper
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -16,6 +17,8 @@ import (
 
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // failingTokenTransport fails every request to the broker's token endpoint as an unreachable
@@ -61,6 +64,7 @@ func (l *losingTokenTransport) RoundTrip(r *http.Request) (*http.Response, error
 // interval, redeems the refresh token it still holds inside the broker's rotation grace, so the
 // login is kept, rotated, in memory and on disk.
 func TestContractALostRefreshAnswerIsRetriedInsideTheGrace(t *testing.T) {
+	t.Parallel()
 	first := newContractRig(t)
 	credentialID := first.login(t)
 	kept, err := LoadMachineFile(first.machineFile)
@@ -69,25 +73,22 @@ func TestContractALostRefreshAnswerIsRetriedInsideTheGrace(t *testing.T) {
 	}
 	first.cancel()
 	lossy := &losingTokenTransport{}
+	// The retry after a lost answer is the refresh loop's own wait, armed on this broker's
+	// clock at the production retry, and fired here rather than shortened.
+	fake := clocktest.New(time.Now())
 	b := &Broker{URL: cipheraddr.New(first.broker.URL), OperatorFile: first.broker.OperatorFile, MachineFile: first.machineFile,
-		HTTP: &http.Client{Transport: lossy}, refreshRetry: 200 * time.Millisecond}
+		HTTP: &http.Client{Transport: lossy}, Clock: fake}
 	t.Cleanup(b.Close)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	if err := b.Start(ctx); err != nil {
 		t.Fatal(err)
 	}
-	deadline := time.Now().Add(10 * time.Second)
-	for {
+	fireArmedAt(t, fake, fake.Now().Add(b.refreshRetryOrDefault()), "the refresh loop's retry after the lost answer")
+	testwait.Until(t, "the retried refresh never kept a rotated login", func() (string, bool) {
 		now, err := LoadMachineFile(first.machineFile)
-		if err == nil && now.RefreshToken != kept.RefreshToken {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the retried refresh never kept a rotated login: %+v %v; status %+v", now, err, b.LoginStatus())
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
+		return fmt.Sprintf("%+v %v; status %+v", now, err, b.LoginStatus()), err == nil && now.RefreshToken != kept.RefreshToken
+	})
 	lossy.mu.Lock()
 	lost := lossy.lost
 	lossy.mu.Unlock()
@@ -104,6 +105,7 @@ func TestContractALostRefreshAnswerIsRetriedInsideTheGrace(t *testing.T) {
 // session with no new approval. Its start refreshes the login against the real broker, which
 // rotates the refresh token the file keeps.
 func TestContractALoginSurvivesARestart(t *testing.T) {
+	t.Parallel()
 	first := newContractRig(t)
 	credentialID := first.login(t)
 	info, err := os.Stat(first.machineFile)
@@ -127,17 +129,10 @@ func TestContractALoginSurvivesARestart(t *testing.T) {
 		t.Fatalf("register on the restarted helper: %+v; want the session enrolled", reg)
 	}
 	waitForIssued(t, second.srv.Broker)
-	deadline := time.Now().Add(10 * time.Second)
-	for {
+	testwait.Until(t, "the start's refresh never rotated the kept refresh token", func() (string, bool) {
 		now, err := LoadMachineFile(first.machineFile)
-		if err == nil && now.RefreshToken != kept.RefreshToken && now.CredentialID == credentialID {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the start's refresh never rotated the kept refresh token: %+v %v; log:\n%s", now, err, second.logBuf.String())
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
+		return fmt.Sprintf("%+v %v; log:\n%s", now, err, second.logBuf.String()), err == nil && now.RefreshToken != kept.RefreshToken && now.CredentialID == credentialID
+	})
 }
 
 // TestContractARevokedMachinesNextRefreshDropsItsLogin: the person who approved the login revokes
@@ -145,6 +140,7 @@ func TestContractALoginSurvivesARestart(t *testing.T) {
 // helper drops the credential with the refresh-refused reason, deletes its machine file, and
 // login-status reads expired, refused for that reason.
 func TestContractARevokedMachinesNextRefreshDropsItsLogin(t *testing.T) {
+	t.Parallel()
 	first := newContractRig(t)
 	credentialID := first.login(t)
 	status, body := first.broker.UI(t, http.MethodPost, "/v1/launcher-credentials/"+credentialID+"/revoke-by-approver",
@@ -154,13 +150,9 @@ func TestContractARevokedMachinesNextRefreshDropsItsLogin(t *testing.T) {
 	}
 
 	second := startContractHelper(t, first.broker, first.machineFile, http.DefaultClient)
-	deadline := time.Now().Add(10 * time.Second)
-	for second.srv.Broker.HasCredential() {
-		if time.Now().After(deadline) {
-			t.Fatalf("the revoked login was never dropped; log:\n%s", second.logBuf.String())
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
+	testwait.Until(t, "the revoked login was never dropped", func() (string, bool) {
+		return "log:\n" + second.logBuf.String(), !second.srv.Broker.HasCredential()
+	})
 	got := second.call(t, Request{Op: "login-status"})
 	if !got.OK || got.LoginState != "expired" || !got.LoginRefused || got.CredentialDropped != dropRefreshRefused || got.CredentialHeld {
 		t.Fatalf("login-status after the refused refresh: %+v; want expired, dropped for %q", got, dropRefreshRefused)
@@ -178,6 +170,7 @@ func TestContractARevokedMachinesNextRefreshDropsItsLogin(t *testing.T) {
 // cannot reach the token endpoint keeps the login it kept, reports it issued, and enrolls sessions
 // with it; the machine file is unchanged.
 func TestContractARefreshThatCannotReachTheBrokerKeepsTheLogin(t *testing.T) {
+	t.Parallel()
 	first := newContractRig(t)
 	first.login(t)
 	kept, err := LoadMachineFile(first.machineFile)
@@ -186,13 +179,7 @@ func TestContractARefreshThatCannotReachTheBrokerKeepsTheLogin(t *testing.T) {
 	}
 
 	second := startContractHelper(t, first.broker, first.machineFile, &http.Client{Transport: failingTokenTransport{}})
-	deadline := time.Now().Add(10 * time.Second)
-	for !strings.Contains(second.logBuf.String(), "the machine login's refresh did not reach the broker; retrying") {
-		if time.Now().After(deadline) {
-			t.Fatalf("no line says the refresh failed; log:\n%s", second.logBuf.String())
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
+	awaitLogLine(t, second.logBuf, "the machine login's refresh did not reach the broker; retrying", "no line says the refresh failed")
 	if status := second.call(t, Request{Op: "login-status"}); !status.OK || status.LoginState != "issued" || !status.CredentialHeld {
 		t.Fatalf("login-status after a refresh that failed: %+v; want issued and held", status)
 	}
@@ -207,33 +194,36 @@ func TestContractARefreshThatCannotReachTheBrokerKeepsTheLogin(t *testing.T) {
 
 // TestContractAnUnrefreshedLoginDropsAtItsExpiry: a helper whose refresh never reaches the broker
 // holds its login until the expiry it kept, then drops it for that reason, as the broker's own
-// lapse would refuse it.
+// lapse would refuse it. The restarted helper's timers run on the row's fake clock: the row reads
+// that the drop is armed for the kept expiry and fires it, rather than giving the helper a second
+// of wall-clock time to start before a real expiry.
 func TestContractAnUnrefreshedLoginDropsAtItsExpiry(t *testing.T) {
+	t.Parallel()
 	first := newContractRig(t)
 	first.login(t)
 	kept, err := LoadMachineFile(first.machineFile)
 	if err != nil {
 		t.Fatal(err)
 	}
-	kept.ExpiresAt = time.Now().Add(time.Second).UTC()
+	kept.ExpiresAt = time.Now().Add(time.Hour).Truncate(time.Second).UTC()
 	if err := kept.Save(first.machineFile); err != nil {
 		t.Fatal(err)
 	}
 
-	second := startContractHelper(t, first.broker, first.machineFile, &http.Client{Transport: failingTokenTransport{}})
+	// The expiry watch arms its drop on the broker's own clock, for the expiry the login
+	// kept: the row reads that it is armed for exactly that moment and fires it, so the drop
+	// cannot come before the expiry and nothing waits an hour.
+	fake := clocktest.New(time.Now())
+	second := startContractHelper(t, first.broker, first.machineFile, &http.Client{Transport: failingTokenTransport{}}, func(s *Server) { s.Broker.Clock = fake })
 	if !second.srv.Broker.HasCredential() {
 		t.Fatal("the restarted helper holds no login")
 	}
-	deadline := kept.ExpiresAt.Add(5 * time.Second)
-	for second.srv.Broker.HasCredential() {
-		if time.Now().After(deadline) {
-			t.Fatalf("the credential is still held 5 s past its expiry %s", kept.ExpiresAt)
-		}
-		time.Sleep(20 * time.Millisecond)
+	fake.AwaitArmedAt(t, "the expiry watch's drop at the kept expiry", kept.ExpiresAt)
+	if !second.srv.Broker.HasCredential() {
+		t.Fatal("the restarted helper dropped its login before its expiry timer fired")
 	}
-	if time.Now().Before(kept.ExpiresAt) {
-		t.Fatalf("the credential dropped before its expiry %s", kept.ExpiresAt)
-	}
+	fake.Set(kept.ExpiresAt)
+	waitFor(t, func() bool { return !second.srv.Broker.HasCredential() })
 	if got := second.call(t, Request{Op: "login-status"}); got.LoginState != "expired" || got.CredentialDropped != dropExpired {
 		t.Fatalf("login-status after the expiry: %+v; want expired, dropped for %q", got, dropExpired)
 	}
@@ -242,6 +232,7 @@ func TestContractAnUnrefreshedLoginDropsAtItsExpiry(t *testing.T) {
 // TestContractAReLoginReplacesTheKeptLogin: a machine login while one is held mints a new key and
 // a new login; the machine file names the old login until the new one is issued, then the new one.
 func TestContractAReLoginReplacesTheKeptLogin(t *testing.T) {
+	t.Parallel()
 	cr := newContractRig(t)
 	first := cr.login(t)
 	code, err := cr.srv.Broker.Login(context.Background(), cr.srv.Hostname)
@@ -252,16 +243,10 @@ func TestContractAReLoginReplacesTheKeptLogin(t *testing.T) {
 		t.Fatalf("machine file while the re-login is pending: %+v %v; want the first login %s", kept, err, first)
 	}
 	second := cr.broker.DecideMachineLogin(t, code, true)
-	deadline := time.Now().Add(20 * time.Second)
-	for {
-		if cred := cr.srv.Broker.cred.Load(); cred != nil && cred.id == second {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the re-login was never installed: %+v", cr.srv.Broker.LoginStatus())
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
+	testwait.Until(t, "the re-login was never installed", func() (loginState, bool) {
+		cred := cr.srv.Broker.cred.Load()
+		return cr.srv.Broker.LoginStatus(), cred != nil && cred.id == second
+	})
 	kept, err := LoadMachineFile(cr.machineFile)
 	if err != nil || kept.CredentialID != second || kept.Key.D.Cmp(cr.srv.Broker.cred.Load().key.D) != 0 {
 		t.Fatalf("machine file after the re-login: %+v %v; want the second login %s and its key", kept, err, second)
@@ -273,6 +258,7 @@ func TestContractAReLoginReplacesTheKeptLogin(t *testing.T) {
 // proof: no old copy of the machine file can refresh it, and the session it enrolled keeps its
 // enrollment and renews it; the new login keeps working.
 func TestContractAReLoginRetiresTheCredentialItReplaces(t *testing.T) {
+	t.Parallel()
 	cr := newContractRig(t, ciphertest.WithLease(3*time.Second))
 	first := cr.login(t)
 	reg := cr.call(t, Request{Op: "register", WaitSeconds: 10})
@@ -284,13 +270,7 @@ func TestContractAReLoginRetiresTheCredentialItReplaces(t *testing.T) {
 		t.Fatal(err)
 	}
 	second := cr.broker.DecideMachineLogin(t, code, true)
-	deadline := time.Now().Add(20 * time.Second)
-	for !strings.Contains(cr.logBuf.String(), "retired the machine login a new one replaced") {
-		if time.Now().After(deadline) {
-			t.Fatalf("the replaced credential %s was never retired; log:\n%s", first, cr.logBuf.String())
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
+	awaitLogLine(t, cr.logBuf, "retired the machine login a new one replaced", fmt.Sprintf("the replaced credential %s was never retired", first))
 	var revoked, expired bool
 	if err := cr.broker.Store.Pool.QueryRow(context.Background(), `select revoked_at is not null, expires_at <= now() from launcher_credentials where id = $1`, first).Scan(&revoked, &expired); err != nil || revoked || !expired {
 		t.Fatalf("replaced credential revoked %v, expired %v (%v); want retired: expired, not revoked", revoked, expired, err)
@@ -300,8 +280,7 @@ func TestContractAReLoginRetiresTheCredentialItReplaces(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The session renews its enrollment with its own proof after its login retired.
-	deadline = time.Now().Add(20 * time.Second)
-	for {
+	waitUpTo(t, func() bool {
 		var live bool
 		var now time.Time
 		if err := cr.broker.Store.Pool.QueryRow(context.Background(), `select revoked_at is null, lease_expires_at from enrollments where id = $1`, reg.EnrollmentID).Scan(&live, &now); err != nil {
@@ -310,14 +289,8 @@ func TestContractAReLoginRetiresTheCredentialItReplaces(t *testing.T) {
 		if !live {
 			t.Fatalf("the session's enrollment %s ended when its login was retired", reg.EnrollmentID)
 		}
-		if now.After(lease) {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the session's enrollment %s never renewed after its login retired", reg.EnrollmentID)
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
+		return now.After(lease)
+	}, fmt.Sprintf("the session's enrollment %s never renewed after its login retired", reg.EnrollmentID))
 	if s := cr.call(t, Request{Op: "sessions"}); len(s.Sessions) != 1 || s.Sessions[0].EnrollmentID != reg.EnrollmentID {
 		t.Fatalf("sessions after the retire = %+v; want the one session on enrollment %s", s.Sessions, reg.EnrollmentID)
 	}
@@ -334,6 +307,7 @@ func TestContractAReLoginRetiresTheCredentialItReplaces(t *testing.T) {
 // redeems the token the helper holds and keeps the login; a retry once the grace has ended is a
 // reuse, which the broker refuses, and the helper drops the login and its file.
 func TestContractALostRefreshAnswerIsRedeemableUntilTheGraceEnds(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		shift string
@@ -347,6 +321,7 @@ func TestContractALostRefreshAnswerIsRedeemableUntilTheGraceEnds(t *testing.T) {
 			first.login(t)
 			first.cancel()
 			lossy := &losingTokenTransport{}
+			// A retry an hour out, so the only refresh after Start's is the row's own call.
 			b := &Broker{URL: cipheraddr.New(first.broker.URL), OperatorFile: first.broker.OperatorFile, MachineFile: first.machineFile,
 				HTTP: &http.Client{Transport: lossy}, refreshRetry: time.Hour}
 			t.Cleanup(b.Close)
