@@ -966,7 +966,9 @@ test("each surface sends main's reads and no other", async ({ context }) => {
       // browser scrolls the page under the pointer to show the box. A reference link that comes to
       // rest under the pointer starts its hover card, and the card's prefetch reads the issue's
       // summary: the row's own script causes that read, not the surface. A person reaches the box
-      // with a wheel, a key or the pointer, so the row moves the pointer off the card first.
+      // with a wheel, a key or the pointer, so the row moves the pointer off the card first. In
+      // this wide window, (0, 0) is in the padding of the navigation column, which sticks to the
+      // top of the window (the `sticky top-0` column in `app.tsx`), so no scroll puts a link there.
       await page.mouse.move(0, 0);
       await card.getByRole("textbox", { name: "Your change" }).fill(CHANGE);
       await expectLoadSettled(traffic);
