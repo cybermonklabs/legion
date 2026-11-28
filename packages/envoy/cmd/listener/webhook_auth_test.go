@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -130,10 +131,11 @@ func ghostWisprHeaders(secret, delivery string, body []byte) map[string]string {
 // the decode and is refused there as invalid JSON, so a 401 says the signature check came first.
 func TestAnUnsignedWebhookBodyIsRefusedBeforeItIsParsed(t *testing.T) {
 	t.Parallel()
-	addr, publisher, _ := serveWebhookRoutes(t, webhook.DefaultBodyBudget)
+	slackClock := clocktest.New(time.Unix(1_700_000_000, 0))
+	addr, publisher, _ := serveWebhookRoutes(t, webhook.DefaultBodyBudget, webhook.WithSlackClock(slackClock))
 	notJSON := []byte("this is not JSON {")
 	zeros := strings.Repeat("0", 64)
-	now := time.Now()
+	now := slackClock.Now()
 	for _, tc := range []struct {
 		name    string
 		path    string
@@ -177,10 +179,11 @@ func TestAnUnsignedWebhookBodyIsRefusedBeforeItIsParsed(t *testing.T) {
 // not carry the challenge.
 func TestSlackURLVerificationIsAnsweredOnlyOnceItsSignatureChecks(t *testing.T) {
 	t.Parallel()
-	addr, _, _ := serveWebhookRoutes(t, webhook.DefaultBodyBudget)
+	slackClock := clocktest.New(time.Unix(1_700_000_000, 0))
+	addr, _, _ := serveWebhookRoutes(t, webhook.DefaultBodyBudget, webhook.WithSlackClock(slackClock))
 	const challenge = "challenge-3eZbrw1aBm2rZgRNFdxV2595E9CY3gmdALWMmHkvFXO7tYXAYM8P"
 	handshake := []byte(`{"token":"Jhj5dZrVaK7ZwHHjRyZWjbDl","challenge":"` + challenge + `","type":"url_verification"}`)
-	now := time.Now()
+	now := slackClock.Now()
 	for _, tc := range []struct {
 		name    string
 		headers map[string]string
@@ -189,6 +192,7 @@ func TestSlackURLVerificationIsAnsweredOnlyOnceItsSignatureChecks(t *testing.T) 
 		{name: "unsigned", want: http.StatusUnauthorized},
 		{name: "signed with another secret", headers: slackHeaders("another-secret", now, handshake), want: http.StatusUnauthorized},
 		{name: "signed ten minutes ago", headers: slackHeaders(webhookTestSecret, now.Add(-10*time.Minute), handshake), want: http.StatusUnauthorized},
+		{name: "signed 301 seconds ago", headers: slackHeaders(webhookTestSecret, now.Add(-301*time.Second), handshake), want: http.StatusUnauthorized},
 		{name: "control: signed", headers: slackHeaders(webhookTestSecret, now, handshake), want: http.StatusOK},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -237,8 +241,9 @@ func TestEveryWebhookRouteReadsAgainstTheListenersOneBodyBudget(t *testing.T) {
 	t.Parallel()
 	const budget = 16 << 10
 	const roomWait = 10 * time.Millisecond
+	slackClock := clocktest.New(time.Unix(1_700_000_000, 0))
 	addr, publisher, refusals := serveWebhookRoutes(t, budget,
-		webhook.WithSlackRoomWait(roomWait), webhook.WithGhostWisprRoomWait(roomWait))
+		webhook.WithSlackRoomWait(roomWait), webhook.WithGhostWisprRoomWait(roomWait), webhook.WithSlackClock(slackClock))
 	holder := holdGitHubBody(t, addr, 4*budget)
 
 	// The sender's bytes reach the budget a moment after they are written, so a signed Slack
@@ -246,13 +251,13 @@ func TestEveryWebhookRouteReadsAgainstTheListenersOneBodyBudget(t *testing.T) {
 	notice := []byte(`{"type":"app_rate_limited","team_id":"T01234567","minute_rate_limited":1518467820}`)
 	ctx := testwait.Context(t)
 	probe := testwait.Until(t, "a Slack probe to be refused while a GitHub delivery holds the shared body budget", func() (webhookAnswer, bool) {
-		answer := postWebhook(t, ctx, addr, "/webhook/slack", slackHeaders(webhookTestSecret, time.Now(), notice), notice)
+		answer := postWebhook(t, ctx, addr, "/webhook/slack", slackHeaders(webhookTestSecret, slackClock.Now(), notice), notice)
 		return answer, answer.status != http.StatusOK
 	})
 	wantWebhookBodyRefusal(t, "Slack probe", probe)
 
 	event := []byte(slackEvent("Ev-behind-a-full-budget", "hello"))
-	refused := postWebhook(t, ctx, addr, "/webhook/slack", slackHeaders(webhookTestSecret, time.Now(), event), event)
+	refused := postWebhook(t, ctx, addr, "/webhook/slack", slackHeaders(webhookTestSecret, slackClock.Now(), event), event)
 	wantWebhookBodyRefusal(t, "Slack event", refused)
 
 	summary := []byte(`{"event_type":"summary_ready","payload":{"session_id":"20261122060000","type":"summary_ready"}}`)
@@ -277,7 +282,7 @@ func TestEveryWebhookRouteReadsAgainstTheListenersOneBodyBudget(t *testing.T) {
 
 	_ = holder.Close()
 	testwait.Until(t, "Slack to answer 200 after the stalled GitHub delivery releases its room", func() (webhookAnswer, bool) {
-		served := postWebhook(t, ctx, addr, "/webhook/slack", slackHeaders(webhookTestSecret, time.Now(), event), event)
+		served := postWebhook(t, ctx, addr, "/webhook/slack", slackHeaders(webhookTestSecret, slackClock.Now(), event), event)
 		return served, served.status == http.StatusOK
 	})
 	publisher.mu.Lock()

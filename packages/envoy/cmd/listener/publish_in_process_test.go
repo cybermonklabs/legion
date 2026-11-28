@@ -681,7 +681,7 @@ func (rig *inProcessRig) stoppedAgentHandoff(t *testing.T) *legionHandoff {
 		t.Fatalf("record the stopped implementer: %v", err)
 	}
 	if _, err := agents.PutProject(ctx, "infra", legionagents.Project{
-		Answering: true, UpdatedAt: time.Now().UTC().Format("2006-01-02T15:04:05Z"),
+		Answering: true, UpdatedAt: "2026-10-26T05:00:00Z",
 	}); err != nil {
 		t.Fatalf("state that the project answers: %v", err)
 	}

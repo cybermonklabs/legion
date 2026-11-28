@@ -83,13 +83,11 @@ func githubDelivery(event, delivery, body string) *http.Request {
 	return req
 }
 
-func slackDelivery(body string) *http.Request {
-	timestamp := strconv.FormatInt(time.Now().Unix(), 10)
-	mac := hmac.New(sha256.New, []byte(webhookSecret))
-	mac.Write([]byte("v0:" + timestamp + ":" + body))
+func slackDelivery(now time.Time, body string) *http.Request {
+	timestamp := strconv.FormatInt(now.Unix(), 10)
 	req := httptest.NewRequest(http.MethodPost, "/webhook/slack", strings.NewReader(body))
 	req.Header.Set("X-Slack-Request-Timestamp", timestamp)
-	req.Header.Set("X-Slack-Signature", "v0="+hex.EncodeToString(mac.Sum(nil)))
+	req.Header.Set("X-Slack-Signature", "v0="+hmacHex(webhookSecret, "v0:", timestamp, ":", body))
 	return req
 }
 
@@ -228,6 +226,7 @@ func TestTheWebhookPublishesAnswerAFrozenBusInsideTheirCallersWait(t *testing.T)
 	// Do not advance the bus's fallback clock. The route's own budget or its request
 	// cancellation must end the wait.
 	ackClock := bus.WithPublishAcknowledgementClock(clocktest.New(time.Unix(0, 0)))
+	slackClock := clocktest.New(time.Unix(1_700_000_000, 0))
 	frozen := newFrozenWebhookBus(t, ackClock)
 	summary := `{"event_type":"summary_ready","payload":{"session_id":"20261026041629","type":"summary_ready"}}`
 	comment := func(id string) string {
@@ -249,10 +248,11 @@ func TestTheWebhookPublishesAnswerAFrozenBusInsideTheirCallersWait(t *testing.T)
 		{
 			name: "slack", delivery: "a Slack event", client: frozen.client,
 			handler: func(pub webhook.Publisher, opts ...webhook.HandlerOption) http.Handler {
-				return webhook.SlackHandler(webhookSecret, pub, webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil), opts...)
+				return webhook.SlackHandler(webhookSecret, pub, webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil),
+					append(opts, webhook.WithSlackClock(slackClock))...)
 			},
-			control:    slackDelivery(slackEvent("Ev_control", "hello world")),
-			frozen:     slackDelivery(slackEvent("Ev_frozen", "hello world")),
+			control:    slackDelivery(slackClock.Now(), slackEvent("Ev_control", "hello world")),
+			frozen:     slackDelivery(slackClock.Now(), slackEvent("Ev_frozen", "hello world")),
 			frozenOpts: []webhook.HandlerOption{webhook.WithSlackAnswerBudget(25 * time.Millisecond)},
 		},
 		{

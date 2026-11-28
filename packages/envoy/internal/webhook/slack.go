@@ -59,7 +59,7 @@ func SlackHandler(secret string, publisher Publisher, bodies *BodyBudget, opts .
 		if err != nil {
 			return
 		}
-		if !verify.Slack(secret, body, r.Header.Get("X-Slack-Request-Timestamp"), r.Header.Get("X-Slack-Signature")) {
+		if !verify.Slack(secret, body, r.Header.Get("X-Slack-Request-Timestamp"), r.Header.Get("X-Slack-Signature"), waits.slackClock.Now()) {
 			http.Error(w, "invalid signature", http.StatusUnauthorized)
 			return
 		}
