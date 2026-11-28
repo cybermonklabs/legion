@@ -77,9 +77,8 @@ When the merger reports:
 - a required approving review that no reviewer step gave: open a `dispatch ask` naming the base rule.
   Do not wait for a reviewer phase the task does not have;
 
-- a squash into a base other than the default branch:
-  tell the implementer of each open pull request of the tree built on that branch whose issue is yours and still in `implementing` to merge that base forward.
-  Past `implementing`, the daemon asks for that merge itself (*A conflicting head*, below).
+- a pull request whose base is not the default branch: it merges nothing until the base's change is on the default branch and the pull request targets it.
+  You start nothing for it.
 
 ## A conflicting head
 

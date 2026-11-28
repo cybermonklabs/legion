@@ -25,6 +25,8 @@ You write the issue workspace for one thing only: a merge of the base forward an
    ```
 
    `squash_merge_commit_message` of `COMMIT_MESSAGES` is GitHub's default, and it joins every commit message of the pull request into the squash commit: this tree's `Dispatch:` keys and its `Omp-Session:` and `Legion-Role:` trailers would land on the default branch, where they are no part of the change's history. Step 3 passes the message itself and never lets GitHub write it; step 4 cannot, which is why the setting is read here.
+
+   A pull request whose base is not the repository's default branch is no merge of yours, whatever the base's rules allow: merge nothing, enqueue nothing, do not complete and send nothing back. A merge into that base closes no issue, and its change reaches the default branch only with the base's own merge. Tell the architect with `envoy_publish` to its encoded role token, naming the pull request and its base, and end your turn with a line that starts `WAITING` and names the base. Merge only once the base's change is on the default branch and the pull request targets the default branch: on a repository that deletes a merged branch, the merge of the base points this pull request at the default branch by itself. Each task or message that wakes you starts you again at step 1.
 3. Merge at that head, writing the message yourself:
 
    ```bash
@@ -32,8 +34,6 @@ You write the issue workspace for one thing only: a merge of the base forward an
    ```
 
    GitHub refuses the merge when the head has moved, which is the point of naming it. `--subject` is the pull request's own title and number, the line GitHub's `PR_TITLE` setting would write, and `--body ''` is the empty body that keeps every commit message of the branch off the default branch; pass both on every merge, whatever the repository's setting says, since the setting can change under you.
-
-   A squash into a base that is not the default branch leaves each open pull request built on the merged branch a conflict of history alone, because the commits it builds on are not in the base after the squash. So into such a base, where `allow_merge_commit` is `true` and the rules step 2 read hold no `required_linear_history`, pass `--merge` in place of `--squash`, with the same head, subject and body. Otherwise squash, and once GitHub reports the merge, tell the architect with `envoy_publish` to its encoded role token which open pull requests of the tree build on the merged branch: those whose base is that branch, and those on the same base whose head holds the head you merged (`gh api repos/<o>/<r>/compare/<head>...<their head> --jq .status` answers `ahead` or `identical`). Each one whose issue stands past `implementing` and that GitHub then reports `CONFLICTING` stays in its phase: before `merging` the daemon asks its implementer to merge the base forward once the next step needs a head that merges, and in `merging` its merger merges the base forward when it merges. The implementer of one whose issue is still in `implementing` merges the base forward once GitHub reports its pull request `CONFLICTING`; the architect you told tells each such implementer whose issue it owns to expect it. Into the default branch, squash as above.
 4. A `merge_queue` rule among the base branch's rules is a base you enqueue the pull request on instead of merging it, with the head you read as `expectedHeadOid`, because `gh pr merge` on such a base turns auto-merge on while a required check is pending, which arms the pull request rather than queueing it.
 
    ```bash
