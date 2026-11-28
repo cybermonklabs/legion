@@ -361,6 +361,13 @@ func (d *operatorDaemon) wantNothingReached() {
 	}
 }
 
+// cmdTestClient is the client this package's tests send their own requests with. Its transport
+// is its own, not http.DefaultTransport: httptest.Server.Close closes the idle connections of
+// http.DefaultTransport (net/http/httptest's Server.Close), and this package runs its tests in
+// parallel beside many such servers, so a request a test sends on the shared transport can find
+// its connection closed under it (http: CloseIdleConnections called).
+var cmdTestClient = &http.Client{Transport: &http.Transport{}}
+
 // post sends body to one of the agent's claim routes, as the plugin would.
 func (d *operatorDaemon) post(path string, body any, into any) {
 	d.t.Helper()
@@ -368,7 +375,7 @@ func (d *operatorDaemon) post(path string, body any, into any) {
 	if err != nil {
 		d.t.Fatalf("encode %s: %v", path, err)
 	}
-	response, err := http.Post(d.url+path, "application/json", bytes.NewReader(encoded))
+	response, err := cmdTestClient.Post(d.url+path, "application/json", bytes.NewReader(encoded))
 	if err != nil {
 		d.t.Fatalf("POST %s: %v", path, err)
 	}

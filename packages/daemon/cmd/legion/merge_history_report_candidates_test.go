@@ -153,7 +153,7 @@ func (c census) read(label string) map[string]string {
 // GET, observe two passes, where the lower bound for two GETs is one, and the second replays no
 // first read.
 func TestMergeHistoryCensusResumesWithoutApplyingIt(t *testing.T) {
-	t.Parallel()
+	// Not parallel: it runs the census in this process, whose reads of its Dispatch and GitHub stand-ins go through http.DefaultTransport (dispatch.BearerTransport with no base, githubrest's process-wide client), and an httptest server a test beside it closes closes that transport's idle connections; its own two servers' Close would do the same to the tests beside it.
 	dsn, st := mergeHistoryDatabase(t, false)
 	const old, renamed = "acme/old-widgets", "acme/widgets"
 	execAll(t, st,
