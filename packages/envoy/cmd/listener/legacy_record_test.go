@@ -19,12 +19,17 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
 // rewriteAsEarlierBuild writes sessionID's record again as a listener of an earlier build writes
-// it: the same fields, a registration time of now, and no session_id.
+// it: the same fields, its registration time among them, and no session_id. The registration time
+// is the one the registry that wrote the record stamped on its own clock
+// (session.SessionRegistry.PutWithin), so the registry that reads the rewrite judges it on its own
+// clock, against no moment the test took.
 func rewriteAsEarlierBuild(t *testing.T, conn *natsgo.Conn, sessionID string) {
 	t.Helper()
 	js, err := conn.JetStream()
@@ -47,7 +52,6 @@ func rewriteAsEarlierBuild(t *testing.T, conn *natsgo.Conn, sessionID string) {
 		t.Fatalf("%s's record %s names no key before the rewrite: this build writes the key", sessionID, got.Value())
 	}
 	delete(fields, "session_id")
-	fields["updated_at"] = time.Now().UnixMilli()
 	legacy, err := json.Marshal(fields)
 	if err != nil {
 		t.Fatalf("encode %s's record: %v", sessionID, err)
@@ -60,17 +64,10 @@ func rewriteAsEarlierBuild(t *testing.T, conn *natsgo.Conn, sessionID string) {
 // awaitEarlierBuildRecord waits until registry reads sessionID's record as live and naming no key.
 func awaitEarlierBuildRecord(t *testing.T, registry *session.SessionRegistry, sessionID string) {
 	t.Helper()
-	deadline := time.Now().Add(listenerWaitBound(t))
-	for {
+	testwait.Until(t, fmt.Sprintf("the registry to read %s as the earlier build's record, live and naming no key", sessionID), func() (string, bool) {
 		entry, state := registry.Lookup(sessionID)
-		if state == session.Live && entry.SessionID == "" && entry.MachineID != "" {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the registry reads %s as %s (%+v), want the earlier build's record, live and naming no key", sessionID, state, entry)
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
+		return fmt.Sprintf("%s (%+v)", state, entry), state == session.Live && entry.SessionID == "" && entry.MachineID != ""
+	})
 }
 
 // A live session whose record an earlier build wrote keeps its consumer through a pass of the
@@ -85,7 +82,9 @@ func TestTheSweepKeepsTheConsumerOfALiveSessionAnEarlierBuildRegistered(t *testi
 			name = "its record deleted (control)"
 		}
 		t.Run(name, func(t *testing.T) {
-			now := &stateClock{}
+			// The registry's clock is the test's: the wall clock until the row moves it, which it
+			// never does, so every window below is an hour of that clock.
+			now := clocktest.Held()
 			rig := newSessionConsumerRig(t,
 				session.WithSessionTTL(time.Hour),
 				session.WithSessionClock(now.Now),

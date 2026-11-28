@@ -370,65 +370,17 @@ func setupSessionConsumers(t *testing.T, client *bus.Client) *sessionDelivery {
 	return delivery
 }
 
-type listenerAcknowledgementClock struct {
-	mu        sync.Mutex
-	elapsed   time.Duration
-	deadlines []listenerAcknowledgementDeadline
-}
-
-type listenerAcknowledgementDeadline struct {
-	at     time.Duration
-	cancel context.CancelFunc
-}
-
-func (clock *listenerAcknowledgementClock) WithTimeout(parent context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
-	ctx, cancel := context.WithCancel(parent)
-	clock.mu.Lock()
-	clock.deadlines = append(clock.deadlines, listenerAcknowledgementDeadline{
-		at:     clock.elapsed + timeout,
-		cancel: cancel,
-	})
-	clock.mu.Unlock()
-	return ctx, cancel
-}
-
-func (clock *listenerAcknowledgementClock) Advance(elapsed time.Duration) bool {
-	clock.mu.Lock()
-	clock.elapsed += elapsed
-	var due []context.CancelFunc
-	remaining := clock.deadlines[:0]
-	for _, deadline := range clock.deadlines {
-		if deadline.at <= clock.elapsed {
-			due = append(due, deadline.cancel)
-			continue
-		}
-		remaining = append(remaining, deadline)
-	}
-	clock.deadlines = remaining
-	clock.mu.Unlock()
-
-	for _, cancel := range due {
-		cancel()
-	}
-	return len(due) > 0
-}
-
-func (clock *listenerAcknowledgementClock) CancelAll() {
-	clock.mu.Lock()
-	deadlines := clock.deadlines
-	clock.deadlines = nil
-	clock.mu.Unlock()
-
-	for _, deadline := range deadlines {
-		deadline.cancel()
-	}
-}
-
 // A publish through the listener's API to a team topic, with no session connected to receive it,
 // answers 200 with its envelope and leaves the message on the stream under notifications.team.>,
 // where the consumer of every session that follows the topic reads it whenever it comes back.
 // Before team topics were stored the route published them over core NATS, which hands a message
 // only to whoever holds the subject at that moment, so this message would have reached nobody.
+//
+// The publish is answered with every clock it waits on held still: the clock of its
+// acknowledgement wait (bus.WithPublishAcknowledgementClock) and the clock the routes time their
+// bounds on (listenerDeps.clock). A publish that waited out a deadline on either would never be
+// answered, and the shared wait (testwait.Returns) fails naming it; one that waited for a reader
+// until the route's own budget ended would be answered 503.
 func TestPublishHandlerStoresATeamTopicNoSessionIsConnectedFor(t *testing.T) {
 	// Not parallel: it requires the publish to a team topic to answer within 1 s of its start.
 	const topic = "notifications.team.deploy-squad"
@@ -511,22 +463,15 @@ func TestPublishHandlerRefusesATopicOutsideNotifications(t *testing.T) {
 			t.Fatalf("publish to %q: refusal %+v, want one naming notifications. and the topic field", topic, refusal)
 		}
 	}
-	select {
-	case msg := <-received:
-		t.Fatalf("a refused publish reached NATS on %q", msg.Subject)
-	case <-time.After(300 * time.Millisecond):
-	}
-
+	// The route publishes on the harness's one connection, the one the subscriptions above are on,
+	// and one connection's publishes reach a subscriber in the order they were sent, into the one
+	// channel that connection's reader fills: the accepted publish, sent after the refused ones, is
+	// the first message received unless a refused one reached NATS.
 	if recorder := publish(accepted); recorder.Code != http.StatusOK {
 		t.Fatalf("publish to %q: status %d, want 200; body %s", accepted, recorder.Code, recorder.Body.String())
 	}
-	select {
-	case msg := <-received:
-		if msg.Subject != accepted {
-			t.Fatalf("received subject %q, want %q", msg.Subject, accepted)
-		}
-	case <-time.After(listenerWaitBound(t)):
-		t.Fatal("the team publish reached nobody")
+	if msg := testwait.Receive(t, "the team publish to reach its subscriber", received); msg.Subject != accepted {
+		t.Fatalf("a refused publish reached NATS on %q before the accepted publish sent after it", msg.Subject)
 	}
 }
 
@@ -536,8 +481,9 @@ func TestPublishHandlerRefusesATopicOutsideNotifications(t *testing.T) {
 func TestPublishHandlerReturnsWithinDeadline(t *testing.T) {
 	t.Parallel()
 	const topic = "notifications.team.acme-unbound"
-	clock := &listenerAcknowledgementClock{}
-	client := setupPublishTestClient(t, bus.WithPublishAcknowledgementClock(clock))
+	start := time.Now()
+	acknowledgements := clocktest.New(start)
+	client := setupPublishTestClient(t, bus.WithPublishAcknowledgementClock(acknowledgements))
 	info, err := client.JS().StreamInfo(bus.Stream)
 	if err != nil {
 		t.Fatalf("stream info: %v", err)
@@ -568,7 +514,9 @@ func TestPublishHandlerReturnsWithinDeadline(t *testing.T) {
 
 	state := &listenerDeps{client: client}
 	response := make(chan *httptest.ResponseRecorder, 1)
-	t.Cleanup(clock.CancelAll)
+	// A publish still waiting when the test ends is ended with it: the cleanup moves the fake past
+	// any acknowledgement deadline the publish armed on it.
+	t.Cleanup(func() { acknowledgements.Advance(time.Hour) })
 	go func() {
 		recorder := httptest.NewRecorder()
 		request := httptest.NewRequest(http.MethodPost, "/v1/messages/publish", strings.NewReader(`{"topic":"`+topic+`","message":"ping","source":"agent"}`))
@@ -577,22 +525,14 @@ func TestPublishHandlerReturnsWithinDeadline(t *testing.T) {
 		response <- recorder
 	}()
 
-	select {
-	case <-published:
-		if !clock.Advance(5 * time.Second) {
-			t.Fatal("publish acknowledgement deadline exceeded 5s")
-		}
-	case <-t.Context().Done():
-		t.Fatal("publish did not reach the acknowledgement wait")
+	testwait.Receive(t, "the publish to reach the subject's subscriber, which sends no acknowledgement", published)
+	armed := acknowledgements.AwaitArmed(t, "the publish's acknowledgement deadline", 1)
+	if armed[0].After(start.Add(5 * time.Second)) {
+		t.Fatalf("publish acknowledgement deadline exceeded 5s: armed %s past the fake's moment", armed[0].Sub(start))
 	}
-
-	select {
-	case recorder := <-response:
-		if recorder.Code != http.StatusOK && recorder.Code < http.StatusInternalServerError {
-			t.Fatalf("publish status = %d, want 200 or 5xx", recorder.Code)
-		}
-	case <-t.Context().Done():
-		t.Fatal("publish handler did not return when its acknowledgement deadline expired")
+	acknowledgements.Advance(5 * time.Second)
+	if recorder := testwait.Receive(t, "the publish handler to return once its acknowledgement deadline expired", response); recorder.Code != http.StatusOK && recorder.Code < http.StatusInternalServerError {
+		t.Fatalf("publish status = %d, want 200 or 5xx", recorder.Code)
 	}
 }
 
@@ -665,7 +605,7 @@ func TestPublishHandler_RoleMessageReachesTheCurrentHolderWithoutTheRoleLane(t *
 	}
 
 	item := publishRole(roleTopic, "agent")
-	forwardedMessage, err := probeB.NextMsg(5 * time.Second)
+	forwardedMessage, err := probeB.NextMsgWithContext(testwait.Context(t))
 	if err != nil {
 		t.Fatalf("read forwarded role event for B: %v", err)
 	}
@@ -688,21 +628,21 @@ func TestPublishHandler_RoleMessageReachesTheCurrentHolderWithoutTheRoleLane(t *
 	if !strings.HasPrefix(forwarded.DedupeKey, "envoy.role.forward.") {
 		t.Fatalf("forwarded dedupe key = %q, want arbiter prefix", forwarded.DedupeKey)
 	}
-	if _, err := probeA.NextMsg(250 * time.Millisecond); !errors.Is(err, natsgo.ErrTimeout) {
-		t.Fatalf("A received a post-takeover role event: %v", err)
-	}
-	if _, err := probeB.NextMsg(250 * time.Millisecond); !errors.Is(err, natsgo.ErrTimeout) {
-		t.Fatalf("B received duplicate forwarded role event: %v", err)
-	}
-
+	// The route forwards on the harness's one connection (startRoleForward), and one connection's
+	// publishes reach a subscriber in the order they were sent, so B's next message is the next
+	// send's forward unless the first was forwarded to B again before it. A, B and the role lane are
+	// each proved to have been handed nothing more by a marker once both sends are answered (below).
 	externalHuman := publishRole(roleTopic, "human")
-	externalMessage, err := probeB.NextMsg(5 * time.Second)
+	externalMessage, err := probeB.NextMsgWithContext(testwait.Context(t))
 	if err != nil {
 		t.Fatalf("read human-sourced role event for B: %v", err)
 	}
 	var externalForwarded contracts.Envelope
 	if err := json.Unmarshal(externalMessage.Data, &externalForwarded); err != nil {
 		t.Fatalf("decode human-sourced forwarded envelope: %v", err)
+	}
+	if externalForwarded.EventID == item.EventID {
+		t.Fatalf("B received duplicate forwarded role event %s before the forward of the send after it", item.EventID)
 	}
 	if externalForwarded.Source != "human" {
 		t.Fatalf("human-sourced forwarded source = %q, want human", externalForwarded.Source)
@@ -724,24 +664,20 @@ func TestPublishHandler_RoleMessageReachesTheCurrentHolderWithoutTheRoleLane(t *
 		}
 		return held
 	}
-	deadline := time.Now().Add(listenerWaitBound(t))
-	var forwards uint64
-	for {
-		forwards = agentForwards()
+	testwait.Until(t, "the stream to hold the two agent-subject role forwards", func() (string, bool) {
+		forwards := agentForwards()
 		if forwards > 2 {
 			t.Fatalf("agent-subject role forwards were captured %d times, want at most two", forwards)
 		}
-		if forwards == 2 || time.Now().After(deadline) {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	if forwards != 2 {
-		t.Fatalf("agent-subject role forwards were captured %d times, want two", forwards)
-	}
-	if _, err := laneProbe.NextMsg(250 * time.Millisecond); !errors.Is(err, natsgo.ErrTimeout) {
-		t.Fatalf("the route published on the role lane: the probe answered %v, want a timeout", err)
-	}
+		return fmt.Sprintf("%d forwards", forwards), forwards == 2
+	})
+	// Each marker is published on the harness's connection once both sends are answered
+	// (nothingHeardBefore): the route sends on that connection, and one connection's publishes
+	// reach a subscriber in the order they were sent. The stream stores a marker published on an
+	// agent subject, so the markers come after the count.
+	nothingHeardBefore(t, probeA, "a post-takeover role event for A")
+	nothingHeardBefore(t, probeB, "a second copy of a role forward for B")
+	nothingHeardBefore(t, laneProbe, "a role event the route published on the role lane")
 }
 
 // A holder registered and holding the role with nothing subscribed to its agent subject is
@@ -840,33 +776,20 @@ func TestPublishHandler_ExplicitDedupeKeyIsNotForwardedAgainOnceStored(t *testin
 			t.Fatalf("%s: dedupe_key = %q, want publish.resend-1", what, answer.DedupeKey)
 		}
 	}
-	expectForwards := func(what string, count int) {
-		t.Helper()
-		for range count {
-			select {
-			case forwarded := <-forwards:
-				if forwarded.DedupeKey != roleForwardDedupePrefix+"publish.resend-1" {
-					t.Fatalf("%s: holder received dedupe %q, want it with the forward prefix", what, forwarded.DedupeKey)
-				}
-			case <-time.After(listenerWaitBound(t)):
-				t.Fatalf("%s: holder received no forward", what)
-			}
-		}
-		select {
-		case forwarded := <-forwards:
-			t.Fatalf("%s: holder received another forward of %q", what, forwarded.EventID)
-		case <-time.After(250 * time.Millisecond):
-		}
-	}
-
 	// 1. The first send: the holder is forwarded the message once, and the sender is answered 200
 	// as soon as the stream stored the forward.
 	publish("first publish", http.StatusOK)
-	expectForwards("first publish", 1)
+	if forwarded := testwait.Receive(t, "the first publish's forward to the holder", forwards); forwarded.DedupeKey != roleForwardDedupePrefix+"publish.resend-1" {
+		t.Fatalf("first publish: holder received dedupe %q, want it with the forward prefix", forwarded.DedupeKey)
+	}
 
-	// 2. Same dedupe_key after a stored forward: dedupe skip, nothing forwarded.
+	// 2. Same dedupe_key after a stored forward: dedupe skip, nothing forwarded. That neither send
+	// was forwarded to the holder again is proved by a marker on its subject, published on the
+	// connection the route forwards on once both sends are answered (noFurtherFrame), which must be
+	// the next frame the holder receives. The marker comes only after the re-publish, so the
+	// route's check of what the stream already holds for the key reads nothing of the test's own.
 	publish("re-publish after delivery", http.StatusOK)
-	expectForwards("re-publish after delivery", 0)
+	noFurtherFrame(t, harness.client.Conn, "ses_slow", forwards)
 	noException(t, probe)
 	if !strings.Contains(harness.logs.String(), `"delivery_status":"dedupe"`) {
 		t.Fatalf("expected a dedupe log line:\n%s", harness.logs.String())
@@ -1163,19 +1086,19 @@ func TestDeleteSessionHandler_KeepsAnotherClientInstancesRegistration(t *testing
 func TestDeleteSessionHandler_KeepsARegistrationWrittenAfterTheStopsMoment(t *testing.T) {
 	t.Parallel()
 	const sessionID = "ses_relaunched_under_the_stop"
-	_, sessions := setupSessionsTest(t, nil, nil)
+	registrations := clocktest.Held()
+	_, sessions := setupSessionsTestWith(t, nil, nil, session.WithSessionClock(registrations.Now))
 	putSessionForInstance(t, sessions, sessionID, "")
 	dead, err := sessions.Get(sessionID)
 	if err != nil {
 		t.Fatalf("read the dead launch's registration: %v", err)
 	}
 	// The moment the probe judged the process gone, which the stop carries, and the relaunch's
-	// own registration after it: the clock is waited past that moment so the second write is
-	// strictly newer, as a relaunch seconds later is.
+	// own registration after it: the registry's clock is moved a millisecond, the grain it stamps a
+	// registration at, past that moment, so the second write is strictly newer, as a relaunch
+	// seconds later is.
 	stop := dead.UpdatedAt
-	for time.Now().UnixMilli() <= stop {
-		time.Sleep(time.Millisecond)
-	}
+	registrations.Advance(time.Millisecond)
 	putSessionForInstance(t, sessions, sessionID, "")
 	relaunched, err := sessions.Get(sessionID)
 	if err != nil {
@@ -1309,16 +1232,23 @@ func TestIsValidRole(t *testing.T) {
 	}
 }
 
+// stagedAhead is a session TTL a row stages past any run of the test binary. The TTL is the
+// session bucket's maximum age, at which nats-server drops a record, and the deadline of the
+// registry's own expiry timer, which runs on the wall clock from the registry's reading of its own
+// clock (session.WithSessionClock). Staged this far, neither comes due while the row runs, however
+// long a loaded machine takes: the row reads what it staged, or moves the registry's clock past it.
+const stagedAhead = 24 * time.Hour
+
+// The session cache counts ses_health until its TTL passes, so the TTL is staged past the run
+// (stagedAhead), and the count reads the row however long the machine takes after the Put.
 func TestSessionHealthFields_PopulatedAfterReady(t *testing.T) {
 	t.Parallel()
 	client := setupPublishTestClient(t)
-	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1), session.WithSessionTTL(time.Minute))
+	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1), session.WithSessionTTL(stagedAhead))
 	if err != nil {
 		t.Fatalf("open session registry: %v", err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	if err := sessions.WaitForCacheReady(ctx); err != nil {
+	if err := sessions.WaitForCacheReady(testwait.Context(t)); err != nil {
 		t.Fatalf("WaitForCacheReady: %v", err)
 	}
 	if err := sessions.Put("ses_health", session.SessionEntry{SelfSubscribed: true, MachineID: "m1"}); err != nil {
@@ -1388,7 +1318,8 @@ func TestRoleSetHandler_Validation(t *testing.T) {
 
 func TestRoleSetHandler_SetsRole(t *testing.T) {
 	t.Parallel()
-	registry, sessions := setupSessionsTest(t, nil, nil)
+	registrations := clocktest.Held()
+	registry, sessions := setupSessionsTestWith(t, nil, nil, session.WithSessionClock(registrations.Now))
 	state := withRoleClaimDrain(t, &listenerDeps{client: setupPublishTestClient(t), registry: registry, sessions: sessions})
 	handler := roleSetHandler(state, "test-machine", logging.New("test"))
 	if err := sessions.Put("ses_role", session.SessionEntry{MachineID: "test-machine"}); err != nil {
@@ -1434,7 +1365,9 @@ func TestRoleSetHandler_SetsRole(t *testing.T) {
 		t.Fatal("role claim session registration is not self-subscribed")
 	}
 	firstUpdatedAt := registered.UpdatedAt
-	time.Sleep(time.Millisecond)
+	// The re-claim's heartbeat is stamped on the registry's clock, moved a millisecond, the grain a
+	// registration is stamped at, past the first claim's.
+	registrations.Advance(time.Millisecond)
 
 	rec = httptest.NewRecorder()
 	req = httptest.NewRequest(http.MethodPost, "/v1/roles/set", strings.NewReader(`{"session_id":"ses_role","role":"legion-controller"}`))
@@ -1560,7 +1493,7 @@ func TestAdminInterestsHandler_GetAnswers404OnlyForAnUnknownSession(t *testing.T
 
 	// The registry's cache still answers a session it holds; a cache miss must read NATS, which
 	// is now gone.
-	waitFor(t, "the watcher to cache ses_known", func() bool {
+	testwait.Eventually(t, "the watcher to cache ses_known", func() bool {
 		return get("ses_known").Code == http.StatusOK
 	})
 	client.Close()
@@ -1587,11 +1520,14 @@ func TestAdminInterestsHandler_DeleteBySession(t *testing.T) {
 		t.Fatalf("expected 204, got %d: %s", rec.Code, rec.Body.String())
 	}
 
-	// Allow watcher to propagate delete event to cache
-	time.Sleep(500 * time.Millisecond)
-	if _, err := registry.Get(context.Background(), "ses_delete_target"); err == nil {
-		t.Fatal("expected interest to be deleted")
-	}
+	// The watcher propagates the delete to the registry's cache on a goroutine of its own.
+	testwait.Until(t, "the interest registry to read ses_delete_target as deleted", func() (string, bool) {
+		interest, err := registry.Get(context.Background(), "ses_delete_target")
+		if err != nil {
+			return err.Error(), true
+		}
+		return fmt.Sprintf("still reads %+v", interest), false
+	})
 }
 
 func TestAdminInterestsHandler_DeleteIdempotent(t *testing.T) {
@@ -1652,15 +1588,19 @@ func setupInterestLastSeenTest(t *testing.T, interests []string, options ...sess
 		t.Fatalf("failed to create session registry: %v", err)
 	}
 	t.Cleanup(sessions.StopWatch)
+	waitForSessions(t, sessions)
 	for _, sessionID := range interests {
 		if _, err := registry.Upsert(store.Interest{SessionID: sessionID, MachineID: "test-machine", Dir: "/test/" + sessionID},
 			[]string{contracts.LegacyAgentSubject(sessionID)}); err != nil {
 			t.Fatalf("failed to upsert interest for %s: %v", sessionID, err)
 		}
 	}
-	waitFor(t, "the interest cache to hold every row", func() bool {
+	testwait.Until(t, fmt.Sprintf("the interest cache to hold every one of the %d rows", len(interests)), func() (string, bool) {
 		listed, err := registry.List()
-		return err == nil && len(listed) == len(interests)
+		if err != nil {
+			return err.Error(), false
+		}
+		return fmt.Sprintf("%d rows", len(listed)), len(listed) == len(interests)
 	})
 	return registry, sessions
 }
@@ -1740,21 +1680,29 @@ func TestAdminInterestsHandler_RowsCarryALiveSessionsHeartbeat(t *testing.T) {
 // A row for a session that has expired from the session cache still carries its last heartbeat
 // while the cache retains it, as the listener retains it for as long as the interest reaper can
 // still hold the row: the heartbeat, not the row's older updated_at. The read comes more than one
-// TTL after the session left, past the default retention, so only WithLastSeenRetention keeps it.
+// TTL after the session left, past the default retention (session.LastSeenMemory, or the TTL where
+// that is longer), so only WithLastSeenRetention keeps it.
+//
+// The session registry runs on a clock of the row's own (session.WithSessionClock): the wall clock
+// plus what the row adds (clocktest.Held), since a row the watcher delivers expires a TTL after the
+// record's creation, which nats-server stamps on the wall clock. The TTL is staged past the run
+// (stagedAhead), so neither nats-server's maximum age nor the registry's expiry timer comes due on
+// its own while the row runs: the row moves the clock past the TTL, and then past one more TTL,
+// which is past the default retention and inside the three TTLs WithLastSeenRetention keeps.
 func TestAdminInterestsHandler_RowsCarryAnExpiredSessionsLastHeartbeat(t *testing.T) {
 	t.Parallel()
-	const (
-		expired    = "ses_heartbeat_expired"
-		sessionTTL = time.Second
-	)
+	const expired = "ses_heartbeat_expired"
+	registryClock := clocktest.Held()
 	registry, sessions := setupInterestLastSeenTest(t, []string{expired},
-		session.WithSessionTTL(sessionTTL), session.WithLastSeenRetention(time.Minute))
+		session.WithSessionTTL(stagedAhead), session.WithLastSeenRetention(3*stagedAhead), session.WithSessionClock(registryClock.Now))
 	beat := heartbeat(t, sessions, expired)
-	waitFor(t, "the session to expire from the cache", func() bool {
-		_, err := sessions.Get(expired)
-		return err != nil
-	})
-	time.Sleep(sessionTTL + 200*time.Millisecond)
+	// The registry reads its clock on each read, so the session has expired from the cache once the
+	// clock is past its record's TTL.
+	registryClock.Advance(stagedAhead + time.Millisecond)
+	if entry, err := sessions.Get(expired); err == nil {
+		t.Fatalf("the session reads %+v a TTL past its heartbeat, want it expired from the cache", entry)
+	}
+	registryClock.Advance(stagedAhead + time.Millisecond)
 
 	list, single := listedInterestRows(t, adminInterestsHandler(registry, sessions, nil, nil, logging.New("test")))
 	wantLastSeen(t, "GET /v1/interests/", list[expired], beat)
@@ -1762,6 +1710,14 @@ func TestAdminInterestsHandler_RowsCarryAnExpiredSessionsLastHeartbeat(t *testin
 }
 
 func setupSessionsTest(t *testing.T, interests map[string][]string, live []string) (*store.Registry, *session.SessionRegistry) {
+	t.Helper()
+	return setupSessionsTestWith(t, interests, live)
+}
+
+// setupSessionsTestWith is setupSessionsTest with options on the session registry it opens: a
+// test that orders two registrations of one session without waiting out the millisecond the
+// registry stamps them at runs the registry on a clock of its own (session.WithSessionClock).
+func setupSessionsTestWith(t *testing.T, interests map[string][]string, live []string, options ...session.SessionRegistryOption) (*store.Registry, *session.SessionRegistry) {
 	t.Helper()
 	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1))
 	if err != nil {
@@ -1773,7 +1729,7 @@ func setupSessionsTest(t *testing.T, interests map[string][]string, live []strin
 		t.Fatalf("failed to create registry: %v", err)
 	}
 	waitForRegistry(t, registry)
-	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1))
+	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, append([]session.SessionRegistryOption{session.WithSessionReplicas(1)}, options...)...)
 	if err != nil {
 		t.Fatalf("failed to create session registry: %v", err)
 	}
@@ -1840,9 +1796,7 @@ func claimRoles(t *testing.T, registry *store.Registry, sessionID string, roles 
 // waits before the freeze, never after.
 func waitForRegistry(t *testing.T, registry *store.Registry) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	if err := registry.WaitForCacheReady(ctx); err != nil {
+	if err := registry.WaitForCacheReady(testwait.Context(t)); err != nil {
 		t.Fatalf("wait for the registry's caches: %v", err)
 	}
 }
@@ -1853,9 +1807,7 @@ func waitForRegistry(t *testing.T, registry *store.Registry) {
 // the copy where it cannot answer after this wait, never before it.
 func waitForSessions(t *testing.T, sessions *session.SessionRegistry) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	if err := sessions.WaitForCacheReady(ctx); err != nil {
+	if err := sessions.WaitForCacheReady(testwait.Context(t)); err != nil {
 		t.Fatalf("wait for the session registry's cache: %v", err)
 	}
 }
@@ -1940,6 +1892,15 @@ func TestSessionsHandler_IncludesTitle(t *testing.T) {
 	}
 	waitForRegistry(t, registry)
 	waitForSessions(t, sessions)
+	// The two waits above end once each copy has completed its first read of its bucket, not once
+	// it holds the row written above while that read ran: such a write can still be removed by the
+	// read's end until the watcher delivers its record (kvwatch.Copy.BeginRead names those gaps).
+	// The list is read once both copies hold their row.
+	testwait.Until(t, "the session copy to hold ses_titled and the interest copy its row", func() (string, bool) {
+		entry, sessionErr := sessions.Get("ses_titled")
+		interest, cached := registry.Cached("ses_titled")
+		return fmt.Sprintf("session %+v (%v), interest %+v (cached %t)", entry, sessionErr, interest, cached), sessionErr == nil && cached
+	})
 
 	handler := sessionsHandler(registry, sessions, nil)
 	req := httptest.NewRequest(http.MethodGet, "/v1/sessions", nil)
@@ -2331,16 +2292,11 @@ func TestDurableConsumerRestart(t *testing.T) {
 		t.Fatalf("publish first failed: %v", err)
 	}
 
-	deadline := time.Now().Add(listenerWaitBound(t))
-	for time.Now().Before(deadline) {
+	testwait.Until(t, "the first delivery before the restart", func() (string, bool) {
 		mu.Lock()
-		count := len(delivered)
-		mu.Unlock()
-		if count == 1 {
-			break
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
+		defer mu.Unlock()
+		return fmt.Sprintf("%d deliveries: %v", len(delivered), delivered), len(delivered) >= 1
+	})
 	mu.Lock()
 	firstCount := len(delivered)
 	mu.Unlock()
@@ -2349,18 +2305,13 @@ func TestDurableConsumerRestart(t *testing.T) {
 	}
 
 	firstListener.Close()
-	deadline = time.Now().Add(listenerWaitBound(t))
-	for time.Now().Before(deadline) {
-		info, infoErr := publisher.JS().ConsumerInfo(bus.Stream, consumer)
-		if infoErr == nil && !info.PushBound {
-			break
+	testwait.Until(t, "the durable consumer to be released once the first listener closed", func() (string, bool) {
+		info, err := publisher.JS().ConsumerInfo(bus.Stream, consumer)
+		if err != nil {
+			return err.Error(), false
 		}
-		time.Sleep(50 * time.Millisecond)
-	}
-	info, infoErr := publisher.JS().ConsumerInfo(bus.Stream, consumer)
-	if infoErr != nil || info.PushBound {
-		t.Fatalf("durable consumer remained push-bound after listener close: info=%+v error=%v", info, infoErr)
-	}
+		return fmt.Sprintf("push_bound=%t", info.PushBound), !info.PushBound
+	})
 
 	second := contracts.Envelope{
 		EventID:        "evt-restart-2",
@@ -2401,16 +2352,11 @@ func TestDurableConsumerRestart(t *testing.T) {
 	}
 	defer resub.Unsubscribe()
 
-	deadline = time.Now().Add(listenerWaitBound(t))
-	for time.Now().Before(deadline) {
+	testwait.Until(t, "the durable consumer to resume the pending messages after the restart", func() (string, bool) {
 		mu.Lock()
-		count := len(delivered)
-		mu.Unlock()
-		if count == 3 {
-			break
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
+		defer mu.Unlock()
+		return fmt.Sprintf("%d deliveries: %v", len(delivered), delivered), len(delivered) >= 3
+	})
 
 	mu.Lock()
 	got := append([]string(nil), delivered...)
@@ -2610,13 +2556,7 @@ func TestRebuildingALostDurableConsumerReplacesItsSubscription(t *testing.T) {
 	if _, err := client.JS().Publish("notifications.github.acme.widgets.push.branch.main", []byte(`{}`)); err != nil {
 		t.Fatalf("publish: %v", err)
 	}
-	deadline := time.Now().Add(listenerWaitBound(t))
-	for deliveries.Load() == 0 {
-		if time.Now().After(deadline) {
-			t.Fatal("the rebuilt subscription never delivered")
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	testwait.Eventually(t, "the rebuilt subscription to deliver", func() bool { return deliveries.Load() > 0 })
 }
 
 // TestBoundDurableConsumerIsNotStolen pins the rolling-deploy contract: a
@@ -2643,17 +2583,13 @@ func TestBoundDurableConsumerIsNotStolen(t *testing.T) {
 	t.Cleanup(func() { _ = firstSub.Unsubscribe(); _ = first.JS().DeleteConsumer(bus.Stream, consumer) })
 	// Subscribe returns before the server has processed the SUB, and the consumer is push-bound
 	// only once it has; the property under test is about a consumer that is already bound.
-	deadline := time.Now().Add(listenerWaitBound(t))
-	for {
+	testwait.Until(t, "the first listener's consumer to become push-bound", func() (string, bool) {
 		info, err := first.JS().ConsumerInfo(bus.Stream, consumer)
-		if err == nil && info.PushBound {
-			break
+		if err != nil {
+			return err.Error(), false
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the first listener's consumer never became push-bound: %v", err)
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+		return fmt.Sprintf("push_bound=%t", info.PushBound), info.PushBound
+	})
 
 	second, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1))
 	if err != nil {

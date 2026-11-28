@@ -7,12 +7,12 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/store"
 )
 
@@ -37,8 +37,9 @@ func TestARegistrationLogsALeftOutTopicOncePerSessionAndTopicAnHour(t *testing.T
 		other    = "*.team.registration-log-b"
 		kept     = "notifications.team.registration-log-kept"
 	)
-	var offset atomic.Int64
-	t.Cleanup(registrationLeftOutLogs.isolate(func() time.Time { return time.Now().Add(time.Duration(offset.Load())) }))
+	// The limiter's clock stands still until the row moves it past the window.
+	clk := clocktest.New(time.Now())
+	t.Cleanup(registrationLeftOutLogs.isolate(clk.Now))
 	rig := newSessionConsumerRig(t)
 	// register registers sessionID on topics, fails unless the answer names each of named as not
 	// registered, and answers the registration lines logged meanwhile for sessionID and each topic.
@@ -75,7 +76,7 @@ func TestARegistrationLogsALeftOutTopicOncePerSessionAndTopicAnHour(t *testing.T
 	if got := register(t, second, []string{topic}, topic, kept); got[topic] != 1 {
 		t.Errorf("a second session on %s inside the window logged %d lines, want its own one", topic, got[topic])
 	}
-	offset.Store(int64(registrationLeftOutLogWindow + time.Second))
+	clk.Advance(registrationLeftOutLogWindow + time.Second)
 	if got := register(t, first, []string{topic}, topic, kept); got[topic] != 1 {
 		t.Errorf("past the window, %s's %s logged %d lines, want one again", first, topic, got[topic])
 	}
@@ -96,7 +97,9 @@ func TestARegistrationWhoseEntryWriteFailsStillLogsTheTopicsItLeftOut(t *testing
 		leftOut   = "*.team.registration-log-entry-fails"
 		kept      = "notifications.team.registration-log-entry-kept"
 	)
-	t.Cleanup(registrationLeftOutLogs.isolate(time.Now))
+	// The limiter's clock stands still, so the one line this row reads is inside the window
+	// however long the machine takes.
+	t.Cleanup(registrationLeftOutLogs.isolate(clocktest.New(time.Now()).Now))
 	rig := newSessionConsumerRig(t)
 	// An earlier build's row: it holds a topic the session's consumer filter leaves out, which
 	// this registration's body does not name.
