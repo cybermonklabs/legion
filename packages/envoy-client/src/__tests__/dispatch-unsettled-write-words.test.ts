@@ -213,7 +213,7 @@ describe("the words a dispatch write that may have landed prints", () => {
 
   /** `dispatch follow --ask <id>`: a read of the ask, then the PUT that follows it, which carries
    *  no key and is sent once. */
-  const follow = (url: string) => printed(url, "dispatch_follow", { ask: ASK, action: "follow" });
+  const follow = (url: string) => printed(url, "dispatch_follow", { ask: ASK });
 
   const askRead: Reply = {
     status: 200,
