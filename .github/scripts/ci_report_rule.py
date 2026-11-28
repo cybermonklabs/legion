@@ -349,17 +349,58 @@ def read_arguments(tokens: list[Token], j: int) -> Arguments:
     return Arguments(arguments, unread, j)
 
 
+def ends_in_comment(text: str) -> bool:
+    """Whether the end of a line of bash is inside a comment: a # that starts a word outside quotes
+    and outside a backslash, as `# a note \\` or `go vet ./... # a note \\`."""
+    quote, i = None, 0
+    while i < len(text):
+        c = text[i]
+        if quote == "'":
+            quote = None if c == "'" else quote
+        elif quote == '"':
+            if c == "\\":
+                i += 1
+            elif c == '"':
+                quote = None
+        elif c == "\\":
+            i += 1
+        elif c in "'\"":
+            quote = c
+        elif c == "#" and (i == 0 or text[i - 1] in " \t" or text[i - 1] in OPERATOR_CHARACTERS):
+            return True
+        i += 1
+    return False
+
+
+def command_lines(script: str) -> list[str]:
+    """The lines of a run: script as bash reads its commands: a line that ends in a backslash, one
+    that no other backslash escapes, goes on with the next line, unless that backslash is inside a
+    comment, which bash ends at the newline; then script_lines, which sets comments and blank lines
+    aside."""
+    lines, pending = [], ""
+    for raw in script.split("\n"):
+        text = pending + raw
+        if (len(text) - len(text.rstrip("\\"))) % 2 == 1 and not ends_in_comment(text):
+            pending = text[:-1] + " "
+            continue
+        lines.append(text)
+        pending = ""
+    if pending:
+        lines.append(pending)
+    return script_lines("\n".join(lines))
+
+
 def go_test_commands(script: str) -> list[GoTest]:
-    """Each `go test` command of a run: script, as a GoTest, with a line a backslash continues read
-    as one line and comments aside: one go_test_head reads at a go, and read_arguments to the end of
-    the command. Its refusal is XARGS for one that xargs runs, naming that xargs: the word, named
-    xargs, of the simple command that holds the go, before it, which puts words of its input after
+    """Each `go test` command of a run: script, as a GoTest, read over command_lines: one
+    go_test_head reads at a go, and read_arguments to the end of the command. Its refusal is XARGS
+    for one that xargs runs, naming that xargs: the word, named xargs, of the simple command that
+    holds the go, before it, which puts words of its input after
     the command's own, whatever they are, a -v among them, and no reading of the line sees them;
     else UNREAD for one whose head or arguments hold what this check could not read past, naming
     it; and UNSPLIT for a line that holds `go test` (RACE_TEST's spelling of one, -race or not) and
     that shell_tokens cannot split."""
     commands = []
-    for line in script_lines(script.replace("\\\n", " ")):
+    for line in command_lines(script):
         tokens = shell_tokens(line)
         if tokens is None:
             if RACE_TEST.search(line):

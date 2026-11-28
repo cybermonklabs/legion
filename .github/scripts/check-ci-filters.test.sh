@@ -6180,6 +6180,16 @@ run_check "$root"
 check "passes with no -v, a -vet flag and a commented -v" "$(is "$status" 0)"
 check "and says what it read" \
   "$(contains "$out" '^report: ./.github/actions/dispatch-results: run by 1 job(s), which hold 1 go test command(s)$')"
+# bash ends a comment at the newline, so a comment that ends in a backslash, on a line of its own or
+# after a command, continues nothing: the line after it is a command of its own, here a go test
+# that passes -v beside the step's go test -json.
+comment_line="          # A comment that says go test -v is no command."
+for comment in '# A comment line that ends in a backslash \' 'echo the tests # a comment after a command that ends in a backslash \'; do
+  replace "$root/.github/workflows/results.yaml" "$comment_line" "          $comment"$'\n'"          go test -json -v ./mod/... > /dev/null"
+  run_check "$root"
+  check "fails with go test -json -v on the line after $comment" "$(contains "$out" "which passes \`-v\`")"
+  replace "$root/.github/workflows/results.yaml" "          $comment"$'\n'"          go test -json -v ./mod/... > /dev/null" "$comment_line"
+done
 replace "$root/.github/workflows/results.yaml" "go test -json -count=1" "go test -json -v -count=1"
 run_check "$root"
 check "fails with -v" "$(is "$status" 1)"
