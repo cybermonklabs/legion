@@ -545,9 +545,11 @@ func keyFunc(keys KeySource) jwt.Keyfunc {
 // DispatchSignInOff right after trade, before the exchange decides anything: turning
 // BROKER_DISPATCH_SIGNIN off stops every sign-in's trade until it is turned on again.
 //
-// A developer-box token rests on Dispatch's answers that no project it lists is closed to
-// developer boxes (projectAccess). If the oldest answer is CacheTTL old or older before commit,
-// exchangeGrant refuses the trade and rolls back, so no token is stored on that answer.
+// A trade of a machine login or a person's sign-in on a machine marks the decided session
+// with oauthwire.ClaimDeveloperBox if it names a person. The trade and any renewal check that no
+// project the token lists is closed to developer boxes (projectAccess). If the oldest
+// answer is CacheTTL old or older before commit, exchangeGrant refuses the trade and rolls
+// back, so no token is stored on that answer.
 func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade func(context.Context, map[string]any) error) {
 	ctx := r.Context()
 	if err := p.reserveSessions(ctx); err != nil {
@@ -615,6 +617,7 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 		p.writeError(ctx, w, request, err)
 		return
 	}
+	writeDeveloperBoxClaim(session, subjectTokenType)
 	projectsAsked, err := p.projectAccess(ctx, subjectTokenType, session)
 	if err != nil {
 		p.writeError(ctx, w, request, err)
@@ -1264,6 +1267,18 @@ func personOf(session *oauthstore.ExchangeSession) string {
 	return person
 }
 
+// writeDeveloperBoxClaim writes oauthwire.ClaimDeveloperBox onto session for the trade of a machine
+// login (its own access token as the subject) or of a person's sign-in on a machine whose decided
+// claims name a person, and takes it off every other: the mark follows the trade, never the
+// token's project scope or a claim of its subject.
+func writeDeveloperBoxClaim(session *oauthstore.ExchangeSession, subjectTokenType string) {
+	if (subjectTokenType == tokenTypeAccessToken || subjectTokenType == oauthwire.SubjectTokenTypePerson) && personOf(session) != "" {
+		session.Extra[oauthwire.ClaimDeveloperBox] = true
+	} else {
+		delete(session.Extra, oauthwire.ClaimDeveloperBox)
+	}
+}
+
 // heldRefusal is the token endpoint's answer for a credential of person, whose hold the gate
 // (ExchangeConfig.Hold) is asked here and the caller applies once the credential's own checks have
 // passed, by the gate's Verdict: nil for a person the gate serves, for no person and on a broker
@@ -1364,12 +1379,12 @@ func developerBoxAnswerAged() error {
 // check configured it is refused naming the setting, and while Dispatch cannot be asked it is
 // refused temporarily_unavailable, which a client asks again on.
 //
-// A developer-box token has base project scope person and names a person and at least one
-// project. Dispatch sets closed_to_developer_boxes while a project is closing or private.
-// For a project the person can see, the broker decides on that word alone: if set, the trade
-// is refused invalid_target naming the project (projectaccess.DeveloperBoxAsOf). Renewal is
-// another trade, so the same refusal applies. A restricted member's named machine login still
-// uses projectaccess.Visible.
+// A developer-box token comes from a machine login's trade or a person's sign-in on a machine
+// and names a person (oauthwire.ClaimDeveloperBox). Its project scope does not matter. For each listed
+// project the person can see, projectaccess.DeveloperBoxAsOf checks closed_to_developer_boxes.
+// Dispatch sets that word while a project is closing or private. If it is set, the broker
+// refuses the trade with invalid_target naming the project. Renewal is another trade, so the
+// same refusal applies.
 //
 // A token an operator's entry maps to its person, a named token or a result entry's results
 // token: its one project must be one Dispatch says the entry's person sees, and a pairing
@@ -1415,7 +1430,8 @@ func (p *Provider) projectAccess(ctx context.Context, subjectTokenType string, s
 		return time.Time{}, oauth2.ErrServerError.WithWrap(err).WithDebugf("the decided projects %q do not parse: %v", stored, err)
 	}
 	access := p.exchange.Projects
-	if (scope == oauthwire.ProjectScopeNamed && subjectTokenType != tokenTypeAccessToken) || scope == oauthwire.ProjectScopeResults {
+	developerBox, _ := session.Extra[oauthwire.ClaimDeveloperBox].(bool)
+	if !developerBox && ((scope == oauthwire.ProjectScopeNamed && subjectTokenType != tokenTypeAccessToken) || scope == oauthwire.ProjectScopeResults) {
 		if access == nil {
 			return time.Time{}, nil
 		}
@@ -1447,7 +1463,7 @@ func (p *Provider) projectAccess(ctx context.Context, subjectTokenType string, s
 		return time.Time{}, oauth2.ErrInvalidRequest.WithHintf("The token names projects, and this broker checks no project against Dispatch: its operator sets BROKER_PROJECT_ACCESS_URL and BROKER_PROJECT_ACCESS_TOKEN_FILE to take a list of projects.")
 	}
 	var asked time.Time
-	if scope == oauthwire.ProjectScopePerson {
+	if developerBox {
 		asked, err = projectaccess.DeveloperBoxAsOf(ctx, access, person, projects)
 	} else {
 		err = projectaccess.Visible(ctx, access, person, projects)

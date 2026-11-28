@@ -1,13 +1,15 @@
 kind: Added
 body: |-
-  A developer box gets no secrets-broker token that lists a project in its closing state or
-  private. The token exchange refuses a token of the project scope `person` (a machine login's
-  trade, a person's sign-in on a machine, a Dispatch sign-in's trade, and a renewal of any of
-  them) that names such a project, with `invalid_target` naming the project, when Dispatch's
-  membership answer carries `closed_to_developer_boxes`. It stores such a token only while the
-  oldest answer it rests on is younger than 30 seconds, and otherwise refuses it
-  `temporarily_unavailable`. `GET /v1/admin/machine-tokens?project=<KEY>` counts the live
-  developer-box tokens that list a project, and only the caller name `dispatch` may read it.
+  The broker refuses developer-box token trades and renewals that list a closing or private
+  project, with `invalid_target` naming the project. The rule covers tokens that act as a person
+  from a machine login or a sign-in on a machine, including a Dispatch sign-in. A limited member's
+  `named` machine-login token follows the same rule. An operator entry's `named` token does not.
+  The broker uses Dispatch's `closed_to_developer_boxes` membership answer. It stores a
+  developer-box token only while the oldest membership answer for its project list is younger
+  than 30 seconds. Otherwise it refuses the trade with `temporarily_unavailable`.
+  `GET /v1/admin/machine-tokens?project=<KEY>` counts live developer-box tokens that list the
+  project, including limited members' machine-login tokens. Only the caller name `dispatch` may
+  read the count.
   Dispatch's switch of a project to private first puts the project in a closing state
   (`projects.closing_since`), and its membership answer then says the project is closed to
   developer boxes. The switch completes only once the broker counts no such token and the

@@ -446,6 +446,17 @@ type CIRun struct {
 // from every other token, which no run minted.
 const ClaimCI = "ci"
 
+// ClaimDeveloperBox is the stored session claim, true, of every token the exchange mints from the
+// trade of a machine login or of a person's sign-in on a machine that names a person, whatever its
+// project scope: a full member's person-scoped token, a Dispatch sign-in's consented one, a
+// limited member's named one, each narrowed to reading or not. Every such token is a developer
+// box's, which every agent on the box can read. It is absent from every other token, an operator
+// entry's named token among them. The exchange holds a token carrying it to Dispatch's
+// closed_to_developer_boxes (oauth.Provider.projectAccess), and the broker counts the live ones
+// that list a project for Dispatch's switch to private (store.Store.LiveDeveloperBoxTokens).
+// Introspection answers nothing of it.
+const ClaimDeveloperBox = "developer_box"
+
 // CIRunOf is the run a stored row carries under ClaimCI, read back through the one declaration it
 // was written with (CIRun), and nil for a row that carries none. The store hands a row's claims
 // back as the JSON object it wrote, so the claim is decoded the way it was encoded rather than

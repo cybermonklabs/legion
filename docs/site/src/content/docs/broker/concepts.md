@@ -53,18 +53,21 @@ makes there, so one person signed in on two machines holds a login on each, and 
 in on one machine hold one each. Revoking a sign-in on Dispatch ends its machine login with it:
 every session it enrolled ends, and the box signs in again to work on.
 
-A full member's machine login and a person's sign-in on a machine act as their person, and every
-agent on that machine can read the tokens they mint, so those tokens are a **developer box's**, and
-so is a Dispatch sign-in's. (A restricted member's machine login names its one project under the
-named scope and keeps its own rules.) Such a token lists no project that is in its closing state
-or private: a trade whose list (`AGENT_SECRETS_PROJECTS`) names a project Dispatch answers closed
-to developer boxes is refused `invalid_target` naming that project, and so is its renewal, which
-is a trade again. A trade naming only other projects is answered as before, and work on a private
-project runs in a session of the project's own namespace. The broker stores such a token only
-while Dispatch's answer it rests on is younger than 30 seconds, and otherwise refuses the trade
-`temporarily_unavailable`, which a client trades again on. Dispatch's switch of a project to
-private, which no route of this release serves yet, completes only once the broker counts no live
-developer-box token that lists it (`GET /v1/admin/machine-tokens`).
+A machine login's trade or a person's sign-in on a machine mints a **developer-box token** when
+the token acts as that person. This includes a Dispatch sign-in's trade and a limited member's
+machine login, even though the limited member's token uses `named` scope for one project.
+An operator entry's `named` token is not a developer-box token.
+
+The broker refuses a developer-box trade with `invalid_target` if its project list
+(`AGENT_SECRETS_PROJECTS`) includes a project that Dispatch reports as closed to developer boxes.
+The refusal names the project. Dispatch reports a project as closed to developer boxes while it
+is closing or private. Renewal is another trade and follows the same rule, including for limited
+members. Trades that list only other projects are unchanged. Work on a private project takes place
+in a session of that project's own namespace. The broker stores a developer-box token only while
+the oldest membership answer for its project list is younger than 30 seconds. Otherwise it
+refuses the trade with `temporarily_unavailable`, and the client can retry. Dispatch completes a
+switch to private only once the broker counts no live developer-box token that lists the project
+(`GET /v1/admin/machine-tokens`). This release does not expose a route to switch to private.
 
 A Kubernetes pod trades its own projected ServiceAccount token at the same exchange for a Dispatch
 access token alone: that trade mints no machine login and enrols nothing. The entry that lists the
