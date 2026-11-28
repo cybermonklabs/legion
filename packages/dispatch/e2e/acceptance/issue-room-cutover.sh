@@ -35,8 +35,9 @@
 # R's spec again (GET /api/v1/artifacts/{id}, which names R's room and the spec's fragment of it),
 # opens a socket of a document of its own on the spec, as the page's editor does, is admitted to
 # R's room, draws the spec's fragment as the room holds it, and its socket stays open.
-# Two sockets on A, through the spec and through the Verification document, each write a block, and
-# each reads the other's: one room.
+# Two sockets on A, through the spec and through the Verification document, are each admitted,
+# writable, to A's room, which holds a fragment of each of A's three documents; each writes a
+# block, and each reads the other's: one room.
 #
 # The fleet gate. With the baseline build booted beside this head, the conversion refuses naming
 # that build's commit and its instance; with that server killed and its row still live, it refuses
@@ -64,8 +65,10 @@
 # It boots this head without the hold and with no wait for the backfill. While the leases are
 # held, the dry run and the real run each print X1 and X2 deferred, each naming a document of its
 # issue that owes its block index, the server's log holds the step's deferred line for each, and
-# both read converted: false. It gives both back and runs no command: both read converted: true
-# within 300 s, and the store census reads no difference.
+# both read converted: false, and read so again once the step has ticked again with the leases
+# still held (issue_room_cutover_step_interval), so the step probes a deferred issue's index on
+# each tick. It gives both back and runs no command: both read converted: true within 300 s, and
+# the store census reads no difference.
 #
 # The sockets speak the Hocuspocus framing the browser's provider speaks, through the Bun program
 # e2e/acceptance/issue-room-peer.ts, which lib-tree.sh's tree_peer_start runs.
@@ -126,6 +129,9 @@ readonly base_commit
 # The blocks of X1's Verification document: more than the 2,000 a write indexes in its own request
 # (deferBlockIndexBlocks), so that write leaves it to the reconciliation.
 readonly deferred_blocks=2100
+# The seconds between two ticks of the issue room step (docs.IssueRoomStep, which ticks every
+# docs.BlockIndexReconcileInterval).
+readonly issue_room_cutover_step_interval=30
 
 work_dir
 mkdir "$work/capture" "$work/bin"
@@ -647,8 +653,24 @@ sections=$((sections + 1))
 # --- rooms: the spec and the Verification document of A are one room -----------------------------
 
 section=rooms
-tree_peer_open "$section" spec "$whole_spec"
-tree_peer_open "$section" verification "$whole_verification"
+# Each socket is admitted, writable, to the issue's room, which holds a fragment of each of A's
+# three documents: a socket admitted to another room - its document's own, say - is a room the
+# other socket's write never reaches.
+for socket in spec verification; do
+  document="$whole_spec"
+  [[ "$socket" == spec ]] || document="$whole_verification"
+  tree_peer "$section" "open a document socket on $document" open "$socket" "$document"
+  admitted=""
+  if [[ "$reply" =~ ^opened\ $socket\ read-write\ (.*)$ ]]; then
+    admitted="${BASH_REMATCH[1]}"
+  fi
+  for held in "$whole_spec" "$whole_verification" "$whole_plan"; do
+    [[ ",$admitted," == *",$held,"* ]] ||
+      fail "$section" "the writes through $whole's spec and Verification document land in one room" \
+        "the socket on $document is not admitted to $whole's room (the peer answered: $reply): the two writes land in two rooms of one issue"
+  done
+done
+pass "$section" "the sockets on $whole's spec and its Verification document are each admitted, writable, to $whole's room, which holds a fragment of each of its three documents"
 readonly into_spec="p-spec-${stamp//-/}" into_verification="p-verification-${stamp//-/}"
 issue_room_cutover_append "$section" spec "$whole_spec" "$into_spec" "A block written through the spec's socket."
 issue_room_cutover_append "$section" verification "$whole_verification" "$into_verification" \
@@ -920,14 +942,27 @@ for issue in "$large" "$small"; do
   done
 done
 pass "$section" "the server's log holds the step's deferred line for $large and for $small"
-for issue in "$large" "$small"; do
-  tree_converted "$section" "$issue"
-  if [[ "$converted" != false ]]; then
-    issue_room_cutover_owed "$issue"
-    fail "$section" "$issue reads converted: false while the leases are held" "it reads converted: $converted while ${owed:-no document} of it owes its block index"
+# The step deferred both issues on a tick at or before the moment both lines stood. Its next tick
+# runs one interval later (issue_room_cutover_step_interval) and takes each deferred issue again:
+# the leases stay held across that tick, and both issues still read converted: false after it, so
+# the step probes a deferred issue's index on every tick and not only on the one that deferred it.
+deferred_seen=$SECONDS
+for read in first after-the-next-tick; do
+  if [[ "$read" == after-the-next-tick ]]; then
+    while ((SECONDS < deferred_seen + issue_room_cutover_step_interval + 5)); do
+      sleep "$tree_poll_seconds"
+    done
   fi
+  for issue in "$large" "$small"; do
+    tree_converted "$section" "$issue"
+    if [[ "$converted" != false ]]; then
+      issue_room_cutover_owed "$issue"
+      fail "$section" "$issue reads converted: false while the leases are held" \
+        "it reads converted: $converted ($read read) while ${owed:-no document} of it owes its block index"
+    fi
+  done
+  pass "$section" "$large and $small read converted: false while the leases are held ($read read)"
 done
-pass "$section" "$large and $small read converted: false while the leases are held"
 give_index_lease "$section"
 deadline=$((SECONDS + tree_wait_seconds))
 while true; do

@@ -47,12 +47,15 @@ func seedHeadProject(t *testing.T, ctx context.Context, database *store.Store) {
 	}
 }
 
-// seedReleaseBeforeIssue writes issue key as a store of the release before holds it, which has no
-// head projection: its row and its node, a document of it with two blocks, one under the other, a
-// comment on it, and a result under the document's check block, each node with the tuples that
-// place it, every value and relation stated through a write phase of the store's writer with no
-// head write (graphstore.QueueWrite; graphstore.Write would queue one), and no row of
-// issue_head_nodes or issue_head_marks.
+// seedReleaseBeforeIssue writes issue key with no head projection, for the tests of the head
+// triggers, the fill and the tick: its row and its node, a document of it with two blocks, one
+// under the other, a comment on it, and a result under the document's check block, each node with
+// the tuples that place it - the document's part_of its issue and the result's node among them,
+// which this head's earlier backfill passes write for a store of the release before - every value
+// and relation stated through a write phase of this head's writer with no head write
+// (graphstore.QueueWrite; graphstore.Write would queue one), and no row of issue_head_nodes or
+// issue_head_marks. TestTheHeadProjectionBackfillReadsZero writes the store the release before
+// leaves by hand-typed SQL instead (seedReleaseBeforeIssueBySQL).
 func seedReleaseBeforeIssue(t *testing.T, ctx context.Context, database *store.Store, number int, key string) {
 	t.Helper()
 	alice := model.Actor{Kind: "user", ID: "alice"}
@@ -148,21 +151,26 @@ func requireHeadsMarkedAndEqual(t *testing.T, ctx context.Context, database *sto
 	}
 }
 
-// TestTheHeadProjectionBackfillReadsZero writes issues as a store of the release before holds them
-// - blocks, a conversation and a result, and no row of issue_head_nodes, which that release has no
-// table for - and runs the backfill (Backfill), whose pass backfillIssueHeadNodes writes one row for
-// each node of each issue's tree and marks each issue in the transaction that holds its owner lock.
-// Every issue then holds its mark, else the test prints `the backfill left <key> unmarked`, and the
-// census kind issue_head_node reads zero differences, else it prints `after the backfill the census
-// kind issue_head_node reads <n> difference(s) at issue <key>`. It then takes one issue's mark away
-// and appends a tuple of its tree, and the next run of the pass writes that issue's rows again and
-// marks it again, held to the same two lines.
+// TestTheHeadProjectionBackfillReadsZero writes issues by hand-typed SQL, as a store of the release
+// before holds them (seedReleaseBeforeIssueBySQL) - blocks, a conversation and a result, and no row
+// of issue_head_nodes, which that release has no table for - and runs the backfill (Backfill), as
+// an upgrade runs it: its earlier passes hang each document under its issue and give each result
+// its node, and its pass backfillIssueHeadNodes writes one row for each node of each issue's tree
+// and marks each issue in the transaction that holds its owner lock. Every issue then holds its
+// mark, else the test prints `the backfill left <key> unmarked`; its rows are one for each node of
+// its tree, else it prints `the backfill wrote the head rows of <key> for <nodes>, want one for each
+// node of its tree: <nodes>` (requireHeadTrees); and the census kind issue_head_node reads zero
+// differences, else it prints `after the backfill the census kind issue_head_node reads <n>
+// difference(s) at issue <key>`. It then takes one issue's mark away and appends a tuple of its
+// tree, and the next run of the pass writes that issue's rows again and marks it again, held to the
+// same three lines.
 func TestTheHeadProjectionBackfillReadsZero(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
 	seedHeadProject(t, ctx, database)
+	trees := map[string][]string{}
 	for index, key := range headBackfillIssues {
-		seedReleaseBeforeIssue(t, ctx, database, index+1, key)
+		trees[key] = seedReleaseBeforeIssueBySQL(t, ctx, database, index+1, key)
 	}
 	var stored int
 	if err := database.Pool.QueryRow(ctx, `select count(*) from issue_head_nodes`).Scan(&stored); err != nil {
@@ -181,6 +189,7 @@ func TestTheHeadProjectionBackfillReadsZero(t *testing.T) {
 		}
 	}
 	requireHeadsMarkedAndEqual(t, ctx, database, headBackfillIssues)
+	requireHeadTrees(t, ctx, database, trees)
 
 	// A write of the release before takes the first issue's mark away: its trigger, with no
 	// setting, deletes the mark of the issue whose tree holds the block it appends a value of.
@@ -194,6 +203,7 @@ func TestTheHeadProjectionBackfillReadsZero(t *testing.T) {
 		t.Fatalf("run the backfill again: %v", err)
 	}
 	requireHeadsMarkedAndEqual(t, ctx, database, headBackfillIssues)
+	requireHeadTrees(t, ctx, database, trees)
 }
 
 // TestAWriteBehindTheStoresWritersTakesTheMarkAway holds the head projection's triggers to every
