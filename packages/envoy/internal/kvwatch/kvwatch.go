@@ -17,17 +17,18 @@
 // the watcher owns its scan's: a read whose scan delivers nothing for ScanIdleTimeout ends as timed
 // out (consume).
 //
-// Every watcher a watch installs is a read of the whole bucket (Cache). The cache keeps every entry
-// through the read, takes each delivered record as an update, and only once the read has delivered
-// every record removes the entries it never touched: a read is never preceded by emptying the
-// cache, so a list served from it during the read is the copy it had, not a part of the bucket. A
-// read that times out or ends early removes nothing, and a timed-out one is read again by the
-// watcher itself. A cache that asks for it (WithScheduledRead) is also read whole again on a
-// schedule, a set time after each read that completed, beside the reads a watch, a timed-out scan,
-// a recreated bucket and a stream that could not be confirmed cause: that read repairs a copy that
-// drifted from its bucket in either direction while it followed it. The watcher records whether its
-// copy can be served (Servable): never before its first complete read, and not once the copy has
-// stopped following the bucket for longer than a bound (the stale episode).
+// Every watcher a watch installs is a read of the whole bucket (Cache), or of the keys it watches
+// alone (WithKeys). The cache keeps every entry through the read, takes each delivered record as an
+// update, and only once the read has delivered every record removes the entries it never touched:
+// a read is never preceded by emptying the cache, so a list served from it during the read is the
+// copy it had, not a part of the bucket. A read that times out or ends early removes nothing, and a
+// timed-out one is read again by the watcher itself. A cache that asks for it (WithScheduledRead)
+// is also read whole again on a schedule, a set time after each read that completed, beside the
+// reads a watch, a timed-out scan, a recreated bucket and a stream that could not be confirmed
+// cause: that read repairs a copy that drifted from its bucket in either direction while it
+// followed it. The watcher records whether its copy can be served (Servable): never before its
+// first complete read, and not once the copy has stopped following the bucket for longer than a
+// bound (the stale episode).
 //
 // The watcher also finds by itself a bucket deleted, or deleted and created again, under it.
 // nats.go's ordered consumer does not end on a recreate: once its idle heartbeats stop it moves
@@ -88,6 +89,10 @@ type Read struct {
 	// MaxAge is the stream's MaxAge, the bucket's TTL, as the watch read it before it installed
 	// this read: a bucket recreated with another TTL moves it. 0 keeps records for good.
 	MaxAge time.Duration
+	// Stream is when the bucket's stream was created, as the same read of it found it: the
+	// identity of the stream this read reads, which a bucket deleted and created again does not
+	// keep.
+	Stream time.Time
 	// LastSeq is the stream's last sequence as the same read of it found it, before the watch
 	// created this read's watcher: a record at a later revision was stored after the read's first
 	// request. 0 is a stream that had stored nothing.
@@ -105,6 +110,9 @@ type Watcher struct {
 	bucket string
 	cache  Cache
 	log    *slog.Logger
+	// keys is the pattern of the keys the watcher watches (WithKeys): jetstream.AllKeys unless
+	// WithKeys replaced it.
+	keys string
 	// now is the clock the stale episode, the age of a stream confirmation and the time since a
 	// scan's last entry (idleExpired) are measured on, time.Now unless WithNow replaced it.
 	now func() time.Time
@@ -262,6 +270,7 @@ func New(name string, kv bus.KeyValue, cache Cache, options ...Option) *Watcher 
 		name:            name,
 		bucket:          kv.Bucket(),
 		cache:           cache,
+		keys:            jetstream.AllKeys,
 		now:             time.Now,
 		staleBound:      defaultStaleBound,
 		probeInterval:   streamProbeInterval,
@@ -490,7 +499,7 @@ func (w *Watcher) watch(run context.Context, kv bus.KeyValue, expect uint64) err
 	stream := state.Created
 	ctx, cancel := context.WithCancel(context.Background())
 	abandon := context.AfterFunc(run, cancel)
-	watcher, err := kv.WatchKeys(ctx, jetstream.AllKeys)
+	watcher, err := kv.WatchKeys(ctx, w.keys)
 	if !abandon() {
 		// run ended while the create was in flight, and cancelled the watcher's context.
 		if err == nil {
@@ -574,7 +583,7 @@ func (w *Watcher) watch(run context.Context, kv bus.KeyValue, expect uint64) err
 	idle := make(chan struct{}, 1)
 	idleSince := w.now()
 	w.armIdle(w.scanIdle, idle)
-	read := Read{Epoch: w.epoch, Recreated: recreated, MaxAge: state.MaxAge, LastSeq: state.LastSeq, StreamRead: streamRead}
+	read := Read{Epoch: w.epoch, Recreated: recreated, MaxAge: state.MaxAge, Stream: stream, LastSeq: state.LastSeq, StreamRead: streamRead}
 	w.mu.Unlock()
 	w.cache.BeginRead(read)
 	w.applyMu.Unlock()

@@ -17,6 +17,16 @@ func WithLogger(log *slog.Logger) Option {
 	return func(w *Watcher) { w.log = log }
 }
 
+// WithKeys watches only the keys matching keys, a KV key pattern whose `*` matches one token and
+// `>` the rest, in place of every key of the bucket (jetstream.AllKeys). Every read and every
+// record this package's docs name is then one of those keys alone: a read delivers each of them the
+// bucket holds, its completion removes from the cache what it did not find among them, and no other
+// key reaches the cache. Dispatch's watch of the CI verify requests watches their keys alone
+// (cistore.VerifyWatch).
+func WithKeys(keys string) Option {
+	return func(w *Watcher) { w.keys = keys }
+}
+
 // Timer is a pending wait an AfterFunc armed, which a repair that worked, or a read that made the
 // wait moot, stops. *time.Timer is one.
 type Timer interface{ Stop() bool }

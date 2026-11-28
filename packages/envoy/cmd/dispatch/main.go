@@ -1276,7 +1276,13 @@ func main() {
 	// ciInstance is filled in once this process is registered, below, and each pass records its
 	// counts in ci_reconcile_passes under the id it then holds.
 	ciInstance := &registeredInstance{}
-	reconciler, err := ciReconciler(natsClient, database, appCfg, boot.GitHubAPIBase, boot.ReviewerAppID, boot.VerdictAppID, ciReconcileInterval, ciInstance, renames, gitHubCalls)
+	// The verify loop's one watch of the CI verify requests, which every writer the reconcile binds
+	// lists them from, kept for the process's life. Its end is deferred after the NATS client's
+	// Close, so it runs first at the shutdown, while the connection still carries the delete of
+	// its consumer.
+	ciVerifyWatch := newCIVerifyWatch()
+	defer endCIVerifyWatch(ciVerifyWatch)
+	reconciler, err := ciReconciler(natsClient, database, appCfg, boot.GitHubAPIBase, boot.ReviewerAppID, boot.VerdictAppID, ciReconcileInterval, ciInstance, renames, gitHubCalls, ciVerifyWatch)
 	if err != nil {
 		slog.Error("dispatch: open the CI reconcile pass", "error", err)
 		os.Exit(1)

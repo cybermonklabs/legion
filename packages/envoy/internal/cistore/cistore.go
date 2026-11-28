@@ -507,16 +507,24 @@ func Open(ctx context.Context, nc *nats.Conn, logger *logging.Logger, opts ...Op
 // to reach the store behind it. Everything else on Store belongs to the listener's store and would
 // panic here: the cache, the summary loop, Ping, Rewatch, StopWatch, EndWatch, WaitForCacheReady
 // and the settlement transitions all go through the watcher a writer has not got, so the type a
-// caller is given offers none of them rather than a comment telling it which to leave alone.
+// caller is given offers none of them rather than a comment telling it which to leave alone. The
+// one watch a writer reads through is its process's watch of the verify requests (requests,
+// VerifyWatch), which every writer the process binds shares.
 type Writer struct {
-	store *Store
+	store    *Store
+	requests *VerifyWatch
 }
 
 // OpenWriter binds the existing CI state bucket for a process that writes records and reads none
-// of them into a cache: no watcher, no cache, no change feed and no summary loop, and it creates
-// nothing — the listener's Open stays the one owner of the bucket, its TTL and its copies. It
-// fails with what bus.OpenKeyValue gives when the bucket does not exist, so a caller binds it
-// again later rather than making one of its own.
+// of them into a cache: no watcher of the records, no cache, no change feed and no summary loop,
+// and it creates nothing — the listener's Open stays the one owner of the bucket, its TTL and its
+// copies. It fails with what bus.OpenKeyValue gives when the bucket does not exist, so a caller
+// binds it again later rather than making one of its own.
+//
+// requests is the process's one watch of the verify requests (NewVerifyWatch), which the writer
+// lists them from (VerifyRequests) and takes each one it is done with out of (DoneVerifying): a
+// caller that binds a writer for each pass hands every one the same watch, which lives as long as
+// the process, never as long as a writer.
 //
 // It takes the JetStream context beside the connection, as bus.OpenKeyValue does, so a caller
 // binding through a bus.Client passes natsClient.JS() and natsClient.Connection() and reads both
@@ -532,7 +540,7 @@ type Writer struct {
 // write of its own is never given up on for a rewatch (kvCall); it is given up on only when its
 // caller's context ends. The handle stays usable across a reconnect, since nats.go reconnects the
 // same *nats.Conn under it.
-func OpenWriter(conn *nats.Conn, js nats.JetStreamContext, logger *logging.Logger) (*Writer, error) {
+func OpenWriter(conn *nats.Conn, js nats.JetStreamContext, logger *logging.Logger, requests *VerifyWatch) (*Writer, error) {
 	kv, err := bus.OpenKeyValue(context.Background(), conn, js, bus.CIStateBucket)
 	if err != nil {
 		return nil, err
@@ -545,7 +553,7 @@ func OpenWriter(conn *nats.Conn, js nats.JetStreamContext, logger *logging.Logge
 	// One handle for the store's life: nothing moves it, since a writer has no watcher to
 	// rewatch. The cache stays its zero value, since nothing a writer calls reads or writes it.
 	s.kv = func() bus.KeyValue { return kv }
-	return &Writer{store: s}, nil
+	return &Writer{store: s, requests: requests}, nil
 }
 
 // RecordRuns folds every check run of one head into the head's record in one compare-and-swap

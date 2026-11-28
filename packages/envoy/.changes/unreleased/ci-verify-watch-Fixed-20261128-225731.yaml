@@ -1,0 +1,21 @@
+kind: Fixed
+body: |-
+  Dispatch's CI verify loop no longer makes a new KV watch of the verify requests at every pass.
+  Each pass, every 5 seconds in each Dispatch process, made a watch of `verify.*` on the CI bucket
+  and stopped it. The bucket keeps one message per key, so each watch started at the stream's
+  first sequence, and every answered request leaves a delete marker for the bucket's 7-day TTL. So
+  each pass walked every block from the oldest marker to the end of the bucket on the hub server
+  that held the watch's consumer, a walk that grew with every request answered. In the deployment
+  every hub server's memory grew 60 to 170 MiB an hour from the first verify pass, and listings
+  missed their 4-second bound more often as the walk grew. Each Dispatch process now keeps one
+  watch of the verify keys for its life (`cistore.VerifyWatch`), which the first pass makes and
+  which follows every put and delete; every pass lists from it. The watch walks the bucket once,
+  when the process makes it, resumes after a NATS reconnect at the record after the last one it
+  delivered, and is made again only for a bucket deleted and created again, or once it has ended.
+  The shutdown deletes its consumer. A request that `DoneVerifying` deleted, or found gone, leaves
+  the watch at once, so one removed with no delete marker is not listed again. The watch follows
+  the bucket a moment behind its writes, so a request written as a pass lists may be listed only
+  by the next pass.
+time: 2026-11-28T22:57:31Z
+custom:
+    Issue: ci-verify-watch

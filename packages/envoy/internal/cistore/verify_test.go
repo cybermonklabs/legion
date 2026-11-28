@@ -47,14 +47,21 @@ func openVerifyingStoreWithTTL(t *testing.T, conn *natsgo.Conn, ttl time.Duratio
 }
 
 // dispatchWriter is a writer of the bucket as Dispatch's CI reconcile binds one: a store of its
-// own, with no cache.
+// own, with no cache, and a watch of the verify requests of its own (VerifyWatch), which the test's
+// end ends.
 func dispatchWriter(t *testing.T, conn *natsgo.Conn) *Writer {
 	t.Helper()
 	js, err := conn.JetStream()
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}
-	writer, err := OpenWriter(conn, js, logging.New("writer"))
+	requests := NewVerifyWatch(logging.New("writer"))
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		requests.End(ctx)
+	})
+	writer, err := OpenWriter(conn, js, logging.New("writer"), requests)
 	if err != nil {
 		t.Fatalf("open a writer: %v", err)
 	}

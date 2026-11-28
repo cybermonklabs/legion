@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -99,8 +100,12 @@ func (r *registeredInstance) get() string {
 // renames is the rename pairs the boot read, which each pass names its repositories by
 // (cireconcile.Reconciler.Renames). counted is the process's one count of its calls to GitHub,
 // which the pass's client counts on for the rate reading (nil counts none).
+//
+// requests is the process's one watch of the CI verify requests (newCIVerifyWatch), which every
+// writer a pass binds lists them from: the caller keeps it for the process's life and ends it at
+// the shutdown (endCIVerifyWatch).
 func ciReconciler(natsClient *bus.Client, database *store.Store, app *auth.AppConfig, apiBase, reviewer, verdict string,
-	interval time.Duration, instance *registeredInstance, renames refs.Renames, counted *githubrate.Counter) (*cireconcile.Reconciler, error) {
+	interval time.Duration, instance *registeredInstance, renames refs.Renames, counted *githubrate.Counter, requests *cistore.VerifyWatch) (*cireconcile.Reconciler, error) {
 	if natsClient == nil {
 		return nil, nil
 	}
@@ -121,7 +126,7 @@ func ciReconciler(natsClient *bus.Client, database *store.Store, app *auth.AppCo
 		// the context together when it reconnects a closed connection, which reading either field
 		// here would race. Every pass binds through this, so a pass after such a reconnect writes
 		// through the connection the client now holds.
-		writer, err := cistore.OpenWriter(natsClient.Connection(), natsClient.JS(), logger)
+		writer, err := cistore.OpenWriter(natsClient.Connection(), natsClient.JS(), logger, requests)
 		if err != nil {
 			return nil, err
 		}
@@ -140,4 +145,26 @@ func ciReconciler(natsClient *bus.Client, database *store.Store, app *auth.AppCo
 		PassTimeout:   interval,
 		Instance:      instance.get,
 	}, nil
+}
+
+// ciVerifyWatchEnd bounds the shutdown's end of the watch of the verify requests
+// (endCIVerifyWatch): one consumer delete, which a server that answers at all answers in
+// milliseconds.
+const ciVerifyWatchEnd = 5 * time.Second
+
+// newCIVerifyWatch is the process's one watch of the CI verify requests (cistore.VerifyWatch),
+// which the first verify pass that lists them makes and which follows the bucket from then on, in
+// place of a watch of their own for each listing, each of which walked the bucket's stream from its
+// oldest verify key. Its watcher logs as the reconcile's writers do.
+func newCIVerifyWatch() *cistore.VerifyWatch {
+	return cistore.NewVerifyWatch(logging.New("ci-reconcile"))
+}
+
+// endCIVerifyWatch ends requests at the shutdown, before the NATS client closes, so the consumer
+// its watcher reads through is deleted while the connection still carries the delete, rather than
+// left for the server to delete once its interest is gone (cistore.VerifyWatch.End).
+func endCIVerifyWatch(requests *cistore.VerifyWatch) {
+	ctx, cancel := context.WithTimeout(context.Background(), ciVerifyWatchEnd)
+	defer cancel()
+	requests.End(ctx)
 }

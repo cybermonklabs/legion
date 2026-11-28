@@ -426,6 +426,9 @@ func TestAPermanentVerifyFailureGivesItsEpisodeUpAtOnceUntilANewEpisode(t *testi
 		if err != nil {
 			t.Fatalf("write the request again: %v", err)
 		}
+		// The loop lists from a watch that follows the bucket a moment behind its writes
+		// (cistore.VerifyWatch), so the pass is run once a listing holds the request.
+		h.waitForRequest(rewritten - 1)
 		h.verifyPass()
 		if slices.ContainsFunc(h.requests(), func(listed contracts.CIVerifyRequest) bool { return listed.Revision == rewritten }) {
 			t.Fatalf("the request of the given-up episode written again at revision %d is still held at %v", rewritten, clock.Sub(start))

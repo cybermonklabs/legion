@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
-	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -248,43 +247,19 @@ func streamIdentity(ctx context.Context, kv bus.KeyValue) (int64, error) {
 	return state.Created.UnixNano(), nil
 }
 
-// VerifyRequests lists every verify request the bucket holds, each with the revision it holds it
-// at, the episode it asks for, and the identity of the stream it was read in: what an answer to it
-// carries (MarkVerified). It reads the stream's identity, then the requests in one watch, within
-// ctx and recordWait, and a watch that ends before it has delivered every request is an error.
+// VerifyRequests lists every verify request the bucket holds, oldest first, each with the revision
+// it holds it at, the episode it asks for, and the identity of the stream it was read in: what an
+// answer to it carries (MarkVerified). It lists them from the process's one watch of them
+// (VerifyWatch), which the first listing makes and every later one reads, within ctx and
+// recordWait. A listing waits for the watch's first read of the requests, and one while the watch
+// does not follow its bucket -- a read of it again under way, after a bucket deleted and created
+// again -- is an error, as a watch that ended before it had delivered every request was. The watch
+// follows the bucket a moment behind its writes, so a request written as a listing runs may be
+// listed only by the next one.
 func (w *Writer) VerifyRequests(ctx context.Context) ([]contracts.CIVerifyRequest, error) {
 	ctx, cancel := context.WithTimeout(ctx, recordWait)
 	defer cancel()
-	kv := w.store.kv()
-	stream, err := streamIdentity(ctx, kv)
-	if err != nil {
-		return nil, err
-	}
-	watcher, err := kv.WatchKeys(ctx, verifyRequestKeys, jetstream.IgnoreDeletes())
-	if err != nil {
-		return nil, err
-	}
-	var requests []contracts.CIVerifyRequest
-	for entry := range watcher.Updates() {
-		if entry == nil {
-			_ = watcher.Stop()
-			go bus.DrainWatcher(watcher)
-			return requests, nil
-		}
-		var request verifyRequest
-		if err := json.Unmarshal(entry.Value(), &request); err != nil ||
-			entry.Key() != verifyKey(request.Owner, request.Repo, request.Number, request.SHA) {
-			// A value that does not name the head of its own key asks for no read.
-			continue
-		}
-		requests = append(requests, contracts.CIVerifyRequest{
-			Head:     contracts.CIHead{Owner: request.Owner, Repo: request.Repo, Number: request.Number, SHA: request.SHA},
-			Revision: entry.Revision(),
-			Episode:  request.Generation,
-			Stream:   stream,
-		})
-	}
-	return nil, fmt.Errorf("cistore: the watch of the verify requests ended before it delivered them all: %w", ctx.Err())
+	return w.requests.list(ctx, w.store.kv())
 }
 
 // errStreamChanged is MarkVerified's refusal of an answer read in a stream the bucket is no longer
@@ -331,17 +306,20 @@ func (w *Writer) MarkVerified(ctx context.Context, head contracts.CIHead, revisi
 
 // DoneVerifying deletes head's verify request if the bucket still holds it at revision, the one
 // the caller answered or gave up. A request written since is a newer one, which the delete leaves
-// for the next read, and a request already gone is no error.
+// for the next read, and a request already gone is no error. A request it deleted, or found gone,
+// leaves the process's watch of the requests at once (VerifyWatch.drop): one gone with no delete
+// marker brings the watch nothing that would take it out.
 func (w *Writer) DoneVerifying(ctx context.Context, head contracts.CIHead, revision uint64) error {
 	kv := w.store.kv()
 	key := verifyKey(head.Owner, head.Repo, head.Number, head.SHA)
 	_, err := kvCall(ctx, w.store.logger, w.store.nextRewatch(), func() (struct{}, error) {
 		return struct{}{}, kv.Delete(key, nats.LastRevision(revision))
 	})
-	if err == nil || bus.IsCASConflict(err) || errors.Is(err, nats.ErrKeyNotFound) {
-		return nil
+	if err != nil && !bus.IsCASConflict(err) && !errors.Is(err, nats.ErrKeyNotFound) {
+		return err
 	}
-	return err
+	w.requests.drop(key, revision)
+	return nil
 }
 
 // verifyWait is a settlement the summary loop has claimed and asked Dispatch to verify: the claim's
