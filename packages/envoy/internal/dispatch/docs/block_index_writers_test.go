@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
 )
 
@@ -367,7 +368,7 @@ func requireTheTickLocksTheOwnerThenTheOwedRow(t *testing.T, database *store.Sto
 		if err := holder.Rollback(ctx); err != nil {
 			t.Fatalf("release %s: %v", step.name, err)
 		}
-		<-ticked
+		testwait.Receive(t, "the tick waiting on "+step.name+" to end once it is free", ticked)
 		if rows := countRows(t, database, "document_blocks", document); rows == 0 {
 			t.Errorf("the tick wrote no block row of %s once %s was free, so this step proves nothing",
 				step.slug, step.name)
@@ -681,21 +682,27 @@ var indexPasses = map[string]string{
 	"refs/refs.go#queueStamp":               "the event that recorded the write",
 }
 
-// projectedWrite matches one statement of a Go source file that writes a projected table or the
-// store.
-var projectedWrite = regexp.MustCompile(`(?is)\b(insert into|update|delete from)\s+(document_blocks|block_refs|comments|graph_nodes|graph_tuples)\b`)
+// projectedTables are the tables a pass writes a projection through: the projected tables and
+// the store's.
+var projectedTables = []string{"document_blocks", "block_refs", "comments", "graph_nodes", "graph_tuples"}
 
-// storeWriterCall matches one use of the store's writer from outside its package, called or
-// passed on as a value: a pass that writes the store through graphstore holds no statement of its
-// own, and a scan of SQL alone would never see it. asks.Follow picks graphstore.WriteArms or
-// graphstore.WriteArmsUncaused by its cause and then calls what it picked, so a scan for calls
-// alone would read it as no writer, where graphstore's TestEveryStoreWriteCallSiteIsListed reads
-// the same use as one. The names are graphstoretest.WriteFunctions, the one list of every function
-// a write of the store from outside graphstore goes through, which that test and api's scan of
-// the projected tables' writers read too, so a writer the store gains is scanned here with no
-// second list to keep: QueueSessionRecorded writes a session's node through arms of its own, and a
-// pass that wrote the store through it alone would otherwise be read as no writer at all.
-var storeWriterCall = regexp.MustCompile(`\bgraphstore\.(` + strings.Join(graphstoretest.WriteFunctions(), "|") + `)\b`)
+// tableWrites are the words a statement that writes a table opens with, before a run of white
+// space and the table it writes.
+var tableWrites = []string{"insert into", "update", "delete from"}
+
+// projectedWrite matches one statement of a Go source file that writes a projected table or the
+// store. projectedWrites finds its matches in a file without running it, and runs it on a file
+// whose letters a lowercase copy cannot fold as it does.
+var projectedWrite = regexp.MustCompile(`(?is)\b(` + strings.Join(tableWrites, "|") + `)\s+(` +
+	strings.Join(projectedTables, "|") + `)\b`)
+
+// storeWriters are graphstoretest.WriteFunctions, the one list of every function a write of the
+// store from outside graphstore goes through, which graphstore's TestEveryStoreWriteCallSiteIsListed
+// and api's scan of the projected tables' writers read too, so a writer the store gains is
+// scanned here with no second list to keep: QueueSessionRecorded writes a session's node through
+// arms of its own, and a pass that wrote the store through it alone would otherwise be read as no
+// writer at all.
+var storeWriters = graphstoretest.WriteFunctions()
 
 // projectionRead matches one read of either side of a projection: a projected table or the
 // store. A `delete from` is a write and no read, so the match takes the delete with it, and the
@@ -722,8 +729,8 @@ func requireEveryPassReadsItsSource(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read %s: %v", file, err)
 		}
-		text := goLineComment.ReplaceAllString(string(body), "")
-		writes := append(projectedWrite.FindAllStringIndex(text, -1), storeWriterCall.FindAllStringIndex(text, -1)...)
+		text := withoutLineComments(string(body))
+		writes := append(projectedWrites(text), storeWriterCalls(text)...)
 		for _, match := range writes {
 			key := passKey(file, enclosingFunction(text, match[0]))
 			sides := projectionSides(functionBody(text, match[0]))
@@ -744,6 +751,144 @@ func requireEveryPassReadsItsSource(t *testing.T) {
 			t.Errorf("the register names %s, which writes no projected table and no store table: remove it", key)
 		}
 	}
+}
+
+// withoutLineComments is goLineComment.ReplaceAllString(text, ""), found with strings.IndexByte
+// instead of by running the expression over the file: each line whose run of spaces and tabs from
+// its start reaches `//` loses all it holds up to its newline, since the expression's `.` takes
+// every byte but a newline.
+func withoutLineComments(text string) string {
+	var kept strings.Builder
+	kept.Grow(len(text))
+	// from is where the run of text not yet copied starts: the lines since the last comment.
+	from := 0
+	for start := 0; start < len(text); {
+		end := strings.IndexByte(text[start:], '\n')
+		if end < 0 {
+			end = len(text)
+		} else {
+			end += start
+		}
+		if strings.HasPrefix(strings.TrimLeft(text[start:end], " \t"), "//") {
+			kept.WriteString(text[from:start])
+			from = end
+		}
+		start = end + 1
+	}
+	kept.WriteString(text[from:])
+	return kept.String()
+}
+
+// projectedWrites is every match of projectedWrite in text, in the order they start, found with
+// strings.Index instead of by running the expression over the file. In an ASCII-lowercased copy
+// of text, each occurrence of a projected table's name that no word byte follows, after a run of
+// white space, after one of tableWrites that no word byte precedes, is one match, from that
+// statement word's first byte to the name's last.
+//
+// That is the expression's own reading. Its \s is a byte of "\t\n\f\r ", and its \b stands
+// between a word byte, one of [0-9A-Za-z_], and a byte that is not one or either end of the
+// text; no byte of a rune beyond ASCII is white space or a word byte to it. Its (?i) folds each
+// letter it names into the letter's other case, and two of them into a rune beyond ASCII as
+// well: s into U+017F (ſ) and k into U+212A (the Kelvin sign). A text holding neither rune
+// matches it exactly where the lowercase copy holds the lowercase words, and a text holding one
+// is read by the expression itself.
+//
+// Each occurrence of a name ends at most one match, and sets where it starts: a statement word
+// ends in a letter, so the white space between it and the name is the whole run of white space
+// before the name, and only one of tableWrites can end where that run starts, since they end in
+// different words (into, update, from). No two names occur at one offset, since none is the
+// start of another. And no match starts inside another: inside one, a byte after a byte that is
+// not a word byte is white space or starts the statement's second word (into, from) or the
+// table's name, and none of tableWrites starts there. The matches therefore never overlap, and
+// the expression's leftmost matches, each found past the one before, are all of them.
+func projectedWrites(text string) [][]int {
+	if strings.Contains(text, "\u017f") || strings.Contains(text, "\u212a") {
+		return projectedWrite.FindAllStringIndex(text, -1)
+	}
+	lower := asciiLower(text)
+	var writes [][]int
+	for _, table := range projectedTables {
+		for from := 0; ; {
+			at := strings.Index(lower[from:], table)
+			if at < 0 {
+				break
+			}
+			at += from
+			from = at + 1
+			end := at + len(table)
+			if end < len(lower) && wordByte(lower[end]) {
+				continue
+			}
+			space := at
+			for space > 0 && strings.IndexByte("\t\n\f\r ", lower[space-1]) >= 0 {
+				space--
+			}
+			if space == at {
+				continue
+			}
+			for _, statement := range tableWrites {
+				start := space - len(statement)
+				if strings.HasSuffix(lower[:space], statement) && (start == 0 || !wordByte(lower[start-1])) {
+					writes = append(writes, []int{start, end})
+					break
+				}
+			}
+		}
+	}
+	slices.SortFunc(writes, func(a, b []int) int { return a[0] - b[0] })
+	return writes
+}
+
+// storeWriterCalls is every use of the store's writer from outside its package in text, called
+// or passed on as a value, by its offsets, in the order they stand: a pass that writes the store
+// through graphstore holds no statement of its own, and a scan of SQL alone would never see it.
+// asks.Follow picks graphstore.WriteArms or graphstore.WriteArmsUncaused by its cause and then
+// calls what it picked, so a scan for calls alone would read it as no writer, where graphstore's
+// TestEveryStoreWriteCallSiteIsListed reads the same use as one.
+//
+// A use is `\bgraphstore\.(<storeWriters>)\b`: each "graphstore." that no word byte precedes,
+// with the first name of storeWriters, in their order, that follows it and ends at a byte that is
+// not a word byte or at the text's end. That is the name the expression's alternation picks:
+// graphstore.WriteArms is a use of WriteArms, past Write, which a word byte follows there. Past
+// its dot a use is a name's letters, so no use starts inside another.
+func storeWriterCalls(text string) [][]int {
+	const store = "graphstore."
+	var calls [][]int
+	for from := 0; ; {
+		at := strings.Index(text[from:], store)
+		if at < 0 {
+			return calls
+		}
+		at += from
+		from = at + len(store)
+		if at > 0 && wordByte(text[at-1]) {
+			continue
+		}
+		for _, name := range storeWriters {
+			end := from + len(name)
+			if strings.HasPrefix(text[from:], name) && (end == len(text) || !wordByte(text[end])) {
+				calls = append(calls, []int{at, end})
+				break
+			}
+		}
+	}
+}
+
+// asciiLower is text with each ASCII capital letter made small and every other byte as it is,
+// so each byte stands at its own offset in text.
+func asciiLower(text string) string {
+	lower := []byte(text)
+	for i, c := range lower {
+		if 'A' <= c && c <= 'Z' {
+			lower[i] = c + 'a' - 'A'
+		}
+	}
+	return string(lower)
+}
+
+// wordByte reports whether c is a byte of a word as \b reads one: [0-9A-Za-z_].
+func wordByte(c byte) bool {
+	return c == '_' || '0' <= c && c <= '9' || 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z'
 }
 
 // functionBody is the whole of the function a statement at offset lives in, from its `func`
