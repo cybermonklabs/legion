@@ -82,12 +82,14 @@ func ScanMetaOnly() ScanOption {
 // visitLive never sees a marker, and an error it returns ends the scan with that error.
 //
 // Beside the watch, a scan sends one STREAM.INFO for the state, one for each page of the list, and
-// one stream message get per listed key it reads from the leader. It sends no such read for a key
-// whose newest message is a marker when the scan lists the bucket, however many the bucket holds.
-// A key another client deletes during the scan costs at most one such read. The watch can deliver
-// keys this build cannot read (bus.ErrRefused: too long, or outside nats.go's key alphabet), since
-// a watch of a pattern names no key. If the scan needs a leader read of such a key, the refusal
-// fails the scan.
+// one stream message get per listed key it reads from the leader. A key whose newest message is
+// a delete marker from the list until the scan ends costs no leader read; each other listed key
+// costs at most one (a key deleted during the scan, or one whose marker a purge or the age limit
+// removes during the scan).
+//
+// The watch can deliver keys this build cannot read (bus.ErrRefused: too long, or outside nats.go's
+// key alphabet), since a watch of a pattern names no key. If the scan needs a leader read of such
+// a key, the refusal fails the scan.
 //
 // A snapshot short of the bucket is not a reading of it, so a scan that did not hand over every
 // listed key fails the caller instead of handing it what happened to arrive. The jetstream watcher
@@ -137,7 +139,7 @@ func drainScan(ctx context.Context, kv bus.KeyValue, patterns []string, filtered
 		return KeyScan{}, fmt.Errorf("%s: read the bucket's stream state: %w", what, err)
 	}
 	var listed []string
-	var delivered map[string]bool
+	var settled map[string]bool // true if the key needs no leader read after the watch
 	for i, pattern := range patterns {
 		keys, err := kv.StoredKeys(ctx, pattern, state.LastSeq)
 		if err != nil {
@@ -145,21 +147,21 @@ func drainScan(ctx context.Context, kv bus.KeyValue, patterns []string, filtered
 		}
 		if i == 0 {
 			listed = keys
-			delivered = make(map[string]bool, len(keys))
+			settled = make(map[string]bool, len(keys))
 			for _, key := range keys {
-				delivered[key] = false
+				settled[key] = false
 			}
 			continue
 		}
 		for _, key := range keys {
-			if _, alreadyListed := delivered[key]; !alreadyListed {
+			if _, alreadyListed := settled[key]; !alreadyListed {
 				listed = append(listed, key)
-				delivered[key] = false
+				settled[key] = false
 			}
 		}
 	}
-	if delivered == nil {
-		delivered = make(map[string]bool)
+	if settled == nil {
+		settled = make(map[string]bool)
 	}
 
 	var options scanOptions
@@ -208,7 +210,7 @@ firstDelivery:
 			}
 			timer.Reset(idle)
 			live := JetStreamEntry(entry)
-			delivered[live.Key] = live.Op == OpPut || live.Revision <= state.LastSeq
+			settled[live.Key] = live.Op == OpPut || live.Revision <= state.LastSeq
 			if !scan.count(live) {
 				continue
 			}
@@ -226,7 +228,7 @@ firstDelivery:
 	}
 
 	for _, key := range listed {
-		if delivered[key] {
+		if settled[key] {
 			continue
 		}
 		entry, err := kv.GetFromLeader(ctx, key)

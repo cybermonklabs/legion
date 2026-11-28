@@ -4,8 +4,10 @@ body: |-
   again while the scan runs. Before, the scan ended at the end of its watch's first delivery, which
   can come before such a key, so a role claim scan, the interest marker pass, a Legion agent listing
   or a webhook redelivery sweep could miss a key. The scan now takes the keys from the bucket's
-  stream and reads from the stream's leader only a key its watch left out, so a deleted key costs no
-  read.
+  stream. It reads from the stream's leader only for listed keys the watch missed or saw deleted
+  after the list. A key whose newest message is a delete marker from the list until the scan ends
+  costs no leader read; each other listed key costs at most one (a key deleted during the scan, or
+  one whose marker a purge or the age limit removes during the scan).
 time: 2026-11-28T18:12:55Z
 custom:
     Issue: INFRA-6370

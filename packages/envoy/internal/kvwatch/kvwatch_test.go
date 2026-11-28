@@ -1468,16 +1468,25 @@ func TestADisconnectStartsAStaleEpisodeThatTheReadAfterTheReconnectEnds(t *testi
 	refuses(t, w, "after a Rewatch failed during the outage")
 
 	srv.Start(t)
-	// On an already reconnecting connection ForceReconnect interrupts the library's backoff.
+	// ForceReconnect interrupts backoff, but can start a second reconnect if the
+	// library reconnected between IsReconnecting and the call.
 	if conn.IsReconnecting() {
 		if err := conn.ForceReconnect(); err != nil {
 			t.Fatalf("force reconnect: %v", err)
 		}
 	}
-	eventually(t, "the reconnect hook's read to complete", w.Following)
-	if got := conn.Stats().Reconnects; got != 1 {
-		t.Fatalf("reconnects = %d, want 1", got)
+	eventually(t, "the connection to return", conn.IsConnected)
+	got := conn.Stats().Reconnects
+	if got < 1 {
+		t.Fatalf("reconnects = %d, want at least 1", got)
 	}
+	// A second disconnect can stop the copy from following after the first read completed.
+	// Wait until the hooks have covered the last reconnect before checking its read.
+	testwait.Until(t, fmt.Sprintf("the reconnect hooks to cover %d reconnects", got), func() (uint64, bool) {
+		covered := client.HookedConnectionEvents()
+		return covered, covered >= got
+	})
+	eventually(t, "the reconnect hook's read to complete", w.Following)
 	serves(t, w, "after the read that followed the reconnect")
 	if !into.has("kept") || w.Err() != nil {
 		t.Fatalf("after the reconnect: kept %v, Err %v; want the key and no error", into.has("kept"), w.Err())
@@ -1917,7 +1926,7 @@ func TestAReplacedWatchersSentinelDoesNotReleaseReadiness(t *testing.T) {
 // kvwatch.WatchOn, the install a Rewatch makes once it has opened its handle, on a handle that reads
 // the restored stream with the first bucket's creation time (createdAs), as a restore that keeps the
 // snapshot's creation time reports it. Every request the test makes itself, and every wait of its
-// own, ends only near the test binary's deadline (testContext, testwait), not at a bound of
+// own, ends only near the test binary's deadline (testwait.Context, testwait), not at a bound of
 // nats.go's own.
 func TestARewatchOntoABucketRestoredWithAnOlderStreamRefillsTheCache(t *testing.T) {
 	t.Parallel()
@@ -2081,7 +2090,7 @@ type snapshot struct {
 }
 
 // snapshotStream snapshots stream through the raw JetStream API, which nats.go does not wrap. Each
-// request and each chunk waits until testContext's end.
+// request and each chunk waits until testwait.Context's end.
 func snapshotStream(t *testing.T, conn *natsgo.Conn, stream string) snapshot {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -2120,8 +2129,8 @@ func snapshotStream(t *testing.T, conn *natsgo.Conn, stream string) snapshot {
 }
 
 // restoreStream restores snap as stream through the raw JetStream API, each request waiting until
-// testContext's end, and fails the test unless the server answers the end of the data with no error:
-// a restore that fails can still leave a stream behind (nats-server v2.15.1 stream_backup.go,
+// testwait.Context's end, and fails the test unless the server answers the end of the data with no
+// error: a restore that fails can still leave a stream behind (nats-server v2.15.1 stream_backup.go,
 // RestoreStreamV2 makes the stream it built active on its way out). nats-server v2.15.1 gives the
 // restored stream the time of the restore as its creation time, not the snapshot's.
 func restoreStream(t *testing.T, conn *natsgo.Conn, stream string, snap snapshot) {
