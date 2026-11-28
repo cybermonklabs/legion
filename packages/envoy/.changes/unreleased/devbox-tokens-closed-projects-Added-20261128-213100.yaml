@@ -1,0 +1,21 @@
+kind: Added
+body: |-
+  A developer box gets no secrets-broker token that lists a project in its closing state or
+  private. The token exchange refuses a token of the project scope `person` (a machine login's
+  trade, a person's sign-in on a machine, a Dispatch sign-in's trade, and a renewal of any of
+  them) that names such a project, with `invalid_target` naming the project, when Dispatch's
+  membership answer carries `closed_to_developer_boxes`. It stores such a token only while the
+  oldest answer it rests on is younger than 30 seconds, and otherwise refuses it
+  `temporarily_unavailable`. `GET /v1/admin/machine-tokens?project=<KEY>` counts the live
+  developer-box tokens that list a project, and only the caller name `dispatch` may read it.
+  Dispatch's switch of a project to private first puts the project in a closing state
+  (`projects.closing_since`), and its membership answer then says the project is closed to
+  developer boxes. The switch completes only once the broker counts no such token and the
+  closing state is 60 seconds old: before that it is refused `409 DEVELOPER_BOX_TOKENS_LIVE`,
+  or `503 DEVELOPER_BOX_TOKENS_UNAVAILABLE` while the broker does not answer. A switch back to
+  public ends the closing state.
+  No route mounts the switch yet: the project-access route calls it once that route takes
+  `private`, so no project's visibility changes through it in this release.
+time: 2026-11-28T21:31:00Z
+custom:
+    Issue: devbox-tokens-closed-projects

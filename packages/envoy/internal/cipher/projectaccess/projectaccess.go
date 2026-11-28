@@ -118,6 +118,9 @@ var (
 	// does not hold: the two are refused in the same words, so a refusal never says whether a
 	// project exists.
 	ErrNotVisible = errors.New("projectaccess: names a project its person cannot see")
+	// ErrClosed is a developer-box credential naming a project Dispatch answers closed to
+	// developer boxes (Answer.ClosedToDeveloperBoxes).
+	ErrClosed = errors.New("projectaccess: names a project closed to developer boxes")
 	// ErrListRequired is a restricted member's credential that names no project: such a person
 	// sees only the projects that name them, so their credential names which.
 	ErrListRequired = errors.New("projectaccess: a restricted member's credential names its projects")
@@ -231,6 +234,15 @@ func (e *NotVisibleError) Error() string { return ErrNotVisible.Error() + ": " +
 // Unwrap is ErrNotVisible.
 func (e *NotVisibleError) Unwrap() error { return ErrNotVisible }
 
+// ClosedError is DeveloperBoxAsOf's refusal of the first visible project in the list that
+// Dispatch answers closed to developer boxes. It is ErrClosed (errors.Is).
+type ClosedError struct{ Project string }
+
+func (e *ClosedError) Error() string { return ErrClosed.Error() + ": " + e.Project }
+
+// Unwrap is ErrClosed.
+func (e *ClosedError) Unwrap() error { return ErrClosed }
+
 // UncheckableCode is the code every broker point answers 503 with when it refuses what it would
 // do for a person because it could not learn whether Dispatch calls that person a restricted
 // member (MemberKindUncheckable): an enrollment, a secret request and a release alike.
@@ -341,6 +353,10 @@ type Answer struct {
 	// Visible is whether the person may see the project, or, for a question naming no person,
 	// whether it is public.
 	Visible bool `json:"visible"`
+	// ClosedToDeveloperBoxes is Dispatch's word that no developer-box credential may list
+	// this project. Dispatch sets it while the project is closing or private. The broker
+	// decides on this word alone, not Visibility (DeveloperBoxAsOf). An absent key reads false.
+	ClosedToDeveloperBoxes bool `json:"closed_to_developer_boxes"`
 	// SlackChannels is every Slack channel id the project's owner named, sorted, and empty for a
 	// project that names none (dispatch://INFRA-3862's #t-a-31). SlackChannelsPresent says
 	// whether the answer carried the key at all: a Dispatch from before that task carries none,
@@ -673,6 +689,19 @@ func Visible(ctx context.Context, a Access, person string, projects []string) er
 // exchange's mint rests on. It goes over the list at most maxRecheckPasses times, and a list whose
 // answers still age out faster than Dispatch answers them is a failure, not a pass.
 func VisibleAsOf(ctx context.Context, a Access, person string, projects []string) (time.Time, error) {
+	return passesAsOf(ctx, a, person, projects, false)
+}
+
+// DeveloperBoxAsOf is VisibleAsOf with one more check: after checking each project's sight,
+// it refuses the first project Dispatch answers closed to developer boxes (ClosedError).
+// A project the person cannot see gets the same refusal as Visible, never ClosedError.
+// It returns when the oldest passing answer was asked, for the caller to age at storage.
+func DeveloperBoxAsOf(ctx context.Context, a Access, person string, projects []string) (time.Time, error) {
+	return passesAsOf(ctx, a, person, projects, true)
+}
+
+// passesAsOf reads a list in order and refreshes any answers that age out during the check.
+func passesAsOf(ctx context.Context, a Access, person string, projects []string, developerBox bool) (time.Time, error) {
 	asked := make(map[string]time.Time, len(projects))
 	pending := projects
 	for pass := 0; len(pending) > 0; pass++ {
@@ -689,6 +718,9 @@ func VisibleAsOf(ctx context.Context, a Access, person string, projects []string
 			}
 			if !answer.Visible {
 				return time.Time{}, &NotVisibleError{Project: project}
+			}
+			if developerBox && answer.ClosedToDeveloperBoxes {
+				return time.Time{}, &ClosedError{Project: project}
 			}
 			asked[project] = answer.AskedAt
 		}

@@ -313,10 +313,11 @@ func readProject(ctx context.Context, q Querier, key, where string, args ...any)
 			array(select listed.principal from project_access listed
 				where listed.project_key = p.key and listed.principal_kind = 'person'
 					and not exists (select 1 from people where email = listed.principal and signed_in_at is not null)
-				order by listed.principal collate "C")
+				order by listed.principal collate "C"),
+			p.closing_since
 		from projects p
 		where `+where, args...).Scan(&access.Project, &access.Owner, &access.Visibility, &access.People, &access.Groups,
-		&access.SlackChannels, &access.SlackChannelsChangedAt, &access.NotSignedIn)
+		&access.SlackChannels, &access.SlackChannelsChangedAt, &access.NotSignedIn, &access.ClosingSince)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return model.ProjectAccess{}, fmt.Errorf("%w: %s", ErrProjectNotFound, key)
 	}
@@ -411,6 +412,7 @@ func OwnerNotAllowed(login string) error {
 }
 
 // SetVisibility makes project key public or private. It appends project.access_changed in tx.
+// Either visibility clears the closing state: private completes it and public abandons it.
 // Whether the deployment lets a project be private at all is the caller's to decide first. A
 // switch from public to private records the project as one each session whose stored listener
 // list names it reached, at the transaction's commit, through the projects table's trigger
@@ -420,7 +422,7 @@ func SetVisibility(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, visib
 	if visibility != model.ProjectPublic && visibility != model.ProjectPrivate {
 		return model.ProjectAccess{}, model.Event{}, fmt.Errorf("%w, not %q", ErrVisibilityInput, visibility)
 	}
-	if err := updateProject(ctx, tx, key, `update projects set visibility = $2 where key = $1`, visibility); err != nil {
+	if err := updateProject(ctx, tx, key, `update projects set visibility = $2, closing_since = null where key = $1`, visibility); err != nil {
 		return model.ProjectAccess{}, model.Event{}, err
 	}
 	return appendProjectChange(ctx, tx, ev, key, model.AccessVisibilityChanged, "", by)
@@ -590,16 +592,16 @@ func PrivateProjects(ctx context.Context, q Querier) ([]model.PrivateProjectChan
 	return projects, nil
 }
 
-// updateProject writes one column of project key's row after the project's owner lock, the order
+// updateProject writes project key's row after the project's owner lock, the order
 // store.LockOwner's contract names: the lock and then the row. Written first, the row would be held
 // while the append waits for the lock, and a holder of the lock that writes the row next, as an
 // issue create does, would wait for it in turn (TestAProjectWriteTakesTheOwnerLockBeforeTheRow).
 // A caller that holds the lock already, the routes after LockForAccessWrite, takes it again at once.
-func updateProject(ctx context.Context, tx pgx.Tx, key, statement string, value any) error {
+func updateProject(ctx context.Context, tx pgx.Tx, key, statement string, values ...any) error {
 	if err := lockProject(ctx, tx, key); err != nil {
 		return err
 	}
-	tag, err := tx.Exec(ctx, statement, key, value)
+	tag, err := tx.Exec(ctx, statement, append([]any{key}, values...)...)
 	if err != nil {
 		return fmt.Errorf("write project %s: %w", key, err)
 	}

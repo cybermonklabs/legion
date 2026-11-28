@@ -53,6 +53,19 @@ makes there, so one person signed in on two machines holds a login on each, and 
 in on one machine hold one each. Revoking a sign-in on Dispatch ends its machine login with it:
 every session it enrolled ends, and the box signs in again to work on.
 
+A full member's machine login and a person's sign-in on a machine act as their person, and every
+agent on that machine can read the tokens they mint, so those tokens are a **developer box's**, and
+so is a Dispatch sign-in's. (A restricted member's machine login names its one project under the
+named scope and keeps its own rules.) Such a token lists no project that is in its closing state
+or private: a trade whose list (`AGENT_SECRETS_PROJECTS`) names a project Dispatch answers closed
+to developer boxes is refused `invalid_target` naming that project, and so is its renewal, which
+is a trade again. A trade naming only other projects is answered as before, and work on a private
+project runs in a session of the project's own namespace. The broker stores such a token only
+while Dispatch's answer it rests on is younger than 30 seconds, and otherwise refuses the trade
+`temporarily_unavailable`, which a client trades again on. Dispatch's switch of a project to
+private, which no route of this release serves yet, completes only once the broker counts no live
+developer-box token that lists it (`GET /v1/admin/machine-tokens`).
+
 A Kubernetes pod trades its own projected ServiceAccount token at the same exchange for a Dispatch
 access token alone: that trade mints no machine login and enrols nothing. The entry that lists the
 pod's account decides what the token is. An entry of `BROKER_EXCHANGE_ACCOUNTS` gives it a person
