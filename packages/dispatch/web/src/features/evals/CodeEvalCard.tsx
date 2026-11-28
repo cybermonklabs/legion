@@ -203,13 +203,14 @@ function reasonLine(reason: Reason, project: string): ReactNode {
   }
 }
 
-/** What a blocking commit's absent row says of its files (R9): how many GitHub listed with changes
- *  and no whole patch (`cols.files`); where its files[] listing may not hold the whole commit
- *  (`cols.unlisted`: it listed GitHub's limit of 3,000 files, named no stats, or its entries change
- *  fewer lines than the commit's stats count), at least that many, or, where it listed none with
- *  no whole patch, that the list may not hold the whole commit, in words that claim no cause, since
- *  files[] can list every file and its lines still fall short where GitHub serves a text file with
- *  no patch and changes 0; nothing where the row states no count. */
+/** What a blocking commit's absent row says of its files (R9). Where `cols.unlisted` is not true:
+ *  "(N files)", N being `cols.files`, the files GitHub listed with changes and no whole patch, and
+ *  nothing where the row states no count. Where it is true, the commit's files[] listing may not
+ *  hold the whole commit (it listed GitHub's limit of 3,000 files, named no stats, or its entries
+ *  change fewer lines than the commit's stats count): "(at least N files)" where `cols.files` is
+ *  above 0, and, where it is 0 or absent, "(GitHub's file list may not hold the whole commit)",
+ *  words that claim no cause, since files[] can list every file and still fall short where GitHub
+ *  serves a text file with no patch and changes 0, which `cols.files` does not count. */
 function blockedFiles(row: EvalItemRow): string {
   const files = row.cols?.files;
   if (row.cols?.unlisted !== true) {

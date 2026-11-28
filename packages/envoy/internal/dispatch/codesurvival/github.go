@@ -813,9 +813,10 @@ func (l *filesListing) short() string {
 }
 
 // patch is files, the listing's files in the replay's form, as the commit's patch: Withheld, how
-// many files it listed with no whole patch, and Unlisted where it is short, since such a listing
-// may not hold the whole commit. A patch with either blocks the days whose 30 days hold its commit
-// (survival.Measure).
+// many files it listed with changes and no whole patch (survival.FilesPatch's count; a file it
+// listed with no patch and changes 0 is not in it, since FilesPatch reads it as unchanged), and
+// Unlisted where it is short, since such a listing may not hold the whole commit. A patch with
+// either blocks the days whose 30 days hold its commit (survival.Measure).
 func (l *filesListing) patch(files []survival.FileDiff) survival.Patch {
 	return survival.Patch{Files: files, Withheld: l.withheld, Unlisted: l.short() != ""}
 }
