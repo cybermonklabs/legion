@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -54,10 +55,14 @@ func TestWritingIssueAskStatesReachesTheAsksBlocksAndTheirCopiesAlone(t *testing
 	if count := asksOn(t, service, copied); count != 1 {
 		t.Fatalf("the copy opened %d asks, want one, its own transport question", count)
 	}
-	regionCopy := `:::ask{#region urgency="med" multiple="false" state="%s" ` + copiedFrom(t, service, region.ID, original) + `}`
+	sourceDocument := documentAddress(t, service, original)
+	sourceOf := func(askID string) string {
+		return `copied_from="` + askID + `" copied_from_document="` + sourceDocument + `"`
+	}
+	regionCopy := `:::ask{#region urgency="med" multiple="false" state="%s" ` + sourceOf(region.ID) + `}`
 	requireCopiedStates(t, service, copied,
 		fmt.Sprintf(regionCopy, "open"),
-		`:::ask{#ship urgency="med" multiple="false" state="answered" answered_by="alice" answered_at="2026-10-08T12:00:00Z" selected="[&#x22;Yes&#x22;]" `+copiedFrom(t, service, ship.ID, original)+`}`,
+		`:::ask{#ship urgency="med" multiple="false" state="answered" answered_by="alice" answered_at="2026-10-08T12:00:00Z" selected="[&#x22;Yes&#x22;]" `+sourceOf(ship.ID)+`}`,
 		`:::ask{#transport urgency="med" multiple="false" state="open"}`)
 	asker := model.Actor{Kind: "session", ID: "fresh-asking-session"}
 	writeThroughLedger(t, service, copied, asker, freshBlock, withoutVersion)
@@ -208,6 +213,7 @@ func TestWritingIssueAskStatesLeavesTheLatestEditSourceAlone(t *testing.T) {
 		{name: "after an edit in the same transaction", version: withoutVersion, edit: true, want: editor, pending: []model.Actor{session, editor}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 			service, artifactID := newTestService(t)
 			service.settle = time.Hour
 			seedServiceText(t, service, artifactID, "Context\n\n"+regionBlock)
@@ -270,6 +276,7 @@ func TestReopeningAnIssueRestoresTheLatestEditSourceOfARoomLoadedWhileClosed(t *
 		{name: "a load while the record still holds an append keeps the restored source", holdAppend: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
 			service, artifactID := newTestService(t)
 			service.settle = time.Hour
 			ctx := context.Background()
@@ -333,9 +340,10 @@ func TestASettlementAfterAReleasingCloseAndAReopenNamesTheLatestEditor(t *testin
 		{name: "the session's edit already versioned", version: withSnapshotVersion},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
 			service, artifactID := newTestService(t)
 			service.settle = time.Hour
-			ctx := context.Background()
+			ctx := testwait.Context(t)
 			seedServiceText(t, service, artifactID, "Context\n\n"+regionBlock)
 			settleCurrentGeneration(t, service, artifactID)
 			region := blockAskOn(t, service, artifactID, "region")
@@ -360,7 +368,10 @@ func TestASettlementAfterAReleasingCloseAndAReopenNamesTheLatestEditor(t *testin
 			reopenTestIssue(t, service)
 			reopener := model.Actor{Kind: "user", ID: "dave"}
 			writeIssueAskStates(t, service, []model.Ask{region}, reopener, false)
-			versionsBefore := len(documentVersions(t, service, artifactID))
+			var versionsBefore int
+			if row.version != withSnapshotVersion {
+				versionsBefore = storedVersions(t, service.store, artifactID)
+			}
 			if err := service.SettleIssueDocuments(store.WithTransactionTracking(ctx), "DOC-1"); err != nil {
 				t.Fatalf("settle the reopened issue's documents: %v", err)
 			}
@@ -372,7 +383,7 @@ func TestASettlementAfterAReleasingCloseAndAReopenNamesTheLatestEditor(t *testin
 				// The reopen wrote the blocks back as the version holds them, so no version is owed.
 				return
 			}
-			if versions := len(documentVersions(t, service, artifactID)); versions != versionsBefore+1 {
+			if versions := storedVersions(t, service.store, artifactID); versions != versionsBefore+1 {
 				t.Fatalf("the settlement left %d versions, want %d: one more than before it", versions, versionsBefore+1)
 			}
 			if authors := latestVersionAuthors(t, service, artifactID); slices.Contains(authors, closer) || slices.Contains(authors, reopener) {
@@ -431,6 +442,7 @@ func TestWritingIssueAskStatesReachesAClosedIssuesDocuments(t *testing.T) {
 			name = "a resident room flagged closed"
 		}
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			service, artifactID := newTestService(t)
 			service.settle = time.Hour
 			ctx := context.Background()
@@ -531,7 +543,7 @@ func TestSettlingAnIssuesDocumentsIndexesABlockWrittenWithinTheSettleDelay(t *te
 	t.Parallel()
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
-	ctx := context.Background()
+	ctx := testwait.Context(t)
 	seedServiceText(t, service, artifactID, "# Decision\n\nContext.\n")
 	untouched := createIssueDocument(t, service.store, 1, "# Untouched")
 	actor := model.Actor{Kind: "session", ID: "settled-asking-session"}
@@ -601,7 +613,7 @@ func TestWritingIssueAskStatesNeedsAJoinedTransaction(t *testing.T) {
 func withdrawnAsk(ask model.Ask, closer model.Actor) model.Ask {
 	ask.State = "resolved"
 	ask.Answer = nil
-	ask.Resolution = &model.AskResolution{Kind: "withdrawn", Actor: closer, Reason: "Withdrawn by the close of DOC-1.", At: time.Now().UTC()}
+	ask.Resolution = &model.AskResolution{Kind: "withdrawn", Actor: closer, Reason: "Withdrawn by the close of DOC-1.", At: time.Date(2026, 10, 8, 12, 0, 0, 0, time.UTC)}
 	return ask
 }
 
