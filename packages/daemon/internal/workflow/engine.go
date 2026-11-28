@@ -2070,8 +2070,10 @@ func (e *Engine) sessionLost(ctx context.Context, tx pgx.Tx, fact intake.Session
 	// too (later).
 	subject, runner, later := fmt.Sprintf("The %s of %s", fact.Role, issue.Key), "The "+string(fact.Role), ""
 	if _, agent, ok := fact.Claim.Cut(); ok && w.keyedAgent(agent, fact.Role) {
-		subject = fmt.Sprintf("The agent %s of %s, on its %s step,", agent, issue.Key, fact.Role)
-		runner, later = "The agent "+string(agent), " Each later step of that agent runs in the fresh session."
+		// CONTROL BRANCH, never merged (dispatch://INFRA-4112, check v-key-lost, control 2): the notice
+		// names the role of the claim's step, not the name of its agent.
+		subject = fmt.Sprintf("The agent %s of %s, on its %s step,", fact.Role, issue.Key, fact.Role)
+		runner, later = "The agent "+string(fact.Role), " Each later step of that agent runs in the fresh session."
 	}
 	told := fmt.Sprintf("%s lost the session it recorded: %s. %s%s", subject, strconv.Quote(fact.Detail), fresh, later)
 	line := "workflow: a worker's recorded session was in no session store"
