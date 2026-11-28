@@ -715,15 +715,26 @@ func requireTakenOverAfterCut(t *testing.T, recorder *logtest.Recorder, cut, wor
 
 // probeClock distinguishes an unpinned window's flush from its preceding connection wait.
 // Both arm probeTimeout; advancing on the first alone can strand the flush on a later deadline.
+// Its waits run on fake. Its Now is the hold clock of the outbox setOutboxWithHoldClock gave it,
+// the clock that outbox's hold deadline is on, and fake's moment before that.
 type probeClock struct {
 	clock.Clock
 	fake *clocktest.Fake
+	// holder is set once, before its outbox runs, and read by the client's window goroutines.
+	holder atomic.Pointer[Outbox]
 
 	mu          sync.Mutex
 	startedAt   time.Time
 	waits       int
 	confirmedAt time.Time
 	retry       atomic.Pointer[standbyRetryCheck]
+}
+
+func (c *probeClock) Now() time.Time {
+	if o := c.holder.Load(); o != nil {
+		return o.holdTime().Now()
+	}
+	return c.Clock.Now()
 }
 
 type standbyRetryCheck struct {
@@ -773,6 +784,13 @@ func (c *probeClock) setOutbox(o *Outbox) {
 			<-retry.checked
 		}
 	}
+}
+
+// setOutboxWithHoldClock keeps probe waits on the fake but compares window deadlines on the
+// outbox's hold clock. startProcessWith calls it before starting the outbox.
+func (c *probeClock) setOutboxWithHoldClock(o *Outbox) {
+	c.holder.Store(o)
+	c.setOutbox(o)
 }
 
 // requireNoTakeBackWhileSilent follows the standby's failed probe after working stops. Until
@@ -867,8 +885,8 @@ func TestAnOutboxWhoseNATSGoesSilentGivesThePublisherToTheOther(t *testing.T) {
 	counter := &sendCounter{}
 	fake := clocktest.New(time.Time{})
 	ack := clocktest.New(time.Time{})
-	probes := &probeClock{Clock: clocktest.WithNow(fake, clock.Real().Now), fake: fake}
-	silent := startProcessWith(t, "silent", database, proxy.URL(), counter, nil, probes.setOutbox,
+	probes := &probeClock{Clock: fake, fake: fake}
+	silent := startProcessWith(t, "silent", database, proxy.URL(), counter, nil, probes.setOutboxWithHoldClock,
 		bus.WithWindowClock(probes), bus.WithPublishAcknowledgementClock(ack))
 	waitFor(t, "the first process taking the publisher hold", silent.outbox.Publishing)
 	working := startProcess(t, "working", storetest.SecondProcess(t, database), url, counter)

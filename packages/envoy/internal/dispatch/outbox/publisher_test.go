@@ -60,16 +60,22 @@ func (publishOnly) Connected() bool { return true }
 
 func (publishOnly) ConnectionChanged() <-chan struct{} { return nil }
 
-// deadlineWindow is the window of a stand-in publisher that uses real-time fences.
-// Tests with a fake hold use a bus.Client with its window clock set to the hold's clock.
+// deadlineWindow is the window of a stand-in publisher, as a bus window with no window clock is.
+// Every row that sends through one runs its hold on the default clock (Outbox.holdClock unset),
+// so passed compares the hold's deadline with that clock. Tests that send under a fake hold use
+// a bus.Client with its window clock set to the hold's clock.
 type deadlineWindow struct {
 	bus.Sender
 	deadline func() time.Time
 }
 
 func (w deadlineWindow) passed() bool {
-	return w.deadline != nil && !clock.Real().Now().Before(w.deadline())
+	return w.deadline != nil && !defaultHoldClock().Now().Before(w.deadline())
 }
+
+// defaultHoldClock is the clock an outbox's publisher hold runs on when no test sets
+// Outbox.holdClock, read through holdTime as the outbox reads its own hold's deadline.
+func defaultHoldClock() clock.Clock { return (&Outbox{}).holdTime() }
 
 func (w deadlineWindow) PublishAsync(item contracts.Envelope) <-chan error {
 	if w.passed() {

@@ -64,7 +64,7 @@ func startKeepHandoverRow(t *testing.T, name string, kept int) *keepHandoverRow 
 	t.Helper()
 	row := &keepHandoverRow{recorder: &logtest.Recorder{}, gate: newPassGate(t)}
 	fake := clocktest.New(time.Time{})
-	row.probes = &probeClock{Clock: clocktest.WithNow(fake, time.Now), fake: fake}
+	row.probes = &probeClock{Clock: fake, fake: fake}
 	logtest.SetDefault(t, row.recorder)
 	_, url := testnats.Start(t)
 	row.proxy = testnats.StartProxy(t, url)
@@ -87,7 +87,7 @@ func startKeepHandoverRow(t *testing.T, name string, kept int) *keepHandoverRow 
 			claimed <- rig.claimUnder(keepHandoverRole, keepHandoverHolder, session.SessionEntry{SelfSubscribed: true})
 		})
 		deps.Publisher = row.keeps
-	}, row.probes.setOutbox, bus.WithWindowClock(row.probes))
+	}, row.probes.setOutboxWithHoldClock, bus.WithWindowClock(row.probes))
 	waitFor(t, "the first process taking the publisher hold", row.held.outbox.Publishing)
 	row.working = startProcess(t, "working", storetest.SecondProcess(t, rig.database), url, counter)
 
