@@ -3,8 +3,8 @@ import { hashKey, type Query, type QueryCache, type QueryClient } from "@tanstac
 
 import { askProject } from "../features/inbox/list-row";
 import {
+  indexedMarksNow,
   indexedTreeTarget,
-  readAfterIndexBurst,
 } from "../features/issue-page/tree-read/indexed-refresh";
 import { routeItem } from "../features/refs/block-reference";
 import { buildDispatchReference, parseNodeReference } from "../features/refs/routes";
@@ -862,11 +862,14 @@ function issuesAbove(key: string, cache: QueryCache): ReadonlySet<string> {
  * so it reads none of them.
  *
  * An `artifact.indexed` event marks none of them at once, since the block index sends one for each
- * pass while it catches up: each tree or view it reaches asks instead for the index read of the
- * issue it is the tree of (`indexed-refresh.ts`' `readAfterIndexBurst`), which reads the tree and
- * every view under that issue's key once for each burst of such events that reach them, as the
- * event's own issue's tree is read (`indexedTreeTarget`); a view that waits for its outline's
- * answer asks for it once that answer lands.
+ * pass while it catches up: each tree or view it reaches is held instead, by its own key exactly,
+ * for the index read of the issue it is the tree of (`indexed-refresh.ts`' `indexedMarksNow`),
+ * which reads it once at the end of each burst of such events that reach that issue's trees, and
+ * reads no tree or view of that issue that no event of the burst reached: a parent's pass reads
+ * its child's view that holds the parent's requirement, and not the child's Conversation read
+ * beside it. A burst that an event of that issue itself reached reads its tree and every view
+ * under its key (`indexedTreeTarget`). A view that waits for its outline's answer is held the same
+ * way, by its own key, once that answer lands holding what the event moves.
  */
 function treesHolding(key: string, event: DispatchEvent): RefreshTarget | undefined {
   const moved = treeNodesMoved(event);
@@ -884,15 +887,15 @@ function treesHolding(key: string, event: DispatchEvent): RefreshTarget | undefi
   // view that holds a block of that issue may gain the ask though it holds no node the ask is
   // on. No other answer gains a tie.
   const tie = event.type === "ask.answered" && namesBlock(event.payload.block_id);
-  // An `artifact.indexed` event marks no tree or view it reaches now: it asks for the index read
-  // of the issue the query is the tree of (`readAfterIndexBurst`). A check handed no client marks
-  // it now, as `indexedTreeTarget`'s does.
+  // An `artifact.indexed` event marks no tree or view it reaches now: it holds each, by its own
+  // key exactly, for the index read of the issue that `tree` is the tree of, and marks it now only
+  // where the check is handed no client (`indexedMarksNow`, `indexedTreeTarget`'s rule too).
   const indexed = event.type === "artifact.indexed";
-  const markNow = (query: Query, client: QueryClient | undefined): boolean => {
-    if (!indexed || client === undefined) return true;
-    readAfterIndexBurst(client, String(query.queryKey[1]));
-    return false;
-  };
+  const markNow = (
+    client: QueryClient | undefined,
+    tree: Query,
+    queries: readonly Query[]
+  ): boolean => !indexed || indexedMarksNow(client, String(tree.queryKey[1]), queries);
   // The issues above the event's issue, read once for a document event, from the cache of the one
   // client the event's refresh runs on; none for any other event. A check handed no client reads
   // no cache, and keeps nothing for the checks that are handed one.
@@ -932,10 +935,11 @@ function treesHolding(key: string, event: DispatchEvent): RefreshTarget | undefi
   // The views that wait for the answer of each outline with a read out, each with the count of
   // its settled reads when it was judged, and the one listener on the cache per outline that
   // waits for it. The listener goes on the outline's response, its refusal or its removal, and
-  // marks the views where the answer the outline then holds holds a node the event moves: outside
-  // the cache's notification, through the refresh rules, and only those still idle and read no
-  // more since, so a view another event's wait or the view's own read since has read is not read
-  // again.
+  // marks the views - or, for an `artifact.indexed` event, holds them for the index read of the
+  // outline's issue, each by its key exactly (`markNow`) - where the answer the outline then holds
+  // holds a node the event moves: outside the cache's notification, through the refresh rules,
+  // and only those still idle and read no more since, so a view another event's wait or the
+  // view's own read since has read is not read again.
   const waiting = new WeakMap<Query, Map<Query, number>>();
   const settledReads = (query: Query): number =>
     query.state.dataUpdateCount + query.state.errorUpdateCount;
@@ -968,12 +972,13 @@ function treesHolding(key: string, event: DispatchEvent): RefreshTarget | undefi
       if (settled && holds(outline.state.data, issues)) {
         queueMicrotask(() => {
           const unread = [...waited].flatMap(([each, reads]) =>
-            each.state.fetchStatus === "idle" && settledReads(each) === reads
-              ? [{ exact: true, queryKey: each.queryKey }]
-              : []
+            each.state.fetchStatus === "idle" && settledReads(each) === reads ? [each] : []
           );
-          if (unread.length > 0 && markNow(outline, client)) {
-            refreshQueries(client, unread);
+          if (unread.length > 0 && markNow(client, outline, unread)) {
+            refreshQueries(
+              client,
+              unread.map((each) => ({ exact: true, queryKey: each.queryKey }))
+            );
           }
         });
       }
@@ -996,7 +1001,7 @@ function treesHolding(key: string, event: DispatchEvent): RefreshTarget | undefi
           VIEWS_CARRYING_TIES[view] === true &&
           treeNodesOf(data).some((node) => node.kind === "block" && ofIssue(node, key)))
       ) {
-        return markNow(query, client);
+        return markNow(client, query, [query]);
       }
       // Conversation's read (`conversationTreeKey`, its kinds the last member of its key) is an
       // outline as the tree read is: it is judged by its own answer alone.
@@ -1024,7 +1029,7 @@ function treesHolding(key: string, event: DispatchEvent): RefreshTarget | undefi
         waitForOutline(client, outline, query, issues);
         return false;
       }
-      return holds(answer, issues) && markNow(query, client);
+      return holds(answer, issues) && markNow(client, query, [query]);
     },
   };
 }
