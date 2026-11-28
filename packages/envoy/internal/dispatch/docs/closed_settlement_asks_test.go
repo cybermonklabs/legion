@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -13,8 +14,11 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A settlement of a closed issue's document saves the document and nothing beside it: it wakes
@@ -22,6 +26,10 @@ import (
 // room's record of the issue reads (reconcileAskBlocks), and every write a person or a session
 // makes on the closed issue is still refused after it (closed_settlement_test.go has the
 // settlements themselves).
+
+// closedIssueTestLead keeps the close past the whole test run. The issue row already reads
+// closed, but the store still admits a browser append inside its close margin.
+const closedIssueTestLead = 24 * time.Hour
 
 // appendedEvent is one event as the event log stores it: its type, its actor, whether it
 // notifies anyone (events.Broker.Notify), and the id its payload names (an ask event's ask), empty
@@ -128,9 +136,10 @@ func TestASettlementAfterACloseWakesNobody(t *testing.T) {
 	if err := service.resumeOwedSettlements(ctx, 0); err != nil {
 		t.Fatalf("resume the closed issue's owed settlement: %v", err)
 	}
-	waitFor(t, roomWait(t), "the closed issue's document to settle", func() bool {
-		owed, err := settlementPending(ctx, service.store.Pool, artifactID)
-		return err == nil && !owed
+	waits := testwait.Context(t)
+	testwait.Until(t, "the closed issue's document to settle", func() (string, bool) {
+		owed, err := settlementPending(waits, service.store.Pool, artifactID)
+		return fmt.Sprintf("settlement pending=%t, error=%v", owed, err), err == nil && !owed
 	})
 	settled, markdown, authors := latestDocumentVersion(t, service.store, artifactID)
 	if settled <= before || !strings.Contains(markdown, alicesEdit) {
@@ -285,7 +294,12 @@ func TestAClosedIssuesDocumentStillRefusesAPersonsWrite(t *testing.T) {
 	if err := f.service.Evict(ctx, f.artifactID); err != nil {
 		t.Fatalf("evict a room the settlement of alice's keystroke may have loaded: %v", err)
 	}
-	waitFor(t, roomWait(t), "no room to hold the document", func() bool { return !roomResident(f.service, f.artifactID) })
+	testwait.Until(t, "no room to hold the document", func() (string, bool) {
+		if roomResident(f.service, f.artifactID) {
+			return "room still resident", false
+		}
+		return "room absent", true
+	})
 	if _, err := f.database.Pool.Exec(ctx, `update doc_updates set update = '\xff'::bytea where artifact_id = $1`, f.artifactID); err != nil {
 		t.Fatalf("make the document's history one that does not load: %v", err)
 	}
@@ -302,8 +316,8 @@ func TestAClosedIssuesDocumentStillRefusesAPersonsWrite(t *testing.T) {
 // row, whatever that room reads (R2): the settlement goes by the issue row it reads under the
 // issue's owner lock (settlement.issueClosed), not by the room's record (roomState.closed). Task
 // B's room loads while DOC-1 is open and runs no room sync, so nothing tells B of the close, which
-// is written by SQL a minute ahead: the issue row reads closed from then on, and the store's close
-// margin admits B's browser's block however long the run takes (observedBeforeClose). B's own timer
+// is written by SQL a day ahead: the issue row reads closed from then on, and the store's close
+// margin admits B's browser's block throughout the run (observedBeforeClose). B's own timer
 // settles the document; its record reads the issue open when the settlement holds the document's
 // owner lock, and the block is saved resolved with no row, its author recorded for the reopen.
 func TestAnAskBlockOnAServiceThatHasNotHeardTheCloseGetsNoRow(t *testing.T) {
@@ -326,7 +340,7 @@ func TestAnAskBlockOnAServiceThatHasNotHeardTheCloseGetsNoRow(t *testing.T) {
 		}
 	}
 	b.settle = 20 * time.Millisecond
-	if _, err := pair.database.Pool.Exec(ctx, `update issues set closed_at = now() + interval '1 minute' where key = 'DOC-1'`); err != nil {
+	if _, err := pair.database.Pool.Exec(ctx, `update issues set closed_at = now() + make_interval(secs => $1) where key = 'DOC-1'`, closedIssueTestLead.Seconds()); err != nil {
 		t.Fatalf("close DOC-1 in the database alone: %v", err)
 	}
 
@@ -335,10 +349,13 @@ func TestAnAskBlockOnAServiceThatHasNotHeardTheCloseGetsNoRow(t *testing.T) {
 	editAsPeer(t, b, pair.artifactID, appendBlocks(t, ":::ask{#unheard-close urgency=\"med\" multiple=\"false\"}\nAsked where the close is not heard?\n:::\n"))
 	b.removeConnection(pair.artifactID, 1)
 	const resolved = `#unheard-close urgency="med" multiple="false" state="resolved"`
-	waitFor(t, roomWait(t), "task B's timer to settle the document on the closed issue", func() bool {
-		_, markdown, _ := latestDocumentVersion(t, pair.database, pair.artifactID)
-		owed, err := settlementPending(ctx, pair.database.Pool, pair.artifactID)
-		return strings.Contains(markdown, "Asked where the close is not heard?") && err == nil && !owed
+	waits := testwait.Context(t)
+	testwait.Until(t, "task B's timer to settle the document on the closed issue", func() (string, bool) {
+		version, markdown, _ := latestDocumentVersion(t, pair.database, pair.artifactID)
+		owed, err := settlementPending(waits, pair.database.Pool, pair.artifactID)
+		saved := strings.Contains(markdown, "Asked where the close is not heard?")
+		return fmt.Sprintf("version=%d, block text saved=%t, settlement pending=%t, error=%v", version, saved, owed, err),
+			saved && err == nil && !owed
 	})
 	if readOpen.Load() == 0 || readClosed.Load() != 0 {
 		t.Fatalf("task B's settlements read its room's record open %d times and closed %d times at the owner lock, want open every time: its process has not heard the close",
@@ -361,7 +378,7 @@ func TestAnAskBlockOnAServiceThatHasNotHeardTheCloseGetsNoRow(t *testing.T) {
 
 // An ask a settlement retracted when its block left is restored once its issue reopens, though
 // its block came back while the issue was closed (R2). alice deletes the block of an open ask,
-// and the settlement retracts the ask. DOC-1 then closes, written by SQL a minute ahead with
+// and the settlement retracts the ask. DOC-1 then closes, written by SQL a day ahead with
 // nothing telling the room, so the store's close margin admits alice's undo, which brings the
 // block back (observedBeforeClose). The settlement the resumption runs on the closed issue leaves
 // the ask retracted and saves its block resolved, and deletes the document's pending row. The
@@ -369,12 +386,9 @@ func TestAnAskBlockOnAServiceThatHasNotHeardTheCloseGetsNoRow(t *testing.T) {
 // it on the open issue, which restores the ask as a returning block's ask is restored.
 func TestARetractedAsksBlockThatReturnsWhileClosedIsRestoredAtTheReopen(t *testing.T) {
 	t.Parallel()
-	service, artifactID, _ := settleReturnedAskBlockWhileClosed(t)
+	service, artifactID, _, fake := settleReturnedAskBlockWhileClosed(t)
 	reopenTestIssue(t, service)
-	if err := service.resumeOwedSettlements(context.Background(), 0); err != nil {
-		t.Fatalf("resume the reopened issue's owed settlements: %v", err)
-	}
-	waitForNoPendingSettlement(t, service, artifactID, "the reopened issue's document to settle")
+	resumeReturnedAskSettlement(t, service, artifactID, fake, "reopened", "the reopened issue's document to settle")
 	if ask := blockAskOn(t, service, artifactID, "returning-ask"); ask.State != "open" || ask.Resolution != nil {
 		t.Fatalf("after the reopen and a resumption pass the ask reads %s %+v, want it open again: its block is back in the document", ask.State, ask.Resolution)
 	}
@@ -393,7 +407,7 @@ func TestARetractedAsksBlockThatReturnsWhileClosedIsRestoredAtTheReopen(t *testi
 // edit's restoration of an ask does on an open issue.
 func TestTheSettlementAfterAReopenCreditsTheEditorTheClosedSettlementSaved(t *testing.T) {
 	t.Parallel()
-	service, artifactID, alice := settleReturnedAskBlockWhileClosed(t)
+	service, artifactID, alice, fake := settleReturnedAskBlockWhileClosed(t)
 	ctx := context.Background()
 	reopenTestIssue(t, service)
 	if owed, named, err := readOwedSettlement(ctx, service.store.Pool, artifactID); err != nil || !owed || named == nil || !named.SameAs(alice) {
@@ -401,10 +415,7 @@ func TestTheSettlementAfterAReopenCreditsTheEditorTheClosedSettlementSaved(t *te
 			owed, named, err)
 	}
 	lastEvent := latestEventID(t, service.store)
-	if err := service.resumeOwedSettlements(ctx, 0); err != nil {
-		t.Fatalf("resume the reopened issue's owed settlements: %v", err)
-	}
-	waitForNoPendingSettlement(t, service, artifactID, "the reopened issue's document to settle")
+	resumeReturnedAskSettlement(t, service, artifactID, fake, "reopened", "the reopened issue's document to settle")
 	var opened []appendedEvent
 	for _, event := range eventsAfter(t, service.store, lastEvent) {
 		if event.kind == "ask.opened" {
@@ -419,14 +430,19 @@ func TestTheSettlementAfterAReopenCreditsTheEditorTheClosedSettlementSaved(t *te
 // settleReturnedAskBlockWhileClosed is the closed period of
 // TestARetractedAsksBlockThatReturnsWhileClosedIsRestoredAtTheReopen: alice deletes the block of
 // an open ask on the open issue, which a settlement retracts; DOC-1 closes in the database alone,
-// a minute ahead, so the close margin admits her undo, which brings the block back; and the
+// a day ahead, so the close margin admits her undo, which brings the block back; and the
 // resumption settles the document on the closed issue, saving the block resolved and leaving the
-// ask retracted. It answers the service, the document and alice once that settlement has
-// committed, with the document owing nothing.
-func settleReturnedAskBlockWhileClosed(t *testing.T) (*Service, string, model.Actor) {
+// ask retracted. It returns the service, the document, alice and the service's fake clock once
+// that settlement has committed, with the document owing nothing.
+func settleReturnedAskBlockWhileClosed(t *testing.T) (*Service, string, model.Actor, *clocktest.Fake) {
 	t.Helper()
-	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	database := storetest.Open(t)
+	artifactID := createDocument(t, database, "# First")
+	fake := clocktest.New(time.Now())
+	deps := testServiceDeps(database)
+	deps.Clock, deps.Settle = fake, time.Hour
+	service := newSeamService(t, deps)
+	service.SetFormGate(formKept)
 	ctx := context.Background()
 	const block = ":::ask{#returning-ask urgency=\"med\" multiple=\"false\"}\nWill it come back?\n:::\n"
 	seedServiceText(t, service, artifactID, "Context.\n\n"+block)
@@ -444,18 +460,16 @@ func settleReturnedAskBlockWhileClosed(t *testing.T) (*Service, string, model.Ac
 	if err := service.warmLiveDocument(ctx, artifactID); err != nil {
 		t.Fatalf("load the document's room while DOC-1 is open: %v", err)
 	}
-	if _, err := service.store.Pool.Exec(ctx, `update issues set closed_at = now() + interval '1 minute' where key = 'DOC-1'`); err != nil {
+	if _, err := service.store.Pool.Exec(ctx, `update issues set closed_at = now() + make_interval(secs => $1) where key = 'DOC-1'`, closedIssueTestLead.Seconds()); err != nil {
 		t.Fatalf("close DOC-1 in the database alone: %v", err)
 	}
 	service.addConnection(artifactID, 2, alice)
 	editAsPeer(t, service, artifactID, appendBlocks(t, block))
 	service.removeConnection(artifactID, 2)
 	waitForLandedAppends(t, service, artifactID)
-	service.settle = 20 * time.Millisecond
-	if err := service.resumeOwedSettlements(ctx, 0); err != nil {
-		t.Fatalf("resume the closed issue's owed settlement: %v", err)
-	}
-	waitForNoPendingSettlement(t, service, artifactID, "the closed issue's document to settle the returned block")
+	// Leave the undo's own timer an hour away so only resumption can settle it now.
+	service.settle = returnedAskSettleDelay
+	resumeReturnedAskSettlement(t, service, artifactID, fake, "closed", "the closed issue's document to settle the returned block")
 	const resolved = `#returning-ask urgency="med" multiple="false" state="resolved"`
 	if _, markdown, _ := latestDocumentVersion(t, service.store, artifactID); !strings.Contains(markdown, resolved) {
 		t.Fatalf("the closed issue's settlement left the latest version reading:\n%s\nwant the returned block saved resolved: %s", markdown, resolved)
@@ -463,16 +477,29 @@ func settleReturnedAskBlockWhileClosed(t *testing.T) (*Service, string, model.Ac
 	if ask := blockAskOn(t, service, artifactID, "returning-ask"); !settlementRetracted(ask) {
 		t.Fatalf("the closed issue's settlement left the ask %s %+v, want it still retracted while DOC-1 is closed", ask.State, ask.Resolution)
 	}
-	return service, artifactID, alice
+	return service, artifactID, alice, fake
+}
+
+const returnedAskSettleDelay = 20 * time.Millisecond
+
+func resumeReturnedAskSettlement(t *testing.T, service *Service, artifactID string, fake *clocktest.Fake, state, what string) {
+	t.Helper()
+	if err := service.resumeOwedSettlements(testwait.Context(t), 0); err != nil {
+		t.Fatalf("resume the %s issue's owed settlements: %v", state, err)
+	}
+	// The resumption pass arms the timer before returning.
+	fake.Advance(returnedAskSettleDelay)
+	waitForNoPendingSettlement(t, service, artifactID, what)
 }
 
 // waitForNoPendingSettlement waits until the document owes no settlement (settlementPending),
 // what naming what the test waits for.
 func waitForNoPendingSettlement(t *testing.T, service *Service, artifactID, what string) {
 	t.Helper()
-	waitFor(t, roomWait(t), what, func() bool {
-		owed, err := settlementPending(context.Background(), service.store.Pool, artifactID)
-		return err == nil && !owed
+	waits := testwait.Context(t)
+	testwait.Until(t, what, func() (string, bool) {
+		owed, err := settlementPending(waits, service.store.Pool, artifactID)
+		return fmt.Sprintf("settlement pending=%t, error=%v", owed, err), err == nil && !owed
 	})
 }
 
@@ -540,7 +567,7 @@ func TestAReopenForgetsTheKeptEditorOfADocumentThatOwesNothing(t *testing.T) {
 }
 
 // settleEditWhileClosed is the closed period of TestAReopenForgetsTheKeptEditorOfADocumentThatOwesNothing:
-// DOC-1 closes in the database alone, a minute ahead, so the close margin admits alice's edit of
+// DOC-1 closes in the database alone, a day ahead, so the close margin admits alice's edit of
 // the document's one paragraph, and the resumption settles the document on the closed issue, which
 // keeps alice as its closed edit source. It answers the service, the document and alice once that
 // settlement has committed, with the document owing nothing and the settle delay an hour, so no
@@ -555,7 +582,7 @@ func settleEditWhileClosed(t *testing.T) (*Service, string, model.Actor) {
 	if err := service.warmLiveDocument(ctx, artifactID); err != nil {
 		t.Fatalf("load the document's room while DOC-1 is open: %v", err)
 	}
-	if _, err := service.store.Pool.Exec(ctx, `update issues set closed_at = now() + interval '1 minute' where key = 'DOC-1'`); err != nil {
+	if _, err := service.store.Pool.Exec(ctx, `update issues set closed_at = now() + make_interval(secs => $1) where key = 'DOC-1'`, closedIssueTestLead.Seconds()); err != nil {
 		t.Fatalf("close DOC-1 in the database alone: %v", err)
 	}
 	alice := model.Actor{Kind: "user", ID: "alice@example.com"}
@@ -622,16 +649,12 @@ func TestAClosedIssuesSettlementThatSavesNothingKeepsTheKeptEditor(t *testing.T)
 // that settlement, and the settlement on the open issue deletes her.
 func TestAnOpenIssuesSettlementForgetsTheKeptEditor(t *testing.T) {
 	t.Parallel()
-	service, artifactID, alice := settleReturnedAskBlockWhileClosed(t)
-	ctx := context.Background()
+	service, artifactID, alice, fake := settleReturnedAskBlockWhileClosed(t)
 	reopenTestIssue(t, service)
 	if kept := keptClosedEditSource(t, service, artifactID); kept == nil || !kept.SameAs(alice) {
 		t.Fatalf("after the reopen the document keeps %+v as its closed edit source, want alice for the settlement it owes", kept)
 	}
-	if err := service.resumeOwedSettlements(ctx, 0); err != nil {
-		t.Fatalf("resume the reopened issue's owed settlements: %v", err)
-	}
-	waitForNoPendingSettlement(t, service, artifactID, "the reopened issue's document to settle")
+	resumeReturnedAskSettlement(t, service, artifactID, fake, "reopened", "the reopened issue's document to settle")
 	if kept := keptClosedEditSource(t, service, artifactID); kept != nil {
 		t.Fatalf("after the settlement on the open issue the document keeps %+v as its closed edit source, want none", *kept)
 	}
