@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
 	"github.com/sjawhar/envoy/internal/dispatch/startup"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // graphEdgesArm is one arm of graph_edges as this test reads it back: the relation the arm reads
@@ -814,18 +815,15 @@ func requireTheAnnouncementListsTheArmsKinds(t *testing.T, database *store.Store
 		defer close(stopped)
 		startup.New(startup.Deps{Pool: database.Pool, Commit: thisBuild, TupleKinds: refs.TupleKinds}).Run(running)
 	}()
-	deadline := time.Now().Add(30 * time.Second)
-	var announced int
-	for announced == 0 && time.Now().Before(deadline) {
+	testwait.Until(t, "this build's announcement", func() (int, bool) {
+		var announced int
 		if err := database.Pool.QueryRow(ctx, `select count(*) from server_build_announcements where commit = $1`, thisBuild).Scan(&announced); err != nil {
 			t.Fatalf("read the announcements: %v", err)
 		}
-		if announced == 0 {
-			time.Sleep(50 * time.Millisecond)
-		}
-	}
+		return announced, announced != 0
+	})
 	stop()
-	<-stopped
+	testwait.Receive(t, "the announcer to return once its context ended", stopped)
 	rows, err := database.Pool.Query(ctx, `select commit, tuple_kinds from server_build_announcements order by seq`)
 	if err != nil {
 		t.Fatalf("read the announcements: %v", err)
