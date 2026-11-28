@@ -113,7 +113,7 @@ type writer struct {
 	arn string
 }
 
-// newWriter is the writer over sm and st, which Hooks.Clients loaded from sources, its reads the
+// newWriter is the writer over sm and st, which Options.Clients loaded from sources, its reads the
 // broker's own Store's over the same Secrets Manager client wrapped so its failures read as the
 // CLI words them (awsStore). It reads no KMS alias: the forms never ask a listing's OnKey.
 func newWriter(settings writerSettings, sm WriterAPI, st STSAPI, sources []aws.CredentialSource) *writer {

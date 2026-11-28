@@ -47,7 +47,7 @@ func TestStoreReadFailuresKeepMainsWords(t *testing.T) {
 			name: "gcp: a list whose read of one secret's version fails",
 			run: func(t *testing.T) (string, int) {
 				fake := startGCP(t)
-				gcpTypeStore{fake}.put(t, "HELD_KEY", tags, "v1")
+				gcpTypeStore{fake: fake}.put(t, "HELD_KEY", tags, "v1")
 				fake.Mu.Lock()
 				fake.RefuseMethods = map[string]codes.Code{"GetSecretVersion": codes.PermissionDenied}
 				fake.Mu.Unlock()
@@ -62,8 +62,9 @@ func TestStoreReadFailuresKeepMainsWords(t *testing.T) {
 			run: func(t *testing.T) (string, int) {
 				local := awstest.NewLocal(awstest.Secret("HELD_KEY", "ada@example.com", policy.TierAgent, "v1"))
 				startSecretBroker(t, servedBy(local))
-				awstest.Use(t, binaryValue{local}, testAccount, adaSignIn)
-				_, stderr, code := runSecret("retag", "HELD_KEY", "--type", policy.TypeGoogleLogin)
+				stores := newTestStores(t)
+				awstest.Use(t, &stores.aws, binaryValue{local}, testAccount, adaSignIn)
+				_, stderr, code := runSecretOn(t, stores, "retag", "HELD_KEY", "--type", policy.TypeGoogleLogin)
 				return stderr, code
 			},
 			want: "agent-secrets secret retag: using the AWS SDK's default credential chain: " + adaSignIn + "\n" +
@@ -73,7 +74,7 @@ func TestStoreReadFailuresKeepMainsWords(t *testing.T) {
 			name: "gcp: a retag whose value read finds no UTF-8",
 			run: func(t *testing.T) (string, int) {
 				fake := startGCP(t)
-				gcpTypeStore{fake}.put(t, "HELD_KEY", tags, "\xff\xfe")
+				gcpTypeStore{fake: fake}.put(t, "HELD_KEY", tags, "\xff\xfe")
 				_, stderr, code := runSecret("retag", "HELD_KEY", "--type", policy.TypeGoogleLogin)
 				return stderr, code
 			},

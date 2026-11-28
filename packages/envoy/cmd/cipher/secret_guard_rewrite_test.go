@@ -73,7 +73,7 @@ func TestAFailedGuardRewriteSaysWhatTheRequestersTagHolds(t *testing.T) {
 				maps.Copy(tags, c.tags)
 				store.put(t, "API_KEY", tags, "v1")
 				store.refuseTagWrite(2)
-				_, stderr, code := runSecret(append([]string{"retag", "API_KEY"}, strings.Fields(c.args)...)...)
+				_, stderr, code := runSecretOn(t, store.stores(), append([]string{"retag", "API_KEY"}, strings.Fields(c.args)...)...)
 				if code != 1 || !strings.Contains(stderr, "the removal stands") {
 					t.Fatalf("retag %s with the rewrite refused: exit %d stderr %q; want exit 1 and the removal standing", c.args, code, stderr)
 				}
@@ -223,8 +223,9 @@ func TestAGuardRewriteAfterAnAWSRaceSaysWhatLanded(t *testing.T) {
 			secret.Tags[policy.TagMaxGrant] = "1h"
 			local := awstest.NewLocal(secret)
 			broker := startSecretBroker(t, servedBy(local))
-			awstest.Use(t, c.store(local), testAccount, adaSignIn)
-			_, stderr, code := runSecret("retag", "API_KEY", "--max-grant", "none")
+			stores := newTestStores(t)
+			awstest.Use(t, &stores.aws, c.store(local), testAccount, adaSignIn)
+			_, stderr, code := runSecretOn(t, stores, "retag", "API_KEY", "--max-grant", "none")
 			if code != 1 {
 				t.Fatalf("retag --max-grant none, %s: exit %d stderr %q; want 1", c.name, code, stderr)
 			}
@@ -261,8 +262,9 @@ func TestALandedRetagOfASharedSecretIsNotCalledRefused(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (awstest.Use, t.Setenv at use.go:35).
 	local := awstest.NewLocal(awstest.Secret("API_KEY", policy.OwnerShared, policy.TierAgent, "v1"))
 	broker := startSecretBroker(t, servedBy(local))
-	awstest.Use(t, &raceOnTag{WriterAPI: local, failReadBack: "tag", readBackErr: &smithy.GenericAPIError{Code: "AccessDeniedException", Message: "not authorized to perform: secretsmanager:DescribeSecret"}}, testAccount, adaSignIn)
-	_, stderr, code := runSecret("retag", "API_KEY", "--tier", "human")
+	stores := newTestStores(t)
+	awstest.Use(t, &stores.aws, &raceOnTag{WriterAPI: local, failReadBack: "tag", readBackErr: &smithy.GenericAPIError{Code: "AccessDeniedException", Message: "not authorized to perform: secretsmanager:DescribeSecret"}}, testAccount, adaSignIn)
+	_, stderr, code := runSecretOn(t, stores, "retag", "API_KEY", "--tier", "human")
 	const readBackFailed = "the retag was written, but reading its tags back failed, so whether another write left it a type without the GitHub owners it needs is unknown"
 	if code != 1 || !strings.Contains(stderr, readBackFailed) {
 		t.Fatalf("retag --tier human of a shared secret whose read-back IAM refused: exit %d stderr %q; want 1, saying %q as main did", code, stderr, readBackFailed)
@@ -485,8 +487,9 @@ func TestAnAWSTagWriteIsJudgedByItsAttempts(t *testing.T) {
 			local := awstest.NewLocal(secret)
 			sm, st := startSDKServer(t, local, c.script)
 			broker := startSecretBroker(t, servedBy(local))
-			awstest.Use(t, sdkTags{Local: local, sm: sm}, testAccount, adaSignIn)
-			_, stderr, code := runSecret(append([]string{"retag", "API_KEY"}, c.args...)...)
+			stores := newTestStores(t)
+			awstest.Use(t, &stores.aws, sdkTags{Local: local, sm: sm}, testAccount, adaSignIn)
+			_, stderr, code := runSecretOn(t, stores, append([]string{"retag", "API_KEY"}, c.args...)...)
 			tags := awsstore.TagMap(describe(t, local, "API_KEY").Tags)
 			rereads, _ := broker.recorded()
 			if code != 1 {
@@ -540,8 +543,9 @@ func TestTheUncheckedLineFollowsOnlyALandedWrite(t *testing.T) {
 			local := awstest.NewLocal(awstest.Secret("API_KEY", "ada@example.com", policy.TierAgent, "v1"))
 			startSecretBroker(t, servedBy(local))
 			refused := &valueReads{Local: local, refuse: &smithy.GenericAPIError{Code: "AccessDeniedException", Message: "not authorized to perform: secretsmanager:GetSecretValue"}}
-			awstest.Use(t, c.store(refused), testAccount, adaSignIn)
-			_, stderr, code := runSecret("retag", "API_KEY", "--type", policy.TypeGitHubApp, "--github-owners", "acme-org")
+			stores := newTestStores(t)
+			awstest.Use(t, &stores.aws, c.store(refused), testAccount, adaSignIn)
+			_, stderr, code := runSecretOn(t, stores, "retag", "API_KEY", "--type", policy.TypeGitHubApp, "--github-owners", "acme-org")
 			typed := awsstore.TagMap(describe(t, local, "API_KEY").Tags)[policy.TagType] == policy.TypeGitHubApp
 			said := strings.Contains(stderr, "the tags are written, but API_KEY's value was not checked")
 			if code != 1 || said != c.landed || typed != c.typed {
@@ -621,8 +625,9 @@ func TestALandedRetagWhoseValueWasNotCheckedSaysSo(t *testing.T) {
 	local := awstest.NewLocal(awstest.Secret("API_KEY", "ada@example.com", policy.TierAgent, "v1"))
 	broker := startSecretBroker(t, servedBy(local))
 	refused := &valueReads{Local: local, refuse: &smithy.GenericAPIError{Code: "AccessDeniedException", Message: "not authorized to perform: secretsmanager:GetSecretValue"}}
-	awstest.Use(t, &raceOnTag{WriterAPI: refused, failReadBack: "tag"}, testAccount, adaSignIn)
-	_, stderr, code := runSecret("retag", "API_KEY", "--type", policy.TypeGitHubApp, "--github-owners", "acme-org")
+	stores := newTestStores(t)
+	awstest.Use(t, &stores.aws, &raceOnTag{WriterAPI: refused, failReadBack: "tag"}, testAccount, adaSignIn)
+	_, stderr, code := runSecretOn(t, stores, "retag", "API_KEY", "--type", policy.TypeGitHubApp, "--github-owners", "acme-org")
 	if code != 1 || !strings.Contains(stderr, "reading its tags back failed") {
 		t.Fatalf("retag to github-app whose value read was denied and whose read-back failed: exit %d stderr %q; want 1, saying the read-back failed", code, stderr)
 	}
@@ -721,7 +726,7 @@ func TestATagWriteWhoseAnswerIsLostSaysTheOutcomeIsUnknown(t *testing.T) {
 					broker.failRereads(http.StatusServiceUnavailable)
 				}
 				store.loseTagWriteAnswer(c.loseAt)
-				_, stderr, code := runSecret(append([]string{"retag", "API_KEY"}, c.args...)...)
+				_, stderr, code := runSecretOn(t, store.stores(), append([]string{"retag", "API_KEY"}, c.args...)...)
 				if code != 1 {
 					t.Fatalf("%s: exit %d stderr %q; want 1", c.name, code, stderr)
 				}

@@ -35,7 +35,7 @@ func TestAGCPRetagOfADeletedSecretChecksItsValueAsMainDid(t *testing.T) {
 		store.fake.Secrets[id].Secret.Expiration = &secretmanagerpb.Secret_ExpireTime{ExpireTime: timestamppb.New(time.Now().Add(30 * 24 * time.Hour))}
 	}
 	deleted("DOOMED_KEY", policytest.TypeValue(policy.TypeGitHubApp))
-	_, stderr, code := runSecret("retag", "DOOMED_KEY", "--type", policy.TypeGitHubApp, "--github-owners", "acme-org")
+	_, stderr, code := runSecretOn(t, rig.store.stores(), "retag", "DOOMED_KEY", "--type", policy.TypeGitHubApp, "--github-owners", "acme-org")
 	if code != 1 || !strings.Contains(stderr, "refuses DOOMED_KEY after the write to "+store.storeName()) || strings.Contains(stderr, "nothing is written") {
 		t.Fatalf("a retag of a deleted secret's type: exit %d stderr %q; want 1, the broker refusing it after the write, as main", code, stderr)
 	}
@@ -49,7 +49,7 @@ func TestAGCPRetagOfADeletedSecretChecksItsValueAsMainDid(t *testing.T) {
 	noAppID := appValue(t, map[string]string{"private_key": appKeyPEM(t)})
 	deleted("REFUSED_KEY", noAppID)
 	before := store.tags(t, "REFUSED_KEY")
-	if _, stderr, code := runSecret("retag", "REFUSED_KEY", "--type", policy.TypeGitHubApp, "--github-owners", "acme-org"); code != exitUsageError || !strings.Contains(stderr, mintRefusal(t, policy.TypeGitHubApp, noAppID)) {
+	if _, stderr, code := runSecretOn(t, rig.store.stores(), "retag", "REFUSED_KEY", "--type", policy.TypeGitHubApp, "--github-owners", "acme-org"); code != exitUsageError || !strings.Contains(stderr, mintRefusal(t, policy.TypeGitHubApp, noAppID)) {
 		t.Fatalf("control: a retag of a deleted secret over a value github-app refuses: exit %d stderr %q; want %d naming the refusal", code, stderr, exitUsageError)
 	}
 	if got := store.tags(t, "REFUSED_KEY"); !maps.Equal(got, before) {

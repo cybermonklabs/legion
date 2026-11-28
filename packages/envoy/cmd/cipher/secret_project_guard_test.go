@@ -43,7 +43,7 @@ func TestCreateWritesTheRollbackGuardBesideAProjectTag(t *testing.T) {
 		} {
 			useStdin(t, c.value)
 			args := append([]string{"create", c.name, "--owner", "ada@example.com"}, c.args...)
-			if _, stderr, code := runSecret(args...); code != 0 {
+			if _, stderr, code := runSecretOn(t, store.stores(), args...); code != 0 {
 				t.Fatalf("%v: exit %d, stderr %q", args, code, stderr)
 			}
 			if got := store.tags(t, c.name)[policy.TagRequesters]; got != c.want {
@@ -51,7 +51,7 @@ func TestCreateWritesTheRollbackGuardBesideAProjectTag(t *testing.T) {
 			}
 		}
 		useStdin(t, "v")
-		if _, stderr, code := runSecret("create", "PLAIN_KEY", "--owner", "ada@example.com", "--tier", "agent"); code != 0 {
+		if _, stderr, code := runSecretOn(t, store.stores(), "create", "PLAIN_KEY", "--owner", "ada@example.com", "--tier", "agent"); code != 0 {
 			t.Fatalf("create with no project tag: exit %d, stderr %q", code, stderr)
 		}
 		if tags := store.tags(t, "PLAIN_KEY"); len(tags) != 2 {
@@ -72,7 +72,7 @@ func TestRetagKeepsTheRollbackGuardWhileAProjectTagRemains(t *testing.T) {
 		store.put(t, "API_KEY", map[string]string{policy.TagOwner: "ada@example.com", policy.TagTier: policy.TierHuman, policy.TagRequesters: "ada@example.com", policy.TagAdmin: policy.AdminTrue, policy.TagMaxGrant: "1h"}, "v1")
 		step := func(want string, args ...string) {
 			t.Helper()
-			if _, stderr, code := runSecret(append([]string{"retag", "API_KEY"}, args...)...); code != 0 {
+			if _, stderr, code := runSecretOn(t, store.stores(), append([]string{"retag", "API_KEY"}, args...)...); code != 0 {
 				t.Fatalf("retag %v: exit %d, stderr %q", args, code, stderr)
 			}
 			tags := store.tags(t, "API_KEY")
@@ -87,7 +87,7 @@ func TestRetagKeepsTheRollbackGuardWhileAProjectTagRemains(t *testing.T) {
 		step(guarded("ada@example.com"), "--project", "PRIV")
 		step(guarded("ada@example.com"), "--project-channels", "slack")
 		step(guarded("ada@example.com bob@example.com"), "--requesters", "bob@example.com ada@example.com")
-		_, stderr, code := runSecret("retag", "API_KEY", "--requesters", "none", "--admin", "none")
+		_, stderr, code := runSecretOn(t, store.stores(), "retag", "API_KEY", "--requesters", "none", "--admin", "none")
 		if code != exitUsageError || !strings.Contains(stderr, policy.RequestersRollbackGuard) {
 			t.Fatalf("retag --requesters none --admin none on a project's secret: exit %d stderr %q; want a usage error naming the guard", code, stderr)
 		}
@@ -112,7 +112,7 @@ func TestRetagTakesTheGuardOutOfAListWithTheLastProjectTag(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (awstest.Use, t.Setenv at use.go:35).
 	onEachStore(t, func(t *testing.T, store typeStore, _ *secretBroker) {
 		store.put(t, "LISTED_KEY", map[string]string{policy.TagOwner: "ada@example.com", policy.TagTier: policy.TierHuman, policy.TagProject: "PRIV", policy.TagRequesters: guarded("ada@example.com")}, "v1")
-		stdout, stderr, code := runSecret("retag", "LISTED_KEY", "--project", "none")
+		stdout, stderr, code := runSecretOn(t, store.stores(), "retag", "LISTED_KEY", "--project", "none")
 		if code != 0 {
 			t.Fatalf("retag --project none: exit %d, stdout %q, stderr %q", code, stdout, stderr)
 		}
@@ -128,8 +128,9 @@ func TestRetagTakesTheGuardOutOfAListWithTheLastProjectTag(t *testing.T) {
 		local := awstest.NewLocal(listed)
 		startSecretBroker(t, servedBy(local))
 		writes := &countingTagWrites{Local: local}
-		awstest.Use(t, writes, testAccount, adaSignIn)
-		if _, stderr, code := runSecret("retag", "LISTED_KEY", "--project", "none"); code != 0 {
+		stores := newTestStores(t)
+		awstest.Use(t, &stores.aws, writes, testAccount, adaSignIn)
+		if _, stderr, code := runSecretOn(t, stores, "retag", "LISTED_KEY", "--project", "none"); code != 0 {
 			t.Fatalf("retag --project none: exit %d, stderr %q", code, stderr)
 		}
 		if writes.untags != 1 || writes.tags != 1 {
@@ -139,7 +140,7 @@ func TestRetagTakesTheGuardOutOfAListWithTheLastProjectTag(t *testing.T) {
 		listed.Tags[policy.TagProject] = "PRIV"
 		listed.Tags[policy.TagRequesters] = guarded("ada@example.com")
 		local.Put(listed)
-		if _, _, code := runSecret("retag", "LISTED_KEY", "--project", "none"); code != 1 {
+		if _, _, code := runSecretOn(t, stores, "retag", "LISTED_KEY", "--project", "none"); code != 1 {
 			t.Fatalf("retag --project none with UntagResource refused: exit %d, want 1", code)
 		}
 		if tags := aws.TagMap(describe(t, local, "LISTED_KEY").Tags); tags[policy.TagProject] != "PRIV" || tags[policy.TagRequesters] != guarded("ada@example.com") {
@@ -179,7 +180,7 @@ func TestShowPrintsRequestersWithoutTheGuard(t *testing.T) {
 			{"GUARDED_KEY", "ada@example.com", "yes", true},
 			{"BARE_KEY", "-", "-", false},
 		} {
-			stdout, stderr, code := runSecret("show", c.name)
+			stdout, stderr, code := runSecretOn(t, store.stores(), "show", c.name)
 			if code != 0 {
 				t.Fatalf("show %s: exit %d, stderr %q", c.name, code, stderr)
 			}
@@ -188,7 +189,7 @@ func TestShowPrintsRequestersWithoutTheGuard(t *testing.T) {
 					t.Errorf("show %s stdout %q must contain %q", c.name, stdout, want)
 				}
 			}
-			jsonOut, stderr, code := runSecret("show", c.name, "--json")
+			jsonOut, stderr, code := runSecretOn(t, store.stores(), "show", c.name, "--json")
 			if code != 0 {
 				t.Fatalf("show %s --json: exit %d, stderr %q", c.name, code, stderr)
 			}
@@ -203,7 +204,7 @@ func TestShowPrintsRequestersWithoutTheGuard(t *testing.T) {
 				t.Errorf("show %s --json = %s; want requesters %q and rollback_guard %v", c.name, jsonOut, want, c.guard)
 			}
 		}
-		stdout, stderr, code := runSecret("list", "--json")
+		stdout, stderr, code := runSecretOn(t, store.stores(), "list", "--json")
 		if code != 0 {
 			t.Fatalf("list --json: exit %d, stderr %q", code, stderr)
 		}

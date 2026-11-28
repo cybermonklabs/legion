@@ -43,8 +43,8 @@ type STSAPI interface {
 // naming the variable, never the path the SDK's own error quotes. The SDK's own log lines go
 // nowhere (logging.Nop): it writes them to the process's stderr with no redaction - a response's
 // Date header it cannot parse, quoted whole, which whoever answers at the store's or STS's address
-// writes, among them - as the GCP writer discards Secret Manager's. It is Hooks.Clients unless a
-// test swaps it (SwapHooks).
+// writes, among them - as the GCP writer discards Secret Manager's. It is Options.Clients's
+// production default.
 func loadClients(ctx context.Context, region string) (WriterAPI, STSAPI, []aws.CredentialSource, error) {
 	options := []func(*sdkconfig.LoadOptions) error{sdkconfig.WithRegion(region), sdkconfig.WithLogger(logging.Nop{})}
 	if file := awsWebIdentityTokenFile(); file != "" {

@@ -66,7 +66,7 @@ func TestATypedWriteOnALapsedSignInRegistersItAgainAndIsChecked(t *testing.T) {
 				broker.mu.Unlock()
 				args := typedWrite(t, rig.store, form)
 
-				stdout, stderr, code := runSecret(args...)
+				stdout, stderr, code := runSecretOn(t, rig.store.stores(), args...)
 				if code != 0 || !strings.Contains(stdout, "broker: serving LOGIN_KEY from ") || !strings.Contains(stdout, "(type "+policy.TypeGoogleLogin+")") ||
 					strings.Contains(stderr, "was not checked") {
 					t.Fatalf("a typed %s on a lapsed sign-in: exit %d, stdout %q, stderr %q; want 0, the broker serving LOGIN_KEY as its type, and no line saying its view was not checked", form, code, stdout, stderr)

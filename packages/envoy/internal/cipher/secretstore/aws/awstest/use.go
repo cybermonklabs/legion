@@ -2,6 +2,7 @@ package awstest
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -27,34 +28,59 @@ var signInVariables = []string{
 	"AWS_CONTAINER_CREDENTIALS_FULL_URI", "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI",
 }
 
-// Use makes every AWS writer opened for the rest of t write sm, signed in as arn in account, with
-// no credential source named, and empties the variables that would choose a sign-in.
-func Use(t *testing.T, sm awsstore.WriterAPI, account, arn string) {
+// Use makes o, the options an AWS writer of t opens with, write sm, signed in as arn in account,
+// with no credential source named, and empties the variables that would choose a sign-in.
+func Use(t *testing.T, o *awsstore.Options, sm awsstore.WriterAPI, account, arn string) {
 	t.Helper()
 	for _, name := range signInVariables {
 		t.Setenv(name, "")
 	}
-	UseClients(t, func(context.Context, string) (awsstore.WriterAPI, awsstore.STSAPI, []aws.CredentialSource, error) {
+	UseClients(o, func(context.Context, string) (awsstore.WriterAPI, awsstore.STSAPI, []aws.CredentialSource, error) {
 		return sm, STS{Account: account, ARN: arn}, nil, nil
 	})
 }
 
-// UseClients makes clients the Clients hook every AWS writer opened for the rest of t loads with.
-func UseClients(t *testing.T, clients func(ctx context.Context, region string) (awsstore.WriterAPI, awsstore.STSAPI, []aws.CredentialSource, error)) {
-	t.Helper()
-	t.Cleanup(awsstore.SwapHooks(awsstore.Hooks{Clients: clients}))
+// UseClients makes clients the Clients o opens an AWS writer with.
+func UseClients(o *awsstore.Options, clients func(ctx context.Context, region string) (awsstore.WriterAPI, awsstore.STSAPI, []aws.CredentialSource, error)) {
+	o.Clients = clients
 }
 
-// UseSources makes the clients every AWS writer opened for the rest of t loads report sources as
-// the credential sources the SDK resolved, over the Clients hook in place.
-func UseSources(t *testing.T, sources []aws.CredentialSource) {
-	t.Helper()
-	inner := awsstore.CurrentHooks().Clients
-	UseClients(t, func(ctx context.Context, region string) (awsstore.WriterAPI, awsstore.STSAPI, []aws.CredentialSource, error) {
+// UseSources makes the clients o opens an AWS writer with report sources as the credential sources
+// the SDK resolved, over the Clients o holds now.
+func UseSources(o *awsstore.Options, sources []aws.CredentialSource) {
+	inner := o.Clients
+	UseClients(o, func(ctx context.Context, region string) (awsstore.WriterAPI, awsstore.STSAPI, []aws.CredentialSource, error) {
 		sm, st, _, err := inner(ctx, region)
 		return sm, st, sources, err
 	})
 }
+
+// UseSDKLoading makes o load the AWS SDK's own sign-in, the production default, for a test of that
+// loading itself, which points every service the SDK reaches at a stand-in through its environment.
+// It is the one way a test reaches the default, by name.
+func UseSDKLoading(o *awsstore.Options) {
+	o.Clients = awsstore.Options{}.WithDefaults().Clients
+}
+
+// Failing are options whose every collaborator fails t on first use, as a test's defaults: a writer
+// a test opens without arming its fakes reaches no real AWS, and the test says which call came.
+func Failing(t testing.TB) awsstore.Options {
+	return awsstore.Options{Clients: func(context.Context, string) (awsstore.WriterAPI, awsstore.STSAPI, []aws.CredentialSource, error) {
+		t.Errorf("an AWS writer loaded its clients from options the test did not arm (awstest.Failing): no fake arrived")
+		return nil, nil, nil, errUnarmed
+	}}
+}
+
+// Unreachable are options whose every collaborator panics, for a caller with no test to fail: a
+// writer opened with them reaches no real AWS, and stops the whole run naming the call.
+func Unreachable() awsstore.Options {
+	return awsstore.Options{Clients: func(context.Context, string) (awsstore.WriterAPI, awsstore.STSAPI, []aws.CredentialSource, error) {
+		panic("an AWS writer loaded its clients from options no test armed (awstest.Unreachable): no fake arrived")
+	}}
+}
+
+// errUnarmed is the failure of a collaborator Failing stands in for.
+var errUnarmed = errors.New("the test armed no fake for this AWS collaborator")
 
 // SignInOnly leaves t with no AWS source but static keys and no address setting, and one attempt
 // per call: each test that calls it sets the source and the address it tests.

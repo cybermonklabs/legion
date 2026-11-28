@@ -17,7 +17,7 @@ import (
 func TestCreateAndRetagWriteTheJudgeTags(t *testing.T) {
 	onEachStore(t, func(t *testing.T, store typeStore, _ *secretBroker) {
 		useStdin(t, "probe-value")
-		if _, stderr, code := runSecret("create", "JUDGED_KEY", "--owner", "ada@example.com", "--tier", "human", "--judge", "900", "--guidance", "grant k14-grant"); code != 0 {
+		if _, stderr, code := runSecretOn(t, store.stores(), "create", "JUDGED_KEY", "--owner", "ada@example.com", "--tier", "human", "--judge", "900", "--guidance", "grant k14-grant"); code != 0 {
 			t.Fatalf("create --judge 900 --guidance: exit %d, stderr %q", code, stderr)
 		}
 		tags := store.tags(t, "JUDGED_KEY")
@@ -26,7 +26,7 @@ func TestCreateAndRetagWriteTheJudgeTags(t *testing.T) {
 		}
 
 		store.put(t, "API_KEY", map[string]string{policy.TagOwner: "ada@example.com", policy.TagTier: policy.TierHuman, policy.TagMaxGrant: "1h"}, "v1")
-		if _, stderr, code := runSecret("retag", "API_KEY", "--judge", "600", "--guidance", "grant for the release job"); code != 0 {
+		if _, stderr, code := runSecretOn(t, store.stores(), "retag", "API_KEY", "--judge", "600", "--guidance", "grant for the release job"); code != 0 {
 			t.Fatalf("retag --judge 600 --guidance: exit %d, stderr %q", code, stderr)
 		}
 		tags = store.tags(t, "API_KEY")
@@ -34,7 +34,7 @@ func TestCreateAndRetagWriteTheJudgeTags(t *testing.T) {
 			t.Fatalf("tags after retag --judge 600 = %v, want the judge and guidance beside the kept max-grant and owner", tags)
 		}
 
-		_, stderr, code := runSecret("retag", "API_KEY", "--judge", "none", "--tier", "agent")
+		_, stderr, code := runSecretOn(t, store.stores(), "retag", "API_KEY", "--judge", "none", "--tier", "agent")
 		if code != exitUsageError || !strings.Contains(stderr, "a retag of its own") {
 			t.Fatalf("retag --judge none --tier agent: exit %d stderr %q; want a usage error saying a removal is a retag of its own", code, stderr)
 		}
@@ -42,10 +42,10 @@ func TestCreateAndRetagWriteTheJudgeTags(t *testing.T) {
 			t.Fatalf("a refused retag changed the tags to %v", got)
 		}
 
-		if _, stderr, code := runSecret("retag", "API_KEY", "--judge", "none"); code != 0 {
+		if _, stderr, code := runSecretOn(t, store.stores(), "retag", "API_KEY", "--judge", "none"); code != 0 {
 			t.Fatalf("retag --judge none: exit %d, stderr %q", code, stderr)
 		}
-		if _, stderr, code := runSecret("retag", "API_KEY", "--guidance", "none"); code != 0 {
+		if _, stderr, code := runSecretOn(t, store.stores(), "retag", "API_KEY", "--guidance", "none"); code != 0 {
 			t.Fatalf("retag --guidance none: exit %d, stderr %q", code, stderr)
 		}
 		tags = store.tags(t, "API_KEY")
@@ -78,7 +78,7 @@ func TestCreateAndRetagWriteTheJudgeTags(t *testing.T) {
 				{[]string{"retag", "API_KEY", "--guidance", longGuidance}, "--guidance", policy.ReasonGuidanceTooLong, longGuidance},
 			} {
 				useStdin(t, "probe-value")
-				_, stderr, code := runSecret(c.args...)
+				_, stderr, code := runSecretOn(t, store.stores(), c.args...)
 				if code != exitUsageError || !strings.Contains(stderr, c.flag) || !strings.Contains(stderr, c.reason) {
 					t.Errorf("%q: exit %d stderr %q; want %d naming %s and %s", c.args, code, stderr, exitUsageError, c.flag, c.reason)
 				}

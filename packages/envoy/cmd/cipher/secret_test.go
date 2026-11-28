@@ -50,7 +50,7 @@ func TestSecretInvalidUTF8WritesNothing(t *testing.T) {
 					} else {
 						useStdin(t, "private-\xff-value\n")
 					}
-					out, errOut, code := runSecret(args...)
+					out, errOut, code := runSecretOn(t, store.stores(), args...)
 					if code != exitUsageError || !strings.Contains(errOut, "UTF-8") {
 						t.Fatalf("exit=%d stderr=%q; want UTF-8 usage error", code, errOut)
 					}
@@ -85,13 +85,14 @@ func TestSecretDerivedOwnerMustBeAnEmailBeforeWriting(t *testing.T) {
 			t.Run(form+"/"+session, func(t *testing.T) {
 				local := awstest.NewLocal(awstest.Secret("HELD_KEY", "ada@example.com", policy.TierAgent, "v1"))
 				startSecretBroker(t, servedBy(local))
-				awstest.Use(t, local, testAccount, strings.TrimSuffix(adaSignIn, "ada@example.com")+session)
+				stores := newTestStores(t)
+				awstest.Use(t, &stores.aws, local, testAccount, strings.TrimSuffix(adaSignIn, "ada@example.com")+session)
 				useStdin(t, "value")
 				args := []string{"retag", "HELD_KEY", "--owner", "me"}
 				if form == "create" {
 					args = []string{"create", "NEW_KEY", "--owner", "me", "--tier", "agent"}
 				}
-				_, errOut, code := runSecret(args...)
+				_, errOut, code := runSecretOn(t, stores, args...)
 				if code == 0 || !strings.Contains(errOut, "email") {
 					t.Fatalf("exit=%d stderr=%q; want invalid email refusal", code, errOut)
 				}
@@ -112,9 +113,10 @@ func TestSecretWriteSignInAcceptsAWSPartitions(t *testing.T) {
 		t.Run(partition, func(t *testing.T) {
 			local := awstest.NewLocal()
 			startSecretBroker(t, servedBy(local))
-			awstest.Use(t, local, testAccount, strings.Replace(adaSignIn, "arn:aws:", "arn:"+partition+":", 1))
+			stores := newTestStores(t)
+			awstest.Use(t, &stores.aws, local, testAccount, strings.Replace(adaSignIn, "arn:aws:", "arn:"+partition+":", 1))
 			useStdin(t, "value")
-			_, errOut, code := runSecret("create", "NEW_KEY", "--owner", "me", "--tier", "agent")
+			_, errOut, code := runSecretOn(t, stores, "create", "NEW_KEY", "--owner", "me", "--tier", "agent")
 			if code != 0 {
 				t.Fatalf("exit=%d stderr=%q", code, errOut)
 			}
@@ -133,7 +135,8 @@ func TestSecretAStoppedPromptWritesNothingAndNamesTheRetry(t *testing.T) {
 	} {
 		local := awstest.NewLocal(awstest.Secret("HELD_KEY", "ada@example.com", policy.TierAgent, "v1"))
 		startSecretBroker(t, servedBy(local))
-		awstest.Use(t, local, testAccount, adaSignIn)
+		stores := newTestStores(t)
+		awstest.Use(t, &stores.aws, local, testAccount, adaSignIn)
 		if args[0] == "set" {
 			t.Setenv("AWS_PROFILE", "ada's work")
 		}
@@ -143,7 +146,7 @@ func TestSecretAStoppedPromptWritesNothingAndNamesTheRetry(t *testing.T) {
 			onDiscard(errPromptStopped)
 			return nil, errPromptStopped
 		}
-		out, errOut, code := runSecret(args...)
+		out, errOut, code := runSecretOn(t, stores, args...)
 		if code != exitUsageError || !strings.Contains(errOut, "Nothing was stored. Press Enter") ||
 			!strings.Contains(errOut, "again and type the whole value") {
 			t.Fatalf("exit=%d stdout=%q stderr=%q", code, out, errOut)
@@ -385,10 +388,23 @@ func useStdin(t *testing.T, value string) {
 	t.Cleanup(func() { secretStdin = restore })
 }
 
-// runSecret runs `agent-secrets secret <args>` in-process.
+// runSecret runs `agent-secrets secret <args>` in-process with no fake armed: each store it can
+// open has options that panic on first use (unarmedStores), so a form that opens one stops the run
+// instead of reaching a real cloud. A test whose form opens a store runs it with runSecretOn.
 func runSecret(args ...string) (stdout, stderr string, code int) {
+	return runSecretIn(unarmedStores().env(), args...)
+}
+
+// runSecretOn runs `agent-secrets secret <args>` in-process with the fakes stores holds.
+func runSecretOn(t *testing.T, stores *testStores, args ...string) (stdout, stderr string, code int) {
+	t.Helper()
+	return runSecretIn(stores.env(), args...)
+}
+
+// runSecretIn runs `agent-secrets secret <args>` in-process with env.
+func runSecretIn(env secretEnv, args ...string) (stdout, stderr string, code int) {
 	var out, errOut bytes.Buffer
-	code = cmdSecret(args, &out, &errOut)
+	code = runSecretForms(env, args, &out, &errOut)
 	return out.String(), errOut.String(), code
 }
 
@@ -519,13 +535,14 @@ func TestAWSRefusalNamesTheSourceAndTheChoice(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			local := awstest.NewLocal(awstest.Secret("HELD_KEY", "ada@example.com", policy.TierAgent, "v1"))
 			startSecretBroker(t, servedBy(local))
-			awstest.Use(t, refusingCreates{local}, testAccount, adaSignIn)
-			awstest.UseSources(t, row.sources)
+			stores := newTestStores(t)
+			awstest.Use(t, &stores.aws, refusingCreates{local}, testAccount, adaSignIn)
+			awstest.UseSources(&stores.aws, row.sources)
 			for name, value := range row.env {
 				t.Setenv(name, value)
 			}
 			useStdin(t, "value")
-			_, stderr, code := runSecret("create", "NEW_TEST", "--owner", "shared", "--tier", "agent")
+			_, stderr, code := runSecretOn(t, stores, "create", "NEW_TEST", "--owner", "shared", "--tier", "agent")
 			if code != 1 || !strings.Contains(stderr, "AccessDeniedException") {
 				t.Fatalf("exit %d, stderr %q; want 1 with the store's AccessDeniedException", code, stderr)
 			}
@@ -544,18 +561,18 @@ func TestAWSRefusalNamesTheSourceAndTheChoice(t *testing.T) {
 			// The pipe command a prompt that cannot run names signs in as this one did.
 			useTerminal(t)
 			readHidden = func(int, time.Time, func(), func(error)) ([]byte, error) { return nil, errNoValuePrompt }
-			_, stderr, code = runSecret("set", "HELD_KEY")
+			_, stderr, code = runSecretOn(t, stores, "set", "HELD_KEY")
 			if want := "pipe the value in: " + row.prefix + "agent-secrets secret set HELD_KEY < FILE"; code != exitUsageError || !strings.Contains(stderr, want) {
 				t.Fatalf("set: exit %d, stderr %q; want %d naming %q", code, stderr, exitUsageError, want)
 			}
 
 			// A sign-in in another account is refused, and the refusal says how to choose another.
-			inner := awsstore.CurrentHooks().Clients
-			awstest.UseClients(t, func(ctx context.Context, region string) (awsstore.WriterAPI, awsstore.STSAPI, []aws.CredentialSource, error) {
+			inner := stores.aws.Clients
+			awstest.UseClients(&stores.aws, func(ctx context.Context, region string) (awsstore.WriterAPI, awsstore.STSAPI, []aws.CredentialSource, error) {
 				sm, _, sources, err := inner(ctx, region)
 				return sm, awstest.STS{Account: "999999999999", ARN: "arn:aws:sts::999999999999:assumed-role/AWSReservedSSO_User_abc123/ada@example.com"}, sources, err
 			})
-			_, stderr, code = runSecret("list")
+			_, stderr, code = runSecretOn(t, stores, "list")
 			if want := "sign in to account " + testAccount + "; " + row.another; code != 1 || !strings.Contains(stderr, want) {
 				t.Fatalf("list in another account: exit %d, stderr %q; want 1 naming %q", code, stderr, want)
 			}
@@ -587,7 +604,7 @@ func TestEverySecretFormNamesTheSourceItUses(t *testing.T) {
 				prefix := "agent-secrets secret " + form.args[0] + ": using "
 				stderr := &usingWatch{prefix: prefix, calls: store.calls, callsBefore: -1}
 				started := store.calls()
-				if code := cmdSecret(form.args, io.Discard, stderr); code != 0 {
+				if code := runSecretForms(store.stores().env(), form.args, io.Discard, stderr); code != 0 {
 					t.Fatalf("exit %d, stderr %q; want 0", code, stderr.String())
 				}
 				var using int
@@ -639,7 +656,8 @@ func (w *usingWatch) String() string {
 func TestSecretRefusesSettingsInconsistentWithKeyARN(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (t.Setenv at secret_test.go:665).
 	calledAWS := false
-	awstest.UseClients(t, func(context.Context, string) (awsstore.WriterAPI, awsstore.STSAPI, []aws.CredentialSource, error) {
+	stores := newTestStores(t)
+	awstest.UseClients(&stores.aws, func(context.Context, string) (awsstore.WriterAPI, awsstore.STSAPI, []aws.CredentialSource, error) {
 		calledAWS = true
 		return nil, nil, nil, fmt.Errorf("the AWS clients must not load")
 	})
@@ -663,7 +681,7 @@ func TestSecretRefusesSettingsInconsistentWithKeyARN(t *testing.T) {
 			}))
 			t.Cleanup(srv.Close)
 			t.Setenv("AGENT_SECRETS_URL", srv.URL)
-			_, errOut, code := runSecret("list")
+			_, errOut, code := runSecretOn(t, stores, "list")
 			if code != 1 || !strings.Contains(errOut, tc.want) {
 				t.Fatalf("exit=%d stderr=%q; want a failure naming %q", code, errOut, tc.want)
 			}
@@ -697,7 +715,8 @@ func TestSecretRefusesNonLoopbackHTTPBrokerURL(t *testing.T) {
 func storeOpens(t *testing.T) func() int {
 	t.Helper()
 	var opened atomic.Int32
-	awstest.UseClients(t, func(context.Context, string) (awsstore.WriterAPI, awsstore.STSAPI, []aws.CredentialSource, error) {
+	stores := newTestStores(t)
+	awstest.UseClients(&stores.aws, func(context.Context, string) (awsstore.WriterAPI, awsstore.STSAPI, []aws.CredentialSource, error) {
 		opened.Add(1)
 		return nil, nil, nil, fmt.Errorf("the AWS clients must not load")
 	})
@@ -715,7 +734,7 @@ func TestSecretAcceptsLoopbackHTTPBrokerURL(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (main.onEachStore, main.startSecretBrokerWith, t.Setenv at secret_test.go:311).
 	onEachStore(t, func(t *testing.T, store typeStore, _ *secretBroker) {
 		putSecret(t, store, policytest.Secret("HELD_KEY", "ada@example.com", policy.TierAgent, "v1"))
-		_, errOut, code := runSecret("show", "HELD_KEY")
+		_, errOut, code := runSecretOn(t, store.stores(), "show", "HELD_KEY")
 		if code != 0 {
 			t.Fatalf("exit=%d stderr=%q; want a loopback http broker accepted", code, errOut)
 		}
@@ -733,9 +752,10 @@ func TestSecretCreateResolvesOwnerMeFromTheSessionName(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (awstest.Use, t.Setenv at use.go:35); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:384).
 	local := awstest.NewLocal()
 	broker := startSecretBroker(t, servedBy(local))
-	awstest.Use(t, local, testAccount, "arn:aws:sts::111122223333:assumed-role/AWSReservedSSO_User_abc123/Ada@Example.com")
+	stores := newTestStores(t)
+	awstest.Use(t, &stores.aws, local, testAccount, "arn:aws:sts::111122223333:assumed-role/AWSReservedSSO_User_abc123/Ada@Example.com")
 	useStdin(t, "v1\n")
-	stdout, stderr, code := runSecret("create", "NEW_KEY", "--owner", "me", "--tier", "agent")
+	stdout, stderr, code := runSecretOn(t, stores, "create", "NEW_KEY", "--owner", "me", "--tier", "agent")
 	if code != 0 {
 		t.Fatalf("exit %d, stderr %q; want 0", code, stderr)
 	}
@@ -763,9 +783,10 @@ func TestSecretCreateRefusesAnotherAccount(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (awstest.Use, t.Setenv at use.go:35); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:384).
 	local := awstest.NewLocal()
 	broker := startSecretBroker(t, servedBy(local))
-	awstest.Use(t, local, "999999999999", "arn:aws:sts::999999999999:assumed-role/AWSReservedSSO_User_abc123/ada@example.com")
+	stores := newTestStores(t)
+	awstest.Use(t, &stores.aws, local, "999999999999", "arn:aws:sts::999999999999:assumed-role/AWSReservedSSO_User_abc123/ada@example.com")
 	useStdin(t, "v1")
-	_, stderr, code := runSecret("create", "NEW_KEY", "--owner", "me", "--tier", "agent")
+	_, stderr, code := runSecretOn(t, stores, "create", "NEW_KEY", "--owner", "me", "--tier", "agent")
 	if code != 1 {
 		t.Fatalf("exit %d, stderr %q; want 1", code, stderr)
 	}
@@ -803,7 +824,7 @@ func TestSecretFormsRefuseBadUsageWithExitTwo(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			onEachStore(t, func(t *testing.T, store typeStore, _ *secretBroker) {
 				useStdin(t, tc.stdin)
-				_, stderr, code := runSecret(tc.args...)
+				_, stderr, code := runSecretOn(t, store.stores(), tc.args...)
 				if code != exitUsageError || !strings.Contains(stderr, tc.want) {
 					t.Fatalf("exit %d, stderr %q; want %d naming %q", code, stderr, exitUsageError, tc.want)
 				}
@@ -841,7 +862,7 @@ func TestTheValueReaderRemovesATrailingLineEndingBeforeItStores(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			onEachStore(t, func(t *testing.T, store typeStore, _ *secretBroker) {
 				useStdin(t, tc.piped)
-				_, stderr, code := runSecret("create", "NEW_KEY", "--owner", "ada@example.com", "--tier", "agent")
+				_, stderr, code := runSecretOn(t, store.stores(), "create", "NEW_KEY", "--owner", "ada@example.com", "--tier", "agent")
 				if tc.refusal != "" {
 					if code != exitUsageError || !strings.Contains(stderr, tc.refusal) {
 						t.Fatalf("exit %d, stderr %q; want %d naming %q", code, stderr, exitUsageError, tc.refusal)
@@ -878,7 +899,7 @@ func TestSecretCreateAndRetagRefuseShape(t *testing.T) {
 			{"create", "NEW_KEY", "--owner", "shared", "--tier", "agent", "--shape", "token"},
 			{"retag", "API_KEY", "--shape", "none"},
 		} {
-			_, stderr, code := runSecret(args...)
+			_, stderr, code := runSecretOn(t, store.stores(), args...)
 			if code != exitUsageError || !strings.Contains(stderr, "an argument that is not a flag of this form (not printed)") {
 				t.Fatalf("%v: exit %d stderr %q; want %d naming the flag the reader does not define", args, code, stderr, exitUsageError)
 			}
@@ -932,7 +953,7 @@ func TestSecretSetReadsTheSecretsOwnType(t *testing.T) {
 	onEachStore(t, func(t *testing.T, store typeStore, _ *secretBroker) {
 		store.put(t, "LOGIN_KEY", awstest.TypeSecret("LOGIN_KEY", "ada@example.com", policy.TierAgent, policy.TypeGoogleLogin, "").Tags, "old")
 		useStdin(t, notALogin+"\n")
-		_, stderr, code := runSecret("set", "LOGIN_KEY")
+		_, stderr, code := runSecretOn(t, store.stores(), "set", "LOGIN_KEY")
 		if code != exitUsageError || !strings.Contains(stderr, says) {
 			t.Fatalf("set of a value the type's minter refuses: exit %d stderr %q; want %d naming %q", code, stderr, exitUsageError, says)
 		}
@@ -941,7 +962,7 @@ func TestSecretSetReadsTheSecretsOwnType(t *testing.T) {
 		}
 		login := policytest.TypeValue(policy.TypeGoogleLogin)
 		useStdin(t, login+"\n")
-		if _, stderr, code := runSecret("set", "LOGIN_KEY"); code != 0 {
+		if _, stderr, code := runSecretOn(t, store.stores(), "set", "LOGIN_KEY"); code != 0 {
 			t.Fatalf("set of a value the type's minter reads: exit %d stderr %q", code, stderr)
 		}
 		if got := store.value(t, "LOGIN_KEY"); got != login {
@@ -960,7 +981,7 @@ func TestSecretSetRefusedTagReadNamesThePermission(t *testing.T) {
 		store.put(t, "API_KEY", ownerTier("ada@example.com", policy.TierAgent), "v1")
 		read := countingStdin(t, "a-new-value")
 		store.refuseTagReads()
-		_, stderr, code := runSecret("set", "API_KEY")
+		_, stderr, code := runSecretOn(t, store.stores(), "set", "API_KEY")
 		if code != 1 || !strings.Contains(stderr, store.tagReadPermission()) {
 			t.Fatalf("set whose tag read is refused: exit %d stderr %q; want 1 naming %s", code, stderr, store.tagReadPermission())
 		}
@@ -981,8 +1002,9 @@ func TestSecretRetagSendsBothTags(t *testing.T) {
 	local := awstest.NewLocal(awstest.Secret("OWNED_KEY", "ada@example.com", policy.TierAgent, "v1"))
 	sent := &recordingTags{Local: local}
 	broker := startSecretBroker(t, servedBy(local))
-	awstest.Use(t, sent, testAccount, adaSignIn)
-	stdout, stderr, code := runSecret("retag", "OWNED_KEY", "--tier", "human")
+	stores := newTestStores(t)
+	awstest.Use(t, &stores.aws, sent, testAccount, adaSignIn)
+	stdout, stderr, code := runSecretOn(t, stores, "retag", "OWNED_KEY", "--tier", "human")
 	if code != 0 {
 		t.Fatalf("exit %d, stderr %q; want 0", code, stderr)
 	}
@@ -1039,9 +1061,10 @@ func TestSecretRetagOfASharedSecretSaysAnAdministratorChangesIt(t *testing.T) {
 	t.Setenv("AWS_PROFILE", "")
 	t.Setenv("AWS_DEFAULT_PROFILE", "")
 	broker := startSecretBroker(t, servedBy(local))
-	awstest.Use(t, refusingTags{local}, testAccount, adaSignIn)
+	stores := newTestStores(t)
+	awstest.Use(t, &stores.aws, refusingTags{local}, testAccount, adaSignIn)
 	for _, args := range [][]string{{"retag", "SHARED_KEY", "--tier", "agent"}, {"retag", "OWNED_KEY", "--owner", "shared"}} {
-		_, stderr, code := runSecret(args...)
+		_, stderr, code := runSecretOn(t, stores, args...)
 		if code != 1 {
 			t.Fatalf("%v: exit %d, stderr %q; want 1", args, code, stderr)
 		}
@@ -1057,7 +1080,7 @@ func TestSecretRetagOfASharedSecretSaysAnAdministratorChangesIt(t *testing.T) {
 	if tags := awsstore.TagMap(describe(t, local, "OWNED_KEY").Tags); tags[policy.TagOwner] != "ada@example.com" {
 		t.Fatalf("tags = %v, want OWNED_KEY's owner unchanged", tags)
 	}
-	_, stderr, code := runSecret("retag", "OWNED_KEY", "--tier", "agent")
+	_, stderr, code := runSecretOn(t, stores, "retag", "OWNED_KEY", "--tier", "agent")
 	if code != 1 || !strings.Contains(stderr, "Secrets Manager TagResource: AWS refused it: AccessDeniedException") || strings.Contains(stderr, "is not authorized to perform") || !strings.Contains(stderr, "the store refused the AWS SDK's default credential chain: "+adaSignIn) || strings.Contains(stderr, "administrator") {
 		t.Fatalf("an owned secret's refused retag: exit %d, stderr %q; want 1 with AWS's refusal alone", code, stderr)
 	}
@@ -1073,9 +1096,10 @@ func TestSecretReadsRefuseAnotherAccount(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (awstest.Use, t.Setenv at use.go:35).
 	local := awstest.NewLocal(awstest.Secret("HELD_KEY", "ada@example.com", policy.TierAgent, "v1"))
 	startSecretBroker(t, servedBy(local))
-	awstest.Use(t, local, "999999999999", "arn:aws:sts::999999999999:assumed-role/AWSReservedSSO_User_abc123/ada@example.com")
+	stores := newTestStores(t)
+	awstest.Use(t, &stores.aws, local, "999999999999", "arn:aws:sts::999999999999:assumed-role/AWSReservedSSO_User_abc123/ada@example.com")
 	for _, args := range [][]string{{"list"}, {"list", "--json"}, {"show", "HELD_KEY"}} {
-		stdout, stderr, code := runSecret(args...)
+		stdout, stderr, code := runSecretOn(t, stores, args...)
 		if code != 1 || stdout != "" {
 			t.Fatalf("%v: exit %d, stdout %q, stderr %q; want 1 and nothing on stdout", args, code, stdout, stderr)
 		}
@@ -1113,8 +1137,9 @@ func TestSecretWritesCheckTheSignInBeforeReadingTheValue(t *testing.T) {
 	} {
 		local := awstest.NewLocal(awstest.Secret("HELD_KEY", "ada@example.com", policy.TierAgent, "v1"))
 		startSecretBroker(t, servedBy(local))
-		awstest.Use(t, local, row.account, row.arn)
-		_, stderr, code := runSecret(row.args...)
+		stores := newTestStores(t)
+		awstest.Use(t, &stores.aws, local, row.account, row.arn)
+		_, stderr, code := runSecretOn(t, stores, row.args...)
 		if code != row.code || !strings.Contains(stderr, row.refusal) {
 			t.Fatalf("%v as %s: exit %d, stderr %q; want %d naming %q", row.args, row.arn, code, stderr, row.code, row.refusal)
 		}
@@ -1181,7 +1206,7 @@ func TestSecretCreateAndSetPromptForTheValueAtATerminal(t *testing.T) {
 			{"NEW_KEY", "typed-new", []string{"create", "NEW_KEY", "--owner", "ada@example.com", "--tier", "agent"}},
 			{"HELD_KEY", "typed-held", []string{"set", "HELD_KEY"}},
 		} {
-			stdout, stderr, code := runSecret(tc.args...)
+			stdout, stderr, code := runSecretOn(t, store.stores(), tc.args...)
 			if code != 0 {
 				t.Fatalf("%v: exit %d, stderr %q; want 0", tc.args, code, stderr)
 			}
@@ -1217,9 +1242,10 @@ func TestSecretSetUnderAnotherAccountPromptsForNothing(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (awstest.Use, t.Setenv at use.go:35); it signals the test process or changes its signal handling (main.useTerminal, var main.readHidden, main.readHiddenAtTerminal, (*promptTerminal).raise, a signal to this process (unix.Kill) at secret_prompt_unix.go:520); it sets a package variable the package's other tests read (main.useTerminal, secretStdin set at secret_test.go:1147).
 	local := awstest.NewLocal(awstest.Secret("HELD_KEY", "ada@example.com", policy.TierAgent, "v1"))
 	startSecretBroker(t, servedBy(local))
-	awstest.Use(t, local, "999999999999", "arn:aws:sts::999999999999:assumed-role/AWSReservedSSO_User_abc123/ada@example.com")
+	stores := newTestStores(t)
+	awstest.Use(t, &stores.aws, local, "999999999999", "arn:aws:sts::999999999999:assumed-role/AWSReservedSSO_User_abc123/ada@example.com")
 	reads := useTerminal(t)
-	_, stderr, code := runSecret("set", "HELD_KEY")
+	_, stderr, code := runSecretOn(t, stores, "set", "HELD_KEY")
 	if code != 1 || strings.Contains(stderr, "Value for") || len(*reads) != 0 {
 		t.Fatalf("set under a sign-in in another account: exit %d, stderr %q, hidden reads %v; want 1 with no prompt and no read", code, stderr, *reads)
 	}
@@ -1234,7 +1260,7 @@ func TestSecretAPromptThatNeverHoldsTheTerminalShowsNoLabel(t *testing.T) {
 		putSecret(t, store, policytest.Secret("HELD_KEY", "ada@example.com", policy.TierAgent, "v1"))
 		useTerminal(t)
 		readHidden = func(int, time.Time, func(), func(error)) ([]byte, error) { return nil, errValueCutShort }
-		_, stderr, code := runSecret("set", "HELD_KEY")
+		_, stderr, code := runSecretOn(t, store.stores(), "set", "HELD_KEY")
 		if code != 1 || strings.Contains(stderr, "Value for") || strings.HasPrefix(stderr, "\n") {
 			t.Fatalf("exit %d, stderr %q; want 1 with no label and no leading line ending", code, stderr)
 		}
@@ -1252,11 +1278,12 @@ func TestSecretAPromptThatCannotRunNamesThePipeCommand(t *testing.T) {
 	for _, refusal := range []error{errNoForeground, errNoValuePrompt} {
 		local := awstest.NewLocal(awstest.Secret("HELD_KEY", "ada@example.com", policy.TierAgent, "v1"))
 		startSecretBroker(t, servedBy(local))
-		awstest.Use(t, local, testAccount, adaSignIn)
+		stores := newTestStores(t)
+		awstest.Use(t, &stores.aws, local, testAccount, adaSignIn)
 		useTerminal(t)
 		readHidden = func(int, time.Time, func(), func(error)) ([]byte, error) { return nil, refusal }
 		t.Setenv("AWS_PROFILE", "work")
-		_, stderr, code := runSecret("set", "HELD_KEY")
+		_, stderr, code := runSecretOn(t, stores, "set", "HELD_KEY")
 		want := refusal.Error() + "; pipe the value in: AWS_PROFILE=work agent-secrets secret set HELD_KEY < FILE"
 		if code != exitUsageError || !strings.Contains(stderr, want) || strings.Contains(stderr, "Value for") {
 			t.Fatalf("%v: exit %d, stderr %q; want %d naming %q and no label", refusal, code, stderr, exitUsageError, want)
@@ -1275,7 +1302,7 @@ func TestSecretAnEmptyValueAtATerminalIsAUsageError(t *testing.T) {
 	onEachStore(t, func(t *testing.T, store typeStore, _ *secretBroker) {
 		putSecret(t, store, policytest.Secret("HELD_KEY", "ada@example.com", policy.TierAgent, "v1"))
 		useTerminal(t, "")
-		_, stderr, code := runSecret("set", "HELD_KEY")
+		_, stderr, code := runSecretOn(t, store.stores(), "set", "HELD_KEY")
 		if code != exitUsageError || !strings.Contains(stderr, "no value was entered") {
 			t.Fatalf("exit %d, stderr %q; want %d saying no value was entered", code, stderr, exitUsageError)
 		}
@@ -1303,7 +1330,7 @@ func TestSecretAValueOfMoreThanOneLineAtATerminalIsRefused(t *testing.T) {
 				putSecret(t, store, policytest.Secret("HELD_KEY", "ada@example.com", policy.TierAgent, "v1"))
 				useTerminal(t)
 				readHidden = func(int, time.Time, func(), func(error)) ([]byte, error) { return nil, errMoreThanOneLine }
-				_, stderr, code := runSecret(tc.args...)
+				_, stderr, code := runSecretOn(t, store.stores(), tc.args...)
 				want := "a value of more than one line must be piped in: " + tc.want
 				if code != exitUsageError || !strings.Contains(stderr, want) {
 					t.Fatalf("%v: exit %d, stderr %q; want %d naming %q", tc.args, code, stderr, exitUsageError, want)
@@ -1330,7 +1357,7 @@ func TestSecretAPasteCutShortAtATerminalWritesNothing(t *testing.T) {
 				putSecret(t, store, policytest.Secret("HELD_KEY", "ada@example.com", policy.TierAgent, "v1"))
 				useTerminal(t)
 				readHidden = func(int, time.Time, func(), func(error)) ([]byte, error) { return nil, errPasteCutShort }
-				_, stderr, code := runSecret(args...)
+				_, stderr, code := runSecretOn(t, store.stores(), args...)
 				if code != 1 || !strings.Contains(stderr, errPasteCutShort.Error()) {
 					t.Fatalf("%v: exit %d, stderr %q; want 1 naming %q", args, code, stderr, errPasteCutShort)
 				}
@@ -1369,7 +1396,7 @@ func TestSecretAControlByteAtATerminalIsAUsageError(t *testing.T) {
 					putSecret(t, store, policytest.Secret("HELD_KEY", "ada@example.com", policy.TierAgent, "v1"))
 					useTerminal(t)
 					readHidden = func(int, time.Time, func(), func(error)) ([]byte, error) { return nil, row.refused }
-					_, stderr, code := runSecret(args...)
+					_, stderr, code := runSecretOn(t, store.stores(), args...)
 					pipe := "pipe the value in: agent-secrets secret " + args[0]
 					if code != exitUsageError || !strings.Contains(stderr, row.want) || !strings.Contains(stderr, pipe) || !strings.Contains(stderr, " < FILE") || (row.not != "" && strings.Contains(stderr, row.not)) {
 						t.Fatalf("%v, %+v: exit %d, stderr %q; want %d naming %q and %q ... < FILE, without %q", args, row.refused, code, stderr, exitUsageError, row.want, pipe, row.not)
@@ -1412,7 +1439,7 @@ func TestSecretAValueThatStartsOrEndsWithASpaceIsStoredAsGivenWithANotice(t *tes
 						} else {
 							useTerminal(t, row.value)
 						}
-						stdout, stderr, code := runSecret(args...)
+						stdout, stderr, code := runSecretOn(t, store.stores(), args...)
 						if code != 0 {
 							t.Fatalf("exit %d, stderr %q; want 0", code, stderr)
 						}
@@ -1457,7 +1484,7 @@ func TestSecretAValueCutShortAtATerminalWritesNothing(t *testing.T) {
 				putSecret(t, store, policytest.Secret("HELD_KEY", "ada@example.com", policy.TierAgent, "v1"))
 				useTerminal(t)
 				readHidden = func(int, time.Time, func(), func(error)) ([]byte, error) { return nil, errValueCutShort }
-				_, stderr, code := runSecret(args...)
+				_, stderr, code := runSecretOn(t, store.stores(), args...)
 				if code != 1 || !strings.Contains(stderr, errValueCutShort.Error()) {
 					t.Fatalf("%v: exit %d, stderr %q; want 1 naming %q", args, code, stderr, errValueCutShort)
 				}
@@ -1510,8 +1537,9 @@ func TestSecretListShowsValueAndDeletion(t *testing.T) {
 		awstest.LocalSecret{Name: "example/other/outside", KmsKeyID: awstest.KeyARN, Value: "outside-value"},
 	)
 	startSecretBroker(t, servedBy(local))
-	awstest.Use(t, local, testAccount, adaSignIn)
-	stdout, stderr, code := runSecret("list")
+	stores := newTestStores(t)
+	awstest.Use(t, &stores.aws, local, testAccount, adaSignIn)
+	stdout, stderr, code := runSecretOn(t, stores, "list")
 	if code != 0 {
 		t.Fatalf("exit %d, stderr %q; want 0", code, stderr)
 	}
@@ -1547,7 +1575,7 @@ func TestSecretListShowsValueAndDeletion(t *testing.T) {
 		t.Fatalf("stderr %q must say what EARLIEST_PURGE is", stderr)
 	}
 
-	stdout, stderr, code = runSecret("list", "--json")
+	stdout, stderr, code = runSecretOn(t, stores, "list", "--json")
 	if code != 0 {
 		t.Fatalf("list --json: exit %d, stderr %q", code, stderr)
 	}
@@ -1585,8 +1613,9 @@ func TestSecretShowOfADeletedSecretNamesTheEarliestPurge(t *testing.T) {
 	gone.DeletedAt = &deletedAt
 	local := awstest.NewLocal(gone)
 	startSecretBroker(t, servedBy(local))
-	awstest.Use(t, local, testAccount, adaSignIn)
-	stdout, stderr, code := runSecret("show", "GONE_KEY")
+	stores := newTestStores(t)
+	awstest.Use(t, &stores.aws, local, testAccount, adaSignIn)
+	stdout, stderr, code := runSecretOn(t, stores, "show", "GONE_KEY")
 	if code != 0 {
 		t.Fatalf("exit %d, stderr %q; want 0", code, stderr)
 	}
@@ -1608,8 +1637,9 @@ func TestSecretShowNeverPrintsTheValue(t *testing.T) {
 	const value = "show-must-not-print-this"
 	local := awstest.NewLocal(awstest.Secret("SHOWN_KEY", "ada@example.com", policy.TierHuman, value))
 	startSecretBroker(t, servedBy(local))
-	awstest.Use(t, local, testAccount, adaSignIn)
-	stdout, stderr, code := runSecret("show", "SHOWN_KEY")
+	stores := newTestStores(t)
+	awstest.Use(t, &stores.aws, local, testAccount, adaSignIn)
+	stdout, stderr, code := runSecretOn(t, stores, "show", "SHOWN_KEY")
 	if code != 0 {
 		t.Fatalf("exit %d, stderr %q; want 0", code, stderr)
 	}
@@ -1625,7 +1655,7 @@ func TestSecretShowNeverPrintsTheValue(t *testing.T) {
 	if strings.Contains(stdout, "deleted:") || strings.Contains(stdout, "earliest_purge:") {
 		t.Fatalf("stdout %q names a deletion for a secret not scheduled for one", stdout)
 	}
-	jsonOut, stderr, code := runSecret("show", "SHOWN_KEY", "--json")
+	jsonOut, stderr, code := runSecretOn(t, stores, "show", "SHOWN_KEY", "--json")
 	if code != 0 {
 		t.Fatalf("show --json: exit %d, stderr %q", code, stderr)
 	}
@@ -1634,7 +1664,7 @@ func TestSecretShowNeverPrintsTheValue(t *testing.T) {
 			t.Fatalf("show printed the value: %s", out)
 		}
 	}
-	if _, _, code := runSecret("show", "MISSING_KEY"); code != 1 {
+	if _, _, code := runSecretOn(t, stores, "show", "MISSING_KEY"); code != 1 {
 		t.Fatalf("show of a secret Secrets Manager does not hold: exit %d, want 1", code)
 	}
 }
@@ -1681,7 +1711,7 @@ func TestSecretShowSaysWhoDecidesAndOnWhatGuidance(t *testing.T) {
 			"SHARED_JUDGED_KEY":     "judge: 300\nguidance: -\ndecides: the model judge, up to 5m0s, against its guidance; the key's person only if the judge cannot decide\n",
 			"AGENT_KEY":             "judge: -\nguidance: -\ndecides: nobody, for a session its tags allow; otherwise a person, on the broker page\n",
 		} {
-			stdout, stderr, code := runSecret("show", name)
+			stdout, stderr, code := runSecretOn(t, rig.store.stores(), "show", name)
 			if code != 0 || !strings.Contains(stdout, want) {
 				t.Errorf("show %s = exit %d stdout %q stderr %q; want it to print %q", name, code, stdout, stderr, want)
 			}
@@ -1709,7 +1739,7 @@ func TestSecretShowPrintsTheKeysJudgeTagsAndItsJudgedProfiles(t *testing.T) {
 			"RELEASE_PAT":  "judge: 900\nguidance: grant for the release job named in the reason\ndecides: the model judge, up to 15m0s, for the profiles made from this key (RELEASE_READ, RELEASE_WRITE), against its guidance; the key's person only if the judge cannot decide\n",
 			"UNSERVED_KEY": "judge: 600\nguidance: -\ndecides: a person, on the broker page: the broker gives the judge nothing of this key now\n",
 		} {
-			stdout, stderr, code := runSecret("show", name)
+			stdout, stderr, code := runSecretOn(t, rig.store.stores(), "show", name)
 			if code != 0 || !strings.Contains(stdout, want) {
 				t.Errorf("show %s = exit %d stdout %q stderr %q; want it to print %q", name, code, stdout, stderr, want)
 			}
@@ -1728,7 +1758,7 @@ func TestSecretShowAndListNameNoShape(t *testing.T) {
 		leftover["shape"] = "token"
 		store.put(t, "LEFTOVER_KEY", leftover, "tok-abc")
 
-		stdout, stderr, code := runSecret("show", "LEFTOVER_KEY")
+		stdout, stderr, code := runSecretOn(t, store.stores(), "show", "LEFTOVER_KEY")
 		if code != 0 {
 			t.Fatalf("show: exit %d, stderr %q", code, stderr)
 		}
@@ -1737,7 +1767,7 @@ func TestSecretShowAndListNameNoShape(t *testing.T) {
 				t.Fatalf("show printed %q; this CLI reads no shape tag", line)
 			}
 		}
-		jsonOut, stderr, code := runSecret("show", "LEFTOVER_KEY", "--json")
+		jsonOut, stderr, code := runSecretOn(t, store.stores(), "show", "LEFTOVER_KEY", "--json")
 		if code != 0 {
 			t.Fatalf("show --json: exit %d, stderr %q", code, stderr)
 		}
@@ -1749,7 +1779,7 @@ func TestSecretShowAndListNameNoShape(t *testing.T) {
 			t.Fatalf("show --json = %s; want no shape key", jsonOut)
 		}
 
-		stdout, stderr, code = runSecret("list")
+		stdout, stderr, code = runSecretOn(t, store.stores(), "list")
 		if code != 0 {
 			t.Fatalf("list: exit %d, stderr %q", code, stderr)
 		}
@@ -1771,8 +1801,9 @@ func TestSecretDeleteThenRestoreRereads(t *testing.T) {
 	local := awstest.NewLocal(awstest.Secret("DOOMED_KEY", "ada@example.com", policy.TierAgent, "v1"))
 	sent := &recordingDeletes{Local: local}
 	broker := startSecretBroker(t, servedBy(local))
-	awstest.Use(t, sent, testAccount, adaSignIn)
-	stdout, stderr, code := runSecret("delete", "DOOMED_KEY")
+	stores := newTestStores(t)
+	awstest.Use(t, &stores.aws, sent, testAccount, adaSignIn)
+	stdout, stderr, code := runSecretOn(t, stores, "delete", "DOOMED_KEY")
 	if code != 0 {
 		t.Fatalf("delete: exit %d, stderr %q; want 0", code, stderr)
 	}
@@ -1794,7 +1825,7 @@ func TestSecretDeleteThenRestoreRereads(t *testing.T) {
 	if !strings.Contains(stdout, want) || !strings.Contains(stdout, wantUntil) {
 		t.Fatalf("delete stdout %q must contain %q and %q", stdout, want, wantUntil)
 	}
-	stdout, stderr, code = runSecret("restore", "DOOMED_KEY")
+	stdout, stderr, code = runSecretOn(t, stores, "restore", "DOOMED_KEY")
 	if code != 0 {
 		t.Fatalf("restore: exit %d, stderr %q; want 0", code, stderr)
 	}
@@ -1817,8 +1848,9 @@ func TestSecretDeleteNeverForces(t *testing.T) {
 	local := awstest.NewLocal(awstest.Secret("DOOMED_KEY", "ada@example.com", policy.TierAgent, "v1"))
 	sent := &recordingDeletes{Local: local}
 	startSecretBroker(t, servedBy(local))
-	awstest.Use(t, sent, testAccount, adaSignIn)
-	if _, stderr, code := runSecret("delete", "DOOMED_KEY"); code != 0 {
+	stores := newTestStores(t)
+	awstest.Use(t, &stores.aws, sent, testAccount, adaSignIn)
+	if _, stderr, code := runSecretOn(t, stores, "delete", "DOOMED_KEY"); code != 0 {
 		t.Fatalf("exit %d, stderr %q; want 0", code, stderr)
 	}
 	if len(sent.requests) != 1 || aws.ToInt64(sent.requests[0].RecoveryWindowInDays) != 30 || aws.ToBool(sent.requests[0].ForceDeleteWithoutRecovery) {
@@ -1850,7 +1882,7 @@ func TestSecretWriteExitsOneWhenTheBrokerRefuses(t *testing.T) {
 		putSecret(t, store, policytest.Secret("REFUSED_KEY", "ada@example.com", policy.TierAgent, "v1"))
 		broker.answerAs(func(name string) Reread { return Reread{Name: name, Reason: policy.ReasonNoCurrentValue} })
 		useStdin(t, "v2")
-		stdout, stderr, code := runSecret("set", "REFUSED_KEY")
+		stdout, stderr, code := runSecretOn(t, store.stores(), "set", "REFUSED_KEY")
 		if code != 1 {
 			t.Fatalf("exit %d, stderr %q; want 1", code, stderr)
 		}
@@ -1862,7 +1894,7 @@ func TestSecretWriteExitsOneWhenTheBrokerRefuses(t *testing.T) {
 		}
 
 		broker.answerAs(func(name string) Reread { return Reread{Name: name, Served: true} })
-		if _, stderr, code := runSecret("delete", "REFUSED_KEY"); code != 1 || !strings.Contains(stderr, "still serves REFUSED_KEY") {
+		if _, stderr, code := runSecretOn(t, store.stores(), "delete", "REFUSED_KEY"); code != 1 || !strings.Contains(stderr, "still serves REFUSED_KEY") {
 			t.Fatalf("a delete the broker still serves: exit %d, stderr %q; want 1 saying so", code, stderr)
 		}
 	})
@@ -1876,7 +1908,7 @@ func TestSecretWriteExitsOneWhenTheBrokerCannotBeAsked(t *testing.T) {
 		putSecret(t, store, policytest.Secret("SET_KEY", "ada@example.com", policy.TierAgent, "v1"))
 		broker.failRereads(http.StatusTooManyRequests)
 		useStdin(t, "v2")
-		_, stderr, code := runSecret("set", "SET_KEY")
+		_, stderr, code := runSecretOn(t, store.stores(), "set", "SET_KEY")
 		if code != 1 || !strings.Contains(stderr, "the write to "+store.storeName()+" ") || !strings.Contains(stderr, "stands, but the broker at ") || !strings.Contains(stderr, "RATE_LIMITED") {
 			t.Fatalf("exit %d, stderr %q; want 1 saying the write to %s stands and naming the refusal", code, stderr, store.storeName())
 		}
@@ -1898,7 +1930,8 @@ func TestSecretWritesRunUnderAnyRoleInTheBrokersAccount(t *testing.T) {
 	t.Run("writes", func(t *testing.T) {
 		local := awstest.NewLocal(awstest.Secret("HELD_KEY", "ada@example.com", policy.TierAgent, "v1"))
 		broker := startSecretBroker(t, servedBy(local))
-		awstest.Use(t, local, testAccount, machine)
+		stores := newTestStores(t)
+		awstest.Use(t, &stores.aws, local, testAccount, machine)
 		for _, step := range []struct {
 			stdin string
 			args  []string
@@ -1910,7 +1943,7 @@ func TestSecretWritesRunUnderAnyRoleInTheBrokersAccount(t *testing.T) {
 			{"v1", []string{"create", "NEW_KEY", "--owner", "Grace@Example.com", "--tier", "agent"}},
 		} {
 			useStdin(t, step.stdin)
-			if _, stderr, code := runSecret(step.args...); code != 0 {
+			if _, stderr, code := runSecretOn(t, stores, step.args...); code != 0 {
 				t.Fatalf("%v under a service role: exit %d, stderr %q; want 0", step.args, code, stderr)
 			}
 		}
@@ -1929,9 +1962,10 @@ func TestSecretWritesRunUnderAnyRoleInTheBrokersAccount(t *testing.T) {
 		t.Run(args[0]+" --owner me", func(t *testing.T) {
 			local := awstest.NewLocal(awstest.Secret("HELD_KEY", "ada@example.com", policy.TierAgent, "v1"))
 			broker := startSecretBroker(t, servedBy(local))
-			awstest.Use(t, local, testAccount, machine)
+			stores := newTestStores(t)
+			awstest.Use(t, &stores.aws, local, testAccount, machine)
 			refuseValueReads(t)
-			_, stderr, code := runSecret(args...)
+			_, stderr, code := runSecretOn(t, stores, args...)
 			if code != exitUsageError || !strings.Contains(stderr, "--owner <email>") || !strings.Contains(stderr, "example-service-role") {
 				t.Fatalf("exit %d, stderr %q; want %d naming the role and --owner <email>", code, stderr, exitUsageError)
 			}
@@ -1949,8 +1983,9 @@ func TestSecretWritesRunUnderAnyRoleInTheBrokersAccount(t *testing.T) {
 	t.Run("another account", func(t *testing.T) {
 		local := awstest.NewLocal(awstest.Secret("HELD_KEY", "ada@example.com", policy.TierAgent, "v1"))
 		broker := startSecretBroker(t, servedBy(local))
-		awstest.Use(t, local, "999999999999", "arn:aws:sts::999999999999:assumed-role/example-service-role/session")
-		_, stderr, code := runSecret("retag", "HELD_KEY", "--tier", "human")
+		stores := newTestStores(t)
+		awstest.Use(t, &stores.aws, local, "999999999999", "arn:aws:sts::999999999999:assumed-role/example-service-role/session")
+		_, stderr, code := runSecretOn(t, stores, "retag", "HELD_KEY", "--tier", "human")
 		if code != 1 || !strings.Contains(stderr, "in account 999999999999") || !strings.Contains(stderr, "account "+testAccount) {
 			t.Fatalf("exit %d, stderr %q; want 1 naming both accounts", code, stderr)
 		}
@@ -1969,23 +2004,24 @@ func TestSecretSetOrCreateWithASharedOwner(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (awstest.Use, t.Setenv at use.go:35); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:384).
 	local := awstest.NewLocal()
 	startSecretBroker(t, servedBy(local))
-	awstest.Use(t, local, testAccount, adaSignIn)
+	stores := newTestStores(t)
+	awstest.Use(t, &stores.aws, local, testAccount, adaSignIn)
 	useStdin(t, "first")
-	if _, stderr, code := runSecret("create", "TEAM_KEY", "--owner", "shared", "--tier", "human"); code != 0 {
+	if _, stderr, code := runSecretOn(t, stores, "create", "TEAM_KEY", "--owner", "shared", "--tier", "human"); code != 0 {
 		t.Fatalf("create: exit %d, stderr %q", code, stderr)
 	}
 	if tags := awsstore.TagMap(describe(t, local, "TEAM_KEY").Tags); tags[policy.TagOwner] != policy.OwnerShared || tags[policy.TagTier] != policy.TierHuman {
 		t.Fatalf("tags = %v, want shared and human", tags)
 	}
 	useStdin(t, "second\n")
-	if _, stderr, code := runSecret("set", "TEAM_KEY"); code != 0 {
+	if _, stderr, code := runSecretOn(t, stores, "set", "TEAM_KEY"); code != 0 {
 		t.Fatalf("set: exit %d, stderr %q", code, stderr)
 	}
 	if v := valueOf(t, local, "TEAM_KEY"); v != "second" {
 		t.Fatalf("value = %q, want %q", v, "second")
 	}
 	useStdin(t, "third")
-	if _, stderr, code := runSecret("create", "TEAM_KEY", "--owner", "shared", "--tier", "human"); code != 1 || !strings.Contains(stderr, "ResourceExistsException") {
+	if _, stderr, code := runSecretOn(t, stores, "create", "TEAM_KEY", "--owner", "shared", "--tier", "human"); code != 1 || !strings.Contains(stderr, "ResourceExistsException") {
 		t.Fatalf("a second create of TEAM_KEY: exit %d, stderr %q; want 1 with AWS's ResourceExistsException", code, stderr)
 	}
 }
@@ -1998,13 +2034,14 @@ func TestSecretFormsSignInInTheBrokersRegion(t *testing.T) {
 	local := awstest.NewLocal(awstest.Secret("HELD_KEY", "ada@example.com", policy.TierAgent, "v1"))
 	startSecretBroker(t, servedBy(local))
 	var regions []string
-	awstest.UseClients(t, func(_ context.Context, region string) (awsstore.WriterAPI, awsstore.STSAPI, []aws.CredentialSource, error) {
+	stores := newTestStores(t)
+	awstest.UseClients(&stores.aws, func(_ context.Context, region string) (awsstore.WriterAPI, awsstore.STSAPI, []aws.CredentialSource, error) {
 		regions = append(regions, region)
 		return local, awstest.STS{Account: testAccount, ARN: adaSignIn}, nil, nil
 	})
 	useStdin(t, "v2")
 	for _, args := range [][]string{{"list"}, {"set", "HELD_KEY"}, {"show", "HELD_KEY"}} {
-		if _, stderr, code := runSecret(args...); code != 0 {
+		if _, stderr, code := runSecretOn(t, stores, args...); code != 0 {
 			t.Fatalf("%v: exit %d, stderr %q", args, code, stderr)
 		}
 	}

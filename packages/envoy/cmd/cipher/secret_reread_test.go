@@ -31,9 +31,9 @@ import (
 // reads the broker's whole answer: `broker: serving` and exit 0.
 func TestASecretFormSignsItsRereadAsThisProcesssSession(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (main.onEachStore, main.startSecretBrokerWith, t.Setenv at secret_test.go:311); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:384).
-	onEachStore(t, func(t *testing.T, _ typeStore, broker *secretBroker) {
+	onEachStore(t, func(t *testing.T, store typeStore, broker *secretBroker) {
 		useStdin(t, "v1")
-		stdout, stderr, code := runSecret("create", "NEW_KEY", "--owner", "ada@example.com", "--tier", "agent")
+		stdout, stderr, code := runSecretOn(t, store.stores(), "create", "NEW_KEY", "--owner", "ada@example.com", "--tier", "agent")
 		if code != 0 || !strings.Contains(stdout, "broker: serving NEW_KEY from ") {
 			t.Fatalf("create with a key directory: exit %d, stdout %q, stderr %q; want 0 and the broker serving NEW_KEY", code, stdout, stderr)
 		}
@@ -53,10 +53,10 @@ func TestASecretFormSignsItsRereadAsThisProcesssSession(t *testing.T) {
 func TestASecretFormWithNoBrokerIdentitySendsItsRereadUnsigned(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (main.withNoBrokerIdentity, t.Setenv at secret_test.go:337); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:384).
 	t.Run("a stored secret", func(t *testing.T) {
-		onEachStore(t, func(t *testing.T, _ typeStore, broker *secretBroker) {
+		onEachStore(t, func(t *testing.T, store typeStore, broker *secretBroker) {
 			withNoBrokerIdentity(t)
 			useStdin(t, "v1")
-			stdout, stderr, code := runSecret("create", "NEW_KEY", "--owner", "ada@example.com", "--tier", "agent")
+			stdout, stderr, code := runSecretOn(t, store.stores(), "create", "NEW_KEY", "--owner", "ada@example.com", "--tier", "agent")
 			if code != 0 || !strings.Contains(stdout, "broker: rereading NEW_KEY from ") || strings.Contains(stdout, "broker: serving") ||
 				strings.Count(afterUsing(t, stderr, "secret create"), "\n") != 1 ||
 				!strings.Contains(stderr, "took the reread of NEW_KEY, but how it serves NEW_KEY was not checked ("+errNoBrokerIdentity.Error()+": key-dir:") ||
@@ -70,10 +70,10 @@ func TestASecretFormWithNoBrokerIdentitySendsItsRereadUnsigned(t *testing.T) {
 		})
 	})
 	t.Run("a type secret whose tag the store kept", func(t *testing.T) {
-		onEachStore(t, func(t *testing.T, _ typeStore, broker *secretBroker) {
+		onEachStore(t, func(t *testing.T, store typeStore, broker *secretBroker) {
 			withNoBrokerIdentity(t)
 			useStdin(t, policytest.TypeValue(policy.TypeGoogleLogin))
-			stdout, stderr, code := runSecret("create", "LOGIN_KEY", "--owner", "ada@example.com", "--tier", "agent", "--type", policy.TypeGoogleLogin)
+			stdout, stderr, code := runSecretOn(t, store.stores(), "create", "LOGIN_KEY", "--owner", "ada@example.com", "--tier", "agent", "--type", policy.TypeGoogleLogin)
 			requireTypeUnchecked(t, "create", stdout, stderr, code, errNoBrokerIdentity.Error())
 			if unsigned := broker.rereadUnsigned(); !slices.Equal(unsigned, []string{"LOGIN_KEY"}) {
 				t.Fatalf("the rereads %v went with no proof; want LOGIN_KEY's", unsigned)
@@ -160,7 +160,7 @@ func TestATypedWriteReadsItsTypeTagBack(t *testing.T) {
 						planted := 0
 						args := typedWrite(t, store, form)
 						plantType(t, store, found, &planted)
-						stdout, stderr, code := runSecret(args...)
+						stdout, stderr, code := runSecretOn(t, store.stores(), args...)
 						if found != "" && planted != 1 {
 							t.Fatalf("planted %d times; want once, or the row tests nothing", planted)
 						}
@@ -221,10 +221,10 @@ func TestARereadThatRanAndFailedIsNotSentAgainUnsigned(t *testing.T) {
 		{http.StatusBadRequest, "SECRET_NAME_INVALID"},
 	} {
 		t.Run(fmt.Sprintf("%d %s", row.status, row.code), func(t *testing.T) {
-			onEachStore(t, func(t *testing.T, _ typeStore, broker *secretBroker) {
+			onEachStore(t, func(t *testing.T, store typeStore, broker *secretBroker) {
 				broker.failSignedRereads(row.status, row.code)
 				useStdin(t, "v1")
-				stdout, stderr, code := runSecret("create", "NEW_KEY", "--owner", "ada@example.com", "--tier", "agent")
+				stdout, stderr, code := runSecretOn(t, store.stores(), "create", "NEW_KEY", "--owner", "ada@example.com", "--tier", "agent")
 				if code != 1 || !strings.Contains(stderr, "could not be asked to reread NEW_KEY, so it serves the change only from its next reload") || strings.Contains(stderr, "was not checked") {
 					t.Fatalf("a signed reread answered %d %s: exit %d, stdout %q, stderr %q; want 1 saying the broker could not be asked", row.status, row.code, code, stdout, stderr)
 				}
@@ -266,7 +266,7 @@ func TestASignedRereadAnsweredAsUnsignedSaysWhy(t *testing.T) {
 				if form == "a type secret's create" {
 					args = typedWrite(t, store, "create")
 				}
-				stdout, stderr, code := runSecret(args...)
+				stdout, stderr, code := runSecretOn(t, store.stores(), args...)
 				if code != 0 || !strings.Contains(stdout, "broker: rereading ") || !strings.Contains(stderr, "was not checked ("+because+")") || strings.Contains(stderr, "<nil>") {
 					t.Fatalf("%s behind a front that drops Proof: exit %d, stdout %q, stderr %q; want 0 and the unchecked line naming why", form, code, stdout, stderr)
 				}
@@ -287,7 +287,7 @@ func TestASignedRereadAnsweredAsUnsignedSaysWhy(t *testing.T) {
 // is late against a deadline of 0, beyond the time this process was held up (requireOnTime).
 func TestASecretWriteDoesNotWaitOnAMachineRegistrationInProgress(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (main.withNoBrokerIdentity, t.Setenv at secret_test.go:337); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:384); it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (main.requireOnTime, onTimeWithin at waits_test.go:64).
-	onEachStore(t, func(t *testing.T, _ typeStore, broker *secretBroker) {
+	onEachStore(t, func(t *testing.T, store typeStore, broker *secretBroker) {
 		withNoBrokerIdentity(t)
 		dir := seedMachineCache(t)
 		unlock, err := lockMachineCache(dir, true, true)
@@ -304,7 +304,7 @@ func TestASecretWriteDoesNotWaitOnAMachineRegistrationInProgress(t *testing.T) {
 		meter := testwait.StartStallMeter(t)
 		start := time.Now()
 		go func() {
-			stdout, stderr, code := runSecret("create", "NEW_KEY", "--owner", "ada@example.com", "--tier", "agent")
+			stdout, stderr, code := runSecretOn(t, store.stores(), "create", "NEW_KEY", "--owner", "ada@example.com", "--tier", "agent")
 			done <- result{stdout, stderr, code}
 		}()
 		var got result
@@ -335,12 +335,12 @@ func TestASecretWriteDoesNotWaitOnAMachineRegistrationInProgress(t *testing.T) {
 // unsigned reread and tells the operator to renew the machine's session with agent-secrets self.
 func TestASecretWriteWithALapsedMachineCacheSessionNamesTheMachineCure(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (main.withNoBrokerIdentity, t.Setenv at secret_test.go:337); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:384).
-	onEachStore(t, func(t *testing.T, _ typeStore, broker *secretBroker) {
+	onEachStore(t, func(t *testing.T, store typeStore, broker *secretBroker) {
 		broker.lapseSignedRereads()
 		withNoBrokerIdentity(t)
 		dir := seedMachineCache(t)
 		useStdin(t, "v1")
-		stdout, stderr, code := runSecret("create", "NEW_KEY", "--owner", "ada@example.com", "--tier", "agent")
+		stdout, stderr, code := runSecretOn(t, store.stores(), "create", "NEW_KEY", "--owner", "ada@example.com", "--tier", "agent")
 		if code != 0 || !strings.Contains(stdout, "broker: rereading NEW_KEY from ") ||
 			!strings.Contains(stderr, "machine's session") || !strings.Contains(stderr, "agent-secrets self") {
 			t.Fatalf("create with a lapsed machine-cache session: exit %d, stdout %q, stderr %q; want 0 and the machine session's agent-secrets self cure", code, stdout, stderr)
@@ -416,7 +416,7 @@ func TestATypedWriteExitsOnItsTagWhenTheBrokersViewCannotBeChecked(t *testing.T)
 					planted := 0
 					args := typedWrite(t, store, "create")
 					plantType(t, store, found, &planted)
-					stdout, stderr, code := runSecret(args...)
+					stdout, stderr, code := runSecretOn(t, store.stores(), args...)
 					if unsigned := broker.rereadUnsigned(); !slices.Equal(unsigned, []string{"LOGIN_KEY"}) {
 						t.Fatalf("the rereads that went with no proof were %v; want LOGIN_KEY's, so the write is served at once all the same (stderr %q)", unsigned, stderr)
 					}
@@ -472,7 +472,7 @@ func TestASecretWriteWithNoIdentityTradesNothingAndWaitsOnNothing(t *testing.T) 
 				var code int
 				go func() {
 					defer close(ended)
-					code = cmdSecret([]string{"create", "NEW_KEY", "--owner", "ada@example.com", "--tier", "agent"}, stdout, stderr)
+					code = runSecretForms(rig.store.stores().env(), []string{"create", "NEW_KEY", "--owner", "ada@example.com", "--tier", "agent"}, stdout, stderr)
 				}()
 				testwait.Eventually(t, "the create to end or say that it waits on the launcher", func() bool {
 					select {
@@ -525,7 +525,7 @@ func TestATypedWriteReadsItsTypeTagBackWhenTheBrokerFailsItsReread(t *testing.T)
 				planted := 0
 				plantType(t, store, policy.TypeGitHubApp, &planted)
 				useStdin(t, policytest.TypeValue(policy.TypeGoogleLogin))
-				_, stderr, code := runSecret("create", "LOGIN_KEY", "--owner", "ada@example.com", "--tier", "agent", "--type", policy.TypeGoogleLogin)
+				_, stderr, code := runSecretOn(t, store.stores(), "create", "LOGIN_KEY", "--owner", "ada@example.com", "--tier", "agent", "--type", policy.TypeGoogleLogin)
 				want := "LOGIN_KEY's type tag there is " + policy.TypeGitHubApp + ", not " + policy.TypeGoogleLogin
 				if code != 1 || !strings.Contains(stderr, row.says) || !strings.Contains(stderr, want) {
 					t.Fatalf("a typed create after %s, whose store holds %s: exit %d, stderr %q; want 1, the broker's line %q and the store's %q",

@@ -79,6 +79,9 @@ type typeStore interface {
 	// read-back: on AWS after CreateSecret, PutSecretValue and TagResource, on GCP after
 	// AddSecretVersion and UpdateSecret, on the memory store after a create, set or tag write.
 	afterEachWrite(f func())
+	// stores are the writer options the rig armed this store's fakes in, which a form run on it
+	// opens its store with (runSecretOn).
+	stores() *testStores
 }
 
 // ownerTier is a secret's owner and tier tags, as policytest.Secret tags one; a test adds the
@@ -115,15 +118,16 @@ type storeRig struct {
 var storeRigs = map[string]func(t *testing.T) storeRig{
 	"aws": func(t *testing.T) storeRig {
 		reads := &valueReads{Local: awstest.NewLocal()}
-		awstest.Use(t, reads, testAccount, adaSignIn)
-		return storeRig{store: awsTypeStore{reads}, settings: awsTestSettings(), answer: servedBy(reads.Local)}
+		stores := newTestStores(t)
+		awstest.Use(t, &stores.aws, reads, testAccount, adaSignIn)
+		return storeRig{store: awsTypeStore{sm: reads, st: stores}, settings: awsTestSettings(), answer: servedBy(reads.Local)}
 	},
 	"gcp": func(t *testing.T) storeRig {
 		fake := gcptest.NewFakeSecretManager()
 		gcptest.UseFake(t, fake)
 		gcptest.UseIdentity(t, "authorized_user", "ada@example.com")
 		settings := gcpTestSettings()
-		return storeRig{store: gcpTypeStore{fake}, settings: settings, answer: gcpServedBy(fake, settings)}
+		return storeRig{store: gcpTypeStore{fake: fake, st: newTestStores(t)}, settings: settings, answer: gcpServedBy(fake, settings)}
 	},
 	"memory": func(t *testing.T) storeRig {
 		store := newMemoryTypeStore(t)
@@ -264,7 +268,12 @@ func (v *valueReads) RestoreSecret(ctx context.Context, in *secretsmanager.Resto
 }
 
 // awsTypeStore is Secrets Manager as typeStore: a awstest.Local behind valueReads.
-type awsTypeStore struct{ sm *valueReads }
+type awsTypeStore struct {
+	sm *valueReads
+	st *testStores
+}
+
+func (s awsTypeStore) stores() *testStores { return s.st }
 
 func (s awsTypeStore) put(_ *testing.T, name string, tags map[string]string, value string) {
 	s.sm.Put(awstest.LocalSecret{Name: policytest.ID(name), KmsKeyID: awstest.KeyARN, Tags: maps.Clone(tags), Value: value})
@@ -342,7 +351,12 @@ func (s awsTypeStore) loseTagWriteAnswer(n int) { s.sm.loseTagAt = s.sm.tagWrite
 func (s awsTypeStore) refuseTagWrite(n int) { s.sm.refuseTagAt = s.sm.tagWrites + n }
 
 // gcpTypeStore is Secret Manager as typeStore: a fakeSecretManager.
-type gcpTypeStore struct{ fake *gcptest.FakeSecretManager }
+type gcpTypeStore struct {
+	fake *gcptest.FakeSecretManager
+	st   *testStores
+}
+
+func (s gcpTypeStore) stores() *testStores { return s.st }
 
 // id is the resource name of the secret a session asks for as name.
 func (s gcpTypeStore) id(t *testing.T, name string) string {

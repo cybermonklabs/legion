@@ -53,15 +53,16 @@ func e2eFixtures() []memory.Secret {
 // e2eRig is a ciphertest rig whose broker reads store ("aws" or "memory"), holding the rig's two
 // fixtures, with the CLI's writer of that store pointed at the same secrets, and put, which holds
 // one more secret there as a writer other than the CLI.
-func e2eRig(t *testing.T, store string, options ...ciphertest.Option) (rig *ciphertest.Rig, put func(memory.Secret)) {
+func e2eRig(t *testing.T, store string, options ...ciphertest.Option) (rig *ciphertest.Rig, put func(memory.Secret), stores *testStores) {
 	t.Helper()
+	stores = newTestStores(t)
 	switch store {
 	case "aws":
 		rig, local := awsRig(t, options...)
-		awstest.UseClients(t, func(context.Context, string) (awsstore.WriterAPI, awsstore.STSAPI, []aws.CredentialSource, error) {
+		awstest.UseClients(&stores.aws, func(context.Context, string) (awsstore.WriterAPI, awsstore.STSAPI, []aws.CredentialSource, error) {
 			return local, awstest.STS{Account: testAccount, ARN: "arn:aws:sts::" + testAccount + ":assumed-role/AWSReservedSSO_User_abc/" + rigOperator}, nil, nil
 		})
-		return rig, func(s memory.Secret) { local.Put(awsSecret(s)) }
+		return rig, func(s memory.Secret) { local.Put(awsSecret(s)) }, stores
 	case "memory":
 		path := filepath.Join(t.TempDir(), "secrets.json")
 		writeMemoryFile(t, path, e2eFixtures())
@@ -71,10 +72,10 @@ func e2eRig(t *testing.T, store string, options ...ciphertest.Option) (rig *ciph
 		}
 		fields := settingsfields.Of(memory.SettingsFields{File: path})
 		rig = ciphertest.NewRig(t, append(options, ciphertest.WithSecretStore(memory.Name, opened, fields))...)
-		return rig, func(s memory.Secret) { writeMemoryFile(t, path, append(readMemoryFile(t, path), s)) }
+		return rig, func(s memory.Secret) { writeMemoryFile(t, path, append(readMemoryFile(t, path), s)) }, stores
 	}
 	t.Fatalf("no e2e rig for the store %s", store)
-	return nil, nil
+	return nil, nil, nil
 }
 
 // onE2EStores runs test on the stores the e2e tests cover, aws and memory, by name.
@@ -98,14 +99,14 @@ func useRigSession(t *testing.T, rig *ciphertest.Rig) {
 func TestSecretCreateIsServedByTheBrokerAtOnce(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (t.Setenv at secret_e2e_test.go:102); it sets a package variable the package's other tests read (secretStdin set at secret_e2e_test.go:105).
 	onE2EStores(t, func(t *testing.T, store string) {
-		rig, _ := e2eRig(t, store)
+		rig, _, stores := e2eRig(t, store)
 		t.Setenv("AGENT_SECRETS_URL", rig.URL)
 		useRigSession(t, rig)
 		stdin := secretStdin
 		secretStdin = strings.NewReader("fresh-v1")
 		t.Cleanup(func() { secretStdin = stdin })
 		var out, errOut bytes.Buffer
-		if code := cmdSecret([]string{"create", "FRESH_KEY", "--owner", rigOperator, "--tier", "agent"}, &out, &errOut); code != 0 {
+		if code := runSecretForms(stores.env(), []string{"create", "FRESH_KEY", "--owner", rigOperator, "--tier", "agent"}, &out, &errOut); code != 0 {
 			t.Fatalf("create: exit %d, stderr %s", code, errOut.String())
 		}
 		if !strings.Contains(out.String(), "broker: serving FRESH_KEY") {
@@ -120,7 +121,7 @@ func TestSecretCreateIsServedByTheBrokerAtOnce(t *testing.T) {
 func TestSecretDeleteAndRestoreAreServedByTheBrokerAtOnce(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (t.Setenv at secret_e2e_test.go:124).
 	onE2EStores(t, func(t *testing.T, store string) {
-		rig, put := e2eRig(t, store)
+		rig, put, stores := e2eRig(t, store)
 		t.Setenv("AGENT_SECRETS_URL", rig.URL)
 		useRigSession(t, rig)
 		for _, step := range []struct {
@@ -132,7 +133,7 @@ func TestSecretDeleteAndRestoreAreServedByTheBrokerAtOnce(t *testing.T) {
 			{[]string{"restore", "TEST_AUTO_SECRET"}, 0, "broker: serving TEST_AUTO_SECRET"},
 			{[]string{"retag", "TEST_AUTO_SECRET", "--tier", "human"}, 0, "broker: serving TEST_AUTO_SECRET"},
 		} {
-			stdout, stderr, code := runSecret(step.args...)
+			stdout, stderr, code := runSecretOn(t, stores, step.args...)
 			if code != step.code || !strings.Contains(stdout, step.want) {
 				t.Fatalf("secret %s: exit %d, stdout %q, stderr %q; want %d with %q", strings.Join(step.args, " "), code, stdout, stderr, step.code, step.want)
 			}
@@ -140,7 +141,7 @@ func TestSecretDeleteAndRestoreAreServedByTheBrokerAtOnce(t *testing.T) {
 		// A secret the store holds with no value is one the broker refuses: the CLI's write stands
 		// and the broker's refusal is reported, exit 1.
 		put(policytest.Secret("NO_VALUE_KEY", rig.Operator, policy.TierAgent, ""))
-		stdout, stderr, code := runSecret("retag", "NO_VALUE_KEY", "--tier", "human")
+		stdout, stderr, code := runSecretOn(t, stores, "retag", "NO_VALUE_KEY", "--tier", "human")
 		if code != 1 || !strings.Contains(stdout, "broker: refusing NO_VALUE_KEY from ") || !strings.Contains(stdout, "(reason=no-current-value)") {
 			t.Fatalf("retag of a secret with no value: exit %d, stdout %q, stderr %q; want 1 with the broker's refusal", code, stdout, stderr)
 		}
@@ -155,11 +156,11 @@ func TestSecretDeleteAndRestoreAreServedByTheBrokerAtOnce(t *testing.T) {
 func TestASecretWriteWithNoBrokerIdentityIsStillServedAtOnce(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (t.Setenv at secret_e2e_test.go:159); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:384).
 	onE2EStores(t, func(t *testing.T, store string) {
-		rig, _ := e2eRig(t, store)
+		rig, _, stores := e2eRig(t, store)
 		t.Setenv("AGENT_SECRETS_URL", rig.URL)
 		withNoBrokerIdentity(t)
 		useStdin(t, "fresh-v1")
-		stdout, stderr, code := runSecret("create", "FRESH_KEY", "--owner", rigOperator, "--tier", "agent")
+		stdout, stderr, code := runSecretOn(t, stores, "create", "FRESH_KEY", "--owner", rigOperator, "--tier", "agent")
 		if code != 0 || !strings.Contains(stdout, "broker: rereading FRESH_KEY from ") || strings.Contains(stdout, "broker: serving") {
 			t.Fatalf("create with no broker identity: exit %d, stdout %q, stderr %q; want 0 and the reread sent with no proof", code, stdout, stderr)
 		}

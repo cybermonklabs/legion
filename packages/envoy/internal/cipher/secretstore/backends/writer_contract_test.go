@@ -65,11 +65,12 @@ func awsWriterRig(t *testing.T) secretstoretest.WriterRig {
 		prefix  = "dev/agent-secrets/"
 	)
 	sm := &awsHooked{Local: awstest.NewLocal(), lose: map[string]*atomic.Bool{}, deny: map[string]string{}}
-	awstest.Use(t, sm, account, "arn:aws:sts::"+account+":assumed-role/AWSReservedSSO_User_abc/ada@example.com")
+	opts := awstest.Failing(t)
+	awstest.Use(t, &opts, sm, account, "arn:aws:sts::"+account+":assumed-role/AWSReservedSSO_User_abc/ada@example.com")
 	settings := secretstore.Settings{Store: aws.Name, Prefix: prefix, Fields: map[string]string{
 		"kms_key_arn": awstest.KeyARN, "aws_account_id": account, "aws_region": "us-east-1",
 	}}
-	w, err := aws.Backend{}.OpenWriter(context.Background(), settings, secretstore.WriterOptions{})
+	w, err := aws.Backend{}.OpenWriter(context.Background(), settings, secretstore.WriterOptions{Stores: []secretstore.StoreOptions{opts}})
 	if err != nil {
 		t.Fatal(err)
 	}

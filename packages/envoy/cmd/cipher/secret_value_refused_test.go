@@ -72,8 +72,9 @@ func TestSecretRetagOfAValueItCannotReadIsRefusedByTheBrokerUntilOneDecodes(t *t
 	// The person's own sign-in reads through valueReads, which refuses every GetSecretValue as
 	// IAM refuses a role that holds no read; the broker reads local itself.
 	signedIn := &valueReads{Local: local}
-	awsTypeStore{signedIn}.refuseValueReads(true)
-	awstest.Use(t, signedIn, testAccount, adaSignIn)
+	awsTypeStore{sm: signedIn}.refuseValueReads(true)
+	stores := newTestStores(t)
+	awstest.Use(t, &stores.aws, signedIn, testAccount, adaSignIn)
 	t.Setenv("AGENT_SECRETS_URL", rig.URL)
 	useRigSession(t, rig)
 
@@ -122,7 +123,7 @@ func TestSecretRetagOfAValueItCannotReadIsRefusedByTheBrokerUntilOneDecodes(t *t
 
 	// The retag: tags written, the value unchecked, and the broker's refusal of the profile its
 	// reread answers.
-	stdout, stderr, code := runSecret("retag", "APP_KEY", "--type", policy.TypeGitHubApp, "--github-owners", "acme-org")
+	stdout, stderr, code := runSecretOn(t, stores, "retag", "APP_KEY", "--type", policy.TypeGitHubApp, "--github-owners", "acme-org")
 	if code != 1 {
 		t.Fatalf("retag: exit %d, stdout %q, stderr %q; want 1, the broker refusing the secret it reread", code, stdout, stderr)
 	}
@@ -170,7 +171,7 @@ func TestSecretRetagOfAValueItCannotReadIsRefusedByTheBrokerUntilOneDecodes(t *t
 
 	// A value that decodes: the next reread serves the secret again.
 	useStdin(t, policytest.TypeValue(policy.TypeGitHubApp))
-	stdout, stderr, code = runSecret("set", "APP_KEY")
+	stdout, stderr, code = runSecretOn(t, stores, "set", "APP_KEY")
 	if code != 0 || !strings.Contains(stdout, "broker: serving APP_KEY") {
 		t.Fatalf("set of a value the decoder reads: exit %d, stdout %q, stderr %q; want 0 with the secret served", code, stdout, stderr)
 	}

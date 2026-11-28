@@ -67,7 +67,7 @@ func TestNoSecretFormAsksTheBrokerForACredential(t *testing.T) {
 			t.Run(form.args[0], func(t *testing.T) {
 				before := len(calls())
 				useStdin(t, form.stdin)
-				if _, stderr, code := runSecret(form.args...); code != 0 {
+				if _, stderr, code := runSecretOn(t, store.stores(), form.args...); code != 0 {
 					t.Fatalf("exit %d, stderr %q; want 0", code, stderr)
 				}
 				made := calls()[before:]

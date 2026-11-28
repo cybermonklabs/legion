@@ -133,7 +133,7 @@ func TestCreateWritesTheKindsGuardBesideAProxyTag(t *testing.T) {
 		} {
 			useStdin(t, c.value)
 			args := append([]string{"create", c.name, "--owner", "ada@example.com"}, c.args...)
-			if _, stderr, code := runSecret(args...); code != 0 {
+			if _, stderr, code := runSecretOn(t, store.stores(), args...); code != 0 {
 				t.Fatalf("%v: exit %d, stderr %q", args, code, stderr)
 			}
 			if got := store.tags(t, c.name)[policy.TagRequesters]; got != c.want {
@@ -154,7 +154,7 @@ func TestRetagKeepsTheKindsGuardWhileAProxyTagRemains(t *testing.T) {
 		store.put(t, "API_KEY", map[string]string{policy.TagOwner: "ada@example.com", policy.TagTier: policy.TierHuman, policy.TagRequesters: "ada@example.com", policy.TagAdmin: policy.AdminTrue, policy.TagMaxGrant: "1h"}, "v1")
 		step := func(want string, args ...string) {
 			t.Helper()
-			if _, stderr, code := runSecret(append([]string{"retag", "API_KEY"}, args...)...); code != 0 {
+			if _, stderr, code := runSecretOn(t, store.stores(), append([]string{"retag", "API_KEY"}, args...)...); code != 0 {
 				t.Fatalf("retag %v: exit %d, stderr %q", args, code, stderr)
 			}
 			got, present := store.tags(t, "API_KEY")[policy.TagRequesters]
@@ -170,7 +170,7 @@ func TestRetagKeepsTheKindsGuardWhileAProxyTagRemains(t *testing.T) {
 		step(kindsGuarded("ada@example.com"), "--proxy-narrowed", "true")
 		step(both("ada@example.com"), "--project", "PRIV")
 		step(both("ada@example.com bob@example.com"), "--requesters", "bob@example.com ada@example.com")
-		_, stderr, code := runSecret("retag", "API_KEY", "--requesters", "none", "--admin", "none")
+		_, stderr, code := runSecretOn(t, store.stores(), "retag", "API_KEY", "--requesters", "none", "--admin", "none")
 		if code != exitUsageError || !strings.Contains(stderr, policy.KindsRollbackGuard) {
 			t.Fatalf("retag --requesters none --admin none on a proxied secret: exit %d stderr %q; want a usage error naming the guard", code, stderr)
 		}
@@ -195,7 +195,7 @@ func TestRetagKeepsTheKindsGuardWhileAProxyTagRemains(t *testing.T) {
 func TestRetagTakesTheKindsGuardOutOfAListWithTheLastProxyTag(t *testing.T) {
 	onEachStore(t, func(t *testing.T, store typeStore, _ *secretBroker) {
 		store.put(t, "LISTED_KEY", map[string]string{policy.TagOwner: "ada@example.com", policy.TagTier: policy.TierHuman, policy.TagProxy: "github", policy.TagRequesters: kindsGuarded("ada@example.com")}, "v1")
-		if stdout, stderr, code := runSecret("retag", "LISTED_KEY", "--proxy", "none"); code != 0 {
+		if stdout, stderr, code := runSecretOn(t, store.stores(), "retag", "LISTED_KEY", "--proxy", "none"); code != 0 {
 			t.Fatalf("retag --proxy none: exit %d, stdout %q, stderr %q", code, stdout, stderr)
 		}
 		tags := store.tags(t, "LISTED_KEY")
@@ -210,8 +210,9 @@ func TestRetagTakesTheKindsGuardOutOfAListWithTheLastProxyTag(t *testing.T) {
 		local := awstest.NewLocal(listed)
 		startSecretBroker(t, servedBy(local))
 		writes := &countingTagWrites{Local: local}
-		awstest.Use(t, writes, testAccount, adaSignIn)
-		if _, stderr, code := runSecret("retag", "LISTED_KEY", "--proxy", "none"); code != 0 {
+		stores := newTestStores(t)
+		awstest.Use(t, &stores.aws, writes, testAccount, adaSignIn)
+		if _, stderr, code := runSecretOn(t, stores, "retag", "LISTED_KEY", "--proxy", "none"); code != 0 {
 			t.Fatalf("retag --proxy none: exit %d, stderr %q", code, stderr)
 		}
 		if writes.untags != 1 || writes.tags != 1 {
@@ -221,7 +222,7 @@ func TestRetagTakesTheKindsGuardOutOfAListWithTheLastProxyTag(t *testing.T) {
 		listed.Tags[policy.TagProxy] = "github"
 		listed.Tags[policy.TagRequesters] = kindsGuarded("ada@example.com")
 		local.Put(listed)
-		if _, _, code := runSecret("retag", "LISTED_KEY", "--proxy", "none"); code != 1 {
+		if _, _, code := runSecretOn(t, stores, "retag", "LISTED_KEY", "--proxy", "none"); code != 1 {
 			t.Fatalf("retag --proxy none with UntagResource refused: exit %d, want 1", code)
 		}
 		if tags := awsstore.TagMap(describe(t, local, "LISTED_KEY").Tags); tags[policy.TagProxy] != "github" || tags[policy.TagRequesters] != kindsGuarded("ada@example.com") {
@@ -255,7 +256,7 @@ func TestTheKindsGuardHoldsToAWSsTagLimit(t *testing.T) {
 	onEachStore(t, func(t *testing.T, store typeStore, _ *secretBroker) {
 		aws := strings.HasSuffix(t.Name(), "/aws")
 		store.put(t, "LONG_KEY", map[string]string{policy.TagOwner: "ada@example.com", policy.TagTier: policy.TierHuman, policy.TagRequesters: list}, "v1")
-		_, stderr, code := runSecret("retag", "LONG_KEY", "--proxy", "github")
+		_, stderr, code := runSecretOn(t, store.stores(), "retag", "LONG_KEY", "--proxy", "github")
 		tags := store.tags(t, "LONG_KEY")
 		if aws {
 			want := fmt.Sprintf("the %s tag is %d characters, and AWS Secrets Manager holds at most 256", policy.TagRequesters, len(kindsGuarded(list)))
@@ -290,7 +291,8 @@ func TestShowPrintsTheKindsGuardApart(t *testing.T) {
 	bare.Tags[policy.TagProxy] = "github"
 	local := awstest.NewLocal(both, proxied, bare)
 	startSecretBroker(t, servedBy(local))
-	awstest.Use(t, local, testAccount, adaSignIn)
+	stores := newTestStores(t)
+	awstest.Use(t, &stores.aws, local, testAccount, adaSignIn)
 	for _, c := range []struct {
 		name, requesters, project, kinds string
 		projectGuard, kindsGuard         bool
@@ -299,7 +301,7 @@ func TestShowPrintsTheKindsGuardApart(t *testing.T) {
 		{"PROXIED_KEY", "-", "-", "yes", false, true},
 		{"BARE_KEY", "-", "-", "-", false, false},
 	} {
-		stdout, stderr, code := runSecret("show", c.name)
+		stdout, stderr, code := runSecretOn(t, stores, "show", c.name)
 		if code != 0 {
 			t.Fatalf("show %s: exit %d, stderr %q", c.name, code, stderr)
 		}
@@ -308,7 +310,7 @@ func TestShowPrintsTheKindsGuardApart(t *testing.T) {
 				t.Errorf("show %s stdout %q must contain %q", c.name, stdout, want)
 			}
 		}
-		jsonOut, stderr, code := runSecret("show", c.name, "--json")
+		jsonOut, stderr, code := runSecretOn(t, stores, "show", c.name, "--json")
 		if code != 0 {
 			t.Fatalf("show %s --json: exit %d, stderr %q", c.name, code, stderr)
 		}
@@ -325,7 +327,7 @@ func TestShowPrintsTheKindsGuardApart(t *testing.T) {
 			t.Errorf("show %s --json = %s; want requesters %q, rollback_guard %v and kinds_rollback_guard %v", c.name, jsonOut, want, c.projectGuard, c.kindsGuard)
 		}
 	}
-	stdout, stderr, code := runSecret("list", "--json")
+	stdout, stderr, code := runSecretOn(t, stores, "list", "--json")
 	if code != 0 {
 		t.Fatalf("list --json: exit %d, stderr %q", code, stderr)
 	}

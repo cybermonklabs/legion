@@ -18,7 +18,7 @@ func TestCreateWritesTheProjectTag(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (main.onEachStore, main.startSecretBrokerWith, t.Setenv at secret_test.go:311); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:384).
 	onEachStore(t, func(t *testing.T, store typeStore, _ *secretBroker) {
 		useStdin(t, "stored-value")
-		if _, stderr, code := runSecret("create", "PRIV_KEY", "--owner", "ada@example.com", "--tier", "agent", "--project", "PRIV"); code != 0 {
+		if _, stderr, code := runSecretOn(t, store.stores(), "create", "PRIV_KEY", "--owner", "ada@example.com", "--tier", "agent", "--project", "PRIV"); code != 0 {
 			t.Fatalf("create --project PRIV: exit %d, stderr %q", code, stderr)
 		}
 		tags := store.tags(t, "PRIV_KEY")
@@ -26,7 +26,7 @@ func TestCreateWritesTheProjectTag(t *testing.T) {
 			t.Fatalf("PRIV_KEY's tags = %v, want %s=PRIV beside its owner and tier", tags, policy.TagProject)
 		}
 		useStdin(t, "stored-value")
-		if _, stderr, code := runSecret("create", "PLAIN_KEY", "--owner", "ada@example.com", "--tier", "agent"); code != 0 {
+		if _, stderr, code := runSecretOn(t, store.stores(), "create", "PLAIN_KEY", "--owner", "ada@example.com", "--tier", "agent"); code != 0 {
 			t.Fatalf("create with no --project: exit %d, stderr %q", code, stderr)
 		}
 		if tags := store.tags(t, "PLAIN_KEY"); tags[policy.TagProject] != "" || len(tags) != 2 {
@@ -37,7 +37,7 @@ func TestCreateWritesTheProjectTag(t *testing.T) {
 		onEachStore(t, func(t *testing.T, store typeStore, broker *secretBroker) {
 			broker.answerAs(func(name string) Reread { return Reread{Name: name, Reason: policy.ReasonProjectUnchecked} })
 			useStdin(t, "stored-value")
-			stdout, stderr, code := runSecret("create", "PRIV_KEY", "--owner", "ada@example.com", "--tier", "agent", "--project", "PRIV")
+			stdout, stderr, code := runSecretOn(t, store.stores(), "create", "PRIV_KEY", "--owner", "ada@example.com", "--tier", "agent", "--project", "PRIV")
 			if code != 1 || !strings.Contains(stdout, "reason="+policy.ReasonProjectUnchecked) || !strings.Contains(stderr, policy.ReasonProjectUnchecked) {
 				t.Fatalf("create under a broker that cannot check projects: exit %d stdout %q stderr %q; want exit 1 naming %s", code, stdout, stderr, policy.ReasonProjectUnchecked)
 			}
@@ -55,21 +55,21 @@ func TestRetagNoneRemovesTheProjectTag(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (main.onEachStore, main.startSecretBrokerWith, t.Setenv at secret_test.go:311).
 	onEachStore(t, func(t *testing.T, store typeStore, _ *secretBroker) {
 		store.put(t, "API_KEY", map[string]string{policy.TagOwner: "ada@example.com", policy.TagTier: policy.TierAgent}, "v1")
-		if _, stderr, code := runSecret("retag", "API_KEY", "--project", "PRIV"); code != 0 {
+		if _, stderr, code := runSecretOn(t, store.stores(), "retag", "API_KEY", "--project", "PRIV"); code != 0 {
 			t.Fatalf("retag --project PRIV: exit %d, stderr %q", code, stderr)
 		}
 		tags := store.tags(t, "API_KEY")
 		if tags[policy.TagProject] != "PRIV" || tags[policy.TagOwner] != "ada@example.com" || tags[policy.TagTier] != policy.TierAgent {
 			t.Fatalf("tags after --project PRIV = %v, want the project beside the kept owner and tier", tags)
 		}
-		_, stderr, code := runSecret("retag", "API_KEY", "--project", "none", "--tier", "human")
+		_, stderr, code := runSecretOn(t, store.stores(), "retag", "API_KEY", "--project", "none", "--tier", "human")
 		if code != exitUsageError || !strings.Contains(stderr, "a retag of its own") {
 			t.Fatalf("retag --project none --tier human: exit %d stderr %q; want a usage error saying a removal is a retag of its own", code, stderr)
 		}
 		if got := store.tags(t, "API_KEY"); got[policy.TagProject] != "PRIV" || got[policy.TagTier] != policy.TierAgent {
 			t.Fatalf("a refused retag changed the tags to %v", got)
 		}
-		if _, stderr, code := runSecret("retag", "API_KEY", "--project", "none"); code != 0 {
+		if _, stderr, code := runSecretOn(t, store.stores(), "retag", "API_KEY", "--project", "none"); code != 0 {
 			t.Fatalf("retag --project none: exit %d, stderr %q", code, stderr)
 		}
 		tags = store.tags(t, "API_KEY")
@@ -101,14 +101,14 @@ func TestShowPrintsTheProject(t *testing.T) {
 			{"PRIV_KEY", "PRIV", new("PRIV")},
 			{"PLAIN_KEY", "-", nil},
 		} {
-			stdout, stderr, code := runSecret("show", tc.name)
+			stdout, stderr, code := runSecretOn(t, store.stores(), "show", tc.name)
 			if code != 0 {
 				t.Fatalf("show %s: exit %d, stderr %q", tc.name, code, stderr)
 			}
 			if want := "project: " + tc.printed + "\n"; !strings.Contains(stdout, want) {
 				t.Fatalf("show %s stdout %q must contain %q", tc.name, stdout, want)
 			}
-			jsonOut, stderr, code := runSecret("show", tc.name, "--json")
+			jsonOut, stderr, code := runSecretOn(t, store.stores(), "show", tc.name, "--json")
 			if code != 0 {
 				t.Fatalf("show %s --json: exit %d, stderr %q", tc.name, code, stderr)
 			}
@@ -128,7 +128,7 @@ func TestShowPrintsTheProject(t *testing.T) {
 			}
 		}
 
-		stdout, stderr, code := runSecret("list")
+		stdout, stderr, code := runSecretOn(t, store.stores(), "list")
 		if code != 0 {
 			t.Fatalf("list: exit %d, stderr %q", code, stderr)
 		}
@@ -151,7 +151,7 @@ func TestShowPrintsTheProject(t *testing.T) {
 			t.Fatalf("list PROJECT column = %v, want PRIV_KEY PRIV and PLAIN_KEY -", projects)
 		}
 
-		stdout, stderr, code = runSecret("list", "--json")
+		stdout, stderr, code = runSecretOn(t, store.stores(), "list", "--json")
 		if code != 0 {
 			t.Fatalf("list --json: exit %d, stderr %q", code, stderr)
 		}
@@ -194,7 +194,7 @@ func TestAMalformedProjectIsRefusedBeforeAnyWrite(t *testing.T) {
 			{"retag", "API_KEY", "--project", "PRIV,PUB"},
 		} {
 			useStdin(t, "stored-value")
-			_, stderr, code := runSecret(args...)
+			_, stderr, code := runSecretOn(t, store.stores(), args...)
 			if code != exitUsageError || !strings.Contains(stderr, "--project") || !strings.Contains(stderr, policy.ReasonProjectMalformed) {
 				t.Errorf("%q: exit %d stderr %q; want %d naming --project and %s", args, code, stderr, exitUsageError, policy.ReasonProjectMalformed)
 			}

@@ -82,6 +82,7 @@ func TestSecretCreateEndsAStoreCallThatNeverAnswersAtItsDeadline(t *testing.T) {
 			var broker *secretBroker
 			var local *awstest.Local
 			var held typeStore
+			stores := newTestStores(t)
 			want := []string{}
 			switch store {
 			case "gcp":
@@ -98,7 +99,7 @@ func TestSecretCreateEndsAStoreCallThatNeverAnswersAtItsDeadline(t *testing.T) {
 			case "aws":
 				local = awstest.NewLocal()
 				broker = startSecretBroker(t, servedBy(local))
-				awstest.Use(t, hungCreate{Local: local, release: release}, testAccount, adaSignIn)
+				awstest.Use(t, &stores.aws, hungCreate{Local: local, release: release}, testAccount, adaSignIn)
 				want = append(want, "context deadline exceeded", "did not answer within 300ms", "the store may hold NEW_TEST, made with its value, or no NEW_TEST at all", "`agent-secrets secret show NEW_TEST` says which")
 			case "memory":
 				rig := storeRigs["memory"](t)
@@ -119,7 +120,7 @@ func TestSecretCreateEndsAStoreCallThatNeverAnswersAtItsDeadline(t *testing.T) {
 			meter := testwait.StartStallMeter(t)
 			start := time.Now()
 			go func() {
-				_, stderr, code := runSecret("create", "NEW_TEST", "--owner", "ada@example.com", "--tier", "agent")
+				_, stderr, code := runSecretOn(t, stores, "create", "NEW_TEST", "--owner", "ada@example.com", "--tier", "agent")
 				done <- result{stderr, code}
 			}()
 			// The store never answers until the test ends (releaseOnce, a cleanup), so the create
@@ -207,10 +208,11 @@ func TestAWSSecretCreateReadsEveryAttemptTheSDKMade(t *testing.T) {
 				Credentials:  credentials.NewStaticCredentialsProvider("AKIDEXAMPLE", "not-a-secret", ""),
 			})
 			startSecretBroker(t, servedBy(awstest.NewLocal()))
-			awstest.Use(t, sm, testAccount, adaSignIn)
+			stores := newTestStores(t)
+			awstest.Use(t, &stores.aws, sm, testAccount, adaSignIn)
 			useStdin(t, "shh")
 
-			_, stderr, code := runSecret("create", "NEW_TEST", "--owner", "ada@example.com", "--tier", "agent")
+			_, stderr, code := runSecretOn(t, stores, "create", "NEW_TEST", "--owner", "ada@example.com", "--tier", "agent")
 			if code != 1 || !strings.Contains(stderr, row.want) || strings.Contains(stderr, row.not) || strings.Contains(stderr, "shh") {
 				t.Fatalf("exit %d, stderr %q; want 1 saying %q and not %q, the value never printed", code, stderr, row.want, row.not)
 			}
@@ -276,9 +278,10 @@ func TestAWSSecretCreateSaysWhetherAFailedCreateMayHaveStoredTheValue(t *testing
 			if row.fail != nil {
 				sm = failedCreate{Local: local, stored: row.stored, err: row.fail}
 			}
-			awstest.Use(t, sm, testAccount, adaSignIn)
+			stores := newTestStores(t)
+			awstest.Use(t, &stores.aws, sm, testAccount, adaSignIn)
 			useStdin(t, "shh")
-			_, stderr, code := runSecret("create", "NEW_TEST", "--owner", "me", "--tier", "agent")
+			_, stderr, code := runSecretOn(t, stores, "create", "NEW_TEST", "--owner", "me", "--tier", "agent")
 			other := mayHold
 			if row.want == mayHold {
 				other = nothing
@@ -302,8 +305,9 @@ func TestCreateSignalAfterAFailedAWSStoreSaysWhatTheStoreMayHold(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (awstest.Use, t.Setenv at use.go:35); it signals the test process or changes its signal handling (main.openSession, main.openSecretBackend, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.openSession, main.openSecretBackend, main.runChild, runningChildren set at children.go:77).
 	local := awstest.NewLocal()
 	startSecretBroker(t, servedBy(local))
-	awstest.Use(t, failedCreate{Local: local, stored: true, err: &types.InternalServiceError{Message: aws.String("oops")}}, testAccount, adaSignIn)
-	s, err := openSession(context.Background(), secretEnv{}, io.Discard, "secret create")
+	stores := newTestStores(t)
+	awstest.Use(t, &stores.aws, failedCreate{Local: local, stored: true, err: &types.InternalServiceError{Message: aws.String("oops")}}, testAccount, adaSignIn)
+	s, err := openSession(context.Background(), stores.env(), io.Discard, "secret create")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -329,10 +333,11 @@ func TestAWSSecretCreateRecoveryCommandSignsInAsTheCreateDid(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (t.Setenv at secret_create_test.go:333); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:384).
 	local := awstest.NewLocal()
 	startSecretBroker(t, servedBy(local))
-	awstest.Use(t, failedCreate{Local: local, stored: true, err: &types.InternalServiceError{Message: aws.String("oops")}}, testAccount, adaSignIn)
+	stores := newTestStores(t)
+	awstest.Use(t, &stores.aws, failedCreate{Local: local, stored: true, err: &types.InternalServiceError{Message: aws.String("oops")}}, testAccount, adaSignIn)
 	t.Setenv("AWS_PROFILE", "work")
 	useStdin(t, "shh")
-	_, stderr, code := runSecret("create", "NEW_TEST", "--owner", "ada@example.com", "--tier", "agent")
+	_, stderr, code := runSecretOn(t, stores, "create", "NEW_TEST", "--owner", "ada@example.com", "--tier", "agent")
 	if code != 1 || !strings.Contains(stderr, "`AWS_PROFILE=work agent-secrets secret show NEW_TEST`") {
 		t.Fatalf("exit %d, stderr %q; want 1 naming `AWS_PROFILE=work agent-secrets secret show NEW_TEST`", code, stderr)
 	}
@@ -350,10 +355,11 @@ func TestAWSSecretCreateValueReadHasNoWindow(t *testing.T) {
 	t.Cleanup(func() { valueReadWindow = restore })
 	local := awstest.NewLocal()
 	startSecretBroker(t, servedBy(local))
-	awstest.Use(t, local, testAccount, adaSignIn)
+	stores := newTestStores(t)
+	awstest.Use(t, &stores.aws, local, testAccount, adaSignIn)
 	useStdin(t, "shh")
 
-	if _, stderr, code := runSecret("create", "NEW_TEST", "--owner", "ada@example.com", "--tier", "agent"); code != 0 {
+	if _, stderr, code := runSecretOn(t, stores, "create", "NEW_TEST", "--owner", "ada@example.com", "--tier", "agent"); code != 0 {
 		t.Fatalf("exit %d, stderr %q; want 0: the value is read with no window on AWS", code, stderr)
 	}
 	if v := valueOf(t, local, "NEW_TEST"); v != "shh" {

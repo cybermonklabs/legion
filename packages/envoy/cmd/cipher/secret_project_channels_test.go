@@ -25,7 +25,7 @@ func TestRetagWritesAndRemovesProjectChannels(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (main.onEachStore, main.startSecretBrokerWith, t.Setenv at secret_test.go:311); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:384).
 	onEachStore(t, func(t *testing.T, store typeStore, _ *secretBroker) {
 		useStdin(t, "xoxb-stored")
-		if _, stderr, code := runSecret("create", "SLACK_TOKEN", "--owner", "ada@example.com", "--tier", "agent", "--project-channels", "slack"); code != 0 {
+		if _, stderr, code := runSecretOn(t, store.stores(), "create", "SLACK_TOKEN", "--owner", "ada@example.com", "--tier", "agent", "--project-channels", "slack"); code != 0 {
 			t.Fatalf("create --project-channels slack: exit %d, stderr %q", code, stderr)
 		}
 		tags := store.tags(t, "SLACK_TOKEN")
@@ -34,7 +34,7 @@ func TestRetagWritesAndRemovesProjectChannels(t *testing.T) {
 		}
 
 		store.put(t, "API_KEY", map[string]string{policy.TagOwner: "ada@example.com", policy.TagTier: policy.TierAgent, policy.TagProject: "PRIV"}, "v1")
-		if _, stderr, code := runSecret("retag", "API_KEY", "--project-channels", "slack"); code != 0 {
+		if _, stderr, code := runSecretOn(t, store.stores(), "retag", "API_KEY", "--project-channels", "slack"); code != 0 {
 			t.Fatalf("retag --project-channels slack: exit %d, stderr %q", code, stderr)
 		}
 		tags = store.tags(t, "API_KEY")
@@ -42,7 +42,7 @@ func TestRetagWritesAndRemovesProjectChannels(t *testing.T) {
 			t.Fatalf("tags after --project-channels slack = %v, want the tag beside the kept project, owner and tier", tags)
 		}
 
-		_, stderr, code := runSecret("retag", "API_KEY", "--project-channels", "none", "--tier", "human")
+		_, stderr, code := runSecretOn(t, store.stores(), "retag", "API_KEY", "--project-channels", "none", "--tier", "human")
 		if code != exitUsageError || !strings.Contains(stderr, "a retag of its own") {
 			t.Fatalf("retag --project-channels none --tier human: exit %d stderr %q; want a usage error saying a removal is a retag of its own", code, stderr)
 		}
@@ -50,7 +50,7 @@ func TestRetagWritesAndRemovesProjectChannels(t *testing.T) {
 			t.Fatalf("a refused retag changed the tags to %v", got)
 		}
 
-		if _, stderr, code := runSecret("retag", "API_KEY", "--project-channels", "none"); code != 0 {
+		if _, stderr, code := runSecretOn(t, store.stores(), "retag", "API_KEY", "--project-channels", "none"); code != 0 {
 			t.Fatalf("retag --project-channels none: exit %d, stderr %q", code, stderr)
 		}
 		tags = store.tags(t, "API_KEY")
@@ -75,7 +75,7 @@ func TestRetagWritesAndRemovesProjectChannels(t *testing.T) {
 				{"retag", "API_KEY", "--project-channels", "C0123ABCD"},
 			} {
 				useStdin(t, "xoxb-stored")
-				_, stderr, code := runSecret(args...)
+				_, stderr, code := runSecretOn(t, store.stores(), args...)
 				if code != exitUsageError || !strings.Contains(stderr, "--project-channels") || !strings.Contains(stderr, policy.ReasonProjectChannelsMalformed) {
 					t.Errorf("%q: exit %d stderr %q; want %d naming --project-channels and %s", args, code, stderr, exitUsageError, policy.ReasonProjectChannelsMalformed)
 				}
@@ -106,14 +106,14 @@ func TestRetagWritesAndRemovesProjectChannels(t *testing.T) {
 				{"SLACK_TOKEN", policy.ProjectChannelsSlack, new(policy.ProjectChannelsSlack)},
 				{"PLAIN_KEY", "-", nil},
 			} {
-				stdout, stderr, code := runSecret("show", tc.name)
+				stdout, stderr, code := runSecretOn(t, store.stores(), "show", tc.name)
 				if code != 0 {
 					t.Fatalf("show %s: exit %d, stderr %q", tc.name, code, stderr)
 				}
 				if want := "\nproject_channels: " + tc.printed + "\n"; !strings.Contains(stdout, want) {
 					t.Fatalf("show %s stdout %q must contain %q", tc.name, stdout, want)
 				}
-				jsonOut, stderr, code := runSecret("show", tc.name, "--json")
+				jsonOut, stderr, code := runSecretOn(t, store.stores(), "show", tc.name, "--json")
 				if code != 0 {
 					t.Fatalf("show %s --json: exit %d, stderr %q", tc.name, code, stderr)
 				}
@@ -133,7 +133,7 @@ func TestRetagWritesAndRemovesProjectChannels(t *testing.T) {
 				}
 			}
 
-			stdout, stderr, code := runSecret("list")
+			stdout, stderr, code := runSecretOn(t, store.stores(), "list")
 			if code != 0 {
 				t.Fatalf("list: exit %d, stderr %q", code, stderr)
 			}
@@ -156,7 +156,7 @@ func TestRetagWritesAndRemovesProjectChannels(t *testing.T) {
 				t.Fatalf("list PROJECT_CHANNELS column = %v, want SLACK_TOKEN %s and PLAIN_KEY -", printed, policy.ProjectChannelsSlack)
 			}
 
-			stdout, stderr, code = runSecret("list", "--json")
+			stdout, stderr, code = runSecretOn(t, store.stores(), "list", "--json")
 			if code != 0 {
 				t.Fatalf("list --json: exit %d, stderr %q", code, stderr)
 			}

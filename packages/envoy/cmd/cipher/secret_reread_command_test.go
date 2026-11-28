@@ -34,7 +34,7 @@ func TestTheRereadAnOpenOutcomeNamesReachesTheBroker(t *testing.T) {
 			putSecret(t, store, policytest.Secret("API_KEY", "ada@example.com", policy.TierHuman, "v1"))
 			broker.failRereads(http.StatusServiceUnavailable)
 			store.loseTagWriteAnswer(1)
-			_, stderr, code := runSecret("retag", "API_KEY", "--tier", policy.TierAgent)
+			_, stderr, code := runSecretOn(t, store.stores(), "retag", "API_KEY", "--tier", policy.TierAgent)
 			printed := regexp.MustCompile("ask for the reread with `([^`]*)`").FindStringSubmatch(stderr)
 			if code != 1 || printed == nil || printed[1] != rereadCommand("API_KEY") {
 				t.Fatalf("retag: exit %d stderr %q; want 1 and the reread command %q", code, stderr, rereadCommand("API_KEY"))

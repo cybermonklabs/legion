@@ -11,12 +11,15 @@ type StoreOptions interface {
 	StoreID() string
 }
 
-// OptionsFor answers the options opts holds for the store id, as T, the store's own options type:
-// the zero T, the store's production defaults, where opts holds none for id. It refuses, naming
-// what it was given, options for id that are not a T and more than one entry for id: a lookup never
-// ignores what it was handed, so options a caller meant for a store reach it or stop the open.
-func OptionsFor[T StoreOptions](opts WriterOptions, id string) (T, error) {
+// OptionsFor answers the options opts holds for T's store, as T, the store's own options type: the
+// zero T, the store's production defaults, where opts holds none. The store is the one T names
+// (T's StoreID), so the key a store reads by is its own options type's and cannot drift from it.
+// It refuses, naming what it was given, options under that ID that are not a T and more than one
+// entry for it: a lookup never ignores what it was handed, so options a caller meant for a store
+// reach it or stop the open.
+func OptionsFor[T StoreOptions](opts WriterOptions) (T, error) {
 	var found T
+	id := found.StoreID()
 	n := 0
 	for _, o := range opts.Stores {
 		if o == nil || o.StoreID() != id {

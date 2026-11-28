@@ -16,7 +16,7 @@ func TestSecretTypeWritesAndDisplaysBothStores(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (main.onEachStore, main.startSecretBrokerWith, t.Setenv at secret_test.go:311); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:384).
 	onEachStore(t, func(t *testing.T, store typeStore, _ *secretBroker) {
 		useStdin(t, policytest.TypeValue(policy.TypeGoogleLogin))
-		if _, stderr, code := runSecret("create", "TYPE_NOT_A_SECRET", "--owner", "ada@example.com", "--tier", "agent", "--type", "google-login"); code != 0 {
+		if _, stderr, code := runSecretOn(t, store.stores(), "create", "TYPE_NOT_A_SECRET", "--owner", "ada@example.com", "--tier", "agent", "--type", "google-login"); code != 0 {
 			t.Fatalf("create --type: exit %d stderr %q", code, stderr)
 		}
 		tags := store.tags(t, "TYPE_NOT_A_SECRET")
@@ -28,11 +28,11 @@ func TestSecretTypeWritesAndDisplaysBothStores(t *testing.T) {
 			if form == "show" {
 				args = append(args, "TYPE_NOT_A_SECRET")
 			}
-			stdout, stderr, code := runSecret(args...)
+			stdout, stderr, code := runSecretOn(t, store.stores(), args...)
 			if code != 0 || !strings.Contains(stdout, "google-login") || (form == "show" && !strings.Contains(stdout, "type: google-login")) || (form == "list" && !strings.Contains(stdout, "TYPE")) {
 				t.Fatalf("%s: exit %d stdout %q stderr %q", form, code, stdout, stderr)
 			}
-			stdout, stderr, code = runSecret(append(args, "--json")...)
+			stdout, stderr, code = runSecretOn(t, store.stores(), append(args, "--json")...)
 			var rows []map[string]any
 			if form == "show" {
 				var row map[string]any
@@ -51,13 +51,13 @@ func TestSecretTypeWritesAndDisplaysBothStores(t *testing.T) {
 			}
 		}
 		store.put(t, "TYPE_NOT_A_SECRET", map[string]string{policy.TagOwner: "ada@example.com", policy.TagTier: policy.TierAgent, "kind": "azure-login"}, policytest.TypeValue(policy.TypeGoogleLogin))
-		if _, stderr, code := runSecret("retag", "TYPE_NOT_A_SECRET", "--type", "google-login"); code != 0 {
+		if _, stderr, code := runSecretOn(t, store.stores(), "retag", "TYPE_NOT_A_SECRET", "--type", "google-login"); code != 0 {
 			t.Fatalf("retag --type over an old tag: exit %d stderr %q", code, stderr)
 		}
 		if got := store.tags(t, "TYPE_NOT_A_SECRET")["type"]; got != "google-login" {
 			t.Fatalf("retagged type = %q, want google-login", got)
 		}
-		if _, stderr, code := runSecret("retag", "TYPE_NOT_A_SECRET", "--type", "none"); code != 0 {
+		if _, stderr, code := runSecretOn(t, store.stores(), "retag", "TYPE_NOT_A_SECRET", "--type", "none"); code != 0 {
 			t.Fatalf("retag --type none: exit %d stderr %q", code, stderr)
 		}
 		tags = store.tags(t, "TYPE_NOT_A_SECRET")
@@ -129,7 +129,7 @@ func TestATypedWriteIsRefusedByABrokerThatDoesNotReadTheTypeTag(t *testing.T) {
 						store.put(t, "LOGIN_KEY", row.held, login)
 					}
 					useStdin(t, row.stdin)
-					stdout, stderr, code := runSecret(row.args...)
+					stdout, stderr, code := runSecretOn(t, store.stores(), row.args...)
 					rereads, _ := broker.recorded()
 					if readsType || !row.typed {
 						if code != 0 || len(rereads) != 1 {
@@ -201,7 +201,7 @@ func TestACreateOrSetExitsOneWhileTheBrokerServesAnotherType(t *testing.T) {
 				}
 				broker.answerAs(func(name string) Reread { return Reread{Name: name, Served: true, Type: row.served} })
 				useStdin(t, login)
-				stdout, stderr, code := runSecret(args...)
+				stdout, stderr, code := runSecretOn(t, store.stores(), args...)
 				if code != row.code {
 					t.Fatalf("%v with the broker serving type %q: exit %d, stdout %q, stderr %q; want %d", args, row.served, code, stdout, stderr, row.code)
 				}

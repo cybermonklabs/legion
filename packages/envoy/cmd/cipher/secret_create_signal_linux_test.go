@@ -63,6 +63,7 @@ func TestCreateSignalHelper(t *testing.T) {
 		secretstore.CallDeadline = deadline
 	}
 	signalled := acknowledgeSignals()
+	stores := newTestStores(t)
 	held, holdFor, _ := strings.Cut(os.Getenv("AGENT_SECRETS_CREATE_HOLD"), ":")
 	var hold func()
 	switch name, self := strings.CutPrefix(holdFor, "self-"); {
@@ -95,7 +96,7 @@ func TestCreateSignalHelper(t *testing.T) {
 			fmt.Println("REREAD", name)
 			return served(name)
 		})
-		awstest.Use(t, announcedCreate{Local: local, held: held == "CreateSecret", hold: hold}, testAccount, adaSignIn)
+		awstest.Use(t, &stores.aws, announcedCreate{Local: local, held: held == "CreateSecret", hold: hold}, testAccount, adaSignIn)
 	case "memory":
 		path := os.Getenv("AGENT_SECRETS_CREATE_FILE")
 		served := memoryServedBy(path)
@@ -139,7 +140,7 @@ func TestCreateSignalHelper(t *testing.T) {
 		})
 	}
 	secretStdin = &onFirstRead{r: os.Stdin, first: func() { fmt.Println("READING") }}
-	code := cmdSecret([]string{"create", "NEW_TEST", "--owner", "ada@example.com", "--tier", "agent"}, os.Stdout, os.Stderr)
+	code := runSecretForms(stores.env(), []string{"create", "NEW_TEST", "--owner", "ada@example.com", "--tier", "agent"}, os.Stdout, os.Stderr)
 	fmt.Println("RETURNED", code)
 }
 

@@ -300,7 +300,7 @@ func TestASecretFormsRereadPassesOverASignInThisMachineCannotRenew(t *testing.T)
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			onEachStore(t, func(t *testing.T, _ typeStore, broker *secretBroker) {
+			onEachStore(t, func(t *testing.T, store typeStore, broker *secretBroker) {
 				withNoBrokerIdentity(t)
 				broker.endEnrollment("signin-enrollment")
 				writeSignInFixture(t, &chainRig{t: t, home: os.Getenv("HOME"), state: os.Getenv("XDG_STATE_HOME")}, "ada@example.com")
@@ -309,7 +309,7 @@ func TestASecretFormsRereadPassesOverASignInThisMachineCannotRenew(t *testing.T)
 				row.setup(t, os.Getenv("XDG_STATE_HOME"))
 				useStdin(t, "v1")
 
-				stdout, stderr, code := runSecret("create", "NEW_KEY", "--owner", "ada@example.com", "--tier", "agent")
+				stdout, stderr, code := runSecretOn(t, store.stores(), "create", "NEW_KEY", "--owner", "ada@example.com", "--tier", "agent")
 				if code != 0 || !strings.Contains(stdout, "broker: serving NEW_KEY from ") {
 					t.Fatalf("create beside a dead sign-in: exit %d, stdout %q, stderr %q; want 0 and the broker serving NEW_KEY", code, stdout, stderr)
 				}

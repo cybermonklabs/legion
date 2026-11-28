@@ -29,7 +29,12 @@ func memorySettings(path string) Settings {
 
 // memoryTypeStore is the memory store as typeStore: the file at path, and every writer the forms
 // opened over it, each refusing what the rig refuses at the time it opens and from then on.
-type memoryTypeStore struct{ rig *memoryRig }
+type memoryTypeStore struct {
+	rig *memoryRig
+	st  *testStores
+}
+
+func (s memoryTypeStore) stores() *testStores { return s.st }
 
 // memoryRig is the state a memoryTypeStore shares with the writers it hooks.
 type memoryRig struct {
@@ -88,7 +93,7 @@ func newMemoryTypeStore(t *testing.T) memoryTypeStore {
 			}
 		},
 	}))
-	return memoryTypeStore{rig}
+	return memoryTypeStore{rig: rig, st: newTestStores(t)}
 }
 
 // memoryFile is the memory secrets file's shape.

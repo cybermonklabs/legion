@@ -78,14 +78,19 @@ func (Backend) Place(s secretstore.Settings) string {
 
 // OpenWriter refuses settings whose account or region is not the key ARN's
 // (checkSettingsKeyARN), then loads the sign-in the command's environment gives, pinned to the key
-// ARN's region (Hooks.Clients). It makes no AWS call: RequireAccount, which every form calls
-// first, is the writer's first.
-func (Backend) OpenWriter(ctx context.Context, s secretstore.Settings, _ secretstore.WriterOptions) (secretstore.Writer, error) {
+// ARN's region, through its options' Clients (Options, from opts; the SDK's own loading where they
+// are unset), and refuses options for it that are not an Options. It makes no AWS call:
+// RequireAccount, which every form calls first, is the writer's first.
+func (Backend) OpenWriter(ctx context.Context, s secretstore.Settings, opts secretstore.WriterOptions) (secretstore.Writer, error) {
+	own, err := secretstore.OptionsFor[Options](opts)
+	if err != nil {
+		return nil, err
+	}
 	settings := settingsOf(s)
 	if err := checkSettingsKeyARN(settings); err != nil {
 		return nil, err
 	}
-	sm, st, sources, err := hooks.Clients(ctx, settings.AWSRegion)
+	sm, st, sources, err := own.WithDefaults().Clients(ctx, settings.AWSRegion)
 	if err != nil {
 		return nil, err
 	}

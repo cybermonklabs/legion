@@ -74,8 +74,9 @@ func TestAConcurrentRetagIsReportedAndOverwritesNothing(t *testing.T) {
 				t.Errorf("the other writer's retag: %v", err)
 			}
 		}
-		awstest.Use(t, writes, testAccount, adaSignIn)
-		_, stderr, code := runSecret("retag", "APP_KEY", "--github-owners", "none")
+		stores := newTestStores(t)
+		awstest.Use(t, &stores.aws, writes, testAccount, adaSignIn)
+		_, stderr, code := runSecretOn(t, stores, "retag", "APP_KEY", "--github-owners", "none")
 		for _, said := range []string{
 			"another write changed the secret after this retag read it",
 			"nothing was restored",
@@ -176,7 +177,7 @@ func TestARetagExitsOneWhileTheBrokerServesTheOldType(t *testing.T) {
 				}
 				putSecret(t, store, held)
 				broker.answerAs(func(name string) Reread { return Reread{Name: name, Served: true, Type: row.served} })
-				stdout, stderr, code := runSecret(append([]string{"retag", "LOGIN_KEY"}, row.args...)...)
+				stdout, stderr, code := runSecretOn(t, store.stores(), append([]string{"retag", "LOGIN_KEY"}, row.args...)...)
 				if code != row.code {
 					t.Fatalf("retag %v with the broker serving type %q: exit %d, stdout %q, stderr %q; want %d", row.args, row.served, code, stdout, stderr, row.code)
 				}
