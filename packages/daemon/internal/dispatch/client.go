@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"io"
 	"net/http"
 	"net/url"
@@ -671,16 +672,15 @@ func (c *HTTPClient) PlanDocument(ctx context.Context, artifactID string, versio
 			return DocumentVersion{}, fmt.Errorf("read Dispatch document %s at version %d: block %s spans %d to %d of %d bytes", artifactID, version, block.ID, block.From, block.To, len(response.Markdown))
 		}
 		rendering := response.Markdown[block.From:block.To]
-		_, rest, opened := strings.Cut(rendering, "\n")
-		closing := strings.LastIndexByte(rest, '\n')
-		if !opened || closing < 0 {
+		_, text, _, fenced := cutBlockBody(rendering)
+		if !fenced {
 			return DocumentVersion{}, fmt.Errorf("read Dispatch document %s at version %d: block %s is %q, not a fenced block", artifactID, version, block.ID, rendering)
 		}
 		attributes := make(map[string]string, len(block.Attributes))
 		for _, attribute := range block.Attributes {
 			attributes[attribute.Name] = attribute.Value
 		}
-		document.Blocks = append(document.Blocks, DocumentBlock{ID: block.ID, Type: block.Type, Attributes: attributes, Text: rest[:closing]})
+		document.Blocks = append(document.Blocks, DocumentBlock{ID: block.ID, Type: block.Type, Attributes: attributes, Text: text})
 	}
 	var artifact artifactResponse
 	if err := c.request(ctx, http.MethodGet, "/api/v1/artifacts/"+url.PathEscape(artifactID), nil, &artifact); err != nil {
@@ -690,6 +690,188 @@ func (c *HTTPClient) PlanDocument(ctx context.Context, artifactID string, versio
 		document.IssueKey = *artifact.IssueKey
 	}
 	return document, nil
+}
+
+// PlanTree reads the issue's plan query at version, including every page. It returns ErrNoPlanTree
+// only when Dispatch does not serve that artifact as a plan query at the requested version.
+func (c *HTTPClient) PlanTree(ctx context.Context, issue, artifactID string, version int) (PlanTree, error) {
+	path := "/api/v1/issues/" + url.PathEscape(issue)
+	var details planTreeIssueResponse
+	if err := c.request(ctx, http.MethodGet, path, nil, &details); err != nil {
+		return PlanTree{}, err
+	}
+	if details.Queries == nil {
+		return PlanTree{}, fmt.Errorf("%w: Dispatch answers no queries for issue %s, so it serves no tree", ErrNoPlanTree, issue)
+	}
+	var artifact string
+	for _, query := range *details.Queries {
+		if query.Query == "plan" {
+			artifact = query.ArtifactID
+			break
+		}
+	}
+	switch {
+	case artifact == "":
+		return PlanTree{}, fmt.Errorf("%w: issue %s has no plan query artifact for %q", ErrNoPlanTree, issue, artifactID)
+	case !strings.EqualFold(artifact, artifactID):
+		return PlanTree{}, fmt.Errorf("%w: the plan query of issue %s names artifact %q, not %q", ErrNoPlanTree, issue, artifact, artifactID)
+	}
+	documents := make(map[string]string, len(details.Artifacts))
+	for _, document := range details.Artifacts {
+		documents[document.Slug] = DocumentRef(issue, document.Primary, document.Slug)
+	}
+
+	tree := PlanTree{Issue: issue, Version: version}
+	query := url.Values{"view": {"plan"}, "v": {strconv.Itoa(version)}}
+	seen := map[string]bool{}
+	for {
+		var page planTreeResponse
+		if err := c.request(ctx, http.MethodGet, path+"/tree?"+query.Encode(), nil, &page); err != nil {
+			var refusal *Error
+			switch {
+			case NoRoute(err):
+				return PlanTree{}, fmt.Errorf("%w: no tree route: %w", ErrNoPlanTree, err)
+			case errors.As(err, &refusal) && refusal.Status == http.StatusNotFound && refusal.Code == "QUERY_VERSION_NOT_FOUND":
+				// The approval read already saw this version of artifactID. A query node keeps
+				// its document's versions, so artifactID must be a role document with no query
+				// node over it, whether or not Dispatch has converted the issue.
+				return PlanTree{}, fmt.Errorf("%w: no plan query node of issue %s holds version %d: %w", ErrNoPlanTree, issue, version, err)
+			}
+			return PlanTree{}, err
+		}
+		if page.Issue != issue || page.View != "plan" || page.Version == nil || *page.Version != version {
+			answeredVersion := "null"
+			if page.Version != nil {
+				answeredVersion = strconv.Itoa(*page.Version)
+			}
+			return PlanTree{}, fmt.Errorf("read Dispatch plan tree of %s at version %d: Dispatch answered issue %q, view %q, version %s",
+				issue, version, page.Issue, page.View, answeredVersion)
+		}
+		if page.Cursor != nil {
+			cursor := *page.Cursor
+			if seen[cursor] {
+				return PlanTree{}, fmt.Errorf("read Dispatch plan tree of %s at version %d: Dispatch repeated cursor %q", issue, version, cursor)
+			}
+			seen[cursor] = true
+			query.Set("cursor", cursor)
+		}
+		for _, node := range page.Nodes {
+			read, err := node.planNode(issue, documents)
+			if err != nil {
+				return PlanTree{}, err
+			}
+			tree.Nodes = append(tree.Nodes, read)
+		}
+		for _, tuple := range page.Tuples {
+			tree.Tuples = append(tree.Tuples, TreeTuple{Kind: tuple.Kind,
+				From: tuple.From.planEnd(issue, "", documents), To: tuple.To.planEnd(issue, "", documents)})
+		}
+		if page.Cursor == nil {
+			return tree, nil
+		}
+	}
+}
+
+// planEnd resolves a store address to a document block of the issue read where it names one.
+func (r treeEndResponse) planEnd(issue, owner string, documents map[string]string) TreeEnd {
+	end := TreeEnd{Kind: r.Kind, ID: r.ID, Issue: owner}
+	if r.Kind != "block" || (owner != "" && owner != issue) {
+		return end
+	}
+	address, own := strings.CutPrefix(r.ID, issue+"/")
+	slug, id, hasID := strings.Cut(address, "#")
+	if document := documents[slug]; own && hasID && id != "" && document != "" {
+		end.Document, end.BlockID = document, id
+	}
+	return end
+}
+
+// planNode keeps the placement of every node but reads the typed text of own plan query blocks
+// alone. Text and addresses must agree with the node's type and id.
+func (r treeNodeResponse) planNode(issue string, documents map[string]string) (TreeNode, error) {
+	end := r.planEnd(issue, r.Issue, documents)
+	if end.Document != "" && end.BlockID != r.BlockID {
+		return TreeNode{}, fmt.Errorf("Dispatch tree node %q has block_id %q, want %q from its id", r.ID, r.BlockID, end.BlockID)
+	}
+	node := TreeNode{Kind: r.Kind, ID: r.ID, BlockID: r.BlockID, Supertag: r.Supertag, Issue: r.Issue, Role: r.Role, Document: end.Document}
+	if r.Parent != nil {
+		parent := r.Parent.planEnd(issue, r.Parent.Issue, documents)
+		node.Parent = &parent
+	}
+	if r.Role == "query" && r.Kind == "block" && (r.Issue == "" || r.Issue == issue) &&
+		(r.Supertag == "plan_task" || r.Supertag == "plan_role") {
+		block, ok := readTreeBlock(r.Text)
+		if !ok {
+			return TreeNode{}, fmt.Errorf("Dispatch tree node %q has text that is not a fenced typed block", r.ID)
+		}
+		if block.Type != r.Supertag || block.ID != r.BlockID {
+			return TreeNode{}, fmt.Errorf("Dispatch tree node %q has text for %s block %q, want %s block %q",
+				r.ID, block.Type, block.ID, r.Supertag, r.BlockID)
+		}
+		node.Block = &block
+	}
+	return node, nil
+}
+
+// cutBlockBody cuts a rendering at its first and last line breaks without changing the body's
+// bytes. Both plan reads use this cut. The tree read also checks the fence lines.
+func cutBlockBody(rendering string) (opening, body, closing string, ok bool) {
+	opening, rest, opened := strings.Cut(rendering, "\n")
+	last := strings.LastIndexByte(rest, '\n')
+	if !opened || last < 0 {
+		return "", "", "", false
+	}
+	return opening, rest[:last], rest[last+1:], true
+}
+
+// readTreeBlock reads the typed block syntax Dispatch's renderer writes. It keeps attributes the
+// daemon does not know and reads the block id separately from them.
+func readTreeBlock(rendering string) (DocumentBlock, bool) {
+	opening, body, closing, ok := cutBlockBody(rendering)
+	directive := strings.TrimLeft(opening, ":")
+	if !ok || len(opening)-len(directive) < 3 || len(closing) < 3 || strings.TrimLeft(closing, ":") != "" {
+		return DocumentBlock{}, false
+	}
+	typ, attributes, braced := strings.Cut(directive, "{")
+	block := DocumentBlock{Type: typ, Text: body, Attributes: map[string]string{}}
+	if !braced {
+		return block, true
+	}
+	attributes, closed := strings.CutSuffix(attributes, "}")
+	if !closed {
+		return DocumentBlock{}, false
+	}
+	for attributes != "" {
+		if shortcut, ok := strings.CutPrefix(attributes, "#"); ok {
+			id, rest, _ := strings.Cut(shortcut, " ")
+			if block.ID != "" || id == "" || strings.ContainsAny(id, "\t\r\"#&'.<=>`}") {
+				return DocumentBlock{}, false
+			}
+			block.ID, attributes = id, rest
+			continue
+		}
+		name, value, found := strings.Cut(attributes, `="`)
+		if !found || name == "" || strings.IndexFunc(name, func(r rune) bool {
+			return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '_' || r == '-')
+		}) >= 0 {
+			return DocumentBlock{}, false
+		}
+		value, rest, found := strings.Cut(value, `"`)
+		if !found || (rest != "" && !strings.HasPrefix(rest, " ")) {
+			return DocumentBlock{}, false
+		}
+		value = html.UnescapeString(value)
+		if name == "id" {
+			if block.ID != "" || value == "" {
+				return DocumentBlock{}, false
+			}
+			block.ID = value
+		} else {
+			block.Attributes[name] = value
+		}
+		attributes = strings.TrimPrefix(rest, " ")
+	}
+	return block, true
 }
 
 // ArtifactChanges reads GET /api/v1/artifacts/{id}/changes?from=&to=: what changed in the document

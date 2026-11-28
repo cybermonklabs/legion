@@ -53,6 +53,10 @@ type Client interface {
 	// it (the type DocumentVersion): what register_plan reads a plan from at the version its owner
 	// gave. A Dispatch that predates the read with blocks answers ErrNoBlocks.
 	PlanDocument(ctx context.Context, artifactID string, version int) (DocumentVersion, error)
+	// PlanTree reads every page of the issue's plan view at a version of its plan query node
+	// (GET /api/v1/issues/{key}/tree?view=plan&v=<version>). If Dispatch does not serve the tree
+	// for artifactID, the id of that node, it answers ErrNoPlanTree with the reason.
+	PlanTree(ctx context.Context, issue, artifactID string, version int) (PlanTree, error)
 	// ArtifactChanges is what changed in a document between two of its stored versions, as
 	// Dispatch reads the two (GET /api/v1/artifacts/{id}/changes). A Dispatch that answers 404
 	// ARTIFACT_NOT_FOUND there is ErrDocumentNotFound, and its router's 404 `no route for …` or a
@@ -492,6 +496,47 @@ type DocumentBlock struct {
 // alone. No plan can be read from that Dispatch until it is upgraded; an empty plan is never
 // assumed.
 var ErrNoBlocks = errors.New("Dispatch answered the document version without its blocks: it predates the version read with ?blocks=true")
+
+// ErrNoPlanTree means Dispatch does not serve the tree of the given plan, so the caller reads
+// the document version instead.
+var ErrNoPlanTree = errors.New("Dispatch serves no tree for the given plan")
+
+// PlanTree is the complete answer of the issue's plan view at one version.
+type PlanTree struct {
+	Issue   string      // Issue is the key of the issue read.
+	Version int         // Version is the version of its plan query node read.
+	Nodes   []TreeNode  // Nodes are the nodes from every page, in Dispatch's order.
+	Tuples  []TreeTuple // Tuples are the relations from every page, in Dispatch's order.
+}
+
+// TreeNode is a node Dispatch returns in the plan view, including nodes that are not plan blocks.
+type TreeNode struct {
+	Kind     string         // Kind is the store kind, such as block, issue or comment.
+	ID       string         // ID is the store id, which identifies the node across documents.
+	BlockID  string         // BlockID is the wire block_id, the block's id within its document.
+	Supertag string         // Supertag is the node's type, such as plan_task.
+	Issue    string         // Issue is the owning issue, empty where it is the issue read.
+	Role     string         // Role says why the answer holds the node: tree, query or context.
+	Parent   *TreeEnd       // Parent is the node it stands under, nil where it stands under none.
+	Document string         // Document is the reference to a document of the issue read, empty for any other node.
+	Block    *DocumentBlock // Block is the typed block at this version for an own plan task or role in the query, nil otherwise.
+}
+
+// TreeEnd identifies a node named by a parent or by one end of a tuple.
+type TreeEnd struct {
+	Kind     string // Kind is the store kind of the node.
+	ID       string // ID is the store id of the node.
+	Issue    string // Issue is the owning issue of a parent from another issue, empty for tuple ends.
+	Document string // Document is the reference to a document of the issue read, empty for any other node.
+	BlockID  string // BlockID is the id within Document, empty when Document is empty.
+}
+
+// TreeTuple is a relation Dispatch returns between two nodes of the plan view.
+type TreeTuple struct {
+	Kind string  // Kind is the relation's kind, such as needs.
+	From TreeEnd // From is the source of the relation.
+	To   TreeEnd // To is the target of the relation.
+}
 
 // ArtifactChanges is what changed in a document from version From to version To, as Dispatch's
 // GET /api/v1/artifacts/{id}/changes answers it (its artifactChanges), whose JSON it decodes as it

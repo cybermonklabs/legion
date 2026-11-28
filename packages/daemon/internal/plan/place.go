@@ -23,17 +23,15 @@ type Place struct {
 }
 
 // Places is where each task block of one version stands, by its id. blocks is the version's
-// typed blocks in document order, each id once, and parents the id of the block each task block
-// stands directly under, by its id, as FromBlocks reads it (ParentOf); a block with no entry
-// stands under no block. A task block whose parent is no task block of blocks is a task at the
-// top: no parent, a typed block that is no task block, or an id no block holds, which FromBlocks
-// keeps for Validate. A task block under a task with a sub-owner (`owner`) is a part of that task,
-// and one under a task with no sub-owner is an element of it. A task block under an element is an
-// element of that element's task. So a part of a part with a sub-owner is a part of it, at any
-// depth.
+// typed blocks in read order, each id once. parents is the id of the block each task block stands
+// directly under, by its id. A block with no entry stands under no block. A task block whose
+// parent is no task block of blocks is a task at the top. A task block under a task with a
+// sub-owner (`owner`) is a part of that task. One under a task with no sub-owner is an element
+// of it. A task block under an element is an element of that element's task. A part with a
+// sub-owner can have its own parts, at any depth.
 //
 // It errs where task blocks stand under each other in a cycle, which gives none of them a place,
-// naming them from the first in the document's order, and where a task block stands under itself.
+// naming them from the first in read order, and where a task block stands under itself.
 // The reason quotes each id (quoted) and lists at most MostReasons of them (listed).
 //
 // It takes time linear in the blocks: one walk up each chain settles every block it passes
@@ -41,11 +39,10 @@ type Place struct {
 // a document of 1 MiB holds to about 14,000 blocks, reads in one pass
 // (TestEachParentOfAPlanIsReadInLinearTime).
 //
-// Before Dispatch serves the tree of an issue, each parent comes from the block's `parent`
-// (ParentOf), and the version Dispatch gives holds its typed blocks alone. So a `parent` that
-// names a heading of the plan's document names an id no block holds, as a deleted block does, and
-// Validate refuses it. That is the limit of the document's read: the tree read gives the node
-// each block stands under, and a task block under a heading is then a task at the top.
+// FromBlocks reads each parent from the block's `parent` (ParentOf). Its version holds only typed
+// blocks, so a reference to a heading of its document is missing, just like a deleted block.
+// FromTree uses the node each block stands under in the tree. A task under a heading is at the
+// top, and the written reference is not missing when the tree holds the heading.
 func Places(blocks []Block, parents map[string]string) (map[string]Place, error) {
 	tasks := make(map[string]Block, len(blocks))
 	order := make(map[string]int, len(blocks))
@@ -158,18 +155,26 @@ func fromFirst(cycle []string, order map[string]int) []string {
 // that is not one `dispatch://` reference, and on a reference to a block of document whose id does
 // not decode.
 func ParentOf(value, document string) (string, error) {
+	ref, err := parentWord(value)
+	if err != nil || !strings.HasPrefix(ref, document+"#b-") {
+		return "", err
+	}
+	id := neededID(ref)
+	if id == "" {
+		return "", fmt.Errorf("its parent %q names a block of this document by an id that does not decode", quoted(value))
+	}
+	return id, nil
+}
+
+// parentWord reads a written parent as one Dispatch reference, or empty if none was written.
+func parentWord(value string) (string, error) {
 	words := strings.Fields(value)
 	switch {
 	case len(words) == 0:
 		return "", nil
 	case len(words) > 1 || !strings.HasPrefix(words[0], "dispatch://"):
 		return "", fmt.Errorf("its parent %q is not one dispatch:// reference", quoted(value))
-	case !strings.HasPrefix(words[0], document+"#b-"):
-		return "", nil
+	default:
+		return words[0], nil
 	}
-	id := neededID(words[0])
-	if id == "" {
-		return "", fmt.Errorf("its parent %q names a block of this document by an id that does not decode", quoted(value))
-	}
-	return id, nil
 }

@@ -140,6 +140,11 @@ func (r *statusRecorder) PlanDocument(_ context.Context, artifactID string, vers
 	return document, nil
 }
 
+// PlanTree answers that the fake serves no tree, so callers can read its document versions.
+func (r *statusRecorder) PlanTree(context.Context, string, string, int) (dispatch.PlanTree, error) {
+	return dispatch.PlanTree{}, fmt.Errorf("%w: the fake serves no tree", dispatch.ErrNoPlanTree)
+}
+
 // ListIssues answers Dispatch's project listing: every issue the fake knows, in key order, as the
 // listing summarizes it.
 func (r *statusRecorder) ListIssues(context.Context, string, []string) ([]dispatch.IssueSummary, error) {

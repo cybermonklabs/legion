@@ -71,16 +71,15 @@ type Task struct {
 	// PartOf is the task this task is a part of, "" for a task at the top (Places): what Legion
 	// carries out. Owner is `owner` as the block writes it, "" when unset.
 	PartOf, Owner string
-	// ParentRef is who the block's parent is, as the read gave it at the version: before
-	// Dispatch serves the tree, the reference its `parent` writes, whole, "" for none. It names a
-	// parent of any document, so it tells two parents apart where PartOf is "" for both, such as
-	// two requirements. The record stores it with the task (record.PlanTask.ParentRef), and a later
-	// version is compared with it (sameParent), so a running task's parent does not change.
+	// ParentRef is the trimmed reference the block's `parent` writes, empty for none. FromTree
+	// reads placement separately, so ParentRef need not name the node the block stands under.
+	// It distinguishes written parents even when PartOf is the same. The record stores it
+	// (record.PlanTask.ParentRef) so sameParent can detect changes to a running task's parent.
 	ParentRef string
-	// MissingParent is the id the block's `parent` names (ParentOf) where no block of the version
-	// holds that id, as FromBlocks leaves it: a block of the plan's document that the version lacks,
-	// or a heading's, which the version Dispatch gives holds no id of. The block is then a task at
-	// the top, and Validate refuses it.
+	// MissingParent is the id of a written parent that the plan read did not hold. FromBlocks
+	// checks typed blocks of the plan document, so a heading there counts as missing. FromTree
+	// checks blocks of the issue's own documents at that version, including headings. Validate
+	// refuses a task that names a missing parent.
 	MissingParent string
 	// Merges is `merges`: true unless the block leaves the attribute out or writes `false`.
 	Merges bool
@@ -122,10 +121,12 @@ type RoleDef struct {
 	Phase phase.Phase
 }
 
-// Plan is one version of an owner's plan document as Legion reads it.
+// Plan is one version of an owner's plan as Legion reads it.
 type Plan struct {
 	ArtifactID string
 	Version    int
+	// Tree is true if FromTree read the plan from Dispatch's issue tree, not a document version.
+	Tree bool
 	// Tasks are the document's `plan_task` blocks that Legion carries out, the tasks at the top
 	// and the parts, in its order.
 	Tasks []Task

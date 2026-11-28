@@ -29,14 +29,12 @@ type Block struct {
 
 // FromBlocks reads one version of the plan document from its blocks: each `plan_task` block is a
 // task and each `plan_role` block a role the plan defines, in the document's order, and every
-// other block is skipped. document is the plan's document as a reference to one of its blocks
-// names it, as ParentOf takes it: the parent of each task block, the id of the block of this
-// document it stands directly under, is read from its `parent` against it, once, into one map that
-// Places, MissingParent and elementOf read. So a `parent` puts a block under a block of this
-// document alone. Places says where each task block stands: a task at the top, a part of a task,
-// which is a task of the plan with that task in its PartOf, or an element of a task, which is no
-// task of the plan and is kept in Elements for Validate. Each task keeps who its parent is, its
-// `parent` whole, in ParentRef. A task block whose parent is an id that no block of blocks holds
+// other block is skipped. document is the document reference before its `#b-`, as ParentOf takes
+// it. A `parent` determines where a block stands and can place it under a block of this document
+// alone. FromTree instead reads placement from Dispatch's tree. Places classifies each task
+// block as a task at the top, a part of a task with that task in its PartOf, or an element of a
+// task. An element is kept in Elements for Validate, not in Tasks. Each task keeps its written
+// `parent` whole in ParentRef. A task block whose parent is an id that no block of blocks holds
 // stands at the top with that id in Task.MissingParent, which Validate refuses. A `needs` word
 // that names an element of document moves to Task.ElementNeeds (elementNeeds), and each other
 // need is the id of the task it names (resolveNeeds), so no plan holds a need of a task as a word.
@@ -48,12 +46,94 @@ type Block struct {
 // (ParseSteps), and task blocks whose parents make a cycle (Places); the error names the block,
 // its id or word quoted (quoted). blocks is not changed.
 func FromBlocks(artifactID, document string, version int, blocks []Block) (Plan, error) {
-	p := Plan{ArtifactID: artifactID, Version: version}
+	held := make(map[string]bool, len(blocks))
+	for _, block := range blocks {
+		held[block.ID] = true
+	}
+	return readPlan(Plan{ArtifactID: artifactID, Version: version}, blocks, func(i int) (under, missing string, err error) {
+		parent, err := ParentOf(blocks[i].Attributes["parent"], document)
+		if parent != "" && !held[parent] {
+			missing = parent
+		}
+		return parent, missing, err
+	}, func(word string) string { return idInDocument(word, document) })
+}
+
+// BlockAt identifies a block by its document reference before the `#b-` and its id within it.
+type BlockAt struct{ Document, ID string }
+
+// TreeBlock is one task or role block of the plan of an issue's tree at a version.
+type TreeBlock struct {
+	Block
+	// Document is the block's document reference before the `#b-`.
+	Document string
+	// Under is the id of the block it stands directly under in Tree.Blocks, or empty when none.
+	Under string
+}
+
+// Tree is the plan of an issue's tree at one version.
+type Tree struct {
+	Issue  string           // Issue is the key of the issue whose plan is read.
+	Blocks []TreeBlock      // Blocks are its plan task and role blocks in the tree's order.
+	Held   map[BlockAt]bool // Held names every block of the issue's documents in the tree at this version.
+}
+
+// FromTree reads a version of the plan from Dispatch's tree. It places blocks by their tree
+// parents, checks each written parent reference against the blocks held at that version, and
+// resolves needs across the documents the tree holds. It otherwise reads blocks as FromBlocks
+// does, without changing the input.
+func FromTree(artifactID string, version int, tree Tree) (Plan, error) {
+	blocks := make([]Block, len(tree.Blocks))
+	documents := make(map[string]string, len(tree.Blocks))
+	for i, block := range tree.Blocks {
+		blocks[i] = block.Block
+		documents[block.ID] = block.Document
+	}
+	issueRef := "dispatch://" + tree.Issue + "/"
+	return readPlan(Plan{ArtifactID: artifactID, Version: version, Tree: true}, blocks, func(i int) (under, missing string, err error) {
+		block := tree.Blocks[i]
+		value := block.Attributes["parent"]
+		ref, err := parentWord(value)
+		if err != nil {
+			return "", "", err
+		}
+		if at := strings.LastIndex(ref, "#b-"); at >= 0 {
+			id, document := fragmentID(ref[at+len("#b-"):]), ref[:at]
+			if id == "" {
+				return "", "", fmt.Errorf("its parent %q names a block by an id that does not decode", quoted(value))
+			}
+			path, own := strings.CutPrefix(document, issueRef)
+			slug, artifact := strings.CutPrefix(path, "artifact/")
+			if own && (path == "spec" || (artifact && slug != "" && !strings.Contains(slug, "/"))) &&
+				!tree.Held[BlockAt{Document: document, ID: id}] {
+				missing = id
+			}
+		}
+		return block.Under, missing, nil
+	}, func(word string) string {
+		if strings.HasPrefix(word, "dispatch://") {
+			at := strings.LastIndex(word, "#b-")
+			if at < 0 {
+				return ""
+			}
+			id := fragmentID(word[at+len("#b-"):])
+			if documents[id] != word[:at] {
+				return ""
+			}
+			return id
+		}
+		return neededID(word)
+	})
+}
+
+// readPlan reads the task and role blocks and places each task block. parent gives the block it
+// stands under and the missing parent, if any. resolve supplies the id a needs word names.
+func readPlan(p Plan, blocks []Block, parent func(i int) (under, missing string, err error), resolve func(word string) string) (Plan, error) {
 	typeOf := map[string]string{}
 	parents := map[string]string{}
-	var taskBlocks []Block
+	var taskBlocks []int
 	var read []Task
-	for _, block := range blocks {
+	for i, block := range blocks {
 		if block.Type != TaskBlockType && block.Type != RoleBlockType {
 			continue
 		}
@@ -78,40 +158,34 @@ func FromBlocks(artifactID, document string, version int, blocks []Block) (Plan,
 			return Plan{}, fmt.Errorf("the task %s has an id outside the form of a task id, %s, so Dispatch could record none of its steps. "+
 				"A task block under another holds the form too, because a later version can move it to the top", quoted(block.ID), steprecord.TaskIDRule)
 		}
-		parent, err := ParentOf(block.Attributes["parent"], document)
+		under, missing, err := parent(i)
 		if err != nil {
 			return Plan{}, fmt.Errorf("task block %s: %w", block.ID, err)
 		}
-		if parent != "" {
-			parents[block.ID] = parent
+		if under != "" {
+			parents[block.ID] = under
 		}
 		task, err := taskOf(block)
 		if err != nil {
 			return Plan{}, err
 		}
-		taskBlocks, read = append(taskBlocks, block), append(read, task)
+		task.MissingParent = missing
+		taskBlocks, read = append(taskBlocks, i), append(read, task)
 	}
 	places, err := Places(blocks, parents)
 	if err != nil {
 		return Plan{}, err
 	}
-	held := make(map[string]bool, len(blocks))
-	for _, block := range blocks {
-		held[block.ID] = true
-	}
 	for i, task := range read {
-		block, place := taskBlocks[i], places[task.ID]
+		place := places[task.ID]
 		if place.Kind == PlaceElement {
-			p.Elements = append(p.Elements, elementOf(block, task, place, parents[block.ID]))
+			p.Elements = append(p.Elements, elementOf(blocks[taskBlocks[i]], task, place, parents[task.ID]))
 			continue
-		}
-		if parent := parents[block.ID]; parent != "" && !held[parent] {
-			task.MissingParent = parent
 		}
 		task.PartOf = place.Task
 		p.Tasks = append(p.Tasks, task)
 	}
-	return resolveNeeds(elementNeeds(p, document), document), nil
+	return resolveNeeds(elementNeeds(p, resolve), resolve), nil
 }
 
 // taskOf is one `plan_task` block as a task, before Places says where it stands. `needs` is its
@@ -155,13 +229,11 @@ func elementOf(block Block, task Task, place Place, under string) Element {
 
 // elementNeeds is p with each task's `needs` words that name an element of p (Plan.Elements)
 // moved to Task.ElementNeeds in the block's order, each once. A word names an element where it
-// names a block of the plan's document whose id is an element's (idInDocument). A reference to a
-// block of another document or another issue names none, whatever its id. Every other word stays
-// whole in Task.Needs, in its order, for resolveNeeds. Validate refuses each word it moves, since
-// Legion does not carry out an element. Each word moved is looked up in a set of the words moved
-// already, so the read takes time linear in the words of a block, where a scan of the moved list
-// for each word would be quadratic.
-func elementNeeds(p Plan, document string) Plan {
+// resolves to an element's id. Every other word stays whole in Task.Needs, in its order, for
+// resolveNeeds. Validate refuses each word it moves because Legion does not carry out an element.
+// A set of moved words keeps the read linear in the words of a block, where a scan of the moved
+// list for each word would be quadratic.
+func elementNeeds(p Plan, resolve func(string) string) Plan {
 	if len(p.Elements) == 0 {
 		return p
 	}
@@ -176,7 +248,7 @@ func elementNeeds(p Plan, document string) Plan {
 		moved := map[string]bool{}
 		for _, word := range words {
 			switch {
-			case !elements[idInDocument(word, document)]:
+			case !elements[resolve(word)]:
 				task.Needs = append(task.Needs, word)
 			case !moved[word]:
 				moved[word] = true
@@ -189,22 +261,19 @@ func elementNeeds(p Plan, document string) Plan {
 	return p
 }
 
-// resolveNeeds is p with each task's Needs as task ids: each word's id read against document
-// (idInDocument), the id of the block after its last "#b-", decoded as Dispatch encodes a block
-// id (neededID), or the word itself where it holds no "#b-". So a reference to a block of another
-// document or another issue names no task of p, whatever its id, as elementNeeds reads it. The ids
+// resolveNeeds is p with each task's Needs as task ids, as resolve reads each word's id. The ids
 // keep the order the block writes the words in, and a task a block names twice is needed once. A
 // word that names no task of p stays in Task.Unresolved, once however often the block writes it,
 // and Validate refuses it. It reads the words elementNeeds left, so a word that names an element
 // is never one of them.
-func resolveNeeds(p Plan, document string) Plan {
+func resolveNeeds(p Plan, resolve func(string) string) Plan {
 	ids := make(map[string]bool, len(p.Tasks))
 	for _, task := range p.Tasks {
 		ids[task.ID] = true
 	}
 	tasks := make([]Task, len(p.Tasks))
 	for i, task := range p.Tasks {
-		task.Needs, task.Unresolved = resolved(task.Needs, ids, document)
+		task.Needs, task.Unresolved = resolved(task.Needs, ids, resolve)
 		tasks[i] = task
 	}
 	p.Tasks = tasks
@@ -223,20 +292,20 @@ func idInDocument(word, document string) string {
 	return neededID(word)
 }
 
-// resolved is one task's `needs` words as the ids of the tasks of ids they name, read against
-// document (idInDocument), and the words that name none, each kept once in the block's order. Each
-// word is looked up in a set of what is kept already, so the read takes time linear in the words,
+// resolved is one task's `needs` words as the ids of the tasks of ids they name, as resolve reads
+// them, and the words that name none, each kept once in the block's order. It looks up each
+// word in a set of what is kept already, so the read takes time linear in the words,
 // where a scan of the kept list for each word would be quadratic in the words of one block, and
 // one `needs` attribute within Dispatch's document limit holds hundreds of thousands of words.
 // TestEachNeedOfAPlanIsReadInLinearTime holds the read to its thread's CPU time, since no count
 // kept here would see a scan.
-func resolved(words []string, ids map[string]bool, document string) (needs, unresolved []string) {
+func resolved(words []string, ids map[string]bool, resolve func(string) string) (needs, unresolved []string) {
 	if len(words) == 0 {
 		return nil, nil
 	}
 	needed, left := map[string]bool{}, map[string]bool{}
 	for _, word := range words {
-		id := idInDocument(word, document)
+		id := resolve(word)
 		switch {
 		case !ids[id]:
 			if !left[word] {
@@ -265,7 +334,11 @@ func neededID(word string) string {
 	if at < 0 {
 		return word
 	}
-	encoded := word[at+len("#b-"):]
+	return fragmentID(word[at+len("#b-"):])
+}
+
+// fragmentID decodes the id following a reference's `#b-` and checks any version pin.
+func fragmentID(encoded string) string {
 	if unpinned, version, pinned := strings.Cut(encoded, "@"); pinned {
 		if !pin.MatchString(version) {
 			return ""

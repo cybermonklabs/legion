@@ -244,6 +244,12 @@ func (noArtifacts) UploadArtifact(_ context.Context, _, name, _ string) (string,
 func (noArtifacts) PlanDocument(context.Context, string, int) (dispatch.DocumentVersion, error) {
 	return dispatch.DocumentVersion{}, &dispatch.Error{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "artifact not found"}
 }
+
+// PlanTree answers that the fake serves no tree.
+func (noArtifacts) PlanTree(context.Context, string, string, int) (dispatch.PlanTree, error) {
+	return dispatch.PlanTree{}, fmt.Errorf("%w: the fake serves no tree", dispatch.ErrNoPlanTree)
+}
+
 func (noArtifacts) Ask(context.Context, string) (dispatch.Ask, error) {
 	return dispatch.Ask{}, &dispatch.Error{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "ask not found"}
 }

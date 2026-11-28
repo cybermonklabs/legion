@@ -127,10 +127,10 @@ func (g givenVersion) retakesDefault() bool {
 // 0 is judged as it stands, and its first step judges the givers once the issue is recorded.
 //
 // A later version is compared, task by task, with the version in force as its owner gave it
-// (heldPlan, plan.ChangedTasks). A version of another document than the one the version in force
-// was read from is refused, but over version 0 of the default steps, which no document wrote, and
-// so is a version below it (laterVersionRefusal). A task the version changes or removes must wait
-// or be stopped, but for a running task whose text alone it changes, which it takes
+// (record.StoredPlan.Held, plan.ChangedTasks). A version of another document than the one the
+// version in force was read from is refused, but over version 0 of the default steps, which no
+// document wrote. So is a version below it (laterVersionRefusal). A task the version changes or
+// removes must wait or be stopped, but for a running task whose text alone it changes, which it takes
 // (plan.RunningChange): every other change of a running task is refused, one reason for each, and
 // so is any change of a task that is done or left the workflow. A plan given in a lingering tree
 // is refused too, the version in force among them.
@@ -222,7 +222,7 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact intake.Plan
 	if refusal := laterVersionRefusal(fact.Issue, given.stored.Version, fact.Plan); refusal != nil {
 		return refusal, nil
 	}
-	held := heldPlan(given.stored)
+	held := given.stored.Held()
 	var running []plan.Refusal
 	for _, id := range plan.ChangedTasks(held, fact.Plan) {
 		at := slices.IndexFunc(given.stored.Tasks, func(task record.PlanTask) bool { return task.Task == id })
@@ -385,24 +385,6 @@ func laterVersionRefusal(issue string, held record.PlanVersion, next plan.Plan) 
 		return intake.PlanVersionOld(issue, held.Version, next.Version)
 	}
 	return nil
-}
-
-// heldPlan is the plan in force of stored as its owner's blocks gave it, which a later version is
-// compared with (plan.ChangedTasks): each task's block, with the parent it names
-// (record.PlanTask.ParentRef) and the steps it names. Those are its stored steps, but for a block
-// that named none (record.PlanTask.StepsByDefault), whose stored steps are the default steps it
-// runs, which a block naming them would differ from.
-func heldPlan(stored *record.StoredPlan) plan.Plan {
-	held := plan.Plan{ArtifactID: stored.Version.ArtifactID, Version: stored.Version.Version}
-	for _, task := range stored.Tasks {
-		block := plan.Task{ID: task.Task, Needs: task.Needs, PartOf: task.PartOf, ParentRef: task.ParentRef, Owner: task.OwnerRole,
-			Merges: task.Merges, Text: task.BlockText}
-		if !task.StepsByDefault {
-			block.Steps = record.NamedSteps(stored.Steps[task.Task])
-		}
-		held.Tasks = append(held.Tasks, block)
-	}
-	return held
 }
 
 // givenRows is the rows of fact's version, given at now, as versionRefusal read it (given): stored

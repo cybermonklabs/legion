@@ -182,12 +182,12 @@ func (r *reasons) refusals() []Refusal {
 }
 
 // Validate is what Legion cannot carry out in any release: a plan with no task; each task block
-// whose `parent` names an id of the plan's document that no typed block of the version holds
-// (Task.MissingParent), in the document's order; each element that names `steps`, `owner` or
-// `merges` (Element.Names), in the document's order, since Legion does not carry out an element;
-// for each task, each `needs` word that names an element (Task.ElementNeeds), then each `needs`
-// word that names no task of the plan (Task.Unresolved), each in the block's order, as FromBlocks
-// fills them, then each step that names a role neither d nor the plan's own role blocks define,
+// whose `parent` names a block the read does not hold (Task.MissingParent), in read order; each
+// element that names `steps`, `owner` or `merges` (Element.Names), in read order, since Legion
+// does not carry out an element; for each task, each `needs` word that names an element
+// (Task.ElementNeeds), then each `needs` word that names no task of the plan (Task.Unresolved),
+// each in the block's order, as FromBlocks and FromTree fill them; then each step that names a
+// role neither d nor the plan's own role blocks define,
 // refused once for each role at the first step that names it; then one cycle of each set of tasks
 // that need each other (cycles), named by its first task in id order with the chain from that
 // task. It refuses no plan for a step the plan lacks. The other refusals of a plan no release
@@ -206,6 +206,10 @@ func Validate(p Plan, d Deployment) []Refusal {
 	for _, task := range p.Tasks {
 		if task.MissingParent != "" {
 			found.add(missingParent, task.ID, func() string {
+				if p.Tree {
+					return fmt.Sprintf("task block %s names %s as its parent, which the tree of the issue does not hold at version %d of the plan. "+
+						"Name a block of the issue's tree at this version in parent, or leave parent out.", task.ID, quoted(task.ParentRef), p.Version)
+				}
 				return fmt.Sprintf("task block %s names %s as its parent, which no typed block of version %d of the plan holds. "+
 					"Name a typed block of this version in parent, or leave parent out.", task.ID, quoted(task.MissingParent), p.Version)
 			})

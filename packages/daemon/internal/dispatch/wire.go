@@ -171,6 +171,61 @@ type versionBlockAnswer struct {
 	} `json:"attributes"`
 }
 
+// planTreeIssueResponse is the issue read's query list and the documents used to resolve block
+// references. A nil Queries distinguishes an older Dispatch from one with an empty list.
+type planTreeIssueResponse struct {
+	Queries *[]struct {
+		Query      string `json:"query"`
+		ArtifactID string `json:"artifact_id"`
+	} `json:"queries"`
+	Artifacts []struct {
+		ID      string `json:"id"`
+		Slug    string `json:"slug"`
+		Primary bool   `json:"primary"`
+	} `json:"artifacts"`
+}
+
+// planTreeResponse is one page of the plan view. Version is nil for an unpinned answer, and
+// Cursor is nil on the last page.
+type planTreeResponse struct {
+	Issue   string              `json:"issue"`
+	View    string              `json:"view"`
+	Version *int                `json:"version"`
+	Nodes   []treeNodeResponse  `json:"nodes"`
+	Tuples  []treeTupleResponse `json:"tuples"`
+	Cursor  *string             `json:"cursor"`
+}
+
+// treeEndResponse is the store address common to a node, a parent and a tuple end.
+type treeEndResponse struct {
+	Kind string `json:"kind"`
+	ID   string `json:"id"`
+}
+
+// treeParentResponse adds the owning issue that Dispatch sends for a node of another issue.
+type treeParentResponse struct {
+	treeEndResponse
+	Issue string `json:"issue"`
+}
+
+// treeNodeResponse reads a node's placement and text at the cut. The plan member describes the
+// head and the attributes member omits links, so neither is read here.
+type treeNodeResponse struct {
+	treeParentResponse
+	BlockID  string              `json:"block_id"`
+	Supertag string              `json:"supertag"`
+	Role     string              `json:"role"`
+	Parent   *treeParentResponse `json:"parent"`
+	Text     string              `json:"text"`
+}
+
+// treeTupleResponse is one relation as a page answers it, with no issue field on either end.
+type treeTupleResponse struct {
+	Kind string          `json:"kind"`
+	From treeEndResponse `json:"from"`
+	To   treeEndResponse `json:"to"`
+}
+
 type approvalResponse struct {
 	State         string  `json:"state"`
 	LatestVersion int     `json:"latest_version"`

@@ -215,6 +215,22 @@ type StoredPlan struct {
 	Steps   map[string][]PlanStep
 }
 
+// Held returns the plan in force as its owner's blocks gave it. A later version is compared
+// with it, and a give of the same version answers with it. Each task keeps its written parent
+// and steps. A block that named no steps does not acquire the default steps it runs.
+func (p *StoredPlan) Held() plan.Plan {
+	held := plan.Plan{ArtifactID: p.Version.ArtifactID, Version: p.Version.Version}
+	for _, task := range p.Tasks {
+		block := plan.Task{ID: task.Task, Needs: task.Needs, PartOf: task.PartOf, ParentRef: task.ParentRef, Owner: task.OwnerRole,
+			Merges: task.Merges, Text: task.BlockText}
+		if !task.StepsByDefault {
+			block.Steps = NamedSteps(p.Steps[task.Task])
+		}
+		held.Tasks = append(held.Tasks, block)
+	}
+	return held
+}
+
 // Task is the plan's one task, the task its run is on whatever that task's state: this release's
 // plans hold one (plan.Supported). A plan that holds none, or more than one, is an error.
 func (p *StoredPlan) Task() (PlanTask, error) {
@@ -242,7 +258,7 @@ var BuiltinDeployment = plan.Deployment{Roles: plan.BuiltinRoles()}
 
 // NamedSteps is steps as a plan names them (plan.Step), each its role and the key of the agent it
 // names: what a task's line is read from (Line), what a run's plan node and a started worker's
-// task write (plan.Words) and what a later version is compared with (the workflow's heldPlan).
+// task write (plan.Words) and what a later version is compared with (StoredPlan.Held).
 func NamedSteps(steps []PlanStep) []plan.Step {
 	named := make([]plan.Step, len(steps))
 	for i, step := range steps {
