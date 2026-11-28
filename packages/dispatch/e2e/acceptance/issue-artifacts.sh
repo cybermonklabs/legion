@@ -588,6 +588,21 @@ done
 pass "$section" "the release before wrote its cursor row at marking_rule 1"
 issue_artifacts_stop_before
 pass "$section" "stopped the release before"
+# The fixture makes the horizon of rule 2 differ from the cursor of the build of rule 1: this head,
+# still held, writes a comment, an event after that build's last tick, so the horizon the next
+# boot's backfill records stands above that build's cursor (the restart reads which one this head's
+# cursor starts at).
+base="$tree_head_url"
+corpus_comment agent "$section" "$new" "A comment this head writes once the release before has stopped."
+with_vars "$section" "read the event of that comment and the cursor of the build of rule 1" "
+  select (select max(id) from events where type = 'comment.created' and payload->>'id' = :'c')
+         || '|' || coalesce((select max(event_id)::text from block_index_event_cursors where marking_rule = 1 and build_commit <> :'h'), 'none')" \
+  "c=$corpus_item" "h=$head_commit"
+IFS='|' read -r fixture_event rule1_cursor <<<"$answer"
+[[ "$fixture_event" =~ ^[0-9]+$ && "$rule1_cursor" =~ ^[0-9]+$ && "$fixture_event" -gt "$rule1_cursor" ]] ||
+  fail "$section" "the comment's event stands above the cursor of the build of rule 1" "its event reads $fixture_event and that cursor $rule1_cursor"
+readonly rule1_cursor
+pass "$section" "the comment's event, $fixture_event, stands above the cursor of the build of rule 1, $rule1_cursor"
 
 # --- restart: this head unheld, and what rule 2 states ------------------------------------------------
 
@@ -619,6 +634,47 @@ horizon="$answer"
   fail "$section" "the horizon of rule 2 stands above $new's issue.created event, so no tick of this head reads it" \
     "graph_backfill_horizon records $horizon for rule 2, and $new's issue.created event is $created_event"
 pass "$section" "the horizon of rule 2, $horizon, stands above $new's issue.created event, $created_event"
+# This head's cursor starts at the horizon of rule 2, not at the cursor of the build of rule 1, which
+# the fixture holds below that horizon (held, above). This head held no cursor row before this boot,
+# whose first tick that reads a proven horizon inserts it (docs' readEventsAfterCursor). The row
+# records how far this head's ticks have read, never where they started, so the driver reads the
+# start from what the ticks read: each tick of this head logs the events it read (`dispatch: block
+# index … events=<n>`, docs' blockIndexTick, on every tick that read one), and read with no tick
+# between (the logged sum agrees before and after the row is read), those sum to the events after
+# the horizon up to the row's event_id. A cursor that started at the cursor of rule 1 would have read
+# the events between the two as well, the fixture's comment among them.
+[[ "$horizon" -gt "$rule1_cursor" ]] ||
+  fail "$section" "the horizon of rule 2 stands above the cursor of the build of rule 1, so the case tells the two starts apart" \
+    "the horizon reads $horizon and the cursor of rule 1 $rule1_cursor"
+issue_artifacts_tick_events() {
+  local n
+  tick_events=0
+  while read -r n; do
+    tick_events=$((tick_events + n))
+  done < <(grep -F 'msg="dispatch: block index" ' "$tree_head_log" | sed -nE 's/.* events=([0-9]+)( .*)?$/\1/p')
+}
+deadline=$((SECONDS + tree_wait_seconds))
+while true; do
+  issue_artifacts_tick_events
+  logged_before="$tick_events"
+  with_vars "$section" "read this head's cursor and the events after the horizon and after the cursor of rule 1 up to it" "
+    with cursor as (select event_id from block_index_event_cursors where build_commit = :'h' and marking_rule = 2)
+    select coalesce((select event_id::text from cursor), 'none')
+           || '|' || (select count(*) from events where id > :'z'::bigint and id <= (select event_id from cursor))
+           || '|' || (select count(*) from events where id > :'r'::bigint and id <= (select event_id from cursor))" \
+    "h=$head_commit" "z=$horizon" "r=$rule1_cursor"
+  IFS='|' read -r head_start_cursor after_horizon after_rule1 <<<"$answer"
+  issue_artifacts_tick_events
+  [[ "$head_start_cursor" =~ ^[0-9]+$ && "$logged_before" == "$tick_events" && "$tick_events" == "$after_horizon" ]] && break
+  ((SECONDS < deadline)) ||
+    fail "$section" "this head's cursor starts at the horizon of rule 2, $horizon, and not at the cursor of the build of rule 1, $rule1_cursor" \
+      "its ticks logged $logged_before then $tick_events events read; its row reads $head_start_cursor, after which the log holds $after_horizon events after the horizon and $after_rule1 after the cursor of rule 1"
+  sleep "$tree_poll_seconds"
+done
+[[ "$after_rule1" != "$tick_events" ]] ||
+  fail "$section" "this head's cursor starts at the horizon of rule 2 and not at the cursor of the build of rule 1" \
+    "the $tick_events events its ticks read are as many as after either start: the case tells nothing"
+pass "$section" "this head's cursor starts at the horizon of rule 2, $horizon, not at the cursor of the build of rule 1, $rule1_cursor: its ticks read the $tick_events events after the horizon up to its row's $head_start_cursor, where a start at the cursor of rule 1 reads $after_rule1"
 issue_artifacts_row "$section" "$new_spec"
 [[ "$row_stated_version" == "$new_version" && "$row_stated_rule" == 2 && "$row_owed" == null ]] ||
   fail "$section" "the backfill of rule 2 marks $new's spec and the pass states it" \
