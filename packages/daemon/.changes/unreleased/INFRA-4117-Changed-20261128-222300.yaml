@@ -1,13 +1,14 @@
 kind: Changed
 body: |-
-  The prompt of every architect and every phase worker says where its `SEPARATE-POD` line goes and
-  what comes after it. The agent writes the line as text in its next message after it finds that
-  a task needs a pod of its own, before its next tool call, and in that message calls the tool for
-  the task's next work in the issue's pod. It writes the line also when it tells another role or a
-  person about the need. It does not end its turn or wait for an answer because of the line. The
-  form of the line, `SEPARATE-POD <ISSUE> <task> <reason>`, does not change. Runs of real agents
-  of the skill-scenario rig's scenario `separate-pod` showed agents that wrote the line at the end
-  of their work and then stopped, or that asked for a bigger pod in a message and wrote no line.
+  The prompt of every architect and every phase worker says what comes after its `SEPARATE-POD`
+  line. After the line, the agent continues in the same turn with the work of the task that the
+  issue's pod can do, such as a read of the task's files and a run of the tests that fit in the
+  pod. It does not end its turn after the line or wait for an answer to it, and a worker writes no
+  `WAITING` because of it and writes the line before `handoff_complete`. A message to another
+  role or to a person about the need replaces neither the line nor that work. The form of the
+  line, `SEPARATE-POD <ISSUE> <task> <reason>`, does not change. Runs of real agents of the
+  skill-scenario rig's scenario `separate-pod` showed agents that wrote the line at the end of
+  their work and then stopped.
 time: 2026-11-28T22:23:00Z
 custom:
     Issue: INFRA-4117

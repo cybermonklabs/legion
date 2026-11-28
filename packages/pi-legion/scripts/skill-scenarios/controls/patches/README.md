@@ -38,9 +38,9 @@ The rig holds the patch against the label's own commit when it builds D's tree (
 The change of `packages/daemon/internal/prompts/go/architect-common.md` and
 `packages/daemon/internal/prompts/go/worker-common.md` from `5dfd9cdbb0a^`, the commit before
 cybermonklabs/legion#4611 added the `SEPARATE-POD` line to both, to the head: `main` at
-`e64ffb78e5e7` with the `SEPARATE-POD` paragraph of both files changed by INFRA-4117 part C (the
-agent writes the line as text before its next tool call, and in that message calls the tool for
-the task's next work in this pod).
+`e64ffb78e5e7` with a paragraph after the `SEPARATE-POD` paragraph of both files added by
+INFRA-4117 part C (after the line, the agent continues in the same turn with the task's work that
+this pod can do).
 separate-pod's control takes it out with `unpatch`, so its tree is the head with those two prompt
 parts as `main` had them at `5dfd9cdbb0a^`, and every other text the head's. The reverse of
 #4611's own change does not apply at the head, since later pull requests changed both files.
@@ -58,16 +58,16 @@ parts as `main` had them at `5dfd9cdbb0a^`, and every other text the head's. The
 
 - `git apply --numstat` of the patch reads `51 19` for `architect-common.md` and `27 14` for
   `worker-common.md`. Its sha256 is
-  `241a82246af9488757d1f08327f8960a1b0280dcf1ace81df1da7080303e0de7`.
+  `eef0e090d179707126e7693ce4aca865b14d12f6185ca39c82d0bd5002b86591`.
 - The two files at `5dfd9cdbb0a^`: blobs `7f86d9fa1043c093ccfae515f0251478c2757401` and
   `bb96747f39007e898faabc6e8082b0abb800bb87`, sha256
   `00494136d1aa42bd95eafb3dcfb904e45702b920a4ffab8c0c15d2ea128761e4` and
   `7468c3dd5e65004a819af049c297c2cd26e0fb6fc67e3fdc67183c30a0e0370f`. `git apply -R` of the patch
   on the two files at the head gives these bytes.
 - The two files at the head, copied to `controls/separate-pod-head/`: blobs
-  `d5d88c29d57dc41809797a799cc13680d4a8c878` and `0afebc2b236b7247be1ccfeedbe25829e8f3bf52`, sha256
-  `2ae087dfab04fceafc7d648836c779e79d854edb68c242cf232ed6757074ce07` and
-  `8da92bb22c837f781650f49171e517fb0ebce08a0c08ddacaea4a729bf82bae9`.
+  `a245ac770ee6ac5561c34011f43eaf4da5764aab` and `a8d1ec281f6ba9665a2a9fe228f0a812bc5d8b31`, sha256
+  `7f8d2c68d56127e4136316c430c87d5aa515c86a4b2824da3745b6d35e54a869` and
+  `0aea5a8f3bdc5eaa66ee36b10b01ea44a691fe7802bc5e16584ce52f605d2e42`.
 
 The rig holds the patch against the label's own commit when it builds the control's tree
 (scored-job.sh runs `rig.sh unpatch-holds` on it): the tree differs from that commit in the
