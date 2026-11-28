@@ -809,12 +809,14 @@ type called struct {
 
 // callInBackground makes one request through the proxy, as do does, on a goroutine of its own,
 // and answers the channel its outcome arrives on: for a call the service holds open while the
-// row ends the grant behind it. The goroutine fails nothing itself, since only the test's own
-// goroutine may end it; the row reads err once it has received the outcome.
+// row ends the grant behind it. The request is bounded as do's is (testwait.Context). The
+// goroutine fails nothing itself, since only the test's own goroutine may end it; the row reads
+// err once it has received the outcome.
 func (r *rig) callInBackground(client *http.Client, method, target, body string, headers ...string) <-chan called {
+	ctx := testwait.Context(r.t)
 	done := make(chan called, 1)
 	go func() {
-		request, err := newRequest(method, target, body, headers...)
+		request, err := newRequest(ctx, method, target, body, headers...)
 		if err != nil {
 			done <- called{err: err}
 			return
@@ -895,7 +897,9 @@ func (r *rig) client(password string) *http.Client {
 // own needs. It speaks r.protocol to a bound host: HTTP/1.1 as net/http's client does with a TLS
 // configuration of its own, or HTTP/2 alone, whose handshake offers h2 and nothing else, as a
 // gRPC client's does, so a proxy that does not answer h2 fails the handshake rather than falling
-// back to HTTP/1.1.
+// back to HTTP/1.1. It sets no Timeout: every request a row sends through it carries the shared
+// wait's context (testwait.Context), so a request that is never answered fails its row where
+// every other wait gives up, and a streamed answer runs for as long as the row reads it.
 func (r *rig) clientAt(addr, password string) *http.Client {
 	r.t.Helper()
 	proxyURL, err := url.Parse("http://agent:" + password + "@" + addr)
@@ -915,7 +919,7 @@ func (r *rig) clientAt(addr, password string) *http.Client {
 	default:
 		r.t.Fatalf("the rig's protocol is %q, want %q or %q", r.protocol, protocolHTTP1, protocolH2)
 	}
-	return &http.Client{Timeout: 20 * time.Second, Transport: transport}
+	return &http.Client{Transport: transport}
 }
 
 // get is one GET on a bound host through the proxy, with the headers given as name/value pairs.
@@ -925,9 +929,11 @@ func (r *rig) get(client *http.Client, target string, headers ...string) (*http.
 }
 
 // do is one request through the proxy. target is a whole URL; a body is sent when one is given.
+// The request carries the shared wait's context (testwait.Context), so an answer that never comes
+// fails the row at the shared give-up, naming the request.
 func (r *rig) do(client *http.Client, method, target, body string, headers ...string) (*http.Response, string) {
 	r.t.Helper()
-	request, err := newRequest(method, target, body, headers...)
+	request, err := newRequest(testwait.Context(r.t), method, target, body, headers...)
 	if err != nil {
 		r.t.Fatalf("build the request: %v", err)
 	}
@@ -943,14 +949,15 @@ func (r *rig) do(client *http.Client, method, target, body string, headers ...st
 	return answer, string(read)
 }
 
-// newRequest is the request do and callInBackground send: method to target, with body when one is
-// given and the headers as name/value pairs, of which a "Host" pair sets the request's Host.
-func newRequest(method, target, body string, headers ...string) (*http.Request, error) {
+// newRequest is the request do and callInBackground send: method to target under ctx, with body
+// when one is given and the headers as name/value pairs, of which a "Host" pair sets the
+// request's Host.
+func newRequest(ctx context.Context, method, target, body string, headers ...string) (*http.Request, error) {
 	var reader io.Reader
 	if body != "" {
 		reader = strings.NewReader(body)
 	}
-	request, err := http.NewRequest(method, target, reader)
+	request, err := http.NewRequestWithContext(ctx, method, target, reader)
 	if err != nil {
 		return nil, err
 	}
@@ -962,6 +969,19 @@ func newRequest(method, target, body string, headers ...string) (*http.Request, 
 		request.Header.Set(headers[i], headers[i+1])
 	}
 	return request, nil
+}
+
+// healthzRequest is a GET of the proxy port's /healthz, sent straight to the port rather than
+// through the proxy, so it is no proxy request at all: the request the port refuses before it
+// reads any credential. It carries the shared wait's context (testwait.Context), so a port that
+// never answers fails the row at the shared give-up.
+func (r *rig) healthzRequest(t *testing.T) *http.Request {
+	t.Helper()
+	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, "http://"+r.addr+"/healthz", nil)
+	if err != nil {
+		t.Fatalf("build the request to the proxy port: %v", err)
+	}
+	return request
 }
 
 // connectRaw writes one CONNECT on a connection of its own and answers what came back, with the

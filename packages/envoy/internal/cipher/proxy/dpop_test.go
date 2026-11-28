@@ -175,7 +175,7 @@ func TestARequestWithoutThePlaceholderIsRefused(t *testing.T) {
 		answer, body := r.postMinted(c.headers...)
 		refusedAs(t, c.name, answer, body, codeNoPlaceholder)
 	}
-	request, err := http.NewRequest(http.MethodPost, "https://"+boundHost+mintedPath, strings.NewReader("{}"))
+	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodPost, "https://"+boundHost+mintedPath, strings.NewReader("{}"))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -39,6 +39,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The Slack bot token as the broker releases it, and the channels the rows post to: two PRIV's
@@ -231,11 +232,12 @@ func sendSlack(t *testing.T, r *rig, client *http.Client, placeholder string, p 
 	return sendRequest(t, r, client, request)
 }
 
-// sendRequest is request sent through the proxy on client, and what came back.
+// sendRequest is request sent through the proxy on client, bounded by the shared wait
+// (testwait.Context), and what came back.
 func sendRequest(t *testing.T, r *rig, client *http.Client, request *http.Request) slackAnswer {
 	t.Helper()
 	seen, refusals := len(r.requests()), len(r.logs.refusals())
-	answer, err := client.Do(request)
+	answer, err := client.Do(request.WithContext(testwait.Context(t)))
 	if err != nil {
 		t.Fatalf("%s %s through the proxy: %v", request.Method, request.URL, err)
 	}

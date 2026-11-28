@@ -99,12 +99,9 @@ func TestEveryLineOfTheAirlockCutsEachFieldTheCallerWrote(t *testing.T) {
 	// which the port refuses before it reads any credential.
 	notAProxyRequest := func(t *testing.T, r *rig, edit func(*http.Request)) *http.Response {
 		t.Helper()
-		request, err := http.NewRequest(http.MethodGet, "http://"+r.addr+"/healthz", nil)
-		if err != nil {
-			t.Fatal(err)
-		}
+		request := r.healthzRequest(t)
 		edit(request)
-		response, err := (&http.Client{Timeout: 20 * time.Second}).Do(request)
+		response, err := http.DefaultClient.Do(request)
 		if err != nil {
 			t.Fatalf("a request to the proxy port: %v", err)
 		}
@@ -142,7 +139,7 @@ func TestEveryLineOfTheAirlockCutsEachFieldTheCallerWrote(t *testing.T) {
 	cut := func(method, path string) func(t *testing.T, r *rig) *http.Response {
 		return func(t *testing.T, r *rig) *http.Response {
 			streamStandIn(r)
-			request, err := http.NewRequest(method, "https://"+boundHost+path, nil)
+			request, err := http.NewRequestWithContext(testwait.Context(t), method, "https://"+boundHost+path, nil)
 			if err != nil {
 				t.Fatal(err)
 			}

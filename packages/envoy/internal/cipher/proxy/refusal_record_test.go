@@ -22,7 +22,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
@@ -182,7 +181,7 @@ func TestEveryRefusalOfTheAirlockWritesOneRecord(t *testing.T) {
 		{
 			site: siteNotAProxyRequest, name: "an ordinary GET of the port", rig: plain,
 			drive: func(t *testing.T, r *rig) proxyAnswer {
-				response, err := (&http.Client{Timeout: 10 * time.Second}).Get("http://" + r.addr + "/healthz")
+				response, err := http.DefaultClient.Do(r.healthzRequest(t))
 				if err != nil {
 					t.Fatalf("GET the proxy port: %v", err)
 				}

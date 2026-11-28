@@ -1153,7 +1153,7 @@ func TestAGrantReadThatFailedIsNotTheGrantsOwnRefusal(t *testing.T) {
 // TestARequestThatIsNoProxyRequestIsRefused: this port serves nothing of its own.
 func TestARequestThatIsNoProxyRequestIsRefused(t *testing.T) {
 	r := newRig(t, Options{})
-	answer, err := (&http.Client{Timeout: 10 * time.Second}).Get("http://" + r.addr + "/healthz")
+	answer, err := http.DefaultClient.Do(r.healthzRequest(t))
 	if err != nil {
 		t.Fatalf("GET the proxy port: %v", err)
 	}

@@ -508,8 +508,7 @@ func TestACarriedStreamEndsWhenItsGrantStopsCarryingIt(t *testing.T) {
 	r := newRig(t, Options{Clock: fakeClock()})
 	ended := streamStandIn(r)
 	client := r.client(workerPlaceholder)
-	client.Timeout = 0
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(testwait.Context(t))
 	defer cancel()
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+boundHost+"/v1/stream", nil)
 	if err != nil {
@@ -643,13 +642,12 @@ func TestACallStillUploadingIsCutWhenItsGrantEnds(t *testing.T) {
 	})
 	body, feed := io.Pipe()
 	t.Cleanup(func() { _ = feed.Close() })
-	request, err := http.NewRequest(http.MethodPost, "https://"+boundHost+"/v1/upload", body)
+	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodPost, "https://"+boundHost+"/v1/upload", body)
 	if err != nil {
 		t.Fatal(err)
 	}
 	request.Header.Set("Authorization", "Bearer "+workerPlaceholder)
 	client := r.client(workerPlaceholder)
-	client.Timeout = 0
 	type result struct {
 		status int
 		body   string
@@ -697,8 +695,7 @@ func TestACarriedCallEndsWhenTheBrokerNoLongerReleasesItsSlot(t *testing.T) {
 	r.useGitHubAppGrant()
 	ended := streamStandIn(r)
 	client := r.client(workerPlaceholder)
-	client.Timeout = 0
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(testwait.Context(t))
 	defer cancel()
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+boundHost+"/v1/stream", nil)
 	if err != nil {

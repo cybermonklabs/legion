@@ -400,6 +400,7 @@ func TestTheAirlockHoldsOnlyItsBudgetOfBodiesToHash(t *testing.T) {
 	client := r.client(awsKeyPlaceholder)
 	status := make(chan int, 3)
 	send := func(request *http.Request) {
+		request = request.WithContext(testwait.Context(t))
 		go func() {
 			sent, err := client.Do(request)
 			if err != nil {
@@ -487,10 +488,11 @@ func TestAPlaceholderInAnAWSCallsQueryIsRefusedOnTheSignPath(t *testing.T) {
 	}
 }
 
-// sendAWS sends a request a row built itself through the proxy and reads the answer.
+// sendAWS sends a request a row built itself through the proxy and reads the answer, bounded by
+// the shared wait (testwait.Context) whatever context the row built the request with.
 func sendAWS(t *testing.T, client *http.Client, request *http.Request) (*http.Response, string) {
 	t.Helper()
-	answer, err := client.Do(request)
+	answer, err := client.Do(request.WithContext(testwait.Context(t)))
 	if err != nil {
 		t.Fatalf("%s %s through the proxy: %v", request.Method, request.URL, err)
 	}
