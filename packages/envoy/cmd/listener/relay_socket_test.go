@@ -67,6 +67,127 @@ func TestARelaySocketForwardsAFrameAndPublishesItsReceipt(t *testing.T) {
 	awaitAcked(t, rig.owner.consumers, session, seq)
 }
 
+// Row 1's watch, in one process: a socket whose client answered done for a frame is sent that
+// frame no more, and stays open, through 65 s of its checks, the span the live row
+// (TestARelaySocketCarriesFramesAndReceiptsUnderTheEdgeGrant) once watched for the frame again,
+// bus.SessionConsumerAckWait plus 5 s; the live row's look ends at a pong, so this row holds every
+// check after it. The owner relay runs on a fake clock of its own (withOwnerClock), which the row
+// never moves, so no receipt wait, pause or retry of the relay passes in the row, however long a
+// loaded machine takes to carry the client's answer. The client answers done and the row waits
+// until the owner's consumer has acknowledged the frame (awaitFloor): the replica has handled done
+// before any check, and the consumer delivers the frame no more, so from then on only the socket
+// could send it again, which the checks and the marker read. The socket checks its token every
+// second (withCheckEvery), and the row moves the rig's clock one check at a time through the 65 s:
+// thirteen of the five seconds a live answer is reused for (ciphertoken.AffirmativeCacheTTL), so
+// the checks read each fresh answer the live watch did. The token lives an hour, so no expiry
+// falls in the span, and the reader's own deadline, on the real clock, is raised past the test
+// binary's (withPongFloor), so no pause between two checks ends the socket. After each check the
+// row waits for that check's ping and for its write to end (pinging clear: a check while a ping is
+// still being written sends none), and fails on any data frame or close the client holds by then:
+// the client's reader hands frames over in the order the connection carries them, so a frame the
+// socket wrote before a ping is held once the ping is counted. A ping can overtake a frame queued
+// for the socket's data writer, so the row ends with a marker: a second event stored for the
+// session reaches the socket through the same subscription and the same data writer, behind
+// anything queued before it, and must be the next data frame. Control: the first frame's message
+// published again on the session's relay subject after the last check and before the marker; the
+// row fails naming that frame as sent again ahead of the marker.
+func TestARelaySocketSendsAnAnsweredFrameNoMoreThroughItsChecks(t *testing.T) {
+	t.Parallel()
+	const checkEvery = time.Second
+	rig := newRelaySocketRig(t, withCheckEvery(checkEvery), withPongFloor(relaySocketPastTheBinary), withOwnerClock(clocktest.New(time.Now())))
+	const session = "ses_edge_answered_checks"
+	agent := contracts.LegacyAgentSubject(session)
+	rig.owner.subscribe(t, consumerRegistration(session, "epoch-1"))
+	client, _ := rig.open(t, session)
+	client.subscribeOwn(session)
+	checks := rig.checksOf(t, client, session)
+
+	stored, seq := rig.owner.storeEvent(t, agent)
+	frame := client.frame("the stored event's frame")
+	requireEvent(t, frame, stored, "the stored event's frame")
+	client.pub(frame.Reply, relayReplyReceived)
+	client.pub(frame.Reply, relayReplyDone)
+	rig.awaitFloor(t, client, session, seq, "the frame answered done")
+
+	span := bus.SessionConsumerAckWait + 5*time.Second
+	for range int(span / checkEvery) {
+		checks.keep(t, "a check after the frame was answered done")
+	}
+	checks.ready(t, "the last check's ping")
+
+	marker, _ := rig.owner.storeEvent(t, agent)
+	next := "the marker, the next data frame after the checks"
+	requireEvent(t, client.frame(next), marker, next, stored)
+}
+
+// Row 1's watch across its reopen, in one process: once the client answered done for a frame and
+// the owner's consumer acknowledged it, neither the socket, closed at its token's expiry, nor its
+// replacement, opened with a fresh token, is sent that frame again, as the live row
+// (TestARelaySocketCarriesFramesAndReceiptsUnderTheEdgeGrant) once watched across its reopens.
+// Each token's exp is dated on the rig's clock and the socket checks its token once a day, so its
+// expiry timer, armed at the exp, alone ends it: the 4401 credential_expired close with no frame
+// before it. A second event stored once the replacement holds its subscription must be its first
+// data frame; once the client answers it done, the consumer's ack floor must cover it, which the
+// floor, being contiguous, does only once the first frame is acknowledged, so no restart of the
+// relay at its floor (relayNATS) has the first frame to send. The floor moves on done, not once the
+// replacement's data writer has written what it holds, so a third event, the marker, must be the
+// next data frame. The owner relay runs on a fake clock of its own (withOwnerClock), which the row
+// never moves, so no receipt wait or pause of the relay passes in it. Controls: the client answers
+// nothing for the first frame, the row waits for the consumer to show it delivered and pending,
+// and once the replacement holds its subscription moves the owner's clock to the first frame's
+// receipt deadline and then through the pause it arms; the relay restarts at its floor, and the
+// row fails naming the first frame sent again as the replacement's first data frame. The first
+// frame's message published again on the session's relay subject once the floor covers the second
+// frame, before the marker; the row fails naming it as sent again ahead of the marker.
+func TestAReopenedRelaySocketIsSentNoFrameAnsweredBeforeItsTokenExpired(t *testing.T) {
+	t.Parallel()
+	relayClock := clocktest.New(time.Now())
+	rig := newRelaySocketRig(t, withCheckEvery(relaySocketPastTheBinary), withOwnerClock(relayClock))
+	const session = "ses_edge_reopened"
+	agent := contracts.LegacyAgentSubject(session)
+	rig.owner.subscribe(t, consumerRegistration(session, "epoch-1"))
+	// live has the broker answer token live for an hour past where the rig's clock stands, which
+	// the socket reads its exp on, and returns the exp.
+	live := func(token string) time.Time {
+		answer := relaySocketAnswer(session, rig.caller.JKT(), time.Hour, relaySocketProject)
+		answer.ExpiresAt = rig.clock.Now().Add(time.Hour).Unix()
+		rig.broker.Says(token, answer)
+		return time.Unix(answer.ExpiresAt, 0)
+	}
+	const expiring, fresh = "access-token-that-expires-before-the-reopen", "access-token-of-the-replacement"
+	expires := live(expiring)
+	client := rig.openWith(t, session, expiring)
+	client.subscribeOwn(session)
+
+	first, firstSeq := rig.owner.storeEvent(t, agent)
+	frame := client.frame("the first event's frame")
+	requireEvent(t, frame, first, "the first event's frame")
+	client.pub(frame.Reply, relayReplyReceived)
+	client.pub(frame.Reply, relayReplyDone)
+	rig.awaitFloor(t, client, session, firstSeq, "the first frame answered done")
+
+	rig.clock.AwaitArmedAt(t, "the socket's expiry timer", expires)
+	rig.clock.Set(expires)
+	if code, text := client.closeNext("the close at the token's exp"); code != relaySocketCloseExpired || text != relaySocketReasonExpired {
+		t.Fatalf("the socket closed %d %q at its token's expiry, want %d %q\n%s", code, text, relaySocketCloseExpired, relaySocketReasonExpired, rig.logs.String())
+	}
+
+	live(fresh)
+	replacement := rig.openWith(t, session, fresh)
+	replacement.subscribeOwn(session)
+	second, secondSeq := rig.owner.storeEvent(t, agent)
+	opened := "the replacement's first data frame"
+	reopened := replacement.frame(opened)
+	requireEvent(t, reopened, second, opened, first)
+	replacement.pub(reopened.Reply, relayReplyReceived)
+	replacement.pub(reopened.Reply, relayReplyDone)
+	rig.awaitFloor(t, replacement, session, secondSeq, "the second frame answered done")
+
+	marker, _ := rig.owner.storeEvent(t, agent)
+	next := "the marker, the replacement's next data frame"
+	requireEvent(t, replacement.frame(next), marker, next, first, second)
+}
+
 // A pub on a forwarded frame's receipt subject whose body is no reply word the relay reads
 // (received, progress, done, nak) is refused publish_not_granted and published nothing, so a
 // client publishes nothing on the receipt family but receipts a word long. That nothing was

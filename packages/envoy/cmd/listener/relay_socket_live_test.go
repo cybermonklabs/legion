@@ -48,6 +48,7 @@ import (
 
 	"github.com/gorilla/websocket"
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 	"golang.org/x/oauth2"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -61,6 +62,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
 )
@@ -73,6 +75,10 @@ const (
 	relayLiveA        = "edge-a"
 	relayLiveB        = "edge-b"
 	relayLiveDispatch = "edge-dispatch"
+	// relayLiveReader is the user a row reads a session consumer's state as
+	// (relayLiveRig.awaitAckFloor): granted that consumer's info on the stream and its own replies
+	// alone, so it changes nothing.
+	relayLiveReader = "edge-consumer-reader"
 	// relayLivePerson and relayLiveOtherPerson are the two people whose device logins the rows
 	// trade with: restricted members, each named on PRIV's access list.
 	relayLivePerson      = "ada@example.com"
@@ -126,7 +132,10 @@ func newRelayLiveRig(t *testing.T, options relayLiveOptions) *relayLiveRig {
 			" -X github.com/sjawhar/envoy/internal/ciphertoken.affirmativeCacheTTLBuild=" + relayLiveCacheTTL.String()},
 	}), asks: &brokerAsks{answered: map[string]int{}}}
 
-	grants := map[string]natsgrant.Permissions{relayLiveDispatch: natsgrant.Dispatch(relayLiveDispatch)}
+	grants := map[string]natsgrant.Permissions{
+		relayLiveDispatch: natsgrant.Dispatch(relayLiveDispatch),
+		relayLiveReader:   {Publish: []string{"$JS.API.CONSUMER.INFO." + bus.Stream + ".*"}, Subscribe: []string{natsgo.InboxPrefix + ">"}},
+	}
 	for _, machineID := range []string{relayLiveA, relayLiveB} {
 		grant, err := natsgrant.Edge(machineID, strings.Split(options.edgeProjects, ","))
 		if err != nil {
@@ -432,28 +441,17 @@ func (r *relayLiveRig) open(t *testing.T, s *relayLiveSession, token string) *re
 	return client
 }
 
-// publish stores a message to s's agent subject as Dispatch's user, and answers it.
-func (r *relayLiveRig) publish(t *testing.T, session string) contracts.Envelope {
+// publish stores a message to s's agent subject as Dispatch's user, and answers it and the stream
+// sequence it was stored at.
+func (r *relayLiveRig) publish(t *testing.T, session string) (contracts.Envelope, uint64) {
 	t.Helper()
 	subject := contracts.LegacyAgentSubject(session)
 	item := listenerTestEnvelope(subject, "relay-live-"+strconv.FormatInt(time.Now().UnixNano(), 36))
-	if _, err := r.dispatch.JS().Publish(subject, marshalListenerEnvelope(t, item)); err != nil {
+	ack, err := r.dispatch.JS().Publish(subject, marshalListenerEnvelope(t, item), natsgo.Context(testnats.Context(t)))
+	if err != nil {
 		t.Fatalf("store a message to %s: %v", session, err)
 	}
-	return item
-}
-
-// envelopeOf is the envelope a msg frame carries.
-func envelopeOf(t *testing.T, frame relayFrameRead) contracts.Envelope {
-	t.Helper()
-	if frame.Op != "msg" {
-		t.Fatalf("the socket sent %s, want a msg", frame.raw)
-	}
-	var item contracts.Envelope
-	if err := json.Unmarshal(frame.data(t), &item); err != nil {
-		t.Fatalf("the frame %s carries no envelope: %v", frame.raw, err)
-	}
-	return item
+	return item, ack.Sequence
 }
 
 // answer answers a msg frame received and then done, as a session that wrote it does.
@@ -470,6 +468,129 @@ func requireClosed(t *testing.T, client *relaySocketClient, code int, reason, wh
 	if gotCode, gotReason := client.closeAfterFrames(what); gotCode != code || gotReason != reason {
 		t.Fatalf("%s: the socket closed %d %q, want %d %q", what, gotCode, gotReason, code, reason)
 	}
+}
+
+// awaitAckFloor waits, through testwait, for the session consumer of session to cover seq with its
+// ack floor, read as relayLiveReader, and fails the row, naming what, at once on a data frame client
+// holds meanwhile: the row stores nothing while it waits, so such a frame is one the socket sent
+// before, sent again. A close the client holds is left for the row to read.
+func (r *relayLiveRig) awaitAckFloor(t *testing.T, client *relaySocketClient, session string, seq uint64, what string) {
+	t.Helper()
+	name, ok := bus.SessionConsumerName(session)
+	if !ok {
+		t.Fatalf("%s: %s names no session consumer", what, session)
+	}
+	conn, err := testnats.AwaitConnectSeed(t, r.uri, r.seeds[relayLiveReader])
+	if err != nil {
+		t.Fatalf("%s: connect as %s: %v", what, relayLiveReader, err)
+	}
+	defer conn.Close()
+	js, err := jetstream.New(conn, testnats.RequestTimeout(t))
+	if err != nil {
+		t.Fatalf("%s: open JetStream as %s: %v", what, relayLiveReader, err)
+	}
+	ctx := testnats.Context(t)
+	testwait.Until(t, fmt.Sprintf("%s: the consumer of %s to cover %d with its ack floor", what, session, seq), func() (string, bool) {
+		select {
+		case frame := <-client.frames:
+			t.Fatalf("%s: the socket sent the message %s again before the consumer of %s covered %d with its ack floor: %s", what, envelopeOf(t, frame).EventID, session, seq, frame.raw)
+		default:
+		}
+		consumer, err := js.Consumer(ctx, bus.Stream, name)
+		if errors.Is(err, jetstream.ErrConsumerNotFound) {
+			return "no consumer", false
+		}
+		if err != nil {
+			t.Fatalf("%s: read the consumer of %s as %s: %v", what, session, relayLiveReader, err)
+		}
+		info := consumer.CachedInfo()
+		return fmt.Sprintf("ack floor %d, %d pending ack", info.AckFloor.Stream, info.NumAckPending), info.AckFloor.Stream >= seq
+	})
+}
+
+// requireExpiry fails the row, naming what, unless err, the end of a socket client's read, is the
+// socket's close at its token's expiry (4401 credential_expired).
+func requireExpiry(t *testing.T, err error, what string) {
+	t.Helper()
+	var closed *websocket.CloseError
+	if !errors.As(err, &closed) || closed.Code != relaySocketCloseExpired || closed.Text != relaySocketReasonExpired {
+		t.Fatalf("%s: the socket closed (%v), want it open, or closed %d %q at its token's expiry", what, err, relaySocketCloseExpired, relaySocketReasonExpired)
+	}
+}
+
+// pongOrExpiry sends client a ping and waits, through testwait, for the first of its pong or the
+// socket's close, and reports whether the socket closed. The close must be its token's expiry
+// (requireExpiry), and a data frame fails the row at once, naming what: the row stores nothing
+// meanwhile, and the client's reader hands frames, the pong and the close over in the order the
+// connection carries them, so a frame the server wrote before either is held by then.
+func pongOrExpiry(t *testing.T, client *relaySocketClient, what string) bool {
+	t.Helper()
+	requireNoFrame := func() {
+		t.Helper()
+		select {
+		case frame := <-client.frames:
+			t.Fatalf("%s: the socket sent %s, want only the pong of the client's ping or its token's expiry", what, frame.raw)
+		default:
+		}
+	}
+	if !client.pingUnlessClosing() {
+		err := testwait.Receive(t, what+": the close the client answered before its ping", client.closed)
+		requireNoFrame()
+		requireExpiry(t, err, what)
+		return true
+	}
+	var closed error
+	testwait.Until(t, what+": the pong of the client's ping, or the socket's close", func() (string, bool) {
+		select {
+		case <-client.pongs:
+			return "a pong", true
+		case closed = <-client.closed:
+			return "a close", true
+		default:
+		}
+		requireNoFrame()
+		return "no pong and no close yet", false
+	})
+	requireNoFrame()
+	if closed == nil {
+		return false
+	}
+	requireExpiry(t, closed, what)
+	return true
+}
+
+// nextOrExpiry waits, through testwait, for client's next data frame and returns it, or reports
+// false when the socket closes at its token's expiry (requireExpiry) before one comes. A frame the
+// reader queued before the close came first on the wire, and is the next frame.
+func nextOrExpiry(t *testing.T, client *relaySocketClient, what string) (relayFrameRead, bool) {
+	t.Helper()
+	var frame relayFrameRead
+	var closed error
+	testwait.Until(t, what, func() (string, bool) {
+		select {
+		case frame = <-client.frames:
+			return frame.raw, true
+		default:
+		}
+		select {
+		case err := <-client.closed:
+			select {
+			case frame = <-client.frames:
+				client.closed <- err
+				return frame.raw, true
+			default:
+			}
+			closed = err
+			return err.Error(), true
+		default:
+		}
+		return "no frame and no close yet", false
+	})
+	if closed != nil {
+		requireExpiry(t, closed, what)
+		return relayFrameRead{}, false
+	}
+	return frame, true
 }
 
 // brokerAsks counts the introspections the broker answered the replicas, by the token each asked
@@ -662,15 +783,28 @@ func (line relayCloseLine) require(t *testing.T, faults []string, what string) {
 	}
 }
 
-// Row 1: a message to S is stored, replica A relays it, replica B's socket forwards it with its
-// receipt subject under bus.RelayReplyPrefix, the client answers done over the socket, B publishes
-// that on the receipt subject, and A acks the message: nothing is sent again through the
-// consumer's ack wait, the socket reopened with a fresh token whenever its token expires. The
-// server refused nothing under the rendered grants. Controls: the replicas rendered
-// natsgrant.Listener, and the row fails naming the server's refusal of the replica's own inbox
-// prefix (natsgrant.EdgeInboxPrefix); the edge
-// grant rendered without its subscribe of the receipts, and the row fails naming the frame sent
-// again.
+// Row 1: a message to S is stored, replica A relays it, replica B's socket forwards it under sid 1
+// with its receipt subject under bus.RelayReplyPrefix, the client answers done over the socket, B
+// publishes that on the receipt subject, and A acks the message: the session consumer's ack floor,
+// read as a user granted the consumer's info alone (relayLiveReader), comes to cover the message,
+// and a data frame before it does fails the row at once. A floor that covers the message rules out
+// its being sent again: the consumer delivers no message it holds acknowledged, and A's relay
+// restarts at the floor (relayNATS). Then the socket must be open but for its token's 30 s expiry:
+// the client's ping is answered by its pong, or the socket closes 4401 credential_expired, which
+// the listener's own record of the close says began not before the token's exp
+// (relayCloseLine.requireExpired), and the client opens it again with a fresh token, as it does;
+// any other close fails the row. A pong can overtake a frame queued for the socket's data writer,
+// so the row ends with a marker: a second message stored for S must be the next data frame, on the
+// socket open then, or on the one opened again where it closes at its token's expiry first. The
+// server refused nothing under the rendered grants. A pong ends the row's look at the socket, so a
+// close at a later check, or the message sent again after it, is held in process on the sockets'
+// fake clock by TestARelaySocketSendsAnAnsweredFrameNoMoreThroughItsChecks, through the 65 s this
+// row once watched (bus.SessionConsumerAckWait plus 5 s), and across a reopen at the token's expiry
+// by TestAReopenedRelaySocketIsSentNoFrameAnsweredBeforeItsTokenExpired (relay_socket_test.go).
+// Controls: the replicas rendered natsgrant.Listener, and the row fails naming the server's refusal
+// of the replica's own inbox prefix (natsgrant.EdgeInboxPrefix); the edge grant rendered without
+// its subscribe of the receipts, A never acks the message, its relay sends it again after its
+// receipt wait and pause, and the row fails at the wait for the floor naming the frame sent again.
 func TestARelaySocketCarriesFramesAndReceiptsUnderTheEdgeGrant(t *testing.T) {
 	t.Parallel()
 	rig := newRelayLiveRig(t, relayLiveOptions{})
@@ -679,7 +813,7 @@ func TestARelaySocketCarriesFramesAndReceiptsUnderTheEdgeGrant(t *testing.T) {
 	client := rig.open(t, s, token.token)
 	rig.register(t, s, token.token, "epoch-1")
 
-	sent := rig.publish(t, s.id)
+	sent, seq := rig.publish(t, s.id)
 	frame := client.frame("the message " + sent.EventID + " under sid 1")
 	if got := envelopeOf(t, frame); got.EventID != sent.EventID || frame.sid(t) != 1 {
 		t.Fatalf("the socket sent %s, want the message %s under sid 1", frame.raw, sent.EventID)
@@ -688,22 +822,31 @@ func TestARelaySocketCarriesFramesAndReceiptsUnderTheEdgeGrant(t *testing.T) {
 		t.Fatalf("the frame's receipt subject is %q, want one under %s", frame.Reply, bus.RelayReplyPrefix)
 	}
 	answer(client, frame)
-	answered := time.Now()
+	answered := "the message " + sent.EventID + " answered done"
+	rig.awaitAckFloor(t, client, s.id, seq, answered)
 
-	until := answered.Add(bus.SessionConsumerAckWait + 5*time.Second)
-	for time.Now().Before(until) {
-		select {
-		case again := <-client.frames:
-			t.Fatalf("the message %s was sent again %s after it was answered done: %s", sent.EventID, time.Since(answered).Round(time.Millisecond), again.raw)
-		case err := <-client.closed:
-			// The token's 30 s ended; the client reopens with a fresh one, as it does.
-			var closed *websocket.CloseError
-			if !errors.As(err, &closed) || closed.Code != relaySocketCloseExpired {
-				t.Fatalf("the socket closed %v while the row watched for the frame again, want only its token's expiry", err)
-			}
-			client = rig.open(t, s, rig.mustTrade(t, s).token)
-		case <-time.After(time.Until(until)):
+	// reopen opens the socket again with a fresh token once it closed at its token's expiry, as the
+	// client does, the listener's own record of the close saying it began not before the exp of
+	// the token it closed.
+	expiries := 0
+	reopen := func(what string) {
+		t.Helper()
+		rig.b.closeLine(t, s.id, expiries).requireExpired(t, token.exp, what)
+		expiries++
+		token = rig.mustTrade(t, s)
+		client = rig.open(t, s, token.token)
+	}
+	if pinged := answered + ", then the client's ping"; pongOrExpiry(t, client, pinged) {
+		reopen(pinged)
+	}
+	marker, _ := rig.publish(t, s.id)
+	next := "the marker " + marker.EventID + ", the next data frame after " + answered
+	for {
+		if frame, ok := nextOrExpiry(t, client, next); ok {
+			requireEvent(t, frame, marker, next, sent)
+			break
 		}
+		reopen(next)
 	}
 	rig.requireNoViolation(t)
 }
@@ -827,14 +970,14 @@ func TestAnOpenSocketClosesWhenItsTokenExpires(t *testing.T) {
 	client := rig.open(t, s, token.token)
 	rig.register(t, s, token.token, "epoch-1")
 
-	held := rig.publish(t, s.id)
+	held, _ := rig.publish(t, s.id)
 	if got := envelopeOf(t, client.frame("the message "+held.EventID+" while the token is live")); got.EventID != held.EventID {
 		t.Fatalf("the socket sent %s, want %s", got.EventID, held.EventID)
 	}
 	expiring := "its token expiring at " + token.exp.UTC().Format(time.RFC3339)
 	requireClosed(t, client, relaySocketCloseExpired, relaySocketReasonExpired, expiring)
 	rig.b.closeLine(t, s.id, 0).requireExpired(t, token.exp, expiring)
-	after := rig.publish(t, s.id)
+	after, _ := rig.publish(t, s.id)
 
 	fresh := rig.mustTrade(t, s)
 	reopened := rig.open(t, s, fresh.token)
@@ -1030,7 +1173,7 @@ func TestAnOpenSocketClosesWhenItsPersonIsHeld(t *testing.T) {
 	rig.stub.Says(keptToken, stubAnswer(t, kept, relayLiveOtherPerson, relayLiveProject))
 	heldClient, keptClient := rig.open(t, held, heldToken), rig.open(t, kept, keptToken)
 	rig.register(t, held, heldToken, "epoch-1")
-	sent := rig.publish(t, held.id)
+	sent, _ := rig.publish(t, held.id)
 	if got := envelopeOf(t, heldClient.frame("the message "+sent.EventID+" before the hold")); got.EventID != sent.EventID {
 		t.Fatalf("the socket sent %s, want %s", got.EventID, sent.EventID)
 	}
@@ -1077,7 +1220,7 @@ func TestAnOpenSocketClosesWhenItsPersonsDeadlinePasses(t *testing.T) {
 	until(keptToken, kept, relayLiveOtherPerson, ahead)
 	lapsedClient, keptClient := rig.open(t, lapsed, lapsedToken), rig.open(t, kept, keptToken)
 	rig.register(t, lapsed, lapsedToken, "epoch-1")
-	sent := rig.publish(t, lapsed.id)
+	sent, _ := rig.publish(t, lapsed.id)
 	if got := envelopeOf(t, lapsedClient.frame("the message "+sent.EventID+" before the deadline passed")); got.EventID != sent.EventID {
 		t.Fatalf("the socket sent %s, want %s", got.EventID, sent.EventID)
 	}

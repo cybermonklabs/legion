@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -125,6 +126,9 @@ type relaySocketRigConfig struct {
 	// held, when set, is the gate every connection the replica's server accepts writes through
 	// (heldWrites), which a row holds to hold a socket's writer inside a write.
 	held *heldWrites
+	// ownerClock, when set, is the owner relay's clock (sessionRelays.clock, withOwnerClock); the
+	// real clock by default.
+	ownerClock *clocktest.Fake
 }
 
 // withSocketNATSLatency puts the socket replica's connection behind a proxy that holds each chunk
@@ -203,6 +207,14 @@ func withHeldWrites(held *heldWrites) relaySocketRigOption {
 	return func(c *relaySocketRigConfig) { c.held = held }
 }
 
+// withOwnerClock runs the owner relay's own timers on fake (sessionRelays.clock, set before the
+// relay starts): a frame's sentAt, its receipt deadline, the pause after it and the retry wait. A
+// row that never moves fake has none of them pass in it, however long a loaded machine takes, so
+// the relay pauses and restarts at its floor only where a row moves fake past them.
+func withOwnerClock(fake *clocktest.Fake) relaySocketRigOption {
+	return func(c *relaySocketRigConfig) { c.ownerClock = fake }
+}
+
 func newRelaySocketRig(t *testing.T, options ...relaySocketRigOption) *relaySocketRig {
 	t.Helper()
 	config := relaySocketRigConfig{checkEvery: relaySocketTestCheck}
@@ -214,6 +226,9 @@ func newRelaySocketRig(t *testing.T, options ...relaySocketRigOption) *relaySock
 		t.Fatalf("the owner's edge grant: %v", err)
 	}
 	owner := newRelayRigUnownedAs(t, relayPauseFirst, relayPauseMax, grant)
+	if config.ownerClock != nil {
+		owner.relays.clock = config.ownerClock
+	}
 	owner.relays.setOwned(true)
 
 	url := owner.url
@@ -740,6 +755,35 @@ func (f relayFrameRead) data(t *testing.T) []byte {
 	return data
 }
 
+// envelopeOf is the envelope a msg frame carries.
+func envelopeOf(t *testing.T, frame relayFrameRead) contracts.Envelope {
+	t.Helper()
+	if frame.Op != "msg" {
+		t.Fatalf("the socket sent %s, want a msg", frame.raw)
+	}
+	var item contracts.Envelope
+	if err := json.Unmarshal(frame.data(t), &item); err != nil {
+		t.Fatalf("the frame %s carries no envelope: %v", frame.raw, err)
+	}
+	return item
+}
+
+// requireEvent fails the test, naming what, unless frame is a msg under sid 1 carrying want: a
+// frame carrying the event of a frame the socket sent before (earlier) is that frame sent again
+// ahead of want, and is named so.
+func requireEvent(t *testing.T, frame relayFrameRead, want contracts.Envelope, what string, earlier ...contracts.Envelope) {
+	t.Helper()
+	got := envelopeOf(t, frame)
+	for _, sent := range earlier {
+		if got.EventID == sent.EventID {
+			t.Fatalf("%s: the socket sent the event %s again, a frame it sent before, ahead of the event %s: %s", what, got.EventID, want.EventID, frame.raw)
+		}
+	}
+	if got.EventID != want.EventID || frame.sid(t) != 1 {
+		t.Fatalf("%s: the socket sent %s, want the event %s under sid 1", what, frame.raw, want.EventID)
+	}
+}
+
 // openSocket is the socket the rig's replica holds open for session once its upgrade is attached.
 // It waits for it through testwait, with no bound of its own.
 func (rig *relaySocketRig) openSocket(t *testing.T, session string) *relaySocket {
@@ -782,6 +826,30 @@ func (rig *relaySocketRig) callerRecords() int {
 	rig.sockets.mu.Lock()
 	defer rig.sockets.mu.Unlock()
 	return len(rig.sockets.callers)
+}
+
+// awaitFloor waits, through testwait, for the owner's consumer of session to hold no message for
+// an ack with every message through seq acked, as awaitAcked reads it, and fails the test, naming
+// what, at once on a data frame or a close client holds meanwhile: the row stores nothing while it
+// waits, so a frame the socket sends then is one it sent before, sent again.
+func (rig *relaySocketRig) awaitFloor(t *testing.T, client *relaySocketClient, session string, seq uint64, what string) {
+	t.Helper()
+	testwait.Until(t, fmt.Sprintf("%s: the consumer of %s to hold no pending ack with everything through %d acked", what, session, seq), func() (string, bool) {
+		select {
+		case frame := <-client.frames:
+			t.Fatalf("%s: the socket sent the event %s again before the consumer of %s acknowledged everything through %d: %s", what, envelopeOf(t, frame).EventID, session, seq, frame.raw)
+		default:
+		}
+		client.requireNothingYet(what)
+		info, err := rig.owner.consumers.Info(context.Background(), session)
+		if errors.Is(err, bus.ErrSessionConsumerNotFound) {
+			return "no consumer yet", false
+		}
+		if err != nil {
+			t.Fatalf("%s: read the consumer of %s: %v", what, session, err)
+		}
+		return fmt.Sprintf("%d pending ack, ack floor %d", info.NumAckPending, info.AckFloor.Stream), info.NumAckPending == 0 && info.AckFloor.Stream >= seq
+	})
 }
 
 // socketChecks drives one open socket's checks on its rig's clock, one check a move. A socket's
