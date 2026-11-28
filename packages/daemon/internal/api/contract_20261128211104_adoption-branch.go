@@ -1,0 +1,25 @@
+package api
+
+// 20261128211104 adoption-branch: the worker frame `adopt-working-copy`
+// (`shimwire.AdoptWorkingCopy`), which the daemon sends a role's shim to set the author of a
+// working copy before a phase task's prompt, gains `branch`: the branch of the task whose working
+// copy the shim adopts. It is absent for the issue's own working copy, the shim's own workspace,
+// and otherwise names a branch of a task of the issue's plan, `legion/<KEY>.<part>`
+// (claim.TaskBranch, claim.TaskBranchOfGive); the daemon refuses to send a branch that is the
+// branch of no issue and of no task (`AdoptWorkingCopy.Validate`, claim.BranchTask), since the shim
+// derives a directory from it. Why: each task of an owner's plan is to work in a working copy of
+// its own, beside the issue's, and its worker's commits are authored in that working copy, so the
+// adoption must name it.
+//
+// A frame with no branch is byte for byte the frame of the release before (the key is
+// `omitempty`), so a shim built before this entry reads it as it always has. At this entry the
+// daemon sends no branch at all (supervise.Machine.adopt), since it takes no plan of more than one
+// task. The number moves because the image probe pairs a daemon with a worker image by it, so a
+// daemon at or above this entry boots only on an image whose shim reads the key, before any daemon
+// sends a branch. No route, no request, no key or value of any answer of the HTTP API and no row of
+// any table moves.
+const adoptionBranchContract = 20261128211104
+
+func init() {
+	registerEntry(contractEntry{id: adoptionBranchContract, slug: "adoption-branch"})
+}
