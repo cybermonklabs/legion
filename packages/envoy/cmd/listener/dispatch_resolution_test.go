@@ -207,9 +207,9 @@ func startListenerDelivery(t *testing.T, d *listenerDeps) *cmdtest.LockedBuffer 
 // migratedDispatchDatabase is a Dispatch store on an empty database of this test's own carrying
 // every migration (Dispatch's storetest.Open), with the person whose writes the tests make
 // recorded. It is storetest's rather than internal/testpg's, which starts a container when
-// DISPATCH_TEST_DATABASE_URL is unset: testpg links testcontainers-go, whose package init reads
-// every process on the machine, and this test binary starts itself as the listener
-// (start_credential_wait_test.go's startListenerChild), so every such start would pay that init.
+// DISPATCH_TEST_DATABASE_URL is unset: testpg links testcontainers-go, whose package init walks
+// every process on the machine before any test of this binary runs (internal/testpg/testdb), and
+// every leg that runs this package would pay it.
 // Without the variable the row skips, as every Postgres-backed Dispatch test does, and its skip
 // says what to set; CI's envoy-go-race job sets it for the step that runs this package.
 func migratedDispatchDatabase(t *testing.T) *dispatchstore.Store {

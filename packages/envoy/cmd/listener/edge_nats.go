@@ -21,6 +21,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -40,11 +41,12 @@ import (
 // (edgeStreamPresent), on each try's client, inside the same wait (bus.WithStartCheck). A refusal
 // of the connect, and a permissions or authorization refusal of that read (bus.ErrPublishDenied,
 // an authorization error), are waited out; a stream the server does not hold, a read that timed
-// out, or any other error ends the start at once, naming the stream. A try that failed closed its
-// client, which stops everything it ran. Its grant creates and raises no bucket's stream either,
-// so each bucket is found at its open (bus.EnsureKeyValue), and a bucket the server lacks, or holds
-// at fewer copies than ENVOY_NATS_REPLICAS, ends the open naming the create or raise the server
-// refused; no keeper raises a bucket after.
+// out (edgeStreamRead, on the start's clock), or any other error ends the start at once, naming
+// the stream. A try that failed closed its client, which stops everything it ran. Its grant
+// creates and raises no bucket's stream either, so each bucket is found at its open
+// (bus.EnsureKeyValue), and a bucket the server lacks, or holds at fewer copies than
+// ENVOY_NATS_REPLICAS, ends the open naming the create or raise the server refused; no keeper
+// raises a bucket after.
 func connectListenerBus(cfg config.Service, edge *edgeGrant, start *natsStart) (*bus.Client, error) {
 	options := start.options()
 	if listenerJetStreamWait > 0 {
@@ -53,25 +55,30 @@ func connectListenerBus(cfg config.Service, edge *edgeGrant, start *natsStart) (
 	if edge == nil {
 		return bus.ConnectOwningStream(cfg.NATSURLs, append(listenerStreamOptions(cfg), options...)...)
 	}
-	readStream := bus.WithStartCheck(func(client *bus.Client) error { return edgeStreamPresent(client, edgeStreamRead) })
+	readStream := bus.WithStartCheck(func(client *bus.Client) error { return edgeStreamPresent(client, start.clock, edgeStreamRead) })
 	return bus.Connect(cfg.NATSURLs, append(append(edge.connectOptions(), bus.WithSilentCutDetection(), readStream), options...)...)
 }
 
-// edgeStreamRead bounds an edge listener's read of the stream at its start.
+// edgeStreamRead bounds an edge listener's read of the stream at its start, on the start's clock
+// (natsStart.clock): the process's in main, and in a test of the start the held fake it moves
+// (heldStart), so the read's deadline costs the test no wall time.
 const edgeStreamRead = 10 * time.Second
 
-// edgeStreamPresent reads the stream's info within timeout and answers nil when the server holds
-// it. A stream the server does not hold is refused naming it: an edge listener may not create one
-// (natsgrant.Edge), and a shared listener or Dispatch, whose grants may, creates it. A read that
+// edgeStreamPresent reads the stream's info within timeout on c and answers nil when the server
+// holds it. A stream the server does not hold is refused naming it: an edge listener may not create
+// one (natsgrant.Edge), and a shared listener or Dispatch, whose grants may, creates it. A read that
 // failed otherwise is refused naming the stream and the connection's last error, which is the
 // server's refusal when the grant did not let the listener read the answer: a subscription to its
 // own inboxes refused names the inbox prefix there. Both errors are wrapped, so the start's wait
 // (bus.WithStartCheck) finds a refusal of the credential in either: the read's own refusal
 // (bus.ErrPublishDenied), or an authorization violation the connection met while the read waited,
 // as when the server took the edge's user away, which reaches the read only as the connection's
-// last error beside a closed connection or a timeout.
-func edgeStreamPresent(client *bus.Client, timeout time.Duration) error {
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+// last error beside a closed connection or a timeout. The read's deadline is armed on c, the
+// start's clock, and shown to nats.go as one it can read (clock.WithShownTimeout): on the
+// process's clock it is the deadline itself, and on a test's fake, which keeps its own to itself,
+// one that bounds nothing, so the read ends where the test moves the fake.
+func edgeStreamPresent(client *bus.Client, c clock.Timeouts, timeout time.Duration) error {
+	ctx, cancel := clock.WithShownTimeout(c, context.Background(), timeout)
 	defer cancel()
 	_, err := client.JS().StreamInfo(bus.Stream, nats.Context(ctx))
 	switch {

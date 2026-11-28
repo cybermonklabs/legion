@@ -1150,15 +1150,14 @@ func inactiveThresholdFor(sessions *session.SessionRegistry, reapInterval, sweep
 // across two readings 72 hours apart, and a listener outside a cluster has no pod to show it).
 var processStart = time.Now()
 
-// main runs the listener with its production credential wait, listenerCredentialWait.
-func main() { runListener(listenerCredentialWait) }
+// main runs the listener (runListener).
+func main() { runListener() }
 
 // runListener is the listener, main's whole run, whose start on NATS waits out a refusal of its
-// credential for up to credentialWait (newNATSStart, Phase 5). main passes listenerCredentialWait,
-// and only a test passes another value, running its own binary again as the listener
-// (TestTheListenerStartEndsAtTheCredentialBound). Every end of the run ends the process, as main's
-// did.
-func runListener(credentialWait time.Duration) {
+// credential for up to listenerCredentialWait (newNATSStart, Phase 5). main calls it, and nothing
+// else does (TestTheListenerStartEndsAtTheCredentialBound reads both in the source). Every end of
+// the run ends the process, as main's did.
+func runListener() {
 	// Validate promptReconnectBuild before loading configuration. The duration overrides
 	// are already parsed at package initialization.
 	dialOptions := listenerDialOptions()
@@ -1354,7 +1353,7 @@ func runListener(credentialWait time.Duration) {
 	// /healthz and /livez are always reachable, before NATS setup as well as after it. start is the
 	// listener's start on NATS (Phase 5): /healthz answers 503 naming the last refusal of the
 	// credential while the start waits it out, and /livez answers 204 throughout.
-	start := newNATSStart(credentialWait)
+	start := newNATSStart(listenerCredentialWait)
 	// The main client, role lane and session consumers all take these options through start.
 	start.extra = dialOptions
 	registerProbeRoutes(mux, &deps, start, func() map[string]any { return issuerHealthFields(apiAuthConfig) })
@@ -1404,22 +1403,22 @@ func runListener(credentialWait time.Duration) {
 	// connect and after every reconnect, at the deployment's replica count and byte limit
 	// (listenerStreamOptions), and leaves as it is a stream that a newer build stamped with a
 	// higher generation (bus.ConnectOwningStream). The start waits out a refusal of its credential,
-	// at the connect or at the stream's reconcile, for up to credentialWait (start), as a hub that
-	// has yet to reload a new nkey refuses it: /livez answers 204 meanwhile and /healthz 503 naming
-	// the refusal. An edge listener owns no stream: its start reads it in place of the reconcile and
-	// waits out a refusal of the connect or of that read alike, and ends here at once when the server
-	// has no stream (connectListenerBus).
-	client, err := connectListenerBus(cfg, edge, start)
-	if err != nil {
-		// Named, because this step and the two below it are the whole of the start-up between the
-		// listening line and "webhooks open", and each one can end it with a bare error: a reader
-		// of a log that holds only "context deadline exceeded" cannot tell which step timed out.
-		// The line keeps the words it had before it named the credential, which a reader matches
-		// (the natslive edge test reads "connect to NATS and reconcile the ... stream: "), and
-		// names the credential the hub refused, an nkey user by its public key, which is what an
-		// operator looks for in the hub's authorization (startFailureLine); err names the step.
-		log.Fatal(startFailureLine(err, start, os.LookupEnv))
-	}
+	// at the connect or at the stream's reconcile, for up to listenerCredentialWait (start), as a
+	// hub that has yet to reload a new nkey refuses it: /livez answers 204 meanwhile and /healthz
+	// 503 naming the refusal. An edge listener owns no stream: its start reads it in place of the
+	// reconcile and waits out a refusal of the connect or of that read alike, and ends here at once
+	// when the server has no stream (connectListenerBus).
+	//
+	// A start that fails ends the process (openListenerBus) with a line that names the step,
+	// because this step and the two below it are the whole of the start-up between the listening
+	// line and "webhooks open", and each one can end it with a bare error: a reader of a log that
+	// holds only "context deadline exceeded" cannot tell which step timed out. The line keeps the
+	// words it had before it named the credential, which a reader matches (the natslive edge test
+	// reads "connect to NATS and reconcile the ... stream: "), and names the credential the hub
+	// refused, an nkey user by its public key, which is what an operator looks for in the hub's
+	// authorization (startFailureLine). main hands the step the log package's logger and os.Exit,
+	// so the line is the process's last and the process exits 1 at it.
+	client, _ := openListenerBus(cfg, edge, start, log.Default(), os.LookupEnv, os.Exit)
 	// starting is the context the bucket opens below run under, and it is context.Background() on
 	// purpose: do not replace it with a context a signal ends. The opens wait on the cluster until
 	// it answers them (a bucket's create, a raise's copies, a member applying a create, a stream's

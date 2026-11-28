@@ -841,8 +841,9 @@ func credentialStart(urls []string, ownsStream bool, opts connectOpts, settings 
 			// it is, since only a refusal of the credential reaches here (credentialRefusal): a
 			// dial's prints as its class (connectTrying, natsconn.ConnectionError), and a start
 			// check's (WithStartCheck) is the server's refusal under the check's own words
-			// (cmd/listener's edgeStreamPresent).
-			slog.Warn("envoy nats credential refused at start; trying again",
+			// (cmd/listener's edgeStreamPresent). It goes through the connect's logger
+			// (WithLogger), which without one writes where slog.Default() points (followsDefault).
+			opts.logger.Warn("envoy nats credential refused at start; trying again",
 				slog.String("name", opts.name),
 				slog.Int("servers", len(urls)),
 				slog.String("error", err.Error()),

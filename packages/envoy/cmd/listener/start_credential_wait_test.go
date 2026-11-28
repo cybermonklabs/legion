@@ -2,7 +2,9 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"go/ast"
 	"go/parser"
@@ -15,10 +17,8 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -26,18 +26,17 @@ import (
 	"time"
 
 	natsserver "github.com/nats-io/nats-server/v2/server"
+	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/natsgrant"
 )
 
 // The listener's start on NATS (Phase 5: connectListenerBus, which dials and reconciles the stream)
@@ -59,16 +58,12 @@ const streamInfoSubject = "$JS.API.STREAM.INFO." + bus.Stream
 // which errors.Is matches to nats.ErrAuthorization, itself spelled in lower case).
 const authorizationViolation = "Authorization Violation"
 
-// credentialWaitTolerance is how far each wait of a listener run as a process on the wall clock
-// (startListenerChild), as the server records it, may stand from the wait the start is due to make
-// (c-start-never). A start this process runs on a held clock (heldStart) is held to the waits it
-// asked for, exactly.
-const credentialWaitTolerance = 500 * time.Millisecond
-
-// startDrainBound is how long a start the test stopped waiting for may run on once the test's
-// servers have stopped: its dials are refused then, so it ends after main's ten tries, one second
-// apart, at most a wait of ten seconds after the try it was in.
-const startDrainBound = time.Minute
+// shortCredentialWait is the credential wait of the rows that run a start to its bound
+// (heldStartWaiting) and read each of its waits there: 1 s and 2 s after its first two tries, then
+// the 4 s due after its third, cut to 2 s to end at the bound, where its fourth and last try comes.
+// Main's start of 180 s makes the same waits up to 3 s, and the same cut at its own bound (the 10 s
+// due after 175 s cut to 5 s), in twenty-two tries rather than four.
+const shortCredentialWait = 5 * time.Second
 
 // nkeyAuthorization is a server's authorization that admits fallback, as its no_auth_user, and each
 // user entry of users, and refuses every other nkey. The server holds an nkey user, so it sends a
@@ -108,10 +103,15 @@ func serveStartRoutes(t *testing.T, start *natsStart) string {
 }
 
 // probe answers GET path at base: its status, and its body's fields (nil for a body that is no JSON
-// object, as /livez's empty one is not).
+// object, as /livez's empty one is not). The request waits for its answer under the shared wait's
+// context (testwait.Context).
 func probe(t *testing.T, base, path string) (int, map[string]any) {
 	t.Helper()
-	response, err := (&http.Client{Timeout: 5 * time.Second}).Get(base + path)
+	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, base+path, nil)
+	if err != nil {
+		t.Fatalf("make the request GET %s: %v", path, err)
+	}
+	response, err := http.DefaultClient.Do(request)
 	if err != nil {
 		t.Fatalf("GET %s: %v", path, err)
 	}
@@ -125,75 +125,110 @@ func probe(t *testing.T, base, path string) (int, map[string]any) {
 	return response.StatusCode, fields
 }
 
-// startOutcome is what one run of the listener's start returned, and when: at on the wall clock,
-// took on the start's own (natsStart.clock), from its first try.
+// startOutcome is what one run of the listener's start returned, and when: took, on the start's
+// own clock (natsStart.clock), counted from its first try. A run of main's step (beginStep) adds
+// what the step did as the start failed (exited).
 type startOutcome struct {
 	client *bus.Client
 	err    error
-	at     time.Time
 	took   time.Duration
+	exited *stepExit
 }
 
-// listenerStartRun is a run of the listener's start, connectListenerBus as main's Phase 5 calls it,
-// on a goroutine of its own, so the test drives the servers and reads the probe routes meanwhile.
-// began stands for the start's first try, which follows it at once.
+// listenerStartRun is a run of the listener's start on a goroutine of its held clock's
+// (heldWaits.goStart): connectListenerBus as main's Phase 5 calls it (begin), or that whole step of
+// main's, the line and the exit of a start that failed among it (beginStep), so the test drives the
+// servers and reads the probe routes meanwhile.
 type listenerStartRun struct {
-	began   time.Time
+	begun   bool
 	outcome chan startOutcome
 	settled bool
 }
 
 // newListenerStartRun makes a run of t's. It registers its cleanup first, before the test starts a
-// server, so that cleanup runs after every server has stopped: a run the test stopped waiting for
-// (its watchdog fired, or a check failed first) then ends on refused dials, main's ten tries, and
-// the client it made, if it made one, is closed.
+// server and holds the start's clock (heldStart), so that cleanup runs once the clock's release has
+// let every connect of the start return and every server has stopped: it takes the outcome of a run
+// the test stopped waiting for, as a test that failed mid-run does, and closes the client that run
+// made, if it made one.
 func newListenerStartRun(t *testing.T) *listenerStartRun {
 	t.Helper()
 	run := &listenerStartRun{outcome: make(chan startOutcome, 1)}
 	t.Cleanup(func() {
-		if run.began.IsZero() || run.settled {
+		if !run.begun || run.settled {
 			return
 		}
-		select {
-		case got := <-run.outcome:
-			if got.client != nil {
-				got.client.Close()
-			}
-		case <-time.After(startDrainBound):
-			t.Errorf("the listener's start still ran %s after the test's servers stopped", startDrainBound)
+		if got := testwait.Receive(t, "the listener's start the test stopped following to return", run.outcome); got.client != nil {
+			got.client.Close()
 		}
 	})
 	return run
 }
 
 // begin starts the run: the listener's start over cfg, as an edge listener of edge's grant when
-// edge is not nil, reporting to start, on a goroutine of held's (goStart) when the start's clock is
-// held (heldStart), held nil when it runs on the wall clock.
+// edge is not nil, reporting to start, on a goroutine of held's (goStart), the start's held clock
+// (heldStart).
 func (r *listenerStartRun) begin(cfg config.Service, edge *edgeGrant, start *natsStart, held *heldWaits) {
-	r.began = time.Now()
-	run := func() {
+	r.begun = true
+	held.goStart(func() {
 		client, err := connectListenerBus(cfg, edge, start)
-		r.outcome <- startOutcome{client: client, err: err, at: time.Now(), took: start.clock.Now().Sub(start.began)}
-	}
-	if held == nil {
-		go run()
-		return
-	}
-	held.goStart(run)
+		r.outcome <- startOutcome{client: client, err: err, took: start.clock.Now().Sub(start.began)}
+	})
 }
 
-// await waits for the start's outcome until the test-local watchdog, watchdog after the run began,
-// and fails the test when the watchdog fires first.
-func (r *listenerStartRun) await(t *testing.T, watchdog time.Duration) startOutcome {
-	t.Helper()
-	select {
-	case got := <-r.outcome:
-		r.settle(t, got)
-		return got
-	case <-time.After(time.Until(r.began.Add(watchdog))):
-		t.Fatalf("watchdog: the listener's start had not returned %s after its first try", watchdog)
-		return startOutcome{}
+// beginStep starts the run as main's Phase 5 step (openListenerBus), which takes the exit of a
+// start that failed as its argument: here a stepExit, which records each code it is called with and
+// the step's log as it stood then, and returns, where main's os.Exit ends the process. The step
+// writes its log, main's log package logger, to a logger of the run's own, naming the credential
+// environment names, the held start's (heldStart's seed).
+func (r *listenerStartRun) beginStep(cfg config.Service, edge *edgeGrant, start *natsStart, held *heldWaits, environment func(string) (string, bool)) {
+	r.begun = true
+	held.goStart(func() {
+		exit := &stepExit{}
+		client, err := openListenerBus(cfg, edge, start, log.New(&exit.written, "", 0), environment, exit.exit)
+		r.outcome <- startOutcome{client: client, err: err, took: start.clock.Now().Sub(start.began), exited: exit}
+	})
+}
+
+// stepExit is the exit a test hands main's step (openListenerBus) in place of os.Exit: codes are
+// the codes the step called it with, and atExit what the step had written to its log (written) when
+// it first did. Only the start's goroutine writes them, before it reports its outcome.
+type stepExit struct {
+	written bytes.Buffer
+	codes   []int
+	atExit  string
+}
+
+func (e *stepExit) exit(code int) {
+	if len(e.codes) == 0 {
+		e.atExit = e.written.String()
 	}
+	e.codes = append(e.codes, code)
+}
+
+// requireStepExited fails the test unless main's step ended got, a start that failed, as main's
+// start ends the process: it called its exit once, with 1; the server's record of the start's tries
+// holds tries of them, each closed, so the start left no connection open; and its log held one line
+// when it called the exit, the line the process ends with, which names each of wants. It answers
+// that line.
+func requireStepExited(t *testing.T, got startOutcome, server *testnats.Server, tries int, wants ...string) string {
+	t.Helper()
+	if got.exited == nil {
+		t.Fatalf("the run is the listener's connect, not main's step (beginStep): error %v", got.err)
+	}
+	if !slices.Equal(got.exited.codes, []int{1}) {
+		t.Fatalf("main's step called its exit with %v after the start failed with %v, want once, with 1: main ends the process there", got.exited.codes, got.err)
+	}
+	awaitClosedTries(t, server, tries)
+	line := got.exited.atExit
+	if strings.Count(line, "\n") != 1 || !strings.HasSuffix(line, "\n") {
+		t.Fatalf("main's step had written %q when it called its exit, want one line, the process's last", line)
+	}
+	for _, want := range wants {
+		if !strings.Contains(line, want) {
+			t.Fatalf("the line main's step ends the process with, %q, does not name %q", line, want)
+		}
+	}
+	return line
 }
 
 // settle takes got as the run's outcome. The client it made is closed when the test ends, before
@@ -206,8 +241,8 @@ func (r *listenerStartRun) settle(t *testing.T, got startOutcome) {
 	}
 }
 
-// next answers the next wait the start asks clock for, its start's held clock, or, when the start
-// returns first, its outcome (heldNext).
+// next answers the next wait the start asks clock for between its tries, its start's held clock,
+// or, when the start returns first, its outcome (heldNext).
 func (r *listenerStartRun) next(t *testing.T, clock *heldWaits) (*heldWait, *startOutcome) {
 	t.Helper()
 	w, got, returned := heldNext(t, clock, r.outcome, "the listener's start")
@@ -216,6 +251,30 @@ func (r *listenerStartRun) next(t *testing.T, clock *heldWaits) (*heldWait, *sta
 	}
 	r.settle(t, got)
 	return nil, &got
+}
+
+// nextRead answers the deadline of the edge listener's read of the stream once the start has armed
+// it on clock (heldWaits.read), through the shared wait (testwait), failing the test when the start
+// asks for a wait between its tries or returns first.
+func (r *listenerStartRun) nextRead(t *testing.T, clock *heldWaits) *heldWait {
+	t.Helper()
+	var read *heldWait
+	testwait.Until(t, "the edge listener's read of the stream to arm its deadline on the start's clock", func() (string, bool) {
+		if read = clock.read(); read != nil {
+			return "", true
+		}
+		if w := clock.armed(); w != nil {
+			t.Fatalf("the listener's start asked for a wait of %s at %s on its clock, before its read of the stream armed a deadline there", w.wait, w.at)
+		}
+		select {
+		case got := <-r.outcome:
+			r.settle(t, got)
+			t.Fatalf("the listener's start returned %s after its first try on its clock, before its read of the stream armed a deadline there: error %v", got.took, got.err)
+		default:
+		}
+		return clock.reading(), false
+	})
+	return read
 }
 
 // waitsUntil lets each wait the start asks clock for end, one at a time, until it asks for one
@@ -243,61 +302,27 @@ func (r *listenerStartRun) waitsUntil(t *testing.T, clock *heldWaits, mark time.
 }
 
 // finish lets each further wait the start asks clock for end at once until the start returns, and
-// answers its outcome and those waits. It fails the test when the start's clock would read past
-// watchdog, counted from its first try, before the start has returned: a wait that would end past
-// it, or a return past it, as a wait the test let end before it called finish can carry the start.
-func (r *listenerStartRun) finish(t *testing.T, clock *heldWaits, watchdog time.Duration) (startOutcome, []time.Duration) {
+// answers its outcome and those waits. It fails the test when the start's clock would read past by,
+// counted from its first try, before the start has returned: a wait that would end past it, or a
+// return past it, as a wait the test let end before it called finish can carry the start.
+func (r *listenerStartRun) finish(t *testing.T, clock *heldWaits, by time.Duration) (startOutcome, []time.Duration) {
 	t.Helper()
 	var waits []time.Duration
 	for {
 		w, got := r.next(t, clock)
 		if got != nil {
-			if got.took > watchdog {
-				t.Fatalf("watchdog: the listener's start returned %s after its first try on its clock, past %s, having waited %v since the test let it go on: error %v", got.took, watchdog, waits, got.err)
+			if got.took > by {
+				t.Fatalf("the listener's start returned %s after its first try on its clock, past %s, having waited %v since the test let it go on: error %v", got.took, by, waits, got.err)
 			}
 			return *got, waits
 		}
 		waits = append(waits, w.wait)
-		if w.endsPast(watchdog) {
-			t.Fatalf("watchdog: the listener's start had not returned %s after its first try on its clock, having waited %v since the test let it go on", watchdog, waits)
+		if w.endsPast(by) {
+			t.Fatalf("the listener's start had not returned %s after its first try on its clock, having waited %v since the test let it go on", by, waits)
 		}
 		w.end()
 	}
 }
-
-// untilLogged waits until records holds a record matching holds, and answers it, failing the test,
-// naming what it waited for, when the start returns or asks clock for a wait first, or when
-// heldStepWatchdog passes.
-func (r *listenerStartRun) untilLogged(t *testing.T, records *logtest.Recorder, clock *heldWaits, what string, holds func(slog.Record) bool) slog.Record {
-	t.Helper()
-	tick := time.NewTicker(50 * time.Millisecond)
-	defer tick.Stop()
-	deadline := time.After(heldStepWatchdog)
-	for {
-		for _, record := range records.Records() {
-			if holds(record) {
-				return record
-			}
-		}
-		if w := clock.armed(); w != nil {
-			t.Fatalf("the listener's start asked for a wait of %s at %s on its clock, before a log line showed %s", w.wait, w.at, what)
-		}
-		select {
-		case got := <-r.outcome:
-			r.settle(t, got)
-			t.Fatalf("the listener's start returned %s after its first try, before a log line showed %s: error %v", got.at.Sub(r.began), what, got.err)
-		case <-deadline:
-			t.Fatalf("watchdog: no log line showed %s within %s", what, heldStepWatchdog)
-		case <-tick.C:
-		}
-	}
-}
-
-// heldStepWatchdog bounds each wait of a test on a step of a start whose waits are held
-// (heldStart): a try of the start, which takes milliseconds against a server on this host and
-// waits on nothing on the wall clock but its dial (connectTimeout, 5 s) and its reads. It bites
-// only on a hang.
-const heldStepWatchdog = time.Minute
 
 // heldOrigin is where the clock of every held start begins (heldStart), the reading of the
 // start's first try, from which a held test counts each reading.
@@ -305,15 +330,19 @@ var heldOrigin = time.Date(2026, 11, 27, 0, 0, 0, 0, time.UTC)
 
 // heldWaits is a held start's clock and the goroutines a test runs the start's connects on. The
 // clock is a clocktest.Fake that only the test moves, so a try takes no time on it, and each wait
-// the start asks for is a timer the fake reports armed (Armed), on which the start waits until the
-// test moves the fake to its deadline (heldWait.end). A test so reads the exact wait the production
-// schedule asks for, and does what one of its offsets calls for, a reload of the server, while the
-// start waits across that offset on its clock, with no wait on the wall clock. The goroutines are
-// counted (goStart), and once the test has ended its release moves the fake past each wait they arm
-// until every one has returned: a start the test stopped following, as a test that failed mid-run
-// does, runs to its end and leaves no goroutine waiting on the clock.
+// the start asks for between its tries is a timer the fake reports armed (Armed), on which the
+// start waits until the test moves the fake to its deadline (heldWait.end). An edge listener's
+// read of the stream arms its deadline on the same fake, through reads (heldReads), which records
+// it while it is armed, so the test tells that deadline from a wait between tries (armed, read),
+// though both can be 10 s. A test so reads the exact wait the production schedule asks for, and
+// does what one of its offsets calls for, a reload of the server, while the start waits across that
+// offset on its clock, with no wait on the wall clock. The goroutines are counted (goStart), and
+// once the test has ended its release moves the fake past each deadline they arm until every one
+// has returned: a start the test stopped following, as a test that failed mid-run does, runs to its
+// end and leaves no goroutine waiting on the clock.
 type heldWaits struct {
 	fake    *clocktest.Fake
+	reads   *heldReads
 	running sync.WaitGroup
 }
 
@@ -330,51 +359,95 @@ func (h *heldWaits) goStart(f func()) {
 	}()
 }
 
-// armed is the wait the start has asked for and the test has not ended, the earliest when it
-// asked for more than one, or nil when it waits on none.
-func (h *heldWaits) armed() *heldWait {
+// pending is one reading of the clock, made under the hold heldReads arms and cancels the read's
+// deadline under: the clock's moment, the waits between tries the start has asked for and the test
+// has not ended, and the deadlines of the reads of the stream in flight, each earliest first.
+func (h *heldWaits) pending() (now time.Time, waits, reads []time.Time) {
+	h.reads.mu.Lock()
+	defer h.reads.mu.Unlock()
 	now, armed := h.fake.Now(), h.fake.Armed()
-	if len(armed) == 0 {
-		return nil
+	inFlight := slices.Clone(h.reads.armed)
+	for _, deadline := range armed {
+		if i := slices.IndexFunc(inFlight, deadline.Equal); i >= 0 {
+			inFlight = slices.Delete(inFlight, i, i+1)
+			reads = append(reads, deadline)
+			continue
+		}
+		waits = append(waits, deadline)
 	}
-	return &heldWait{at: now.Sub(heldOrigin), wait: armed[0].Sub(now), fake: h.fake, deadline: armed[0]}
+	return now, waits, reads
 }
 
-// release moves the fake to each wait the test's goroutines on the start arm, earliest first,
-// until every one of them has returned (goStart). A start that waits out refusals then ends at its
-// bound on the fake, and one whose dials fail otherwise after its ten tries, each within
-// milliseconds of the wall clock once nothing holds its waits. heldStart registers it after the
-// test's servers, so it runs before they stop. It fails the test when a goroutine still runs
-// startDrainBound after the test ended.
+// armed is the wait between tries the start has asked for and the test has not ended, the earliest
+// when it asked for more than one, or nil when it waits on none: a read's deadline is no such wait.
+func (h *heldWaits) armed() *heldWait {
+	now, waits, _ := h.pending()
+	if len(waits) == 0 {
+		return nil
+	}
+	return h.held(now, waits[0])
+}
+
+// read is the deadline of the edge listener's read of the stream in flight, the earliest when more
+// than one is, or nil when none is.
+func (h *heldWaits) read() *heldWait {
+	now, _, reads := h.pending()
+	if len(reads) == 0 {
+		return nil
+	}
+	return h.held(now, reads[0])
+}
+
+// held is the deadline armed at now, as a heldWait.
+func (h *heldWaits) held(now, deadline time.Time) *heldWait {
+	return &heldWait{at: now.Sub(heldOrigin), wait: deadline.Sub(now), fake: h.fake, deadline: deadline}
+}
+
+// reading is what a wait on the clock prints of it when it gives up: its reading and the deadlines
+// it holds, counted from heldOrigin.
+func (h *heldWaits) reading() string {
+	now, waits, reads := h.pending()
+	offsets := func(deadlines []time.Time) []time.Duration {
+		counted := make([]time.Duration, 0, len(deadlines))
+		for _, deadline := range deadlines {
+			counted = append(counted, deadline.Sub(heldOrigin))
+		}
+		return counted
+	}
+	return fmt.Sprintf("the start's clock at %s, waits between tries due at %v, reads of the stream in flight due at %v", now.Sub(heldOrigin), offsets(waits), offsets(reads))
+}
+
+// release moves the fake to each deadline the test's goroutines on the start arm, waits and reads'
+// alike, earliest first, until every one of them has returned (goStart), through the shared wait
+// (testwait), which fails the test naming what the clock held when one never does. A start that
+// waits out refusals then ends at its bound on the fake, and one whose dials fail otherwise after
+// its ten tries, each within milliseconds of the wall clock once nothing holds its waits. heldStart
+// registers it after the test's servers, so it runs before they stop.
 func (h *heldWaits) release(t *testing.T) {
 	returned := make(chan struct{})
 	go func() {
 		h.running.Wait()
 		close(returned)
 	}()
-	tick := time.NewTicker(time.Millisecond)
-	defer tick.Stop()
-	bound := time.After(startDrainBound)
-	for {
+	testwait.Until(t, "every connect of the held start to return once the test ended", func() (string, bool) {
+		select {
+		case <-returned:
+			return "", true
+		default:
+		}
 		h.fake.SetWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
 			if len(armed) == 0 {
 				return now, false
 			}
 			return armed[0], true
 		})
-		select {
-		case <-returned:
-			return
-		case <-bound:
-			t.Errorf("a connect of the held start still ran %s after the test ended, with waits %v armed on its clock", startDrainBound, h.fake.Armed())
-			return
-		case <-tick.C:
-		}
-	}
+		return h.reading(), false
+	})
 }
 
-// heldWait is a wait the start asked its held clock for: at, the clock's reading then, counted from
-// heldOrigin, and wait, what the start asked for, which ends at deadline on the fake.
+// heldWait is a deadline the start armed on its held clock, a wait between its tries or a read's:
+// at, the clock's reading then, counted from heldOrigin, and wait, what the start asked for, which
+// ends at deadline on the fake.
 type heldWait struct {
 	at, wait time.Duration
 	fake     *clocktest.Fake
@@ -388,27 +461,25 @@ func (w *heldWait) end() { w.fake.Set(w.deadline) }
 // falls inside it, or before it, as a moment the start waits across.
 func (w *heldWait) endsPast(mark time.Duration) bool { return w.at+w.wait > mark }
 
-// heldNext answers the next wait the start asks clock for, or what returned receives when the
-// start returns first (returnedFirst). It fails the test, naming what it waited on, when neither
-// comes within heldStepWatchdog.
+// heldNext answers the next wait the start asks clock for between its tries, or what returned
+// receives when the start returns first (returnedFirst), through the shared wait (testwait), which
+// fails the test naming what it waited on, and what the clock held, when neither comes. The
+// deadline of a read of the stream in flight is no such wait (heldWaits.armed).
 func heldNext[T any](t *testing.T, clock *heldWaits, returned <-chan T, what string) (w *heldWait, got T, returnedFirst bool) {
 	t.Helper()
-	tick := time.NewTicker(time.Millisecond)
-	defer tick.Stop()
-	deadline := time.After(heldStepWatchdog)
-	for {
+	testwait.Until(t, what+" to ask its clock for a wait between its tries or to return", func() (string, bool) {
 		if w = clock.armed(); w != nil {
-			return w, got, false
+			return "", true
 		}
 		select {
 		case got = <-returned:
-			return nil, got, true
-		case <-deadline:
-			t.Fatalf("watchdog: %s neither asked for a wait nor returned within %s, at %s on its clock", what, heldStepWatchdog, clock.since())
-			return nil, got, false
-		case <-tick.C:
+			returnedFirst = true
+			return "", true
+		default:
+			return clock.reading(), false
 		}
-	}
+	})
+	return w, got, returnedFirst
 }
 
 // heldFinish lets each further wait the start asks clock for end at once until returned receives,
@@ -423,32 +494,74 @@ func heldFinish[T any](t *testing.T, clock *heldWaits, returned <-chan T, what s
 		w, got, done := heldNext(t, clock, returned, what)
 		if done {
 			if at := clock.since(); at > by {
-				t.Fatalf("watchdog: %s returned at %s on its clock, past %s, having waited %v since the test let it go on", what, at, by, waits)
+				t.Fatalf("%s returned at %s on its clock, past %s, having waited %v since the test let it go on", what, at, by, waits)
 			}
 			return got, waits
 		}
 		waits = append(waits, w.wait)
 		if w.endsPast(by) {
-			t.Fatalf("watchdog: %s had not returned by %s on its clock, having waited %v since the test let it go on", what, by, waits)
+			t.Fatalf("%s had not returned by %s on its clock, having waited %v since the test let it go on", what, by, waits)
 		}
 		w.end()
 	}
 }
 
+// heldReads is the held fake as the start counts its bound on it and an edge listener's read of the
+// stream arms its deadline on it (natsStart.clock, edgeStreamPresent): each deadline WithTimeout
+// arms, the read's, is recorded in armed from its arm until its cancel, both under mu, which
+// heldWaits.pending holds while it reads the fake. The start's waits between tries are armed on the
+// fake itself (bus.WithStartClock), and a connect asks for one only once its read has returned and
+// cancelled its deadline, so each deadline the fake holds is told for one or the other, exactly,
+// where their lengths would not tell them apart: a wait after a refusal grows to 10 s
+// (credentialRetryCap in internal/bus), and the read's deadline is 10 s (edgeStreamRead).
+type heldReads struct {
+	*clocktest.Fake
+	mu    sync.Mutex
+	armed []time.Time
+}
+
+// WithTimeout is the fake's deadline context d from its present, recorded until its cancel runs.
+func (c *heldReads) WithTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	deadline := c.Fake.Now().Add(d)
+	read, cancel := c.Fake.WithDeadline(ctx, deadline)
+	c.armed = append(c.armed, deadline)
+	var forget sync.Once
+	return read, func() {
+		cancel()
+		forget.Do(func() {
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			if i := slices.IndexFunc(c.armed, deadline.Equal); i >= 0 {
+				c.armed = slices.Delete(c.armed, i, i+1)
+			}
+		})
+	}
+}
+
 // heldStart is the listener's start as main makes it (newNATSStart, with listenerCredentialWait),
-// on a clocktest.Fake (heldWaits) that the start counts its bound by and each of its connects waits
-// on (bus.WithStartClock), and whose connects also read their nkey seed, seed, from an environment
-// of their own (testnats.SeedOnly, bus.WithEnvironment) and not from the process's, which only a
-// test that runs alone may change. A test of the start so runs beside the others, and none of its
-// waits takes time on the wall clock. It registers the release of the clock's waits (heldWaits)
-// as a cleanup, so it runs before the cleanups the test registered earlier: its servers' stops.
+// on a clocktest.Fake (heldWaits) that the start counts its bound by, its edge read arms its
+// deadline on (heldReads) and each of its connects waits on (bus.WithStartClock), and whose
+// connects also read their nkey seed, seed, from an environment of their own (testnats.SeedOnly,
+// bus.WithEnvironment) and not from the process's, which only a test that runs alone may change. A
+// test of the start so runs beside the others, and none of its waits takes time on the wall clock.
+// It registers the release of the clock's waits (heldWaits) as a cleanup, so it runs before the
+// cleanups the test registered earlier: its servers' stops.
 func heldStart(t *testing.T, seed string) (*natsStart, *heldWaits) {
 	t.Helper()
-	clock := &heldWaits{fake: clocktest.New(heldOrigin)}
+	return heldStartWaiting(t, seed, listenerCredentialWait)
+}
+
+// heldStartWaiting is heldStart with a credential wait of wait in place of main's.
+func heldStartWaiting(t *testing.T, seed string, wait time.Duration) (*natsStart, *heldWaits) {
+	t.Helper()
+	fake := clocktest.New(heldOrigin)
+	clock := &heldWaits{fake: fake, reads: &heldReads{Fake: fake}}
 	t.Cleanup(func() { clock.release(t) })
-	start := newNATSStart(listenerCredentialWait)
-	start.clock = clock.fake
-	start.extra = append(start.extra, bus.WithEnvironment(testnats.SeedOnly(seed)), bus.WithStartClock(clock.fake))
+	start := newNATSStart(wait)
+	start.clock = clock.reads
+	start.extra = append(start.extra, bus.WithEnvironment(testnats.SeedOnly(seed)), bus.WithStartClock(fake))
 	return start, clock
 }
 
@@ -502,22 +615,67 @@ func listenerTries(t *testing.T, server *testnats.Server) []*natsserver.ConnInfo
 	return tries
 }
 
-// triesWaits are the waits between the first n of tries, each from the moment the server closed one
-// try's connection to the moment it took the next one's: the time the start spent waiting, to which
-// a try's own handshake and refusal add nothing.
-func triesWaits(t *testing.T, tries []*natsserver.ConnInfo, n int) []time.Duration {
+// streamResponder stands in for the JetStream of a server that runs none, on the stream's info
+// request (streamInfoSubject), as the server's no_auth_user: it answers each such request with the
+// info of a stream of the listener's subjects (bus.StreamSubjects), but for the requests whose
+// places among those it took, counted from 1, holdBack names, which it holds back unanswered, so the
+// server leaves each unanswered, as a JetStream that never answers it does. An edge listener's
+// connect sends two such requests a try, the bus's read of the deployed subjects and then the
+// start's read of the stream (edgeStreamPresent), so place 2 is the first try's read of the stream.
+type streamResponder struct {
+	mu       sync.Mutex
+	took     int
+	heldBack []int
+}
+
+// startStreamResponder starts a streamResponder on the server at uri, holding back the requests at
+// the places holdBack names, and returns once the server holds its subscription.
+func startStreamResponder(t *testing.T, uri string, holdBack ...int) *streamResponder {
 	t.Helper()
-	if len(tries) < n {
-		t.Fatalf("the server recorded %d tries of the listener's start, want at least %d: %+v", len(tries), n, tries)
+	conn, err := nats.Connect(uri, nats.Name("stream-responder"))
+	if err != nil {
+		t.Fatalf("connect the stand-in for the server's JetStream as its no_auth_user: %v", err)
 	}
-	waits := make([]time.Duration, 0, n-1)
-	for i := 1; i < n; i++ {
-		if tries[i-1].Stop == nil {
-			t.Fatalf("try %d of the listener's start is still open on the server, but a later one came: %+v", i, tries)
+	t.Cleanup(conn.Close)
+	answer, err := json.Marshal(struct {
+		Type string `json:"type"`
+		*nats.StreamInfo
+	}{"io.nats.jetstream.api.v1.stream_info_response", &nats.StreamInfo{Config: nats.StreamConfig{Name: bus.Stream, Subjects: bus.StreamSubjects()}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	responder := &streamResponder{}
+	if _, err := conn.Subscribe(streamInfoSubject, func(request *nats.Msg) {
+		responder.mu.Lock()
+		responder.took++
+		held := slices.Contains(holdBack, responder.took)
+		if held {
+			responder.heldBack = append(responder.heldBack, responder.took)
 		}
-		waits = append(waits, tries[i].Start.Sub(*tries[i-1].Stop))
+		responder.mu.Unlock()
+		if !held {
+			_ = request.Respond(answer)
+		}
+	}); err != nil {
+		t.Fatalf("subscribe the stand-in for the server's JetStream to %s: %v", streamInfoSubject, err)
 	}
-	return waits
+	ctx, cancel := clock.WithShownDeadline(testwait.Context(t))
+	defer cancel()
+	if err := conn.FlushWithContext(ctx); err != nil {
+		t.Fatalf("flush the stand-in's subscription to %s: %v", streamInfoSubject, err)
+	}
+	return responder
+}
+
+// awaitHeldBack waits until the responder has held back n requests, which the server has then
+// delivered to it and leaves unanswered.
+func (r *streamResponder) awaitHeldBack(t *testing.T, n int) {
+	t.Helper()
+	testwait.Until(t, fmt.Sprintf("the stand-in for the server's JetStream to hold back %d requests of the stream's info", n), func() (string, bool) {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		return fmt.Sprintf("took %d requests, held back those at %v", r.took, r.heldBack), len(r.heldBack) >= n
+	})
 }
 
 // TestTheListenerStartWaitsOutACredentialRefusal (c-start-accept): a start whose credential the
@@ -712,11 +870,16 @@ func TestAnEdgeListenerStartWaitsOutACredentialRefusal(t *testing.T) {
 // publish to the stream's info request until it reloads a grant that holds it. The first case
 // reloads that grant 20 s after the start's first try, on the start's clock (heldStart): meanwhile
 // /healthz answers 503 naming the read's refusal, and then the start completes. The second, its
-// control, never grants the read: the listener, run as a process with a credential wait of
-// startChildWait on the wall clock, exits 1 at the bound, its last line naming its nkey's public key
-// and the read's refusal. Without the wait over the read, the start ends at the first refusal,
-// milliseconds after its first try, and the child exits as soon. The third case holds the wait to
-// refusals: a stream the server does not hold ends the start at its first try, before any wait.
+// control, never grants the read: main's step (openListenerBus), on a held start whose credential
+// wait is shortCredentialWait, waits 1, 2 and 2 s between its tries, the last cut to end at the
+// bound, ends the start there, and calls its exit once, with 1, its one line naming the nkey's public
+// key and the read's refusal, every try closed on the server. Without the wait over the read, the
+// start ends at the first refusal, before any wait. The third case holds the wait to refusals: a
+// stream the server does not hold ends the start at its first try, before any wait. The fourth
+// drives the read's own deadline (edgeStreamRead), which the start arms on its clock: a read the
+// server never answers ends there, 10 s after the first try on the start's clock and not before,
+// and the start ends at once on that read's error, which is no refusal, as main's start ends on
+// it: main's step exits 1 at a line naming the read and no credential.
 // TestAnEdgeListenerStartWaitsOutAnAuthorizationRefusalItsReadMeetsAsTheConnectionsLastError has
 // the refusal reach the read as the connection's last error, and waits it out too.
 func TestAnEdgeListenerStartWaitsOutARefusedReadOfTheStream(t *testing.T) {
@@ -762,25 +925,21 @@ func TestAnEdgeListenerStartWaitsOutARefusedReadOfTheStream(t *testing.T) {
 
 	t.Run("control: a read the grant refuses for good ends the listener at the bound", func(t *testing.T) {
 		t.Parallel()
+		run := newListenerStartRun(t)
 		rig := startEdgeStartServer(t, refusingRead)
-		broker := ciphertokentest.NewStubBroker(t)
-		account := filepath.Join(t.TempDir(), "account-token")
-		if err := os.WriteFile(account, []byte("edge-listener-account-token"), 0o600); err != nil {
-			t.Fatal(err)
+		cfg, edge := edgeStartRun(t, rig.uri)
+		start, clock := heldStartWaiting(t, rig.seed, shortCredentialWait)
+		run.beginStep(cfg, edge, start, clock, testnats.SeedOnly(rig.seed))
+		got, waits := run.finish(t, clock, shortCredentialWait)
+		if got.err == nil {
+			t.Fatalf("the edge listener's start completed %s after its first try on its clock, though the grant refuses its read for good", got.took)
 		}
-		listener := startListenerChild(t, rig.uri, rig.seed, edgeStartMachine, func(port int) []string {
-			return []string{
-				config.EdgeProjectsEnvVar + "=" + edgeProject,
-				EnvBrokerURL + "=" + broker.Server.URL,
-				EnvBrokerAccountTokenFile + "=" + account,
-				EnvPublicURL + "=http://127.0.0.1:" + strconv.Itoa(port),
-			}
-		})
-		// The bound, plus the try at the bound: its dial (connectTimeout, 5 s), the connect's read of
-		// the deployed subjects, which the grant refuses too (at most firstStreamSubjectsRead, 2 s),
-		// and a second of scheduling margin; the refused read of the stream ends at the server's
-		// refusal.
-		awaitChildExitAtBound(t, listener, rig, watchdog, startChildWait+5*time.Second+2*time.Second+time.Second, readRefusal)
+		// Its tries came at 0, 1 and 3 s on its clock, and the wait of 4 s due after the third was
+		// cut to end at the bound, where the fourth and last came.
+		if want := []time.Duration{time.Second, 2 * time.Second, 2 * time.Second}; !slices.Equal(waits, want) || got.took != shortCredentialWait {
+			t.Fatalf("the edge listener's start waited %v between its tries and ended %s after its first try on its clock, want waits %v and an end at its bound, %s: error %v", waits, got.took, want, shortCredentialWait, got.err)
+		}
+		requireStepExited(t, got, rig.server, 4, rig.public, readRefusal)
 	})
 
 	// Only a refusal of the read is waited out: a stream the server does not hold ends the start at
@@ -799,16 +958,56 @@ func TestAnEdgeListenerStartWaitsOutARefusedReadOfTheStream(t *testing.T) {
 		if w != nil {
 			t.Fatalf("the edge listener's start on a server with no stream asked for a wait of %s at %s on its clock, want it to end at its first try", w.wait, w.at)
 		}
-		took := got.at.Sub(run.began)
+		// A start that tried a second time would have asked its held clock for a wait first, and one
+		// that waited its read out would still be waiting on that clock's read deadline.
 		const want = "the server holds no " + bus.Stream + " stream"
 		if got.err == nil || !strings.Contains(got.err.Error(), want) {
-			t.Fatalf("the edge listener's start on a server with no stream returned %v after %s, want an error naming %q", got.err, took, want)
+			t.Fatalf("the edge listener's start on a server with no stream returned %v %s after its first try on its clock, want an error naming %q", got.err, got.took, want)
 		}
-		// The connect's read of the deployed subjects can wait out its two seconds
-		// (firstStreamSubjectsRead) before the read of the stream; one more second tells that from a
-		// start that tried a second time.
-		if took > 3*time.Second {
-			t.Fatalf("the edge listener's start on a server with no stream ended %s after its first try, want at its first try: %v", took, got.err)
+	})
+
+	// The read's deadline is armed on the start's clock: the server runs no JetStream, and the
+	// test's responder answers the connect's read of the deployed subjects at once and holds back
+	// the start's read of the stream, which the server so leaves unanswered. A nanosecond short of
+	// edgeStreamRead the read still waits; at it, the read ends with its context's deadline, no
+	// refusal, and the start ends at once rather than waiting it out, as main's start ends on such
+	// an error, the one try closed.
+	t.Run("a read the server never answers ends the start at its deadline", func(t *testing.T) {
+		t.Parallel()
+		run := newListenerStartRun(t)
+		seed, public := testnats.User(t)
+		_, fallback := testnats.User(t)
+		server, uri := testnats.StartConfig(t, nkeyAuthorization(fallback, nkeyUser(public)), nil, true)
+		responder := startStreamResponder(t, uri, 2)
+		cfg, edge := edgeStartRun(t, uri)
+		start, clock := heldStart(t, seed)
+		run.beginStep(cfg, edge, start, clock, testnats.SeedOnly(seed))
+
+		read := run.nextRead(t, clock)
+		if read.at != 0 || read.wait != edgeStreamRead {
+			t.Fatalf("the edge listener's read of the stream armed a deadline %s ahead at %s on the start's clock, want %s ahead at its first try", read.wait, read.at, edgeStreamRead)
+		}
+		responder.awaitHeldBack(t, 1)
+		clock.fake.Set(read.deadline.Add(-time.Nanosecond))
+		if still := clock.read(); still == nil || !still.deadline.Equal(read.deadline) {
+			t.Fatalf("the edge listener's read of the stream no longer waited a nanosecond short of its deadline, %s after its first try on the start's clock: %s", edgeStreamRead, clock.reading())
+		}
+		read.end()
+
+		got, waits := run.finish(t, clock, edgeStreamRead)
+		if len(waits) != 0 {
+			t.Fatalf("the edge listener's start waited %v between its tries after its read of the stream ran out, want it to end at once: error %v", waits, got.err)
+		}
+		const readFailed = "edge mode: read the " + bus.Stream + " stream: "
+		if got.took != edgeStreamRead || !errors.Is(got.err, context.DeadlineExceeded) || !strings.Contains(fmt.Sprint(got.err), readFailed) {
+			t.Fatalf("the edge listener's start ended %s after its first try on its clock with %v, want at the read's deadline, %s, with the read's own end naming %q", got.took, got.err, edgeStreamRead, readFailed)
+		}
+		if refusal := start.refusal.Load(); refusal != nil {
+			t.Fatalf("the start reported the end of its read of the stream as a refusal of its credential: %s", *refusal)
+		}
+		line := requireStepExited(t, got, server, 1, "connect to NATS and reconcile the "+bus.Stream+" stream: "+readFailed)
+		if strings.Contains(line, public) || strings.Contains(line, "credential") {
+			t.Fatalf("the line main's step ends the process with, %q, names the credential, though nothing refused it", line)
 		}
 	})
 }
@@ -816,39 +1015,51 @@ func TestAnEdgeListenerStartWaitsOutARefusedReadOfTheStream(t *testing.T) {
 // TestAnEdgeListenerStartWaitsOutAnAuthorizationRefusalItsReadMeetsAsTheConnectionsLastError: a
 // refusal can reach an edge listener's read of the stream (edgeStreamPresent) as the connection's
 // last error rather than as the read's own: the server takes the edge's user away while the read
-// waits for an answer it will never get (the user may not subscribe to the edge's inboxes, so the
-// server drops the reply), so the read ends on a connection the server refused, whose last error
-// is the authorization violation. edgeStreamPresent wraps that error, so the start waits it out as
-// it waits out a refusal of the connect: it logs the refusal at WARN and asks its clock for a wait
-// (heldStart), and /healthz names that error meanwhile. It completes once the server admits the
-// user again. With the last error formatted rather than wrapped, the start ended at that read.
+// waits for an answer it will never get, so the read ends on a connection the server refused, whose
+// last error is the authorization violation. edgeStreamPresent wraps that error, so the start waits
+// it out as it waits out a refusal of the connect: it logs the refusal at WARN and asks its clock
+// for a wait (heldStart), and /healthz names that error meanwhile. It completes once the server
+// admits the user again. With the last error formatted rather than wrapped, the start ended at that
+// read.
+//
+// The silence is the test's: the server runs no JetStream, and the test's responder
+// (startStreamResponder) answers the stream's info requests in its place, the connect's read of the
+// deployed subjects at once, and holds back the first try's read of the stream. So the row proves
+// what it proved when the user might not subscribe to its inboxes and the server dropped every
+// reply: the read waits on the server's silence, its deadline armed on the start's clock and not
+// reached, the server takes the user away, the refusal reaches edgeStreamPresent as the
+// connection's last error, and the start waits it out. The connect's read of the deployed
+// subjects, which that denial left to wait out its 2 s on the wall clock (firstStreamSubjectsRead),
+// is answered. The start's connects log through the logger the test hands them (bus.WithLogger),
+// so the row reads their WARN without swapping the process's default logger, and redial at once
+// (bus.WithPromptReconnect), so the second refusal, which closes the connection and so ends the
+// read, comes without nats.go's second of waiting before its redial.
 func TestAnEdgeListenerStartWaitsOutAnAuthorizationRefusalItsReadMeetsAsTheConnectionsLastError(t *testing.T) {
-	// Not parallel: it swaps the default logger (logtest.SetDefault), where the bus writes the
-	// start's WARN of each refusal.
+	t.Parallel()
 	const watchdog = 60 * time.Second
 	var records logtest.Recorder
-	logtest.SetDefault(t, &records)
 	run := newListenerStartRun(t)
-	inboxes := natsgrant.EdgeInboxPrefix(edgeStartMachine) + ".>"
-	rig := startEdgeStartServer(t, func(public, fallback string) string {
-		return nkeyAuthorization(fallback, fmt.Sprintf("{nkey: %q, permissions: {subscribe: {deny: [%q]}}}", public, inboxes))
-	})
-	cfg, edge := edgeStartRun(t, rig.uri)
-	start, clock := heldStart(t, rig.seed)
+	seed, public := testnats.User(t)
+	_, fallback := testnats.User(t)
+	server, uri := testnats.StartConfig(t, nkeyAuthorization(fallback, nkeyUser(public)), nil, true)
+	responder := startStreamResponder(t, uri, 2)
+	cfg, edge := edgeStartRun(t, uri)
+	start, clock := heldStart(t, seed)
+	start.extra = append(start.extra, bus.WithLogger(slog.New(&records)), bus.WithPromptReconnect())
 	base := serveStartRoutes(t, start)
 
 	run.begin(cfg, edge, start, clock)
-	// The connect's read of the deployed subjects has waited out the answer the server dropped, so
-	// the start's read of the stream is next, and meets the same silence.
-	run.untilLogged(t, &records, clock, "the connect's read of the deployed subjects to end", func(record slog.Record) bool {
-		return record.Message == "envoy nats could not read the stream's subjects" && recordAttr(record, "name") == listenerTryName
-	})
-	if err := rig.server.Reload(t, nkeyAuthorization(rig.fallback)); err != nil {
+	// The connect's read of the deployed subjects is answered, so the start's read of the stream is
+	// next: it has armed its deadline on the start's clock, and waits on the request the responder
+	// holds back.
+	run.nextRead(t, clock)
+	responder.awaitHeldBack(t, 1)
+	if err := server.Reload(t, nkeyAuthorization(fallback)); err != nil {
 		t.Fatalf("reload the server without the edge listener's user: %v", err)
 	}
 	w, got := run.next(t, clock)
 	if got != nil {
-		t.Fatalf("the edge listener's start returned %v %s after its first try, want it to wait out the read's refusal", got.err, got.at.Sub(run.began))
+		t.Fatalf("the edge listener's start returned %v %s after its first try on its clock, want it to wait out the read's refusal", got.err, got.took)
 	}
 	// The start logs each refusal, with the wait that follows it, before it waits: the line is
 	// there once the start has asked for the wait.
@@ -867,7 +1078,7 @@ func TestAnEdgeListenerStartWaitsOutAnAuthorizationRefusalItsReadMeetsAsTheConne
 	if status, fields := probe(t, base, "/healthz"); status != http.StatusServiceUnavailable || !strings.Contains(strings.ToLower(fmt.Sprint(fields["error"])), lastError) {
 		t.Fatalf("/healthz answered %d %v while the start waited out a refusal, want 503 naming %q", status, fields, lastError)
 	}
-	if err := rig.server.Reload(t, nkeyAuthorization(rig.fallback, nkeyUser(rig.public))); err != nil {
+	if err := server.Reload(t, nkeyAuthorization(fallback, nkeyUser(public))); err != nil {
 		t.Fatalf("reload the server with the edge listener's user: %v", err)
 	}
 	w.end()
@@ -888,6 +1099,9 @@ func TestAnEdgeListenerStartWaitsOutAnAuthorizationRefusalItsReadMeetsAsTheConne
 type rotatingForwarder struct {
 	listener net.Listener
 	members  []string
+	// dialing is the test's shared wait's context (testwait.Context), which each dial of a member
+	// runs under.
+	dialing context.Context
 
 	mu     sync.Mutex
 	next   int
@@ -903,7 +1117,7 @@ func startRotatingForwarder(t *testing.T, memberURLs []string) *rotatingForwarde
 	if err != nil {
 		t.Fatalf("listen for the forwarder: %v", err)
 	}
-	forwarder := &rotatingForwarder{listener: listener, conns: map[net.Conn]struct{}{}}
+	forwarder := &rotatingForwarder{listener: listener, conns: map[net.Conn]struct{}{}, dialing: testwait.Context(t)}
 	for _, member := range memberURLs {
 		parsed, err := url.Parse(member)
 		if err != nil {
@@ -935,9 +1149,11 @@ func (f *rotatingForwarder) serve() {
 }
 
 // join dials member for client and relays the two into each other until either ends, or closes
-// client at once when the dial fails, as a connection to a server that is down ends.
+// client at once when the dial fails, as a connection to a server that is down ends. A member on
+// this host either takes the dial or refuses it at once; the dial waits on nothing else, under the
+// shared wait's context.
 func (f *rotatingForwarder) join(client net.Conn, member string) {
-	upstream, err := net.DialTimeout("tcp", member, 5*time.Second)
+	upstream, err := (&net.Dialer{}).DialContext(f.dialing, "tcp", member)
 	if err != nil {
 		_ = client.Close()
 		return
@@ -1095,165 +1311,60 @@ func TestTheListenerStartConnectsOnceTheServersHaveReloaded(t *testing.T) {
 	}
 }
 
-// startChildSeedFile names, in the environment of this test binary run again as the listener
-// (startListenerChild), the file that holds its nkey seed. testnats's init unsets
-// NATS_NKEY_SEED_FILE in every binary that imports it, so the child names it again from here before
-// it runs the listener.
-const startChildSeedFile = "ENVOY_TEST_LISTENER_START_SEED_FILE"
-
-// startChildWait is that child's credential wait, the bound its exit is timed against.
-const startChildWait = 5 * time.Second
-
-// runStartChild is this test binary run as the listener: the listener's main with a credential
-// wait of startChildWait, as NATS_NKEY_SEED_FILE seedFile's user. runListener ends the process. The
-// log package's lines carry microseconds here (childLineStamp), so the parent reads the instant of
-// the child's last line, which it writes as it exits, from the line itself.
-func runStartChild(seedFile string) {
-	if err := os.Setenv("NATS_NKEY_SEED_FILE", seedFile); err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(2)
-	}
-	log.SetFlags(log.LstdFlags | log.Lmicroseconds)
-	runListener(startChildWait)
-	os.Exit(2)
-}
-
-// childLineStamp is the layout of the date and time a startListenerChild's log package lines begin
-// with (runStartChild), in the machine's own zone.
-const childLineStamp = "2006/01/02 15:04:05.000000"
-
-// startListenerChild runs this test binary again as the listener of machineID (runStartChild),
-// against the NATS at uri as the nkey user whose seed is seed, on a loopback port the test holds
-// (startListenerProcess says why), with env(port) added to its environment. The child runs
-// TestTheListenerStartEndsAtTheCredentialBound, whose first statement turns it into the listener.
-func startListenerChild(t *testing.T, uri, seed, machineID string, env func(port int) []string) *cmdtest.Process {
-	t.Helper()
-	seedFile := filepath.Join(t.TempDir(), "seed")
-	if err := os.WriteFile(seedFile, []byte(seed), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	held := cmdtest.HoldPort(t)
-	cmd := exec.Command(os.Args[0], "-test.run=^TestTheListenerStartEndsAtTheCredentialBound$", "-test.timeout=2m")
-	cmd.Env = append([]string{
-		"PORT=" + strconv.Itoa(held.Port),
-		"ENVOY_LISTEN_HOST=127.0.0.1",
-		"ENVOY_MACHINE_ID=" + machineID,
-		"NATS_URLS=" + uri,
-		startChildSeedFile + "=" + seedFile,
-	}, env(held.Port)...)
-	held.Pass(cmd, "ENVOY_LISTEN_FD")
-	return cmdtest.Start(t, "the listener", cmd)
-}
-
-// awaitChildExitAtBound waits, until watchdog, for listener, a startListenerChild whose server
-// never admits its start, to exit, and fails the test unless it exited 1, its last line naming its
-// nkey's public key and refusal, at an instant between the bound and most after the server took its
-// first try. It answers the server's record of the child's tries.
-//
-// The instant is the child's own: the time its last line, the start's last line written just before
-// it exits, carries (childLineStamp), not the moment this test saw it exit, which waits on this
-// test's own scheduling and on the reaping of the process. The child counts its bound from the
-// moment it began its first try, and the server records that try when it took the connection, up to
-// a dial's latency later, so the lower bound is startChildWait less credentialWaitTolerance.
-func awaitChildExitAtBound(t *testing.T, listener *cmdtest.Process, rig edgeStartServer, watchdog, most time.Duration, refusal string) []*natsserver.ConnInfo {
-	t.Helper()
-	select {
-	case <-listener.Exited:
-	case <-time.After(watchdog):
-		t.Fatalf("watchdog: the listener still ran %s after it started, against a server that never admits its start:\n%s", watchdog, listener.Output.String())
-	}
-	seen := time.Now()
-	output := listener.Output.String()
-	if code := listener.Cmd.ProcessState.ExitCode(); code != 1 {
-		t.Fatalf("the listener exited %d, want 1:\n%s", code, output)
-	}
-	tries := listenerTries(t, rig.server)
-	if len(tries) == 0 {
-		t.Fatalf("the server recorded no try of the listener's start:\n%s", output)
-	}
-	lines := strings.Split(strings.TrimRight(output, "\n"), "\n")
-	last := lines[len(lines)-1]
-	if len(last) < len(childLineStamp) {
-		t.Fatalf("the listener's last line %q carries no time:\n%s", last, output)
-	}
-	exited, err := time.ParseInLocation(childLineStamp, last[:len(childLineStamp)], time.Local)
-	if err != nil {
-		t.Fatalf("read the time of the listener's last line %q: %v\n%s", last, err, output)
-	}
-	took, least := exited.Sub(tries[0].Start), startChildWait-credentialWaitTolerance
-	t.Logf("the listener wrote its last line %s after its first try, having tried %d times; the test saw it exit %s after that line", took, len(tries), seen.Sub(exited))
-	if took < least || took > most {
-		t.Fatalf("the listener wrote its last line %s after its first try, want between %s and %s:\n%s", took, least, most, output)
-	}
-	for _, want := range []string{rig.public, refusal} {
-		if !strings.Contains(last, want) {
-			t.Fatalf("the listener's last line %q does not name %q:\n%s", last, want, output)
-		}
-	}
-	return tries
-}
-
 // TestTheListenerStartEndsAtTheCredentialBound (c-start-never): the start's wait has a bound. A
-// listener whose credential the server never admits exits 1 once the bound has passed, its last
-// line naming its credential's public key and the last refusal; a start whose server is not there
-// at all ends after main's ten tries, not at the bound; and the production start's bound is 180 s,
-// which main passes to the start (runListener, newNATSStart), whose options connectListenerBus
-// hands to the owning connect and, on an edge listener, to bus.Connect, and startRoleLane and
-// startSessionDelivery hand to the role lane's and the session consumers' connects:
-// bus.WithCredentialWait has one call outside tests, natsStart.options in cmd/listener, and
-// bus.WithStartClock none, so every start outside a test waits on the process's clock.
+// start whose credential the server never admits ends once the bound has passed, and main's step
+// (openListenerBus) then ends the process 1 at its last line, which names the credential's public
+// key and the last refusal; a start whose server is not there at all ends after main's ten tries,
+// not at the bound; and the production start's bound is 180 s, which runListener, main's run,
+// passes to the start (newNATSStart), whose options connectListenerBus hands to the owning connect
+// and, on an edge listener, to bus.Connect, and startRoleLane and startSessionDelivery hand to the
+// role lane's and the session consumers' connects: bus.WithCredentialWait has one call outside
+// tests, natsStart.options in cmd/listener, and bus.WithStartClock none, so every start outside a
+// test waits on the process's clock. runListener hands its step the log package's logger and
+// os.Exit, so the line the first row reads where its own exit is called is the process's last, and
+// the process exits 1 at it. The first two rows run on a held clock (heldStart), each wait the one
+// the start asked for.
 func TestTheListenerStartEndsAtTheCredentialBound(t *testing.T) {
-	// Not parallel: it holds the child's waits between tries to credentialWaitTolerance (500 ms)
-	// of 1 and 2 s, and a start of ten failed dials to mainsEndMargin (500 ms) past main's connect
-	// beside it (requireMainsEnd). Its rows run beside each other alone: the child and the two
-	// connects spend their time waiting on timers, and the third row reads source files.
-	if seedFile, child := os.LookupEnv(startChildSeedFile); child {
-		runStartChild(seedFile)
-	}
-	const watchdog = 60 * time.Second
+	t.Parallel()
 
 	t.Run("a credential the server never admits ends the listener at the bound", func(t *testing.T) {
 		t.Parallel()
-		var rig edgeStartServer
-		rig.seed, rig.public = testnats.User(t)
+		run := newListenerStartRun(t)
+		seed, public := testnats.User(t)
 		_, fallback := testnats.User(t)
-		rig.server, rig.uri = testnats.StartConfig(t, nkeyAuthorization(fallback), []string{"-js"}, true)
-		listener := startListenerChild(t, rig.uri, rig.seed, "start-bound", func(int) []string {
-			return []string{"ENVOY_API_TOKEN=" + listenerTestToken}
-		})
-		// The bound, plus one try's connectTimeout of 5 s that may run past it, and a second of
-		// scheduling margin.
-		tries := awaitChildExitAtBound(t, listener, rig, watchdog, startChildWait+5*time.Second+time.Second, authorizationViolation)
-		// Its tries came at 0, 1 and 3 s, and the wait of 4 s due after the third was cut to end at
-		// the bound, where the fourth and last came: four tries, and not the ten of a start that
-		// waits out nothing, which end about as late.
-		wantWaits := []time.Duration{time.Second, 2 * time.Second, 2 * time.Second}
-		waits := triesWaits(t, tries, len(tries))
-		if len(tries) != len(wantWaits)+1 {
-			t.Fatalf("the server recorded %d tries of the listener's start, with waits %v between them, want %d with waits %v", len(tries), waits, len(wantWaits)+1, wantWaits)
+		server, uri := testnats.StartConfig(t, nkeyAuthorization(fallback), []string{"-js"}, true)
+		start, clock := heldStartWaiting(t, seed, shortCredentialWait)
+		run.beginStep(config.Service{MachineID: "start-bound", NATSURLs: []string{uri}, NATSReplicas: 1}, nil, start, clock, testnats.SeedOnly(seed))
+		got, waits := run.finish(t, clock, shortCredentialWait)
+		if got.err == nil {
+			t.Fatalf("the listener's start connected %s after its first try on its clock, though the server never admits its credential", got.took)
 		}
-		for i, want := range wantWaits {
-			if gap := waits[i] - want; gap > credentialWaitTolerance || gap < -credentialWaitTolerance {
-				t.Fatalf("the server recorded waits %v between the start's tries, want %v, each within %s", waits, wantWaits, credentialWaitTolerance)
-			}
+		// Its tries came at 0, 1 and 3 s on its clock, and the wait of 4 s due after the third was
+		// cut to end at the bound, where the fourth and last came: four tries, and not the ten of a
+		// start that waits out nothing.
+		if want := []time.Duration{time.Second, 2 * time.Second, 2 * time.Second}; !slices.Equal(waits, want) || got.took != shortCredentialWait {
+			t.Fatalf("the listener's start waited %v between its tries and ended %s after its first try on its clock, want waits %v and an end at its bound, %s: error %v", waits, got.took, want, shortCredentialWait, got.err)
 		}
+		requireStepExited(t, got, server, 4, public, authorizationViolation)
 	})
 
 	t.Run("a port where nothing listens ends the start after main's ten tries", func(t *testing.T) {
 		t.Parallel()
 		run := newListenerStartRun(t)
-		start := newNATSStart(listenerCredentialWait)
+		seed, _ := testnats.User(t)
+		start, clock := heldStart(t, seed)
 		cfg := config.Service{MachineID: "start-refused-port", NATSURLs: []string{"nats://" + testport.Refused(t)}, NATSReplicas: 1}
-		mains := mainsConnect(cfg.NATSURLs)
-		run.begin(cfg, nil, start, nil)
-		got := run.await(t, watchdog)
-		took := got.at.Sub(run.began)
+		run.begin(cfg, nil, start, clock)
+		got, waits := run.finish(t, clock, mainsTenTries)
 		if got.err == nil {
-			t.Fatalf("the listener's start connected to a port where nothing listens, %s after its first try", took)
+			t.Fatalf("the listener's start connected to a port where nothing listens, %s after its first try on its clock", got.took)
 		}
-		// Ten tries, each followed by main's wait of a second, the tenth too, ending where main's
-		// connect beside it ends (connectTrying): no sooner, and no later than mainsEndMargin past it.
-		requireMainsEnd(t, "the listener's start", took, mains)
+		// Ten tries, each followed by main's wait of a second, the tenth too (connectTrying): no
+		// fewer, so the start ends no sooner than main's connect, and none after the tenth, so no
+		// wait hides past main's end.
+		if want := slices.Repeat([]time.Duration{time.Second}, 10); !slices.Equal(waits, want) || got.took != mainsTenTries {
+			t.Fatalf("the listener's start waited %v and ended %s after its first try on its clock, want main's ten waits %v, ending at %s: error %v", waits, got.took, want, mainsTenTries, got.err)
+		}
 		if refusal := start.refusal.Load(); refusal != nil {
 			t.Fatalf("the start reported a refused dial as a refusal of its credential: %s", *refusal)
 		}
@@ -1265,15 +1376,22 @@ func TestTheListenerStartEndsAtTheCredentialBound(t *testing.T) {
 			t.Fatalf("listenerCredentialWait is %s, want 180s", listenerCredentialWait)
 		}
 		sources := listenerSources(t)
-		// main passes the constant to runListener, and nothing else calls runListener.
+		// main calls runListener, and nothing else does.
 		runs := callsTo(sources, "runListener")
-		if len(runs) != 1 || runs[0].in.Name.Name != "main" || !identArgument(runs[0].call, 0, "listenerCredentialWait") {
-			t.Fatalf("calls of runListener outside tests: %s; want main's one, passing listenerCredentialWait", describeCalls(runs))
+		if len(runs) != 1 || runs[0].in.Name.Name != "main" {
+			t.Fatalf("calls of runListener outside tests: %s; want main's one", describeCalls(runs))
 		}
-		// runListener hands that parameter to the start, and no other start is made.
+		// runListener makes the one start, with the constant.
 		starts := callsTo(sources, "newNATSStart")
-		if len(starts) != 1 || starts[0].in.Name.Name != "runListener" || !identArgument(starts[0].call, 0, firstParameter(starts[0].in)) {
-			t.Fatalf("calls of newNATSStart outside tests: %s; want runListener's one, passing its credential wait parameter", describeCalls(starts))
+		if len(starts) != 1 || starts[0].in.Name.Name != "runListener" || !identArgument(starts[0].call, 0, "listenerCredentialWait") {
+			t.Fatalf("calls of newNATSStart outside tests: %s; want runListener's one, passing listenerCredentialWait", describeCalls(starts))
+		}
+		// runListener's one Phase 5 step hands a start that fails to the log package's logger and
+		// os.Exit (openListenerBus): the line the first row reads is the process's last, and the
+		// process exits 1 at it.
+		steps := callsTo(sources, "openListenerBus")
+		if len(steps) != 1 || steps[0].in.Name.Name != "runListener" || !packageCallArgument(steps[0].call, 3, "log", "Default") || !packageArgument(steps[0].call, 5, "os", "Exit") {
+			t.Fatalf("calls of openListenerBus outside tests: %s; want runListener's one, passing log.Default() and os.Exit", describeCalls(steps))
 		}
 		// The one wait any program of the module passes to a connect is the listener's own, and no
 		// program gives a start a clock of its own (bus.WithStartClock, which only tests pass), so
@@ -1364,12 +1482,28 @@ func identArgument(call *ast.CallExpr, i int, name string) bool {
 	return ok && ident.Name == name
 }
 
-// firstParameter is the name of fn's first parameter, "" when it has none.
-func firstParameter(fn *ast.FuncDecl) string {
-	if fn.Type.Params == nil || len(fn.Type.Params.List) == 0 || len(fn.Type.Params.List[0].Names) == 0 {
-		return ""
+// packageArgument reports whether argument i of call is pkg.name, a package's function as a value.
+func packageArgument(call *ast.CallExpr, i int, pkg, name string) bool {
+	return len(call.Args) > i && packageSelector(call.Args[i], pkg, name)
+}
+
+// packageCallArgument reports whether argument i of call is a call of pkg.name with no arguments.
+func packageCallArgument(call *ast.CallExpr, i int, pkg, name string) bool {
+	if len(call.Args) <= i {
+		return false
 	}
-	return fn.Type.Params.List[0].Names[0].Name
+	inner, ok := call.Args[i].(*ast.CallExpr)
+	return ok && len(inner.Args) == 0 && packageSelector(inner.Fun, pkg, name)
+}
+
+// packageSelector reports whether expr is pkg.name.
+func packageSelector(expr ast.Expr, pkg, name string) bool {
+	selector, ok := expr.(*ast.SelectorExpr)
+	if !ok {
+		return false
+	}
+	ident, ok := selector.X.(*ast.Ident)
+	return ok && ident.Name == pkg && selector.Sel.Name == name
 }
 
 // describeCalls names each call by its file and the function it is in, for a failure.

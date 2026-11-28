@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -19,108 +20,52 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// laterStepWatchdog bounds each wait of the test below on a connect of the start, and, on the
-// start's clock (heldFinish), each connect of the held tests after the server admits it.
+// laterStepWatchdog bounds, on the start's clock (heldFinish), each connect of the held tests
+// below after the server admits it.
 const laterStepWatchdog = time.Minute
 
-// mainsTenTries is when main's connect ends on ten dials that all fail for another reason than a
-// refusal: each dial is followed by a wait of a second, the tenth too (connectTrying), and a sleep
-// never ends before its wait, so no such connect ends sooner.
+// mainsTenTries is when main's connect ends, counted from its first dial, on ten dials that all
+// fail for another reason than a refusal: each dial is followed by a wait of a second, the tenth
+// too (connectTrying). A start on a held clock (heldStart) makes those ten waits there, and ends
+// at this reading of its clock, neither sooner nor later.
 const mainsTenTries = 10 * time.Second
-
-// mainsEndMargin is how much later than main's own connect, run beside it against the same port,
-// a start of ten such failed dials may end. Both make ten dials to a refused loopback port, which
-// take milliseconds each, and ten waits of a second; all that differs is when the scheduler wakes
-// each one's timers and goroutines, which on this box's runs came to under a tenth of a second
-// (nine waits measured 9.02 to 9.09 s). Half a second is five times that, and stays under the one
-// second an eleventh wait, or any other hang of a second or more after the tenth dial, adds.
-const mainsEndMargin = 500 * time.Millisecond
-
-// mainsConnect runs main's connect, bus.Connect with no credential wait, against urls on a
-// goroutine of its own, beside a start of the test's, and answers a channel that carries how it
-// ended and how long it took (requireMainsEnd reads it).
-func mainsConnect(urls []string) <-chan mainsOutcome {
-	ended := make(chan mainsOutcome, 1)
-	began := time.Now()
-	go func() {
-		client, err := bus.Connect(urls, bus.WithName("mains-connect"))
-		ended <- mainsOutcome{client: client, err: err, took: time.Since(began)}
-	}()
-	return ended
-}
-
-// mainsOutcome is how main's connect (mainsConnect) ended.
-type mainsOutcome struct {
-	client *bus.Client
-	err    error
-	took   time.Duration
-}
-
-// requireMainsEnd fails the test unless took, how long a start of ten dials that failed for another
-// reason than a refusal ran, is no shorter than mainsTenTries and no longer than main's own connect
-// beside it (mainsConnect, read from mains) took plus mainsEndMargin.
-func requireMainsEnd(t *testing.T, what string, took time.Duration, mains <-chan mainsOutcome) {
-	t.Helper()
-	var got mainsOutcome
-	select {
-	case got = <-mains:
-	case <-time.After(laterStepWatchdog):
-		t.Fatalf("watchdog: main's connect beside %s had not returned %s after %s ended", what, laterStepWatchdog, what)
-	}
-	if got.err == nil {
-		got.client.Close()
-		t.Fatalf("main's connect beside %s connected to a port where nothing listens", what)
-	}
-	t.Logf("%s ended %s after it began; main's connect beside it, %s", what, took, got.took)
-	if took < mainsTenTries {
-		t.Errorf("%s ended %s after it began, sooner than main's ten tries a second apart, the tenth followed by its wait too, end, at %s", what, took, mainsTenTries)
-	}
-	if most := got.took + mainsEndMargin; took > most {
-		t.Errorf("%s ended %s after it began, later than main's connect beside it (%s) and %s of margin, %s", what, took, got.took, mainsEndMargin, most)
-	}
-}
 
 // TestALaterConnectBegunNearTheCredentialBoundKeepsMainsTenTries: a connect of the start begun
 // with half a second of the start's 180 s left, as the role lane is when the main client took
 // 179.5 s to get in, still makes main's ten tries a second apart on a dial that fails for another
-// reason than a refusal, here a port where nothing listens, and ends where main's connect beside
-// it ends, a second after its tenth dial: no sooner, so no start ends sooner than main's would,
-// and no later than mainsEndMargin past it, so the wait after the tenth dial hides no hang. A
-// connect that ended at the bound would end after two tries, half a second apart.
+// reason than a refusal, here a port where nothing listens, and ends where main's connect ends, a
+// second after its tenth dial: no sooner, so no start ends sooner than main's would, and no wait
+// after the tenth, so the wait after the tenth dial hides no hang. A connect that ended at the
+// bound would end after two tries, half a second apart. The start runs on a held clock
+// (heldStart), and each wait is the one the connect asked for.
 func TestALaterConnectBegunNearTheCredentialBoundKeepsMainsTenTries(t *testing.T) {
-	// Not parallel: it requires the role lane's connect to end within mainsEndMargin (500 ms) of
-	// main's connect beside it (requireMainsEnd).
-	start := newNATSStart(listenerCredentialWait)
-	start.once.Do(func() { start.began = time.Now().Add(-listenerCredentialWait + 500*time.Millisecond) })
+	t.Parallel()
+	seed, _ := testnats.User(t)
+	start, clock := heldStart(t, seed)
+	start.once.Do(func() { start.began = clock.fake.Now().Add(-listenerCredentialWait + 500*time.Millisecond) })
 	cfg := config.Service{MachineID: "start-near-the-bound", NATSURLs: []string{"nats://" + testport.Refused(t)}, NATSReplicas: 1}
 	type outcome struct {
 		lane roleLane
 		err  error
-		at   time.Time
 	}
-	began := time.Now()
-	mains := mainsConnect(cfg.NATSURLs)
 	returned := make(chan outcome, 1)
-	go func() {
+	clock.goStart(func() {
 		lane, err := startRoleLane(cfg, nil, func(*nats.Msg) {}, nil, metrics.New(), logging.NewWithWriter("test", io.Discard), start)
-		returned <- outcome{lane, err, time.Now()}
-	}()
-	var got outcome
-	select {
-	case got = <-returned:
-	case <-time.After(laterStepWatchdog):
-		t.Fatalf("watchdog: the role lane's connect had not returned %s after it began", laterStepWatchdog)
-	}
-	took := got.at.Sub(began)
+		returned <- outcome{lane, err}
+	})
+	got, waits := heldFinish(t, clock, returned, "the role lane's connect", mainsTenTries)
 	if got.err == nil {
 		got.lane.stopWatch()
 		got.lane.client.Close()
-		t.Fatalf("the role lane connected to a port where nothing listens, %s after it began", took)
+		t.Fatalf("the role lane connected to a port where nothing listens, %s after it began on the start's clock", clock.since())
 	}
 	t.Logf("the role lane's connect ended: %v", got.err)
-	requireMainsEnd(t, "the role lane's connect, begun with half a second of the start's bound left,", took, mains)
+	if want := slices.Repeat([]time.Duration{time.Second}, 10); !slices.Equal(waits, want) || clock.since() != mainsTenTries {
+		t.Fatalf("the role lane's connect, begun with half a second of the start's bound left, waited %v and ended %s after it began on the start's clock, want main's ten waits %v, ending at %s: error %v", waits, clock.since(), want, mainsTenTries, got.err)
+	}
 	if refusal := start.refusal.Load(); refusal != nil {
 		t.Fatalf("the start reported a refused dial as a refusal of its credential: %s", *refusal)
 	}
@@ -254,13 +199,8 @@ func TestTheListenerStartWaitsOutACredentialRefusalAtItsLaterConnects(t *testing
 				if !mainBegun || mainSettled {
 					return
 				}
-				select {
-				case late := <-mainClient:
-					if late.client != nil {
-						late.client.Close()
-					}
-				case <-time.After(startDrainBound):
-					t.Errorf("the start's main client still ran %s after the test's server stopped", startDrainBound)
+				if late := testwait.Receive(t, "the start's main client to return once the test's server stopped", mainClient); late.client != nil {
+					late.client.Close()
 				}
 			})
 			seed, public := testnats.User(t)
