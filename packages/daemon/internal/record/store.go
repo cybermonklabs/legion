@@ -80,11 +80,12 @@ func (s *Postgres) StatePublished() bool { return s.state.Load() != nil }
 // judgedTables is every table an admission judgement reads (blockers.JudgeLine over
 // ReadLineFacts): the issue records, the slots, the tree lifecycles, the design gates, the outbox
 // rows of the starts owed (OwedStarts), the Dispatch mirror with its claims (DispatchIssuesOf,
-// DispatchChildren), and the plan rows each issue's record reads the role of its running step
-// from (issueColumns' last column, Issue.StepRole). TestAnAdmissionJudgementReadsOnlyTheJudgedTables
+// DispatchChildren), and the plan rows each issue's record reads its running steps from
+// (issueColumns' last column, pods.RunningColumn, Issue.Running): whether its run has a plan
+// (issue_plans), its tasks and their steps. TestAnAdmissionJudgementReadsOnlyTheJudgedTables
 // holds a judgement's reads to this list.
 var judgedTables = []string{"issues", "slots", "tree_lifecycles", "design_gates", "outbox", "dispatch_issues", "dispatch_claims",
-	"plan_tasks", "plan_steps"}
+	"issue_plans", "plan_tasks", "plan_steps"}
 
 // JudgedWrites is how many rows tx has inserted, updated or deleted so far in the tables an
 // admission judgement reads (judgedTables), as Postgres counts the current transaction's own
@@ -149,13 +150,11 @@ func (s *Postgres) Processed(ctx context.Context, tx pgx.Tx, source, eventID str
 // issue's claim (RecordClaimLeft), as the JSON it stores, null for none. The four issues.memory_*
 // columns are no part of it: what a unit was drawn is an assignment row of its own (AssignmentsOf,
 // AssignmentsFor), and nothing this release's daemon runs reads the columns but the back-fill of
-// 20261111045636_experiment_assignments. Its last column is no column of issues: it is the role
-// of the step the issue's task stands at, read from the plan rows of the issue's generation
-// (Issue.StepRole), "" where they hold none or the task stands at no step. A run holds one task
-// in this release, so the read finds one row at most.
-const issueColumns = `key, tree, project, title, parent, phase, generation, status, rank, handed_over, taken_back, linger_until, held_from, last_dispatch_seq, coalesce(hold_reason, ''), dispatch_status, repo, default_branch, github_repo, repo_before, repo_corrected_at, repo_change_pending, repo_change_reason, awaiting_ask, awaiting_gate_version, coalesce(awaiting_artifact, ''), awaiting_answered_at, coalesce(awaiting_answered_by, ''), coalesce(awaiting_answered_detail, ''), coalesce(awaiting_answered_document_at = awaiting_answered_at, false), coalesce(awaiting_answered_version, 0), coalesce(awaiting_answered_artifact, ''), coalesce(awaiting_answered_step, ''), awaiting_since_seq, awaiting_since, handout_seq, coalesce(declared_seq, 0), declared_at, nullif(ancestry, '{}'), handed_over_from, coalesce(told_parent, ''), moved_at, tree_stalled_told_at, released_for_wait_at, coalesce(view_of, ''), children_wait_start, children_wait_task, children_wait_reason, children_wait_since, nullif(children_wait_children, '{}'), children_waited_at, members_owed, priority, resolved_known, resolved_priority, priority_from, claim_left, ` +
-	`coalesce((select s.role from plan_tasks t join plan_steps s on s.issue = t.issue and s.generation = t.generation and s.task = t.task and s.position = t.position ` +
-	`where t.issue = issues.key and t.generation = issues.generation and t.running_kind = 'step'), '')`
+// 20261111045636_experiment_assignments. Its last column is no column of issues: it is the read of
+// the issue's running steps from the plan rows of its generation (pods.RunningColumn), one row for
+// each task whose step runs, which scanIssue reads as Issue.Running.
+var issueColumns = `key, tree, project, title, parent, phase, generation, status, rank, handed_over, taken_back, linger_until, held_from, last_dispatch_seq, coalesce(hold_reason, ''), dispatch_status, repo, default_branch, github_repo, repo_before, repo_corrected_at, repo_change_pending, repo_change_reason, awaiting_ask, awaiting_gate_version, coalesce(awaiting_artifact, ''), awaiting_answered_at, coalesce(awaiting_answered_by, ''), coalesce(awaiting_answered_detail, ''), coalesce(awaiting_answered_document_at = awaiting_answered_at, false), coalesce(awaiting_answered_version, 0), coalesce(awaiting_answered_artifact, ''), coalesce(awaiting_answered_step, ''), awaiting_since_seq, awaiting_since, handout_seq, coalesce(declared_seq, 0), declared_at, nullif(ancestry, '{}'), handed_over_from, coalesce(told_parent, ''), moved_at, tree_stalled_told_at, released_for_wait_at, coalesce(view_of, ''), children_wait_start, children_wait_task, children_wait_reason, children_wait_since, nullif(children_wait_children, '{}'), children_waited_at, members_owed, priority, resolved_known, resolved_priority, priority_from, claim_left, ` +
+	pods.RunningColumn("issues.key", "issues.generation")
 
 func (s *Postgres) Issue(ctx context.Context, tx pgx.Tx, key string) (*Issue, error) {
 	issue, err := scanIssue(tx.QueryRow(ctx, "select "+issueColumns+" from issues where key = $1", key))
@@ -767,7 +766,7 @@ func scanIssue(row scanner) (*Issue, error) {
 	var childrenWaitStart, childrenWaitTask, childrenWaitReason *string
 	var childrenWaitChildren []string
 	var priority, resolvedPriority *int
-	var claimLeft []byte
+	var claimLeft, running []byte
 	if err := row.Scan(&issue.Key, &issue.Tree, &issue.Project, &issue.Title, &issue.Parent, &phaseValue, &generation, &issue.Status,
 		&issue.Rank, &issue.HandedOver, &issue.TakenBack, &issue.LingerUntil, &heldFrom, &issue.LastDispatchSeq, &holdReason, &issue.DispatchStatus,
 		&issue.Repo, &issue.DefaultBranch, &issue.GitHubRepo, &repoBefore, &repoCorrectedAt, &repoChangePending, &repoChangeReason,
@@ -777,7 +776,7 @@ func scanIssue(row scanner) (*Issue, error) {
 		&issue.ToldParent, &issue.MovedAt, &treeStalledToldAt, &releasedForWaitAt,
 		&issue.ViewOf, &childrenWaitStart, &childrenWaitTask, &childrenWaitReason, &childrenWaitSince, &childrenWaitChildren,
 		&childrenWaitedAt, &issue.MembersOwed, &priority, &issue.Resolved.Known, &resolvedPriority, &issue.Resolved.From,
-		&claimLeft, &issue.StepRole); err != nil {
+		&claimLeft, &running); err != nil {
 		return nil, err
 	}
 	// The columns' checks hold both to Dispatch's 0 to 3 or null, each of which DispatchPriority
@@ -844,7 +843,55 @@ func scanIssue(row scanner) (*Issue, error) {
 		issue.ClaimLeft = &left
 	}
 	issue.Generation = uint64(generation)
+	rows, planned, err := pods.DecodeRunning(running)
+	if err != nil {
+		return nil, fmt.Errorf("issue %s: %w", issue.Key, err)
+	}
+	issue.Running = RunningOf(issue, planned, rows)
 	return &issue, nil
+}
+
+// RunningSteps is the running steps of issue as a fresh read of it would answer them
+// (Issue.Running), read in tx at issue.Key and issue.Generation from the plan rows alone and with
+// issue's own phase and hold (RunningOf): the read of an issue whose task the caller has just
+// moved (workflow's moveTask), before its write of the issue.
+func (s *Postgres) RunningSteps(ctx context.Context, tx pgx.Tx, issue Issue) ([]RunningStep, error) {
+	var running []byte
+	if err := tx.QueryRow(ctx, "select "+pods.RunningColumn("$1::text", "$2::bigint"), issue.Key, int64(issue.Generation)).Scan(&running); err != nil {
+		return nil, fmt.Errorf("read the running steps of %s at generation %d: %w", issue.Key, issue.Generation, err)
+	}
+	rows, planned, err := pods.DecodeRunning(running)
+	if err != nil {
+		return nil, fmt.Errorf("read the running steps of %s at generation %d: %w", issue.Key, issue.Generation, err)
+	}
+	return RunningOf(issue, planned, rows), nil
+}
+
+// StoppedStep is the step that the stop of issue's task ended while a task-stopped hold holds the
+// issue (HoldTaskStopped), read in tx from the plan rows of its generation as a running step is
+// read (pods.StoppedColumn, stepOfRow): the step of its first stopped task, in task id order, whose
+// phase is the one the hold is from. A stopped task's step is no running step (Issue.Running), and
+// its role still answers for the step the stop ended: the role a stop stopped and that starts
+// again only with its task, and the role a late report, a failed claim and an operator's retry of
+// that step each meet the stop with. ok is false for any other issue, and for a stop at no act.
+func (s *Postgres) StoppedStep(ctx context.Context, tx pgx.Tx, issue Issue) (step RunningStep, ok bool, err error) {
+	if !HeldFor(issue, HoldTaskStopped) {
+		return RunningStep{}, false, nil
+	}
+	var stopped []byte
+	if err := tx.QueryRow(ctx, "select "+pods.StoppedColumn("$1::text", "$2::bigint"), issue.Key, int64(issue.Generation)).Scan(&stopped); err != nil {
+		return RunningStep{}, false, fmt.Errorf("read the stopped step of %s at generation %d: %w", issue.Key, issue.Generation, err)
+	}
+	rows, _, err := pods.DecodeRunning(stopped)
+	if err != nil {
+		return RunningStep{}, false, fmt.Errorf("read the stopped step of %s at generation %d: %w", issue.Key, issue.Generation, err)
+	}
+	for _, row := range rows {
+		if step := stepOfRow(row); step.Phase == issue.Hold.From {
+			return step, true, nil
+		}
+	}
+	return RunningStep{}, false, nil
 }
 
 // phaseColumns is the columns of a phases row as scanPhase reads them, in its order.

@@ -1729,7 +1729,7 @@ func TestMergeForwardHoldsOnlyTheRolesItsHoldReachesAtItsHeadAndPhaseUntilItLand
 }
 
 // At step the worker a merge forward's hold reaches is the role of the running step, which the
-// issue names (Issue.StepRole, MergeForwardWorker) and the phase alone cannot: an ask of the
+// issue names (Issue.RunningAt, MergeForwardWorker) and the phase alone cannot: an ask of the
 // implementer made after implementing, in step or carried into it, holds the checker of a task at
 // the checker's step and no other role, another role of the deployment and Legion's tester
 // included. A landed ask, an ask of another head and an ask made in implementing hold it not, as
@@ -1742,7 +1742,7 @@ func TestMergeForwardHoldsTheRoleOfTheRunningStepAtStep(t *testing.T) {
 		return &PullRequest{State: PullRequestOpen, Number: 42, HeadSHA: head,
 			MergeForward: &MergeForward{Head: of, Base: "main", Phase: in, Role: claim.RoleImplementer, Why: ConflictCheckNotGreen}}
 	}
-	atChecker := Issue{Key: "LEGION-208", Phase: phase.Step, StepRole: "checker"}
+	atChecker := Issue{Key: "LEGION-208", Phase: phase.Step, Running: checkerAt()}
 	roles := append([]claim.Role{claim.RoleController, "checker", "linter"}, claim.Roles...)
 	for _, in := range []phase.Phase{phase.Step, phase.Testing} {
 		for _, role := range roles {

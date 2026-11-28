@@ -8,18 +8,19 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/pods"
 )
 
-// A phase reminder is armed in the claim of the worker of the issue's open phase that serves the
-// issue's current generation (idlePhaseOpen), and at step that worker is the role of the running
-// step, which the idle view reads with the issue (pods.IdleView.StepRole) and no phase names. The
-// generation is held for both: a checker serving an earlier run is not the worker of this one. At
-// a phase of Legion's the phase names the worker, as before.
+// A phase reminder is armed in the claim of the worker of one of the issue's open steps that
+// serves the issue's current generation (idlePhaseOpen), and at step that worker is the role of
+// the running step, which the idle view reads with the issue (pods.IdleView.Running) and no phase
+// names. The generation is held for both: a checker serving an earlier run is not the worker of
+// this one. At a phase of Legion's the phase names the worker, as before.
 func TestAPhaseReminderIsArmedForTheDeploymentRoleThatRuns(t *testing.T) {
 	t.Parallel()
 	const checker claim.Role = "checker"
 	const checkerToken, implementerToken, testerToken claim.Token = "legion-legion-legion-209-checker",
 		"legion-legion-legion-209-implementer", "legion-legion-legion-209-tester"
-	atStep := pods.IdleView{Issue: "LEGION-209", Project: "legion", Phase: phase.Step, StepRole: checker, Generation: 3}
-	atTesting := pods.IdleView{Issue: "LEGION-209", Project: "legion", Phase: phase.Testing, StepRole: claim.RoleTester, Generation: 3}
+	atStep := pods.IdleView{Issue: "LEGION-209", Project: "legion", Phase: phase.Step, Generation: 3, Planned: true,
+		Running: []pods.RunningRow{{Task: "a", Kind: "step", Position: 2, Role: string(checker), At: 2}}}
+	atTesting := pods.IdleView{Issue: "LEGION-209", Project: "legion", Phase: phase.Testing, Generation: 3}
 	for _, c := range []struct {
 		name  string
 		view  pods.IdleView

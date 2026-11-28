@@ -17,7 +17,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -59,7 +58,7 @@ func (s *supervision) keepPodForRound(ctx context.Context, issue, round, pod, re
 	keep, err := s.supervisor.store.PodKeepOf(ctx, s.plan.project, issue)
 	if err == nil {
 		var told bool
-		if told, err = s.recordPodKept(ctx, issue, round, pod, reasons, read, group, keep.Phase, keep.StepRole, false); err == nil {
+		if told, err = s.recordPodKept(ctx, issue, round, pod, reasons, read, group, keep, false); err == nil {
 			s.log.Info("supervise: the read of this update round's pod found work that no branch or tag on origin holds, or could not be made; the round ends with no replacement, and the pod and its roles keep working on the old image and settings",
 				append([]any{"issue", issue, "round", round, "pod", pod, "reasons", reasons, "told", told}, read.attrs()...)...)
 			s.endPodUpdates(issue, group, round)
@@ -86,8 +85,9 @@ func (s *supervision) keepPodForRound(ctx context.Context, issue, round, pod, re
 // (keptPodReadDue). A turn that started after read.at owes that read anyway (the Legion
 // reviewer's point 1).
 //
-// The open phase's worker (openPhaseWorker: the claim the record gives the step of the open
-// phase's role, workflow.OpenRoleAt of issuePhase and stepRole) is told, where that claim has a
+// The worker of an open step (openPhaseWorker: the claim the record gives the step of the role of
+// one of the issue's steps that take work, workflow.OpenStepsOf of where keep stands) is told, where
+// that claim has a
 // process in the pod and is not gone, and the read could read: by a role message that the pod
 // waits for the push of the work (podKeptMessage). Otherwise the issue's architect is told, by the
 // workspace-kept notice (record.WorkspaceKeptNotice, roundKeptMessage) on the decline a launcher's
@@ -97,13 +97,13 @@ func (s *supervision) keepPodForRound(ctx context.Context, issue, round, pod, re
 // recordDecline). So a read after a turn that finds the same work moves the row's moment and tells
 // nobody. again is a read that may end an earlier round's keep of the pod, made with no round
 // (readKeptPod), whose messages name no round (podKeptMessage, roundKeptMessage).
-func (s *supervision) recordPodKept(ctx context.Context, issue, round, pod, reasons string, read workspaceRead, group []supervise.Claim, issuePhase phase.Phase, stepRole claim.Role, again bool) (bool, error) {
+func (s *supervision) recordPodKept(ctx context.Context, issue, round, pod, reasons string, read workspaceRead, group []supervise.Claim, keep store.PodKeep, again bool) (bool, error) {
 	after, err := s.supervisor.Claims(ctx)
 	if err != nil {
 		return false, fmt.Errorf("read the claims of %s once the read of its pod is made: %w", issue, err)
 	}
 	at := keptMoment(read.at, append(slices.Clone(group), s.noticeGroup(claimsOf(after, issue))...))
-	worker, live, err := s.openPhaseWorker(ctx, issue, group, round, issuePhase, stepRole)
+	worker, live, err := s.openPhaseWorker(ctx, issue, group, round, keep)
 	if err != nil {
 		return false, err
 	}
@@ -143,30 +143,37 @@ func keptMoment(readAt time.Time, group []supervise.Claim) time.Time {
 	return at
 }
 
-// openPhaseWorker is the claim of the open phase's worker of an issue in issuePhase whose running
-// step's role is stepRole (workflow.OpenRoleAt), where that claim records a process in round's pod
+// openPhaseWorker is the claim of the worker of one of the steps that take work of an issue
+// standing where keep says (workflow.OpenStepsOf of the issue the keep reads,
+// record.IssueStanding), the first in task id order whose claim records a process in round's pod
 // and is not gone: the one claim a round's keep tells by a message of its own (recordPodKept). The
 // worker is a claim, not a role: two claims of one issue can hold the role — the agent of a key on
 // its step, beside the role's own claim of an earlier version of the plan — and only the claim the
-// record gives the role's step works the phase (record.ReadWorkerClaim, read in a transaction of
-// its own).
-func (s *supervision) openPhaseWorker(ctx context.Context, issue string, group []supervise.Claim, round string, issuePhase phase.Phase,
-	stepRole claim.Role) (supervise.Claim, bool, error) {
-	role := workflow.OpenRoleAt(issuePhase, stepRole)
-	if role == "" {
+// record gives the role's step works it (record.ReadWorkerClaim, read in a transaction of its own).
+func (s *supervision) openPhaseWorker(ctx context.Context, issue string, group []supervise.Claim, round string,
+	keep store.PodKeep) (supervise.Claim, bool, error) {
+	open := workflow.OpenStepsOf(record.IssueStanding(issue, keep.Phase, keep.HeldFrom, keep.Planned, keep.Running))
+	if len(open) == 0 {
 		return supervise.Claim{}, false, nil
 	}
-	var worker claim.Token
+	workers := make([]claim.Token, 0, len(open))
 	if err := store.TransactWith(ctx, s.supervisor.store.Pool(), pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		worker, err = record.ReadWorkerClaim(ctx, record.NewStore(), tx, s.plan.project, issue, role)
-		return err
+		for _, step := range open {
+			worker, err := record.ReadWorkerClaim(ctx, record.NewStore(), tx, s.plan.project, issue, step.Role)
+			if err != nil {
+				return err
+			}
+			workers = append(workers, worker)
+		}
+		return nil
 	}); err != nil {
-		return supervise.Claim{}, false, fmt.Errorf("read the worker of %s's open phase: %w", issue, err)
+		return supervise.Claim{}, false, fmt.Errorf("read the workers of %s's open steps: %w", issue, err)
 	}
-	for _, c := range group {
-		if c.Token == worker && inRoundPod(c, round) && !c.Gone() {
-			return c, true, nil
+	for _, worker := range workers {
+		for _, c := range group {
+			if c.Token == worker && inRoundPod(c, round) && !c.Gone() {
+				return c, true, nil
+			}
 		}
 	}
 	return supervise.Claim{}, false, nil
@@ -315,7 +322,7 @@ func (s *supervision) readKeptPod(ctx context.Context, step keptPodRead) {
 			append([]any{"issue", issue, "pod", pod}, read.attrs()...)...)
 		return
 	}
-	told, err := s.recordPodKept(ctx, issue, inPod, pod, step.reasons, read, group, keep.Phase, keep.StepRole, true)
+	told, err := s.recordPodKept(ctx, issue, inPod, pod, step.reasons, read, group, keep, true)
 	if err != nil {
 		if ctx.Err() == nil {
 			s.log.Error("supervise: record the read of a kept pod; the sweep opens no round over the pod, and the next sweep reads the workspace again",

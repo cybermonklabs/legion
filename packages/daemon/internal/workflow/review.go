@@ -37,7 +37,7 @@ import (
 // begins with the settlement's identity (intake.SettlementIdentity), by which it is matched to
 // the listener's line that published the settlement, and is written once for each identity
 // (logDroppedSettlement).
-func (e *Engine) checks(ctx context.Context, tx pgx.Tx, fact intake.PullRequestChecks, woken claim.Token) (intake.Result, error) {
+func (e *Engine) checks(ctx context.Context, tx pgx.Tx, fact intake.PullRequestChecks, woken []claim.Token) (intake.Result, error) {
 	pr, err := e.pullRequest(ctx, tx, fact.Repo, fact.Number)
 	if err != nil {
 		return intake.Result{}, err
@@ -635,15 +635,17 @@ func namedStatuses(statuses []record.CommitStatus) string {
 // tellChecks tells the roles that work the issue what the settlement now standing for the pull
 // request's head says (settledChecks), and moves nothing: the daemon passes the CI result on, and
 // the worker that holds the phase decides whether to re-run, wait or fix
-// (dispatch://INFRA-714/spec R1). One message goes to the claim of each of three roles' workers -
-// the worker holding the issue's phase, the implementer, whose code the checks ran on, and the
-// architect that owns the issue (owningArchitect) - each on the role topic of that claim
-// (record.RoleMessage), the way the daemon reaches a role holder with a message. In merging the
-// implementer is not told: the merge and what breaks it are the merger's to decide, and the merger
-// asks the implementer when it needs it (cybermonklabs/legion#4979). A held issue keeps the worker
-// of Hold.From (record.StandsAt). A claim named twice, the implementer holding the phase or one
-// keyed agent working two of the roles, is told once, and a phase no worker holds names none
-// (addressRoles). told is what the settlement standing for the head said before this one
+// (dispatch://INFRA-714/spec R1). One message goes to the claim of the worker of each role told -
+// the worker of each running step where the issue stands (record.Issue.RunningAt of
+// record.StandsAt), the implementer, whose code the checks ran on, and the architect that owns the
+// issue (owningArchitect) - each on the role topic of that claim (record.RoleMessage), the way the
+// daemon reaches a role holder with a message. In merging the implementer is not told: the merge
+// and what breaks it are the merger's to decide, and the merger asks the implementer when it needs
+// it (cybermonklabs/legion#4979). A held issue keeps the worker of the step its hold keeps at
+// Hold.From (record.StandsAt, whose running steps there are held). A claim named twice, the
+// implementer holding the step or one keyed agent working two of the roles, is told once, and an
+// issue with no running step where it stands names no worker of a step (addressRoles). told is
+// what the settlement standing for the head said before this one
 // (settledView), so a second settlement of the same head that leaves the same conclusions tells
 // nobody again, and so does a settlement that stands for no head. Linger holds a member of a
 // closed tree where it stood (record.TreeLingers): every claim of the tree is suspended there, so
@@ -685,15 +687,16 @@ func namedStatuses(statuses []record.CommitStatus) string {
 // The claim whose released pod this same settlement woke is told nothing: its wake task already
 // names the settlement (WakeTask with pods.WakeChecks), and a message about the same settlement
 // would reach it as a second wake of one release, described to the worker as something somebody
-// published to its role topic. woken is that claim (wakeOnSettlement), "" when the settlement woke
-// nobody, and it is left out whichever of the roles above names it: one agent can work the
-// phase's step and the implementer's, as the steps of one key make it (dispatch://INFRA-4112 R5).
-// Every other claim — a live one, and one the wake did not reach — is told as before.
+// published to its role topic. woken is each such claim (wakeOnSettlement), none when the
+// settlement woke nobody, and each is left out whichever of the roles above names it: one agent
+// can work the step and the implementer's, as the steps of one key make it
+// (dispatch://INFRA-4112 R5). Every other claim — a live one, and one the wake did not reach — is
+// told as before.
 //
 // A holder this daemon cannot name is an error here, and with it the settlement's whole
 // transaction: the settlement moves no issue, so there is nothing kept by telling the rest, and
 // the next settlement of the head asks again.
-func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, pr *record.PullRequest, told settledView, woken claim.Token) error {
+func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, pr *record.PullRequest, told settledView, woken []claim.Token) error {
 	now := settledViewOf(*pr)
 	settled := now.line()
 	if settled == "" || settled == told.line() || now.changesOnlySkippedRuns(told) {
@@ -715,7 +718,10 @@ func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, pr *record.PullReque
 		return err
 	}
 	recipients := []roleRecipient{{issue: owner, role: claim.RoleArchitect, row: issue.Key}}
-	roles := []claim.Role{issue.RoleAt(record.StandsAt(*issue))}
+	var roles []claim.Role
+	for _, step := range issue.RunningAt(record.StandsAt(*issue)) {
+		roles = append(roles, step.Role)
+	}
 	if !record.StandsIn(*issue, phase.Merging) {
 		roles = append(roles, claim.RoleImplementer)
 	}
@@ -731,7 +737,7 @@ func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, pr *record.PullReque
 	}
 	body := fmt.Sprintf("Pull request #%d: %s. Nothing moved on it: decide whether to re-run the checks, wait for them, or fix the code.", pr.Number, settled)
 	for _, to := range addressed {
-		if to.token == woken {
+		if slices.Contains(woken, to.token) {
 			continue
 		}
 		if err := e.enqueue(ctx, tx, to.issue, record.RoleMessage{Role: string(to.token), Body: body}); err != nil {

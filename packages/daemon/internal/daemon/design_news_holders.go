@@ -32,14 +32,18 @@ type newsHolder struct {
 
 // phaseHolder is the holder of member's phase where a phase worker holds it: in the project whose
 // token is project, the claim of the agent that works the step of the role that works the member
-// there (record.Issue.RoleAt: at step the role of the running step, a role the deployment
-// defines). That claim is record.WorkerClaim's over the member's phases rows, read in tx: the
+// there (record.Issue.RunningAt of its phase: the role of its running step there, the first in
+// task id order, at step a role the deployment defines). That claim is record.WorkerClaim's over
+// the member's phases rows, read in tx: the
 // claim the role's row names while that row runs a step of the plan, which can be the claim of a
 // key's agent that started on an earlier step of another role, beside the role's own claim. A
-// phase no role holds, accepting, which the owning architect holds (newsClaims.holderOf), and a
+// phase no step runs at, accepting, which the owning architect holds (newsClaims.holderOf), and a
 // token that cannot be built name none, and read no rows.
 func phaseHolder(ctx context.Context, tx pgx.Tx, phases record.PhaseReader, project string, member record.Issue) (newsHolder, bool, error) {
-	role := member.RoleAt(member.Phase)
+	var role claim.Role
+	if steps := member.RunningAt(member.Phase); len(steps) != 0 {
+		role = steps[0].Role
+	}
 	if role == "" || role == claim.RoleArchitect {
 		return newsHolder{}, false, nil
 	}

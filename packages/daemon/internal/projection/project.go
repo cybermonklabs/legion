@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/classify"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -87,7 +88,7 @@ type ObservedInputs struct {
 
 // Project joins durable issue facts to current supervision claims for GET /legion/v1/state. The
 // role whose phase entry and given entry each issue's view carries is the role that works its
-// current phase (record.Issue.RoleAt: phase.RoleFor, or at step the role of the running step),
+// current phase (its running step there, record.Issue.RunningAt, or phase.RoleFor where none runs),
 // and the two handshake times beside them are that role's claim's,
 // but for a tree's own root, whose times are its architect's claim's in every phase
 // (supervise.Claim.Handshake).
@@ -243,6 +244,9 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 	// (listIssues), and put on both views' issues by one function (putListed): the two views cannot
 	// disagree about what Dispatch observes.
 	listed, unrecorded := listIssues(issues, phases, slots, in.Claims)
+	if err := observeStoppedSteps(ctx, in.Store, in.Tx, issues, listed); err != nil {
+		return api.State{}, err
+	}
 
 	// The wakes the pacing holds, as the state names them beside the claim views that name
 	// their own: one list, set here, so the two readings come from one place.
@@ -333,16 +337,21 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 		reviewer := record.PhaseRowOf(rows, claim.RoleReviewer)
 		// The entry the role of this issue's current phase stands on and the entry that role was
 		// given: what a reader tells a role holding the work its row names from one the daemon has
-		// still to send that work to (api.Issue.PhaseEntry and GivenEntry). A root carries them as
-		// a child does, since Issue.RoleAt answers the architect for admitted and accepting, a
-		// phase role for each phase of Legion's after, and at step the role of the running step; a
-		// phase no role works carries neither, where no row would be read and a difference written
-		// for one would never close. No row of a role the issue has moved past is read either,
-		// since that role keeps its entry and is sent nothing.
+		// still to send that work to (api.Issue.PhaseEntry and GivenEntry). The role is the one of
+		// the issue's running step at its phase (record.Issue.RunningAt), the first in task id
+		// order, and of the phase itself where no step runs at it (phase.RoleFor): so a root carries
+		// them as a child does, the architect at admitted and accepting, a phase role for each phase
+		// of Legion's after, and at step the role of the running step; a phase no role works carries
+		// neither, where no row would be read and a difference written for one would never close. No
+		// row of a role the issue has moved past is read either, since that role keeps its entry and
+		// is sent nothing.
 		// The entry is 0 where the rows hold none of that role (record.PhaseRowOf), a role no
 		// transition has ever handed work on, which is the number admit's owedEntryRoles weighs
 		// the same role's claim against, so the state shows what the admission pass weighs.
-		role := issue.RoleAt(issue.Phase)
+		role := phase.RoleFor(issue.Phase)
+		if at := issue.RunningAt(issue.Phase); len(at) > 0 {
+			role = at[0].Role
+		}
 		workerEntry := func(role claim.Role) claimEntry {
 			token, err := record.WorkerClaim(projectToken, issue.Key, role, rows)
 			if err != nil {
@@ -640,6 +649,9 @@ func Observe(ctx context.Context, in ObservedInputs) (api.State, error) {
 		return api.State{}, err
 	}
 	listed, _ := listIssues(issues, phases, slots, in.Claims)
+	if err := observeStoppedSteps(ctx, in.Store, in.Tx, issues, listed); err != nil {
+		return api.State{}, err
+	}
 	views := make(map[claim.Token]api.ClaimView, len(in.Claims))
 	for _, current := range in.Claims {
 		views[current.Token] = api.ClaimViewOf(current)
@@ -784,6 +796,29 @@ func (l listedIssue) shows(token claim.Token) bool {
 	return false
 }
 
+// observeStoppedSteps puts on listed the step role Dispatch observes of each issue of issues its
+// stopped task holds from step: the role of the step the stop ended, read in tx from the plan rows
+// (record.Store.StoppedStep), since a stopped task's step is no running step and ObservationOf
+// reads the running steps alone. It is what the served `stepRole` named before the running steps
+// replaced the one role the issue read, and what PutIssue's observed_step_role holds of such an
+// issue (record's stepRoleObserved).
+func observeStoppedSteps(ctx context.Context, store record.Store, tx pgx.Tx, issues []record.Issue, listed map[string]listedIssue) error {
+	for _, issue := range issues {
+		if !record.HeldFor(issue, record.HoldTaskStopped) || issue.Hold.From != phase.Step {
+			continue
+		}
+		stopped, ok, err := store.StoppedStep(ctx, tx, issue)
+		if err != nil {
+			return err
+		}
+		if entry, found := listed[issue.Key]; ok && found && entry.observed.StepRole == "" {
+			entry.observed.StepRole = string(stopped.Role)
+			listed[issue.Key] = entry
+		}
+	}
+	return nil
+}
+
 // putListed puts onto view, an issue of either view of the state (Project, Observe), what
 // listIssues decided of it: the phase, the tree, the wait and the running step's role its own
 // record decides, the slot it holds, and the claims its `architect` and its `workers` show
@@ -809,7 +844,7 @@ func (l listedIssue) putListed(view *api.Issue, views map[claim.Token]api.ClaimV
 // issue, with its role, as `otherClaims`, in token order. Those counts ride with the claim: a role
 // whose claim has gone shows none of them, and the record keeps them for the role's next claim.
 // The architect's own row is read all the same by Project, for the entry of a root at admitted
-// (record.Issue.RoleAt). view's `workers` is made here where it is nil and a worker is shown.
+// (phase.RoleFor of admitted). view's `workers` is made here where it is nil and a worker is shown.
 func (l listedIssue) putClaims(view *api.Issue, views map[claim.Token]api.ClaimView) {
 	if l.architect != nil {
 		architect := views[l.architect.Token]

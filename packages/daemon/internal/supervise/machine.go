@@ -1202,9 +1202,10 @@ type Deps struct {
 	// PhaseRole names the role working the current phase of issue, which the gate's order puts
 	// first among the starts no request raised that wait behind another (podQueue.next): the first
 	// start to reach a pod that holds nothing goes at once whatever its role (PodStarts.grant). It
-	// is the workflow's own reading of the issue record (internal/workflow's OpenRoleOf, which at
-	// step names the role of the running step), "" for an issue it does not record, for a phase no
-	// role works, and for a phase the architect works (admitted, accepting), which has no phase
+	// is the workflow's own reading of the issue record (internal/workflow's OpenStepsOf, of which
+	// the first step in task id order names its role, at step the role the plan gives it), "" for an
+	// issue it does not record, for an issue no step of which takes work, and for a phase the
+	// architect works (admitted, accepting), which has no phase
 	// worker, so the order falls back to claim.Roles there. It is read at each start into a gated
 	// pod that no request raised, before the gate answers, since the order reads it of no other,
 	// bounded by Timeouts.RPC; an error is logged and read as no phase worker, so the start waits

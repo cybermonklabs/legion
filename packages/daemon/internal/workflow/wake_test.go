@@ -690,9 +690,10 @@ func TestSilentPhaseWorkerOfAnIssueWaitingOnAnotherGetsNoBackstopWakeUnderADay(t
 	})
 }
 
-// R5: an architect gets no backstop. OpenRoleAt is OpenRoleOf of an issue at a phase whose running
-// step's role is given. It is the role whose live worker claim has a phase reminder and whose
-// claim a release or pause's stop may arm a backstop for (OpenWorker), which each then asks
+// R5: an architect gets no backstop. OpenStepsOf is each running step of an issue that takes work,
+// read here of an issue at a phase whose running step's role is given, as the idle view reads it
+// (record.IssueStanding). Its roles are the roles whose live worker claim has a phase reminder and
+// whose claim a release or pause's stop may arm a backstop for (OpenWorkers), which each then asks
 // getsBackstop about (internal/daemon). It answers none for a phase the architect works and none
 // for a phase no role works, and at step the running step's role. Admitted and accepting are the
 // two the architect works (phase.RoleFor).
@@ -714,8 +715,16 @@ func TestAnArchitectGetsNoBackstop(t *testing.T) {
 		{name: "step is its running step's role", p: phase.Step, step: "checker", want: "checker"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := OpenRoleAt(tc.p, tc.step); got != tc.want {
-				t.Fatalf("OpenRoleAt(%s, %q) = %q, want %q", tc.p, tc.step, got, tc.want)
+			var rows []pods.RunningRow
+			if tc.step != "" {
+				rows = []pods.RunningRow{{Task: "a", Kind: "step", Position: 2, Role: string(tc.step), At: 2}}
+			}
+			var got claim.Role
+			if open := OpenStepsOf(record.IssueStanding("LEGION-208", tc.p, "", tc.step != "", rows)); len(open) > 0 {
+				got = open[0].Role
+			}
+			if got != tc.want {
+				t.Fatalf("the role of the first open step of an issue at %s whose running step is %q = %q, want %q", tc.p, tc.step, got, tc.want)
 			}
 		})
 	}

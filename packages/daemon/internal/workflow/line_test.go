@@ -102,9 +102,10 @@ func TestAWalkOfDeploymentStepsRunsThemAsStep(t *testing.T) {
 	}
 }
 
-// A move of the task sets the role of the step it moves to on the issue the caller holds, so a
-// reader of that issue after the move, in the same transaction, reads the role a fresh read of the
-// store gives: implementer at the first step, reviewer at the second, and none at the retro.
+// A move of the task puts its running step at the place it moves to on the issue the caller holds,
+// so a reader of that issue after the move, in the same transaction, reads the running steps a
+// fresh read of the store gives: the implementer's at the first step, the reviewer's at the second
+// and the implementer's at the retro, which it works.
 func TestAMoveOfTheTaskSetsTheRoleOfItsStep(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -127,7 +128,7 @@ func TestAMoveOfTheTaskSetsTheRoleOfItsStep(t *testing.T) {
 		}{
 			{phase.Implementing, record.TaskPlace{Kind: record.PlaceStep, Position: 1}, "implementer"},
 			{phase.Reviewing, record.TaskPlace{Kind: record.PlaceStep, Position: 2}, "reviewer"},
-			{phase.Retro, record.TaskPlace{Kind: record.PlaceRetro}, ""},
+			{phase.Retro, record.TaskPlace{Kind: record.PlaceRetro}, "implementer"},
 		} {
 			if err := engine.moveTask(ctx, tx, issue, &w, move.to, move.place, record.TaskRunning); err != nil {
 				return err
@@ -136,8 +137,10 @@ func TestAMoveOfTheTaskSetsTheRoleOfItsStep(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			if issue.StepRole != move.role || read.StepRole != move.role {
-				t.Errorf("after the move to %s, the moved issue's StepRole = %q and a fresh read's = %q, want %q", move.to, issue.StepRole, read.StepRole, move.role)
+			if len(issue.Running) != 1 || issue.Running[0].Role != move.role || issue.Running[0].Phase != move.to ||
+				!slices.Equal(issue.Running, read.Running) {
+				t.Errorf("after the move to %s, the moved issue's running steps = %+v and a fresh read's = %+v, want the %s's step there",
+					move.to, issue.Running, read.Running, move.role)
 			}
 		}
 		return nil

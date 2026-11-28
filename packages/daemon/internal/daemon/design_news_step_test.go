@@ -18,7 +18,7 @@ import (
 
 // A member that stands at a step of a role the deployment defines is told the news of the approved
 // design as a member in a phase of Legion's own workers is: the role of the running step holds the
-// member's step (record.Issue.RoleAt), where phase.RoleFor names no role for step. With the tree's
+// member's step (record.Issue.RunningAt), where phase.RoleFor names no role for step. With the tree's
 // gate open and the checker's step behind the approved version of the spec, OwedNews owes the
 // member that version (record's untold), the reconcile queues a news-only start for the checker's
 // claim, which holds the step (phaseHolder), and the root architect's summary says a task tells its

@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -340,8 +341,8 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 		// A settlement on the head of a released pod's pull request wakes that pod before the
 		// settlement is applied, so the woken role's task names the settlement this very
 		// transaction records (wakeOnSettlement).
-		// The claim it woke is told no role message of that settlement, whichever of its roles
-		// the message names: its wake task already names it (tellChecks).
+		// The claims it woke are told no role message of that settlement, whichever of their roles
+		// the message names: their wake tasks already name it (tellChecks).
 		woken, err := e.wakeOnSettlement(ctx, tx, fact)
 		if err != nil {
 			return intake.Result{}, err
@@ -1063,8 +1064,14 @@ func (e *Engine) leftItsPhase(ctx context.Context, tx pgx.Tx, issue record.Issue
 	if record.HeldForChildren(issue) || record.HeldFor(issue, record.HoldTaskStopped) {
 		at = record.StandsAt(issue)
 	}
-	if works := issue.RoleAt(at); at == phase.Admitted || works == "" || works == role || phase.LeftBy(role, at) == "" {
+	if at == phase.Admitted || phase.LeftBy(role, at) == "" {
 		return false, nil
+	}
+	// No role works a phase no step runs at, and a role that works one there, the step its stopped
+	// task stood at among them (rolesAt), has left no phase.
+	works, err := rolesAt(ctx, e.store, tx, issue, at)
+	if err != nil || len(works) == 0 || slices.Contains(works, role) {
+		return false, err
 	}
 	return e.ranUnreported(ctx, tx, issue, role, token)
 }
@@ -1509,7 +1516,11 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 	}
 	working := issue.WorkingPhase()
 	failure := noticeFailure(fact)
-	if issue.RoleAt(working) != fact.Role {
+	works, err := worksAt(ctx, e.store, tx, *issue, working, fact.Role)
+	if err != nil {
+		return intake.Result{}, err
+	}
+	if !works {
 		// A merge owed to the role whose claim failed is asked again at the ready of that role's
 		// next launch (askAgainAtLaunch), and the notice its failure sends says so (owedAskClause),
 		// after the role's own clauses, so the "it" of noStartOfItsOwn still names the role.
@@ -2233,7 +2244,11 @@ func (e *Engine) queueRefusedStart(ctx context.Context, tx pgx.Tx, issue record.
 			"issue", issue.Key, "role", fact.Role, "claim", fact.Claim)
 		return nil
 	}
-	if StoppedStepRole(issue) == fact.Role {
+	stopped, err := StoppedStepRole(ctx, e.store, tx, issue)
+	if err != nil {
+		return err
+	}
+	if stopped != "" && stopped == fact.Role {
 		e.logOnCommit(ctx, "workflow: no start is queued for a refused launch of the role of a stopped task's step; the task's restart starts it",
 			"issue", issue.Key, "role", fact.Role, "claim", fact.Claim, "from", issue.Hold.From)
 		return nil
@@ -2247,17 +2262,22 @@ func (e *Engine) queueRefusedStart(ctx context.Context, tx pgx.Tx, issue record.
 			"issue", issue.Key, "tree", issue.Tree, "role", fact.Role, "claim", fact.Claim)
 		return nil
 	}
-	if role := OpenRoleOf(issue); role != "" && role == fact.Role {
-		worker, err := e.workerClaim(ctx, tx, issue, role)
+	// The worker of one of the issue's steps that take work (OpenStepsOf) is sent its step's entry,
+	// at the phase its step runs as (IssueAtStep).
+	open := OpenStepsOf(issue)
+	if at := slices.IndexFunc(open, func(step record.RunningStep) bool { return step.Role == fact.Role }); at >= 0 {
+		step := open[at]
+		standing := IssueAtStep(issue, step)
+		worker, err := e.workerClaim(ctx, tx, standing, step.Role)
 		if err != nil {
 			return err
 		}
-		row, err := e.phaseRow(ctx, tx, issue.Key, role)
+		row, err := e.phaseRow(ctx, tx, issue.Key, step.Role)
 		if err != nil {
 			return err
 		}
 		if worker == fact.Claim && row.Entry > 0 {
-			return e.sendOwedEntry(ctx, tx, issue, role, row, startMarks{resend: true, refusedPod: fact.Pod})
+			return e.sendOwedEntry(ctx, tx, standing, step.Role, row, startMarks{resend: true, refusedPod: fact.Pod})
 		}
 	}
 	return e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: fact.Role, Claim: fact.Claim,
@@ -2620,10 +2640,14 @@ func (e *Engine) retryOrEscalate(ctx context.Context, tx pgx.Tx, fact intake.Ret
 	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
 		return intake.Result{}, err
 	}
-	// The role the hold is from is the issue's at that phase (record.Issue.RoleAt): for a hold from
-	// step, the role of the step it was held at, which the held issue keeps, since phase.RoleFor
-	// knows no role of step.
-	if refusal, err := e.stepMovedRefusal(ctx, tx, *issue, issue.RoleAt(issue.Hold.From), fact.Claim); err != nil || refusal != nil {
+	// The role the hold is from is the one the hold keeps at that phase (heldStepRole): for a hold
+	// from step, the role of the step it was held at, which the held issue keeps, since
+	// phase.RoleFor knows no role of step.
+	role, err := heldStepRole(ctx, e.store, tx, *issue, issue.Hold.From)
+	if err != nil {
+		return intake.Result{}, err
+	}
+	if refusal, err := e.stepMovedRefusal(ctx, tx, *issue, role, fact.Claim); err != nil || refusal != nil {
 		return intake.Result{Refusal: refusal}, err
 	}
 	// The architect's own words where it named any, which the restarted role's task and the log
@@ -2667,7 +2691,11 @@ func (e *Engine) restartPhase(ctx context.Context, tx pgx.Tx, fact intake.Restar
 		return intake.Result{}, err
 	}
 	working := issue.WorkingPhase()
-	if !InWorkflow(*issue) || issue.RoleAt(working) != fact.Role {
+	works, err := worksAt(ctx, e.store, tx, *issue, working, fact.Role)
+	if err != nil {
+		return intake.Result{}, err
+	}
+	if !InWorkflow(*issue) || !works {
 		return refused("PHASE_NOT_RESTARTED", fmt.Sprintf("the %s does not work %s's phase %s, so nothing restarted it",
 			fact.Role, issue.Key, working)), nil
 	}
@@ -2736,9 +2764,19 @@ func (e *Engine) restartPhase(ctx context.Context, tx pgx.Tx, fact intake.Restar
 // move's own row chose that target (transition).
 func (e *Engine) retryPhase(ctx context.Context, tx pgx.Tx, issue record.Issue, from phase.Phase, reason string, freshSession bool) (phase.Phase, error) {
 	held := issue.Phase == phase.Held
+	// The role of the step the retry starts again, the one the hold keeps at from (heldStepRole),
+	// read while the hold still stands.
+	role, err := heldStepRole(ctx, e.store, tx, issue, from)
+	if err != nil {
+		return "", err
+	}
 	// The retry keeps the task's place (moveTask): it puts back Hold.From, the phase that place
-	// derives, so the task never moved.
+	// derives, so the task never moved. Its running steps are read again with the hold gone, so a
+	// reader of the issue after the release reads them as a fresh read gives, none of them held.
 	issue.Phase, issue.Hold = from, nil
+	if issue.Running, err = e.store.RunningSteps(ctx, tx, issue); err != nil {
+		return "", err
+	}
 	// The daemon's own line for the release (R11), written whether or not a worker is started
 	// below: the hold is gone either way, and the reason is the one the restarted role's task
 	// carries. An issue no hold held writes the restart of its phase.
@@ -2789,7 +2827,7 @@ func (e *Engine) retryPhase(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 			reason += ": " + r.reason
 		}
 	}
-	if err := e.restart(ctx, tx, issue, issue.RoleAt(from), func(at Standing) string {
+	if err := e.restart(ctx, tx, issue, role, func(at Standing) string {
 		return task(issue, at, record.PhaseRow{}, pr, reason)
 	}, freshSession); err != nil {
 		return "", err
@@ -2832,9 +2870,17 @@ func backwardRefusal(issue record.Issue, w Walk, fact intake.BackwardMove, serve
 	case !served:
 		return fmt.Sprintf("a backward move reaches an earlier step of the task, at an earlier phase or at step, and no backward row of %s serves %s; the %s's move of %s changed nothing",
 			issue.Phase, fact.To, fact.Requester, issue.Key)
-	case issue.RoleAt(issue.Phase) != fact.Requester:
-		return fmt.Sprintf("a backward move is the role running the issue's phase: %s of %s is the %s's, so the %s's move to %s changed nothing",
-			issue.Phase, issue.Key, issue.RoleAt(issue.Phase), fact.Requester, fact.To)
+	case !slices.ContainsFunc(issue.RunningAt(issue.Phase), func(step record.RunningStep) bool { return step.Role == fact.Requester }):
+		owners := "no role's"
+		if at := issue.RunningAt(issue.Phase); len(at) > 0 {
+			roles := make([]string, len(at))
+			for i, step := range at {
+				roles[i] = string(step.Role)
+			}
+			owners = "the " + strings.Join(roles, " and the ") + "'s"
+		}
+		return fmt.Sprintf("a backward move is the role running the issue's phase: %s of %s is %s, so the %s's move to %s changed nothing",
+			issue.Phase, issue.Key, owners, fact.Requester, fact.To)
 	}
 	return ""
 }

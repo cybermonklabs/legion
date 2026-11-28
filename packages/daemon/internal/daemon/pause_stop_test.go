@@ -314,7 +314,7 @@ func TestAPauseStopMadeAgainWritesItsRecordsOnce(t *testing.T) {
 }
 
 // A pause's stop arms the backstop of the worker of the issue's open phase, and at step that
-// worker is the role of the running step, read with the issue (workflow.OpenRoleOf), which the
+// worker is the role of the running step, read with the issue (workflow.OpenWorkers), which the
 // phase alone does not name. With the task of `implementer checker linter` at the checker's step
 // 2, the stopped checker gets the backstop and the stopped implementer and linter get none; with
 // the task at the linter's step 3, the linter gets it and the checker none.
@@ -1128,8 +1128,8 @@ func (r *pauseRig) backstopsDue() []string {
 	return armed
 }
 
-// The worker of an issue's open phase gets a backstop when a pause stops it, and at step that
-// worker is the claim the record gives the running step (workflow.OpenWorker): here the agent of a
+// The worker of each of an issue's open steps gets a backstop when a pause stops it, and at step
+// that worker is the claim the record gives the running step (workflow.OpenWorkers): here the agent of a
 // key, on the checker's step, whose token names the implementer. The pause's stop of that claim
 // arms its backstop; the stop of the checker's own claim beside it, which works no step, arms none.
 func TestAPauseStopOfAStepsWorkerArmsItsBackstop(t *testing.T) {
@@ -1149,8 +1149,8 @@ func TestAPauseStopOfAStepsWorkerArmsItsBackstop(t *testing.T) {
 }
 
 // A cancel of a release made while the project is paused records the claims the release stopped as
-// stopped by the pause, and arms the backstop of the open phase's worker as the stop transaction
-// does: at step, the claim the record gives the running step (workflow.OpenWorker), here the agent
+// stopped by the pause, and arms the backstop of each open step's worker as the stop transaction
+// does: at step, the claim the record gives the running step (workflow.OpenWorkers), here the agent
 // of a key, and not the checker's own claim beside it. The release's mark names both claims by
 // their tokens, as its stops record them (store.ReleaseSuspendedClaim).
 func TestAPausedCancelOfAReleaseArmsTheBackstopOfTheStepsWorker(t *testing.T) {

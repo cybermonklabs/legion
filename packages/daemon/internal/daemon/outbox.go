@@ -3278,8 +3278,8 @@ func (r *outbox) retryRefused(ctx context.Context, row record.OutboxRow, issue r
 // (supervise.Claim.CyberPolicyRefusal).
 //
 // A start of the issue's phase by the phase worker that works it — the row's phase is the issue's,
-// which the fence above holds it to, its role is the one that works the issue at that phase
-// (record.Issue.RoleAt, which at step is the role of the running step), and it is
+// which the fence above holds it to, its role works a running step of the issue at that phase
+// (record.Issue.RunningAt, at step the role the plan names), and it is
 // no production check's look — is the one start that meets the held claim with the phase waiting
 // on it, and nothing would tell anyone: a new run of the issue that came by any road but the held
 // phase's retry (a person's todo on a held child, workflow's ReenterChild; the architect's backlog
@@ -3290,7 +3290,7 @@ func (r *outbox) retryRefused(ctx context.Context, row record.OutboxRow, issue r
 // new session. The fact's event is this row's, so a run of the row again applies it once, and
 // admission's repair passes over a held claim (admit's owedOf), so no second row of the daemon's
 // own reaches it. Every other start of a held claim tells nothing: an architect's, which works no
-// phase, at admitted, where RoleAt answers the architect, as at every other, since the
+// phase, at admitted, where no step runs, as at every other, since the
 // worker-died notice of its own failure told the architect above it already; and a production
 // check's look, which ends at its bound as a look whose role never reported.
 func (r *outbox) heldStartRefused(ctx context.Context, row record.OutboxRow, issue record.Issue, payload record.SuperviseRequest,
@@ -3298,7 +3298,7 @@ func (r *outbox) heldStartRefused(ctx context.Context, row record.OutboxRow, iss
 	r.log.Error("outbox start finishes without acting: its claim is held for OpenAI's cyber_policy refusal of its session's content, and no start of the daemon's own launches its agent again",
 		"row", row.ID, "issue", row.Issue, "role", payload.Role, "phase", payload.Phase, "claim", held.Token, "error", err)
 	if payload.CheckLook > 0 || payload.Phase == "" || payload.Phase != issue.Phase || payload.Role == claim.RoleArchitect ||
-		issue.RoleAt(issue.Phase) != payload.Role {
+		!slices.ContainsFunc(issue.RunningAt(issue.Phase), func(step record.RunningStep) bool { return step.Role == payload.Role }) {
 		return nil
 	}
 	if _, err := intake.ApplyFact(ctx, r.pool, "outbox", fmt.Sprintf("start-held:%s:%d", held.Token, row.ID),
@@ -3377,7 +3377,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			return r.retireStoppedTask(ctx, row, payload, issue)
 		case fence == fenceStep:
 			r.log.Info("outbox start serves a phase or a step the issue has left; finished without acting", "row", row.ID, "issue", issue.Key,
-				"phase", payload.Phase, "current", issue.Phase, "role", payload.Role, "stepRole", issue.StepRole)
+				"phase", payload.Phase, "current", issue.Phase, "role", payload.Role, "running", issue.Running)
 			return nil
 		case fence == fenceEntry:
 			read, err := phaseRows()
@@ -3450,11 +3450,22 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			// that role while the hold stands — a promotion's start of a held member's roles after a
 			// hand-over or a re-admission, a wake — finishes here, the one place every start row of
 			// a role runs, above StartedBy, so it records no start and the claim stays where the
-			// stop left it.
-			if workflow.StoppedStepRole(issue) == payload.Role {
-				r.log.Info("outbox start of the role of a stopped task's step; finished without acting", "row", row.ID,
-					"issue", issue.Key, "role", payload.Role, "from", issue.Hold.From)
-				return nil
+			// stop left it. A stopped task's step is no running step, so its role is read from the
+			// plan rows, and only for an issue its stopped task holds.
+			if record.HeldFor(issue, record.HoldTaskStopped) {
+				var stopped claim.Role
+				if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+					var err error
+					stopped, err = workflow.StoppedStepRole(ctx, r.records, tx, issue)
+					return err
+				}); err != nil {
+					return fmt.Errorf("read the stopped step of %s for outbox row %d: %w", issue.Key, row.ID, err)
+				}
+				if stopped != "" && stopped == payload.Role {
+					r.log.Info("outbox start of the role of a stopped task's step; finished without acting", "row", row.ID,
+						"issue", issue.Key, "role", payload.Role, "from", issue.Hold.From)
+					return nil
+				}
 			}
 			// A tree that lingers has left the workflow, and linger holds each member where it
 			// stood: a start that reaches its claim after the close (queued before it and backing
@@ -4824,12 +4835,12 @@ func (r *outbox) issueSandboxName(issue string) string {
 // issue running in a Sandbox nothing deletes.
 //
 // A cancel while the project is paused queues no resume: the store records each role the release
-// had stopped as stopped by the pause, holds the pod, and arms the open phase's worker's backstop
-// as the stop transaction arms one (decision 12 of dispatch://INFRA-3759). The backstop is the
-// idle release's own (outbox.backstop), the open phase's worker is the claim the record gives
-// the open phase's step (workflow.OpenWorker, openWorker), read in the cancel's transaction, and
-// whether that worker gets a backstop is the rule a release's backstop reads (outbox.getsBackstop,
-// getsBackstop, its one statement), told the issue's phase and the role of its running step: a
+// had stopped as stopped by the pause, holds the pod, and arms the backstop of the worker of each
+// open step as the stop transaction arms one (decision 12 of dispatch://INFRA-3759). The backstop
+// is the idle release's own (outbox.backstop), the workers of the open steps are the claims the
+// record gives those steps (workflow.OpenWorkers, openWorkers), read in the cancel's transaction,
+// and whether such a worker gets a backstop is the rule a release's backstop reads
+// (outbox.getsBackstop, getsBackstop, its one statement), told the issue as the cancel reads it: a
 // worker that owes its phase nothing gets none, but for the two kinds of claim that rule keeps. A
 // wake that a claim took after the release recorded it is then left as the launch the pause owes
 // that claim, and the pause's resume runs its start. The task of that start becomes the task of a
@@ -4882,24 +4893,25 @@ func (r *outbox) cancelRelease(ctx context.Context, issue, tree string, hold wor
 	})
 }
 
-// openWorker is the claim of the worker of key's open phase (workflow.OpenWorker), read in tx, and
-// "" for an issue the record does not hold: store.ReleaseCancelPause.OpenWorker.
-func (r *outbox) openWorker(ctx context.Context, tx pgx.Tx, key string) (claim.Token, error) {
+// openWorkers is the claim of the worker of each of key's steps that take work
+// (workflow.OpenWorkers), read in tx, and none for an issue the record does not hold:
+// store.ReleaseCancelPause.OpenWorkers.
+func (r *outbox) openWorkers(ctx context.Context, tx pgx.Tx, key string) ([]claim.Token, error) {
 	issue, err := r.records.Issue(ctx, tx, key)
 	if err != nil || issue == nil {
-		return "", err
+		return nil, err
 	}
-	return workflow.OpenWorker(ctx, r.records, tx, r.project, *issue)
+	return workflow.OpenWorkers(ctx, r.records, tx, r.project, *issue)
 }
 
 // pausedCancel is what a cancel of a release and a decline of one need for the case where the
 // project is paused (store.ReleaseCancelPause, cancelRelease says what each part is): the moment
-// by the outbox's clock, the idle release's backstop, the claim of the workflow's open phase's
-// worker (openWorker), the rule of who gets a backstop, and the workflow's words for the task of a
-// wake the cancel keeps.
+// by the outbox's clock, the idle release's backstop, the claims of the workers of the workflow's
+// open steps (openWorkers), the rule of who gets a backstop, and the workflow's words for the task
+// of a wake the cancel keeps.
 // Both build it here alone, so neither can leave a rule out.
 func (r *outbox) pausedCancel() store.ReleaseCancelPause {
-	return store.ReleaseCancelPause{At: r.now(), Backstop: r.backstop, OpenWorker: r.openWorker, GetsBackstop: r.getsBackstop,
+	return store.ReleaseCancelPause{At: r.now(), Backstop: r.backstop, OpenWorkers: r.openWorkers, GetsBackstop: r.getsBackstop,
 		WakeTask: workflow.PausedWakeTask, TakenOverWakeTask: workflow.TakenOverWakeTask}
 }
 

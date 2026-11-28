@@ -1288,11 +1288,14 @@ func (e *Engine) tellGateMoved(ctx context.Context, tx pgx.Tx, key string, step 
 	if err != nil {
 		return err
 	}
-	// The members first, then the root's architect, since the gate is the root's.
+	// The members first, then the root's architect, since the gate is the root's. The workers told
+	// are the workers of each member's steps that take work (OpenStepsOf), so a held step names
+	// nobody, and neither does a member's step of the architect, since accepting is an architect's
+	// own.
 	recipients := make([]roleRecipient, 0, len(members)+1)
 	for _, member := range members {
-		if role := member.RoleAt(member.Phase); role != claim.RoleArchitect {
-			recipients = append(recipients, roleRecipient{issue: member.Key, role: role, row: member.Key})
+		for _, running := range OpenStepsOf(member) {
+			recipients = append(recipients, roleRecipient{issue: member.Key, role: running.Role, row: member.Key})
 		}
 	}
 	recipients = append(recipients, roleRecipient{issue: root.Tree, role: claim.RoleArchitect, row: root.Tree})

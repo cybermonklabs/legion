@@ -25,7 +25,8 @@ func TestAStepWorkspaceDeclineReachesItsWorkerBesideAnOlderRoleClaim(t *testing.
 	rig.runner.notices = notices
 	rig.rt.ScriptWorkspaceWork(rig.issue.Key, idleRigUnpushed)
 	marked, err := rig.st.ReleaseIdleIssue(ctx, "legion", rig.issue.Key, func(view pods.IdleView) (store.IdleReleaseMark, error) {
-		view.Phase, view.StepRole = phase.Step, claim.RoleImplementer
+		view.Phase, view.Planned = phase.Step, true
+		view.Running = []pods.RunningRow{{Task: "keyed-task", Kind: "step", Position: 1, Role: string(claim.RoleImplementer), At: 1}}
 		view.Phases = map[claim.Role]pods.IdlePhase{claim.RoleImplementer: {Claim: worker, StepTask: "keyed-task"}}
 		return idleReleaseRows(view, workflow.IdleDecision{Release: true, Claims: []store.ReleasedClaim{
 			{Token: rig.token, Role: claim.RoleImplementer},
@@ -51,7 +52,7 @@ func TestAWorkspaceCheckFallsBackOnlyWhenItsWorkerIsNotLive(t *testing.T) {
 	worker := mustClaimToken(t, issue, claim.RoleTester)
 	first := mustClaimToken(t, issue, claim.RoleArchitect)
 	view := pods.IdleView{Project: "legion", Issue: issue, Tree: issue, Generation: 1,
-		Phase: phase.Step, StepRole: claim.RoleImplementer,
+		Phase: phase.Step, Planned: true, Running: []pods.RunningRow{{Task: "keyed-task", Kind: "step", Position: 1, Role: string(claim.RoleImplementer), At: 1}},
 		Phases: map[claim.Role]pods.IdlePhase{claim.RoleImplementer: {Claim: worker, StepTask: "keyed-task"}}}
 	view.Root.Generation = 1
 	for _, writer := range []struct {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 
@@ -152,9 +153,10 @@ func (s *server) owningArchitect(ctx context.Context, issue record.Issue) (claim
 	return owner, err
 }
 
-// owedBy is what claim c owes with its issue's record standing at position, the role that works
-// the issue's phase read from the issue (record.Issue.RoleAt: phase.RoleFor, and at step the role
-// of its running step), and owner the architect that owns c (owningArchitect), which every answer
+// owedBy is what claim c owes with its issue's record standing at position, the roles that work
+// the issue's phase read from the issue (record.Issue.RunningAt of its phase: the role of each
+// running step there, at step the role the plan names), and owner the architect that owns c
+// (owningArchitect), which every answer
 // about a recorded issue names, owed or not.
 //
 // The answer reads the record one way (dispatch://INFRA-2746 R1). Every claim it tells it owes a
@@ -209,8 +211,8 @@ func (s *server) owningArchitect(ctx context.Context, issue record.Issue) (claim
 //     (supervise.HoldsTask) carries no run, no entry and no look, so a claim that holds it and was
 //     left serving no run serves none, confirmed or not; and a wake's task names no phase, so a
 //     claim that holds one unconfirmed and has served no run serves none either.
-//   - The claim's role works the phase the issue stands on (record.Issue.RoleAt, which at step is
-//     the role of the running step), the tree does not linger, where a completion moves nothing,
+//   - The claim's role works the phase the issue stands on (record.Issue.RunningAt, which at step
+//     names the role of each running step), the tree does not linger, where a completion moves nothing,
 //     and the phase is not merging with its pull request merged (record.MergedInMerging), which
 //     is what finishes merging (workflow.PhaseFinished) while a merged root stands in merging
 //     until the rest of its tree leaves. So a role whose phase has ended owes nothing, whatever it
@@ -260,7 +262,8 @@ func owedBy(c supervise.Claim, position completionPosition, owner claim.Token) O
 		}
 	}
 	notTheStepsWorker := position.stepClaim != "" && c.Token != "" && c.Token != position.stepClaim
-	if position.lingers || issue.RoleAt(issue.Phase) != c.Role || notTheStepsWorker {
+	works := slices.ContainsFunc(issue.RunningAt(issue.Phase), func(step record.RunningStep) bool { return step.Role == c.Role })
+	if position.lingers || !works || notTheStepsWorker {
 		return nothing
 	}
 	serving, entry, _ := claimServes(c, *issue)

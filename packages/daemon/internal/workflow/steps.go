@@ -225,9 +225,9 @@ func (e *Engine) startStep(ctx context.Context, tx pgx.Tx, issue record.Issue, s
 	if err != nil {
 		return err
 	}
-	// The agent runs the step as the role that works the issue at the step's phase, the role a
-	// claim of a key takes for it (record.AgentLaunches.StartTotals).
-	if err := e.keepStartTotals(ctx, tx, issue.Key, step.place, issue.RoleAt(step.at), &write); err != nil {
+	// The agent runs the step as the role that works the issue's running step at the step's phase
+	// (workerAt), the role a claim of a key takes for it (record.AgentLaunches.StartTotals).
+	if err := e.keepStartTotals(ctx, tx, issue.Key, step.place, workerAt(issue, step.at), &write); err != nil {
 		return err
 	}
 	return e.enqueue(ctx, tx, issue.Key, write)
@@ -353,7 +353,7 @@ func recordsSteps(issue record.Issue) bool { return claim.IsIssueKey(issue.Key) 
 // raised, or one raised before the retro's completion that brought the issue there, the one move
 // into merging (the table's retro row), which is an earlier visit's.
 func (e *Engine) upgradedStart(ctx context.Context, tx pgx.Tx, issue record.Issue, at phase.Phase) (claim.Token, time.Time, error) {
-	worker := issue.RoleAt(at)
+	worker := workerAt(issue, at)
 	if worker == claim.RoleArchitect {
 		agent, err := e.startAgent(ctx, tx, issue, at)
 		return agent, time.Time{}, err
@@ -391,7 +391,17 @@ func (e *Engine) startAgent(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 			return "", err
 		}
 	}
-	return e.placeToken(ctx, tx, issue, at, issue.RoleAt(at))
+	return e.placeToken(ctx, tx, issue, at, workerAt(issue, at))
+}
+
+// workerAt is the role that works the step issue stands in at at: its running step there
+// (record.Issue.RunningAt), the first in task id order, held or not, which is the architect at
+// accepting and at step the role the plan names; "" where no step runs at at.
+func workerAt(issue record.Issue, at phase.Phase) claim.Role {
+	if running := issue.RunningAt(at); len(running) > 0 {
+		return running[0].Role
+	}
+	return ""
 }
 
 // placeToken is the claim token of the agent of the work issue stands in at, read on the walk of

@@ -60,8 +60,11 @@ func waitingOnOf(w Awaiting) *WaitingOnView {
 // issue's tree, nil for an issue that names none, which the route leaves out; WaitingOn the view of
 // what the issue waits on from a person, nil unless the issue is a root in awaiting_person
 // (Issue.AwaitingPerson), which the route leaves out too; StepRole the role of the running step of
-// an issue at step or held from it (Issue.StepRole), a role the deployment defines, and empty at
-// every other phase, whose role the phase names, as the route serves it (`stepRole`).
+// an issue at step or held from it (the first of Issue.RunningAt(step), in task id order), a role
+// the deployment defines, and empty at every other phase, whose role the phase names, as the route
+// serves it (`stepRole`). A stopped task's step is no running step, so an issue its stopped task
+// holds from step has none here, and the state route reads the step its stop ended from the plan
+// rows (Store.StoppedStep, the projection's observeStoppedSteps), as stepRoleObserved does.
 type IssueObservation struct {
 	Phase     phase.Phase
 	Tree      *string
@@ -81,8 +84,8 @@ func ObservationOf(issue Issue) IssueObservation {
 	if issue.AwaitingPerson() {
 		observed.WaitingOn = waitingOnOf(*issue.Awaiting)
 	}
-	if issue.Phase == phase.Step || issue.Hold != nil && issue.Hold.From == phase.Step {
-		observed.StepRole = string(issue.StepRole)
+	if at := issue.RunningAt(phase.Step); len(at) > 0 && (issue.Phase == phase.Step || issue.Hold != nil && issue.Hold.From == phase.Step) {
+		observed.StepRole = string(at[0].Role)
 	}
 	return observed
 }
@@ -151,10 +154,12 @@ const observedIssueColumns = `phase, tree, awaiting_ask, awaiting_gate_version, 
 
 // stepRoleObserved is the value PutIssue writes to issues.observed_step_role, over its parameters
 // $1 (the key), $6 (the phase), $7 (the generation) and $13 (the phase a hold left): at step, or
-// held from it, the role of the running step of the issue's plan rows of that generation, as
-// issueColumns reads Issue.StepRole, and empty at every other phase (ObservationOf).
+// held from it, the role of the step of the issue's plan rows of that generation that a task in the
+// state running stands at, the first in task id order, as the issue's running steps read it
+// (Issue.Running, RunningAt), or else the step a stopped task stands at, which its stop ended
+// (Store.StoppedStep); and empty at every other phase (ObservationOf).
 const stepRoleObserved = `case when $6::text = 'step' or ($6::text = 'held' and $13::text = 'step') then coalesce((select s.role from plan_tasks t join plan_steps s on s.issue = t.issue and s.generation = t.generation and s.task = t.task and s.position = t.position ` +
-	`where t.issue = $1 and t.generation = $7 and t.running_kind = 'step'), '') else '' end`
+	`where t.issue = $1 and t.generation = $7 and t.running_kind = 'step' and t.state in ('running', 'stopped') order by t.state <> 'running', t.task limit 1), '') else '' end`
 
 // scanObservedIssue reads one row of observedIssueColumns, then extra: the destinations of any
 // columns the statement selects after them. It builds the record's wait from the columns as

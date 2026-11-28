@@ -132,7 +132,7 @@ func TestADeploymentRoleReportsWithAVerdictAndACommit(t *testing.T) {
 
 // A claim that has served no run takes the run and the entry of the task it holds only where that
 // task is the issue's current work (heldTaskNotCurrent): at step, the work of the running step's
-// role alone (record.Issue.StepRole), since every role the deployment defines runs as step. In
+// role alone (record.Issue.RunningAt), since every role the deployment defines runs as step. In
 // `implementer checker` at step 2, the checker holding a step task of the issue's generation is
 // taken; a critic holding a step task of the same generation, of a step the task is not at, is
 // refused HANDOFF_NO_RUN naming the checker, and nothing is recorded.

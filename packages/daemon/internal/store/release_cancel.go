@@ -329,7 +329,7 @@ func (s *Store) cancelIssueRelease(ctx context.Context, project, issue string, w
 			return err
 		}
 		if len(claims) > 0 && open && standing.live {
-			if err := stopReleasedForPause(ctx, tx, project, issue, held, claims, standing, paused); err != nil {
+			if err := stopReleasedForPause(ctx, tx, project, issue, held, claims, paused); err != nil {
 				return err
 			}
 			if err := holdWakesUnderPause(ctx, tx, project, issue, stillReleased, wake, held.ID); err != nil {
@@ -372,20 +372,20 @@ func (s *Store) cancelIssueRelease(ctx context.Context, project, issue string, w
 // ReleaseCancelPause is what a cancel made while the project is paused needs beside the store
 // (decision 12 of dispatch://INFRA-3759): the moment the stops it records, the pod's hold and a
 // backstop's due time are stamped with (At, the caller's clock), the backstop the stop of the
-// issue's open phase's worker arms (the idle release's backstop_minutes; zero arms none, as
-// where the deployment releases no pod), the claim that works an issue's open phase, read in the
-// cancel's transaction (OpenWorker, the workflow's workflow.OpenWorker: at step, the claim the
-// record gives the running step, which can be a keyed agent's beside the role's own claim), and
-// whether such a worker gets a backstop (GetsBackstop), neither of which the store restates. At is
-// required of every cancel, since whether the project is paused is read inside the cancel's own
-// transaction; a cancel made while the project runs reads nothing else of it. For the same reason
-// a cancel whose Backstop is above zero needs both rules, OpenWorker and GetsBackstop, and one
-// that lacks either is refused, naming the rule it lacks, before it reads or writes anything
-// (checkBackstopRules): the release stays marked and no stop, hold or backstop is recorded. Such a
-// cancel would otherwise arm no backstop for a worker that gets one, in silence.
+// issue's open steps' workers arms (the idle release's backstop_minutes; zero arms none, as
+// where the deployment releases no pod), the claim of the worker of each of an issue's steps that
+// take work, read in the cancel's transaction (OpenWorkers, the workflow's workflow.OpenWorkers: at
+// step, the claim the record gives the running step, which can be a keyed agent's beside the
+// role's own claim), and whether such a worker gets a backstop (GetsBackstop), neither of which the
+// store restates. At is required of every cancel, since whether the project is paused is read
+// inside the cancel's own transaction; a cancel made while the project runs reads nothing else of
+// it. For the same reason a cancel whose Backstop is above zero needs both rules, OpenWorkers and
+// GetsBackstop, and one that lacks either is refused, naming the rule it lacks, before it reads or
+// writes anything (checkBackstopRules): the release stays marked and no stop, hold or backstop is
+// recorded. Such a cancel would otherwise arm no backstop for a worker that gets one, in silence.
 //
-// GetsBackstop answers, through tx, whether c, a released claim of the worker of the phase at that
-// its issue stands at, with stepRole the role of its running step, gets a backstop: the rule a
+// GetsBackstop answers, through tx, whether c, a released claim of the worker of one of its issue's
+// steps that take work, gets a backstop, read where the issue stands as the record holds it: the rule a
 // release's backstop reads (internal/daemon's getsBackstop, record.PhaseOwed), which reads the
 // workflow's record of the claim's role and which this package cannot import (IdleRecords says
 // why). That rule reads the run and the entry c serves from the whole claim, as the owed answer
@@ -411,22 +411,22 @@ func (s *Store) cancelIssueRelease(ctx context.Context, project, issue string, w
 type ReleaseCancelPause struct {
 	At                time.Time
 	Backstop          time.Duration
-	OpenWorker        func(ctx context.Context, tx pgx.Tx, issue string) (claim.Token, error)
-	GetsBackstop      func(ctx context.Context, tx pgx.Tx, at phase.Phase, stepRole claim.Role, generation uint64, c supervise.Claim) (bool, error)
+	OpenWorkers       func(ctx context.Context, tx pgx.Tx, issue string) ([]claim.Token, error)
+	GetsBackstop      func(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error)
 	WakeTask          func(kind, detail, task string) string
 	TakenOverWakeTask func(kind, detail, task string) string
 }
 
 // checkBackstopRules refuses a cancel that carries a backstop with no rule of who arms it: a
-// Backstop above zero with OpenWorker or GetsBackstop nil. The error names each rule that is
+// Backstop above zero with OpenWorkers or GetsBackstop nil. The error names each rule that is
 // missing. A cancel with no backstop reads neither rule, and needs neither.
 func (p ReleaseCancelPause) checkBackstopRules() error {
 	if p.Backstop <= 0 {
 		return nil
 	}
 	var missing []string
-	if p.OpenWorker == nil {
-		missing = append(missing, "ReleaseCancelPause.OpenWorker, the workflow's rule of which claim works an issue's open phase")
+	if p.OpenWorkers == nil {
+		missing = append(missing, "ReleaseCancelPause.OpenWorkers, the workflow's rule of which claims work an issue's open steps")
 	}
 	if p.GetsBackstop == nil {
 		missing = append(missing, "ReleaseCancelPause.GetsBackstop, the rule of whether that worker gets a backstop")
@@ -461,25 +461,24 @@ type ReleaseCancelled struct {
 // owes it one (openPodResume); on the first record of its stop, the pod's hold, whatever the
 // pod's other roles do, as the stop transaction holds it while its pause stands: an update round
 // past its bound or an idle rule would otherwise take a pod that holds the stopped roles'
-// unpushed work; and, for the worker of the issue's open phase that gets one
-// (ReleaseCancelPause.GetsBackstop, told the issue's phase and the role of its running step,
-// issueStanding.stepRole, of its whole claim, ClaimTx, since the run and the entry it serves,
-// supervise.Claim.ServingAt's, and the task it holds are read from what releasedRole does not
-// carry), its backstop, which the record arms only where the stop owes no launch. That worker is
-// a claim (ReleaseCancelPause.OpenWorker), read once for the cancel: at step a keyed agent's claim
-// works the step beside the role's own claim, which gets none. A paused cancel with a backstop
-// always carries both rules, OpenWorker and GetsBackstop: the cancel refused one that lacks either
-// before its transaction (checkBackstopRules). A wake taken since is left open: it is the launch
-// the claim is owed, and its start row runs at the resume. The caller holds the issue's lock and
-// held's row for share.
+// unpushed work; and, for the worker of each of the issue's steps that take work that gets one
+// (ReleaseCancelPause.GetsBackstop, of its whole claim, ClaimTx, since the run and the entry it
+// serves, supervise.Claim.ServingAt's, and the task it holds are read from what releasedRole does
+// not carry), its backstop, which the record arms only where the stop owes no launch. Those workers
+// are claims (ReleaseCancelPause.OpenWorkers), read once for the cancel: at step a keyed agent's
+// claim works the step beside the role's own claim, which gets none. A paused cancel with a
+// backstop always carries both rules, OpenWorkers and GetsBackstop: the cancel refused one that
+// lacks either before its transaction (checkBackstopRules). A wake taken since is left open: it is
+// the launch the claim is owed, and its start row runs at the resume. The caller holds the issue's
+// lock and held's row for share.
 func stopReleasedForPause(ctx context.Context, tx pgx.Tx, project, issue string, held Pause, claims []releasedRole,
-	standing issueStanding, paused ReleaseCancelPause) error {
+	paused ReleaseCancelPause) error {
 	at := paused.At.UTC()
-	var worker claim.Token
+	var workers []claim.Token
 	if paused.Backstop > 0 {
 		var err error
-		if worker, err = paused.OpenWorker(ctx, tx, issue); err != nil {
-			return fmt.Errorf("read the worker of %s's open phase: %w", issue, err)
+		if workers, err = paused.OpenWorkers(ctx, tx, issue); err != nil {
+			return fmt.Errorf("read the workers of %s's open steps: %w", issue, err)
 		}
 	}
 	for _, r := range claims {
@@ -489,12 +488,12 @@ func stopReleasedForPause(ctx context.Context, tx pgx.Tx, project, issue string,
 		}
 		rec := PauseStopRecord{Pause: held, Stop: PauseStopClaim{Claim: r.token, Tree: r.tree, Issue: issue,
 			Role: r.role, Generation: r.generation}, At: at, LaunchOwed: owed, HoldPod: true}
-		if !owed && worker != "" && r.token == worker {
+		if !owed && slices.Contains(workers, r.token) {
 			c, err := ClaimTx(ctx, tx, r.token)
 			if err != nil {
 				return err
 			}
-			gets, err := paused.GetsBackstop(ctx, tx, standing.phase, standing.stepRole, standing.generation, c)
+			gets, err := paused.GetsBackstop(ctx, tx, c)
 			if err != nil {
 				return err
 			}
@@ -588,13 +587,10 @@ func retellWakesOf(ctx context.Context, tx pgx.Tx, project, issue string, claims
 
 // issueStanding is what a cancel reads of its issue before it queues a resume (resumeStanding),
 // and what a start that has just stored a claim of it reads (StandsInWorkflow): the generation the
-// resume names, the phase and the role of its running step, whose worker a paused cancel may arm a
-// backstop for (ReleaseCancelPause.GetsBackstop decides), and whether the issue and its tree root
-// are both still the workflow's to run (pods.InWorkflowNotLingering).
+// resume names, and whether the issue and its tree root are both still the workflow's to run
+// (pods.InWorkflowNotLingering).
 type issueStanding struct {
 	generation uint64
-	phase      phase.Phase
-	stepRole   claim.Role
 	live       bool
 }
 
@@ -623,12 +619,12 @@ func StandsInWorkflow(ctx context.Context, tx pgx.Tx, issue string, outOfWorkflo
 // (empty, or a row lock clause). An issue or a root the record no longer holds is not live.
 func readIssueStanding(ctx context.Context, tx pgx.Tx, issue string, outOfWorkflow func(status string) bool, lock string) (issueStanding, error) {
 	var generation int64
-	var issuePhase, stepRole, status, rootPhase, rootStatus string
+	var issuePhase, status, rootPhase, rootStatus string
 	var lingering, rootLingering bool
-	err := tx.QueryRow(ctx, `select i.generation, i.phase, `+issueStepRoleColumn+`, i.status, i.linger_until is not null,
+	err := tx.QueryRow(ctx, `select i.generation, i.phase, i.status, i.linger_until is not null,
 		root.phase, root.status, root.linger_until is not null
 		from issues i join issues root on root.key = i.tree where i.key = $1`+lock, issue).Scan(
-		&generation, &issuePhase, &stepRole, &status, &lingering, &rootPhase, &rootStatus, &rootLingering)
+		&generation, &issuePhase, &status, &lingering, &rootPhase, &rootStatus, &rootLingering)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return issueStanding{}, nil
 	}
@@ -639,7 +635,7 @@ func readIssueStanding(ctx context.Context, tx pgx.Tx, issue string, outOfWorkfl
 		pods.Standing{Phase: phase.Phase(issuePhase), Status: status, Lingers: lingering},
 		pods.Standing{Phase: phase.Phase(rootPhase), Status: rootStatus, Lingers: rootLingering},
 		outOfWorkflow)
-	return issueStanding{generation: uint64(generation), phase: phase.Phase(issuePhase), stepRole: claim.Role(stepRole), live: live}, nil
+	return issueStanding{generation: uint64(generation), live: live}, nil
 }
 
 // releasedRole is one claim a release suspended that is still suspended as `released`: the claim

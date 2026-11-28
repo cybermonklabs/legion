@@ -1046,8 +1046,9 @@ func CatchUpBasisOf(basis GateBasis) *CatchUpBasis {
 }
 
 // CatchUpIssue is one issue of the tree as a catch-up lists it. StepRole is the role that runs the
-// issue's step where it stands at step (Issue.StepRole), a role the deployment defines, which the
-// phase alone does not name; it is absent at every other phase.
+// issue's step where it stands at step, a role the deployment defines, which the phase alone does
+// not name: the role of its first running step at step, in task id order (Issue.RunningAt). Where
+// several tasks run a step there it names one, the first; it is absent at every other phase.
 type CatchUpIssue struct {
 	Key      string      `json:"key"`
 	Parent   string      `json:"parent,omitempty"`
@@ -2640,15 +2641,21 @@ func MergeForwardReaches(step MergeForwardStep, role claim.Role) bool {
 	return slices.Contains(mergeForwardRoles[step], role)
 }
 
-// MergeForwardWorker is the worker of issue at the phase at, the role that works it there
-// (Issue.RoleAt: the role phase.RoleFor gives at, or at step the role of the running step, which
-// the plan names), and whether step of a merge forward, a hold or a landed, goes to it
-// (MergeForwardReaches). It is the one rule the workflow addresses the hold and the landed by
-// (workflow's mergeForward, heldWorker, which the start's hold and the completion fence read, and
-// mergeForwardLanded) and a row of either is validated against (validateOutboxPayload): each goes
-// to the worker of the phase it names, and to no other role.
+// MergeForwardWorker is the worker of issue at the phase at, the role that works it there: the
+// role phase.RoleFor gives at, and at step the role of the issue's running step there, the first
+// in task id order (Issue.RunningAt: the role the plan names, which no phase does); and whether
+// step of a merge forward, a hold or a landed, goes to it (MergeForwardReaches). It is the one rule
+// the workflow addresses the hold and the landed by (workflow's mergeForward, heldWorker, which
+// the start's hold and the completion fence read, and mergeForwardLanded) and a row of either is
+// validated against (validateOutboxPayload): each goes to the worker of the phase it names, and to
+// no other role.
 func MergeForwardWorker(step MergeForwardStep, issue Issue, at phase.Phase) (claim.Role, bool) {
-	worker := issue.RoleAt(at)
+	worker := phase.RoleFor(at)
+	if at == phase.Step {
+		if running := issue.RunningAt(at); len(running) > 0 {
+			worker = running[0].Role
+		}
+	}
 	return worker, MergeForwardReaches(step, worker)
 }
 
@@ -2708,7 +2715,7 @@ func OwedMergeForward(pr PullRequest, at phase.Phase) (MergeForward, bool) {
 // role while issue stands at at (StandsAt): the merge of the head pr stands at is owed
 // (OwedMergeForward: an open ask of that head, not landed, whose asked role still owes it at at),
 // role is the worker of issue at at that the ask's hold reaches (MergeForwardWorker,
-// MergeForwardHold: at step the role of the running step, issue's StepRole, which the plan names
+// MergeForwardHold: at step the role of the running step, issue's RunningAt(step), which the plan names
 // and the phase alone cannot), and role is not the role the ask names (MergeForward.Asked). Such a
 // hold told role to stop writing the workspace, not to complete at the head pr stands at, and to
 // wait for the daemon's landed message (MergeForwardLanded). So an ask of the implementer made
@@ -3663,7 +3670,7 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if value.Step == MergeForwardHold || value.Step == MergeForwardLanded {
 			if value.Phase == phase.Step {
 				// A row names no step of the task, so at step the worker it goes to, the role of the
-				// running step (MergeForwardWorker, Issue.RoleAt), is held only to be a role the
+				// running step (MergeForwardWorker, Issue.RunningAt), is held only to be a role the
 				// deployment defines, the one kind of role that runs a step there.
 				if !claim.IsDeploymentRole(value.Role) {
 					return fmt.Errorf("a merge-forward hold or landed naming %q goes to the role of the running step, a role the deployment defines; a %s goes to %q", value.Phase, value.Step, value.Role)

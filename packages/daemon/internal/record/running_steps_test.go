@@ -1,0 +1,370 @@
+package record
+
+import (
+	"context"
+	"fmt"
+	"reflect"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
+)
+
+// oneTaskPlan is a plan of issue at generation with one task, a, in state at place, whose steps
+// stand for every step phase a task walks: the planner, the implementer, the tester, the reviewer,
+// checker (a role the deployment defines, which runs as step) and the owner's acceptance, each
+// agent named for its role as NameAgents names a plan's first agents, and none for the owner's
+// step, whose agent is the tree's architect.
+func oneTaskPlan(issue string, generation uint64, state TaskState, place TaskPlace) (PlanVersion, []PlanTask, []PlanStep) {
+	v := PlanVersion{Issue: issue, Generation: generation, Version: 1, ArtifactID: planAuthor, Source: PlanSourceOwner, GivenBy: planOwner, GivenAt: planGivenAt}
+	tasks := []PlanTask{{Issue: issue, Generation: generation, Task: "a", PlanVersion: 1, BlockText: "Build the widget.", State: state, Place: place}}
+	var steps []PlanStep
+	for i, step := range []PlanStep{
+		{Role: "planner", Type: plan.TypePlanning, Agent: "planner"},
+		{Role: "implementer", Type: plan.TypeImplementation, Agent: "implementer"},
+		{Role: "tester", Type: plan.TypeTesting, Agent: "tester"},
+		{Role: "reviewer", Type: plan.TypeReview, Agent: "reviewer"},
+		{Role: "checker", Type: plan.TypeReview, Agent: "checker"},
+		{Role: "acceptance", Type: plan.TypeReview, AgentKey: "owner"},
+	} {
+		step.Issue, step.Generation, step.Task, step.Position = issue, generation, "a", i+1
+		steps = append(steps, step)
+	}
+	return v, tasks, steps
+}
+
+// oneTaskStanding is one row of the guard of an issue of one task: an issue standing in phase,
+// held by hold where it is held, its one task in state at place; the role the base's
+// workflow.OpenRoleOf answers for that issue (open): the role of the step the issue works, read
+// with the issue, and none for the architect's phases and for a phase no role works; and the
+// running steps the issue reads (want), each held while the issue's hold holds it.
+type oneTaskStanding struct {
+	name  string
+	phase phase.Phase
+	hold  *Hold
+	state TaskState
+	place TaskPlace
+	open  claim.Role
+	want  []RunningStep
+}
+
+// oneTaskStandings is one row for each phase of phase.All, and one for each hold an issue of one
+// task takes: a failed claim's, an escalation's, the hold for its children before its retro and
+// its owner's stop of its task.
+func oneTaskStandings() []oneTaskStanding {
+	step := func(position int) TaskPlace { return TaskPlace{Kind: PlaceStep, Position: position} }
+	retro, merge := TaskPlace{Kind: PlaceRetro}, TaskPlace{Kind: PlaceMerge}
+	running := func(place TaskPlace, role claim.Role, at phase.Phase, agent claim.Agent, held bool) []RunningStep {
+		return []RunningStep{{Task: "a", Place: place, Role: role, Phase: at, Agent: agent, Held: held}}
+	}
+	return []oneTaskStanding{
+		{name: "admitted", phase: phase.Admitted, state: TaskWaiting},
+		{name: "awaiting a person", phase: phase.AwaitingPerson, state: TaskRunning, place: step(1)},
+		{name: "awaiting its children", phase: phase.AwaitingChildren, state: TaskRunning, place: step(2)},
+		{name: "planning", phase: phase.Planning, state: TaskRunning, place: step(1), open: claim.RolePlanner,
+			want: running(step(1), claim.RolePlanner, phase.Planning, "planner", false)},
+		{name: "implementing", phase: phase.Implementing, state: TaskRunning, place: step(2), open: claim.RoleImplementer,
+			want: running(step(2), claim.RoleImplementer, phase.Implementing, "implementer", false)},
+		{name: "testing", phase: phase.Testing, state: TaskRunning, place: step(3), open: claim.RoleTester,
+			want: running(step(3), claim.RoleTester, phase.Testing, "tester", false)},
+		{name: "reviewing", phase: phase.Reviewing, state: TaskRunning, place: step(4), open: claim.RoleReviewer,
+			want: running(step(4), claim.RoleReviewer, phase.Reviewing, "reviewer", false)},
+		{name: "a step of the deployment", phase: phase.Step, state: TaskRunning, place: step(5), open: "checker",
+			want: running(step(5), "checker", phase.Step, "checker", false)},
+		{name: "accepting", phase: phase.Accepting, state: TaskRunning, place: step(6),
+			want: running(step(6), claim.RoleArchitect, phase.Accepting, "", false)},
+		{name: "retro", phase: phase.Retro, state: TaskRunning, place: retro, open: claim.RoleImplementer,
+			want: running(retro, claim.RoleImplementer, phase.Retro, "implementer", false)},
+		{name: "merging", phase: phase.Merging, state: TaskRunning, place: merge, open: claim.RoleMerger,
+			want: running(merge, claim.RoleMerger, phase.Merging, "merger", false)},
+		{name: "done", phase: phase.Done, state: TaskDone, place: merge},
+		{name: "held by a failed claim", phase: phase.Held, hold: &Hold{From: phase.Implementing}, state: TaskRunning, place: step(2),
+			want: running(step(2), claim.RoleImplementer, phase.Implementing, "implementer", true)},
+		{name: "held for an escalation", phase: phase.Held, hold: &Hold{From: phase.Step, Reason: HoldEscalated}, state: TaskRunning, place: step(5),
+			want: running(step(5), "checker", phase.Step, "checker", true)},
+		{name: "held for its children", phase: phase.Held, hold: &Hold{From: phase.Retro, Reason: HoldForChildren}, state: TaskRunning, place: retro,
+			want: running(retro, claim.RoleImplementer, phase.Retro, "implementer", true)},
+		{name: "held for its stopped task", phase: phase.Held, hold: &Hold{From: phase.Testing, Reason: HoldTaskStopped}, state: TaskStopped, place: step(3)},
+	}
+}
+
+// The guard of every issue of one task: an issue whose plan holds one task, standing in each phase
+// of phase.All and in each hold it can take, reads with the issue exactly the step it stands at,
+// and the steps of it that take work (each not held and not the architect's, as
+// workflow.OpenStepsOf reads them) name the role the base's workflow.OpenRoleOf answers: the role
+// of the step it works, read from its plan rows, and none at admitted and accepting, which are the
+// architect's, and while it is held. An issue that stands at no step (admitted, awaiting_person,
+// awaiting_children and done) reads none, whatever place its task keeps, and so does one its stopped
+// task holds, whose step is no running step. A held issue reads the step its hold keeps, held.
+//
+// The fault it catches is a Running that reads the task's row and not the issue's own standing: a
+// held issue's step then takes work, and the rows of the holds fail; an issue awaiting a person
+// or its children then reads the step its task keeps, and those rows fail.
+func TestTheRunningStepOfAnIssueOfOneTaskIsTheBasesOpenRoleInEveryPhase(t *testing.T) {
+	st := migratedStore(t)
+	ctx := context.Background()
+	records := NewStore()
+	standings := oneTaskStandings()
+	covered := map[phase.Phase]bool{}
+	since := planGivenAt.Add(time.Minute)
+	inTx(t, st, func(tx pgx.Tx) {
+		for i, standing := range standings {
+			covered[standing.phase] = true
+			issue := issueFixture(fmt.Sprintf("LEGION-%d", 400+i))
+			issue.Phase, issue.Hold = standing.phase, standing.hold
+			switch standing.phase {
+			case phase.AwaitingPerson:
+				issue.Awaiting = &Awaiting{Ask: "ask-" + issue.Key, Since: EventMark{Seq: 4}}
+			case phase.AwaitingChildren:
+				issue.ChildrenWait = &ChildrenWait{Start: phase.Implementing, Task: "Finish the widget.", Reason: "a child of it is open", Since: since}
+			}
+			must(t, records.PutIssue(ctx, tx, issue))
+			v, tasks, steps := oneTaskPlan(issue.Key, issue.Generation, standing.state, standing.place)
+			putPlan(t, tx, v, tasks, steps)
+		}
+	})
+	for _, p := range phase.All {
+		if !covered[p] {
+			t.Fatalf("no row stands in %s, so the guard proves nothing of it", p)
+		}
+	}
+
+	inTx(t, st, func(tx pgx.Tx) {
+		for i, standing := range standings {
+			key := fmt.Sprintf("LEGION-%d", 400+i)
+			read, err := records.Issue(ctx, tx, key)
+			must(t, err)
+			if read == nil {
+				t.Fatalf("%s (%s) reads back as no record", key, standing.name)
+			}
+			if !reflect.DeepEqual(read.Running, standing.want) {
+				t.Errorf("%s, %s, reads the running steps %+v, want %+v", key, standing.name, read.Running, standing.want)
+			}
+			var open []claim.Role
+			for _, step := range read.Running {
+				if !step.Held && step.Role != claim.RoleArchitect {
+					open = append(open, step.Role)
+				}
+			}
+			var want []claim.Role
+			if standing.open != "" {
+				want = []claim.Role{standing.open}
+			}
+			if !slices.Equal(open, want) {
+				t.Errorf("%s, %s, has steps that take work of the roles %v, want %v: the role the base's OpenRoleOf answers", key, standing.name, open, want)
+			}
+		}
+	})
+}
+
+// fiveTasks is a plan of issue at generation with five tasks, each with the steps `implementer
+// reviewer` and its own agents: a running at step 1, the implementer's step, whose agent is
+// implementer; b running at step 2, the reviewer's step, whose agent is r; c stopped at step 1; d
+// waiting at no act; and e done at its merge.
+func fiveTasks(issue string, generation uint64) (PlanVersion, []PlanTask, []PlanStep) {
+	v := PlanVersion{Issue: issue, Generation: generation, Version: 1, ArtifactID: planAuthor, Source: PlanSourceOwner, GivenBy: planOwner, GivenAt: planGivenAt}
+	agents := map[string][2]claim.Agent{
+		"a": {"implementer", "reviewer"}, "b": {"implementer-2", "r"}, "c": {"implementer-3", "reviewer-3"},
+		"d": {"implementer-4", "reviewer-4"}, "e": {"implementer-5", "reviewer-5"},
+	}
+	standing := map[string]struct {
+		state TaskState
+		place TaskPlace
+	}{
+		"a": {TaskRunning, TaskPlace{Kind: PlaceStep, Position: 1}},
+		"b": {TaskRunning, TaskPlace{Kind: PlaceStep, Position: 2}},
+		"c": {TaskStopped, TaskPlace{Kind: PlaceStep, Position: 1}},
+		"d": {TaskWaiting, TaskPlace{}},
+		"e": {TaskDone, TaskPlace{Kind: PlaceMerge}},
+	}
+	var tasks []PlanTask
+	var steps []PlanStep
+	for _, task := range []string{"a", "b", "c", "d", "e"} {
+		tasks = append(tasks, PlanTask{Issue: issue, Generation: generation, Task: task, PlanVersion: 1, BlockText: "Do " + task + ".",
+			State: standing[task].state, Place: standing[task].place})
+		steps = append(steps,
+			PlanStep{Issue: issue, Generation: generation, Task: task, Position: 1, Role: "implementer", Type: plan.TypeImplementation, Agent: agents[task][0]},
+			PlanStep{Issue: issue, Generation: generation, Task: task, Position: 2, Role: "reviewer", Type: plan.TypeReview, Agent: agents[task][1]})
+	}
+	return v, tasks, steps
+}
+
+// An issue reads each of its running steps with the issue, from its plan rows: of five tasks, a at
+// the implementer's step, b at the reviewer's, c stopped, d waiting and e done, the issue reads a
+// and b in task id order, with the role, the phase and the agent of each, through Issue, Issues,
+// LiveIssues, SlottedIssues and TreeIssues alike. An issue held from implementing reads the same
+// two steps, each held, since the issue's hold holds each step it runs. RunningAt(implementing)
+// holds a alone, StepOfAgent("r") is b, and the agent of the stopped task c runs no step. An issue
+// with no plan rows holds one step of the task default, at the place of its phase on today's line,
+// with the role of that phase, and none while it stands at admitted, where its task stands at no
+// act.
+//
+// The fault it catches is a reader that sees one running step of several (its control: the read
+// that keeps the first running step alone).
+func TestAnIssueReadsEachOfItsRunningSteps(t *testing.T) {
+	st := migratedStore(t)
+	ctx := context.Background()
+	records := NewStore()
+	planned := issueFixture("LEGION-208")
+	held := issueFixture("LEGION-209")
+	held.Phase, held.Hold = phase.Held, &Hold{From: phase.Implementing, Reason: HoldEscalated}
+	bare := issueFixture("LEGION-210")
+	admitted := issueFixture("LEGION-211")
+	admitted.Phase = phase.Admitted
+	inTx(t, st, func(tx pgx.Tx) {
+		for i, issue := range []Issue{planned, held, bare, admitted} {
+			must(t, records.PutIssue(ctx, tx, issue))
+			must(t, records.PutSlot(ctx, tx, Slot{Issue: issue.Key, Index: i, AdmittedAt: planGivenAt}))
+		}
+		for _, issue := range []Issue{planned, held} {
+			v, tasks, steps := fiveTasks(issue.Key, issue.Generation)
+			putPlan(t, tx, v, tasks, steps)
+		}
+	})
+
+	step1, step2 := TaskPlace{Kind: PlaceStep, Position: 1}, TaskPlace{Kind: PlaceStep, Position: 2}
+	a := RunningStep{Task: "a", Place: step1, Role: claim.RoleImplementer, Phase: phase.Implementing, Agent: "implementer"}
+	b := RunningStep{Task: "b", Place: step2, Role: claim.RoleReviewer, Phase: phase.Reviewing, Agent: "r"}
+	heldA, heldB := a, b
+	heldA.Held, heldB.Held = true, true
+	want := map[string][]RunningStep{
+		planned.Key:  {a, b},
+		held.Key:     {heldA, heldB},
+		bare.Key:     {{Task: plan.DefaultTask, Place: step2, Role: claim.RoleImplementer, Phase: phase.Implementing, Agent: "implementer"}},
+		admitted.Key: nil,
+	}
+	inTx(t, st, func(tx pgx.Tx) {
+		reads := map[string]func() ([]Issue, error){
+			"Issues":        func() ([]Issue, error) { return records.Issues(ctx, tx) },
+			"LiveIssues":    func() ([]Issue, error) { return records.LiveIssues(ctx, tx, planned.Project) },
+			"SlottedIssues": func() ([]Issue, error) { return records.SlottedIssues(ctx, tx, planned.Project) },
+			"Issue": func() ([]Issue, error) {
+				var issues []Issue
+				for key := range want {
+					issue, err := records.Issue(ctx, tx, key)
+					if err != nil || issue == nil {
+						return nil, err
+					}
+					issues = append(issues, *issue)
+				}
+				return issues, nil
+			},
+			"TreeIssues": func() ([]Issue, error) {
+				var issues []Issue
+				for key := range want {
+					tree, err := records.TreeIssues(ctx, tx, key)
+					if err != nil {
+						return nil, err
+					}
+					issues = append(issues, tree...)
+				}
+				return issues, nil
+			},
+		}
+		for name, read := range reads {
+			issues, err := read()
+			must(t, err)
+			seen := map[string]bool{}
+			for _, issue := range issues {
+				if wanted, ok := want[issue.Key]; ok {
+					seen[issue.Key] = true
+					if !reflect.DeepEqual(issue.Running, wanted) {
+						t.Errorf("%s reads %s with the running steps %+v, want %+v", name, issue.Key, issue.Running, wanted)
+					}
+				}
+			}
+			if len(seen) != len(want) {
+				t.Errorf("%s read %d of the %d issues, so it proves nothing of the others: %v", name, len(seen), len(want), seen)
+			}
+		}
+
+		read, err := records.Issue(ctx, tx, planned.Key)
+		must(t, err)
+		if got := read.RunningAt(phase.Implementing); !reflect.DeepEqual(got, []RunningStep{a}) {
+			t.Errorf("RunningAt(implementing) of %s = %+v, want a alone: %+v", planned.Key, got, a)
+		}
+		if got, ok := read.StepOfAgent("r"); !ok || got != b {
+			t.Errorf("StepOfAgent(r) of %s = %+v (%t), want b's step %+v", planned.Key, got, ok, b)
+		}
+		if got, ok := read.StepOfAgent("implementer-3"); ok {
+			t.Errorf("StepOfAgent(implementer-3) of %s = %+v, want none: its task c is stopped, and a stopped task's step is no running step", planned.Key, got)
+		}
+		if got, ok := read.StepOfAgent(""); ok {
+			t.Errorf("StepOfAgent(\"\") of %s = %+v, want none: no agent is named \"\"", planned.Key, got)
+		}
+		// The read of the running steps alone, which a move of a task reads again, answers what
+		// the issue's own read answers.
+		for _, key := range []string{planned.Key, held.Key, bare.Key} {
+			issue, err := records.Issue(ctx, tx, key)
+			must(t, err)
+			alone, err := records.RunningSteps(ctx, tx, *issue)
+			must(t, err)
+			if !reflect.DeepEqual(alone, issue.Running) {
+				t.Errorf("RunningSteps of %s = %+v, want the issue's own read %+v", key, alone, issue.Running)
+			}
+		}
+	})
+}
+
+// The step a stop ended is no running step, and is read from the plan rows while the issue's stop
+// holds it (StoppedStep): the role, the phase and the agent of the step the stopped task stands
+// at, here checker's step 5, a role the deployment defines, whose role the phase step does not name.
+// An issue held for an escalation with its task running has none, and so does an issue that is not
+// held, and an issue whose task was stopped before its first step.
+//
+// The fault it catches is the step read from the issue's phase rather than its plan rows (its
+// control), which names no role at step.
+func TestTheStepAStopEndedIsReadFromThePlanRows(t *testing.T) {
+	st := migratedStore(t)
+	ctx := context.Background()
+	records := NewStore()
+	stopped := issueFixture("LEGION-208")
+	stopped.Phase, stopped.Hold = phase.Held, &Hold{From: phase.Step, Reason: HoldTaskStopped}
+	escalated := issueFixture("LEGION-209")
+	escalated.Phase, escalated.Hold = phase.Held, &Hold{From: phase.Step, Reason: HoldEscalated}
+	working := issueFixture("LEGION-210")
+	working.Phase = phase.Step
+	early := issueFixture("LEGION-211")
+	early.Phase, early.Hold = phase.Held, &Hold{From: phase.Admitted, Reason: HoldTaskStopped}
+	atChecker := TaskPlace{Kind: PlaceStep, Position: 5}
+	inTx(t, st, func(tx pgx.Tx) {
+		for _, standing := range []struct {
+			issue Issue
+			state TaskState
+			place TaskPlace
+		}{
+			{stopped, TaskStopped, atChecker},
+			{escalated, TaskRunning, atChecker},
+			{working, TaskRunning, atChecker},
+			{early, TaskStopped, TaskPlace{}},
+		} {
+			must(t, records.PutIssue(ctx, tx, standing.issue))
+			v, tasks, steps := oneTaskPlan(standing.issue.Key, standing.issue.Generation, standing.state, standing.place)
+			putPlan(t, tx, v, tasks, steps)
+		}
+	})
+	inTx(t, st, func(tx pgx.Tx) {
+		read, err := records.Issue(ctx, tx, stopped.Key)
+		must(t, err)
+		if len(read.Running) != 0 {
+			t.Errorf("%s, its task stopped, reads the running steps %+v, want none", stopped.Key, read.Running)
+		}
+		step, ok, err := records.StoppedStep(ctx, tx, *read)
+		must(t, err)
+		if want := (RunningStep{Task: "a", Place: atChecker, Role: "checker", Phase: phase.Step, Agent: "checker"}); !ok || step != want {
+			t.Errorf("StoppedStep of %s = %+v (%t), want %+v", stopped.Key, step, ok, want)
+		}
+		for _, key := range []string{escalated.Key, working.Key, early.Key} {
+			other, err := records.Issue(ctx, tx, key)
+			must(t, err)
+			if step, ok, err := records.StoppedStep(ctx, tx, *other); err != nil || ok {
+				t.Errorf("StoppedStep of %s = %+v (%t, %v), want none: no stop of its task ended a step", key, step, ok, err)
+			}
+		}
+	})
+}

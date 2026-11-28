@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"slices"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -823,22 +824,26 @@ func idleStateReleasable(c pods.IdleClaim) bool {
 	return false
 }
 
-// idlePhaseOpen is whether the claim is the worker of the issue's open phase (OpenRoleAt, which at
-// step is the role of the running step the view reads with the issue, pods.IdleView.StepRole),
-// serving the current generation as the owed answer reads the run a claim serves
-// (pods.IdleClaim.ServingGeneration, supervise.Claim.ServingAt): the one shape of claim a phase
-// reminder is armed in. Two claims of one issue can hold that role — the agent of a key on its
-// step, beside the role's own claim of an earlier version of the plan — and only the claim the
-// record gives the role's step works the phase (record.WorkerClaim over the role's phases row,
-// pods.IdleView.Phases): the claim the row names while it runs a step, and the role's own token
-// otherwise. A reminder due on the other holds no pod.
+// idlePhaseOpen is whether the claim is the worker of one of the issue's steps that take work
+// (OpenStepsOf of the running steps the view reads with the issue, pods.IdleView.Running, read as
+// the issue's own record reads them, record.IssueStanding), serving the current generation as the
+// owed answer reads the run a claim serves (pods.IdleClaim.ServingGeneration,
+// supervise.Claim.ServingAt): the one shape of claim a phase reminder is armed in. Two claims of one
+// issue can hold a step's role — the agent of a key on its step, beside the role's own claim of an
+// earlier version of the plan — and only the claim the record gives the role's step works it
+// (record.WorkerClaim over the role's phases row, pods.IdleView.Phases): the claim the row names
+// while it runs a step, and the role's own token otherwise. A reminder due on the other holds no
+// pod.
 func idlePhaseOpen(view pods.IdleView, c pods.IdleClaim) bool {
-	role := OpenRoleOf(record.Issue{Phase: view.Phase, StepRole: view.StepRole})
-	if role != c.Role || c.ServingGeneration != view.Generation {
+	if c.ServingGeneration != view.Generation {
 		return false
 	}
-	row := view.Phases[role]
-	worker, err := record.WorkerClaim(view.Project, view.Issue, role,
-		[]record.PhaseRow{{Issue: view.Issue, Role: role, Claim: row.Claim, StepTask: row.StepTask}})
+	issue := record.IssueStanding(view.Issue, view.Phase, view.HeldFrom, view.Planned, view.Running)
+	if !slices.ContainsFunc(OpenStepsOf(issue), func(step record.RunningStep) bool { return step.Role == c.Role }) {
+		return false
+	}
+	row := view.Phases[c.Role]
+	worker, err := record.WorkerClaim(view.Project, view.Issue, c.Role,
+		[]record.PhaseRow{{Issue: view.Issue, Role: c.Role, Claim: row.Claim, StepTask: row.StepTask}})
 	return err == nil && worker == c.Token
 }

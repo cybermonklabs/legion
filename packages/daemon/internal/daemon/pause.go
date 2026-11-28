@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sync"
 	"time"
 
@@ -155,10 +156,10 @@ func releaseBackstop(cfg config.Config) time.Duration {
 // resume closed, the one that names that claim (store.CloseRoleOpenResumeTx, given the claim's
 // token); and either the launch it is owed — a held wake of the pause
 // (store.PodRecords.TakePodWake with pods.WakePause, which cancels the role's own backstop)
-// with its start row (workflow.PauseWakeRow) — or, owed none as the worker of the issue's open
-// phase, the claim the record gives the step of the open phase's role (workflow.OpenWorker;
-// workflow.OpenRoleOf, which at step is the role of the running step), its backstop, where it
-// gets one by the rule a release's backstop reads (getsBackstop, told that phase and that role,
+// with its start row (workflow.PauseWakeRow) — or, owed none as the worker of one of the issue's
+// steps that take work, the claim the record gives that step's role (workflow.OpenWorkers;
+// workflow.OpenStepsOf, which at step names the role of the running step), its backstop, where it
+// gets one by the rule a release's backstop reads (getsBackstop, told the issue as it stands,
 // dispatch://INFRA-2746 R1). That rule reads the run and the entry the worker serves from the
 // whole claim, as the owed answer reads them (supervise.Claim.ServingAt), so the stop reads no run
 // of its own and asks it whatever run the claim was left serving: a fresh claim whose first task
@@ -295,14 +296,14 @@ func (p *projectPause) stopTx(ctx context.Context, tx pgx.Tx, c supervise.Claim,
 			return made, err
 		}
 		if !owed && issue != nil && p.backstop > 0 {
-			// The open phase's worker is a claim, not a role: at step a keyed agent's claim can work
-			// the step beside the role's own claim (workflow.OpenWorker).
-			worker, err := workflow.OpenWorker(ctx, p.records, tx, p.token, *issue)
+			// The workers of the open steps are claims, not roles: at step a keyed agent's claim can
+			// work the step beside the role's own claim (workflow.OpenWorkers).
+			workers, err := workflow.OpenWorkers(ctx, p.records, tx, p.token, *issue)
 			if err != nil {
 				return made, err
 			}
-			if c.Token == worker {
-				_, gets, err := getsBackstop(ctx, p.records, tx, issue.Phase, issue.StepRole, issue.Generation, c)
+			if slices.Contains(workers, c.Token) {
+				_, gets, err := getsBackstop(ctx, p.records, tx, *issue, c)
 				if err != nil {
 					return made, err
 				}

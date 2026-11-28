@@ -223,8 +223,9 @@ func queuedRowCovers(run record.RoleRun, root record.Issue, current phase.Phase)
 // (dispatch://INFRA-714 R7).
 //
 // The conditions are the ones a resume by rule already uses (resume.go's booted), read for this
-// one claim: the issue is recorded and in the workflow, the worker of its open phase (OpenRoleOf,
-// the role of its running step at step) is this claim's, its tree does not linger, and its phase's
+// one claim: the issue is recorded and in the workflow, the worker of one of its steps that take
+// work is this claim's (readyStep, at step the role of its running step), its tree does not
+// linger, and its phase's
 // own terminating fact has not arrived (PhaseFinished) — a merged root stands in merging for as
 // long as the rest of its tree runs, and its merger must not be handed merging again at every
 // launch. A claim of another project's issue finds no record here, as a claim of an issue nobody
@@ -287,10 +288,12 @@ func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Is
 	if record.OutOfWorkflow(issue.Status) {
 		return nil
 	}
-	role := OpenRoleOf(issue)
-	if role == "" || role != fact.Role {
+	step, ok := readyStep(issue, fact.Role)
+	if !ok {
 		return nil
 	}
+	role := step.Role
+	issue = IssueAtStep(issue, step)
 	root, err := e.store.Issue(ctx, tx, issue.Tree)
 	if err != nil || root == nil || root.Lingers() {
 		return err
@@ -338,6 +341,18 @@ func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Is
 	e.logOnCommit(ctx, "workflow: a ready worker that holds its issue's phase with no work pending is given its phase's task",
 		"issue", issue.Key, "role", role, "phase", issue.Phase, "launch", fact.Launch)
 	return nil
+}
+
+// readyStep is the step of issue whose worker the ready of a claim of role gives its task
+// (readyWorkerTask): the issue's step that takes work whose role is role (OpenStepsOf), the first in
+// task id order, and false where none is. Each running step's worker is given its own, at the
+// phase its step runs as (IssueAtStep), whichever phase the issue stands in.
+func readyStep(issue record.Issue, role claim.Role) (record.RunningStep, bool) {
+	open := OpenStepsOf(issue)
+	if at := slices.IndexFunc(open, func(step record.RunningStep) bool { return step.Role == role }); at >= 0 {
+		return open[at], true
+	}
+	return record.RunningStep{}, false
 }
 
 // TreeCatchUp is what issue's architect owns as the record holds it, the record half of a
@@ -426,8 +441,10 @@ func TreeCatchUp(ctx context.Context, tx pgx.Tx, store record.Store, steps []rec
 			continue
 		}
 		listed := record.CatchUpIssue{Key: member.Key, Title: member.Title, Phase: member.Phase, Status: member.Status}
-		if member.Phase == phase.Step {
-			listed.StepRole = member.StepRole
+		// The role of the running step at step, the first in task id order where several tasks
+		// run one there (record.CatchUpIssue.StepRole says why one).
+		if at := member.RunningAt(phase.Step); member.Phase == phase.Step && len(at) > 0 {
+			listed.StepRole = at[0].Role
 		}
 		if member.Parent != nil {
 			listed.Parent = *member.Parent

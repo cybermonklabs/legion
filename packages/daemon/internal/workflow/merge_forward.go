@@ -1009,7 +1009,7 @@ func mergeForwardReviewOwed(pr record.PullRequest) bool {
 // forward is asked in the phase the completion reports or before the move that started that phase,
 // and the hold reaches the role that completes it (record.MergeForwardWorker) - since that hold
 // tells the role not to complete at that head (record.MergeForwardHold). At step that role is the
-// role of the running step (record.Issue.RoleAt), the one mergeForwardLanded tells at the landing,
+// role of the running step (record.Issue.RunningAt), the one mergeForwardLanded tells at the landing,
 // whichever role of the deployment the hold first reached. Then the refusal names the head the
 // pull request stands at, says its merge forward is asked and has not landed, and tells the role
 // to wait for the daemon's landed message (record.MergeForwardLanded) and do the phase's work at

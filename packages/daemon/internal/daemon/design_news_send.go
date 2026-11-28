@@ -571,7 +571,14 @@ type memberDraft struct {
 // with its items and how its holder is told. An owed item the record cannot tell yet
 // (newsRecorded.change) is named by none.
 func (m memberDraft) told(recorded newsRecorded) workflow.NewsMember {
-	member := workflow.NewsMember{Issue: m.issue.Key, Phase: m.issue.Phase, Role: m.issue.RoleAt(m.issue.Phase), State: m.state, Architect: m.architect, Back: m.back}
+	// The role the summary names is the one of the member's running step at its phase
+	// (record.Issue.RunningAt), the first in task id order, and of the phase itself where no step
+	// runs there (phase.RoleFor), as the state's entry reads it.
+	role := phase.RoleFor(m.issue.Phase)
+	if steps := m.issue.RunningAt(m.issue.Phase); len(steps) != 0 {
+		role = steps[0].Role
+	}
+	member := workflow.NewsMember{Issue: m.issue.Key, Phase: m.issue.Phase, Role: role, State: m.state, Architect: m.architect, Back: m.back}
 	if len(m.owed) > 0 && settlementOf(m.owed, recorded, m.openingOwed) == settleRaise {
 		member.State = workflow.NewsWorkUnchanged
 		return member

@@ -282,18 +282,6 @@ func (p *StoredPlan) Task() (PlanTask, error) {
 	return p.Tasks[0], nil
 }
 
-// RunningStep is where one running task of a plan stands, as register_plan's answer names it: the
-// task, the act it stands at (a step of the task from place 1, its retro or its merge), and the
-// role whose agent works that act: the role of the phase it runs as (phase.RoleFor), and at step
-// the role the plan names for that step, a role of the deployment. It is the agent an owner tells
-// of a decision for the act that runs now: the task's text carries the decision to every later
-// start of the task, and the agent already at work reads no new start.
-type RunningStep struct {
-	Task  string
-	Place TaskPlace
-	Role  claim.Role
-}
-
 // BuiltinDeployment is the deployment of Legion's own roles of a step alone (plan.BuiltinRoles),
 // read once, for a reader that judges or types steps with no deployment of its own to read.
 var BuiltinDeployment = plan.Deployment{Roles: plan.BuiltinRoles()}
@@ -352,12 +340,16 @@ func PhaseAt(line []phase.Phase, place TaskPlace, state TaskState) phase.Phase {
 	return phase.Admitted
 }
 
-// Running is each running task of p (TaskRunning) and where it stands (RunningStep), in the order
-// of p's tasks, which is the order of their ids; nil where no task runs. The role is the one that
-// works the phase its act runs as (PhaseAt on the task's Line, phase.RoleFor), and at step the
-// role its step names, as Issue.RoleAt reads it. A running task at no act, which PhaseAt reads as
-// admitted and so as the architect's, or at a step its steps do not hold, is an error: no plan this
-// release takes writes one, and no answer names a running task with no role.
+// Running is each running task of p (TaskRunning) and where it stands, in the order of p's tasks,
+// which is the order of their ids; nil where no task runs. Each RunningStep holds the task, its
+// place and the role that works the phase its act runs as (PhaseAt on the task's Line,
+// phase.RoleFor), and at step the role its step names, as an issue's own read of its running
+// steps reads it (RunningOf): register_plan's answer names those three, the agent an owner tells
+// of a decision for the act that runs now, since the task's text carries the decision to every
+// later start of the task, and the agent already at work reads no new start. A running task at no
+// act, which PhaseAt reads as admitted and so as the architect's, or at a step its steps do not
+// hold, is an error: no plan this release takes writes one, and no answer names a running task
+// with no role.
 func (p *StoredPlan) Running() ([]RunningStep, error) {
 	var running []RunningStep
 	for _, task := range p.Tasks {
