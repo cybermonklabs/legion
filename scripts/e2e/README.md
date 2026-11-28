@@ -598,6 +598,16 @@ Each item below names a script, then what it proves.
   its controls delete an issue's plan rows, during its planner's work and before its gate opens, give a plan with a role nobody defines, which is refused `409 PLAN_REFUSED`, and give the plan `tester implementer`, which is refused `409 PLAN_REFUSED` too.
   No GitHub, no cluster
 
+- `plan-tree-read.sh`
+
+  `register_plan` reads a converted issue's `plan.md` from its tree and a second issue's `legion-plan.md` from its document version.
+  Both versions produce only task `a`, with the same steps and stored text.
+  The daemon's log identifies each read, and the stored text matches the body from the version of `plan.md` that the owner gives.
+  The driver builds the daemon from this checkout and builds Dispatch and runs its CLI from `PLAN_TREE_DISPATCH_ROOT`, which defaults to this checkout.
+  Until #4180 is on `main`, set `PLAN_TREE_DISPATCH_ROOT` to a checkout of `legion/INFRA-1253`.
+  See the script header for inputs and evidence.
+  No GitHub, no cluster
+
 - `owner-steps-client.sh`
 
   the calls the `legion` tool makes for an owner's plan, made by the plugin's own daemon client (`createLegionDaemonClient` under bun, each grant from `mintClaimGrant`, each completion through the phase op `executePhaseOp`) against the whole daemon booted as [`owner-steps.sh`](#owner-stepssh) boots it, over four issues of one project:
