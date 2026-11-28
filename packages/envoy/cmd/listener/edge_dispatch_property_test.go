@@ -5,6 +5,7 @@ package main
 import (
 	"encoding/json"
 	"flag"
+	"fmt"
 	"math/rand/v2"
 	"os"
 	"slices"
@@ -26,9 +27,11 @@ const dispatchPropertyFixture = "../../../contracts/fixtures/dispatch-frame-prop
 
 // dispatchPropertyFrames is how many frames generatedDispatchFrames writes, and
 // dispatchWithheldSample how many of those the edge withholds the fixture records, in order.
+// dispatchPropertyShards is how many parallel subtests the frames' verdicts are split among.
 const (
 	dispatchPropertyFrames = 100_000
 	dispatchWithheldSample = 200
+	dispatchPropertyShards = 8
 )
 
 // dispatchPropertyRecord is the fixture: the generated frames the edge passes on the session's own
@@ -48,10 +51,10 @@ func generatedDispatchFrames() []string {
 	r := rand.New(rand.NewPCG(5192, 11))
 	pick := func(pool []string) string { return pool[r.IntN(len(pool))] }
 	own := contracts.LegacyAgentSubject("ses_v")
+	projects := []string{`"PRIV"`, `"PUB"`, `""`, `"priv"`, `" PRIV"`, `"P\u0052IV"`, `"P\u0055B"`, `null`, `5`}
+	issues := []string{`"PRIV-1"`, `"PUB-1"`, `"priv-1"`, `" PUB-1"`, `"PUB-01"`, `"PUB-1 "`, `"P\u0055B-1"`, `"P\u0052IV-1"`, `null`, `"PUB"`, `"PRIV-x"`, `"PRIV-1-2"`}
 	frames := make([]string, 0, dispatchPropertyFrames)
 	for range dispatchPropertyFrames {
-		projects := []string{`"PRIV"`, `"PUB"`, `""`, `"priv"`, `" PRIV"`, `"P\u0052IV"`, `"P\u0055B"`, `null`, `5`}
-		issues := []string{`"PRIV-1"`, `"PUB-1"`, `"priv-1"`, `" PUB-1"`, `"PUB-01"`, `"PUB-1 "`, `"P\u0055B-1"`, `"P\u0052IV-1"`, `null`, `"PUB"`, `"PRIV-x"`, `"PRIV-1-2"`}
 		var fields []string
 		add := func(k, v string) { fields = append(fields, `"`+k+`":`+v) }
 		switch r.IntN(5) {
@@ -115,9 +118,27 @@ func generatedDispatchFrames() []string {
 func TestEdgeFrameVerdictOnGeneratedDispatchFrames(t *testing.T) {
 	t.Parallel()
 	own := contracts.LegacyAgentSubject("ses_v")
+	frames := generatedDispatchFrames()
+	// A frame's verdict is a function of that frame alone (edgeFrameVerdict with no repository
+	// reader keeps no state), so the frames are judged in dispatchPropertyShards parallel subtests,
+	// each writing the verdicts of its own run of frames, and read back in frame order once every
+	// shard has ended (the group's t.Run returns after its parallel subtests).
+	passes := make([]bool, len(frames))
+	t.Run("verdicts", func(t *testing.T) {
+		size := (len(frames) + dispatchPropertyShards - 1) / dispatchPropertyShards
+		for start := 0; start < len(frames); start += size {
+			end := min(start+size, len(frames))
+			t.Run(fmt.Sprintf("frames_%06d_to_%06d", start, end-1), func(t *testing.T) {
+				t.Parallel()
+				for i := start; i < end; i++ {
+					passes[i] = edgeFrameVerdict(nil, "ses_v", []string{"PRIV"}, own, []byte(frames[i])) == framePasses()
+				}
+			})
+		}
+	})
 	computed := dispatchPropertyRecord{Passed: []string{}, Withheld: []string{}}
-	for _, frame := range generatedDispatchFrames() {
-		if edgeFrameVerdict(nil, "ses_v", []string{"PRIV"}, own, []byte(frame)) == framePasses() {
+	for i, frame := range frames {
+		if passes[i] {
 			computed.Passed = append(computed.Passed, frame)
 		} else if len(computed.Withheld) < dispatchWithheldSample {
 			computed.Withheld = append(computed.Withheld, frame)
