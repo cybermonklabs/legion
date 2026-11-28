@@ -194,6 +194,71 @@ func newQueueClock(t *testing.T, database *store.Store) *clocktest.Fake {
 // claimWindow's two minutes could pass on a loaded machine.
 const stagedAhead = 24 * time.Hour
 
+// dueSoonIn is how long after it is written, on the database's clock, the row stageDueSoon
+// stages falls due.
+const dueSoonIn = 5 * time.Second
+
+// dueSoonRow is the row stageDueSoon stages: one that falls due dueSoonIn after it is written,
+// at lapses, on the database's clock. A test stages it beside what it stages stagedAhead, to hold
+// the boundary those rows cannot: a scan takes no row before it falls due (scanPending,
+// next_attempt_at <= now()). No test waits for lapses. A run whose scans all come before it
+// proves that none of them took the row early; a run whose scan comes after it proves nothing and
+// fails nothing, since the row is due by then.
+//
+// Its text has nothing to embed, so the statement that claims a batch settles it instead, in the
+// same pick (settledNothingToEmbed), and stamps embedded_at with that statement's now(): no later
+// write of the pass overwrites that stamp, as a commit or a retry overwrites a claim's, and no
+// embedder sees the row, so no count of calls changes. Its kind, a comment's whole text, is one
+// the coverage pass covers nothing of (coverageKinds), so Run's coverage loop leaves it alone. A
+// test that counts pending rows, or the rows a batch settled, names it in the count.
+type dueSoonRow struct {
+	lapses time.Time
+}
+
+// stageDueSoon writes the row dueSoonRow describes, and returns it with the lapse PostgreSQL
+// stamped on it.
+func stageDueSoon(t *testing.T, database *store.Store) dueSoonRow {
+	t.Helper()
+	var row dueSoonRow
+	if err := database.Pool.QueryRow(context.Background(), `
+		insert into embeddings (kind, id, text_snapshot, content_hash, next_attempt_at)
+		values ('comment', 'due-soon', $1::text, `+contentHash("$1::text")+`, now() + make_interval(secs => $2))
+		returning next_attempt_at`, " ", dueSoonIn.Seconds()).Scan(&row.lapses); err != nil {
+		t.Fatalf("stage the row due soon: %v", err)
+	}
+	return row
+}
+
+// requireNotTakenEarly fails t if a scan took r before r fell due, and reports whether a scan has
+// taken it. The moment a scan took it is read from what the row holds, on the database's clock: a
+// settle's embedded_at, the settling statement's now() (or a commit's, later than the claim
+// before it); else a claim's next_attempt_at, the claiming statement's now() plus claimWindow. A
+// row that still holds lapses is one no scan has taken.
+func (r dueSoonRow) requireNotTakenEarly(t *testing.T, database *store.Store) (taken bool) {
+	t.Helper()
+	var nextAttempt time.Time
+	var embeddedAt *time.Time
+	if err := database.Pool.QueryRow(context.Background(),
+		`select next_attempt_at, embedded_at from embeddings where kind = 'comment' and id = 'due-soon'`,
+	).Scan(&nextAttempt, &embeddedAt); err != nil {
+		t.Fatalf("read the row due soon: %v", err)
+	}
+	var at time.Time
+	switch {
+	case embeddedAt != nil:
+		at = *embeddedAt
+	case !nextAttempt.Equal(r.lapses):
+		at = nextAttempt.Add(-claimWindow)
+	default:
+		return false
+	}
+	if at.Before(r.lapses) {
+		t.Errorf("a scan took the row due soon at %v, %v before it fell due at %v: a scan takes only a row whose next_attempt_at the database's now() has reached",
+			at, r.lapses.Sub(at), r.lapses)
+	}
+	return true
+}
+
 // TestProcessBatchEmbedsAPendingRowTheWriteTimeTriggerEnqueued proves the end-to-end path a real
 // write exercises: inserting an issue (0073_issues_embeddings_trigger.up.sql's trigger) leaves a
 // pending embeddings row with no vector, and ProcessBatch fills it in from the Embedder, without
@@ -240,7 +305,9 @@ func TestProcessBatchEmbedsAPendingRowTheWriteTimeTriggerEnqueued(t *testing.T) 
 // stagedAhead past the database's clock: the row's next_attempt_at is then exactly retry.Delay(1)
 // past the fake's moment, and still ahead of the database's now() when the database reads it and
 // when the second batch runs, however slow the row is, where a second's backoff on the wall clock
-// could pass before either.
+// could pass before either. The row due soon (stageDueSoon), staged before the second batch,
+// holds the boundary that backoff no longer does: the second batch takes no row before it falls
+// due.
 func TestProcessBatchRetriesWithBackoffOnEmbedFailure(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -276,10 +343,17 @@ func TestProcessBatchRetriesWithBackoffOnEmbedFailure(t *testing.T) {
 	if !backedOff {
 		t.Errorf("next_attempt_at = %v is not past the database's now(), want it backed off into the future", nextAttemptAt)
 	}
-	// Immediately re-processing finds nothing: the row is backed off, not eligible yet.
+	// Immediately re-processing finds nothing: the row is backed off, not eligible yet. Nor does it
+	// take the row due soon, unless it comes once that row is due, when it settles it and counts
+	// it done.
+	soon := stageDueSoon(t, database)
 	succeeded, failed, _, _, err = ProcessBatch(context.Background(), deps)
-	if err != nil || succeeded != 0 || failed != 0 {
-		t.Fatalf("ProcessBatch immediately after backoff = %d, %d, %v, want 0, 0, nil", succeeded, failed, err)
+	settled := 0
+	if soon.requireNotTakenEarly(t, database) {
+		settled = 1
+	}
+	if err != nil || succeeded != settled || failed != 0 {
+		t.Fatalf("ProcessBatch immediately after backoff = %d, %d, %v, want %d, 0, nil: RETR-1 backed off, and the row due soon settled only by a batch that came once it was due", succeeded, failed, err, settled)
 	}
 }
 
@@ -721,7 +795,10 @@ func TestReserveTokensSharesItsBudgetAcrossConnections(t *testing.T) {
 	// deficit, standing in for a second OS process - reserves 2 more tokens and must wait out
 	// the existing deficit plus its own. The wait runs on the queue's clock (Deps.Clock), a fake
 	// that never moves by itself, so the deadline it arms is exactly the wait the reservation
-	// computed.
+	// computed, and the reservation returns only once the test moves the clock there. A
+	// reservation that armed that deadline and returned without waiting it out (its wait left to
+	// a goroutine of its own) would arm the same deadline and write the same balance: the read of
+	// reserved before the clock moves is what tells it from one that waits.
 	fake := newQueueClock(t, database)
 	start := fake.Now()
 	reserved := make(chan struct{})
@@ -755,6 +832,13 @@ func TestReserveTokensSharesItsBudgetAcrossConnections(t *testing.T) {
 	}
 	if owed, want := armed[0].Sub(start), time.Duration(-available/(float64(ceiling)/60.0)*float64(time.Second)); owed != want {
 		t.Errorf("the reservation waits %v out, want %v: the %.4f-token deficit it left, at %d tokens a minute", owed, want, -available, ceiling)
+	}
+	// The fake has not moved, so a reservation that waits its debt out is still asleep on it:
+	// the read waits on nothing, and fails only a reservation that has already returned.
+	select {
+	case <-reserved:
+		t.Fatal("the reservation returned before its wait was out")
+	default:
 	}
 	fake.Set(armed[0])
 	testwait.Receive(t, "the reservation to return once its wait is out", reserved)
@@ -2243,6 +2327,10 @@ func TestAWriteIsEmbeddedOnItsNotification(t *testing.T) {
 // moment, and the pass that timer starts embeds the row. A loop that drops the due time reports a
 // rest, one that arms another moment reports that moment, and a scan that takes the row before its
 // lapse leaves nothing pending at the report.
+//
+// Once CLAM-1 is embedded, a pass a wake brings meets the row due soon (stageDueSoon), which holds
+// the boundary the claim staged stagedAhead no longer does: a scan takes no row before it falls
+// due.
 func TestAClaimLeftByAnotherProcessIsTakenWhenItLapses(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -2280,6 +2368,12 @@ func TestAClaimLeftByAnotherProcessIsTakenWhenItLapses(t *testing.T) {
 	if got := pendingCount(t, database); got != 0 {
 		t.Errorf("pending after the pass the lapse's timer started = %d, want CLAM-1 embedded by it", got)
 	}
+	soon := stageDueSoon(t, database)
+	loop.wake()
+	loop.release()
+	loop.letOn(loop.next(t, "the scan loop's wait for the pass the wake earns"))
+	loop.next(t, "the scan loop's wait after the pass the wake earned")
+	soon.requireNotTakenEarly(t, database)
 	loop.release()
 }
 
@@ -2292,7 +2386,10 @@ func TestAClaimLeftByAnotherProcessIsTakenWhenItLapses(t *testing.T) {
 // The other process's claim is put stagedAhead past the database's clock, so it holds however long
 // the passes take to read it: claimWindow's two minutes, and a second, could pass before a pass
 // and leave the row due, claimed by this scan. "Lapsing in a second" is then read on the queue's
-// clock, which the test sets a second short of the lapse.
+// clock, which the test sets a second short of the lapse. The row due soon (stageDueSoon), staged
+// once the pass that reads the claim's lapse has run, holds the boundary that claim no longer
+// does: neither pass after it takes a row before it falls due. While it is pending it falls due
+// before either pass's floor, so both floors stand.
 func TestScanPassReturnsWhenThePendingRowsFallDue(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -2328,6 +2425,7 @@ func TestScanPassReturnsWhenThePendingRowsFallDue(t *testing.T) {
 			t.Errorf("%s: due %v, want %v, retryInterval after the pass on the queue's clock", when, next, floor)
 		}
 	}
+	soon := stageDueSoon(t, database)
 	requireFloor("a claim lapsing in a second", lapses.Add(-time.Second))
 
 	mustExec(t, database.Pool, `update embeddings set next_attempt_at = now() - interval '1 second' where id = 'DUE-2'`)
@@ -2340,8 +2438,12 @@ func TestScanPassReturnsWhenThePendingRowsFallDue(t *testing.T) {
 		t.Fatalf("hold DUE-2: %v", err)
 	}
 	requireFloor("a due row another process holds", databaseNow(t, database))
-	if got := pendingCount(t, database); got != 1 {
-		t.Errorf("pending = %d, want DUE-2 still pending: the scan skips a held row", got)
+	want := 1
+	if !soon.requireNotTakenEarly(t, database) {
+		want++
+	}
+	if got := pendingCount(t, database); got != want {
+		t.Errorf("pending = %d, want %d: DUE-2 still pending, since the scan skips a held row, and the row due soon while no scan has taken it", got, want)
 	}
 }
 
