@@ -34,8 +34,6 @@ type Failures interface {
 	// DefiniteRefusal reports whether err is the store answering before it acted: nothing was
 	// written.
 	DefiniteRefusal(err error) bool
-	// MissingPermission is the permission err's refusal names, "" when it names none.
-	MissingPermission(err error) string
 	// TagReadPermission and ValueReadPermission name what a reader needs to read a secret's tags
 	// and its value, as a message names them.
 	TagReadPermission() string

@@ -425,16 +425,6 @@ func (b *writer) AccessDenied(err error) bool { return isAccessDenied(err) }
 // DefiniteRefusal is an answer Secrets Manager gives before it acts (awsDefiniteRefusal).
 func (b *writer) DefiniteRefusal(err error) bool { return awsDefiniteRefusal(err) }
 
-// MissingPermission is the IAM action AWS's message says err's refusal lacks
-// (awsMissingPermission), "" for an error that is no AWS API error or names none.
-func (b *writer) MissingPermission(err error) string {
-	var api smithy.APIError
-	if !errors.As(err, &api) {
-		return ""
-	}
-	return awsMissingPermission(api.ErrorMessage())
-}
-
 // Close is a no-op: the AWS SDK's HTTP-based clients hold no persistent connection worth
 // releasing explicitly.
 func (b *writer) Close() error { return nil }

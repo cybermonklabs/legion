@@ -127,7 +127,6 @@ func (w *refWriter) RerunPrefix() string            { return "" }
 func (w *refWriter) Close() error                   { return nil }
 func (w *refWriter) TagReadPermission() string      { return "read" }
 func (w *refWriter) ValueReadPermission() string    { return "read" }
-func (w *refWriter) MissingPermission(error) string { return "" }
 func (w *refWriter) AccessDenied(err error) bool    { return errors.Is(err, errRefDenied) }
 func (w *refWriter) DefiniteRefusal(err error) bool { return errors.Is(err, errRefDenied) }
 func (w *refWriter) PersonEmail(context.Context) (string, error) {

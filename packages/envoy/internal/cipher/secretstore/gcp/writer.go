@@ -567,22 +567,6 @@ func (b *writer) displayName(id string) string {
 	return policy.DisplayName(b.settings.SecretsPrefix, id)
 }
 
-// RequireAccount is a no-op for GCP, unlike AWS's: every call this backend makes already names
-// projects/<gcp_project>/... explicitly in the resource, so a wrong-project sign-in gets a real
-// PermissionDenied or NotFound from the API itself rather than silently reading another
-// project's secrets - AWS's ListSecrets takes no project parameter at all, which is the hazard
-// RequireAccount guards there. A sign-in's own project (its quota project, set from a credentials
-// file's project_id, which a person's sign-in does not carry) is in any case not reliably
-// comparable with the broker's gcp_project without a Resource Manager call this CLI does not
-// make.
-func (b *writer) RequireAccount(context.Context) error { return nil }
-
-// CheckTagValues refuses nothing: Secret Manager holds tags as annotations, whose values take any
-// character and no per-value limit, only one of under 16 KiB for every key and value of the secret
-// together (https://cloud.google.com/secret-manager/docs/reference/rest/v1/projects.secrets, field
-// annotations), which the API holds an update to itself.
-func (b *writer) CheckTagValues(map[string]string) error { return nil }
-
 // PersonEmail answers, for --owner me, the lowercased email of the person this sign-in is, as
 // Google's userinfo endpoint (userinfo) names the account behind its token. It is the one
 // userinfo call any form makes. It refuses a token userinfo does not answer, which is any token
@@ -791,16 +775,6 @@ func (b *writer) AccessDenied(err error) bool {
 
 // DefiniteRefusal is a code Secret Manager answers before it acts (gcpDefiniteRefusal).
 func (b *writer) DefiniteRefusal(err error) bool { return gcpDefiniteRefusal(err) }
-
-// MissingPermission is the IAM permission Google's own message says err's refusal lacks
-// (gcpMissingPermission), read from the refusal storeFailure worded, "" for one that names none.
-func (b *writer) MissingPermission(err error) string {
-	var refusal *storeRefusal
-	if errors.As(err, &refusal) {
-		err = refusal.err
-	}
-	return gcpMissingPermission(status.Convert(err).Message())
-}
 
 // Close releases the Secret Manager client's underlying gRPC connection.
 func (b *writer) Close() error { return b.client.Close() }

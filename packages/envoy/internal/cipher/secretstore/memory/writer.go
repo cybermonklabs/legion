@@ -361,9 +361,6 @@ func (w *Writer) PersonEmail(context.Context) (string, error) {
 func (w *Writer) AccessDenied(err error) bool    { return errors.Is(err, ErrDenied) }
 func (w *Writer) DefiniteRefusal(err error) bool { return errors.Is(err, ErrDenied) }
 
-// MissingPermission is none: a memory refusal names no permission.
-func (w *Writer) MissingPermission(error) string { return "" }
-
 func (w *Writer) TagReadPermission() string   { return readPermission }
 func (w *Writer) ValueReadPermission() string { return readPermission }
 
