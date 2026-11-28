@@ -94,12 +94,6 @@ type Config struct {
 	// of this package reads the fill's state through them.
 	waiting         func(due time.Duration)
 	awaitingServing func()
-	// reachMargin is the margin the reach each batch stores is computed with
-	// (store.ComputeTextVersionsReach), which newFiller gives the filler. Zero, as every serving
-	// process leaves it, is the store's 1 s. No test sets it: the reach tests build their filler
-	// with testFiller, which passes the store's margin (store.Store.TextVersionsReachMargin) to
-	// newFiller.
-	reachMargin time.Duration
 }
 
 // Run fills the keyword table in a serving process until ctx ends, under the fill's hold
@@ -159,7 +153,10 @@ func newRunner(cfg Config) (*runner, error) {
 	if c == nil {
 		c = clock.Real()
 	}
-	fill := newFiller(cfg.Leases, cfg.Horizon, c, cfg.reachMargin)
+	// Zero is the reach's margin of every serving process, the store's 1 s (textVersionsReachMargin,
+	// through store.ComputeTextVersionsReach). A test sets a shorter one on a filler of its own:
+	// testFiller passes the store's TextVersionsReachMargin to newFiller.
+	fill := newFiller(cfg.Leases, cfg.Horizon, c, 0)
 	fill.logger = logger
 	fill.holder = uuid.New()
 	fill.pause = newPauser(cfg.Latency, logger).waitUntilFast
