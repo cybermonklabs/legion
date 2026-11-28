@@ -1212,7 +1212,11 @@ func TestTheTreeReadLiftsAVisibleNodeAboveAParentItsReaderMayNotSee(t *testing.T
 // issue whose role-less row of kind doc has that slug answers that row as its plan. On an issue
 // born converted, an upload named plan.md, and one named verification.md, whose bytes are not
 // markdown is a file node under the issue, ?view=plan and ?view=verification answer no node of it,
-// and the issue's plan and verification query nodes and their versions are as they were.
+// and the issue's plan and verification query nodes and their versions are as they were. A node of
+// each view's query that a person then moves under that file node - a plan task under plan.md, a
+// check under verification.md, which the move takes, since no removal takes a file - stands in its
+// view under the issue, the move seen: the view names no node of the file, neither as a node nor as
+// the parent a node of it stands under.
 func TestAFileNamedLikeARoleDocumentPlaysNoRole(t *testing.T) {
 	handler, database, _ := newTestServer(t, testServerOptions{})
 	ctx := context.Background()
@@ -1240,7 +1244,9 @@ func TestAFileNamedLikeARoleDocumentPlaysNoRole(t *testing.T) {
 		t.Errorf("the issue whose role-less doc row is plan-md answers documents %+v, want %s as its plan", read.Documents, plan)
 	}
 
-	converted := createDigestIssue(t, handler, database, "ROLE", "A converted issue", "The spec.\n", false)
+	converted := createDigestIssue(t, handler, database, "ROLE", "A converted issue", "The spec.\n\n"+
+		":::plan_task{#t-under-file}\nA task the test moves under the file plan.md.\n:::\n\n"+
+		":::check{#c-under-file surface=\"cli\" run=\"go test ./...\"}\nA check the test moves under the file verification.md.\n:::\n", false)
 	queryVersions := func(query string) []string {
 		t.Helper()
 		rows, err := database.Pool.Query(ctx, `
@@ -1261,7 +1267,28 @@ func TestAFileNamedLikeARoleDocumentPlaysNoRole(t *testing.T) {
 		}
 		return held
 	}
-	for _, named := range []struct{ name, view string }{{"plan.md", graphstore.QueryPlan}, {"verification.md", graphstore.QueryVerification}} {
+	// noNodeOfTheFile fails the test for each node of viewed that is a node of the file refKey -
+	// its own node, a version or a block of it - or that stands under one.
+	noNodeOfTheFile := func(viewed treeAnswer, view, name, refKey string) {
+		t.Helper()
+		ofFile := func(id string) bool {
+			return id == refKey || strings.HasPrefix(id, refKey+"#") || strings.HasPrefix(id, refKey+"@")
+		}
+		for _, node := range viewed.Nodes {
+			if ofFile(node.ID) {
+				t.Errorf("?view=%s answers %s:%s, a node of the file %s", view, node.Kind, node.ID, name)
+			}
+			if node.Parent != nil && ofFile(node.Parent.ID) {
+				t.Errorf("?view=%s answers %s:%s under %s:%s, a node of the file %s", view, node.Kind, node.ID, node.Parent.Kind, node.Parent.ID, name)
+			}
+		}
+	}
+	files := []struct{ name, view, block string }{
+		{"plan.md", graphstore.QueryPlan, "t-under-file"},
+		{"verification.md", graphstore.QueryVerification, "c-under-file"},
+	}
+	uploads := make([]string, len(files))
+	for index, named := range files {
 		before := queryVersions(named.view)
 		response := multipartRequest(t, handler, "/api/v1/issues/"+converted.Key+"/artifacts", map[string]string{"name": named.name}, named.name, "application/octet-stream", []byte{0, 1, 2, 3}, "alice")
 		if response.Code != http.StatusCreated {
@@ -1271,14 +1298,38 @@ func TestAFileNamedLikeARoleDocumentPlaysNoRole(t *testing.T) {
 		if uploaded.Kind != "file" {
 			t.Fatalf("the upload %s is of kind %s, want file", named.name, uploaded.Kind)
 		}
-		viewed := treeRead(t, handler, converted.Key, "?view="+named.view, "alice", false)
-		for _, node := range viewed.Nodes {
-			if node.ID == uploaded.RefKey || strings.HasPrefix(node.ID, uploaded.RefKey+"#") || strings.HasPrefix(node.ID, uploaded.RefKey+"@") {
-				t.Errorf("?view=%s answers %s:%s, a node of the file %s", named.view, node.Kind, node.ID, named.name)
-			}
-		}
+		uploads[index] = uploaded.RefKey
+		noNodeOfTheFile(treeRead(t, handler, converted.Key, "?view="+named.view, "alice", false), named.view, named.name, uploaded.RefKey)
 		if after := queryVersions(named.view); !slices.Equal(after, before) {
 			t.Errorf("the upload of the file %s moved the %s query nodes from %v to %v", named.name, named.view, before, after)
+		}
+	}
+	// Each move comes after every upload's version count is read, since a move of a query's node
+	// owes the issue's queries their versions, which the drain writes after the move commits.
+	for index, named := range files {
+		address := blockAddressOf(t, database, converted.Key, named.block)
+		_, tag := placementOf(t, database, refs.BlockNodeKind, address)
+		response := patchNode(t, handler, converted.Key, address, tag, map[string]any{"parent": graphstore.KindArtifact + "/" + uploads[index]}, "alice")
+		if response.Code != http.StatusOK {
+			t.Fatalf("alice moves %s under the file %s (%s): status=%d body=%s", address, named.name, uploads[index], response.Code, response.Body.String())
+		}
+		moved := decodeBody[nodeMoved](t, response)
+		viewed := treeRead(t, handler, converted.Key, "?view="+named.view, "alice", false)
+		noNodeOfTheFile(viewed, named.view, named.name, uploads[index])
+		held := viewed.nodesNamed(refs.BlockNodeKind, address)
+		if len(held) != 1 {
+			t.Errorf("?view=%s answers %d nodes %s, the node of its query moved under the file %s, want it once: %v",
+				named.view, len(held), address, named.name, viewed.addresses())
+			continue
+		}
+		node := held[0]
+		if node.PlacementSeq == nil || *node.PlacementSeq != moved.PlacementSeq {
+			t.Errorf("?view=%s answers %s at placement_seq %s, want %d, the move's under the file %s: the read does not see the move",
+				named.view, address, placementWords(node.PlacementSeq), moved.PlacementSeq, named.name)
+		}
+		if node.Parent == nil || node.Parent.Kind != graphstore.KindIssue || node.Parent.ID != converted.Key {
+			t.Errorf("?view=%s answers %s, moved under the file %s, under %+v, want the issue %s: the view answers no node of the file",
+				named.view, address, named.name, node.Parent, converted.Key)
 		}
 	}
 }
