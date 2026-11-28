@@ -16,6 +16,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/id"
@@ -139,7 +140,7 @@ func (r *hourRig) startSweeps() {
 	for _, l := range r.listeners {
 		cfg, slots, passes := l.cfg, make(chan struct{}, roleKeepSweepHandovers), &l.sweepPasses
 		l.sweepStarted = true
-		loops = append(loops, startSweep(ctx, hourSweepInterval, 0, func(ctx context.Context) {
+		loops = append(loops, startSweep(ctx, clock.Real(), hourSweepInterval, 0, func(ctx context.Context) {
 			sweepKeptRoleLanes(ctx, cfg, slots)
 			passes.Add(1)
 		}))

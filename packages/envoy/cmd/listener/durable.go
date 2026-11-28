@@ -295,8 +295,9 @@ var errDurableUnbound = errors.New("not bound to this listener's subscription")
 // durableUnbound reports whether consumer info describes a durable that is not delivering to
 // client's own subscription. PushBound alone is not enough: it says *some* subscriber is bound,
 // not this one. During a rolling deploy two tasks of one machine id bind the same durable by name
-// (cmd/listener/startup_test.go:142-166), so a durable deleted and recreated server-side and then
-// taken by the replacement reads PushBound == true on the task that is receiving nothing at all.
+// (TestARoleMessageReachesItsHolderOnceAcrossTwoTasksOfOneMachine, cmd/listener/startup_test.go),
+// so a durable deleted and recreated server-side and then taken by the replacement reads
+// PushBound == true on the task that is receiving nothing at all.
 // The deliver subject is what tells the two apart: a recreated durable delivers to a fresh inbox,
 // while this listener's subscription still holds the old one.
 func durableUnbound(info *nats.ConsumerInfo, client *bus.Client) bool {

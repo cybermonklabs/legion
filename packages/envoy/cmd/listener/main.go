@@ -1045,6 +1045,22 @@ func reportsPublishBusCalls() bool { return promptReconnectBuild == "1" }
 // listenerJetStreamWait is the main client's test-build wait, or zero to keep the bus default.
 var listenerJetStreamWait = listenerBuildDuration("jetStreamWaitBuild", jetStreamWaitBuild, 0)
 
+// ciSummaryTick is the CI summary loop's tick (Phase 6b2): the loop runs a pass only on such a
+// tick by which a cached record changed or fell due.
+const ciSummaryTick = time.Second
+
+// ciSummaryTickBuild is a test build's CI summary tick, as time.ParseDuration reads it, which a
+// test that runs the listener's binary sets with -ldflags "-X main.ciSummaryTickBuild=10ms"
+// (every test build takes it, promptListenerBuildFlags), so a record that is due as the listener
+// starts settles within milliseconds of the loop's start rather than on its first one-second tick;
+// no verdict reads the shortened value, and each row waits for the settlement it reads on the
+// stream. It is empty in every other build, which keeps ciSummaryTick.
+var ciSummaryTickBuild string
+
+// listenerCISummaryTick is ciSummaryTickBuild when a build set it, and ciSummaryTick otherwise. A
+// build that set it to no positive duration stops at package init.
+var listenerCISummaryTick = listenerBuildDuration("ciSummaryTickBuild", ciSummaryTickBuild, ciSummaryTick)
+
 // listenerBuildDuration is value, a build variable named name, as time.ParseDuration reads it, or
 // fallback when the build left it empty. A value that is no positive duration stops the binary.
 func listenerBuildDuration(name, value string, fallback time.Duration) time.Duration {
@@ -2083,14 +2099,14 @@ func runListener() {
 	// Phase 6b2: Start the CI summary loop, on a listener that opened the CI store. It emits one
 	// pr.<n>.checks event once a commit's checks settle, for every commit of a pull request, its
 	// head or not; new runs re-arm settlement. The debounce window is ENVOY_CI_DEBOUNCE (default
-	// 5s). The loop runs a pass only on a one-second tick by which a cached record changed or fell
-	// due. It publishes through the same publisher the webhook routes do: a settlement is a GitHub
-	// envelope like any other, and a subscriber of a renamed repository's former name waits on its
-	// checks as much as on its comments.
+	// 5s). The loop runs a pass only on a tick (listenerCISummaryTick, one second) by which a cached
+	// record changed or fell due. It publishes through the same publisher the webhook routes do: a
+	// settlement is a GitHub envelope like any other, and a subscriber of a renamed repository's
+	// former name waits on its checks as much as on its comments.
 	summaryCtx, summaryCancel := context.WithCancel(context.Background())
 	if ciStore != nil {
 		ciDebounce := envconf.Duration(logger.Slog(), os.LookupEnv, "ENVOY_CI_DEBOUNCE", 5*time.Second)
-		cistore.StartSummaryLoop(summaryCtx, ciStore, publisher, ciDebounce, 1*time.Second, ciLegacyHeld, logger)
+		cistore.StartSummaryLoop(summaryCtx, ciStore, publisher, ciDebounce, listenerCISummaryTick, ciLegacyHeld, logger)
 	}
 
 	// Phase 6b3: Say we are alive and reporting, now and every listenerReadyInterval, on the one
@@ -2183,18 +2199,19 @@ func runListener() {
 // and waits for a pass in flight (listenerLoops.kvLoopsDone); a shutdown between passes runs no
 // other. A pass that is still running when ctx ends is not cut short by this loop: each pass
 // watches ctx itself and the shutdown waits for it, so a sweep ends between two of its own calls
-// rather than inside one.
-func startSweep(ctx context.Context, interval, phase time.Duration, pass func(context.Context)) <-chan struct{} {
+// rather than inside one. It reads the time and waits for each instant on clk, the real clock in
+// production and a fake a test moves past each instant (TestTwoListenersStartedTogetherSweepOutOfPhase).
+func startSweep(ctx context.Context, clk clock.Clock, interval, phase time.Duration, pass func(context.Context)) <-chan struct{} {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		for {
-			wait := time.NewTimer(untilPhase(time.Now(), interval, phase))
+			wait := clk.NewTimer(untilPhase(clk.Now(), interval, phase))
 			select {
 			case <-ctx.Done():
 				wait.Stop()
 				return
-			case <-wait.C:
+			case <-wait.C():
 			}
 			pass(ctx)
 		}

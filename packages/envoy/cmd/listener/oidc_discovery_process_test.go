@@ -35,7 +35,7 @@ const discoveryFailedLine = "oidc: discover the issuer; retrying in the backgrou
 // HTTPS_PROXY, a proxy of the test's that refuses every CONNECT, makes unreachable here and counts
 // each attempt at; the cluster's stand-in is on loopback, which no proxy takes, and counts its own.
 // The listener is a test build that tries a failed issuer again within milliseconds
-// (discoveryRetryListenerBinary), and the test waits for each attempt it reads, never for a span.
+// (promptListenerBinary), and the test waits for each attempt it reads, never for a span.
 func TestTheListenerServesWhileItsIssuersCannotBeDiscovered(t *testing.T) {
 	t.Parallel()
 	cluster := oidctest.New(t)
@@ -47,7 +47,7 @@ func TestTheListenerServesWhileItsIssuersCannotBeDiscovered(t *testing.T) {
 	google := cluster.Mint(t, key, googleClaims)
 	proxy, googleAttempts := refusingProxy(t)
 
-	binary, uri := discoveryRetryListenerBinary(t), testnats.URL(t)
+	binary, uri := promptListenerBinary(t), testnats.URL(t)
 	listener := startListenerProcess(t, binary, uri, "oidc-discovery-down",
 		"ENVOY_OIDC_ISSUER="+cluster.URL(), "ENVOY_OIDC_AUDIENCE="+listenerTestAudience, "ENVOY_OIDC_ACCOUNTS="+listenerListedSubject,
 		"ENVOY_OIDC_GOOGLE_AUDIENCE="+listenerGoogleAudience, "ENVOY_OIDC_GOOGLE_ACCOUNTS="+listenerGoogleAccount,

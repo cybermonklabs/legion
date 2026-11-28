@@ -1,42 +1,45 @@
 package main
 
 import (
+	"errors"
 	"strconv"
+	"strings"
 	"testing"
+	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/config"
-	"github.com/sjawhar/envoy/internal/fixtureenv"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The listener's starts of the stream here go through listenerStreamOptions over what config.Load
-// read, as main's do, on an in-process three-server cluster (testnats.StartCluster), one per test
-// or subtest, unless a test says single server.
+// The listener's starts of the stream here go through listenerStreamOptions over the settings
+// config.Load reads, as main's do, on an in-process three-server cluster (testnats.StartCluster),
+// one per test, unless a test says single server: the drifts of one test take its cluster in turn.
 
 // listenerSettings is the configuration config.Load reads with NATS_URLS urls and ENVOY_NATS_REPLICAS
-// and ENVOY_STREAM_MAX_BYTES as values names them: a setting values lacks is unset.
+// and ENVOY_STREAM_MAX_BYTES as values names them, a setting values lacks unset. It reads each
+// setting as config.Load does (the URL list split at its commas, bus.ParseNATSReplicas,
+// bus.ParseStreamMaxBytes), from values rather than from the process's environment, so the tests
+// that build one run beside the others.
 func listenerSettings(t *testing.T, urls string, values map[string]string) config.Service {
 	t.Helper()
-	t.Setenv("ENVOY_MACHINE_ID", "replicas-test")
-	t.Setenv("NATS_URLS", urls)
-	for _, name := range []string{bus.ReplicasEnvVar, bus.StreamMaxBytesEnvVar} {
-		if value, ok := values[name]; ok {
-			t.Setenv(name, value)
-		} else {
-			// fixtureenv.Unset leaves the variable unset for this test and has Go put the value
-			// the process held back after it.
-			fixtureenv.Unset(t, name)
-		}
-	}
-	cfg, err := config.Load(9020)
+	replicas, err := bus.ParseNATSReplicas(values[bus.ReplicasEnvVar])
 	if err != nil {
-		t.Fatalf("load the listener's settings: %v", err)
+		t.Fatalf("read the listener's replicas: %v", err)
 	}
-	return cfg
+	maxBytes, err := bus.ParseStreamMaxBytes(values[bus.StreamMaxBytesEnvVar])
+	if err != nil {
+		t.Fatalf("read the listener's stream byte limit: %v", err)
+	}
+	natsURLs := strings.Split(urls, ",")
+	for i, url := range natsURLs {
+		natsURLs[i] = strings.TrimSpace(url)
+	}
+	return config.Service{MachineID: "replicas-test", NATSURLs: natsURLs, NATSReplicas: replicas, StreamMaxBytes: maxBytes}
 }
 
 // startListenerStream is a listener start's connect, which reconciles the stream as main's does.
@@ -53,14 +56,18 @@ func startListenerStream(t *testing.T, cfg config.Service) *bus.Client {
 // On an existing three-copy stream with a byte limit, DiscardOld and an id, a listener start whose
 // settings are the deployment's (ENVOY_NATS_REPLICAS=3 and the byte limit) and whose stream differs
 // in its subjects, its age or its duplicate window keeps the three copies, the byte limit and the
-// id, and corrects the subjects, the age, the window and discard, to DiscardNew.
+// id, and corrects the subjects, the age, the window and discard, to DiscardNew. The drifts share
+// one cluster, one after another: each deletes the stream the drift before it left and creates
+// its own deployed one, since the start reconciles the one stream every listener names.
 func TestAListenerStartKeepsAThreeCopyStreamsCopiesByteLimitAndIDAsItCorrectsTheStream(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv in
-	// listenerSettings).
+	t.Parallel()
+	cluster := testnats.StartCluster(t, 3)
+	js := cluster.JetStream(t)
 	for _, drift := range bustest.StreamDrifts() {
 		t.Run(drift.Name, func(t *testing.T) {
-			cluster := testnats.StartCluster(t, 3)
-			js := cluster.JetStream(t)
+			if err := js.DeleteStream(bus.Stream); err != nil && !errors.Is(err, natsgo.ErrStreamNotFound) {
+				t.Fatalf("delete the stream the drift before this one left: %v", err)
+			}
 			deployed := bustest.DeployedThreeCopyStream(drift.Change)
 			cluster.CreateStream(t, deployed)
 			before := testnats.AwaitSettledStream(t, js, bus.Stream).Config
@@ -79,21 +86,21 @@ func TestAListenerStartKeepsAThreeCopyStreamsCopiesByteLimitAndIDAsItCorrectsThe
 // created, and the durable the listener's start created and bound on it (bindListenerDurable),
 // which sets no replica count of its own, moves to three copies with it.
 func TestRaisingTheStreamMovesTheListenersDurableToThreeCopies(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv in
-	// listenerSettings).
+	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)
 	js := cluster.JetStream(t)
 	first := listenerSettings(t, cluster.URL(), nil)
 	client := startListenerStream(t, first)
 	durable := bus.ListenerDurable(first.MachineID)
-	// The bind is the listener's own (bindListenerDurable, main.go), at its interval and its
-	// deadline, rather than the single attempt startListenerSubscription makes: a lookup of the
-	// durable is answered by whichever member of the cluster the client is connected to, and for
-	// a moment after the stream is created that member can be one whose applied metadata does
-	// not hold the new stream's assignment yet, which is answered "stream not found". The start
-	// waits that out, so the test does; with nothing lagging it binds on the first attempt.
-	if _, err := bindListenerDurable(t.Context(), client, durable, func(*natsgo.Msg) {},
-		listenerRigLogger(t, "durable bind"), durableBindInterval, durableBindDeadline); err != nil {
+	// The bind is the listener's own (bindListenerDurable, main.go), at its deadline and at an
+	// interval of 10 ms this test passes, rather than the single attempt startListenerSubscription
+	// makes: a lookup of the durable is answered by whichever member of the cluster the client is
+	// connected to, and for a moment after the stream is created that member can be one whose
+	// applied metadata does not hold the new stream's assignment yet, which is answered "stream not
+	// found". The start waits that out, so the test does, trying again within milliseconds rather
+	// than main's 2 s; with nothing lagging it binds on the first attempt.
+	if _, err := bindListenerDurable(testwait.Context(t), client, durable, func(*natsgo.Msg) {},
+		listenerRigLogger(t, "durable bind"), 10*time.Millisecond, durableBindDeadline); err != nil {
 		t.Fatalf("create and bind the listener's durable: %v", err)
 	}
 	if info := testnats.AwaitSettledStream(t, js, bus.Stream); info.Config.Replicas != 1 || testnats.Copies(info.Cluster) != 1 {

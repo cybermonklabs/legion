@@ -320,8 +320,9 @@ func options(logger *slog.Logger, name string, urls []string, reconnectCB func(*
 	// never a server's URL or the error's text, which names the server it failed at by its host
 	// (refuseRemoteNATS says why that host can be a piece of a credential). The line goes through
 	// the package-level slog, like every other bus line, because a listener process test fails if a
-	// bus line stops being Go's text format (cmd/listener/startup_test.go:598-612 names the deployed
-	// metric filters). The NATS credential never reaches a line: options never sees it, since
+	// bus line stops being Go's text format (cmd/listener's
+	// TestListenerLogsFromOtherPackagesKeepTheirHandlers names the deployed metric filters). The
+	// NATS credential never reaches a line: options never sees it, since
 	// credential is applied to the options value afterwards (connect.go, connectTrying) and
 	// holds a public key and a signer, or a token reader, only.
 	reconnectAttemptFailed := func(err error) {

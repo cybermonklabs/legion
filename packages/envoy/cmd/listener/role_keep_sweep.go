@@ -19,6 +19,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/roles"
 )
 
@@ -47,6 +48,7 @@ const roleKeepWakeAge = roleKeepWindow - 20*time.Minute
 // still end at the end of their hour, with a dead letter to their senders. Every interval, at the
 // phase phase in it (startSweep, sweepPhase), this hands over every lane with copies left
 // (sweepKeptRoleLanes), at most roleKeepSweepHandovers at a time across the passes of this one loop.
+// The loop reads the time and waits for each pass on the real clock.
 //
 // An edge listener runs none (cfg.edge) and returns a channel closed already: it hands no lane
 // over (drainKeptRole). The shared listeners' sweeps hand over every lane, the lane of a role held
@@ -58,7 +60,7 @@ func startKeptRoleSweep(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 		return done
 	}
 	slots := make(chan struct{}, roleKeepSweepHandovers)
-	return startSweep(ctx, interval, phase, func(ctx context.Context) { sweepKeptRoleLanes(ctx, cfg, slots) })
+	return startSweep(ctx, clock.Real(), interval, phase, func(ctx context.Context) { sweepKeptRoleLanes(ctx, cfg, slots) })
 }
 
 // sweepKeptRoleLanes hands over every role the stream holds a kept copy on that its cursor has not

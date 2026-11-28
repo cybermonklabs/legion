@@ -34,7 +34,8 @@ var errorLine = regexp.MustCompile(`"level":"ERROR"|level=ERROR|^\d{4}/\d{2}/\d{
 // refuses. The drain also closes the session registry's KV watcher, which logs at ERROR if the
 // registry still expects it, and looks like a lost connection to the bus client, whose recovery
 // would re-dial NATS. Whether a goroutine logs before the exit is a race, so the test stops the
-// real binary several times.
+// real binary ten times, each run a subtest of its own beside the others, with its own machine id,
+// role and holder.
 //
 // One failure is not counted: a role forward whose window (roleForwardTimeout) ended before it was
 // published, which its line marks "window_ended_before_publish":true (finishRoleForward). The
@@ -62,93 +63,97 @@ func TestListenerSIGTERMIsAnOrderedShutdown(t *testing.T) {
 	t.Cleanup(publisher.Close)
 
 	for run := 1; run <= 10; run++ {
-		listener := startListenerProcess(t, binary, uri, "sigterm-test-"+strconv.Itoa(run))
-		listener.waitHealthy(t)
+		t.Run("run "+strconv.Itoa(run), func(t *testing.T) {
+			t.Parallel()
+			listener := startListenerProcess(t, binary, uri, "sigterm-test-"+strconv.Itoa(run))
+			listener.waitHealthy(t)
 
-		role := "sigterm-test-" + strconv.Itoa(run)
-		sessionID := "ses_sigterm_holder_" + strconv.Itoa(run)
-		postListener(t, listener.port, "/v1/interests/subscribe", consumerRegistration(sessionID, "epoch-1"))
-		postListener(t, listener.port, "/v1/roles/set", `{"session_id":"`+sessionID+`","role":"`+role+`"}`)
-		holder := testnats.Connect(t, uri)
-		var forwarded atomic.Uint64
-		if _, err := holder.Subscribe(contracts.LegacyAgentSubject(sessionID), func(*natsgo.Msg) { forwarded.Add(1) }); err != nil {
-			t.Fatalf("run %d: holder subscribe: %v", run, err)
-		}
-		if err := holder.Flush(); err != nil {
-			t.Fatalf("run %d: holder flush: %v", run, err)
-		}
-		stopTraffic := make(chan struct{})
-		trafficDone := make(chan struct{})
-		go func() {
-			defer close(trafficDone)
-			for index := 0; ; index++ {
-				// The cadence of a client's steady role traffic, which this stand-in sender copies:
-				// it keeps a forward in flight and more queued behind it at every moment of the
-				// shutdown, and bounds nothing.
-				select {
-				case <-stopTraffic:
-					return
-				case <-time.After(10 * time.Millisecond):
-				}
-				item := contracts.Envelope{
-					EventID:        "evt-sigterm-" + strconv.Itoa(run) + "-" + strconv.Itoa(index),
-					Source:         "agent",
-					SourceEventID:  "source-sigterm",
-					Topic:          contracts.RoleTopicPrefix + role,
-					DedupeKey:      "sigterm." + strconv.Itoa(run) + "." + strconv.Itoa(index),
-					IssuedAt:       contracts.NowMillis(),
-					PayloadSummary: "sigterm role traffic",
-					TraceID:        "trace-sigterm",
-				}
-				data, _ := json.Marshal(item)
-				_ = publisher.Publish(item.Topic, data)
+			role := "sigterm-test-" + strconv.Itoa(run)
+			sessionID := "ses_sigterm_holder_" + strconv.Itoa(run)
+			postListener(t, listener.port, "/v1/interests/subscribe", consumerRegistration(sessionID, "epoch-1"))
+			postListener(t, listener.port, "/v1/roles/set", `{"session_id":"`+sessionID+`","role":"`+role+`"}`)
+			holder := testnats.Connect(t, uri)
+			var forwarded atomic.Uint64
+			if _, err := holder.Subscribe(contracts.LegacyAgentSubject(sessionID), func(*natsgo.Msg) { forwarded.Add(1) }); err != nil {
+				t.Fatalf("run %d: holder subscribe: %v", run, err)
 			}
-		}()
-		// The signal arrives while traffic is flowing through the listener, which the holder's
-		// own count of the forwards it took says, rather than after a span of the machine's clock.
-		testwait.Eventually(t, "the role holder to take forwards through the listener before the signal", func() bool {
-			return forwarded.Load() >= 3
+			if err := holder.Flush(); err != nil {
+				t.Fatalf("run %d: holder flush: %v", run, err)
+			}
+			stopTraffic := make(chan struct{})
+			trafficDone := make(chan struct{})
+			go func() {
+				defer close(trafficDone)
+				for index := 0; ; index++ {
+					// The cadence of a client's steady role traffic, which this stand-in sender
+					// copies: it keeps a forward in flight and more queued behind it at every
+					// moment of the shutdown, and bounds nothing.
+					select {
+					case <-stopTraffic:
+						return
+					case <-time.After(10 * time.Millisecond):
+					}
+					item := contracts.Envelope{
+						EventID:        "evt-sigterm-" + strconv.Itoa(run) + "-" + strconv.Itoa(index),
+						Source:         "agent",
+						SourceEventID:  "source-sigterm",
+						Topic:          contracts.RoleTopicPrefix + role,
+						DedupeKey:      "sigterm." + strconv.Itoa(run) + "." + strconv.Itoa(index),
+						IssuedAt:       contracts.NowMillis(),
+						PayloadSummary: "sigterm role traffic",
+						TraceID:        "trace-sigterm",
+					}
+					data, _ := json.Marshal(item)
+					_ = publisher.Publish(item.Topic, data)
+				}
+			}()
+			// The signal arrives while traffic is flowing through the listener, which the holder's
+			// own count of the forwards it took says, rather than after a span of the machine's
+			// clock.
+			testwait.Eventually(t, "the role holder to take forwards through the listener before the signal", func() bool {
+				return forwarded.Load() >= 3
+			})
+
+			listener.Terminate(t)
+			listener.WaitExit(t, "SIGTERM")
+			close(stopTraffic)
+			<-trafficDone
+			holder.Close()
+			output := listener.Output.String()
+			if !strings.Contains(output, "envoy-listener shutdown complete") {
+				t.Fatalf("run %d: the listener did not finish its ordered shutdown:\n%s", run, output)
+			}
+			signal := strings.Index(output, shutdownSignalLine)
+			var counted []string
+			start := 0
+			for line := range strings.SplitSeq(output, "\n") {
+				lineStart := start
+				start += len(line) + 1
+				if !errorLine.MatchString(line) {
+					continue
+				}
+				side := "before the signal"
+				if signal >= 0 && lineStart > signal {
+					side = "after the signal"
+				}
+				if forwardWindowEndedBeforePublish(line) {
+					t.Logf("run %d: not counted, %s: %s", run, side, line)
+					continue
+				}
+				counted = append(counted, side+": "+line)
+			}
+			if len(counted) > 0 {
+				t.Fatalf("run %d: a SIGTERM shutdown logged an error:\n%s\nthe listener's output from 2s before its signal on:\n%s",
+					run, strings.Join(counted, "\n"), outputAroundSignal(output, signal))
+			}
+			_, afterSignal, _ := strings.Cut(output, shutdownSignalLine)
+			if strings.Contains(afterSignal, "envoy nats recovery attempt") {
+				t.Fatalf("run %d: the listener reconnected to NATS during its shutdown:\n%s", run, afterSignal)
+			}
+			if !strings.Contains(afterSignal, "listener role forwarded") {
+				t.Fatalf("run %d: no role message in flight at the signal reached the holder:\n%s", run, afterSignal)
+			}
 		})
-
-		listener.Terminate(t)
-		listener.WaitExit(t, "SIGTERM")
-		close(stopTraffic)
-		<-trafficDone
-		holder.Close()
-		output := listener.Output.String()
-		if !strings.Contains(output, "envoy-listener shutdown complete") {
-			t.Fatalf("run %d: the listener did not finish its ordered shutdown:\n%s", run, output)
-		}
-		signal := strings.Index(output, shutdownSignalLine)
-		var counted []string
-		start := 0
-		for line := range strings.SplitSeq(output, "\n") {
-			lineStart := start
-			start += len(line) + 1
-			if !errorLine.MatchString(line) {
-				continue
-			}
-			side := "before the signal"
-			if signal >= 0 && lineStart > signal {
-				side = "after the signal"
-			}
-			if forwardWindowEndedBeforePublish(line) {
-				t.Logf("run %d: not counted, %s: %s", run, side, line)
-				continue
-			}
-			counted = append(counted, side+": "+line)
-		}
-		if len(counted) > 0 {
-			t.Fatalf("run %d: a SIGTERM shutdown logged an error:\n%s\nthe listener's output from 2s before its signal on:\n%s",
-				run, strings.Join(counted, "\n"), outputAroundSignal(output, signal))
-		}
-		_, afterSignal, _ := strings.Cut(output, shutdownSignalLine)
-		if strings.Contains(afterSignal, "envoy nats recovery attempt") {
-			t.Fatalf("run %d: the listener reconnected to NATS during its shutdown:\n%s", run, afterSignal)
-		}
-		if !strings.Contains(afterSignal, "listener role forwarded") {
-			t.Fatalf("run %d: no role message in flight at the signal reached the holder:\n%s", run, afterSignal)
-		}
 	}
 }
 

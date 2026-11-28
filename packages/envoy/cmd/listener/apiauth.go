@@ -202,7 +202,7 @@ const identityBudget = 4 * time.Second
 // discoveryRetrySpacingBuild and discoveryRetryFirstBuild are a test build's discovery timings
 // for each identity token verifier the listener builds, as time.ParseDuration reads them, which a
 // test that runs the listener's binary sets with -ldflags (-X main.discoveryRetrySpacingBuild=10ms
-// -X main.discoveryRetryFirstBuild=20ms; discoveryRetryListenerBinary builds that binary), as
+// -X main.discoveryRetryFirstBuild=20ms; every test build takes them, promptListenerBuildFlags), as
 // relaySocketCheckBuild is set. They are empty in every other build, whose verifiers keep oidc's
 // own: 5 s between two failed attempts (oidc.WithDiscoveryRetrySpacing), and a first wait of 1 s
 // in the background loop after a failed one (oidc.WithDiscoveryRetryFirst). With them, a test
