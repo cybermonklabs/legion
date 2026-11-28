@@ -23,12 +23,13 @@ import (
 )
 
 // stateClock is a session registry's clock in tests. A clock given an instant (at) holds it
-// until the test advances it: the rows of this file and of session_consumer_reap_test.go seed it
-// from JetStream's stream creation time (streamCreatedClock), and the registry stamps each
-// registration's UpdatedAt from this same clock, to the millisecond, so advancing it ages a
-// stored entry by exactly the test's advance and no verdict depends on wall time passing. A zero
-// stateClock is the wall clock moved on by what the test advanced, which the role takeover rigs
-// of other files still read.
+// until the test advances it: the rows of this file, of the other files that use
+// stalledSessionsRig, and of session_consumer_reap_test.go seed it from JetStream's stream
+// creation time (streamCreatedClock), and the registry stamps each registration's UpdatedAt from
+// this same clock, to the millisecond, so advancing it ages a stored entry by exactly the test's
+// advance and no verdict depends on wall time passing. A zero stateClock is the wall clock moved
+// on by what the test advanced, as the rigs of other files still use it: the role takeover rigs,
+// legacy_record_test.go, role_window_unchanged_test.go and session_consumer_sweep_test.go.
 type stateClock struct {
 	mu     sync.Mutex
 	at     time.Time
