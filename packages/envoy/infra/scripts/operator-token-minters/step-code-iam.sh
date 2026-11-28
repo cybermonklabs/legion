@@ -89,11 +89,13 @@ else
           attached="$a:$b"
           [ "$a" != serviceaccount ] || attached="//iam.googleapis.com/projects/-/serviceAccounts/${b##*/}"
           iam_verdict "$check" "$e" "$d" "$attached" code
-          if [ "$VERDICT" = finding ]; then
-            held "$check" "$granted"
-            finding "$e" "$HELD_TEXT on ${CHECK_RESOURCE[$check]} through $d, declared by $f$NOTE" \
-              "$d" "${CHECK_RESOURCE[$check]}" "$HELD_LIST" "$attached"
-          fi
+          case "$VERDICT" in ok | skip) continue ;; esac
+          held "$check" "$granted"
+          sentence="$HELD_TEXT on ${CHECK_RESOURCE[$check]} through $d, declared by $f$NOTE"
+          case "$VERDICT" in
+            finding) finding "$e" "$sentence" "$d" "${CHECK_RESOURCE[$check]}" "$HELD_LIST" "$attached" ;;
+            unknown) unknown "$step" "$sentence" ;;
+          esac
         done
         ;;
     esac

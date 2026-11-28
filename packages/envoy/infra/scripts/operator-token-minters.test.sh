@@ -11,14 +11,18 @@
 #   - kubectl answers a SubjectAccessReview as the RBAC authorizer does, from the world's grants
 #     (each a subject, a verb, an API group, a resource and subresource, a namespace or none for
 #     cluster-wide, and a resource name or none), with the built-in cluster-admin binding of the
-#     group system:masters allowed everything; it lists ServiceAccounts, a namespace's pods and the
-#     cluster's admission policies and their bindings, and reads a namespace;
+#     group system:masters allowed everything; it lists ServiceAccounts, every namespace's or one
+#     namespace's of one name (--field-selector metadata.name=), each with the uid its world entry
+#     holds (sa_uid) or uid-<namespace>-<name>, and refuses the second in a world marked
+#     refuse-serviceaccount-read; it lists a namespace's pods and the cluster's admission policies
+#     and their bindings, and reads a namespace;
 #   - gcloud describes a role from the answer the test wrote for it beside the world's role table
 #     (edit_roles; roles/container.admin's list is the real role's, read with `gcloud iam roles
 #     describe roles/container.admin` on 2026-11-20, cut to the permissions the check names and a
-#     few beside them), lists the project's clusters (and says on stderr, as gcloud 593.0.0 does,
-#     which zones did not respond), writes a kubeconfig for a GKE cluster's get-credentials and for
-#     a fleet membership's, prints an access token, and answers Policy Analyzer as the API does: a
+#     few beside them), describes a project (the world's own refused in a world marked
+#     refuse-project-describe), lists the project's clusters (and says on stderr, as gcloud 593.0.0
+#     does, which zones did not respond), writes a kubeconfig for a GKE cluster's get-credentials and
+#     for a fleet membership's, prints an access token, and answers Policy Analyzer as the API does: a
 #     binding on the resource itself or on its project is seen from any scope, one on the
 #     organization only from the organization's scope, a group is expanded only with --expand-groups
 #     and --output-group-edges, and a role is given as its permissions only with --expand-roles;
@@ -32,7 +36,7 @@
 # the run to its exit and to the line naming what it planted. A row of a list of rights instead
 # plants the whole list in one world: each right on a ServiceAccount of its own (plant_rights), or
 # each permission through a role of its own on one member (plant_permissions), and holds one run a
-# world to each right's line (want_planted); row bf is two worlds. The rows are in 24 files of
+# world to each right's line (want_planted); row bf is two worlds. The rows are in 28 files of
 # operator-token-minters/, by concern, each listing its rows in its header; a concern whose rows
 # take more than 26 CPU-seconds is split into numbered files of at most that each, but a row over
 # it, alone in its file. After the world and its helpers, each file's rows run in a process of
@@ -49,6 +53,10 @@
 #   - test-rows-iam-1.sh: Google IAM: GKE IAM, the accounts' minters, and the hold writers;
 #   - test-rows-iam-2.sh: Google IAM: IAM writers, and a fleet member's project;
 #   - test-rows-iam-3.sh: Google IAM: Google's service agents, and Deployment Manager;
+#   - test-rows-iam-4.sh: Google IAM: the broker's ServiceAccount by its UID, and its UID unread;
+#   - test-rows-iam-5.sh: Google IAM: the broker's member by UID in other worlds, on every check;
+#   - test-rows-iam-6.sh: Google IAM: the follow of a ServiceAccount named by its UID;
+#   - test-rows-iam-7.sh: Google IAM: a member by UID whose ServiceAccount is not followed;
 #   - test-rows-pool-1.sh: the pool's other clusters: the project's, and the fleet's members;
 #   - test-rows-pool-2.sh: the pool's other clusters: a fleet member's subjects, escalation rights;
 #   - test-rows-pool-3.sh: the pool's other clusters: the pool project's own, and the settings;
@@ -90,20 +98,20 @@ readonly check="${OPERATOR_MINTERS_SCRIPT:-$script_dir/operator-token-minters.sh
 
 # The row files of operator-token-minters/, test-rows-<name>.sh, in the header's reading order, which
 # is the order their rows print in. Each is a part, which the command line below names.
-readonly row_files=(run-1 run-2 code rbac-1 rbac-2 rbac-3 rbac-4 rbac-5 iam-1 iam-2 iam-3 pool-1
-  pool-2 pool-3 admission-1 admission-2 admission-3 admission-4 admission-5 become fence-1 fence-2
-  fence-3 fence-4)
+readonly row_files=(run-1 run-2 code rbac-1 rbac-2 rbac-3 rbac-4 rbac-5 iam-1 iam-2 iam-3 iam-4 iam-5
+  iam-6 iam-7 pool-1 pool-2 pool-3 admission-1 admission-2 admission-3 admission-4 admission-5 become
+  fence-1 fence-2 fence-3 fence-4)
 # The same files longest first, the order their processes start in, so a file started last is not
 # the one the run waits for, and the order --parts prints them in. The CPU-seconds are what each
-# file's rows took, one process at a time, in Job infra6357-profile-z6vrd (the PERROW lines of the
-# harness at 83341d57), where the whole test took 478.1: fence-2 36.9, admission-4 35.7,
-# admission-2 33.4, rbac-2 22.5, run-2 22.5, pool-2 21.9, pool-3 21.3, run-1 21.3, rbac-1 21.2,
-# pool-1 20.3, rbac-3 19.9, admission-3 19.7, admission-5 19.4, fence-1 18.9, rbac-4 18.8, iam-1
-# 18.1, rbac-5 17.5, fence-3 17.1, iam-2 16.0, iam-3 15.9, code 11.3, admission-1 10.1, fence-4
-# 9.4, become 8.8.
-readonly row_file_schedule=(fence-2 admission-4 admission-2 rbac-2 run-2 pool-2 pool-3 run-1 rbac-1
-  pool-1 rbac-3 admission-3 admission-5 fence-1 rbac-4 iam-1 rbac-5 fence-3 iam-2 iam-3 code
-  admission-1 fence-4 become)
+# file's rows took, one process at a time, in Job infra6357-profile-54ldx (the PERFILE lines of the
+# harness at the merge of main's 01a53304 into this branch), where the whole test took 398.9:
+# fence-2 26.8, admission-4 22.7, admission-2 20.7, fence-1 17.0, run-2 16.6, pool-1 16.1, rbac-3
+# 15.9, iam-6 15.5, iam-4 15.4, pool-3 15.4, run-1 15.2, iam-5 15.2, admission-3 15.1, pool-2 15.1,
+# rbac-2 14.9, rbac-1 13.4, admission-5 13.1, iam-7 12.6, rbac-5 12.2, rbac-4 12.1, iam-1 11.8,
+# iam-3 11.3, iam-2 11.3, fence-3 11.1, code 10.3, admission-1 7.4, fence-4 7.1, become 6.8.
+readonly row_file_schedule=(fence-2 admission-4 admission-2 fence-1 run-2 pool-1 rbac-3 iam-6 iam-4
+  pool-3 run-1 iam-5 admission-3 pool-2 rbac-2 rbac-1 admission-5 iam-7 rbac-5 rbac-4 iam-1 iam-3
+  iam-2 fence-3 code admission-1 fence-4 become)
 # The two lists and the files on disk must hold the same names, so that a row file on disk is a
 # part and every part is listed; the test stops before anything else when they do not.
 on_disk=("$script_dir"/operator-token-minters/test-rows-*.sh)
@@ -167,6 +175,7 @@ readonly broker=secrets-broker@example-project.iam.gserviceaccount.com
 readonly worker_gsa=worker@example-project.iam.gserviceaccount.com
 readonly ci_gsa=ci-runner@example-project.iam.gserviceaccount.com
 readonly grade_ci=grade-ci@example-grade.iam.gserviceaccount.com
+readonly grade_ci_res="//iam.googleapis.com/projects/example-grade/serviceAccounts/$grade_ci"
 readonly grade_res="//cloudresourcemanager.googleapis.com/projects/example-grade"
 readonly applier=applier@example-project.iam.gserviceaccount.com
 readonly applier_res="//iam.googleapis.com/projects/example-project/serviceAccounts/applier@example-project.iam.gserviceaccount.com"
@@ -185,6 +194,15 @@ readonly broker_res="//iam.googleapis.com/projects/$project/serviceAccounts/$bro
 readonly sql_res="//sqladmin.googleapis.com/projects/$project/instances/example-instance"
 readonly signing_res="//secretmanager.googleapis.com/projects/$number/secrets/hold-signing-example"
 readonly bucket_res="//storage.googleapis.com/projects/_/buckets/example-state"
+# Example Kubernetes UIDs, each a lower-case UUID as Kubernetes makes every metadata.uid (sa_uid
+# plants one on a ServiceAccount): the broker's, another ServiceAccount's, ci/runner's on two
+# clusters, agent-sessions/runner-w's, and one that no ServiceAccount of any world holds.
+readonly broker_uid=3f6c2a9e-8b1d-4e7a-9c5f-0d2b4a6e8c10
+readonly other_uid=7a1e5c3b-2d4f-4a6b-8e9d-1c3f5a7b9d20
+readonly ci_uid=5d2e8f1a-6b3c-4d7e-9f0a-1b2c3d4e5f60
+readonly ci_uid2=8c4a2e6f-1d3b-4f5a-a7c9-2e4f6a8c0b12
+readonly runner_uid=2b7d9f1c-3e5a-4c6b-8d0f-a1c3e5f7b9d2
+readonly unlisted_uid=9e8d7c6b-5a4f-4e3d-b2c1-0f9e8d7c6b5a
 
 # The fakes, written into $fake_bin.
 # shellcheck source=packages/envoy/infra/scripts/operator-token-minters/test-fakes.sh
@@ -268,6 +286,21 @@ add_sa() {
   edit "$world/clusters/$1/serviceaccounts.json" '. + [{namespace: $ns, name: $n}]' --arg ns "$2" --arg n "$3"
   grep -qxF -- "$2" "$world/clusters/$1/namespaces" || echo "$2" >>"$world/clusters/$1/namespaces"
 }
+# sa_uid CLUSTER NAMESPACE NAME UID: the ServiceAccount NAMESPACE/NAME of a cluster's world holds
+# the metadata.uid UID (the fake answers uid-<namespace>-<name>, no UUID, for one that holds none);
+# fails the row when the world holds no such ServiceAccount, so a plant that missed cannot pass.
+sa_uid() {
+  jq -e --arg ns "$2" --arg n "$3" 'any(.[]; .namespace == $ns and .name == $n)' "$world/clusters/$1/serviceaccounts.json" >/dev/null ||
+    fail "sa_uid: cluster $1 holds no ServiceAccount $2/$3"
+  edit "$world/clusters/$1/serviceaccounts.json" 'map(if .namespace == $ns and .name == $n then .uid = $u else . end)' \
+    --arg ns "$2" --arg n "$3" --arg u "$4"
+}
+# uid_member UID [POOL [NUMBER]]: the Workload Identity member that names a ServiceAccount by its UID,
+# of the workload pool POOL (this project's, $project.svc.id.goog, when empty or not given) of the
+# project number NUMBER (this project's when not given).
+uid_member() {
+  printf '%s\n' "principal://iam.googleapis.com/projects/${3:-$number}/locations/global/workloadIdentityPools/${2:-$project.svc.id.goog}/kubernetes.serviceaccount.uid/$1"
+}
 # add_cluster NAME LOCATION: a second cluster, whose system namespaces' controllers may make
 # namespaces and ServiceAccounts, as a cluster's own controllers may.
 add_cluster() {
@@ -301,6 +334,7 @@ grade_member() {
 # cluster_admin CLUSTER SUBJECT: the built-in cluster-admin role bound to SUBJECT there.
 cluster_admin() { subject_grant "$1" "$2" "*" "*" "*" "*" "" ""; }
 grade_step="live: Workload Identity on fleet member grade (cluster example-grade/us-east1/grade-cluster)"
+# shellcheck disable=SC2034 # test-rows-pool-1.sh and test-rows-pool-3.sh read it
 fleet_step="live: Workload Identity: the fleet of project $project"
 # A fleet member that is no GKE cluster, edge, on the cluster edge-cluster.
 edge_member() {
@@ -326,9 +360,10 @@ hook_config() {
       + (if $rules != null then {rules: $rules} else {} end)]}]'
 }
 # The broker's pod fence's world (broker-fence.sh), which the rows of test-rows-fence-1.sh to
-# test-rows-fence-4.sh and the report fixture's (z) run in: comment-delivery's Google account, the
-# broker's Workload Identity member, and the contract the check under test carries.
+# test-rows-fence-4.sh and the report fixture's (z) run in: comment-delivery's Google account and
+# its resource, the broker's Workload Identity member, and the contract the check under test carries.
 readonly comment_delivery=comment-delivery@example-project.iam.gserviceaccount.com
+readonly comment_delivery_res="//iam.googleapis.com/projects/$project/serviceAccounts/$comment_delivery"
 readonly fence_wi_member="serviceAccount:example-project.svc.id.goog[dispatch/envoy-broker]"
 fence_contract="$(dirname "$check")/operator-token-minters/broker-fence.json"
 readonly fence_contract
@@ -683,6 +718,177 @@ base_world() {
   rm -rf "$world"
   cp -a "$base" "$world"
 }
+# uid_world: the base world with the broker's ServiceAccount secrets-broker/secrets-broker holding the
+# UID broker_uid on the operator's cluster, so a run reads it (the rows on the broker's member by UID).
+uid_world() {
+  base_world
+  sa_uid operator-cluster secrets-broker secrets-broker "$broker_uid"
+}
+# uid_unknown STEP SENTENCE MEMBER REASON: the UNKNOWN line STEP prints for a holder MEMBER that may
+# name the broker's ServiceAccount by its UID, where SENTENCE is the right its finding would name
+# and REASON why the run cannot compare MEMBER with that ServiceAccount's member by UID.
+uid_unknown() {
+  printf '%s\n' "UNKNOWN $1: $2, and whether $3 names the broker's ServiceAccount secrets-broker/secrets-broker by its UID cannot be told: $4"
+}
+# uid_refused: that REASON in a world marked refuse-serviceaccount-read on the operator's cluster.
+readonly uid_refused="the UID of secrets-broker/secrets-broker is not read: the API server refused the list of ServiceAccounts named secrets-broker in secrets-broker (it needs list on serviceaccounts, container.serviceAccounts.list on GKE): Error from server (Forbidden): serviceaccounts is forbidden: User \"reader@example-project.iam.gserviceaccount.com\" cannot list resource \"serviceaccounts\" in API group \"\" at the cluster scope: requires one of [\"container.serviceAccounts.list\"] permission(s)."
+# preview_step NAME TYPE INPUTS: one more resource the IAM preview shows unchanged, of TYPE, its urn
+# urn:pulumi:example::iam::TYPE::NAME and its inputs the JSON object INPUTS.
+preview_step() {
+  edit "$world/preview.json" '.steps += [{op: "same", urn: "urn:pulumi:example::iam::\($t)::\($n)", provider: "example-provider",
+    newState: {urn: "urn:pulumi:example::iam::\($t)::\($n)", custom: true, type: $t, inputs: $i}}]' --arg n "$1" --arg t "$2" --argjson i "$3"
+}
+# broker_member_step NAME MEMBER: a preview step NAME (gcp:serviceaccount/iAMMember:IAMMember) giving
+# MEMBER roles/iam.workloadIdentityUser on the broker's account.
+broker_member_step() {
+  preview_step "$1" gcp:serviceaccount/iAMMember:IAMMember \
+    "$(jq -nc --arg sa "projects/$project/serviceAccounts/$broker" --arg m "$2" '{serviceAccountId: $sa, role: "roles/iam.workloadIdentityUser", member: $m}')"
+}
+# --- The broker's ServiceAccount named by its UID: what the rows (ua) to (ul), (uo), (ut) and (um) of
+# test-rows-iam-4.sh and test-rows-iam-5.sh share, which the follow's rows (un) and (ve) read too.
+# uid_N is the broker's name member, uid_U its member by UID, and uid_U2 the member by UID of
+# legion/worker (other_uid, which a row that names it plants). The row files read these variables,
+# not all of which this file reads. ---
+# shellcheck disable=SC2034 # the row files read them
+{
+  uid_N="$broker_wi_member"
+  uid_U="$(uid_member "$broker_uid")"
+  uid_U2="$(uid_member "$other_uid")"
+  uid_broker_step="live: minters of the broker account $broker"
+  uid_gsa_step="live: minters of $gsa"
+  uid_signing_step="live: hold writers: the signing key hold-signing-example"
+  uid_pair_note="the broker's ServiceAccount secrets-broker/secrets-broker is allowed as"
+  # The broker step's witness UNKNOWN when neither of the broker's members is listed.
+  uid_neither="UNKNOWN $uid_broker_step: the analysis lists neither $uid_N nor $uid_U, one of which holds a permission on it by design, so it cannot be read as complete"
+  # The reason the run cannot compare a member by UID when the pool project's number is not read,
+  # and the signing step's own UNKNOWN then.
+  uid_number_reason="the number of the pool project $project is not read: gcloud projects describe $project gave no number (it needs resourcemanager.projects.get)"
+  uid_signing_unknown="UNKNOWN $uid_signing_step: the project number, which the key's resource name holds, is unknown: gcloud projects describe $project was refused (it needs resourcemanager.projects.get): ERROR: (gcloud.projects.describe) PERMISSION_DENIED: Permission 'resourcemanager.projects.get' denied on resource '//cloudresourcemanager.googleapis.com/projects/$project' (or it may not exist)."
+}
+# The rights the broker, gsa and signing steps name for a member X on the broker account's workload
+# binding (uid_b, uid_g X, uid_k X), as the check prints each for any member it finds there: a line
+# is `FINDING X: <right>`.
+uid_b() { printf '%s\n' "iam.serviceAccounts.getAccessToken, iam.serviceAccounts.getOpenIdToken on $broker_res through roles/iam.workloadIdentityUser, granted at $broker_res"; }
+uid_g() {
+  printf '%s\n' "iam.serviceAccounts.getAccessToken, iam.serviceAccounts.getOpenIdToken, iam.serviceAccounts.signJwt, iam.serviceAccounts.signBlob, iam.serviceAccounts.implicitDelegation on $gsa_res: $1 -> impersonates serviceAccount:$broker (roles/iam.workloadIdentityUser) -> roles/iam.serviceAccountTokenCreator, granted at $gsa_res"
+}
+uid_k() {
+  printf '%s\n' "secretmanager.versions.access on $signing_res: $1 -> impersonates serviceAccount:$broker (roles/iam.workloadIdentityUser) -> impersonates serviceAccount:$gsa (roles/iam.serviceAccountTokenCreator) -> roles/secretmanager.secretAccessor, granted at $signing_res"
+}
+# uid_bgk X: the broker, gsa and signing steps' FINDING lines of X on the broker account's workload
+# binding.
+uid_bgk() { printf '%s\n' "FINDING $1: $(uid_b)" "FINDING $1: $(uid_g "$1")" "FINDING $1: $(uid_k "$1")"; }
+# uid_workload MEMBER...: the broker account's roles/iam.workloadIdentityUser binding holds MEMBERs
+# alone, or no binding of that role when none is given.
+uid_workload() {
+  unbind "$broker_res" roles/iam.workloadIdentityUser
+  [ "$#" -eq 0 ] || iam "$broker_res" roles/iam.workloadIdentityUser "$@"
+}
+# uid_pass STEP TEXT WHAT: the step STEP passed, its PASS line holding TEXT.
+uid_pass() {
+  awk -v p="PASS $1: " -v t="$2" 'index($0, p) == 1 && index($0, t) > 0 { found = 1 } END { exit !found }' <<<"$output" ||
+    fail "$3: no line 'PASS $1: …' holding '$2'"
+}
+
+# --- The follow of a ServiceAccount of the pool named by its UID: what the rows (un), (va) and (vc)
+# to (vf) of test-rows-iam-6.sh and test-rows-iam-7.sh share. Each item runs in uid_follow_world's
+# world (row cd's world with ci/runner's UID, ci_uid, planted on the operator's cluster) or, for
+# (un), in that world with the broker's ServiceAccount in ci/runner's place, with a member M holding
+# roles/iam.workloadIdentityUser on grade-ci's account, an RBAC finding's. uid_follow_run keeps each
+# item's run; the row then holds each item, and an item by UID against its control, the same world
+# with a member by name as M (uid_twin). ---
+uid_follow_world() {
+  base_world
+  grade_member
+  cluster_admin grade-cluster "$(user_subject "$grade_ci")"
+  add_sa operator-cluster ci runner
+  sa_uid operator-cluster ci runner "$ci_uid"
+  subject_grant operator-cluster "$(sa_subject legion worker)" create "" pods "" ci ""
+}
+# uid_become NAMESPACE:NAME [CLUSTER]: how a line of the follow ends that becomes that ServiceAccount,
+# and so acts as grade-ci, on CLUSTER (as a finding names a cluster; the operator's when empty, whose
+# lines name none).
+uid_become() { printf '%s\n' ", so it can become system:serviceaccount:$1, which can act as $grade_ci through Workload Identity${2:+ on cluster $2}"; }
+# shellcheck disable=SC2034 # the row files read them
+{
+  uid_ci_name="serviceAccount:$project.svc.id.goog[ci/runner]"
+  uid_grade_cluster="example-grade/us-east1/grade-cluster"
+  # The name member's follow line in uid_follow_world's world, as row cd prints it: legion/worker's
+  # on the operator's cluster.
+  uid_wf="FINDING system:serviceaccount:legion:worker: create pods in ci$(uid_become ci:runner)"
+}
+# uid_follow_member ITEM: the member M of an item of uid_follow_run.
+uid_follow_member() {
+  case "$1" in
+    va-name | vc-name | vd-name | ve-name) printf '%s\n' "$uid_ci_name" ;;
+    va-uid | vc-uid | ve-uid) uid_member "$ci_uid" ;;
+    vc-uid2) uid_member "$ci_uid2" ;;
+    vd-uid) uid_member "$unlisted_uid" ;;
+    vd-numeric) uid_member 1e3 ;;
+    vf-pool) uid_member "$ci_uid" other-project.svc.id.goog ;;
+    vf-number) uid_member "$ci_uid" "" 999999999999 ;;
+    vf-name) printf '%s\n' "serviceAccount:other-project.svc.id.goog[ci/runner]" ;;
+    un-name) printf '%s\n' "$uid_N" ;;
+    un-uid) printf '%s\n' "$uid_U" ;;
+  esac
+}
+# uid_follow_run ITEM: the run of ITEM, <row>-<its member>, in its world, kept for uid_follow_load in
+# $temporary_dir/uid-follow-ITEM.out and .status. (vc) adds other-cluster, whose ci/runner holds
+# ci_uid2 and which apps/deployer may create pods in ci on; (vd-numeric) plants 1000 as ci/runner's
+# UID in place of ci_uid; (ve) refuses the project's number, and unbinds GKE's service agent, whose
+# project number is then unread too.
+uid_follow_run() {
+  case "$1" in
+    un-*)
+      uid_world
+      grade_member
+      cluster_admin grade-cluster "$(user_subject "$grade_ci")"
+      subject_grant operator-cluster "$(sa_subject legion worker)" create "" pods "" secrets-broker ""
+      ;;
+    *) uid_follow_world ;;
+  esac
+  case "$1" in
+    vc-*)
+      add_cluster other-cluster us-east1
+      add_sa other-cluster ci runner
+      sa_uid other-cluster ci runner "$ci_uid2"
+      subject_grant other-cluster "$(sa_subject apps deployer)" create "" pods "" ci ""
+      ;;
+    vd-numeric) sa_uid operator-cluster ci runner 1000 ;;
+    ve-*)
+      : >"$world/refuse-project-describe"
+      unbind "$project_res" roles/container.serviceAgent
+      ;;
+  esac
+  iam "$grade_ci_res" roles/iam.workloadIdentityUser "$(uid_follow_member "$1")"
+  run
+  printf '%s\n' "$status" >"$temporary_dir/uid-follow-$1.status"
+  printf '%s\n' "$output" >"$temporary_dir/uid-follow-$1.out"
+}
+uid_follow_load() { status="$(<"$temporary_dir/uid-follow-$1.status")" output="$(<"$temporary_dir/uid-follow-$1.out")"; }
+# uid_twin CONTROL A B [END...]: sets UID_TWIN to the FINDING, UNKNOWN and ALLOWANCE lines of the
+# item CONTROL's run with A replaced by B wherever it is in them, less each line that ends with an END,
+# which an item by UID wants beside what its row adds; fails when CONTROL printed no line ending with
+# an END, so each END leaves out lines that are there.
+# shellcheck disable=SC2034 # UID_TWIN is for the row files, which read it
+uid_twin() {
+  local control="$1" a="$2" b="$3" line end
+  local -A ended=()
+  shift 3
+  UID_TWIN=()
+  while IFS= read -r line; do
+    for end in "$@"; do
+      if [[ "$line" == *"$end" ]]; then
+        ended[$end]=1
+        continue 2
+      fi
+    done
+    UID_TWIN+=("${line//"$a"/"$b"}")
+  done < <(grep -E '^(FINDING|UNKNOWN|ALLOWANCE) ' "$temporary_dir/uid-follow-$control.out" || true)
+  for end in "$@"; do
+    [ -n "${ended[$end]:-}" ] || fail "the control $control printed no line ending '$end'"
+  done
+}
 
 # --- Running the check. ---
 
@@ -756,6 +962,18 @@ want_line_with() {
     index($0, prefix) == 1 && substr($0, length($0) - length(suffix) + 1) == suffix { found = 1; exit }
     END { exit !found }' <<<"$output" ||
     fail "$3: no line starting '$1' and ending '$2'"
+}
+# want_lines WHAT KINDS LINE...: the run's lines whose first word is one of KINDS (`FINDING UNKNOWN`)
+# are exactly the LINEs, in any order, so a row holds the whole set and not only that a line is
+# there; fails naming each LINE the run did not print and each line of KINDS it printed beside them.
+want_lines() {
+  local what="$1" kinds="$2" got want missing beside
+  shift 2
+  got="$(awk -v kinds=" $kinds " 'index(kinds, " " $1 " ") > 0' <<<"$output" | LC_ALL=C sort)"
+  want="$(if [ "$#" -gt 0 ]; then printf '%s\n' "$@" | LC_ALL=C sort; fi)"
+  missing="$(LC_ALL=C comm -13 <(printf '%s\n' "$got") <(printf '%s\n' "$want") | sed '/^$/d')"
+  beside="$(LC_ALL=C comm -23 <(printf '%s\n' "$got") <(printf '%s\n' "$want") | sed '/^$/d')"
+  [ -z "$missing$beside" ] || fail "$what: its $kinds lines are not the ones wanted; missing: ${missing//$'\n'/ | }; beside them: ${beside//$'\n'/ | }"
 }
 # want_step_unknown STEP TEXT WHAT: the step STEP (as its lines name it: `RBAC on operator-cluster`)
 # read UNKNOWN holding TEXT, the run reached its end with no finding (its last line says so, which a

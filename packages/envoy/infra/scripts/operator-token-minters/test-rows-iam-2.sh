@@ -153,7 +153,6 @@ if row bn; then
   base_world
   grade_member
   cluster_admin grade-cluster "$(user_subject "$grade_ci")"
-  grade_ci_res="//iam.googleapis.com/projects/example-grade/serviceAccounts/$grade_ci"
   iam "$grade_ci_res" roles/iam.serviceAccountTokenCreator "serviceAccount:$worker_gsa"
   run
   want_status 1 "an agent's account that may mint grade-ci's token"

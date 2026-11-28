@@ -74,7 +74,6 @@ if row cd; then
   base_world
   grade_member
   cluster_admin grade-cluster "$(user_subject "$grade_ci")"
-  grade_ci_res="//iam.googleapis.com/projects/example-grade/serviceAccounts/$grade_ci"
   add_sa operator-cluster ci runner
   iam "$grade_ci_res" roles/iam.workloadIdentityUser "serviceAccount:$project.svc.id.goog[ci/runner]"
   subject_grant operator-cluster "$(sa_subject legion worker)" create "" pods "" ci ""

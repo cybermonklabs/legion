@@ -275,6 +275,7 @@ join_rights() {
     ['"$jr_vars"'] as $all
     | if all($all[]; is_one_array(.)) then [$all[][0][]] | once_by_key
       else "" | halt_error(10) end' >"$jr_file.out" 2>/dev/null; then
+    # shellcheck disable=SC2229 # jr_name names the caller's variable, which read sets
     IFS= read -r "$jr_name" <"$jr_file.out"
     return 0
   fi

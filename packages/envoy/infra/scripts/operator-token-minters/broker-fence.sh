@@ -153,6 +153,7 @@ fence_verdict() {
 # JSON is that step's UNKNOWN), into FENCE_DECLARED or FENCE_DECLARED_WHY.
 fence_declared() {
   [ "$FENCE_GUARDED" = true ] || return 0
+  # shellcheck disable=SC2016 # renders_jq hands the program to jq, whose $contract it is
   if ! renders_jq "$WORK/fence-declared.err" -c -n -L "$LIB" --argjson contract "$FENCE_CONTRACT" \
     'include "rec"; include "broker-fence"; [inputs | objs] | fence_read($contract)' >"$WORK/fence-declared.json"; then
     FENCE_DECLARED_WHY="the renders could not be read for it: $(first_line "$WORK/fence-declared.err")"
