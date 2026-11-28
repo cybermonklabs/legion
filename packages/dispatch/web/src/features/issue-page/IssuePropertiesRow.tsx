@@ -349,8 +349,11 @@ function ChildrenProgress({ childIssues }: { childIssues: readonly IssueChild[] 
  * The labels, in Dispatch's order, as many as fit on what is left of the line once every other
  * property is drawn, and then the count of those left over, which opens Details at its Labels
  * row, where every label is listed with its control. An issue whose labels fit draws them all
- * and no count. Where what is left of a line holds no label and the count has gone on to the
- * next line anyway, the labels go on with it.
+ * and no count. The line draws at least the first label whole (R23 of
+ * dispatch://INFRA-3940/spec, `#b-r-first-label`): where the box would hold no chip on what is
+ * left of the line beside the field before the labels - the first chip does not fit there, or the
+ * count beside the box leaves it too little room - the labels start a line of their own, the
+ * first chip whole on it and the count after it there where it fits, else on the line under it.
  *
  * What fits is read off the page, never guessed at a width the typeface decides. For a reading
  * every chip is laid out with the count at its widest, and that layout is read once (`fitOf`):
@@ -561,9 +564,10 @@ function HeaderLabels({
 }
 
 /** What the labels' line draws, as a reading decides it (`fitOf`): how many chips; the width the
- *  count keeps if the reading drew it; and, where the box goes on to the count's line with it, the
- *  least width that takes it there. If a trim brings back a count the reading did not draw, the
- *  count takes its own width and the trim reads the box's width again after each draw. */
+ *  count keeps if the reading drew it; and, where the labels start a line of their own (R23 of
+ *  dispatch://INFRA-3940/spec, `#b-r-first-label`), the box's least width, which takes it there.
+ *  If a trim brings back a count the reading did not draw, the count takes its own width and the
+ *  trim reads the box's width again after each draw. */
 interface LabelsFit {
   readonly boxMinWidth?: string;
   readonly countWidth?: number;
@@ -615,19 +619,27 @@ function countPlaceOf(box: DOMRect, count: DOMRect): CountPlace {
 
 /**
  * Reads every chip and the count at its widest after the browser lays them out. It reads the
- * box, the chip and count sizes and positions, and the chip gap. If the box moves to the count's
- * line, it also reads that line's gap and room. It makes no writes. It returns the fit, the box's
+ * box, the chip and count sizes and positions, and the chip gap. If the box starts a line of its
+ * own, it also reads the line's gap and width. It makes no writes. It returns the fit, the box's
  * width, where each chip would end on one line, and where the fit places a count it draws.
  *
  * The chips the box's first line holds whole beside the count, by the browser's own wrap, are the
  * ones the line draws. Drawn with no count, the box would take the count's room and the gap
  * before it as well, where the count stands on the box's line, and the line would break nowhere
- * else: every chip fits that room where the last would end within it were the chips one line,
- * each line of them going on one gap after the line above it ended. Where the count has gone on
- * to the next line and the box's first line holds no chip, the box takes the first chip's width,
- * or the line's where the chip is wider, and so goes on to the count's line, first on it. There
- * it is the line less the count and the gap before it where the count still fits beside it, and
- * the whole line where it does not, and it draws the chips that end within that.
+ * else: every chip fits that room, the room beside the field before the box, where the last would
+ * end within it were the chips one line, each line of them going on one gap after the line above
+ * it ended.
+ *
+ * Where the box's first line holds no chip, whether the count stands beside the box or has gone
+ * on to the next line, the labels start a line of their own (R23 of dispatch://INFRA-3940/spec,
+ * `#b-r-first-label`): the first chip does not fit beside the field before the box, or it does
+ * and the count after it does not. The box takes the first chip's width as its least width, or
+ * the first whole pixel past the room beside the field where the chip fits that room, and at
+ * most the line's width. No room beside the field holds that, so the browser's wrap puts the box
+ * on the next line, first on it, and the count after it there where it fits, else on the line
+ * under it. There the box is the line less the count and the gap before it where the count fits
+ * beside it, and the whole line where it does not, and it draws the chips that end within that:
+ * the first chip at least, whole, wherever the line is as wide as that chip.
  */
 function fitOf(
   box: HTMLElement,
@@ -663,15 +675,20 @@ function fitOf(
   if (counter === undefined) return { fit: { shown: chips.length }, width, ends };
   const beside = countPlaceOf(outer, counter) === "beside";
   const line = box.parentElement;
-  if (within(ends, beside ? counter.right - outer.left : width) === ends.length) {
+  // The room beside the field before the box, from the box's left to the line's end: the box's
+  // own width, and the gap and the count after it where the count stands beside the box.
+  const besideField = beside ? counter.right - outer.left : width;
+  if (within(ends, besideField) === ends.length) {
     return { fit: { shown: chips.length }, width, ends };
   }
   const wrapped = chips.findIndex((chip) => missesFirstLine(chip, outer));
   let shown = wrapped === -1 ? chips.length : wrapped;
   let boxMinWidth: string | undefined;
   let countPlace: CountPlace = beside ? "beside" : "under";
-  if (shown === 0 && !beside && line !== null) {
-    const least = Math.ceil(ends[0] ?? 0);
+  if (shown === 0 && line !== null) {
+    // The first chip's width, and at least the first whole pixel past the room beside the field:
+    // the box holds that chip, and the field's line does not hold the box.
+    const least = Math.max(Math.ceil(ends[0] ?? 0), Math.ceil(besideField + FIT_SLACK));
     const style = getComputedStyle(line);
     const across =
       line.getBoundingClientRect().width -

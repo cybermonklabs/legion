@@ -8,6 +8,7 @@ import {
   spyOn,
   test,
 } from "bun:test";
+import { ISSUE_LABEL_MAX } from "@legion/contracts";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: user-event has no form for the presses and events the title's and the actions group's cases send: a press the browser cancels as it turns into a drag (its pointercancel and dragend, with no mouseup), a right press whose context menu takes its release (its contextmenu, with no pointerup), a tap's order (its pointer up before the mousedown that moves the focus, where user-event moves the focus as its pointer goes down), a blur of the window and its focus as the reader comes back, and a key pressed during an IME composition or, as Safari sends it, just after one.
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -3757,6 +3758,91 @@ test("with 20 labels the line draws no chip it hides and the count names every c
   }
 });
 
+/** Three labels, the first two as long as Dispatch takes (`ISSUE_LABEL_MAX`), as R23's first is
+ *  (`e2e/issue-page-n.e2e.ts`): on `LINE` each of those two is a 296 px chip, which a row holds
+ *  with the count after it, and never with the other beside it. */
+const LONG_FIRST_LABELS = [
+  "first-label-as-long-as-dispatch-takes-".padEnd(ISSUE_LABEL_MAX, "x"),
+  "second-label-as-long-as-dispatch-takes-".padEnd(ISSUE_LABEL_MAX, "x"),
+  "redesign",
+];
+
+// R23 of dispatch://INFRA-3940/spec (`#b-r-first-label`, the plan's g28): the line draws at least
+// the first label whole. Where its chip does not fit on the row beside the field before the
+// labels, the labels start a row of their own and draw it whole with the count after it, and so
+// they do where the chip fits there but the count after it does not: in 200 px and in 330 px of
+// room, where `main`'s rule drew the box empty with the count alone beside it. Where the chip and
+// the count fit beside the field, in 400 px, the labels stay there.
+test("a first label the row beside the field does not hold with the count starts a row of its own, drawn whole with the count after it", async () => {
+  const sizes = installResizeObserver();
+  const room = { width: 200 };
+  const layout = layOutLabels(room);
+  const restore = stubHeader({ ...issue, labels: [...LONG_FIRST_LABELS] });
+  const view = renderHeader();
+  try {
+    const box = await screen.findByTestId("issue-header-labels");
+    const firstWithCount = {
+      count: "+2 labels",
+      hidden: [],
+      shown: LONG_FIRST_LABELS.slice(0, 1),
+    };
+    /** Where the labels' box stands, and whether the count stands beside it. */
+    const placed = () => {
+      const outer = box.getBoundingClientRect();
+      return {
+        boxTop: outer.top,
+        countBeside:
+          screen.getByTestId("issue-labels-left").getBoundingClientRect().top < outer.bottom,
+        minWidth: box.style.minWidth,
+      };
+    };
+    // The frame that lays the chips out notifies the observer, which reads them.
+    sizes.resize(box);
+    expect(labelsDrawn(room.width), "in 200 px of room, too few for the first chip").toEqual(
+      firstWithCount
+    );
+    expect(placed(), "the labels start a row of their own at 200 px").toEqual({
+      boxTop: LINE.row + 2,
+      countBeside: true,
+      minWidth: "min(296px, 100%)",
+    });
+
+    // The room widens: the frame it widens in notifies the box's new width, and the next frame,
+    // which lays the chips out again, notifies the observer, which reads them.
+    await act(nextFrame);
+    room.width = 330;
+    sizes.resize(box);
+    sizes.resize(box);
+    expect(
+      labelsDrawn(room.width),
+      "in 330 px of room, which holds the first chip beside the field and not the count after it"
+    ).toEqual(firstWithCount);
+    expect(placed(), "the labels start a row of their own at 330 px").toEqual({
+      boxTop: LINE.row + 2,
+      countBeside: true,
+      minWidth: "min(331px, 100%)",
+    });
+
+    await act(nextFrame);
+    room.width = 400;
+    sizes.resize(box);
+    sizes.resize(box);
+    expect(labelsDrawn(room.width), "in 400 px of room, the first chip and the count").toEqual(
+      firstWithCount
+    );
+    expect(placed(), "the labels stay beside the field at 400 px").toEqual({
+      boxTop: 2,
+      countBeside: true,
+      minWidth: "",
+    });
+  } finally {
+    view.unmount();
+    restore();
+    layout.restore();
+    sizes.restore();
+  }
+});
+
 /** Sends the box's size as a browser would in a ResizeObserver entry. */
 function installLabelResizeObserver(reportFreshInFrame = false) {
   const original = globalThis.ResizeObserver;
@@ -4197,20 +4283,36 @@ async function expectLabelsFitAfterInFrameChange() {
     expect(fullLabelReadings(), "narrowing to 70 px did not take one more reading").toBe(6);
     await expectAfterTwoFrames(6, oneChip);
 
-    // At 100 px, the count is beside the box but leaves no room for a chip. At 70 px the
-    // count moves below the box. No chip came out, but the count's move still needs a reading.
+    // At 100 px the first chip fits beside the field before the labels, but the count after it
+    // does not: the labels start a row of their own (R23 of dispatch://INFRA-3940/spec,
+    // `#b-r-first-label`), which holds all three and no count.
     setRoom(100);
     await nextReadingFrame();
-    expect(labelsDrawn(room.width), "the count leaves no room for a chip at 100 px").toEqual({
-      count: "+3 labels",
-      hidden: [],
-      shown: [],
-    });
+    expect(labelsDrawn(room.width), "the labels start a row of their own at 100 px").toEqual(
+      allThree
+    );
+    expect(box.style.minWidth, "the box takes the first whole pixel past the room").toBe(
+      "min(101px, 100%)"
+    );
+    expect(box.getBoundingClientRect().top, "the box should be on a row of its own").toBe(
+      LINE.row + 2
+    );
+    expect(fullLabelReadings(), "the fit at 100 px takes one reading").toBe(7);
+    await expectAfterTwoFrames(7, allThree);
+
+    // At 115 px the first chip and the count fit beside the field again. At 70 px, in that
+    // reading's frame, the count moves below the box. No chip came out, but the count's move
+    // still needs a reading.
+    setRoom(115);
+    await nextReadingFrame();
+    expect(labelsDrawn(room.width), "the labels go back beside the field at 115 px").toEqual(
+      oneChip
+    );
     expect(
       screen.getByTestId("issue-labels-left").getBoundingClientRect().top,
       "the count starts beside the box"
     ).toBeLessThan(box.getBoundingClientRect().bottom);
-    expect(fullLabelReadings(), "the fit at 100 px takes one reading").toBe(7);
+    expect(fullLabelReadings(), "the fit at 115 px takes one reading").toBe(8);
 
     setRoom(70);
     expect(
@@ -4226,9 +4328,9 @@ async function expectLabelsFitAfterInFrameChange() {
       "the count should stay below the box after the reading"
     ).toBeGreaterThan(box.getBoundingClientRect().bottom);
     expect(fullLabelReadings(), "moving the count without removing a chip takes one reading").toBe(
-      8
+      9
     );
-    await expectAfterTwoFrames(8, oneChip);
+    await expectAfterTwoFrames(9, oneChip);
 
     room.width = 480;
     act(() => {
@@ -4245,7 +4347,7 @@ async function expectLabelsFitAfterInFrameChange() {
       hidden: [],
       shown: TWENTY_LABELS.slice(0, 5),
     });
-    expect(fullLabelReadings(), "changing the labels takes one reading").toBe(9);
+    expect(fullLabelReadings(), "changing the labels takes one reading").toBe(10);
 
     setRoom(430);
     expect(labelsHidden(), "the box and count should be hidden before the reading at 430 px").toBe(
@@ -4256,13 +4358,13 @@ async function expectLabelsFitAfterInFrameChange() {
     expect(labelsDrawn(room.width), "four whole chips fit beside the count at 430 px").toEqual(
       fourChips
     );
-    expect(fullLabelReadings(), "narrowing to 430 px did not take one more reading").toBe(10);
-    await expectAfterTwoFrames(10, fourChips);
+    expect(fullLabelReadings(), "narrowing to 430 px did not take one more reading").toBe(11);
+    await expectAfterTwoFrames(11, fourChips);
 
     setRoom(400);
     await nextReadingFrame();
     expect(labelsDrawn(room.width), "four whole chips still fit at 400 px").toEqual(fourChips);
-    expect(fullLabelReadings(), "narrowing outside a reading's frame takes one reading").toBe(11);
+    expect(fullLabelReadings(), "narrowing outside a reading's frame takes one reading").toBe(12);
 
     // Five chips would fit at 480 px, but a widening in the reading's frame keeps the four.
     setRoom(480);
@@ -4271,7 +4373,7 @@ async function expectLabelsFitAfterInFrameChange() {
     expect(
       fullLabelReadings(),
       "widening in the reading's frame should not take another reading"
-    ).toBe(11);
+    ).toBe(12);
     expect(labelsDrawn(room.width), "widening in the reading's frame should keep the fit").toEqual(
       fourChips
     );
