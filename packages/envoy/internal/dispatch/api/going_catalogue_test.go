@@ -1,6 +1,6 @@
 // going_catalogue_test.go holds the catalogue to the tool specs it is built from and to the
 // route table it is served beside: every row a write tool names is a write of that table, and
-// the actions the catalogue serves are the twenty the answer run's decision was measured over.
+// the actions the catalogue serves are the nineteen the answer run's decision offers.
 package api
 
 import (
@@ -33,20 +33,21 @@ func withThrowawayToolRoutes(t *testing.T, tool string, rows ...goingToolRoute) 
 	t.Cleanup(func() { delete(goingWriteTools, tool) })
 }
 
-// goingDecisionActionNames is the twenty actions the answer run's decision offers, which
-// going/decision_models.json's measurement was made over.
+// goingDecisionActionNames is the nineteen actions the answer run's decision offers.
+// going/decision_models.json's measurement was made over these and dispatch_follow, which then
+// also named an unfollow; neither follow tool is offered now (going_tools.go says why).
 var goingDecisionActionNames = []string{
 	"dispatch_issue", "dispatch_issue_update", "dispatch_claim", "dispatch_ask", "dispatch_edit_ask",
-	"dispatch_resolve_ask", "dispatch_resolve_comment", "dispatch_follow", "dispatch_comment",
-	"dispatch_suggest", "dispatch_message", "dispatch_send_to_agent", "dispatch_doc_edit",
-	"dispatch_request_approval", "dispatch_plan_approve", "dispatch_result", "dispatch_artifact",
-	"dispatch_project", "dispatch_architecture_sync", "dispatch_handoff_write",
+	"dispatch_resolve_ask", "dispatch_resolve_comment",
+	"dispatch_comment", "dispatch_suggest", "dispatch_message", "dispatch_send_to_agent",
+	"dispatch_doc_edit", "dispatch_request_approval", "dispatch_plan_approve", "dispatch_result",
+	"dispatch_artifact", "dispatch_project", "dispatch_architecture_sync", "dispatch_handoff_write",
 }
 
 // TestTheCatalogueIsTheDispatchToolsThatWrite: the catalogue holds every write tool and nothing
 // else — each entry carries that spec's own description and its own argument schema, unchanged
 // — every row an entry names is a write of the table the server mounts, and the actions it
-// serves are the twenty the answer run's decision offers, dispatch_review not among them.
+// serves are the nineteen the answer run's decision offers, dispatch_review not among them.
 func TestTheCatalogueIsTheDispatchToolsThatWrite(t *testing.T) {
 	// Not parallel: it writes tools' rows into goingWriteTools (withThrowawayToolRoutes, and an
 	// entry of its own below), the table every server of the package reads at Register.
@@ -96,7 +97,7 @@ func TestTheCatalogueIsTheDispatchToolsThatWrite(t *testing.T) {
 	}
 	t.Logf("the catalogue holds %d write tools and serves %d actions", len(goingWriteTools), len(proposed))
 	if !slices.Equal(proposed, goingDecisionActionNames) {
-		t.Fatalf("the catalogue serves the actions %v, want the twenty the decision was measured over %v", proposed, goingDecisionActionNames)
+		t.Fatalf("the catalogue serves the actions %v, want the nineteen the decision offers %v", proposed, goingDecisionActionNames)
 	}
 
 	t.Run("a tool naming a row the table does not hold fails the build", func(t *testing.T) {
@@ -318,7 +319,7 @@ func TestAGoingActionTheCatalogueDoesNotHoldIsRefusedWithNoRequestMade(t *testin
 	t.Run("a row addressing the calling session takes it from the caller", func(t *testing.T) {
 		doer := &countingDoer{}
 		caller := GoingCaller{Catalogue: catalogue, BaseURL: "https://dispatch.invalid", Session: "sess-7", Doer: doer}
-		arguments := map[string]any{"ask": "01234567-0000-4000-8000-000000000001", "action": "follow"}
+		arguments := map[string]any{"ask": "01234567-0000-4000-8000-000000000001"}
 		if _, err := caller.Do(context.Background(), "dispatch_follow", arguments); err != nil {
 			t.Fatalf("follow an ask: %v", err)
 		}
@@ -338,6 +339,42 @@ func TestAGoingActionTheCatalogueDoesNotHoldIsRefusedWithNoRequestMade(t *testin
 		}
 		if len(doer.requests) != 0 {
 			t.Fatalf("the caller sent %d request(s) for a call no row takes", len(doer.requests))
+		}
+	})
+
+	t.Run("a follow and an unfollow name an ask or a comment, and one naming both or neither is refused with no request", func(t *testing.T) {
+		const ask, comment = "01234567-0000-4000-8000-000000000001", "01234567-0000-4000-8000-000000000002"
+		for _, row := range []struct{ action, argument, id, method, path string }{
+			{"dispatch_follow", "ask", ask, http.MethodPut, "/api/v1/asks/" + ask + "/followers/sess-7"},
+			{"dispatch_unfollow", "ask", ask, http.MethodDelete, "/api/v1/asks/" + ask + "/followers/sess-7"},
+			{"dispatch_follow", "comment", comment, http.MethodPut, "/api/v1/comments/" + comment + "/followers/sess-7"},
+			{"dispatch_unfollow", "comment", comment, http.MethodDelete, "/api/v1/comments/" + comment + "/followers/sess-7"},
+		} {
+			doer := &countingDoer{}
+			caller := GoingCaller{Catalogue: catalogue, BaseURL: "https://dispatch.invalid", Session: "sess-7", Doer: doer}
+			if _, err := caller.Do(context.Background(), row.action, map[string]any{row.argument: row.id}); err != nil {
+				t.Fatalf("%s an %s: %v", row.action, row.argument, err)
+			}
+			if sent := doer.requests[0]; sent.Method != row.method || sent.URL.Path != row.path {
+				t.Fatalf("%s an %s was sent as %s %s, want %s %s", row.action, row.argument, sent.Method, sent.URL.Path, row.method, row.path)
+			}
+		}
+		for _, action := range []string{"dispatch_follow", "dispatch_unfollow"} {
+			for name, arguments := range map[string]map[string]any{
+				"both":    {"ask": ask, "comment": comment},
+				"neither": {},
+			} {
+				doer := &countingDoer{}
+				caller := GoingCaller{Catalogue: catalogue, BaseURL: "https://dispatch.invalid", Session: "sess-7", Doer: doer}
+				_, err := caller.Do(context.Background(), action, arguments)
+				var refused GoingArgumentError
+				if !errors.As(err, &refused) || !strings.Contains(refused.Reason, "exactly one of ask and comment") {
+					t.Fatalf("%s naming %s answered %v, want the exactly-one refusal", action, name, err)
+				}
+				if len(doer.requests) != 0 {
+					t.Fatalf("%s naming %s sent %d request(s)", action, name, len(doer.requests))
+				}
+			}
 		}
 	})
 }

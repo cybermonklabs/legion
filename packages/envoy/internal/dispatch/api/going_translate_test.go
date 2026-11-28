@@ -49,10 +49,9 @@ func (goingResolvingDoer) Do(request *http.Request) (*http.Response, error) {
 // resolved document id - or refuse the call before or at its translation, or
 // TestEveryTranslatorForwardsOrConsumesEveryArgument fails.
 var goingTranslatorConsumes = map[string]map[string]string{
-	// release and action pick which row of their tool the call performs; the row chosen is the
-	// request, so the value is read by chooseGoingRoute, not sent.
-	"dispatch_claim":  {"release": "picks the release row from the claim row"},
-	"dispatch_follow": {"action": "picks the follow or the unfollow row"},
+	// release picks which row of its tool the call performs; the row chosen is the request, so
+	// the value is read by chooseGoingRoute, not sent.
+	"dispatch_claim": {"release": "picks the release row from the claim row"},
 	// A plan's upload row is sent as the plan's runner decides from its read before (rowUpload):
 	// a document of the name found is written as its next version, under the token that read
 	// gave, since the person's approval of the row, which shows that document, is the consent

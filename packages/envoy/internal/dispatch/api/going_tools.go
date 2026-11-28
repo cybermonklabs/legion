@@ -39,10 +39,9 @@ type goingToolRoute struct {
 	// buildGoingCatalogue holds the table to.
 	Path map[string]string
 	// WhenArgument and WhenValue pick this row among the tool's: a claim and its release are
-	// one tool and two rows, told apart by `release`, as a follow and its unfollow are by
-	// `action`. WhenValue goingAnID picks the row for a call whose WhenArgument is a whole id, as
-	// an edit of a document named by id is told apart from one named by slug. An empty
-	// WhenArgument is a row nothing guards.
+	// one tool and two rows, told apart by `release`. WhenValue goingAnID picks the row for a call
+	// whose WhenArgument is a whole id, as an edit of a document named by id is told apart from one
+	// named by slug. An empty WhenArgument is a row nothing guards.
 	WhenArgument string
 	WhenValue    any
 	// Relations are the graph relations this row's write makes, each a structural edge kind
@@ -84,6 +83,8 @@ const (
 	goingMessageEditRoute   = http.MethodPatch + " /api/v1/messages/{id}"
 	goingFollowRoute        = http.MethodPut + " /api/v1/asks/{id}/followers/{session_id}"
 	goingUnfollowRoute      = http.MethodDelete + " /api/v1/asks/{id}/followers/{session_id}"
+	goingThreadFollowRoute  = http.MethodPut + " /api/v1/comments/{id}/followers/{session_id}"
+	goingThreadLeaveRoute   = http.MethodDelete + " /api/v1/comments/{id}/followers/{session_id}"
 	goingIssueUploadRoute   = http.MethodPost + " /api/v1/issues/{key}/artifacts"
 	goingProjectUploadRoute = http.MethodPost + " /api/v1/projects/{key}/artifacts"
 	goingAgentUploadRoute   = http.MethodPost + " /api/v1/agents/{session_id}/artifacts"
@@ -124,10 +125,10 @@ type goingUndoKind string
 
 const (
 	// goingUndoReverse runs the write's reverse, a route of the table whether or not a tool
-	// calls it: a claim is released, a follow unfollowed, a resolved comment reopened and a
-	// reopened one resolved again, an ask the run opened retracted, a suggestion the run posted
-	// rejected while it is still open, a project's proven-sessions setting turned back the way
-	// it came.
+	// calls it: a claim is released, a follow of an ask or a comment thread unfollowed and an
+	// unfollow followed again, a resolved comment reopened and a reopened one resolved again, an
+	// ask the run opened retracted, a suggestion the run posted rejected while it is still open, a
+	// project's proven-sessions setting turned back the way it came.
 	goingUndoReverse goingUndoKind = "reverse"
 	// goingUndoWriteBack writes the value the write found back over it: an issue's fields, an
 	// ask's text, a document's content, a comment's or an issue message's body.
@@ -199,8 +200,9 @@ type goingWriteTool struct {
 	// route that appends none.
 	Event string
 	// Proposed is a tool the answer run's decision offers (going_decision.go), the actions of the
-	// catalogue it serves at GET /api/v1/going/catalogue: going/decision_models.json's measurement
-	// was made over exactly these.
+	// catalogue it serves at GET /api/v1/going/catalogue. going/decision_models.json's measurement
+	// was made over these and dispatch_follow, which then also named an unfollow; neither follow
+	// tool is offered now, and their entry below says why.
 	Proposed bool
 }
 
@@ -415,16 +417,21 @@ var goingWriteTools = map[string]goingWriteTool{
 		Observe: goingObserver.commentResolvedBy, Undo: goingUndoReverse,
 		Class: goingClassField, Event: "comment.resolved", Proposed: true,
 	},
+	// A follow and an unfollow each name an ask or a comment, never both and never neither (the
+	// tools' rule, goingToolRules), so the row of the one it names is the one whose placeholders
+	// fill, and each is undone by the other's row of the same item. A comment thread's follow
+	// records the session's choice on the thread and makes no edge of the graph. Each tool's event
+	// is its ask row's; its thread row appends thread.follower_added or thread.follower_removed,
+	// which the outbox routes as it routes the ask's, to the session the event names.
+	//
+	// Neither is an action of the answer run's decision (Proposed): every row of each binds
+	// {session_id} to the calling session (goingCallerSession), and a bar run acts as a person
+	// with no session, so its plan refuses every such row (goingReadRow, going_plan.go). A follow
+	// is a session's act; both tools stay in the catalogue for the sessions that call them, and a
+	// person's "follow this ask" goes to the full run, which says so
+	// (dispatch://INFRA-1588/comment/c159a45b-d1da-47e8-ba33-dadcd1442ae3).
 	"dispatch_follow": {
 		Routes: []goingToolRoute{
-			{
-				Method: http.MethodDelete, Pattern: "/api/v1/asks/{id}/followers/{session_id}",
-				Path:         map[string]string{"id": "ask", "session_id": goingCallerSession},
-				WhenArgument: "action", WhenValue: "unfollow",
-				Relations:  []string{"followed_by"},
-				Translate:  goingTranslateNoBody,
-				UndoRoutes: []string{goingFollowRoute},
-			},
 			{
 				Method: http.MethodPut, Pattern: "/api/v1/asks/{id}/followers/{session_id}",
 				Path:       map[string]string{"id": "ask", "session_id": goingCallerSession},
@@ -432,9 +439,34 @@ var goingWriteTools = map[string]goingWriteTool{
 				Translate:  goingTranslateNoBody,
 				UndoRoutes: []string{goingUnfollowRoute},
 			},
+			{
+				Method: http.MethodPut, Pattern: "/api/v1/comments/{id}/followers/{session_id}",
+				Path:       map[string]string{"id": "comment", "session_id": goingCallerSession},
+				Translate:  goingTranslateThreadFollower,
+				UndoRoutes: []string{goingThreadLeaveRoute},
+			},
 		},
 		Observe: goingObserver.followedBy, Undo: goingUndoReverse,
-		Class: goingClassLink, Event: "ask.follower_added", Proposed: true,
+		Class: goingClassLink, Event: "ask.follower_added",
+	},
+	"dispatch_unfollow": {
+		Routes: []goingToolRoute{
+			{
+				Method: http.MethodDelete, Pattern: "/api/v1/asks/{id}/followers/{session_id}",
+				Path:       map[string]string{"id": "ask", "session_id": goingCallerSession},
+				Relations:  []string{"followed_by"},
+				Translate:  goingTranslateNoBody,
+				UndoRoutes: []string{goingFollowRoute},
+			},
+			{
+				Method: http.MethodDelete, Pattern: "/api/v1/comments/{id}/followers/{session_id}",
+				Path:       map[string]string{"id": "comment", "session_id": goingCallerSession},
+				Translate:  goingTranslateThreadFollower,
+				UndoRoutes: []string{goingThreadFollowRoute},
+			},
+		},
+		Observe: goingObserver.followedBy, Undo: goingUndoReverse,
+		Class: goingClassLink, Event: "ask.follower_removed",
 	},
 	// A comment reaches the people and sessions it mentions when it is posted, so it stays.
 	"dispatch_comment": {

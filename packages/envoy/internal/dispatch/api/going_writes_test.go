@@ -287,11 +287,12 @@ type goingRowCase struct {
 
 // goingRowFixtures are the items the rows' calls name, made before any row runs.
 type goingRowFixtures struct {
-	issue, released, claimable                  string
-	notesSlug, notesID, guideSlug, planSlug     string
-	planVersion                                 int
-	editAsk, resolveAsk, unfollowAsk, followAsk string
-	comment, result, direct                     string
+	issue, released, claimable              string
+	notesSlug, notesID, guideSlug, planSlug string
+	planVersion                             int
+	editAsk, resolveAsk                     string
+	comment, result                         string
+	direct                                  string
 }
 
 // newGoingRowFixtures makes the items the rows' calls name, in the project DEMO, which it makes
@@ -329,9 +330,6 @@ func newGoingRowFixtures(t *testing.T, rig goingWritesRig) goingRowFixtures {
 	uploadDocument(t, rig.mux, owner, "verification.md", twoChecks)
 	f.editAsk = rig.ask(t, f.issue, "Ship it on Friday?")
 	f.resolveAsk = rig.ask(t, f.issue, "Is the old flag still read?")
-	f.unfollowAsk = rig.ask(t, f.issue, "Which region first?")
-	f.followAsk = rig.ask(t, f.issue, "Who reviews the change?")
-	rig.fixture(t, "alice", http.MethodPut, "/api/v1/asks/"+f.unfollowAsk+"/followers/"+goingPlanner, nil)
 	f.comment = decodeBody[model.Comment](t, rig.fixture(t, "alice", http.MethodPost, owner+"/comments", map[string]any{"body": "A thread to resolve."})).ID
 	f.result = decodeBody[recordedResult](t, rig.fixture(t, "alice", http.MethodPost, owner+"/results", resultBody("k1", "pass", headCommit, nil))).Result.ID
 	rig.fixture(t, "alice", http.MethodPost, "/api/v1/issues/"+f.released+"/claim", map[string]any{})
@@ -360,12 +358,6 @@ func goingRowCases(f goingRowFixtures) map[string]goingRowCase {
 		"dispatch_edit_ask PATCH /api/v1/asks/{id}":                   {arguments: map[string]any{"ask": f.editAsk, "question": "Ship it on Monday?"}},
 		"dispatch_resolve_ask POST /api/v1/asks/{id}/resolve":         {arguments: map[string]any{"ask": f.resolveAsk, "kind": "resolved", "reason": "Settled elsewhere."}},
 		"dispatch_resolve_comment POST /api/v1/comments/{id}/resolve": {arguments: map[string]any{"comment": f.comment}},
-		"dispatch_follow DELETE /api/v1/asks/{id}/followers/{session_id}": {
-			arguments: map[string]any{"ask": f.unfollowAsk, "action": "unfollow"}, session: goingPlannerTitle,
-		},
-		"dispatch_follow PUT /api/v1/asks/{id}/followers/{session_id}": {
-			arguments: map[string]any{"ask": f.followAsk, "action": "follow"}, session: goingPlannerTitle,
-		},
 		"dispatch_comment POST /api/v1/issues/{key}/comments": {arguments: map[string]any{
 			"issue": f.issue, "body": "Reads well.", "artifact": f.notesSlug, "quote": "The first line.",
 			"mentions": []any{"role:legion-reviewer"},

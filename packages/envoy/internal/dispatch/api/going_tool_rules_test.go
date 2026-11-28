@@ -64,6 +64,8 @@ var goingRuleBreaks = map[string]struct {
 	"dispatch_issue_update": {map[string]any{"issue": "DSP-1"}, goingIssueUpdateFieldsRule},
 	"dispatch_ask":          {map[string]any{"question": "Ship it on Friday?"}, ""},
 	"dispatch_edit_ask":     {map[string]any{"ask": "01234567-0000-4000-8000-000000000001"}, ""},
+	"dispatch_follow":       {map[string]any{"ask": "01234567-0000-4000-8000-000000000001", "comment": "01234567-0000-4000-8000-000000000002"}, ""},
+	"dispatch_unfollow":     {map[string]any{}, ""},
 	"dispatch_comment": {map[string]any{"issue": "DSP-1", "project": "DSP", "body": "Reads well.", "turn": "human", "mentions": []any{"planner"}},
 		"Exactly one of issue and project is required; with project, artifact names the document. " +
 			"turn requires reply_to_ask: turn says who holds an open ask's thread after the reply. Pass reply_to_ask with the open ask's id, or drop turn. " +

@@ -18,9 +18,12 @@ import (
 // model's name, as the file holds it, and holds the chosen entry to R13: one model is chosen, it
 // was measured on at least 80 cases and 20 chart-worthy ones, it "chooses the right action on at
 // least 95% of the 117 cases of packages/envoy/going/bakeoff/cases.json, and 95% of its answers
-// end in under 500 ms" (R13's floors, JevRightFloor and JevP95Ceiling: the right action on 95% of
-// its answers to those cases, all together, and a p95 under 500 ms), and a model a tie-break
-// named names who broke the tie and why.
+// end in under 500 ms" (R13's floors in spec v61's words, JevRightFloor and JevP95Ceiling: the
+// right action on 95% of its answers to those cases, all together, and a p95 under 500 ms), and a
+// model a tie-break named names who broke the tie and why. The file is the measurement over those
+// 117 cases and twenty actions, and stays so until c14 runs again over the 114 cases R13 counts
+// since the follow cases left the set (r13Cases, fit_test.go) and the 19 actions the decision
+// offers.
 func TestTheRecordReadsBack(t *testing.T) {
 	raw, err := os.ReadFile("decision_models.json")
 	if err != nil {

@@ -80,11 +80,13 @@ func (route GoingRoute) runnableBy(caller goingCredential) bool {
 // runnableBy is the catalogue's proposed actions (Actions) as one caller may run them: each
 // action keeps the rows the caller may call, and an action left with none is not offered at all,
 // so a person is never offered a handoff or a reply to a delivery, which only a session's bearer
-// may write. Only the proposed actions are offered, never every write tool: they are the twenty
-// going/decision_models.json measured the decision model on, and a choice among actions it was
-// never measured on is one nothing says it makes well. A caller whose token needs a proof per
-// request is offered no action at all: the bar acts as a person's own credential, and a
-// broker-issued token is not one.
+// may write. Only the proposed actions are offered, never every write tool: they are 19 of the
+// twenty going/decision_models.json measured the decision model on, every one but
+// dispatch_follow, which a run cannot write (going_tools.go says why), and that file stays the
+// record of the measurement over the twenty until c14 runs again over the 19. A choice among
+// actions the model was never measured on is one nothing says it makes well. A caller whose token
+// needs a proof per request is offered no action at all: the bar acts as a person's own
+// credential, and a broker-issued token is not one.
 func (c GoingCatalogue) runnableBy(caller goingCredential) []GoingAction {
 	runnable := make([]GoingAction, 0, len(c.proposed))
 	if caller.proofBound {
@@ -125,7 +127,7 @@ type goingDecision struct {
 }
 
 // goingDecide makes the run's one decision call, the action asked among the proposed actions the
-// caller may run (runnableBy: the twenty measured actions, never every write tool), and answers the
+// caller may run (runnableBy: the measured actions, never every write tool), and answers the
 // decision it came to. It answers false - no decision, and so no decision frame - with no decider
 // configured, and for a call that could not be made or answered nothing usable: the answer runs as
 // it would with none, and the bar's line on top reads Ask.

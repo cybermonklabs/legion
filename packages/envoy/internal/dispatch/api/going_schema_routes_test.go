@@ -515,7 +515,8 @@ var goingSchemaFresh = map[string][]string{
 	"dispatch_edit_ask":                   {"ask"},
 	"dispatch_resolve_ask":                {"ask"},
 	"dispatch_resolve_comment":            {"comment"},
-	"dispatch_follow":                     {"followedAsk"},
+	"dispatch_follow":                     {"ask", "comment"},
+	"dispatch_unfollow":                   {"followedAsk", "comment"},
 	"dispatch_doc_edit":                   {"editable"},
 	"dispatch_request_approval":           {"issue"},
 	"dispatch_plan_approve":               {"issue"},
@@ -1008,6 +1009,12 @@ func (items goingSchemaItemsOf) repair(tool string, arguments map[string]any) {
 		}
 	case "dispatch_message":
 		arguments["issue"] = items.issue
+	case "dispatch_follow", "dispatch_unfollow":
+		// The rule: exactly one of ask and comment. The call of the required fields alone names
+		// neither, and each other call names the one it varies.
+		if !has("ask") && !has("comment") {
+			arguments["ask"] = items.ask
+		}
 	case "dispatch_doc_edit":
 		goingSchemaOwner(arguments, items.editable, "spec", items.projectDocumentSlug)
 		items.repairEdit(arguments)

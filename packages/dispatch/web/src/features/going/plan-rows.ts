@@ -458,6 +458,7 @@ const REMOVING_TOOLS: Readonly<Record<string, true>> = {
   dispatch_remove_document: true,
   dispatch_resolve_ask: true,
   dispatch_resolve_comment: true,
+  dispatch_unfollow: true,
   dispatch_unset_legion_daemon: true,
   dispatch_unsubscribe_document: true,
   dispatch_unsubscribe_issue: true,
@@ -471,7 +472,6 @@ export function rowRemoves(row: GoingPlanRow, changes: readonly RowChange[]): bo
   const args = argumentsOf(row);
   if (REMOVING_TOOLS[row.tool] === true) return true;
   if (row.tool === "dispatch_claim") return args.release === true;
-  if (row.tool === "dispatch_follow") return args.action === "unfollow";
   if (row.tool === "dispatch_result") return args.retract !== undefined;
   if (row.tool === "dispatch_set_default_repository") return args.repo === null;
   return changes.some((change) =>

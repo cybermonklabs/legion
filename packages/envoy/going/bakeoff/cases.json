@@ -226,28 +226,6 @@
   },
 
   {
-    "words": "follow the ask on DEMO-12 about the ship date",
-    "context": { "path": "/issues/DEMO-12", "project": "DEMO", "issue": "DEMO-12" },
-    "action": "dispatch_follow",
-    "names_action": true,
-    "chart_worthy": false
-  },
-  {
-    "words": "unfollow this question",
-    "context": { "path": "/issues/DEMO-33", "project": "DEMO", "issue": "DEMO-33" },
-    "action": "dispatch_follow",
-    "names_action": true,
-    "chart_worthy": false
-  },
-  {
-    "words": "stop sending me the replies to the question on DEMO-5",
-    "context": { "path": "/", "project": "" },
-    "action": "dispatch_follow",
-    "names_action": false,
-    "chart_worthy": false
-  },
-
-  {
     "words": "comment on DEMO-12: the repro needs a fresh cache first",
     "context": { "path": "/issues/DEMO-12", "project": "DEMO", "issue": "DEMO-12" },
     "action": "dispatch_comment",

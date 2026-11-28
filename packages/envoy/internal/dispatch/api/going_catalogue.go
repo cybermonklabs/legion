@@ -7,12 +7,13 @@ package api
 // The catalogue holds every write tool of goingWriteTools (going_tools.go), each carried whole
 // through contracts.DispatchTools from its spec in packages/contracts/src/dispatch-tools.ts: its
 // own curated description, which is what a model chooses on, and its own argument schema. The
-// actions it serves and the answer run's decision offers (Actions) are the twenty tools the
+// actions it serves and the answer run's decision offers (Actions) are the nineteen tools the
 // table marks Proposed, which is under the count where a model's choice measurably falls apart,
 // so that list is read whole: nothing searches it, and no second schema is authored per route.
 // dispatch_review is no action of them, on purpose: a review records an approval or a changes
 // request in a person's name, and the decision that proposes operations on Dispatch's graph must
-// never propose one.
+// never propose one. Nor are dispatch_follow and dispatch_unfollow, a session's acts that a run
+// cannot write (going_tools.go says why).
 //
 // Which tools write is not a field a tool spec carries. goingWriteTools names the rows of the
 // server's own table each tool writes, and buildGoingCatalogue holds every one of them to the
@@ -58,7 +59,8 @@ const goingCataloguePath = "/api/v1/going/catalogue"
 
 // goingCallerSession stands, where a row's path binding names it, for the agent session the
 // caller acts as rather than for an argument of the tool: a follow records the calling session
-// as the ask's follower, and a tool argument names no session at all.
+// as a follower of the ask or the comment thread it names, and a tool argument names no session
+// at all.
 const goingCallerSession = "@session"
 
 // goingSendIssue stands, where a row's path binding names it, for the issue a send to an agent
@@ -406,8 +408,8 @@ type GoingCaller struct {
 	// empty for the server's own route table called in-process (server.goingDoer).
 	BaseURL string
 	// Session is the agent session the caller acts as, which fills the rows addressing it: a
-	// follow records this session as the ask's follower. A caller that is no session leaves it
-	// empty, and the rows needing one are passed over.
+	// follow records this session as a follower of the ask or the comment thread it names. A
+	// caller that is no session leaves it empty, and the rows needing one are passed over.
 	Session string
 	Doer    GoingDoer
 

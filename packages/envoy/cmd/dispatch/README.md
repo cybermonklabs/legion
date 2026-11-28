@@ -6418,9 +6418,10 @@ Each item below names a path with its method and identity, then its purpose.
 
 - `/api/v1/going/catalogue` (GET; cookie, trusted header, or bearer)
 
-  The catalogue of operations an agent may propose on Dispatch's graph: twenty of the dispatch tools that write, of the specs agents already operate Dispatch with (`packages/contracts/src/dispatch-tools.ts`); the route's own description carries the counts, read from what the build holds.
+  The catalogue of operations an agent may propose on Dispatch's graph: nineteen of the dispatch tools that write, of the specs agents already operate Dispatch with (`packages/contracts/src/dispatch-tools.ts`); the route's own description carries the counts, read from what the build holds.
   `dispatch_review` is not among them, on purpose: a review records an approval or a changes request in a person's name, and the decision call that chooses from this catalogue never names one; a command-bar run proposes a review only as a row of its plan, which waits for the person in every mode.
   Nor is `dispatch_project_update`, which turns a check of a project on or off (its proven-sessions setting), and the decision call that chooses from this catalogue never names it; a command-bar run proposes it only as a row of its plan, which waits for the person in every mode.
+  Nor are `dispatch_follow` and `dispatch_unfollow`: every row of each binds the calling session, and a command-bar run acts as a person with no session, so its plan refuses them; both stay tools a session calls (`api/going_tools.go`).
   Each action carries `action` (the tool's own name, such as `dispatch_issue`), its `description` (the tool spec's own, whole and unchanged, which is what a model chooses on), the `routes` it writes, each a `method` and a `pattern` of this table, the `relations` its verbs write (each a structural edge kind or a `block[]` attribute of a typed block), its `request` (the tool's own argument schema) and an `example` call that schema accepts.
   The catalogue is under the count where a model's choice falls apart, so it is read whole: it takes no query and serves no page.
   A tool naming a row this table does not hold, a row the table does not class as a write, a placeholder no argument of the tool fills, or a relation in neither edge family makes the server refuse to mount the table.

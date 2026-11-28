@@ -7,12 +7,13 @@ import (
 	"github.com/sjawhar/envoy/going"
 )
 
-// The decision puts to Jev the catalogue's proposed actions (Actions) and none, the twenty
-// going/decision_models.json measured it on, and of those only the ones the caller may run: a
-// bearer holding every scope is offered all twenty, and a person at a browser every one but the
-// handoff, which only a bearer may write. Before, the decision offered every write tool the
-// caller could call, sixty at a browser, forty of which no measurement had put to Jev, and its
-// choice among them was a choice nothing said it made well.
+// The decision puts to Jev the catalogue's proposed actions (Actions) and none, 19 of the twenty
+// going/decision_models.json measured it on (every one but dispatch_follow, which a run cannot
+// write), and of those only the ones the caller may run: a bearer holding every scope is offered
+// all of them, and a person at a browser every one but the handoff, which only a bearer may write.
+// Before, the decision offered every write tool the caller could call, sixty at a browser, forty
+// of which no measurement had put to Jev, and its choice among them was a choice nothing said it
+// made well.
 func TestTheDecisionOffersOnlyTheMeasuredActions(t *testing.T) {
 	t.Parallel()
 	catalogue, err := BuildGoingCatalogue()

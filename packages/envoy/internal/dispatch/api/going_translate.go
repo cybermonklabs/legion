@@ -704,10 +704,10 @@ func goingArgumentsAsBody(_ context.Context, _ goingReader, call goingCallInput)
 	return goingCall{path: call.path, body: body}, nil
 }
 
-// goingTranslateNoBody sends no body: a follow and its unfollow, an architecture sync of every
-// source, and read_progress of an issue, which reads the issue its path names whatever else the
-// call names, take everything from their path and the caller's credential. The every-source sync
-// row is chosen when the call names no `repo`; a sync that names one takes the one-source row
+// goingTranslateNoBody sends no body: a follow of an ask and its unfollow, an architecture sync of
+// every source, and read_progress of an issue, which reads the issue its path names whatever else
+// the call names, take everything from their path and the caller's credential. The every-source
+// sync row is chosen when the call names no `repo`; a sync that names one takes the one-source row
 // (goingTranslateArchitectureSyncRepo).
 func goingTranslateNoBody(_ context.Context, _ goingReader, call goingCallInput) (goingCall, error) {
 	return goingCall{path: call.path}, nil
@@ -722,6 +722,18 @@ func goingTranslateResolveComment(ctx context.Context, read goingReader, call go
 		return goingCall{}, err
 	}
 	return goingCall{path: map[string]string{"id": id}}, nil
+}
+
+// goingTranslateThreadFollower follows or leaves the thread of the comment the call names, any
+// comment of it, by id or by a dispatch:// reference, whose id may be written short, or by a bare
+// prefix of its id (goingPostID), as the calling session its path names, and sends no body: the
+// route takes everything else from the caller's credential.
+func goingTranslateThreadFollower(ctx context.Context, read goingReader, call goingCallInput) (goingCall, error) {
+	id, err := goingPostID(ctx, read, "comment", call.path["id"])
+	if err != nil {
+		return goingCall{}, err
+	}
+	return goingCall{path: map[string]string{"id": id, "session_id": call.path["session_id"]}}, nil
 }
 
 // goingTranslateRoster sends read_roster, which takes no argument, as GET /api/v1/agents of the

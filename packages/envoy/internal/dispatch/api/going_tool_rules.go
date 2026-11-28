@@ -157,6 +157,14 @@ func goingIfBroken(kept bool, rule string) string {
 	return rule
 }
 
+// goingFollowTargetProblem is the rule of dispatch_follow and dispatch_unfollow
+// (`followTargetValidation`): a call names exactly one of ask and comment, so the row of the one
+// it names is the one whose placeholders fill. Without it a call naming both would take the first
+// row that fills, the ask's, and send it.
+func goingFollowTargetProblem(call goingRuleCall, rule string) string {
+	return goingIfBroken(call.has("ask") != call.has("comment"), rule)
+}
+
 // goingToolRules is the Go port of each write tool's rule, by the tool's name.
 var goingToolRules = map[string]goingToolRule{
 	"dispatch_issue_update": goingIssueUpdateProblem,
@@ -167,6 +175,8 @@ var goingToolRules = map[string]goingToolRule{
 		_, multiple := call["multiple"].(bool)
 		return goingIfBroken(call.isText("question") || call.isList("options") || multiple || call.isText("urgency"), rule)
 	},
+	"dispatch_follow":   goingFollowTargetProblem,
+	"dispatch_unfollow": goingFollowTargetProblem,
 	"dispatch_comment": func(call goingRuleCall, _ string) string {
 		owner := goingIfBroken(goingDocumentOwnerKept(call, true, false), goingOwnerRule)
 		turn := goingIfBroken(!call.has("turn") || call.isText("reply_to_ask"), goingCommentTurnRule)

@@ -38,7 +38,6 @@ var goingUndoKinds = map[string]goingUndoKind{
 	"dispatch_edit_ask":          goingUndoWriteBack,
 	"dispatch_resolve_ask":       goingUndoNotUndone,
 	"dispatch_resolve_comment":   goingUndoReverse,
-	"dispatch_follow":            goingUndoReverse,
 	"dispatch_comment":           goingUndoNotUndone,
 	"dispatch_suggest":           goingUndoReverse,
 	"dispatch_message":           goingUndoNotUndone,
