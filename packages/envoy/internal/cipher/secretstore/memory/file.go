@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 
@@ -35,9 +36,9 @@ func Open(path string) (*Store, error) { return openShown(path, path) }
 
 // openShown is Open of path whose errors, then and on each later read, name the file as shown.
 func openShown(path, shown string) (*Store, error) {
-	data, err := os.ReadFile(path)
+	data, err := readFile(path, shown)
 	if err != nil {
-		return nil, fileFailure("read", shown, err)
+		return nil, err
 	}
 	secrets, err := parseFile(shown, data)
 	if err != nil {
@@ -46,6 +47,36 @@ func openShown(path, shown string) (*Store, error) {
 	s := New(secrets...)
 	s.path, s.shown, s.file = path, shown, data
 	return s, nil
+}
+
+// maxFileSize bounds the memory secrets file a read takes: a local stack's few secrets are a few
+// kilobytes, and a path to /dev/zero or a file grown without end must not grow this process.
+const maxFileSize = 16 << 20
+
+// readFile is path's content, read only where path is a regular file (not a symbolic link, a
+// FIFO, a device or a directory, each refused before it is opened, so a FIFO cannot block the
+// read) of at most maxFileSize bytes. Its errors name the file as shown.
+func readFile(path, shown string) ([]byte, error) {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return nil, fileFailure("read", shown, err)
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("read %s: not a regular file (%s), so it is no memory secrets file", shown, info.Mode().Type())
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, fileFailure("read", shown, err)
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, maxFileSize+1))
+	if err != nil {
+		return nil, fileFailure("read", shown, err)
+	}
+	if len(data) > maxFileSize {
+		return nil, fmt.Errorf("read %s: larger than %d MiB, more than a memory secrets file holds", shown, maxFileSize>>20)
+	}
+	return data, nil
 }
 
 // fileFailure is err, from the operation op on the file shown names, as a message prints it: the
@@ -95,9 +126,9 @@ func (s *Store) follow() error {
 	if s.path == "" {
 		return nil
 	}
-	data, err := os.ReadFile(s.path)
+	data, err := readFile(s.path, s.shown)
 	if err != nil {
-		return fileFailure("read", s.shown, err)
+		return err
 	}
 	if bytes.Equal(data, s.file) {
 		return nil

@@ -218,9 +218,10 @@ func (w *Writer) edit(ctx context.Context, change func(secrets []Secret) ([]Secr
 		return false, fileFailure("lock", w.shown, err)
 	}
 	defer unlock()
-	data, err := os.ReadFile(w.path)
+	removeStaleCopies(w.path)
+	data, err := readFile(w.path, w.shown)
 	if err != nil {
-		return false, fileFailure("read", w.shown, err)
+		return false, err
 	}
 	secrets, err := parseFile(w.shown, data)
 	if err != nil {
@@ -236,14 +237,18 @@ func (w *Writer) edit(ctx context.Context, change func(secrets []Secret) ([]Secr
 	if err := writeWhole(w.path, secrets); err != nil {
 		return false, fileFailure("write", w.shown, err)
 	}
+	if err := syncDir(w.path); err != nil {
+		return true, fileFailure("sync the directory of", w.shown, err)
+	}
 	w.Store.mu.Lock()
 	defer w.Store.mu.Unlock()
 	return true, w.Store.follow()
 }
 
-// writeWhole writes secrets as path's whole new content: a file beside it, mode 0600, renamed over
-// it, so a reader of path reads the old file or the new one and never part of either. Its errors
-// name the paths the calls were handed; its caller prints them through fileFailure.
+// writeWhole writes secrets as path's whole new content: a file beside it (tempPrefix), mode
+// 0600, synced to disk, then renamed over it, so a reader of path reads the old file or the new
+// one and never part of either. Its errors name the paths the calls were handed; its caller
+// prints them through fileFailure.
 func writeWhole(path string, secrets []Secret) error {
 	entries := make([]fileSecret, 0, len(secrets))
 	for _, s := range secrets {
@@ -253,7 +258,7 @@ func writeWhole(path string, secrets []Secret) error {
 	if err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*")
+	tmp, err := os.CreateTemp(filepath.Dir(path), tempPrefix(path)+"*")
 	if err != nil {
 		return err
 	}
@@ -266,10 +271,46 @@ func writeWhole(path string, secrets []Secret) error {
 		tmp.Close()
 		return err
 	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return err
+	}
 	if err := tmp.Close(); err != nil {
 		return err
 	}
 	return os.Rename(tmp.Name(), path)
+}
+
+// syncDir syncs the directory path is in, so the rename that put path's new content in place
+// survives a power loss: without it, a filesystem that does not order a rename after its file's
+// data can leave an empty file, which the broker's next read refuses.
+func syncDir(path string) error {
+	dir, err := os.Open(filepath.Dir(path))
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	return dir.Sync()
+}
+
+// tempPrefix is the name every temporary copy of path starts with: ".<name>." beside it.
+func tempPrefix(path string) string { return "." + filepath.Base(path) + "." }
+
+// removeStaleCopies removes the temporary copies of path a write left: a process killed between
+// writing one and renaming it (SIGKILL, or create's second signal) skips its deferred removal,
+// and each is a whole plaintext copy of the file. Only the lock's holder writes a copy, so under
+// the lock any copy there is stale. A copy it cannot remove is left for the next write.
+func removeStaleCopies(path string) {
+	entries, err := os.ReadDir(filepath.Dir(path))
+	if err != nil {
+		return
+	}
+	prefix := tempPrefix(path)
+	for _, e := range entries {
+		if e.Type().IsRegular() && strings.HasPrefix(e.Name(), prefix) {
+			_ = os.Remove(filepath.Join(filepath.Dir(path), e.Name()))
+		}
+	}
 }
 
 // find is the index of the secret named id in secrets, -1 for none.
