@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/helper"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // TestBuildSignerSelectsMode covers the Signer abstraction's mode selection: file mode when
@@ -39,7 +40,7 @@ import (
 // to, cannot change the answer, and the state directory and the broker URL are the test's own, so
 // no sign-in, machine cache or broker of the machine running it can either.
 func TestBuildSignerSelectsMode(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at hostmode_test.go:44).
+	// Not parallel: it sets environment variables of the whole process (t.Setenv at hostmode_test.go:45).
 	isolateChain(t)
 	t.Setenv("AGENT_SECRETS_KEY_DIR", "")
 	t.Setenv("AGENT_SECRETS_HELPER_SOCK", "")
@@ -101,7 +102,7 @@ func isolateChain(t *testing.T) {
 // enrollment.error, so a caller sees why enrollment failed rather than a bare "no such file";
 // with no enrollment.error file, the message is the bare missing-file error.
 func TestBuildSignerNamesTheEnrollmentErrorDiagnostic(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at hostmode_test.go:109).
+	// Not parallel: it sets environment variables of the whole process (t.Setenv at hostmode_test.go:110).
 	dir := newKeyDir(t)
 	if err := os.Remove(filepath.Join(dir, "enrollment")); err != nil {
 		t.Fatal(err)
@@ -129,7 +130,7 @@ func TestBuildSignerNamesTheEnrollmentErrorDiagnostic(t *testing.T) {
 // socket at $XDG_RUNTIME_DIR/agent-secrets/helper.sock, and falls back to neither when its file
 // is not there.
 func TestBuildSignerFallsBackToTheRuntimeDirDefaults(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at hostmode_test.go:134).
+	// Not parallel: it sets environment variables of the whole process (t.Setenv at hostmode_test.go:135).
 	isolateChain(t)
 	t.Setenv("AGENT_SECRETS_KEY_DIR", "")
 	t.Setenv("AGENT_SECRETS_HELPER_SOCK", "")
@@ -306,7 +307,7 @@ func TestHelperSignerSignsRequestObjects(t *testing.T) {
 	if err != nil || ro != "eyJ.fake.request" {
 		t.Fatalf("sign-request: %q %v", ro, err)
 	}
-	req, ok := received(t, reqs)
+	req, ok := testwait.Received(t, reqs)
 	if !ok {
 		t.Fatalf("the fake never saw a request, %s before the test binary's deadline", waitMargin)
 	}
@@ -350,7 +351,7 @@ func TestHelperSignerSignsTheTargetAndRefusesAHelperThatDropsIt(t *testing.T) {
 	if err != nil || ro != carried {
 		t.Fatalf("sign-request of a target the helper signed: %v; want the helper's object back", err)
 	}
-	req, ok := received(t, reqs)
+	req, ok := testwait.Received(t, reqs)
 	if !ok {
 		t.Fatalf("the fake never saw a request, %s before the test binary's deadline", waitMargin)
 	}
@@ -371,12 +372,12 @@ func TestHelperSignerSignsTheTargetAndRefusesAHelperThatDropsIt(t *testing.T) {
 // key dir, never a helper), register is a usage error at once, naming the variable and the path,
 // rather than waiting out the connect patience for a helper that is not there.
 func TestRegisterRefusesWithNoHelperSocket(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at hostmode_test.go:376); it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (main.requireOnTime, onTimeWithin at waits_test.go:239).
+	// Not parallel: it sets environment variables of the whole process (t.Setenv at hostmode_test.go:377); it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (main.requireOnTime, onTimeWithin at waits_test.go:64).
 	runtimeDir := t.TempDir()
 	t.Setenv("XDG_RUNTIME_DIR", runtimeDir)
 	t.Setenv("AGENT_SECRETS_HELPER_SOCK", "")
 	var stdout, stderr bytes.Buffer
-	meter := startStallMeter(t)
+	meter := testwait.StartStallMeter(t)
 	start := time.Now()
 	code := cmdRegister(nil, &stdout, &stderr)
 	requireOnTime(t, meter, "register with no helper socket, which should wait for nothing", start, 0)
@@ -480,7 +481,7 @@ func TestWhoamiAlwaysPrintsJSON(t *testing.T) {
 // TestSignWithoutEnrollmentUsesTheBoxsOwnIdentity proves sign's default path signs a real,
 // verifiable proof for the box's own enrollment id, without making a broker call.
 func TestSignWithoutEnrollmentUsesTheBoxsOwnIdentity(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at hostmode_test.go:485).
+	// Not parallel: it sets environment variables of the whole process (t.Setenv at hostmode_test.go:486).
 	keyDir := newKeyDir(t)
 	t.Setenv("AGENT_SECRETS_KEY_DIR", keyDir)
 	t.Setenv("AGENT_SECRETS_HELPER_SOCK", "")
@@ -522,7 +523,7 @@ func TestSignWithoutEnrollmentUsesTheBoxsOwnIdentity(t *testing.T) {
 // key for a caller-supplied id instead of the box's own — the deliberate cross-enrollment
 // substitution the broker must refuse.
 func TestSignWithEnrollmentOverridesTheEnrollmentID(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at hostmode_test.go:527).
+	// Not parallel: it sets environment variables of the whole process (t.Setenv at hostmode_test.go:528).
 	keyDir := newKeyDir(t)
 	t.Setenv("AGENT_SECRETS_KEY_DIR", keyDir)
 	t.Setenv("AGENT_SECRETS_HELPER_SOCK", "")
@@ -564,7 +565,7 @@ func TestSignWithEnrollmentOverridesTheEnrollmentID(t *testing.T) {
 // TestSignEnrollmentRefusedInHelperMode covers "--enrollment works only with a key dir; the
 // helper signs only its own enrollment".
 func TestSignEnrollmentRefusedInHelperMode(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at hostmode_test.go:568).
+	// Not parallel: it sets environment variables of the whole process (t.Setenv at hostmode_test.go:569).
 	t.Setenv("AGENT_SECRETS_KEY_DIR", "")
 	t.Setenv("AGENT_SECRETS_HELPER_SOCK", "/x/h.sock")
 	var stdout, stderr bytes.Buffer
@@ -589,7 +590,7 @@ func TestSignEnrollmentRefusedInHelperMode(t *testing.T) {
 // Every case runs twice: once with the paths named by AGENT_SECRETS_KEY_DIR and
 // AGENT_SECRETS_HELPER_SOCK, once with both unset and the files at the $XDG_RUNTIME_DIR defaults.
 func TestIdentity(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (main.identityCases, t.Setenv at hostmode_test.go:756); it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (main.requireOnTime, onTimeWithin at waits_test.go:239).
+	// Not parallel: it sets environment variables of the whole process (main.identityCases, t.Setenv at hostmode_test.go:757); it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (main.requireOnTime, onTimeWithin at waits_test.go:64).
 	for _, mode := range []string{"named", "defaults"} {
 		for _, tc := range identityCases() {
 			t.Run(mode+"/"+tc.name, func(t *testing.T) {
@@ -597,7 +598,7 @@ func TestIdentity(t *testing.T) {
 				tc.setup(t, p)
 
 				var stdout, stderr bytes.Buffer
-				meter := startStallMeter(t)
+				meter := testwait.StartStallMeter(t)
 				start := time.Now()
 				code := cmdIdentity(nil, &stdout, &stderr)
 				// A helper that never answers is given up on after about 2 s; nothing else may hold
@@ -645,7 +646,7 @@ func TestIdentity(t *testing.T) {
 // A process holding only a machine session, in the machine cache or in the key dir where a client
 // before #4143 kept one, answers 1.
 func TestIdentityWithoutSourceAsksNothing(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at hostmode_test.go:665).
+	// Not parallel: it sets environment variables of the whole process (t.Setenv at hostmode_test.go:666).
 	cases := append(identityCases(),
 		identityCase{name: "only a machine cache", setup: func(t *testing.T, p identityRowPaths) {
 			writeSessionFiles(t, filepath.Join(p.state, "agent-secrets", "machine"), "cached-enrollment")

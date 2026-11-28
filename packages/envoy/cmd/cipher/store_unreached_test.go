@@ -234,7 +234,7 @@ func TestASecretManagerCallThatDidNotReachItSaysSo(t *testing.T) {
 // ends the call (its context is cancelled once that attempt returns), so a retry is counted, not
 // timed, and a row ends as soon as it has its answer.
 func TestGaxStillStopsRetryingACertificateNoRootHereTrusts(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (main.gcpInterceptor, gcptest.UseLentAccessToken, t.Setenv at use.go:206); it signals the test process or changes its signal handling (main.gcpInterceptor, main.openSecretBackend, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:120); it sets a package variable the package's other tests read (main.gcpInterceptor, main.openSecretBackend, main.runChild, runningChildren set at children.go:78).
+	// Not parallel: it sets environment variables of the whole process (main.gcpInterceptor, gcptest.UseLentAccessToken, t.Setenv at use.go:206); it signals the test process or changes its signal handling (main.gcpInterceptor, main.openSecretBackend, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.gcpInterceptor, main.openSecretBackend, main.runChild, runningChildren set at children.go:77).
 	// (main.gcpInterceptor, gcptest.UseNoADC, t.Setenv at internal/cipher/secretstore/gcp/gcptest/use.go:188).
 	attempts := func(t *testing.T, to unreachedTarget) (int32, error) {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)

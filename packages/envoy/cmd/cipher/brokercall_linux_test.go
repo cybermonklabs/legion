@@ -22,6 +22,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/helper"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // TestEnrollThroughTheHelperPastTheBoundSaysTheOutcomeIsUnknown: the broker makes the enrollment
@@ -33,7 +34,7 @@ import (
 // allowing for the time this process was held up (requireOnTime). The same command again,
 // answered at once, exits 0 with that row's id, and the broker still holds that one live row.
 func TestEnrollThroughTheHelperPastTheBoundSaysTheOutcomeIsUnknown(t *testing.T) {
-	// Not parallel: it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (main.requireCommandOnTime, onTimeWithin at waits_test.go:245).
+	// Not parallel: it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (main.requireCommandOnTime, onTimeWithin at waits_test.go:70).
 	rig := ciphertest.NewRig(t)
 	binary := buildAgentSecrets(t)
 	slow := &slowEnrollments{base: http.DefaultTransport, hold: time.Hour}
@@ -45,7 +46,7 @@ func TestEnrollThroughTheHelperPastTheBoundSaysTheOutcomeIsUnknown(t *testing.T)
 	// process's own call on the socket is what orders the write before the helper reads it.
 	const bound = 2 * time.Second
 	srv.BrokerCallBound = bound
-	if status, err := helper.Call(sock, helper.Request{Op: "login-status"}, untilGiveUp(t)); err != nil || status.LoginState != "issued" {
+	if status, err := helper.Call(sock, helper.Request{Op: "login-status"}, testwait.UntilGiveUp(t)); err != nil || status.LoginState != "issued" {
 		t.Fatalf("login-status after the approved login: %+v %v; want issued", status, err)
 	}
 	runtimeID := "past-bound-box-" + t.Name()
@@ -54,7 +55,7 @@ func TestEnrollThroughTheHelperPastTheBoundSaysTheOutcomeIsUnknown(t *testing.T)
 	args := []string{"enroll", "--helper", "--runtime-id", runtimeID, "--thumbprint", freshThumbprint(t)}
 
 	slow.holds.Store(1)
-	meter := startStallMeter(t)
+	meter := testwait.StartStallMeter(t)
 	start := time.Now()
 	stdout, stderr, exit := runAgentSecrets(t, binary, rig.URL, keyDir, env, args...)
 	requireCommandOnTime(t, meter, "enroll --helper past the helper's bound", start, bound)

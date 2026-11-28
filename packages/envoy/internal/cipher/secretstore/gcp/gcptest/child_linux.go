@@ -76,7 +76,7 @@ func GcloudStubIn(t *testing.T, dir, last string) (string, GcloudChild) {
 func (c GcloudChild) CleanUp(t *testing.T) {
 	t.Helper()
 	pid := c.Pid()
-	if pid == 0 && !heldBeforeGiveUp(t, func() bool { pid = c.Pid(); return pid != 0 }) {
+	if pid == 0 && !testwait.HeldBeforeGiveUp(t, func() bool { pid = c.Pid(); return pid != 0 }) {
 		t.Errorf("the stub gcloud's child never named itself in %s: where it started, it may still run", c.PidFile)
 		return
 	}
@@ -129,7 +129,7 @@ func procState(pid int) (byte, error) {
 // ours reports whether pid's environment holds this child's pid file (EnvFile where it is set), so
 // that no process the kernel has given the pid since is killed for the child. A process that is
 // exiting can refuse a read of its environment for a moment (permission denied, seen once in
-// twenty runs), so ours asks again until the waits of these tests give up (untilGiveUp) before it
+// twenty runs), so ours asks again until the waits of these tests give up (testwait.UntilGiveUp) before it
 // answers that error.
 func (c GcloudChild) ours(t *testing.T, pid int) (bool, error) {
 	marker := c.PidFile
@@ -138,7 +138,7 @@ func (c GcloudChild) ours(t *testing.T, pid int) (bool, error) {
 	}
 	var answer bool
 	var readErr error
-	testwait.Holds(untilGiveUp(t), testwait.Poll, func() bool {
+	testwait.Holds(testwait.UntilGiveUp(t), testwait.Poll, func() bool {
 		environ, err := os.ReadFile(fmt.Sprintf("/proc/%d/environ", pid))
 		switch {
 		case errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ESRCH):
@@ -186,7 +186,7 @@ func (c GcloudChild) Kill(t *testing.T, pid int) {
 // and its absence afterwards (RequireGone) is read by the same /proc that saw it. The call is timed
 // against after, how long the code may take once released (0 for a deadline's kill, the runner's
 // wait for output for a gcloud that exited), less the time this process was held up
-// (EndsByItsDeadline). It fails t where call ends before release (the stub did not hold it), and
+// (testwait.EndsByItsDeadline). It fails t where call ends before release (the stub did not hold it), and
 // where the child is not seen or call has not ended when the waits of these tests give up. Where
 // it fails t before call has returned, t ends by running release, so nothing the row set up still
 // holds the call, then killing the child (CleanUp), which lets a call held by the child's open
@@ -194,7 +194,7 @@ func (c GcloudChild) Kill(t *testing.T, pid int) {
 func (c GcloudChild) CallEnds(t *testing.T, what string, after time.Duration, release func(), call func() error) error {
 	t.Helper()
 	done, finished := make(chan error, 1), make(chan struct{})
-	meter := StartStallMeter(t)
+	meter := testwait.StartStallMeter(t)
 	go func() {
 		defer close(finished)
 		done <- call()
@@ -207,15 +207,15 @@ func (c GcloudChild) CallEnds(t *testing.T, what string, after time.Duration, re
 		}
 		release()
 		c.CleanUp(t)
-		// Past the give-up moment received would wait no time at all, so the released call is
+		// Past the give-up moment Received would wait no time at all, so the released call is
 		// given a share of the margin kept for this cleanup to end, and kill its stub, instead.
 		select {
 		case <-finished:
-		case <-time.After(cleanupShare):
-			t.Errorf("%s was still waiting on gcloud %s after its release, in its test's cleanup", what, cleanupShare)
+		case <-time.After(testwait.CleanupShare):
+			t.Errorf("%s was still waiting on gcloud %s after its release, in its test's cleanup", what, testwait.CleanupShare)
 		}
 	})
-	giveUp := time.NewTimer(untilGiveUp(t))
+	giveUp := time.NewTimer(testwait.UntilGiveUp(t))
 	defer giveUp.Stop()
 	poll := time.NewTicker(testwait.Poll)
 	defer poll.Stop()
@@ -237,18 +237,18 @@ func (c GcloudChild) CallEnds(t *testing.T, what string, after time.Duration, re
 	}
 	start := time.Now()
 	release()
-	return EndsByItsDeadline(t, meter, what, start, after, done)
+	return testwait.EndsByItsDeadline(t, meter, what, start, after, done)
 }
 
 // RequireGone fails t unless the child, seen running while the call ran (CallEnds), is gone once
 // the call has ended: the kill at the deadline reached it, not the stub gcloud alone. The wait's
-// one bound is the moment the waits of these tests give up (untilGiveUp): a child the kill missed
+// one bound is the moment the waits of these tests give up (testwait.UntilGiveUp): a child the kill missed
 // runs for as long as the test process does.
 func (c GcloudChild) RequireGone(t *testing.T) {
 	t.Helper()
 	pid := c.Pid()
 	var readErr error
-	gone := heldBeforeGiveUp(t, func() bool {
+	gone := testwait.HeldBeforeGiveUp(t, func() bool {
 		running, err := c.Runs(pid)
 		readErr = err
 		return err != nil || !running

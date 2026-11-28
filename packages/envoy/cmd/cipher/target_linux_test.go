@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // TestTheExecFormReleasesAGitHubProfileNarrowedByItsTarget drives the real broker (its handlers on
@@ -125,7 +126,7 @@ func TestTheExecFormReleasesAGitHubProfileNarrowedByItsTarget(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	enrolled, err := helper.Call(sock, helper.Request{Op: "enroll-session-key", RuntimeID: "target-box-" + t.Name(), Thumbprint: thumbprint}, untilGiveUp(t))
+	enrolled, err := helper.Call(sock, helper.Request{Op: "enroll-session-key", RuntimeID: "target-box-" + t.Name(), Thumbprint: thumbprint}, testwait.UntilGiveUp(t))
 	if err != nil || !enrolled.OK {
 		t.Fatalf("enroll-session-key: %+v %v", enrolled, err)
 	}

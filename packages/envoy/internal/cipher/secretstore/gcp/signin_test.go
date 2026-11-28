@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp/gcptest"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testexec"
 )
 
@@ -73,7 +74,7 @@ func TestCheckSettingsKMSKeyName(t *testing.T) {
 // under its shell wrapper - ends at the deadline on each store call (secretstore.CallDeadline), so
 // a stalled refresh cannot outlast the store call it serves; the error names the account and the
 // deadline. The refresh is timed against that deadline, less the time this process was held up
-// (gcptest.EndsByItsDeadline).
+// (testwait.EndsByItsDeadline).
 func TestGcloudTokenRefreshThatNeverAnswersEndsAtTheStoreDeadline(t *testing.T) {
 	useCallDeadline(t, 300*time.Millisecond)
 	dir := t.TempDir()
@@ -84,13 +85,13 @@ func TestGcloudTokenRefreshThatNeverAnswersEndsAtTheStoreDeadline(t *testing.T) 
 	expired := &oauth2.Token{AccessToken: "old", TokenType: "Bearer", Expiry: time.Now().Add(-time.Minute)}
 	source := oauth2.ReuseTokenSource(expired, gcp.GcloudTokenForTest(context.Background(), gcloud, gcptest.Run, "ada@example.com"))
 	done := make(chan error, 1)
-	meter := gcptest.StartStallMeter(t)
+	meter := testwait.StartStallMeter(t)
 	start := time.Now()
 	go func() {
 		_, err := source.Token()
 		done <- err
 	}()
-	err := gcptest.EndsByItsDeadline(t, meter, "the refresh of an expired token whose gcloud never answers", start, 300*time.Millisecond, done)
+	err := testwait.EndsByItsDeadline(t, meter, "the refresh of an expired token whose gcloud never answers", start, 300*time.Millisecond, done)
 	if err == nil || !strings.Contains(err.Error(), "ada@example.com") || !strings.Contains(err.Error(), "did not answer within 300ms") {
 		t.Fatalf("Token() = %v; want a failure naming the account and the 300ms deadline", err)
 	}

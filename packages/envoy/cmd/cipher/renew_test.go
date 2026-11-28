@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // syncWriter is a stderr a renew loop running on its own goroutine writes and a test reads.
@@ -25,7 +26,7 @@ type syncWriter = logtest.Buffer
 // retry (or the reverse) then fails the test with this text, not go test's alarm.
 func receive[T any](t *testing.T, ch <-chan T, what string) T {
 	t.Helper()
-	v, ok := received(t, ch)
+	v, ok := testwait.Received(t, ch)
 	if !ok {
 		t.Fatalf("no %s, %s before the test binary's deadline", what, waitMargin)
 	}
@@ -37,7 +38,7 @@ func receive[T any](t *testing.T, ch <-chan T, what string) T {
 // when it has done neither by the moment the waits of these tests give up (waitsGaveUp).
 func awaitRetry(t *testing.T, waits <-chan chan time.Time, result <-chan int, what string) chan time.Time {
 	t.Helper()
-	giveUp := time.NewTimer(untilGiveUp(t))
+	giveUp := time.NewTimer(testwait.UntilGiveUp(t))
 	defer giveUp.Stop()
 	select {
 	case wait := <-waits:
@@ -79,7 +80,7 @@ func renewalSession(t *testing.T, broker string) (*client, Signer, string, strin
 // refusal are steps, not wall-clock delays. ENROLLMENT_NOT_LIVE exits exitRenewRefused so the
 // worker shim can stop instead of restarting a renewer whose enrollment has ended.
 func TestRenewSendsThePodsCurrentToken(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (main.renewalSession, t.Setenv at renew_test.go:67).
+	// Not parallel: it sets environment variables of the whole process (main.renewalSession, t.Setenv at renew_test.go:68).
 	tokenFile := filepath.Join(t.TempDir(), "token")
 	if err := os.WriteFile(tokenFile, []byte("first-token\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -143,7 +144,7 @@ func TestRenewSendsThePodsCurrentToken(t *testing.T) {
 // TestRenewWithoutAPodTokenFileSendsNoBody: a box renewal posts no body, and a refusal outside the
 // terminal set (here an iat-skewed PROOF_INVALID) reaches the retry wait rather than exit 76.
 func TestRenewWithoutAPodTokenFileSendsNoBody(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (main.renewalSession, t.Setenv at renew_test.go:67).
+	// Not parallel: it sets environment variables of the whole process (main.renewalSession, t.Setenv at renew_test.go:68).
 	var mu sync.Mutex
 	var bodies [][]byte
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -185,7 +186,7 @@ func TestRenewWithoutAPodTokenFileSendsNoBody(t *testing.T) {
 // handler's and its proof check's wording), since that broker has no ENROLLMENT_NOT_LIVE to send.
 // The injected wait fails the test, so a terminal code that regresses to a retry fails at once.
 func TestRenewStopsOnlyForTerminalBrokerCodes(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (main.renewalSession, t.Setenv at renew_test.go:67).
+	// Not parallel: it sets environment variables of the whole process (main.renewalSession, t.Setenv at renew_test.go:68).
 	for _, tc := range []struct {
 		code, message string
 		status        int
@@ -224,7 +225,7 @@ func TestRenewStopsOnlyForTerminalBrokerCodes(t *testing.T) {
 // the file holds next, and PROOF_INVALID that does not say "not live" (clock skew, key, URL) can
 // clear on its own.
 func TestRenewRetriesEveryOtherRefusal(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (main.renewalSession, t.Setenv at renew_test.go:67).
+	// Not parallel: it sets environment variables of the whole process (main.renewalSession, t.Setenv at renew_test.go:68).
 	for _, tc := range []struct {
 		code, message string
 		status        int
@@ -279,7 +280,7 @@ func TestRenewRetriesEveryOtherRefusal(t *testing.T) {
 // bodyless renewal, at startup or after a successful renewal, and the refusal is an ERROR naming
 // the enrollment, since the broker hears nothing and the lease lapses.
 func TestRenewRefusesAnUnreadableOrBlankPodTokenFile(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at renew_test.go:292); it signals the test process or changes its signal handling (main.cmdRenew, signal.NotifyContext at main.go:882).
+	// Not parallel: it sets environment variables of the whole process (t.Setenv at renew_test.go:293); it signals the test process or changes its signal handling (main.cmdRenew, signal.NotifyContext at main.go:882).
 	var requests int
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests++
@@ -323,7 +324,7 @@ func TestRenewRefusesAnUnreadableOrBlankPodTokenFile(t *testing.T) {
 // is a local transient error and starts the retry wait, printed as an ERROR naming the enrollment;
 // it never makes a second, bodyless request.
 func TestRenewNeverSendsABlankLaterToken(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (main.renewalSession, t.Setenv at renew_test.go:67).
+	// Not parallel: it sets environment variables of the whole process (main.renewalSession, t.Setenv at renew_test.go:68).
 	tokenFile := filepath.Join(t.TempDir(), "token")
 	if err := os.WriteFile(tokenFile, []byte("first-token\n"), 0o600); err != nil {
 		t.Fatal(err)

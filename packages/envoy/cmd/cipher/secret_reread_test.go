@@ -286,7 +286,7 @@ func TestASignedRereadAnsweredAsUnsignedSaysWhy(t *testing.T) {
 // shared wait, which would fail naming it; and a form that waited for it a while and then gave up
 // is late against a deadline of 0, beyond the time this process was held up (requireOnTime).
 func TestASecretWriteDoesNotWaitOnAMachineRegistrationInProgress(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (main.withNoBrokerIdentity, t.Setenv at secret_test.go:337); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:384); it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (main.requireOnTime, onTimeWithin at waits_test.go:239).
+	// Not parallel: it sets environment variables of the whole process (main.withNoBrokerIdentity, t.Setenv at secret_test.go:337); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:384); it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (main.requireOnTime, onTimeWithin at waits_test.go:64).
 	onEachStore(t, func(t *testing.T, _ typeStore, broker *secretBroker) {
 		withNoBrokerIdentity(t)
 		dir := seedMachineCache(t)
@@ -301,7 +301,7 @@ func TestASecretWriteDoesNotWaitOnAMachineRegistrationInProgress(t *testing.T) {
 			code           int
 		}
 		done := make(chan result, 1)
-		meter := startStallMeter(t)
+		meter := testwait.StartStallMeter(t)
 		start := time.Now()
 		go func() {
 			stdout, stderr, code := runSecret("create", "NEW_KEY", "--owner", "ada@example.com", "--tier", "agent")

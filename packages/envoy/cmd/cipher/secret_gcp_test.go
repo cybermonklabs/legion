@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp/gcptest"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testexec"
 )
 
@@ -362,7 +363,7 @@ func TestGCPSecretWritesUnderALentTokenWithoutAnEmailScope(t *testing.T) {
 // email scope, so create and retag refuse it (exit 2), naming the lent token and --owner <email>,
 // before the value is read and with nothing written.
 func TestGCPSecretOwnerMeUnderALentTokenWithoutAnEmailScopeIsRefused(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (gcptest.UseCloudPlatformToken, t.Setenv at use.go:220); it sets a package variable the package's other tests read (main.refuseValueReads, secretStdin set at secret_gcp_test.go:108).
+	// Not parallel: it sets environment variables of the whole process (gcptest.UseCloudPlatformToken, t.Setenv at use.go:220); it sets a package variable the package's other tests read (main.refuseValueReads, secretStdin set at secret_gcp_test.go:109).
 	for _, args := range [][]string{{"create", "NEW_TEST", "--owner", "me", "--tier", "agent"}, {"retag", "SCRATCH_TEST", "--owner", "me"}} {
 		t.Run(args[0], func(t *testing.T) {
 			fake := gcptest.NewFakeSecretManager()
@@ -474,7 +475,7 @@ func TestGCPSecretALentTokenOutranksEveryOtherCredential(t *testing.T) {
 // holds, with no token lent and no Secret Manager call - never run as another login, though gcloud
 // holds only one.
 func TestGCPSecretGcloudLoginIsTheOneGcloudUses(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at secret_gcp_test.go:494); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:384).
+	// Not parallel: it sets environment variables of the whole process (t.Setenv at secret_gcp_test.go:495); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:384).
 	several := []string{machineEmail, "ada@example.com", "grace@example.com"}
 	for _, row := range []struct {
 		name, named, want string
@@ -536,7 +537,7 @@ func TestGCPSecretGcloudLoginIsTheOneGcloudUses(t *testing.T) {
 // command prints the token in the private format, which bypasses gcloud's log file, and clears
 // none of gcloud's own auth properties.
 func TestGCPSecretGcloudRunsWithItsOwnSettingsAndNoLogs(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at secret_gcp_test.go:545); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:384).
+	// Not parallel: it sets environment variables of the whole process (t.Setenv at secret_gcp_test.go:546); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:384).
 	t.Run("the caller's settings, and no logs", func(t *testing.T) {
 		fake := gcptest.NewFakeSecretManager()
 		gcptest.UseFake(t, fake)
@@ -610,7 +611,7 @@ func requireGcloudRuns(t *testing.T, gcloud gcptest.GcloudStub, want map[string]
 // CLOUDSDK_CORE_ACCOUNT that chose the gcloud login, shell-quoted, so running it picks the same
 // login among several; with a single login it chose none, and the command carries none.
 func TestGCPSecretPipeCommandKeepsTheGcloudAccountChoice(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at secret_gcp_test.go:632); it signals the test process or changes its signal handling (var main.readHidden, main.readHiddenAtTerminal, (*promptTerminal).raise, a signal to this process (unix.Kill) at secret_prompt_unix.go:520); it sets a package variable the package's other tests read (readHidden set at secret_gcp_test.go:635).
+	// Not parallel: it sets environment variables of the whole process (t.Setenv at secret_gcp_test.go:633); it signals the test process or changes its signal handling (var main.readHidden, main.readHiddenAtTerminal, (*promptTerminal).raise, a signal to this process (unix.Kill) at secret_prompt_unix.go:520); it sets a package variable the package's other tests read (readHidden set at secret_gcp_test.go:636).
 	for _, row := range []struct {
 		name     string
 		accounts []string
@@ -689,7 +690,7 @@ func useGcloudThatAnswers(t *testing.T, account, authList, configList string) {
 // against gcp.GcloudSettingsDeadline where the read hangs, and against no deadline where it fails,
 // less the time this process was held up (requireOnTime).
 func TestGCPSecretGcloudSettingsReadIsBestEffort(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (main.startSecretBrokerWith, t.Setenv at secret_test.go:311); it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (main.requireOnTime, onTimeWithin at waits_test.go:239).
+	// Not parallel: it sets environment variables of the whole process (main.startSecretBrokerWith, t.Setenv at secret_test.go:311); it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (main.requireOnTime, onTimeWithin at waits_test.go:64).
 	for _, mode := range []string{"fail", "hang"} {
 		t.Run(mode, func(t *testing.T) {
 			fake := gcptest.NewFakeSecretManager()
@@ -700,7 +701,7 @@ func TestGCPSecretGcloudSettingsReadIsBestEffort(t *testing.T) {
 			if mode == "hang" {
 				waits = gcp.GcloudSettingsDeadline
 			}
-			meter := startStallMeter(t)
+			meter := testwait.StartStallMeter(t)
 			started := time.Now()
 			_, stderr, code := runSecret("list")
 			took := requireOnTime(t, meter, "the form whose gcloud settings read "+mode+"s", started, waits)
@@ -722,13 +723,13 @@ func TestGCPSecretGcloudSettingsReadIsBestEffort(t *testing.T) {
 // refresh does, so a gcloud that never answers stops the command at the deadline, naming it,
 // before any Secret Manager call, timed against that deadline (requireOnTime).
 func TestGCPSecretGcloudLoginListThatNeverAnswersEndsAtTheStoreDeadline(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (main.startSecretBrokerWith, t.Setenv at secret_test.go:311); it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (main.requireOnTime, onTimeWithin at waits_test.go:239).
+	// Not parallel: it sets environment variables of the whole process (main.startSecretBrokerWith, t.Setenv at secret_test.go:311); it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (main.requireOnTime, onTimeWithin at waits_test.go:64).
 	useStoreCallDeadline(t, 300*time.Millisecond)
 	fake := gcptest.NewFakeSecretManager()
 	gcptest.UseFake(t, fake)
 	useGcloudThatAnswers(t, "ada@example.com", "hang", "")
 	startSecretBrokerWith(t, gcpTestSettings(), gcpServedBy(fake, gcpTestSettings()))
-	meter := startStallMeter(t)
+	meter := testwait.StartStallMeter(t)
 	started := time.Now()
 	_, stderr, code := runSecret("list")
 	took := requireOnTime(t, meter, "the form whose `gcloud auth list` never answers", started, 300*time.Millisecond)
@@ -840,7 +841,7 @@ func TestGCPSecretCreateWithLentPersonsAccessToken(t *testing.T) {
 // naming the account and --owner <email>, before the value is read and with nothing written: a
 // service account names no person.
 func TestGCPSecretOwnerMeUnderAServiceAccountIsRefused(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at secret_gcp_test.go:848); it sets a package variable the package's other tests read (main.refuseValueReads, secretStdin set at secret_gcp_test.go:108).
+	// Not parallel: it sets environment variables of the whole process (t.Setenv at secret_gcp_test.go:849); it sets a package variable the package's other tests read (main.refuseValueReads, secretStdin set at secret_gcp_test.go:109).
 	fake := gcptest.NewFakeSecretManager()
 	gcptest.UseFake(t, fake)
 	gcptest.UseIdentity(t, "service_account", machineEmail)
@@ -872,7 +873,7 @@ func TestGCPSecretOwnerMeUnderAServiceAccountIsRefused(t *testing.T) {
 // owner: --owner me is refused (exit 2), naming --owner <email>, before a value is read or
 // anything is written.
 func TestGCPSecretLentTokenWithNoUserinfoEmailIsRefused(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at secret_gcp_test.go:880); it sets a package variable the package's other tests read (main.refuseValueReads, secretStdin set at secret_gcp_test.go:108).
+	// Not parallel: it sets environment variables of the whole process (t.Setenv at secret_gcp_test.go:881); it sets a package variable the package's other tests read (main.refuseValueReads, secretStdin set at secret_gcp_test.go:109).
 	fake := gcptest.NewFakeSecretManager()
 	gcptest.UseFake(t, fake)
 	gcptest.UseNoADC(t)
@@ -893,7 +894,7 @@ func TestGCPSecretLentTokenWithNoUserinfoEmailIsRefused(t *testing.T) {
 // gcloud holds a person's login: a file there that cannot be loaded is refused before any Secret
 // Manager call, and a write runs under a machine's credentials named there, with gcloud never run.
 func TestGCPSecretUnderGoogleApplicationCredentialsNeverAsksGcloud(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at secret_gcp_test.go:902); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:384).
+	// Not parallel: it sets environment variables of the whole process (t.Setenv at secret_gcp_test.go:903); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:384).
 	t.Run("a file that cannot be loaded", func(t *testing.T) {
 		fake := gcptest.NewFakeSecretManager()
 		gcptest.UseFake(t, fake)
@@ -1133,7 +1134,7 @@ func TestGCPSecretReadsRefuseBadSettings(t *testing.T) {
 // TestGCPSecretChosenConfigurationNamesAGcloudLogin: CLOUDSDK_ACTIVE_CONFIG_NAME names a gcloud
 // configuration, and a form runs under that configuration's login, though another is active.
 func TestGCPSecretChosenConfigurationNamesAGcloudLogin(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at secret_gcp_test.go:1140).
+	// Not parallel: it sets environment variables of the whole process (t.Setenv at secret_gcp_test.go:1141).
 	fake := gcptest.NewFakeSecretManager()
 	gcptest.UseFake(t, fake)
 	useGcloudConfigurations(t, "box", orderConfigurations)
@@ -1158,7 +1159,7 @@ func TestGCPSecretChosenConfigurationNamesAGcloudLogin(t *testing.T) {
 // only once it is unset, and the advice says so. A create that IAM lets make the secret but not
 // add its value says the same.
 func TestGCPSecretRefusalNamesTheSourceAndTheChoice(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at secret_gcp_test.go:1172); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:384).
+	// Not parallel: it sets environment variables of the whole process (t.Setenv at secret_gcp_test.go:1173); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:384).
 	const (
 		later       = "choose another with a gcloud configuration in CLOUDSDK_ACTIVE_CONFIG_NAME, an account in CLOUDSDK_CORE_ACCOUNT, or a credentials file in GOOGLE_APPLICATION_CREDENTIALS (gcloud configurations here: box, person)"
 		lent        = "choose another by unsetting CLOUDSDK_AUTH_ACCESS_TOKEN, which outranks every other source, or by lending another token in it"
@@ -1245,7 +1246,7 @@ func TestGCPSecretRefusalNamesTheSourceAndTheChoice(t *testing.T) {
 // identity. No source makes a userinfo call to learn a principal, and every row reaches a store
 // call, which is what signing in proves.
 func TestGCPSecretRefusalNamesThePrincipalOfEachSource(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at secret_gcp_test.go:1259); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:384).
+	// Not parallel: it sets environment variables of the whole process (t.Setenv at secret_gcp_test.go:1260); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:384).
 	const (
 		dev   = "dev-box@acme.iam.gserviceaccount.com"
 		robot = "robot@acme.iam.gserviceaccount.com"

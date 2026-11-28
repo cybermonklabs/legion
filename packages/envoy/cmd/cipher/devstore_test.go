@@ -15,7 +15,7 @@ import (
 // before the file the settings name is opened. Control: the same settings from a loopback broker
 // open the writer.
 func TestADevelopmentStoreIsWrittenOnlyForABrokerOnThisMachine(t *testing.T) {
-	t.Parallel()
+	// Not parallel: it signals the test process or changes its signal handling (main.openSecretBackend, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.openSecretBackend, main.runChild, runningChildren set at children.go:77).
 	path := filepath.Join(t.TempDir(), "memory-secrets.json")
 	if err := os.WriteFile(path, []byte(`{"secrets": []}`), 0o600); err != nil {
 		t.Fatal(err)

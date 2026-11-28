@@ -12,6 +12,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/procgroup"
 )
 
 // childWaitDelay is how long runChild waits for a killed child's output to close before it gives
@@ -39,7 +41,7 @@ const (
 var onChildStep = func(step string) {}
 
 // runChild runs cmd as cmd.Run does, in a process group of its own where the platform has them,
-// whose end of context kills that whole group, not cmd's process alone (killGroupOnCancel); cmd
+// whose end of context kills that whole group, not cmd's process alone (procgroup.Prepare); cmd
 // comes from exec.CommandContext, since exec refuses a Cancel on any other. The tool on PATH can be
 // a script whose child holds the output open and outlives a kill of the script. It waits for the
 // output no more than childWaitDelay, where the caller set no WaitDelay,
@@ -50,17 +52,14 @@ var onChildStep = func(step string) {}
 // starts until what cmd left is killed, so that no signal in that span takes its default action
 // and ends this process with cmd's group still running; one caught while cmd starts is handled
 // once cmd's pid is recorded, since killRunningChildren waits on runningChildren's lock. Once cmd
-// has been waited for, on every outcome, it kills what is left of cmd's group (killGroupLeft): a
-// child that exits by itself can leave one of its own holding its output, which the wait delay
-// stops the wait for and does not kill. The group is cmd's own, so nothing else is in it, and
-// while a process is left in it its id names no other group. It is the secretstore.RunChild every
-// writer this command opens is given.
+// has been waited for, on every outcome, it kills what is left of cmd's group
+// (procgroup.KillLeft). It is the secretstore.RunChild every writer this command opens is given.
 // It runs on one OS thread from before cmd starts until cmd has been waited for: where the
-// child's parent-death signal is set (childProcAttr), the kernel sends it when the thread that
+// child's parent-death signal is set (procgroup), the kernel sends it when the thread that
 // started the child ends, not this process, and the Go runtime ends a thread only when a
 // goroutine locked to it returns locked.
 func runChild(cmd *exec.Cmd) error {
-	killGroupOnCancel(cmd)
+	procgroup.Prepare(cmd)
 	if cmd.WaitDelay == 0 {
 		cmd.WaitDelay = childWaitDelay
 	}
@@ -79,20 +78,20 @@ func runChild(cmd *exec.Cmd) error {
 	runningChildren.Unlock()
 	err := cmd.Wait()
 	onChildStep(childWaited)
-	killGroupLeft(pid)
+	procgroup.KillLeft(pid)
 	runningChildren.Lock()
 	delete(runningChildren.pids, pid)
 	runningChildren.Unlock()
 	return err
 }
 
-// killRunningChildren kills each child runChild is running, with its group (killChildGroup), for
+// killRunningChildren kills each child runChild is running, with its group (procgroup.Kill), for
 // a command that is ending by a signal. It keeps runningChildren locked, so no child starts after
 // it.
 func killRunningChildren() {
 	runningChildren.Lock()
 	for pid := range runningChildren.pids {
-		killChildGroup(pid)
+		procgroup.Kill(pid)
 	}
 }
 

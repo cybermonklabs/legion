@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/cipher/helper"
 	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const notLoggedInNotice = "agent-secrets: this machine's agent-secrets-helper holds no credential at the secrets broker; not an agent session (the helper: no machine credential; run: agent-secrets machine login, and have a human approve it)\n"
@@ -60,14 +61,14 @@ func TestIdentityOnAHelperWithoutALauncherCredential(t *testing.T) {
 // the login command. The time check rules out the 10 s wait: the command waits for nothing, timed
 // against no deadline, allowing for the time this process was held up (requireOnTime).
 func TestRegisterWaitReturnsAtOnceWithoutALauncherCredential(t *testing.T) {
-	// Not parallel: it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (main.requireCommandOnTime, onTimeWithin at waits_test.go:245).
+	// Not parallel: it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (main.requireCommandOnTime, onTimeWithin at waits_test.go:70).
 	binary := buildAgentSecrets(t)
 	sock, _ := realHelper(t)
 	cmd := exec.Command(binary, "register", "--wait", "10", "--exec", "--", "sh", "-c", "echo ran")
 	cmd.Env = append(os.Environ(), "AGENT_SECRETS_HELPER_SOCK="+sock, "AGENT_SECRETS_KEY_DIR=")
 	var stderr strings.Builder
 	cmd.Stderr = &stderr
-	meter := startStallMeter(t)
+	meter := testwait.StartStallMeter(t)
 	start := time.Now()
 	out, err := cmd.Output()
 	elapsed := requireCommandOnTime(t, meter, "register --wait 10 with no credential", start, 0)

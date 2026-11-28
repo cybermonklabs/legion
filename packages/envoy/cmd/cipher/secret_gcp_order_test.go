@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp/gcptest"
 	"github.com/sjawhar/envoy/internal/googleidentity"
 	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testexec"
 )
 
@@ -259,7 +260,7 @@ func useOrderSources(t *testing.T, dir, tokenURI string, setup orderSetup) {
 // configuration is the machine's own (box) and whose person's login is in another (person).
 // Each row adds one source to the row before it and reads the bearer token Secret Manager saw.
 func TestGCPSecretCredentialOrder(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at secret_gcp_order_test.go:293).
+	// Not parallel: it sets environment variables of the whole process (t.Setenv at secret_gcp_order_test.go:294).
 	const (
 		wk           = "wk@example.iam.gserviceaccount.com"
 		gac          = "gac@example.iam.gserviceaccount.com"
@@ -313,7 +314,7 @@ func TestGCPSecretCredentialOrder(t *testing.T) {
 // one refusal that names each of the six sources (the third by both its variables, the well-known
 // file by the setting that names its directory, never its path).
 func TestGCPSecretNoSourceListsEverySource(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at secret_gcp_order_test.go:320); it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (main.requireOnTime, onTimeWithin at waits_test.go:239).
+	// Not parallel: it sets environment variables of the whole process (t.Setenv at secret_gcp_order_test.go:321); it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (main.requireOnTime, onTimeWithin at waits_test.go:64).
 	fake := gcptest.NewFakeSecretManager()
 	gcptest.UseFake(t, fake)
 	dir := useGcloudConfigurations(t, "", nil)
@@ -322,7 +323,7 @@ func TestGCPSecretNoSourceListsEverySource(t *testing.T) {
 	// as a metadata server (testport.Refused).
 	t.Setenv("GCE_METADATA_HOST", testport.Refused(t))
 	startSecretBrokerWith(t, gcpTestSettings(), alwaysServed)
-	meter := startStallMeter(t)
+	meter := testwait.StartStallMeter(t)
 	started := time.Now()
 	_, stderr, code := runSecret("show", "SCRATCH_TEST")
 	requireOnTime(t, meter, "the command with no source present", started, 0)
@@ -351,7 +352,7 @@ func TestGCPSecretNoSourceListsEverySource(t *testing.T) {
 // source is never retried under another. The metadata server is there in every row, so a fall
 // through would show as a call under it.
 func TestGCPSecretPresentButBrokenSourceStops(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at secret_gcp_order_test.go:366).
+	// Not parallel: it sets environment variables of the whole process (t.Setenv at secret_gcp_order_test.go:367).
 	for _, row := range []struct {
 		name     string
 		use      func(t *testing.T, dir, tokenURI string, fake *gcptest.FakeSecretManager)
@@ -518,7 +519,7 @@ func startPartialMetadataServer(t *testing.T, token, email metadataAnswer) *meta
 // metadata client's own deadlines allow it (waits), less the time this process was held up
 // (requireOnTime).
 func TestGCPSecretMetadataSourceIsPresentWhenItYieldsAToken(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at secret_gcp_order_test.go:545); it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (main.requireOnTime, onTimeWithin at waits_test.go:239).
+	// Not parallel: it sets environment variables of the whole process (t.Setenv at secret_gcp_order_test.go:546); it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (main.requireOnTime, onTimeWithin at waits_test.go:64).
 	for _, row := range []struct {
 		name         string
 		token, email metadataAnswer
@@ -545,7 +546,7 @@ func TestGCPSecretMetadataSourceIsPresentWhenItYieldsAToken(t *testing.T) {
 			t.Setenv("PATH", t.TempDir())
 			startPartialMetadataServer(t, row.token, row.email)
 			startSecretBrokerWith(t, gcpTestSettings(), gcpServedBy(fake, gcpTestSettings()))
-			meter := startStallMeter(t)
+			meter := testwait.StartStallMeter(t)
 			started := time.Now()
 			_, stderr, code := runSecret("show", "SCRATCH_TEST")
 			took := requireOnTime(t, meter, "the command against this metadata server", started, row.waits)

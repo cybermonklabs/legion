@@ -56,7 +56,7 @@ func (e echoingList) ListSecrets(context.Context, *secretsmanager.ListSecretsInp
 // permission and a message with no permission in it are the controls: the check sees the store's
 // answer.
 func TestAStoresRefusalPrintsItsCodeNeverItsMessage(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (awstest.Use, t.Setenv at use.go:35); it signals the test process or changes its signal handling (main.gcpInterceptor, main.openSecretBackend, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:120); it sets a package variable the package's other tests read (main.gcpInterceptor, main.openSecretBackend, main.runChild, runningChildren set at children.go:78).
+	// Not parallel: it sets environment variables of the whole process (awstest.Use, t.Setenv at use.go:35); it signals the test process or changes its signal handling (main.gcpInterceptor, main.openSecretBackend, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.gcpInterceptor, main.openSecretBackend, main.runChild, runningChildren set at children.go:77).
 	planted := "hunter2pw-" + "storeecho-" + "4b1f"
 	const arn = "arn:aws:iam::111122223333:user/"
 	hex64 := strings.Repeat("a1b2c3d4", 4) + strings.Repeat("e5f6a7b8", 4)
@@ -203,6 +203,7 @@ func TestTheBrokersSettingsPrintOnlyAsItsAddressLetsThem(t *testing.T) {
 // no memory secrets file, which each name the file as cipheraddr.WordsNotPrinted. Control: beside a
 // clean address each prints the file, so the check sees it.
 func TestTheMemoryStoresFilePrintsOnlyAsItsAddressLetsIt(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process (t.Setenv at store_printed_test.go:231).
 	planted := "hunter2pw-" + "memoryfile-" + "5c2e"
 	for _, row := range []struct {
 		name    string
@@ -250,7 +251,7 @@ func TestTheMemoryStoresFilePrintsOnlyAsItsAddressLetsIt(t *testing.T) {
 // AGENT_SECRETS_URL that carries a credential neither prints: the write's lines name them as
 // cipheraddr.WordsNotPrinted. Control: beside a clean address both print as the broker wrote them.
 func TestTheBrokersRereadAnswerPrintsOnlyAsItsAddressLetsIt(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at store_printed_test.go:274); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:384).
+	// Not parallel: it sets environment variables of the whole process (t.Setenv at store_printed_test.go:275); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:384).
 	planted := "hunter2pw-" + "reread-" + "7e5b"
 	for _, row := range []struct {
 		name   string

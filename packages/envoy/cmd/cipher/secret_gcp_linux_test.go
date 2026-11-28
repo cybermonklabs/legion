@@ -10,14 +10,11 @@ package main
 
 import (
 	"bytes"
-	"context"
-	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"syscall"
 	"testing"
 	"time"
@@ -39,7 +36,7 @@ const gcloudSignInDeadline = "AGENT_SECRETS_GCLOUD_DEADLINE"
 // started its child, write its own pid beside the child's (gcloudPidName) and replace itself with
 // a process that never answers (exec), as gcloud's own script replaces itself with its Python:
 // nothing of that stub process then watches anything, so only its parent-death signal ends it
-// (childProcAttr, TestGcloudEndsWhenAgentSecretsIsKilled).
+// (procgroup, TestGcloudEndsWhenAgentSecretsIsKilled).
 const gcloudExecs = "AGENT_SECRETS_GCLOUD_EXECS"
 
 // gcloudPidName is the file, beside the child's pid file, the stub of gcloudExecs writes its own pid to.
@@ -57,7 +54,7 @@ const gcloudPidName = "gcloud.pid"
 // runChild goes on; at childWaited the stub exits at once, leaving its child holding its
 // output (TestGcloudSignInSignalledAtGcloudsStartOrEndKillsGcloudsChild).
 func TestGcloudSignInSignalHelper(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at secret_gcp_linux_test.go:99); it sets a package variable the package's other tests read (onChildStep set at secret_gcp_linux_test.go:86).
+	// Not parallel: it sets environment variables of the whole process (t.Setenv at secret_gcp_linux_test.go:96); it sets a package variable the package's other tests read (onChildStep set at secret_gcp_linux_test.go:83).
 	pidFile := os.Getenv("AGENT_SECRETS_GCLOUD_SIGNAL_HELPER")
 	if pidFile == "" {
 		t.Skip("subprocess helper")
@@ -117,7 +114,7 @@ type signInHelper struct {
 // script does), at which agent-secrets rightly goes on running. A helper still running when t
 // ends is stopped (stop). Where this test process is itself killed and runs no cleanup, the
 // helper is killed with it (its parent-death signal), and its gcloud with the helper
-// (childProcAttr), so nothing the row started outlives the test binary. The signal follows the
+// (procgroup), so nothing the row started outlives the test binary. The signal follows the
 // thread that started the helper, so one goroutine holds that thread from Start until the helper
 // has been waited for.
 func startSignInHelper(t *testing.T, child gcptest.GcloudChild, env ...string) *signInHelper {
@@ -159,7 +156,7 @@ func (h *signInHelper) ended(within time.Duration) bool {
 // stop ends a helper still running as an interrupt ends it, so that on its way out it kills
 // gcloud's group (exitBySignal, killRunningChildren), which a SIGKILL would leave running in a group
 // of its own, its call held for up to an hour; it is killed only where it has not ended within
-// cleanupShare.
+// testwait.CleanupShare.
 func (h *signInHelper) stop() {
 	select {
 	case <-h.waited:
@@ -167,7 +164,7 @@ func (h *signInHelper) stop() {
 	default:
 	}
 	_ = h.cmd.Process.Signal(syscall.SIGINT)
-	if !h.ended(cleanupShare) {
+	if !h.ended(testwait.CleanupShare) {
 		_ = h.cmd.Process.Kill()
 		<-h.waited
 	}
@@ -192,11 +189,11 @@ func (h *signInHelper) requireEndedByInterrupt(t *testing.T) {
 // interrupt against no deadline of its own (requireCommandOnTime), so a path that waits for
 // anything first fails at once.
 func TestGcloudSignInEndedByASignalKillsGcloudsChild(t *testing.T) {
-	// Not parallel: it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (main.requireCommandOnTime, onTimeWithin at waits_test.go:245).
+	// Not parallel: it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (main.requireCommandOnTime, onTimeWithin at waits_test.go:70).
 	child := gcptest.GcloudChild{PidFile: filepath.Join(t.TempDir(), "child.pid")}
 	t.Cleanup(func() { child.CleanUp(t) })
 	helper := startSignInHelper(t, child, gcloudSignInDeadline+"=1h")
-	seen := heldBeforeGiveUp(t, func() bool {
+	seen := testwait.HeldBeforeGiveUp(t, func() bool {
 		pid := child.Pid()
 		if pid == 0 {
 			return false
@@ -208,12 +205,12 @@ func TestGcloudSignInEndedByASignalKillsGcloudsChild(t *testing.T) {
 		helper.stop()
 		t.Fatalf("the stub gcloud's child was never seen running, %s before the test binary's deadline; the helper said %q", waitMargin, helper.out.String())
 	}
-	meter := startStallMeter(t)
+	meter := testwait.StartStallMeter(t)
 	sent := time.Now()
 	if err := helper.cmd.Process.Signal(syscall.SIGINT); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := received(t, helper.waited); !ok {
+	if _, ok := testwait.Received(t, helper.waited); !ok {
 		helper.stop()
 		t.Fatalf("agent-secrets was still running after its interrupt, %s before the test binary's deadline; it said %q", waitMargin, helper.out.String())
 	}
@@ -223,7 +220,7 @@ func TestGcloudSignInEndedByASignalKillsGcloudsChild(t *testing.T) {
 }
 
 // TestGcloudEndsWhenAgentSecretsIsKilled: a gcloud still running when agent-secrets ends by a
-// SIGKILL, which runs none of agent-secrets' code, ends with it (childProcAttr's parent-death
+// SIGKILL, which runs none of agent-secrets' code, ends with it (procgroup's parent-death
 // signal), and is not left running in its group of its own until it ends by itself. The stub
 // gcloud replaces itself with a process that never answers (gcloudExecs), as gcloud's own script
 // replaces itself with its Python, so nothing of it watches agent-secrets: only that signal can
@@ -235,7 +232,7 @@ func TestGcloudEndsWhenAgentSecretsIsKilled(t *testing.T) {
 	t.Cleanup(func() { child.CleanUp(t) })
 	helper := startSignInHelper(t, child, gcloudSignInDeadline+"=1h", gcloudExecs+"=1")
 	var pid int
-	seen := heldBeforeGiveUp(t, func() bool {
+	seen := testwait.HeldBeforeGiveUp(t, func() bool {
 		if pid = gcloud.Pid(); pid == 0 {
 			return false
 		}
@@ -251,7 +248,7 @@ func TestGcloudEndsWhenAgentSecretsIsKilled(t *testing.T) {
 	}
 	<-helper.waited
 	var readErr error
-	gone := heldBeforeGiveUp(t, func() bool {
+	gone := testwait.HeldBeforeGiveUp(t, func() bool {
 		running, err := gcloud.Runs(pid)
 		readErr = err
 		return err != nil || !running
@@ -286,37 +283,5 @@ func TestGcloudSignInSignalledAtGcloudsStartOrEndKillsGcloudsChild(t *testing.T)
 			}
 			child.RequireGone(t)
 		})
-	}
-}
-
-// TestChildCancelOfAGroupGoneAlreadyAnswersProcessDone: the kill at the end of a child's
-// context (runChild) answers os.ErrProcessDone where the kernel says the group is gone
-// already (ESRCH), as exec.Cmd's own kill does for a process that is done, so a gcloud that ended
-// by itself keeps its own exit status; any other answer is returned as it came. signalGroup is
-// replaced, so no signal reaches any process: a real kill of a reaped gcloud's pid could reach
-// another process given that pid since. The live tests above drive the real kill.
-func TestChildCancelOfAGroupGoneAlreadyAnswersProcessDone(t *testing.T) {
-	// Not parallel: it sets a package variable the package's other tests read (signalGroup set at secret_gcp_linux_test.go:301).
-	restore := signalGroup
-	t.Cleanup(func() { signalGroup = restore })
-	for _, row := range []struct{ answer, want error }{
-		{syscall.ESRCH, os.ErrProcessDone},
-		{syscall.EPERM, syscall.EPERM},
-		{nil, nil},
-	} {
-		var sent []string
-		signalGroup = func(pgid int, sig syscall.Signal) error {
-			sent = append(sent, fmt.Sprintf("%d %v", pgid, sig))
-			return row.answer
-		}
-		cmd := exec.CommandContext(context.Background(), "gcloud")
-		killGroupOnCancel(cmd)
-		cmd.Process = &os.Process{Pid: 4242}
-		if err := cmd.Cancel(); !errors.Is(err, row.want) || (row.want == nil && err != nil) {
-			t.Errorf("Cancel() with the kernel answering %v = %v; want %v", row.answer, err, row.want)
-		}
-		if want := []string{"4242 " + syscall.SIGKILL.String()}; !slices.Equal(sent, want) {
-			t.Errorf("Cancel() sent %q; want %q, the group's SIGKILL alone", sent, want)
-		}
 	}
 }
