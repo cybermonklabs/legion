@@ -12,6 +12,7 @@
  */
 
 import { readFile, writeFile } from "node:fs/promises";
+import { ISSUE_LABEL_MAX } from "@legion/contracts";
 import { fixture } from "../web/src/__tests__/pmdoc-fixtures";
 import type { ArtifactUploadResponse } from "../web/src/api/types";
 import { presetPath } from "../web/src/features/issue-page/issue-address";
@@ -74,6 +75,7 @@ import { PROJECT } from "./issue-layout-seed-support";
 import { requirementBlockId } from "./issue-layout-seed-text";
 import {
   closeDetails,
+  filterRow,
   gotoIssue,
   issuePage,
   marginShell,
@@ -131,7 +133,11 @@ import {
 } from "./issue-page-m";
 import {
   COLOUR_STATES,
+  COUNT_AFTER_FIRST_CHIP,
   expectDocumentConnected,
+  type FirstLabelReading,
+  firstLabelReading,
+  headerSize,
   openIssueAddress,
   openSpecDocument,
   pageOffThePalette,
@@ -154,7 +160,13 @@ import {
   VIEWS_FOCUS,
 } from "./issue-page-n-documents";
 import { withIssuePage } from "./issue-page-option";
-import { IPHONE_13, waitingCount } from "./issue-page-p";
+import {
+  expectHeaderDrawn,
+  IPHONE_13,
+  labelsAgainstTheCount,
+  viewportAt,
+  waitingCount,
+} from "./issue-page-p";
 import { connect, isLiveSocket, type LiveSockets, watchLiveSockets } from "./live-socket-watch";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
 import { PULL_REQUEST_REPOSITORY, writePullRequestHead } from "./pull-request-heads";
@@ -165,6 +177,7 @@ import {
   seedReferenceWorld,
 } from "./reference-surfaces";
 import { navigateInApp } from "./sends";
+import { settledValue } from "./settled";
 import {
   type Browser,
   type BrowserContext,
@@ -3216,4 +3229,110 @@ test("every colour of the page and of Details is a page colour", async ({ browse
       }
     }
   });
+});
+
+/** R23's first label: `ISSUE_LABEL_MAX` characters, the longest label Dispatch takes. */
+const FIRST_LABEL = "first-label-as-long-as-dispatch-takes-".padEnd(ISSUE_LABEL_MAX, "x");
+
+/** The labels of R23's issue, its longest first. */
+const THREE_LABELS = [FIRST_LABEL, "header", "redesign"] as const;
+
+/** `c-first-label`'s widths: 360 px, the narrowest R23 holds at, and the iPhone 13's 390 px. */
+const FIRST_LABEL_WIDTHS = [360, IPHONE_13.width] as const;
+
+/** Root R13's limit on the header at 390 px where the title takes at most two lines, which R23
+ *  keeps: six lines and 180 px (decision 484). */
+const HEADER_LIMIT_AT_390 = { height: 180, lines: 6 } as const;
+
+/**
+ * Reads the header's labels at `width` once two reads a poll apart agree (`settledValue`): the
+ * header reads and draws them after a resize in frames of its own (`HeaderLabels`'
+ * `ResizeObserver`). Fails unless the labels' box draws the first label's chip with its words
+ * whole and its box inside the properties line (`firstLabelReading`), no chip is cut and the chips
+ * drawn whole and the count's number make every label (part P's `labelsAgainstTheCount`), and a
+ * count drawn stands after the first chip, on that chip's line. Answers the reading.
+ */
+async function expectFirstLabelWhole(page: Page, width: number): Promise<FirstLabelReading> {
+  const at = `${width} px`;
+  const drawn = await settledValue(`the header's labels at ${at}`, async () => ({
+    ...(await labelsAgainstTheCount(page)),
+    ...(await firstLabelReading(page)),
+  }));
+  expect(drawn.first, `the labels box draws no chip at ${at}`).not.toBeNull();
+  expect(drawn.first, `the first chip at ${at} does not hold the first label`).toBe(FIRST_LABEL);
+  expect(drawn.cuts, `the first chip's words are cut at ${at}`).toEqual([]);
+  expect(
+    drawn.outsideLine,
+    `the first chip's box is not inside the properties line at ${at}`
+  ).toBeNull();
+  expect(drawn.cut, `the labels' box cuts a chip at ${at}`).toEqual([]);
+  expect(
+    drawn.whole + drawn.left,
+    `at ${at} ${drawn.whole} chips are drawn whole and the count names ${drawn.left}, of ${THREE_LABELS.length} labels`
+  ).toBe(THREE_LABELS.length);
+  expect(
+    drawn.count,
+    `the count does not stand after the first chip, on that chip's line, at ${at}`
+  ).toBe(drawn.left === 0 ? null : COUNT_AFTER_FIRST_CHIP);
+  return drawn;
+}
+
+// R23 of dispatch://INFRA-3940/spec (`#b-r-first-label`), from decision 608 of
+// dispatch://INFRA-1196/artifact/part-decisions-md (`c-first-label`, the plan's g28): where the
+// issue holds labels, the header's properties line draws at least its first label whole at every
+// width from 360 px up, also a first label of `ISSUE_LABEL_MAX` characters, the most Dispatch
+// takes. The issue's title takes one line, and it holds three labels, that long one first. At
+// the check's widths, 360 and 390 px, each on a load of its own, the first chip is drawn whole and
+// inside the properties line, the count names every label left out, and the labels group stands
+// on a line of its own where its first chip does not fit beside the field before it; at 390 px
+// the header, from the top of the identity block to the top of the filter row, keeps root R13's
+// six lines and 180 px (decision 484), its lines counted as `main`'s header rows count them
+// (`headerSize`). Then the viewport walks from 360 to 800 px one pixel at a time - where `main`'s
+// rule draws the box empty with the count alone beside it, where R23's threshold falls, and where
+// the header's padding changes at 761 px - and reads 1024, 1440 and 1920 px: at each width the
+// first chip is drawn whole, no chip is cut, and the count stands after the first chip on that
+// chip's line and names every label left out.
+// SLOW(>=2s): two loads of the issue, and its header's labels read at 446 widths - 441 of them a
+// pixel apart - each until two reads a poll apart agree.
+test("the header draws its first label whole at every width", async ({ page }) => {
+  // Not measured in a browser yet: 240_000 holds for now, the bound of part P's walk of 261
+  // widths (about 37 s); the caller replaces it with one set from a measured run of this row.
+  test.setTimeout(240_000);
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "One line, three labels" });
+  await patchIssue(issue.key, { labels: [...THREE_LABELS] });
+  expect(
+    (await getIssue(issue.key)).labels,
+    `${issue.key} holds its labels in an order other than the one written`
+  ).toEqual(THREE_LABELS);
+
+  for (const width of FIRST_LABEL_WIDTHS) {
+    await page.setViewportSize(viewportAt(width));
+    await gotoIssue(page, `/issues/${issue.key}/conversation`);
+    await expectHeaderDrawn(page);
+    const drawn = await expectFirstLabelWhole(page, width);
+    expect(
+      drawn.firstFitsBeside !== false || drawn.ownLine,
+      `the first chip does not fit beside the field before it at ${width} px, and the labels group does not stand on a line of its own`
+    ).toBe(true);
+    if (width === IPHONE_13.width) {
+      await expect(filterRow(page), `the page draws no view row at ${width} px`).toBeVisible();
+      const size = await headerSize(page);
+      const drawnAs = `${size.lines.length} lines, ${size.height.toFixed(1)} px`;
+      expect(
+        size.lines.length,
+        `the header takes ${drawnAs} at ${width} px, past root R13's ${HEADER_LIMIT_AT_390.lines} lines: ${JSON.stringify(size.lines)}`
+      ).toBeLessThanOrEqual(HEADER_LIMIT_AT_390.lines);
+      expect(
+        size.height,
+        `the header takes ${drawnAs} at ${width} px, past root R13's ${HEADER_LIMIT_AT_390.height} px`
+      ).toBeLessThanOrEqual(HEADER_LIMIT_AT_390.height);
+    }
+  }
+
+  const walked = Array.from({ length: 800 - 360 + 1 }, (_, step) => 360 + step);
+  for (const width of [...walked, 1024, 1440, 1920]) {
+    await page.setViewportSize(viewportAt(width));
+    await expectFirstLabelWhole(page, width);
+  }
 });

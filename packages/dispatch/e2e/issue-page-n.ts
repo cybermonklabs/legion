@@ -70,6 +70,7 @@ import {
   specAddress,
   versionControl,
 } from "./issue-page-n-documents";
+import { propertiesLine } from "./issue-page-p";
 import {
   describe,
   entryKey,
@@ -1608,4 +1609,254 @@ export async function readScaleLoad(
       .toBeLessThanOrEqual(SCALE_LIMITS.firstByteMs);
   }
   if (preset === "conversation") await expectDetailsPaged(page, copy, where, leg, awaited);
+}
+
+// ---------------------------------------------------------------------------------------------
+// R23: the header draws its first label whole (decision 608, `c-first-label`, the plan's g28).
+// ---------------------------------------------------------------------------------------------
+
+/** The words `firstLabelReading` gives the count where it stands after the first chip the
+ *  labels' box draws, on that chip's line. */
+export const COUNT_AFTER_FIRST_CHIP = "after the first chip, on its line";
+
+/** What the header's properties line draws of its first label (R23), read off the drawn page in
+ *  one task. A chip is drawn where the labels' box is not hidden for a reading of its labels and
+ *  the chip is not wholly outside the box, on the line the box clips away, as part P's
+ *  `LABELS_READING` (`e2e/issue-page-p.ts`) tells a drawn chip from one the box does not draw. */
+export interface FirstLabelReading {
+  /** Where the count stands: `COUNT_AFTER_FIRST_CHIP`, its box against the first chip's where it
+   *  stands anywhere else, and null where no count is drawn. */
+  readonly count: string | null;
+  /** Each way the first chip's words are cut: by the labels' box, which clips what it does not
+   *  hold, or by the chip's own box. None where they are whole or where no chip is drawn. */
+  readonly cuts: readonly string[];
+  /** The words of the first chip the box draws, null where it draws none. */
+  readonly first: string | null;
+  /** Whether the first label's chip, at its own width, fits on the line beside the field before
+   *  the labels group: the last item the line lays out before the item that holds the labels'
+   *  box, then the line's gap. True where no field comes before the group, and null where the
+   *  line lays out no chip. */
+  readonly firstFitsBeside: boolean | null;
+  /** The first chip's box against the properties line's where it is not inside it, and null
+   *  where it is or where no chip is drawn. */
+  readonly outsideLine: string | null;
+  /** Whether the labels' box stands on a line below the field before the labels group, a line of
+   *  its own; true where no field comes before the group. */
+  readonly ownLine: boolean;
+}
+
+/** Reads `FirstLabelReading` on the header's properties line (`propertiesLine`). */
+export function firstLabelReading(page: Page): Promise<FirstLabelReading> {
+  return propertiesLine(page).evaluate((line, after) => {
+    const px = (value: string) => {
+      const read = Number.parseFloat(value);
+      return Number.isFinite(read) ? read : 0;
+    };
+    const edges = (rect: DOMRect) =>
+      `${rect.left.toFixed(1)}-${rect.right.toFixed(1)} x ${rect.top.toFixed(1)}-${rect.bottom.toFixed(1)}`;
+    const inside = (inner: DOMRect, outer: DOMRect) =>
+      inner.left >= outer.left - 0.5 &&
+      inner.right <= outer.right + 0.5 &&
+      inner.top >= outer.top - 0.5 &&
+      inner.bottom <= outer.bottom + 0.5;
+    const box = line.querySelector('[data-testid="issue-header-labels"]');
+    if (box === null) throw new Error("the header draws no labels' box");
+    const outer = box.getBoundingClientRect();
+    const chips = [...box.querySelectorAll("[data-header-label]")];
+    const drawn =
+      getComputedStyle(box).visibility === "visible"
+        ? chips.find((chip) => {
+            const rect = chip.getBoundingClientRect();
+            return !(
+              rect.right <= outer.left + 0.5 ||
+              rect.left >= outer.right - 0.5 ||
+              rect.bottom <= outer.top + 0.5 ||
+              rect.top >= outer.bottom - 0.5
+            );
+          })
+        : undefined;
+    // The line's items in the order it lays them out: an item drawn as `display: contents` lays
+    // its own items out in its place. The labels group is the item that holds the box, the box
+    // itself where nothing wraps it, and the field before it is the last item before that one
+    // that the line lays out.
+    const itemsOf = (parent: Element): Element[] =>
+      [...parent.children].flatMap((child) =>
+        getComputedStyle(child).display === "contents" ? itemsOf(child) : [child]
+      );
+    const items = itemsOf(line);
+    const field = items
+      .slice(
+        0,
+        items.findIndex((item) => item.contains(box))
+      )
+      .map((item) => item.getBoundingClientRect())
+      .filter((rect) => rect.width > 0 && rect.height > 0)
+      .at(-1);
+    // Where the line's items may end: its right edge, inside its padding and its rule.
+    const style = getComputedStyle(line);
+    const across =
+      line.getBoundingClientRect().right - px(style.paddingRight) - px(style.borderRightWidth);
+    const firstWidth = chips[0]?.getBoundingClientRect().width;
+    const firstFitsBeside =
+      firstWidth === undefined
+        ? null
+        : field === undefined || field.right + px(style.columnGap) + firstWidth <= across + 0.5;
+    const ownLine = field === undefined || outer.top >= field.bottom - 0.5;
+    const counter = line
+      .querySelector('[data-testid="issue-labels-left"]')
+      ?.getBoundingClientRect();
+    if (drawn === undefined) {
+      return {
+        count: counter === undefined ? null : `${edges(counter)}, beside no chip`,
+        cuts: [],
+        first: null,
+        firstFitsBeside,
+        outsideLine: null,
+        ownLine,
+      };
+    }
+    const rect = drawn.getBoundingClientRect();
+    // The chip clips its words at its padding's edge, inside its rule.
+    const chipStyle = getComputedStyle(drawn);
+    const clipLeft = rect.left + px(chipStyle.borderLeftWidth);
+    const clipRight = rect.right - px(chipStyle.borderRightWidth);
+    const range = document.createRange();
+    range.selectNodeContents(drawn);
+    const words = range.getBoundingClientRect();
+    const cuts: string[] = [];
+    if (!inside(rect, outer)) {
+      cuts.push(`the labels' box cuts it: ${edges(rect)} in ${edges(outer)}`);
+    }
+    if (words.left < clipLeft - 0.5 || words.right > clipRight + 0.5) {
+      cuts.push(`its words run past its box: ${edges(words)} in ${edges(rect)}`);
+    }
+    let count: string | null = null;
+    if (counter !== undefined) {
+      const beside =
+        counter.left >= rect.right - 0.5 && counter.top < rect.bottom && counter.bottom > rect.top;
+      count = beside ? after : `${edges(counter)}, the first chip ${edges(rect)}`;
+    }
+    const lineBox = line.getBoundingClientRect();
+    return {
+      count,
+      cuts,
+      first: (drawn.textContent ?? "").trim(),
+      firstFitsBeside,
+      outsideLine: inside(rect, lineBox) ? null : `${edges(rect)} in ${edges(lineBox)}`,
+      ownLine,
+    };
+  }, COUNT_AFTER_FIRST_CHIP);
+}
+
+/** The header's size as root R13 states it: the height from the top of the identity block to
+ *  the top of the filter row, and the lines of text and control values drawn between the two,
+ *  each as the words it holds, left to right. */
+export interface HeaderSize {
+  readonly height: number;
+  readonly lines: readonly string[];
+}
+
+/** The selectors `headerSize` passes into the page. */
+const HEADER_SIZE_SELECTORS = {
+  filterRow: SELECTORS.filterRow,
+  /** The part of the identity block that stays at the top of the screen from 761 px up: the
+   *  key's row and the title (`IssueHeader.tsx`). */
+  identityBand: "[data-identity-block]",
+  identityBlock: SELECTORS.identityBlock,
+  issuePage: SELECTORS.issuePage,
+} as const;
+
+/**
+ * The header as it is drawn now, with the page at its top, counted as `headerSize` of `main`'s
+ * `e2e/issue-page-n-header.e2e.ts` counts it (that row file exports nothing): the lines are those
+ * of the text nodes and the controls' values that stand between the top of the identity block and
+ * the top of the filter row, each text that wraps counted line by line, and a line is every piece
+ * whose top lies above the lowest bottom of the pieces gathered into it. Text laid out unseen
+ * (hidden, transparent, or a clipped box a pixel wide or high) is left out, as are the options of
+ * a select, which stand in the list and are drawn as its value. Throws where the page draws no
+ * header or no filter row.
+ */
+export function headerSize(page: Page): Promise<HeaderSize> {
+  return page.evaluate((selectors) => {
+    window.scrollTo(0, 0);
+    const header = document.querySelector(`${selectors.issuePage} ${selectors.identityBlock}`);
+    const band = header?.querySelector(selectors.identityBand) ?? null;
+    const row = document.querySelector(`${selectors.issuePage} ${selectors.filterRow}`);
+    if (header === null || band === null || row === null) {
+      throw new Error("the page draws no header or no filter row");
+    }
+    const top = band.getBoundingClientRect().top;
+    const bottom = row.getBoundingClientRect().top;
+    const inBand = (box: DOMRect): boolean =>
+      box.width > 0 && box.height > 0 && box.bottom > top && box.top < bottom;
+    const drawn = (element: Element): boolean => {
+      for (let at: Element | null = element; at !== null; at = at.parentElement) {
+        const style = getComputedStyle(at);
+        if (style.visibility !== "visible" || style.opacity === "0") return false;
+        const box = at.getBoundingClientRect();
+        if (style.overflow !== "visible" && (box.width <= 1 || box.height <= 1)) return false;
+      }
+      return true;
+    };
+    const pieces: { bottom: number; left: number; text: string; top: number }[] = [];
+    const range = document.createRange();
+    const walker = document.createTreeWalker(header, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+      const content = node.textContent ?? "";
+      const element = node.parentElement;
+      if (content.trim() === "" || element === null || element.closest("select") !== null) continue;
+      range.selectNodeContents(node);
+      const boxes = [...range.getClientRects()].filter(inBand);
+      if (boxes.length === 0 || !drawn(element)) continue;
+      // A text that wraps is one box per line: each line is given the characters drawn in it.
+      const words = boxes.length === 1 ? [content] : boxes.map(() => "");
+      for (let at = 0; boxes.length > 1 && at < content.length; at += 1) {
+        range.setStart(node, at);
+        range.setEnd(node, at + 1);
+        const glyph = range.getClientRects()[0];
+        if (glyph === undefined) continue;
+        const line = boxes.findIndex(
+          (box) => glyph.top >= box.top - 1 && glyph.bottom <= box.bottom + 1
+        );
+        if (line >= 0) words[line] += content[at];
+      }
+      boxes.forEach((box, line) => {
+        const text = (words[line] ?? "").replace(/\s+/g, " ").trim();
+        pieces.push({ bottom: box.bottom, left: box.left, text, top: box.top });
+      });
+    }
+    for (const control of header.querySelectorAll("select, input:not([type='hidden']), textarea")) {
+      const box = control.getBoundingClientRect();
+      if (!inBand(box) || !drawn(control)) continue;
+      const size = Number.parseFloat(getComputedStyle(control).fontSize);
+      const middle = (box.top + box.bottom) / 2;
+      const text =
+        control instanceof HTMLSelectElement
+          ? (control.selectedOptions[0]?.textContent ?? "").trim()
+          : (control as HTMLInputElement).value;
+      pieces.push({ bottom: middle + size / 2, left: box.left, text, top: middle - size / 2 });
+    }
+    pieces.sort((a, b) => a.top - b.top);
+    const lines: (typeof pieces)[] = [];
+    let lineBottom = Number.NEGATIVE_INFINITY;
+    for (const piece of pieces) {
+      const line = lines.at(-1);
+      if (line !== undefined && piece.top < lineBottom - 1) {
+        line.push(piece);
+        lineBottom = Math.max(lineBottom, piece.bottom);
+      } else {
+        lines.push([piece]);
+        lineBottom = piece.bottom;
+      }
+    }
+    return {
+      height: bottom - top,
+      lines: lines.map((line) =>
+        line
+          .sort((a, b) => a.left - b.left)
+          .map((piece) => piece.text)
+          .join(" ")
+      ),
+    };
+  }, HEADER_SIZE_SELECTORS);
 }
