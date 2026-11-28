@@ -3,6 +3,7 @@ package docs
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -14,7 +15,9 @@ import (
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A forced close of a document's room used to throw the room's record away, so the next access
@@ -51,7 +54,7 @@ func TestAForcedCloseKeepsTheBrowserThatJoinedWhileItRan(t *testing.T) {
 				errors.New("the document's stored history was replaced under its room"))
 		}},
 		{"the catch-up's close of a replaced history", true, func(t *testing.T, service *Service, artifactID string, live *crdt.Doc) {
-			closed, err := service.closeRoomBehindHead(context.Background(), artifactID, live)
+			closed, err := awaitCatchUpClose(t, service, artifactID, live)
 			if err != nil {
 				t.Fatalf("close the room the catch-up found on a replaced history: %v", err)
 			}
@@ -73,12 +76,14 @@ func TestAForcedCloseKeepsTheBrowserThatJoinedWhileItRan(t *testing.T) {
 			service.failRoom(artifactID, errors.New("the room failed"))
 			// The eviction runs on its own goroutine; the record it hands over carries the
 			// failure, so the service holding none is the hand-over.
-			waitFor(t, 10*time.Second, "the failed room's eviction to settle its record", func() bool {
-				return service.roomFailure(artifactID) == nil
+			testwait.Until(t, "the failed room's eviction to settle its record", func() (error, bool) {
+				failure := service.roomFailure(artifactID)
+				return failure, failure == nil
 			})
 		}},
 	} {
 		t.Run(closer.name, func(t *testing.T) {
+			t.Parallel()
 			service, artifactID := newTestService(t)
 			service.settle = time.Hour
 			seedServiceText(t, service, artifactID, "before")
@@ -92,6 +97,8 @@ func TestAForcedCloseKeepsTheBrowserThatJoinedWhileItRan(t *testing.T) {
 			}
 
 			var joined atomic.Bool
+			waits := testwait.Context(t)
+			// The catch-up and failed-room eviction can run this hook off the test goroutine.
 			service.afterRoomClosed = func(room string) {
 				if room != artifactID || !joined.CompareAndSwap(false, true) {
 					return
@@ -100,11 +107,13 @@ func TestAForcedCloseKeepsTheBrowserThatJoinedWhileItRan(t *testing.T) {
 				if !closer.loads {
 					return
 				}
-				if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
+				if err := service.warmLiveDocument(waits, artifactID); err != nil {
 					t.Errorf("load the room that replaces the closed one: %v", err)
 					return
 				}
-				editAsPeer(t, service, artifactID, replaceRun("before", "before, typed by bob"))
+				if err := editHandoverRoomAsPeer(service, artifactID, replaceRun("before", "before, typed by bob")); err != nil {
+					t.Errorf("type as bob in the room that replaces the closed one: %v", err)
+				}
 			}
 			closer.force(t, service, artifactID, live)
 			if !joined.Load() {
@@ -142,6 +151,46 @@ func TestAForcedCloseKeepsTheBrowserThatJoinedWhileItRan(t *testing.T) {
 	}
 }
 
+func awaitCatchUpClose(t *testing.T, service *Service, artifactID string, live *crdt.Doc) (bool, error) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	var closed bool
+	var err error
+	testwait.Returns(t, "the catch-up's close of a room on a replaced history", func() {
+		closed, err = service.closeRoomBehindHead(ctx, artifactID, live)
+	})
+	return closed, err
+}
+
+// Like editAsPeer, this syncs a fresh browser document and applies its edit as a peer update.
+// It returns setup and edit errors so the room-close hook can report them on any goroutine.
+func editHandoverRoomAsPeer(service *Service, artifactID string, edit func(*pmdoc.Node) *pmdoc.Node) error {
+	room := service.srv.GetDoc(artifactID)
+	if room == nil {
+		return errors.New("document room is not resident")
+	}
+	peer := crdt.New()
+	if err := crdt.ApplyUpdateV1(peer, crdt.EncodeStateAsUpdateV1(room, nil), nil); err != nil {
+		return fmt.Errorf("sync peer from the room: %w", err)
+	}
+	synced := peer.StateVector()
+	tree, err := treeOf(peer)
+	if err != nil {
+		return fmt.Errorf("read peer document: %w", err)
+	}
+	fragment := peer.GetXmlFragment(fragmentName)
+	peer.Transact(func(txn *crdt.Transaction) {
+		err = pmdoc.Update(txn, fragment, edit(tree))
+	})
+	if err != nil {
+		return fmt.Errorf("edit peer document: %w", err)
+	}
+	if err := crdt.ApplyUpdateV1(room, crdt.EncodeStateAsUpdateV1(peer, synced), "peer"); err != nil {
+		return fmt.Errorf("apply the peer's edit to the room: %w", err)
+	}
+	return nil
+}
+
 // The room that replaces a closed one loads while the close has yet to settle the closed room's
 // record, so its load registers what the document is on this process - the closed issue it read,
 // the ask blocks it holds, the latest edit source of a settlement it owes, and the settlement that
@@ -162,13 +211,17 @@ func TestAForcedCloseKeepsWhatTheRoomThatReplacedItLoaded(t *testing.T) {
 		server := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
 		testcleanup.Add(t, server.Close)
 		var joined atomic.Bool
+		// The Evict call below runs this hook inline on the test goroutine.
 		service.afterRoomClosed = func(room string) {
 			if room != artifactID || !joined.CompareAndSwap(false, true) {
 				return
 			}
 			connectPeer(t, server.URL, artifactID, "bob")
-			waitFor(t, 10*time.Second, "the browser's room to load onto the record the close is settling", func() bool {
-				return service.srv.GetDoc(artifactID) != nil
+			testwait.Until(t, "the browser's room to load onto the record the close is settling", func() (string, bool) {
+				if service.srv.GetDoc(artifactID) == nil {
+					return "document room is not resident", false
+				}
+				return "document room is resident", true
 			})
 		}
 		if err := service.Evict(context.Background(), artifactID); err != nil {
@@ -181,6 +234,7 @@ func TestAForcedCloseKeepsWhatTheRoomThatReplacedItLoaded(t *testing.T) {
 	}
 
 	t.Run("the closed issue its load read", func(t *testing.T) {
+		t.Parallel()
 		service, artifactID := newTestService(t)
 		service.settle = time.Hour
 		seedServiceText(t, service, artifactID, "before")
@@ -209,6 +263,7 @@ func TestAForcedCloseKeepsWhatTheRoomThatReplacedItLoaded(t *testing.T) {
 	})
 
 	t.Run("the ask blocks, edit source and settlement its load read", func(t *testing.T) {
+		t.Parallel()
 		service, artifactID := newTestService(t)
 		// Nothing settles during the test, so the settlement the replacement room's load arms is
 		// the one the record carries at the end: armed on the live record, it runs at the time it
@@ -357,6 +412,7 @@ func TestALoadTakesTheStoredEditSourceOnlyWhenNothingNewerIsRecorded(t *testing.
 			func(*roomState) *roomState { fresh := quietState(); fresh.creditSeq.Add(1); return fresh }, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
 			service, artifactID := newTestService(t)
 			state := quietState()
 			service.rooms.Store(artifactID, state)
@@ -380,6 +436,7 @@ func TestALoadTakesTheStoredEditSourceOnlyWhenNothingNewerIsRecorded(t *testing.
 		{"an open write", func(state *roomState) { state.liveWriter = &liveWrite{} }, true},
 	} {
 		t.Run("the record held "+held.name+" at the mark", func(t *testing.T) {
+			t.Parallel()
 			service, artifactID := newTestService(t)
 			state := quietState()
 			held.hold(state)
@@ -404,7 +461,7 @@ func TestAForcedCloseKeepsTheFailuresOfTheRoomThatReplacedIt(t *testing.T) {
 		force func(t *testing.T, service *Service, artifactID string, live *crdt.Doc)
 	}{
 		{"the catch-up's close of a replaced history", func(t *testing.T, service *Service, artifactID string, live *crdt.Doc) {
-			if _, err := service.closeRoomBehindHead(context.Background(), artifactID, live); err != nil {
+			if _, err := awaitCatchUpClose(t, service, artifactID, live); err != nil {
 				t.Fatalf("close the room the catch-up found on a replaced history: %v", err)
 			}
 		}},
@@ -415,6 +472,7 @@ func TestAForcedCloseKeepsTheFailuresOfTheRoomThatReplacedIt(t *testing.T) {
 		}},
 	} {
 		t.Run(closer.name, func(t *testing.T) {
+			t.Parallel()
 			service, artifactID := newTestService(t)
 			service.settle = time.Hour
 			seedServiceText(t, service, artifactID, "before")
