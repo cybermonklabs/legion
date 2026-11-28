@@ -376,7 +376,7 @@ func rebuildListenerDependencies(
 	if _, durableErr := startListenerSubscription(client, consumer, handler); durableErr != nil {
 		return errors.Join(err, fmt.Errorf("recreate durable consumer: %w", durableErr))
 	}
-	if boundErr := awaitDurableBound(ctx, client, consumer, durableRebindInterval, durableRebindDeadline); boundErr != nil {
+	if boundErr := awaitDurableBound(ctx, clock.Real(), client, consumer, durableRebindInterval, durableRebindDeadline); boundErr != nil {
 		return errors.Join(err, fmt.Errorf("rebind durable consumer: %w", boundErr))
 	}
 	if rebound != nil {
@@ -421,8 +421,13 @@ const attemptCacheTTL = 5 * time.Minute
 // moment it reads true again, so it never mixes with a transient failure that
 // happens while the client is connected (an unclassified JetStream timeout,
 // say), which keeps retrying under the unbounded path above.
+// It probes once every interval on clk, the real clock in main.go. The next tick is armed only
+// once the work of the one before it is done (clock.Ticker), so a test that moves a
+// clocktest.Fake to each tick it sees armed knows that tick's probe, and the rebuild and probe it
+// may have led to, have returned.
 func runSelfHealthMonitor(
 	ctx context.Context,
+	clk clock.Clock,
 	logger *logging.Logger,
 	probe func() error,
 	isUnrecoverable func(error) bool,
@@ -432,20 +437,23 @@ func runSelfHealthMonitor(
 	interval time.Duration,
 	threshold int,
 ) {
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
+	ticks := clock.NewTicker(clk, interval, false)
+	defer ticks.Stop()
 	failures := 0
 	terminalFailures := 0
 	disconnectedFailures := 0
 	// readsDisconnected classifies every probe result, the one right after a rebuild included, so
 	// the disconnected count is the same run of probes wherever in the loop they fall.
 	readsDisconnected := func() bool { return connected != nil && !connected() }
-	for {
+	// One pass is one tick's work, and the post statement arms the next tick once that work is
+	// done, on every continue as at the end of a pass; a return arms none.
+	for ; ; ticks.Next() {
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
+		case <-ticks.C():
 		}
+		ticks.Took()
 		err := probe()
 		if err != nil {
 			failures++
@@ -1874,7 +1882,7 @@ func runListener(credentialWait time.Duration) {
 	// A durable refused here is not retried either. The bind is the only refusal when the check
 	// after the connect could not read the durable (logged at WARN above), and it also catches a
 	// durable made refusable since that check.
-	bind, err := bindListenerDurable(stopping, client, consumer, jetStreamDeliveryHandler(deliveryConfig), logger, durableBindInterval, durableBindDeadline)
+	bind, err := bindListenerDurable(stopping, clock.Real(), client, consumer, jetStreamDeliveryHandler(deliveryConfig), logger, durableBindInterval, durableBindDeadline)
 	// A start the bind ends shuts down in order: /v1 and the role lane already serve, and no
 	// background loop has started yet. shutdownListener exits, so nothing below runs on an error.
 	if err != nil {
@@ -2067,6 +2075,7 @@ func runListener(credentialWait time.Duration) {
 		defer close(monitorDone)
 		runSelfHealthMonitor(
 			monitorCtx,
+			clock.Real(),
 			logger,
 			func() error {
 				return checkSelfHealth(caches, lane.client, probeDurable)
