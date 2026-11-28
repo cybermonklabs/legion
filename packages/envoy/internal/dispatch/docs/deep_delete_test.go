@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -13,9 +14,16 @@ import (
 	ygsync "github.com/reearth/ygo/sync"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/stacktest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+// deepDeleteDatabaseEnv names, in TestDeletingADeeplyNestedLiveTreeNeedsNoStackPerLevel's child,
+// the database its parent cloned for it.
+const deepDeleteDatabaseEnv = "DOCS_DEEP_DELETE_DATABASE_URL"
 
 // An authenticated peer grows a nested element chain through the document websocket, in updates
 // small enough that none is remarkable on its own, and then sends one ordinary delete of the
@@ -24,19 +32,43 @@ import (
 // the nesting the peer chose; past the goroutine's stack limit that is a fatal error no recover
 // sees, in the process serving every other room. The pinned fork walks them iteratively.
 //
-// The cap below is far under Go's one-gigabyte default, so the chain stays cheap to build: a frame
-// of the recursive delete is 208 bytes, so at this depth it needs about 40 MiB, two and a half
-// times the cap.
+// The cap is far under Go's one-gigabyte default, so the chain stays cheap to build, and the chain
+// is deep enough (levels) that the recursive delete, at 208 bytes a frame, needs two and a half
+// times the cap. The cap leaves room for the service's own walks of the tree it reads, which take a
+// frame per level down to pmdoc.MaxTreeDepth (pmdoc's readElement and readChildren): under a
+// 512 KiB cap they overflowed at 708 levels.
+//
+// The child is a new process (stacktest.Under), so a storetest.Open of its own would migrate a
+// template of its own before it cloned it, which takes longer than the rest of the child's run.
+// The parent instead clones the test's database from the template its own process migrates once,
+// and hands that database to the child through the environment (deepDeleteDatabaseEnv); the child
+// connects to it and migrates nothing. A child run by hand, with no such database named, clones
+// one of its own.
 func TestDeletingADeeplyNestedLiveTreeNeedsNoStackPerLevel(t *testing.T) {
-	// Not parallel: under the race detector this test grows the binary by about 1.3 GB
-	// (envoy-go-race-docs job 137302424274, whose memory sampler ran it alone), and beside
-	// the package's other tests that took the binary past the step's RACE_MEM_LIMIT_KB.
-	stacktest.Under(t, 16<<20, func(t *testing.T) {
-		const (
-			levels      = 200_000
-			levelsPerUp = 5_000
-		)
-		service, artifactID := newTestService(t)
+	// Not parallel: it hands the child its database through t.Setenv.
+	const (
+		// stackCap is the child's goroutine stack cap, in bytes.
+		stackCap = 2 << 20
+		// recursiveFrame is the stack, in bytes, that each level of ygo's recursive delete took.
+		recursiveFrame = 208
+		// levels is the chain's depth: the least at which the recursive delete needs two and a
+		// half times stackCap.
+		levels      = 5*stackCap/(2*recursiveFrame) + 1
+		levelsPerUp = 5_000
+	)
+	if os.Getenv(deepDeleteDatabaseEnv) == "" {
+		t.Setenv(deepDeleteDatabaseEnv, storetest.Open(t).Pool.Config().ConnString())
+	}
+	stacktest.Under(t, stackCap, func(t *testing.T) {
+		database, err := store.Open(context.Background(), os.Getenv(deepDeleteDatabaseEnv))
+		if err != nil {
+			t.Fatalf("open the database the parent cloned, %s: %v", deepDeleteDatabaseEnv, err)
+		}
+		testcleanup.Add(t, func() {
+			testwait.Returns(t, "every connection of the child's database pool to come back, so the pool closes", database.Pool.Close)
+		})
+		artifactID := createDocument(t, database, "# First")
+		service := newTestServiceOn(t, database)
 		service.settle = time.Hour
 		seedServiceText(t, service, artifactID, "before")
 		httpServer := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
@@ -45,7 +77,7 @@ func TestDeletingADeeplyNestedLiveTreeNeedsNoStackPerLevel(t *testing.T) {
 		peer := connectPeer(t, httpServer.URL, artifactID, "alice")
 		// The peer writes on the room's document, as a browser does once the room has sent it, so
 		// the chain's root always lands beside the seeded paragraph.
-		if err := peer.WaitForText(peerMarkdown, "before\n", 10*time.Second); err != nil {
+		if err := peer.AwaitText(t, peerMarkdown, "before\n"); err != nil {
 			t.Fatal(err)
 		}
 		fragment := peer.Doc.GetXmlFragment(fragmentName)
@@ -79,8 +111,9 @@ func TestDeletingADeeplyNestedLiveTreeNeedsNoStackPerLevel(t *testing.T) {
 		client := peer.Doc.ClientID()
 		sent := peer.Doc.StateVector().Clock(client)
 		live := service.srv.GetDoc(artifactID)
-		waitFor(t, 30*time.Second, "the room to hold the nested chain", func() bool {
-			return live.StateVector().Clock(client) == sent
+		testwait.Until(t, "the room's clock for the peer to reach the peer's own, so the room holds the nested chain", func() (uint64, bool) {
+			held := live.StateVector().Clock(client)
+			return held, held == sent
 		})
 		if _, err := service.Text(context.Background(), artifactID); !errors.Is(err, ErrDocSchema) {
 			t.Fatalf("the room holding the chain reads as %v, want %v", err, ErrDocSchema)
@@ -106,9 +139,13 @@ func TestDeletingADeeplyNestedLiveTreeNeedsNoStackPerLevel(t *testing.T) {
 			t.Fatalf("send the chain's delete: %v", err)
 		}
 
-		waitFor(t, 30*time.Second, "the room to read back as the document it was", func() bool {
+		// The reading is the room's text, or why it could not be read.
+		testwait.Until(t, "the room to read back as the document it was", func() (string, bool) {
 			text, err := service.Text(context.Background(), artifactID)
-			return err == nil && strings.TrimSpace(text) == "before"
+			if err != nil {
+				return err.Error(), false
+			}
+			return text, strings.TrimSpace(text) == "before"
 		})
 		state := service.room(artifactID)
 		state.mu.Lock()
