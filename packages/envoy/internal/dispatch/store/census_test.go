@@ -2032,10 +2032,61 @@ func waitUntilOpenFor(t *testing.T, store *Store, pid uint32, open time.Duration
 	})
 }
 
+// waitUntilAloneAndOpenFor closes every connection of store's pool, each idle, and waits until the
+// backend pid is the one client session of store's database and its transaction has been open at
+// least open on the database's clock, read as waitUntilOpenFor reads it. It reads pg_stat_activity
+// on a connection of its own to the server's admin database (adminDatabaseURL), a session of
+// another database, which no census of store's database lists. Until the test uses the pool again,
+// the pool holds no session of the database, so no idle connection of it can show a census a
+// transaction of its own (TestCensusRefusesALockHeldOnATouchedTableByAnOldTransaction says how one
+// can).
+func waitUntilAloneAndOpenFor(t *testing.T, store *Store, pid uint32, open time.Duration) {
+	t.Helper()
+	ctx := context.Background()
+	for _, conn := range store.Pool.AcquireAllIdle(ctx) {
+		if err := conn.Hijack().Close(ctx); err != nil {
+			t.Fatalf("close a connection of the store's pool: %v", err)
+		}
+	}
+	admin := adminDatabaseURL(t)
+	reader, err := pgx.Connect(ctx, admin.String())
+	if err != nil {
+		t.Fatalf("connect to the admin database: %v", err)
+	}
+	defer reader.Close(ctx)
+	database := store.Pool.Config().ConnConfig.Database
+	what := fmt.Sprintf("pid %d to be the one client session of its database, its transaction open %s on the database's clock", pid, open)
+	testwait.Until(t, what, func() (string, bool) {
+		var clients []uint32
+		var age *time.Duration
+		if err := reader.QueryRow(ctx, `select coalesce(array_agg(pid order by pid) filter (where backend_type = 'client backend'), '{}'),
+				max(clock_timestamp() - xact_start) filter (where pid = $2)
+			from pg_stat_activity where datname = $1`, database, pid).Scan(&clients, &age); err != nil {
+			t.Fatalf("read the client sessions of the database: %v", err)
+		}
+		if !slices.Contains(clients, pid) || age == nil {
+			t.Fatalf("pid %d shows no transaction start in its database (client sessions %v), so its transaction never reads old", pid, clients)
+		}
+		return fmt.Sprintf("client sessions %v, the transaction of pid %d open %s", clients, pid, *age), len(clients) == 1 && *age >= open
+	})
+}
+
 // A session that has held a lock on a touched table for longer than the bound refuses, naming the
 // session; the same hold on a table no pending migration touches does not, and the census lists
 // that holder alone with the long transactions. Each census is taken once its holder reads older
 // than its bound on the database's clock.
+//
+// Before the first census the test closes the connections of its store's pool and waits until the
+// holder is the one client session of the database (waitUntilAloneAndOpenFor). An idle session runs
+// a transaction of its own while it catches up on the shared invalidation messages that DDL in any
+// database of the server queues (ProcessCatchupInterrupt, sinval.c), and pg_stat_activity shows
+// that session idle with a transaction start at the start of its last statement (StartTransaction,
+// xact.c). So, beside such a load, a census listed the pool's connection, idle since create table
+// untouched, as a transaction open longer than the bound beside the holder (INFRA-6349, CI job
+// 140945482465). The census lists such a session by design, since an idle session can hold a
+// transaction that a migration waits for
+// (TestCensusListsAnIdleSessionHeldInATransactionByNotificationsItDoesNotRead), so the test leaves
+// the database no client session but the holder.
 //
 // The first census keeps a bound of a second, since its verdict reads every transaction open on
 // the test's database, and an autovacuum worker visits a database soon after it is created: at
@@ -2050,7 +2101,7 @@ func TestCensusRefusesALockHeldOnATouchedTableByAnOldTransaction(t *testing.T) {
 		t.Fatal(err)
 	}
 	untouched := holdLock(t, store, "untouched", "access share")
-	waitUntilOpenFor(t, store, untouched, time.Second)
+	waitUntilAloneAndOpenFor(t, store, untouched, time.Second)
 	report, err := census(ctx, url, withCheck("select 0"), pgmigrate.CensusOptions{LongTransaction: time.Second})
 	if err != nil {
 		t.Fatalf("census: %v", err)
