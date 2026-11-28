@@ -222,21 +222,59 @@ func (p *loopPasses) count() int {
 	return p.ended
 }
 
-// moveTicks moves fake n ticks, one at a time, and after each move that reached an instant the
-// loop had armed waits for the pass that move fired to end (passes), so each pass the ticks ran has
-// ended, and published what it publishes, when it returns.
-func moveTicks(t *testing.T, fake *clocktest.Fake, passes *loopPasses, tick time.Duration, n int) {
+// RunSummaryLoopTo runs the one summary loop on fake through each pass it arms up to until: it
+// moves fake to the instant the loop's timer is armed for, earliest first, while that is no later
+// than until, and returns once the loop's timer is armed past until or not at all. ended is how
+// many passes the loop has ended (SummaryObserver). It counts every pass the loop ran when this is
+// called if the loop has run none yet, or if every move of fake since the loop started was made
+// here: a call returns only once the pass its last move fired has ended. A pass that a move made
+// elsewhere fired arms the loop's next instant before the loop reports it ended (StartSummaryLoop),
+// so a row that saw that arm can call this before ended counts that pass, and the first move here
+// would take its end for the end of the pass the move fired. Nothing but the loop's timer is
+// armed on fake meanwhile.
+//
+// It moves fake only while the loop is parked, its timer armed, and only to that timer's instant.
+// On a wake a loop reads the fake once for the instant it arms and again for the span its Reset
+// takes (StartSummaryLoop), and a move that overtakes that instant between the two reads makes
+// Reset fire a pass at once, which no move waited for: so it never moves fake while the loop has no
+// timer armed, as a loop arming on a wake after a pass that armed nothing has not, nor past the
+// instant of the timer armed. A move to that instant fires the timer, and a Reset racing the move,
+// which reads the fake after it, takes that firing back and fires at once in its place: each move
+// runs one pass, which has ended once ended reads more than it did before the move. So once it
+// returns no pass runs, and none does until the fake moves again: a loop with nothing armed up to
+// until runs none until a change wakes it, and arms on that wake an instant the fake has not
+// reached.
+func RunSummaryLoopTo(t testing.TB, fake *clocktest.Fake, ended func() int, until time.Time) {
 	t.Helper()
-	for range n {
-		ended := passes.count()
-		target := fake.Now().Add(tick)
-		armed, _ := fake.SetWhen(func(time.Time, []time.Time) (time.Time, bool) { return target, true })
-		if len(armed) > 0 && !armed[0].After(target) {
-			testwait.Until(t, "the summary pass the move to "+target.Format(time.RFC3339Nano)+" fired to end", func() (int, bool) {
-				got := passes.count() - ended
-				return got, got >= 1
-			})
+	for {
+		before := ended()
+		var at time.Time
+		fake.SetWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
+			if len(armed) == 0 || armed[0].After(until) {
+				return now, false
+			}
+			at = armed[0]
+			return at, true
+		})
+		if at.IsZero() {
+			return
 		}
+		testwait.Until(t, "the summary pass the move to "+at.Format(time.RFC3339Nano)+" fired to end", func() (int, bool) {
+			got := ended() - before
+			return got, got >= 1
+		})
+	}
+}
+
+// RunSummaryLoopAt runs the loop on fake through each pass it arms up to at (RunSummaryLoopTo) and
+// fails t unless the fake then stands at at: the loop armed at, and its pass there, which what
+// names, has run and ended. A loop that never arms at, as one that never wakes for the deadline
+// at is, leaves the fake short of it, and the failure names what, at and where the fake stands.
+func RunSummaryLoopAt(t testing.TB, fake *clocktest.Fake, ended func() int, at time.Time, what string) {
+	t.Helper()
+	RunSummaryLoopTo(t, fake, ended, at)
+	if now := fake.Now(); !now.Equal(at) {
+		t.Fatalf("%s, at %s, never ran: the loop armed nothing there, and the fake stands at %s", what, at.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano))
 	}
 }
 
@@ -277,9 +315,14 @@ const (
 var loopStart = time.Date(2026, 9, 7, 3, 0, 0, 0, time.UTC)
 
 // A record that falls due while nothing else changes settles on the first tick at or after its
-// debounce runs out: the loop wakes for the deadline itself, not for a write. The loop runs at
-// cmd/listener's debounce and tick on a fake clock the test moves to each instant the loop arms,
-// once it has armed it, and the record is stamped where the fake stands as the loop starts.
+// debounce runs out: the loop wakes for the deadline itself, not for a write. The record is
+// written, and stamped where the fake stands, before the loop starts, so no write wakes the loop.
+// The loop runs at cmd/listener's debounce and tick on a fake clock the test moves through each
+// pass the loop arms (RunSummaryLoopTo): up to just before that tick, by which nothing is
+// published; up to that tick, where the fake must stand and the record is published once; up to
+// the next tick, the loop's look at the record after its attempt, where the fake must stand too;
+// and on to three ticks past the attempt, by which the record is still published once and is
+// marked settled.
 func TestARecordFallingDueSettlesWithNoOtherChange(t *testing.T) {
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
@@ -293,35 +336,36 @@ func TestARecordFallingDueSettlesWithNoOtherChange(t *testing.T) {
 		number = "42"
 		sha    = "abcdef1234567890abcdef1234567890abcdef12"
 	)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	StartSummaryLoop(ctx, store, pub, loopDebounce, loopTick, metrics.New().NewGauge("held", ""), logging.New("test"))
-
 	if err := recordCheck(store, owner, repo, number, sha, "build", "820", "https://example.test/820", "completed", "success", "2026-09-07T03:00:00Z"); err != nil {
 		t.Fatalf("record the terminal check: %v", err)
 	}
 	waitCacheChecks(t, store, owner, repo, number, sha, 1)
 	due := getState(t, store, owner, repo, number, sha).LastEventAt + loopDebounce.Milliseconds()
+	dueAt := gridInstant(loopStart, loopTick, due)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	StartSummaryLoop(ctx, store, pub, loopDebounce, loopTick, metrics.New().NewGauge("held", ""), logging.New("test"))
 
 	// The loop's grid runs from loopStart. Its first pass finds the record inside its debounce,
 	// and the loop arms the first instant at or after the debounce's end with no write to wake it.
+	// Until the fake first moves, the loop's timer stands at the grid's first instant: a wake the
+	// loop takes then arms no earlier one.
 	fake.AwaitArmedAt(t, "the loop's first pass", loopStart.Add(loopTick))
-	fake.Set(loopStart.Add(loopTick))
-	dueAt := gridInstant(loopStart, loopTick, due)
-	fake.AwaitArmedAt(t, "the loop's pass at the first instant past the record's debounce", dueAt)
+	RunSummaryLoopTo(t, fake, passes.count, dueAt.Add(-time.Nanosecond))
 	if got := pub.count(); got != 0 {
 		t.Fatalf("the record published %d settlements before its debounce ran out at %d, want none", got, due)
 	}
-	fake.Set(dueAt)
-	// The pass there attempts the record, and the loop arms the next instant to look at it again.
-	fake.AwaitArmedAt(t, "the loop's look at the record after its attempt", dueAt.Add(loopTick))
+	RunSummaryLoopAt(t, fake, passes.count, dueAt, "the loop's pass at the first instant past the record's debounce")
 	if got := pub.count(); got != 1 {
 		t.Fatalf("the record falling due published %d settlements on the first tick at or after its debounce ran out at %d, want 1", got, due)
 	}
-	// Three more ticks, the look after the attempt among them, once the cache holds the record
-	// the settlement marked.
+	// The pass there attempts the record, and the loop arms the next instant to look at it again,
+	// once the cache holds the record the settlement marked; and so on, three ticks past the
+	// attempt.
 	cachedAsStored(t, store, head{owner, repo, number, sha})
-	moveTicks(t, fake, passes, loopTick, 3)
+	RunSummaryLoopAt(t, fake, passes.count, dueAt.Add(loopTick), "the loop's look at the record after its attempt")
+	RunSummaryLoopTo(t, fake, passes.count, dueAt.Add(3*loopTick))
 	if got := pub.count(); got != 1 {
 		t.Fatalf("the record published %d settlements, want 1", got)
 	}
@@ -332,8 +376,13 @@ func TestARecordFallingDueSettlesWithNoOtherChange(t *testing.T) {
 
 // A claim a replica took and never released - the replica died - is reclaimed once it goes stale,
 // and the record settles once, with nothing else written to wake the loop. The loop runs at
-// cmd/listener's debounce and tick on a fake clock the test moves to each instant the loop arms,
-// once it has armed it, and the claim is stamped where the fake stands as the loop starts.
+// cmd/listener's debounce and tick on a fake clock the test moves through each pass the loop arms
+// (RunSummaryLoopTo), and the claim is stamped where the fake stands as the loop starts: up to just
+// before the first tick past the claim's staleness, by which nothing is published; up to that
+// tick, where the reclaim runs; up to the next, where the record is published once; up to the
+// next again, the loop's look at the record after its attempt; and on to three ticks past the
+// attempt, by which the record is still published once and settled with no claim. The fake must
+// stand at each of those three ticks.
 func TestAStaleClaimIsReclaimedWithNoOtherChange(t *testing.T) {
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
@@ -365,11 +414,12 @@ func TestAStaleClaimIsReclaimedWithNoOtherChange(t *testing.T) {
 	StartSummaryLoop(ctx, store, pub, loopDebounce, loopTick, metrics.New().NewGauge("held", ""), logging.New("test"))
 
 	// The loop's grid runs from loopStart. Its first pass finds the claim fresh, and the loop arms
-	// the first instant at or after the claim goes stale with no write to wake it.
+	// the first instant at or after the claim goes stale with no write to wake it. Until the fake
+	// first moves, the loop's timer stands at the grid's first instant: a wake the loop takes then
+	// arms no earlier one.
 	fake.AwaitArmedAt(t, "the loop's first pass", loopStart.Add(loopTick))
-	fake.Set(loopStart.Add(loopTick))
 	reclaimAt := gridInstant(loopStart, loopTick, stale)
-	fake.AwaitArmedAt(t, "the loop's pass at the first instant past the claim's staleness", reclaimAt)
+	RunSummaryLoopTo(t, fake, passes.count, reclaimAt.Add(-time.Nanosecond))
 	if got := pub.count(); got != 0 {
 		t.Fatalf("the record published %d settlements while its claim was fresh until %d, want none", got, stale)
 	}
@@ -377,19 +427,18 @@ func TestAStaleClaimIsReclaimedWithNoOtherChange(t *testing.T) {
 	// generation, so the claim the same pass then asks for is refused, and the loop arms the next
 	// instant to look at the record again, where it reads the reclaimed record once the cache
 	// holds it.
-	fake.Set(reclaimAt)
+	RunSummaryLoopAt(t, fake, passes.count, reclaimAt, "the loop's pass at the first instant past the claim's staleness")
 	settleAt := reclaimAt.Add(loopTick)
-	fake.AwaitArmedAt(t, "the loop's look at the record after the reclaim", settleAt)
 	cachedAsStored(t, store, h)
-	fake.Set(settleAt)
-	fake.AwaitArmedAt(t, "the loop's look at the record after its attempt", settleAt.Add(loopTick))
+	RunSummaryLoopAt(t, fake, passes.count, settleAt, "the loop's look at the record after the reclaim")
 	if got := pub.count(); got != 1 {
 		t.Fatalf("the record behind a dead replica's claim published %d settlements by the second tick at or after its claim went stale at %d, want 1", got, stale)
 	}
-	// Three more ticks, the look after the attempt among them, once the cache holds the record
-	// the settlement marked.
+	// The loop looks at the record again at the next instant, once the cache holds the record the
+	// settlement marked; and so on, three ticks past the attempt.
 	cachedAsStored(t, store, h)
-	moveTicks(t, fake, passes, loopTick, 3)
+	RunSummaryLoopAt(t, fake, passes.count, settleAt.Add(loopTick), "the loop's look at the record after its attempt")
+	RunSummaryLoopTo(t, fake, passes.count, settleAt.Add(3*loopTick))
 	if got := pub.count(); got != 1 {
 		t.Fatalf("the record published %d settlements, want 1", got)
 	}
@@ -400,14 +449,17 @@ func TestAStaleClaimIsReclaimedWithNoOtherChange(t *testing.T) {
 
 // An unsettled record a head-gated listener left inside the handover grace, which a fresh claim
 // keeps from settling, is counted as held once the grace ends, with nothing written to wake the
-// loop. The loop runs at cmd/listener's debounce and tick on a fake clock the test moves to each
-// instant the loop arms, once it has armed it. Every pass sets the held gauge, so the value the
-// test writes there first survives only until the first pass.
+// loop. The loop runs at cmd/listener's debounce and tick on a fake clock the test moves through
+// each pass the loop arms (RunSummaryLoopTo): up to just before the first tick past the grace, by
+// which the gauge reads 0 held, and up to that tick, where the fake must stand and the gauge reads
+// 1 held, with nothing published. Every pass sets the held gauge, so the value the test writes
+// there first survives only until the first pass.
 func TestARecordPastTheGraceIsCountedWithNoOtherChange(t *testing.T) {
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	fake := clocktest.New(loopStart)
-	store := openStore(t, conn, WithClock(fake))
+	passes := &loopPasses{}
+	store := openStore(t, conn, WithClock(fake), WithSummaryObserver(passes))
 	pub := &recPub{}
 	const (
 		gauge  = "envoy_ci_legacy_records_held"
@@ -429,19 +481,18 @@ func TestARecordPastTheGraceIsCountedWithNoOtherChange(t *testing.T) {
 
 	// The loop's grid runs from loopStart. Its first pass holds nothing back, since the grace has
 	// not ended, and the loop arms the first instant at or after the grace's end with no write to
-	// wake it; the gauge is set before that arm.
+	// wake it. Until the fake first moves, the loop's timer stands at the grid's first instant: a
+	// wake the loop takes then arms no earlier one.
 	fake.AwaitArmedAt(t, "the loop's first pass", loopStart.Add(loopTick))
-	fake.Set(loopStart.Add(loopTick))
 	graceAt := gridInstant(loopStart, loopTick, graceEnds)
-	fake.AwaitArmedAt(t, "the loop's pass at the first instant past the grace", graceAt)
+	RunSummaryLoopTo(t, fake, passes.count, graceAt.Add(-time.Nanosecond))
 	if got := gaugeReads(t, met, gauge); got != 0 {
 		t.Fatalf("the gauge reads %d after the loop's pass before the grace ended at %d, want 0 held", got, graceEnds)
 	}
-	fake.Set(graceAt)
-	testwait.Until(t, fmt.Sprintf("the gauge to read 1 held on the loop's pass at the first tick after the grace ended at %d", graceEnds), func() (int64, bool) {
-		got := gaugeReads(t, met, gauge)
-		return got, got == 1
-	})
+	RunSummaryLoopAt(t, fake, passes.count, graceAt, "the loop's pass at the first instant past the grace")
+	if got := gaugeReads(t, met, gauge); got != 1 {
+		t.Fatalf("the gauge reads %d after the loop's pass at the first tick after the grace ended at %d, want 1 held", got, graceEnds)
+	}
 	if got := pub.count(); got != 0 {
 		t.Fatalf("the claimed record published %d settlements, want none", got)
 	}
@@ -450,9 +501,11 @@ func TestARecordPastTheGraceIsCountedWithNoOtherChange(t *testing.T) {
 // With nothing changed and nothing falling due, the loop runs no pass: not on its ticks, and not
 // when a Rewatch replays every record at the revision the cache holds. A change wakes it again.
 // Every pass sets the held gauge, so a value the test writes there survives only while no pass
-// runs. The loop runs on a fake clock the test moves a tick at a time, and a pass runs only once a
-// move reaches an instant the loop armed: after a move that reached none the gauge is read as the
-// loop left it, and after one that reached one, once that pass has set it.
+// runs. The loop runs on a fake clock the test moves a tick at a time, first once the loop has
+// taken the wake attaching it sent, and a pass runs only once a move reaches an instant the loop
+// armed, or overtakes one it was arming on a wake: after each move the gauge is read once the loop
+// is parked, its timer armed, and after a move that reached an instant the loop armed, once that
+// pass has set it.
 func TestTheSummaryLoopSleepsWhileNothingChanges(t *testing.T) {
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
@@ -487,14 +540,27 @@ func TestTheSummaryLoopSleepsWhileNothingChanges(t *testing.T) {
 	}
 	// The loop's grid runs from where the fake stands; its first pass is at the grid's first instant.
 	fake.AwaitArmedAt(t, "the loop's first pass", now.Add(tick))
+	// Attaching the loop sent it a wake. A loop that took it only after its first pass, as one does
+	// when its goroutine is held between arming its timer and its first select while the fake
+	// moves, arms the next instant on it: a pass with nothing changed, which quiet would find. Once
+	// the loop has taken it, with the fake where the loop started, it arms nothing on it.
+	testwait.Until(t, "the loop to take the wake attaching it sent", func() (int, bool) {
+		waiting := len(store.changedWake)
+		return waiting, waiting == 0
+	})
 	fake.Set(now.Add(tick))
 	waitGauge(0, "the first pass")
 
 	held.Set(noPass)
 	// The first pass ends by arming the loop's timer for the waiting records' debounce.
 	fake.AwaitArmed(t, "the loop's next pass, after its first", 1)
-	// quiet moves the fake 50 ticks, one at a time, reading the gauge after each, and then reads the
-	// change feed: a change the loop had not armed for by the last move still waits there.
+	// quiet moves the fake 50 ticks, one at a time, each while the loop is parked, its timer armed,
+	// and reads the gauge after each; then it reads the change feed, where a change the loop had
+	// not armed for by the last move still waits, and the gauge once more, once the loop is parked.
+	// A loop that a change wakes as a move overtakes the instant it reads for its arm runs a pass
+	// no move reached (RunSummaryLoopTo), with its old timer armed until that arm: a pass that has
+	// not taken the change by the read of the change feed is found there, and one that has, has set
+	// the gauge by the time its loop is parked again.
 	quiet := func(what string) {
 		t.Helper()
 		for range 50 {
@@ -508,6 +574,9 @@ func TestTheSummaryLoopSleepsWhileNothingChanges(t *testing.T) {
 					return got, got != noPass
 				})
 			}
+			// A pass no move reached leaves the loop's timer unarmed until it ends: the read below
+			// is made once the loop is parked, its timer armed.
+			fake.AwaitArmed(t, fmt.Sprintf("the loop parked, its timer armed, after the move to %v", target.Sub(now)), 1)
 			if got := gaugeReads(t, met, gauge); got != noPass {
 				t.Fatalf("a pass ran (gauge %d) %s", got, what)
 			}
@@ -517,6 +586,10 @@ func TestTheSummaryLoopSleepsWhileNothingChanges(t *testing.T) {
 		store.mu.RUnlock()
 		if changed != 0 {
 			t.Fatalf("the change feed holds %d records %s, each of which wakes a pass", changed, what)
+		}
+		fake.AwaitArmed(t, "the loop parked, its timer armed, after the change feed was read", 1)
+		if got := gaugeReads(t, met, gauge); got != noPass {
+			t.Fatalf("a pass ran (gauge %d) %s", got, what)
 		}
 	}
 	quiet("during 50 ticks with nothing changed")

@@ -55,48 +55,37 @@ func (c *loopClock) options() []cistore.Option {
 	return []cistore.Option{cistore.WithClock(c.fake), cistore.WithSummaryObserver(c.passes)}
 }
 
-// settle moves the clock as production's grid runs over a head whose records were all written at
-// start. Once store's cache holds key's record as the CI bucket does (awaitCachedAsStored), so the
-// loop's change feed has named the record's last write, it moves to the grid's first instant,
-// whose pass finds the head inside its debounce, and then to the instant the debounce runs out,
-// which that pass arms; the pass there publishes the head's settlement. Each move waits until the
-// loop has armed the instant it moves to, so a loop that never wakes for the debounce fails naming
-// that instant.
+// settle runs the summary loop as production's grid runs over a head whose records were all
+// written at start, through each pass the loop arms (runTo). Once store's cache holds key's record
+// as the CI bucket does (awaitCachedAsStored), so the loop's change feed has named the record's last
+// write, and the loop has armed the grid's first instant, where its timer stands until the clock
+// first moves since a wake the loop takes then arms no earlier one, it runs the loop up to just
+// before the head's debounce runs out, by which no pass has claimed or settled the head, and then
+// up to that instant, where the clock must stand: the pass there publishes the head's settlement.
+// A loop that never wakes for the debounce leaves the clock short of it, and fails naming it.
 func (c *loopClock) settle(t *testing.T, store *cistore.Store, conn *natsgo.Conn, key string) {
 	t.Helper()
 	awaitCachedAsStored(t, store, conn, key)
-	first := c.start.Add(loopTick)
-	c.fake.AwaitArmedAt(t, "the summary loop's first pass", first)
-	c.fake.Set(first)
+	c.fake.AwaitArmedAt(t, "the summary loop's first pass", c.start.Add(loopTick))
 	due := c.start.Add(loopDebounce)
-	c.fake.AwaitArmedAt(t, "the summary loop's pass at the head's debounce, which its first pass arms", due)
-	c.fake.Set(due)
+	c.runTo(t, due.Add(-time.Nanosecond))
+	for _, st := range store.List() {
+		if cistore.Key(st.Owner, st.Repo, st.Number, st.SHA) == key && (st.Claim != nil || st.SettledEmitted) {
+			t.Fatalf("a summary pass claimed or settled %s before its debounce ran out at %s: claim %+v, settled %t",
+				key, due.Format(time.RFC3339Nano), st.Claim, st.SettledEmitted)
+		}
+	}
+	cistore.RunSummaryLoopAt(t, c.fake, c.passes.count, due, "the summary loop's pass at the head's debounce")
 }
 
-// runTo moves the clock to each instant the summary loop arms, earliest first, up to until, and
-// then to until, and after each move that reached an armed instant waits for the pass it fired to
-// end (summaryPasses): each pass the moves ran has ended, and published what it publishes, when it
-// returns. While no record is being written the loop's timer is the one armed on the clock.
+// runTo runs the summary loop through each pass it arms up to until (cistore.RunSummaryLoopTo): it
+// moves the clock only while the loop's timer is armed, and only to that timer's instant, earliest
+// first, and returns once the loop arms nothing up to until, each pass the moves ran ended, and
+// published what it publishes. While no record is being written the loop's timer is the one armed
+// on the clock.
 func (c *loopClock) runTo(t *testing.T, until time.Time) {
 	t.Helper()
-	for {
-		ended := c.passes.count()
-		var at time.Time
-		c.fake.SetWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
-			if len(armed) == 0 || armed[0].After(until) {
-				return until, until.After(now)
-			}
-			at = armed[0]
-			return at, true
-		})
-		if at.IsZero() {
-			return
-		}
-		testwait.Until(t, "the summary pass the move to "+at.Format(time.RFC3339Nano)+" fired to end", func() (int, bool) {
-			got := c.passes.count() - ended
-			return got, got >= 1
-		})
-	}
+	cistore.RunSummaryLoopTo(t, c.fake, c.passes.count, until)
 }
 
 // ciBucket is the CI record bucket on conn through the jetstream package, whose calls take the

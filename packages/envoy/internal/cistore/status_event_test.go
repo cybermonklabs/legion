@@ -83,7 +83,8 @@ func TestTheListenerDropsAStatusEvent(t *testing.T) {
 		"sender": {"login": "preview-bot[bot]", "type": "Bot"},
 		"repository": {"name": "widgets", "owner": {"login": "acme"}, "full_name": "acme/widgets"}
 	}`)
-	// The summary loop's first pass, and its debounce, pass with nothing to settle.
+	// The summary loop's first pass, and each pass it arms up to a tick past its debounce, settle
+	// nothing.
 	c.fake.AwaitArmedAt(t, "the summary loop's first pass", c.start.Add(loopTick))
 	c.runTo(t, c.start.Add(loopDebounce+loopTick))
 	post("pull_request", "d-pull-request", `{

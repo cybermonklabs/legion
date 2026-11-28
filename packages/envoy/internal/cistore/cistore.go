@@ -401,8 +401,9 @@ type Store struct {
 	// clock times every wait the store makes of its own: the record wait of a Record or
 	// RecordSuite (update), each write's retry budget and the backoff between its attempts
 	// (write, casState) and the summary loop's grid (StartSummaryLoop). It is clock.Real()
-	// unless WithClock names another, so a test asserting what a wait of the store's ends, or
-	// when a loop's pass runs, hands a clocktest.Fake and moves it rather than waiting it out.
+	// unless WithClock (Open) or WithWriterClock (OpenWriter) names another, so a test asserting
+	// what a wait of the store's ends, or when a loop's pass runs, hands a clocktest.Fake and moves
+	// it rather than waiting it out.
 	// Every moment the store stamps is read on it too, a record's LastEventAt and a claim's
 	// ClaimedAt (ClaimSettlement, refreshClaim) among them, so a test drives the summary loop,
 	// which is passed the same clock's time, through the verify timeouts and backoffs without
