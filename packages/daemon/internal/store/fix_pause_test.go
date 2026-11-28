@@ -26,9 +26,10 @@ func fixWorkers(p phase.Phase, fixRunning bool) []claim.Role {
 }
 
 // cancelPauseOf is what a cancel made while the project is paused is handed: the moment, the
-// backstop, and roles as the workflow's rule of the workers of an issue's open phase.
+// backstop, roles as the workflow's rule of the workers of an issue's open phase, and the stand-in
+// of the daemon's rule of whether such a worker gets a backstop (getsBackstop).
 func cancelPauseOf(at time.Time, backstop time.Duration, roles func(phase.Phase, bool) []claim.Role) ReleaseCancelPause {
-	return ReleaseCancelPause{At: at, Backstop: backstop, OpenRoles: roles}
+	return ReleaseCancelPause{At: at, Backstop: backstop, OpenRoles: roles, GetsBackstop: getsBackstop}
 }
 
 // The idle view of a cancel made while the project is paused reads, beside the issue's phase,

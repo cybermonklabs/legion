@@ -194,11 +194,11 @@ function comparedWithBranch(check: CheckBlock): boolean {
 
 /** R5 for a check compared with a branch, by the reason Dispatch gives: the newest result that
  *  counts at a commit holding the work's merge decides, and the words name it and its commit, or
- *  the pass and the fail that both count there, the result Dispatch could not place, the failed
- *  read, or, for a check of a running program, the deploy it reads. `repository` is the check
- *  owner's repository, which a basis omits. Undefined where the answer gives no reason this build
- *  words, or names no result the reason needs, so `passStandsText` words it as it words any other
- *  check. */
+ *  the pass and the fail that both count there, the result Dispatch could not place, or, for a
+ *  check of a running program, the deploy it reads. A failed read names no result, and
+ *  `passStandsText` words it as it words any check's. `repository` is the check owner's
+ *  repository, which a basis omits. Undefined where the answer gives no reason this build words,
+ *  or names no result the reason needs, so `passStandsText` words it as it words any other check. */
 function branchPassStandsText(
   check: CheckBlock,
   pass: CheckPassStands,
@@ -235,8 +235,6 @@ function branchPassStandsText(
       return result === undefined
         ? undefined
         : `A pass stands: not known, as Dispatch could not place ${result.verdict} ${result.id} at ${pass.commit ?? result.commit_sha}`;
-    case "read_failed":
-      return "A pass stands: not known, as a read Dispatch made did not answer";
     case "program_not_named":
       return `A pass stands: not known, as ${repo} runs more than one program and this check names none`;
     case "no_deploy":
@@ -288,9 +286,18 @@ function passStandsText(check: CheckBlock, pass: CheckPassStands, repository?: s
   }
   if (pass.answer === "yes") return yes;
   if (pass.answer === "no") return "A pass stands: no";
-  return pass.reason === "pass_and_fail"
-    ? "A pass stands: not known, as a pass and a fail count at one commit"
-    : "A pass stands: not known";
+  switch (pass.reason) {
+    case "pass_and_fail":
+      return "A pass stands: not known, as a pass and a fail count at one commit";
+    case "read_failed":
+      // Every read_failed answer with no line for each head: a check compared with a branch, a
+      // read that names a commit, a `before_merge` check whose merged pull requests Dispatch
+      // cannot order. For a check CI proves its own `ci` is the read that did not answer, and its
+      // head line names that read and why; a check with no `ci` names no read here.
+      return "A pass stands: not known, as a read Dispatch made did not answer";
+    default:
+      return "A pass stands: not known";
+  }
 }
 
 /** R9 to R11 under a check's head line: the line of each head a pass of the check must stand at,

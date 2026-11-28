@@ -40,11 +40,13 @@ func standingCommit(result model.CheckResult) string {
 // without subjects, so a read at one commit (`?at=`) gives the same answer.
 //
 // A check whose repository Dispatch could not read answers unknown, since it could compare
-// nothing at all. So does a check CI proves with no subjects whose check runs GitHub could not be
-// read for, for model.PassStandsReasonReadFailed: it holds no result, and the read that would have
-// made one failed. A check CI proves with subjects asks that of each subject alone, at its own head
-// (subjectState). So does a check whose standing pass is held up only by a commit Dispatch could
-// not place. A `before_merge` check of an issue whose merged pull requests Dispatch cannot order
+// nothing at all. So does a check CI proves with no subjects whose own `ci` is unread, for
+// model.PassStandsReasonReadFailed: it holds no result there, and the read that would have made
+// one failed. At a named commit that heads pull requests in two repositories, that `ci` is the
+// first of their reads that did not answer (ownCI), so this one test reads every head there. A
+// check CI proves with subjects asks that of each subject alone, at its own head (subjectState).
+// So does a check whose standing pass is held up only by a commit Dispatch could not place. A
+// `before_merge` check of an issue whose merged pull requests Dispatch cannot order
 // (comparison.unordered) answers unknown for model.PassStandsReasonReadFailed too: it names no
 // subject, since it cannot tell which merged head is the newest, and a pass at any of them is no
 // pass that stands. A check that compared with nothing because there is no pull request and no

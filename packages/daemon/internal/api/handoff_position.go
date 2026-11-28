@@ -7,7 +7,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
@@ -25,9 +24,10 @@ import (
 // completion of its current phase (record.PhaseRow.Completed, which the owed route reads and the
 // completion route does not), its pull request record, nil while none is recorded — the
 // completion route judges the head a completion names against it, and the owed route reads it in
-// merging, where a merged pull request is what finishes the phase (workflow.PhaseFinished) — its
-// production check, nil while none was ever opened, and, for the implementer, the fix that runs
-// beside the issue's step (RunningFixOf), nil while none runs.
+// merging, where a merged pull request is what finishes the phase (record.MergedInMerging), and for
+// the merge forward that holds the asking role (record.MergeForwardHolds) — its production check,
+// nil while none was ever opened, and, for the implementer, the fix that runs beside the issue's
+// step (RunningFixOf), nil while none runs.
 type completionPosition struct {
 	issue          *record.Issue
 	treeGeneration uint64
@@ -41,14 +41,6 @@ type completionPosition struct {
 	pullRequest    *record.PullRequest
 	check          *record.ProductionCheck
 	fix            *record.TaskFix
-}
-
-// merged is whether the position's phase is merging and its pull request is merged: the fact
-// that finishes merging, read by the rule workflow.PhaseFinished applies, since the merger
-// merges and a merged root then stands in merging until the rest of its tree leaves.
-func (p completionPosition) merged() bool {
-	return p.issue != nil && p.issue.Phase == phase.Merging &&
-		p.pullRequest != nil && p.pullRequest.State == record.PullRequestMerged
 }
 
 // handoffPosition reads key's position (completionPosition) for role, the completing role or the

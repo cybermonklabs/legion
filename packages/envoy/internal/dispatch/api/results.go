@@ -538,10 +538,13 @@ type issueCheckResults struct {
 //
 // ?at=<commit> replaces what every check is compared with by the one commit the reader names.
 // The only read of GitHub it leaves is the check runs of a check CI proves. Where the commit is the
-// head of an open or merged pull request of the issue, they are read at that head alone, whose read
-// is the check's `ci` (ciHeadsOf, R8 of dispatch://INFRA-4303/spec); otherwise at each open pull
-// request head as on every read: the derived result of each is that head's, and stands at the named
-// commit only where that commit is the head.
+// head of an open or merged pull request of the issue, they are read at that head alone, once in
+// each repository whose pull request has it (ciHeadsOf, R8 of dispatch://INFRA-4303/spec). The
+// read has no subjects, so the check's `ci` is the one read it answers by: the first of those reads
+// that did not answer, where one did not, whose `pass_stands` then reads unknown for read_failed,
+// and otherwise the read of the pull request of the highest number (ownCI). Where the commit is no
+// such head, they are read at each open pull request head as on every read: the derived result of
+// each is that head's, and stands at the named commit only where that commit is the head.
 //
 // An end-to-end test process whose hide-state file exists answers without the state the server
 // computes from the results (stateHidden, withoutComputedState).

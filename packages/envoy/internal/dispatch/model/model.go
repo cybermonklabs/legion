@@ -2253,7 +2253,11 @@ const (
 // conclusion), one sentence naming that case, and the line the pull-request body carries for the
 // check. Dispatch reads it at the head of each open pull request of the issue, or, where none is
 // open, at the final head of the newest merged one. A check's own `ci` is the read of the open
-// pull request of the highest number; each subject of the check carries the read at its head.
+// pull request of the highest number; each subject of the check carries the read at its head. A
+// read that names a commit (`?at=`) heading an open or merged pull request of the issue reads that
+// commit alone, once in each repository whose pull request has it, and has no subjects: its own
+// `ci` is the first of those reads that did not answer, else the read of the pull request of the
+// highest number.
 //
 // Commit and Repo name the head the read is of: its commit, and the repository of the pull
 // request whose head it is, where the check runs were read. Two repositories may hold one commit,
@@ -2794,6 +2798,16 @@ type AskFollower struct {
 // ask.follower_removed: which session joined or left which ask, and who did it.
 type AskFollowerEventPayload struct {
 	AskID     string `json:"ask_id"`
+	SessionID string `json:"session_id"`
+	By        Actor  `json:"by"`
+}
+
+// ThreadFollowerEventPayload is the payload of thread.follower_added and thread.follower_removed:
+// which session joined or left which comment thread, named by its root comment, and who did it.
+// The types are not comment.* ones: every reader of a comment.* event reads a comment's own
+// fields from it (its id and body), and this names a thread and a session.
+type ThreadFollowerEventPayload struct {
+	CommentID string `json:"comment_id"`
 	SessionID string `json:"session_id"`
 	By        Actor  `json:"by"`
 }

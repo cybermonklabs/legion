@@ -1,6 +1,6 @@
 package workflow
 
-// The merger owes its ask only while the issue stands in merging (owedTo). So a row of the ask that
+// The merger owes its ask only while the issue stands in merging (record.MergeForwardOwedAt). So a row of the ask that
 // ends while the merger's move back has the issue outside merging sends nothing, and neither does
 // a ready of the merger's launch there. At the move back into merging the merger owes the ask
 // again, and its launch, as the claim store holds it (claims.generation), is told the ask once: a
@@ -83,10 +83,12 @@ func mergerTold(t *testing.T, pool *pgxpool.Pool, when string, launch uint64) {
 // mergerAskedInMerging is LEGION-208 on the default steps in merging, its merger's claim held at
 // launch 1 in state (mergerClaimAt; no claims row where state is ""), and the conflict two reads
 // confirm with a check the base requires not green: the merger is asked, its ask's row is queued,
-// and the record's ask is told no launch yet.
+// and the record's ask is told no launch yet. Dispatch holds an empty set of checks at the head,
+// so no CI holds a move into retro (retroHold).
 func mergerAskedInMerging(t *testing.T, state supervise.ClaimState) *pgxpool.Pool {
 	t.Helper()
 	pool := seedConflictIssue(t, phase.Merging, "retro", settledGreen("lint"))
+	noChecksAt(t, pool, "LEGION-208", "sjawhar/legion", conflictHead)
 	if state != "" {
 		mergerClaimAt(t, pool, 1, state)
 	}
@@ -97,7 +99,7 @@ func mergerAskedInMerging(t *testing.T, state supervise.ClaimState) *pgxpool.Poo
 }
 
 // mergerMovesOutOfMerging is the merger's move of LEGION-208 back out of merging to to, d after
-// the first read (intake.BackwardMove). The merger's ask is owed by nobody there (owedTo), and
+// the first read (intake.BackwardMove). The merger's ask is owed by nobody there (record.MergeForwardOwedAt), and
 // accepting and retro, where the merge comes next on the default steps (classify.MergeComesNext),
 // ask nobody else, so the record keeps the merger's ask.
 func mergerMovesOutOfMerging(t *testing.T, pool *pgxpool.Pool, d time.Duration, to phase.Phase) {

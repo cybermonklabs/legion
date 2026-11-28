@@ -10,8 +10,11 @@ import (
 // A pause's stop of the implementer that runs a fix beside the review arms the implementer's
 // backstop, as the stop of the reviewer, the worker of the issue's phase, arms the reviewer's:
 // both are workers of the issue's open phase while the fix runs (workflow.OpenRoles), and the
-// record names the fix (record.Issue.RunningFix). The control, kept: a fix that still reads its
-// failed job runs at no entry, so the reviewer's backstop is armed alone.
+// record names the fix (record.Issue.RunningFix). The implementer's phases row records the
+// completion of its implementing step, which the fix's start leaves in place: the implementer owes
+// the fix whatever its row records (getsBackstop), where its phase alone would owe nothing
+// (record.PhaseOwed). The control, kept: a fix that still reads its failed job runs at no entry,
+// so the reviewer's backstop is armed alone.
 func TestAPauseStopArmsTheFixsBackstop(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -32,6 +35,7 @@ func TestAPauseStopArmsTheFixsBackstop(t *testing.T) {
 				values ($1, 1, 'a', 1, $2, 'k-ci', 'c0de', 1, 3)`, pauseIssue, tc.state); err != nil {
 				t.Fatalf("seed fix 1 of %s %s: %v", pauseIssue, tc.state, err)
 			}
+			r.putPhaseRow(claim.RoleImplementer, 3, true)
 			held := r.pauseLegion()
 
 			r.mustStop(r.claim(claim.RoleImplementer, supervise.StateSuspended), supervise.PauseStop{Pause: held.ID})

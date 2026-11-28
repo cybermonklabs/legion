@@ -1157,9 +1157,12 @@ func (e *Engine) pastCompletion(ctx context.Context, tx pgx.Tx, issue record.Iss
 
 // refusedReturn is the refusal of the step a tester's completion names for its task to return to
 // (fact.ReturnTo), one the task's steps cannot take (returnStep, RETURN_REFUSED), and nil where it
-// names none or one they can. It is judged before anything is written, so a refusal records
-// nothing, its handoff record among it, and the agent reports again. The step itself is read
-// again where a fail uses it (namedReturn).
+// names none or one they can. It is judged before anything is written, so a refusal moves nothing
+// and leaves the handoff record the completion names unused (record.PhaseRow.LastHandoff), and the
+// agent reports again naming it. The workflow keeps the refusal under the completion's key
+// (intake.ApplyFact): the same completion again is answered HANDOFF_ALREADY_RECORDED, and one
+// naming another step or none is a new key. The step itself is read again where a fail uses it
+// (namedReturn).
 func (e *Engine) refusedReturn(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.HandoffComplete, reported phase.Phase) (*intake.Refusal, error) {
 	if fact.ReturnTo <= 0 {
 		return nil, nil
@@ -1223,7 +1226,7 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 		}
 	}
 	// A worker still in its turn when its tree's root closed can yet complete; linger holds the
-	// member where it stood (record.TreeLingers), so the completion records nothing.
+	// member where it stood (record.TreeLingers), so the completion moves nothing.
 	lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree)
 	if err != nil {
 		return intake.Result{}, err
@@ -1255,8 +1258,8 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 	}
 	// A completion of the phase the issue stands in that is at the head a merge forward replaced
 	// reports code the pull request no longer stands on, and one that names no head once such a
-	// merge landed says nothing about which head it judged: each is refused before anything of it
-	// is recorded (mergedForwardRefusal). A completion of a phase the issue has left is not
+	// merge landed says nothing about which head it judged: each is refused and moves nothing
+	// (mergedForwardRefusal). A completion of a phase the issue has left is not
 	// fenced: it moves nothing, and its handoff is the report of the work the role did before the
 	// move, which the next phase reads (leftItsPhase) and no later completion can make again,
 	// since the review a landed merge forward asks of the reviewer is made with none
@@ -3220,8 +3223,9 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	// closeMergedTelling's rather than a second transition's because a merged issue's close waits
 	// for the issues beneath it still in the workflow (for a root, the rest of its tree), and an
 	// issue that arrives there and waits must be told why: the notice its architect got at the
-	// merge could not say it, since the issue was elsewhere then.
-	mergedAlready := row.To == phase.Merging && pr != nil && pr.State == record.PullRequestMerged
+	// merge could not say it, since the issue was elsewhere then. The move reads that fact by the
+	// one statement of merging's rule (record.MergedInMerging), at the phase it enters.
+	mergedAlready := record.MergedInMerging(pr, row.To)
 	// A merge GitHub has already made is one of two moves that start a step no phase worker's
 	// start begins: no merger runs it, so it starts here under the agent its step names
 	// (startStandingStep), and its close ends it. Every other move starts what a move into its

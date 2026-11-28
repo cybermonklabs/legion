@@ -67,6 +67,7 @@ const PAYLOAD_TYPES = [
   "RepoProjectUpdatedEventPayload",
   "RoleUndeliveredEventPayload",
   "SubscriptionRemovedEventPayload",
+  "ThreadFollowerEventPayload",
   "ThreadLoginsPayload",
   "UserAgentStateUpdatedEventPayload",
   "UserStateUpdatedEventPayload",

@@ -102,6 +102,10 @@ type Pods interface {
 	ClosePodGoneResume(ctx context.Context, tx pgx.Tx, issue string, role claim.Role) (newest int64, closed bool, err error)
 	// FirePodBackstop marks the backstop fired and answers whether this call fired it.
 	FirePodBackstop(ctx context.Context, tx pgx.Tx, id int64) (bool, error)
+	// PodBackstopArmedAt is when the open backstop id was armed, and whether it is open. The
+	// backstop of an issue the daemon records as waiting on another issue is measured from it
+	// (podBackstopDue, WaitSilenceBound).
+	PodBackstopArmedAt(ctx context.Context, tx pgx.Tx, id int64) (time.Time, bool, error)
 	// VolumeNoticeCounts and RecordVolumeNotice are the bounds on what an issue's architect is
 	// told about its pod's volume filling, counted in the store rather than in this process:
 	// a daemon that restarts in the middle of a filling pod's episode must not start the count
@@ -745,9 +749,26 @@ func githubConclusions(fact intake.PullRequestChecks) string {
 }
 
 // podBackstopDue wakes a released pod on its backstop, which is R5: backstop_minutes after the
-// release, whatever else did or did not happen. The row is fired under a conditional update, so a
-// backstop two passes read fires once, and the row survives a restart, so one that came due while
-// the daemon was down fires at the first pass after it starts.
+// release, whatever else did or did not happen. That is for a claim that owes its phase work: a
+// claim that owes it nothing — its completion recorded while the issue stays in the phase, a
+// merge forward holding it, its merging finished by a merged pull request, behind its entry or
+// still serving an earlier run (record.PhaseOwed) — is armed no backstop (internal/daemon's
+// armBackstops, dispatch://INFRA-2746 R1), since any work it gets later comes as a task or a
+// message of the daemon's, which wakes the pod once it is sent. Two kinds of such claim are the
+// exception, each holding a task of the issue's run and phase that no turn has confirmed and that
+// nothing else sends again, a task of the phase or a task of news alone; internal/daemon's
+// getsBackstop is the one statement of that rule. The row is fired under a conditional update, so
+// a backstop two passes read fires once, and the row survives a restart, so one that came due
+// while the daemon was down fires at the first pass after it starts.
+//
+// The backstop of an issue the daemon records as waiting on another issue
+// (record.Issue.ReleasedForWaitAt) wakes its pod only WaitSilenceBound after the release armed
+// it (backstopWaits), in place of backstop_minutes (dispatch://INFRA-2746 R9). Inside that bound
+// the fact leaves the row unfired and is not spent (intake.Result.Unspent), so the next wake tick
+// reads the same row again: past the bound it wakes the pod, and once the mark clears, at the
+// issue's next slot, it wakes the pod at the first tick after. The wake tick passes over such a
+// row itself (internal/daemon's fireDueBackstops), so this is the rule for a tick whose read of
+// the mark was older than this transaction.
 //
 // A backstop of an issue that waits for its admission slot fires and wakes no one
 // (Pods.WaitsForItsSlot). The issue gave its slot back to wait on another, or had its work come
@@ -755,10 +776,15 @@ func githubConclusions(fact intake.PullRequestChecks) string {
 // releases its pod meanwhile. A wake would tell that worker to take up its phase while the
 // admission cap says the issue may not run, and its pod would go idle, be released and be woken
 // again, each idle period and backstop, for the whole wait. The slot's start brings the worker
-// back, with its task.
+// back, with its task. An issue the daemon records as waiting on another issue owes no such start
+// while that mark stands, so its backstop is read by the bound above first.
 func (e *Engine) podBackstopDue(ctx context.Context, tx pgx.Tx, fact intake.PodBackstopDue) (intake.Result, error) {
 	if e.cfg.Pods == nil {
 		return intake.Result{}, nil
+	}
+	waits, err := e.backstopWaits(ctx, tx, fact)
+	if err != nil || waits {
+		return intake.Result{Unspent: waits}, err
 	}
 	fired, err := e.cfg.Pods.FirePodBackstop(ctx, tx, fact.ID)
 	if err != nil || !fired {
@@ -768,7 +794,7 @@ func (e *Engine) podBackstopDue(ctx context.Context, tx pgx.Tx, fact intake.PodB
 	if err != nil || !found {
 		return intake.Result{}, err
 	}
-	waits, err := e.cfg.Pods.WaitsForItsSlot(ctx, tx, fact.Issue)
+	waits, err = e.cfg.Pods.WaitsForItsSlot(ctx, tx, fact.Issue)
 	if err != nil {
 		return intake.Result{}, err
 	}
@@ -784,6 +810,22 @@ func (e *Engine) podBackstopDue(ctx context.Context, tx pgx.Tx, fact intake.PodB
 	detail := fmt.Sprintf("the backstop armed for %s's %s came due", fact.Issue, fact.Role)
 	_, err = e.wakeReleased(ctx, tx, issue, released, pods.WakeBackstop, detail)
 	return intake.Result{}, err
+}
+
+// backstopWaits is whether the backstop fact names a row of an issue the daemon records as
+// waiting on another issue that was armed less than WaitSilenceBound ago. The mark is read first,
+// so the backstop of every other issue reads one record and no arm time. A row that is no longer
+// open waits for nothing: FirePodBackstop then fires nothing.
+func (e *Engine) backstopWaits(ctx context.Context, tx pgx.Tx, fact intake.PodBackstopDue) (bool, error) {
+	issue, err := e.store.Issue(ctx, tx, fact.Issue)
+	if err != nil || issue == nil || issue.ReleasedForWaitAt == nil {
+		return false, err
+	}
+	armed, open, err := e.cfg.Pods.PodBackstopArmedAt(ctx, tx, fact.ID)
+	if err != nil || !open {
+		return false, err
+	}
+	return !PastBound(armed, WaitSilenceBound, e.now()), nil
 }
 
 // wakeReleased is the one act every wake of this file performs. issue is the issue of released,
@@ -905,12 +947,13 @@ func (e *Engine) wakeReleased(ctx context.Context, tx pgx.Tx, issue *record.Issu
 // and it is no architect's, whose phases (admitted and accepting) are the architect's own turn
 // rather than a worker's, and then the implementer where fixRunning, a fix running beside the step
 // of p (record.Issue.RunningFix), which runs the task's first implementation step again. It is the
-// one statement of "the workers of the open phase": which roles a release arms a backstop for — an
-// architect gets none, because nothing of its own is due and a sub-architect woken for nothing
-// would hold a pod open for the backstop period — which roles a CI settlement wakes, which live
-// claims of a pod have a phase reminder armed in them, and which roles the boot, the silence
-// repair, the ready of a claim and admission's repairs give work again. A fix that still reads its
-// failed job runs at no entry, so it is no worker here.
+// one statement of "the workers of the open phase": the roles a release may arm a backstop for,
+// which armBackstops then asks getsBackstop about (internal/daemon) — an architect gets none,
+// because nothing of its own is due and a sub-architect woken for nothing would hold a pod open
+// for the backstop period — which roles a CI settlement wakes, which live claims of a pod have a
+// phase reminder armed in them, and which roles the boot, the silence repair, the ready of a claim
+// and admission's repairs give work again. A fix that still reads its failed job runs at no entry,
+// so it is no worker here.
 func OpenRolesOf(p phase.Phase, fixRunning bool) []claim.Role {
 	var roles []claim.Role
 	if role := phase.RoleFor(p); role != "" && role != claim.RoleArchitect {
@@ -928,10 +971,19 @@ func OpenRoles(issue record.Issue) []claim.Role {
 }
 
 // FixWork says whether role's work on issue is the fix that runs beside the issue's step rather
-// than the work of the issue's phase: role is an open worker of the issue (OpenRoles) that the
-// issue's phase alone does not name.
+// than the work of the issue's phase (FixWorkOf).
 func FixWork(issue record.Issue, role claim.Role) bool {
-	return issue.RunningFix > 0 && slices.Contains(OpenRoles(issue), role) && !slices.Contains(OpenRolesOf(issue.Phase, false), role)
+	return FixWorkOf(issue.Phase, issue.RunningFix > 0, role)
+}
+
+// FixWorkOf is FixWork of an issue standing in p, fixRunning whether a fix runs beside its step:
+// role is an open worker of the issue (OpenRolesOf) that p alone does not name. The readers that
+// hold the issue's phase and whether a fix runs, and no issue record, ask it: the idle release's
+// reminder hold (IdleRelease) and the rule of a backstop (internal/daemon's getsBackstop). The
+// implementer owes the fix whatever its phases row records, as the owed answer says (api's
+// owedBy), so neither reads record.PhaseOwed for such work.
+func FixWorkOf(p phase.Phase, fixRunning bool, role claim.Role) bool {
+	return fixRunning && slices.Contains(OpenRolesOf(p, true), role) && !slices.Contains(OpenRolesOf(p, false), role)
 }
 
 // WorkStanding is issue as role's work on it stands. The fix's work (FixWork) stands in

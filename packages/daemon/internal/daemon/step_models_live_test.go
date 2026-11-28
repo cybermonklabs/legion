@@ -141,10 +141,12 @@ func (s servedResponse) main() bool {
 //     ends the step over the daemon's route while the claim sits idle.
 type stepModelsStep struct {
 	ended bool
-	// verdict rides the handoff completion of an ended step. A tester's `fail` sends the issue back
-	// for a second step of the same implementer. That is how one issue gives each harness two steps
-	// its agent ended.
-	verdict string
+	// fails is a tester's step its agent ends whose checks fail at the head it tests. Its completion
+	// carries no verdict, since no phase completion does: before the call, the driver gives the
+	// daemon the check state of that head as no for a fail (writeStepRecord). The testing move then
+	// sends the issue back for a second step of the same implementer. That is how one issue gives
+	// each harness two steps its agent ended.
+	fails bool
 }
 
 // stepModelsEvent is what a stand-in tells the run's driver (driveTurns). An event says a step its
@@ -361,9 +363,6 @@ func (s *stepModelsStandin) answerAt(offered []string, script stepModelsStep, pl
 			stepModelsToolUse(s.name+"-subagent", s.toolName(offered, 1), s.input(s.subagentInput()))), false, false
 	case place == 3 && script.ended:
 		completion := map[string]any{"op": "handoff_complete", "summary": "The step is done, and this reports it."}
-		if script.verdict != "" {
-			completion["verdict"] = script.verdict
-		}
 		return s.blocks("tool_use", stepModelsToolUse(s.name+"-legion", s.toolName(offered, 2), s.input(completion))), true, false
 	default:
 		return s.text(stepModelsWaiting), false, place == 3
@@ -1103,14 +1102,14 @@ func (r *stepModelsLive) personsShell() cliShell {
 //
 // Issue A: its implementer ends its first and second steps itself and has its third stopped by the
 // architect. Its tester ends its first and second. Issue B: its implementer ends its first and
-// second, and its tester ends its first and has its second stopped. Each tester's completion
-// carries the verdict `fail`, which sends the issue back for another step of the same implementer.
-// So one issue gives each harness two steps its agent ended.
+// second, and its tester ends its first and has its second stopped. Each step a tester ends fails
+// at the head it tests (stepModelsStep's fails), which sends the issue back for another step of
+// the same implementer. So one issue gives each harness two steps its agent ended.
 func (r *stepModelsLive) serveStandins() {
 	t := r.t
 	t.Helper()
 	ended := stepModelsStep{ended: true}
-	failed := stepModelsStep{ended: true, verdict: "fail"}
+	failed := stepModelsStep{ended: true, fails: true}
 	stopped := stepModelsStep{}
 	scripts := map[string][2][]stepModelsStep{
 		"A": {{ended, ended, stopped}, {failed, failed}},
@@ -1634,7 +1633,11 @@ func (r *stepModelsLive) driveTurns() {
 // writeStepRecord writes the handoff record of the step event names to Dispatch's own route as its
 // claim's session. That is the session the pane registered. The record has a body naming the pull
 // request's head, as late_completion_live_test.go writes one. Each step has a record of its own,
-// since a completion that names a record an earlier completion named is refused.
+// since a completion that names a record an earlier completion named is refused. For a tester's
+// step that fails, the daemon is then given the check state of that head as no for a fail, through
+// the intake as Dispatch's check.state_changed event of a failed result gives it (testedAs): this
+// run's Dispatch has NATS off (startHandoffDispatch), so no event of it reaches the daemon, and the
+// testing move decides by the states at the head the test record names.
 func (r *stepModelsLive) writeStepRecord(issue *stepModelsIssue, event stepModelsEvent) {
 	r.t.Helper()
 	held := r.claim(event.token)
@@ -1651,6 +1654,10 @@ func (r *stepModelsLive) writeStepRecord(issue *stepModelsIssue, event stepModel
 	}
 	r.note("%s's step %d calls handoff_complete next: wrote %s's %s record as its session %s, naming head %s",
 		event.token, event.step+1, issue.key, word, held.Session, issue.head)
+	if r.panes[event.token].steps[event.step].fails {
+		testedAs(r.t, r.st.Pool(), issue.key, issue.head, false)
+		r.note("%s's checks fail at %s: the daemon holds the state of its check there as no for a fail", issue.key, issue.head)
+	}
 }
 
 // stopTask is the architect's stop of issue's task a once the claim whose step another fact ends

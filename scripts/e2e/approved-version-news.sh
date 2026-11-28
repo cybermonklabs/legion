@@ -448,10 +448,10 @@ news_base() {
 }
 
 # control_compat TREE writes into TREE, the scratch copy of the base that part one's control
-# builds, the base's version of each of the three seams this checkout's part-one driver calls
+# builds, the base's version of each of the four seams this checkout's part-one driver calls
 # that an older base lacks, each a test file of package daemon of the control's own under
 # //go:build e2e, so the base's own packages and any daemon built from them carry none. The
-# head defines all three beside the basis tests (basis_stays_scratch_dispatch_test.go), a file the
+# head defines all four beside the basis tests (basis_stays_scratch_dispatch_test.go), a file the
 # control does not copy. Each seam's Go is a file under scripts/e2e/lib whose name ends .go.txt,
 # which no Go tool reads there, and the control copies it where TREE's package daemon defines no
 # function of that name. seedTransact, the seed's transaction
@@ -463,6 +463,10 @@ news_base() {
 # so a record the seed writes in a phase needs no move there. versionNewsPluginContract, the
 # contract the driver's claims register with (approved-version-news-control-contract.go.txt),
 # returns the base's constant api.DaemonAPIVersion, which #5399 made a function of the registry.
+# versionNewsTesterPass, a tester's completion of a testing phase that passes
+# (approved-version-news-control-pass.go.txt), names the verdict pass and gives the store no check
+# state, since the base's testing move reads the tester's verdict, where the head's reads the check
+# states at the head the completion names and refuses a verdict.
 # The transcript names each file written and each seam TREE already defines.
 control_compat() {
   local tree=$1 daemon_dir seam fn source file use
@@ -470,7 +474,8 @@ control_compat() {
   for seam in \
     "seedTransact approved-version-news-control-transact.go.txt approved_version_news_control_transact_live_test.go takes its transaction through" \
     "recordTaskAt approved-version-news-control-task.go.txt approved_version_news_control_task_live_test.go calls" \
-    "versionNewsPluginContract approved-version-news-control-contract.go.txt approved_version_news_control_contract_live_test.go registers its claims' contract through"; do
+    "versionNewsPluginContract approved-version-news-control-contract.go.txt approved_version_news_control_contract_live_test.go registers its claims' contract through" \
+    "versionNewsTesterPass approved-version-news-control-pass.go.txt approved_version_news_control_pass_live_test.go builds a tester's passing completion through"; do
     read -r fn source file use <<<"$seam"
     if grep -q -E "^func $fn\\(" "$daemon_dir"/*.go 2>/dev/null; then
       note "the base's package daemon defines $fn, so the control writes no file for it"

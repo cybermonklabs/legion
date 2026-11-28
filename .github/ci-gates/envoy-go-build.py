@@ -109,4 +109,5 @@ GATE = gate("envoy_go_build", "envoy-go-build", runs=[
      "(`.github/actions/spec-check/action.yml#default: .dispatch/spec`), which `.github/actions/spec-check/check.sh#run()` "
      "resolves against GITHUB_WORKSPACE and the command it runs reads"),
 ) + setup_go("envoy-go-build", f"{ENVOY}/go.mod") + bun_job("envoy-go-build")
-  + darwin_vet_reads("envoy-go-build", ENVOY_DARWIN_VET, ENVOY))
+  + darwin_vet_reads("envoy-go-build", ENVOY_DARWIN_VET, ENVOY)
+  + install_gotestsum("envoy-go-build") + go_test_events("envoy-go-build"))

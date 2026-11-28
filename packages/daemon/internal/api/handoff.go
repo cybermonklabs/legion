@@ -232,56 +232,14 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 			issue.Phase, grant.Issue))
 		return
 	}
-	serving, entry := c.ServingRun(), c.ServingEntry()
-	// A claim that has retired no run and holds a task its agent neither confirmed nor was marked
-	// as reading is working that held task: that is exactly the state a busy refusal, a late
-	// refusal, a lost prompt or a failed adoption leaves behind while the agent goes on and does
-	// the phase's work in a turn of its own, and refusing its completion costs the issue a phase
-	// for nothing. So the run and the entry are taken from the task the claim is holding: that
-	// task names the generation and the phase itself, so the route can answer from it rather
-	// than from the turn that never announced itself.
-	//
-	// The fallback applies only when that task is the issue's own current work. A task of another
-	// run, of another phase, or of no phase at all — an operator's own, which carries generation 0
-	// — is none of the work a completion could be of, and is refused below, whether the claim
-	// answered for it (supervise's serving reads such a task too, for a claim that has served
-	// nothing) or answered for nothing. Why the held task is not the issue's current task is one
-	// question with one answer (heldTaskNotCurrent), and this route is its one reader, so the 409
-	// can never describe a rule this route does not apply. The refusal asks it too when the
-	// fallback did not: a claim that has retired no run and holds a task the agent read or a turn
-	// confirmed, which carries no run — an operator's own, or the daemon's own delivery of what its
-	// relaunch ended (supervise.Delivery.Relaunch), which the turn that reads it confirms — serves
-	// no run either, and the refusal says what the claim holds rather than giving no reason
-	// (noRunCompletion).
-	//
-	// What the narrowness does not buy is a claim with no earlier run to confuse this completion
-	// with. Nothing on this route confirms a delivery or retires a run, so a claim whose held task
-	// stays unconfirmed still answers from that same task after a completion this fallback
-	// admitted, and a later entry of the same generation and the same phase takes it again. What
-	// keeps such an entry's completion from being the entry before it is the held task's own
-	// entry — each entry hands the role a task of its own number, and the entry fence below
-	// compares the task's against the row's — and, for a phase that ends with a handoff record,
-	// the workflow's HANDOFF_NOT_NEW, which refuses a completion naming the record the role
-	// wrote for its previous entry. Neither fence is this fallback's doing; they are the ones
-	// every completion passes.
-	//
-	// Every other fence reads what it read before. The adopted run is the issue's own generation,
-	// so the stale-generation refusal and its two tails never fire for it, and the phase the
-	// engine holds the completion to, the session the handoff record was written under, the
-	// record's own checks, the implementer's pull-request check and the idempotency key, whose
-	// run is the issue's generation, are untouched.
-	var notCurrent string
-	if c.ServingGeneration == 0 && (c.Pending == nil || (c.Pending.ConfirmedAt.IsZero() && c.Pending.DeliveredAt.IsZero())) {
-		if notCurrent = heldTaskNotCurrent(grant.Issue, issue.Generation, issue.Phase, position.fix, c.Pending); notCurrent == "" {
-			serving, entry = c.Pending.Generation, c.Pending.Entry
-		} else {
-			serving, entry = 0, 0
-		}
-	}
+	// The run and the phase entry this completion is of are what the claim serves, or, for a claim
+	// that has retired no run and holds the issue's own current task unconfirmed, that task's
+	// (claimServes), the fix's task among them while the fix of an implementer runs. A completion
+	// the function attributes to no run is refused here, with the reason it gives for the task the
+	// claim holds (noRunCompletion). The owed route reads the same function (owedBy), so it never
+	// tells a claim it owes a completion this route refuses for its run or its entry.
+	serving, entry, notCurrent := claimServes(c, *issue, position.fix)
 	if serving == 0 {
-		if notCurrent == "" {
-			notCurrent = heldTaskNotCurrent(grant.Issue, issue.Generation, issue.Phase, position.fix, c.Pending)
-		}
 		s.writeFailure(w, r, http.StatusConflict, "HANDOFF_NO_RUN", noRunCompletion(grant.Issue, issue.Generation, issue.Phase, notCurrent))
 		return
 	}
@@ -560,22 +518,81 @@ func (s *server) handoffRecord(w http.ResponseWriter, r *http.Request, session s
 	return dispatch.Handoff{}, false
 }
 
+// claimServes is the run and the phase entry a completion from claim c of issue is of, and, where
+// that run is 0, why: what the claim holds instead of the issue's current task
+// (heldTaskNotCurrent). The run and the entry are the ones every reader of what a claim owes its
+// phase reads (supervise.Claim.ServingAt, which says why a claim that has retired no run takes
+// them from the issue's own current task it holds), and this function has two readers. The
+// completion route (answerCompletion) refuses a completion of run 0 HANDOFF_NO_RUN with that
+// reason (noRunCompletion), one of a run the issue has left HANDOFF_STALE_GENERATION
+// (staleCompletion), and holds one of the current run to the entry its role's phases row stands
+// on (entryFence). The owed route (owedBy) reads the same answers for the first and the third
+// term of what a claim owes (dispatch://INFRA-2746 R1), so a claim it tells it owes a completion
+// is one this function attributes to the issue's current run and to the entry the row stands on.
+//
+// The fallback to the held task is narrow: a held task of another run, of another phase, or of no
+// phase at all is none of the work a completion could be of, and answers run 0. Why the held task
+// is not the issue's current task is one question with one answer (heldTaskNotCurrent), and this
+// function is its one reader, so the 409 can never describe a rule the route does not apply. The
+// reason is asked wherever the run is 0, the fallback's or not: a claim that has retired no run
+// and holds a task the agent read or a turn confirmed, which carries no run — an operator's own,
+// or the daemon's own delivery of what its relaunch ended (supervise.Delivery.Relaunch), which the
+// turn that reads it confirms — serves no run either, and the refusal says what the claim holds
+// rather than giving no reason.
+//
+// What the narrowness does not buy is a claim with no earlier run to confuse a completion with.
+// Nothing on the completion route confirms a delivery or retires a run, so a claim whose held
+// task stays unconfirmed still answers from that same task after a completion the fallback
+// admitted, and a later entry of the same generation and the same phase takes it again. What
+// keeps such an entry's completion from being the entry before it is the held task's own entry —
+// each entry hands the role a task of its own number, and the entry fence compares the task's
+// against the row's — and, for a phase that ends with a handoff record, the workflow's
+// HANDOFF_NOT_NEW, which refuses a completion naming the record the role wrote for its previous
+// entry. Neither fence is the fallback's doing; they are the ones every completion passes.
+//
+// Every other fence of the route reads what it read before. The adopted run is the issue's own
+// generation, so the stale-generation refusal and its two tails never fire for it, and the phase
+// the engine holds the completion to, the session the handoff record was written under, the
+// record's own checks, the implementer's pull-request check and the idempotency key, whose run is
+// the issue's generation, are untouched.
+//
+// fix is the fix that runs beside the issue's step (completionPosition.fix), nil for none and for
+// every role but the implementer. The task of that fix names phase implementing whatever phase
+// the issue stands in (heldFixTask), so a claim that holds it is read at that phase, and the fix's
+// task is the issue's own current work as the task of its phase is.
+func claimServes(c supervise.Claim, issue record.Issue, fix *record.TaskFix) (serving uint64, entry int64, notCurrent string) {
+	at := issue.Phase
+	if heldFixTask(fix, c.Pending) {
+		at = phase.Implementing
+	}
+	serving, entry = c.ServingAt(issue.Generation, at)
+	if serving == 0 {
+		notCurrent = heldTaskNotCurrent(issue.Key, issue.Generation, issue.Phase, fix, c.Pending)
+	}
+	return serving, entry, notCurrent
+}
+
+// heldFixTask is whether pending, the delivery a claim holds, is the task of fix, the fix that
+// runs beside the issue's step (nil for none): a task of phase implementing at the fix's entry.
+func heldFixTask(fix *record.TaskFix, pending *supervise.Delivery) bool {
+	return fix != nil && pending != nil && pending.Phase == phase.Implementing && pending.Entry == fix.Entry
+}
+
 // heldTaskNotCurrent says why the task a claim is holding is not the issue's current task — it is
 // of another run, of another phase, or there is no task at all — and answers "" when it is that
-// task: one of the issue's own generation and its own phase, or the task of fix, the fix that runs
+// task: one of the issue's own generation and its own phase (supervise.HoldsTaskOf, the test the
+// run a claim serves reads, supervise.Claim.ServingAt), or the task of fix, the fix that runs
 // beside the issue's step (completionPosition.fix, nil for none), which names phase implementing
-// and the fix's entry whatever phase the issue stands in. The one rule has two readers, and
-// this is the one place it is written. The completion route's fallback to the held task's run and
-// entry applies exactly on the empty answer (answerCompletion), and the HANDOFF_NO_RUN
-// refusal is written from the answer itself (noRunCompletion), so a change to which held task may
-// back a completion cannot leave the 409 describing a rule the route no longer applies.
+// and the fix's entry whatever phase the issue stands in (heldFixTask, which claimServes reads
+// too). The HANDOFF_NO_RUN refusal is written from the answer itself (noRunCompletion), so a
+// change to which held task may back a completion cannot leave the 409 describing a rule the
+// route no longer applies.
 //
-// An empty answer also says the claim holds a task at all, which is what lets the route read
-// Pending on the strength of it: the first case asks supervise.HoldsTask, so every case after it
-// reads a task. A claim holds none when it holds nothing and when it holds only the daemon's own
-// delivery of a relaunch's record (supervise.Delivery.Relaunch), which carries the sentence of
-// what the relaunch ended and no work; the reason says which, so that delivery is said as what it
-// is rather than read as a task of no run, which is an operator's own.
+// Every case after the first reads a task: the first asks supervise.HoldsTask. A claim holds
+// none when it holds nothing and when it holds only the daemon's own delivery of a relaunch's
+// record (supervise.Delivery.Relaunch), which carries the sentence of what the relaunch ended and
+// no work; the reason says which, so that delivery is said as what it is rather than read as a
+// task of no run, which is an operator's own.
 func heldTaskNotCurrent(issue string, current uint64, p phase.Phase, fix *record.TaskFix, pending *supervise.Delivery) string {
 	switch {
 	case !supervise.HoldsTask(pending):
@@ -590,7 +607,7 @@ func heldTaskNotCurrent(issue string, current uint64, p phase.Phase, fix *record
 			run = "no run's (an operator's own task carries no generation)"
 		}
 		return fmt.Sprintf("the task this claim holds (%s) is %s, and %s is on generation %d", pending.ID, run, issue, current)
-	case fix != nil && pending.Phase == phase.Implementing && pending.Entry == fix.Entry:
+	case heldFixTask(fix, pending):
 		return ""
 	case pending.Phase != p:
 		of := "names no phase"
@@ -694,7 +711,7 @@ func staleCompletion(issue string, current, serving uint64, pending *supervise.D
 // for the step's work to be done again at the head its check failed at, so no head takes such a
 // completion, as none takes one behind an entry a move back raised.
 func entryFence(grant credential.Grant, position completionPosition, entry int64, commit string, pending *supervise.Delivery) *intake.Refusal {
-	if entry == 0 || position.entry == 0 || entry == position.entry {
+	if !record.EntriesDiffer(entry, position.entry) {
 		return nil
 	}
 	p := position.issue.Phase

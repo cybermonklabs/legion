@@ -1,0 +1,19 @@
+//go:build e2e
+
+// This file is scripts/e2e/approved-version-news.sh's: its negative control writes it into a
+// scratch copy of the base commit alone, whose package daemon defines no versionNewsTesterPass,
+// the seam the head's part-one driver builds a tester's passing completion through. The base's
+// testing move reads the tester's verdict and no check state, so this one names the verdict pass
+// and gives the store no state.
+package daemon
+
+import (
+	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/store"
+)
+
+func versionNewsTesterPass(_ *testing.T, _ *store.Pool, _, _, id string, version int) api.HandoffCompleteRequest {
+	return api.HandoffCompleteRequest{Summary: "every check passes", Verdict: "pass", HandoffID: id, HandoffVersion: version}
+}
