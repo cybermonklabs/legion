@@ -4,37 +4,52 @@ package main
 // own consumer's alone. The listener delivers it never, tries it again never and gives it up
 // never. For a session with no record it waits once and then stores one wake report.
 //
-// This file uses only what the listener package had before that change, and names each new log
-// line, metric label and state by its text, so it compiles against the code before the change and
-// fails there on its assertions.
+// The rows name each log line, metric label and state by its text. No row reads a clock. The wait
+// a listener takes is read from its own record of it, the delay its NAK asks the server for, read
+// off the consumer's ack subject (ackWatch). What a listener did in which order is read from the
+// order of its answers to the server, of the reports the stream stores and of the lines it
+// writes. That something does not happen is read from the state that would make it happen, or from
+// a later action's effect (a marker), never from a quiet span.
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"maps"
 	"math"
 	"net/http"
 	"slices"
-	"sort"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	natsserver "github.com/nats-io/nats-server/v2/server"
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
-	// aloneWindow is the wait both listeners take (ENVOY_UNPLACEABLE_RETRY_WINDOW).
-	aloneWindow = 2 * time.Second
-	// aloneLatest is the latest a wake may be stored after its message: the wait, the
-	// redelivery, and one publish bounded at 2 s.
-	aloneLatest = 6 * time.Second
+	// aloneProcessWindow is the agent wait both listener processes take
+	// (ENVOY_UNPLACEABLE_RETRY_WINDOW): an hour, longer than any run of this test, so the server
+	// delivers no message that waits again on its own while the test runs. A row reads the wait
+	// from the listener's own record of it, the delay its NAK asks for (aloneRig.requireWaited), and
+	// then asks the server for the next delivery itself (ackWatch.redeliverNow). So the row orders
+	// what happens during the wait, which a wait the server timed would leave to the machine's
+	// speed: row e registers its session again before it asks.
+	aloneProcessWindow = time.Hour
+	// aloneWindow is the agent wait of the rows that run the listener's delivery handler in this
+	// process (startAloneDelivery's cfg.unplaceableRetryWindow): a NAK delay the server times, short,
+	// since no row reads how long a redelivery took, only the delay the handler asked for.
+	aloneWindow = 20 * time.Millisecond
 	// aloneMachineA and aloneMachineB are the two listeners' machine ids.
 	aloneMachineA = "alone-a"
 	aloneMachineB = "alone-b"
@@ -54,18 +69,28 @@ var aloneEventLines = []string{"listener received", "listener agent wake reporte
 // message by the message's last delivery.
 const aloneWakeNotStored = "listener agent wake not stored"
 
-// eventLineNames is the sorted set of the msg names of the JSON lines in logs that name the event
-// eventID.
-func eventLineNames(logs, eventID string) []string {
-	names := map[string]bool{}
+// eventLines is the msg name of each JSON line in logs that names the event eventID, in the order
+// the lines were written.
+func eventLines(logs, eventID string) []string {
+	var names []string
 	for line := range strings.SplitSeq(logs, "\n") {
 		var record map[string]any
 		if json.Unmarshal([]byte(line), &record) != nil || record["event_id"] != eventID {
 			continue
 		}
 		if name, ok := record["msg"].(string); ok {
-			names[name] = true
+			names = append(names, name)
 		}
+	}
+	return names
+}
+
+// eventLineNames is the sorted set of the msg names of the JSON lines in logs that name the event
+// eventID.
+func eventLineNames(logs, eventID string) []string {
+	names := map[string]bool{}
+	for _, name := range eventLines(logs, eventID) {
+		names[name] = true
 	}
 	return slices.Sorted(maps.Keys(names))
 }
@@ -81,33 +106,270 @@ func requireEventLines(t *testing.T, what, logs, eventID string, allowed ...stri
 	}
 }
 
-// aloneWake is one agent wake report the stream stored: the session it names and when the stream
-// stored it.
-type aloneWake struct {
-	session string
-	stored  time.Time
+// requireWakeAfterOneWait fails the test unless listener's lines for item's event, among
+// aloneEventLines, are its handler taking the message twice and then the wake it reported: the
+// first delivery waited and reported nothing, and the second, the one after the wait, reported the
+// wake. A listener writes its lines down one pipe in the order it wrote them, so their order in
+// its output is the listener's own record of the order. The caller reads it once the output holds
+// every line the listener wrote for item (aloneRig.awaitOutput).
+func requireWakeAfterOneWait(t *testing.T, name string, listener *listenerProcess, item contracts.Envelope) {
+	t.Helper()
+	want := []string{"listener received", "listener received", "listener agent wake reported"}
+	var got []string
+	for _, line := range eventLines(listener.Output.String(), item.EventID) {
+		if slices.Contains(aloneEventLines, line) {
+			got = append(got, line)
+		}
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("listener %s wrote %q for event %s, want %q: the first delivery waits, and the next one reports the wake", name, got, item.EventID, want)
+	}
 }
 
-// aloneRig is two listener processes, A and B, built from this tree, on a NATS server of their
-// own, with a JetStream reader of every wake report the stream stores and a reader of every
-// exception published on an agent subject's lane.
+// aloneWake is one agent wake report the stream stored: the session it names and its stream
+// sequence.
+type aloneWake struct {
+	session string
+	seq     uint64
+}
+
+// requireWakes fails the test unless wakes, the reports the stream holds for one session, are
+// exactly want reports.
+func requireWakes(t *testing.T, wakes []aloneWake, want int) {
+	t.Helper()
+	if len(wakes) != want {
+		t.Errorf("the stream holds %d wake reports for the session (%+v), want %d", len(wakes), wakes, want)
+	}
+}
+
+// ackRecord is one answer a consumer's subscriber sent the server for one delivery, as the
+// delivery's ack subject carried it: the subject's tokens name the consumer, the message's stream
+// sequence and its delivery count, and the body is the answer (+ACK, -NAK, +TERM, +WPI). A NAK may
+// ask the server to wait before it delivers the message again; delay is that wait as the server
+// reads it (natsserver.ConsumerNakOptions, or a duration), and zero for a NAK that names none the
+// server can read, which it takes as a NAK with no wait.
+type ackRecord struct {
+	subject   string
+	consumer  string
+	seq       uint64
+	delivered uint64
+	answer    string
+	delay     time.Duration
+}
+
+func (a ackRecord) String() string {
+	return fmt.Sprintf("%s (delay %s) to delivery %d of stream sequence %d on %s", a.answer, a.delay, a.delivered, a.seq, a.consumer)
+}
+
+// readAck reads msg, a publish to a consumer's ack subject, as the answer it is.
+func readAck(msg *natsgo.Msg) (ackRecord, bool) {
+	// The ack subject is the reply subject of the delivery it answers, which nats.go's Metadata
+	// reads in either of the server's forms; it reads a reply only of a message bound to a
+	// subscription, which the answer is as this subscription received it.
+	meta, err := (&natsgo.Msg{Reply: msg.Subject, Sub: msg.Sub}).Metadata()
+	if err != nil {
+		return ackRecord{}, false
+	}
+	record := ackRecord{subject: msg.Subject, consumer: meta.Consumer, seq: meta.Sequence.Stream, delivered: meta.NumDelivered, answer: string(natsserver.AckAck)}
+	body := bytes.TrimSpace(msg.Data)
+	if len(body) > 0 {
+		record.answer, _, _ = strings.Cut(string(body), " ")
+	}
+	if arg, nak := bytes.CutPrefix(body, natsserver.AckNak); nak {
+		record.answer = string(natsserver.AckNak)
+		if arg = bytes.TrimSpace(arg); len(arg) > 0 {
+			if arg[0] == '{' {
+				var options natsserver.ConsumerNakOptions
+				if json.Unmarshal(arg, &options) == nil {
+					record.delay = options.Delay
+				}
+			} else if delay, err := time.ParseDuration(string(arg)); err == nil {
+				record.delay = delay
+			}
+		}
+	}
+	return record, true
+}
+
+// ackWatch reads, on a connection of the test's own, every answer the subscribers of a NATS
+// server's JetStream consumers send it: an answer is a plain publish to the ack subject its
+// delivery named, so a core subscription to $JS.ACK.> receives each one as the server does. It
+// reads too the advisory the server publishes as it takes a NAK
+// (natsserver.JSAdvisoryConsumerMsgNakPre), which it publishes while it applies that NAK.
+type ackWatch struct {
+	conn *natsgo.Conn
+
+	mu      sync.Mutex
+	answers []ackRecord
+	taken   []natsserver.JSConsumerDeliveryNakAdvisory
+}
+
+// watchAcks starts an ackWatch on the NATS server at uri.
+func watchAcks(t *testing.T, uri string) *ackWatch {
+	t.Helper()
+	w := &ackWatch{conn: testnats.Connect(t, uri)}
+	t.Cleanup(w.conn.Close)
+	if _, err := w.conn.Subscribe("$JS.ACK.>", func(msg *natsgo.Msg) {
+		if record, ok := readAck(msg); ok {
+			w.mu.Lock()
+			w.answers = append(w.answers, record)
+			w.mu.Unlock()
+		}
+	}); err != nil {
+		t.Fatalf("read the consumers' answers: %v", err)
+	}
+	if _, err := w.conn.Subscribe(natsserver.JSAdvisoryConsumerMsgNakPre+".>", func(msg *natsgo.Msg) {
+		var advisory natsserver.JSConsumerDeliveryNakAdvisory
+		if json.Unmarshal(msg.Data, &advisory) == nil {
+			w.mu.Lock()
+			w.taken = append(w.taken, advisory)
+			w.mu.Unlock()
+		}
+	}); err != nil {
+		t.Fatalf("read the server's NAK advisories: %v", err)
+	}
+	if err := w.conn.Flush(); err != nil {
+		t.Fatalf("flush the answer readers: %v", err)
+	}
+	return w
+}
+
+// of is every answer read so far to a delivery of the message at stream sequence seq on consumer,
+// in the order they were read.
+func (w *ackWatch) of(consumer string, seq uint64) []ackRecord {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	var found []ackRecord
+	for _, record := range w.answers {
+		if record.consumer == consumer && record.seq == seq {
+			found = append(found, record)
+		}
+	}
+	return found
+}
+
+// answer waits for the first answer that settles delivery delivered of the message at stream
+// sequence seq on consumer (any answer but a +WPI), and returns it.
+func (w *ackWatch) answer(t *testing.T, consumer string, seq, delivered uint64) ackRecord {
+	t.Helper()
+	settles := func(record ackRecord) bool {
+		return record.delivered == delivered && record.answer != string(natsserver.AckProgress)
+	}
+	read := testwait.Until(t, fmt.Sprintf("%s's answer to delivery %d of stream sequence %d", consumer, delivered, seq), func() ([]ackRecord, bool) {
+		of := w.of(consumer, seq)
+		return of, slices.ContainsFunc(of, settles)
+	})
+	return read[slices.IndexFunc(read, settles)]
+}
+
+// redeliverNow asks the server for the next delivery of the message first answered, at once: a NAK
+// with no delay on the ack subject first was sent on, which ends the wait first asked for. It is
+// sent once the server has taken first, as its NAK advisory says. The server publishes that
+// advisory while it applies first, holding the lock it takes to apply the next answer to the same
+// consumer, so this NAK is applied after first, never before it, where first's delay would stand.
+func (w *ackWatch) redeliverNow(t *testing.T, first ackRecord) {
+	t.Helper()
+	testwait.Until(t, "the server to take "+first.String(), func() (int, bool) {
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		taken := 0
+		for _, advisory := range w.taken {
+			if advisory.Consumer == first.consumer && advisory.StreamSeq == first.seq && advisory.Deliveries == first.delivered {
+				taken++
+			}
+		}
+		return taken, taken > 0
+	})
+	if err := w.conn.Publish(first.subject, natsserver.AckNak); err != nil {
+		t.Fatalf("ask for the next delivery of stream sequence %d on %s: %v", first.seq, first.consumer, err)
+	}
+	if err := w.conn.Flush(); err != nil {
+		t.Fatalf("flush the NAK of stream sequence %d on %s: %v", first.seq, first.consumer, err)
+	}
+}
+
+// aloneListener is one listener process of the rig, the name failures call it by, and its
+// durable.
+type aloneListener struct {
+	*listenerProcess
+	name    string
+	durable string
+}
+
+// awaitInterest waits until listener's interest cache, which GET /v1/interests/ lists, holds a row
+// for sessionID naming machineID, or holds no row for it when machineID is "". The durable's
+// handler reads that cache to tell a session another listener's row names, whose message it
+// acknowledges at once, from one it decides itself (agentSubjectNeedsDelivery).
+func (l *aloneListener) awaitInterest(t *testing.T, sessionID, machineID string) {
+	t.Helper()
+	what := fmt.Sprintf("listener %s's interest cache to hold a row of %s naming %q", l.name, sessionID, machineID)
+	if machineID == "" {
+		what = fmt.Sprintf("listener %s's interest cache to hold no row of %s", l.name, sessionID)
+	}
+	testwait.Until(t, what, func() (string, bool) {
+		status, body := callListener(t, l.port, http.MethodGet, "/v1/interests/", "")
+		var rows []struct {
+			SessionID string `json:"session_id"`
+			MachineID string `json:"machine_id"`
+		}
+		if status != http.StatusOK || json.Unmarshal([]byte(body), &rows) != nil {
+			return fmt.Sprintf("%d %s", status, body), false
+		}
+		for _, row := range rows {
+			if row.SessionID == sessionID {
+				return "a row naming " + row.MachineID, row.MachineID == machineID
+			}
+		}
+		return "no row", machineID == ""
+	})
+}
+
+// aloneException is one exception the rig read on an agent subject's lane: the lane, and the event
+// its payload names.
+type aloneException struct {
+	lane    string
+	eventID string
+}
+
+// exceptionEventID is the event a delivery exception published as data names (its payload's
+// event_id), and "" for data that is none.
+func exceptionEventID(data []byte) string {
+	var exception contracts.Envelope
+	var payload deliveryExceptionPayload
+	if json.Unmarshal(data, &exception) != nil || json.Unmarshal([]byte(exception.Payload), &payload) != nil {
+		return ""
+	}
+	return payload.EventID
+}
+
+// aloneRig is two listener processes, A and B, built from this tree with an agent wait of
+// aloneProcessWindow, on a NATS server of their own, with a reader of every answer their durables'
+// subscribers send the server, a JetStream reader of every wake report the stream stores, and a
+// reader of every exception published on an agent subject's lane.
 type aloneRig struct {
 	uri       string
-	a, b      *listenerProcess
+	a, b      *aloneListener
 	publisher *bus.Client
+	acks      *ackWatch
 
-	mu         sync.Mutex
+	mu sync.Mutex
+	// wakeSeq is the stream sequence of the last message on bus.LegionWakeTopic the wake reader
+	// read, and wakes the agent wake reports among those messages, in stream order.
+	wakeSeq    uint64
 	wakes      []aloneWake
-	exceptions []string
+	exceptions []aloneException
 }
 
 func startAloneRig(t *testing.T) *aloneRig {
 	t.Helper()
 	_, uri := testnats.Start(t)
 	binary := cmdtest.Build(t, "envoy-listener")
-	rig := &aloneRig{uri: uri}
-	rig.a = startListenerProcess(t, binary, uri, aloneMachineA, "ENVOY_UNPLACEABLE_RETRY_WINDOW=2s")
-	rig.b = startListenerProcess(t, binary, uri, aloneMachineB, "ENVOY_UNPLACEABLE_RETRY_WINDOW=2s")
+	rig := &aloneRig{uri: uri, acks: watchAcks(t, uri)}
+	window := "ENVOY_UNPLACEABLE_RETRY_WINDOW=" + aloneProcessWindow.String()
+	start := func(name, machineID string) *aloneListener {
+		return &aloneListener{listenerProcess: startListenerProcess(t, binary, uri, machineID, window), name: name, durable: bus.ListenerDurable(machineID)}
+	}
+	rig.a, rig.b = start("A", aloneMachineA), start("B", aloneMachineB)
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("listener A's output:\n%s\nlistener B's output:\n%s", rig.a.Output.String(), rig.b.Output.String())
@@ -122,14 +384,15 @@ func startAloneRig(t *testing.T) *aloneRig {
 		if err != nil {
 			return
 		}
+		rig.mu.Lock()
+		defer rig.mu.Unlock()
+		rig.wakeSeq = meta.Sequence.Stream
 		var item contracts.Envelope
 		var report wakeReport
 		if json.Unmarshal(msg.Data, &item) != nil || json.Unmarshal([]byte(item.Payload), &report) != nil || report.Kind != wakeKindAgent {
 			return
 		}
-		rig.mu.Lock()
-		rig.wakes = append(rig.wakes, aloneWake{session: report.Session, stored: meta.Timestamp})
-		rig.mu.Unlock()
+		rig.wakes = append(rig.wakes, aloneWake{session: report.Session, seq: meta.Sequence.Stream})
 	}, natsgo.OrderedConsumer(), natsgo.DeliverAll())
 	if err != nil {
 		t.Fatalf("read the wake reports the stream stores: %v", err)
@@ -137,7 +400,7 @@ func startAloneRig(t *testing.T) *aloneRig {
 	t.Cleanup(func() { _ = wakes.Unsubscribe() })
 	exceptions, err := rig.publisher.Conn.Subscribe(bus.ExceptionTopicPrefix+contracts.AgentTopicPrefix+">", func(msg *natsgo.Msg) {
 		rig.mu.Lock()
-		rig.exceptions = append(rig.exceptions, msg.Subject)
+		rig.exceptions = append(rig.exceptions, aloneException{lane: msg.Subject, eventID: exceptionEventID(msg.Data)})
 		rig.mu.Unlock()
 	})
 	if err != nil {
@@ -150,21 +413,16 @@ func startAloneRig(t *testing.T) *aloneRig {
 	// The exception reader's control: an exception published on a session's agent subject lane
 	// reaches it, so a row that reads none on its own lane reads the listeners' silence.
 	control := listenerTestEnvelope(contracts.LegacyAgentSubject("ses_l1_exception_control"), "l1-exception-control")
-	if err := publishDeliveryException(rig.publisher, control, "delivery_failed", ""); err != nil {
-		t.Fatalf("control: publish an exception on %s's lane: %v", control.Topic, err)
-	}
-	lane := bus.ExceptionTopicPrefix + control.Topic
-	waitFor(t, "control: the exception reader to read the exception published on "+lane, func() bool {
-		rig.mu.Lock()
-		defer rig.mu.Unlock()
-		return slices.Contains(rig.exceptions, lane)
-	})
+	rig.publishExceptionMarker(t, control)
 	return rig
 }
 
+// listeners is A and B.
+func (r *aloneRig) listeners() []*aloneListener { return []*aloneListener{r.a, r.b} }
+
 // store stores a Dispatch envelope on sessionID's agent subject, and returns it with its stream
-// sequence and the time the stream stored it.
-func (r *aloneRig) store(t *testing.T, sessionID string) (contracts.Envelope, uint64, time.Time) {
+// sequence.
+func (r *aloneRig) store(t *testing.T, sessionID string) (contracts.Envelope, uint64) {
 	t.Helper()
 	item := newEnvelope("dispatch", contracts.LegacyAgentSubject(sessionID), "a comment for "+sessionID)
 	data, err := json.Marshal(item)
@@ -175,15 +433,28 @@ func (r *aloneRig) store(t *testing.T, sessionID string) (contracts.Envelope, ui
 	if err != nil {
 		t.Fatalf("store the message for %s: %v", sessionID, err)
 	}
-	stored, err := r.publisher.JS().GetMsg(bus.Stream, ack.Sequence)
-	if err != nil {
-		t.Fatalf("read back the stored message for %s: %v", sessionID, err)
-	}
-	return item, ack.Sequence, stored.Time
+	return item, ack.Sequence
 }
 
-// wakesFor is every agent wake report the stream stored for sessionID so far, oldest first.
-func (r *aloneRig) wakesFor(sessionID string) []aloneWake {
+// storedWakes is every agent wake report the stream holds for sessionID. It reads the stream
+// sequence of the stream's last message on bus.LegionWakeTopic and waits until the rig's wake
+// reader, which reads the stream in order, has read through it. A listener stores a wake report
+// before it answers the delivery that reported it (reportNoRecordWake), so once the test has read
+// a listener's answer, a report that answer's delivery stored is among these.
+func (r *aloneRig) storedWakes(t *testing.T, sessionID string) []aloneWake {
+	t.Helper()
+	var last uint64
+	switch msg, err := r.publisher.JS().GetLastMsg(bus.Stream, bus.LegionWakeTopic); {
+	case err == nil:
+		last = msg.Sequence
+	case !errors.Is(err, natsgo.ErrMsgNotFound):
+		t.Fatalf("read the stream's last message on %s: %v", bus.LegionWakeTopic, err)
+	}
+	testwait.Until(t, fmt.Sprintf("the wake reader to read the stream through sequence %d", last), func() (uint64, bool) {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		return r.wakeSeq, r.wakeSeq >= last
+	})
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	var found []aloneWake
@@ -192,71 +463,95 @@ func (r *aloneRig) wakesFor(sessionID string) []aloneWake {
 			found = append(found, wake)
 		}
 	}
-	sort.Slice(found, func(i, j int) bool { return found[i].stored.Before(found[j].stored) })
 	return found
 }
 
-// awaitWakes waits until the stream holds n wake reports for sessionID, or until the message
-// stored at stored is aloneLatest and 2 s more old, and then a further half second, so a report
-// past the n it waited for is counted too. It returns what the stream holds then.
-func (r *aloneRig) awaitWakes(sessionID string, n int, stored time.Time) []aloneWake {
-	deadline := stored.Add(aloneLatest + 2*time.Second)
-	for len(r.wakesFor(sessionID)) < n && time.Now().Before(deadline) {
-		time.Sleep(50 * time.Millisecond)
+// requireWaited waits for listener's answer to the first delivery of the message at stream
+// sequence seq, and fails the test unless the listener sent the message back for its agent wait:
+// a NAK whose delay is aloneProcessWindow, the listener's own record of the wait it takes. It
+// returns that answer, for ackWatch.redeliverNow.
+func (r *aloneRig) requireWaited(t *testing.T, listener *aloneListener, seq uint64) ackRecord {
+	t.Helper()
+	first := r.acks.answer(t, listener.durable, seq, 1)
+	if first.answer != string(natsserver.AckNak) || first.delay != aloneProcessWindow {
+		t.Fatalf("listener %s sent %s, want a NAK asking the server to wait the agent wait, %s", listener.name, first, aloneProcessWindow)
 	}
-	time.Sleep(500 * time.Millisecond)
-	return r.wakesFor(sessionID)
+	return first
 }
 
-// requireWakes fails the test unless wakes are exactly want reports, each stored between
-// aloneWindow and aloneLatest after the message the stream stored at stored.
-func requireWakes(t *testing.T, wakes []aloneWake, want int, stored time.Time) {
+// requireAcknowledged waits for listener's answer to delivery delivered of the message at stream
+// sequence seq, and fails the test unless the listener acknowledged the message: the server then
+// delivers it to the listener's durable no more.
+func (r *aloneRig) requireAcknowledged(t *testing.T, listener *aloneListener, seq, delivered uint64) {
 	t.Helper()
-	if len(wakes) != want {
-		t.Errorf("the stream holds %d wake reports for the session, want %d", len(wakes), want)
+	if answer := r.acks.answer(t, listener.durable, seq, delivered); answer.answer != string(natsserver.AckAck) {
+		t.Fatalf("listener %s sent %s, want an acknowledgement", listener.name, answer)
 	}
-	for _, wake := range wakes {
-		if after := wake.stored.Sub(stored); after < aloneWindow || after > aloneLatest {
-			t.Errorf("a wake report was stored %s after the message, want between %s and %s", after, aloneWindow, aloneLatest)
+}
+
+// awaitOutput waits until each listener's output holds every line the listener wrote before this
+// call. It sends each listener a registration naming a serving port, which the route logs
+// ("listener subscribe") and then refuses before it stores anything, and waits for that line. A
+// listener writes its whole output down one pipe in order, so once that line is in, every line it
+// wrote before the request is too. A row calls it once it has read each listener's last answer to
+// the row's message, which the listener sends after every line it writes for that message.
+func (r *aloneRig) awaitOutput(t *testing.T) {
+	t.Helper()
+	for _, listener := range r.listeners() {
+		marker := "ses_l1_output_" + id.New()
+		if status, body := callListener(t, listener.port, http.MethodPost, "/v1/interests/subscribe", `{"session_id":"`+marker+`","port":1}`); status != http.StatusBadRequest {
+			t.Fatalf("listener %s answered a registration naming a serving port %d %s, want its 400", listener.name, status, body)
 		}
+		testwait.Until(t, "listener "+listener.name+"'s line for the registration of "+marker, func() (int, bool) {
+			lines := countRecords(listener.listenerProcess, "listener subscribe", func(record map[string]any) bool {
+				return record["session_id"] == marker
+			})
+			return lines, lines > 0
+		})
 	}
 }
 
-// requireNoWakeUntil waits until the message stored at stored is aloneLatest and 1 s old and fails
-// the test when the stream holds a wake report for sessionID by then.
-func (r *aloneRig) requireNoWakeUntil(t *testing.T, sessionID string, stored time.Time) {
+// publishExceptionMarker publishes an exception of marker on marker's agent subject lane through
+// the rig's publisher and waits for the rig's exception reader to read it. The reader is a
+// subscription of the publisher's own connection, so it reads the marker after every exception the
+// server routed to it before the marker's publish.
+func (r *aloneRig) publishExceptionMarker(t *testing.T, marker contracts.Envelope) {
 	t.Helper()
-	time.Sleep(time.Until(stored.Add(aloneLatest + time.Second)))
-	if wakes := r.wakesFor(sessionID); len(wakes) != 0 {
-		t.Errorf("the stream holds %d wake reports for %s, a session with a record, want none", len(wakes), sessionID)
+	if err := publishDeliveryException(r.publisher, marker, "delivery_failed", ""); err != nil {
+		t.Fatalf("publish an exception of %s on %s's lane: %v", marker.EventID, marker.Topic, err)
 	}
+	lane := bus.ExceptionTopicPrefix + marker.Topic
+	testwait.Until(t, "the exception reader to read the exception of "+marker.EventID+" published on "+lane, func() (int, bool) {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		read := len(r.exceptions)
+		return read, slices.Contains(r.exceptions, aloneException{lane: lane, eventID: marker.EventID})
+	})
 }
 
 // requireQuiet fails the test when either listener wrote a line that names item's event and is
 // none of aloneEventLines and also, or when an exception was published on item's agent subject
-// lane.
+// lane. A row calls it once awaitOutput has returned, so the output holds every line. The lane is
+// read through a marker: an exception the test publishes there once it has read each listener's
+// last answer to item. A listener publishes an exception about a delivery before it answers that
+// delivery, on the one connection it answers on, so the server routes that exception to the
+// reader before it takes the answer, and so before the test's marker.
 func (r *aloneRig) requireQuiet(t *testing.T, item contracts.Envelope, also ...string) {
 	t.Helper()
 	allowed := append(slices.Clone(aloneEventLines), also...)
-	for name, listener := range map[string]*listenerProcess{"A": r.a, "B": r.b} {
-		requireEventLines(t, "listener "+name, listener.Output.String(), item.EventID, allowed...)
+	for _, listener := range r.listeners() {
+		requireEventLines(t, "listener "+listener.name, listener.Output.String(), item.EventID, allowed...)
 	}
+	marker := listenerTestEnvelope(item.Topic, "l1-exception-marker-"+id.New())
+	r.publishExceptionMarker(t, marker)
 	lane := bus.ExceptionTopicPrefix + item.Topic
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	for _, subject := range r.exceptions {
-		if subject == lane {
-			t.Errorf("an exception was published on %s, want none", lane)
+	for _, exception := range r.exceptions {
+		if exception.lane == lane && exception.eventID != marker.EventID {
+			t.Errorf("an exception of event %q was published on %s, want none", exception.eventID, lane)
 		}
 	}
-}
-
-// requireAcknowledged fails the test unless both listeners' durables have acknowledged every
-// message through seq, with nothing waiting for an acknowledgement.
-func (r *aloneRig) requireAcknowledged(t *testing.T, seq uint64) {
-	t.Helper()
-	awaitDurableState(t, r.publisher, bus.ListenerDurable(aloneMachineA), 0, seq)
-	awaitDurableState(t, r.publisher, bus.ListenerDurable(aloneMachineB), 0, seq)
 }
 
 // aloneLines counts the JSON lines named name that listener wrote for sessionID, and for the event
@@ -289,7 +584,7 @@ func requireOneWakeLine(t *testing.T, name string, listener *listenerProcess, it
 
 // stopCleanly ends sessionID as its plugin does when it stops, DELETE /v1/sessions/<id> through
 // listener, and waits until neither listener lists the session.
-func (r *aloneRig) stopCleanly(t *testing.T, listener *listenerProcess, sessionID string) {
+func (r *aloneRig) stopCleanly(t *testing.T, listener *aloneListener, sessionID string) {
 	t.Helper()
 	if status, answer := callListener(t, listener.port, http.MethodDelete, "/v1/sessions/"+sessionID, ""); status != http.StatusOK {
 		t.Fatalf("stop %s: status %d: %s", sessionID, status, answer)
@@ -297,21 +592,14 @@ func (r *aloneRig) stopCleanly(t *testing.T, listener *listenerProcess, sessionI
 	r.awaitUnlisted(t, sessionID)
 }
 
-// awaitUnlisted waits up to 10 s until neither listener's GET /v1/sessions lists sessionID.
+// awaitUnlisted waits until neither listener's GET /v1/sessions lists sessionID.
 func (r *aloneRig) awaitUnlisted(t *testing.T, sessionID string) {
 	t.Helper()
-	for _, listener := range []*listenerProcess{r.a, r.b} {
-		deadline := time.Now().Add(10 * time.Second)
-		for {
+	for _, listener := range r.listeners() {
+		testwait.Until(t, fmt.Sprintf("listener %s to list %s no more", listener.name, sessionID), func() (string, bool) {
 			status, body := callListener(t, listener.port, http.MethodGet, "/v1/sessions", "")
-			if status == http.StatusOK && !strings.Contains(body, `"`+sessionID+`"`) {
-				break
-			}
-			if time.Now().After(deadline) {
-				t.Fatalf("the listener on port %d still lists %s after 10s: %d %s", listener.port, sessionID, status, body)
-			}
-			time.Sleep(50 * time.Millisecond)
-		}
+			return fmt.Sprintf("%d %s", status, body), status == http.StatusOK && !strings.Contains(body, `"`+sessionID+`"`)
+		})
 	}
 }
 
@@ -333,11 +621,10 @@ func putRecord(t *testing.T, client *bus.Client, sessionID string, entry session
 }
 
 // aloneDeliveries is what a delivery rig's handler saw: the delivery count of each delivery it
-// took, in order, the time the handler had settled each, and the stream sequence of the last.
+// took, in order, and the stream sequence of the last.
 type aloneDeliveries struct {
 	mu    sync.Mutex
 	count []uint64
-	at    []time.Time
 	seq   uint64
 }
 
@@ -345,36 +632,29 @@ func (d *aloneDeliveries) add(meta *natsgo.MsgMetadata) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.count = append(d.count, meta.NumDelivered)
-	d.at = append(d.at, time.Now())
 	d.seq = meta.Sequence.Stream
 }
 
-func (d *aloneDeliveries) seen() ([]uint64, []time.Time, uint64) {
+func (d *aloneDeliveries) seen() ([]uint64, uint64) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return append([]uint64(nil), d.count...), append([]time.Time(nil), d.at...), d.seq
+	return slices.Clone(d.count), d.seq
 }
 
-// awaitSeen waits up to within for the handler to have seen n deliveries.
-func (d *aloneDeliveries) awaitSeen(t *testing.T, n int, within time.Duration) {
+// awaitSeen waits, through the shared test wait, for the handler to have seen n deliveries.
+func (d *aloneDeliveries) awaitSeen(t *testing.T, n int) {
 	t.Helper()
-	deadline := time.Now().Add(within)
-	for {
-		count, _, _ := d.seen()
-		if len(count) >= n {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the handler saw deliveries %v within %s, want %d of them", count, within, n)
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
+	testwait.Until(t, fmt.Sprintf("the handler to see %d deliveries", n), func() ([]uint64, bool) {
+		count, _ := d.seen()
+		return count, len(count) >= n
+	})
 }
 
 // startAloneDelivery runs one envelope for sessionID through the listener's own durable handler,
-// built from harness's configuration with the agent wait set to aloneWindow, over a durable of its
-// own. before sees each delivery first and reports whether the handler takes it: one it keeps
-// back, it settles itself. after runs once the handler has settled a delivery.
+// built from harness's configuration, its clock among it, with the agent wait set to aloneWindow,
+// over a durable of its own. before sees each delivery first and reports whether the handler takes
+// it: one it keeps back, it settles itself. after runs once the handler has settled a delivery.
+// Both run on the subscription's goroutine, so a delivery before holds holds every later one.
 func startAloneDelivery(t *testing.T, harness listenerDeliveryHarness, sessionID string, before func(*natsgo.Msg, *natsgo.MsgMetadata) bool, after func(*natsgo.MsgMetadata)) (unplaceableDeliveryRun, *aloneDeliveries) {
 	t.Helper()
 	cfg := harness.config
@@ -400,6 +680,43 @@ func startAloneDelivery(t *testing.T, harness listenerDeliveryHarness, sessionID
 	return run, seen
 }
 
+// holdUntil is a before for startAloneDelivery that holds delivery delivered until released is
+// closed, so the handler takes it only once the test has changed what it changes between two
+// deliveries, whatever the NAK delay before it. A row that ended before it closed released lets the
+// delivery go untaken.
+func holdUntil(t *testing.T, delivered uint64, released <-chan struct{}) func(*natsgo.Msg, *natsgo.MsgMetadata) bool {
+	return func(_ *natsgo.Msg, meta *natsgo.MsgMetadata) bool {
+		if meta.NumDelivered != delivered {
+			return true
+		}
+		select {
+		case <-released:
+			return true
+		case <-t.Context().Done():
+			return false
+		}
+	}
+}
+
+// requireNoException fails the test unless the next exception run's probe reads on its lane is a
+// marker the test publishes there over the handler's own client, once the handler has settled its
+// last delivery: an exception the handler published before that is read first, since one
+// connection's messages arrive in the order it sent them.
+func requireNoException(t *testing.T, run unplaceableDeliveryRun) {
+	t.Helper()
+	marker := listenerTestEnvelope(run.item.Topic, "l1-exception-marker-"+id.New())
+	if err := publishDeliveryException(run.harness.client, marker, "delivery_failed", ""); err != nil {
+		t.Fatalf("publish the marker exception on %s's lane: %v", marker.Topic, err)
+	}
+	message, err := run.exceptions.NextMsgWithContext(testwait.Context(t))
+	if err != nil {
+		t.Fatalf("read the marker exception on %s's lane: %v", marker.Topic, err)
+	}
+	if exceptionEventID(message.Data) != marker.EventID {
+		t.Errorf("a delivery exception was published: %s", message.Data)
+	}
+}
+
 // storedWakeCount is how many wake reports the stream on client's server holds.
 func storedWakeCount(t *testing.T, client *bus.Client) int {
 	t.Helper()
@@ -417,20 +734,21 @@ func sessionReadDenied() string {
 	return listenerGrant("$JS.API.DIRECT.GET."+bucket, "$JS.API.DIRECT.GET."+bucket+".>", "$JS.API.STREAM.MSG.GET."+bucket)
 }
 
-// Serial (listenerTestParallelism): it holds a wall-clock bound within a second or two of what it
-// waits for: row e's session must register again inside the 2 s agent wait.
+// TestAnAgentMessageIsTheSessionConsumersAlone is check l1. Each subtest is one row of it, and
+// every row runs in parallel with the others.
 //
-// TestAnAgentMessageIsTheSessionConsumersAlone is check l1. Each subtest is one row of it.
-//
-// Rows a to f and i run on two listener processes A and B, built from this tree, with a wait of
-// 2 s, on a NATS server of their own. Rows g and j change what the server lets the listener's user
-// do between two deliveries of one message, and row h sends back each delivery but the last, so
-// they run the listener's own durable handler in this process, where the test sees each delivery:
-// a process rig cannot say which delivery of a message a grant change came between.
-//
-// Rows a, b and i end with a watch of 30 s or 10 s. That watch runs in parallel with the other
-// rows' watches, once every row has run its first part.
+// Rows a to f and i run on two listener processes A and B, built from this tree, on a NATS server
+// of their own (aloneRig), each row on a session of its own. A message that waits is held there
+// until the row asks for its next delivery, so the row reads the wait from the delay the listener
+// asked for, reads that the first delivery reported no wake, and in row e registers the session
+// again during the wait. Rows g and j change what the server lets the listener's user do between
+// two deliveries of one message, and row h sends back each delivery but the last, so they run the
+// listener's own durable handler in this process, where the test sees each delivery and holds the
+// next one until the grant has changed: a process rig cannot say which delivery of a message a
+// grant change came between. Row j's handler reads the session record on a clocktest.Fake, which
+// the row moves past the read's bound once the read has armed it.
 func TestAnAgentMessageIsTheSessionConsumersAlone(t *testing.T) {
+	t.Parallel()
 	rig := startAloneRig(t)
 
 	// Rows a and b: the session registered through A, so A holds its interest row, and B's
@@ -440,32 +758,40 @@ func TestAnAgentMessageIsTheSessionConsumersAlone(t *testing.T) {
 		postListener(t, rig.a.port, "/v1/interests/subscribe", consumerRegistration(sessionID, "epoch-1"))
 		rig.b.awaitSessionMachine(t, sessionID, aloneMachineA)
 		stop(t)
-		item, seq, stored := rig.store(t, sessionID)
+		rig.b.awaitInterest(t, sessionID, aloneMachineA)
+		item, seq := rig.store(t, sessionID)
 
-		requireWakes(t, rig.awaitWakes(sessionID, 1, stored), 1, stored)
-		requireOneWakeLine(t, "A", rig.a, item, sessionID)
-		if got := aloneLines(rig.b, "listener agent wake reported", sessionID, ""); got != 0 {
+		rig.requireAcknowledged(t, rig.b, seq, 1)
+		first := rig.requireWaited(t, rig.a, seq)
+		requireWakes(t, rig.storedWakes(t, sessionID), 0)
+		rig.acks.redeliverNow(t, first)
+		rig.requireAcknowledged(t, rig.a, seq, 2)
+		requireWakes(t, rig.storedWakes(t, sessionID), 1)
+		rig.awaitOutput(t)
+		requireOneWakeLine(t, "A", rig.a.listenerProcess, item, sessionID)
+		requireWakeAfterOneWait(t, "A", rig.a.listenerProcess, item)
+		if got := aloneLines(rig.b.listenerProcess, "listener agent wake reported", sessionID, ""); got != 0 {
 			t.Errorf("listener B, whose row names A, reported the wake of %s %d times, want never", sessionID, got)
 		}
 		rig.requireQuiet(t, item)
 		if t.Failed() {
 			return
 		}
-		rig.requireAcknowledged(t, seq)
 
 		standIn := startSessionStandIn(t, rig.uri, sessionID, answerDone)
 		postListener(t, rig.a.port, "/v1/interests/subscribe", consumerRegistration(sessionID, "epoch-2"))
-		requireFrames(t, standIn.collect(t, 1, 15*time.Second), item)
-		t.Parallel()
-		standIn.none(t, 30*time.Second)
+		requireFrames(t, standIn.receive(t, 1), item)
+		standIn.noneThroughPublishedMarker(t, rig.publisher, contracts.LegacyAgentSubject(sessionID), "a marker after "+item.EventID)
 	}
 
 	t.Run("a: a session that stopped cleanly wakes once after the wait", func(t *testing.T) {
+		t.Parallel()
 		sessionID := "ses_l1_a_" + id.New()
 		stopped(t, sessionID, func(t *testing.T) { rig.stopCleanly(t, rig.a, sessionID) })
 	})
 
 	t.Run("b: a session whose record lapsed wakes once after the wait", func(t *testing.T) {
+		t.Parallel()
 		sessionID := "ses_l1_b_" + id.New()
 		stopped(t, sessionID, func(t *testing.T) {
 			bucket, err := rig.publisher.JS().KeyValue(bus.SessionBucket)
@@ -481,22 +807,34 @@ func TestAnAgentMessageIsTheSessionConsumersAlone(t *testing.T) {
 
 	// Rows c and d: no listener holds a row, so each listener waits once and reports one wake.
 	unowned := func(t *testing.T, sessionID string) {
-		item, seq, stored := rig.store(t, sessionID)
-		requireWakes(t, rig.awaitWakes(sessionID, 2, stored), 2, stored)
-		requireOneWakeLine(t, "A", rig.a, item, sessionID)
-		requireOneWakeLine(t, "B", rig.b, item, sessionID)
-		rig.requireQuiet(t, item)
-		if t.Failed() {
-			return
+		item, seq := rig.store(t, sessionID)
+		var firsts []ackRecord
+		for _, listener := range rig.listeners() {
+			firsts = append(firsts, rig.requireWaited(t, listener, seq))
 		}
-		rig.requireAcknowledged(t, seq)
+		requireWakes(t, rig.storedWakes(t, sessionID), 0)
+		for _, first := range firsts {
+			rig.acks.redeliverNow(t, first)
+		}
+		for _, listener := range rig.listeners() {
+			rig.requireAcknowledged(t, listener, seq, 2)
+		}
+		requireWakes(t, rig.storedWakes(t, sessionID), 2)
+		rig.awaitOutput(t)
+		for _, listener := range rig.listeners() {
+			requireOneWakeLine(t, listener.name, listener.listenerProcess, item, sessionID)
+			requireWakeAfterOneWait(t, listener.name, listener.listenerProcess, item)
+		}
+		rig.requireQuiet(t, item)
 	}
 
 	t.Run("c: a session with no record and no row wakes once through each listener", func(t *testing.T) {
+		t.Parallel()
 		unowned(t, "ses_l1_c_"+id.New())
 	})
 
 	t.Run("d: a session whose record is past the gone horizon wakes as one with no record", func(t *testing.T) {
+		t.Parallel()
 		sessionID := "ses_l1_d_" + id.New()
 		putRecord(t, rig.publisher, sessionID, session.SessionEntry{
 			MachineID: aloneNoListener, SelfSubscribed: true, Delivery: session.DeliveryConsumer, Epoch: "e",
@@ -512,35 +850,49 @@ func TestAnAgentMessageIsTheSessionConsumersAlone(t *testing.T) {
 		unowned(t, sessionID)
 	})
 
+	// Row e: the session stops and deregisters, so neither listener holds its record or a row,
+	// and each listener sends the message's first delivery back for the wait. The session
+	// registers again during the wait: the row asks for the next deliveries only once both
+	// listeners hold the new record, so each reads it and acknowledges the message, and the
+	// session's consumer relays the message.
 	t.Run("e: a session that registers again during the wait raises no wake", func(t *testing.T) {
+		t.Parallel()
 		sessionID := "ses_l1_e_" + id.New()
 		postListener(t, rig.a.port, "/v1/interests/subscribe", consumerRegistration(sessionID, "epoch-1"))
 		rig.b.awaitSessionMachine(t, sessionID, aloneMachineA)
 		rig.stopCleanly(t, rig.a, sessionID)
 		postListener(t, rig.a.port, "/v1/interests/unsubscribe", `{"session_id":"`+sessionID+`","topics":[]}`)
-		item, seq, stored := rig.store(t, sessionID)
-		// A's first delivery found no record: the session registers again only after it.
-		deadline := time.Now().Add(5 * time.Second)
-		for aloneReceived(rig.a, item.EventID) == 0 {
-			if time.Now().After(deadline) {
-				t.Fatalf("listener A's handler did not take the first delivery of %s within 5s", item.EventID)
-			}
-			time.Sleep(20 * time.Millisecond)
+		for _, listener := range rig.listeners() {
+			listener.awaitInterest(t, sessionID, "")
 		}
+		item, seq := rig.store(t, sessionID)
+		var firsts []ackRecord
+		for _, listener := range rig.listeners() {
+			firsts = append(firsts, rig.requireWaited(t, listener, seq))
+		}
+
 		standIn := startSessionStandIn(t, rig.uri, sessionID, answerDone)
 		postListener(t, rig.a.port, "/v1/interests/subscribe", consumerRegistration(sessionID, "epoch-2"))
-		if late := time.Since(stored); late >= aloneWindow {
-			t.Fatalf("the session registered again %s after the message, not within the %s wait: the rig is too slow for this row", late, aloneWindow)
+		for _, listener := range rig.listeners() {
+			listener.awaitSessionMachine(t, sessionID, aloneMachineA)
 		}
-
-		requireFrames(t, standIn.collect(t, 1, 15*time.Second), item)
-		rig.requireNoWakeUntil(t, sessionID, stored)
+		for _, first := range firsts {
+			rig.acks.redeliverNow(t, first)
+		}
+		for _, listener := range rig.listeners() {
+			rig.requireAcknowledged(t, listener, seq, 2)
+		}
+		requireFrames(t, standIn.receive(t, 1), item)
+		requireWakes(t, rig.storedWakes(t, sessionID), 0)
+		rig.awaitOutput(t)
 		rig.requireQuiet(t, item)
-		rig.requireAcknowledged(t, seq)
-		standIn.none(t, time.Second)
+		standIn.noneThroughPublishedMarker(t, rig.publisher, contracts.LegacyAgentSubject(sessionID), "a marker after "+item.EventID)
 	})
 
+	// Row f: each session has a record, so each listener acknowledges each message at its first
+	// delivery, with no wait, and reports no wake.
 	t.Run("f: a live session, an unresponsive one and one whose consumer starts later raise no wake", func(t *testing.T) {
+		t.Parallel()
 		live := "ses_l1_f_live_" + id.New()
 		unresponsive := "ses_l1_f_unresponsive_" + id.New()
 		later := "ses_l1_f_later_" + id.New()
@@ -560,27 +912,37 @@ func TestAnAgentMessageIsTheSessionConsumersAlone(t *testing.T) {
 		rig.a.awaitSessionMachine(t, later, aloneNoListener)
 		rig.b.awaitSessionMachine(t, later, aloneNoListener)
 
-		liveItem, _, stored := rig.store(t, live)
-		unresponsiveItem, _, _ := rig.store(t, unresponsive)
-		laterItem, seq, _ := rig.store(t, later)
-
-		requireFrames(t, standIn.collect(t, 1, 15*time.Second), liveItem)
-		for _, row := range []struct {
+		rows := []struct {
 			sessionID string
 			item      contracts.Envelope
-		}{{live, liveItem}, {unresponsive, unresponsiveItem}, {later, laterItem}} {
-			rig.requireNoWakeUntil(t, row.sessionID, stored)
+			seq       uint64
+		}{{sessionID: live}, {sessionID: unresponsive}, {sessionID: later}}
+		for i := range rows {
+			rows[i].item, rows[i].seq = rig.store(t, rows[i].sessionID)
+		}
+		for _, row := range rows {
+			for _, listener := range rig.listeners() {
+				rig.requireAcknowledged(t, listener, row.seq, 1)
+			}
+		}
+		requireFrames(t, standIn.receive(t, 1), rows[0].item)
+		rig.awaitOutput(t)
+		for _, row := range rows {
+			requireWakes(t, rig.storedWakes(t, row.sessionID), 0)
 			rig.requireQuiet(t, row.item)
 		}
-		rig.requireAcknowledged(t, seq)
-		standIn.none(t, time.Second)
+		standIn.noneThroughPublishedMarker(t, rig.publisher, contracts.LegacyAgentSubject(live), "a marker after "+rows[0].item.EventID)
 	})
 
+	// Row i: the send route reports the wake at once, off its answer, and logs that it published
+	// it; A's durable waits once and reports one more, which A logs as its delivery's wake.
 	t.Run("i: a send to a stopped session wakes it from the route and once more after the wait", func(t *testing.T) {
+		t.Parallel()
 		sessionID := "ses_l1_i_" + id.New()
 		postListener(t, rig.a.port, "/v1/interests/subscribe", consumerRegistration(sessionID, "epoch-1"))
 		rig.b.awaitSessionMachine(t, sessionID, aloneMachineA)
 		rig.stopCleanly(t, rig.a, sessionID)
+		rig.b.awaitInterest(t, sessionID, aloneMachineA)
 
 		status, body := callListener(t, rig.a.port, http.MethodPost, "/v1/messages/send",
 			`{"target_session":"`+sessionID+`","message":"a message while the session is stopped"}`)
@@ -600,64 +962,55 @@ func TestAnAgentMessageIsTheSessionConsumersAlone(t *testing.T) {
 		if err := json.Unmarshal(storedMsg.Data, &item); err != nil || item.EventID != answer.EventID {
 			t.Fatalf("the stream holds %s on %s, want the sent event %s", storedMsg.Data, subject, answer.EventID)
 		}
-		stored := storedMsg.Time
+		seq := storedMsg.Sequence
+		routeReports := func() int {
+			return countRecords(rig.a.listenerProcess, "legion wake report published", func(record map[string]any) bool {
+				return record["kind"] == wakeKindAgent && record["session"] == sessionID
+			})
+		}
+		// The route writes its line once the stream has stored its report.
+		testwait.Until(t, "the send route's line that it published the wake report of "+sessionID, func() (int, bool) {
+			reports := routeReports()
+			return reports, reports > 0
+		})
 
-		// The route reports the wake at once, off its answer; A reports one more after the wait.
-		wakes := rig.awaitWakes(sessionID, 2, stored)
-		var fromRoute, fromDelivery []aloneWake
-		for _, wake := range wakes {
-			if wake.stored.Sub(stored) < aloneWindow {
-				fromRoute = append(fromRoute, wake)
-			} else {
-				fromDelivery = append(fromDelivery, wake)
-			}
-		}
-		if len(fromRoute) != 1 {
-			t.Errorf("the stream holds %d wake reports stored within %s of the send, want the route's one", len(fromRoute), aloneWindow)
-		}
-		requireWakes(t, fromDelivery, 1, stored)
-		if got := countRecords(rig.a, "legion wake report published", func(record map[string]any) bool {
-			return record["kind"] == wakeKindAgent && record["session"] == sessionID
-		}); got != 1 {
+		rig.requireAcknowledged(t, rig.b, seq, 1)
+		first := rig.requireWaited(t, rig.a, seq)
+		requireWakes(t, rig.storedWakes(t, sessionID), 1)
+		rig.acks.redeliverNow(t, first)
+		rig.requireAcknowledged(t, rig.a, seq, 2)
+		requireWakes(t, rig.storedWakes(t, sessionID), 2)
+		rig.awaitOutput(t)
+		if got := routeReports(); got != 1 {
 			t.Errorf("the send route reported the wake of %s %d times, want once", sessionID, got)
 		}
-		requireOneWakeLine(t, "A", rig.a, item, sessionID)
-		if got := aloneLines(rig.b, "listener agent wake reported", sessionID, ""); got != 0 {
+		requireOneWakeLine(t, "A", rig.a.listenerProcess, item, sessionID)
+		requireWakeAfterOneWait(t, "A", rig.a.listenerProcess, item)
+		if got := aloneLines(rig.b.listenerProcess, "listener agent wake reported", sessionID, ""); got != 0 {
 			t.Errorf("listener B, whose row names A, reported the wake of %s %d times, want never", sessionID, got)
 		}
 		// The send route's own line names the event it sent.
 		rig.requireQuiet(t, item, "listener send")
-		if got := aloneReceived(rig.a, item.EventID); got != 2 {
-			t.Errorf("listener A's durable delivered the message %d times, want 2: the first, which waited, and the one that reported the wake", got)
-		}
 		if t.Failed() {
 			return
 		}
-		rig.requireAcknowledged(t, storedMsg.Sequence)
-		counted := time.Now()
-		durableA := bus.ListenerDurable(aloneMachineA)
-		deliveredByA := func() uint64 {
-			t.Helper()
-			info, err := rig.publisher.JS().ConsumerInfo(bus.Stream, durableA)
-			if err != nil {
-				t.Fatalf("read the durable %s: %v", durableA, err)
-			}
-			return info.Delivered.Consumer
-		}
-		acknowledged := deliveredByA()
 
 		standIn := startSessionStandIn(t, rig.uri, sessionID, answerDone)
 		postListener(t, rig.a.port, "/v1/interests/subscribe", consumerRegistration(sessionID, "epoch-2"))
-		requireFrames(t, standIn.collect(t, 1, 15*time.Second), item)
-		t.Parallel()
-		standIn.none(t, time.Until(counted.Add(10*time.Second)))
-		if later := deliveredByA(); later != acknowledged {
-			t.Errorf("listener A's durable had made %d deliveries when the message was acknowledged and %d ten seconds later, want no more", acknowledged, later)
+		requireFrames(t, standIn.receive(t, 1), item)
+		marker := standIn.noneThroughPublishedMarker(t, rig.publisher, subject, "a marker after "+item.EventID)
+		// A's durable delivers the marker too. Once A has answered it, every line A wrote for the
+		// message is in its output: the handler took the message twice, and no more.
+		rig.requireAcknowledged(t, rig.a, marker.seq, 1)
+		rig.awaitOutput(t)
+		if got := aloneReceived(rig.a.listenerProcess, item.EventID); got != 2 {
+			t.Errorf("listener A's durable delivered the message %d times, want 2: the first, which waited, and the one that reported the wake", got)
 		}
 	})
 
 	// Row g: the first report is refused by the server, so the stream does not store it. The
-	// message comes back after the wait and its second report is stored.
+	// message is sent back for the wait, and the delivery after it, which the row holds until the
+	// grant takes the wake subject again, stores its report.
 	t.Run("g: a wake report the stream did not store is tried again after the wait", func(t *testing.T) {
 		t.Parallel()
 		server, uri := testnats.StartConfig(t, listenerGrant(bus.LegionWakeTopic), []string{"-js"}, false)
@@ -668,35 +1021,39 @@ func TestAnAgentMessageIsTheSessionConsumersAlone(t *testing.T) {
 		}
 		t.Cleanup(client.Close)
 		harness := newListenerDeliveryHarnessOn(t, client)
+		acks := watchAcks(t, uri)
 		sessionID := "ses_l1_g_" + id.New()
-		refused := make(chan struct{})
-		run, seen := startAloneDelivery(t, harness, sessionID, nil, func(meta *natsgo.MsgMetadata) {
+		refused, granted := make(chan struct{}), make(chan struct{})
+		run, seen := startAloneDelivery(t, harness, sessionID, holdUntil(t, 3, granted), func(meta *natsgo.MsgMetadata) {
 			if meta.NumDelivered == 2 {
 				close(refused)
 			}
 		})
 
-		select {
-		case <-refused:
-		case <-time.After(15 * time.Second):
-			count, _, _ := seen.seen()
-			t.Fatalf("the handler saw deliveries %v within 15s, want a second one, whose report the server refuses", count)
-		}
+		testwait.Receive(t, "the handler to settle a second delivery, whose report the server refuses", refused)
 		if got := storedWakeCount(t, client); got != 0 {
 			t.Fatalf("the stream holds %d wake reports while the grant leaves the wake subject out, want none", got)
 		}
 		if err := server.Reload(t, listenerGrant()); err != nil {
 			t.Fatalf("give the listener's user the wake subject: %v", err)
 		}
-		seen.awaitSeen(t, 3, 15*time.Second)
-		time.Sleep(3 * time.Second)
+		close(granted)
+		seen.awaitSeen(t, 3)
+		count, seq := seen.seen()
+		// The durable has acknowledged the message with nothing pending, so the server delivers it
+		// no more.
+		awaitDurableState(t, client, run.consumer, 0, seq)
 
-		count, at, seq := seen.seen()
-		if len(count) != 3 || count[0] != 1 || count[1] != 2 || count[2] != 3 {
+		if !slices.Equal(count, []uint64{1, 2, 3}) {
 			t.Errorf("the handler saw deliveries %v, want 1, 2 and 3", count)
 		}
-		if len(at) == 3 && at[2].Sub(at[1]) < aloneWindow {
-			t.Errorf("the message came back %s after the report the server refused, want at least the %s wait", at[2].Sub(at[1]), aloneWindow)
+		for delivered := uint64(1); delivered <= 2; delivered++ {
+			if answer := acks.answer(t, run.consumer, seq, delivered); answer.answer != string(natsserver.AckNak) || answer.delay != aloneWindow {
+				t.Errorf("the handler sent %s, want a NAK asking the server to wait the agent wait, %s", answer, aloneWindow)
+			}
+		}
+		if answer := acks.answer(t, run.consumer, seq, 3); answer.answer != string(natsserver.AckAck) {
+			t.Errorf("the handler sent %s, want an acknowledgement of the delivery whose report was stored", answer)
 		}
 		if got := storedWakeCount(t, client); got != 1 {
 			t.Errorf("the stream holds %d wake reports, want the second report's one", got)
@@ -708,10 +1065,7 @@ func TestAnAgentMessageIsTheSessionConsumersAlone(t *testing.T) {
 		if got := deliveryRecords(t, logs, aloneWakeNotStored); len(got) != 0 {
 			t.Errorf("%d lines say a report was not stored, want none below the stream's last delivery", len(got))
 		}
-		if message, err := run.exceptions.NextMsg(500 * time.Millisecond); err == nil {
-			t.Errorf("a delivery exception was published: %s", message.Data)
-		}
-		awaitDurableState(t, client, run.consumer, 0, seq)
+		requireNoException(t, run)
 	})
 
 	// Row h: the server refuses every report, so the stream stores none by the message's last
@@ -739,9 +1093,9 @@ func TestAnAgentMessageIsTheSessionConsumersAlone(t *testing.T) {
 			}
 			return true
 		}, nil)
-		seen.awaitSeen(t, 1, 45*time.Second)
+		seen.awaitSeen(t, 1)
 
-		count, _, seq := seen.seen()
+		count, seq := seen.seen()
 		if len(count) != 1 || count[0] != consumerMaxDeliver {
 			t.Errorf("the handler saw deliveries %v, want only the stream's last, %d", count, consumerMaxDeliver)
 		}
@@ -756,12 +1110,16 @@ func TestAnAgentMessageIsTheSessionConsumersAlone(t *testing.T) {
 	})
 
 	// Row j: the read of a live session's record fails, so the listener cannot tell a live
-	// session from a gone one. It sends the message back, says so once, and decides again.
+	// session from a gone one. It sends the message back, says so once, and decides again. The
+	// handler reads the record on a clocktest.Fake: each failing read waits on it for its bound
+	// (deliverySessionReadTimeout), and the row moves the fake past that bound once the read has
+	// armed it.
 	t.Run("j: an unanswered read of the record sends the message back and decides again", func(t *testing.T) {
 		t.Parallel()
 		// unreadRig is a delivery harness on a server of its own whose session bucket holds a live
-		// record of sessionID that the harness's cache has not seen, with the bucket's reads denied.
-		unreadRig := func(t *testing.T, sessionID string) (*testnats.Server, *bus.Client, listenerDeliveryHarness) {
+		// record of sessionID that the harness's cache has not seen, with the bucket's reads denied,
+		// and whose handlers read the record on fake.
+		unreadRig := func(t *testing.T, sessionID string, fake *clocktest.Fake) (*testnats.Server, *bus.Client, listenerDeliveryHarness) {
 			t.Helper()
 			server, uri := testnats.StartConfig(t, listenerGrant(), []string{"-js"}, false)
 			uri = asListenerUser(t, uri)
@@ -772,6 +1130,7 @@ func TestAnAgentMessageIsTheSessionConsumersAlone(t *testing.T) {
 			t.Cleanup(client.Close)
 			harness := newListenerDeliveryHarnessOn(t, client)
 			harness.sessions.StopWatch()
+			harness.config.clock = fake
 			registrar, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1))
 			if err != nil {
 				t.Fatalf("open the registering listener's session registry: %v", err)
@@ -786,6 +1145,15 @@ func TestAnAgentMessageIsTheSessionConsumersAlone(t *testing.T) {
 			}
 			return server, client, harness
 		}
+		// unanswered moves fake past the bound of reads that do not answer, one at a time, each once
+		// it is armed.
+		unanswered := func(t *testing.T, fake *clocktest.Fake, reads int) {
+			t.Helper()
+			for read := 1; read <= reads; read++ {
+				fake.AwaitArmedAt(t, fmt.Sprintf("the bound of unanswered record read %d of %d", read, reads), fake.Now().Add(deliverySessionReadTimeout))
+				fake.Advance(deliverySessionReadTimeout)
+			}
+		}
 		unreadLines := func(t *testing.T, harness listenerDeliveryHarness, run unplaceableDeliveryRun, sessionID string) {
 			t.Helper()
 			lines := deliveryRecords(t, harness.logs.String(), "listener agent record unread")
@@ -795,31 +1163,32 @@ func TestAnAgentMessageIsTheSessionConsumersAlone(t *testing.T) {
 		}
 
 		t.Run("the read answers with the live record", func(t *testing.T) {
+			t.Parallel()
 			sessionID := "ses_l1_j_answers_" + id.New()
-			server, client, harness := unreadRig(t, sessionID)
-			third := make(chan struct{})
-			run, seen := startAloneDelivery(t, harness, sessionID, nil, func(meta *natsgo.MsgMetadata) {
+			fake := clocktest.New(time.Unix(0, 0))
+			server, client, harness := unreadRig(t, sessionID, fake)
+			third, granted := make(chan struct{}), make(chan struct{})
+			run, seen := startAloneDelivery(t, harness, sessionID, holdUntil(t, 4, granted), func(meta *natsgo.MsgMetadata) {
 				if meta.NumDelivered == 3 {
 					close(third)
 				}
 			})
-			select {
-			case <-third:
-			case <-time.After(30 * time.Second):
-				count, _, _ := seen.seen()
-				t.Fatalf("the handler saw deliveries %v within 30s, want a third one while the read fails", count)
-			}
+			unanswered(t, fake, 3)
+			testwait.Receive(t, "the handler to settle a third delivery while the read fails", third)
 			if got := storedWakeCount(t, client); got != 0 {
 				t.Errorf("the stream holds %d wake reports while the read fails, want none", got)
 			}
 			if err := server.Reload(t, listenerGrant()); err != nil {
 				t.Fatalf("give the session bucket's reads back: %v", err)
 			}
-			seen.awaitSeen(t, 4, 15*time.Second)
-			time.Sleep(3 * time.Second)
+			close(granted)
+			seen.awaitSeen(t, 4)
+			count, seq := seen.seen()
+			// The durable has acknowledged the message with nothing pending, so the server delivers
+			// it no more.
+			awaitDurableState(t, client, run.consumer, 0, seq)
 
-			count, _, seq := seen.seen()
-			if len(count) != 4 {
+			if !slices.Equal(count, []uint64{1, 2, 3, 4}) {
 				t.Errorf("the handler saw deliveries %v, want 1 to 4: three while the read failed and the one it answered", count)
 			}
 			unreadLines(t, harness, run, sessionID)
@@ -830,15 +1199,14 @@ func TestAnAgentMessageIsTheSessionConsumersAlone(t *testing.T) {
 			if got := counterValue(t, body, deliveredSeries("skipped")); got != 1 {
 				t.Errorf("%s = %d, want 1: the read that answered found the live record", deliveredSeries("skipped"), got)
 			}
-			if message, err := run.exceptions.NextMsg(500 * time.Millisecond); err == nil {
-				t.Errorf("a delivery exception was published: %s", message.Data)
-			}
-			awaitDurableState(t, client, run.consumer, 0, seq)
+			requireNoException(t, run)
 		})
 
 		t.Run("the read still fails at the stream's last delivery", func(t *testing.T) {
+			t.Parallel()
 			sessionID := "ses_l1_j_fails_" + id.New()
-			_, client, harness := unreadRig(t, sessionID)
+			fake := clocktest.New(time.Unix(0, 0))
+			_, client, harness := unreadRig(t, sessionID, fake)
 			// Every delivery before the last two is sent back at once, so the handler's first
 			// sight of the message is the one before the stream's last.
 			run, seen := startAloneDelivery(t, harness, sessionID, func(msg *natsgo.Msg, meta *natsgo.MsgMetadata) bool {
@@ -850,9 +1218,10 @@ func TestAnAgentMessageIsTheSessionConsumersAlone(t *testing.T) {
 				}
 				return true
 			}, nil)
-			seen.awaitSeen(t, 2, 45*time.Second)
+			unanswered(t, fake, 2)
+			seen.awaitSeen(t, 2)
 
-			count, _, seq := seen.seen()
+			count, seq := seen.seen()
 			if len(count) != 2 || count[0] != consumerMaxDeliver-1 || count[1] != consumerMaxDeliver {
 				t.Errorf("the handler saw deliveries %v, want %d and %d", count, consumerMaxDeliver-1, consumerMaxDeliver)
 			}
@@ -871,8 +1240,10 @@ func TestAnAgentMessageIsTheSessionConsumersAlone(t *testing.T) {
 		// reports the stream did not store. So the first unanswered read is at the last delivery.
 		// It still logs its one WARN with the read's error, and then the wake is reported.
 		t.Run("the first unanswered read is at the stream's last delivery", func(t *testing.T) {
+			t.Parallel()
 			sessionID := "ses_l1_j_last_" + id.New()
-			_, client, harness := unreadRig(t, sessionID)
+			fake := clocktest.New(time.Unix(0, 0))
+			_, client, harness := unreadRig(t, sessionID, fake)
 			run, seen := startAloneDelivery(t, harness, sessionID, func(msg *natsgo.Msg, meta *natsgo.MsgMetadata) bool {
 				if meta.NumDelivered < consumerMaxDeliver {
 					if err := msg.Nak(); err != nil {
@@ -882,9 +1253,10 @@ func TestAnAgentMessageIsTheSessionConsumersAlone(t *testing.T) {
 				}
 				return true
 			}, nil)
-			seen.awaitSeen(t, 1, 45*time.Second)
+			unanswered(t, fake, 1)
+			seen.awaitSeen(t, 1)
 
-			count, _, seq := seen.seen()
+			count, seq := seen.seen()
 			if len(count) != 1 || count[0] != consumerMaxDeliver {
 				t.Errorf("the handler saw deliveries %v, want only the stream's last, %d", count, consumerMaxDeliver)
 			}

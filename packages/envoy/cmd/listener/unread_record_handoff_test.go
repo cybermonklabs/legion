@@ -72,8 +72,8 @@ func deliverLastTwo(t *testing.T, harness listenerDeliveryHarness, sessionID str
 		}
 		return true
 	}, nil)
-	seen.awaitSeen(t, 2, 45*time.Second)
-	count, _, seq := seen.seen()
+	seen.awaitSeen(t, 2)
+	count, seq := seen.seen()
 	if len(count) != 2 || count[0] != consumerMaxDeliver-1 || count[1] != consumerMaxDeliver {
 		t.Errorf("the handler saw deliveries %v, want %d and %d", count, consumerMaxDeliver-1, consumerMaxDeliver)
 	}

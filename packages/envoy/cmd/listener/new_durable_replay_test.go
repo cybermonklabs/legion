@@ -29,6 +29,9 @@ const (
 	// replayRole is the role the rig's holder claims, and replayHolder that holder.
 	replayRole   = "l24-role"
 	replayHolder = "ses_l24_holder"
+	// aloneLatest is the latest a wake may be stored after its message: the wait, the
+	// redelivery, and one publish bounded at 2 s.
+	aloneLatest = 6 * time.Second
 	// replayWatch is how long after a listener is healthy a row watches for a wake or a forward
 	// that must not come: the wait, the redelivery and the report's bound (aloneLatest), and a
 	// margin.
@@ -36,11 +39,13 @@ const (
 )
 
 // replayRig is a NATS server of the test's own, a listener binary built from this tree, a bus
-// client of the test's own, and a reader of every agent wake report the stream stores.
+// client of the test's own, a reader of every answer the listener's durable sends the server
+// (ackWatch), and a reader of every agent wake report the stream stores.
 type replayRig struct {
 	uri       string
 	binary    string
 	publisher *bus.Client
+	acks      *ackWatch
 
 	mu    sync.Mutex
 	wakes []aloneWake
@@ -56,7 +61,7 @@ func startReplayRig(t *testing.T) *replayRig {
 		t.Fatalf("connect the publisher and create the stream: %v", err)
 	}
 	t.Cleanup(publisher.Close)
-	rig := &replayRig{uri: uri, binary: cmdtest.Build(t, "envoy-listener"), publisher: publisher}
+	rig := &replayRig{uri: uri, binary: cmdtest.Build(t, "envoy-listener"), publisher: publisher, acks: watchAcks(t, uri)}
 	wakes, err := publisher.JS().Subscribe(bus.LegionWakeTopic, func(msg *natsgo.Msg) {
 		meta, err := msg.Metadata()
 		if err != nil {
@@ -68,7 +73,7 @@ func startReplayRig(t *testing.T) *replayRig {
 			return
 		}
 		rig.mu.Lock()
-		rig.wakes = append(rig.wakes, aloneWake{session: report.Session, stored: meta.Timestamp})
+		rig.wakes = append(rig.wakes, aloneWake{session: report.Session, seq: meta.Sequence.Stream})
 		rig.mu.Unlock()
 	}, natsgo.OrderedConsumer(), natsgo.DeliverAll())
 	if err != nil {
@@ -329,7 +334,11 @@ func TestANewListenerDurableDoesNotReplayTheStream(t *testing.T) {
 	t.Run("b: a message stored after the start is woken or forwarded as today", func(t *testing.T) {
 		item, seq, stored := rig.storeAgent(t, fresh)
 		freshItem = item
-		requireWakes(t, rig.awaitWakes(fresh, 1, stored.Add(aloneLatest+2*time.Second)), 1, stored)
+		requireWakes(t, rig.awaitWakes(fresh, 1, stored.Add(aloneLatest+2*time.Second)), 1)
+		requireWakeAfterOneWait(t, "the new listener", listener, item)
+		if first := rig.acks.answer(t, bus.ListenerDurable(replayMachine), seq, 1); first.answer != "-NAK" || first.delay != 2*time.Second {
+			t.Errorf("the new listener sent %s, want a NAK asking the server to wait its 2s agent wait", first)
+		}
 		requireOneWakeLine(t, "the new listener", listener, item, fresh)
 		if got := aloneReceived(listener, item.EventID); got < 1 {
 			t.Errorf("control: the new listener's handler took the message stored after its start %d times, want at least once", got)
