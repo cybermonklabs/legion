@@ -9,10 +9,10 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -20,9 +20,7 @@ import (
 // (bus.HandoverSubject).
 func (rig *copiesRig) handoverRecords(t *testing.T, role, previous, successor string) int {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	records, err := rig.harness.client.TakeoverRecords(ctx, role)
+	records, err := rig.harness.client.TakeoverRecords(testwait.Context(t), role)
 	if err != nil {
 		t.Fatalf("read role %s's takeover records: %v", role, err)
 	}
@@ -39,7 +37,9 @@ func (rig *copiesRig) handoverRecords(t *testing.T, role, previous, successor st
 // however often it claims, and a claim whose record did not store is answered 503 so its client
 // claims again, which writes the record.
 func TestAClaimNamingTheSessionItReplacesWritesOneHandoverRecord(t *testing.T) {
+	t.Parallel()
 	t.Run("a claim made again naming the same session", func(t *testing.T) {
+		t.Parallel()
 		rig := newCopiesRig(t)
 		setTakeoverFaults(t, rig.harness.config, takeoverFaultSet{relayCopy: copiesRelayCopyHeld(handoverRole)})
 		old, direct, _ := rig.handoverUnread(t, handoverOld, handoverOldProcess, "agent", 2, handoverRole)
@@ -71,6 +71,7 @@ func TestAClaimNamingTheSessionItReplacesWritesOneHandoverRecord(t *testing.T) {
 	})
 
 	t.Run("the record of the handover did not store", func(t *testing.T) {
+		t.Parallel()
 		rig := newCopiesRig(t)
 		var refusing atomic.Bool
 		refusing.Store(true)
@@ -93,9 +94,7 @@ func TestAClaimNamingTheSessionItReplacesWritesOneHandoverRecord(t *testing.T) {
 			if err := json.Unmarshal(refused.Body.Bytes(), &answer); err != nil || refused.Code != http.StatusServiceUnavailable || refused.Header().Get("Retry-After") != "1" || answer.Code != listenerwire.CodeHandoverUnrecorded {
 				t.Errorf("the claim whose handover record did not store answered %d (Retry-After %q) %s; want 503 with Retry-After: 1 and the code %s", refused.Code, refused.Header().Get("Retry-After"), refused.Body.String(), listenerwire.CodeHandoverUnrecorded)
 			}
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cancel()
-			if claim, err := rig.harness.registry.RoleClaim(ctx, handoverRole); err != nil || claim.HolderSessionID != handoverNew {
+			if claim, err := rig.harness.registry.RoleClaim(testwait.Context(t), handoverRole); err != nil || claim.HolderSessionID != handoverNew {
 				t.Errorf("role %s's claim names %q (%v); want %s", handoverRole, claim.HolderSessionID, err, handoverNew)
 			}
 		})
@@ -118,6 +117,7 @@ func TestAClaimNamingTheSessionItReplacesWritesOneHandoverRecord(t *testing.T) {
 // session id a consumer can be named for, which no session registered, so it lands and is answered
 // the rule's refusal as its warning.
 func TestAClaimNamingAnIDNoConsumerCanBeNamedForIsRefused400(t *testing.T) {
+	t.Parallel()
 	rig := newCopiesRig(t)
 	rig.startTaker(t, handoverNew)
 	for _, row := range []struct {
@@ -130,13 +130,13 @@ func TestAClaimNamingAnIDNoConsumerCanBeNamedForIsRefused400(t *testing.T) {
 		{"case: an id with a dot, a key the bucket takes but no consumer name", "ses.dotted", http.StatusBadRequest},
 		{"control: an id a consumer can be named for, which no session registered", "ses_never_registered", http.StatusOK},
 	} {
+		// Not parallel: the rows share the rig's one role, whose claim the control writes and every
+		// case reads as unwritten after its own refused claim.
 		t.Run(row.name, func(t *testing.T) {
 			recorder := rig.postClaimReplacing(handoverNew, handoverRole, row.replaced, "")
 			var answer listenerwire.APIError
 			_ = json.Unmarshal(recorder.Body.Bytes(), &answer)
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cancel()
-			claim, err := rig.harness.registry.RoleClaim(ctx, handoverRole)
+			claim, err := rig.harness.registry.RoleClaim(testwait.Context(t), handoverRole)
 			if row.status == http.StatusBadRequest {
 				if recorder.Code != http.StatusBadRequest || !slices.Equal(answer.Expected, []string{"previous_session_id"}) {
 					t.Errorf("a claim naming %q answered %d %s; want 400 naming previous_session_id", row.replaced, recorder.Code, recorder.Body.String())
@@ -161,6 +161,7 @@ func TestAClaimNamingAnIDNoConsumerCanBeNamedForIsRefused400(t *testing.T) {
 // form; a record of a role taken with no session named copies no such message, and no pass copies
 // a message to another session or a topic the previous session followed.
 func TestAHandoverPassTellsAMessageToTheReplacedSessionByEitherFormOfItsTopic(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name, topic string
 		want        takenKind
@@ -172,6 +173,7 @@ func TestAHandoverPassTellsAMessageToTheReplacedSessionByEitherFormOfItsTopic(t 
 		{"a topic the session followed", "notifications.github.owner.repo.push", takenNone},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			data := []byte(`{"event_id":"evt-handover","topic":"` + c.topic + `","message":"m"}`)
 			if _, kind := takenFrame(data, "some-role", "ses_gone", true); kind != c.want {
 				t.Errorf("a handover pass takes a message on %s as %v; want %v", c.topic, kind, c.want)
@@ -192,6 +194,7 @@ func TestAHandoverPassTellsAMessageToTheReplacedSessionByEitherFormOfItsTopic(t 
 // frame each hop reads it from, which is new at every hop. The control is a message with an event
 // id, which every copy keeps as it is.
 func TestAHandedOverMessageKeepsOneIdentityAcrossHops(t *testing.T) {
+	t.Parallel()
 	type published struct {
 		item  contracts.Envelope
 		msgID string
@@ -227,6 +230,7 @@ func TestAHandedOverMessageKeepsOneIdentityAcrossHops(t *testing.T) {
 		{"control: a message with an event id", `{"event_id":"evt-hop","topic":"notifications.agent.ses_hop_a","message":"m"}`},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			toB := hop(t, []byte(c.original), "ses_hop_a", "ses_hop_b", 5)
 			if toB.item.EventID == "" {
 				t.Fatalf("the first copy names no event id: %+v", toB.item)

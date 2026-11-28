@@ -1,31 +1,31 @@
 package main
 
 import (
-	"context"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // TestHeartbeatKVWritesPerHeartbeat counts the KV writes one heartbeat costs. N sessions, each
 // holding one role claimed by the process its registrations name, send M identical POST
 // /v1/interests/subscribe calls (same topics, dir, client instance and listener machine every
-// time) through the listener's real /v1 routes on a real nats-server, and the test reads how far
-// the interest, session and role buckets' streams moved over the M-1 heartbeats after each
-// session's first registration. It logs all three rates and asserts two of them: the session row
-// is written once per heartbeat, which a heartbeat always does, and the interest row not at all,
-// since every heartbeat here lands well inside store.InterestRefreshAge of the registration that
-// wrote the row. A regression of the skip on the route path (subscribeHandler through
-// store.Registry.UpsertWithin) fails this test, where it was only logged.
+// time), the N of each round at once, through the listener's real /v1 routes on a real
+// nats-server, and the test reads how far the interest, session and role buckets' streams moved
+// over the M-1 heartbeats after each session's first registration. It logs all three rates and
+// asserts two of them: the session row is written once per heartbeat, which a heartbeat always
+// does, and the interest row not at all, since every heartbeat here lands well inside
+// store.InterestRefreshAge of the registration that wrote the row. A regression of the skip on the
+// route path (subscribeHandler through store.Registry.UpsertWithin) fails this test, where it was
+// only logged.
 //
 // The role bucket's rate is measured and logged, not asserted: it is the price of a claim saying
 // when its holder last answered for it (store.Registry.RenewRoleClaims, which subscribeHandler
@@ -45,8 +45,7 @@ func TestHeartbeatKVWritesPerHeartbeat(t *testing.T) {
 	sessionOf := func(index int) string { return fmt.Sprintf("ses_heartbeat_%02d", index) }
 	roleOf := func(index int) string { return fmt.Sprintf("heartbeat-role-%02d", index) }
 	registry, sessions := setupSessionsTest(t, nil, nil)
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
+	ctx := testwait.Context(t)
 	if err := registry.WaitForCacheReady(ctx); err != nil {
 		t.Fatalf("interest cache not ready: %v", err)
 	}
@@ -74,14 +73,32 @@ func TestHeartbeatKVWritesPerHeartbeat(t *testing.T) {
 		}
 		return info.State.LastSeq
 	}
-	heartbeat := func(index int) {
+	// round sends one registration of each session at once, each through the real routes on a
+	// goroutine of its own, and waits for every answer, failing the test on any but 200. A
+	// registration writes only keys of its own session - its session row, its interest row, the
+	// claim of the one role it holds - so what a round writes, and each count below, is the same
+	// whatever order its registrations land in.
+	type answer struct {
+		sessionID string
+		recorder  *httptest.ResponseRecorder
+	}
+	round := func() {
 		t.Helper()
-		sessionID := sessionOf(index)
-		body := fmt.Sprintf(`{"session_id":%q,"dir":"/work/%s","topics":["notifications.team.heartbeat"],"self_subscribed":true,"delivery":{"consumer":true,"epoch":"e"},"title":"heartbeat %02d","client_instance_id":%q}`, sessionID, sessionID, index, instance)
-		recorder := httptest.NewRecorder()
-		routes.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/v1/interests/subscribe", strings.NewReader(body)))
-		if recorder.Code != http.StatusOK {
-			t.Fatalf("subscribe %s: status %d, body %s", sessionID, recorder.Code, recorder.Body.String())
+		answers := make(chan answer, sessionCount)
+		for index := range sessionCount {
+			sessionID := sessionOf(index)
+			body := fmt.Sprintf(`{"session_id":%q,"dir":"/work/%s","topics":["notifications.team.heartbeat"],"self_subscribed":true,"delivery":{"consumer":true,"epoch":"e"},"title":"heartbeat %02d","client_instance_id":%q}`, sessionID, sessionID, index, instance)
+			go func() {
+				recorder := httptest.NewRecorder()
+				routes.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/v1/interests/subscribe", strings.NewReader(body)))
+				answers <- answer{sessionID: sessionID, recorder: recorder}
+			}()
+		}
+		for range sessionCount {
+			got := testwait.Receive(t, fmt.Sprintf("the answers of a round's %d registrations", sessionCount), answers)
+			if got.recorder.Code != http.StatusOK {
+				t.Fatalf("subscribe %s: status %d, body %s", got.sessionID, got.recorder.Code, got.recorder.Body.String())
+			}
 		}
 	}
 
@@ -94,14 +111,10 @@ func TestHeartbeatKVWritesPerHeartbeat(t *testing.T) {
 			t.Fatalf("claim %s for %s: %v", roleOf(index), sessionOf(index), err)
 		}
 	}
-	for index := range sessionCount {
-		heartbeat(index)
-	}
+	round()
 	interestsBefore, sessionsBefore, rolesBefore := lastSeq(bus.InterestBucket), lastSeq(bus.SessionBucket), lastSeq(bus.RoleClaimBucket)
 	for range heartbeats - 1 {
-		for index := range sessionCount {
-			heartbeat(index)
-		}
+		round()
 	}
 	interestWrites := lastSeq(bus.InterestBucket) - interestsBefore
 	sessionWrites := lastSeq(bus.SessionBucket) - sessionsBefore

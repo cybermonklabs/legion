@@ -2,16 +2,18 @@ package main
 
 import (
 	"encoding/json"
-	"errors"
 	"net/http"
 	"testing"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -41,22 +43,28 @@ func storeSessionHeartbeat(t *testing.T, client *bus.Client, sessionID string, h
 }
 
 // staleHolderRig is the rig the tests of role delivery's liveness test share: a delivery harness
-// whose role is claimed by holder, whose session entry last heartbeated since ago, with the
-// holder's own subscription and the role topic's exception lane already subscribed.
+// whose role is claimed by holder, whose session entry last heartbeated since before the session
+// registry's clock, with the holder's own subscription and the role topic's exception lane already
+// subscribed.
 //
 // A forward the lane reports delivered is one the stream acknowledged storing on the holder's
 // agent subject (startRoleForward), which is a forward's whole answer; the rig's own core
-// subscription of that subject is what puts the copy on forwards, which settled waits for.
+// subscription of that subject is what puts the copy on forwards, which settled reads.
 type staleHolderRig struct {
 	harness    listenerDeliveryHarness
+	holder     string
 	forwards   chan *natsgo.Msg
 	exceptions *natsgo.Subscription
 }
 
 func newStaleHolderRig(t *testing.T, role, holder string, since time.Duration) staleHolderRig {
 	t.Helper()
-	harness := newListenerDeliveryHarness(t)
-	storeSessionHeartbeat(t, harness.client, holder, time.Now().Add(-since))
+	// The session registry judges a holder's record by its own clock (SessionRegistry.EntryState),
+	// so the heartbeat is stamped since before that clock's moment. The clock stands still, so the
+	// record is since old whenever the delivery reads it.
+	sessionClock := clocktest.New(time.Now())
+	harness := newListenerDeliveryHarnessOn(t, setupPublishTestClient(t), session.WithSessionClock(sessionClock.Now))
+	storeSessionHeartbeat(t, harness.client, holder, sessionClock.Now().Add(-since))
 	if _, err := harness.registry.SetRole(holder, "test-machine", role, false); err != nil {
 		t.Fatalf("claim the role: %v", err)
 	}
@@ -79,18 +87,31 @@ func newStaleHolderRig(t *testing.T, role, holder string, since time.Duration) s
 	if err := harness.client.Conn.Flush(); err != nil {
 		t.Fatalf("flush the test's subscriptions: %v", err)
 	}
-	return staleHolderRig{harness: harness, forwards: forwards, exceptions: exceptions}
+	return staleHolderRig{harness: harness, holder: holder, forwards: forwards, exceptions: exceptions}
 }
 
 // settled reads what the delivery just made of the message: the reason the role topic's exception
 // lane carried (empty for none), the forward the holder received (nil for none) and the session
 // the role's claim names now (empty once it is released).
+//
+// The delivery's work is the handler's own, the forward it hands the role forwarder, and the
+// handover of the role's kept lane a keep starts (keepForNextHolder); the handler counts the last
+// two before it returns. So once no handover of the role runs on the listener and the forwarder
+// has reported every forward it was handed (roleForwarder.wait), the delivery has published every
+// forward and exception it makes, on the harness's client, which the rig's two subscriptions are
+// on. Each lane is then read up to a marker published on that connection, which keeps the order of
+// its publishes: a forward or an exception published before the marker reaches the rig before it,
+// which proves the absence of each with no quiet window.
 func (r staleHolderRig) settled(t *testing.T, role string) (exceptionReason string, forwarded *natsgo.Msg, claimant string) {
 	t.Helper()
-	if err := r.harness.client.Conn.Flush(); err != nil {
-		t.Fatalf("flush the delivery's publications: %v", err)
+	cfg := r.harness.config
+	testwait.Eventually(t, "no handover of role "+role+"'s kept lane under way on the listener", func() bool {
+		return cfg.roleKeepDrains.idle(role)
+	})
+	if !cfg.roleForwards.wait(testwait.Context(t)) {
+		t.Fatalf("%d role forwards were still unreported when the shared wait gave up", cfg.roleForwards.outstanding())
 	}
-	if message, err := r.exceptions.NextMsg(time.Second); err == nil {
+	if message := r.exceptionBeforeMarker(t); message != nil {
 		var exception contracts.Envelope
 		if err := json.Unmarshal(message.Data, &exception); err != nil {
 			t.Fatalf("decode the delivery exception envelope: %v", err)
@@ -100,18 +121,53 @@ func (r staleHolderRig) settled(t *testing.T, role string) (exceptionReason stri
 			t.Fatalf("decode the delivery exception payload: %v", err)
 		}
 		exceptionReason = payload.Reason
-	} else if !errors.Is(err, natsgo.ErrTimeout) {
-		t.Fatalf("read the exception lane: %v", err)
 	}
-	select {
-	case forwarded = <-r.forwards:
-	case <-time.After(time.Second):
-	}
+	forwarded = r.forwardBeforeMarker(t)
 	claimant, err := r.harness.registry.RoleHolder(role)
 	if err != nil {
 		t.Fatalf("read the role's claim after the delivery: %v", err)
 	}
 	return exceptionReason, forwarded, claimant
+}
+
+// exceptionBeforeMarker is what the role topic's exception lane carried before a marker it
+// publishes now on the exception probe's own connection, the one the delivery publishes its
+// exceptions on (nothingHeardBefore's proof): the first message ahead of the marker, or nil when
+// the marker came first.
+func (r staleHolderRig) exceptionBeforeMarker(t *testing.T) *natsgo.Msg {
+	t.Helper()
+	token := "marker " + id.New()
+	marker := &natsgo.Msg{Sub: r.exceptions, Reply: markerSubject(r.exceptions.Subject)}
+	if err := marker.Respond([]byte(token)); err != nil {
+		t.Fatalf("publish the marker to %s: %v", marker.Reply, err)
+	}
+	heard, err := r.exceptions.NextMsgWithContext(testwait.Context(t))
+	if err != nil {
+		t.Fatalf("the marker published to %s once the delivery's work ended did not reach the exception lane's probe: %v", marker.Reply, err)
+	}
+	if heard.Subject == marker.Reply && string(heard.Data) == token {
+		return nil
+	}
+	return heard
+}
+
+// forwardBeforeMarker is what the holder's subject carried to the rig before a marker envelope it
+// publishes now on that subject on the harness's client, the connection the delivery forwards on
+// (noFurtherFrame's proof): the first message ahead of the marker, or nil when the marker came
+// first.
+func (r staleHolderRig) forwardBeforeMarker(t *testing.T) *natsgo.Msg {
+	t.Helper()
+	subject := contracts.LegacyAgentSubject(r.holder)
+	marker := listenerTestEnvelope(subject, "forward-marker-"+id.New())
+	if err := r.harness.client.Conn.Publish(subject, marshalListenerEnvelope(t, marker)); err != nil {
+		t.Fatalf("publish the marker to %s: %v", subject, err)
+	}
+	message := testwait.Receive(t, "the marker published to "+subject+" once the delivery's work ended", r.forwards)
+	var heard contracts.Envelope
+	if err := json.Unmarshal(message.Data, &heard); err == nil && heard.EventID == marker.EventID {
+		return nil
+	}
+	return message
 }
 
 // TestCoreRoleDeliverySkipsAHolderThatStoppedHeartbeating covers role delivery's test of a role's
@@ -143,6 +199,7 @@ func TestCoreRoleDeliverySkipsAHolderThatStoppedHeartbeating(t *testing.T) {
 		{"a holder whose last registration is past the live window", session.LiveWindow + time.Minute, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			rig := newStaleHolderRig(t, role, holder, tc.since)
 
 			item := listenerTestEnvelope(roleTopic, "role-holder-heartbeat")

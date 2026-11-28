@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -16,7 +15,9 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -183,7 +184,7 @@ func (rig *gateRig) replacedUnread(t *testing.T, token string) (string, string, 
 	read := rig.sendDirect(t, gateReplaced, "dispatch", copiesReadMark+"a message to "+gateReplaced+" it read")
 	unread := rig.sendDirect(t, gateReplaced, "dispatch", "an unread message to "+gateReplaced)
 	role := rig.publish(t, gateHeldRole, "", "an unread role message of "+gateHeldRole, gateReplaced)
-	seqs := copiesSeqs(t, standIn.collect(t, 3, copiesWatchBound), read, unread, role)
+	seqs := copiesSeqs(t, receiveFrames(t, standIn, 3), read, unread, role)
 	awaitAckState(t, rig.consumers, gateReplaced, 2, seqs[read])
 	rig.crash(t, gateReplaced, standIn)
 	rig.sessionClock.advance(session.LiveWindow + 30*time.Second)
@@ -251,6 +252,7 @@ func gateClaimDrainHeld(role string) bool { return role == gateRole }
 // whose sessions all register and claim on no credential, so each record names no principal and
 // every claim's credential acts for none.
 func TestTheHandoverGateHandsOverOnlyBetweenSessionsOfOnePrincipal(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name string
 		// replaced and claimant are the credentials each session registers on, and the
@@ -334,6 +336,7 @@ func TestTheHandoverGateHandsOverOnlyBetweenSessionsOfOnePrincipal(t *testing.T)
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
 			rig := newGateRig(t)
 			read, unread, role, seqs := rig.replacedUnread(t, row.replaced(rig, gateReplaced))
 			before := rig.harness.logs.String()
@@ -448,8 +451,12 @@ func wantIf(want bool, eventIDs ...string) []string {
 // claimant whose own registration is not recorded with its principal yet. The control is the same
 // claim where both sessions registered on no credential, as the claim's own does, which stands.
 func TestTheHandoverGateRefusesWhatNoRegistrationAttests(t *testing.T) {
+	t.Parallel()
 	client := setupPublishTestClient(t)
-	known := openKnownSessionsOn(t, client.Conn, time.Now)
+	// The store's clock, which stamps each record it writes and judges every record by; a record
+	// the row writes itself is stamped on it too.
+	storeClock := clocktest.Held()
+	known := openKnownSessionsOn(t, client.Conn, storeClock.Now)
 	request := httptest.NewRequest(http.MethodPost, "/v1/roles/set", nil)
 	if principal := requestPrincipal(request); principal != "" {
 		t.Fatalf("a request presenting no credential acts for %q; want no principal", principal)
@@ -464,7 +471,7 @@ func TestTheHandoverGateRefusesWhatNoRegistrationAttests(t *testing.T) {
 		if err != nil {
 			t.Fatalf("open the known-session bucket: %v", err)
 		}
-		value, err := json.Marshal(map[string]any{"session_id": sessionID, "topics": []string{}, "last_seen": time.Now().UnixMilli()})
+		value, err := json.Marshal(map[string]any{"session_id": sessionID, "topics": []string{}, "last_seen": storeClock.Now().UnixMilli()})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -535,6 +542,7 @@ func TestTheHandoverGateRefusesWhatNoRegistrationAttests(t *testing.T) {
 // control is an open store where both sessions registered as one principal, which stands, and
 // one where the successor registered as another, which does not, with no error.
 func TestAHandoverPassReadsAStoreThatCannotAnswerAsAnError(t *testing.T) {
+	t.Parallel()
 	client := setupPublishTestClient(t)
 	known := openKnownSessionsOn(t, client.Conn, time.Now)
 	const previous, successor, stranger = "ses_gate_stands_previous", "ses_gate_stands_successor", "ses_gate_stands_stranger"
@@ -549,6 +557,7 @@ func TestAHandoverPassReadsAStoreThatCannotAnswerAsAnError(t *testing.T) {
 		{name: "case: the listener keeps no known-session store", known: nil},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
 			principal, stands, err := handoverStands(t.Context(), row.known, previous, successor)
 			if !errors.Is(err, session.ErrKnownSessionsUnavailable) || stands || principal != "" {
 				t.Errorf("handoverStands = %q, %t, %v; want no principal, not standing, and %v", principal, stands, err, session.ErrKnownSessionsUnavailable)
@@ -578,6 +587,7 @@ func TestAHandoverPassReadsAStoreThatCannotAnswerAsAnError(t *testing.T) {
 // one; in the control the claimant receives the unread message and is named. The case fails where
 // a record, once written, hands over whatever the sessions register as later.
 func TestAHandoverEndsWhenTheReplacedSessionRegistersAsAnotherPrincipal(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name       string
 		registered string
@@ -587,12 +597,13 @@ func TestAHandoverEndsWhenTheReplacedSessionRegistersAsAnotherPrincipal(t *testi
 		{name: "control: it registers again as the same person", registered: gatePerson, handedOver: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
 			rig := newGateRig(t)
 			standIn := startCopiesStandIn(t, rig.url, gateReplaced, copiesHolderAnswer)
 			rig.registerOn(t, rig.personToken(gateReplaced, gatePerson), gateReplaced)
 			read := rig.sendDirect(t, gateReplaced, "dispatch", copiesReadMark+"a message to "+gateReplaced+" it read")
 			unread := rig.sendDirect(t, gateReplaced, "dispatch", "an unread message to "+gateReplaced)
-			seqs := copiesSeqs(t, standIn.collect(t, 2, copiesWatchBound), read, unread)
+			seqs := copiesSeqs(t, receiveFrames(t, standIn, 2), read, unread)
 			awaitAckState(t, rig.consumers, gateReplaced, 1, seqs[read])
 
 			taker := startCopiesStandIn(t, rig.url, gateClaimant, answerDone)
@@ -642,6 +653,7 @@ func TestAHandoverEndsWhenTheReplacedSessionRegistersAsAnotherPrincipal(t *testi
 // the pass's start, or before a step that can still let a registration land ahead of the copy.
 // The claim's own handover is held (gateClaimDrainHeld), so the sweep's pass is the record's first.
 func TestAHandoverPassEndsWhenASessionRegistersAsAnotherPrincipalWhileItRuns(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name       string
 		registered string
@@ -651,6 +663,7 @@ func TestAHandoverPassEndsWhenASessionRegistersAsAnotherPrincipalWhileItRuns(t *
 		{name: "control: the claimant registers again as the same person just before the pass's first copy", registered: gatePerson, both: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
 			rig := newGateRig(t)
 			standIn := startCopiesStandIn(t, rig.url, gateReplaced, copiesHolderAnswer)
 			rig.registerOn(t, rig.personToken(gateReplaced, gatePerson), gateReplaced)
@@ -659,7 +672,7 @@ func TestAHandoverPassEndsWhenASessionRegistersAsAnotherPrincipalWhileItRuns(t *
 			setTakeoverFaults(t, rig.harness.config, takeoverFaultSet{skipClaimHandover: gateClaimDrainHeld})
 			read := rig.sendDirect(t, gateReplaced, "dispatch", copiesReadMark+"a message to "+gateReplaced+" it read")
 			first := rig.sendDirect(t, gateReplaced, "dispatch", "the first unread message to "+gateReplaced)
-			seqs := copiesSeqs(t, standIn.collect(t, 2, copiesWatchBound), read, first)
+			seqs := copiesSeqs(t, receiveFrames(t, standIn, 2), read, first)
 			awaitAckState(t, rig.consumers, gateReplaced, 1, seqs[read])
 
 			taker := startCopiesStandIn(t, rig.url, gateClaimant, answerDone)
@@ -669,7 +682,7 @@ func TestAHandoverPassEndsWhenASessionRegistersAsAnotherPrincipalWhileItRuns(t *
 				t.Fatalf("the claim of one person's session naming that person's other session warned %q", warning)
 			}
 			second := rig.sendDirect(t, gateReplaced, "dispatch", "the second unread message to "+gateReplaced)
-			for eventID, seq := range copiesSeqs(t, standIn.collect(t, 1, copiesWatchBound), second) {
+			for eventID, seq := range copiesSeqs(t, receiveFrames(t, standIn, 1), second) {
 				seqs[eventID] = seq
 			}
 			registered := false
@@ -715,6 +728,7 @@ func TestAHandoverPassEndsWhenASessionRegistersAsAnotherPrincipalWhileItRuns(t *
 // state only at its start, or before a step a registration can still land behind. The claim's own
 // handover is held (gateClaimDrainHeld), so the sweep's pass is the record's first.
 func TestAHandoverPassEndsWhenTheReplacedSessionRegistersAgainWhileItRuns(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name    string
 		returns bool
@@ -723,6 +737,7 @@ func TestAHandoverPassEndsWhenTheReplacedSessionRegistersAgainWhileItRuns(t *tes
 		{name: "control: nothing registers while the pass runs"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
 			rig := newGateRig(t)
 			replacedToken := rig.personToken(gateReplaced, gatePerson)
 			standIn := startCopiesStandIn(t, rig.url, gateReplaced, copiesHolderAnswer)
@@ -733,7 +748,7 @@ func TestAHandoverPassEndsWhenTheReplacedSessionRegistersAgainWhileItRuns(t *tes
 			read := rig.sendDirect(t, gateReplaced, "dispatch", copiesReadMark+"a message to "+gateReplaced+" it read")
 			first := rig.sendDirect(t, gateReplaced, "dispatch", "the first unread message to "+gateReplaced)
 			second := rig.sendDirect(t, gateReplaced, "dispatch", "the second unread message to "+gateReplaced)
-			seqs := copiesSeqs(t, standIn.collect(t, 3, copiesWatchBound), read, first, second)
+			seqs := copiesSeqs(t, receiveFrames(t, standIn, 3), read, first, second)
 			awaitAckState(t, rig.consumers, gateReplaced, 2, seqs[read])
 
 			taker := startCopiesStandIn(t, rig.url, gateClaimant, answerDone)
@@ -793,6 +808,7 @@ func TestAHandoverPassEndsWhenTheReplacedSessionRegistersAgainWhileItRuns(t *tes
 // admitted with its new title. A listener whose bucket is not open is
 // TestARegistrationThroughAListenerWhoseKnownSessionBucketIsNotOpenIsAdmittedWithAWarning's.
 func TestARegistrationThatLeavesAnotherPrincipalRecordedIsAnswered503(t *testing.T) {
+	t.Parallel()
 	const sessionID = "ses_gate_registration_unrecorded"
 	for _, row := range []struct {
 		name      string
@@ -823,6 +839,7 @@ func TestARegistrationThatLeavesAnotherPrincipalRecordedIsAnswered503(t *testing
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
 			rig := newGateRig(t)
 			rig.registerOn(t, rig.serviceToken(sessionID, gateService), sessionID)
 			if row.refused {
@@ -874,6 +891,7 @@ func TestARegistrationThatLeavesAnotherPrincipalRecordedIsAnswered503(t *testing
 // again as the same service through such a bucket: its refused write leaves its own principal
 // recorded, and it is answered 200.
 func TestAFirstRegistrationWhoseRecordTheBucketRefusesIsAnsweredTheStoresRefusal(t *testing.T) {
+	t.Parallel()
 	const sessionID = "ses_gate_first_registration_refused"
 	rig := newGateRig(t)
 	js := rig.harness.client.JS()
@@ -934,6 +952,8 @@ func (rig *gateRig) registerTitled(t *testing.T, token, sessionID, title string)
 // recorded its principal, and writes no handover record; the case fails where the warning names
 // another cause than the record has, or the claim hands anything over.
 func TestARegistrationThroughAListenerWhoseKnownSessionBucketIsNotOpenIsAdmittedWithAWarning(t *testing.T) {
+	// Not parallel: it resets and backdates knownBucketNotOpenWarnings, the one limiter of
+	// warnKnownBucketNotOpen's line for the whole listener, and counts the lines it lets through.
 	const line = "listener registered a session with no principal recorded"
 	rig := newGateRig(t)
 	token := rig.personToken(gateClaimant, gatePerson)
@@ -993,6 +1013,8 @@ func TestARegistrationThroughAListenerWhoseKnownSessionBucketIsNotOpenIsAdmitted
 		if lines := logged(); len(lines) != 1 || !strings.Contains(lines[0], `"level":"WARN"`) || !strings.Contains(lines[0], `"held_back":0`) {
 			t.Fatalf("the listener logged %q for two registrations within a minute; want one WARN line holding back none", lines)
 		}
+		// warnKnownBucketNotOpen judges its minute on the wall clock (time.Now), so the last
+		// line is backdated on it.
 		knownBucketNotOpenWarnings.mu.Lock()
 		knownBucketNotOpenWarnings.last = time.Now().Add(-2 * time.Minute)
 		knownBucketNotOpenWarnings.mu.Unlock()
@@ -1087,6 +1109,7 @@ func TestARegistrationThroughAListenerWhoseKnownSessionBucketIsNotOpenIsAdmitted
 // record. The control is the same with no pass past the life, which hands the message over either
 // way.
 func TestAHandoverWaitsForAReplacedSessionThatStaysLivePastTheRecordsLife(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name        string
 		pastTheLife bool
@@ -1095,13 +1118,14 @@ func TestAHandoverWaitsForAReplacedSessionThatStaysLivePastTheRecordsLife(t *tes
 		{name: "control: the replaced session stops inside the record's life"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
 			rig := newGateRig(t)
 			setTakeoverFaults(t, rig.harness.config, takeoverFaultSet{skipClaimHandover: gateClaimDrainHeld})
 			standIn := startCopiesStandIn(t, rig.url, gateReplaced, copiesHolderAnswer)
 			rig.registerOn(t, rig.personToken(gateReplaced, gatePerson), gateReplaced)
 			read := rig.sendDirect(t, gateReplaced, "dispatch", copiesReadMark+"a message to "+gateReplaced+" it read")
 			unread := rig.sendDirect(t, gateReplaced, "dispatch", "an unread message to "+gateReplaced)
-			seqs := copiesSeqs(t, standIn.collect(t, 2, copiesWatchBound), read, unread)
+			seqs := copiesSeqs(t, receiveFrames(t, standIn, 2), read, unread)
 			awaitAckState(t, rig.consumers, gateReplaced, 1, seqs[read])
 
 			taker := startCopiesStandIn(t, rig.url, gateClaimant, answerDone)
@@ -1110,7 +1134,9 @@ func TestAHandoverWaitsForAReplacedSessionThatStaysLivePastTheRecordsLife(t *tes
 			if warning, warned := gateWarning(rig.claimOn(t, token)); warned {
 				t.Fatalf("the claim of one person's session naming that person's other session warned %q", warning)
 			}
-			claimed := time.Now()
+			// The claim's moment on the listener's clock, which stamped the record's ClaimedAt and
+			// judges the record's life from it.
+			claimed := rig.listenerClock.Now()
 			t.Cleanup(rig.listenerClock.unpin)
 			if row.pastTheLife {
 				rig.listenerClock.pin(claimed.Add(handoverRecordLife + time.Minute))
@@ -1145,6 +1171,7 @@ func TestAHandoverWaitsForAReplacedSessionThatStaysLivePastTheRecordsLife(t *tes
 // the record, and the message stays on the replaced session's own subject, unread - the end the
 // life states, and the proof that the case's watch sees a record that finished.
 func TestADirectMessageSentAfterTheClaimsHourIsHandedOver(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name   string
 		after  time.Duration
@@ -1154,12 +1181,13 @@ func TestADirectMessageSentAfterTheClaimsHourIsHandedOver(t *testing.T) {
 		{name: "control: the message is sent after a pass past the record's life", after: handoverRecordLife + 10*time.Minute},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
 			rig := newGateRig(t)
 			setTakeoverFaults(t, rig.harness.config, takeoverFaultSet{skipClaimHandover: gateClaimDrainHeld})
 			standIn := startCopiesStandIn(t, rig.url, gateReplaced, copiesHolderAnswer)
 			rig.registerOn(t, rig.personToken(gateReplaced, gatePerson), gateReplaced)
 			read := rig.sendDirect(t, gateReplaced, "dispatch", copiesReadMark+"a message to "+gateReplaced+" it read")
-			seqs := copiesSeqs(t, standIn.collect(t, 1, copiesWatchBound), read)
+			seqs := copiesSeqs(t, receiveFrames(t, standIn, 1), read)
 			awaitAckState(t, rig.consumers, gateReplaced, 0, seqs[read])
 			rig.crash(t, gateReplaced, standIn)
 			rig.sessionClock.advance(session.LiveWindow + 30*time.Second)
@@ -1170,13 +1198,13 @@ func TestADirectMessageSentAfterTheClaimsHourIsHandedOver(t *testing.T) {
 			if warning, warned := gateWarning(rig.claimOn(t, token)); warned {
 				t.Fatalf("the claim of one person's session naming that person's other session warned %q", warning)
 			}
-			claimed := time.Now()
+			// The claim's moment on the listener's clock, which stamped the record's ClaimedAt and
+			// judges the record's hour and life from it.
+			claimed := rig.listenerClock.Now()
 			t.Cleanup(rig.listenerClock.unpin)
 			rig.listenerClock.pin(claimed.Add(row.after))
 			rig.sweepPass()
-			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-			defer cancel()
-			records, err := rig.harness.client.TakeoverRecords(ctx, gateRole)
+			records, err := rig.harness.client.TakeoverRecords(testwait.Context(t), gateRole)
 			if err != nil {
 				t.Fatalf("read role %s's takeover records: %v", gateRole, err)
 			}
@@ -1213,6 +1241,7 @@ func TestADirectMessageSentAfterTheClaimsHourIsHandedOver(t *testing.T) {
 // message was stored, and the claimant receives it; it fails where the pass starts an hour before
 // the claim. The control is the same claim made at once, which both starts reach.
 func TestAHandoverWhoseFloorIsUnknownStartsAtTheFirstMessageTheStreamHolds(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name  string
 		later time.Duration
@@ -1221,12 +1250,13 @@ func TestAHandoverWhoseFloorIsUnknownStartsAtTheFirstMessageTheStreamHolds(t *te
 		{name: "control: the claim comes at once"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
 			rig := newGateRig(t)
 			setTakeoverFaults(t, rig.harness.config, takeoverFaultSet{skipClaimHandover: gateClaimDrainHeld})
 			standIn := startCopiesStandIn(t, rig.url, gateReplaced, copiesHolderAnswer)
 			rig.registerOn(t, rig.personToken(gateReplaced, gatePerson), gateReplaced)
 			unread := rig.sendDirect(t, gateReplaced, "dispatch", "an unread message to "+gateReplaced)
-			copiesSeqs(t, standIn.collect(t, 1, copiesWatchBound), unread)
+			copiesSeqs(t, receiveFrames(t, standIn, 1), unread)
 			rig.crash(t, gateReplaced, standIn)
 			rig.sessionClock.advance(session.LiveWindow + 30*time.Second)
 			// The server's removal of an inactive consumer: a delete of the consumer itself, which
@@ -1245,7 +1275,7 @@ func TestAHandoverWhoseFloorIsUnknownStartsAtTheFirstMessageTheStreamHolds(t *te
 			rig.registerOn(t, token, gateClaimant)
 			t.Cleanup(rig.listenerClock.unpin)
 			if row.later > 0 {
-				rig.listenerClock.pin(time.Now().Add(row.later))
+				rig.listenerClock.pin(rig.listenerClock.Now().Add(row.later))
 			}
 			if warning, warned := gateWarning(rig.claimOn(t, token)); warned {
 				t.Fatalf("the claim of one person's session naming that person's other session warned %q", warning)
