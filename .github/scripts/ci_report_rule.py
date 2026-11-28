@@ -160,20 +160,23 @@ def shell_tokens(line: str) -> list[Token] | None:
     characters standing together outside quotes, with the digits of a descriptor that stand right
     before a < or > joined to it, and the "$(" that opens a command substitution as an operator of
     its own. A word expands when bash fills in any of it: a $ that DOLLAR_EXPANDS follows or a
-    backtick, outside single quotes, the ${{ }} of a GitHub expression among them, since GitHub puts
-    its value in the text first. A $ followed by anything else is a literal one. A word splits when
-    bash or GitHub can make it more words than one, or words this reader cannot see: an expansion
-    outside double quotes, which bash splits and matches to file names; a GitHub expression
-    anywhere, whose value can close a quote; and inside double quotes, every expansion but those of
-    ONE_WORD_EXPANSION. A # that starts a word ends the line.
-    None for a line whose quote does not close, which no reading of it can split."""
+    backtick, outside single quotes. A $ followed by anything else is a literal one. A word splits
+    when bash or GitHub can make it more words than one, or words this reader cannot see: an
+    expansion outside double quotes, which bash splits and matches to file names; and inside double
+    quotes, every expansion but those of ONE_WORD_EXPANSION. A word that holds a GitHub expression's
+    ${{ expands and splits, whatever its quotes and behind a backslash too: GitHub puts the value in
+    the text before bash reads it, so `\\${{ inputs.f }}` gives bash `\\-v` for a value of -v, which it
+    reads as -v, and a value can close a quote. Each quote and each backslash keeps the $ and the
+    {{ in the word's text, so the text holds ${{ wherever the line does. A # that starts a word ends
+    the line. None for a line whose quote does not close, which no reading of it can split."""
     tokens, word, expands, splits, in_word = [], [], False, False, False
     i = 0
 
     def end_word():
         nonlocal word, expands, splits, in_word
         if in_word:
-            tokens.append(Token("".join(word), False, expands, splits))
+            text = "".join(word)
+            tokens.append(Token(text, False, expands or "${{" in text, splits or "${{" in text))
         word, expands, splits, in_word = [], False, False, False
 
     while i < len(line):
@@ -198,10 +201,6 @@ def shell_tokens(line: str) -> list[Token] | None:
             if close < 0:
                 return None
             word.append(line[i + 1:close])
-            # GitHub puts an expression's value in the text before bash reads it, so inside single
-            # quotes too, and the value can close the quote.
-            if "${{" in line[i + 1:close]:
-                expands = splits = True
             in_word, i = True, close + 1
             continue
         elif c == '"':
