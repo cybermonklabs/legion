@@ -308,9 +308,12 @@ test("the description sets the host's texts before and after handoff_complete's 
   expect(placed.slice(tool + publish.length)).toMatch(/^\W*$/);
 });
 
-test("the description names the check opening and the phases with an unnamed-look refusal", () => {
+// Each backticked phase appears only in its own unnamed-look refusal sentence.
+// The description names check_opened_at and CHECK_LOOK_NOT_SERVED elsewhere,
+// so checking those names here would not detect a missing refusal sentence.
+test("the description names `done` and `verifying` in the unnamed-look refusals", () => {
   const description = legionToolDescription({ envoyPublish: "envoy_publish" });
-  expect(namesMissing(description, ["check_opened_at", "CHECK_LOOK_NOT_SERVED", "done", "verifying"])).toEqual([]);
+  expect(namesMissing(description, ["`done`", "`verifying`"])).toEqual([]);
 });
 
 // The daemon refuses a completion behind its phase entry HANDOFF_STALE_ENTRY and ends that refusal
