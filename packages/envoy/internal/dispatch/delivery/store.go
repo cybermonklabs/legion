@@ -348,6 +348,8 @@ func UpsertPullRequest(ctx context.Context, pool *store.Pool, pr DeliveryPullReq
 			attribution_commit_keys = coalesce(excluded.attribution_commit_keys, delivery_pull_requests.attribution_commit_keys),
 			attribution_body_trailer_keys = coalesce(excluded.attribution_body_trailer_keys, delivery_pull_requests.attribution_body_trailer_keys),
 			attribution_commit_trailer_keys = coalesce(excluded.attribution_commit_trailer_keys, delivery_pull_requests.attribution_commit_trailer_keys),
+			attribution_inputs_stale = case when excluded.attribution_title_keys is null
+				then delivery_pull_requests.attribution_inputs_stale else false end,
 			unfetchable_at = null,
 			unfetchable_reason = null,
 			updated_at = now()
@@ -369,40 +371,61 @@ func nonNil(list []string) []string {
 
 // StoreAttributionInputs writes the attribution inputs the backfill read for a complete row, the
 // session trailers its commits name and the issue resolved from them, leaving every other fact
-// the row holds alone. Conditioned on the inputs still being unread as the backfill reads that
-// (attributionInputsUnread), so a concurrent completion that stored them first is never
-// overwritten by this older read.
+// the row holds alone, and ends the row's stale mark (ForgetAttributionInputs). Conditioned on the
+// inputs still being unread as the backfill reads that (attributionInputsUnread), so a concurrent
+// completion that stored them first is never overwritten by this older read.
 func StoreAttributionInputs(ctx context.Context, pool *store.Pool, repo string, number int, inputs AttributionInputs, sessions []string, issueKey *string) error {
 	_, err := pool.Exec(ctx, `
 		update delivery_pull_requests
 		set attribution_title_keys = $3, attribution_cited_issues = $4, attribution_branch_keys = $5,
 			attribution_commit_keys = $6, sessions = $7, issue_key = $8, attribution_checked_at = now(),
 			attribution_body_trailer_keys = $9, attribution_commit_trailer_keys = $10,
-			updated_at = now()
+			attribution_inputs_stale = false, updated_at = now()
 		where repo = $1 and number = $2 and `+attributionInputsUnread+`
 	`, repo, number, nonNil(inputs.TitleKeys), nonNil(inputs.CitedIssues), nonNil(inputs.BranchKeys),
 		nonNil(inputs.CommitKeys), nonNil(sessions), issueKey, nonNil(inputs.BodyTrailerKeys), nonNil(inputs.CommitTrailerKeys))
 	return err
 }
 
-// ForgetAttributionInputs sets the attribution inputs of repo#number's delivery row unread, so
-// the backfill reads them from GitHub again (ListUnreadAttributionPullRequests). GitHub lets a
-// merged pull request's title and body be edited, which changes what the inputs were read from,
-// and nothing else reads a merged row's inputs again: the batch resolves the stored ones
+// ForgetAttributionInputs marks repo#number's delivery row's attribution inputs stale, so the
+// backfill reads them from GitHub again (ListUnreadAttributionPullRequests). GitHub lets a merged
+// pull request's title and body be edited, which changes what the inputs were read from, and
+// nothing else reads a merged row's inputs again: the batch resolves the stored ones
 // (AttributePullRequests), so without this the delivery row stays credited by the text as it was
-// at the merge while the edit moves the head row (recordPullRequestHead). The row keeps its issue
-// until the backfill resolves it again. A partial row's inputs are unread already, and an
-// unfetchable row is left as it is: the backfill does not read it, and its stored inputs are
-// all the batch has to credit it by.
+// at the merge while the edit moves the head row (recordPullRequestHead). The stored inputs stay
+// until the read replaces them, so the batch keeps crediting the row by them meanwhile, and a read
+// that cannot be made leaves them as they are (EndAttributionReread) rather than a row with no
+// inputs, which the batch would skip for good. A partial row's inputs are unread already, and an
+// unfetchable row is left as it is: the backfill does not read it.
 func ForgetAttributionInputs(ctx context.Context, pool *store.Pool, repo string, number int) error {
 	_, err := pool.Exec(ctx, `
-		update delivery_pull_requests
-		set attribution_title_keys = null, attribution_cited_issues = null, attribution_branch_keys = null,
-			attribution_commit_keys = null, attribution_body_trailer_keys = null, attribution_commit_trailer_keys = null
+		update delivery_pull_requests set attribution_inputs_stale = true
 		where repo = $1 and number = $2 and not partial and unfetchable_at is null
 	`, repo, number)
 	if err != nil {
 		return fmt.Errorf("forget the attribution inputs of %s#%d: %w", repo, number, err)
+	}
+	return nil
+}
+
+// EndAttributionReread ends the backfill's read of a row whose inputs are stored but which it read
+// again — its trailer keys were never read, or an edit marked its inputs stale — where GitHub
+// answered that the pull request or its repository is gone (ErrPullRequestNotFound,
+// githubapp.ErrNoInstallation). The row keeps the inputs it has: a null trailer column becomes
+// empty, which the batch reads exactly as it read the null, no trailer, and the stale mark ends.
+// So the backfill does not ask again every pass, and the row is not marked unfetchable
+// (MarkPullRequestUnfetchable): it is complete, the timeline's metrics read it, and nothing would
+// clear that mark.
+func EndAttributionReread(ctx context.Context, pool *store.Pool, repo string, number int) error {
+	_, err := pool.Exec(ctx, `
+		update delivery_pull_requests
+		set attribution_body_trailer_keys = coalesce(attribution_body_trailer_keys, '{}'),
+			attribution_commit_trailer_keys = coalesce(attribution_commit_trailer_keys, '{}'),
+			attribution_inputs_stale = false
+		where repo = $1 and number = $2 and attribution_title_keys is not null
+	`, repo, number)
+	if err != nil {
+		return fmt.Errorf("end the attribution re-read of %s#%d: %w", repo, number, err)
 	}
 	return nil
 }
@@ -564,15 +587,16 @@ func DeletePullRequest(ctx context.Context, pool *store.Pool, repo string, numbe
 // ListUnreadAttributionPullRequests stop returning the row until a later successful
 // UpsertPullRequest clears it (a webhook retry, or a reconcile pass once the repository or PR
 // becomes reachable again). Conditioned on the row still needing that fetch (partial, or its
-// attribution inputs unread): a concurrent write (a live webhook, or another goroutine of this
-// same reconcile pass racing a retried fetch) can complete the row between this caller's own
+// attribution inputs never read): a concurrent write (a live webhook, or another goroutine of
+// this same reconcile pass racing a retried fetch) can complete the row between this caller's own
 // failed fetch and this UPDATE running, and marking it unfetchable after that would silently
-// throw the completion away.
+// throw the completion away. A complete row whose stored inputs the backfill read again is never
+// marked: its read ends instead (EndAttributionReread).
 func MarkPullRequestUnfetchable(ctx context.Context, pool *store.Pool, repo string, number int, reason string) error {
 	_, err := pool.Exec(ctx, `
 		update delivery_pull_requests
 		set unfetchable_at = now(), unfetchable_reason = $3
-		where repo = $1 and number = $2 and (partial or `+attributionInputsUnread+`)
+		where repo = $1 and number = $2 and (partial or attribution_title_keys is null)
 	`, repo, number, reason)
 	return err
 }
@@ -601,12 +625,14 @@ func ListPartialPullRequests(ctx context.Context, pool *store.Pool) ([]DeliveryP
 
 // attributionInputsUnread is the condition on a delivery_pull_requests row whose attribution
 // inputs the backfill reads from GitHub: the inputs were never read (a row stored before they
-// were), or the trailer keys were not (a row stored before 20261128154633, or by the release
-// before it, which names neither column). The batch reads a null trailer column as no trailer, so
-// such a row read no further would be judged by its mentions alone for good, while its head row
-// is judged by its trailer. Every write of this build stores all six inputs or none, so the body's
-// trailer keys stand for both. delivery_pull_requests_attribution_unread is partial on it.
-const attributionInputsUnread = `(attribution_title_keys is null or attribution_body_trailer_keys is null)`
+// were), the trailer keys were not (a row stored before 20261128154633, or by the release before
+// it, which names neither column), or an edit after the merge marked them stale
+// (ForgetAttributionInputs). The batch reads a null trailer column as no trailer, so such a row
+// read no further would be judged by its mentions alone for good, while its head row is judged by
+// its trailer. Every write of this build stores all six inputs or none, so the body's trailer keys
+// stand for both. delivery_pull_requests_attribution_unread is partial on it. Only the first term
+// may lead to MarkPullRequestUnfetchable: a row with stored inputs keeps them (EndAttributionReread).
+const attributionInputsUnread = `(attribution_title_keys is null or attribution_body_trailer_keys is null or attribution_inputs_stale)`
 
 // ListUnreadAttributionPullRequests lists up to limit complete rows whose attribution inputs
 // the backfill reads (attributionInputsUnread), newest merge first: the reconcile's backfill of

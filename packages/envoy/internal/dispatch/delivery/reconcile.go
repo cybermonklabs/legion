@@ -734,6 +734,14 @@ func (r *Reconcile) readAttributionInputs(ctx context.Context, pr DeliveryPullRe
 			return limited
 		}
 		if errors.Is(err, ErrPullRequestNotFound) || errors.Is(err, githubapp.ErrNoInstallation) {
+			// A row whose inputs were never read is marked unfetchable, as before; one whose inputs
+			// are stored keeps them, and its read ends (EndAttributionReread).
+			if pr.Attribution != nil {
+				if endErr := EndAttributionReread(ctx, r.pool, pr.Repo, pr.Number); endErr != nil {
+					slog.Warn("dispatch delivery: end the re-read of a gone pull request", "repo", pr.Repo, "number", pr.Number, "error", endErr)
+				}
+				return nil
+			}
 			if markErr := MarkPullRequestUnfetchable(ctx, r.pool, pr.Repo, pr.Number, err.Error()); markErr != nil {
 				slog.Warn("dispatch delivery: mark pull request unfetchable", "repo", pr.Repo, "number", pr.Number, "error", markErr)
 			}
