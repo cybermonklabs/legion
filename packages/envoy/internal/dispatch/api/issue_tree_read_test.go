@@ -125,8 +125,9 @@ func treeEnd(kind, id string) model.IssueTreeEnd { return model.IssueTreeEnd{Kin
 // part_of and one rank, under rb, with one serves tuple to each requirement, and the serves tuples
 // into each of the three reach that one id. A check serving a criterion and a requirement serving
 // a check are each refused, by the schema's refusal of a pointer outside its declared targets. A
-// write of the spec's rendering in the room, one word of ra changed, leaves every parent and every
-// serves tuple as it read.
+// write of each fragment of the room back through its document's upload - the spec, the
+// Verification document and the plan, each read through its text read with one word of ra, h1 or
+// t1 changed - leaves every parent and every serves tuple as it read.
 func TestTheTreeReadAnswersACriterionWithItsAuthorAndItsChain(t *testing.T) {
 	handler, database, _ := newTestServer(t, testServerOptions{})
 	ctx := context.Background()
@@ -332,9 +333,10 @@ func TestTheTreeReadAnswersACriterionWithItsAuthorAndItsChain(t *testing.T) {
 		t.Errorf("the check serving a criterion is refused %s and the requirement serving a check %s, want the same refusal", refusals[0].Code, refusals[1].Code)
 	}
 
-	// The rendering of the issue's room: the spec's text as the room renders its fragment, which
-	// holds every criterion and requirement. One word of ra changes and the rendering is written
-	// back to the room.
+	// The rendering of the issue's room, one fragment at a time: the spec, which holds every
+	// criterion and requirement, the Verification document, which holds the checks, and the plan,
+	// which holds the plan node. Each fragment is read through its document's text read, one word of
+	// one of its nodes changes, and the rendering is written back through the document's upload.
 	before := treeRead(t, handler, issue.Key, "", "alice", false)
 	for _, refused := range []string{verification.address("hx"), spec.address("rx")} {
 		if len(before.nodesNamed(refs.BlockNodeKind, refused)) != 0 {
@@ -356,28 +358,33 @@ func TestTheTreeReadAnswersACriterionWithItsAuthorAndItsChain(t *testing.T) {
 	if !slices.Equal(serves, wantServes) {
 		t.Fatalf("the tree read of %s answers the serves tuples %v, want %v: the round trip below proves nothing", issue.Key, serves, wantServes)
 	}
-	rendering := documentMarkdown(t, handler, spec.id)
-	if strings.Count(rendering, raWords) != 1 {
-		t.Fatalf("the room's rendering of the spec of %s reads %q, want ra's words %q once", issue.Key, rendering, raWords)
-	}
-	uploadAs(t, handler, issue.Key, "spec.md", strings.Replace(rendering, raWords, raChanged, 1), "alice")
-	after := treeRead(t, handler, issue.Key, "", "alice", false)
-	if node, _ := after.node(t, refs.BlockNodeKind, ra); !strings.Contains(node.Text, raChanged) {
-		t.Errorf("ra reads %q once the room took its changed rendering, want %q", node.Text, raChanged)
-	}
-	parentsAfter, servesAfter := criterionPagePlacement(after)
-	for address, parent := range parents {
-		if moved, held := parentsAfter[address]; !held || moved != parent {
-			t.Errorf("once the room took its changed rendering, the tree read of %s answers %s under %q (held %t), want %s, where it stood", issue.Key, address, moved, held, parent)
+	for _, fragment := range []criterionPageFragment{
+		{what: "the spec", artifactID: spec.id, name: "spec.md", block: "ra", node: ra, words: raWords, changed: raChanged},
+		{what: "the Verification document", artifactID: verification.id, name: "verification.md", block: "h1", node: h1,
+			words: "The check that proves it.", changed: "The check that shows it."},
+		{what: "the plan", artifactID: plan.id, name: "plan.md", block: "t1", node: t1, words: "Do the work.", changed: "Do this work."},
+	} {
+		criterionPageRoundTrip(t, handler, issue.Key, fragment)
+		after := treeRead(t, handler, issue.Key, "", "alice", false)
+		if node, _ := after.node(t, refs.BlockNodeKind, fragment.node); !strings.Contains(node.Text, fragment.changed) {
+			t.Errorf("%s reads %q once the room took the changed rendering of %s, want %q", fragment.block, node.Text, fragment.what, fragment.changed)
 		}
-	}
-	for address := range parentsAfter {
-		if _, held := parents[address]; !held {
-			t.Errorf("once the room took its changed rendering, the tree read of %s answers %s, which it did not answer before", issue.Key, address)
+		parentsAfter, servesAfter := criterionPagePlacement(after)
+		for address, parent := range parents {
+			if moved, held := parentsAfter[address]; !held || moved != parent {
+				t.Errorf("once the room took the changed rendering of %s, the tree read of %s answers %s under %q (held %t), want %s, where it stood",
+					fragment.what, issue.Key, address, moved, held, parent)
+			}
 		}
-	}
-	if !slices.Equal(servesAfter, serves) {
-		t.Errorf("once the room took its changed rendering, the tree read of %s answers the serves tuples %v, want them as before, %v", issue.Key, servesAfter, serves)
+		for address := range parentsAfter {
+			if _, held := parents[address]; !held {
+				t.Errorf("once the room took the changed rendering of %s, the tree read of %s answers %s, which it did not answer before", fragment.what, issue.Key, address)
+			}
+		}
+		if !slices.Equal(servesAfter, serves) {
+			t.Errorf("once the room took the changed rendering of %s, the tree read of %s answers the serves tuples %v, want them as before, %v",
+				fragment.what, issue.Key, servesAfter, serves)
+		}
 	}
 }
 

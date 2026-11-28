@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -83,4 +84,39 @@ func criterionPageRefusal(t *testing.T, handler http.Handler, key, slug, markdow
 	var refusal refusalAnswer
 	_ = json.Unmarshal(response.Body.Bytes(), &refusal)
 	return response.Code, refusal, response.Body.String()
+}
+
+// criterionPageFragment is one fragment of an issue's room the round trip writes: the document
+// whose fragment it is (its artifact id and the name its upload takes), the block of that document
+// whose words change and its node, and the words before and after the change, which differ by one
+// word.
+type criterionPageFragment struct {
+	what, artifactID, name, block, node, words, changed string
+}
+
+// criterionPageRoundTrip reads fragment's document through its text read with its blocks (GET
+// /api/v1/artifacts/{id}/text?blocks=true), the rendering the room holds of that fragment, changes
+// fragment's words to its changed words inside the byte range the read gives its block, and
+// uploads that rendering as the document's name, as alice, as a person writes a document back.
+func criterionPageRoundTrip(t *testing.T, handler http.Handler, key string, fragment criterionPageFragment) {
+	t.Helper()
+	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+fragment.artifactID+"/text?blocks=true", nil, "alice")
+	if response.Code != http.StatusOK {
+		t.Fatalf("read the text of %s of %s: status=%d body=%s", fragment.what, key, response.Code, response.Body.String())
+	}
+	read := decodeBody[artifactText](t, response)
+	if read.Blocks == nil {
+		t.Fatalf("the text read of %s of %s answers no blocks: %s", fragment.what, key, response.Body.String())
+	}
+	at := slices.IndexFunc(*read.Blocks, func(block model.ArtifactBlock) bool { return block.ID == fragment.block })
+	if at < 0 {
+		t.Fatalf("the text read of %s of %s answers no block %s: %s", fragment.what, key, fragment.block, response.Body.String())
+	}
+	block := (*read.Blocks)[at]
+	held := read.Markdown[block.From:block.To]
+	if strings.Count(held, fragment.words) != 1 {
+		t.Fatalf("the rendering of %s of %s holds %s as %q, want its words %q once", fragment.what, key, fragment.block, held, fragment.words)
+	}
+	written := read.Markdown[:block.From] + strings.Replace(held, fragment.words, fragment.changed, 1) + read.Markdown[block.To:]
+	uploadAs(t, handler, key, fragment.name, written, "alice")
 }
