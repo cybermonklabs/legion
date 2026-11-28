@@ -22,8 +22,10 @@ import (
 // DISPATCH_RESULTS_TOKEN to <n>.token, the names of the DISPATCH_TOKEN* variables set, one a line,
 // to <n>.bearers, and the names of the ACTIONS_ID_TOKEN_* variables set, one a line, to <n>.oidc,
 // in the directory CI_REPORT_STUB_DIR names, n counting from 0. Then it prints what the real
-// command prints for the answer CI_REPORT_STUB_MODE names (stubModes), and exits as it does.
+// command prints for the answer CI_REPORT_STUB_MODE names (stubModes), and exits as it does; mode
+// hang prints its line first, before it writes any of those files.
 var stubDispatch = `#!/bin/sh
+if [ "$CI_REPORT_STUB_MODE" = hang ]; then echo "the write went out" >&2; fi
 calls="$CI_REPORT_STUB_DIR"
 n=0
 while [ -e "$calls/$n.args" ]; do n=$((n + 1)); done
@@ -51,7 +53,7 @@ answer-lost) echo '{"landed_without_answer":"` + answerLost + `"}'; exit 0 ;;
 no-id) echo '{"landed_without_answer":""}'; exit 0 ;;
 unknown) echo '{"write_outcome_unknown":"ECONNRESET"}'; exit 1 ;;
 unknown-exit-0) echo '{"write_outcome_unknown":"ECONNRESET"}'; exit 0 ;;
-hang) echo "the write went out" >&2; sh -c 'echo $$ > "$1"; exec sleep 3600' sh "$calls/$n.held" & exec sleep 3600 ;;
+hang) sh -c 'echo $$ > "$1"; exec sleep 3600' sh "$calls/$n.held" & exec sleep 3600 ;;
 store-held) sh -c 'echo $$ > "$1"; exec sleep 3600' sh "$calls/$n.held" & ;;
 esac
 cat <<EOF
@@ -97,8 +99,9 @@ EOF
 //   - no-id: {"landed_without_answer":""}; exit 0;
 //   - unknown: {"write_outcome_unknown":"ECONNRESET"}, a write that went out and got no answer;
 //     exit 1; unknown-exit-0 the same line with exit 0;
-//   - hang: a line on standard error, then a child that holds the output open and does not end,
-//     and the stub itself does not end either, as a command that hangs;
+//   - hang: a line on standard error before any other work, then the call's files and a child that
+//     holds the output open and does not end, and the stub itself does not end either, as a
+//     command that hangs;
 //   - store-held: a stored row, as store, and a child that holds the output open and does not end
 //     after the stub exits 0, as a command whose own child outlives it.
 //
