@@ -1458,11 +1458,14 @@ merge group reads, unless it asks for every job
 (.github/ci-notes/ci.md#what-a-dispatched-run-of-a-branch-selects-and-when-to-ask-for-every-job),
 and it reports under names of its own
 (.github/ci-notes/ci.md#why-a-dispatched-run-off-main-reports-under-names-of-its-own).
+release-envoy-listener.yaml's release_publish dispatches it at each legion-envoy-v* tag it pushes,
+naming the release before that one, and that run selects the two-build job alone
+(.github/ci-notes/ci.md#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone).
 workflow_call is .github/workflows/large-pr-lanes.yaml's: it calls this file on an approval's
 pull_request_review event, which the called run keeps as its own event, so `changes` selects as
 on a merge group (.github/ci-notes/ci.md#a-large-pull-request-runs-its-slow-suites-once-at-the-approved-head).
-It passes no input, and the two inputs this file reads, `migration-base` and `every-job`, are a
-dispatch's.
+It passes no input, and the three inputs this file reads, `migration-base`, `every-job` and
+`two-builds-previous`, are a dispatch's.
 
 ## What a dispatched run of a branch selects, and when to ask for every job
 
@@ -1489,11 +1492,13 @@ gets its result from the pull request's run and the merge group, and needs no di
 The changes job's step "Read whether this run selects every job" decides it, and writes
 every_job=true only on a workflow_dispatch run whose ref step read exactly refs/heads/main, whose
 `every-job` input is true, or whose ref is no branch: a tag's checkout can hold a tag named main,
-which paths-filter would read as its `base` and diff the commit with itself, so a tag dispatch
-keeps every job as before. On every other run it writes every_job empty, which an expression
+which paths-filter would read as its base and diff the commit with itself, so a tag dispatch
+keeps every job as before. It never does so on a dispatch that names `two-builds-previous`, which
+selects the two-build job alone (#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone).
+On every other run it writes every_job empty, which an expression
 reads as false; it never writes `false`, a non-empty string an expression reads as true. Every
 output opens with `steps.scope.outputs.every_job && 'true' ||`, and the filter step runs on `${{
-!steps.scope.outputs.every_job }}`. Rule 19 of .github/scripts/check-ci-filters.sh refuses a
+!steps.scope.outputs.every_job && !steps.scope.outputs.two_builds_alone }}`. Rule 19 of .github/scripts/check-ci-filters.sh refuses a
 changes job without the step and an output that does not open with that term, so main's older
 `github.event_name == 'workflow_dispatch' && 'true' ||` term, which a merge can carry back, fails
 the check rather than selecting every job on every dispatch of a branch.
@@ -1531,6 +1536,48 @@ input of the browser image's recipe hash (.github/scripts/ci_images.py's recipe_
 edit of its text, a comment included, moves the hash off the pinned image's label and fails
 ci-images until the image is rebuilt: the header is corrected with the next change that rebuilds
 the image.
+
+## A dispatch that names a previous build runs the two-build job alone
+
+`gh workflow run ci.yaml --ref <tag or branch> -f two-builds-previous=<commit or tag>` runs the
+dispatch-two-builds job alone, with that commit as its previous build in place of the newest
+legion-envoy-v* release in main's history. release-envoy-listener.yaml's release_publish
+dispatches it at each legion-envoy-v* tag it pushes, naming the release before that one
+(.github/ci-notes/release-envoy-listener.md#why-release_publish-dispatches-the-two-build-job-at-the-tag-it-pushed),
+so every release commit carries a run that paired it with the release before it. The deployment
+repository's move of Dispatch from one release to the next reads that run: a ci.yaml run at the
+new release's commit that concluded success, whose job dispatch-two-builds passed and whose log
+prints the earlier release's commit as PREVIOUS_COMMIT, the env of the step "Build the previous
+build".
+
+Without it no run held that proof for most releases. Of the 20 legion-envoy-v* releases from
+v35.39.0 to v35.54.0, read 2026-11-28 23:19Z, the merge group's dispatch-two-builds job was skipped
+by its filter at 9 release commits, and at 3 more it passed beside an older release than the one
+before (its group's base predated that release's tag): legion-envoy-v35.50.0 beside v35.48.1,
+v35.51.0 beside v35.49.0, v35.42.0 beside v35.41.0. A dispatch at a release's commit without the
+input cannot pair it either: once the release is tagged it is the newest release in its own
+history, so `--previous-release`, the resolve the job runs without the input, names the release itself
+(workflow_dispatch run 46190613120 at legion-envoy-v35.53.0's commit 66566668d5 named 66566668d5),
+and a tag dispatch selects every job, about 100 of them, any of which can fail the run.
+
+The changes job's scope step writes two_builds_alone=true and every_job empty on a
+workflow_dispatch that names the input. The filter step and the step "Say what decided each slow
+suite on this run" are skipped, so every output reads as its job not selected, but
+dispatch_two_builds and dispatch_two_builds_go, which read `steps.scope.outputs.two_builds_alone &&
+'true' ||` right after the every-job term; rule 19 of .github/scripts/check-ci-filters.sh lets
+those two alone read it. lint, priority-conflicts, `pr-title (dispatch)` and `ci-ok (dispatch)`
+run as on any dispatch off main, and the base step and the filter generation run too, so the run
+keeps its ci-filters artifact. The step refuses the input on a dispatch of main, whose ci-ok is
+the bypass check's and sets every other ci-ok on main's head, and beside `every-job`, which asks
+for the opposite. ci-router-outputs.test.sh holds all of this, and copies of ci.yaml without each
+term fail it.
+
+ci.yaml hands the input to ci-job-dispatch-two-builds.yaml as `previous`, empty on every other
+run. Its step "Resolve the previous build's commit" resolves it with `build-dispatch-build.sh
+--commit <it> --resolve`, which refuses a commit outside the history of HEAD or older than
+legion-envoy-v30.11.0, and prints the release tags at it. The previous build's cache entry is the
+one ci-caches.yaml saved in main's scope when that release was tagged. dispatch-two-builds-same
+runs only on a merge group and an approval, so the run skips it.
 
 ## The commit a change is measured against
 
@@ -3412,7 +3459,8 @@ socket and bus traffic against the other (cmd/dispatch/README.md, "Two builds at
 build only under the `twobuild` tag and are a job of their own for the reason
 dispatch-multiprocess is: a row waits out durable hand-overs and settings polls, tens of seconds
 each, and the earlier builds are built here first. Most rows run the previous build, the newest
-legion-envoy-v* release in the history of origin/main; build-dispatch-build.sh resolves it,
+legion-envoy-v* release in the history of origin/main, or the commit a dispatch names
+(#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone); build-dispatch-build.sh resolves it,
 which needs main's history and the release tags, and builds it from `git archive`. The job checks
 out its own commit alone and then fetches main and the release tags with their history but none
 of their files (`--filter=blob:none`), which `git archive` fetches for a commit when it builds it:

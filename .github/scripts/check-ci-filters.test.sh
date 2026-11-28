@@ -6971,6 +6971,43 @@ check "the every-job term with no filter beside it fails" "$(is "$status" 1)"
 check "  naming the output and what it lost" \
   "$(contains "$out" "::error file=.github/workflows/ci.yaml::the changes job's output image reads steps.scope.outputs.every_job and no filter's verdict")"
 
+# two_builds_output <name>: the changes output <name> as ci.yaml writes dispatch_two_builds_go: the
+# every-job term, then the two-build dispatch's term, then the paths filter's verdict of that name.
+two_builds_output() {
+  printf "      %s: \${{ steps.scope.outputs.every_job && 'true' || steps.scope.outputs.two_builds_alone && 'true' || steps.filter.outputs.%s }}" "$1" "$1"
+}
+# two_builds_filter <root> <name>: a filter <name>, declared by hand in its file of .github/ci-gates,
+# and an output of that name that reads the two-build dispatch's term.
+two_builds_filter() {
+  printf 'EXCLUDED = excluded("%s", "a two-build filter", ["docs/readme.md"])\n' "$2" > "$1/.github/ci-gates/$2.py"
+  replace "$1/.github/workflows/ci.yaml" "$(every_job_output site)" "$(every_job_output site)"$'\n'"$(two_builds_output "$2")"
+}
+# two_builds_refusal <name>: what rule 19 says of output <name> reading two_builds_alone.
+two_builds_refusal() {
+  echo "::error file=.github/workflows/ci.yaml::the changes job's output $1 reads steps.scope.outputs.two_builds_alone, which only dispatch_two_builds and dispatch_two_builds_go may read"
+}
+echo "case: the two-build outputs may read the scope step's two_builds_alone, right after the every-job term"
+for name in dispatch_two_builds dispatch_two_builds_go; do
+  root=$(fixture "output-two-builds-$name")
+  two_builds_filter "$root" "$name"
+  run_check "$root"
+  check "$name reading it passes" "$(is "$status" 0)"
+done
+root=$(fixture output-two-builds-other)
+two_builds_filter "$root" image_two
+run_check "$root"
+check "another output reading it fails" "$(is "$status" 1)"
+check "  naming the output and the two that may" \
+  "$(contains "$out" "$(two_builds_refusal image_two)")"
+root=$(fixture output-two-builds-late)
+two_builds_filter "$root" dispatch_two_builds
+replace "$root/.github/workflows/ci.yaml" "$(two_builds_output dispatch_two_builds)" \
+  "      dispatch_two_builds: \${{ steps.scope.outputs.every_job && 'true' || steps.filter.outputs.dispatch_two_builds || steps.scope.outputs.two_builds_alone }}"
+run_check "$root"
+check "dispatch_two_builds reading it after its filter fails" "$(is "$status" 1)"
+check "  naming the output" \
+  "$(contains "$out" "$(two_builds_refusal dispatch_two_builds)")"
+
 echo "case: a changes job with no scope step fails, naming the step"
 root=$(fixture output-every-job-no-scope)
 no_scope "$root"

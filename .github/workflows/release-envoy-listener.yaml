@@ -810,3 +810,25 @@ jobs:
         run: |
           "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" release-section "$TAG" '## Changelog' \
             "$RUNNER_TEMP/release-notes/release-notes.md"
+      # Asks ci.yaml to run its dispatch-two-builds job alone at this release's tag, with the
+      # release before it as the previous build. Last, so a failure leaves the release whole.
+      # why: .github/ci-notes/release-envoy-listener.md#why-release_publish-dispatches-the-two-build-job-at-the-tag-it-pushed
+      - name: Run the two-build job at this release, beside the release before it
+        if: ${{ !cancelled() && steps.release.outcome == 'success' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ steps.assets.outputs.tag }}
+        run: |
+          previous=$(git for-each-ref --count=1 --sort=-v:refname --merged "$GITHUB_SHA" --no-contains "$GITHUB_SHA" \
+            --format='%(refname:strip=2)' 'refs/tags/legion-envoy-v*')
+          if [ -z "$previous" ]; then
+            echo "::warning::no legion-envoy-v* release before $TAG is in the history of $GITHUB_SHA, so no two-build run is dispatched"
+            exit 0
+          fi
+          commit=$(git rev-parse --verify "refs/tags/$previous^{commit}")
+          echo "the release before $TAG is $previous, commit $commit"
+          if ! gh workflow run ci.yaml --ref "$TAG" -f two-builds-previous="$commit"; then
+            echo "::error::ci.yaml was not dispatched at $TAG; run: gh workflow run ci.yaml --repo $GH_REPO --ref $TAG -f two-builds-previous=$commit"
+            exit 1
+          fi
