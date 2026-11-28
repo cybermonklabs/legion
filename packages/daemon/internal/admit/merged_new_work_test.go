@@ -1141,9 +1141,21 @@ func TestARootContinuationKeepsMemberWorkAndArchitectTask(t *testing.T) {
 		t.Fatalf("read the architect starts of %s: %v", mnwRoot, err)
 	}
 	entries.Close()
-	// The architect's claim stands suspended, so the promotion resumes it on its standing entry.
-	if len(sent) == 0 {
-		t.Fatalf("no architect start of %s carries a task after the request, want its suspended architect resumed on entry %d", mnwRoot, row.Entry)
+	// The architect's claim stands suspended with the work of entry 2 still to take, so the
+	// promotion resumes its standing run (workflow's startArchitect): one start, decided, that only
+	// launches the claim, with no task and no entry. While it is queued it holds the sweep's send
+	// of entry 2 back (workflow.ArchitectStartPending), and the pass after a lane runs it sends that
+	// entry's work.
+	var resumes int
+	if err := pool.QueryRow(context.Background(), `select count(*) from outbox where issue = $1 and kind = 'supervise'
+		and payload->>'op' = 'start' and payload->>'role' = $2 and coalesce(payload->>'task', '') = ''
+		and coalesce((payload->>'entry')::bigint, 0) = 0 and coalesce((payload->>'decided')::boolean, false)`,
+		mnwRoot, string(claim.RoleArchitect)).Scan(&resumes); err != nil {
+		t.Fatalf("read the architect starts of %s: %v", mnwRoot, err)
+	}
+	if resumes != 1 {
+		t.Fatalf("launch-only architect starts of %s after the request = %d, want one: the promotion resumes its suspended architect on its standing entry %d",
+			mnwRoot, resumes, row.Entry)
 	}
 	for _, entry := range sent {
 		if entry != row.Entry {
@@ -1163,6 +1175,50 @@ func TestARootContinuationKeepsMemberWorkAndArchitectTask(t *testing.T) {
 	})
 	if mirrored == nil {
 		t.Fatalf("the gate request's fact at the tree's run %d mirrored nothing, want it taken", root.TreeRun())
+	}
+}
+
+// A lingering root whose linger suspended its architect after that architect was given all its work
+// (its phases row's entry), its tree's lifecycle still open: the linger runs, or its expiry applied
+// and queued the tree's close before any tree_close row reserved the cleanup. A person's todo starts
+// the root's next change, and that change's promotion starts the suspended architect with the
+// request's task. The design gate the change keeps says nothing of the change's own generation
+// (record's ran), so the root waits in the line for its promotion: without it nothing starts the
+// architect, and the slot sweep has no entry left to send.
+func TestALingeringRootsNextChangeStartsItsSuspendedArchitect(t *testing.T) {
+	for _, expired := range []bool{false, true} {
+		t.Run(fmt.Sprintf("linger expired %t", expired), func(t *testing.T) {
+			pool := migratedPool(t)
+			admission := quiet(t, 4)
+			mnwClosedRoot(t, pool, true, false)
+			token := architectToken(t, mnwRoot)
+			inTx(t, pool, func(tx pgx.Tx) {
+				if err := record.NewStore().PutPhase(context.Background(), tx, record.PhaseRow{Issue: mnwRoot, Role: claim.RoleArchitect,
+					Claim: token, Entry: 2, EntryTask: "Work the tree."}); err != nil {
+					t.Fatal(err)
+				}
+			})
+			markGivenEntry(t, pool, token, 2)
+			if expired {
+				applyFact(t, pool, admission, "mnw-linger-ended", intake.LingerExpired{Issue: mnwRoot, Generation: 1})
+				var closes int
+				if err := pool.QueryRow(context.Background(), `select count(*) from outbox where issue = $1 and kind = 'supervise'
+					and payload->>'op' = 'tree_close'`, mnwRoot).Scan(&closes); err != nil {
+					t.Fatal(err)
+				}
+				if closes == 0 {
+					t.Fatalf("tree_close rows of %s after its linger's expiry = 0, want the tree's close queued", mnwRoot)
+				}
+			}
+
+			mnwMoves(t, pool, admission, mnwMove(mnwRoot, "", "todo", mnwSeq+1, "person"))
+			tick(t, pool, admission, "mnw-architect-pass")
+
+			mnwStarted(t, pool, mnwRoot, 2, mnwRoot, nil, record.RequesterPerson)
+			if task := mnwArchitectTask(t, pool, mnwRoot); !strings.Contains(task, workflow.RequestInstructionLabel) {
+				t.Fatalf("the architect start task of %s = %q, want its suspended architect started with the request's instruction", mnwRoot, task)
+			}
+		})
 	}
 }
 

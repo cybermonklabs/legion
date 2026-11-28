@@ -327,9 +327,10 @@ type Issue struct {
 	// never did. It outlives the phase, which the late-completion guard needs: it refuses a
 	// completion of a phase whose entry was raised before this moment (workflow's leftItsPhase).
 	ChildrenWaitedAt *time.Time
-	// MembersOwed says that a re-admission started this root's generation and its tree has not yet
-	// run in it, so the members that re-admission left mid-phase, and the members reopened at done,
-	// are still to be brought back (dispatch://INFRA-5471). admit's readmit sets it. It is cleared
+	// MembersOwed says that a re-admission, or the next change a request started, started this
+	// root's generation and its tree has not yet run in it, so the members left mid-phase, and the
+	// members reopened at done, are still to be brought back (dispatch://INFRA-5471). admit's
+	// readmit and continueChange set it. It is cleared
 	// in three places. Two bring the members back in the same transaction (admit's
 	// returnOwedMembers): the root's promotion from the waiting line, and the first admission pass
 	// that finds its tree running before any promotion while the root is still handed to Legion
@@ -338,9 +339,9 @@ type Issue struct {
 	// the members back and never names the column (admit's promotedByEarlierRelease). It clears
 	// that mark and starts nothing. A root whose label a person takes off while it waits stops
 	// being a queued root and keeps the mark until the label returns. While the mark stands, a
-	// tree whose lifecycle is not open under the workflow keeps
-	// its root queued whatever the gate says (ran).
-	// It is false on a child's row and on every root no re-admission started. Only Store.OweMembers
+	// tree whose lifecycle is not open under the workflow, and a root on the next change a request
+	// started (OnNextChange) whatever its lifecycle, keep the root queued whatever the gate says (ran).
+	// It is false on a child's row and on every root neither started. Only Store.OweMembers
 	// and Store.ClearMembersOwed write it, and PutIssue keeps the stored value, as it does for
 	// released_for_wait_at: every write site that records the root holds a copy read before its own
 	// fact, and a copy read before the clear would otherwise owe the members a second return.
@@ -3413,8 +3414,9 @@ type Store interface {
 	// re-admission of the tree's own root, which ends the generation those rows and marks were of
 	// (admit's releaseTreeSlots).
 	ReleaseTreeSlots(ctx context.Context, tx pgx.Tx, tree string) ([]string, error)
-	// OweMembers sets Issue.MembersOwed on the root key: its re-admission has started a generation
-	// whose members are still to be brought back (admit's readmit).
+	// OweMembers sets Issue.MembersOwed on the root key: its re-admission, or the next change a
+	// request started, has started a generation whose members are still to be brought back (admit's
+	// readmit and continueChange).
 	OweMembers(ctx context.Context, tx pgx.Tx, key string) error
 	// ClearMembersOwed sets Issue.MembersOwed back to false on the root key: its members came back
 	// with its promotion, or with the pass that found its tree running first.

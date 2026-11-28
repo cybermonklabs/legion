@@ -1627,16 +1627,18 @@ func Waiting(issues []Issue, slots []Slot, facts LineFacts) ([]LineEntry, []Held
 		}
 		// A member of a tree whose root waits for its promotion takes no first phase before that
 		// promotion opens the tree (inUnopenedTree). Such a root's gate is shut, and the gate's own
-		// skip below holds the member, but in two cases: a re-admitted root whose tree has no
-		// lifecycle open under the workflow, whose gate says nothing until its promotion (ran), and
-		// a root another tree handed over with an open gate (dispatch://INFRA-5471). A root whose
-		// label a person took off while its re-admission still owes its members their return takes
-		// no first phase of its own either: nothing hands its tree to the daemon, so the admission
-		// pass brings no member back (record.MembersReturnOwed), and a first phase would start its
-		// work ahead of them. A marked root that is still handed over is not held here: the pass
-		// brings its members back before the line is judged, and a root that pass passes over for
-		// the promotion's hold (admit's heldKeys) is offered its first phase here and stopped by
-		// the promotion loop through the same hold, so the candidates behind it keep waiting.
+		// skip below holds the member, but in three cases: a re-admitted root whose tree has no
+		// lifecycle open under the workflow and a root on the next change a request started, which
+		// keeps the gate its generation before opened (D17), whose gates say nothing until their
+		// promotion (ran), and a root another tree handed over with an open gate
+		// (dispatch://INFRA-5471). A root whose label a person took off while its members are still
+		// owed their return takes no first phase of its own either: nothing hands its tree to the
+		// daemon, so the admission pass brings no member back (record.MembersReturnOwed), and a first
+		// phase would start its work ahead of them. A marked root that is still handed over is not
+		// held here: the pass brings its members back before the line is judged, and a root that pass
+		// passes over for the promotion's hold (admit's heldKeys) is offered its first phase here and
+		// stopped by the promotion loop through the same hold, so the candidates behind it keep
+		// waiting.
 		if _, waitingAsRoot := queuedKeys[issue.Key]; waitingAsRoot || !runs(issue) || inUnopenedTree(issue) ||
 			(issue.MembersOwed && !issue.HandedOver) {
 			hold(issue)
@@ -1797,8 +1799,8 @@ func queuedRoots(issues []Issue, facts LineFacts) []Issue {
 // The tree's lifecycle does not answer this alone, though it is what says the tree is live
 // (liveRoots): a lifecycle that stands open says the tree once opened, not that this generation
 // of the root is running, and a root whose tree ran and ended queues again with that row still
-// standing until its cleanup confirms. It is read in one case only, which ran states: a
-// re-admitted root whose members are still owed their return. The slot does not answer it
+// standing until its cleanup confirms. It is read in one case only, which ran states: a root
+// whose members are still owed their return. The slot does not answer it
 // either: a root arriving from another tree in a phase that keeps a slot may carry the row it
 // held there while the tree of its own has still to be opened, which Waiting's queued-root loop
 // states at the skip it guards.
@@ -1822,15 +1824,25 @@ func QueuedRoot(issue Issue, lifecycle treelifecycle.Lifecycle, gate TreeGate) b
 // while its architect revises the design and its own first phase waits in the line as a member
 // of its tree (LineFirstPhase).
 // A re-admission clears the gate with the rest of the generation, so a tree Legion takes back
-// queues again as a root that never ran, which is what it is.
+// queues again as a root that never ran, which is what it is. A next change keeps the gate (D17),
+// which the paragraph below answers for.
 //
-// The gate says nothing of a root whose re-admission still owes its members their return
-// (Issue.MembersOwed) while its tree's lifecycle is not open under the workflow: its cleanup
-// reserved or confirmed, as after a linger that ended, or no lifecycle at all. Such a tree has
-// nothing open to run in, and only the promotion opens its next epoch, so the root stays queued
-// whatever its gate says, and that promotion brings the members back (dispatch://INFRA-5471). A
-// re-admission inside the linger finds the lifecycle open, and the gate's opening makes that tree
-// run at once (MembersReturnOwed).
+// The gate says nothing of a root whose members are still owed their return (Issue.MembersOwed)
+// in two cases, and the root stays queued whatever its gate says, so that its promotion opens its
+// tree, starts its architect (admit's LineQueuedRoot branch) and brings the members back
+// (admit's returnOwedMembers). One is a tree whose lifecycle is not open under the workflow: its
+// cleanup reserved or confirmed, as after a linger that ended, or no lifecycle at all. Such a
+// tree has nothing open to run in, and only the promotion opens its next epoch
+// (dispatch://INFRA-5471). The other is a root on the next change a request started (OnNextChange,
+// admit's continueChange, the one writer of the mark that leaves a change open: a re-admission
+// ends any), whatever its lifecycle says. That change keeps the gate the generation before it
+// opened, so the gate says nothing of the change's own generation. A request inside the linger,
+// or after its expiry and before a tree_close row reserved the cleanup, finds the lifecycle open
+// and the root's architect suspended by the linger. Read as running, the tree would start the
+// root's first phase and never that architect: only the promotion starts it
+// (workflow's StartPromotedArchitect). A re-admission inside the linger finds the lifecycle open,
+// and the opening of the gate it cleared is its new generation's own, so that opening makes the
+// tree run at once (MembersReturnOwed).
 //
 // The one record that carries a run and has still to run here is a root that has just arrived
 // from another tree with the phase it ran there (Issue.HandedOverFrom): that run belonged to the
@@ -1842,7 +1854,7 @@ func QueuedRoot(issue Issue, lifecycle treelifecycle.Lifecycle, gate TreeGate) b
 // it here again and promote it a second time, starting its merger over a merge that has already
 // been made.
 func ran(issue Issue, lifecycle treelifecycle.Lifecycle, gate TreeGate) bool {
-	gateSaysRan := gate.EverOpened() && !(issue.MembersOwed && !lifecycle.OpenUnderWorkflow())
+	gateSaysRan := gate.EverOpened() && !(issue.MembersOwed && (!lifecycle.OpenUnderWorkflow() || OnNextChange(issue)))
 	return issue.HandedOverFrom == "" && (issue.CarriesRun() || gateSaysRan)
 }
 
