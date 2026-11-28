@@ -141,6 +141,10 @@ type rlsServerConfig struct {
 	// request store is opened from a traced store on database (storetest.TracedStore), and the
 	// system store stays database itself.
 	requestTracer pgx.QueryTracer
+	// answerer is Deps.Answerer, the model a going run asks; nil is a deployment with none.
+	answerer Answerer
+	// oidc verifies a workload's service-account token (Deps.OIDC); nil admits none.
+	oidc ServiceTokenVerifier
 }
 
 // rlsServer is one test server and what it was built of.
@@ -227,6 +231,7 @@ func newRLSServer(t *testing.T, database *store.Store, config rlsServerConfig) *
 	input.AgentStream = config.agentStream
 	input.EnvoyURL, input.EnvoyAccountTokenFile = config.envoyURL, testEnvoyAccountTokenFile(t, config.envoyURL)
 	input.App, input.GitHubAPIBase = config.app, config.githubAPIBase
+	input.Answerer, input.OIDC = config.answerer, config.oidc
 	input.ParentStatusRule = ParentStatusRule{on: config.parentStatusRule}
 	if config.broker != nil {
 		input.BrokerTokens = rlsBrokerVerifier(t, database, config.broker)

@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // IssueDepthCap is the most links an issue may sit below its root: a create or reparent that
@@ -31,32 +32,37 @@ var issueDepthCapSQL = strconv.Itoa(IssueDepthCap)
 // a block pointer's ancestor rule (docs' refuseBlockPointers) and the plan of a status change that
 // passes include_parent (api's readStatusChange) are all this query.
 //
-// It binds no visibility predicate and takes no acting person, because every caller is a rule of
-// a write - those four, the near-copy gate's exclusion of the new issue's chain and the scope a
-// result's check resolves in - and a rule that skipped an issue it may not see would let a cycle
-// through that issue, route an event short of its root, or leave an ancestor out of work above an
-// issue in work. The status change's plan moves each ancestor that is not in work into work, so
-// that the parent status rule (R24) holds. It names those ancestors to the caller who asked to
-// move them: its dry run and its answer list them. It leaves out an ancestor in a private project
-// that the caller's credential does not name (access.CredentialCovers), and each ancestor above
-// it, which the plan reaches only through it: it does not move those ancestors and names them
-// nowhere, and the parent status rule still judges the private one.
+// It binds no visibility predicate, takes no acting person, and reads as the owner
+// (store.AsOwner, in q's transaction or one of its own on a pool), past the row security of the
+// request's viewer, because every caller is a rule of a write - those four, the near-copy gate's
+// exclusion of the new issue's chain and the scope a result's check resolves in - and a rule that
+// skipped an issue it may not see would let a cycle through that issue, route an event short of its
+// root, or leave an ancestor out of work above an issue in work. The status change's plan moves
+// each ancestor that is not in work into work, so that the parent status rule (R24) holds. It
+// names those ancestors to the caller who asked to move them: its dry run and its answer list
+// them. It leaves out an ancestor that the caller does not see, and each ancestor above it, which
+// the plan reaches only through it: it does not move those ancestors and names them nowhere, and
+// the parent status rule still judges the hidden one.
 func IssueAncestors(ctx context.Context, q Queryer, key string) ([]string, error) {
 	ancestors := []string{}
 	if key == "" {
 		return ancestors, nil
 	}
-	if err := q.QueryRow(ctx, `
-		with recursive ancestors as (
-			select p.key, p.parent_key, 1 as depth
-			from issues i join issues p on p.key = i.parent_key where i.key = $1
-			union
-			select i.key, i.parent_key, a.depth + 1
-			from issues i join ancestors a on i.key = a.parent_key
-			where a.depth < $2
-		)
-		select coalesce(array_agg(key order by depth), '{}') from ancestors
-	`, key, IssueDepthCap).Scan(&ancestors); err != nil {
+	if err := store.InTransaction(ctx, q, func(tx pgx.Tx) error {
+		return store.AsOwner(ctx, tx, func(tx pgx.Tx) error {
+			return tx.QueryRow(ctx, `
+				with recursive ancestors as (
+					select p.key, p.parent_key, 1 as depth
+					from issues i join issues p on p.key = i.parent_key where i.key = $1
+					union
+					select i.key, i.parent_key, a.depth + 1
+					from issues i join ancestors a on i.key = a.parent_key
+					where a.depth < $2
+				)
+				select coalesce(array_agg(key order by depth), '{}') from ancestors
+			`, key, IssueDepthCap).Scan(&ancestors)
+		})
+	}); err != nil {
 		return nil, fmt.Errorf("read the ancestors of %s: %w", key, err)
 	}
 	return ancestors, nil
@@ -115,16 +121,16 @@ type IssueDescendant struct {
 // status change's plan (api's readStatusChange) and the check of a move's subtree (api's
 // refuseSpecWriterOfMovedSubtree, spec_writer.go) are this query.
 //
-// It binds no visibility predicate and takes no acting person, for the reason IssueAncestors
-// gives. Every caller is a rule of a write: the plan of a status change, which moves or unlinks
-// every open issue under the parent so that the parent status rule (R24) holds, and a plan that
-// skipped an issue it may not see would leave that issue open under a done parent; and the check
-// of a move, which must see every issue of the moved subtree that Legion runs. The plan names the
-// issues it will move or unlink to the caller who asked to move or unlink them: its dry run and
-// its answer list them. It leaves out an issue in a private project that the caller's credential
-// does not name (access.CredentialCovers), and each issue below it, which the plan reaches only
-// through it: it does not move or unlink those issues and names them nowhere, and the parent
-// status rule still judges the private one.
+// It binds no visibility predicate, takes no acting person, and reads as the owner, for the
+// reason IssueAncestors gives. Every caller is a rule of a write: the plan of a status change,
+// which moves or unlinks every open issue under the parent so that the parent status rule (R24)
+// holds, and a plan that skipped an issue it may not see would leave that issue open under a done
+// parent; and the check of a move, which must see every issue of the moved subtree that Legion
+// runs. The plan names the issues it will move or unlink to the caller who asked to move or unlink
+// them: its dry run and its answer list them. It leaves out an issue that the caller does not see,
+// and each issue below it, which the plan reaches only through it (api's
+// planStatusChangeUnderLocks): it does not move or unlink those issues and names them nowhere, and
+// the parent status rule still judges the hidden one.
 //
 // The walk carries each issue's project and number, which its order needs, from the row it reads
 // already, rather than join its keys back to issues: the planner has no estimate of a recursive
@@ -132,26 +138,31 @@ type IssueDescendant struct {
 // cost there). The two columns follow from the key, so `union` removes the rows it removes
 // without them.
 func IssueDescendantRows(ctx context.Context, q Queryer, key string) ([]IssueDescendant, error) {
+	descendants := []IssueDescendant{}
 	if key == "" {
-		return []IssueDescendant{}, nil
+		return descendants, nil
 	}
-	rows, err := q.Query(ctx, `
-		with recursive descendants as (
-			select c.key, c.parent_key, c.status, c.project_key, c.number, 1 as depth
-			from issues c where c.parent_key = $1
-			union
-			select c.key, c.parent_key, c.status, c.project_key, c.number, d.depth + 1
-			from issues c join descendants d on c.parent_key = d.key
-			where d.depth < $2
-		)
-		select key, parent_key, status, depth, project_key from descendants
-		order by depth, project_key, number
-	`, key, IssueDepthCap)
-	if err != nil {
-		return nil, fmt.Errorf("read the descendants of %s: %w", key, err)
-	}
-	descendants, err := pgx.CollectRows(rows, pgx.RowToStructByPos[IssueDescendant])
-	if err != nil {
+	if err := store.InTransaction(ctx, q, func(tx pgx.Tx) error {
+		return store.AsOwner(ctx, tx, func(tx pgx.Tx) error {
+			rows, err := tx.Query(ctx, `
+				with recursive descendants as (
+					select c.key, c.parent_key, c.status, c.project_key, c.number, 1 as depth
+					from issues c where c.parent_key = $1
+					union
+					select c.key, c.parent_key, c.status, c.project_key, c.number, d.depth + 1
+					from issues c join descendants d on c.parent_key = d.key
+					where d.depth < $2
+				)
+				select key, parent_key, status, depth, project_key from descendants
+				order by depth, project_key, number
+			`, key, IssueDepthCap)
+			if err != nil {
+				return err
+			}
+			descendants, err = pgx.CollectRows(rows, pgx.RowToStructByPos[IssueDescendant])
+			return err
+		})
+	}); err != nil {
 		return nil, fmt.Errorf("read the descendants of %s: %w", key, err)
 	}
 	return descendants, nil

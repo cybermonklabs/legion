@@ -44,10 +44,10 @@ type Credential struct {
 // reads the project, before the write. The project check of a retraction asks it once more, for
 // the check's issue, before any other layer reads the request (api's secondProjectResolverFor),
 // and a status change asks it once more for the issue it names, under its planner's owner locks
-// (api's planStatusChangeUnderLocks). seenBy calls it the same way to leave out of an answer each
-// issue that the caller cannot see: the issues of a 409 PARENT_STATUS_CONFLICT
-// (seenConflictIssues), the children of a 409 FOREIGN_CHILD_OPEN and the checks that a result's
-// check value matches.
+// (api's planStatusChangeUnderLocks). What an answer names is not this test's to decide: the
+// issues of a 409 PARENT_STATUS_CONFLICT, the children of a 409 FOREIGN_CHILD_OPEN and the checks
+// that a result's check value matches each leave out an issue the request's viewer does not see
+// (api's seenBy), whatever the credential lists.
 func CredentialCovers(cred Credential, project string, private bool) bool {
 	if cred.Browser {
 		return true

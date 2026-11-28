@@ -291,6 +291,9 @@ const (
 // private or its person is a restricted member, as before projects could be private - and nil
 // otherwise: which projects it would see were its person to see them, which tells a read whether
 // the credential read a project before a change took it away. A later slice's whoami answers it.
+// Credential is the request's own caller, as the going rule of row security compares a going
+// request's author with it (CallerCredential): the API's viewer middleware sets it, and every other
+// writer of a viewer leaves it nil.
 type Viewer struct {
 	Person, Session string
 	Restricted      bool
@@ -299,6 +302,25 @@ type Viewer struct {
 	Sees            []string
 	AnyPrivate      bool
 	Lists           []string
+	Credential      *CallerCredential
+}
+
+// CallerCredential is a request's caller as the going rule of row security compares a going
+// request's author with it: the four fields of Actor that SameCredential compares, under their JSON
+// names, Owner and Service left out where they are unset, as a recorded actor leaves them. The
+// request pool sends it as the setting dispatch.viewer_credential, which only the SQL function
+// dispatch_viewer_credential reads, so a question about every project is read back by the
+// credential that asked it and by no other (api's goingRunIsTheCallers, in SQL).
+type CallerCredential struct {
+	Kind    string  `json:"kind"`
+	ID      string  `json:"id"`
+	Owner   *string `json:"owner,omitempty"`
+	Service *string `json:"service,omitempty"`
+}
+
+// CallerCredentialOf is actor's CallerCredential: its kind, id, owner and workload.
+func CallerCredentialOf(actor Actor) *CallerCredential {
+	return &CallerCredential{Kind: actor.Kind, ID: actor.ID, Owner: actor.Owner, Service: actor.Service}
 }
 
 // ServerViewer is the server's own read of content that belongs to one owner, which each of its

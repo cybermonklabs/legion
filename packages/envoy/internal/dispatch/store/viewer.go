@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strconv"
@@ -84,13 +85,14 @@ func RequireViewer(ctx context.Context) error {
 
 // viewerSettingsSelect is the viewer's part of the settings statement each transaction of a
 // request pool begins with (plan D2), each setting local to the transaction: the projects the
-// viewer sees, joined with commas; its person; whether it is open; its session; and whether the
-// deployment holds a private project. The D2 reader functions (dispatch_viewer_sees and the rest)
-// are the only readers of these names, and a transaction that set none of them reads each one's
-// fail-closed default.
+// viewer sees, joined with commas; its person; whether it is open; its session; whether the
+// deployment holds a private project; and the request's caller as JSON (model.CallerCredential),
+// the empty string for a viewer that carries none. The D2 reader functions (dispatch_viewer_sees
+// and the rest) are the only readers of these names, and a transaction that set none of them reads
+// each one's fail-closed default.
 const viewerSettingsSelect = `set_config('dispatch.viewer_sees', $1, true), set_config('dispatch.viewer_person', $2, true), ` +
 	`set_config('dispatch.viewer_open', $3, true), set_config('dispatch.viewer_session', $4, true), ` +
-	`set_config('dispatch.viewer_private', $5, true)`
+	`set_config('dispatch.viewer_private', $5, true), set_config('dispatch.viewer_credential', $6, true)`
 
 // requestSettingsSQL is the settings statement of a request pool (OpenRequestPool). It sets the
 // role first, local to the transaction, so the transaction runs as RequestRole even on a connection
@@ -110,12 +112,23 @@ type viewerSettings struct {
 
 // settingsFor is viewer's settings statement in the form sql, the request pool's (requestSettingsSQL
 // or ownerSettingsSQL). It refuses a project key holding a comma, which viewer_sees, a list joined
-// with commas, cannot carry: a project key is [A-Z][A-Z0-9]{1,9}, so no stored key holds one.
+// with commas, cannot carry: a project key is [A-Z][A-Z0-9]{1,9}, so no stored key holds one. The
+// viewer's credential goes as its JSON object, which only the going rule reads
+// (dispatch_viewer_credential), and a viewer with none sends the empty string, which that reader
+// reads as none.
 func settingsFor(sql string, viewer model.Viewer) (*viewerSettings, error) {
 	for _, key := range viewer.Sees {
 		if strings.Contains(key, ",") {
 			return nil, fmt.Errorf("store: the viewer sees a project key %q holding a comma, which the viewer_sees setting cannot carry", key)
 		}
+	}
+	credential := ""
+	if viewer.Credential != nil {
+		encoded, err := json.Marshal(viewer.Credential)
+		if err != nil {
+			return nil, fmt.Errorf("store: encode the viewer's credential: %w", err)
+		}
+		credential = string(encoded)
 	}
 	return &viewerSettings{sql: sql, args: []any{
 		strings.Join(viewer.Sees, ","),
@@ -123,6 +136,7 @@ func settingsFor(sql string, viewer model.Viewer) (*viewerSettings, error) {
 		strconv.FormatBool(viewer.Open),
 		viewer.Session,
 		strconv.FormatBool(viewer.AnyPrivate),
+		credential,
 	}}, nil
 }
 
@@ -379,4 +393,23 @@ func AsOwner(ctx context.Context, tx pgx.Tx, fn func(tx pgx.Tx) error) error {
 		return errors.Join(ruleErr, fmt.Errorf("store: after a rule run as the owner the transaction runs as %q, not %s; it is rolled back", back, RequestRole))
 	}
 	return ruleErr
+}
+
+// InTransaction runs fn on q's transaction, for a rule that reads through AsOwner and may be handed
+// a pool or a transaction: q itself where it is a pgx.Tx, so fn sees that transaction's own
+// uncommitted writes and takes no second connection, else a transaction it opens on q (a pool or a
+// connection: on a request pool one that sends the context's viewer settings first) and commits
+// where fn answers nil and rolls back where it fails (pgx.BeginFunc).
+func InTransaction(ctx context.Context, q interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}, fn func(tx pgx.Tx) error) error {
+	switch q := q.(type) {
+	case pgx.Tx:
+		return fn(q)
+	case interface {
+		Begin(context.Context) (pgx.Tx, error)
+	}:
+		return pgx.BeginFunc(ctx, q, fn)
+	}
+	return fmt.Errorf("store: a rule read as the owner runs in a transaction, and %T is none and opens none", q)
 }

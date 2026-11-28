@@ -224,14 +224,18 @@ create policy viewer on public.legion_event_parts for all to public
 		or (select dispatch_viewer_open() and not dispatch_viewer_private())
 		or (legion_event_parts.project = any((select dispatch_viewer_sees())::text[]) or dispatch_sees_project(legion_event_parts.project)));
 
+-- going_requests' predicate is dispatch_going_request_visible: a question about a project by the
+-- project rule, and a question about every project ('') or about a key no project holds by its own
+-- author alone, the viewer's caller (dispatch.viewer_credential) compared as
+-- model.Actor.SameCredential compares it.
 alter table public.going_requests enable row level security;
 create policy viewer on public.going_requests for all to public
 	using ((select not dispatch_request_role())
 		or (select dispatch_viewer_open() and not dispatch_viewer_private())
-		or (going_requests.project = any((select dispatch_viewer_sees())::text[]) or dispatch_sees_project(going_requests.project)))
+		or dispatch_going_request_visible(going_requests.project, going_requests.author))
 	with check ((select not dispatch_request_role())
 		or (select dispatch_viewer_open() and not dispatch_viewer_private())
-		or (going_requests.project = any((select dispatch_viewer_sees())::text[]) or dispatch_sees_project(going_requests.project)));
+		or dispatch_going_request_visible(going_requests.project, going_requests.author));
 
 alter table public.search_text_versions enable row level security;
 create policy viewer on public.search_text_versions for all to public

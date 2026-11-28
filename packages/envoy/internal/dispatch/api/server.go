@@ -1203,6 +1203,11 @@ func routeContext(handler http.HandlerFunc) http.HandlerFunc {
 // resolveIDPrefixes, on every row; register mounts it around the live socket's upgrade; a test
 // that serves a handler directly wraps it here too (viewed) (plan D3).
 //
+// The viewer carries the caller itself (model.Viewer.Credential, its kind, id, owner and workload),
+// which the request pool sends as dispatch.viewer_credential, so the going rule of row security
+// reads a question about every project back to the credential that asked it alone, as
+// goingRunIsTheCallers does (plan D2, D4); no other writer of a viewer sets it.
+//
 // The caller is carried on the context (withResolvedCaller), its refusal included, so every
 // layer behind and the handler read that one resolution and a personal token is looked up once.
 // A caller that resolves to nobody - an anonymous request, a credential refused - is served under
@@ -1222,6 +1227,7 @@ func (s *server) withViewer(handler http.HandlerFunc) http.HandlerFunc {
 					s.writeHandlerError(w, fmt.Errorf("resolve the viewer of the request's caller: %w", err))
 					return
 				}
+				viewer.Credential = model.CallerCredentialOf(actor)
 			}
 		}
 		s.viewerResolutions.Add(1)

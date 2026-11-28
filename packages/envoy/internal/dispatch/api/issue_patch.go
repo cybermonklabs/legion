@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"strconv"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -536,7 +538,7 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	if input.RefuseOpenForeignChildren {
 		// An open child of another project refuses the acceptance with 409 FOREIGN_CHILD_OPEN,
 		// which writeHandlerError answers with the children it names that the caller sees.
-		if err := refuseOpenForeignChildren(ctx, tx, key, before.Project, callerProject); err != nil {
+		if err := refuseOpenForeignChildren(ctx, tx, key, before.Project); err != nil {
 			return issueWriteResult{}, err
 		}
 	}
@@ -697,7 +699,7 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 		// The close's second read of R24 (openChildrenOfAClose): a create under this issue whose
 		// share lock of its row came first made the update above wait for its commit, and this
 		// read sees that new child.
-		conflict, err := openChildrenOfAClose(ctx, tx, key, callerProject)
+		conflict, err := openChildrenOfAClose(ctx, tx, key)
 		if err != nil {
 			return issueWriteResult{}, err
 		}
@@ -910,8 +912,14 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 		}
 		appended = append(appended, released)
 	}
+	// The events of the child on its parent. child.status on the parent and child.removed on the
+	// old parent go through queueParentEvent: a parent the caller does not see takes its event as
+	// the owner, and the write neither answers nor publishes it. child.added on the new parent is
+	// queued as every other event is: validateIssueParent read that parent under the request's
+	// viewer and refused one the viewer does not see as a key no issue holds (400 PARENT_INPUT), so
+	// the new parent is one the caller sees.
 	if statusChanged && after.Parent != nil {
-		childEvent, err := s.queueEvent(ledger, issueOwner(*after.Parent).event(
+		childEvent, err := s.queueParentEvent(ctx, tx, ledger, *after.Parent, issueOwner(*after.Parent).event(
 			"child.status",
 			actor,
 			map[string]any{"child_key": after.Key, "from": before.Status, "to": after.Status},
@@ -919,17 +927,21 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 		if err != nil {
 			return issueWriteResult{}, err
 		}
-		appended = append(appended, childEvent)
+		if childEvent != nil {
+			appended = append(appended, childEvent)
+		}
 	}
 	if parentChanged {
 		if before.Parent != nil {
-			removedEvent, err := s.queueEvent(ledger, issueOwner(*before.Parent).event(
+			removedEvent, err := s.queueParentEvent(ctx, tx, ledger, *before.Parent, issueOwner(*before.Parent).event(
 				"child.removed", actor, map[string]any{"child_key": after.Key},
 			))
 			if err != nil {
 				return issueWriteResult{}, err
 			}
-			appended = append(appended, removedEvent)
+			if removedEvent != nil {
+				appended = append(appended, removedEvent)
+			}
 		}
 		if after.Parent != nil {
 			addedEvent, err := s.queueEvent(ledger, issueOwner(*after.Parent).event(
@@ -1060,4 +1072,33 @@ func isExternalLinksSubset(requested, existing []model.ExternalLink) bool {
 		}
 	}
 	return true
+}
+
+// queueParentEvent queues event, an event that a write of a child appends on a parent the child
+// has or had (child.status on its parent, child.removed on its old parent), and answers it, the
+// appended event once the write phase has run. A parent the request's viewer does not see belongs
+// to a project the caller may not read, while the write of its child is the caller's to make: its
+// event is the hidden parent's bookkeeping, appended as the owner (store.AsOwner) in the request's
+// own transaction, right after the write phase's batch (docs.Ledger.AfterWrites), since the
+// request role may not append an event of an issue it does not see. Such an event holds only what
+// the caller's write puts there, nothing of the parent is read back from it, and queueParentEvent
+// answers nil for it, so the write neither answers it nor publishes it: the parent's viewers read
+// it from the log (plan D5).
+func (s *server) queueParentEvent(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, parent string, event model.Event) (*model.Event, error) {
+	if viewer, ok := store.ViewerFrom(ctx); !ok || viewer.All || (viewer.Open && !viewer.AnyPrivate) {
+		return s.queueEvent(ledger, event)
+	}
+	var seen bool
+	if err := tx.QueryRow(ctx, `select exists (select 1 from issues where key = $1)`, parent).Scan(&seen); err != nil {
+		return nil, fmt.Errorf("read whether the caller sees the parent %s: %w", parent, err)
+	}
+	if seen {
+		return s.queueEvent(ledger, event)
+	}
+	return nil, ledger.AfterWrites(func(*store.WriteBatch) error {
+		return store.AsOwner(ctx, tx, func(tx pgx.Tx) error {
+			_, err := s.deps.Events.Append(ctx, tx, event)
+			return err
+		})
+	})
 }
