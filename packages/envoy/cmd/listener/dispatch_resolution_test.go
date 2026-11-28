@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dedupe"
@@ -135,7 +136,7 @@ func startListenerDelivery(t *testing.T, d *listenerDeps) *cmdtest.LockedBuffer 
 	logger, logs := listenerRigLog(t, "delivery listener")
 	config := listenerDeliveryHandlerConfig{
 		client:      d.client,
-		forwardRole: startRoleForward(d.client),
+		forwardRole: startRoleForward(d.client, clock.Real()),
 		registry:    d.registry,
 		sessions:    d.sessions,
 		machineID:   rigMachineID,

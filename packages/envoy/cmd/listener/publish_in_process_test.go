@@ -105,7 +105,7 @@ func newInProcessRig(t *testing.T) *inProcessRig {
 	t.Cleanup(client.Close)
 	harness := newListenerDeliveryHarness(t)
 	delivery := harness.config
-	delivery.forwardRole = startRoleForward(client)
+	delivery.forwardRole = startRoleForward(client, clock.Real())
 	logs := &cmdtest.LockedBuffer{}
 	t.Cleanup(func() {
 		if t.Failed() {
@@ -375,10 +375,6 @@ func TestAResendWhoseEarlierAttemptIsStillInProcessIsAnsweredOnceThatAttemptIsSt
 	}
 }
 
-// inProcessForwardWindow is the window of the one forward TestARoleResendWhoseFirstForwardEndsInProcessIsAnsweredByItsNextForward
-// shortens: inside the members' election timeout, as the freeze that holds it is.
-const inProcessForwardWindow = 300 * time.Millisecond
-
 // A role resend whose first forward's window ends while the earlier send's forward is still in
 // process gets the stored copy from its next forward. The first forward is sent again while the
 // stream refuses it as in process, until its window ends (publishPastInProcess). The result
@@ -388,8 +384,8 @@ const inProcessForwardWindow = 300 * time.Millisecond
 // forward, answered Duplicate once the earlier forward is stored, is the resend's 200.
 // Both sends are charged (sendToRole), and the stream holds one forward.
 //
-// The rig's forward seam shortens the resend's first forward to inProcessForwardWindow, so its
-// window ends while the routes are frozen, and the thaw comes once it has ended.
+// The resend's first forward runs on a fake clock. The test ends its window after it sees
+// the forward sent again, which only happens once the stream has refused its first send.
 func TestARoleResendWhoseFirstForwardEndsInProcessIsAnsweredByItsNextForward(t *testing.T) {
 	t.Parallel()
 	rig := newInProcessRig(t)
@@ -400,12 +396,18 @@ func TestARoleResendWhoseFirstForwardEndsInProcessIsAnsweredByItsNextForward(t *
 	first := make(chan error, 1)
 	var forwards atomic.Int32
 	forward := rig.d.delivery.forwardRole
+	clk := clocktest.New(time.Unix(0, 0))
+	// The bus still waits for each send's reply on the wall clock. Give it a long wait so it
+	// can read the stream's refusal; no verdict depends on the wall-clock duration.
+	const window = time.Hour
+	deadline := clk.Now().Add(window)
+	firstForwardOnClock := startRoleForward(rig.d.client, clk)
 	rig.d.delivery.forwardRole = func(subject string, item contracts.Envelope, msgID string, timeout time.Duration) (func() (bus.StoredAck, error), error) {
 		n := forwards.Add(1)
 		if n != 2 {
 			return forward(subject, item, msgID, timeout)
 		}
-		wait, err := forward(subject, item, msgID, inProcessForwardWindow)
+		wait, err := firstForwardOnClock(subject, item, msgID, window)
 		if err != nil {
 			first <- err
 			return nil, err
@@ -427,6 +429,9 @@ func TestARoleResendWhoseFirstForwardEndsInProcessIsAnsweredByItsNextForward(t *
 	earlier := rig.attempt(t.Context(), path.route, body)
 	awaitHanded(t, heard, 1)
 	resend := rig.attempt(t.Context(), path.route, body)
+	awaitHanded(t, heard, 2)
+	clk.AwaitArmedAt(t, "the resend's first forward window", deadline)
+	clk.Set(deadline.Add(time.Nanosecond))
 	firstForward := testwait.Receive(t, "the resend's first forward to end", first)
 	thaw()
 	for name, answer := range map[string]<-chan *httptest.ResponseRecorder{"the earlier send": earlier, "the resend": resend} {
@@ -434,22 +439,7 @@ func TestARoleResendWhoseFirstForwardEndsInProcessIsAnsweredByItsNextForward(t *
 			t.Errorf("%s was answered %d %s; want 200", name, answer.Code, strings.TrimSpace(answer.Body.String()))
 		}
 	}
-	// publishPastInProcess can wrap DeadlineExceeded with the earlier refusal. The bus can
-	// also end the forward before that context reports expiry: PendingForward.Wait returns
-	// ErrForwardNotStored when no answer arrives, and confirmFlushed returns ErrTimeout or
-	// its spent-window message when the publish cannot be flushed before the deadline.
-	// An API error, no responders, or a duplicate with no sequence names an answer instead.
-	windowEnded := errors.Is(firstForward, context.DeadlineExceeded)
-	if !windowEnded && firstForward != nil {
-		var streamErr *natsgo.APIError
-		windowEnded = !errors.As(firstForward, &streamErr) &&
-			!errors.Is(firstForward, natsgo.ErrNoResponders) &&
-			!errors.Is(firstForward, bus.ErrDuplicateWithoutSequence) &&
-			(errors.Is(firstForward, bus.ErrForwardNotStored) ||
-				errors.Is(firstForward, natsgo.ErrTimeout) ||
-				strings.HasSuffix(firstForward.Error(), fmt.Sprintf(": bus: window elapsed before the publish to %q was flushed", path.subject)))
-	}
-	if !earlierAttemptInProcess(firstForward) || !windowEnded {
+	if !earlierAttemptInProcess(firstForward) || !errors.Is(firstForward, context.DeadlineExceeded) {
 		t.Errorf("the resend's first forward ended with %v; want the forward deadline to end it while its earlier forward was still in process",
 			firstForward)
 	}

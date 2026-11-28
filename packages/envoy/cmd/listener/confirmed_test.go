@@ -12,6 +12,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dedupe"
@@ -66,7 +67,7 @@ func newConfirmedRecord(t *testing.T) *dedupe.Cache {
 //
 // The delivery configuration a route runs a kept-lane drain on: a config over d's stores with
 // the dedupe cache and the attempt cache the drain judges a forward against (beforeForward),
-// startRoleForward(client) as the forward, a logger, a delivered counter, the drain's
+// startRoleForward over d's client as the forward, a logger, a delivered counter, the drain's
 // kept-expired, dead-letter and undecodable counters, the dead letter's publish as main.go sets
 // it (client.PublishStoredAs), the guards two drains of one role take (roleKeepGuards) and the
 // listener's clock, time.Now as main.go sets it. POST /v1/roles/set hands this config to the
@@ -95,7 +96,7 @@ func withRoleClaimDrain(t *testing.T, d *listenerDeps) *listenerDeps {
 	})
 	d.delivery = &listenerDeliveryHandlerConfig{
 		client:              d.client,
-		forwardRole:         startRoleForward(d.client),
+		forwardRole:         startRoleForward(d.client, clock.Real()),
 		registry:            d.registry,
 		sessions:            d.sessions,
 		dedupeCache:         cache,
