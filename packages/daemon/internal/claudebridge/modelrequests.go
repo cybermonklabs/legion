@@ -20,9 +20,9 @@ import (
 // doc).
 const requestWindow = 15 * time.Second
 
-// requestSendMargin is how much sooner than requestWindow after an end the window is due: room
-// for the window's own work before the report leaves (modelRequests' doc).
-const requestSendMargin = 250 * time.Millisecond
+// requestSendMargin is how much sooner than requestWindow after a fresh request's end the window
+// is due, for the reason modelRequests' doc gives (a fresh request).
+const requestSendMargin = 2 * time.Second
 
 // requestDueAfter is how long after a fresh request's end the window is due for it,
 // requestSendMargin short of requestWindow (modelRequests' doc).
@@ -79,7 +79,7 @@ var errRequestReportTimeout = fmt.Errorf("the daemon gave no answer within the r
 // (record.Store.KeepModelRequests). No block is left out of its request's end.
 //
 // When a request is sent. These are the rules of both hosts' reporters
-// (dispatch://INFRA-5899/artifact/reporter-rules-md@v9), as the bridge keeps them, stated here
+// (dispatch://INFRA-5899/artifact/reporter-rules-md@v12), as the bridge keeps them, stated here
 // once. Every other comment of the bridge's model requests that names when a request is sent, put
 // back, dropped or due points here and restates none of it, or defines a constant: it names what
 // the constant is and points here. A test's comment describes its own row's scenario.
@@ -93,8 +93,13 @@ var errRequestReportTimeout = fmt.Errorf("the daemon gave no answer within the r
 //     its body. A report is one call, a chunk of at most claim.MaxModelRequests (200) requests, all
 //     fresh or all put back; a report on its way is a call that has not ended yet.
 //   - A fresh request, open or pending, is due requestDueAfter after its end, requestSendMargin
-//     (250 ms) short of requestWindow (15 s), on the bridge's clock, and one the bridge reads after
-//     that moment is due at once. One window serves the bridge, whatever session a request ran in,
+//     (2 s) short of requestWindow (15 s), on the bridge's clock, and one the bridge reads after
+//     that moment is due at once. The margin has one reason: a timer fires late, never early, and
+//     on a loaded machine (a production pod runs several roles on 2 CPUs, and roles compile there)
+//     it fires late by as much as the machine delays the bridge's process; the tester measured Oh
+//     My Pi's timers up to 0.75 s late under a Go compile
+//     (dispatch://INFRA-5899/artifact/tester-round12-fa6edafe-log). The margin covers that delay
+//     and the call's start. One window serves the bridge, whatever session a request ran in,
 //     armed for the earliest moment due (windowDueLocked): the first request arms it, and a request
 //     whose own moment comes before the window armed arms it again (armLocked). A window that
 //     fires before it is due, since a block moved the oldest end on, is armed again; one that is
@@ -103,18 +108,17 @@ var errRequestReportTimeout = fmt.Errorf("the daemon gave no answer within the r
 //     most 200, each a call of its own that waits for no answer.
 //   - A put-back request. S1 (dispatch://INFRA-5899/spec) does not bound it: the retry rule that
 //     follows does. It is due requestWindow after the end of the call that put it back
-//     (windowDueLocked), not requestDueAfter, whose margin is room for a fresh request's report
-//     before S1's bound, and only a due put-back request makes a flush. Before it is due, it may
-//     ride in the one chunk of put-back requests of a flush that something else made: a fresh
-//     request's moment, a turn's `result`, or another put-back request that is due. So a daemon
-//     that fails, or that answers and keeps nothing, is not called in a loop: a call's end only
-//     arms the window. Each flush carries at most one chunk of put-back requests, the oldest end
-//     first, and the put-back requests it leaves past that chunk are due requestLeftDueAfter (25 s)
-//     after that flush, which keeps the calls open at once flat through a long stall. No chunk of
-//     put-back requests leaves while another is on its way (retrying): until that chunk's call
-//     ends, the other put-back requests make the window due for nothing and no flush takes them;
-//     its end, by its answer or its timeout, arms the window for them again (post), at once where
-//     one is due.
+//     (windowDueLocked), not requestDueAfter, whose margin is a fresh request's (above), and only
+//     a due put-back request makes a flush. Before it is due, it may ride in the one chunk of
+//     put-back requests of a flush that something else made: a fresh request's moment, a turn's
+//     `result`, or another put-back request that is due. So a daemon that fails, or that answers
+//     and keeps nothing, is not called in a loop: a call's end only arms the window. Each flush
+//     carries at most one chunk of put-back requests, the oldest end first, and the put-back
+//     requests it leaves past that chunk are due requestLeftDueAfter (25 s) after that flush,
+//     which keeps the calls open at once flat through a long stall. No chunk of put-back requests
+//     leaves while another is on its way (retrying): until that chunk's call ends, the other
+//     put-back requests make the window due for nothing and no flush takes them; its end, by its
+//     answer or its timeout, arms the window for them again (post), at once where one is due.
 //   - Answers. Reports cross, and their answers arrive in either order: each answer puts back only
 //     its own report's requests, and the daemon takes a request again by its id and keeps the later
 //     end (record.Store.KeepModelRequests), so a crossing changes nothing it decides.
@@ -131,16 +135,17 @@ var errRequestReportTimeout = fmt.Errorf("the daemon gave no answer within the r
 //     pending request at once (exit), put-back requests included: the fresh ones and the put-back
 //     ones each in chunks of at most 200, each a call of its own with its requestReportTimeout,
 //     none waiting for a report on its way, and it drops what a flush drops. Before it exits, it
-//     waits for every open call to end, its own and every report already on its way, within one
-//     bound of requestReportTimeout: each call ends by its own, and those on their way began
-//     before the exit. When the daemon stops a worker, the shim kills the bridge after its grace
-//     (shim.DefaultGrace, 5 s), which can be shorter than that bound, so at a stop that kill
-//     bounds the wait. No send follows: a request one of those calls puts back is not sent again,
-//     and the stall's bound on the calls open at once does not hold at this moment.
-//   - Lost at the end. A request whose call is still open when the bridge's process is ended, by
-//     the shim's kill after its grace at a stop, or whose call made at the exit fails, is lost: no
-//     send follows the exit, so there is no retry there. Beside what Dropped drops, that is the one
-//     loss the rules' check allows (the page's "What a test round checks").
+//     waits (wait) for every open call to end, its own and every report already on its way,
+//     within one bound of requestReportTimeout: each call ends by its own, and those on their
+//     way began before the exit. When the daemon stops a worker, the shim kills the bridge after
+//     its grace (shim.DefaultGrace, 5 s), which can be shorter than that bound, so at a stop that
+//     kill bounds the wait. No send follows: a request one of those calls puts back is not sent
+//     again, and the stall's bound on the calls open at once does not hold at this moment.
+//   - Lost at the end. A request is lost whose call is still open when the bridge's process is
+//     ended, by the shim's kill after its grace at a stop, or whose call fails after the exit,
+//     whether the exit made that call or it was a report already on its way then: no send follows
+//     the exit, so what that call puts back (post) is never sent. Beside what Dropped drops, that
+//     is the one loss the rules' check allows (the page's "What a test round checks").
 //   - A stall or an outage of the daemon. Fresh requests still leave by their moments and each call
 //     ends by its timeout, so until Claude Code's end the calls open at once are no more than the
 //     fresh chunks of the last 10 s and one chunk of put-back requests, whatever the length of the
@@ -167,8 +172,9 @@ type modelRequests struct {
 	// it (armLocked). windowDue is when the window armed is due to fire.
 	window, windows uint64
 	windowDue       time.Time
-	// exited is Claude Code's end having sent (exit): no window is armed after it (armLocked).
-	// ended wakes the exit's wait at each call's end (post); its locker is mu.
+	// exited is Claude Code's end having sent (exit): no window is armed after it (armLocked), and
+	// no exit sends again. ended wakes the exit's wait (wait) once no call is open (post); its
+	// locker is mu.
 	exited bool
 	ended  sync.Cond
 }
@@ -428,15 +434,17 @@ func (r *modelRequests) postLocked(batch []claim.ModelRequest) {
 	}
 }
 
-// exit is the send at Claude Code's end (modelRequests' doc), which Run makes once: it closes every
-// open request, drops what a flush drops, and puts every pending request on its way at once,
-// whatever report is on its way, the fresh ones and the put-back ones each in chunks of at most
-// claim.MaxModelRequests. It returns once no call is open (posting), its own and every report that
-// was on its way, each ended by its answer or its requestReportTimeout; no window is armed after it
-// (exited), so nothing those calls put back is sent again.
+// exit makes the send at Claude Code's end, as modelRequests' doc says, and returns: it sends once
+// (exited), and waits for no call (wait).
 func (r *modelRequests) exit() {
+	if r == nil {
+		return
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.exited {
+		return
+	}
 	r.exited = true
 	r.closeOpenLocked()
 	r.window = 0
@@ -444,6 +452,16 @@ func (r *modelRequests) exit() {
 	r.pending = nil
 	r.postLocked(untaken)
 	r.postLocked(requestsOf(taken))
+}
+
+// wait is the wait before the bridge exits, as modelRequests' doc says: it returns once no call is
+// open (posting).
+func (r *modelRequests) wait() {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	for r.posting != 0 {
 		r.ended.Wait()
 	}

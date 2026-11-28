@@ -150,7 +150,7 @@ type bridge struct {
 // and its own end. Once Claude Code has exited and its stdout is read, the model requests the
 // bridge holds are sent (modelRequests.exit), every Envoy delivery it has not taken is answered
 // with an error, the inbox is removed, and Run returns once the shim has read every frame queued
-// for it and every report of model requests on its way has ended.
+// for it and every report of model requests on its way has ended (modelRequests.wait).
 //
 // Told to stop (ctx), the bridge returns within Grace + drainTimeout + inboxFlushTimeout +
 // flushTimeout, 4.1 s, its inbox removed by Grace + drainTimeout + inboxFlushTimeout; after its
@@ -250,16 +250,6 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 		b.writeUser("/rename "+cfg.Title, nil)
 	}
 
-	// sendRequests sends the model requests the bridge holds once Claude Code is done, and
-	// requestsSent ends once no report of them is on its way (modelRequests.exit): Run waits for it
-	// before it returns.
-	var requestsSent sync.WaitGroup
-	sendRequests := sync.OnceFunc(func() {
-		if b.requests != nil {
-			requestsSent.Go(b.requests.exit)
-		}
-	})
-
 	// Claude Code is done once it has exited and its stdout has been read to its end, or
 	// drainTimeout after the exit when something it started still holds the pipe: every line it
 	// wrote before exiting is acted on first. Stopping is the bridge told to stop or its input
@@ -278,13 +268,13 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 			claudeDone = true
 		}
 		if claudeDone {
-			sendRequests()
+			b.requests.exit()
 			answerAll(b.taking, errClaudeExited)
 			answerAll(b.queue, errClaudeExited)
 			b.taking, b.queue = nil, nil
 			closeInbox()
 			if b.toShim.waiting() == 0 {
-				requestsSent.Wait()
+				b.requests.wait()
 				return status, nil
 			}
 			if stopping && flushBound == nil {
@@ -348,7 +338,7 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 		case <-flushBound:
 			b.log.Printf("the shim has not read the %d frames still queued for it %v after the bridge was told to stop; leaving them",
 				b.toShim.waiting(), flushTimeout)
-			requestsSent.Wait()
+			b.requests.wait()
 			return status, nil
 		}
 	}

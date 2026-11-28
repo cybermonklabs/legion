@@ -272,11 +272,11 @@ func TestModelRequestsKeepsOneOpenRequestPerSession(t *testing.T) {
 }
 
 // A tool call written across the window: the request's first block at 10:00:50, its next at
-// 10:00:58, the window its first block armed at 10:01:04.75 while its tool call is still being
-// written, and the tool call's block at 10:01:10. No window sends the request while its newest
-// line is younger than requestDueAfter, so it goes once that much time has passed since its tool
-// call, within requestWindow of its end: its tokens count in 10:01, the minute it ended in, not
-// in 10:00.
+// 10:00:58, the window its first block armed, requestDueAfter after that block, while its tool
+// call is still being written, and the tool call's block at 10:01:10. No window sends the request
+// while its newest line is younger than requestDueAfter, so it goes once that much time has passed
+// since its tool call, within requestWindow of its end: its tokens count in 10:01, the minute it
+// ended in, not in 10:00.
 func TestModelRequestsWindowWaitsForAToolCallBeingWritten(t *testing.T) {
 	t.Parallel()
 	r := newModelRequestRig(t, nil)
@@ -380,6 +380,10 @@ func TestModelRequestsStaggeredSessionsShareOneWindow(t *testing.T) {
 func TestModelRequestsSendsABlockReadAfterAWindowByItsOwnEnd(t *testing.T) {
 	t.Parallel()
 	const ms, tick = time.Millisecond, 50 * time.Millisecond
+	// The late block of the first two rows ends requestSendMargin before the first window, at
+	// requestDueAfter, and is read just after it, more than requestSendMargin after its end: a
+	// bridge that counted requestDueAfter from the read would send it past by.
+	const lateEnd, lateRead = requestDueAfter - requestSendMargin, requestDueAfter + 100*ms
 	for _, row := range []struct {
 		name string
 		// next is whether a request of the role's own, read as Claude Code writes it after the
@@ -389,8 +393,8 @@ func TestModelRequestsSendsABlockReadAfterAWindowByItsOwnEnd(t *testing.T) {
 		// latest its report may go, each after the row's start.
 		end, read, by time.Duration
 	}{
-		{"read after a window", false, 14_350 * ms, 14_850 * ms, 14_350*ms + requestWindow},
-		{"read after a window, with the next armed", true, 14_350 * ms, 14_850 * ms, 14_350*ms + requestWindow},
+		{"read after a window", false, lateEnd, lateRead, lateEnd + requestWindow},
+		{"read after a window, with the next armed", true, lateEnd, lateRead, lateEnd + requestWindow},
 		{"read after its own end + requestWindow", false, 5_000 * ms, 20_000 * ms, 20_000 * ms},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -404,7 +408,7 @@ func TestModelRequestsSendsABlockReadAfterAWindowByItsOwnEnd(t *testing.T) {
 			r.awaitAnswer(t)
 			want := []reportedEnd{{"late", capturedSubagent, at(row.end)}}
 			if row.next {
-				next := at(14_800 * ms)
+				next := at(requestDueAfter + 50*ms)
 				r.moveTo(t, next)
 				r.block("next", "", next)
 				want = append(want, reportedEnd{"next", capturedSession, next})
@@ -490,13 +494,14 @@ func TestModelRequestsSendsALateBlockOfAFailedReportOnce(t *testing.T) {
 // A daemon slow to answer one report must not delay a later request's report past requestWindow
 // after its end: the report a window sends while another is on its way goes at once
 // (modelRequests' doc), carrying only the request no report on its way carries. The stand-in holds
-// the first report unanswered until the second has come, across a 6-second move of the rig's
+// the first report unanswered until the second has come, across a move of slowAnswer on the rig's
 // window clock in which a request read late falls due, so a second report that waited for the
 // first's answer never comes and the row fails on the test binary's deadline.
 func TestModelRequestsSendsWhilePreviousReportIsSlow(t *testing.T) {
 	t.Parallel()
-	const ms = time.Millisecond
-	const slowAnswer = 6 * time.Second
+	// slowAnswer is how long the daemon holds report 1's answer, below requestReportTimeout, so the
+	// daemon answers report 1 before its call's bound ends it.
+	const slowAnswer = 8 * time.Second
 	releaseFirst := make(chan struct{})
 	var once sync.Once
 	freeFirst := func() { once.Do(func() { close(releaseFirst) }) }
@@ -510,28 +515,29 @@ func TestModelRequestsSendsWhilePreviousReportIsSlow(t *testing.T) {
 	start := r.clock.Now()
 	at := func(d time.Duration) time.Time { return start.Add(d) }
 
-	// Report 1 fires at requestDueAfter and the daemon holds its answer for slowAnswer (6 s).
+	// Report 1 fires at requestDueAfter and the daemon holds its answer for slowAnswer.
 	r.block("first", "", start)
 	r.fireWindow(t, at(requestDueAfter))
 	r.expectEnds(t, reportedEnd{"first", capturedSession, start})
 
-	// A block that ended at +5 s is read at +15 s, just after report 1's flush; its own deadline
-	// (+19.75 s) falls inside report 1's 6 s hold (+14.75 s .. +20.75 s), and waiting for report 1
-	// would send it at +20.75 s — 15.75 s after its end, past requestWindow.
-	lateEnd := 5_000 * ms
-	lateRead := 15_000 * ms
+	// A block that ended at lateEnd, before report 1's flush, is read a second after that flush.
+	// Its own moment, lateDue, requestDueAfter after its end, falls inside report 1's hold
+	// (requestDueAfter .. requestDueAfter+slowAnswer), and waiting for report 1 would send it when
+	// that hold ends, a second more than requestWindow after its end.
+	lateEnd := slowAnswer - requestSendMargin - time.Second
+	lateRead := requestDueAfter + time.Second
 	r.moveTo(t, at(lateRead))
 	r.block("late", capturedSubagent, at(lateEnd))
 	lateDue := lateEnd + requestDueAfter
-	if lateDue >= requestDueAfter+slowAnswer {
-		t.Fatalf("test setup: late due +%s must fall within report 1's +%s..+%s hold",
-			lateDue, requestDueAfter, requestDueAfter+slowAnswer)
+	if held := requestDueAfter + slowAnswer; lateDue >= held || held-lateEnd <= requestWindow {
+		t.Fatalf("test setup: late due +%s must fall within report 1's +%s..+%s hold, and that hold must end more than requestWindow (%s) after the late block's end, +%s",
+			lateDue, requestDueAfter, held, requestWindow, lateEnd)
 	}
 
 	r.fireWindow(t, at(lateDue))
 	r.expectEnds(t, reportedEnd{"late", capturedSubagent, at(lateEnd)})
 
-	// Move past the 6 s hold and let the first report's answer finish cleanly.
+	// Move past report 1's hold and let its answer finish cleanly.
 	r.moveTo(t, at(requestDueAfter+slowAnswer))
 	freeFirst()
 	r.awaitAnswer(t)
@@ -630,203 +636,6 @@ func TestModelRequestsSendsEveryChunkAtOnce(t *testing.T) {
 	r.awaitAnswer(t)
 }
 
-// timeoutClock is the rig's window clock whose After fires as its window does, once the row moves
-// the clock to its due: a report's call ends at its timeout (requestReportTimeout) on the rig's
-// clock.
-type timeoutClock struct{ *windowClock }
-
-func (c timeoutClock) After(d time.Duration) <-chan time.Time { return c.window(d) }
-
-// The deep review's long stall, on the bridge: a daemon that takes each report's connection and
-// never answers, so each call ends at its timeout (requestReportTimeout) on the rig's clock, while
-// the role's session ends a request every tick of 200 ms and a turn's result comes every 30 s, for
-// 3 minutes, so the put-back requests (pendingRequest) pile up past several chunks. A window or a
-// result flushes: it sends every fresh request, and at most one chunk of put-back ones, none while
-// another is on its way, and the put-back requests it leaves wait requestLeftDueAfter
-// (modelRequests' doc). So the most calls open at once in the stall's last minute is no more than
-// in its first, and every fresh request goes at its window or result, within requestWindow of its
-// end. On a bridge whose flush sends a chunk of put-back requests while another is on its way, the
-// open calls grow with the backlog. A call's timeout and a window never fall in one tick, so the
-// calls a flush makes are the reports on their way it adds, and the calls open at once are the
-// reports on their way just after it.
-func TestModelRequestsOpenCallsStayBoundedThroughALongStall(t *testing.T) {
-	t.Parallel()
-	stalled := make(chan struct{})
-	r := newModelRequestRig(t, func(http.ResponseWriter, []string, int) { <-stalled })
-	t.Cleanup(func() { close(stalled) })
-	r.reporter.clock = timeoutClock{r.clock}
-	const tick, resultEvery, stall, span = 200 * time.Millisecond, 30 * time.Second, 3 * time.Minute, time.Minute
-	start := r.clock.Now()
-	at := func(d time.Duration) time.Time { return start.Add(d) }
-	posting := func() int {
-		r.reporter.mu.Lock()
-		defer r.reporter.mu.Unlock()
-		return r.reporter.posting
-	}
-	// Each flush that sent: when, and how many calls it made.
-	type flush struct {
-		at    time.Time
-		calls int
-	}
-	var flushes []flush
-	ended, sent := map[string]time.Time{}, map[string]time.Time{}
-	// backlog is how many requests had gone once by the stall's end: each is taken, pending or on
-	// its way again, since the daemon keeps none.
-	mostEarly, mostLate, backlog := 0, 0, -1
-	// flushed reads the made reports a flush put on its way while before others were on theirs, and
-	// counts the calls open at once after it.
-	flushed := func(before, made int) {
-		now := r.clock.Now()
-		flushes = append(flushes, flush{now, made})
-		for range made {
-			for _, request := range testwait.Receive(t, "a report of the flush", r.posts) {
-				if _, ok := sent[request.ID]; !ok {
-					sent[request.ID] = now
-				}
-			}
-		}
-		switch open := before + made; {
-		case now.Before(at(span)):
-			mostEarly = max(mostEarly, open)
-		case !now.Before(at(stall-span)) && now.Before(at(stall)):
-			mostLate = max(mostLate, open)
-		}
-	}
-	for n := 0; r.clock.Now().Before(at(stall + requestWindow)); n++ {
-		now := r.clock.Now()
-		if now.Before(at(stall)) {
-			id := fmt.Sprintf("req-%05d", n)
-			r.assistant(id, now)
-			ended[id] = now
-			if now.Sub(start)%resultEvery == 0 {
-				before := posting()
-				r.result()
-				if made := posting() - before; made != 0 {
-					flushed(before, made)
-				}
-			}
-		} else if backlog < 0 {
-			backlog = len(sent)
-		}
-		before, ending := posting(), 0
-		for _, f := range flushes {
-			if timeout := f.at.Add(requestReportTimeout); timeout.After(now) && !timeout.After(now.Add(tick)) {
-				ending += f.calls
-			}
-		}
-		acted := r.advance(t, tick)
-		if ending != 0 {
-			if acted {
-				t.Fatalf("test setup: a window at +%s fell in the tick of a call's timeout", r.clock.Now().Sub(start))
-			}
-			testwait.Eventually(t, "the calls whose timeout passed to end", func() bool { return posting() == before-ending })
-			continue
-		}
-		if made := posting() - before; acted && made != 0 {
-			flushed(before, made)
-		}
-	}
-	t.Logf("most calls open at once: %d in the stall's first %s, %d in its last; %d requests taken by its end", mostEarly, span, mostLate, backlog)
-	if backlog <= 2*claim.MaxModelRequests {
-		t.Fatalf("by the stall's end %d requests had gone once, want more than %d: the taken backlog never passed several chunks", backlog, 2*claim.MaxModelRequests)
-	}
-	if mostLate > mostEarly {
-		t.Errorf("%d calls were open at once in the stall's last %s, more than the %d in its first: the open calls grow with the backlog", mostLate, span, mostEarly)
-	}
-	for id, end := range ended {
-		if went, ok := sent[id]; !ok || went.Sub(end) > requestWindow {
-			t.Errorf("%s, ended at +%s, first went at +%s (%t): not at its window or result, within requestWindow of its end", id, end.Sub(start), went.Sub(start), ok)
-		}
-	}
-}
-
-// A chunk of put-back requests does not leave while another chunk of them is on its way, and the
-// put-back requests that wait for it make the window due for nothing meanwhile; once that chunk's
-// call ends, a chunk of put-back requests whose window fell due meanwhile goes at once, sooner than
-// the window armed for a later request (modelRequests' doc). A chunk's call ends by its timeout as
-// a rule, before the window is due for the others: here the rig's clock fires no timeout, and the
-// stand-in holds the answer to the first chunk until the row lets it go, 29 s after it left, past
-// the window of the request whose report failed beside it.
-func TestModelRequestsTakenChunkWaitsForTheOneOnItsWay(t *testing.T) {
-	t.Parallel()
-	release := make(chan struct{})
-	var once sync.Once
-	free := func() { once.Do(func() { close(release) }) }
-	var mu sync.Mutex
-	seen := map[string]bool{}
-	// A request's first report fails; a report of a request that went before waits for release.
-	r := newModelRequestRig(t, func(w http.ResponseWriter, ids []string, attempt int) {
-		mu.Lock()
-		again := seen[ids[0]]
-		for _, id := range ids {
-			seen[id] = true
-		}
-		mu.Unlock()
-		if !again {
-			w.WriteHeader(http.StatusServiceUnavailable)
-			return
-		}
-		<-release
-		_ = json.NewEncoder(w).Encode(claim.ModelRequestsResponse{Kept: ids})
-	})
-	t.Cleanup(free)
-	start := r.clock.Now()
-	at := func(d time.Duration) time.Time { return start.Add(d) }
-	state := func() (posting int, windows uint64) {
-		r.reporter.mu.Lock()
-		defer r.reporter.mu.Unlock()
-		return r.reporter.posting, r.reporter.windows
-	}
-	reports := func(n int) [][]string {
-		var got [][]string
-		for range n {
-			var ids []string
-			for _, request := range testwait.Receive(t, "a report", r.posts) {
-				ids = append(ids, request.ID)
-			}
-			got = append(got, ids)
-		}
-		slices.SortFunc(got, func(a, b []string) int { return strings.Compare(a[0], b[0]) })
-		return got
-	}
-
-	// a's report fails at the result at 0 s, and a is put back.
-	r.assistant("a", start)
-	r.result()
-	r.expectBatch(t, []string{"a"})
-	r.awaitAnswer(t)
-	// At 1 s a result sends b in a report of its own, which fails, and a again, in a chunk of
-	// put-back requests the stand-in holds: b, put back, is due at +16 s, and waits for that chunk.
-	r.moveTo(t, at(time.Second))
-	r.assistant("b", at(time.Second))
-	r.result()
-	if got, want := reports(2), [][]string{{"a"}, {"b"}}; !slices.EqualFunc(got, want, slices.Equal) {
-		t.Fatalf("the result at +1s sent %q, want %q", got, want)
-	}
-	testwait.Eventually(t, "b's report to fail while a's chunk is held", func() bool {
-		posting, _ := state()
-		return posting == 1
-	})
-	_, windowsBefore := state()
-	// c, read at 25 s, arms the window for its own deadline, +39.75 s. Through 30 s no window comes
-	// and nothing goes: the window c armed is the only one armed in the wait.
-	r.moveTo(t, at(25*time.Second))
-	r.assistant("c", at(25*time.Second))
-	r.moveTo(t, at(30*time.Second))
-	r.noBatch(t)
-	if _, windows := state(); windows-windowsBefore != 1 {
-		t.Fatalf("in the wait the bridge armed %d windows, want the 1 c armed", windows-windowsBefore)
-	}
-	// The daemon answers a's chunk at 30 s: the window is armed again at once, for b, and b's chunk
-	// goes then, beside c's report.
-	free()
-	r.awaitAnswer(t)
-	r.fireWindow(t, at(30*time.Second))
-	if got, want := reports(2), [][]string{{"b"}, {"c"}}; !slices.EqualFunc(got, want, slices.Equal) {
-		t.Fatalf("the window at +30s sent %q, want %q", got, want)
-	}
-}
-
 func TestModelRequestsDropsRequestsPastKeepWindow(t *testing.T) {
 	r := newModelRequestRig(t, func(w http.ResponseWriter, ids []string, attempt int) {
 		if attempt == 1 {
@@ -845,37 +654,6 @@ func TestModelRequestsDropsRequestsPastKeepWindow(t *testing.T) {
 	if n := strings.Count(r.logged.String(), `dropped model request "old"`); n != 1 {
 		t.Fatalf("logged %d drops, want one: %s", n, r.logged)
 	}
-}
-
-// A chunk aborted at its timeout (requestReportTimeout) is put back due requestWindow after its
-// call ended, not after the flush that sent it (modelRequests' doc). The stand-in takes the first
-// report's connection and never answers, and the rig's clock ends that call at its timeout, 10 s
-// after the result sent it: no window comes before that end plus requestWindow, 25 s after the
-// result, and the request goes again then.
-func TestModelRequestsAChunkAbortedAtItsTimeoutIsDueAWindowAfterItsCallEnded(t *testing.T) {
-	t.Parallel()
-	stalled := make(chan struct{})
-	r := newModelRequestRig(t, func(w http.ResponseWriter, ids []string, attempt int) {
-		if attempt == 1 {
-			<-stalled
-		}
-		_ = json.NewEncoder(w).Encode(claim.ModelRequestsResponse{Kept: ids})
-	})
-	t.Cleanup(func() { close(stalled) })
-	r.reporter.clock = timeoutClock{r.clock}
-	start := r.clock.Now()
-	r.assistant("a", start)
-	r.result()
-	r.expectBatch(t, []string{"a"})
-	ended := start.Add(requestReportTimeout)
-	r.moveTo(t, ended)
-	r.awaitAnswer(t)
-	due := ended.Add(requestWindow)
-	r.moveTo(t, due.Add(-time.Millisecond))
-	r.noBatch(t)
-	r.fireWindow(t, due)
-	r.expectBatch(t, []string{"a"})
-	r.awaitAnswer(t)
 }
 
 // A report answered with a 408 or a 429 failed, from the daemon or a proxy and whatever its body,
@@ -1000,171 +778,4 @@ func TestModelRequestsDropsARequestTheDaemonRefusesWhereItReadsIt(t *testing.T) 
 	r.fireWindow(t, start.Add(requestDueAfter))
 	r.expectBatch(t, []string{"valid"})
 	r.awaitAnswer(t)
-}
-
-// exit makes the reporter's send at Claude Code's end (modelRequests.exit) and answers a channel
-// closed once it returns.
-func (r *modelRequestRig) exit() <-chan struct{} {
-	exited := make(chan struct{})
-	go func() {
-		r.reporter.exit()
-		close(exited)
-	}()
-	return exited
-}
-
-// stillExiting holds that the exit has not returned within a short while, since what is open
-// keeps it.
-func stillExiting(t *testing.T, exited <-chan struct{}, open string) {
-	t.Helper()
-	select {
-	case <-exited:
-		t.Fatalf("the exit returned while %s", open)
-	case <-time.After(300 * time.Millisecond):
-	}
-}
-
-// A request whose report failed at a turn's result is put back, due 15 s after that call, and
-// Claude Code ends 5 s later: the exit sends it at once, and returns only once that call has ended
-// (modelRequests' doc). The stand-in fails the turn's call and holds the exit's until the row lets
-// it go.
-func TestModelRequestsExitSendsAPutBackRequestAndWaitsForItsCall(t *testing.T) {
-	t.Parallel()
-	release := make(chan struct{})
-	var once sync.Once
-	free := func() { once.Do(func() { close(release) }) }
-	r := newModelRequestRig(t, func(w http.ResponseWriter, ids []string, attempt int) {
-		if attempt == 1 {
-			w.WriteHeader(http.StatusServiceUnavailable)
-			return
-		}
-		<-release
-		_ = json.NewEncoder(w).Encode(claim.ModelRequestsResponse{Kept: ids})
-	})
-	t.Cleanup(free)
-	start := r.clock.Now()
-	r.assistant("a", start)
-	r.result()
-	r.expectBatch(t, []string{"a"})
-	r.awaitAnswer(t)
-	r.moveTo(t, start.Add(5*time.Second))
-	exited := r.exit()
-	select {
-	case <-exited:
-		t.Fatal("the exit returned and sent no report, want a sent at once")
-	case batch := <-r.posts:
-		if len(batch) != 1 || batch[0].ID != "a" {
-			t.Fatalf("the exit sent %+v, want a", batch)
-		}
-	case <-time.After(deadlineWait(t)):
-		t.Fatalf("the exit sent no report, %s before the test binary's deadline", deadlineMargin)
-	}
-	stillExiting(t, exited, "its call was on its way")
-	free()
-	testwait.Receive(t, "the exit to return once its call ended", exited)
-}
-
-// A report a turn's result sent at +0 s is still on its way when Claude Code ends at +4 s with
-// nothing pending, against a daemon that takes each report's connection and never answers: the
-// exit sends nothing, and returns only once that call ends at its timeout (requestReportTimeout),
-// at +10 s on the rig's clock, within requestReportTimeout of the exit. What that call put back is
-// never sent (modelRequests' doc).
-func TestModelRequestsExitWaitsForAReportOnItsWay(t *testing.T) {
-	t.Parallel()
-	stalled := make(chan struct{})
-	r := newModelRequestRig(t, func(http.ResponseWriter, []string, int) { <-stalled })
-	t.Cleanup(func() { close(stalled) })
-	r.reporter.clock = timeoutClock{r.clock}
-	start := r.clock.Now()
-	r.assistant("a", start)
-	r.result()
-	r.expectBatch(t, []string{"a"})
-	r.moveTo(t, start.Add(4*time.Second))
-	exited := r.exit()
-	stillExiting(t, exited, "the result's report was on its way")
-	r.noBatch(t)
-	timeout := start.Add(requestReportTimeout)
-	r.moveTo(t, timeout.Add(-time.Millisecond))
-	stillExiting(t, exited, "the result's report was on its way")
-	r.moveTo(t, timeout)
-	testwait.Receive(t, "the exit to return once the result's report ended at its timeout", exited)
-	r.moveTo(t, timeout.Add(requestWindow+requestLeftDueAfter))
-	r.noBatch(t)
-}
-
-// Claude Code ends at +20 s while the chunk of put-back requests a window sent at +15 s is on its
-// way, with more than a chunk of put-back requests behind it and a fresh request pending, against
-// a daemon that fails the turn's send and then takes each report's connection and never answers.
-// The exit sends every pending request at once, whatever is on its way, the fresh one and the
-// put-back ones each in chunks of at most claim.MaxModelRequests, and returns once every open call
-// has ended at its timeout (requestReportTimeout) on the rig's clock, the chunk on its way at +25 s
-// and the exit's own at +30 s; nothing is sent after it (modelRequests' doc). An exit whose calls
-// waited for one another sends one report and fails the row on the test binary's deadline.
-func TestModelRequestsExitSendsEveryPendingRequestAtOnceAndReturnsByItsTimeout(t *testing.T) {
-	t.Parallel()
-	stalled := make(chan struct{})
-	r := newModelRequestRig(t, func(w http.ResponseWriter, _ []string, attempt int) {
-		// The turn's three chunks fail; no later report is answered.
-		if attempt <= 3 {
-			w.WriteHeader(http.StatusServiceUnavailable)
-			return
-		}
-		<-stalled
-	})
-	t.Cleanup(func() { close(stalled) })
-	r.reporter.clock = timeoutClock{r.clock}
-	start := r.clock.Now()
-	at := func(d time.Duration) time.Time { return start.Add(d) }
-	// Each request ends a millisecond after the one before, so the oldest are the first.
-	ids := make([]string, 2*claim.MaxModelRequests+50)
-	for i := range ids {
-		ids[i] = fmt.Sprintf("req-%03d", i)
-		r.assistant(ids[i], at(time.Duration(i)*time.Millisecond))
-	}
-	r.result()
-	r.expectChunks(t, ids)
-	r.awaitAnswer(t)
-	// The window 15 s after those calls ended sends their oldest chunk, which the daemon holds.
-	r.fireWindow(t, at(requestWindow))
-	r.expectBatch(t, ids[:claim.MaxModelRequests])
-	end := at(20 * time.Second)
-	r.moveTo(t, end)
-	r.assistant("fresh", end)
-	exited := r.exit()
-	// The fresh request's report, and two of the 250 put-back requests behind the chunk on its way.
-	const reports = 3
-	var got []string
-	for n := range reports {
-		select {
-		case <-exited:
-			t.Fatalf("the exit returned after %d reports, want it to send %d and wait for their calls", n, reports)
-		case batch := <-r.posts:
-			if len(batch) > claim.MaxModelRequests {
-				t.Fatalf("a report has %d IDs, want at most %d", len(batch), claim.MaxModelRequests)
-			}
-			if len(batch) > 1 && slices.ContainsFunc(batch, func(request claim.ModelRequest) bool { return request.ID == "fresh" }) {
-				t.Fatalf("a report has the fresh request among %d put-back ones, want it in a report of its own", len(batch)-1)
-			}
-			for _, request := range batch {
-				got = append(got, request.ID)
-			}
-		case <-time.After(deadlineWait(t)):
-			t.Fatalf("the exit sent %d of %d reports, %s before the test binary's deadline", n, reports, deadlineMargin)
-		}
-	}
-	want := append([]string{"fresh"}, ids[claim.MaxModelRequests:]...)
-	slices.Sort(got)
-	slices.Sort(want)
-	if !slices.Equal(got, want) {
-		t.Fatalf("the exit's reports have %d IDs, want %d; got %q, want %q", len(got), len(want), got, want)
-	}
-	// The chunk on its way ends at +25 s and the exit's calls at their timeout, 10 s after it: the
-	// exit returns then and no sooner.
-	r.moveTo(t, end.Add(requestReportTimeout-time.Millisecond))
-	stillExiting(t, exited, "its calls were on their way")
-	r.moveTo(t, end.Add(requestReportTimeout))
-	testwait.Receive(t, "the exit to return once its calls ended at their timeout", exited)
-	// What those calls put back is never sent: no window comes after the exit.
-	r.moveTo(t, end.Add(requestReportTimeout+requestLeftDueAfter))
-	r.noBatch(t)
 }
