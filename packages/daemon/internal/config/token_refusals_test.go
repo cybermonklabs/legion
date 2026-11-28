@@ -1,6 +1,7 @@
 package config
 
 import (
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -37,6 +38,28 @@ func fakeTokens() []fakeToken {
 	}
 }
 
+// fakeHexRun and fakeAlphanumericRun are a token's two runs as the tests check their own fake
+// tokens: a run of 8 or more hex digits, and a run of 10 or more letters and digits that holds a
+// digit. They are written here, not read from the code under test, so a check of a fake token's
+// shape holds whatever tokenShaped and tokenShapedInAnyCase answer, and a test whose guard stops
+// finding a run fails on its rows, never on its fixture.
+var (
+	fakeHexRun          = regexp.MustCompile(`[0-9a-f]{8,}`)
+	fakeAlphanumericRun = regexp.MustCompile(`[a-z0-9]{10,}`)
+)
+
+// holdsFakeRun reports whether text, as written, holds fakeHexRun or a fakeAlphanumericRun that
+// holds a digit; a caller reads a token of mixed case in lower case by passing strings.ToLower of
+// it.
+func holdsFakeRun(text string) bool {
+	if fakeHexRun.MatchString(text) {
+		return true
+	}
+	return slices.ContainsFunc(fakeAlphanumericRun.FindAllString(text, -1), func(run string) bool {
+		return strings.ContainsAny(run, "0123456789")
+	})
+}
+
 // holdsNoPiece fails t when err's text holds any 8-character piece of token.
 func holdsNoPiece(t *testing.T, err error, token string) {
 	t.Helper()
@@ -68,7 +91,7 @@ func holdsNoPiece(t *testing.T, err error, token string) {
 // on the text whatever the readers become.
 func TestATokenThatFitsTheRoleGrammarIsNeverPrinted(t *testing.T) {
 	for _, token := range fakeTokens() {
-		if token.mixed && tokenShaped(token.text) {
+		if token.mixed && holdsFakeRun(token.text) {
 			t.Fatalf("the token %.7s… holds a token's run, so it does not show that the grammar refuses a token tokenShaped misses", token.text)
 		}
 	}
@@ -171,11 +194,12 @@ func TestATokenWhereAWordANameOrAPathGoesIsNeverPrinted(t *testing.T) {
 	asFile := func(token string) bool { return workflowFilePattern.MatchString(token + ".yaml") }
 	asPool := func(token string) bool { return workloadPool.MatchString(token + ".svc.id.goog") }
 	// Some token of mixed case whose token's run shows only in lower case fits each place below,
-	// so its rows try what tokenShapedInAnyCase guards. The check reads the lower case itself, so
-	// a tokenShapedInAnyCase that stopped reading it fails those rows, not this check.
+	// so its rows try what tokenShapedInAnyCase guards. The check reads the token's runs with the
+	// test's own patterns (holdsFakeRun), so a tokenShapedInAnyCase that stopped reading the lower
+	// case, or a tokenShaped that found no run, fails those rows, not this check.
 	for place, takes := range map[string]func(string) bool{"a repository's name": asName, "an owner": asOwner, "a workflow's file": asFile} {
 		if !slices.ContainsFunc(fakeTokens(), func(token fakeToken) bool {
-			return token.mixed && takes(token.text) && !tokenShaped(token.text) && tokenShaped(strings.ToLower(token.text))
+			return token.mixed && takes(token.text) && !holdsFakeRun(token.text) && holdsFakeRun(strings.ToLower(token.text))
 		}) {
 			t.Fatalf("no token of mixed case whose token's run shows only in lower case fits %s, so no row tries one there", place)
 		}
