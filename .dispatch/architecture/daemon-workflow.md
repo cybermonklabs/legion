@@ -17,7 +17,9 @@ Admission and the workflow read the deployment's repository equivalence (`reposi
 in intake, `ConsumerSpec.Renames` carries the pair into the consumer's `recordedPullRequest` read;
 in `workflow`, one `Engine.sameRepository` stands where `strings.EqualFold` stood, at `issueForBranch`, `ownPullRequest`, the opened handler's redelivery test, `check.go`'s comparison of a recorded check, and `Engine.ApplyRepositoryChange`, which therefore corrects nothing when Dispatch re-points an issue at the repository the one it is recorded on moved to, or still names the old name after the rename pass wrote the new one.
 Some comparisons of a repository's name do not read the equivalence.
-Intake matches an event's repository to the heard set by `strings.EqualFold` alone, because that set holds both names of each pair.
+Intake matches an event's repository to the heard set by `strings.EqualFold` alone, and reads no pair.
+When the daemon publishes the whole set, at boot or again after a refused update, the set holds the other name of each pair that a record names (`heardRepositories`).
+When a new record or a correction names a repository after boot, the daemon adds that name to the set alone, without the other name of its pair (`hearRecorded`).
 Intake's `settleObserved` compares two Dispatch resolutions of one issue by `strings.EqualFold` alone.
 The engine's `basePush` lists the open pull requests on a base under the push's own name alone, with an exact match (`record.Store.OpenPullRequestsOnBase`).
 `ApplyRepositoryChange` makes a recorded issue's repository follow the one Dispatch resolves the issue to, in each pass that reads that resolution: a live Dispatch event (`Engine.dispatchIssue`), the boot listing (admission's reconcile), admission's hand-over of a recorded child as a root of its own, and `internal/daemon`'s `followRecorded`.
@@ -43,7 +45,8 @@ So `projects.<KEY>.deploys` is read for nothing and only warned about.
 The reads that look up one pull request by its repository in the `pull_requests` table (the engine's `pullRequest`, `pullRequestByBranch`, `pullRequestRow` and `pullRequestRowByBranch`, `internal/daemon`'s `reviewedRepository` and intake's `recordedPullRequest`) ask under each name that `ghrepo.Under` gives.
 The fact's own name is first, and the pair's other name is read only when the first finds nothing.
 This lets a pull request already open at the transfer go on taking its CI, its review and its merge.
-Only one pass of this release writes a pair's `to` over its `from` on stored rows: `internal/daemon`'s rename pass (`record.RenameIssueRepository`).
+After a transfer, an opened or reopened pull request event under the `to` can write the `to` over a pull request row that holds the `from` (`pullRequestOpened`).
+The rename pass of `internal/daemon` (`record.RenameIssueRepository`) is the one pass that writes a pair's `to` over its `from` on the stored rows of an issue.
 It runs at boot over every issue of the project, and when an issue's pod ends over that issue.
 It writes a pair only after GitHub shows the transfer: both role Apps are installed on the `to` and neither is on the `from`.
 It leaves the rows of an issue as they are while the runtime keeps the issue's volume for its next pod.
