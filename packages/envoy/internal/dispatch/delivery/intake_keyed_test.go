@@ -857,17 +857,20 @@ func TestAStoppedIntakeStaysStoppedAcrossAReconnectAndSubscribesAgain(t *testing
 	}
 	testwait.Receive(t, "the client's reconnect hooks to run", hooked)
 	// The client restores its subscriptions before it runs the hooks, so a SUB it re-sent went out
-	// before this round trip, and the server has entered it in its subscription list by the answer:
-	// from then on the list says whether the reconnect bound the stopped subscription again, and so
-	// does the durable.
+	// before this round trip, and the server has entered it in its subscription list by the answer.
+	// The stopped subscription had left that list before the reconnect (the durable lost its
+	// subscriber above), so the list, read once at the answer, names each subscription the
+	// reconnect bound on the stopped durable's deliver subject.
 	if err := natsClient.Conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("a round trip on the reconnected connection: %v", err)
 	}
-	testnats.AwaitNoSubscription(t, natsClient.Conn, stoppedDurable.DeliverSubject)
-	// None is listed now. The durable's counts also show a rebind that lasted until the server
-	// pushed to it: interest on the deliver subject makes the consumer push the message waiting on
-	// it (nats-server's consumer.updateDeliveryInterest), so such a subscription was handed that
-	// message. A rebind that went before that push handed nothing, and this read does not see it.
+	if listed := testnats.Subscriptions(t, natsClient.Conn, stoppedDurable.DeliverSubject); len(listed) != 0 {
+		t.Fatalf("the reconnect bound the stopped intake's subscription again: the server lists %v on the stopped durable's deliver subject", listed)
+	}
+	// The durable's counts also show a rebind that went before that read, if it lasted until the
+	// server pushed to it: interest on the deliver subject makes the consumer push the message
+	// waiting on it (nats-server's consumer.updateDeliveryInterest), so such a subscription was
+	// handed that message. A rebind that went before that push handed nothing, and no read sees it.
 	if info := deliveryConsumerInfo(t, natsClient); info.PushBound || info.Delivered.Consumer != 0 || info.NumPending != 1 {
 		t.Fatalf("the reconnect bound the stopped intake's subscription to the durable again: push-bound %t, delivered %d, pending %d; want false, 0 and 1, the message published for the stopped durable handed to nobody",
 			info.PushBound, info.Delivered.Consumer, info.NumPending)

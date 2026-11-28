@@ -235,16 +235,34 @@ func AwaitNoSubscription(t testing.TB, conn *natsgo.Conn, subject string) {
 	t.Helper()
 	_, srv, account := connectedServer(t, conn)
 	testwait.Until(t, fmt.Sprintf("the server to hold no subscription on %s in account %s", subject, account), func() (string, bool) {
-		listed, err := srv.Subsz(&natsserver.SubszOptions{Subscriptions: true, Account: account, Test: subject})
-		if err != nil {
-			t.Fatalf("testnats: list the subscriptions on %s: %v", subject, err)
-		}
-		held := make([]string, 0, len(listed.Subs))
-		for _, sub := range listed.Subs {
-			held = append(held, fmt.Sprintf("%s (connection %d)", sub.Subject, sub.Cid))
-		}
+		held := listSubscriptions(t, srv, account, subject)
 		return fmt.Sprintf("%d subscriptions: %v", len(held), held), len(held) == 0
 	})
+}
+
+// Subscriptions is what the server conn is connected to lists, read once, as subscriptions a
+// message published on subject reaches, in the account conn belongs to: each as its subject and
+// the connection that holds it. It is the list AwaitNoSubscription waits on, for a test that knows
+// the server has processed every SUB it asks about, such as one read after a round trip on the
+// connection that sent them, and so reads the list at that moment rather than waiting for a
+// subscription to go. It fails the test as connectedServer does.
+func Subscriptions(t testing.TB, conn *natsgo.Conn, subject string) []string {
+	t.Helper()
+	_, srv, account := connectedServer(t, conn)
+	return listSubscriptions(t, srv, account, subject)
+}
+
+func listSubscriptions(t testing.TB, srv *natsserver.Server, account, subject string) []string {
+	t.Helper()
+	listed, err := srv.Subsz(&natsserver.SubszOptions{Subscriptions: true, Account: account, Test: subject})
+	if err != nil {
+		t.Fatalf("testnats: list the subscriptions on %s: %v", subject, err)
+	}
+	held := make([]string, 0, len(listed.Subs))
+	for _, sub := range listed.Subs {
+		held = append(held, fmt.Sprintf("%s (connection %d)", sub.Subject, sub.Cid))
+	}
+	return held
 }
 
 // connectedServer is the Server this package started that conn is connected to, its running
