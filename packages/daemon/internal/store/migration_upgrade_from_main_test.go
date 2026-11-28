@@ -417,48 +417,13 @@ func TestADatabaseTodaysMainMigratedTakesTheClaimSessionsMigrationBelowItsNewest
 // newest, above it.
 const mainsAppliedSequence = 20261121170714
 
-// At each merge of main since 77eac01e35d0 each side has recorded a migration the other has not,
-// and this branch's daemon meets a database that either side left. One that main at 4a8d82bfd090,
-// this head's merge of main before 4ad19fe8459c, migrated holds main's applied sequence
-// (20261121170714) and the plan of an issue (20261117034837), which main took after 77eac01e35d0,
-// and none of INFRA-3320's three versions, two of which stand below its newest. One that this
-// branch's head before its merge of 77eac01e35d0 (10e98a85ef53) migrated holds the three and lacks
-// both of main's, which stand below its newest, 20261122154643. One that this branch's head before
-// its merge of a7fae897a408 (03ac783258da), the merge that brought it the plan of an issue,
-// migrated holds main's applied sequence too and lacks the plan of an issue alone. The merge of
-// 4ad19fe8459c brought this branch main's plan of an experiment's draw (20261123165139), which
-// stands above every version of this branch's: one that main at 4ad19fe8459c migrated holds it and
-// lacks INFRA-3320's three, every one of them below its newest, and one that this branch's head
-// before that merge (dc73ab2f7f06) migrated holds every other version this head embeds below
-// 20261123165139 and lacks that one, above its newest. The merge of 8517faba31ac brought
-// dispatch://INFRA-5463's clear of the start failure of a claim whose agent is up (20261123212127),
-// which stood above every other version this head then embedded: one that main at 8517faba31ac
-// migrated holds it and lacks INFRA-3320's three, and one that this branch's head before that merge
-// (8af2e555670f) migrated lacks it, above its newest. Each of the databases of the earlier merges
-// lacks it too, above their newest. The merge of
-// 1cd586b462b4 brought main's release that keeps no saved workspace (20261123050533), which stands
-// above INFRA-3320's newest and below the plan of an experiment's draw: no database of an earlier
-// merge holds it, so the two of main at 4ad19fe8459c and 8517faba31ac and the one of this branch
-// at 8af2e555670f lack it below their newest, and the others above it. The merge of 1af8002b42b5
-// brought main's waiting line's issue priority (20261124060500) and #5349's cause times
-// (20261124073512), and the merge of c227d0466191 brought dispatch://INFRA-3149's release teardown
-// (20261124143026), which stands above them: the three stand above every other version this head
-// embeds, and no database of an earlier merge holds any of them, so each database here lacks all
-// three, above its newest. The merge of main into dispatch://INFRA-3931's branch brought its state
-// events (20261126163320), which stands above the merge holds' 20261126110259, and the merge of
-// main dc18a1fed31c into dispatch://INFRA-5602's branch set them below that branch's run retros
-// (20261126164240), then the newest version this branch embedded: no database of an earlier merge
-// holds either, so each lacks both above its newest. One that main at dc18a1fed31c migrated holds
-// the state events, its newest, and lacks seven versions below it, which main recorded after
-// dc18a1fed31c and later merges of main brought this branch: cybermonklabs/legion#3712's four
-// (20261112012123, 20261112215432, 20261118073048 and 20261122212816),
-// cybermonklabs/legion#5204's parent of a plan task (20261124022547) and the launch model totals
-// (20261125171320), which the merge of main ac9e87136eaa brought, and dispatch://INFRA-2746's arm
-// time of an idle backstop (20261119232419, backstopArmedAtVersion), which the merge of main
-// f16e32b476b brought. It lacks the run retros and the record of why a claim release left an
-// issue's Dispatch claim (20261127193428) above its newest, and the upgrade applies all nine. The
-// launch model totals stands above the newest of every other database here, and each of them
-// lacks it above its newest.
+// Main and legion/INFRA-4728 each held migrations the other did not, so the daemon of this head
+// meets databases whose newest version does not tell what they hold. Each case below is the
+// database one commit's daemon left, `main at <sha>` a commit of main and `this branch at <sha>` a
+// commit of legion/INFRA-4728: its newest is the newest version
+// `git ls-tree <sha> -- packages/daemon/internal/store/migrations/` holds, and it lacks every
+// version embedded here that the tree does not hold, those numbered below its newest (its lacks)
+// and above its newest every later one.
 // Store.Migrate asks each embedded migration whether its own version is recorded (apply) and never
 // compares it with the newest, so each upgrade applies the versions that database lacks, below its
 // newest and above it alike, and leaves every embedded version recorded once.
@@ -481,9 +446,9 @@ const mainsAppliedSequence = 20261121170714
 // writes them, and the upgrade empties the ready claim's and keeps the failed one's
 // (migration_20261123212127_test.go).
 //
-// Each database is built from the migrations numbered up to its own newest alone, so a migration
-// added after this test still finds the database that release left, and the upgrade applies it
-// too.
+// Each database is built from the migrations numbered up to its own newest alone, less those it
+// lacks, so a migration added after this test still finds the database that release left, and the
+// upgrade applies it too.
 func TestTheDatabasesOfMainAndOfThisBranchAtTheMergeEachTakeWhatTheyLack(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -517,27 +482,48 @@ func TestTheDatabasesOfMainAndOfThisBranchAtTheMergeEachTakeWhatTheyLack(t *test
 	// a kept approval names (readmitted_approvals.artifact), which main recorded after dc18a1fed31c;
 	// no test file of its own declares it.
 	const readmittedApprovalArtifactVersion = 20261122212816
+	// 20261115060739_claim_suspended_by_controller.up.sql, which no test file of its own declares.
+	const claimSuspendedByControllerVersion = 20261115060739
+	// 20261120210000_issue_release_committed.up.sql, which no test file of its own declares.
+	const issueReleaseCommittedVersion = 20261120210000
 	for _, release := range []releaseDatabase{
 		{
 			name:   "main at 4a8d82bfd090",
 			newest: mainsAppliedSequence,
-			lacks:  []int{gateBasisVersion, awaitingChildrenVersion},
-			seed:   queueMainsKinds,
-			check:  queueBasisSeeds,
+			lacks: []int{
+				repositoryCorrectionVersion, deliveryResumeVersion, gateBasisVersion,
+				awaitingChildrenVersion, claimSuspendedByControllerVersion, dropControllerWakesVersion,
+				phaseEntryAwaitingVersion, backstopArmedAtVersion, intakeFailuresVersion,
+				issueReleaseCommittedVersion,
+			},
+			seed:  queueMainsKinds,
+			check: queueBasisSeeds,
 		},
 		{
 			name:   "main at 4ad19fe8459c",
 			newest: experimentAssignmentPlanVersion,
-			lacks:  []int{gateBasisVersion, awaitingChildrenVersion, basisSeedsVersion, keepsNoWorkspaceVersion},
-			seed:   queueMainsKinds,
-			check:  queueBasisSeeds,
+			lacks: []int{
+				repositoryCorrectionVersion, deliveryResumeVersion, gateBasisVersion,
+				awaitingChildrenVersion, claimSuspendedByControllerVersion, dropControllerWakesVersion,
+				phaseEntryAwaitingVersion, backstopArmedAtVersion, intakeFailuresVersion,
+				issueReleaseCommittedVersion, basisSeedsVersion, readmittedApprovalArtifactVersion,
+				keepsNoWorkspaceVersion,
+			},
+			seed:  queueMainsKinds,
+			check: queueBasisSeeds,
 		},
 		{
 			name:   "main at 8517faba31ac",
 			newest: startFailureAfterReadyVersion,
-			lacks:  []int{gateBasisVersion, awaitingChildrenVersion, basisSeedsVersion, keepsNoWorkspaceVersion},
-			seed:   queueMainsKinds,
-			check:  queueBasisSeeds,
+			lacks: []int{
+				repositoryCorrectionVersion, deliveryResumeVersion, gateBasisVersion,
+				awaitingChildrenVersion, claimSuspendedByControllerVersion, dropControllerWakesVersion,
+				phaseEntryAwaitingVersion, backstopArmedAtVersion, intakeFailuresVersion,
+				issueReleaseCommittedVersion, basisSeedsVersion, readmittedApprovalArtifactVersion,
+				keepsNoWorkspaceVersion,
+			},
+			seed:  queueMainsKinds,
+			check: queueBasisSeeds,
 		},
 		{
 			name:   "main at dc18a1fed31c",
@@ -563,7 +549,12 @@ func TestTheDatabasesOfMainAndOfThisBranchAtTheMergeEachTakeWhatTheyLack(t *test
 		{
 			name:   "this branch at 10e98a85ef53",
 			newest: basisSeedsVersion,
-			lacks:  []int{issuePlansVersion, mainsAppliedSequence},
+			lacks: []int{
+				repositoryCorrectionVersion, deliveryResumeVersion, claimSuspendedByControllerVersion,
+				dropControllerWakesVersion, issuePlansVersion, phaseEntryAwaitingVersion,
+				backstopArmedAtVersion, intakeFailuresVersion, issueReleaseCommittedVersion,
+				mainsAppliedSequence,
+			},
 			seed: func(t *testing.T, store *Store) {
 				// The release before 20261121170714 names these columns and no other (record's
 				// PutDispatchIssue).
@@ -583,7 +574,11 @@ func TestTheDatabasesOfMainAndOfThisBranchAtTheMergeEachTakeWhatTheyLack(t *test
 		{
 			name:   "this branch at 03ac783258da",
 			newest: basisSeedsVersion,
-			lacks:  []int{issuePlansVersion},
+			lacks: []int{
+				repositoryCorrectionVersion, deliveryResumeVersion, claimSuspendedByControllerVersion,
+				dropControllerWakesVersion, issuePlansVersion, phaseEntryAwaitingVersion,
+				backstopArmedAtVersion, intakeFailuresVersion, issueReleaseCommittedVersion,
+			},
 			seed: func(t *testing.T, store *Store) {
 				// The release before 20261117034837 names no step of a phases row.
 				for _, seed := range []string{
@@ -607,6 +602,11 @@ func TestTheDatabasesOfMainAndOfThisBranchAtTheMergeEachTakeWhatTheyLack(t *test
 		{
 			name:   "this branch at dc73ab2f7f06",
 			newest: basisSeedsVersion,
+			lacks: []int{
+				repositoryCorrectionVersion, deliveryResumeVersion, claimSuspendedByControllerVersion,
+				dropControllerWakesVersion, phaseEntryAwaitingVersion, backstopArmedAtVersion,
+				intakeFailuresVersion, issueReleaseCommittedVersion,
+			},
 			seed: func(t *testing.T, store *Store) {
 				// The release before 20261123165139 names these seven columns of a draw and no other
 				// (record's PutAssignments).
@@ -631,7 +631,12 @@ func TestTheDatabasesOfMainAndOfThisBranchAtTheMergeEachTakeWhatTheyLack(t *test
 		{
 			name:   "this branch at 8af2e555670f",
 			newest: experimentAssignmentPlanVersion,
-			lacks:  []int{keepsNoWorkspaceVersion},
+			lacks: []int{
+				repositoryCorrectionVersion, deliveryResumeVersion, claimSuspendedByControllerVersion,
+				dropControllerWakesVersion, phaseEntryAwaitingVersion, backstopArmedAtVersion,
+				intakeFailuresVersion, issueReleaseCommittedVersion, readmittedApprovalArtifactVersion,
+				keepsNoWorkspaceVersion,
+			},
 			seed: func(t *testing.T, store *Store) {
 				// The release before 20261123212127 keeps a claim's start failure through every later
 				// ready (record's claims columns as that release writes them).
