@@ -3,6 +3,7 @@ package prompts
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -13,13 +14,14 @@ import (
 // kind, and not the other: an owner composes architect-common.md, and the agent of a step composes
 // worker-common.md. The table is the inventory of the compositions: each role Compose takes
 // (ComposedRoles), an owner as the architect of a tree's root and of a child, and the sub-owner of
-// each role a sub-owner can have (ComposeSubOwner), which composes the owners' part whatever its
-// role's kind. A role Compose takes that kinds does not classify fails the test by its name, and so
-// does a role ComposeSubOwner composes that kinds gives no sub-owner. The test plants a marker of
-// its own in each common part of the snapshot a launch reads (New's state directory), then reads
-// which marker each composed prompt holds. It reads no word of Legion's own texts, and no
-// composition holds either marker before the planting. It shows which common part each
-// composition holds, and nothing of what the part says.
+// each role a sub-owner can have (subOwnerRoles, ComposeSubOwner), which composes the owners' part
+// whatever its role's kind. A role Compose takes that owners does not classify fails the test by
+// its name, and so do a role ComposeSubOwner composes that subOwnerRoles does not name and a role
+// subOwnerRoles names that Compose does not take. The test plants a marker of its own in each
+// common part of the snapshot a launch reads (New's state directory), then reads which marker each
+// composed prompt holds. It reads no word of Legion's own texts, and no composition holds either
+// marker before the planting. It shows which common part each composition holds, and nothing of
+// what the part says.
 func TestEveryRoleComposesItsKindsCommonPart(t *testing.T) {
 	const (
 		ownersMarker  = "planted-owners-common-part-5a1c"
@@ -30,16 +32,15 @@ func TestEveryRoleComposesItsKindsCommonPart(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
-	// kinds classifies each role Compose takes: owner is whether it is an owner, the architect of
-	// a tree's root or of a child, else the agent of a step; subOwner is whether a task's
-	// sub-owner can have the role in this release.
-	kinds := map[claim.Role]struct{ owner, subOwner bool }{
-		claim.RoleArchitect:   {owner: true, subOwner: true},
-		claim.RolePlanner:     {subOwner: true},
-		claim.RoleImplementer: {subOwner: true},
-		claim.RoleTester:      {subOwner: true},
-		claim.RoleReviewer:    {subOwner: true},
-		claim.RoleMerger:      {},
+	// owners classifies each role Compose takes: whether it is an owner, the architect of a tree's
+	// root or of a child, else the agent of a step.
+	owners := map[claim.Role]bool{
+		claim.RoleArchitect:   true,
+		claim.RolePlanner:     false,
+		claim.RoleImplementer: false,
+		claim.RoleTester:      false,
+		claim.RoleReviewer:    false,
+		claim.RoleMerger:      false,
 	}
 	// row is one composition of the inventory: its name, whether it is an owner's prompt, and the
 	// call that composes it.
@@ -49,30 +50,36 @@ func TestEveryRoleComposesItsKindsCommonPart(t *testing.T) {
 		compose func() (Parts, error)
 	}
 	var rows []row
-	for _, role := range ComposedRoles() {
-		kind, classified := kinds[role]
+	composedRoles := ComposedRoles()
+	for _, role := range composedRoles {
+		owner, classified := owners[role]
 		if !classified {
-			t.Errorf("Compose takes the role %q, which kinds does not classify: say whether it is an owner and whether a sub-owner can have it", role)
+			t.Errorf("Compose takes the role %q, which owners does not classify: say whether it is an owner", role)
 			continue
 		}
 		roots := []bool{false}
-		if kind.owner {
+		if owner {
 			roots = []bool{true, false}
 		}
 		for _, isRoot := range roots {
 			name := string(role)
 			switch {
-			case kind.owner && isRoot:
+			case owner && isRoot:
 				name += " of a root"
-			case kind.owner:
+			case owner:
 				name += " of a child"
 			}
-			rows = append(rows, row{name, kind.owner, func() (Parts, error) { return composer.Compose(role, isRoot) }})
+			rows = append(rows, row{name, owner, func() (Parts, error) { return composer.Compose(role, isRoot) }})
 		}
-		if !kind.subOwner {
+		if !slices.Contains(subOwnerRoles, role) {
 			if _, err := composer.ComposeSubOwner(role); err == nil {
-				t.Errorf("ComposeSubOwner composes the role %q, to which kinds gives no sub-owner: classify its sub-owner", role)
+				t.Errorf("ComposeSubOwner composes the role %q, which subOwnerRoles does not name", role)
 			}
+		}
+	}
+	for _, role := range subOwnerRoles {
+		if !slices.Contains(composedRoles, role) {
+			t.Errorf("subOwnerRoles names the role %q, which Compose does not take", role)
 			continue
 		}
 		rows = append(rows, row{"sub-owner of " + string(role), true, func() (Parts, error) { return composer.ComposeSubOwner(role) }})

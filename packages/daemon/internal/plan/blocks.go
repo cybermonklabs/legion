@@ -323,15 +323,7 @@ func ChangedTasks(held, next Plan) []string {
 // of, directly or through its tasks, is no change of that task's parts but goes with it, since a
 // part cannot outlive its task, so it is refused nothing.
 func OwnershipRefusals(held, next Plan, changed []string, giver Giver) []Refusal {
-	// before and after are the writer of each task (WriterOf) of held and of next, by its id.
-	before := make(map[string]string, len(held.Tasks))
-	for _, task := range held.Tasks {
-		before[task.ID] = task.PartOf
-	}
-	after := make(map[string]string, len(next.Tasks))
-	for _, task := range next.Tasks {
-		after[task.ID] = task.PartOf
-	}
+	before, after := writersOf(held), writersOf(next)
 	var refusals []Refusal
 	for _, id := range changed {
 		heldWriter, inHeld := before[id]
@@ -339,18 +331,27 @@ func OwnershipRefusals(held, next Plan, changed []string, giver Giver) []Refusal
 		switch {
 		case !inNext && removedWithItsTask(heldWriter, before, after):
 			// It goes with its task, which no part outlives.
-		case inHeld && heldWriter != string(giver):
+		case inHeld && heldWriter != giver:
 			refusals = append(refusals, ownershipRefusal(id, heldWriter, giver))
-		case inNext && writer != string(giver):
+		case inNext && writer != giver:
 			refusals = append(refusals, ownershipRefusal(id, writer, giver))
 		}
 	}
 	return refusals
 }
 
+// writersOf is the writer of each task of p (WriterOf), by its id.
+func writersOf(p Plan) map[string]Giver {
+	writers := make(map[string]Giver, len(p.Tasks))
+	for _, task := range p.Tasks {
+		writers[task.ID] = Giver(task.PartOf)
+	}
+	return writers
+}
+
 // ownershipRefusal is the reason giver may not change task, whose writer (WriterOf) is writer: it
 // names the task and who writes it, and the owner's reason says what the owner can do instead.
-func ownershipRefusal(task, writer string, giver Giver) Refusal {
+func ownershipRefusal(task string, writer, giver Giver) Refusal {
 	if writer == "" {
 		return Refusal{Task: task, Reason: fmt.Sprintf("task %s is a task of the top level, and only the owner of the issue changes it. "+
 			"The sub-owner of task %s changes only the parts of %s.", task, giver, giver)}
@@ -366,10 +367,10 @@ func ownershipRefusal(task, writer string, giver Giver) Refusal {
 // removedWithItsTask says whether a held task that the next version lacks, a part of the task
 // partOf where partOf is not "", is a part of a task the next version lacks too, directly or
 // through its tasks: before and after are the writers of the held plan's and of the next
-// version's tasks, by id.
-func removedWithItsTask(partOf string, before, after map[string]string) bool {
+// version's tasks, by id (writersOf). A writer other than the owner is the id of a task.
+func removedWithItsTask(partOf Giver, before, after map[string]Giver) bool {
 	seen := map[string]bool{}
-	for above := partOf; above != "" && !seen[above]; above = before[above] {
+	for above := string(partOf); above != "" && !seen[above]; above = string(before[above]) {
 		seen[above] = true
 		if _, held := before[above]; !held {
 			return false

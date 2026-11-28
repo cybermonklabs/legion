@@ -222,9 +222,9 @@ func StepsOf(t Task, defaults []Step) []Step {
 // WriterOf is the writer of task in p, who alone changes it: "" for a task of the top level,
 // which the owner of the issue writes, else its PartOf, the task whose sub-owner writes it. A
 // task p does not hold answers "".
-func (p Plan) WriterOf(task string) string {
+func (p Plan) WriterOf(task string) Giver {
 	if at := slices.IndexFunc(p.Tasks, func(t Task) bool { return t.ID == task }); at >= 0 {
-		return p.Tasks[at].PartOf
+		return Giver(p.Tasks[at].PartOf)
 	}
 	return ""
 }

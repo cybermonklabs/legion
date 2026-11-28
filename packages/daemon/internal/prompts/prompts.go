@@ -194,19 +194,29 @@ func (c *Composer) Compose(role claim.Role, isRoot bool) (Parts, error) {
 	return c.parts(composed.shared(isRoot), composed.daemon(isRoot)), nil
 }
 
+// subOwnerRoles are the roles the `owner` of a task can name for its sub-owner, each a role of
+// compositions: the one list of them, which ComposeSubOwner composes and its refusal names. A role
+// added to compositions is no sub-owner's role until it is added here too.
+var subOwnerRoles = []claim.Role{claim.RoleArchitect, claim.RolePlanner, claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer}
+
 // ComposeSubOwner returns the prompt parts of the sub-owner of a task whose `owner` names role:
 // the shared parts Compose gives that role, the sub-architect's for architect, then the owners'
-// part (architect-common.md), then the sub-owner's own (sub-owner.md). The role is architect,
-// planner, implementer, tester or reviewer, and any other role answers an error that names it.
+// part (architect-common.md), then the sub-owner's own (sub-owner.md). The role is one of
+// subOwnerRoles, and any other role answers an error that names it and lists subOwnerRoles.
 // Neither the role's own part of this daemon nor worker-common.md is joined: a sub-owner writes
 // the parts of its task and works no step.
 func (c *Composer) ComposeSubOwner(role claim.Role) (Parts, error) {
 	if c == nil {
 		return Parts{}, fmt.Errorf("compose sub-owner prompt: nil composer")
 	}
-	composed, ok := compositions[role]
-	if !ok || role == claim.RoleMerger {
-		return Parts{}, fmt.Errorf("compose sub-owner prompt: role %q has no sub-owner's prompt; a sub-owner's role is architect, planner, implementer, tester or reviewer", role)
+	composed, composable := compositions[role]
+	if !composable || !slices.Contains(subOwnerRoles, role) {
+		names := make([]string, len(subOwnerRoles))
+		for i, subOwner := range subOwnerRoles {
+			names[i] = string(subOwner)
+		}
+		return Parts{}, fmt.Errorf("compose sub-owner prompt: role %q has no sub-owner's prompt; a sub-owner's role is %s or %s",
+			role, strings.Join(names[:len(names)-1], ", "), names[len(names)-1])
 	}
 	return c.parts(composed.shared(false), []string{"architect-common.md", "sub-owner.md"}), nil
 }

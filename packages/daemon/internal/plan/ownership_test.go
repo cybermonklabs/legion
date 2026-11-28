@@ -49,7 +49,7 @@ func TestTheWriterOfEachTask(t *testing.T) {
 		name string
 		plan Plan
 		task string
-		want string
+		want Giver
 	}{
 		{"a task with a sub-owner", ownedPlan(), "f", ""},
 		{"a task of the top level", ownedPlan(), "h", ""},
@@ -87,6 +87,8 @@ func TestEachTaskIsItsWritersToChange(t *testing.T) {
 	text := func(text string) func(*Task) { return func(task *Task) { task.Text = text } }
 	held := ownedPlan()
 	twoLevels := twoLevelPlan()
+	// twoOwned is ownedPlan with a second task with a sub-owner, g, which has no part yet.
+	twoOwned := edited(held, nil, nil, Task{ID: "g", Owner: "architect", Text: "Another whole task, in parts."})
 	implementer := []Step{{Role: "implementer"}}
 	for _, tc := range []struct {
 		name  string
@@ -135,8 +137,8 @@ func TestEachTaskIsItsWritersToChange(t *testing.T) {
 				Task{ID: "f3", PartOf: "f", Steps: implementer, Text: "A third part."})},
 		{name: "the sub-owner removes a part", giver: "f",
 			next: edited(held, nil, []string{"f2"})},
-		{name: "the sub-owner moves a part to another task", giver: "f",
-			next: edited(held, map[string]func(*Task){"f2": func(task *Task) { task.PartOf = "g" }}, nil),
+		{name: "the sub-owner moves a part to another task", giver: "f", held: &twoOwned,
+			next: edited(twoOwned, map[string]func(*Task){"f2": func(task *Task) { task.PartOf = "g" }}, nil),
 			want: []Refusal{{Task: "f2", Reason: partsReason("f2", "g")}}},
 		{name: "the sub-owner of a part removes its own part", giver: "f1", held: &twoLevels,
 			next: edited(twoLevels, nil, []string{"f1a"})},
