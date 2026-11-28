@@ -12,6 +12,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dedupe"
 	"github.com/sjawhar/envoy/internal/id"
@@ -191,6 +192,29 @@ type listenerDeliveryHandlerConfig struct {
 	// must cross a copy's hour moves this clock rather than waiting the hour out, since the store
 	// time is the stream's own and no caller chooses it.
 	now func() time.Time
+	// clock is what the delivery paths' own bounds and pauses are measured on: the role
+	// holder's read bound (roleHolderReadTimeout) of each claim and session read the role lane,
+	// the kept lane and the takeover passes make, the agent delivery's session read
+	// (deliverySessionReadTimeout), and the pauses a kept-lane handover waits between its walks
+	// (roleKeepDrainBackoff, bus.KeptRoleClaimWindow). It is nil in main.go and in every test
+	// that does not drive time, and clk reads it as clock.Real then. A test that asserts one of
+	// those bounds or pauses sets a clocktest.Fake here before it wires the role forwarder
+	// (wireRoleForwarder copies the configuration), waits for the deadline armed on it
+	// (clocktest.Fake.AwaitArmedAt) and moves the fake past it, rather than waiting it out on
+	// the machine's clock. A copy's age is measured on now, not on this clock. The one attempt
+	// (wakeReportAttempt) of the agent delivery's wake report (storeAgentWake) and of the sweep's
+	// repeated role wake report (publishSweptRoleWake) runs on it too.
+	clock clock.Clock
+}
+
+// clk is the clock cfg's own bounds and pauses are measured on: the one a test set, and
+// clock.Real for a configuration built without one, which main.go's and every test's that does
+// not drive time is.
+func (cfg listenerDeliveryHandlerConfig) clk() clock.Clock {
+	if cfg.clock == nil {
+		return clock.Real()
+	}
+	return cfg.clock
 }
 
 // wireRoleForwarder builds the role forwarder every delivery path hands its forwards to and
@@ -918,7 +942,7 @@ func agentSubjectDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMes
 	// nats.ErrKeyNotFound is the bucket's own word that no record exists, and the answer for a
 	// record past the gone horizon (notGone). Any other error is a read that did not answer: it
 	// says nothing about the session, so it is neither a record nor the lack of one.
-	_, _, readErr := liveSessionEntry(context.Background(), cfg.sessions, sessionID, deliverySessionReadTimeout, notGone, cfg.sessions.Refresh)
+	_, _, readErr := liveSessionEntry(context.Background(), cfg.clk(), cfg.sessions, sessionID, deliverySessionReadTimeout, notGone, cfg.sessions.Refresh)
 	// A read that did not answer is logged here at WARN, at each delivery that made it, with the
 	// bound it was given and its error: the message's own line of it (unreadAgentDelivery) is
 	// logged once however many deliveries the failing read spans, and a message another

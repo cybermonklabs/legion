@@ -242,7 +242,7 @@ func raiseKeptRoleWake(ctx context.Context, cfg listenerDeliveryHandlerConfig, r
 		return
 	}
 	if wakes {
-		publishSweptRoleWake(ctx, cfg.client, cfg.logger, role, now)
+		publishSweptRoleWake(ctx, cfg.clk(), cfg.client, cfg.logger, role, now)
 	}
 }
 
