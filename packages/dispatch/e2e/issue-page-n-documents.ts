@@ -70,9 +70,6 @@ export const SELECTORS = {
   /** The whole filter row: the five controls or the one control, Outline, and the small
    *  controls at its right end (`IssuePresets.tsx`). */
   filterRow: "[data-filter-row]",
-  /** The part of the identity block that stays at the top of the screen from 761 px up: the
-   *  key's row and the title (`IssueHeader.tsx`). */
-  identityBand: "[data-identity-block]",
   identityBlock: "header[data-issue-header]",
   issuePage: "[data-issue-page]",
   nodeRow: "[data-node-row]",
