@@ -254,7 +254,7 @@
     },
     "/api/v1/access/projects/{key}": {
       "get": {
-        "description": "Read whether the person named by ?person= can see the project. With no person, visible is true only for a public project. Only a verified service account listed in DISPATCH_ACCESS_ACCOUNTS can read this answer. Other authenticated callers receive 403 ACCESS_ACCOUNT_REQUIRED. An unknown project is 404 PROJECT_NOT_FOUND. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
+        "description": "Read whether the person named by ?person= can see the project. With no person, visible is true only for a public project. closed_to_developer_boxes is true while the project is in its closing state or private, and the secrets broker then mints and renews no developer-box token that lists it. Only a verified service account listed in DISPATCH_ACCESS_ACCOUNTS can read this answer. Other authenticated callers receive 403 ACCESS_ACCOUNT_REQUIRED. An unknown project is 404 PROJECT_NOT_FOUND. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
         "operationId": "getApiV1AccessProjectsByKey",
         "parameters": [
           {
@@ -11749,7 +11749,7 @@
     },
     "/api/v1/projects/{key}/access": {
       "get": {
-        "description": "Read the project's owner, visibility, and access list. A hidden or missing project is 404 PROJECT_NOT_FOUND. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
+        "description": "Read the project's owner, visibility, and access list. closing_since is when the project's closing state began, the first step of its owner's switch to private, and is absent while it is in none. A hidden or missing project is 404 PROJECT_NOT_FOUND. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
         "operationId": "getApiV1ProjectsByKeyAccess",
         "parameters": [
           {
@@ -15503,6 +15503,9 @@
       },
       "AccessAnswer": {
         "properties": {
+          "closed_to_developer_boxes": {
+            "type": "boolean"
+          },
           "holder": {
             "type": "boolean"
           },
@@ -15558,7 +15561,8 @@
           "member_kind",
           "visible",
           "slack_channels",
-          "slack_channels_changed_at"
+          "slack_channels_changed_at",
+          "closed_to_developer_boxes"
         ],
         "type": "object"
       },
@@ -30586,6 +30590,10 @@
       },
       "ProjectAccess": {
         "properties": {
+          "closing_since": {
+            "format": "date-time",
+            "type": "string"
+          },
           "groups": {
             "items": {
               "type": "string"
