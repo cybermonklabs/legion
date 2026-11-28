@@ -2433,11 +2433,13 @@ func TestAClaimLeftByAnotherProcessIsTakenWhenItLapses(t *testing.T) {
 // the passes take to read it: claimWindow's two minutes, and a second, could pass before a pass
 // and leave the row due, claimed by this scan. "Lapsing in a second" is then read on the queue's
 // clock, which the test sets a second short of the lapse. The two rows stageDueRows stages,
-// due-later an hour on and due-soon seconds on, staged once the pass that reads the claim's lapse
-// has run, hold the boundary that claim no longer does: neither pass after it takes a row before it
-// falls due. Staged before that pass, they would bring its due time before the claim's lapse. While
-// pending, both fall due before the first pass's floor, on the queue's clock a day ahead of the
-// database's, and DUE-2, due already, before the second's, so both floors stand.
+// due-later an hour on and due-soon seconds on, hold the boundary that claim no longer does: staged
+// once the holding transaction holds DUE-2, they meet only the second floor's pass, a due row
+// another process holds, which takes neither before it falls due. DUE-2, due a second ago, falls
+// due before both, so that pass's due time is DUE-2's and its floor stands. Staged before the first
+// floor's pass, they would take the place of its due time, the claim's lapse a second on: on the
+// queue's clock, a day ahead of the database's, both are a day overdue, so that pass would floor a
+// due time already passed, not one still to come.
 func TestScanPassReturnsWhenThePendingRowsFallDue(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -2473,7 +2475,6 @@ func TestScanPassReturnsWhenThePendingRowsFallDue(t *testing.T) {
 			t.Errorf("%s: due %v, want %v, retryInterval after the pass on the queue's clock", when, next, floor)
 		}
 	}
-	staged := stageDueRows(t, database)
 	requireFloor("a claim lapsing in a second", lapses.Add(-time.Second))
 
 	mustExec(t, database.Pool, `update embeddings set next_attempt_at = now() - interval '1 second' where id = 'DUE-2'`)
@@ -2485,6 +2486,7 @@ func TestScanPassReturnsWhenThePendingRowsFallDue(t *testing.T) {
 	if _, err := holder.Exec(ctx, `select 1 from embeddings where id = 'DUE-2' for update`); err != nil {
 		t.Fatalf("hold DUE-2: %v", err)
 	}
+	staged := stageDueRows(t, database)
 	requireFloor("a due row another process holds", databaseNow(t, database))
 	want := 1 + 2 - staged.requireNotTakenEarly(t, database)
 	if got := pendingCount(t, database); got != want {
