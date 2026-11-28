@@ -508,7 +508,9 @@ func TestTheTemplateLockIsTheServersWhateverDatabaseTheURLNames(t *testing.T) {
 // set: it must make a template named with its own login key, owned by it, that it then clones,
 // sweep nothing, and leave the first login's untouched. The row grants the new role to its own
 // login (with inherit), so it can drop that role's databases and the role when it ends, on a server
-// where it is no superuser. It skips where the server refuses its login a role (no CREATEROLE).
+// where it is no superuser. Where the server refuses its login a role (no CREATEROLE), the row
+// skips outside CI and fails on GitHub Actions, whose login, postgres, is a superuser
+// (testdb.SkipOutsideCI).
 func TestASecondLoginMakesAndCopiesItsOwnTemplate(t *testing.T) {
 	t.Parallel()
 	s := rowScheme(t)
@@ -522,7 +524,7 @@ func TestASecondLoginMakesAndCopiesItsOwnTemplate(t *testing.T) {
 	if _, err := admin.Exec(ctx, "create role "+role+" login createdb password '"+password+"'"); err != nil {
 		var pgError *pgconn.PgError
 		if errors.As(err, &pgError) && pgError.Code == "42501" {
-			t.Skipf("the server refuses the login %s a role of the row's own (%s), so the row has no second login", first, pgError.Message)
+			testdb.SkipOutsideCI(t, "the server refuses the login %s a role of the row's own (%s), so the row has no second login", first, pgError.Message)
 		}
 		t.Fatalf("make the login %s: %v", role, err)
 	}
@@ -609,8 +611,8 @@ func TestAWaitForTheTemplateLockEndsByItsEnd(t *testing.T) {
 // process that finds it so makes it again rather than answer it found. One connection makes the
 // template; the row marks it invalid by hand, as such a drop leaves it; a second connection then
 // asks for it and must answer it made, the template must be valid, and a clone of it must succeed.
-// Only a superuser may write pg_database, so the row skips where its login is none; it runs in CI,
-// whose login, postgres, is a superuser.
+// Only a superuser may write pg_database, so where its login is none the row skips outside CI and
+// fails on GitHub Actions, whose login, postgres, is a superuser (testdb.SkipOutsideCI).
 func TestAnInvalidTemplateIsMadeAgain(t *testing.T) {
 	t.Parallel()
 	s := rowScheme(t)
@@ -622,7 +624,7 @@ func TestAnInvalidTemplateIsMadeAgain(t *testing.T) {
 		t.Fatalf("read whether the login %s is a superuser: %v", login, err)
 	}
 	if !superuser {
-		t.Skipf("the login %s is no superuser, and only a superuser may mark a database invalid by hand (update pg_database)", login)
+		testdb.SkipOutsideCI(t, "the login %s is no superuser, and only a superuser may mark a database invalid by hand (update pg_database)", login)
 	}
 	digest := rowDigest(t)
 	name := makeRowTemplate(t, rowTemplateConn(t, shared.server), s, digest)

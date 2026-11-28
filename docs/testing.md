@@ -1099,9 +1099,11 @@ The process that makes it builds it under a temporary name, migrates it, closes 
 Each test process keeps one connection to the server's `postgres` database for its whole run (its `application_name` is `storetest template <pid>`).
 On that connection it holds a shared advisory lock on the template it uses.
 
-Nothing drops a server template but a sweep.
-Before it builds, a process drops each unfinished build of its own login, which only a process that stopped during its build can leave.
-After it builds, it drops each other template of its own login that no running process holds, and writes `storetest: swept <name>, which no running test process holds` for each.
+A test process drops a server template only when it builds one.
+A process counts a template that a drop stopped before its end left invalid (`datconnlimit = -2` in `pg_database`) as missing, and drops it under the lock before it builds the template again.
+That drop is safe: Postgres refuses to clone or connect to an invalid database, so no process can still clone it.
+Before it builds, a process also drops each unfinished build of its own login, which only a process that stopped during its build can leave.
+After it builds, it sweeps: it drops each other template of its own login that no running process holds, and writes `storetest: swept <name>, which no running test process holds` for each.
 So a server that outlives runs, such as the container of `packages/envoy/scripts/dev-postgres.sh` or a pod's test server, keeps the templates in use and the newest one.
 In CI the server of a job ends with the job.
 After its tests, where every drop ended, `Run` writes `storetest: shared templates on <host:port> after this binary's tests: <names>`, with each `dispatch_shared_v1_` database on the server.
@@ -1114,7 +1116,6 @@ The template's name does not cover the Go code of the migration runner (`prepare
 After a change to the runner that leaves the migration files and `templateForm` as they are, a run on a server that outlives runs finds the template that the old runner built, and uses it.
 On such a server, drop that template by hand when no run is going: `drop database <name> with (force)`, with the name in the binary's `found` line.
 The next run then makes it again with the new runner.
-A template that a drop stopped before its end left invalid (`datconnlimit = -2` in `pg_database`) is made again by the next process that asks for it.
 Drop the `dispatch_template_…` and `dispatch_test_…` databases that a killed run left in the same way, when no run is going.
 
 Every other template stays the test binary's own: each `OpenFrom` caller's and each `Filled`'s, which `storetest` drops at the binary's end, and the store package's per-version templates (above).

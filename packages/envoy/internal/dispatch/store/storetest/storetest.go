@@ -14,13 +14,15 @@
 // for a template no process has made makes it, with this tree's runner, under a lock the server
 // holds; every other finds it. Each process holds the template it resolved for as long as it runs
 // (templateConn), and resolves it again where it lost that hold and a sweep dropped the template
-// (createFrom). Nothing drops a server template but a sweep: a process that made one then
-// drops each other template of its scheme and login that no running process holds, so a server
-// that outlives runs keeps the templates in use plus the newest (docs/testing.md, "A database a Go
-// test creates", says how to drop one by hand). Every other template is the test binary's own,
-// made once per key (makeTemplate) and dropped by Run: each OpenFrom caller's, and each filled
-// template (Filled), a copy of Open's into which a Fill writes rows once, for tests that each need
-// the same rows; OpenFilled clones it.
+// (createFrom). A test process drops a server template in two places only. A process that made one
+// then sweeps: it drops each other template of its scheme and login that no running process holds,
+// so a server that outlives runs keeps the templates in use plus the newest. And a maker drops,
+// under the build lock, a database of its template's name that a cut-off drop left invalid, which
+// no process can clone, before it builds the template again (buildUnderLock). docs/testing.md, "A
+// database a Go test creates", says how to drop one by hand. Every other template is the test
+// binary's own, made once per key (makeTemplate) and dropped by Run: each OpenFrom caller's, and
+// each filled template (Filled), a copy of Open's into which a Fill writes rows once, for tests
+// that each need the same rows; OpenFilled clones it.
 //
 // Main and Run find or make Open's template in TestMain, before any test runs, so no test pays for
 // it: making it took 3.8 to 8.5 s of the first test that asked in CI's envoy-go job, and finding it
