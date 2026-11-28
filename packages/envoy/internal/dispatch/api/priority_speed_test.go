@@ -96,8 +96,9 @@ const speedPriorityFullName = "the whole priorities body"
 // the whole body 3,503 under both plans, and the summary 474 under the plan made for its
 // arguments and 915 under the generic plan (build Job infra-5609-r4-listing-walk-fdqcj,
 // 2026-11-28). Each is below the bound main held the read to before INFRA-5609's single walk of
-// the listing's chains, when the paged listing beside it read 5,785: five times that listing,
-// 28,925, for the body, and the listing's own 5,785 for the summary.
+// the listing's chains, when the paged listing beside it read 5,785 under each plan, the plan
+// made for its arguments and the generic plan alike (main at f04675be, the same build Job): five
+// times that listing, 28,925, for the body, and the listing's own 5,785 for the summary.
 const (
 	speedBodyCustomBuffers     = 7000
 	speedBodyGenericBuffers    = 7000
@@ -116,20 +117,6 @@ const (
 	prioritySummaryStatements = 2
 	priorityReadRoundTrips    = 2
 )
-
-// speedGenericBuffersRatio is the most buffer accesses the page with the relation may make under
-// the generic plan, against the reference the other bounds use: the page without the relation
-// under the plan made for its arguments. It stands above the issue's 2.00x because the generic
-// plan once read each step of every walk through a probe of issues_pkey, and the relation had a
-// walk of its own beside the repository's and the others: before dispatch://INFRA-5609 shared one
-// walk among them, correct code accessed 2.94 times the reference (8662 against 2946). The
-// relation now reads the walk the reference reads too (issueSummaryQuery), so correct code
-// accesses about the reference's buffers under either plan. The bound still stands below the
-// cheapest listing the row exists to fail, as measured before that change on PostgreSQL 18.6
-// (2026-11-20 and 21): a listing that walks each row's chain on its own accessed 3.62 times the
-// reference, one that reads each chain row's tuples through the log's index 3.77, one that walks
-// from every issue the filters match 12.90.
-const speedGenericBuffersRatio = 3.25
 
 // speedPageWalks is how many parent walks (Recursive Union nodes) the page's plan holds with the
 // relation read and without it, which measureSpeedCorpus holds both to, as
@@ -251,14 +238,15 @@ func speedCorpusReadings(t *testing.T) speedReadings {
 //
 // The statement is counted under both plans the server runs it with (speedCustomPlans), each
 // against one reference: the page without the relation under the plan made for its arguments,
-// the fewest rows and buffer accesses it takes. Under the plan made for the page's arguments the
-// relation read is held to twice the reference in rows and in buffer accesses. Under the generic
-// plan it is held to twice the reference in rows, and in buffer accesses to
-// speedGenericBuffersRatio, which says why that bound stands above twice.
-// The reference is the custom plan's page because, before dispatch://INFRA-5609 shared one walk
-// among the page's values, no bound separated against the page without the relation under its
-// own generic plan (5344): the listing that walked each row's chain on its own accessed 1.99 times
-// it, correct code 1.62.
+// the fewest rows and buffer accesses it takes. Under each plan the relation read is held to
+// twice the reference in rows and in buffer accesses. The generic plan was once held to 3.25
+// times in buffer accesses, since before dispatch://INFRA-5609 shared one walk among the page's
+// values that plan read each step of the relation's own walk through a probe of issues_pkey and
+// correct code accessed 2.94 times the reference (8662 against 2946); with the shared walk it
+// accesses 1.02 times (build Job infra-5609-r4-proof-t9kdf, 2026-11-28), so twice holds both.
+// The reference is the custom plan's page because, before that change, no bound separated against
+// the page without the relation under its own generic plan (5344): the listing that walked each
+// row's chain on its own accessed 1.99 times it, correct code 1.62.
 // The Go side of the read, the scan of the three columns and the merge of each row's ids, is held
 // in allocations (speedScanAllocs).
 //
@@ -269,23 +257,23 @@ func TestAdvancesListingSpeed(t *testing.T) {
 	// the process, and reads the memo measuredSpeedReadings, which speedCorpusReadings writes with no
 	// lock.
 	readings := speedCorpusReadings(t)
-	reference, custom, generic := readings.advancesUnread, readings.advancesCustom, readings.advancesGeneric
+	reference := readings.advancesUnread
 	t.Log(reference.String())
-	t.Log(custom.String())
-	t.Log(generic.String())
-	rows, buffers := custom.rows/reference.rows, custom.buffers/reference.buffers
-	genericRows, genericBuffers := generic.rows/reference.rows, generic.buffers/reference.buffers
-	t.Logf("under the plan made for its arguments the relation read costs %.2fx the rows and %.2fx the buffer accesses of the same page without it, at most %.2fx each",
-		rows, buffers, speedAdvancesRatio)
-	t.Logf("under the generic plan it costs %.2fx the rows, at most %.2fx, and %.2fx the buffer accesses, at most %.2fx",
-		genericRows, speedAdvancesRatio, genericBuffers, speedGenericBuffersRatio)
-	if rows > speedAdvancesRatio || buffers > speedAdvancesRatio {
-		t.Errorf("%s reads its advances relations in %.0f rows and %.0f buffer accesses against %.0f rows and %.0f buffer accesses without them (%.2fx and %.2fx), want each at most %.2fx",
-			custom.name, custom.rows, custom.buffers, reference.rows, reference.buffers, rows, buffers, speedAdvancesRatio)
-	}
-	if genericRows > speedAdvancesRatio || genericBuffers > speedGenericBuffersRatio {
-		t.Errorf("%s reads its advances relations in %.0f rows and %.0f buffer accesses against %.0f rows and %.0f buffer accesses without them (%.2fx and %.2fx), want at most %.2fx the rows and %.2fx the buffer accesses",
-			generic.name, generic.rows, generic.buffers, reference.rows, reference.buffers, genericRows, genericBuffers, speedAdvancesRatio, speedGenericBuffersRatio)
+	for _, read := range []struct {
+		work speedWork
+		plan string
+	}{
+		{readings.advancesCustom, "the plan made for its arguments"},
+		{readings.advancesGeneric, "the generic plan"},
+	} {
+		t.Log(read.work.String())
+		rows, buffers := read.work.rows/reference.rows, read.work.buffers/reference.buffers
+		t.Logf("under %s the relation read costs %.2fx the rows and %.2fx the buffer accesses of the same page without it, at most %.2fx each",
+			read.plan, rows, buffers, speedAdvancesRatio)
+		if rows > speedAdvancesRatio || buffers > speedAdvancesRatio {
+			t.Errorf("%s reads its advances relations in %.0f rows and %.0f buffer accesses against %.0f rows and %.0f buffer accesses without them (%.2fx and %.2fx), want each at most %.2fx",
+				read.work.name, read.work.rows, read.work.buffers, reference.rows, reference.buffers, rows, buffers, speedAdvancesRatio)
+		}
 	}
 	read, unread := readings.scanRead, readings.scanUnread
 	extra, allowed := read.allocs-unread.allocs, float64(speedScanAllocsPerID*read.ids+speedScanAllocsPerRow*speedCorpusPage)
@@ -310,13 +298,14 @@ func TestAdvancesListingSpeed(t *testing.T) {
 // its buffer accesses and the summary at no more than one time, which is how the issue wrote its
 // bounds in time (the body under five times the listing's time and under two seconds, the summary
 // under 300 ms). That tied one route's bound to another route's cost, and the listing moved on its
-// own: its generic plan read 9,162 buffer accesses when the bound was written, 5,785 after #5361
-// and 568 once INFRA-5609 walked its rows' chains once, while the priorities read went from 20,188
-// and 6,345 to 3,503 and 915 and has not grown since. The listing's tenfold speed-up then failed
-// this test on a read that did no more work. The ceilings stand at about twice the priorities
-// read's own counts on main, each strictly below what the ratios allowed it before that speed-up
-// (5 x 5,785 and 5,785), so the bound is tighter than it was. The ratio to the listing is still
-// logged, as information.
+// own: its generic plan read 9,162 buffer accesses when the bound was written, and 5,785 under
+// each plan after #5361 (the plan made for its arguments as well as the generic one), and 568
+// once INFRA-5609 walked its rows' chains once, while the priorities read went from 20,188 and
+// 6,345 to 3,503 and 915 and has not grown since. The listing's tenfold speed-up then failed this
+// test on a read that did no more work. The ceilings stand at about twice the priorities read's
+// own counts on main, each strictly below what the ratios allowed it before that speed-up
+// (5 x 5,785 and 5,785, under either plan), so the bound is tighter than it was. The ratio to the
+// listing is still logged, as information.
 //
 // The work is counted under both plans a connection runs each statement with
 // (speedCustomPlans): a connection runs every statement of the three requests under the plan made

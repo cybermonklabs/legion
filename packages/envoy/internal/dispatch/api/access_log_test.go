@@ -20,6 +20,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -42,13 +43,7 @@ func captureLog(t *testing.T) *logBuffer {
 // accessLines are the access-log lines a buffer holds, in order.
 func accessLines(t *testing.T, logged *logBuffer) []string {
 	t.Helper()
-	var lines []string
-	for _, line := range strings.Split(logged.String(), "\n") {
-		if strings.Contains(line, `msg="`+accesslog.Message+`"`) {
-			lines = append(lines, line)
-		}
-	}
-	return lines
+	return accesslogtest.Lines(logged.String())
 }
 
 // A person's read writes one line naming the route, the person, the Host it was sent to as the
@@ -236,10 +231,10 @@ func TestAListReadsLineNamesItsWaitForTheListenersSessions(t *testing.T) {
 	if len(lines) != 2 {
 		t.Fatalf("two requests wrote %d access-log lines:\n%s", len(lines), strings.Join(lines, "\n"))
 	}
-	if read := logtest.AccessTimings(t, lines[0]); read[3] < late.Milliseconds() || read[1] == 0 {
+	if read := accesslogtest.Timings(t, lines[0]); read[3] < late.Milliseconds() || read[1] == 0 {
 		t.Errorf("the routed list's db_ms, db_calls, db_wait_ms and roster_wait_ms = %v, want a roster_wait_ms of at least the listener's %d ms and statements counted", read, late.Milliseconds())
 	}
-	if read := logtest.AccessTimings(t, lines[1]); read[3] != 0 || read[1] == 0 {
+	if read := accesslogtest.Timings(t, lines[1]); read[3] != 0 || read[1] == 0 {
 		t.Errorf("the unrouted list's db_ms, db_calls, db_wait_ms and roster_wait_ms = %v, want a roster_wait_ms of 0 and statements counted", read)
 	}
 }

@@ -93,12 +93,13 @@ var (
 // the issues above it by a rule of their own, and the statement climbs the rows' parent chains
 // once for all four: `subjects_chain` (refs.IssueChainTerm) walks up from every issue of
 // `subjects`, and each of the four reads from it the rows its own walk would make
-// (issueComponentsChainOf, refs.IssueRepoTermsOn, refs.IssuePriorityTermsOn,
-// issueAdvancesChainOf), so each answers what its own walk answers, by the same text, while the
-// statement reads the issues table for one walk rather than for four: four walks read it four
-// times, and a plan that hashes the table for a walk hashed it four times. The priority filter's
-// walk climbs from its own candidates rather than from these rows, before they are known, so it
-// keeps its own (issuePriorityFilterTerms). The walk's steps up are a join to the issues table
+// (issueComponentsTermsOn, refs.IssueRepoTermsOn, refs.IssuePriorityTermsOn,
+// issueAdvancesTermsOn, each taking the walk's name), so each answers what its own walk answers,
+// by the same text, while the statement reads the issues table for one walk rather than for four:
+// four walks read it four times, and a plan that hashes the table for a walk hashed it four times.
+// The priority filter's walk climbs from its own candidates rather than from these rows, before
+// they are known, so it keeps its own (issuePriorityFilterTerms). The walk's steps up are a join
+// to the issues table
 // that the planner may hash, and it is left free to: a probe of issues_pkey compares text keys
 // under the database's collation at each level of the index, and with the steps fenced into
 // probes a priority's whole list answered at a p90 of 91.8 ms on the generic plan, against
@@ -118,8 +119,9 @@ var (
 // both for the same reason: it is read only under `?moved=true` ($14), and a request without it
 // reads no event.
 // atCut writes the text for a read at a cut: it reads which priorities were live at the cut
-// (prioritiesLiveAtCutTerm) in place of priority_nodes, which keeps only the present state, and
-// reads no component member (issueComponentsTermsAtCutWith).
+// (prioritiesLiveAtCutTerm) in place of priority_nodes, which keeps only the present state, reads
+// no component member (issueComponentsTermsAtCutOn), and filters in one term
+// (issueListFilteredAtCut).
 func issueSummaryQuery(pinned, paged, readAdvances, atCut bool) string {
 	parameter := 18
 	pinnedJoin := ""
@@ -128,52 +130,24 @@ func issueSummaryQuery(pinned, paged, readAdvances, atCut bool) string {
 		parameter++
 	}
 	const chain = "subjects_chain"
-	filterTerms := issueAdvancesFilterTerms
-	advancesTerms := issueAdvancesTermsJoining(issueAdvancesChainOf(chain), issueAdvancesLive)
-	componentsTerms := issueComponentsTermsWith(issueComponentsChainOf(chain))
+	filterTerms, live, componentsOn, filtered := issueAdvancesFilterTerms, issueAdvancesLive, issueComponentsTermsOn, issueListFiltered
+	if atCut {
+		filterTerms = prioritiesLiveAtCutTerm + `, ` + issueAdvancesFilterTermsAtCut
+		live, componentsOn, filtered = issueAdvancesLiveAtCut, issueComponentsTermsAtCutOn, issueListFilteredAtCut
+	}
+	advancesColumns := issueAdvancesColumns
+	if !readAdvances {
+		advancesColumns = issueAdvancesColumnsUnread
+	}
 	// rowColumns are the columns `filtered` takes of each matched issue: every one the select and
 	// the walk read for the unpaged text, which both read their rows from `filtered`, and the
 	// page's order alone for the paged one, which reads the page's issues by their keys.
 	rowColumns, rows, from, seed := issueListRowColumns, "filtered", "filtered i", "filtered i"
+	pageTerms, columns := "", issueSummaryColumns(advancesColumns)
 	if paged {
 		rowColumns, rows = `i.key, i.status, i.rank, i.created_at`, "listed"
 		from, seed = "listed join issues i on i.key = listed.key", "subjects s join issues i on i.key = s.key"
-	}
-	filteredTerms := `matched as (
-		select i.ctid as address
-		from issues i` + pinnedJoin + `
-		` + issueListFilters + `
-	), filtered as (
-		select ` + rowColumns + `
-		from (select array_agg(address) as addresses from matched) m
-		cross join generate_subscripts(m.addresses, 1) as place(n)
-		join issues i on i.ctid = m.addresses[place.n]
-	)`
-	if atCut {
-		filterTerms = prioritiesLiveAtCutTerm + `, ` + issueAdvancesFilterTermsAtCut
-		advancesTerms = issueAdvancesTermsJoining(issueAdvancesChainOf(chain), issueAdvancesLiveAtCut)
-		componentsTerms = issueComponentsTermsAtCutWith(issueComponentsChainOf(chain))
-		// At a cut `issues` names the issues shadow, a WITH member, which has no ctid to read the
-		// matched issues back by. So the text for a cut filters in one term, as the listing did
-		// before it read the matched issues back by their addresses.
-		filteredTerms = `filtered as (
-		select ` + rowColumns + `
-		from issues i` + pinnedJoin + `
-		` + issueListFilters + `
-	)`
-	}
-	query := `with recursive ` + filterTerms + `, ` + issuePriorityFilterTerms + `, ` + filteredTerms
-	advancesColumns := issueAdvancesColumns
-	terms := componentsTerms + `, ` + refs.IssueRepoTermsOn(chain) + `, ` + refs.IssuePriorityTermsOn(chain)
-	if readAdvances {
-		terms = advancesTerms + `, ` + terms
-	} else {
-		advancesColumns = issueAdvancesColumnsUnread
-	}
-	terms = refs.IssueChainTerm(chain, seed) + `, ` + terms
-	columns := issueSummaryColumns(advancesColumns)
-	if paged {
-		query += fmt.Sprintf(`, page as (
+		pageTerms = fmt.Sprintf(`, page as (
 		select i.key from filtered i
 		order by %s
 		limit $%d offset $%d
@@ -184,14 +158,46 @@ func issueSummaryQuery(pinned, paged, readAdvances, atCut bool) string {
 	)`, issueListOrder, parameter, parameter+1)
 		columns = "(select count(*) from filtered) as total, listed.in_page,\n\t       " + columns
 	}
-	return query + `, subjects as (
+	terms := componentsOn(chain) + `, ` + refs.IssueRepoTermsOn(chain) + `, ` + refs.IssuePriorityTermsOn(chain)
+	if readAdvances {
+		terms = issueAdvancesTermsOn(chain, live) + `, ` + terms
+	}
+	return `with recursive ` + filterTerms + `, ` + issuePriorityFilterTerms + `, ` + filtered(rowColumns, pinnedJoin) + pageTerms + `, subjects as (
 		select key from ` + rows + `
-	), ` + terms + `
+	), ` + refs.IssueChainTerm(chain, seed) + `, ` + terms + `
 	select ` + columns + `
 	from ` + from + `
 	` + issueSummaryJoins(readAdvances) + `
 	order by ` + issueListOrder + `
 `
+}
+
+// issueListFiltered is the listing's `matched` and `filtered` terms: every filter applied to
+// `issues i` (joined to the reader's pinned rows by pinnedJoin), and the matched issues read back
+// by their addresses with columns.
+func issueListFiltered(columns, pinnedJoin string) string {
+	return `matched as (
+		select i.ctid as address
+		from issues i` + pinnedJoin + `
+		` + issueListFilters + `
+	), filtered as (
+		select ` + columns + `
+		from (select array_agg(address) as addresses from matched) m
+		cross join generate_subscripts(m.addresses, 1) as place(n)
+		join issues i on i.ctid = m.addresses[place.n]
+	)`
+}
+
+// issueListFilteredAtCut is issueListFiltered for a read at a cut. At a cut `issues` names the
+// issues shadow, a WITH member, which has no ctid to read the matched issues back by. So the text
+// for a cut filters in one term, as the listing did before it read the matched issues back by
+// their addresses.
+func issueListFilteredAtCut(columns, pinnedJoin string) string {
+	return `filtered as (
+		select ` + columns + `
+		from issues i` + pinnedJoin + `
+		` + issueListFilters + `
+	)`
 }
 
 // issueListRowColumns are the columns of an issue that the unpaged listing reads of each row from
@@ -308,7 +314,7 @@ const issueAdvancesColumnsUnread = `'{}'::text[], 0::bigint, '{}'::text[]`
 // the ones it inherits — which the issue read (issueRowStatement, issueRowsStatement) and the
 // priorities read (priorityReadQuery) splice into their `with recursive` list and join to
 // (issueAdvancesJoin); the listing reads the same terms over its shared walk
-// (issueAdvancesTermsJoining over issueAdvancesChainOf) and joins them with issueListAdvancesJoin.
+// (issueAdvancesTermsOn) and joins them with issueListAdvancesJoin.
 // An issue advances a priority when its own row names it or when any issue on its parent chain
 // does, so the answer is read every time and stored nowhere; a relation on a child places no issue
 // above it, which is why the walk climbs and never descends.
@@ -319,7 +325,7 @@ const issueAdvancesColumnsUnread = `'{}'::text[], 0::bigint, '{}'::text[]`
 // so it terminates even if a raced reparent ever commits a cycle. One walk climbs every
 // subject's chain together, as refs.IssueRepoTerms' does, so a page of issues pays one walk
 // rather than one per row. These terms walk on their own (issueAdvancesWalk); the listing reads
-// the same chains from the one walk its other values share instead (issueAdvancesChainOf).
+// the same chains from the one walk its other values share instead (issueAdvancesTermsOn).
 //
 // `advances_current` is prioritystore.AdvancesTupleRead's reading of the log for every issue
 // those chains name at once (over priority_tuples_current): the newest tuple per (issue,
@@ -395,6 +401,14 @@ func issueAdvancesChainOf(chain string) string {
 		select c.start collate "C" as start, c.key as issue_key, c.depth
 		from ` + chain + ` c
 	)`
+}
+
+// issueAdvancesTermsOn are issueAdvancesTerms over chain, the name of a refs.IssueChainTerm the
+// statement defines before them, as refs.IssueRepoTermsOn are IssueRepoTerms over one: the listing
+// reads its rows' relations so (issueSummaryQuery), with live, the join issueAdvancesTermsJoining
+// takes.
+func issueAdvancesTermsOn(chain, live string) string {
+	return issueAdvancesTermsJoining(issueAdvancesChainOf(chain), live)
 }
 
 // issueAdvancesTermsJoining writes issueAdvancesTerms over chain, the term advances_chain

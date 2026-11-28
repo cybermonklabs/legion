@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
@@ -29,16 +30,19 @@ func capture(t *testing.T) *lockedBuffer {
 // line is the one access-log line logged holds.
 func line(t *testing.T, logged *lockedBuffer) string {
 	t.Helper()
-	var lines []string
-	for _, l := range strings.Split(logged.String(), "\n") {
-		if strings.Contains(l, `msg="`+Message+`"`) {
-			lines = append(lines, l)
-		}
-	}
+	lines := accesslogtest.Lines(logged.String())
 	if len(lines) != 1 {
 		t.Fatalf("want one access-log line, got %d:\n%s", len(lines), strings.Join(lines, "\n"))
 	}
 	return lines[0]
+}
+
+// accesslogtest, which these tests read the line through, holds its own copy of Message, since
+// it cannot import this package: the two are one text.
+func TestTheLinesReaderMatchesTheLinesMessage(t *testing.T) {
+	if accesslogtest.Message != Message {
+		t.Fatalf("accesslogtest.Message = %q, want accesslog.Message %q", accesslogtest.Message, Message)
+	}
 }
 
 func carries(t *testing.T, got string, want ...string) {
@@ -103,7 +107,7 @@ func TestARequestThatWaitsOnNothingWritesItsTimingsAsZero(t *testing.T) {
 		_, _ = w.Write([]byte("hello"))
 	})).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/r", nil))
 	got := line(t, logged)
-	if read := logtest.AccessTimings(t, got); read != [4]int64{} {
+	if read := accesslogtest.Timings(t, got); read != [4]int64{} {
 		t.Fatalf("a request that waited on nothing wrote db_ms, db_calls, db_wait_ms and roster_wait_ms %v, want all 0", read)
 	}
 	carries(t, got, ` bytes=5 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 credential=shared-token`)
@@ -135,7 +139,7 @@ func TestTheLineSumsWhatItsTimingWasGivenFromEveryGoroutine(t *testing.T) {
 		TimingOf(Detached(r.Context())).AddDatabase(time.Second, 1)
 		TimingOf(context.Background()).AddRosterWait(time.Second)
 	})).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/r", nil))
-	if read, want := logtest.AccessTimings(t, line(t, logged)), [4]int64{12, 16, 10, 6}; read != want {
+	if read, want := accesslogtest.Timings(t, line(t, logged)), [4]int64{12, 16, 10, 6}; read != want {
 		t.Fatalf("db_ms, db_calls, db_wait_ms and roster_wait_ms = %v, want %v", read, want)
 	}
 }

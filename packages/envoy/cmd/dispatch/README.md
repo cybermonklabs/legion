@@ -5164,7 +5164,7 @@ Each item below names a field of the line, then what it holds.
   The milliseconds the request spent in database statements made on its own context: each statement from its send to its end, as the store's pgx tracer sees it (`store.requestTimer`).
   A query ends when its rows close, so the time the handler spends reading and scanning its rows is inside its time; a batch runs from its send to the close of its results.
   Statements the request runs side by side each add their own time, so `db_ms` can pass `elapsed_ms`.
-  Work Dispatch runs on a context of its own adds nothing: the listener fetch behind `roster_wait_ms` and its write of the stored copy, background work, and a websocket's heartbeat checks of its caller.
+  Work Dispatch runs on a context of its own adds nothing: the listener fetch behind `roster_wait_ms` and its write of the stored copy, the work a request hands to the background (a broadcast's delivery, a question's answering run and the store of display trees, each on a context that masks the request's line, `api.detachedFrom`), and a websocket's heartbeat checks of its caller.
 
 - `db_calls`
 

@@ -18,25 +18,28 @@ import (
 // It is a file of its own for the reason priority_speed_seed_test.go is: none of it is a reading.
 //
 // The corpus holds production's counts as dispatch://INFRA-5609 gives them: 13,298 issues, 13
-// live priorities, 7,677 issues that advance one, and 598 open issues under the largest. Every row
+// live priorities, 7,677 issues that advance one, and 598 open issues under the largest, of the
+// 1,336 issues under it, so its open list reads fewer rows than its whole list, as production's
+// largest priority's 989 open of 2,210 do. Every row
 // is written by COPY (priority_fixture_test.go), and nothing is drawn at random: an issue's
 // project, status, parent and relations follow from its place in the corpus, so every run builds
 // the same database.
 //
 //   - Issue n (from 0) is in project PRD0(n % 6 + 1), was made n minutes after the corpus's start,
 //     and stands in the status its place draws from production's shares (listCorpusStatuses),
-//     each done issue closed an hour after it was made. Every issue under priority-01 is open and
-//     draws from the open statuses' shares alone, so the corpus is a third done rather than
-//     production's 35%.
-//   - The issues that advance a priority are an even spread of 7,677 places. The k-th of them
-//     belongs to priority k % 13, so seven priorities hold 591 and six hold 590, and each
-//     priority's issues, in order, are cut into trees of the sizes listCorpusTreeSizes repeats.
+//     each done issue closed an hour after it was made. Of the 1,336 issues under priority-01, an
+//     even spread in place order of 598 is open and draws from the open statuses' shares alone,
+//     and the other 738 are done.
+//   - The issues that advance a priority are an even spread of 7,677 places. Priority-01 takes an
+//     even spread of 1,329 of them, and the k-th of the rest belongs to priority k % 12 + 2, so
+//     each other priority holds 529, and each priority's issues, in order, are cut into trees of
+//     the sizes listCorpusTreeSizes repeats.
 //     A tree is a binary heap: its first issue states the priority, its own relation, and each
 //     other issue hangs under the one at half its position, so a tree of 30 reaches four levels
-//     down and the rest inherit. 1,586 trees state 1,586 relations.
+//     down and the rest inherit. 1,594 trees state 1,594 relations.
 //   - One leaf four levels down in the first tree of 30 of each of priority-02 to priority-08
-//     states priority-01 beside the priority it inherits: that brings priority-01 to 598, and the
-//     issues that state a relation of their own to 1,593 (production's 1,600).
+//     states priority-01 beside the priority it inherits: that brings priority-01 to 1,336, and
+//     the issues that state a relation of their own to 1,601 (production's 1,600).
 //   - The root of every eighth tree first asserts and then retracts the next priority, which it
 //     therefore does not advance.
 //   - Of the 5,621 issues that advance none, as many hang under another of them as bring the
@@ -52,7 +55,12 @@ const (
 	listCorpusProjects   = 6
 	listCorpusPriorities = 13
 	listCorpusAdvancing  = 7677
-	listCorpusLargest    = 598
+	listCorpusLargest    = 1336
+	// listCorpusLargestOpen is how many of the listCorpusLargest issues under priority-01 are
+	// open, and listCorpusLargestOwn how many of the advancing places it takes as its own: the
+	// leaves of seven other priorities that state it bring it to listCorpusLargest.
+	listCorpusLargestOpen = 598
+	listCorpusLargestOwn  = 1329
 	// listCorpusParentedPercent is the share of the corpus's issues that have a parent.
 	listCorpusParentedPercent = 68
 	// listCorpusLeaf is the position, from 0, of the leaf of a tree of listCorpusLeafTree issues
@@ -65,7 +73,7 @@ const (
 	listCorpusUnadvancedStated = 25
 )
 
-// listCorpusTreeSizes are the sizes of a priority's trees, repeated in order: 1,586 trees over
+// listCorpusTreeSizes are the sizes of a priority's trees, repeated in order: 1,594 trees over
 // the 7,677 issues, as production's 1,600 stated relations carry its 7,677 issues.
 var listCorpusTreeSizes = []int{1, 2, 1, 3, 2, 1, 4, 2, 3, listCorpusLeafTree}
 
@@ -101,9 +109,9 @@ type listCorpus struct {
 func (c listCorpus) String() string {
 	return fmt.Sprintf("corpus: %d issues over %d projects, %d done and %d with a parent; %d live priorities and 1 gone; "+
 		"%d issues advancing a live priority, %d of them stating one of their own over %d trees at most 4 levels deep; "+
-		"%d open under %s, the largest",
+		"%d under %s, the largest, %d of them open",
 		listCorpusIssues, listCorpusProjects, c.done, c.parented, listCorpusPriorities,
-		listCorpusAdvancing, c.stating, c.trees, listCorpusLargest, c.priorities[0])
+		listCorpusAdvancing, c.stating, c.trees, listCorpusLargest, c.priorities[0], listCorpusLargestOpen)
 }
 
 // listCorpusStatus is the status the issue at place stands in: open alone draws from the open
@@ -163,8 +171,18 @@ func seedListCorpus(t *testing.T) listCorpus {
 
 	parents := make(map[int]int, listCorpusIssues)
 	members := make([][]int, listCorpusPriorities)
+	rest := 0
 	for order, place := range advancing {
-		members[order%listCorpusPriorities] = append(members[order%listCorpusPriorities], place)
+		if (order+1)*listCorpusLargestOwn/listCorpusAdvancing > order*listCorpusLargestOwn/listCorpusAdvancing {
+			members[0] = append(members[0], place)
+			continue
+		}
+		other := 1 + rest%(listCorpusPriorities-1)
+		members[other] = append(members[other], place)
+		rest++
+	}
+	if len(members[0]) != listCorpusLargestOwn {
+		t.Fatalf("priority-01 takes %d of the advancing places, want %d", len(members[0]), listCorpusLargestOwn)
 	}
 	doubled := listCorpusLargest - len(members[0])
 	underLargest := make(map[int]bool, listCorpusLargest)
@@ -213,6 +231,20 @@ func seedListCorpus(t *testing.T) listCorpus {
 	if len(underLargest) != listCorpusLargest {
 		t.Fatalf("%d issues are under %s, want %d", len(underLargest), corpus.priorities[0], listCorpusLargest)
 	}
+	largestPlaces := make([]int, 0, len(underLargest))
+	for place := range underLargest {
+		largestPlaces = append(largestPlaces, place)
+	}
+	slices.Sort(largestPlaces)
+	openUnderLargest := make(map[int]bool, listCorpusLargestOpen)
+	for index, place := range largestPlaces {
+		if (index+1)*listCorpusLargestOpen/listCorpusLargest > index*listCorpusLargestOpen/listCorpusLargest {
+			openUnderLargest[place] = true
+		}
+	}
+	if len(openUnderLargest) != listCorpusLargestOpen {
+		t.Fatalf("%d issues under %s are open, want %d", len(openUnderLargest), corpus.priorities[0], listCorpusLargestOpen)
+	}
 
 	children := listCorpusIssues*listCorpusParentedPercent/100 - (listCorpusAdvancing - corpus.trees)
 	roots := len(unadvanced) - children
@@ -235,7 +267,10 @@ func seedListCorpus(t *testing.T) listCorpus {
 	for place, key := range keys {
 		project := place % listCorpusProjects
 		numbers[project]++
-		status := listCorpusStatus(place, underLargest[place])
+		status := listCorpusStatus(place, openUnderLargest[place])
+		if underLargest[place] && !openUnderLargest[place] {
+			status = "done"
+		}
 		made := start.Add(time.Duration(place) * time.Minute)
 		var parent *string
 		if above, found := parents[place]; found {

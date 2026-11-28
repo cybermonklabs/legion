@@ -161,8 +161,7 @@ func writeIssueComponents(ctx context.Context, tx pgx.Tx, key, project string, i
 // refs.IssueRepoTerms, so it terminates even if a raced reparent ever commits a cycle: a row carries
 // its depth, so no two rows of one chain are equal and `union`'s distinct step would remove
 // nothing. These terms walk on their own (issueComponentsWalk); the listing reads the same rows
-// from the one walk its other values share instead (issueComponentsTermsWith,
-// issueComponentsChainOf).
+// from the one walk its other values share instead (issueComponentsTermsOn).
 var issueComponentsTerms = issueComponentsTermsWith(issueComponentsWalk)
 
 // issueComponentsTermsWith are issueComponentsTerms with chain as their walk, the term comp_chain:
@@ -230,6 +229,18 @@ func issueComponentsTermsAtCutWith(chain string) string {
 		select o.key, o.owner_key, o.mode, o.reason, '{}'::text[] as ids, '{}'::text[] as unknown
 		from comp_owner o
 	)`
+}
+
+// issueComponentsTermsOn and issueComponentsTermsAtCutOn are issueComponentsTerms and
+// issueComponentsTermsAtCut over chain, the name of a refs.IssueChainTerm the statement defines
+// before them, as refs.IssueRepoTermsOn are IssueRepoTerms over one: the listing reads its rows'
+// components so (issueSummaryQuery).
+func issueComponentsTermsOn(chain string) string {
+	return issueComponentsTermsWith(issueComponentsChainOf(chain))
+}
+
+func issueComponentsTermsAtCutOn(chain string) string {
+	return issueComponentsTermsAtCutWith(issueComponentsChainOf(chain))
 }
 
 // issueComponentsJoin attaches issueComponentsTerms' answer to the issue aliased `i` in the

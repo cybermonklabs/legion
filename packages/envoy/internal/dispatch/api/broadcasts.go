@@ -242,7 +242,7 @@ func (s *server) createBroadcast(w http.ResponseWriter, r *http.Request) {
 		// to that attempt rather than opening one of its own.
 		sends = append(sends, broadcastSend{message: recipient.Message.Message, attempt: 1})
 	}
-	sending := context.WithoutCancel(r.Context())
+	sending := detachedFrom(r.Context())
 	s.detached.goDetached(func() { s.deliverBroadcast(sending, sends, input.Delivery, actor) })
 	// The send's own answer carries the body it has just stored the tree of, so it is read where
 	// it stands rather than from the table.
@@ -558,7 +558,7 @@ func (s *server) writeBroadcast(
 
 // deliverBroadcast sends each recipient's owed attempt, broadcastDeliveryWorkers at a time, and
 // returns once every one of them has settled. It runs on ctx, which its callers detach from the
-// request (context.WithoutCancel): a browser that goes away, and a deploy's signal, must not cut
+// request (detachedFrom): a browser that goes away, and a deploy's signal, must not cut
 // a recipient off mid-flight. One recipient's failure never stops another's: a send the listener
 // refused settles that recipient's attempt as failed, a recipient whose attempt was taken over
 // from the agent card is skipped, and a delivery this cannot record at all - a shutdown, a killed
@@ -644,7 +644,7 @@ func (s *server) sendOwedBroadcastRecipients(ctx context.Context, read broadcast
 	}
 	// Detached from the request and counted in the server's background wait, as the original
 	// send's delivery is; the listener client's receipt timeout bounds each recipient's send.
-	sending := context.WithoutCancel(ctx)
+	sending := detachedFrom(ctx)
 	s.detached.goDetached(func() { s.deliverBroadcast(sending, sends, read.Delivery, read.Author) })
 	return nil
 }

@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -37,16 +38,11 @@ func serveLogged(handle http.HandlerFunc) {
 // order: db_ms, db_calls, db_wait_ms and roster_wait_ms.
 func requestTimingsOf(t *testing.T, logged *logtest.Buffer) [4]int64 {
 	t.Helper()
-	var lines []string
-	for _, line := range strings.Split(logged.String(), "\n") {
-		if strings.Contains(line, `msg="`+accesslog.Message+`"`) {
-			lines = append(lines, line)
-		}
-	}
+	lines := accesslogtest.Lines(logged.String())
 	if len(lines) != 1 {
 		t.Fatalf("want one access-log line, got %d:\n%s", len(lines), strings.Join(lines, "\n"))
 	}
-	return logtest.AccessTimings(t, lines[0])
+	return accesslogtest.Timings(t, lines[0])
 }
 
 // A request's line counts every statement the request ran on its own context, each from its send

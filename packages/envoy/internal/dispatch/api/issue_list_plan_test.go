@@ -170,11 +170,8 @@ func TestAPagedListingResolvesItsPageAlone(t *testing.T) {
 						name, base.Rows, base.Loops, limit, text)
 				}
 			}
-			if walks != 4 {
-				t.Errorf("%s runs %d parent walks, want the one walk up every page row's chain that its components,"+
-					" repository, priority and advances relations read, the walk down from the advances filter's own"+
-					" relations, the walk up from them that `own` reads and the priority filter's walk:\n%s",
-					name, walks, text)
+			if walks != speedPageWalks {
+				t.Errorf("%s runs %d parent walks, want %d: %s:\n%s", name, walks, speedPageWalks, speedPageWalksAre, text)
 			}
 		})
 	}

@@ -32,12 +32,14 @@ type priorityListRequest struct {
 	name  string
 	query string
 	paged bool
+	// answers is how many issues the request answers: the list's length, or a page's total.
+	answers int
 }
 
 var priorityListRequests = []priorityListRequest{
-	{name: "the list"},
-	{name: "the open list", query: "&open=true"},
-	{name: "a page of 50", query: fmt.Sprintf("&limit=%d", priorityListPage), paged: true},
+	{name: "the list", answers: listCorpusLargest},
+	{name: "the open list", query: "&open=true", answers: listCorpusLargestOpen},
+	{name: "a page of 50", query: fmt.Sprintf("&limit=%d", priorityListPage), paged: true, answers: listCorpusLargest},
 }
 
 // TestAPriorityListAnswersWithinItsBoundOnEveryPlan holds GET /api/v1/issues?advances=<the
@@ -48,7 +50,8 @@ var priorityListRequests = []priorityListRequest{
 // its arguments. Each plan is forced on the connection (newForcedPlan), so the plan measured is
 // the one named whatever Postgres would choose, and the connection runs with JIT off, as
 // production's Cloud SQL does. The corpus is production's counts (seedListCorpus), whose largest
-// priority has 598 open issues, so the list and the open list each answer 598.
+// priority holds listCorpusLargest issues, listCorpusLargestOpen of them open, so the open list
+// reads fewer rows than the list, as production's 989 open of 2,210 do.
 //
 // The reads are timed as the server answers them, sign-in and encoding included, on a server
 // whose pool holds one connection, and the connection is held to having run every read under the
@@ -90,11 +93,11 @@ func measurePriorityList(t *testing.T, corpus listCorpus, forced forcedPlan, req
 	answer, statement := listingRequest(t, forced.handler, forced.trace, target)
 	if request.paged {
 		page := decodeBody[model.IssueSummaryPage](t, answer)
-		if len(page.Issues) != priorityListPage || page.Total != listCorpusLargest {
-			t.Fatalf("%s answers %d issues of %d, want %d of %d", target, len(page.Issues), page.Total, priorityListPage, listCorpusLargest)
+		if len(page.Issues) != priorityListPage || page.Total != request.answers {
+			t.Fatalf("%s answers %d issues of %d, want %d of %d", target, len(page.Issues), page.Total, priorityListPage, request.answers)
 		}
-	} else if issues := decodeBody[[]model.IssueSummary](t, answer); len(issues) != listCorpusLargest {
-		t.Fatalf("%s answers %d issues, want %d", target, len(issues), listCorpusLargest)
+	} else if issues := decodeBody[[]model.IssueSummary](t, answer); len(issues) != request.answers {
+		t.Fatalf("%s answers %d issues, want %d", target, len(issues), request.answers)
 	}
 	warmed := forced.warm(t, target, time.Now(), time.Hour)
 

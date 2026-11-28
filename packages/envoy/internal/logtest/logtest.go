@@ -1,6 +1,5 @@
 // Package logtest makes a test's handler the default logger's for the test's lifetime, holds
-// Recorder, the handler a test captures records with, reads back a log of JSON lines, and reads
-// the four timings of an access-log line (AccessTimings).
+// Recorder, the handler a test captures records with, and reads back a log of JSON lines.
 // slog.SetDefault also points the log package's output at that handler and clears its flags, and
 // setting the previous default logger back undoes neither, so the restore puts the log package's
 // output and flags back as well: without that, every log.Print after the test writes into its

@@ -219,11 +219,12 @@ func TestTheIssueListAnswersWhatMainsStatementDid(t *testing.T) {
 	}
 }
 
-// The two listing statements as main wrote them at f04675be, before dispatch://INFRA-5609 changed
-// them: the unpaged text (listIssuesQuery) and the paged one (listIssuesPageQuery), each the
-// package's own text at that commit byte for byte (sha256 96127ada… and b2ad7487…), frozen in
+// The four listing statements as main wrote them at f04675be, before dispatch://INFRA-5609 changed
+// them: the unpaged text (listIssuesQuery), the paged one (listIssuesPageQuery) and the pinned
+// forms of both (listPinnedIssuesQuery, listPinnedIssuesPageQuery), each the package's own text at
+// that commit byte for byte (sha256 96127ada…, b2ad7487…, c2956baa… and 9736e54c…), frozen in
 // testdata so no change to the package moves them. They take the arguments today's texts take:
-// $1 to $17, and the paged text's $18 and $19.
+// $1 to $17, the pinned forms' login at $18, and the paged texts' page after them.
 //
 //go:embed testdata/listing-main-f04675be-unpaged.sql
 var mainF04675beListing string
@@ -231,30 +232,51 @@ var mainF04675beListing string
 //go:embed testdata/listing-main-f04675be-paged.sql
 var mainF04675bePagedListing string
 
-// listingBuffersTolerance is how far over main's shared buffers a shape of the listing may read
-// before TestNoListingShapeReadsMoreThanMainsText fails. Each count is the fewest of six reads of
-// one plan (countSpeedStatement), so it repeats exactly while the plan does, and the test holds
-// each shape to main's text. 1.10 leaves room for small changes of plan, such as another join for
-// one of a statement's small terms, which moves a few hundred of its thousands of buffers, and
-// none for the fault the test was written against: a variant of INFRA-5609 that read each matched
-// issue back by its address, a buffer for each, and did not land, read production's unfiltered
-// page of 50 at 3.3 times main's buffers (17,754 against 5,421).
-const listingBuffersTolerance = 1.10
+//go:embed testdata/listing-main-f04675be-pinned.sql
+var mainF04675bePinnedListing string
 
-// No shape of the listing reads more than main's text of the same request: R4 of
-// dispatch://INFRA-5609 makes a priority's list cheaper, and must make no other listing dearer. On
-// the corpus of production's counts (seedListCorpus), each request below is made of the server,
-// and the statement it sent and main's text of the same kind (mainF04675beListing for the unpaged
-// statement, mainF04675bePagedListing for the paged one) are each read with the arguments it sent,
-// under the plan made for them and under the generic plan (countSpeedStatement), and today's may
-// read at most listingBuffersTolerance times main's shared buffers. The shapes are the dashboard's
-// pages (every issue, the open ones, one project's), the unpaged list of open issues, and the
-// three a priority's page sends.
+//go:embed testdata/listing-main-f04675be-pinned-paged.sql
+var mainF04675bePinnedPagedListing string
+
+// mainListingText is main's text at f04675be of sent, one of the four listing statements, the
+// oracle the listing's comparisons hold its answers to (compareWithMergeBase).
+func mainListingText(t *testing.T, sent string) string {
+	t.Helper()
+	switch sent {
+	case listIssuesQuery:
+		return mainF04675beListing
+	case listIssuesPageQuery:
+		return mainF04675bePagedListing
+	case listPinnedIssuesQuery:
+		return mainF04675bePinnedListing
+	case listPinnedIssuesPageQuery:
+		return mainF04675bePinnedPagedListing
+	}
+	t.Fatalf("the listing sent a statement that is none of its four texts")
+	return ""
+}
+
+// No shape of the listing reads more than main's text of the same request, or answers other bytes:
+// R4 of dispatch://INFRA-5609 makes a priority's list cheaper, and must make no other listing
+// dearer. On the corpus of production's counts (seedListCorpus), each request below is made of
+// the server, its answer is held to main's text's answer byte for byte (compareWithMergeBase), and
+// the statement it sent and main's text of the same statement (mainListingText) are each read with
+// the arguments it sent, under the plan made for them and under the generic plan
+// (countSpeedStatement): today's may read no more shared buffers than main's. Each count is the
+// fewest of six reads of one plan, so it repeats exactly while the plan does, and every shape read
+// at most 0.95 times main's buffers when the bound was set (build Job infra-5609-r4-proof-t9kdf,
+// 2026-11-28), so the bound is main's count itself with no allowance. It was written against a
+// variant of INFRA-5609 that read each matched issue back by its address, a buffer for each, and
+// did not land: it read production's unfiltered page of 50 at 3.3 times main's buffers (17,754
+// against 5,421). The shapes are the dashboard's pages (every issue, the open ones, one
+// project's), the unpaged list of open issues, and the three a priority's page sends.
 func TestNoListingShapeReadsMoreThanMainsText(t *testing.T) {
 	t.Parallel()
 	corpus := seedListCorpus(t)
 	trace := &speedTrace{}
 	handler, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: corpus.database, tracer: trace, identity: headerIdentity(corpus.database)})
+	custom := &server{deps: Deps{Store: planCacheStore(t, corpus.database, "force_custom_plan", 4)}}
+	genericPlan := &server{deps: Deps{Store: planCacheStore(t, corpus.database, "force_generic_plan", 4)}}
 	connection, err := corpus.database.Pool.Acquire(context.Background())
 	if err != nil {
 		t.Fatalf("take a connection of the corpus: %v", err)
@@ -270,15 +292,8 @@ func TestNoListingShapeReadsMoreThanMainsText(t *testing.T) {
 		{"a priority's open list", "/api/v1/issues?advances=" + largest + "&open=true"},
 		{"a priority's page of 50", "/api/v1/issues?advances=" + largest + "&limit=50"},
 	} {
-		_, listing := listingRequest(t, handler, trace, shape.target)
-		mainText := mainF04675beListing
-		switch listing.sql {
-		case listIssuesQuery:
-		case listIssuesPageQuery:
-			mainText = mainF04675bePagedListing
-		default:
-			t.Fatalf("%s sent a listing text other than the unpaged or the paged one", shape.target)
-		}
+		_, listing := compareWithMergeBase(t, handler, trace, custom, genericPlan, shape.target)
+		mainText := mainListingText(t, listing.sql)
 		for _, generic := range []bool{false, true} {
 			plan := "the plan made for its arguments"
 			if generic {
@@ -286,12 +301,11 @@ func TestNoListingShapeReadsMoreThanMainsText(t *testing.T) {
 			}
 			today := countSpeedStatement(t, connection.Conn(), shape.name+" under "+plan, listing.sql, listing.arguments, generic)
 			then := countSpeedStatement(t, connection.Conn(), shape.name+" in main's text under "+plan, mainText, listing.arguments, generic)
-			ratio := today.buffers / then.buffers
-			t.Logf("%s (%s) under %s reads %.0f shared buffers against %.0f in main's text, %.2fx, at most %.2fx",
-				shape.name, shape.target, plan, today.buffers, then.buffers, ratio, listingBuffersTolerance)
-			if ratio > listingBuffersTolerance {
-				t.Errorf("%s (%s) under %s reads %.0f shared buffers against %.0f in main's text (%.2fx), want at most %.2fx",
-					shape.name, shape.target, plan, today.buffers, then.buffers, ratio, listingBuffersTolerance)
+			t.Logf("%s (%s) under %s answers main's bytes and reads %.0f shared buffers against %.0f in main's text, %.2fx, at most 1.00x",
+				shape.name, shape.target, plan, today.buffers, then.buffers, today.buffers/then.buffers)
+			if today.buffers > then.buffers {
+				t.Errorf("%s (%s) under %s reads %.0f shared buffers against %.0f in main's text (%.2fx), want no more",
+					shape.name, shape.target, plan, today.buffers, then.buffers, today.buffers/then.buffers)
 			}
 		}
 	}

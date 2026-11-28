@@ -917,6 +917,17 @@ func (b *backgroundWork) done() {
 	}
 }
 
+// detachedFrom is ctx for work a request hands to the server's background work (goDetached),
+// which runs on past the request: the request's values without its cancellation
+// (context.WithoutCancel), and without its access-log line (accesslog.Detached), so the work's
+// statements and waits for a connection add nothing to the request's db_ms, db_calls and
+// db_wait_ms, whether they run before its line is written or after. None of that work notes a
+// caller or a search on the line (accesslog.Note, accesslog.NoteSearch), so the mask takes
+// nothing else from it.
+func detachedFrom(ctx context.Context) context.Context {
+	return accesslog.Detached(context.WithoutCancel(ctx))
+}
+
 // goDetached runs work on a goroutine of its own, counted until it returns.
 func (b *backgroundWork) goDetached(work func()) {
 	b.start()
