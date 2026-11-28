@@ -294,7 +294,7 @@ test("a report that falls due while another is on its way goes at once", async (
 // fired, so a timer armed for the end plus the bound sends every report after the bound. On the
 // pinned Oh My Pi, against a stand-in daemon, the timer's reports reached the daemon 15.003 s and
 // 15.005 s after their requests' ends. The Claude Code bridge leaves room for this
-// (`requestSendMargin`, 250 ms, in packages/daemon/internal/claudebridge/modelrequests.go); this
+// (`requestSendMargin`, in packages/daemon/internal/claudebridge/modelrequests.go); this
 // reporter's timer must leave the same room before the bound.
 test("the timer sends a request's report with room before the bound, for the send itself", async () => {
   const { reporter, batches, advance, now } = rig();
