@@ -709,4 +709,16 @@ read_with "$work/c4" coverage --run "$run1" --root "$module"
 check "without alone's events, coverage exits 1" "$(is "$status" 1)"
 check "printing alone UNKNOWN, and naming it alone on stderr" "$(is "$(pick 'coverage: run' "job=$alone" verdict)|$err" "UNKNOWN: no events: no *.jsonl beside the cpu/ of artifact go-test-events-$alone_job|go_cpu_record.py coverage: $alone ($alone_job): UNKNOWN: no events: no *.jsonl beside the cpu/ of artifact go-test-events-$alone_job")"
 
+echo "case F6: factors refuses a --root that holds no module, as cpu and coverage do, and prints no cause"
+# A --root that is not the module's directory (the repository's root, say) gives no package a
+# Postgres verdict, so every Postgres and other package ratio would be UNKNOWN and the rule would
+# drop those factors from its decision without a word; the reader's usage says such a --root
+# exits 2.
+noroot="$work/noroot"
+mkdir -p "$noroot/internal/x"
+read_with "$work/five" factors --runs "${five[@]}" --root "$noroot"
+check "factors with a --root that holds no go.mod exits 2" "$(is "$status" 2)"
+check "naming that --root" "$(contains "$err" "$noroot")"
+check "and prints no decision" "$(is "$(grep -c '^cause: ' <<< "$out" || true)" 0)"
+
 summary "go_cpu_record.py"
