@@ -148,11 +148,12 @@ func (m *Machine) checkLaunch(ctx context.Context) error {
 //
 // A routine wait is answered to no caller: once its retry is armed, the decision answers only the
 // claim's write. A routine wait that does reach a decision's caller, with no fault joined to it,
-// is kept below Error, at Debug, where a decision's error is logged: by the machine's own
+// is kept below Error where a decision's error is logged: at Debug by the machine's own
 // goroutines (fire, startSend, DecisionErrorLevel), by the daemon's feeder of a worker's events
-// (internal/daemon's supervisor.decisionFailed), by the end of a start whose route answered while
-// it ran (api's logStartEnded), and by the line of an outbox row whose run failed with an error
-// that is no wait (internal/daemon's outbox.settle). So no Warn or Error line is written there
+// (internal/daemon's supervisor.decisionFailed) and by the end of a start whose route answered
+// while it ran (api's logStartEnded); and by an outbox row whose decision answers it on the row's
+// wait line, at Info on its first attempt and at Debug after it, however long it lasts
+// (internal/daemon's outbox.settle, waitWarnAttempts). So no Warn or Error line is written there
 // for the wait this answers over a claim it leaves as it was (one that records its process, the
 // first return here), nor for the wait a decision meets in its own launch check
 // (registrationDeadline, chargePrompt, relaunchStale). The routes of a turn's outcome and of an

@@ -34,9 +34,11 @@ const noticeSummarySeparator = " on "
 
 // errNoticeWaits is a notice held for its architect: the architect holds no role while its claim
 // can hold it again, or an earlier notice held for the same architect has not gone yet, and a later
-// one must not overtake it. The row is tried again on the outbox's backoff, logged once, or,
-// while the wake pacing holds its architect's launch, at that launch's turn or parkedWakeBound
-// on, whichever comes first (wakeForDelivery's parkedWait).
+// one must not overtake it. The row is tried again on the outbox's backoff, or, while the wake
+// pacing holds its architect's launch, at that launch's turn or parkedWakeBound on, whichever
+// comes first (wakeForDelivery's parkedWait). Each attempt is logged as the row's wait
+// (outbox.settle): at Info on the first, at Debug after it, and at Warn from waitWarnAttempts on
+// unless its wait is routine (wait.OnlyRoutine), as the wait for a parked launch is.
 var errNoticeWaits = wait.New("the notice waits for its architect")
 
 // errNoticeUnroutable is a notice whose architect cannot be resolved from the record: its issue is
