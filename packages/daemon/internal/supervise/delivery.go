@@ -313,8 +313,8 @@ type sentences struct{ abandoned, ended bool }
 //     death's take-back was refused, the result of that confirmation's prompt that takes the
 //     task back, a provider error or one that ran no turn, takes that telling back too
 //     (takeBackPending, moveTelling), so the retry tells that end in its own sentence, with its
-//     background work and its death kind's out-of-memory note (the item above), as with no false
-//     death.
+//     background work, and with its death kind's out-of-memory note where the task carries that
+//     end's out-of-memory mark (the item above), as with no false death.
 //   - A task a death the daemon judged of its process took back, sent again to that same process
 //     after a read found it running (EndedWork.SentAgain), says in one sentence that it is sent
 //     again because the daemon read the process wrongly as ended, and nothing of that death, its
@@ -324,20 +324,25 @@ type sentences struct{ abandoned, ended bool }
 //     leads, with the out-of-memory note of the marks the read put back on the task
 //     (Interrupted, EndedWork.TookBackEarlierTask), and the sentence of the task sent again
 //     follows, since both are true: the earlier process ended, and this one did not. The death's
-//     take-back stores that end untold where the confirmation it takes back told it and that
-//     prompt has no clean result (interrupted), as untellInFlight does while the result is still
-//     awaited, so the task sent again carries it and the turn that confirms that prompt tells it.
-//     An earlier end put back told tells nothing in front of the task sent again, which goes
-//     behind its own sentence alone. Where the prompt that told it ran to its clean result, that
-//     turn was not interrupted, and the take-back saves no marks of that end for the read to put
-//     back (interrupted). The result of the prompt the death's take-back replaced is stale
-//     (fence), so the task sent again carries no provider-error note and no retry for that
-//     prompt. The sentence of a task sent again is that task's alone, and only while the process
-//     it went to again lives: a task of another id never carries it, a prompt of the task that
-//     comes to nothing, or a send that rewrites it for its news, moves the mark to the id the
-//     task takes (takeBackPending, rewritePending), a turn that runs the task's prompt to its
-//     result and the task's retirement end the mark (promptResulted, retirePending), and so does
-//     the let-go of the process (letGo), so the next process's prompt carries none.
+//     take-back stores that end untold where the confirmation it takes back told it and this
+//     daemon has taken no clean result of that prompt (interrupted), as untellInFlight does while
+//     the result is still awaited, so the task sent again carries it and the turn that confirms
+//     that prompt tells it. An earlier end put back told tells nothing in front of the task sent
+//     again, which goes behind its own sentence alone. Where the prompt that told it ran to a
+//     clean result this daemon took (Machine.ranTask), that turn was not interrupted, and the
+//     take-back saves no marks of that end for the read to put back (interrupted). That holds for
+//     a result taken since the daemon started, since ranTask is memory only: after a restart
+//     between that result and the death, the take-back reads no clean result, so it stores that
+//     end untold and saves its marks, and the task sent again tells that end again with its
+//     interruption, as where the take-back makes a result that comes after it stale. The result
+//     of the prompt the death's take-back replaced is stale (fence), so the task sent again
+//     carries no provider-error note and no retry for that prompt. The sentence of a task sent
+//     again is that task's alone, and only while the process it went to again lives: a task of
+//     another id never carries it, a prompt of the task that comes to nothing, or a send that
+//     rewrites it for its news, moves the mark to the id the task takes (takeBackPending,
+//     rewritePending), a turn that runs the task's prompt to its result and the task's retirement
+//     end the mark (promptResulted, retirePending), and so does the let-go of the process
+//     (letGo), so the next process's prompt carries none.
 //
 // Composing a prompt tells nothing (confirmCarrying).
 //
@@ -2334,16 +2339,20 @@ func outOfMemoryNote(ended EndedWork) string {
 //
 // The record of a death died judged keeps the told record of an earlier launch's end
 // (EndedWork.Earlier) as it stood when the death's record was written (recordEnd), before this
-// take-back. Where the confirmation this clears told that record and no clean result of the
-// confirmed prompt has come (Machine.ranTask), this stores that record untold, and memory takes
-// it once the write lands, as it takes TookBack. That is the untelling untellInFlight makes while
-// the prompt's result is awaited, for the case it cannot see: after a restart this machine waits
-// on no prompt of the task, and a read that finds the process running would otherwise put back a
-// record told by an id that no prompt carries any more. The marks the earlier end's take-back left
-// on the task are saved for that read (EndedWork.TookBackEarlierTask, TookBackEarlierOutOfMemory)
-// where the task carries them and the prompt this replaces has no clean result: a turn that ran
-// that prompt to its result was not interrupted, so the task sent again after the read says
-// nothing of an interruption.
+// take-back. Where the confirmation this clears told that record and this daemon has taken no
+// clean result of the confirmed prompt (Machine.ranTask), this stores that record untold, and
+// memory takes it once the write lands, as it takes TookBack. That is the untelling
+// untellInFlight makes while the prompt's result is awaited, for the case it cannot see: after a
+// restart this machine waits on no prompt of the task, and a read that finds the process running
+// would otherwise put back a record told by an id that no prompt carries any more. The marks the
+// earlier end's take-back left on the task are saved for that read (EndedWork.TookBackEarlierTask,
+// TookBackEarlierOutOfMemory) where the task carries them and this daemon has taken no clean
+// result of the prompt this replaces: a turn that ran that prompt to its result was not
+// interrupted, so the task sent again after the read says nothing of an interruption. Both rules
+// read a clean result this daemon took since it started, since ranTask is memory only. After a
+// restart between that result and the death, this reads no clean result: it stores the record
+// untold and saves the marks, and the task sent again tells that end again with its interruption,
+// as where this take-back makes a result that comes after it stale (fence).
 //
 // The claim's handshake gives back the same confirmation by the same reading (Claim.Handshake,
 // EntryHandshake.unconfirmed), where it was this task's: a turn that may be another input's is no
@@ -2372,9 +2381,9 @@ func (m *Machine) interrupted(ctx context.Context, why string, outOfMemory bool)
 	stored := m.stored()
 	// Store the new id and the earlier task's marks with the new delivery so a restart
 	// can undo the take-back: the death's record keeps an earlier launch's (EndedWork.Earlier),
-	// told or not, whose take-back may have marked this task. A prompt run to its clean result
-	// (ran) was no interrupted turn, and a telling by the confirmation this clears with no such
-	// result goes back to untold, in a copy that memory takes once the write lands.
+	// told or not, whose take-back may have marked this task. A prompt run to a clean result this
+	// daemon took (ran) was no interrupted turn, and a telling by the confirmation this clears
+	// with no such result goes back to untold, in a copy that memory takes once the write lands.
 	e := &stored.EndedWork
 	keptEarlier := e.Died && e.Generation == m.claim.Generation && e.Earlier != nil
 	if keptEarlier {
