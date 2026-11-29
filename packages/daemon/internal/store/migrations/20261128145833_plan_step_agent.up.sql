@@ -56,8 +56,8 @@
 --   update outbox set payload = payload - 'claim'
 --   where kind in ('supervise', 'issue_bundle', 'update_ask', 'hook_prompt', 'merge_forward', 'controller_notice') and payload ? 'claim';
 --   update outbox set payload = payload - 'refusedPod' - 'leaveSession' where kind = 'supervise' and (payload ? 'refusedPod' or payload ? 'leaveSession');
---   update claims set role = substring(token from '^legion-[^-]+-[^-]+-[0-9]+-(.+)$')
---   where role <> substring(token from '^legion-[^-]+-[^-]+-[0-9]+-(.+)$');
+--   update claims set role = coalesce((select p.role from plan_steps p where p.issue = claims.issue and p.agent = substring(claims.token from '^legion-[^-]+-[^-]+-[0-9]+-(.+)$') and claims.token ~ '-(?:[2-9]|[1-9][0-9]+)$' order by p.generation, p.task, p.position limit 1), substring(token from '^legion-[^-]+-[^-]+-[0-9]+-(.+)$'))
+--   where role <> coalesce((select p.role from plan_steps p where p.issue = claims.issue and p.agent = substring(claims.token from '^legion-[^-]+-[^-]+-[0-9]+-(.+)$') and claims.token ~ '-(?:[2-9]|[1-9][0-9]+)$' order by p.generation, p.task, p.position limit 1), substring(token from '^legion-[^-]+-[^-]+-[0-9]+-(.+)$')) and substring(token from '^legion-[^-]+-[^-]+-[0-9]+-(.+)$') is distinct from (left(role, 32 - length(substring(token from '-(?:[2-9]|[1-9][0-9]+)$'))) || substring(token from '-(?:[2-9]|[1-9][0-9]+)$'));
 --   alter table plan_steps drop column if exists agent;
 --   alter table plan_steps drop column if exists leave_session;
 --   drop table if exists plan_key_names;
@@ -106,7 +106,17 @@
 -- beside the claim the release before makes for that role's token, and would be resumed in that
 -- role on a step of its own token's role. The update puts each claim back in the role its token
 -- names, the token's last part (claim.Token.Cut); the controller's token names no issue and matches
--- nothing, so its claim keeps its role. A claim moved while it works a step is suspended before the
+-- nothing, so its claim keeps its role. A numbered name, a role cut so that the name holds at most
+-- 32 bytes, a dash and a number from 2 (claim.NumberedAgentName), names an agent, not a role. A
+-- claim whose token ends in the numbered name of the role it holds is that role's agent in its own
+-- role, such as a second agent of one role, and keeps it. Any other claim whose token ends in a
+-- dash and a number from 2 goes back to the role of the first step, by generation, task and place,
+-- of the agent of its token's name on its issue, which plan_steps.agent still names when the update
+-- runs: a key's agent named `implementer-2` that a tester's step moved goes back to the
+-- implementer, and a claim of a role of the deployment spelled like a numbered name, such as
+-- `checker-2` where no role `checker` stands, to that role. Where no step names the agent, the
+-- claim takes its token's name, as every other claim does, which for a numbered agent whose rows a
+-- later version deleted is no role. A claim moved while it works a step is suspended before the
 -- rollback (docs/kubernetes.md), since the update moves no process: the release before then starts
 -- that step's own worker, and resumes the moved claim only in its own role.
 alter table plan_steps add column agent text not null default '';

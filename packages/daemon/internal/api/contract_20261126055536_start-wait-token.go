@@ -17,7 +17,11 @@ package api
 // `legion state` names a claim (api.ClaimNameInIssue): `its implementer is stranded at failed`
 // for the role's own claim, and the token beside the role, `its implementer (claim <token>) is
 // stranded at failed`, for any other claim of the role. No plugin parses that sentence, and its
-// key is unchanged, so every contract is served it.
+// key is unchanged, so every contract is served it. From this entry, `POST
+// /legion/v1/plans/register` takes a task in which two agents start with one role, which
+// 20261126011133 (role-at-two-steps) refused with `PLAN_REFUSED`, and names the second agent
+// `<role>-2`, with a claim, a session and a pod slot of its own. That answer changes with no band,
+// since a caller below the entry is refused nothing it was taken before.
 //
 // startWaitTokenContract is the entry's id.
 const startWaitTokenContract = 20261126055536

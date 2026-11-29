@@ -95,8 +95,7 @@ func TestAnAgentsFirstReviewerStepReadsTheWholeChangeAtItsFirstRound(t *testing.
 // A reviewer step's first round is named the commit of its agent's own reviewer row of the task,
 // at any of its steps: in `implementer:a reviewer:r tester reviewer:r`, steps 2 and 4 are key r's,
 // the reviewer's claim, so step 4's first round is named step 2's commit as its own, and no other
-// agent's. (Two steps of one role with no key are two agents, which this release refuses as a
-// plan.)
+// agent's. (Two steps of one role with no key are two agents, each with a claim of its own.)
 func TestAReviewerStepsFirstRoundIsNamedItsAgentsOwnCommit(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

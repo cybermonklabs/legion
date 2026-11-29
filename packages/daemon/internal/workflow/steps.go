@@ -370,7 +370,7 @@ func (e *Engine) upgradedStart(ctx context.Context, tx pgx.Tx, issue record.Issu
 			return "", time.Time{}, nil
 		}
 	}
-	agent, _, _, err := e.walkToken(issue, w, at, worker)
+	agent, err := e.walkToken(issue, w, at, worker)
 	return agent, row.EntryRaisedAt.UTC(), err
 }
 
@@ -399,22 +399,17 @@ func (e *Engine) placeToken(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	if err != nil {
 		return "", err
 	}
-	token, _, _, err := e.walkToken(issue, w, at, role)
-	return token, err
+	return e.walkToken(issue, w, at, role)
 }
 
 // walkToken is the claim token of the agent of the work issue stands in at, read on w, issue's
-// walk (stepToken), and role's own token where w holds no place for at; and place, the place w's
-// task holds while issue stands in at (Walk.placeIn), with held false where w holds none. It is the
-// one rule of that token, which placeToken, upgradedStart and stepReach read.
-func (e *Engine) walkToken(issue record.Issue, w Walk, at phase.Phase, role claim.Role) (token claim.Token, place record.TaskPlace, held bool, err error) {
-	place, held = w.placeIn(at)
-	if !held {
-		token, err = stepClaim(issue, issue.Key, role)
-		return token, place, false, err
-	}
-	token, err = e.stepToken(issue, w, place, role)
-	return token, place, true, err
+// walk, at the place w's task holds while issue stands in at (Walk.placeIn), by the one rule of
+// that token (stepToken). Where w holds no place for at, placeIn gives the zero place, at which w
+// holds no step, so the token is role's own. placeToken and upgradedStart read it, and stepReach
+// reads the same place and token beside that place's agent.
+func (e *Engine) walkToken(issue record.Issue, w Walk, at phase.Phase, role claim.Role) (claim.Token, error) {
+	place, _ := w.placeIn(at)
+	return e.stepToken(issue, w, place, role)
 }
 
 // stepToken is the claim token of the agent that does the work of place on w, issue's walk, whose

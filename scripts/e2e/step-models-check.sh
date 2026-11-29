@@ -10,15 +10,20 @@
 # what each run printed. lib/step-models-check.ts then judges the records. --daemon-log names the
 # daemon's JSON log, whose lines "workflow: a step used a read of its agent's calls" it reads.
 # --agents names a JSON file that gives each claim its harness (omp or claude), its transcript
-# and its setModel. setModel is the model that the deployment's settings give the claim's role.
-# Read it from those settings, never from a record, and keep a copy of the settings as evidence.
+# and its setModel. setModel is the model that the deployment's settings give the claim's role,
+# the role its name ends in, with a number after it for a second agent of one role
+# (`…-implementer-2`). A claim that runs steps of other roles, a keyed agent such as the
+# implementer of `implementer:a tester:a`, also gives setModelByRole: an object from each such role
+# to the model the settings give that role. Read each from those settings, never from a record,
+# and keep a copy of the settings as evidence.
 #
 # For each harness of the agents file, c-real takes the first step that its agent ended. Both
 # reads of that step must lie more than 2 s from any response of the transcript. The end read
 # leaves out the response of the step's completion call, a call of the legion tool with the op
-# handoff_complete or sign_off. The step's set model must be the settings'. Its counts must be
-# known, at least 1, and equal to the transcript's responses between the two reads, with the
-# completion's response. No record may name a model its transcript does not hold.
+# handoff_complete or sign_off. The step's set model must be the model the settings give the
+# step's own role: its role's in setModelByRole, else setModel. Its counts must be known, at
+# least 1, and equal to the transcript's responses between the two reads, with the completion's
+# response. No record may name a model its transcript does not hold.
 # live-at-both-reads holds a step that another fact ended to the same four things. --lower-one
 # lowers the first count of each taken step by 1, the negative control. Each verdict whose
 # comparison took a step then FAILs. A comparison that took none still prints UNKNOWN.

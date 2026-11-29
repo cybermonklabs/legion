@@ -3675,8 +3675,8 @@ func (s *supervision) groupDrift(ctx context.Context, issue string, group []supe
 		return podDrift{reading: podUnread}
 	}
 	built, reason := s.repositoryDrift(ctx, issue, repository)
-	if reason != "" && !slices.Contains(reasons, reason) {
-		reasons = append(reasons, reason)
+	if reason != "" {
+		add([]string{reason})
 	}
 	return podDrift{reasons: reasons, repository: built, reading: podRead}
 }

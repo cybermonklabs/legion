@@ -29,15 +29,19 @@ func seedTestingIssue(t *testing.T, pool *pgxpool.Pool, key string) {
 // always was. One the pod's launcher could not look up by its id, and Oh My Pi did not resume by
 // that id, is told as forgotten, with that reason, and nothing says it was lost
 // (dispatch://INFRA-4108 R3): the notice's kind is part of what the architect hears, since the
-// outbox publishes each notice as `<kind> on <issue>`. A keyed agent's claim, whose name is
-// another role's than the step it lost its session on, is named as that agent on its step, with
-// each later step of that agent running in the fresh session, in either cause's words; a claim
-// named by its own role keeps the role's sentence.
+// outbox publishes each notice as `<kind> on <issue>`. A keyed agent's claim is named as that agent
+// on its step, with each later step of that agent running in the fresh session, in either cause's
+// words: one whose name is another role's than the step it lost its session on, and one on its
+// first step, whose role its name is, which the plan the issue runs keys (dispatch://INFRA-4112
+// R4). A claim named by its own role on an issue with no plan rows keeps the role's sentence.
 func TestALostSessionIsToldOnTheIssueAndToItsArchitectAlone(t *testing.T) {
 	t.Parallel()
 	const session = "01a1f5de-4835-7667-b005-e99e3e17edd3"
 	for _, row := range []struct {
-		name   string
+		name string
+		// steps is the plan the issue runs, each `role` or `role:key` (seedStepsPlan); nil for an
+		// issue with no plan rows.
+		steps  []string
 		fact   intake.SessionLost
 		kind   string
 		says   []string
@@ -81,6 +85,22 @@ func TestALostSessionIsToldOnTheIssueAndToItsArchitectAlone(t *testing.T) {
 			denies: []string{"lost", "The tester of"},
 		},
 		{
+			name:  "not-resumed-by-id of a keyed agent on its first step",
+			steps: []string{"implementer", "tester:a", "reviewer:a"},
+			fact: intake.SessionLost{Issue: "LEGION-209", Role: claim.RoleTester, Cause: "not-resumed-by-id", Session: session,
+				Claim:  claim.Token(token(t, "LEGION-209", claim.RoleTester)),
+				Detail: "the pod's launcher could not look the session " + session + " up by its id"},
+			kind: "session-forgotten",
+			says: []string{
+				session,
+				"The agent tester of LEGION-209, on its tester step, forgot the session it recorded",
+				"The daemon deleted nothing of that session",
+				"The agent tester is running a fresh agent",
+				"Each later step of that agent runs in the fresh session.",
+			},
+			denies: []string{"lost", "The tester of"},
+		},
+		{
 			name: "not-resumed-by-id of a claim named by its role",
 			fact: intake.SessionLost{Issue: "LEGION-209", Role: claim.RoleTester, Cause: "not-resumed-by-id", Session: session,
 				Claim:  claim.Token(token(t, "LEGION-209", claim.RoleTester)),
@@ -93,6 +113,9 @@ func TestALostSessionIsToldOnTheIssueAndToItsArchitectAlone(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			seedTestingIssue(t, pool, "LEGION-209")
+			if len(row.steps) > 0 {
+				seedStepsPlan(t, pool, "LEGION-209", 1, row.steps...)
+			}
 
 			if _, err := intake.ApplyFact(t.Context(), pool, "supervise", "session-lost:legion-legion-209-tester:3", row.fact,
 				testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {

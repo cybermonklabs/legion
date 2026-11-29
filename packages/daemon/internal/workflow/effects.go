@@ -1023,20 +1023,20 @@ type reach struct {
 }
 
 // stepReach is whom a start of role on issue reaches, read on w, issue's walk, from the one step
-// issue stands in: the claim of that step's agent (walkToken), which the step's entry writes on the
-// role's phases row (enter), and that agent (Walk.agentIDAt). Where the walk holds no place for
-// where issue stands, it is role's own token and no agent; an issue whose key names no claims
+// issue stands in: the claim of that step's agent (stepToken), which the step's entry writes on the
+// role's phases row (enter), and that agent (Walk.agentIDAt), both at the place w's task holds
+// while issue stands where it does (Walk.placeIn), as walkToken reads it. Where the walk holds no
+// place for where issue stands, placeIn gives the zero place, at which the walk holds no step, so
+// the claim is role's own token and the agent is none; an issue whose key names no claims
 // (recordsSteps) has neither.
 func (e *Engine) stepReach(issue record.Issue, w Walk, role claim.Role) (reach, error) {
 	if !recordsSteps(issue) {
 		return reach{}, nil
 	}
-	token, place, held, err := e.walkToken(issue, w, record.StandsAt(issue), role)
+	place, _ := w.placeIn(record.StandsAt(issue))
+	token, err := e.stepToken(issue, w, place, role)
 	if err != nil {
 		return reach{}, err
-	}
-	if !held {
-		return reach{claim: token}, nil
 	}
 	return reach{claim: token, agent: w.agentIDAt(place)}, nil
 }

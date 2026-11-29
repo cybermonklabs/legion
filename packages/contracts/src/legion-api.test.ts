@@ -526,6 +526,23 @@ test("a served issue keeps each start that waits for its pod, by its role and it
   expect(LegionStateResponse.parse(state).issues["LEGION-240"]?.startWaitsForPod).toEqual(starts);
 });
 
+// A daemon below the start-wait token's entry, such as the release before it after a rollback,
+// serves each start of an issue's `startWaitsForPod` as its role alone, each role once
+// (`withoutStartWaitTokens` on this release's side). The state schema takes those bare roles as
+// they stand, so a plugin of this release still reads the whole state of that daemon.
+test("a served issue whose starts are bare roles still parses", () => {
+  const state = fixture("state.json") as { issues: Record<string, Record<string, unknown>> };
+  const atStep = state.issues["LEGION-240"];
+  if (atStep?.phase !== "step") {
+    throw new Error("state fixture lacks LEGION-240 at step");
+  }
+  const starts = ["checker", "implementer"];
+  atStep.startWaitsForPod = starts;
+
+  expect(droppedFromState(state)).toBeUndefined();
+  expect(LegionStateResponse.parse(state).issues["LEGION-240"]?.startWaitsForPod).toEqual(starts);
+});
+
 // The drift gate on the bus's side: the payload of every envelope of a message golden parses to a
 // value equal to it through its message schema, so a key the daemon publishes with no line in the
 // schema is named here by its path. The states of the state lane's run are the state's, held the
