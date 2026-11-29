@@ -128,6 +128,7 @@ import {
 } from "./issue-page-i";
 import { composerField } from "./issue-page-l";
 import { withIssuePage } from "./issue-page-option";
+import { expectNoUnnamedScrollStop, walkTabStops } from "./scroll-box-stops";
 import { expect, test } from "./test";
 import { expectLoadSettled, watchApiRequests } from "./traffic";
 import { assertPageFits } from "./unclipped";
@@ -5052,4 +5053,60 @@ test("Tab from a row's editor stops at the references button of the node's own b
       await expect(editable, "Tab out of the editor's box did not end the editing").toHaveCount(0);
     }
   );
+});
+// dispatch://INFRA-5614: @firefox: the engine makes a box that scrolls a Tab stop of its own,
+// holding controls or not.
+// SLOW(>=2s): opening a row's staged document editor on a tall spec and walking every Tab stop on
+// the page.
+test("a tall staged document box makes no unnamed Tab stop @firefox", async ({ browser }) => {
+  await phase(browser, seedNoChildren, async (page) => {
+    await page.setViewportSize({ height: 720, width: 1280 });
+    const paragraphs = Array.from(
+      { length: 40 },
+      (_unused, index) =>
+        `Paragraph ${index + 1}: the staged editor holds the full document inside a bounded scroll box so the surrounding row stays in view.`
+    );
+    const spec = await createIssue({
+      force: true,
+      project: PROJECT,
+      spec: [
+        "# A tall staged document",
+        "",
+        "## Problem",
+        "",
+        ...paragraphs.flatMap((line) => [line, ""]),
+        "## Requirements",
+        "",
+        ":::requirement{#r-tall}",
+        "A statement in a tall staged document.",
+        ":::",
+        "",
+      ].join("\n"),
+      title: "An issue with a tall staged document",
+    });
+    const statement = blockNodeId(await primarySlug(spec.key), "r-tall");
+    await enterNode(page, spec.key, statement, "the statement", { enter: true });
+    const box = nodeRow(page, statement).first().locator("[data-editor-box]");
+    await expect(box, "the staged document editor box is not drawn").toBeVisible();
+    await expect(
+      box.locator('[contenteditable="true"]'),
+      "the staged document editor box holds no editable region"
+    ).toBeVisible();
+    await expect
+      .poll(() => box.evaluate((element) => element.scrollHeight > element.clientHeight), {
+        message: "the staged document editor box does not overflow",
+      })
+      .toBe(true);
+
+    // One reader key satisfies `useNodeEditing`'s post-open watch (`abortOnReaderAct`) so the
+    // walk's start (`blur` + `removeAllRanges`) does not put focus back into the editable; moving
+    // focus to the skip link first keeps the editor open and starts the walk at the top of the
+    // document.
+    await page.keyboard.press("ArrowRight");
+    await page.getByRole("link", { name: "Skip to content" }).focus();
+    await expect(box, "moving focus outside the tree closed the staged editor").toBeVisible();
+
+    const stops = await walkTabStops(page, { bound: 400 });
+    expectNoUnnamedScrollStop({ "tall staged document box at 1280": stops });
+  });
 });

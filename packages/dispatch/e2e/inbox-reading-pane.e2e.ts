@@ -45,6 +45,7 @@ import {
   savesEnded,
   watchShown,
 } from "./pick-writes";
+import { expectBoxIsNamedStop, expectNoUnnamedScrollStop, walkTabStops } from "./scroll-box-stops";
 import { navigateInApp } from "./sends";
 import { expect, type Page, test } from "./test";
 import { assertPageFits } from "./unclipped";
@@ -678,6 +679,53 @@ test("on a phone the reading view answers a decision block, steps and approves a
       .poll(async () => (await getAsk(seed.plainAskId, { login: "alice" })).ask.waiting_on_person)
       .toBe("bob");
     await assertPageFits(page);
+  } finally {
+    await alice.close();
+  }
+});
+// dispatch://INFRA-5614: @firefox: the engine makes a box that scrolls a Tab stop of its own,
+// holding controls or not.
+// SLOW(>=2s): seeding fourteen asks so the Inbox list overflows beside the reading column and
+// walking every Tab stop on the page.
+test("the Inbox list beside the reading column is a Tab stop with a name @firefox", async ({
+  browser,
+  browserName,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Scrolling inbox list" });
+  await Promise.all(
+    Array.from({ length: 14 }, (_unused, index) =>
+      createAsk(issue.key, { question: `Inbox scroll question ${index + 1}?` }, session)
+    )
+  );
+  const alice = await asUser(browser, "alice");
+  const page = await alice.newPage();
+  try {
+    await page.setViewportSize({ height: 720, width: 1440 });
+    await page.goto(INBOX);
+    await expectTwoColumns(page);
+    const list = inboxList(page);
+    await expect(list, "the Inbox list is not drawn").toBeVisible();
+    await expect(list.locator("[data-inbox-row]")).toHaveCount(14);
+    await expect(
+      list.getByRole("checkbox").first(),
+      "the Inbox list holds no row checkbox"
+    ).toBeVisible();
+    await expect
+      .poll(() => list.evaluate((element) => element.scrollHeight > element.clientHeight), {
+        message: "the Inbox list does not overflow beside the reading column",
+      })
+      .toBe(true);
+
+    const stops = await walkTabStops(page, { bound: 400 });
+    // Chromium makes no Tab stop of a box that holds a focusable control, so claim the stop
+    // itself only in Firefox; every engine asserts the role, name and no unnamed scroll stop.
+    if (browserName === "firefox") {
+      await expectBoxIsNamedStop(stops, list, "the Inbox list");
+    }
+    expectNoUnnamedScrollStop({ "Inbox columns at 1440": stops });
+    await expect(list).toHaveRole("region");
+    await expect(list).toHaveAccessibleName("Inbox list");
   } finally {
     await alice.close();
   }

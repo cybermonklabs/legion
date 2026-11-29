@@ -506,7 +506,16 @@ const parallelProjects = [
   // rows read each such box's stop: `scroll-box-names`' two rows, the sweep that finds every box
   // that scrolls on each scanned page by its computed style, and the Tab walk over a wide table,
   // code block and Mermaid preview in a document and in a node's words and a wide code block in
-  // an ask footer. The per-site rows of other files carry the same tag and name this clause.
+  // an ask footer; and the per-site rows in `issues-table.e2e.ts` ("the issues table box makes no
+  // unnamed Tab stop"), `board.e2e.ts` ("a board lane box that draws no card is a Tab stop with a
+  // name"), `nav.e2e.ts` ("the sidebar navigation box makes no unnamed Tab stop"),
+  // `keyed-writes.e2e.ts` ("the pending changes list makes no unnamed Tab stop"),
+  // `agent-view.e2e.ts` ("the agent thread viewport makes no unnamed Tab stop"),
+  // `issue-page-i.e2e.ts` ("a tall staged document box makes no unnamed Tab stop"),
+  // `inbox-reading-pane.e2e.ts` ("the Inbox list beside the reading column is a Tab stop with a
+  // name"), and `delivery.e2e.ts` ("the Delivery page at 1280 px makes no unnamed Tab stop" and
+  // "the PR list box makes no unnamed Tab stop"). Each per-site row carries the same tag and names
+  // this clause.
   // The `testIgnore` is `chromium`'s, for the reason given above `webkit`.
   {
     name: "firefox",

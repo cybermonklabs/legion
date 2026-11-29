@@ -17,6 +17,7 @@ import {
   storedValues,
   watchShown,
 } from "./pick-writes";
+import { expectBoxIsNamedStop, expectNoUnnamedScrollStop, walkTabStops } from "./scroll-box-stops";
 import { navigateInApp } from "./sends";
 import { expect, type Locator, type Page, test } from "./test";
 import { centerOf, pressFinger, touchDrag, touchHold } from "./touch";
@@ -1264,6 +1265,59 @@ test("picker keeps a pick on screen: a pick made on the issue page shows on the 
     ).toEqual(["1"]);
     expect(await getIssue(key)).toMatchObject({ priority: 1 });
     await expect(card.getByRole("combobox", { name: `Priority of ${key}` })).toHaveValue("1");
+  } finally {
+    await context.close();
+  }
+});
+// dispatch://INFRA-5614: @firefox: the engine makes a box that scrolls a Tab stop of its own,
+// holding controls or not.
+// SLOW(>=2s): opening the board in swimlanes and walking every Tab stop on the page.
+test("a board lane box that draws no card is a Tab stop with a name @firefox", async ({
+  browser,
+  browserName,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const closed = await createIssue({ project: "CORE", title: "Done in P0" });
+  const active = await createIssue({ project: "CORE", title: "Open in P2" });
+  await Promise.all([
+    patchIssue(closed.key, { priority: 0, status: "done" }),
+    patchIssue(active.key, { priority: 2, status: "todo" }),
+  ]);
+
+  const context = await asUser(browser, "alice");
+  const page = await context.newPage();
+  try {
+    await page.setViewportSize({ height: 800, width: 1280 });
+    await page.goto("/projects/CORE");
+    await page.getByRole("button", { name: "Board" }).click();
+    await page.getByRole("button", { name: "Show lanes" }).click();
+
+    const p0Lane = page.getByRole("region", { name: "P0 lane" });
+    const laneBox = p0Lane.getByTestId("board-lane-scroll-container");
+    await expect(laneBox, "the P0 lane scroll box is not drawn").toBeVisible();
+    await expect(
+      p0Lane.getByRole("region", { name: "Done (collapsed)" }),
+      "the P0 issue is not in the collapsed Done rail"
+    ).toContainText("1");
+    await expect(
+      laneBox.getByRole("article"),
+      "the P0 lane drew a card instead of holding only collapsed issues"
+    ).toHaveCount(0);
+    await expect
+      .poll(() => laneBox.evaluate((element) => element.scrollWidth > element.clientWidth), {
+        message: "the P0 lane columns box does not overflow its width",
+      })
+      .toBe(true);
+
+    const stops = await walkTabStops(page, { bound: 300 });
+    // Chromium makes no Tab stop of a box that holds a focusable control, so claim the stop
+    // itself only in Firefox; every engine asserts the role, name and no unnamed scroll stop.
+    if (browserName === "firefox") {
+      await expectBoxIsNamedStop(stops, laneBox, "the P0 lane columns box");
+    }
+    expectNoUnnamedScrollStop({ "board swimlanes at 1280": stops });
+    await expect(laneBox).toHaveRole("group");
+    await expect(laneBox).toHaveAccessibleName("P0 lane columns");
   } finally {
     await context.close();
   }

@@ -62,6 +62,7 @@ import {
   watchCell,
   watchShown,
 } from "./pick-writes";
+import { expectNoUnnamedScrollStop, walkTabStops } from "./scroll-box-stops";
 import { navigateInApp } from "./sends";
 import { type Browser, expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
@@ -2461,6 +2462,50 @@ test("picker keeps a pick on screen: the assignee in the table of an item of the
     expect(await getIssue(issue.key)).toMatchObject({ assignee: "alice" });
     await expect.poll(() => shownInTable.values.at(-1)).toBe("alice");
     await expect(page.locator(`tr[data-issue-row="${issue.key}"]`)).toContainText("alice");
+  } finally {
+    await context.close();
+  }
+});
+// dispatch://INFRA-5614: @firefox: the engine makes a box that scrolls a Tab stop of its own,
+// holding controls or not.
+// SLOW(>=2s): seeding eighteen issues, loading the project List and walking every Tab stop on it.
+test("the issues table box makes no unnamed Tab stop @firefox", async ({ browser }) => {
+  await createProject({ key: "CORE", name: "Core" });
+  await Promise.all(
+    Array.from({ length: 18 }, (_unused, index) =>
+      createIssue({ project: "CORE", title: `Table scroll issue ${index + 1}` })
+    )
+  );
+  const context = await asUser(browser, "alice");
+  const page = await context.newPage();
+  try {
+    await page.setViewportSize({ height: 720, width: 1280 });
+    await page.goto("/projects/CORE/issues");
+    const box = page.locator('[data-control="data-table"][data-testid="issues-table-scroll"]');
+    await expect(box, "the issues table box is not drawn").toBeVisible();
+    await expect(box.locator("tbody tr[data-issue-row]").first()).toBeVisible();
+    await expect(
+      box.locator("thead button").first(),
+      "the issues table box holds no header control"
+    ).toBeVisible();
+    await expect(
+      box.getByRole("checkbox").first(),
+      "the issues table box holds no row checkbox"
+    ).toBeVisible();
+    await expect
+      .poll(
+        () =>
+          box.evaluate(
+            (element) =>
+              element.scrollHeight > element.clientHeight ||
+              element.scrollWidth > element.clientWidth
+          ),
+        { message: "the issues table box does not overflow" }
+      )
+      .toBe(true);
+
+    const stops = await walkTabStops(page, { bound: 500 });
+    expectNoUnnamedScrollStop({ "project issues table at 1280": stops });
   } finally {
     await context.close();
   }

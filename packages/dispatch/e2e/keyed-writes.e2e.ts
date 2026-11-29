@@ -14,6 +14,7 @@ import {
   getIssue,
   getIssueEvents,
   getMyState,
+  patchIssue,
   slowWrites,
   userHeaders,
 } from "./api";
@@ -30,6 +31,7 @@ import {
 } from "./keyed-writes";
 import { httpsTarget, plainHttpSkipReason } from "./plain-http-origin";
 import { sql } from "./psql";
+import { expectNoUnnamedScrollStop, walkTabStops } from "./scroll-box-stops";
 import { expect, type Page, test } from "./test";
 import { asPlainHttpUser, asUser } from "./users";
 
@@ -1257,6 +1259,69 @@ test("a write pending for alice is dropped when bob signs in from another tab, a
     }
     expect((await getIssue(issue.key)).status).toBe(before);
     expect(await statusEvents(issue.key, "todo")).toEqual([]);
+  } finally {
+    await alice.close();
+  }
+});
+// dispatch://INFRA-5614: @firefox: the engine makes a box that scrolls a Tab stop of its own,
+// holding controls or not.
+// SLOW(>=2s): refusing eight bulk writes so Pending changes overflows its list and walking every
+// Tab stop on the page.
+test("the pending changes list makes no unnamed Tab stop @firefox", async ({ browser }) => {
+  await createProject({ key: "KW", name: "Keyed writes" });
+  const epic = await createIssue({ project: "KW", title: "Pending list epic" });
+  await patchIssue(epic.key, { labels: ["epic"] });
+  const children = await Promise.all(
+    Array.from({ length: 8 }, (_unused, index) =>
+      createIssue({ parent: epic.key, project: "KW", title: `Refused write ${index + 1}` })
+    )
+  );
+  const alice = await asUser(browser, "alice");
+  const page = await alice.newPage();
+  try {
+    await page.setViewportSize({ height: 800, width: 1280 });
+    await page.route("**/api/v1/issues/KW-*", async (route) => {
+      if (route.request().method() === "PATCH") {
+        await route.fulfill({ json: { error: "Move refused" }, status: 403 });
+      } else {
+        await route.fallback();
+      }
+    });
+    await page.goto("/projects/KW/issues");
+    for (const child of children) {
+      await page.getByRole("checkbox", { exact: true, name: `Select ${child.key}` }).check();
+    }
+    await page
+      .getByRole("toolbar")
+      .getByRole("button", { name: "Take out of epic" })
+      .click({ timeout: 5_000 });
+    const indicator = pendingWrites(page);
+    await expect(indicator.getByRole("button", { exact: true, name: "Retry" })).toHaveCount(
+      children.length
+    );
+
+    // Reload onto the empty Inbox so the walk starts at the top of the document and the pending
+    // changes list (persisted across loads) is the page's scrolling box.
+    await page.goto("/");
+    await expect(page.getByRole("heading", { level: 1, name: "Inbox" })).toBeVisible();
+    const listBox = indicator.locator(".overflow-y-auto");
+    await expect(listBox, "the pending changes list box is not drawn").toBeVisible();
+    await expect(
+      listBox.getByRole("button", { exact: true, name: "Retry" }).first(),
+      "the pending changes list holds no Retry control"
+    ).toBeVisible();
+    await expect(
+      listBox.getByRole("button", { exact: true, name: "Discard" }).first(),
+      "the pending changes list holds no Discard control"
+    ).toBeVisible();
+    await expect
+      .poll(() => listBox.evaluate((element) => element.scrollHeight > element.clientHeight), {
+        message: "the pending changes list does not overflow its max height",
+      })
+      .toBe(true);
+
+    const stops = await walkTabStops(page, { bound: 300 });
+    expectNoUnnamedScrollStop({ "pending changes list at 1280": stops });
   } finally {
     await alice.close();
   }

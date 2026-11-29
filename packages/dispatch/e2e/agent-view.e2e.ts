@@ -31,6 +31,7 @@ import { connect, watchLiveSockets } from "./live-socket-watch";
 import { FRONT_LIVE_VIEW, frontLiveView } from "./live-views";
 import { selectMention } from "./mention";
 import { keyboardFollowsFocus, PHONE_KEYBOARD } from "./phone-keyboard";
+import { expectNoUnnamedScrollStop, walkTabStops } from "./scroll-box-stops";
 import { MESSAGE_REFUSED, navigateInApp, refusePosts } from "./sends";
 import { expect, type Locator, type Page, type TestInfo, test } from "./test";
 import { asUser } from "./users";
@@ -2336,6 +2337,44 @@ test("a rebuilt transcript leaves a reader who was at the live end at the live e
     await scrollThreadTo(page, 1_000);
     await expect(jump).toHaveText("Jump to latest");
     expect((await liveViewLayout(page)).threadScrollTop).toBe(1_000);
+  } finally {
+    await context.close();
+  }
+});
+// dispatch://INFRA-5614: @firefox: the engine makes a box that scrolls a Tab stop of its own,
+// holding controls or not.
+// SLOW(>=2s): opening a live session with forty turns and walking every Tab stop on the page.
+test("the agent thread viewport makes no unnamed Tab stop @firefox", async ({ browser }) => {
+  const session: FakeSession = {
+    ...planner,
+    session_id: "01a0e0c1-0000-7000-8000-00000000a010",
+  };
+  await setLiveSessions([session]);
+  await publishAgentStreamFrame(
+    session.session_id,
+    rebuiltReplay(session.session_id, 0, FOLD_FRAMES),
+    "replay"
+  );
+  const context = await asUser(browser, "alice");
+  const page = await context.newPage();
+  try {
+    await page.setViewportSize({ height: 720, width: 1280 });
+    await page.goto(`/agents/${session.session_id}/live`);
+    await expect(page.getByText("Turn 39:")).toBeVisible();
+    const thread = page.getByTestId("agent-thread");
+    await expect(thread, "the agent thread viewport is not drawn").toBeVisible();
+    await expect(
+      thread.getByRole("button").first(),
+      "the agent thread viewport holds no control"
+    ).toBeVisible();
+    await expect
+      .poll(() => thread.evaluate((element) => element.scrollHeight > element.clientHeight), {
+        message: "the agent thread viewport does not overflow",
+      })
+      .toBe(true);
+
+    const stops = await walkTabStops(page, { bound: 300 });
+    expectNoUnnamedScrollStop({ "agent thread viewport at 1280": stops });
   } finally {
     await context.close();
   }

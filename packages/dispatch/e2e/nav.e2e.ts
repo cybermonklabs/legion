@@ -1,4 +1,5 @@
 import { createAsk, createIssue, createProject } from "./api";
+import { expectNoUnnamedScrollStop, walkTabStops } from "./scroll-box-stops";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 
@@ -101,6 +102,38 @@ test("a project name with no break in it wraps inside its rail entry", async ({ 
       })(),
     }));
     expect(read).toEqual({ fits: true, railFits: true });
+  } finally {
+    await context.close();
+  }
+});
+// dispatch://INFRA-5614: @firefox: the engine makes a box that scrolls a Tab stop of its own,
+// holding controls or not.
+// SLOW(>=2s): seeding sixteen projects to overflow the sidebar and walking every Tab stop on /.
+test("the sidebar navigation box makes no unnamed Tab stop @firefox", async ({ browser }) => {
+  await Promise.all(
+    Array.from({ length: 16 }, (_unused, index) =>
+      createProject({ key: `NAV${index + 1}`, name: `Project ${index + 1}` })
+    )
+  );
+  const context = await asUser(browser, "alice");
+  const page = await context.newPage();
+  try {
+    await page.setViewportSize({ height: 720, width: 1280 });
+    await page.goto("/");
+    const box = page.locator('aside[aria-label="Navigation"] > div');
+    await expect(box, "the desktop sidebar navigation box is not drawn").toBeVisible();
+    await expect(
+      box.getByRole("link", { name: "Project 16" }),
+      "the sidebar navigation box does not hold its project links"
+    ).toBeVisible();
+    await expect
+      .poll(() => box.evaluate((element) => element.scrollHeight > element.clientHeight), {
+        message: "the sidebar navigation box does not overflow",
+      })
+      .toBe(true);
+
+    const stops = await walkTabStops(page, { bound: 200 });
+    expectNoUnnamedScrollStop({ "sidebar navigation at 1280": stops });
   } finally {
     await context.close();
   }
