@@ -85,24 +85,23 @@ func (r *acceptanceRig) runner(clock *heldClock, publisher outboxNotices) *outbo
 		project: "legion", now: clock.Now}
 }
 
-// laterPublisher is outboxPublisher that moves clock on by by once it answers a publish: a row
-// published at one moment whose finish comes later.
-type laterPublisher struct {
-	*outboxPublisher
+// laterFinish is the record store with each finish of an outbox row moved by later: clock moves on
+// by by as the finish begins, so a row told (and its told mark written) at one moment is deleted
+// at a later one.
+type laterFinish struct {
+	record.Store
 	clock *heldClock
 	by    time.Duration
 }
 
-func (p laterPublisher) Publish(ctx context.Context, topic, message string, payload any, key string) (string, error) {
-	holder, err := p.outboxPublisher.Publish(ctx, topic, message, payload, key)
-	p.clock.advance(p.by)
-	return holder, err
+func (s laterFinish) FinishOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseToken string) error {
+	s.clock.advance(s.by)
+	return s.Store.FinishOutbox(ctx, tx, id, leaseToken)
 }
 
-func (p laterPublisher) PublishKept(ctx context.Context, topic, message string, payload any, key string) (bool, error) {
-	kept, err := p.outboxPublisher.PublishKept(ctx, topic, message, payload, key)
-	p.clock.advance(p.by)
-	return kept, err
+func (s laterFinish) FinishLeasedOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseToken string) error {
+	s.clock.advance(s.by)
+	return s.Store.FinishLeasedOutbox(ctx, tx, id, leaseToken)
 }
 
 // starts is how many starts of LEGION-208's architect the outbox holds: a relaunch of the owner.
@@ -210,7 +209,9 @@ func TestAnUnheardTellingIsToldOnceMoreAfterTheBound(t *testing.T) {
 		r := start(t)
 		published := base.Add(time.Minute)
 		clock := &heldClock{at: published}
-		if err := r.runner(clock, laterPublisher{outboxPublisher: &outboxPublisher{}, clock: clock, by: ownerBound / 2}).RunOnce(r.ctx); err != nil {
+		runner := r.runner(clock, &outboxPublisher{})
+		runner.records = laterFinish{Store: r.records, clock: clock, by: ownerBound / 2}
+		if err := runner.RunOnce(r.ctx); err != nil {
 			t.Fatalf("run the outbox at %s: %v", published, err)
 		}
 		finished := published.Add(ownerBound / 2)
@@ -528,7 +529,8 @@ func TestEveryEndOfAnOwnerStepRowMarksTheEndOfItsNotice(t *testing.T) {
 	}{
 		{name: "the telling, finished half the bound after its publish", shape: endAtOwn, state: supervise.StateIdle, starts: 1,
 			end: func(c *endCase) time.Time {
-				c.deliver(ownerStepOf("default", 1, 0), laterPublisher{outboxPublisher: &outboxPublisher{}, clock: c.clock, by: ownerBound / 2})
+				c.records = laterFinish{Store: c.records, clock: c.clock, by: ownerBound / 2}
+				c.deliver(ownerStepOf("default", 1, 0), &outboxPublisher{})
 				return c.at.Add(ownerBound / 2)
 			}},
 		{name: "(a) the last copy of a receipt_timeout re-send", shape: endAtOwn, state: supervise.StateIdle, starts: 1,
