@@ -192,7 +192,9 @@ func TestAJobsSessionTokenGetsItsOwnChannel(t *testing.T) {
 }
 
 // A service's platform token, from an account the deployment lists, is answered with its kind's
-// grant from natsgrant, named <kind>/<machine id or account>, expiring with the token.
+// answer from natsgrant (DispatchAnswer, ListenerAnswer, WebhookListenerAnswer, a daemon's
+// DaemonAnswer of its account, MeasureAnswer), named <kind>/<machine id or account>, expiring with
+// the token.
 func TestAServiceTokenGetsItsKindsGrant(t *testing.T) {
 	now := time.Now()
 	tokens := map[string]platformToken{
@@ -204,11 +206,11 @@ func TestAServiceTokenGetsItsKindsGrant(t *testing.T) {
 	}
 	deps := Deps{ServiceToken: serviceTokens(tokens)}
 	for raw, want := range map[string]Decision{
-		"dispatch-token":         {Name: "dispatch/example-dispatch", Grant: natsgrant.Dispatch("example-dispatch"), Expires: now.Add(time.Hour)},
-		"listener-token":         {Name: "listener/example-hub", Grant: natsgrant.Listener("example-hub"), Expires: now.Add(time.Hour)},
-		"webhook-listener-token": {Name: "webhook-listener/example-webhook", Grant: natsgrant.WebhookListener("example-webhook"), Expires: now.Add(time.Hour)},
-		"daemon-token":           {Name: "daemon/" + daemonAccount, Grant: natsgrant.Daemon(), Expires: now.Add(30 * time.Minute)},
-		"measure-token":          {Name: "measure/" + measureAccount, Grant: natsgrant.Measure(), Expires: now.Add(time.Hour)},
+		"dispatch-token":         {Name: "dispatch/example-dispatch", Grant: natsgrant.DispatchAnswer("example-dispatch"), Expires: now.Add(time.Hour)},
+		"listener-token":         {Name: "listener/example-hub", Grant: natsgrant.ListenerAnswer("example-hub"), Expires: now.Add(time.Hour)},
+		"webhook-listener-token": {Name: "webhook-listener/example-webhook", Grant: natsgrant.WebhookListenerAnswer("example-webhook"), Expires: now.Add(time.Hour)},
+		"daemon-token":           {Name: "daemon/" + daemonAccount, Grant: natsgrant.DaemonAnswer(daemonAccount), Expires: now.Add(30 * time.Minute)},
+		"measure-token":          {Name: "measure/" + measureAccount, Grant: natsgrant.MeasureAnswer(), Expires: now.Add(time.Hour)},
 	} {
 		t.Run(raw, func(t *testing.T) {
 			decision, err := Decide(t.Context(), deps, exampleServices, serviceRequest(raw))
@@ -219,7 +221,7 @@ func TestAServiceTokenGetsItsKindsGrant(t *testing.T) {
 }
 
 // The JetStream reader's platform token, from an account a jsread entry lists, is answered with
-// natsgrant.JSRead, named jsread/<account>, expiring with the token. A deployment lists one jsread
+// natsgrant.JSReadAnswer, named jsread/<account>, expiring with the token. A deployment lists one jsread
 // entry for each account its Legion pods run under, so beside exampleServices' own, two more, a
 // Kubernetes account and a Google one, are each answered the same grant under their own name.
 func TestAJSReadTokenGetsTheJSReadGrant(t *testing.T) {
@@ -238,9 +240,9 @@ func TestAJSReadTokenGetsTheJSReadGrant(t *testing.T) {
 		"google-jsread-token": {account: google, google: true, issued: now, expiry: now.Add(time.Hour)},
 	})}
 	for raw, want := range map[string]Decision{
-		"jsread-token":        {Name: "jsread/" + jsreadAccount, Grant: natsgrant.JSRead(), Expires: now.Add(time.Hour)},
-		"second-jsread-token": {Name: "jsread/" + second, Grant: natsgrant.JSRead(), Expires: now.Add(30 * time.Minute)},
-		"google-jsread-token": {Name: "jsread/" + google, Grant: natsgrant.JSRead(), Expires: now.Add(time.Hour)},
+		"jsread-token":        {Name: "jsread/" + jsreadAccount, Grant: natsgrant.JSReadAnswer(), Expires: now.Add(time.Hour)},
+		"second-jsread-token": {Name: "jsread/" + second, Grant: natsgrant.JSReadAnswer(), Expires: now.Add(30 * time.Minute)},
+		"google-jsread-token": {Name: "jsread/" + google, Grant: natsgrant.JSReadAnswer(), Expires: now.Add(time.Hour)},
 	} {
 		t.Run(raw, func(t *testing.T) {
 			decision, err := Decide(t.Context(), deps, services, serviceRequest(raw))
@@ -250,13 +252,12 @@ func TestAJSReadTokenGetsTheJSReadGrant(t *testing.T) {
 	}
 }
 
-// The lane deny reaches the services the auth service admits (check l5 of dispatch://INFRA-3589):
-// a listener's grant denies a publish on Dispatch's lane and on GitHub's lane, the webhook
-// listener's, the listener that receives GitHub's webhook, denies Dispatch's lane alone, and
-// Dispatch's denies GitHub's lane and the listener's resume lane. The deny is in the grant's
-// PublishDeny, which the answer's user carries (TestADenyEntryIsEncodedAndEnforced). An edge
-// listener's grant denies both lanes, as a listener's does
-// (TestTheAuthServiceAnswersTheEdgeItsGrant).
+// The lane deny reaches the services the auth service admits (check l5 of dispatch://INFRA-3589),
+// in both forms of each lane (R2 of dispatch://INFRA-6180): a listener's grant denies a publish on
+// Dispatch's lane and on GitHub's lane, the webhook listener's, the listener that receives GitHub's
+// webhook, denies Dispatch's lane alone, and Dispatch's denies GitHub's lane and the listener's
+// resume lane, each with its private form after them. The deny is in the grant's PublishDeny,
+// which the answer's user carries (TestADenyEntryIsEncodedAndEnforced).
 func TestAServiceKindsGrantDeniesTheLanesItDoesNotPublish(t *testing.T) {
 	now := time.Now()
 	deps := Deps{ServiceToken: serviceTokens(map[string]platformToken{
@@ -265,9 +266,9 @@ func TestAServiceKindsGrantDeniesTheLanesItDoesNotPublish(t *testing.T) {
 		"webhook-listener-token": {account: webhookListenerAccount, issued: now, expiry: now.Add(time.Hour)},
 	})}
 	for raw, deny := range map[string][]string{
-		"listener-token":         {"notifications.dispatch.>", "notifications.github.>"},
-		"webhook-listener-token": {"notifications.dispatch.>"},
-		"dispatch-token":         {"notifications.github.>", "notifications.envoy.resume.>"},
+		"listener-token":         {"notifications.dispatch.>", "notifications.github.>", "private.*.notifications.dispatch.>", "private.*.notifications.github.>"},
+		"webhook-listener-token": {"notifications.dispatch.>", "private.*.notifications.dispatch.>"},
+		"dispatch-token":         {"notifications.github.>", "notifications.envoy.resume.>", "private.*.notifications.github.>", "private.*.notifications.envoy.resume.>"},
 	} {
 		t.Run(raw, func(t *testing.T) {
 			decision, err := Decide(t.Context(), deps, exampleServices, serviceRequest(raw))
@@ -304,82 +305,41 @@ func TestADottedMachineIDStartsAndDelivers(t *testing.T) {
 	}
 }
 
-// An edge listener's entry, read as BROKER_NATS_SERVICES writes it, is answered with the edge's
-// grant for its machine id and the projects the entry lists (natsgrant.Edge), named for its
-// machine id and expiring with its token, and that grant passes the guard every answer passes. The
-// grant publishes the role subjects of those projects and no other project's: an entry of two
-// projects publishes both, an entry of one the one. It is not the listener's grant, which
-// publishes every notification topic. It denies Dispatch's lane and GitHub's lane, as the
-// listener's grant does (check l5 of dispatch://INFRA-3589).
-func TestTheAuthServiceAnswersTheEdgeItsGrant(t *testing.T) {
+// Every edge listener's entry is refused at connect (R1 of dispatch://INFRA-6180), under its own
+// label and naming the entry's service, whatever projects it lists: no grant serves an edge
+// listener, since its grant's consumer calls take any filter and no hold narrows them. Each entry
+// is read as BROKER_NATS_SERVICES writes it, and config still reads it, for the broker's edge routes
+// (config.NATSCallout.EdgeListeners): an entry of one project, one of two, one whose machine id is
+// a fully qualified host name (check l16 of dispatch://INFRA-3589), and an entry whose projects
+// natsgrant.Edge would refuse, a wildcard among them, which config.ParseNATSServices would not have
+// read. No row is answered with natsgrant.Edge's grant, and serviceGrant builds none.
+func TestEveryEdgeListenerEntryIsRefused(t *testing.T) {
 	now := time.Now()
 	deps := Deps{ServiceToken: serviceTokens(map[string]platformToken{
 		"edge-token": {account: edgeAccount, issued: now, expiry: now.Add(time.Hour)},
 	})}
-	for _, test := range []struct {
-		entry    string
-		projects []string
+	read := func(text string) []config.NATSService {
+		services, err := config.ParseNATSServices(text)
+		require.NoError(t, err)
+		return services
+	}
+	for _, row := range []struct {
+		name     string
+		services []config.NATSService
+		service  string
 	}{
-		{entry: "edge-listener/edge-a/PRIV=" + edgeAccount, projects: []string{"PRIV"}},
-		{entry: "edge-listener/edge-a/PRIV,OTHER=" + edgeAccount, projects: []string{"OTHER", "PRIV"}},
+		{"one project", read("edge-listener/edge-a/PRIV=" + edgeAccount), "edge-listener/edge-a"},
+		{"two projects", read("edge-listener/edge-a/PRIV,OTHER=" + edgeAccount), "edge-listener/edge-a"},
+		{"a dotted machine id", read("edge-listener/host.example.internal/PRIV=" + edgeAccount), "edge-listener/host.example.internal"},
+		{"projects natsgrant.Edge refuses", []config.NATSService{{Kind: config.NATSEdgeListener, MachineID: "edge-a", Account: edgeAccount, Projects: []string{"*"}}}, "edge-listener/edge-a"},
 	} {
-		t.Run(test.entry, func(t *testing.T) {
-			services, err := config.ParseNATSServices(test.entry)
-			require.NoError(t, err)
-			decision, err := Decide(t.Context(), deps, services, serviceRequest("edge-token"))
-			require.NoError(t, err)
-			want, err := natsgrant.Edge("edge-a", test.projects)
-			require.NoError(t, err)
-			require.Equal(t, Decision{Name: "edge-listener/edge-a", Grant: want, Expires: now.Add(time.Hour)}, decision)
-			for _, project := range test.projects {
-				require.Contains(t, decision.Grant.Publish, "notifications.role."+project+".>")
-				require.Contains(t, decision.Grant.Publish, "notifications.envoy.exceptions.notifications.role."+project+".>")
-			}
-			require.NotContains(t, decision.Grant.Publish, "notifications.role.INFRA.>")
-			require.NotEqual(t, natsgrant.Listener("edge-a"), decision.Grant)
-			require.Equal(t, []string{"notifications.dispatch.>", "notifications.github.>"}, decision.Grant.PublishDeny)
-			require.Nil(t, guard(decision.Grant))
+		t.Run(row.name, func(t *testing.T) {
+			require.Equal(t, natsgrant.Permissions{}, serviceGrant(row.services[0]), "serviceGrant built an edge listener a grant")
+			decision, err := Decide(t.Context(), deps, row.services, serviceRequest("edge-token"))
+			require.Error(t, err, "the edge listener was admitted: %+v", decision)
+			requireRefused(t, err, labelEdgeListener, "edge listener refused: no grant serves an edge listener: service "+row.service)
 		})
 	}
-}
-
-// Check l16 of dispatch://INFRA-3589 (R18) at the auth service, for an edge listener: an edge
-// listener whose machine id is a fully qualified host name is listed under that id, and the grant
-// the service answers it with spells the id as the listener does (bus.ListenerSpelling), each dot
-// as %2E: in its inbox prefix and its receipt family (natsgrant.EdgeInboxPrefix,
-// natsgrant.EdgeRelayReplyPrefix) and in its durable (bus.ListenerDurable). So each is one subject
-// token. cmd/listener's TestADottedEdgeMachineIDStartsUnderItsSpelledPrefix checks that the edge
-// start names its inboxes under the same prefix.
-func TestADottedEdgeMachineIDIsGrantedItsSpelledPrefix(t *testing.T) {
-	const machineID = "host.example.internal"
-	text := "edge-listener/" + machineID + "/PRIV=" + edgeAccount
-	services, err := config.ParseNATSServices(text)
-	require.NoError(t, err)
-	require.Equal(t, []config.NATSService{{Kind: config.NATSEdgeListener, MachineID: machineID, Account: edgeAccount, Projects: []string{"PRIV"}, Text: text}}, services)
-	require.Equal(t, "edge-listener/"+machineID, services[0].Name())
-	grant := serviceGrant(services[0])
-	require.Equal(t, []string{
-		"_INBOX_envoy_edge_host%2Eexample%2Einternal.>",
-		"notifications.envoy.deliver.*",
-		"notifications.envoy.relayreply.host%2Eexample%2Einternal.>",
-	}, grant.Subscribe)
-	durable := bus.ListenerDurable(machineID)
-	require.Equal(t, "listener-host%2Eexample%2Einternal", durable)
-	require.Contains(t, grant.Publish, "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS."+durable)
-	require.Contains(t, grant.Publish, "$JS.ACK.ENVOY_NOTIFICATIONS."+durable+".>")
-	require.Equal(t, []string{"notifications.dispatch.>", "notifications.github.>"}, grant.PublishDeny)
-	require.Nil(t, guard(grant))
-}
-
-// An edge listener's entry whose projects natsgrant.Edge refuses - one config.ParseNATSServices would not
-// have read, a wildcard among them - is answered with no grant, which the guard refuses as an open
-// direction, and never with a grant built of that list.
-func TestAnEdgeEntryWhoseProjectsEdgeRefusesGetsNoGrant(t *testing.T) {
-	grant := serviceGrant(config.NATSService{Kind: config.NATSEdgeListener, MachineID: "edge-a", Account: edgeAccount, Projects: []string{"*"}})
-	require.Equal(t, natsgrant.Permissions{}, grant)
-	refused := guard(grant)
-	require.NotNil(t, refused)
-	require.Equal(t, labelOpenDirection, refused.Label)
 }
 
 // Every refusal is one line naming why, carries nothing of the credential, and is counted under
@@ -430,12 +390,26 @@ func TestRefusals(t *testing.T) {
 		narrowed = append(narrowed, s)
 	}
 	tokens := map[string]platformToken{
-		"unlisted-token":  {account: "system:serviceaccount:example-ns:stranger", issued: now, expiry: now.Add(time.Hour)},
-		"two-hours-token": {account: daemonAccount, issued: now, expiry: now.Add(2 * time.Hour)},
-		"held-token":      {account: "system:serviceaccount:example-ns:held-daemon", issued: now, expiry: now.Add(time.Hour)},
+		"unlisted-token":      {account: "system:serviceaccount:example-ns:stranger", issued: now, expiry: now.Add(time.Hour)},
+		"two-hours-token":     {account: daemonAccount, issued: now, expiry: now.Add(2 * time.Hour)},
+		"held-token":          {account: "system:serviceaccount:example-ns:held-daemon", issued: now, expiry: now.Add(time.Hour)},
+		"edge-token":          {account: edgeAccount, issued: now, expiry: now.Add(time.Hour)},
+		"held-dispatch-token": {account: "system:serviceaccount:dispatch:held-dispatch", issued: now, expiry: now.Add(time.Hour)},
 	}
+	// services are exampleServices beside an edge listener's entry and a dispatch entry written
+	// with "-".
+	services := append(slices.Clone(exampleServices),
+		config.NATSService{Kind: config.NATSEdgeListener, MachineID: "edge-a", Account: edgeAccount, Projects: []string{"PRIV"}},
+		config.NATSService{Kind: config.NATSDispatch, MachineID: "held-dispatch", Account: "system:serviceaccount:dispatch:held-dispatch"},
+	)
 	introspected := append([]*session{a, expired, dotted, foreign, unbounded, readOnly, publicForPerson, held, lapsed}, narrowed...)
 	deps := Deps{Introspect: introspector(introspected...), ServiceToken: serviceTokens(tokens)}
+	// wired reads an exchange list that lists no account and a Dispatch that is never asked, as a
+	// broker with both settings does whose exchange list names none of these services.
+	wired := deps
+	wired.Exchange = exchangeOf(nil)
+	wired.Access = (&dispatchAnswers{}).access
+	wired.MemberKind = (&dispatchAnswers{}).memberKind
 	unreachable := Deps{Introspect: func(context.Context, string) (oauthwire.Introspection, error) {
 		return oauthwire.Introspection{}, errors.New("dial tcp: connection refused")
 	}}
@@ -486,6 +460,9 @@ func TestRefusals(t *testing.T) {
 		{"an unlisted service", deps, nil, serviceRequest("unlisted-token"), labelServiceNotListed, "service not listed: system:serviceaccount:example-ns:stranger"},
 		{"a two-hour platform token", deps, nil, serviceRequest("two-hours-token"), labelTokenTooLong, "token lives longer than an hour"},
 		{"a service held to projects this broker cannot read", deps, nil, serviceRequest("held-token"), labelHeldToProjects, "held to exchange projects, which this broker cannot read: service daemon/system:serviceaccount:example-ns:held-daemon"},
+		{"a held daemon whose account has no exchange entry", wired, nil, serviceRequest("held-token"), labelNoExchangeEntry, "account has no exchange entry: system:serviceaccount:example-ns:held-daemon"},
+		{"a dispatch entry held to projects", wired, nil, serviceRequest("held-dispatch-token"), labelHeldToProjects, "held to exchange projects, which this broker cannot read: service dispatch/held-dispatch"},
+		{"an edge listener", wired, nil, serviceRequest("edge-token"), labelEdgeListener, "edge listener refused: no grant serves an edge listener: service edge-listener/edge-a"},
 	}
 	for i, s := range narrowed {
 		rows = append(rows, refusalRow{"a token narrowed from a " + kinds[i], deps, nil, s.request(t, "nonce"), labelNotASession, "token is no session's credential"})
@@ -496,7 +473,7 @@ func TestRefusals(t *testing.T) {
 			if ctx == nil {
 				ctx = t.Context()
 			}
-			_, err := Decide(ctx, row.deps, exampleServices, row.req)
+			_, err := Decide(ctx, row.deps, services, row.req)
 			var refused *Refusal
 			require.True(t, errors.As(err, &refused), "%v", err)
 			require.Equal(t, row.label, refused.Label)
@@ -679,7 +656,7 @@ var (
 	holdServices = append(append([]config.NATSService{}, exampleServices...), operatorEntry, probeEntry)
 )
 
-// The operator entry is answered with natsgrant.Operator of the hold row's phase while the row is
+// The operator entry is answered with natsgrant.OperatorAnswer of the hold row's phase while the row is
 // known, and with released's while it is unknown, so the hold never refuses it; its user expires
 // with its token or 10 minutes after the decision, whichever is first, in every phase. Every other
 // client a decision admits - a session, a listed service, the hold's probe - is refused
@@ -725,7 +702,7 @@ func TestTheOperatorsGrantIsTheHoldsPhase(t *testing.T) {
 				decision, err := Decide(t.Context(), deps, holdServices, serviceRequest(raw))
 				require.NoError(t, err, "the operator was refused under %s", row.name)
 				require.Equal(t, operatorName, decision.Name)
-				require.Equal(t, natsgrant.Operator(row.phase), decision.Grant, "%s's grant under %s", raw, row.name)
+				require.Equal(t, natsgrant.OperatorAnswer(row.phase), decision.Grant, "%s's grant under %s", raw, row.name)
 				require.Equal(t, 1, stub.called()-before, "the operator's decision did not read the row once")
 				want := now.Add(10 * time.Minute)
 				if raw == "short-operator-token" {
@@ -739,7 +716,7 @@ func TestTheOperatorsGrantIsTheHoldsPhase(t *testing.T) {
 				want Decision
 			}{
 				{"a session", a.request(t, "nonce"), Decision{Name: "session/ses_a", Grant: must(natsgrant.Session("ses_a")), Expires: time.Unix(a.answer.ExpiresAt, 0)}},
-				{"a listener", serviceRequest("listener-token"), Decision{Name: "listener/example-hub", Grant: natsgrant.Listener("example-hub"), Expires: now.Add(time.Hour)}},
+				{"a listener", serviceRequest("listener-token"), Decision{Name: "listener/example-hub", Grant: natsgrant.ListenerAnswer("example-hub"), Expires: now.Add(time.Hour)}},
 				{"the hold probe", serviceRequest("probe-token"), Decision{Name: "probe/" + probeAccount, Grant: natsgrant.HoldProbe(), Expires: now.Add(time.Hour)}},
 			}
 			for _, other := range others {

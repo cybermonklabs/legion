@@ -464,9 +464,9 @@ readonly clean_users=(
 )
 hub_configmap "$base" "${clean_users[@]}"
 # The auth service's Deployment: its services, a listener's, Dispatch's, a daemon's, the
-# measurement job's, an edge listener's, the operator's and the hold probe's, which a hub behind
-# its callout admits, and a status settled on its spec, every replica of this generation and
-# available, none terminating.
+# measurement job's, an edge listener's, the operator's and the hold probe's, each of which the
+# service admits behind the hub's callout but the edge listener's, which it refuses at connect, and
+# a status settled on its spec, every replica of this generation and available, none terminating.
 jq -n --arg services "listener/host-a/*=system:serviceaccount:envoy:host-a dispatch/example-dispatch/*=system:serviceaccount:dispatch:dispatch daemon/-/-=system:serviceaccount:legion:daemon measure/-/*=google:measure@example-project.iam.gserviceaccount.com edge-listener/edge-a/PRIV=system:serviceaccount:edge:edge-a operator/-/*=system:serviceaccount:envoy-operator:envoy-operator probe/-/*=system:serviceaccount:envoy-operator:envoy-hold-probe" \
   '{metadata: {name: "envoy-broker", generation: 7}, spec: {replicas: 2, template: {spec: {containers: [{name: "envoy-broker",
     env: [{name: "BROKER_NATS_URLS", value: "nats://envoy-nats.envoy.svc.cluster.local:4222"}, {name: "BROKER_NATS_SERVICES", value: $services}]}]}}},
@@ -1766,17 +1766,18 @@ done
 
 # Behind an auth callout, each entry of the auth service whose kind's grant publishes a notification
 # subject (lib/legacy-subjects-gate-callout-publishers.json) is a publisher too, by the name the
-# service gives its user: the edge listener's among them, since natsgrant.Edge publishes its
-# projects' agent and role subjects. The edge listener's entry is mapped to envoy-cluster, the
-# stack the deployment names the edge listener's replicas under (the scripts README, (a3)).
-new_case "(a3) behind an auth callout, the auth service's dispatch, edge listener and listener entries are publishers, and its daemon's, measurement job's, operator's and hold probe's are not"
+# service gives its user. The edge listener's entry is none: the auth service refuses an edge
+# listener at connect (dispatch://INFRA-6180), so it publishes nothing, and the gate counts it as no
+# publisher even with a --publisher that maps it.
+new_case "(a3) behind an auth callout, the auth service's dispatch and listener entries are publishers, and its daemon's, measurement job's, edge listener's, operator's and hold probe's are not"
 hub_configmap "$FAKE" --callout "${clean_users[@]}"
 facts+=(--publisher listener/host-a=envoy-cluster --publisher dispatch/example-dispatch=dispatch-server --publisher edge-listener/edge-a=envoy-cluster)
 first_reading_secs 200 reading
 reading --since "$FAKE/earlier.json"
 expect_status 0
 expect_last "GATE OPEN"
-expect_line "PASS: (a3) the publishers: each of the 5 user(s) of the hub that may publish a notification subject runs a listener pin the census passed at or after $new_form: dispatch (dispatch, dispatch-server); dispatch/example-dispatch (dispatch-server); edge-listener/edge-a (envoy-cluster); listener (envoy-cluster); listener/host-a (envoy-cluster)"
+expect_line "PASS: (a3) the publishers: each of the 4 user(s) of the hub that may publish a notification subject runs a listener pin the census passed at or after $new_form: dispatch (dispatch, dispatch-server); dispatch/example-dispatch (dispatch-server); listener (envoy-cluster); listener/host-a (envoy-cluster)"
+expect_no_line "edge-listener/edge-a (envoy-cluster)"
 grep -qxF -- "--context example-cluster --request-timeout=60s -n dispatch get deployment envoy-broker -o json" "$FAKE/calls" ||
   fail "the auth service's Deployment was not read"
 done_case
@@ -1791,7 +1792,7 @@ expect_line "UNKNOWN: (a3) the publishers: listener/host-a may publish a notific
 expect_no_line "daemon/system:serviceaccount:legion:daemon may publish"
 expect_no_line "operator/system:serviceaccount:envoy-operator:envoy-operator may publish"
 expect_no_line "probe/system:serviceaccount:envoy-operator:envoy-hold-probe may publish"
-expect_line "UNKNOWN: (a3) the publishers: edge-listener/edge-a may publish a notification subject, and no --publisher maps it to a listener pin"
+expect_no_line "edge-listener/edge-a may publish"
 done_case
 
 new_case "(a3) behind an auth callout with no --broker named is UNKNOWN"
@@ -1967,7 +1968,8 @@ expect_line "is no user's JSON object as the rendering writes it"
 done_case
 
 # Render's own text, infra/core's golden auth.conf with a callout (its non-ASCII subject among it),
-# is read whole: its three users that may publish are read beside the auth service's entries.
+# is read whole: its three users that may publish are read beside the auth service's entries, of
+# which the edge listener's is none.
 new_case "(a3) Render's golden auth.conf is read whole, its users that may publish beside the auth service's"
 jq -n --rawfile auth "$here/../infra/core/testdata/authorization-callout.golden" \
   '{metadata: {name: "envoy-nats-config"}, data: {"nats.conf": "include auth.conf\n", "auth.conf": $auth}}' >"$FAKE/configmaps/envoy-nats-config.json"
@@ -1978,7 +1980,7 @@ first_reading_secs 200 reading
 reading --since "$FAKE/earlier.json"
 expect_status 0
 expect_last "GATE OPEN"
-expect_line "PASS: (a3) the publishers: each of the 6 user(s) of the hub that may publish a notification subject runs a listener pin the census passed at or after $new_form: dispatch/example-dispatch (dispatch-server); edge-listener/edge-a (envoy-cluster); example-dispatch (dispatch-server); example-hub (envoy-cluster); example-sessions (envoy-cluster); listener/host-a (envoy-cluster)"
+expect_line "PASS: (a3) the publishers: each of the 5 user(s) of the hub that may publish a notification subject runs a listener pin the census passed at or after $new_form: dispatch/example-dispatch (dispatch-server); example-dispatch (dispatch-server); example-hub (envoy-cluster); example-sessions (envoy-cluster); listener/host-a (envoy-cluster)"
 done_case
 
 # BSD's and macOS's wc -l pad the count to eight columns: the one ConfigMap that holds auth.conf

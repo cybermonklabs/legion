@@ -118,7 +118,7 @@ func TestParseNATSServicesRefusals(t *testing.T) {
 // Check l16 of dispatch://INFRA-3589 (R18) at the setting: each kind of entry that names a machine
 // takes a dotted machine id, as the listener starts with one (bus.CheckListenerMachineID), and
 // keeps that id whole. natscallout's TestADottedMachineIDStartsAndDelivers checks the grant the auth
-// service answers such an entry with, and its TestADottedEdgeMachineIDIsGrantedItsSpelledPrefix
+// service answers such an entry with, and its TestEveryEdgeListenerEntryIsRefused that it refuses
 // the edge listener's.
 func TestParseNATSServicesTakesADottedMachineID(t *testing.T) {
 	const machineID = "host.example.internal"

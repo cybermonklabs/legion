@@ -1,0 +1,193 @@
+// held_daemon_test.go drives the NATS auth service of the REAL compiled broker, booted as
+// production boots it, for a Legion daemon whose BROKER_NATS_SERVICES entry holds it to its
+// exchange projects ("-"): the proof that cmd/cipherd wires the auth service's exchange list
+// (exchange.Set.MappedForAccount) and Dispatch's answers (projectaccess.Client's Access and
+// MemberKind), and not only that natscallout decides with what it is given.
+package main
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
+	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/natscred"
+	"github.com/sjawhar/envoy/natsgrant"
+)
+
+// The held daemon's account, which BROKER_NATS_SERVICES lists with "-" and BROKER_EXCHANGE_ACCOUNTS
+// maps to PRIV and person, and the audience of its NATS token.
+const (
+	heldDaemonAccount = "system:serviceaccount:legion-priv:legion-daemon"
+	heldNATSAudience  = "example-envoy-nats"
+)
+
+// TestTheBrokerBinaryHoldsADaemonToItsExchangeProjects: the compiled broker runs the NATS auth
+// service with BROKER_NATS_SERVICES=daemon/-/-=<account>, BROKER_EXCHANGE_ACCOUNTS mapping that
+// account to PRIV and person, and its project-access settings at a stand-in of Dispatch that
+// answers that person sees PRIV and is a full member, in front of an in-process hub. The daemon's
+// token, with its account's own reply prefix (natsgrant.InboxPrefix), is admitted once the
+// service's background read of Dispatch has answered, creates legion-go-PRIV-dispatch on its one
+// filter, and is refused the create of legion-go-OTHER-dispatch, by name. Then the stand-in answers
+// that person no longer sees PRIV, and a new connection is refused once the service has read that
+// answer (its client keeps an answer projectaccess.CacheTTL, and the service reads again every 20 s),
+// counted project_not_visible. A broker that wired no Exchange, Access or MemberKind would refuse the
+// first connection held_to_projects.
+func TestTheBrokerBinaryHoldsADaemonToItsExchangeProjects(t *testing.T) {
+	const (
+		privDispatch  = "legion-go-PRIV-dispatch"
+		otherDispatch = "legion-go-OTHER-dispatch"
+		issueFilter   = "notifications.dispatch.issue.>"
+	)
+	cluster := oidctest.New(t)
+	signer := cluster.PublishKey(t, "signing-key")
+	dispatch := projectaccesstest.NewServer(t, map[string]projectaccesstest.Row{
+		"PRIV": {Visibility: "private", Listed: []string{person}},
+	}, map[string]string{person: "full"})
+	dir := t.TempDir()
+	tokenFile := filepath.Join(dir, "dispatch-access-token")
+	memorySecretsFile := filepath.Join(dir, "memory-secrets.json")
+	for path, body := range map[string]string{tokenFile: dispatch.Token + "\n", memorySecretsFile: `{"secrets": []}`} {
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	keys := testnats.NewCalloutKeys(t)
+	adminSeed, adminKey := testnats.User(t)
+	hub := testnats.StartWithCallout(t, keys, testnats.StaticUser{NKey: adminKey, Publish: []string{">"}, Subscribe: []string{">"}})
+	admin, err := testnats.ConnectSeed(t, hub, adminSeed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer admin.Close()
+	adminJS, err := jetstream.New(admin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := testwait.Context(t)
+	if _, err := adminJS.CreateStream(ctx, jetstream.StreamConfig{Name: bus.Stream, Subjects: []string{"notifications.>"}}); err != nil {
+		t.Fatalf("create %s as the admin: %v", bus.Stream, err)
+	}
+
+	broker := startBroker(t, brokerOptions{Env: append(calloutSeedEnv(t, keys),
+		"BROKER_DATABASE_URL="+storetest.URL(t),
+		"BROKER_LISTEN_ADDR=127.0.0.1:0",
+		"BROKER_PUBLIC_URL=http://127.0.0.1:0",
+		"BROKER_SECRETS_STORE=memory",
+		"BROKER_MEMORY_SECRETS_FILE="+memorySecretsFile,
+		"BROKER_K8S_OIDC_ISSUER="+cluster.URL(),
+		"BROKER_K8S_OIDC_AUDIENCE="+enrolmentAudience,
+		"BROKER_EXCHANGE_K8S_AUDIENCE="+exchangeAudience,
+		"BROKER_EXCHANGE_ACCOUNTS="+heldDaemonAccount+"=PRIV="+person,
+		"BROKER_PROJECT_ACCESS_URL="+dispatch.URL,
+		"BROKER_PROJECT_ACCESS_TOKEN_FILE="+tokenFile,
+		"BROKER_NATS_URLS="+hub,
+		"BROKER_NATS_SERVICES=daemon/-/-="+heldDaemonAccount,
+		"BROKER_NATS_K8S_AUDIENCE="+heldNATSAudience,
+	)})
+	broker.AwaitRecord(t, "broker: the NATS auth service is answering", nil)
+
+	natsToken := func() string {
+		claims := cluster.Claims(heldDaemonAccount, heldNATSAudience)
+		now := time.Now()
+		claims["iat"], claims["exp"] = now.Add(-5*time.Second).Unix(), now.Add(10*time.Minute).Unix()
+		return cluster.Mint(t, signer, claims)
+	}
+	var violationsMu sync.Mutex
+	var violations []string
+	connect := func() (*nats.Conn, error) {
+		return nats.Connect(hub, nats.UserInfo(natscred.ServiceUser, natsToken()), nats.NoReconnect(), nats.Timeout(5*time.Second),
+			nats.CustomInboxPrefix(natsgrant.InboxPrefix(heldDaemonAccount)),
+			nats.ErrorHandler(func(_ *nats.Conn, _ *nats.Subscription, err error) {
+				violationsMu.Lock()
+				defer violationsMu.Unlock()
+				violations = append(violations, err.Error())
+			}))
+	}
+
+	t.Log("--- the held daemon is admitted once the service has read Dispatch's answers")
+	var conn *nats.Conn
+	var lastErr error
+	if !testwait.Holds(30*time.Second, 200*time.Millisecond, func() bool {
+		conn, lastErr = connect()
+		return lastErr == nil
+	}) {
+		t.Fatalf("the held daemon of PRIV was never admitted: %v\n%s", lastErr, broker.Log())
+	}
+	defer conn.Close()
+	js, err := jetstream.New(conn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	consumer := func(name string) jetstream.ConsumerConfig {
+		return jetstream.ConsumerConfig{Durable: name, FilterSubject: issueFilter, AckPolicy: jetstream.AckExplicitPolicy}
+	}
+	created, err := js.CreateOrUpdateConsumer(ctx, bus.Stream, consumer(privDispatch))
+	if err != nil {
+		t.Fatalf("the held daemon of PRIV could not create %s on %s: %v", privDispatch, issueFilter, err)
+	}
+	if info := created.CachedInfo(); info.Name != privDispatch || info.Config.FilterSubject != issueFilter {
+		t.Fatalf("the held daemon created %+v, want %s on %s", info.Config, privDispatch, issueFilter)
+	}
+
+	t.Log("--- it is refused another project's consumer, by name")
+	short, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	if _, err := js.CreateOrUpdateConsumer(short, bus.Stream, consumer(otherDispatch)); err == nil {
+		t.Fatalf("the held daemon of PRIV created %s", otherDispatch)
+	}
+	want := `Permissions Violation for Publish to "$JS.API.CONSUMER.CREATE.` + bus.Stream + "." + otherDispatch
+	if !testwait.Holds(5*time.Second, 50*time.Millisecond, func() bool {
+		violationsMu.Lock()
+		defer violationsMu.Unlock()
+		for _, violation := range violations {
+			if strings.Contains(violation, want) {
+				return true
+			}
+		}
+		return false
+	}) {
+		violationsMu.Lock()
+		defer violationsMu.Unlock()
+		t.Fatalf("no violation names the create of %s; the connection was told %q", otherDispatch, violations)
+	}
+	if _, err := adminJS.Consumer(ctx, bus.Stream, otherDispatch); !errors.Is(err, jetstream.ErrConsumerNotFound) {
+		t.Fatalf("the admin's read of %s = %v, want it not found", otherDispatch, err)
+	}
+
+	t.Log("--- once Dispatch answers that the person no longer sees PRIV, a new connection is refused")
+	dispatch.SetRow("PRIV", projectaccesstest.Row{Visibility: "private"})
+	if !testwait.Holds(90*time.Second, time.Second, func() bool {
+		next, err := connect()
+		if err == nil {
+			next.Close()
+			return false
+		}
+		lastErr = err
+		return errors.Is(err, nats.ErrAuthorization)
+	}) {
+		t.Fatalf("the held daemon is still admitted after Dispatch answered that its person does not see PRIV: %v", lastErr)
+	}
+	notVisible := 0.0
+	for labels, value := range scrapeMetric(t, broker.MetricsAddr(t), "broker_nats_callout_decisions_total") {
+		if strings.Contains(labels, `reason="project_not_visible"`) {
+			notVisible += value
+		}
+	}
+	if notVisible < 1 {
+		t.Fatalf("broker_nats_callout_decisions_total counts %v project_not_visible refusals after the refused connection, want at least 1", notVisible)
+	}
+}

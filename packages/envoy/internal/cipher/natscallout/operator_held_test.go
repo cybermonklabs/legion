@@ -533,7 +533,7 @@ func TestARestoreSurvivesOneReconnect(t *testing.T) {
 	require.NoError(t, restoreCommand(t, r, operator, backup, 2, paced), "the restore did not survive one close")
 	require.GreaterOrEqual(t, r.decisions.count(operatorName)-seen, 3, "the restore ran again on no new decision")
 	for _, decision := range r.decisions.since(operatorName, seen) {
-		require.Equal(t, natsgrant.Operator(natsgrant.OperatorPhaseHeld), decision.Grant, "a reconnect of the restore was not given the held grant")
+		require.Equal(t, natsgrant.OperatorAnswer(natsgrant.OperatorPhaseHeld), decision.Grant, "a reconnect of the restore was not given the held grant")
 	}
 	info := awaitStream(t, js, sessions)
 	require.EqualValues(t, 40, info.State.Msgs, "the restored %s lost messages", sessions)

@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/machine"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
@@ -42,6 +43,19 @@ type Deps struct {
 	// (BROKER_NATS_K8S_AUDIENCE, BROKER_NATS_GOOGLE_AUDIENCE) and answers the account it names,
 	// whether that is a Google account, and when the token was issued and expires.
 	ServiceToken func(ctx context.Context, raw string) (account string, google bool, issued, expiry time.Time, err error)
+	// Exchange is the person and the projects the broker's own exchange list gives account, and
+	// false for an account no entry lists (exchange.Set.MappedForAccount). Access is Dispatch's
+	// answer about one project for one person, and MemberKind Dispatch's member kind of one person
+	// (projectaccess.Client). A daemon entry written with "-" is held to its exchange projects by
+	// these three (scopeGrant); with any of them nil, every such entry is refused. A decision never
+	// calls Access or MemberKind: the service asks them in the background and decides on the
+	// answers it holds (heldAccess). Access's Answer must carry AskedAt through as
+	// projectaccess.Client set it: a refusal of the broker's token clears only on an answer asked
+	// after it, and a zero AskedAt counts as asked now, so a wrapper that builds a new Answer
+	// without it would let a kept answer clear the refusal.
+	Exchange   func(account string) (person string, projects []string, ok bool)
+	Access     func(ctx context.Context, project, person string) (projectaccess.Answer, error)
+	MemberKind func(ctx context.Context, person string) (string, error)
 	// Now is time.Now unless a test replaces it.
 	Now func() time.Time
 	// Log is where the service's reporter writes the refusals, failed answers and drops it
@@ -58,6 +72,10 @@ type Deps struct {
 	// BROKER_NATS_HOLD_READ is false: nothing reads the row, and every decision is answered as if
 	// the row held released.
 	Hold *HoldView
+
+	// held is the answers of Dispatch a held daemon's grant is decided by, which start makes and a
+	// decision reads (scopeGrant); nil until start, and nil when no entry is held.
+	held *heldAccess
 }
 
 func (d Deps) now() time.Time {
@@ -127,28 +145,39 @@ func (r *Refusal) because(cause error) *Refusal {
 
 // The reason labels of the decision counter, one per kind of refusal.
 const (
-	labelNoCredential      = "no_credential"
-	labelBrokerUnreachable = "broker_unreachable"
-	labelHoldUncheckable   = "hold_uncheckable"
-	labelTokenNotLive      = "token_not_live"
-	labelMembershipHeld    = "membership_held"
-	labelDeadlinePassed    = "deadline_passed"
-	labelKeyMismatch       = "key_mismatch"
-	labelNotASession       = "not_a_session"
-	labelProofInvalid      = "proof_invalid"
-	labelNoExpiry          = "no_expiry"
-	labelBadSessionID      = "bad_session_id"
-	labelServiceToken      = "service_token_not_verified"
-	labelTokenTooLong      = "token_too_long"
-	labelServiceNotListed  = "service_not_listed"
-	labelHeldToProjects    = "held_to_projects"
-	labelSystemSubject     = "system_subject"
-	labelOpenDirection     = "open_direction"
-	labelBudget            = "budget"
-	labelServiceFailed     = "service_failed"
-	labelUnsealed          = "unsealed"
-	labelWaitingBound      = "waiting_bound"
-	labelHoldUnknown       = "hold_unknown"
+	labelNoCredential         = "no_credential"
+	labelBrokerUnreachable    = "broker_unreachable"
+	labelHoldUncheckable      = "hold_uncheckable"
+	labelTokenNotLive         = "token_not_live"
+	labelMembershipHeld       = "membership_held"
+	labelDeadlinePassed       = "deadline_passed"
+	labelKeyMismatch          = "key_mismatch"
+	labelNotASession          = "not_a_session"
+	labelProofInvalid         = "proof_invalid"
+	labelNoExpiry             = "no_expiry"
+	labelBadSessionID         = "bad_session_id"
+	labelServiceToken         = "service_token_not_verified"
+	labelTokenTooLong         = "token_too_long"
+	labelServiceNotListed     = "service_not_listed"
+	labelHeldToProjects       = "held_to_projects"
+	labelEdgeListener         = "edge_listener"
+	labelNoExchangeEntry      = "no_exchange_entry"
+	labelNoProjects           = "no_exchange_projects"
+	labelNoPerson             = "no_exchange_person"
+	labelMemberKindUnknown    = "member_kind_unknown"
+	labelLimitedMember        = "limited_member"
+	labelAccessRefused        = "project_access_refused"
+	labelProjectAccessUnknown = "project_access_unknown"
+	labelProjectNotFound      = "project_not_found"
+	labelProjectNotVisible    = "project_not_visible"
+	labelGrantNotHoldable     = "grant_not_holdable"
+	labelSystemSubject        = "system_subject"
+	labelOpenDirection        = "open_direction"
+	labelBudget               = "budget"
+	labelServiceFailed        = "service_failed"
+	labelUnsealed             = "unsealed"
+	labelWaitingBound         = "waiting_bound"
+	labelHoldUnknown          = "hold_unknown"
 )
 
 // credentialKind is which credential req presents: a session's token beside a proof and no user,
@@ -163,34 +192,38 @@ func credentialKind(req Request) string {
 	return credentialNone
 }
 
-// serviceGrant is entry's kind's grant, before it is held to the entry's projects. A listener's
-// grant denies GitHub's lane, and only the webhook listener's publishes it. An edge listener's
-// grant denies both lanes, as a listener's does. An edge listener's machine id and projects were
-// read by config.ParseNATSServices, by the rules natsgrant.Edge holds them to
-// (natsgrant.MachineIDToken, bus.CheckListenerMachineID, oauthwire.ValidProjects), so Edge
-// refuses none of them; a list it did refuse answers its zero Permissions, no grant, which the
-// guard refuses as every empty grant is (guard, natsgrant.OpenDirection). The JetStream reader's
-// is natsgrant.JSRead, which reads every stream's and consumer's names and infos and no message,
-// and is held to no project: config.ParseNATSServices takes a jsread entry only with *, so
-// scopeGrant passes it whole. The operator's is the hold row's phase's, which decideOperator
-// reads, and is none of this function's.
+// serviceGrant is entry's kind's grant before it is held to the entry's projects (scopeGrant): the
+// auth service's answer to that kind (natsgrant's *Answer builders), which a hub renders for no
+// static user. Dispatch's and the listeners' answers add the private form of every project and
+// the private projects bucket's calls to the sets a hub renders (natsgrant.DispatchAnswer,
+// ListenerAnswer, WebhookListenerAnswer); a listener's denies GitHub's lane in both forms, and only
+// the webhook listener's publishes it. A daemon entry written with "*" is answered
+// natsgrant.DaemonAnswer for its account, the daemon's grant with its account's own reply prefix
+// (natsgrant.InboxPrefix) in place of _INBOX.>; one written with "-" gets the daemon's grant
+// (natsgrant.Daemon), which scopeGrant holds to its exchange projects (natsgrant.WithinProjects).
+// The measurement job's and the JetStream reader's answers deny every JetStream API call on the
+// private projects bucket's stream (natsgrant.MeasureAnswer, JSReadAnswer); the JetStream
+// reader's reads every stream's and consumer's names and infos and no message, and is held to no
+// project: config.ParseNATSServices takes a jsread entry only with *, so scopeGrant passes it
+// whole. An edge listener's entry has no grant here, since scopeGrant refuses it. The operator's
+// is the hold row's phase's, which decideOperator reads, and is none of this function's.
 func serviceGrant(entry config.NATSService) natsgrant.Permissions {
 	switch entry.Kind {
 	case config.NATSDispatch:
-		return natsgrant.Dispatch(entry.MachineID)
+		return natsgrant.DispatchAnswer(entry.MachineID)
 	case config.NATSListener:
-		return natsgrant.Listener(entry.MachineID)
+		return natsgrant.ListenerAnswer(entry.MachineID)
 	case config.NATSWebhookListener:
-		return natsgrant.WebhookListener(entry.MachineID)
-	case config.NATSEdgeListener:
-		grant, _ := natsgrant.Edge(entry.MachineID, entry.Projects)
-		return grant
+		return natsgrant.WebhookListenerAnswer(entry.MachineID)
 	case config.NATSDaemon:
+		if entry.AllProjects {
+			return natsgrant.DaemonAnswer(entry.Account)
+		}
 		return natsgrant.Daemon()
 	case config.NATSMeasure:
-		return natsgrant.Measure()
+		return natsgrant.MeasureAnswer()
 	case config.NATSJSRead:
-		return natsgrant.JSRead()
+		return natsgrant.JSReadAnswer()
 	case config.NATSProbe:
 		return natsgrant.HoldProbe()
 	}
@@ -220,15 +253,15 @@ func outsideTheHold(ctx context.Context, deps Deps, decision Decision) (Decision
 }
 
 // decideOperator is the answer to the operator entry's verified token, which expires at expiry:
-// natsgrant.Operator of the hold row's phase while the row is known, and of released while it is
-// not, so the operator is never refused for the hold's sake and can restore a missing or forged
-// row; its user expires at expiry or operatorLife after the decision, whichever is first.
+// natsgrant.OperatorAnswer of the hold row's phase while the row is known, and of released while
+// it is not, so the operator is never refused for the hold's sake and can restore a missing or
+// forged row; its user expires at expiry or operatorLife after the decision, whichever is first.
 func decideOperator(ctx context.Context, deps Deps, entry config.NATSService, expiry time.Time) (Decision, error) {
 	phase, err := deps.Hold.phase(ctx)
 	if err != nil {
 		phase = natsgrant.OperatorPhaseReleased
 	}
-	grant, err := scopeGrant(entry, natsgrant.Operator(phase))
+	grant, err := scopeGrant(deps, entry, natsgrant.OperatorAnswer(phase))
 	if err != nil {
 		return Decision{}, err
 	}
@@ -392,7 +425,7 @@ func decideService(ctx context.Context, deps Deps, services []config.NATSService
 	if entry.Kind == config.NATSOperator {
 		return decideOperator(ctx, deps, *entry, expiry)
 	}
-	grant, err := scopeGrant(*entry, serviceGrant(*entry))
+	grant, err := scopeGrant(deps, *entry, serviceGrant(*entry))
 	if err != nil {
 		return Decision{}, err
 	}

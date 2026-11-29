@@ -955,9 +955,17 @@ func main() {
 	// account it places each client in (BROKER_NATS_ACCOUNT).
 	if cfg.NATS.Enabled() {
 		slog.Info("NATS auth service", "state", "on", "services", len(cfg.NATS.Services), "edge_listeners", len(edgeListeners), "account", cfg.NATS.Account)
+		// A daemon entry held to its exchange projects is held by the exchange list this broker
+		// trades by and by Dispatch's answers about those projects and that entry's person, which
+		// the service reads in the background through the client the token exchange reads them
+		// through; with no Dispatch to ask (BROKER_PROJECT_ACCESS_URL unset), it refuses every such
+		// entry held_to_projects.
 		deps := natscallout.Deps{
-			Introspect: provider.Introspect, ServiceToken: natsTokens.Verify,
+			Introspect: provider.Introspect, ServiceToken: natsTokens.Verify, Exchange: exchangePolicy.MappedForAccount,
 			Log: slog.Default(), Metrics: natscallout.NewMetrics(registry),
+		}
+		if projectClient != nil {
+			deps.Access, deps.MemberKind = projectClient.Access, projectClient.MemberKind
 		}
 		// The writer hold's rule, only with its switch on (BROKER_NATS_HOLD_READ): the hold row is
 		// read at every decision, on a pool of its own, and verified against the operator's keys,

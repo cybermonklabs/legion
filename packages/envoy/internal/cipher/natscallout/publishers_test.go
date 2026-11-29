@@ -129,9 +129,11 @@ func declaredValues[T ~string](t *testing.T, conversion string) []T {
 
 // admittedServiceGrants are the grants this service answers a connection of an entry of kind with,
 // as decideService builds them for the widest entry of that kind (every project, or, for an edge
-// listener, one project it lists), less those scopeGrant and guard refuse: the kind's one grant
-// (serviceGrant), or, for the operator, natsgrant.Operator of each of phases (decideOperator),
-// since one operator entry is answered under whichever phase the hold row holds when it connects.
+// listener, one project it lists), less those scopeGrant and guard refuse, every edge listener's
+// among them: the kind's one grant (serviceGrant), or, for the operator, natsgrant.OperatorAnswer
+// of each of phases (decideOperator), since one operator entry is answered under whichever phase
+// the hold row holds when it connects. Neither entry is held to its exchange projects, so
+// scopeGrant reads no Deps.
 func admittedServiceGrants(kind config.NATSServiceKind, phases []natsgrant.OperatorPhase) []natsgrant.Permissions {
 	entry := config.NATSService{Kind: kind, MachineID: "example-machine", AllProjects: true}
 	if kind == config.NATSEdgeListener {
@@ -141,12 +143,12 @@ func admittedServiceGrants(kind config.NATSServiceKind, phases []natsgrant.Opera
 	if kind == config.NATSOperator {
 		grants = nil
 		for _, phase := range phases {
-			grants = append(grants, natsgrant.Operator(phase))
+			grants = append(grants, natsgrant.OperatorAnswer(phase))
 		}
 	}
 	var admitted []natsgrant.Permissions
 	for _, grant := range grants {
-		if scoped, err := scopeGrant(entry, grant); err == nil && guard(scoped) == nil {
+		if scoped, err := scopeGrant(Deps{}, entry, grant); err == nil && guard(scoped) == nil {
 			admitted = append(admitted, scoped)
 		}
 	}
