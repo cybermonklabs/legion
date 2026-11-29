@@ -60,6 +60,7 @@ func TestACheckOfAPartIsComparedWithTheHeadsOfItsBranches(t *testing.T) {
 	writeBranchCheckHead(t, rig, 1, partRef, ciJobCommit, nil)
 	writeBranchCheckHead(t, rig, 2, wholeIssueRef, ciJobHead, nil)
 	recordStored(t, rig.handler, rig.issue, "part", ciJobCommit)
+	recordStored(t, rig.handler, rig.issue, "whole", ciJobHead)
 
 	partCommits := []string{ciJobCommit}
 	wholeBoth := []string{ciJobCommit, ciJobHead}
@@ -69,7 +70,6 @@ func TestACheckOfAPartIsComparedWithTheHeadsOfItsBranches(t *testing.T) {
 
 	partMerged := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
 	writeBranchCheckHead(t, rig, 1, partRef, ciJobCommit, &partMerged)
-	recordStored(t, rig.handler, rig.issue, "whole", ciJobHead)
 	read = readResults(t, rig.handler, rig.issue)
 	requireBranchCheck(t, "part merged", checkOf(t, read, "part"), partCommits, partCommits, "yes", "")
 	requireBranchCheck(t, "part merged", checkOf(t, read, "whole"), wholeBoth, []string{ciJobHead}, "yes", "")
