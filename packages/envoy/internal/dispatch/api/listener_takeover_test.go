@@ -457,18 +457,17 @@ func TestAListenerTakeOverIsWaitedOutAndARefusalSettlesAtOnce(t *testing.T) {
 // product records the attempt's times but states no bound on how soon an attempt with no listener
 // settles, so a delay before the first try is not this test's to see. The server runs the
 // production window on a fake clock the test never moves, so a send that waited out any part of a
-// take-over would never answer at all: the send runs on a goroutine of its own, and its answer is
-// awaited through the shared wait.
+// take-over would never answer at all: testwait.Returns runs the send off the test goroutine and
+// awaits its return through the shared wait.
 func TestASendWithNoListenerConfiguredSettlesOnItsFirstTry(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{clock: clocktest.New(time.Now()), takeoverWindow: listenerTakeoverWindow})
 	claims := countAttemptClaims(t, database)
-	sent := make(chan *httptest.ResponseRecorder, 1)
-	go func() {
-		sent <- dispatchRequest(t, handler, http.MethodPost, "/api/v1/agents/s1/messages",
+	var response *httptest.ResponseRecorder
+	testwait.Returns(t, "the send to answer with no listener configured", func() {
+		response = dispatchRequest(t, handler, http.MethodPost, "/api/v1/agents/s1/messages",
 			map[string]any{"body": "Nobody listens", "delivery": "steer"}, "alice")
-	}()
-	response := testwait.Receive(t, "the send to answer with no listener configured", sent)
+	})
 	if response.Code != http.StatusCreated {
 		t.Fatalf("send: status=%d body=%s", response.Code, response.Body.String())
 	}

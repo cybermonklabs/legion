@@ -29,15 +29,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// newApprovalVersionsClock returns a fixed-start fake clock for the document services this file
-// starts. Production's DefaultSettle runs on it: rows that rely on no background settlement running
-// leave the fake still, and rows that wait for a settlement move it to the armed settle deadline
-// (docs.DefaultSettle ahead). None of these tests stamp a reference excerpt retry that Postgres
-// compares with now(), and a fixed start never drifts while a test awaits the exact settle moment.
-func newApprovalVersionsClock() *clocktest.Fake {
-	return clocktest.New(time.Date(2026, time.November, 1, 0, 0, 0, 0, time.UTC))
-}
-
 // An approval request remains one conversation across document versions. A version move keeps its
 // ask, carries its existing summary forward, rewords the card to the new version, and pauses it for
 // the requesting agent. Handing the revision back updates the same card and makes the human its
@@ -46,7 +37,7 @@ func TestApprovalRequestFollowsDocumentVersions(t *testing.T) {
 	t.Parallel()
 	var documentService *docs.Service
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
-		documentService = docs.New(docs.Deps{Store: database, Clock: newApprovalVersionsClock()})
+		documentService = docs.New(docs.Deps{Store: database, Clock: newFixedStartFake()})
 		t.Cleanup(func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
 		return documentService
 	})
@@ -176,7 +167,7 @@ func TestApprovalHandBackWaitsOnTheHuman(t *testing.T) {
 		t.Run(flow.name, func(t *testing.T) {
 			var documentService *docs.Service
 			handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
-				documentService = docs.New(docs.Deps{Store: database, Clock: newApprovalVersionsClock()})
+				documentService = docs.New(docs.Deps{Store: database, Clock: newFixedStartFake()})
 				t.Cleanup(func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
 				return documentService
 			})
@@ -342,7 +333,7 @@ func TestARewordlessHandBackKeepsTheQuestionsRevision(t *testing.T) {
 		t.Run(flow.name, func(t *testing.T) {
 			var documentService *docs.Service
 			handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
-				documentService = docs.New(docs.Deps{Store: database, Clock: newApprovalVersionsClock()})
+				documentService = docs.New(docs.Deps{Store: database, Clock: newFixedStartFake()})
 				t.Cleanup(func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
 				return documentService
 			})
@@ -536,7 +527,7 @@ func TestHeaderReviewAnswersMovedApprovalAskBeforeTheAgentHandsItBack(t *testing
 		t.Run(review.name, func(t *testing.T) {
 			var documentService *docs.Service
 			handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
-				documentService = docs.New(docs.Deps{Store: database, Clock: newApprovalVersionsClock()})
+				documentService = docs.New(docs.Deps{Store: database, Clock: newFixedStartFake()})
 				t.Cleanup(func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
 				return documentService
 			})
@@ -621,7 +612,7 @@ func TestANewVersionMovesTheOpenApprovalAsk(t *testing.T) {
 	}
 	open := func(t *testing.T) *document {
 		t.Helper()
-		doc := &document{clock: newApprovalVersionsClock(), broker: events.NewBroker()}
+		doc := &document{clock: newFixedStartFake(), broker: events.NewBroker()}
 		doc.handler, doc.database = newInteractionHandler(t, func(database *store.Store) docs.API {
 			doc.documentService = docs.New(docs.Deps{
 				Store: database, Events: doc.broker, Clock: doc.clock,
@@ -666,17 +657,19 @@ func TestANewVersionMovesTheOpenApprovalAsk(t *testing.T) {
 	}
 	// fireSettle waits until the room's settlement timer is armed at docs.DefaultSettle past the
 	// fake clock's present and moves the fake to that exact moment, which fires that settlement.
-	// The move fires every timer due by then, so it is made only when nothing of the service is
-	// due sooner: a timer the row does not mean to fire, such as VerifyMark's wait for a mark
-	// (MarkWait, a second), fails the row by name rather than firing early.
+	// The check and the move are one SetWhen, so nothing armed between them can fire early: if
+	// any timer of the service is due sooner, such as VerifyMark's wait for a mark (MarkWait, a
+	// second), SetWhen refuses the move and fails the row by name rather than firing it early.
 	fireSettle := func(t *testing.T, doc *document, what string) {
 		t.Helper()
 		at := doc.clock.Now().Add(docs.DefaultSettle)
-		if armed := doc.clock.AwaitArmedAt(t, what, at); armed[0].Before(at) {
+		doc.clock.AwaitArmedAt(t, what, at)
+		if armed, moved := doc.clock.SetWhen(func(_ time.Time, armed []time.Time) (time.Time, bool) {
+			return at, len(armed) == 0 || !armed[0].Before(at)
+		}); !moved {
 			t.Fatalf("%s is armed for %s, but the fake also holds %v armed before it: moving the fake there would fire those too",
 				what, at.Format(time.RFC3339Nano), armed)
 		}
-		doc.clock.Set(at)
 	}
 	type askRead struct {
 		Ask struct {
