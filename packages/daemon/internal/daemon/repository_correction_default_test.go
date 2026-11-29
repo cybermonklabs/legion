@@ -209,12 +209,12 @@ const (
 // round over two issues, and no issue's round names another issue's pod.
 //
 // The sweep queues a claim's ask at the reading that finds its round recorded (askRound), so the
-// second issue's ask is queued by the sweep that queues the first's only where both machines had
-// recorded their rounds by then. Where the second machine records its round later, its ask is
-// queued after the wait for the first issue's ask ran the lane for the last time, and only a wait
-// that runs the lane itself sees that ask reach its session (awaitAskedOf,
-// dispatch://INFRA-6646). The second case makes that order: it holds the second issue's round on
-// that claim's feed until the first wait is over (heldRoundPost).
+// first wait runs the second issue's ask too only where the second machine recorded its round
+// before that wait's last sweep. Where the second machine records it after that sweep, its ask is
+// queued at a later sweep, after the lane last ran, and only a wait that runs the lane itself sees
+// that ask reach its session (awaitAskedOf, dispatch://INFRA-6646). The second case makes that
+// order: it holds the second issue's round on that claim's feed until the first wait is over
+// (heldRoundPost). The first case holds nothing, so either order can come.
 func TestRepositoryCorrectionOpensAnOrdinaryRoundForEachIssueADefaultChangeMoved(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -222,7 +222,7 @@ func TestRepositoryCorrectionOpensAnOrdinaryRoundForEachIssueADefaultChangeMoved
 		// late holds the second issue's round until the wait for the first issue's ask is over.
 		late bool
 	}{
-		{name: "both rounds recorded as the sweeps find them"},
+		{name: "no round post held"},
 		{name: "the second ask queued after the lane last ran", late: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

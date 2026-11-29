@@ -515,7 +515,11 @@ func (r *podUpdateRig) awaitRound(role claim.Role, round string) supervise.Claim
 // awaitAsked is awaitAskedOf on role's claim.
 func (r *podUpdateRig) awaitAsked(role claim.Role, round string) supervise.Claim {
 	r.t.Helper()
-	return r.awaitAskedOf(r.tokens[role], round)
+	token, ok := r.tokens[role]
+	if !ok {
+		r.t.Fatalf("the rig has no %s", role)
+	}
+	return r.awaitAskedOf(token, round)
 }
 
 // awaitAskedOf sweeps until the claim of token records round and the mark of an ask of it that
@@ -524,7 +528,7 @@ func (r *podUpdateRig) awaitAsked(role claim.Role, round string) supervise.Claim
 // supervise's Machine.PublishUpdateAsk), which nothing else does. A sweep can queue the ask after
 // the lane last ran, as it does for a claim whose machine records its round late, so a wait that
 // swept alone would wait for good for a mark only the lane writes (dispatch://INFRA-6646). The
-// token names a claim of an issue the rig's roles do not name too (secondIssue). A role whose
+// token may name a claim of an issue the rig's roles do not name (secondIssue). A role whose
 // topic has no holder is never marked; awaitAskQueued waits for its row instead.
 func (r *podUpdateRig) awaitAskedOf(token claim.Token, round string) supervise.Claim {
 	r.t.Helper()
@@ -590,10 +594,11 @@ func (r *podUpdateRig) roleTopic(role claim.Role) string {
 
 // runLane runs every update-ask row the outbox holds through the rig's lane, oldest first, as
 // the role-message lane runs them, and deletes each row it finishes, as the outbox does
-// (FinishOutbox). Each run starts with every machine settled, as the lane's rows meet them
-// between sweeps; a row that still meets a machine's lock held (a post of the sweep's landing)
-// answers a wait and is run again, as the lane runs a waiting row again. Every row here is
-// delivered or finds no holder, which both finish the row, so any other error fails the test.
+// (FinishOutbox). Each run starts with every machine of the rig's roles settled (settleAll), as
+// the lane's rows meet them between sweeps; a row that still meets a machine's lock held (a post of
+// the sweep's landing, or a decision of a claim secondIssue seeded) answers a wait and is run
+// again, as the lane runs a waiting row again. Every row here is delivered or finds no holder,
+// which both finish the row, so any other error fails the test.
 func (r *podUpdateRig) runLane() {
 	r.t.Helper()
 	for _, row := range r.rows(record.OutboxKindUpdateAsk) {
