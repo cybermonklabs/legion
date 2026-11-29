@@ -615,3 +615,591 @@ func TestTheExchangeBootLineCountsEveryKindOfWorkflow(t *testing.T) {
 		}
 	}
 }
+
+// The groups of settings a refusal row needs before the broker reads the setting it is about:
+// the cluster's issuer and audience, those and the exchange audience, the Google audience with a
+// caller of that kind, those and one listed fleet, and the hub the NATS auth service answers.
+// natsHub adds the hub the auth service answers, which a BROKER_NATS_SERVICES row needs before
+// the broker reads the entry at all.
+func natsHub(t *testing.T, env map[string]string) map[string]string {
+	t.Helper()
+	return withNATS(t, env)
+}
+
+func cluster2(env map[string]string) map[string]string {
+	fill(env, "BROKER_K8S_OIDC_ISSUER", varIssuer)
+	if env["BROKER_K8S_OIDC_AUDIENCE"] == "" {
+		env["BROKER_K8S_OIDC_AUDIENCE"] = varAudience
+	}
+	return env
+}
+
+func clusterExchange(env map[string]string) map[string]string {
+	env = cluster2(env)
+	fill(env, "BROKER_EXCHANGE_K8S_AUDIENCE", varExchangeAud)
+	return env
+}
+
+func googleAudience(env map[string]string) map[string]string {
+	// A row's own value wins: a group adds what the row needs before the broker reads its
+	// setting, and never changes the setting the row is about.
+	fill(env, "BROKER_GOOGLE_OIDC_AUDIENCE", varGoogleAud)
+	fill(env, "BROKER_API_ACCOUNTS", "listener=google:"+varFleetAccount)
+	return env
+}
+
+// fill writes value where env holds nothing for name.
+func fill(env map[string]string, name, value string) {
+	if env[name] == "" {
+		env[name] = value
+	}
+}
+
+func fleetListed(env map[string]string) map[string]string {
+	env = googleAudience(env)
+	fill(env, "BROKER_VM_SERVICES", varFleet+"="+varFleetAccount)
+	return env
+}
+
+// TestEveryRefusalPathOfAnAccountSettingReadsAsConfigDid walks every refusal a setting that names
+// an account can reach — the entry grammar of each, an account of no form, a namespace's default
+// account, a Google address in capitals, a project's default account, a Google-managed service
+// agent, an account that is not user-managed, an account or a pair named twice, a pair of one
+// account with itself, an account no BROKER_VM_SERVICES entry lists — and holds each to the whole
+// sentence this broker gave before the identity code moved into the providers.
+//
+// A row per path, not per setting: a setting refuses several classes of input, and the six
+// sentences a side-by-side run of the two binaries caught all sat on a path no per-setting row
+// reached. The sentences are recorded by running main's own config.Load at the branch's base
+// with each input (internal/cipher/config's refusal_paths_record_test.go there), so what is
+// pinned is what the broker said, not what this test's author read.
+func TestEveryRefusalPathOfAnAccountSettingReadsAsConfigDid(t *testing.T) {
+	for _, c := range []struct {
+		// path names the setting and the class of input, as the recording did.
+		path string
+		env  map[string]string
+		// nats is a row whose setting the broker reads only with the hub the auth service answers.
+		nats bool
+		// refusal is the whole sentence main's config.Load gave that input.
+		refusal string
+	}{
+		{
+			path:    "BROKER_API_ACCOUNTS/account-twice",
+			env:     cluster(map[string]string{"BROKER_API_ACCOUNTS": "listener=system:serviceaccount:example-ns:worker listener=system:serviceaccount:example-ns:worker"}),
+			nats:    false,
+			refusal: "BROKER_API_ACCOUNTS names the account system:serviceaccount:example-ns:worker twice for \"listener\"; each account calls as one caller, so name it once",
+		},
+		{
+			path:    "BROKER_API_ACCOUNTS/default",
+			env:     cluster(map[string]string{"BROKER_API_ACCOUNTS": "listener=system:serviceaccount:example-ns:default"}),
+			nats:    false,
+			refusal: "BROKER_API_ACCOUNTS names a namespace's default service account, got \"listener=system:serviceaccount:example-ns:default\": every pod in that namespace whose spec names no account runs as it and can get a token for the broker's audience, so it proves nothing; name a dedicated account",
+		},
+		{
+			path:    "BROKER_API_ACCOUNTS/google-default-project",
+			env:     cluster(map[string]string{"BROKER_API_ACCOUNTS": "listener=google:123456789-compute@developer.gserviceaccount.com"}),
+			nats:    false,
+			refusal: "BROKER_API_ACCOUNTS names a project's default service account, got \"listener=google:123456789-compute@developer.gserviceaccount.com\": the project's workloads run as it by default, so it proves nothing about which VMs are a service's; name a dedicated account",
+		},
+		{
+			path:    "BROKER_API_ACCOUNTS/google-not-user-managed",
+			env:     cluster(map[string]string{"BROKER_API_ACCOUNTS": "listener=google:someone@example.com"}),
+			nats:    false,
+			refusal: "BROKER_API_ACCOUNTS must name user-managed service accounts, <account id>@<project id>.iam.gserviceaccount.com, got \"listener=google:someone@example.com\"",
+		},
+		{
+			path:    "BROKER_API_ACCOUNTS/google-service-agent",
+			env:     cluster(map[string]string{"BROKER_API_ACCOUNTS": "listener=google:service-123456789@gcp-sa-pubsub.iam.gserviceaccount.com"}),
+			nats:    false,
+			refusal: "BROKER_API_ACCOUNTS names a Google-managed service agent, got \"listener=google:service-123456789@gcp-sa-pubsub.iam.gserviceaccount.com\": Google's own services run as it, never a VM; name a dedicated account",
+		},
+		{
+			path:    "BROKER_API_ACCOUNTS/google-uppercase",
+			env:     cluster(map[string]string{"BROKER_API_ACCOUNTS": "listener=google:Example-Fleet@example-project.iam.gserviceaccount.com"}),
+			nats:    false,
+			refusal: "BROKER_API_ACCOUNTS names a service account with capital letters, got \"listener=google:Example-Fleet@example-project.iam.gserviceaccount.com\": a Google identity token carries the address in lowercase, so write it in lowercase",
+		},
+		{
+			path:    "BROKER_API_ACCOUNTS/grammar",
+			env:     cluster(map[string]string{"BROKER_API_ACCOUNTS": "listener"}),
+			nats:    false,
+			refusal: "BROKER_API_ACCOUNTS must be <caller>=system:serviceaccount:<namespace>:<name> or <caller>=google:<service account email> entries, each caller lowercase letters, digits and hyphens, at most 64, got \"listener\"",
+		},
+		{
+			path:    "BROKER_API_ACCOUNTS/two-callers",
+			env:     cluster(map[string]string{"BROKER_API_ACCOUNTS": "listener=system:serviceaccount:example-ns:worker other=system:serviceaccount:example-ns:worker"}),
+			nats:    false,
+			refusal: "BROKER_API_ACCOUNTS names the account system:serviceaccount:example-ns:worker for both \"listener\" and \"other\"; each account calls as one caller, so name it once",
+		},
+		{
+			path:    "BROKER_API_ACCOUNTS/unknown-form",
+			env:     cluster(map[string]string{"BROKER_API_ACCOUNTS": "listener=arn:aws:iam::111122223333:role/example"}),
+			nats:    false,
+			refusal: "BROKER_API_ACCOUNTS must be <caller>=system:serviceaccount:<namespace>:<name> or <caller>=google:<service account email> entries, each caller lowercase letters, digits and hyphens, at most 64, got \"listener=arn:aws:iam::111122223333:role/example\"",
+		},
+		{
+			path:    "BROKER_EXCHANGE_ACCOUNTS/account-form",
+			env:     clusterExchange(map[string]string{"BROKER_EXCHANGE_ACCOUNTS": "not-a-service-account=EXAMPLE=ada@example.com"}),
+			nats:    false,
+			refusal: "BROKER_EXCHANGE_ACCOUNTS must name system:serviceaccount:<namespace>:<name> accounts, got \"not-a-service-account=EXAMPLE=ada@example.com\"",
+		},
+		{
+			path:    "BROKER_EXCHANGE_ACCOUNTS/account-twice",
+			env:     clusterExchange(map[string]string{"BROKER_EXCHANGE_ACCOUNTS": "system:serviceaccount:example-ns:worker=EXAMPLE=ada@example.com system:serviceaccount:example-ns:worker=OTHER=bob@example.com"}),
+			nats:    false,
+			refusal: "BROKER_EXCHANGE_ACCOUNTS names the service account system:serviceaccount:example-ns:worker twice; one account writes as one identity, so name it once",
+		},
+		{
+			path:    "BROKER_EXCHANGE_ACCOUNTS/default",
+			env:     clusterExchange(map[string]string{"BROKER_EXCHANGE_ACCOUNTS": "system:serviceaccount:example-ns:default=EXAMPLE=ada@example.com"}),
+			nats:    false,
+			refusal: "BROKER_EXCHANGE_ACCOUNTS names a namespace's default service account, got \"system:serviceaccount:example-ns:default=EXAMPLE=ada@example.com\": every pod in that namespace whose spec names no account runs as it, so its token says nothing about which pod is asking; name a dedicated account",
+		},
+		{
+			path:    "BROKER_EXCHANGE_ACCOUNTS/grammar",
+			env:     clusterExchange(map[string]string{"BROKER_EXCHANGE_ACCOUNTS": "system:serviceaccount:example-ns:worker"}),
+			nats:    false,
+			refusal: "BROKER_EXCHANGE_ACCOUNTS must be <service account>=<project>=<person>[=<session>] entries, the project empty for an entry naming none, the person empty only beside it, and the session everything after the third =, got \"system:serviceaccount:example-ns:worker\"",
+		},
+		{
+			path:    "BROKER_EXCHANGE_ACCOUNTS/project-no-person",
+			env:     clusterExchange(map[string]string{"BROKER_EXCHANGE_ACCOUNTS": "system:serviceaccount:example-ns:worker=EXAMPLE="}),
+			nats:    false,
+			refusal: "BROKER_EXCHANGE_ACCOUNTS names a project and no person in \"system:serviceaccount:example-ns:worker=EXAMPLE=\"; an entry names no person only when it names no project either (<service account>==): an entry that names a project names its person, so no account entry's token that names a project is personless",
+		},
+		{
+			path:    "BROKER_EXCHANGE_JOB_ACCOUNTS/account-form",
+			env:     clusterExchange(map[string]string{"BROKER_EXCHANGE_JOB_ACCOUNTS": "not-a-service-account=EXAMPLE"}),
+			nats:    false,
+			refusal: "BROKER_EXCHANGE_JOB_ACCOUNTS must name system:serviceaccount:<namespace>:<name> accounts, got \"not-a-service-account=EXAMPLE\"",
+		},
+		{
+			path:    "BROKER_EXCHANGE_JOB_ACCOUNTS/account-twice",
+			env:     clusterExchange(map[string]string{"BROKER_EXCHANGE_JOB_ACCOUNTS": "system:serviceaccount:example-ns:job=EXAMPLE system:serviceaccount:example-ns:job=OTHER"}),
+			nats:    false,
+			refusal: "BROKER_EXCHANGE_JOB_ACCOUNTS names the service account system:serviceaccount:example-ns:job twice, got \"system:serviceaccount:example-ns:job=OTHER\" again; one account writes as one identity, so name it once",
+		},
+		{
+			path:    "BROKER_EXCHANGE_JOB_ACCOUNTS/default",
+			env:     clusterExchange(map[string]string{"BROKER_EXCHANGE_JOB_ACCOUNTS": "system:serviceaccount:example-ns:default=EXAMPLE"}),
+			nats:    false,
+			refusal: "BROKER_EXCHANGE_JOB_ACCOUNTS names a namespace's default service account, got \"system:serviceaccount:example-ns:default=EXAMPLE\": every pod in that namespace whose spec names no account runs as it, so its token says nothing about which pod is asking; name a dedicated account",
+		},
+		{
+			path:    "BROKER_EXCHANGE_JOB_ACCOUNTS/grammar",
+			env:     clusterExchange(map[string]string{"BROKER_EXCHANGE_JOB_ACCOUNTS": "system:serviceaccount:example-ns:job"}),
+			nats:    false,
+			refusal: "BROKER_EXCHANGE_JOB_ACCOUNTS must be <service account>=<projects>[=<session>] entries, the session everything after the second =, got \"system:serviceaccount:example-ns:job\"",
+		},
+		{
+			path:    "BROKER_EXCHANGE_READ_ACCOUNTS/account-form",
+			env:     clusterExchange(map[string]string{"BROKER_EXCHANGE_READ_ACCOUNTS": "not-a-service-account=example-reader=read-session"}),
+			nats:    false,
+			refusal: "BROKER_EXCHANGE_READ_ACCOUNTS must name system:serviceaccount:<namespace>:<name> accounts, got \"not-a-service-account=example-reader=read-session\"",
+		},
+		{
+			path:    "BROKER_EXCHANGE_READ_ACCOUNTS/account-twice",
+			env:     clusterExchange(map[string]string{"BROKER_EXCHANGE_READ_ACCOUNTS": "system:serviceaccount:example-ns:reader=example-reader=read-session system:serviceaccount:example-ns:reader=other-reader=other-session"}),
+			nats:    false,
+			refusal: "BROKER_EXCHANGE_READ_ACCOUNTS names the service account system:serviceaccount:example-ns:reader twice, got \"system:serviceaccount:example-ns:reader=other-reader=other-session\" again; one account reads as one identity, so name it once",
+		},
+		{
+			path:    "BROKER_EXCHANGE_READ_ACCOUNTS/default",
+			env:     clusterExchange(map[string]string{"BROKER_EXCHANGE_READ_ACCOUNTS": "system:serviceaccount:example-ns:default=example-reader=read-session"}),
+			nats:    false,
+			refusal: "BROKER_EXCHANGE_READ_ACCOUNTS names a namespace's default service account, got \"system:serviceaccount:example-ns:default=example-reader=read-session\": every pod in that namespace whose spec names no account runs as it, so its token says nothing about which pod is asking; name a dedicated account",
+		},
+		{
+			path:    "BROKER_EXCHANGE_READ_ACCOUNTS/grammar",
+			env:     clusterExchange(map[string]string{"BROKER_EXCHANGE_READ_ACCOUNTS": "system:serviceaccount:example-ns:reader=example-reader"}),
+			nats:    false,
+			refusal: "BROKER_EXCHANGE_READ_ACCOUNTS must be <service account>=<service>=<session> entries, every field required and the session everything after the second =, got \"system:serviceaccount:example-ns:reader=example-reader\"",
+		},
+		{
+			path:    "BROKER_EXCHANGE_READ_ACCOUNTS/service-name",
+			env:     clusterExchange(map[string]string{"BROKER_EXCHANGE_READ_ACCOUNTS": "system:serviceaccount:example-ns:reader=Example-Reader=read-session"}),
+			nats:    false,
+			refusal: "BROKER_EXCHANGE_READ_ACCOUNTS must name services of lowercase letters, digits and hyphens, at most 64, not shared, got \"system:serviceaccount:example-ns:reader=Example-Reader=read-session\"",
+		},
+		{
+			path:    "BROKER_NATS_SERVICES/account-form",
+			env:     map[string]string{"BROKER_NATS_SERVICES": "daemon/-/*=not-a-service-account"},
+			nats:    true,
+			refusal: "BROKER_NATS_SERVICES must be <kind>/<machine id or ->/<* or ->=<account> entries, an edge-listener entry's projects <KEY>[,<KEY>\u2026] in place of * or -, the kind one of dispatch, listener, webhook-listener, edge-listener, daemon, measure, jsread, operator or probe and the account system:serviceaccount:<namespace>:<name> or google:<service account email>, got \"daemon/-/*=not-a-service-account\"",
+		},
+		{
+			path:    "BROKER_NATS_SERVICES/default",
+			env:     map[string]string{"BROKER_NATS_SERVICES": "daemon/-/*=system:serviceaccount:example-ns:default"},
+			nats:    true,
+			refusal: "BROKER_NATS_SERVICES names a namespace's default service account, got \"daemon/-/*=system:serviceaccount:example-ns:default\": every pod in that namespace whose spec names no account runs as it and can get a token for the broker's audience, so it proves nothing; name a dedicated account",
+		},
+		{
+			path:    "BROKER_NATS_SERVICES/google-not-user-managed",
+			env:     map[string]string{"BROKER_NATS_SERVICES": "measure/-/*=google:someone@example.com"},
+			nats:    true,
+			refusal: "BROKER_NATS_SERVICES must name user-managed service accounts, <account id>@<project id>.iam.gserviceaccount.com, got \"measure/-/*=google:someone@example.com\"",
+		},
+		{
+			path:    "BROKER_NATS_SERVICES/google-uppercase",
+			env:     map[string]string{"BROKER_NATS_SERVICES": "measure/-/*=google:Example-Fleet@example-project.iam.gserviceaccount.com"},
+			nats:    true,
+			refusal: "BROKER_NATS_SERVICES names a service account with capital letters, got \"measure/-/*=google:Example-Fleet@example-project.iam.gserviceaccount.com\": a Google identity token carries the address in lowercase, so write it in lowercase",
+		},
+		{
+			path:    "BROKER_POD_OPERATORS/account-form",
+			env:     cluster(map[string]string{"BROKER_POD_OPERATORS": "ada@example.com=not-a-service-account"}),
+			nats:    false,
+			refusal: "BROKER_POD_OPERATORS must name system:serviceaccount:<namespace>:<name> accounts, got \"ada@example.com=not-a-service-account\"",
+		},
+		{
+			path:    "BROKER_POD_OPERATORS/account-twice",
+			env:     cluster(map[string]string{"BROKER_POD_OPERATORS": "ada@example.com=system:serviceaccount:example-ns:worker bob@example.com=system:serviceaccount:example-ns:worker"}),
+			nats:    false,
+			refusal: "BROKER_POD_OPERATORS names the service account system:serviceaccount:example-ns:worker twice, got \"bob@example.com=system:serviceaccount:example-ns:worker\" again; one account acts for one person, so name it once",
+		},
+		{
+			path:    "BROKER_POD_OPERATORS/default",
+			env:     cluster(map[string]string{"BROKER_POD_OPERATORS": "ada@example.com=system:serviceaccount:example-ns:default"}),
+			nats:    false,
+			refusal: "BROKER_POD_OPERATORS names a namespace's default service account, got \"ada@example.com=system:serviceaccount:example-ns:default\": every pod in that namespace whose spec names no account runs as it, so its token says nothing about which pod is asking; name a dedicated account",
+		},
+		{
+			path:    "BROKER_POD_OPERATORS/email-case",
+			env:     cluster(map[string]string{"BROKER_POD_OPERATORS": "Ada@example.com=system:serviceaccount:example-ns:worker"}),
+			nats:    false,
+			refusal: "BROKER_POD_OPERATORS must name each person by their email in lower case, as they sign in, such as ada@example.com, got \"Ada@example.com=system:serviceaccount:example-ns:worker\"",
+		},
+		{
+			path:    "BROKER_POD_OPERATORS/grammar",
+			env:     cluster(map[string]string{"BROKER_POD_OPERATORS": "ada@example.com"}),
+			nats:    false,
+			refusal: "BROKER_POD_OPERATORS must be <email>=system:serviceaccount:<namespace>:<name> entries, such as ada@example.com=system:serviceaccount:example-ns:ada, got \"ada@example.com\"",
+		},
+		{
+			path:    "BROKER_POD_REGISTRARS/grammar",
+			env:     cluster(map[string]string{"BROKER_POD_REGISTRARS": "system:serviceaccount:example-ns:registrar"}),
+			nats:    false,
+			refusal: "BROKER_POD_REGISTRARS must be <registrar account>=<pod account> entries, each account system:serviceaccount:<namespace>:<name>, got \"system:serviceaccount:example-ns:registrar\"",
+		},
+		{
+			path:    "BROKER_POD_REGISTRARS/pair-twice",
+			env:     cluster(map[string]string{"BROKER_POD_REGISTRARS": "system:serviceaccount:example-ns:registrar=system:serviceaccount:example-ns:worker system:serviceaccount:example-ns:registrar=system:serviceaccount:example-ns:worker"}),
+			nats:    false,
+			refusal: "BROKER_POD_REGISTRARS names the pair \"system:serviceaccount:example-ns:registrar=system:serviceaccount:example-ns:worker\" twice; name each pair once",
+		},
+		{
+			path:    "BROKER_POD_REGISTRARS/pod-default",
+			env:     cluster(map[string]string{"BROKER_POD_REGISTRARS": "system:serviceaccount:example-ns:registrar=system:serviceaccount:example-ns:default"}),
+			nats:    false,
+			refusal: "BROKER_POD_REGISTRARS names a namespace's default service account, got \"system:serviceaccount:example-ns:registrar=system:serviceaccount:example-ns:default\": every pod in that namespace whose spec names no account runs as it and can get a token for the broker's audience, so it proves nothing; name a dedicated account",
+		},
+		{
+			path:    "BROKER_POD_REGISTRARS/pod-form",
+			env:     cluster(map[string]string{"BROKER_POD_REGISTRARS": "system:serviceaccount:example-ns:registrar=not-a-service-account"}),
+			nats:    false,
+			refusal: "BROKER_POD_REGISTRARS must be <registrar account>=<pod account> entries, each account system:serviceaccount:<namespace>:<name>, got \"system:serviceaccount:example-ns:registrar=not-a-service-account\"",
+		},
+		{
+			path:    "BROKER_POD_REGISTRARS/registrar-default",
+			env:     cluster(map[string]string{"BROKER_POD_REGISTRARS": "system:serviceaccount:example-ns:default=system:serviceaccount:example-ns:worker"}),
+			nats:    false,
+			refusal: "BROKER_POD_REGISTRARS names a namespace's default service account, got \"system:serviceaccount:example-ns:default=system:serviceaccount:example-ns:worker\": every pod in that namespace whose spec names no account runs as it and can get a token for the broker's audience, so it proves nothing; name a dedicated account",
+		},
+		{
+			path:    "BROKER_POD_REGISTRARS/registrar-form",
+			env:     cluster(map[string]string{"BROKER_POD_REGISTRARS": "not-a-service-account=system:serviceaccount:example-ns:worker"}),
+			nats:    false,
+			refusal: "BROKER_POD_REGISTRARS must be <registrar account>=<pod account> entries, each account system:serviceaccount:<namespace>:<name>, got \"not-a-service-account=system:serviceaccount:example-ns:worker\"",
+		},
+		{
+			path:    "BROKER_SERVICES/account-form",
+			env:     map[string]string{"BROKER_SERVICES": "worker=not-a-service-account"},
+			nats:    false,
+			refusal: "BROKER_SERVICES must be <service>=system:serviceaccount:<namespace>:<name> entries, each service lowercase letters, digits and hyphens, at most 64, not shared, got \"worker=not-a-service-account\"",
+		},
+		{
+			path:    "BROKER_SERVICES/account-twice",
+			env:     map[string]string{"BROKER_SERVICES": "worker=system:serviceaccount:example-ns:worker other=system:serviceaccount:example-ns:worker"},
+			nats:    false,
+			refusal: "BROKER_SERVICES names the service account system:serviceaccount:example-ns:worker for both \"worker\" and \"other\"; each account proves one service, so name it once",
+		},
+		{
+			path:    "BROKER_SERVICES/default",
+			env:     map[string]string{"BROKER_SERVICES": "worker=system:serviceaccount:example-ns:default"},
+			nats:    false,
+			refusal: "BROKER_SERVICES names a namespace's default service account, got \"worker=system:serviceaccount:example-ns:default\": every pod in that namespace whose spec names no account runs as it and can get a token for the broker's audience, so it proves nothing; name a dedicated account",
+		},
+		{
+			path:    "BROKER_SERVICES/grammar",
+			env:     map[string]string{"BROKER_SERVICES": "Worker=system:serviceaccount:example-ns:worker"},
+			nats:    false,
+			refusal: "BROKER_SERVICES must be <service>=system:serviceaccount:<namespace>:<name> entries, each service lowercase letters, digits and hyphens, at most 64, not shared, got \"Worker=system:serviceaccount:example-ns:worker\"",
+		},
+		{
+			path:    "BROKER_SERVICE_ACCOUNT_SECRETS/grammar",
+			env:     map[string]string{"BROKER_SERVICE_ACCOUNT_SECRETS": "GCP_ADMIN"},
+			nats:    false,
+			refusal: "BROKER_SERVICE_ACCOUNT_SECRETS must be <SECRET NAME>=<account email> entries, such as GCP_ADMIN=gcp-admin@example-project.iam.gserviceaccount.com, got \"GCP_ADMIN\"",
+		},
+		{
+			path:    "BROKER_SERVICE_ACCOUNT_SECRETS/not-user-managed",
+			env:     map[string]string{"BROKER_SERVICE_ACCOUNT_SECRETS": "GCP_ADMIN=someone@example.com"},
+			nats:    false,
+			refusal: "BROKER_SERVICE_ACCOUNT_SECRETS must bind each secret to a user-managed Google service account, <account id>@<project id>.iam.gserviceaccount.com in lowercase, which is the only address the minter impersonates, got \"GCP_ADMIN=someone@example.com\"",
+		},
+		{
+			path:    "BROKER_SERVICE_ACCOUNT_SECRETS/secret-name",
+			env:     map[string]string{"BROKER_SERVICE_ACCOUNT_SECRETS": "gcp-admin=gcp-admin@example-project.iam.gserviceaccount.com"},
+			nats:    false,
+			refusal: "BROKER_SERVICE_ACCOUNT_SECRETS names the secret \"gcp-admin\", which is not an agent secret name: uppercase letters, digits and single underscores, starting with a letter, got \"gcp-admin=gcp-admin@example-project.iam.gserviceaccount.com\": write the uppercase name a session asks for, such as GCP_ADMIN, not the secret's store id or its slug",
+		},
+		{
+			path:    "BROKER_SERVICE_ACCOUNT_SECRETS/secret-twice",
+			env:     map[string]string{"BROKER_SERVICE_ACCOUNT_SECRETS": "GCP_ADMIN=gcp-admin@example-project.iam.gserviceaccount.com GCP_ADMIN=other@example-project.iam.gserviceaccount.com"},
+			nats:    false,
+			refusal: "BROKER_SERVICE_ACCOUNT_SECRETS must bind each secret to a user-managed Google service account, <account id>@<project id>.iam.gserviceaccount.com in lowercase, which is the only address the minter impersonates, got \"GCP_ADMIN=other@example-project.iam.gserviceaccount.com\"",
+		},
+		{
+			path:    "BROKER_SERVICE_ACCOUNT_SECRETS/service-agent",
+			env:     map[string]string{"BROKER_SERVICE_ACCOUNT_SECRETS": "GCP_ADMIN=service-123456789@gcp-sa-pubsub.iam.gserviceaccount.com"},
+			nats:    false,
+			refusal: "BROKER_SERVICE_ACCOUNT_SECRETS names a Google-managed service agent, got \"GCP_ADMIN=service-123456789@gcp-sa-pubsub.iam.gserviceaccount.com\": Google's own services run as it and the broker must not be able to impersonate one; bind the secret to a user-managed account of your own",
+		},
+		{
+			path:    "BROKER_SERVICE_LOGINS/account-form",
+			env:     cluster(map[string]string{"BROKER_SERVICE_LOGINS": "worker=not-a-service-account"}),
+			nats:    false,
+			refusal: "BROKER_SERVICE_LOGINS must be <service>=system:serviceaccount:<namespace>:<name> entries, each service lowercase letters, digits and hyphens, at most 64, not shared, got \"worker=not-a-service-account\"",
+		},
+		{
+			path:    "BROKER_SERVICE_LOGINS/account-twice",
+			env:     cluster(map[string]string{"BROKER_SERVICE_LOGINS": "worker=system:serviceaccount:example-ns:worker other=system:serviceaccount:example-ns:worker"}),
+			nats:    false,
+			refusal: "BROKER_SERVICE_LOGINS names the service account system:serviceaccount:example-ns:worker for both \"worker\" and \"other\"; each account proves one service, so name it once",
+		},
+		{
+			path:    "BROKER_SERVICE_LOGINS/default",
+			env:     cluster(map[string]string{"BROKER_SERVICE_LOGINS": "worker=system:serviceaccount:example-ns:default"}),
+			nats:    false,
+			refusal: "BROKER_SERVICE_LOGINS names a namespace's default service account, got \"worker=system:serviceaccount:example-ns:default\": every pod in that namespace whose spec names no account runs as it and can get a token for the broker's audience, so it proves nothing; name a dedicated account",
+		},
+		{
+			path:    "BROKER_SERVICE_LOGINS/grammar",
+			env:     cluster(map[string]string{"BROKER_SERVICE_LOGINS": "Worker=system:serviceaccount:example-ns:worker"}),
+			nats:    false,
+			refusal: "BROKER_SERVICE_LOGINS must be <service>=system:serviceaccount:<namespace>:<name> entries, each service lowercase letters, digits and hyphens, at most 64, not shared, got \"Worker=system:serviceaccount:example-ns:worker\"",
+		},
+		{
+			path:    "BROKER_SESSION_ACCOUNT_PAIRS/first-default",
+			env:     cluster(map[string]string{"BROKER_SESSION_ACCOUNT_PAIRS": "system:serviceaccount:example-ns:default=system:serviceaccount:example-ns:two"}),
+			nats:    false,
+			refusal: "BROKER_SESSION_ACCOUNT_PAIRS names a namespace's default service account, got \"system:serviceaccount:example-ns:default=system:serviceaccount:example-ns:two\": every pod in that namespace whose spec names no account runs as it, so its token says nothing about which pod is asking; name a dedicated account",
+		},
+		{
+			path:    "BROKER_SESSION_ACCOUNT_PAIRS/first-form",
+			env:     cluster(map[string]string{"BROKER_SESSION_ACCOUNT_PAIRS": "not-a-service-account=system:serviceaccount:example-ns:two"}),
+			nats:    false,
+			refusal: "BROKER_SESSION_ACCOUNT_PAIRS must name system:serviceaccount:<namespace>:<name> accounts, got \"not-a-service-account=system:serviceaccount:example-ns:two\"",
+		},
+		{
+			path:    "BROKER_SESSION_ACCOUNT_PAIRS/grammar",
+			env:     cluster(map[string]string{"BROKER_SESSION_ACCOUNT_PAIRS": "system:serviceaccount:example-ns:one"}),
+			nats:    false,
+			refusal: "BROKER_SESSION_ACCOUNT_PAIRS must be <account>=<account> entries, two system:serviceaccount:<namespace>:<name> accounts joined by one =, got \"system:serviceaccount:example-ns:one\"",
+		},
+		{
+			path:    "BROKER_SESSION_ACCOUNT_PAIRS/pair-twice",
+			env:     cluster(map[string]string{"BROKER_SESSION_ACCOUNT_PAIRS": "system:serviceaccount:example-ns:one=system:serviceaccount:example-ns:two system:serviceaccount:example-ns:two=system:serviceaccount:example-ns:one"}),
+			nats:    false,
+			refusal: "BROKER_SESSION_ACCOUNT_PAIRS gives the pair \"system:serviceaccount:example-ns:one=system:serviceaccount:example-ns:two\" again as \"system:serviceaccount:example-ns:two=system:serviceaccount:example-ns:one\": a pair works both ways, so give it once",
+		},
+		{
+			path:    "BROKER_SESSION_ACCOUNT_PAIRS/second-default",
+			env:     cluster(map[string]string{"BROKER_SESSION_ACCOUNT_PAIRS": "system:serviceaccount:example-ns:one=system:serviceaccount:example-ns:default"}),
+			nats:    false,
+			refusal: "BROKER_SESSION_ACCOUNT_PAIRS names a namespace's default service account, got \"system:serviceaccount:example-ns:one=system:serviceaccount:example-ns:default\": every pod in that namespace whose spec names no account runs as it, so its token says nothing about which pod is asking; name a dedicated account",
+		},
+		{
+			path:    "BROKER_SESSION_ACCOUNT_PAIRS/second-form",
+			env:     cluster(map[string]string{"BROKER_SESSION_ACCOUNT_PAIRS": "system:serviceaccount:example-ns:one=not-a-service-account"}),
+			nats:    false,
+			refusal: "BROKER_SESSION_ACCOUNT_PAIRS must name system:serviceaccount:<namespace>:<name> accounts, got \"system:serviceaccount:example-ns:one=not-a-service-account\"",
+		},
+		{
+			path:    "BROKER_SESSION_ACCOUNT_PAIRS/self-pair",
+			env:     cluster(map[string]string{"BROKER_SESSION_ACCOUNT_PAIRS": "system:serviceaccount:example-ns:one=system:serviceaccount:example-ns:one"}),
+			nats:    false,
+			refusal: "BROKER_SESSION_ACCOUNT_PAIRS pairs an account with itself, got \"system:serviceaccount:example-ns:one=system:serviceaccount:example-ns:one\": a pair is two accounts, each taking the session names the other holds, so name two",
+		},
+		{
+			path:    "BROKER_VM_EXCHANGE_ACCOUNTS/grammar",
+			env:     fleetListed(map[string]string{"BROKER_VM_EXCHANGE_ACCOUNTS": "example-fleet@example-project.iam.gserviceaccount.com"}),
+			nats:    false,
+			refusal: "BROKER_VM_EXCHANGE_ACCOUNTS must be <service account email>=<project>=<person>[=<session>] entries, the session everything after the third =, got \"example-fleet@example-project.iam.gserviceaccount.com\"",
+		},
+		{
+			path:    "BROKER_VM_EXCHANGE_ACCOUNTS/unlisted",
+			env:     fleetListed(map[string]string{"BROKER_VM_EXCHANGE_ACCOUNTS": "unlisted-fleet@example-project.iam.gserviceaccount.com=EXAMPLE=ada@example.com"}),
+			nats:    false,
+			refusal: "BROKER_VM_EXCHANGE_ACCOUNTS names unlisted-fleet@example-project.iam.gserviceaccount.com, got \"unlisted-fleet@example-project.iam.gserviceaccount.com=EXAMPLE=ada@example.com\", but BROKER_VM_SERVICES does not list it; a person and a project are given to a listed VM account",
+		},
+		{
+			path:    "BROKER_VM_EXCHANGE_JOB_ACCOUNTS/unlisted",
+			env:     fleetListed(map[string]string{"BROKER_VM_EXCHANGE_JOB_ACCOUNTS": "unlisted-fleet@example-project.iam.gserviceaccount.com=EXAMPLE"}),
+			nats:    false,
+			refusal: "BROKER_VM_EXCHANGE_JOB_ACCOUNTS names unlisted-fleet@example-project.iam.gserviceaccount.com, got \"unlisted-fleet@example-project.iam.gserviceaccount.com=EXAMPLE\", but BROKER_VM_SERVICES does not list it; a job's projects are given to a listed VM account",
+		},
+		{
+			path:    "BROKER_VM_INSTANCES/grammar",
+			env:     fleetListed(map[string]string{"BROKER_VM_INSTANCES": "example-fleet@example-project.iam.gserviceaccount.com"}),
+			nats:    false,
+			refusal: "BROKER_VM_INSTANCES must be <service account email>=<instance-name glob> entries, got \"example-fleet@example-project.iam.gserviceaccount.com\"",
+		},
+		{
+			path:    "BROKER_VM_INSTANCES/unlisted",
+			env:     fleetListed(map[string]string{"BROKER_VM_INSTANCES": "unlisted-fleet@example-project.iam.gserviceaccount.com=example-vm-*", "BROKER_VM_PROJECTS": "unlisted-fleet@example-project.iam.gserviceaccount.com=example-project"}),
+			nats:    false,
+			refusal: "BROKER_VM_PROJECTS names unlisted-fleet@example-project.iam.gserviceaccount.com, got \"unlisted-fleet@example-project.iam.gserviceaccount.com=example-project\", but BROKER_VM_SERVICES does not list it; a project or instance entry must name a listed VM account",
+		},
+		{
+			path:    "BROKER_VM_PROJECTS/account-form",
+			env:     fleetListed(map[string]string{"BROKER_VM_PROJECTS": "someone@example.com=example-project", "BROKER_VM_INSTANCES": "someone@example.com=example-vm-*"}),
+			nats:    false,
+			refusal: "BROKER_VM_PROJECTS must name user-managed service accounts, <account id>@<project id>.iam.gserviceaccount.com, got \"someone@example.com=example-project\"",
+		},
+		{
+			path:    "BROKER_VM_PROJECTS/account-twice",
+			env:     fleetListed(map[string]string{"BROKER_VM_PROJECTS": "example-fleet@example-project.iam.gserviceaccount.com=example-project example-fleet@example-project.iam.gserviceaccount.com=other-project", "BROKER_VM_INSTANCES": "example-fleet@example-project.iam.gserviceaccount.com=example-vm-*"}),
+			nats:    false,
+			refusal: "BROKER_VM_PROJECTS names the service account example-fleet@example-project.iam.gserviceaccount.com twice; each account has one project id, so name it once",
+		},
+		{
+			path:    "BROKER_VM_PROJECTS/grammar",
+			env:     fleetListed(map[string]string{"BROKER_VM_PROJECTS": "example-fleet@example-project.iam.gserviceaccount.com"}),
+			nats:    false,
+			refusal: "BROKER_VM_PROJECTS must be <service account email>=<project id> entries, got \"example-fleet@example-project.iam.gserviceaccount.com\"",
+		},
+		{
+			path:    "BROKER_VM_PROJECTS/unlisted",
+			env:     fleetListed(map[string]string{"BROKER_VM_PROJECTS": "unlisted-fleet@example-project.iam.gserviceaccount.com=example-project", "BROKER_VM_INSTANCES": "unlisted-fleet@example-project.iam.gserviceaccount.com=example-vm-*"}),
+			nats:    false,
+			refusal: "BROKER_VM_PROJECTS names unlisted-fleet@example-project.iam.gserviceaccount.com, got \"unlisted-fleet@example-project.iam.gserviceaccount.com=example-project\", but BROKER_VM_SERVICES does not list it; a project or instance entry must name a listed VM account",
+		},
+		{
+			path:    "BROKER_VM_SERVICES/default-project",
+			env:     googleAudience(map[string]string{"BROKER_VM_SERVICES": "fleet=123456789-compute@developer.gserviceaccount.com"}),
+			nats:    false,
+			refusal: "BROKER_VM_SERVICES names a project's default service account, got \"fleet=123456789-compute@developer.gserviceaccount.com\": the project's workloads run as it by default, so it proves nothing about which VMs are a service's; name a dedicated account",
+		},
+		{
+			path:    "BROKER_VM_SERVICES/grammar",
+			env:     googleAudience(map[string]string{"BROKER_VM_SERVICES": "Fleet=example-fleet@example-project.iam.gserviceaccount.com"}),
+			nats:    false,
+			refusal: "BROKER_VM_SERVICES must be <service>=<service account email> entries, each service lowercase letters, digits and hyphens, at most 64, not shared, got \"Fleet=example-fleet@example-project.iam.gserviceaccount.com\"",
+		},
+		{
+			path:    "BROKER_VM_SERVICES/not-user-managed",
+			env:     googleAudience(map[string]string{"BROKER_VM_SERVICES": "fleet=someone@example.com"}),
+			nats:    false,
+			refusal: "BROKER_VM_SERVICES must name user-managed service accounts, <account id>@<project id>.iam.gserviceaccount.com, got \"fleet=someone@example.com\"",
+		},
+		{
+			path:    "BROKER_VM_SERVICES/service-agent",
+			env:     googleAudience(map[string]string{"BROKER_VM_SERVICES": "fleet=service-123456789@gcp-sa-pubsub.iam.gserviceaccount.com"}),
+			nats:    false,
+			refusal: "BROKER_VM_SERVICES names a Google-managed service agent, got \"fleet=service-123456789@gcp-sa-pubsub.iam.gserviceaccount.com\": Google's own services run as it, never a VM; name a dedicated account",
+		},
+		{
+			path:    "BROKER_VM_SERVICES/uppercase",
+			env:     googleAudience(map[string]string{"BROKER_VM_SERVICES": "fleet=Example-Fleet@example-project.iam.gserviceaccount.com"}),
+			nats:    false,
+			refusal: "BROKER_VM_SERVICES names a service account with capital letters, got \"fleet=Example-Fleet@example-project.iam.gserviceaccount.com\": a Google identity token carries the address in lowercase, so write it in lowercase",
+		},
+		{
+			path:    "mapped/account-in-services",
+			env:     cluster(map[string]string{"BROKER_POD_OPERATORS": "ada@example.com=system:serviceaccount:example-ns:worker", "BROKER_SERVICE_LOGINS": "person-ada=system:serviceaccount:example-ns:worker", "BROKER_SERVICES": "builder=system:serviceaccount:example-ns:worker"}),
+			nats:    false,
+			refusal: "BROKER_POD_OPERATORS maps the service account system:serviceaccount:example-ns:worker to ada@example.com, and BROKER_SERVICES binds it to the service \"builder\"; a launcher logged in as that service would enrol the person's pods as its own workers, with that service's secrets, so take the account out of BROKER_SERVICES or out of BROKER_POD_OPERATORS",
+		},
+		{
+			path:    "mapped/api-caller",
+			env:     cluster(map[string]string{"BROKER_POD_OPERATORS": "ada@example.com=system:serviceaccount:example-ns:worker", "BROKER_SERVICE_LOGINS": "person-ada=system:serviceaccount:example-ns:worker", "BROKER_API_ACCOUNTS": "listener=system:serviceaccount:example-ns:worker"}),
+			nats:    false,
+			refusal: "BROKER_POD_OPERATORS maps the service account system:serviceaccount:example-ns:worker to ada@example.com, and BROKER_API_ACCOUNTS names it as the caller \"listener\"; that caller's routes act on the caller's word, and the approval relays take the deciding person's name from it, so take the account out of BROKER_API_ACCOUNTS or out of BROKER_POD_OPERATORS",
+		},
+		{
+			path:    "mapped/exchange-no-person",
+			env:     clusterExchange(map[string]string{"BROKER_POD_OPERATORS": "ada@example.com=system:serviceaccount:example-ns:worker", "BROKER_SERVICE_LOGINS": "person-ada=system:serviceaccount:example-ns:worker", "BROKER_EXCHANGE_ACCOUNTS": "system:serviceaccount:example-ns:worker=="}),
+			nats:    false,
+			refusal: "BROKER_POD_OPERATORS maps the service account system:serviceaccount:example-ns:worker to ada@example.com, and BROKER_EXCHANGE_ACCOUNTS lists it with no person, so its tokens act as the account itself; one account acts for one person or for none, so name the person in BROKER_EXCHANGE_ACCOUNTS or take the account out of one of them",
+		},
+		{
+			path:    "mapped/exchange-other-person",
+			env:     clusterExchange(map[string]string{"BROKER_POD_OPERATORS": "ada@example.com=system:serviceaccount:example-ns:worker", "BROKER_SERVICE_LOGINS": "person-ada=system:serviceaccount:example-ns:worker", "BROKER_EXCHANGE_ACCOUNTS": "system:serviceaccount:example-ns:worker=EXAMPLE=bob@example.com"}),
+			nats:    false,
+			refusal: "BROKER_POD_OPERATORS maps the service account system:serviceaccount:example-ns:worker to ada@example.com, and BROKER_EXCHANGE_ACCOUNTS maps it to bob@example.com; one account acts for one person, so map it to the same person in both settings or take it out of one of them",
+		},
+		{
+			path:    "mapped/job-entry",
+			env:     clusterExchange(map[string]string{"BROKER_POD_OPERATORS": "ada@example.com=system:serviceaccount:example-ns:worker", "BROKER_SERVICE_LOGINS": "person-ada=system:serviceaccount:example-ns:worker", "BROKER_EXCHANGE_JOB_ACCOUNTS": "system:serviceaccount:example-ns:worker=EXAMPLE"}),
+			nats:    false,
+			refusal: "BROKER_POD_OPERATORS maps the service account system:serviceaccount:example-ns:worker to ada@example.com, and BROKER_EXCHANGE_JOB_ACCOUNTS names it as a job's account for the projects EXAMPLE; the exchange would mint the person's pod a job's token that names the account as its service and no person, so take the account out of BROKER_EXCHANGE_JOB_ACCOUNTS or out of BROKER_POD_OPERATORS",
+		},
+		{
+			path:    "mapped/login-service-in-services",
+			env:     cluster(map[string]string{"BROKER_POD_OPERATORS": "ada@example.com=system:serviceaccount:example-ns:worker", "BROKER_SERVICE_LOGINS": "person-ada=system:serviceaccount:example-ns:worker", "BROKER_SERVICES": "person-ada=system:serviceaccount:example-ns:other"}),
+			nats:    false,
+			refusal: "BROKER_POD_OPERATORS maps the service account system:serviceaccount:example-ns:worker to ada@example.com, and BROKER_SERVICES names its login service \"person-ada\" (BROKER_SERVICE_LOGINS); a secret could then name that service as its owner, and a person's login service must grant nothing by itself, so log the account in under a service BROKER_SERVICES does not name",
+		},
+		{
+			path:    "mapped/login-service-in-vm-services",
+			env:     cluster(fleetListed(map[string]string{"BROKER_POD_OPERATORS": "ada@example.com=system:serviceaccount:example-ns:worker", "BROKER_SERVICE_LOGINS": "person-ada=system:serviceaccount:example-ns:worker", "BROKER_VM_SERVICES": "person-ada=example-fleet@example-project.iam.gserviceaccount.com"})),
+			nats:    false,
+			refusal: "BROKER_POD_OPERATORS maps the service account system:serviceaccount:example-ns:worker to ada@example.com, and BROKER_VM_SERVICES names its login service \"person-ada\" (BROKER_SERVICE_LOGINS); the broker registers that setting's services as owners a secret may name, as it does BROKER_SERVICES', and a person's login service must grant nothing by itself, so log the account in under a service BROKER_VM_SERVICES does not name",
+		},
+		{
+			path:    "mapped/nats-entry",
+			env:     cluster(map[string]string{"BROKER_POD_OPERATORS": "ada@example.com=system:serviceaccount:example-ns:worker", "BROKER_SERVICE_LOGINS": "person-ada=system:serviceaccount:example-ns:worker", "BROKER_NATS_SERVICES": "daemon/-/*=system:serviceaccount:example-ns:worker"}),
+			nats:    true,
+			refusal: "BROKER_POD_OPERATORS maps the service account system:serviceaccount:example-ns:worker to ada@example.com, and the BROKER_NATS_SERVICES entry \"daemon/-/*=system:serviceaccount:example-ns:worker\" names it; the person's pod would be answered as that service, by the NATS auth service with its NATS grant and, for an edge-listener entry, also by GET /v1/project-repositories, so take the account out of BROKER_NATS_SERVICES or out of BROKER_POD_OPERATORS",
+		},
+		{
+			path:    "mapped/no-login",
+			env:     cluster(map[string]string{"BROKER_POD_OPERATORS": "ada@example.com=system:serviceaccount:example-ns:worker"}),
+			nats:    false,
+			refusal: "BROKER_POD_OPERATORS maps the service account system:serviceaccount:example-ns:worker to ada@example.com, and BROKER_SERVICE_LOGINS does not name it; a mapped account logs in with its own token under a login service of the person's own, so add <service>=system:serviceaccount:example-ns:worker to BROKER_SERVICE_LOGINS",
+		},
+		{
+			path:    "mapped/read-entry",
+			env:     clusterExchange(map[string]string{"BROKER_POD_OPERATORS": "ada@example.com=system:serviceaccount:example-ns:worker", "BROKER_SERVICE_LOGINS": "person-ada=system:serviceaccount:example-ns:worker", "BROKER_EXCHANGE_READ_ACCOUNTS": "system:serviceaccount:example-ns:worker=example-reader=read-session"}),
+			nats:    false,
+			refusal: "BROKER_POD_OPERATORS maps the service account system:serviceaccount:example-ns:worker to ada@example.com, and BROKER_EXCHANGE_READ_ACCOUNTS names it as a reader of the service \"example-reader\"; the exchange would mint the person's pod a read-only token that names that service and no person, so take the account out of BROKER_EXCHANGE_READ_ACCOUNTS or out of BROKER_POD_OPERATORS",
+		},
+		{
+			path:    "mapped/registrar",
+			env:     cluster(map[string]string{"BROKER_POD_OPERATORS": "ada@example.com=system:serviceaccount:example-ns:worker", "BROKER_SERVICE_LOGINS": "person-ada=system:serviceaccount:example-ns:worker", "BROKER_POD_REGISTRARS": "system:serviceaccount:example-ns:worker=system:serviceaccount:example-ns:pod"}),
+			nats:    false,
+			refusal: "BROKER_POD_OPERATORS maps the service account system:serviceaccount:example-ns:worker to ada@example.com, and the BROKER_POD_REGISTRARS entry \"system:serviceaccount:example-ns:worker=system:serviceaccount:example-ns:pod\" names it as a registrar; a registrar chooses the session names that the pods it registers exchange under, and each name stays bound to the registrar's account for good, so take the account out of BROKER_POD_REGISTRARS as a registrar or out of BROKER_POD_OPERATORS",
+		},
+		{
+			path:    "mapped/session-pair",
+			env:     cluster(map[string]string{"BROKER_POD_OPERATORS": "ada@example.com=system:serviceaccount:example-ns:worker", "BROKER_SERVICE_LOGINS": "person-ada=system:serviceaccount:example-ns:worker", "BROKER_SESSION_ACCOUNT_PAIRS": "system:serviceaccount:example-ns:worker=system:serviceaccount:example-ns:other"}),
+			nats:    false,
+			refusal: "BROKER_POD_OPERATORS maps the service account system:serviceaccount:example-ns:worker to ada@example.com, and the BROKER_SESSION_ACCOUNT_PAIRS pair \"system:serviceaccount:example-ns:worker=system:serviceaccount:example-ns:other\" names it; a pair lets either account take the session names the other holds, so the session names the token exchange binds for the person's account and for the other account would cross, and a person's account shares no session name with another account, so take the account out of the pair or out of BROKER_POD_OPERATORS",
+		},
+	} {
+		t.Run(c.path, func(t *testing.T) {
+			env := c.env
+			if c.nats {
+				env = withNATS(t, env)
+			}
+			_, err := loadWith(t, env)
+			if err == nil {
+				t.Fatalf("Load took this input, want %q", c.refusal)
+			}
+			if err.Error() != c.refusal {
+				t.Errorf("Load refused with\n  %q\nwant the sentence this broker gave before the move\n  %q", err.Error(), c.refusal)
+			}
+		})
+	}
+}
